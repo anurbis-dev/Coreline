@@ -15,7 +15,8 @@ Each PR is stacked on the previous ones; after a base merges, the next PR's diff
 2. #2 `stage/s0-benchmark`: test data generator and storage benchmark; ADR-0001 decided.
 3. #3 `stage/s0-install`: install, backup, restore, end-to-end move test in CI (ADR-0005); server `/health`.
 4. #4 `stage/m1-filter-language`: filter language (ADR-0006).
-5. `stage/m1-data-core` (contains #2-#4 merged): migrations, metadata, write path with journal, queries (ADR-0007).
+5. #5 `stage/m1-data-core` (contains #2-#4 merged): migrations, metadata, write path with journal, queries (ADR-0007).
+6. `stage/m1-http-api`: HTTP API with a bearer token until M2 (`docs/API.md`).
 
 ## Done
 
@@ -30,15 +31,15 @@ Each PR is stacked on the previous ones; after a base merges, the next PR's diff
   - `meta/meta.ts`: entity types (create their tables), fields (filterable ones get typed columns and concurrent indexes), status lists, built-in `project` type, `meta_version`, schema events.
   - `data/write.ts`: `applyBatch` is the only write path: create, update, delete, restore in one transaction, value validation (`packages/shared/src/values.ts`), link checks, expected versions (conflicts), refs between operations, journal events with gap-free `seq` in commit order.
   - `data/query.ts`: filtered queries, sorting, keyset pagination, counts, group counts.
+- HTTP API (`apps/server/src/api`, `docs/API.md`): schema, batch writes (409 on conflicts), queries, counts, group counts. Protected by `API_TOKEN` from `deploy/.env` until M2.
 
 ## Next steps
 
-1. M1: HTTP API on Fastify for schema, batch writes, and queries (409 on conflicts), with request validation.
-2. M1: background job to change a field's `filterable` flag on existing data (add column, batched move, concurrent index, vacuum), resumable.
-3. M1: benchmark the real write path and queries on the 10M dataset through `applyBatch` and `queryRecords`, including the counter-row serialization.
-4. M1: schema export and import as JSON (also needed for M4).
-5. Run `deploy/install.sh` on a real rented VPS once a provider is chosen.
-6. Linter: decide whether `tsc --strict` is enough or ESLint is worth the dependency.
+1. M1: background job to change a field's `filterable` flag on existing data (add column, batched move, concurrent index, vacuum), resumable.
+2. M1: benchmark the real write path and queries on the 10M dataset through `applyBatch` and `queryRecords`, including the counter-row serialization.
+3. M1: schema export and import as JSON (also needed for M4).
+4. Run `deploy/install.sh` on a real rented VPS once a provider is chosen.
+5. Linter: decide whether `tsc --strict` is enough or ESLint is worth the dependency.
 
 ## Decisions made
 

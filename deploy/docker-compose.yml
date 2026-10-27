@@ -27,6 +27,7 @@ services:
     environment:
       DATABASE_URL: postgres://cuetrack:${POSTGRES_PASSWORD}@postgres:5432/cuetrack
       SESSION_SECRET: ${SESSION_SECRET:?run deploy/install.sh}
+      API_TOKEN: ${API_TOKEN:?run deploy/install.sh}
       FILES_ROOT: /data/files
       PORT: "3000"
     ports:
