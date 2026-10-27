@@ -1,0 +1,130 @@
+import { after, before, describe, test } from "node:test";
+import assert from "node:assert/strict";
+import type { FastifyInstance } from "fastify";
+import { buildApp } from "../app.ts";
+import { MetaService } from "../meta/meta.ts";
+import { AuthService } from "../auth/auth.ts";
+import { PermissionService } from "../auth/permissions.ts";
+import { createTestDb, skipWithoutDb, type TestDb } from "../db/testing.ts";
+import { LoginLimiter, readCookie } from "./auth-routes.ts";
+
+test("cookie parsing", () => {
+  assert.equal(readCookie("a=1; cuetrack_session=cts_x%3D; b=2", "cuetrack_session"), "cts_x=");
+  assert.equal(readCookie(undefined, "x"), undefined);
+  assert.equal(readCookie("x", "x"), "");
+});
+
+test("login limiter blocks after repeated failures within the window", () => {
+  const l = new LoginLimiter(3, 1000, 5);
+  for (let i = 0; i < 3; i++) l.fail(["login:a", "ip:1"], i);
+  assert.equal(l.blocked(["login:a"], 10), true);
+  assert.equal(l.blocked(["ip:1"], 10), false, "one person's typos do not block a shared address");
+  for (let i = 0; i < 2; i++) l.fail(["login:b", "ip:1"], i);
+  assert.equal(l.blocked(["ip:1"], 10), true);
+  assert.equal(l.blocked(["login:b"], 10), false);
+  assert.equal(l.blocked(["login:a"], 2000), false, "window expired");
+});
+
+describe("HTTP sign-in and access", { skip: skipWithoutDb }, () => {
+  let db: TestDb;
+  let app: FastifyInstance;
+  const req = async (method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE", url: string, opts: { payload?: unknown; token?: string; cookie?: string } = {}) => {
+    const headers: Record<string, string> = {};
+    if (opts.token) headers.authorization = `Bearer ${opts.token}`;
+    if (opts.cookie) headers.cookie = opts.cookie;
+    const res = await app.inject({ method, url, headers, ...(opts.payload === undefined ? {} : { payload: opts.payload as object }) });
+    return { status: res.statusCode, body: res.json(), setCookie: res.headers["set-cookie"] as string | undefined };
+  };
+  const login = async (l: string, p: string) => (await req("POST", "/api/auth/login", { payload: { login: l, password: p, returnToken: true } })).body.token as string;
+  let admin = "";
+
+  before(async () => {
+    db = await createTestDb();
+    const meta = new MetaService(db.pool);
+    await meta.ensureBuiltins();
+    await meta.createEntityType(null, { key: "task", label: "Task" });
+    await meta.createField(null, "task", { key: "name", label: "Name", type: "text" });
+    await meta.createField(null, "task", { key: "cost", label: "Cost", type: "number" });
+    const auth = new AuthService(db.pool);
+    await auth.createUser({ login: "admin", name: "Admin", password: "admin-password", isAdmin: true });
+    app = buildApp({ checkDatabase: async () => {}, version: "test", api: { pool: db.pool, meta, auth, perms: new PermissionService(db.pool), secureCookies: true } });
+    admin = await login("admin", "admin-password");
+  });
+  after(async () => {
+    await app.close();
+    await db.drop();
+  });
+
+  test("browser sign-in sets an HttpOnly cookie that authenticates, sign-out clears it", async () => {
+    const r = await req("POST", "/api/auth/login", { payload: { login: "admin", password: "admin-password" } });
+    assert.equal(r.status, 200);
+    assert.equal("token" in r.body, false, "the token stays out of the body for browsers");
+    assert.match(r.setCookie!, /^cuetrack_session=cts_[^;]+; Path=\/; HttpOnly; SameSite=Lax; Max-Age=\d+; Secure$/);
+    const cookie = r.setCookie!.split(";")[0]!;
+    assert.equal((await req("GET", "/api/auth/me", { cookie })).body.user.login, "admin");
+    const out = await req("POST", "/api/auth/logout", { cookie });
+    assert.match(out.setCookie!, /Max-Age=0/);
+    assert.equal((await req("GET", "/api/auth/me", { cookie })).status, 401);
+  });
+
+  test("wrong passwords get one generic answer, then a temporary block", async () => {
+    await req("POST", "/api/admin/users", { token: admin, payload: { login: "eve", name: "Eve", password: "eve-password-1" } });
+    const wrong = await req("POST", "/api/auth/login", { payload: { login: "eve", password: "nope" } });
+    const unknown = await req("POST", "/api/auth/login", { payload: { login: "nobody", password: "nope" } });
+    assert.equal(wrong.status, 401);
+    assert.deepEqual(wrong.body, unknown.body);
+    for (let i = 0; i < 10; i++) await req("POST", "/api/auth/login", { payload: { login: "eve", password: "nope" } });
+    assert.equal((await req("POST", "/api/auth/login", { payload: { login: "eve", password: "eve-password-1" } })).status, 429);
+  });
+
+  test("admin creates a user and a role; the user sees only what the role allows, over HTTP", async () => {
+    const u = await req("POST", "/api/admin/users", { token: admin, payload: { login: "max", name: "Max", password: "max-password-1" } });
+    assert.equal(u.status, 201);
+    const max = await login("max", "max-password-1");
+    assert.equal((await req("GET", "/api/schema", { token: max })).body.entityTypes.length, 0);
+    assert.equal((await req("POST", "/api/query", { token: max, payload: { type: "task" } })).status, 400);
+
+    await req("POST", "/api/batch", {
+      token: admin,
+      payload: { ops: [{ op: "create", type: "project", ref: "p", fields: { name: "P" } }, { op: "create", type: "task", fields: { project: { type: "project", ref: "p" }, name: "t1", cost: 99 } }] },
+    });
+    assert.equal(
+      (await req("PUT", "/api/admin/roles/viewer", { token: admin, payload: { name: "Viewer", rules: [{ entityType: "task", ops: ["view"], fields: { view: ["name"] } }] } })).status,
+      200,
+    );
+    assert.equal((await req("POST", "/api/admin/roles/viewer/assignments", { token: admin, payload: { userId: u.body.user.id } })).status, 200);
+
+    const q = await req("POST", "/api/query", { token: max, payload: { type: "task" } });
+    assert.equal(q.status, 200);
+    assert.deepEqual(Object.keys(q.body.records[0].fields).sort(), ["created_at", "id", "name", "project", "updated_at"]);
+    assert.equal(JSON.stringify(q.body).includes("99"), false, "the hidden value appears nowhere in the response");
+    const write = await req("POST", "/api/batch", { token: max, payload: { ops: [{ op: "create", type: "task", fields: { project: { type: "project", id: 1 }, name: "x" } }] } });
+    assert.equal(write.status, 403);
+    for (const [method, url, payload] of [
+      ["POST", "/api/schema/entity-types", { key: "asset", label: "Asset" }],
+      ["GET", "/api/schema/export", undefined],
+      ["GET", "/api/admin/users", undefined],
+      ["PUT", "/api/admin/roles/x", { name: "X", rules: [] }],
+    ] as const) {
+      assert.equal((await req(method, url, { token: max, payload })).status, 403, url);
+    }
+  });
+
+  test("API keys authenticate as their user until revoked", async () => {
+    const created = await req("POST", "/api/auth/api-keys", { token: admin, payload: { name: "pipeline" } });
+    assert.equal(created.status, 201);
+    const key = created.body.token as string;
+    assert.equal((await req("GET", "/api/auth/me", { token: key })).body.via, "api_key");
+    assert.equal((await req("DELETE", `/api/auth/api-keys/${created.body.id}`, { token: admin })).status, 200);
+    assert.equal((await req("GET", "/api/auth/me", { token: key })).status, 401);
+  });
+
+  test("deactivating a user ends their sessions; admins cannot lock themselves out", async () => {
+    const u = await req("POST", "/api/admin/users", { token: admin, payload: { login: "zed", name: "Zed", password: "zed-password-1" } });
+    const zed = await login("zed", "zed-password-1");
+    assert.equal((await req("PATCH", `/api/admin/users/${u.body.user.id}`, { token: admin, payload: { active: false } })).status, 200);
+    assert.equal((await req("GET", "/api/auth/me", { token: zed })).status, 401);
+    const me = (await req("GET", "/api/auth/me", { token: admin })).body.user.id;
+    assert.equal((await req("PATCH", `/api/admin/users/${me}`, { token: admin, payload: { isAdmin: false } })).status, 400);
+  });
+});

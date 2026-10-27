@@ -22,7 +22,8 @@ c() { local i="$1"; shift; docker compose -p "$i" -f "$ROOT/deploy/docker-compos
 check() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: expected '$3', got '$2'"; exit 1; fi; }
 
 echo "== install A"
-CUETRACK_INSTANCE=$A "$ROOT/deploy/install.sh" --port 3101
+INSTALL_LOG="$(CUETRACK_INSTANCE=$A "$ROOT/deploy/install.sh" --port 3101 | tee /dev/stderr)"
+ADMIN_PASSWORD="$(echo "$INSTALL_LOG" | sed -n 's/.*password: \([^ ]*\)$/\1/p')"
 c $A exec -T postgres psql -U cuetrack -d cuetrack -q -c "CREATE TABLE e2e (id int, note text); INSERT INTO e2e SELECT i, 'row ' || i FROM generate_series(1, 1000) i"
 c $A exec -T server sh -c 'mkdir -p /data/files/shots && echo "plate v001" > /data/files/shots/sh010.txt'
 
@@ -41,9 +42,11 @@ check "rows restored" "$(c $B exec -T postgres psql -U cuetrack -d cuetrack -tAc
 check "server file restored" "$(c $B exec -T server cat /data/files/shots/sh010.txt)" "plate v001"
 check "server file writable by server" "$(c $B exec -T server sh -c 'touch /data/files/w && echo yes')" "yes"
 check "health" "$(curl -fsS http://127.0.0.1:3102/health | grep -o '"database":"ok"')" '"database":"ok"'
-TOKEN="$(grep '^API_TOKEN=' "$ROOT/deploy/.env.$B" | cut -d= -f2)"
-check "api refuses requests without the token" "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3102/api/schema)" "401"
-check "api answers with the token" "$(curl -fsS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:3102/api/schema | grep -o '"key":"project"' | head -1)" '"key":"project"'
+check "api refuses anonymous requests" "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3102/api/schema)" "401"
+# The restored database carries A's users, so A's administrator signs in on B.
+JAR="$OUT/cookies"
+check "admin from A signs in on B" "$(curl -s -o /dev/null -w '%{http_code}' -c "$JAR" -H 'content-type: application/json' -d "{\"login\":\"admin\",\"password\":\"$ADMIN_PASSWORD\"}" http://127.0.0.1:3102/api/auth/login)" "200"
+check "api answers with the session cookie" "$(curl -fsS -b "$JAR" http://127.0.0.1:3102/api/schema | grep -o '"key":"project"' | head -1)" '"key":"project"'
 check "secrets differ between servers" "$(cmp -s "$ROOT/deploy/.env.$A" "$ROOT/deploy/.env.$B" && echo same || echo differ)" "differ"
 check "backups before restore and before update" "$(ls "$ROOT/deploy/backups" | grep -c . || true)" "2"
 check "migrations applied" "$(c $B exec -T postgres psql -U cuetrack -d cuetrack -tAc 'SELECT count(*) > 0 FROM schema_migrations')" "t"

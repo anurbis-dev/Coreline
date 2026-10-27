@@ -4,47 +4,27 @@ Last updated: 2026-10-27
 
 ## Current stage
 
-Stage 0 (preparation): done, except running the install on a real rented VPS.
-M1 (schema and data core): functionally done and benchmarked; waiting for review and merge. Next: M2 (users and permissions).
-
-## Open pull requests (merge in this order)
-
-All are green in CI. Each is stacked on the previous one; after a base merges, the next diff shrinks to its own changes.
-
-1. #1 `ccr-8e766ebe-z38ydi`: skeleton, `node:test` runner (ADR-0004).
-2. #2 `stage/s0-benchmark`: test data generator and storage benchmark; ADR-0001 decided.
-3. #3 `stage/s0-install`: install, backup, restore, end-to-end move test in CI (ADR-0005); server `/health`.
-4. #4 `stage/m1-filter-language`: filter language (ADR-0006).
-5. #5 `stage/m1-data-core` (also merges #2 and #3): migrations, metadata, write path with journal, queries (ADR-0007).
-6. #6 `stage/m1-http-api`: HTTP API with a bearer token until M2 (`docs/API.md`).
-7. #7 `stage/m1-schema-transfer`: schema export and import.
-8. #8 `stage/m1-field-storage-jobs`: background move of fields between JSONB and columns (ADR-0008).
-9. #9 `stage/m1-benchmark` (on top of #6): M1 benchmark through the server code; results in `docs/benchmarks/2026-10-27-m1.md`.
+Stage 0: done, except running the install on a real rented server (none chosen yet; GitHub Codespaces covers trying the system).
+M1 (schema and data core): done and merged.
+M2 (users and permissions): built on `stage/m2-auth`, pull request open.
 
 ## Done
 
-- Test runner: built-in `node:test` with native type stripping, no extra dependencies (ADR-0004).
-- `tools/bench`: 10M-record generator and storage benchmark (`docs/benchmarks/2026-10-27-adr-0001.md`); M1 benchmark through the server code (`docs/benchmarks/2026-10-27-m1.md`).
-- ADR-0001 decided by measurement: JSONB for ordinary fields, real typed columns for `filterable` fields.
-- `deploy/`: `install.sh` (generated secrets including `API_TOKEN`, build, start, health check; backs up before updating an existing instance), `backup.sh`, `restore.sh` (safety backup first). `tools/e2e/install-move-restore.sh` runs install, move, restore, update, and API token checks; CI runs it on every pull request.
-- MinIO removed (images no longer published); S3 returns with media (ADR-0005).
-- Filter language (ADR-0006): validator and JavaScript evaluator in `packages/shared`, SQL compiler in `apps/server/src/filter`; 64 shared cases pass in JavaScript and PostgreSQL with both storage kinds.
-- Data core (ADR-0007), `apps/server/src`:
-  - `db/migrate.ts`: forward-only SQL migrations in `apps/server/migrations`, run at server start and by `npm run migrate -w @cuetrack/server`.
-  - `meta/meta.ts`: entity types (create their tables), fields (filterable ones get typed columns and concurrent indexes), status lists, built-in `project` type, `meta_version`, schema events.
-  - `meta/field-jobs.ts`: change `filterable` on existing data in the background, resumable (ADR-0008).
-  - `meta/transfer.ts`: schema export and additive import with conflict detection.
-  - `data/write.ts`: `applyBatch` is the only write path: create, update, delete, restore in one transaction, value validation (`packages/shared/src/values.ts`), link checks, expected versions (conflicts), refs between operations, journal events with gap-free `seq` in commit order.
-  - `data/query.ts`: filtered queries, sorting, keyset pagination, counts, group counts.
-  - `api/routes.ts`: HTTP API (`docs/API.md`), protected by `API_TOKEN` until M2.
+- Stage 0 and M1 are in `main` (PRs #1-#10): test runner (ADR-0004), 10M-record generator and benchmarks (`docs/benchmarks/`), storage decision (ADR-0001), install / backup / restore / move scripts tested in CI (ADR-0005), filter language (ADR-0006), data core with journal (ADR-0007), HTTP API (`docs/API.md`), schema export and import, background field storage moves (ADR-0008), GitHub Codespaces setup (`.devcontainer/`).
+- M2 (ADR-0009), `apps/server/src/auth` and `apps/server/src/api/auth-routes.ts`:
+  - accounts outside the editable schema, scrypt password hashes, sessions (HttpOnly cookie or Bearer) and API keys stored as hashes, login rate limits;
+  - groups, roles with rules (entity type, operations, row condition in the filter language with `{ "me": true }`, field lists), assigned system-wide or per project, compiled per user and cached by version;
+  - enforcement inside `queryRecords`, `countRecords`, `groupCounts`, and `applyBatch`, including every link-path hop; hidden records look missing; returned records and conflict details carry only visible fields;
+  - administration routes for users, groups, roles; schema changes are admin-only;
+  - `install.sh` creates the first administrator and prints the password once; `API_TOKEN` is gone.
 
 ## Next steps
 
-1. Merge the open pull requests (#1 to #9).
-2. M2 (users and permissions): ADR first (plan mode per CLAUDE.md): users, groups, sessions, API keys, argon2 hashes; roles and rules per entity, field, scope, and row filter (filter language); permission checks inside `queryRecords`, `applyBatch`, and later realtime; audit from the journal. Replaces the `API_TOKEN` stopgap.
-3. Run `deploy/install.sh` on a real rented VPS once a provider is chosen.
-4. Later optimizations noted by benchmarks: composite indexes for common filter + group pairs on huge projects, set-based batch path for bulk imports, full-text search for common words.
-5. Linter: decide whether `tsc --strict` is enough or ESLint is worth the dependency.
+1. M3 (event journal and realtime): ADR first. WebSocket gateway, subscriptions (type + filter + fields), permission-filtered deltas, catch-up after `seq` N, "reload the view" on a large gap, 409 conflicts already exist.
+2. Audit view of the journal filtered by the reader's permissions (part of M2 in the roadmap, small).
+3. Agent spike after M3.
+4. Run `deploy/install.sh` on a real rented server once a provider is chosen; add HTTPS (reverse proxy) instructions with it.
+5. Later optimizations noted by benchmarks: composite indexes for common filter + group pairs on huge projects, set-based batch path for bulk imports, full-text search for common words.
 
 ## Decisions made
 
@@ -56,6 +36,7 @@ All are green in CI. Each is stacked on the previous one; after a base merges, t
 - Filter language (ADR-0006): JSON tree, explicit null semantics, `not` pushed down in SQL.
 - Data core (ADR-0007): forward-only migrations, metadata tables, single batch write path, journal `seq` from a counter row so commit order equals `seq` order.
 - Field storage changes (ADR-0008): background copy, short switch transaction with journal catch-up, cleanup.
+- Users and permissions (ADR-0009): accounts separate from the schema, scrypt, hashed tokens, union-only roles with filter-language row conditions, enforcement in the query and write layer.
 - Development on a local machine, with easy move to a rented server.
 - File storage through adapters: server disk and Google Drive in MVP; Dropbox, MEGA and others later.
 - First software integration: Blender (Python add-on talking to the agent).

@@ -3,6 +3,8 @@ import { createPool } from "./db/pool.ts";
 import { migrate } from "./db/migrate.ts";
 import { MetaService } from "./meta/meta.ts";
 import { FieldJobs } from "./meta/field-jobs.ts";
+import { AuthService } from "./auth/auth.ts";
+import { PermissionService } from "./auth/permissions.ts";
 
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl) throw new Error("DATABASE_URL is not set");
@@ -23,15 +25,15 @@ await meta.ensureBuiltins();
 // Resume field storage jobs interrupted by a restart; runs in the background.
 new FieldJobs(pool).runPending().catch((e: unknown) => console.error("field job failed to resume", e));
 
-const apiToken = process.env.API_TOKEN;
-if (!apiToken) console.warn("API_TOKEN is not set: the data API is disabled");
+// Behind HTTPS (a reverse proxy with TLS), set COOKIE_SECURE=true so the session cookie is never sent over plain HTTP.
+const secureCookies = process.env.COOKIE_SECURE === "true";
 
 const app = buildApp({
   checkDatabase: async () => {
     await pool.query("SELECT 1");
   },
   version: process.env.CUETRACK_VERSION ?? "dev",
-  ...(apiToken ? { api: { pool, meta, apiToken } } : {}),
+  api: { pool, meta, auth: new AuthService(pool), perms: new PermissionService(pool), secureCookies },
 });
 
 const shutdown = async () => {

@@ -16,7 +16,8 @@ M2 replaces the single `API_TOKEN` with people. AGENTS.md rule 3: permissions ar
 - Sessions: random 256-bit token, stored hashed (SHA-256) in `sessions` with expiry and last-seen; sent as an `HttpOnly`, `Secure`, `SameSite=Lax` cookie for browsers and as `Authorization: Bearer` for scripts and the agent.
 - API keys: per user, named, hashed like sessions, optional expiry, revocable. Scripts act as the user who owns the key.
 - First run: `install.sh` creates the first admin with a generated password printed once. `API_TOKEN` is removed.
-- Login rate limiting per login and per IP; constant-time comparisons; no user enumeration in error messages.
+- The session cookie is `Secure` when `COOKIE_SECURE=true` (set it behind HTTPS). Cookie-authenticated writes rely on `SameSite=Lax` plus JSON-only bodies (cross-site forms cannot send `application/json`); an explicit CSRF token can be added with the web client.
+- Login rate limiting: 10 failures per login and 200 per address in 15 minutes (a studio often shares one public address); constant-time comparisons; no user enumeration in error messages. Behind a reverse proxy the server must trust it to see client addresses (configured with TLS).
 
 ### Groups and roles
 
@@ -27,6 +28,7 @@ M2 replaces the single `API_TOKEN` with people. AGENTS.md rule 3: permissions ar
 
 ### Enforcement
 
+- Field lists are per entity type, not per row: a field visible through any of the user's rules for a type is visible on every record of that type they can see.
 - Rules are compiled per user into an in-memory `Permissions` object: for each entity type and operation, a combined filter (OR of the row conditions, `TRUE` if any rule has none) and the visible / editable field sets. The cache is keyed by user and invalidated by schema and permission events.
 - `queryRecords`, `countRecords`, `groupCounts`: the view filter is ANDed into the SQL; filters, sorts, and groupings on fields the user cannot view are rejected as unknown fields; records are stripped to visible fields.
 - Link paths in filters (`entity.sequence`) check view permission on every hop, so a user cannot probe hidden records or fields through a path.

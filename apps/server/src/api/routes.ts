@@ -1,8 +1,7 @@
-// HTTP API for schema, batch writes, and queries. Until users and permissions exist (M2),
-// every /api request needs the server's API token: no data is served anonymously.
+// HTTP API for schema, batch writes, and queries (docs/API.md). Every route except login needs a signed-in user
+// (session cookie, or a session token or API key as Bearer); data routes run with that user's access (ADR-0009).
 
-import { timingSafeEqual } from "node:crypto";
-import type { FastifyInstance, FastifyReply } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type pg from "pg";
 import { FIELD_TYPES } from "@cuetrack/shared";
 import { MetaError, type LoadedSchema, type MetaService } from "../meta/meta.ts";
@@ -11,12 +10,36 @@ import { countRecords, groupCounts, MAX_LIMIT, queryRecords, QueryError } from "
 import { SchemaCache } from "./schema-cache.ts";
 import { exportSchema, importSchema, planImport } from "../meta/transfer.ts";
 import { FieldJobs } from "../meta/field-jobs.ts";
+import { AuthError, type Authenticated, type AuthService } from "../auth/auth.ts";
+import { PermissionError, type Access, type PermissionService } from "../auth/permissions.ts";
+import { registerAuthRoutes, SESSION_COOKIE, readCookie } from "./auth-routes.ts";
 
 export interface ApiDeps {
   pool: pg.Pool;
   meta: MetaService;
-  /** Bearer token required for every /api request. */
-  apiToken: string;
+  auth: AuthService;
+  perms: PermissionService;
+  /** Mark the session cookie Secure (HTTPS deployments). */
+  secureCookies: boolean;
+}
+
+declare module "fastify" {
+  interface FastifyRequest {
+    authenticated: Authenticated | null;
+  }
+}
+
+class UnauthorizedError extends Error {}
+
+function signedIn(req: FastifyRequest): Authenticated {
+  if (!req.authenticated) throw new UnauthorizedError("sign in first");
+  return req.authenticated;
+}
+
+function requireAdmin(req: FastifyRequest): number {
+  const a = signedIn(req);
+  if (!a.user.isAdmin) throw new PermissionError("administrators only");
+  return a.user.id;
 }
 
 const KEY = { type: "string", pattern: "^[a-z][a-z0-9_]{0,39}$" } as const;
@@ -31,20 +54,22 @@ const sortSchema = {
 export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
   const schemas = new SchemaCache(deps.pool, deps.meta);
   const jobs = new FieldJobs(deps.pool);
-  const token = Buffer.from(deps.apiToken);
-  if (deps.apiToken.length < 32) throw new Error("API token must be at least 32 characters");
+  /** The signed-in user's access, compiled against the current schema. */
+  const accessOf = async (req: FastifyRequest): Promise<Access> => deps.perms.accessFor(signedIn(req).user, await schemas.get());
 
+  app.decorateRequest("authenticated", null);
   app.register(
     async (api) => {
-      api.addHook("onRequest", async (req, reply) => {
-        const given = Buffer.from((req.headers.authorization ?? "").replace(/^Bearer /, ""));
-        if (given.length !== token.length || !timingSafeEqual(given, token)) {
-          return reply.code(401).send({ error: { code: "unauthorized", message: "missing or wrong API token" } });
-        }
+      api.addHook("onRequest", async (req) => {
+        const bearer = /^Bearer (.+)$/.exec(req.headers.authorization ?? "")?.[1];
+        const token = bearer ?? readCookie(req.headers.cookie, SESSION_COOKIE);
+        req.authenticated = token ? await deps.auth.authenticate(token) : null;
       });
       api.setErrorHandler((err, _req, reply) => sendError(reply, err));
 
-      api.get("/schema", async () => describeSchema(await schemas.get()));
+      registerAuthRoutes(api, deps, { signedIn, requireAdmin });
+
+      api.get("/schema", async (req) => describeSchema((await accessOf(req)).schema));
 
       api.post(
         "/schema/status-lists",
@@ -73,7 +98,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
           },
         },
         async (req, reply) => {
-          await deps.meta.createStatusList(null, req.body as Parameters<MetaService["createStatusList"]>[1]);
+          await deps.meta.createStatusList(requireAdmin(req), req.body as Parameters<MetaService["createStatusList"]>[1]);
           return reply.code(201).send(describeSchema(await schemas.reload()));
         },
       );
@@ -91,7 +116,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
           },
         },
         async (req, reply) => {
-          await deps.meta.createEntityType(null, req.body as Parameters<MetaService["createEntityType"]>[1]);
+          await deps.meta.createEntityType(requireAdmin(req), req.body as Parameters<MetaService["createEntityType"]>[1]);
           return reply.code(201).send(describeSchema(await schemas.reload()));
         },
       );
@@ -117,8 +142,9 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
           },
         },
         async (req, reply) => {
+          const actor = requireAdmin(req);
           const { type } = req.params as { type: string };
-          await deps.meta.createField(null, type, req.body as Parameters<MetaService["createField"]>[2]);
+          await deps.meta.createField(actor, type, req.body as Parameters<MetaService["createField"]>[2]);
           return reply.code(201).send(describeSchema(await schemas.reload()));
         },
       );
@@ -133,6 +159,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
           },
         },
         async (req, reply) => {
+          requireAdmin(req);
           const { type, field } = req.params as { type: string; field: string };
           const id = await jobs.request(type, field, (req.body as { filterable: boolean }).filterable);
           jobs.run(id).catch((e: unknown) => req.log.error(e));
@@ -140,11 +167,13 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
         },
       );
 
-      api.get("/schema/jobs/:id", { schema: { params: { type: "object", properties: { id: { type: "integer", minimum: 1 } } } } }, async (req) =>
-        describeJob(jobs, (req.params as { id: number }).id),
-      );
+      api.get("/schema/jobs/:id", { schema: { params: { type: "object", properties: { id: { type: "integer", minimum: 1 } } } } }, async (req) => {
+        requireAdmin(req);
+        return describeJob(jobs, (req.params as { id: number }).id);
+      });
 
-      api.get("/schema/export", async (_req, reply) => {
+      api.get("/schema/export", async (req, reply) => {
+        requireAdmin(req);
         reply.header("content-disposition", 'attachment; filename="cuetrack-schema.json"');
         return exportSchema(deps.pool);
       });
@@ -153,9 +182,10 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
         "/schema/import",
         { schema: { body: { type: "object", required: ["document"], additionalProperties: false, properties: { document: { type: "object" }, dryRun: { type: "boolean" } } } } },
         async (req) => {
+          const actor = requireAdmin(req);
           const { document, dryRun } = req.body as { document: unknown; dryRun?: boolean };
           if (dryRun) return { plan: (await planImport(deps.pool, document)).plan, applied: false };
-          const plan = await importSchema(deps.pool, deps.meta, null, document);
+          const plan = await importSchema(deps.pool, deps.meta, actor, document);
           await schemas.reload();
           return { plan, applied: true };
         },
@@ -175,12 +205,15 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
         },
         async (req) => {
           const ops = (req.body as { ops: WriteOp[] }).ops;
+          const actor = signedIn(req).user;
           try {
-            return await applyBatch(deps.pool, await schemas.get(), null, ops);
+            const schema = await schemas.get();
+            return await applyBatch(deps.pool, schema, actor.id, ops, await deps.perms.accessFor(actor, schema));
           } catch (e) {
             // Another server changed the schema between our check and the write: reload once and retry.
             if (!(e instanceof StaleSchemaError)) throw e;
-            return applyBatch(deps.pool, await schemas.reload(), null, ops);
+            const schema = await schemas.reload();
+            return applyBatch(deps.pool, schema, actor.id, ops, await deps.perms.accessFor(actor, schema));
           }
         },
       );
@@ -198,12 +231,18 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
           includeDeleted: { type: "boolean" },
         },
       } as const;
-      api.post("/query", { schema: { body: queryBody } }, async (req) => queryRecords(deps.pool, await schemas.get(), req.body as never));
+      api.post("/query", { schema: { body: queryBody } }, async (req) => {
+        const access = await accessOf(req);
+        return queryRecords(deps.pool, await schemas.get(), req.body as never, access);
+      });
 
       api.post(
         "/count",
         { schema: { body: { type: "object", required: ["type"], additionalProperties: false, properties: { type: KEY, filter: filterSchema } } } },
-        async (req) => ({ count: await countRecords(deps.pool, await schemas.get(), req.body as never) }),
+        async (req) => {
+          const access = await accessOf(req);
+          return { count: await countRecords(deps.pool, await schemas.get(), req.body as never, access) };
+        },
       );
 
       api.post(
@@ -218,12 +257,16 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
             },
           },
         },
-        async (req) => ({ groups: await groupCounts(deps.pool, await schemas.get(), req.body as never) }),
+        async (req) => {
+          const access = await accessOf(req);
+          return { groups: await groupCounts(deps.pool, await schemas.get(), req.body as never, access) };
+        },
       );
 
       api.get("/records/:type/:id", { schema: { params: { type: "object", properties: { type: KEY, id: { type: "integer", minimum: 1 } } } } }, async (req, reply) => {
         const { type, id } = req.params as { type: string; id: number };
-        const res = await queryRecords(deps.pool, await schemas.get(), { type, filter: { field: "id", op: "is", value: id }, limit: 1, includeDeleted: true });
+        const access = await accessOf(req);
+        const res = await queryRecords(deps.pool, await schemas.get(), { type, filter: { field: "id", op: "is", value: id }, limit: 1, includeDeleted: true }, access);
         const record = res.records[0];
         if (!record) return reply.code(404).send({ error: { code: "not_found", message: `${type} ${id} does not exist` } });
         return record;
@@ -271,6 +314,9 @@ function describeSchema(s: LoadedSchema) {
 }
 
 function sendError(reply: FastifyReply, err: unknown): FastifyReply {
+  if (err instanceof UnauthorizedError) return reply.code(401).send({ error: { code: "unauthorized", message: err.message } });
+  if (err instanceof PermissionError) return reply.code(403).send({ error: { code: "forbidden", message: err.message } });
+  if (err instanceof AuthError) return reply.code(400).send({ error: { code: "invalid", message: err.message } });
   if (err instanceof ConflictError) return reply.code(409).send({ error: { code: "conflict", message: err.message, index: err.index, current: err.current } });
   if (err instanceof WriteError) return reply.code(400).send({ error: { code: "invalid", message: err.message, index: err.index, field: err.field ?? null } });
   if (err instanceof QueryError || err instanceof MetaError) return reply.code(400).send({ error: { code: "invalid", message: err.message } });
