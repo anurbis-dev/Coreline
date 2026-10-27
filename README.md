@@ -29,7 +29,7 @@ tools/          test data generator, benchmarks
 
 ## Getting started (development)
 
-Requirements: Node.js 22 or newer, Docker.
+Requirements: Node.js 22.18 or newer (runs TypeScript directly), Docker.
 
 ```bash
 cp .env.example .env
@@ -38,6 +38,10 @@ docker compose -f deploy/docker-compose.dev.yml up -d
 npm run typecheck
 npm test
 ```
+
+## Try it in GitHub Codespaces
+
+In the repository on GitHub: **Code -> Codespaces -> Create codespace on main**. The codespace installs dependencies, starts PostgreSQL and the server, and forwards port 3000 (the API token is in `.devcontainer/api-token`). Run `npm test` in its terminal to run all tests against its database.
 
 ## Documentation
 
