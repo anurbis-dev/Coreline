@@ -7,6 +7,7 @@ import { writeFile } from "node:fs/promises";
 import { FILTERABLE, filterableIndexDdl, type FilterableField } from "./schema.ts";
 import { summarize, type Summary } from "./stats.ts";
 import { createRng, randomInt } from "./rng.ts";
+import { containsPattern } from "./like.ts";
 
 const argv = process.argv.slice(2);
 const arg = (name: string, fallback: string) => {
@@ -15,6 +16,7 @@ const arg = (name: string, fallback: string) => {
 };
 const RUNS = Number(arg("--runs", "50"));
 const OUT = arg("--out", "");
+const PROMOTE = argv.includes("--promote");
 const WARMUP = 5;
 const READ_BUDGET_MS = 150;
 const PROJECT = 1;
@@ -68,9 +70,14 @@ const readCases: Case[] = [
     params: () => [PROJECT],
   },
   {
-    name: "Name contains text, 100 rows",
+    name: "Name contains specific text, 100 rows",
     sql: `SELECT id, data FROM e_task WHERE project_id = $1 AND ${T} AND (data->>'name') ILIKE $2 LIMIT 100`,
-    params: () => [PROJECT, `%${pickFrom(WORDS)}_${pickFrom(WORDS)}_${randomInt(rng, 1, 99)}%`],
+    params: () => [PROJECT, containsPattern(`${pickFrom(WORDS)}_${pickFrom(WORDS)}_${randomInt(rng, 1, 99)}`)],
+  },
+  {
+    name: "Name contains a common word, 100 rows",
+    sql: `SELECT id, data FROM e_task WHERE project_id = $1 AND ${T} AND (data->>'name') ILIKE $2 LIMIT 100`,
+    params: () => [PROJECT, containsPattern(pickFrom(WORDS))],
   },
   {
     name: "Link path: tasks in a sequence with status",
@@ -243,6 +250,55 @@ const duringBuild = summarize(writeSample);
 await pool.query(`DROP INDEX IF EXISTS ix_e_task_priority`);
 console.log(`index on new filterable field: ${indexSeconds.toFixed(1)} s, writes during build p95 ${duringBuild.p95.toFixed(1)} ms`);
 
+// ADR-0001 fallback: promote a field from JSONB into a real column without blocking writes.
+// Add a nullable column (metadata only), backfill in small batches, build the index concurrently, vacuum.
+interface Promotion {
+  backfillSeconds: number;
+  indexSeconds: number;
+  vacuumSeconds: number;
+  writes: Summary;
+  groupWhole: Summary;
+  groupStep: Summary;
+}
+let promotion: Promotion | undefined;
+if (PROMOTE) {
+  await pool.query(`ALTER TABLE e_task DROP COLUMN IF EXISTS c_status, DROP COLUMN IF EXISTS c_step`);
+  await pool.query(`ALTER TABLE e_task ADD COLUMN c_status text, ADD COLUMN c_step text`);
+  const sample: number[] = [];
+  let running = true;
+  const writer = (async () => {
+    while (running) {
+      const t = performance.now();
+      await updateTasks([randomInt(rng, 1, maxTask)]);
+      sample.push(performance.now() - t);
+    }
+  })();
+  const batch = 20_000;
+  const tb = performance.now();
+  for (let from = 1; from <= maxTask; from += batch) {
+    await pool.query(`UPDATE e_task SET c_status = data->>'status', c_step = data->>'step' WHERE id BETWEEN $1 AND $2`, [from, from + batch - 1]);
+  }
+  const backfillSeconds = (performance.now() - tb) / 1000;
+  const ti = performance.now();
+  await pool.query(`CREATE INDEX CONCURRENTLY ix_e_task_c_status ON e_task (project_id, c_status, c_step) WHERE deleted_at IS NULL`);
+  const indexSeconds = (performance.now() - ti) / 1000;
+  running = false;
+  await writer;
+  const tv = performance.now();
+  await pool.query(`VACUUM ANALYZE e_task`);
+  const vacuumSeconds = (performance.now() - tv) / 1000;
+  const groupWhole = await measure(() =>
+    pool.query(`SELECT c_status, count(*) FROM e_task WHERE project_id = $1 AND ${T} GROUP BY 1`, [PROJECT]),
+  );
+  const groupStep = await measure(() =>
+    pool.query(`SELECT c_status, count(*) FROM e_task WHERE project_id = $1 AND ${T} AND c_step = $2 GROUP BY 1`, [PROJECT, pickFrom(STEPS)]),
+  );
+  await pool.query(`DROP INDEX ix_e_task_c_status`);
+  await pool.query(`ALTER TABLE e_task DROP COLUMN c_status, DROP COLUMN c_step`);
+  promotion = { backfillSeconds, indexSeconds, vacuumSeconds, writes: summarize(sample), groupWhole, groupStep };
+  console.log(`promotion: backfill ${backfillSeconds.toFixed(0)} s, group whole project p95 ${groupWhole.p95.toFixed(1)} ms`);
+}
+
 const sizes = (
   await pool.query(`SELECT relname AS name, pg_size_pretty(pg_table_size(oid)) AS data, pg_size_pretty(pg_indexes_size(oid)) AS indexes,
     reltuples::bigint AS rows FROM pg_class WHERE relkind = 'r' AND (relname LIKE 'e\\_%' OR relname = 'events') ORDER BY pg_total_relation_size(oid) DESC`)
@@ -262,6 +318,16 @@ lines.push("### Writes", "", "| Operation | p50 ms | p95 ms | max ms |", "|---|-
 for (const w of writes) lines.push(`| ${w.name} | ${ms(w.summary.p50)} | ${ms(w.summary.p95)} | ${ms(w.summary.max)} |`);
 lines.push("", "### Flagging a field as filterable on the task table", "");
 lines.push(`Index built concurrently in ${indexSeconds.toFixed(1)} s. Single-task writes during the build: ${duringBuild.runs} writes, p50 ${ms(duringBuild.p50)} ms, p95 ${ms(duringBuild.p95)} ms, max ${ms(duringBuild.max)} ms.`, "");
+if (promotion) {
+  const p = promotion;
+  lines.push("### Promoting status and step from JSONB to real columns (6M tasks, writes continue)", "");
+  lines.push(`Batched backfill ${p.backfillSeconds.toFixed(0)} s, concurrent index ${p.indexSeconds.toFixed(0)} s, vacuum ${p.vacuumSeconds.toFixed(0)} s.`);
+  lines.push(`Single-task writes during the promotion: ${p.writes.runs} writes, p50 ${ms(p.writes.p50)} ms, p95 ${ms(p.writes.p95)} ms, max ${ms(p.writes.max)} ms.`, "");
+  lines.push("| Query on promoted columns | p50 ms | p95 ms | max ms | Budget |", "|---|---|---|---|---|");
+  for (const [name, r] of [["Group by status, whole largest project", p.groupWhole], ["Group by status, project + pipeline step", p.groupStep]] as const)
+    lines.push(`| ${name} | ${ms(r.p50)} | ${ms(r.p95)} | ${ms(r.max)} | ${r.p95 < READ_BUDGET_MS ? "pass" : "**fail**"} |`);
+  lines.push("");
+}
 lines.push("### Sizes", "", "| Table | Rows | Data | Indexes |", "|---|---|---|---|");
 for (const s of sizes) lines.push(`| ${s.name} | ${Number(s.rows).toLocaleString("en")} | ${s.data} | ${s.indexes} |`);
 const report = lines.join("\n") + "\n";

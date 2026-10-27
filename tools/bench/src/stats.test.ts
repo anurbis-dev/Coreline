@@ -44,3 +44,10 @@ test("seeded rng repeats and stays in range", async () => {
     assert.ok(x >= 3 && x <= 9);
   }
 });
+
+test("contains pattern escapes LIKE wildcards", async () => {
+  const { containsPattern } = await import("./like.ts");
+  assert.equal(containsPattern("hero_fx"), "%hero\\_fx%");
+  assert.equal(containsPattern("50%"), "%50\\%%");
+  assert.equal(containsPattern("a\\b"), "%a\\\\b%");
+});
