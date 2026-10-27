@@ -6,6 +6,8 @@ import { migrate } from "./migrate.ts";
 import { createPool } from "./pool.ts";
 
 export const TEST_DATABASE_URL = process.env.DATABASE_URL;
+// Dropping a test database ends its connections; that is expected, not worth a log line.
+process.env.CUETRACK_QUIET_POOL_ERRORS = "1";
 if (!TEST_DATABASE_URL && process.env.CI) throw new Error("DATABASE_URL is required in CI");
 export const skipWithoutDb = TEST_DATABASE_URL ? false : "DATABASE_URL not set";
 

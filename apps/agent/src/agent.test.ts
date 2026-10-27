@@ -1,0 +1,153 @@
+// Spike acceptance (ADR-0011): sync from a real server, serve from cache under 200 ms, follow changes, catch up after a restart.
+
+import { after, before, describe, test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { AddressInfo } from "node:net";
+import { request, type Server } from "node:http";
+import type { FastifyInstance } from "fastify";
+import { buildApp } from "../../server/src/app.ts";
+import { MetaService, type LoadedSchema } from "../../server/src/meta/meta.ts";
+import { AuthService } from "../../server/src/auth/auth.ts";
+import { PermissionService } from "../../server/src/auth/permissions.ts";
+import { SchemaCache } from "../../server/src/api/schema-cache.ts";
+import { RealtimeHub } from "../../server/src/realtime/hub.ts";
+import { applyBatch, type WriteOp } from "../../server/src/data/write.ts";
+import { createTestDb, skipWithoutDb, type TestDb } from "../../server/src/db/testing.ts";
+import { AgentCache } from "./cache.ts";
+import { Sync } from "./sync.ts";
+import { startLocalApi, TOKEN_HEADER } from "./local-api.ts";
+
+describe("agent spike", { skip: skipWithoutDb }, () => {
+  let db: TestDb;
+  let app: FastifyInstance;
+  let hub: RealtimeHub;
+  let schema: LoadedSchema;
+  let server = "";
+  let apiKey = "";
+  let dir = "";
+  let personId = 0;
+  const P = { type: "project", id: 1 };
+  const LOCAL_TOKEN = "local-test-token";
+  const views = () => [{ name: "my_tasks", type: "task", filter: { field: "assignees", op: "contains", value: { me: true } }, sort: [{ field: "name" as const }] }];
+  const write = (ops: WriteOp[]) => applyBatch(db.pool, schema, null, ops);
+
+  /** Resolves when the sync reports a journal position at or after `seq`. */
+  const reached = (seq: number, waiters: Array<(s: number) => void>) =>
+    new Promise<void>((resolve) => waiters.push((s) => s >= seq && resolve()));
+
+  before(async () => {
+    db = await createTestDb();
+    const meta = new MetaService(db.pool);
+    await meta.ensureBuiltins();
+    await meta.createEntityType(null, { key: "person", label: "Person", projectScoped: false });
+    await meta.createEntityType(null, { key: "task", label: "Task" });
+    await meta.createField(null, "task", { key: "name", label: "Name", type: "text" });
+    await meta.createField(null, "task", { key: "assignees", label: "Assignees", type: "multi_entity", filterable: true, settings: { targets: ["person"] } });
+    schema = await meta.load();
+    const w = await write([{ op: "create", type: "project", fields: { name: "P" } }, { op: "create", type: "person", fields: {} }]);
+    personId = w.records[1]!.id;
+    const ops: WriteOp[] = Array.from({ length: 300 }, (_, i) => ({
+      op: "create",
+      type: "task",
+      fields: { project: P, name: `task ${String(i).padStart(3, "0")}`, assignees: i % 3 === 0 ? [{ type: "person", id: personId }] : [] },
+    }));
+    await write(ops);
+
+    const auth = new AuthService(db.pool);
+    const perms = new PermissionService(db.pool);
+    const user = await auth.createUser({ login: "artist", name: "Artist", person: { type: "person", id: personId } });
+    await perms.saveRole("artist", "Artist", [{ entityType: "task", ops: ["view"] }]);
+    await perms.assignRole("artist", { userId: user.id });
+    apiKey = (await auth.createApiKey(user.id, "agent")).token;
+
+    app = buildApp({ checkDatabase: async () => {}, version: "test", api: { pool: db.pool, meta, auth, perms, secureCookies: false } });
+    await app.listen({ host: "127.0.0.1", port: 0 });
+    server = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`;
+    hub = new RealtimeHub({ pool: db.pool, databaseUrl: db.url, schemas: new SchemaCache(db.pool, meta), auth, perms });
+    await hub.start(app.server);
+    dir = await mkdtemp(join(tmpdir(), "agent-"));
+  });
+  after(async () => {
+    await hub.stop();
+    await app.close();
+    await db.drop();
+  });
+
+  test("syncs a view, serves records from the cache fast, follows changes, and catches up after a restart", async () => {
+    const waiters: Array<(s: number) => void> = [];
+    const onUpdate = (s: number) => waiters.forEach((w) => w(s));
+    let cache = new AgentCache(join(dir, "cache.sqlite"));
+    let sync = new Sync({ server, token: apiKey, views: views(), cache, onUpdate });
+    const head = () => db.pool.query("SELECT seq FROM journal_counter").then((r) => Number(r.rows[0].seq));
+    let target = await head();
+    let ready = reached(target, waiters);
+    sync.start();
+    await ready;
+    assert.equal(cache.getView("my_tasks")!.ids.length, 100);
+
+    // Local API: the record comes from SQLite, not the server.
+    const local: Server = await startLocalApi({ cache, sync, port: 0, token: LOCAL_TOKEN });
+    const base = `http://127.0.0.1:${(local.address() as AddressInfo).port}`;
+    const id = cache.getView("my_tasks")!.ids[0]!;
+    const samples: number[] = [];
+    for (let i = 0; i < 50; i++) {
+      const t0 = performance.now();
+      const res = await fetch(`${base}/records/task/${id}`, { headers: { [TOKEN_HEADER]: LOCAL_TOKEN } });
+      const body = await res.json();
+      assert.equal(res.status, 200, JSON.stringify(body));
+      samples.push(performance.now() - t0);
+    }
+    samples.sort((a, b) => a - b);
+    const p95 = samples[Math.ceil(samples.length * 0.95) - 1]!;
+    console.log(`open a task from the local cache: p95 ${p95.toFixed(2)} ms (budget 200 ms)`);
+    assert.ok(p95 < 200, `open a task from the local cache: p95 ${p95.toFixed(1)} ms (budget 200 ms)`);
+    const view = (await (await fetch(`${base}/views/my_tasks`, { headers: { [TOKEN_HEADER]: LOCAL_TOKEN } })).json()) as { records: unknown[] };
+    assert.equal(view.records.length, 100);
+
+    // Local API protection.
+    assert.equal((await fetch(`${base}/status`)).status, 401);
+    assert.equal((await fetch(`${base}/status`, { headers: { [TOKEN_HEADER]: LOCAL_TOKEN, origin: "https://evil.example" } })).status, 403);
+    // fetch() cannot set Host; a raw request can, like a DNS-rebinding page would.
+    const rebinding = await new Promise<number>((resolve, reject) => {
+      const r = request(`${base}/status`, { headers: { [TOKEN_HEADER]: LOCAL_TOKEN, host: "evil.example" } }, (res) => {
+        res.resume();
+        resolve(res.statusCode ?? 0);
+      });
+      r.on("error", reject);
+      r.end();
+    });
+    assert.equal(rebinding, 403);
+
+    // A change on the server reaches the cache without any action.
+    const rec = await db.pool.query("SELECT version FROM e_task WHERE id = $1", [id]);
+    const changed = await write([{ op: "update", type: "task", id, version: rec.rows[0].version, fields: { name: "renamed in browser" } }]);
+    ready = reached(changed.seq!.last, waiters);
+    await ready;
+    assert.equal(cache.getRecord("task", id)!.fields.name, "renamed in browser");
+
+    // Stop the agent, change things, start again: only the changes come over.
+    await sync.stop();
+    local.close();
+    cache.close();
+    const unassign = await db.pool.query("SELECT id, version FROM e_task WHERE id = $1", [id]);
+    await write([{ op: "update", type: "task", id, version: unassign.rows[0].version, fields: { assignees: [] } }]);
+    const created = await write([{ op: "create", type: "task", fields: { project: P, name: "new while offline", assignees: [{ type: "person", id: personId }] } }]);
+    target = await head();
+
+    cache = new AgentCache(join(dir, "cache.sqlite"));
+    sync = new Sync({ server, token: apiKey, views: views(), cache, onUpdate });
+    ready = reached(target, waiters);
+    sync.start();
+    await ready;
+    const ids = cache.getView("my_tasks")!.ids;
+    assert.equal(ids.includes(id), false, "unassigned task left the view");
+    assert.equal(ids.includes(created.records[0]!.id), true, "new task joined the view");
+    assert.equal(cache.getRecord("task", created.records[0]!.id)!.fields.name, "new while offline");
+    assert.equal(ids.length, 100);
+    await sync.stop();
+    cache.close();
+  });
+});
