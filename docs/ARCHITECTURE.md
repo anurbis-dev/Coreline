@@ -33,7 +33,7 @@ A production tracking system that is faster than ShotGrid (especially inside int
 
 Metadata tables: `entity_types` (stable key plus display name), `fields` (data type, settings, flags `filterable`, `required`, `unique`), `status_lists`, `roles`, `rules`, `views`, `layouts`.
 
-**ADR-001 (proposed):** one table per entity type with system columns (`id`, `project_id`, `version`, `created_at`, `updated_at`, `deleted_at`) and a JSONB column for all other fields. Fields flagged `filterable` automatically get an expression index. Rejected: a DDL column per field (fast, but heavy migrations) and EAV (flexible, but slow). To be confirmed by a benchmark on a 10M-record dataset before Stage M1.
+**ADR-0001 (accepted after the Stage 0 benchmark):** one table per entity type with system columns (`id`, `project_id`, `version`, `created_at`, `updated_at`, `deleted_at`) and a JSONB column. Fields flagged `filterable` live in real typed columns with indexes (needed for fast grouping and totals); all other fields live in JSONB. Changing the flag on an existing field is a non-blocking background migration. The query compiler reads each field's location from metadata.
 
 Field types in the MVP: `text`, `longtext`, `number`, `percent`, `checkbox`, `date`, `datetime`, `duration`, `enum`, `status`, `url`, `tags`, `entity`, `multi_entity`, `file`.
 
