@@ -47,6 +47,22 @@ check "api refuses anonymous requests" "$(curl -s -o /dev/null -w '%{http_code}'
 JAR="$OUT/cookies"
 check "admin from A signs in on B" "$(curl -s -o /dev/null -w '%{http_code}' -c "$JAR" -H 'content-type: application/json' -d "{\"login\":\"admin\",\"password\":\"$ADMIN_PASSWORD\"}" http://127.0.0.1:3102/api/auth/login)" "200"
 check "api answers with the session cookie" "$(curl -fsS -b "$JAR" http://127.0.0.1:3102/api/schema | grep -o '"key":"project"' | head -1)" '"key":"project"'
+# Media: upload a generated video on B, the worker container processes it into web, poster, and scrub renditions.
+c $B exec -T worker ffmpeg -v error -y -f lavfi -i testsrc2=size=320x240:rate=25:duration=2 -c:v libx264 -pix_fmt yuv420p /tmp/clip.mp4
+c $B exec -T worker cat /tmp/clip.mp4 > "$OUT/clip.mp4"
+SIZE="$(wc -c < "$OUT/clip.mp4" | tr -d ' ')"
+UPLOAD_ID="$(curl -fsS -b "$JAR" -H 'content-type: application/json' -d "{\"name\":\"clip.mp4\",\"size\":$SIZE,\"mime\":\"video/mp4\"}" http://127.0.0.1:3102/api/uploads | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')"
+curl -fsS -b "$JAR" -X PUT -H 'content-type: application/octet-stream' -H "content-range: bytes 0-$((SIZE - 1))/$SIZE" --data-binary @"$OUT/clip.mp4" "http://127.0.0.1:3102/api/uploads/$UPLOAD_ID" >/dev/null
+FILE_ID="$(curl -fsS -b "$JAR" -X POST -H 'content-type: application/json' -d '{}' "http://127.0.0.1:3102/api/uploads/$UPLOAD_ID/complete" | sed -n 's/^{"id":\([0-9]*\).*/\1/p')"
+STATUS=processing
+for _ in $(seq 1 60); do
+  STATUS="$(curl -fsS -b "$JAR" "http://127.0.0.1:3102/api/files/$FILE_ID" | sed -n 's/.*"status":"\([a-z]*\)".*/\1/p')"
+  [ "$STATUS" = processing ] || break
+  sleep 2
+done
+check "media worker processed the upload" "$STATUS" "ready"
+check "renditions exist" "$(curl -fsS -b "$JAR" "http://127.0.0.1:3102/api/files/$FILE_ID" | grep -o '"poster":"[^"]*"' | grep -c . )" "1"
+
 check "secrets differ between servers" "$(cmp -s "$ROOT/deploy/.env.$A" "$ROOT/deploy/.env.$B" && echo same || echo differ)" "differ"
 check "backups before restore and before update" "$(ls "$ROOT/deploy/backups" | grep -c . || true)" "2"
 check "migrations applied" "$(c $B exec -T postgres psql -U cuetrack -d cuetrack -tAc 'SELECT count(*) > 0 FROM schema_migrations')" "t"

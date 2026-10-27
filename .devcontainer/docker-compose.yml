@@ -8,6 +8,8 @@ services:
     environment:
       DATABASE_URL: postgres://cuetrack:cuetrack_dev@db:5432/cuetrack
       PORT: "3000"
+      SESSION_SECRET: codespace-development-secret-only
+      FILES_ROOT: /workspaces/cuetrack/deploy/data/files
     depends_on:
       db:
         condition: service_healthy

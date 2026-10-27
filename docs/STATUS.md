@@ -9,7 +9,9 @@ M1 (schema and data core): done and merged.
 M2 (users and permissions): done and merged (#11).
 M3 (event journal and realtime): done and merged (#12).
 Agent spike: done and merged (#13).
-CLI (added to the roadmap by the owner): built on `stage/cli`, pull request open.
+CLI: done and merged (#15).
+Media pipeline (requested by the owner ahead of the roadmap): built on `stage/media`, pull request open.
+Frontend (M4/M5): to start in a fresh session, per the owner.
 
 ## Done
 
@@ -27,6 +29,8 @@ CLI (added to the roadmap by the owner): built on `stage/cli`, pull request open
 - CLI (ADR-0012), `apps/cli`: `cuetrack` manages sign-in, API keys, schema (types, fields, status lists, filterable jobs, export, import), users, groups, roles, records (query with paging, get, history, count, group, create, update, delete, restore, batch), and live changes (`watch`, JSON lines). JSON output, stable exit codes, credentials from `cuetrack login` or `CUETRACK_SERVER` / `CUETRACK_TOKEN`. New server capabilities get a CLI command in the same pull request (AGENTS.md).
 
 - Database connections cut by PostgreSQL (restart, failover) no longer crash the server: pools handle the error and reconnect. This was also the rare test failure seen earlier.
+
+- Files and media (ADR-0013): disk storage adapter, resumable chunked uploads with SHA-256, file fields, signed expiring media URLs with byte ranges (issued only through permission checks), and `apps/worker`: a pg-boss media worker with ffmpeg that makes a fast-start web MP4, a poster, and a 60-frame scrub sprite for videos, and WebP web and thumbnail versions for images (EXR, DPX, TIFF, PNG). Separate `worker` Compose service with ffmpeg in its image. CLI: `cuetrack upload`, `cuetrack files show`.
 
 ## Next steps
 

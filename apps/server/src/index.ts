@@ -7,6 +7,9 @@ import { AuthService } from "./auth/auth.ts";
 import { PermissionService } from "./auth/permissions.ts";
 import { RealtimeHub } from "./realtime/hub.ts";
 import { SchemaCache } from "./api/schema-cache.ts";
+import { DiskStorage, StorageRegistry } from "./files/storage.ts";
+import { FileService } from "./files/files.ts";
+import { PgBossMediaQueue } from "./files/queue.ts";
 
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl) throw new Error("DATABASE_URL is not set");
@@ -31,6 +34,12 @@ new FieldJobs(pool).runPending().catch((e: unknown) => console.error("field job 
 const secureCookies = process.env.COOKIE_SECURE === "true";
 const auth = new AuthService(pool);
 const perms = new PermissionService(pool);
+// Files (ADR-0013): server disk storage; processing happens in apps/worker through the job queue.
+const sessionSecret = process.env.SESSION_SECRET ?? "";
+const mediaQueue = new PgBossMediaQueue(databaseUrl);
+await mediaQueue.start();
+const files = new FileService(pool, new StorageRegistry([new DiskStorage(process.env.FILES_ROOT ?? "/data/files")]), sessionSecret, mediaQueue);
+setInterval(() => void files.purgeExpiredUploads().catch(() => {}), 3600_000).unref();
 const hub = new RealtimeHub({ pool, databaseUrl, schemas: new SchemaCache(pool, meta), auth, perms });
 
 const app = buildApp({
@@ -38,12 +47,13 @@ const app = buildApp({
     await pool.query("SELECT 1");
   },
   version: process.env.CUETRACK_VERSION ?? "dev",
-  api: { pool, meta, auth, perms, secureCookies },
+  api: { pool, meta, auth, perms, secureCookies, files },
 });
 
 const shutdown = async () => {
   await hub.stop();
   await app.close();
+  await mediaQueue.stop();
   await pool.end();
   process.exit(0);
 };

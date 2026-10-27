@@ -14,6 +14,8 @@ import { recordHistory } from "../data/history.ts";
 import { AuthError, type Authenticated, type AuthService } from "../auth/auth.ts";
 import { PermissionError, type Access, type PermissionService } from "../auth/permissions.ts";
 import { registerAuthRoutes, SESSION_COOKIE, readCookie } from "./auth-routes.ts";
+import { registerFileRoutes } from "./file-routes.ts";
+import { FileError, type FileService } from "../files/files.ts";
 
 export interface ApiDeps {
   pool: pg.Pool;
@@ -22,6 +24,8 @@ export interface ApiDeps {
   perms: PermissionService;
   /** Mark the session cookie Secure (HTTPS deployments). */
   secureCookies: boolean;
+  /** Uploads and media (ADR-0013); without it file routes answer 503. */
+  files?: FileService;
 }
 
 declare module "fastify" {
@@ -69,6 +73,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
       api.setErrorHandler((err, _req, reply) => sendError(reply, err));
 
       registerAuthRoutes(api, deps, { signedIn, requireAdmin });
+      registerFileRoutes(api, { files: deps.files, signedIn, accessOf, schema: () => schemas.get(), pool: deps.pool });
 
       api.get("/schema", async (req) => describeSchema((await accessOf(req)).schema));
 
@@ -336,6 +341,10 @@ function sendError(reply: FastifyReply, err: unknown): FastifyReply {
   if (err instanceof UnauthorizedError) return reply.code(401).send({ error: { code: "unauthorized", message: err.message } });
   if (err instanceof PermissionError) return reply.code(403).send({ error: { code: "forbidden", message: err.message } });
   if (err instanceof AuthError) return reply.code(400).send({ error: { code: "invalid", message: err.message } });
+  if (err instanceof FileError) {
+    const code = { 400: "invalid", 403: "forbidden", 404: "not_found", 409: "conflict", 415: "invalid", 503: "unavailable" }[err.status] ?? "invalid";
+    return reply.code(err.status).send({ error: { code, message: err.message, ...(err.details ? { details: err.details } : {}) } });
+  }
   if (err instanceof ConflictError) return reply.code(409).send({ error: { code: "conflict", message: err.message, index: err.index, current: err.current } });
   if (err instanceof WriteError) return reply.code(400).send({ error: { code: "invalid", message: err.message, index: err.index, field: err.field ?? null } });
   if (err instanceof QueryError || err instanceof MetaError) return reply.code(400).send({ error: { code: "invalid", message: err.message } });

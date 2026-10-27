@@ -14,7 +14,10 @@ import { PermissionService } from "../../server/src/auth/permissions.ts";
 import { SchemaCache } from "../../server/src/api/schema-cache.ts";
 import { RealtimeHub } from "../../server/src/realtime/hub.ts";
 import { createTestDb, skipWithoutDb, type TestDb } from "../../server/src/db/testing.ts";
-import { EXIT, run, USAGE } from "./cli.ts";
+import { EXIT, run, UPLOAD_CHUNK, USAGE } from "./cli.ts";
+import { DiskStorage, StorageRegistry } from "../../server/src/files/storage.ts";
+import { FileService } from "../../server/src/files/files.ts";
+import { createHash, randomBytes } from "node:crypto";
 
 describe("cuetrack CLI end to end", { skip: skipWithoutDb }, () => {
   let db: TestDb;
@@ -54,7 +57,8 @@ describe("cuetrack CLI end to end", { skip: skipWithoutDb }, () => {
     const auth = new AuthService(db.pool);
     const perms = new PermissionService(db.pool);
     await auth.createUser({ login: "admin", name: "Admin", password: "admin-password", isAdmin: true });
-    app = buildApp({ checkDatabase: async () => {}, version: "test", api: { pool: db.pool, meta, auth, perms, secureCookies: false } });
+    const files = new FileService(db.pool, new StorageRegistry([new DiskStorage(await mkdtemp(join(tmpdir(), "cli-files-")))]), "cli-test-secret-long", null);
+    app = buildApp({ checkDatabase: async () => {}, version: "test", api: { pool: db.pool, meta, auth, perms, secureCookies: false, files } });
     await app.listen({ host: "127.0.0.1", port: 0 });
     server = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`;
     hub = new RealtimeHub({ pool: db.pool, databaseUrl: db.url, schemas: new SchemaCache(db.pool, meta), auth, perms });
@@ -143,6 +147,20 @@ describe("cuetrack CLI end to end", { skip: skipWithoutDb }, () => {
     const exported = await ok("admin", ["schema", "export"]);
     assert.equal(exported.format, "cuetrack-schema");
     assert.deepEqual((await ok("admin", ["schema", "import", "-", "--dry-run"], { stdin: JSON.stringify(exported) })).plan.conflicts, []);
+  });
+
+  test("upload sends a file in chunks and attaches it to a record", async () => {
+    await ok("admin", ["schema", "add-field", "task", "movie", "--label", "Movie", "--type", "file"]);
+    const bytes = randomBytes(UPLOAD_CHUNK * 2 + 12345);
+    const path = join(dir, "plate.mov");
+    await writeFile(path, bytes);
+    const target = (await ok("admin", ["query", "task", "--limit", "1"])).records[0];
+    const file = await ok("admin", ["upload", path, "--attach", `task:${target.id}:movie`, "--version", String(target.version)]);
+    assert.equal(file.size, bytes.length);
+    assert.equal(file.sha256, createHash("sha256").update(bytes).digest("hex"));
+    assert.equal(file.mime, "video/quicktime");
+    assert.equal((await ok("admin", ["files", "show", String(file.id)])).name, "plate.mov");
+    assert.equal((await ok("admin", ["get", "task", String(target.id)])).fields.movie.id, file.id);
   });
 
   test("watch streams live changes as JSON lines", async () => {

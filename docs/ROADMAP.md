@@ -86,7 +86,7 @@ A `cuetrack` command-line tool that manages the whole system through the HTTP AP
 
 ## After MVP
 
-1. **Media and review:** upload with resume, transcoding worker, proxies and thumbnails, Version with media, the existing web player adapted, annotations, frame-linked notes, playlists, version compare.
+1. **Media and review:** upload with resume, transcoding worker, proxies and thumbnails (built early at the owner's request: ADR-0013), Version with media, the existing web player adapted, annotations, frame-linked notes, playlists, version compare, image sequences.
 2. **Software integrations:** link database to project files (path templates), publishing, module updates, more DCC plugins, scripting SDK with batching and cache.
 3. **Central updates:** server releases as images with migrations and rollback, stable and beta channels, signed agent and module updates, version compatibility checks.
 4. **Extensions:** computed fields, webhooks with guaranteed delivery, reports, notifications, SSO and 2FA, more UI languages, scheduled backups.
