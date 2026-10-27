@@ -20,6 +20,8 @@ M3 (event journal and realtime): built on `stage/m3-realtime`, pull request open
   - `install.sh` creates the first administrator and prints the password once; `API_TOKEN` is gone.
 - M3 (ADR-0010), `apps/server/src/realtime/hub.ts`: WebSocket views at `/api/ws` (protocol in `docs/API.md`). A view starts with its ordered ids from one snapshot together with the journal position; journal events become upserts and removes decided in memory with the shared evaluator (or in SQL for filters through links, which also follow changes of the linked records), filtered by the reader's permissions and stripped to visible fields; catch-up with `since`, `reload` after more than 10,000 events or permission and schema changes. Load test: 500 subscribers, a change reaches all affected ones in 20 ms p95 (`docs/benchmarks/2026-10-27-m3.md`).
 
+- CLI (ADR-0012), `apps/cli`: `cuetrack` manages sign-in, API keys, schema (types, fields, status lists, filterable jobs, export, import), users, groups, roles, records (query with paging, get, history, count, group, create, update, delete, restore, batch), and live changes (`watch`, JSON lines). JSON output, stable exit codes, credentials from `cuetrack login` or `CUETRACK_SERVER` / `CUETRACK_TOKEN`. New server capabilities get a CLI command in the same pull request (AGENTS.md).
+
 ## Next steps
 
 1. Agent spike (roadmap): a minimal desktop agent that syncs by `seq`, keeps a local cache, and serves a record over localhost.

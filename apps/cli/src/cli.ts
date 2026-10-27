@@ -1,0 +1,532 @@
+// `cuetrack` command-line interface (ADR-0012). A client of the HTTP API only: JSON out, stable exit codes.
+
+import { parseArgs } from "node:util";
+import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
+import { dirname } from "node:path";
+import { WebSocket } from "ws";
+
+export const EXIT = { ok: 0, usage: 1, auth: 2, notFound: 3, conflict: 4, invalid: 5, server: 6 } as const;
+
+export interface Io {
+  out(text: string): void;
+  err(text: string): void;
+  readStdin(): Promise<string>;
+  env: Record<string, string | undefined>;
+  configPath: string;
+  /** Resolves when the user interrupts a stream (Ctrl+C); tests resolve it themselves. */
+  interrupted?: Promise<void>;
+}
+
+interface Config {
+  server?: string;
+  token?: string;
+}
+
+class CliError extends Error {
+  readonly code: number;
+  readonly details: unknown;
+  constructor(code: number, message: string, details?: unknown) {
+    super(message);
+    this.code = code;
+    this.details = details;
+  }
+}
+
+export const USAGE = `cuetrack <command> [options]   (all output is JSON; add --pretty for indentation)
+
+Session      login --server URL --login NAME [--password-stdin] | logout | whoami
+API keys     keys list | keys create NAME [--expires ISO] | keys revoke ID
+Schema       schema show | schema export [--out FILE] | schema import FILE [--dry-run]
+             schema add-status-list KEY --label L --statuses wtg:Waiting,ip:In progress
+             schema add-type KEY --label L [--plural P] [--global]
+             schema add-field TYPE KEY --label L --type T [--required] [--filterable] [--settings JSON]
+             schema filterable TYPE FIELD on|off [--wait]
+Records      query TYPE [--filter JSON] [--sort f,-g] [--limit N] [--all] [--deleted]
+             get TYPE ID | history TYPE ID [--limit N] | count TYPE [--filter JSON] | group TYPE FIELD [--filter JSON]
+             create TYPE --set k=v... | update TYPE ID --version N --set k=v... | delete TYPE ID --version N
+             restore TYPE ID --version N | batch FILE|-
+Live         watch TYPE [--filter JSON] [--sort f,-g]       (JSON lines until Ctrl+C)
+Admin        users list | users add LOGIN --name N [--email E] [--password-stdin] [--admin] [--person type:id]
+             users update ID [--name N] [--active true|false] [--admin true|false] [--password-stdin] [--person type:id|none]
+             groups add KEY --name N | groups member KEY USER_ID [--remove]
+             roles list | roles set KEY --name N --rules JSON|@FILE
+             roles assign KEY (--user ID | --group KEY) [--project ID] [--remove]
+
+JSON values may be given inline, as @FILE, or as - for stdin. --set takes JSON values; text that is not JSON is taken as text.
+Credentials: ~/.cuetrack/cli.json after login, or CUETRACK_SERVER and CUETRACK_TOKEN (an API key).
+Exit codes: 0 ok, 1 usage, 2 not signed in or not allowed, 3 not found, 4 version conflict, 5 invalid input, 6 server or network.`;
+
+export async function run(argv: string[], io: Io): Promise<number> {
+  const pretty = argv.includes("--pretty");
+  const args = argv.filter((a) => a !== "--pretty");
+  const print = (value: unknown) => io.out(JSON.stringify(value, null, pretty ? 2 : undefined));
+  try {
+    const result = await dispatch(args, io, print);
+    if (result !== undefined) print(result);
+    return EXIT.ok;
+  } catch (e) {
+    if (e instanceof CliError) {
+      io.err(JSON.stringify({ error: { message: e.message, ...(e.details ? { details: e.details } : {}) } }));
+      return e.code;
+    }
+    io.err(JSON.stringify({ error: { message: (e as Error).message } }));
+    return EXIT.server;
+  }
+}
+
+async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Promise<unknown> {
+  const [command, ...rest] = args;
+  switch (command) {
+    case undefined:
+    case "help":
+    case "--help":
+      io.out(USAGE);
+      return undefined;
+    case "login":
+      return login(rest, io);
+    case "logout": {
+      const api = await client(io);
+      await api.call("POST", "/api/auth/logout");
+      await saveConfig(io, {});
+      return { ok: true };
+    }
+    case "whoami":
+      return (await client(io)).call("GET", "/api/auth/me");
+    case "keys":
+      return keys(rest, io);
+    case "schema":
+      return schema(rest, io);
+    case "query":
+      return query(rest, io);
+    case "get": {
+      const [type, id] = positional(rest, 2, "get TYPE ID");
+      return (await client(io)).call("GET", `/api/records/${enc(type)}/${int(id, "ID")}`);
+    }
+    case "history": {
+      const { values, positionals } = parse(rest, { limit: { type: "string" } });
+      const [type, id] = need(positionals, 2, "history TYPE ID");
+      const q = values.limit ? `?limit=${int(values.limit, "--limit")}` : "";
+      return (await client(io)).call("GET", `/api/records/${enc(type)}/${int(id, "ID")}/history${q}`);
+    }
+    case "count": {
+      const { values, positionals } = parse(rest, { filter: { type: "string" } });
+      const [type] = need(positionals, 1, "count TYPE");
+      return (await client(io)).call("POST", "/api/count", { type, ...(values.filter ? { filter: await json(values.filter, io) } : {}) });
+    }
+    case "group": {
+      const { values, positionals } = parse(rest, { filter: { type: "string" } });
+      const [type, field] = need(positionals, 2, "group TYPE FIELD");
+      return (await client(io)).call("POST", "/api/group-counts", { type, field, ...(values.filter ? { filter: await json(values.filter, io) } : {}) });
+    }
+    case "create":
+    case "update":
+    case "delete":
+    case "restore":
+      return writeOne(command, rest, io);
+    case "batch": {
+      const [source] = positional(rest, 1, "batch FILE|-");
+      const doc = await json(source === "-" ? "-" : `@${source}`, io);
+      const ops = Array.isArray(doc) ? doc : (doc as { ops?: unknown }).ops;
+      return (await client(io)).call("POST", "/api/batch", { ops });
+    }
+    case "watch":
+      return watch(rest, io, print);
+    case "users":
+      return users(rest, io);
+    case "groups":
+      return groups(rest, io);
+    case "roles":
+      return roles(rest, io);
+    default:
+      throw new CliError(EXIT.usage, `unknown command "${command}"; run "cuetrack help"`);
+  }
+}
+
+// --- Commands -------------------------------------------------------------------------------------
+
+async function login(rest: string[], io: Io): Promise<unknown> {
+  const { values } = parse(rest, { server: { type: "string" }, login: { type: "string" }, "password-stdin": { type: "boolean" } });
+  const config = await loadConfig(io);
+  const server = (values.server ?? io.env.CUETRACK_SERVER ?? config.server)?.replace(/\/$/, "");
+  if (!server || !values.login) throw new CliError(EXIT.usage, "login needs --server URL and --login NAME");
+  const password = values["password-stdin"] ? (await io.readStdin()).replace(/\r?\n$/, "") : io.env.CUETRACK_PASSWORD;
+  if (!password) throw new CliError(EXIT.usage, "give the password on stdin with --password-stdin (or CUETRACK_PASSWORD)");
+  const api = new Api(server, null);
+  const res = (await api.call("POST", "/api/auth/login", { login: values.login, password, returnToken: true })) as { token: string; user: unknown; expiresAt: string };
+  await saveConfig(io, { server, token: res.token });
+  return { user: res.user, expiresAt: res.expiresAt, server };
+}
+
+async function keys(rest: string[], io: Io): Promise<unknown> {
+  const [sub, ...more] = rest;
+  const api = await client(io);
+  if (sub === "list") return api.call("GET", "/api/auth/api-keys");
+  if (sub === "create") {
+    const { values, positionals } = parse(more, { expires: { type: "string" } });
+    const [name] = need(positionals, 1, "keys create NAME");
+    return api.call("POST", "/api/auth/api-keys", { name, ...(values.expires ? { expiresAt: values.expires } : {}) });
+  }
+  if (sub === "revoke") {
+    const [id] = positional(more, 1, "keys revoke ID");
+    return api.call("DELETE", `/api/auth/api-keys/${int(id, "ID")}`);
+  }
+  throw new CliError(EXIT.usage, "keys list | create NAME | revoke ID");
+}
+
+async function schema(rest: string[], io: Io): Promise<unknown> {
+  const [sub, ...more] = rest;
+  const api = await client(io);
+  switch (sub) {
+    case "show":
+      return api.call("GET", "/api/schema");
+    case "export": {
+      const { values } = parse(more, { out: { type: "string" } });
+      const doc = await api.call("GET", "/api/schema/export");
+      if (!values.out) return doc;
+      await writeFile(values.out, JSON.stringify(doc, null, 2));
+      return { written: values.out };
+    }
+    case "import": {
+      const { values, positionals } = parse(more, { "dry-run": { type: "boolean" } });
+      const [file] = need(positionals, 1, "schema import FILE");
+      const document = await json(file === "-" ? "-" : `@${file}`, io);
+      return api.call("POST", "/api/schema/import", { document, dryRun: values["dry-run"] ?? false });
+    }
+    case "add-status-list": {
+      const { values, positionals } = parse(more, { label: { type: "string" }, statuses: { type: "string" } });
+      const [key] = need(positionals, 1, "schema add-status-list KEY --label L --statuses k:Label,...");
+      if (!values.label || !values.statuses) throw new CliError(EXIT.usage, "--label and --statuses are required");
+      const statuses = values.statuses.split(",").map((pair) => {
+        const [k, ...label] = pair.split(":");
+        return { key: k!.trim(), label: (label.join(":") || k!).trim() };
+      });
+      return api.call("POST", "/api/schema/status-lists", { key, label: values.label, statuses });
+    }
+    case "add-type": {
+      const { values, positionals } = parse(more, { label: { type: "string" }, plural: { type: "string" }, global: { type: "boolean" } });
+      const [key] = need(positionals, 1, "schema add-type KEY --label L");
+      if (!values.label) throw new CliError(EXIT.usage, "--label is required");
+      return api.call("POST", "/api/schema/entity-types", {
+        key,
+        label: values.label,
+        ...(values.plural ? { labelPlural: values.plural } : {}),
+        ...(values.global ? { projectScoped: false } : {}),
+      });
+    }
+    case "add-field": {
+      const { values, positionals } = parse(more, {
+        label: { type: "string" },
+        type: { type: "string" },
+        required: { type: "boolean" },
+        filterable: { type: "boolean" },
+        settings: { type: "string" },
+      });
+      const [type, key] = need(positionals, 2, "schema add-field TYPE KEY --label L --type T");
+      if (!values.label || !values.type) throw new CliError(EXIT.usage, "--label and --type are required");
+      return api.call("POST", `/api/schema/entity-types/${enc(type)}/fields`, {
+        key,
+        label: values.label,
+        type: values.type,
+        required: values.required ?? false,
+        filterable: values.filterable ?? false,
+        ...(values.settings ? { settings: await json(values.settings, io) } : {}),
+      });
+    }
+    case "filterable": {
+      const { values, positionals } = parse(more, { wait: { type: "boolean" } });
+      const [type, field, state] = need(positionals, 3, "schema filterable TYPE FIELD on|off");
+      if (state !== "on" && state !== "off") throw new CliError(EXIT.usage, "the last argument must be on or off");
+      let job = (await api.call("POST", `/api/schema/entity-types/${enc(type)}/fields/${enc(field)}/filterable`, { filterable: state === "on" })) as {
+        id: number;
+        state: string;
+      };
+      while (values.wait && job.state !== "done" && job.state !== "failed") {
+        await new Promise((r) => setTimeout(r, 500));
+        job = (await api.call("GET", `/api/schema/jobs/${job.id}`)) as typeof job;
+      }
+      if (job.state === "failed") throw new CliError(EXIT.server, "the field job failed", job);
+      return job;
+    }
+    default:
+      throw new CliError(EXIT.usage, "schema show | export | import | add-status-list | add-type | add-field | filterable");
+  }
+}
+
+async function query(rest: string[], io: Io): Promise<unknown> {
+  const { values, positionals } = parse(rest, {
+    filter: { type: "string" },
+    sort: { type: "string" },
+    limit: { type: "string" },
+    all: { type: "boolean" },
+    deleted: { type: "boolean" },
+  });
+  const [type] = need(positionals, 1, "query TYPE");
+  const api = await client(io);
+  const body: Record<string, unknown> = {
+    type,
+    ...(values.filter ? { filter: await json(values.filter, io) } : {}),
+    ...(values.sort ? { sort: sortOf(values.sort) } : {}),
+    ...(values.deleted ? { includeDeleted: true } : {}),
+    limit: values.limit ? int(values.limit, "--limit") : values.all ? 1000 : 100,
+  };
+  if (!values.all) return api.call("POST", "/api/query", body);
+  const records: unknown[] = [];
+  let cursor: string | null = null;
+  do {
+    const page = (await api.call("POST", "/api/query", { ...body, cursor })) as { records: unknown[]; nextCursor: string | null };
+    records.push(...page.records);
+    cursor = page.nextCursor;
+  } while (cursor);
+  return { records, nextCursor: null };
+}
+
+async function writeOne(op: "create" | "update" | "delete" | "restore", rest: string[], io: Io): Promise<unknown> {
+  const { values, positionals } = parse(rest, { set: { type: "string", multiple: true }, version: { type: "string" } });
+  const fields: Record<string, unknown> = {};
+  for (const pair of values.set ?? []) {
+    const i = pair.indexOf("=");
+    if (i <= 0) throw new CliError(EXIT.usage, `--set expects key=value, got "${pair}"`);
+    fields[pair.slice(0, i)] = jsonOrText(pair.slice(i + 1));
+  }
+  const api = await client(io);
+  if (op === "create") {
+    const [type] = need(positionals, 1, "create TYPE --set k=v...");
+    return api.call("POST", "/api/batch", { ops: [{ op, type, fields }] });
+  }
+  const [type, id] = need(positionals, 2, `${op} TYPE ID --version N`);
+  if (!values.version) throw new CliError(EXIT.usage, "--version is required (the record version you expect, from get or query)");
+  const base = { op, type, id: int(id, "ID"), version: int(values.version, "--version") };
+  return api.call("POST", "/api/batch", { ops: [op === "update" ? { ...base, fields } : base] });
+}
+
+async function watch(rest: string[], io: Io, print: (v: unknown) => void): Promise<undefined> {
+  const { values, positionals } = parse(rest, { filter: { type: "string" }, sort: { type: "string" } });
+  const [type] = need(positionals, 1, "watch TYPE");
+  const { server, token } = await credentials(io);
+  const ws = new WebSocket(server.replace(/^http/, "ws") + "/api/ws", { headers: { authorization: `Bearer ${token}` } });
+  const filter = values.filter ? await json(values.filter, io) : undefined;
+  await new Promise<void>((resolve, reject) => {
+    ws.on("unexpected-response", (_req, res) => reject(new CliError(res.statusCode === 401 ? EXIT.auth : EXIT.server, `server refused: HTTP ${res.statusCode}`)));
+    ws.on("error", (e) => reject(new CliError(EXIT.server, e.message)));
+    ws.on("message", (data) => {
+      const msg = JSON.parse(data.toString()) as { t: string; message?: string };
+      if (msg.t === "hello") {
+        ws.send(JSON.stringify({ t: "sub", sub: "watch", type, ...(filter !== undefined ? { filter } : {}), ...(values.sort ? { sort: sortOf(values.sort) } : {}) }));
+        return;
+      }
+      if (msg.t === "error") {
+        ws.close();
+        reject(new CliError(EXIT.invalid, msg.message ?? "subscription failed"));
+        return;
+      }
+      if (msg.t === "reload") ws.send(JSON.stringify({ t: "sub", sub: "watch", type, ...(filter !== undefined ? { filter } : {}) }));
+      if (msg.t !== "seq") print(msg);
+    });
+    ws.on("close", () => resolve());
+    io.interrupted?.then(() => ws.close());
+  });
+  return undefined;
+}
+
+async function users(rest: string[], io: Io): Promise<unknown> {
+  const [sub, ...more] = rest;
+  const api = await client(io);
+  if (sub === "list") return api.call("GET", "/api/admin/users");
+  const options = {
+    name: { type: "string" },
+    email: { type: "string" },
+    admin: { type: "string" },
+    active: { type: "string" },
+    person: { type: "string" },
+    "password-stdin": { type: "boolean" },
+  } as const;
+  if (sub === "add") {
+    const { values, positionals } = parse(more, { ...options, admin: { type: "boolean" } });
+    const [login] = need(positionals, 1, "users add LOGIN --name N");
+    if (!values.name) throw new CliError(EXIT.usage, "--name is required");
+    return api.call("POST", "/api/admin/users", {
+      login,
+      name: values.name,
+      ...(values.email ? { email: values.email } : {}),
+      ...(values.admin ? { isAdmin: true } : {}),
+      ...(values.person ? { person: refOf(values.person) } : {}),
+      ...(values["password-stdin"] ? { password: (await io.readStdin()).replace(/\r?\n$/, "") } : {}),
+    });
+  }
+  if (sub === "update") {
+    const { values, positionals } = parse(more, options);
+    const [id] = need(positionals, 1, "users update ID");
+    return api.call("PATCH", `/api/admin/users/${int(id, "ID")}`, {
+      ...(values.name ? { name: values.name } : {}),
+      ...(values.active ? { active: bool(values.active, "--active") } : {}),
+      ...(values.admin ? { isAdmin: bool(values.admin, "--admin") } : {}),
+      ...(values.person ? { person: values.person === "none" ? null : refOf(values.person) } : {}),
+      ...(values["password-stdin"] ? { password: (await io.readStdin()).replace(/\r?\n$/, "") } : {}),
+    });
+  }
+  throw new CliError(EXIT.usage, "users list | add LOGIN --name N | update ID");
+}
+
+async function groups(rest: string[], io: Io): Promise<unknown> {
+  const [sub, ...more] = rest;
+  const api = await client(io);
+  if (sub === "add") {
+    const { values, positionals } = parse(more, { name: { type: "string" } });
+    const [key] = need(positionals, 1, "groups add KEY --name N");
+    if (!values.name) throw new CliError(EXIT.usage, "--name is required");
+    return api.call("POST", "/api/admin/groups", { key, name: values.name });
+  }
+  if (sub === "member") {
+    const { values, positionals } = parse(more, { remove: { type: "boolean" } });
+    const [key, userId] = need(positionals, 2, "groups member KEY USER_ID [--remove]");
+    return api.call("POST", `/api/admin/groups/${enc(key)}/members`, { userId: int(userId, "USER_ID"), remove: values.remove ?? false });
+  }
+  throw new CliError(EXIT.usage, "groups add KEY --name N | member KEY USER_ID [--remove]");
+}
+
+async function roles(rest: string[], io: Io): Promise<unknown> {
+  const [sub, ...more] = rest;
+  const api = await client(io);
+  if (sub === "list") return api.call("GET", "/api/admin/roles");
+  if (sub === "set") {
+    const { values, positionals } = parse(more, { name: { type: "string" }, rules: { type: "string" } });
+    const [key] = need(positionals, 1, "roles set KEY --name N --rules JSON");
+    if (!values.name || !values.rules) throw new CliError(EXIT.usage, "--name and --rules are required");
+    return api.call("PUT", `/api/admin/roles/${enc(key)}`, { name: values.name, rules: await json(values.rules, io) });
+  }
+  if (sub === "assign") {
+    const { values, positionals } = parse(more, { user: { type: "string" }, group: { type: "string" }, project: { type: "string" }, remove: { type: "boolean" } });
+    const [key] = need(positionals, 1, "roles assign KEY (--user ID | --group KEY)");
+    if (!values.user === !values.group) throw new CliError(EXIT.usage, "give exactly one of --user or --group");
+    return api.call("POST", `/api/admin/roles/${enc(key)}/assignments`, {
+      ...(values.user ? { userId: int(values.user, "--user") } : { group: values.group }),
+      ...(values.project ? { projectId: int(values.project, "--project") } : {}),
+      remove: values.remove ?? false,
+    });
+  }
+  throw new CliError(EXIT.usage, "roles list | set KEY | assign KEY");
+}
+
+// --- HTTP ----------------------------------------------------------------------------------------
+
+class Api {
+  private readonly server: string;
+  private readonly token: string | null;
+
+  constructor(server: string, token: string | null) {
+    this.server = server;
+    this.token = token;
+  }
+
+  async call(method: string, path: string, body?: unknown): Promise<unknown> {
+    let res: Response;
+    try {
+      res = await fetch(this.server + path, {
+        method,
+        headers: { ...(body !== undefined ? { "content-type": "application/json" } : {}), ...(this.token ? { authorization: `Bearer ${this.token}` } : {}) },
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      });
+    } catch (e) {
+      throw new CliError(EXIT.server, `cannot reach ${this.server}: ${(e as Error).message}`);
+    }
+    const text = await res.text();
+    const data = text ? (JSON.parse(text) as unknown) : null;
+    if (res.ok) return data;
+    const error = (data as { error?: { message?: string } } | null)?.error;
+    const code =
+      res.status === 401 || res.status === 403 ? EXIT.auth : res.status === 404 ? EXIT.notFound : res.status === 409 ? EXIT.conflict : res.status === 400 || res.status === 429 ? EXIT.invalid : EXIT.server;
+    throw new CliError(code, error?.message ?? `HTTP ${res.status}`, error);
+  }
+}
+
+async function credentials(io: Io): Promise<{ server: string; token: string }> {
+  const config = await loadConfig(io);
+  const server = (io.env.CUETRACK_SERVER ?? config.server)?.replace(/\/$/, "");
+  const token = io.env.CUETRACK_TOKEN ?? config.token;
+  if (!server || !token) throw new CliError(EXIT.auth, 'not signed in: run "cuetrack login" or set CUETRACK_SERVER and CUETRACK_TOKEN');
+  return { server, token };
+}
+
+async function client(io: Io): Promise<Api> {
+  const { server, token } = await credentials(io);
+  return new Api(server, token);
+}
+
+async function loadConfig(io: Io): Promise<Config> {
+  try {
+    return JSON.parse(await readFile(io.configPath, "utf8")) as Config;
+  } catch {
+    return {};
+  }
+}
+
+async function saveConfig(io: Io, config: Config): Promise<void> {
+  await mkdir(dirname(io.configPath), { recursive: true });
+  await writeFile(io.configPath, JSON.stringify(config, null, 2));
+  await chmod(io.configPath, 0o600);
+}
+
+// --- Argument helpers ----------------------------------------------------------------------------
+
+type OptionSpec = Record<string, { type: "string" | "boolean"; multiple?: boolean }>;
+
+function parse<T extends OptionSpec>(args: string[], options: T) {
+  try {
+    return parseArgs({ args, options, allowPositionals: true, strict: true });
+  } catch (e) {
+    throw new CliError(EXIT.usage, (e as Error).message);
+  }
+}
+
+/** Checks the number of positional arguments; the tuple type lets callers destructure up to three. */
+function need(positionals: string[], count: number, usage: string): [string, string, string] {
+  if (positionals.length !== count) throw new CliError(EXIT.usage, `usage: cuetrack ${usage}`);
+  return positionals as [string, string, string];
+}
+
+function positional(args: string[], count: number, usage: string): [string, string, string] {
+  return need(parse(args, {}).positionals, count, usage);
+}
+
+const enc = encodeURIComponent;
+
+function int(value: string, what: string): number {
+  const n = Number(value);
+  if (!Number.isInteger(n)) throw new CliError(EXIT.usage, `${what} must be a whole number, got "${value}"`);
+  return n;
+}
+
+function bool(value: string, what: string): boolean {
+  if (value !== "true" && value !== "false") throw new CliError(EXIT.usage, `${what} must be true or false`);
+  return value === "true";
+}
+
+/** "shot:12" -> { type: "shot", id: 12 } */
+function refOf(value: string): { type: string; id: number } {
+  const m = /^([a-z][a-z0-9_]*):(\d+)$/.exec(value);
+  if (!m) throw new CliError(EXIT.usage, `expected type:id, got "${value}"`);
+  return { type: m[1]!, id: Number(m[2]) };
+}
+
+/** "due,-priority" -> [{ field: "due" }, { field: "priority", dir: "desc" }] */
+function sortOf(value: string): Array<{ field: string; dir?: "desc" }> {
+  return value.split(",").map((f) => (f.startsWith("-") ? { field: f.slice(1), dir: "desc" as const } : { field: f }));
+}
+
+function jsonOrText(value: string): unknown {
+  try {
+    return JSON.parse(value);
+  } catch {
+    return value;
+  }
+}
+
+/** Inline JSON, @file, or - for stdin. */
+async function json(value: string, io: Io): Promise<unknown> {
+  const text = value === "-" ? await io.readStdin() : value.startsWith("@") ? await readFile(value.slice(1), "utf8") : value;
+  try {
+    return JSON.parse(text);
+  } catch (e) {
+    throw new CliError(EXIT.usage, `invalid JSON: ${(e as Error).message}`);
+  }
+}

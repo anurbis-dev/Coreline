@@ -21,6 +21,7 @@ apps/server     API, WebSocket gateway, permissions, migrations
 apps/worker     background jobs (later: media transcoding)
 apps/web        web client
 apps/agent      desktop agent (local mini-server)
+apps/cli        cuetrack command-line tool (manages everything through the API)
 packages/shared schema types, filter language, protocol, validators
 deploy/         Docker Compose and install scripts
 docs/           architecture, roadmap, status, decision records (ADR)
@@ -51,6 +52,7 @@ In the repository on GitHub: **Code -> Codespaces -> Create codespace on main**.
 - [docs/STATUS.md](docs/STATUS.md)
 - [docs/decisions/](docs/decisions/): architecture decision records
 - [deploy/README.md](deploy/README.md): install on a server, backup, restore, move
+- [apps/cli/README.md](apps/cli/README.md): the `cuetrack` command-line tool
 
 ## License
 
