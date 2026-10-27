@@ -5,6 +5,8 @@ import { MetaService } from "./meta/meta.ts";
 import { FieldJobs } from "./meta/field-jobs.ts";
 import { AuthService } from "./auth/auth.ts";
 import { PermissionService } from "./auth/permissions.ts";
+import { RealtimeHub } from "./realtime/hub.ts";
+import { SchemaCache } from "./api/schema-cache.ts";
 
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl) throw new Error("DATABASE_URL is not set");
@@ -27,16 +29,20 @@ new FieldJobs(pool).runPending().catch((e: unknown) => console.error("field job 
 
 // Behind HTTPS (a reverse proxy with TLS), set COOKIE_SECURE=true so the session cookie is never sent over plain HTTP.
 const secureCookies = process.env.COOKIE_SECURE === "true";
+const auth = new AuthService(pool);
+const perms = new PermissionService(pool);
+const hub = new RealtimeHub({ pool, databaseUrl, schemas: new SchemaCache(pool, meta), auth, perms });
 
 const app = buildApp({
   checkDatabase: async () => {
     await pool.query("SELECT 1");
   },
   version: process.env.CUETRACK_VERSION ?? "dev",
-  api: { pool, meta, auth: new AuthService(pool), perms: new PermissionService(pool), secureCookies },
+  api: { pool, meta, auth, perms, secureCookies },
 });
 
 const shutdown = async () => {
+  await hub.stop();
   await app.close();
   await pool.end();
   process.exit(0);
@@ -45,4 +51,5 @@ process.on("SIGTERM", shutdown);
 process.on("SIGINT", shutdown);
 
 await app.listen({ host: "0.0.0.0", port });
+await hub.start(app.server);
 console.log(`server listening on port ${port}`);

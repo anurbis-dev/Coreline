@@ -6,7 +6,8 @@ Last updated: 2026-10-27
 
 Stage 0: done, except running the install on a real rented server (none chosen yet; GitHub Codespaces covers trying the system).
 M1 (schema and data core): done and merged.
-M2 (users and permissions): built on `stage/m2-auth`, pull request open.
+M2 (users and permissions): done and merged (#11).
+M3 (event journal and realtime): built on `stage/m3-realtime`, pull request open.
 
 ## Done
 
@@ -17,14 +18,14 @@ M2 (users and permissions): built on `stage/m2-auth`, pull request open.
   - enforcement inside `queryRecords`, `countRecords`, `groupCounts`, and `applyBatch`, including every link-path hop; hidden records look missing; returned records and conflict details carry only visible fields;
   - administration routes for users, groups, roles; schema changes are admin-only;
   - `install.sh` creates the first administrator and prints the password once; `API_TOKEN` is gone.
+- M3 (ADR-0010), `apps/server/src/realtime/hub.ts`: WebSocket views at `/api/ws` (protocol in `docs/API.md`). A view starts with its ordered ids from one snapshot together with the journal position; journal events become upserts and removes decided in memory with the shared evaluator (or in SQL for filters through links, which also follow changes of the linked records), filtered by the reader's permissions and stripped to visible fields; catch-up with `since`, `reload` after more than 10,000 events or permission and schema changes. Load test: 500 subscribers, a change reaches all affected ones in 20 ms p95 (`docs/benchmarks/2026-10-27-m3.md`).
 
 ## Next steps
 
-1. M3 (event journal and realtime): ADR first. WebSocket gateway, subscriptions (type + filter + fields), permission-filtered deltas, catch-up after `seq` N, "reload the view" on a large gap, 409 conflicts already exist.
+1. Agent spike (roadmap): a minimal desktop agent that syncs by `seq`, keeps a local cache, and serves a record over localhost.
 2. Audit view of the journal filtered by the reader's permissions (part of M2 in the roadmap, small).
-3. Agent spike after M3.
-4. Run `deploy/install.sh` on a real rented server once a provider is chosen; add HTTPS (reverse proxy) instructions with it.
-5. Later optimizations noted by benchmarks: composite indexes for common filter + group pairs on huge projects, set-based batch path for bulk imports, full-text search for common words.
+3. Run `deploy/install.sh` on a real rented server once a provider is chosen; add HTTPS (reverse proxy) instructions with it.
+4. Later optimizations noted by benchmarks: composite indexes for common filter + group pairs on huge projects, set-based batch path for bulk imports, full-text search for common words.
 
 ## Decisions made
 
@@ -36,6 +37,7 @@ M2 (users and permissions): built on `stage/m2-auth`, pull request open.
 - Filter language (ADR-0006): JSON tree, explicit null semantics, `not` pushed down in SQL.
 - Data core (ADR-0007): forward-only migrations, metadata tables, single batch write path, journal `seq` from a counter row so commit order equals `seq` order.
 - Field storage changes (ADR-0008): background copy, short switch transaction with journal catch-up, cleanup.
+- Realtime (ADR-0010): ids-only views over WebSocket, snapshot plus journal position for a consistent start, in-memory membership with the shared evaluator.
 - Users and permissions (ADR-0009): accounts separate from the schema, scrypt, hashed tokens, union-only roles with filter-language row conditions, enforcement in the query and write layer.
 - Development on a local machine, with easy move to a rented server.
 - File storage through adapters: server disk and Google Drive in MVP; Dropbox, MEGA and others later.

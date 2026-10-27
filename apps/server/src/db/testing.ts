@@ -11,6 +11,7 @@ export const skipWithoutDb = TEST_DATABASE_URL ? false : "DATABASE_URL not set";
 
 export interface TestDb {
   pool: pg.Pool;
+  url: string;
   drop(): Promise<void>;
 }
 
@@ -33,6 +34,7 @@ export async function createTestDb(options: { migrate?: boolean } = {}): Promise
   }
   return {
     pool,
+    url: url.toString(),
     async drop() {
       await pool.end();
       const a = new pg.Client({ connectionString: TEST_DATABASE_URL });
