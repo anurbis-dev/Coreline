@@ -1,0 +1,172 @@
+// Shared filter test cases (ADR-0006). The JavaScript evaluator and the server's SQL compiler
+// must return exactly `expect` (task ids) for every case. Add a case here when a bug is found.
+
+import type { EntityRecord, Schema } from "../schema.ts";
+import type { Filter } from "./types.ts";
+
+export const CASE_SCHEMA: Schema = {
+  project: { key: "project", fields: [{ key: "name", type: "text" }] },
+  person: { key: "person", fields: [{ key: "name", type: "text" }] },
+  shot: {
+    key: "shot",
+    fields: [
+      { key: "project", type: "entity", targets: ["project"] },
+      { key: "code", type: "text" },
+      { key: "sequence", type: "text" },
+      { key: "cut_in", type: "number" },
+      { key: "status", type: "status" },
+    ],
+  },
+  asset: {
+    key: "asset",
+    fields: [
+      { key: "project", type: "entity", targets: ["project"] },
+      { key: "code", type: "text" },
+      { key: "asset_type", type: "enum" },
+    ],
+  },
+  task: {
+    key: "task",
+    fields: [
+      { key: "project", type: "entity", targets: ["project"] },
+      { key: "name", type: "text" },
+      { key: "notes", type: "longtext" },
+      { key: "status", type: "status" },
+      { key: "entity", type: "entity", targets: ["shot", "asset"] },
+      { key: "assignees", type: "multi_entity", targets: ["person"] },
+      { key: "due", type: "date" },
+      { key: "started_at", type: "datetime" },
+      { key: "bid", type: "number" },
+      { key: "approved", type: "checkbox" },
+      { key: "tags", type: "tags" },
+    ],
+  },
+};
+
+const ref = (type: string, id: number) => ({ type, id });
+const rec = (type: string, id: number, fields: Record<string, unknown>): EntityRecord => ({ type, id, fields });
+
+export const CASE_RECORDS: readonly EntityRecord[] = [
+  rec("project", 1, { name: "Moon" }),
+  rec("project", 2, { name: "Sun" }),
+  rec("person", 1, { name: "Ann" }),
+  rec("person", 2, { name: "Boris" }),
+  rec("person", 3, { name: "Chen" }),
+  rec("shot", 1, { project: ref("project", 1), code: "sh010", sequence: "sq01", cut_in: 1001, status: "ip" }),
+  rec("shot", 2, { project: ref("project", 1), code: "sh020", sequence: "sq01", cut_in: 1009, status: "fin" }),
+  rec("shot", 3, { project: ref("project", 1), code: "sh030", sequence: "sq02", status: null }),
+  rec("asset", 1, { project: ref("project", 1), code: "hero", asset_type: "char" }),
+  rec("asset", 2, { project: ref("project", 2), code: "Ship", asset_type: "prop" }),
+  rec("task", 1, {
+    project: ref("project", 1), name: "Anim sh010", notes: "Fix the arm pop", status: "ip", entity: ref("shot", 1),
+    assignees: [ref("person", 1)], due: "2026-11-01", started_at: "2026-10-20T09:00:00Z", bid: 3, approved: false, tags: ["anim", "urgent"],
+  }),
+  rec("task", 2, {
+    project: ref("project", 1), name: "Comp sh010", notes: "ПРАВКИ по свету", status: "rev", entity: ref("shot", 1),
+    assignees: [ref("person", 2), ref("person", 3)], due: "2026-11-15", started_at: "2026-10-25T18:30:00Z", bid: 1.5, approved: true, tags: ["comp"],
+  }),
+  rec("task", 3, {
+    project: ref("project", 1), name: "Anim sh020", status: "fin", entity: ref("shot", 2),
+    assignees: [ref("person", 1)], due: "2026-10-01", bid: 5, approved: true, tags: [],
+  }),
+  rec("task", 4, {
+    project: ref("project", 1), name: "Model hero", notes: "100% done_ish", status: "ip", entity: ref("asset", 1),
+    assignees: [], due: null, bid: 0, approved: false,
+  }),
+  rec("task", 5, { project: ref("project", 2), name: "model Ship", status: null, entity: ref("asset", 2), bid: null, approved: false, tags: ["urgent"] }),
+  rec("task", 6, { project: ref("project", 1), name: "Layout sh030", status: "wtg", entity: ref("shot", 3), assignees: [ref("person", 3)], approved: false }),
+  rec("task", 7, { project: ref("project", 1), name: "Orphan task", status: "wtg", entity: null, approved: false }),
+];
+
+export interface FilterCase {
+  name: string;
+  filter: Filter;
+  expect: readonly number[];
+}
+
+export const FILTER_CASES: readonly FilterCase[] = [
+  // Combinators
+  { name: "empty and matches all", filter: { and: [] }, expect: [1, 2, 3, 4, 5, 6, 7] },
+  { name: "empty or matches none", filter: { or: [] }, expect: [] },
+  { name: "and", filter: { and: [{ field: "status", op: "is", value: "ip" }, { field: "bid", op: "gt", value: 1 }] }, expect: [1] },
+  { name: "or", filter: { or: [{ field: "status", op: "is", value: "fin" }, { field: "bid", op: "is", value: 0 }] }, expect: [3, 4] },
+  { name: "not is complement including empty", filter: { not: { field: "status", op: "is", value: "ip" } }, expect: [2, 3, 5, 6, 7] },
+  { name: "double not", filter: { not: { not: { field: "status", op: "is", value: "ip" } } }, expect: [1, 4] },
+  {
+    name: "not over and (De Morgan)",
+    filter: { not: { and: [{ field: "status", op: "is", value: "ip" }, { field: "approved", op: "is", value: false }] } },
+    expect: [2, 3, 5, 6, 7],
+  },
+  {
+    name: "not over or with gt keeps empty bids",
+    filter: { not: { or: [{ field: "bid", op: "gt", value: 2 }, { field: "status", op: "is", value: "rev" }] } },
+    expect: [4, 5, 6, 7],
+  },
+  // Status and enum
+  { name: "status is", filter: { field: "status", op: "is", value: "ip" }, expect: [1, 4] },
+  { name: "status is_not includes empty", filter: { field: "status", op: "is_not", value: "fin" }, expect: [1, 2, 4, 5, 6, 7] },
+  { name: "status in", filter: { field: "status", op: "in", value: ["ip", "rev"] }, expect: [1, 2, 4] },
+  { name: "status not_in includes empty", filter: { field: "status", op: "not_in", value: ["ip", "rev", "fin"] }, expect: [5, 6, 7] },
+  { name: "status is_null", filter: { field: "status", op: "is_null" }, expect: [5] },
+  { name: "status is_not_null", filter: { field: "status", op: "is_not_null" }, expect: [1, 2, 3, 4, 6, 7] },
+  // Text
+  { name: "text is is case-sensitive", filter: { field: "name", op: "is", value: "anim sh010" }, expect: [] },
+  { name: "text is exact", filter: { field: "name", op: "is", value: "Anim sh010" }, expect: [1] },
+  { name: "text contains is case-insensitive", filter: { field: "name", op: "contains", value: "MODEL" }, expect: [4, 5] },
+  { name: "text contains treats % and _ literally", filter: { field: "notes", op: "contains", value: "% done_" }, expect: [4] },
+  { name: "text contains does not match wildcard", filter: { field: "notes", op: "contains", value: "a_m" }, expect: [] },
+  { name: "text contains cyrillic case-insensitive", filter: { field: "notes", op: "contains", value: "правки" }, expect: [2] },
+  { name: "text not_contains includes empty", filter: { field: "notes", op: "not_contains", value: "fix" }, expect: [2, 3, 4, 5, 6, 7] },
+  { name: "text starts_with", filter: { field: "name", op: "starts_with", value: "Anim" }, expect: [1, 3] },
+  { name: "text ends_with", filter: { field: "name", op: "ends_with", value: "sh010" }, expect: [1, 2] },
+  { name: "text in", filter: { field: "name", op: "in", value: ["Model hero", "Orphan task"] }, expect: [4, 7] },
+  { name: "longtext is_null", filter: { field: "notes", op: "is_null" }, expect: [3, 5, 6, 7] },
+  // Numbers
+  { name: "number gt", filter: { field: "bid", op: "gt", value: 1.5 }, expect: [1, 3] },
+  { name: "number gte", filter: { field: "bid", op: "gte", value: 1.5 }, expect: [1, 2, 3] },
+  { name: "number lt excludes empty", filter: { field: "bid", op: "lt", value: 2 }, expect: [2, 4] },
+  { name: "number lte zero", filter: { field: "bid", op: "lte", value: 0 }, expect: [4] },
+  { name: "number between inclusive", filter: { field: "bid", op: "between", value: [1.5, 3] }, expect: [1, 2] },
+  { name: "number is zero is not empty", filter: { field: "bid", op: "is", value: 0 }, expect: [4] },
+  { name: "number is_not includes empty", filter: { field: "bid", op: "is_not", value: 3 }, expect: [2, 3, 4, 5, 6, 7] },
+  { name: "number in", filter: { field: "bid", op: "in", value: [0, 5] }, expect: [3, 4] },
+  // Dates
+  { name: "date lt", filter: { field: "due", op: "lt", value: "2026-11-01" }, expect: [3] },
+  { name: "date between", filter: { field: "due", op: "between", value: ["2026-11-01", "2026-11-30"] }, expect: [1, 2] },
+  { name: "date is_null", filter: { field: "due", op: "is_null" }, expect: [4, 5, 6, 7] },
+  { name: "datetime gt", filter: { field: "started_at", op: "gt", value: "2026-10-20T09:00:00Z" }, expect: [2] },
+  { name: "datetime is with milliseconds", filter: { field: "started_at", op: "is", value: "2026-10-20T09:00:00.000Z" }, expect: [1] },
+  { name: "datetime between", filter: { field: "started_at", op: "between", value: ["2026-10-01T00:00:00Z", "2026-10-25T00:00:00Z"] }, expect: [1] },
+  // Checkbox
+  { name: "checkbox is true", filter: { field: "approved", op: "is", value: true }, expect: [2, 3] },
+  { name: "checkbox is false", filter: { field: "approved", op: "is", value: false }, expect: [1, 4, 5, 6, 7] },
+  // Entity links
+  { name: "entity is", filter: { field: "entity", op: "is", value: { type: "shot", id: 1 } }, expect: [1, 2] },
+  { name: "entity is respects type", filter: { field: "entity", op: "is", value: { type: "asset", id: 1 } }, expect: [4] },
+  { name: "entity in", filter: { field: "entity", op: "in", value: [{ type: "shot", id: 2 }, { type: "asset", id: 2 }] }, expect: [3, 5] },
+  { name: "entity is_not includes empty", filter: { field: "entity", op: "is_not", value: { type: "shot", id: 1 } }, expect: [3, 4, 5, 6, 7] },
+  { name: "entity is_null", filter: { field: "entity", op: "is_null" }, expect: [7] },
+  { name: "project is", filter: { field: "project", op: "is", value: { type: "project", id: 2 } }, expect: [5] },
+  // Paths through links
+  { name: "path to shot field", filter: { field: "entity:shot.sequence", op: "is", value: "sq01" }, expect: [1, 2, 3] },
+  { name: "path ignores other link types", filter: { field: "entity:asset.code", op: "is", value: "hero" }, expect: [4] },
+  { name: "path negative includes unlinked", filter: { field: "entity:shot.sequence", op: "is_not", value: "sq01" }, expect: [4, 5, 6, 7] },
+  { name: "path is_null includes unlinked and empty", filter: { field: "entity:shot.status", op: "is_null" }, expect: [4, 5, 6, 7] },
+  { name: "path number gt", filter: { field: "entity:shot.cut_in", op: "gt", value: 1001 }, expect: [3] },
+  { name: "two-hop path", filter: { field: "entity:asset.project.name", op: "is", value: "Sun" }, expect: [5] },
+  { name: "path contains", filter: { field: "entity:asset.code", op: "contains", value: "SHIP" }, expect: [5] },
+  // Multi-entity and tags
+  { name: "multi_entity contains", filter: { field: "assignees", op: "contains", value: { type: "person", id: 1 } }, expect: [1, 3] },
+  {
+    name: "multi_entity contains_any",
+    filter: { field: "assignees", op: "contains_any", value: [{ type: "person", id: 2 }, { type: "person", id: 3 }] },
+    expect: [2, 6],
+  },
+  { name: "multi_entity not_contains includes empty", filter: { field: "assignees", op: "not_contains", value: { type: "person", id: 1 } }, expect: [2, 4, 5, 6, 7] },
+  { name: "multi_entity is_null covers empty list", filter: { field: "assignees", op: "is_null" }, expect: [4, 5, 7] },
+  { name: "multi_entity is_not_null", filter: { field: "assignees", op: "is_not_null" }, expect: [1, 2, 3, 6] },
+  { name: "tags contains", filter: { field: "tags", op: "contains", value: "urgent" }, expect: [1, 5] },
+  { name: "tags contains is exact per tag", filter: { field: "tags", op: "contains", value: "urg" }, expect: [] },
+  { name: "tags contains_any", filter: { field: "tags", op: "contains_any", value: ["comp", "anim"] }, expect: [1, 2] },
+  { name: "tags is_null covers empty list", filter: { field: "tags", op: "is_null" }, expect: [3, 4, 6, 7] },
+];
