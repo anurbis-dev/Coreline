@@ -1,0 +1,15 @@
+// GitHub Codespaces / Dev Containers: Node.js 22 plus PostgreSQL 17, server started on port 3000.
+// Open in GitHub: Code -> Codespaces -> Create codespace on main.
+{
+  "name": "Cuetrack",
+  "dockerComposeFile": "docker-compose.yml",
+  "service": "app",
+  "workspaceFolder": "/workspaces/cuetrack",
+  "forwardPorts": [3000],
+  "portsAttributes": { "3000": { "label": "Cuetrack server", "onAutoForward": "notify" } },
+  "postCreateCommand": "npm ci",
+  "postStartCommand": "bash .devcontainer/start.sh",
+  "customizations": {
+    "vscode": { "extensions": ["dbaeumer.vscode-eslint", "ms-azuretools.vscode-docker"] }
+  }
+}

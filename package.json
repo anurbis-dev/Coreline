@@ -10,7 +10,7 @@
     "tools/*"
   ],
   "engines": {
-    "node": ">=22"
+    "node": ">=22.18"
   },
   "scripts": {
     "typecheck": "npm run typecheck --workspaces --if-present",
