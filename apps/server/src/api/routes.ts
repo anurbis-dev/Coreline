@@ -10,6 +10,7 @@ import { countRecords, groupCounts, MAX_LIMIT, queryRecords, QueryError } from "
 import { SchemaCache } from "./schema-cache.ts";
 import { exportSchema, importSchema, planImport } from "../meta/transfer.ts";
 import { FieldJobs } from "../meta/field-jobs.ts";
+import { recordHistory } from "../data/history.ts";
 import { AuthError, type Authenticated, type AuthService } from "../auth/auth.ts";
 import { PermissionError, type Access, type PermissionService } from "../auth/permissions.ts";
 import { registerAuthRoutes, SESSION_COOKIE, readCookie } from "./auth-routes.ts";
@@ -260,6 +261,24 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
         async (req) => {
           const access = await accessOf(req);
           return { groups: await groupCounts(deps.pool, await schemas.get(), req.body as never, access) };
+        },
+      );
+
+      api.get(
+        "/records/:type/:id/history",
+        {
+          schema: {
+            params: { type: "object", properties: { type: KEY, id: { type: "integer", minimum: 1 } } },
+            querystring: { type: "object", properties: { limit: { type: "integer", minimum: 1, maximum: 200 }, beforeSeq: { type: "integer", minimum: 1 } } },
+          },
+        },
+        async (req, reply) => {
+          const { type, id } = req.params as { type: string; id: number };
+          const q = req.query as { limit?: number; beforeSeq?: number };
+          const access = await accessOf(req);
+          const entries = await recordHistory(deps.pool, await schemas.get(), { type, id, ...q }, access);
+          if (!entries) return reply.code(404).send({ error: { code: "not_found", message: `${type} ${id} does not exist` } });
+          return { entries };
         },
       );
 

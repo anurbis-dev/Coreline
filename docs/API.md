@@ -34,6 +34,7 @@ A rule: `{ "entityType": "task", "ops": ["view", "edit"], "where": { "field": "a
 | `POST /api/count` | `{ type, filter? }` | `{ count }` |
 | `POST /api/group-counts` | `{ type, field, filter? }` | `{ groups: [{ value, count }] }` |
 | `GET /api/records/:type/:id` | | record |
+| `GET /api/records/:type/:id/history?limit=&beforeSeq=` | | `{ entries: [{ seq, at, op, actor, changes }] }`, newest first, only visible fields |
 
 Batch operations (one transaction, up to 1000):
 
