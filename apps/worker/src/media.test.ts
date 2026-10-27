@@ -7,6 +7,8 @@ import { createTestDb, skipWithoutDb, type TestDb } from "../../server/src/db/te
 import { DiskStorage, StorageRegistry } from "../../server/src/files/storage.ts";
 import { MEDIA_QUEUE, PgBossMediaQueue } from "../../server/src/files/queue.ts";
 import { fit, probe, processFile, runTool } from "./media.ts";
+import { deleteDueOriginals, FileService } from "../../server/src/files/files.ts";
+import { updateSettings } from "../../server/src/settings.ts";
 
 const hasFfmpeg = await runTool("ffmpeg", ["-version"]).then(
   () => true,
@@ -96,6 +98,46 @@ describe("media processing", { skip: skipWithoutDb || (hasFfmpeg ? false : "ffmp
     await processFile(db.pool, storages, id);
     const f = (await db.pool.query("SELECT status, kind FROM files WHERE id = $1", [id])).rows[0];
     assert.deepEqual(f, { status: "ready", kind: "other" });
+  });
+
+  test("files past the size or duration ceiling are kept without previews", async () => {
+    await updateSettings(db.pool, null, { "media.maxProcessDuration": 2 });
+    const id = await addFile(join(src, "clip.mov"), "long.mov", "video/quicktime");
+    await processFile(db.pool, storages, id);
+    const f = (await db.pool.query("SELECT status, kind, skipped, processed_at FROM files WHERE id = $1", [id])).rows[0];
+    assert.equal(f.status, "ready");
+    assert.equal(f.kind, "video");
+    assert.equal(f.skipped, "too_large");
+    assert.ok(f.processed_at);
+    assert.equal((await db.pool.query("SELECT count(*)::int AS n FROM renditions WHERE file_id = $1", [id])).rows[0].n, 0);
+    await updateSettings(db.pool, null, { "media.maxProcessDuration": null });
+  });
+
+  test("in delete mode, originals of processed media go after the delay; other files stay", async () => {
+    const files = new FileService(db.pool, storages, "test-secret-long-enough", null);
+    const media = await addFile(join(src, "still.png"), "sweep.png", "image/png");
+    const other = await addFile(join(src, "notes.txt"), "sweep.txt", "text/plain");
+    for (const id of [media, other]) await processFile(db.pool, storages, id);
+    const key = (await files.get(media))!.key;
+
+    assert.equal(await deleteDueOriginals(db.pool, storages), 0, "keep mode deletes nothing");
+    await updateSettings(db.pool, null, { "media.originals": "delete" });
+    assert.equal(await deleteDueOriginals(db.pool, storages), 0, "the 24-hour delay has not passed");
+    await updateSettings(db.pool, null, { "media.deleteOriginalsAfterHours": 0 });
+    const deleted = await deleteDueOriginals(db.pool, storages);
+    assert.ok(deleted >= 1);
+
+    assert.equal(await storages.default.stat(key), null);
+    const d = (await files.describe(media))!;
+    assert.equal(d.originalDeleted, true);
+    assert.equal("original" in (d.urls as object), false);
+    assert.ok((d.urls as Record<string, string>).web);
+    assert.equal(await files.locate(media, "original"), null);
+    assert.ok(await files.locate(media, "web"));
+    // Not media: no other copy exists, so it is never deleted.
+    assert.equal((await files.describe(other))!.originalDeleted, false);
+    assert.ok(await storages.default.stat((await files.get(other))!.key));
+    await updateSettings(db.pool, null, { "media.originals": null, "media.deleteOriginalsAfterHours": null });
   });
 
   test("jobs flow through the pg-boss queue", async () => {

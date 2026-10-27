@@ -1,0 +1,36 @@
+import { after, before, describe, test } from "node:test";
+import assert from "node:assert/strict";
+import { loadSettings, SettingsError, updateSettings } from "./settings.ts";
+import { createTestDb, skipWithoutDb, type TestDb } from "./db/testing.ts";
+
+describe("server settings", { skip: skipWithoutDb }, () => {
+  let db: TestDb;
+  before(async () => {
+    db = await createTestDb();
+  });
+  after(() => db.drop());
+
+  test("defaults, validated changes with a journal event, and reset", async () => {
+    assert.equal((await loadSettings(db.pool))["media.originals"], "keep");
+    await assert.rejects(updateSettings(db.pool, null, { "media.originals": "burn" }), SettingsError);
+    await assert.rejects(updateSettings(db.pool, null, { "uploads.maxFileSize": 0 }), SettingsError);
+    await assert.rejects(updateSettings(db.pool, null, { "no.such": 1 }), SettingsError);
+    await assert.rejects(updateSettings(db.pool, null, {}), SettingsError);
+
+    const s = await updateSettings(db.pool, null, { "media.originals": "delete", "uploads.maxActivePerUser": 3 });
+    assert.equal(s["media.originals"], "delete");
+    assert.equal(s["uploads.maxActivePerUser"], 3);
+    const ev = (await db.pool.query("SELECT entity_type, op, changes FROM events ORDER BY seq DESC LIMIT 1")).rows[0];
+    assert.deepEqual(ev, { entity_type: "_settings", op: "update", changes: { "media.originals": ["keep", "delete"], "uploads.maxActivePerUser": [20, 3] } });
+
+    // Saving the same value again writes no event.
+    const count = async () => Number((await db.pool.query("SELECT count(*) AS n FROM events")).rows[0].n);
+    const before = await count();
+    await updateSettings(db.pool, null, { "media.originals": "delete" });
+    assert.equal(await count(), before);
+
+    const reset = await updateSettings(db.pool, null, { "media.originals": null });
+    assert.equal(reset["media.originals"], "keep");
+    assert.equal((await db.pool.query("SELECT count(*) AS n FROM settings WHERE key = 'media.originals'")).rows[0].n, 0);
+  });
+});

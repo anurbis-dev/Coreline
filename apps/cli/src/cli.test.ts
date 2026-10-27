@@ -163,6 +163,17 @@ describe("cuetrack CLI end to end", { skip: skipWithoutDb }, () => {
     assert.equal((await ok("admin", ["get", "task", String(target.id)])).fields.movie.id, file.id);
   });
 
+  test("settings and upload limits", async () => {
+    const set = await ok("admin", ["settings", "set", "media.originals=delete", "uploads.maxActivePerUser=5"]);
+    assert.equal(set.settings["media.originals"], "delete");
+    assert.equal((await ok("admin", ["settings", "show"])).settings["uploads.maxActivePerUser"], 5);
+    assert.equal((await cli("admin", ["settings", "set", "media.originals=burn"])).code, EXIT.invalid);
+    assert.equal((await cli("admin", ["settings", "set"])).code, EXIT.usage);
+    assert.equal((await cli("ann", ["settings", "show"])).code, EXIT.auth);
+    assert.equal((await ok("admin", ["settings", "reset", "media.originals", "uploads.maxActivePerUser"])).settings["media.originals"], "keep");
+    assert.equal((await ok("ann", ["files", "limits"])).maxActive, 20);
+  });
+
   test("watch streams live changes as JSON lines", async () => {
     let stop!: () => void;
     const interrupted = new Promise<void>((r) => (stop = r));

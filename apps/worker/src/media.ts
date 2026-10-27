@@ -1,12 +1,14 @@
 // Media processing with ffprobe and ffmpeg (ADR-0013): stream-friendly video, poster, scrub sprite, image versions.
 
 import { spawn } from "node:child_process";
+import { setPriority } from "node:os";
 import { createReadStream } from "node:fs";
 import { mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type pg from "pg";
 import type { StorageRegistry } from "../../server/src/files/storage.ts";
+import { loadSettings } from "../../server/src/settings.ts";
 
 export const SCRUB = { maxFrames: 60, columns: 10, tileWidth: 240 } as const;
 export const VIDEO_MAX_WIDTH = 1920;
@@ -36,6 +38,12 @@ export interface Rendition {
 export function runTool(cmd: string, args: string[], timeoutMs = 2 * 3600 * 1000): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = spawn(cmd, args, { stdio: ["ignore", "pipe", "pipe"] });
+    // Low CPU priority keeps the API and database responsive while ffmpeg works (ADR-0015).
+    try {
+      if (child.pid) setPriority(child.pid, 10);
+    } catch {
+      // Not permitted on some systems; encoding still works at normal priority.
+    }
     let out = "";
     let err = "";
     const timer = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
@@ -169,6 +177,15 @@ export async function processFile(pool: pg.Pool, storages: StorageRegistry, file
       p.duration,
       p.fps,
     ]);
+    // Files past the size or duration ceiling are kept without previews instead of tying up the worker for hours.
+    const s = await loadSettings(pool);
+    const tooLarge =
+      (s["media.maxProcessSize"] > 0 && Number(f.size) > s["media.maxProcessSize"]) ||
+      (p.kind === "video" && s["media.maxProcessDuration"] > 0 && (p.duration ?? 0) > s["media.maxProcessDuration"]);
+    if (tooLarge && p.kind !== "other") {
+      await pool.query("UPDATE files SET status = 'ready', skipped = 'too_large', error = NULL, processed_at = now(), updated_at = now() WHERE id = $1", [fileId]);
+      return;
+    }
     const renditions = p.kind === "video" ? await makeVideoRenditions(input, dir, p) : p.kind === "image" ? await makeImageRenditions(input, dir, p) : [];
     for (const r of renditions) {
       const key = `media/${fileId}/${r.kind}${r.file.slice(r.file.lastIndexOf("."))}`;
@@ -181,7 +198,7 @@ export async function processFile(pool: pg.Pool, storages: StorageRegistry, file
         [fileId, r.kind, key, r.mime, size, r.width, r.height, JSON.stringify(r.extra ?? {})],
       );
     }
-    await pool.query("UPDATE files SET status = 'ready', error = NULL, updated_at = now() WHERE id = $1", [fileId]);
+    await pool.query("UPDATE files SET status = 'ready', skipped = NULL, error = NULL, processed_at = now(), updated_at = now() WHERE id = $1", [fileId]);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
