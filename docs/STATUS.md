@@ -4,12 +4,17 @@ Last updated: 2026-10-27
 
 ## Current stage
 
-Stage 0 (preparation): not started. The repository skeleton and documents were created from the planning session.
+Stage 0 (preparation): in progress.
+
+Done:
+- Skeleton pushed to GitHub (`anurbis-dev/cuetrack`).
+- Test runner: built-in `node:test` with native type stripping, no extra dependencies (ADR-0004). `npm test` runs in CI; smoke tests in `packages/shared` and `apps/server`.
 
 ## Decisions made
 
 - Working name: Cuetrack (alternatives: Reelboard, Shotpilot). Name availability not checked.
 - Stack: TypeScript on Node.js (server, worker, shared, agent), Fastify, `ws`, PostgreSQL, pg-boss, S3-compatible storage (MinIO in dev), Docker Compose. Web client in vanilla JavaScript with JSDoc `checkJs`.
+- Tests: `node:test` + Node type stripping (ADR-0004). Erasable TypeScript only, `.ts` extensions in relative imports.
 - Data storage ADR-001 (JSONB per entity type with expression indexes) is proposed and must be confirmed by a 10M-record benchmark.
 - Development on a local machine, with easy move to a rented server.
 - File storage through adapters: server disk and Google Drive in MVP; Dropbox, MEGA and others later.
@@ -21,8 +26,9 @@ Stage 0 (preparation): not started. The repository skeleton and documents were c
 
 ## Next steps
 
-1. Create the GitHub repository and push this skeleton.
-2. Stage 0: test data generator, ADR-001 benchmark, install script verified on a test VPS, CI checks (add a test runner and linter).
+1. Stage 0: test data generator (10M records, 500 users) and the ADR-001 benchmark against PostgreSQL.
+2. Stage 0: install script and data archive verified on a test VPS.
+3. Linter: decide whether `tsc --strict` is enough or ESLint is worth the dependency.
 3. Set up remote access to Claude Code and Grok from the phone.
 
 ## Open items
