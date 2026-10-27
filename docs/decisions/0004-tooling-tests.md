@@ -21,5 +21,6 @@ Option 1. `tsconfig.base.json` sets `erasableSyntaxOnly`, `allowImportingTsExten
 
 - Use `as const` objects or string unions instead of `enum`.
 - Relative imports are written with `.ts` extensions.
+- Node.js 22.18 is the minimum: earlier 22.x releases need a flag for type stripping (`engines` in `package.json`).
 - A production build (emit to `dist/`) is still needed for shipping and is added when the server first ships.
 - Revisit if test ergonomics (coverage, watch, snapshots) become a bottleneck; `node --test` already has `--watch` and `--experimental-test-coverage`.
