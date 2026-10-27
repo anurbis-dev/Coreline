@@ -26,6 +26,8 @@ export interface FieldDef {
   type: FieldType;
   /** Entity type keys a link field can point to (entity and multi_entity only). */
   targets?: readonly string[];
+  /** Allowed keys for enum fields, and for status fields the keys of their status list. */
+  values?: readonly string[];
 }
 
 export interface EntityTypeDef {

@@ -24,11 +24,18 @@ POSTGRES_PASSWORD=$(secret)
 SESSION_SECRET=$(secret)
 ENV
   log "created $ENV_FILE with generated secrets"
+  FRESH=1
 else
   log "using existing $ENV_FILE"
+  FRESH=0
 fi
 
 compose up -d --build --wait postgres
+# Updating an existing instance: back up first, because the new server version may run migrations (AGENTS.md safety rule).
+if [ "$FRESH" = 0 ] && [ -n "$(compose ps -aq server)" ]; then
+  log "existing instance: taking a backup before the update"
+  "$DEPLOY_DIR/backup.sh" >/dev/null
+fi
 compose up -d --build
 wait_healthy
 log "installed instance '$INSTANCE'"

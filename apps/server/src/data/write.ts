@@ -1,0 +1,265 @@
+// The single write path for entity data (ADR-0007). A batch of operations runs in one transaction:
+// validate, check expected versions, write rows, then append journal events as the last step.
+
+import type pg from "pg";
+import { isEntityRef, isEmptyFieldValue, normalizeFieldValue, type EntityRef } from "@cuetrack/shared";
+import { appendEvents, notifyEvents, type NewEvent } from "../journal.ts";
+import { PROJECT_TYPE, type EntityTypeMeta, type LoadedSchema } from "../meta/meta.ts";
+import { canonical, rowToRecord, selectColumns, type StoredRecord } from "./records.ts";
+
+export type WriteOp =
+  /** `ref` names the new record so later operations in the batch can link to it with { type, ref }. */
+  | { op: "create"; type: string; ref?: string; fields: Record<string, unknown> }
+  | { op: "update"; type: string; id: number; version: number; fields: Record<string, unknown> }
+  | { op: "delete"; type: string; id: number; version: number }
+  | { op: "restore"; type: string; id: number; version: number };
+
+export interface WriteResult {
+  /** Journal range written by this batch; null when nothing changed. */
+  seq: { first: number; last: number } | null;
+  records: StoredRecord[];
+}
+
+export const MAX_BATCH = 1000;
+
+export class WriteError extends Error {
+  readonly index: number;
+  readonly field: string | undefined;
+  constructor(index: number, message: string, field?: string) {
+    super(`operation ${index}${field ? `, field "${field}"` : ""}: ${message}`);
+    this.index = index;
+    this.field = field;
+  }
+}
+
+/** Expected version did not match, or the record is missing; carries the current record (HTTP 409). */
+export class ConflictError extends Error {
+  readonly index: number;
+  readonly current: StoredRecord | null;
+  constructor(index: number, current: StoredRecord | null) {
+    super(`operation ${index}: ${current ? `record changed (now version ${current.version})` : "record not found"}`);
+    this.index = index;
+    this.current = current;
+  }
+}
+
+/** The schema changed after it was loaded; reload and retry. */
+export class StaleSchemaError extends Error {}
+
+export async function applyBatch(pool: pg.Pool, schema: LoadedSchema, actorId: number | null, ops: readonly WriteOp[]): Promise<WriteResult> {
+  if (ops.length === 0) return { seq: null, records: [] };
+  if (ops.length > MAX_BATCH) throw new WriteError(MAX_BATCH, `a batch holds at most ${MAX_BATCH} operations`);
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    // Holding meta_version FOR SHARE blocks metadata changes until commit, so storage cannot move under this batch.
+    const v = await client.query("SELECT version FROM meta_version FOR SHARE");
+    if (Number(v.rows[0].version) !== schema.version) throw new StaleSchemaError("schema changed; reload and retry");
+
+    const refs = new Map<string, EntityRef>();
+    const events: NewEvent[] = [];
+    const records: StoredRecord[] = [];
+    for (const [index, op] of ops.entries()) {
+      const type = schema.types.get(op.type);
+      if (!type) throw new WriteError(index, `unknown entity type "${op.type}"`);
+      const result = await applyOne(client, schema, type, actorId, op, index, refs);
+      if (result.event) events.push(result.event);
+      records.push(result.record);
+    }
+    let seq: WriteResult["seq"] = null;
+    if (events.length > 0) {
+      seq = await appendEvents(client, actorId, events);
+      await notifyEvents(client, seq.last);
+    }
+    await client.query("COMMIT");
+    return { seq, records };
+  } catch (e) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw e;
+  } finally {
+    client.release();
+  }
+}
+
+async function applyOne(
+  c: pg.ClientBase,
+  schema: LoadedSchema,
+  type: EntityTypeMeta,
+  actorId: number | null,
+  op: WriteOp,
+  index: number,
+  refs: Map<string, EntityRef>,
+): Promise<{ record: StoredRecord; event: NewEvent | null }> {
+  const table = `"${type.table}"`;
+  const cols = selectColumns(type);
+
+  if (op.op === "create") {
+    const values = await prepareFields(c, schema, type, op.fields, index, refs, "create");
+    const projectId = await projectOf(c, type, op.fields, index, refs, true);
+    const { names, params } = toColumns(type, values);
+    const allNames = ["project_id", "created_by", "updated_by", "data", ...names];
+    const json = Object.fromEntries(Object.entries(jsonPart(type, values)).filter(([, v]) => v !== null));
+    const allParams = [projectId, actorId, actorId, JSON.stringify(json), ...params];
+    const res = await c.query(
+      `INSERT INTO ${table} (${allNames.map((n) => `"${n}"`).join(", ")}) VALUES (${allParams.map((_, i) => `$${i + 1}`).join(", ")}) RETURNING ${cols}`,
+      allParams,
+    );
+    const record = rowToRecord(type, res.rows[0]);
+    if (op.ref) {
+      if (refs.has(op.ref)) throw new WriteError(index, `ref "${op.ref}" is used twice`);
+      refs.set(op.ref, { type: type.key, id: record.id });
+    }
+    const changes: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(values)) if (!isEmptyFieldValue(value)) changes[key] = [null, value];
+    if (projectId !== null) changes.project = [null, { type: PROJECT_TYPE, id: projectId }];
+    return { record, event: { entityType: type.key, entityId: record.id, op: "create", projectId, changes } };
+  }
+
+  const current = await c.query(`SELECT ${cols} FROM ${table} WHERE id = $1 FOR UPDATE`, [op.id]);
+  const before = current.rowCount ? rowToRecord(type, current.rows[0]) : null;
+  if (!before || before.version !== op.version) throw new ConflictError(index, before);
+
+  if (op.op === "delete" || op.op === "restore") {
+    const deleting = op.op === "delete";
+    if (before.deleted === deleting) throw new WriteError(index, deleting ? "record is already deleted" : "record is not deleted");
+    const res = await c.query(
+      `UPDATE ${table} SET deleted_at = ${deleting ? "now()" : "NULL"}, version = version + 1, updated_at = now(), updated_by = $2
+       WHERE id = $1 RETURNING ${cols}`,
+      [op.id, actorId],
+    );
+    return { record: rowToRecord(type, res.rows[0]), event: { entityType: type.key, entityId: op.id, op: op.op, projectId: before.projectId, changes: {} } };
+  }
+
+  if (before.deleted) throw new WriteError(index, "record is deleted; restore it first");
+  const values = await prepareFields(c, schema, type, op.fields, index, refs, "update");
+  const changed: Record<string, unknown> = {};
+  const changes: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(values)) {
+    if (canonical(before.fields[key] ?? null) === canonical(value)) continue;
+    changed[key] = value;
+    changes[key] = [before.fields[key] ?? null, value];
+  }
+  let projectId = before.projectId;
+  if ("project" in op.fields) {
+    projectId = await projectOf(c, type, op.fields, index, refs, false);
+    if (projectId !== before.projectId) changes.project = [{ type: PROJECT_TYPE, id: before.projectId }, { type: PROJECT_TYPE, id: projectId }];
+  }
+  if (Object.keys(changes).length === 0) return { record: before, event: null };
+
+  const { names, params } = toColumns(type, changed);
+  const json = jsonPart(type, changed);
+  const removed = Object.keys(json).filter((k) => json[k] === null);
+  for (const k of removed) delete json[k];
+  const sets = names.map((n, i) => `"${n}" = $${i + 5}`);
+  const res = await c.query(
+    `UPDATE ${table} SET data = (data || $2::jsonb) - $3::text[], project_id = $4, version = version + 1, updated_at = now(), updated_by = $${names.length + 5}
+     ${sets.length ? `, ${sets.join(", ")}` : ""} WHERE id = $1 RETURNING ${cols}`,
+    [op.id, JSON.stringify(json), removed, projectId, ...params, actorId],
+  );
+  return { record: rowToRecord(type, res.rows[0]), event: { entityType: type.key, entityId: op.id, op: "update", projectId, changes } };
+}
+
+/** Validates and normalizes field values; resolves batch refs; checks required fields and link targets. */
+async function prepareFields(
+  c: pg.ClientBase,
+  schema: LoadedSchema,
+  type: EntityTypeMeta,
+  input: Record<string, unknown>,
+  index: number,
+  refs: Map<string, EntityRef>,
+  mode: "create" | "update",
+): Promise<Record<string, unknown>> {
+  const out: Record<string, unknown> = {};
+  const links = new Map<string, Set<number>>();
+  for (const [key, raw] of Object.entries(input)) {
+    if (key === "project") continue;
+    const f = type.fields.get(key);
+    if (!f) throw new WriteError(index, `unknown field on "${type.key}"`, key);
+    if (f.builtin) throw new WriteError(index, "built-in fields cannot be written", key);
+    const resolved = resolveRefs(raw, refs, index, key);
+    const r = normalizeFieldValue(f.def, resolved);
+    if (!r.ok) throw new WriteError(index, r.message, key);
+    if (f.required && isEmptyFieldValue(r.value)) throw new WriteError(index, "a value is required", key);
+    out[key] = r.value;
+    const list = Array.isArray(r.value) ? r.value : [r.value];
+    for (const item of list) if (isEntityRef(item)) links.set(item.type, (links.get(item.type) ?? new Set()).add(item.id));
+  }
+  if (mode === "create") {
+    for (const f of type.fields.values()) {
+      if (f.builtin || f.def.key in out) continue;
+      const r = normalizeFieldValue(f.def, undefined);
+      if (f.required) throw new WriteError(index, "a value is required", f.def.key);
+      if (r.ok && !isEmptyFieldValue(r.value)) out[f.def.key] = r.value;
+    }
+  }
+  for (const [target, ids] of links) {
+    const t = schema.types.get(target);
+    if (!t) throw new WriteError(index, `unknown link target "${target}"`);
+    const found = await c.query(`SELECT id FROM "${t.table}" WHERE id = ANY($1) AND deleted_at IS NULL`, [[...ids]]);
+    if (found.rowCount !== ids.size) {
+      const have = new Set(found.rows.map((r) => r.id as number));
+      throw new WriteError(index, `linked ${target} ${[...ids].filter((id) => !have.has(id)).join(", ")} does not exist`);
+    }
+  }
+  return out;
+}
+
+async function projectOf(
+  c: pg.ClientBase,
+  type: EntityTypeMeta,
+  input: Record<string, unknown>,
+  index: number,
+  refs: Map<string, EntityRef>,
+  creating: boolean,
+): Promise<number | null> {
+  const raw = resolveRefs(input.project, refs, index, "project");
+  if (!type.projectScoped) {
+    if (raw !== undefined) throw new WriteError(index, `"${type.key}" is not project-scoped`, "project");
+    return null;
+  }
+  if (raw === undefined && creating) throw new WriteError(index, "a project is required", "project");
+  if (!isEntityRef(raw) || raw.type !== PROJECT_TYPE) throw new WriteError(index, "expected { type: \"project\", id }", "project");
+  const found = await c.query(`SELECT 1 FROM "e_${PROJECT_TYPE}" WHERE id = $1 AND deleted_at IS NULL`, [raw.id]);
+  if (!found.rowCount) throw new WriteError(index, `project ${raw.id} does not exist`, "project");
+  return raw.id;
+}
+
+function resolveRefs(value: unknown, refs: Map<string, EntityRef>, index: number, field: string): unknown {
+  const one = (v: unknown): unknown => {
+    if (v && typeof v === "object" && !Array.isArray(v) && "ref" in v) {
+      const r = refs.get(String((v as { ref: unknown }).ref));
+      if (!r) throw new WriteError(index, `unknown ref "${String((v as { ref: unknown }).ref)}"`, field);
+      return r;
+    }
+    return v;
+  };
+  return Array.isArray(value) ? value.map(one) : one(value);
+}
+
+function toColumns(type: EntityTypeMeta, values: Record<string, unknown>): { names: string[]; params: unknown[] } {
+  const names: string[] = [];
+  const params: unknown[] = [];
+  for (const [key, value] of Object.entries(values)) {
+    const f = type.fields.get(key)!;
+    if (f.storage.kind !== "column") continue;
+    if (f.def.type === "entity") {
+      const ref = value as EntityRef | null;
+      names.push(f.storage.column);
+      params.push(ref?.id ?? null);
+      if (f.storage.typeColumn) {
+        names.push(f.storage.typeColumn);
+        params.push(ref?.type ?? null);
+      }
+    } else {
+      names.push(f.storage.column);
+      params.push(f.def.type === "multi_entity" || f.def.type === "tags" ? (value === null ? null : JSON.stringify(value)) : value);
+    }
+  }
+  return { names, params };
+}
+
+function jsonPart(type: EntityTypeMeta, values: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(values)) if (type.fields.get(key)!.storage.kind === "json") out[key] = value;
+  return out;
+}
