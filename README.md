@@ -36,6 +36,7 @@ cp .env.example .env
 npm install
 docker compose -f deploy/docker-compose.dev.yml up -d
 npm run typecheck
+npm test
 ```
 
 ## Documentation
@@ -45,6 +46,7 @@ npm run typecheck
 - [docs/ROADMAP.md](docs/ROADMAP.md)
 - [docs/STATUS.md](docs/STATUS.md)
 - [docs/decisions/](docs/decisions/): architecture decision records
+- [deploy/README.md](deploy/README.md): install on a server, backup, restore, move
 
 ## License
 

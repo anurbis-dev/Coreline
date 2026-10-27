@@ -1,4 +1,25 @@
-import { PROJECT_NAME } from "@cuetrack/shared";
+import pg from "pg";
+import { buildApp } from "./app.ts";
 
-// Server entry point. Stage M1 and later build the API, WebSocket gateway, and permissions here.
-console.log(`${PROJECT_NAME} server: not implemented yet`);
+const databaseUrl = process.env.DATABASE_URL;
+if (!databaseUrl) throw new Error("DATABASE_URL is not set");
+const port = Number(process.env.PORT ?? 3000);
+
+const pool = new pg.Pool({ connectionString: databaseUrl, max: 10 });
+const app = buildApp({
+  checkDatabase: async () => {
+    await pool.query("SELECT 1");
+  },
+  version: process.env.CUETRACK_VERSION ?? "dev",
+});
+
+const shutdown = async () => {
+  await app.close();
+  await pool.end();
+  process.exit(0);
+};
+process.on("SIGTERM", shutdown);
+process.on("SIGINT", shutdown);
+
+await app.listen({ host: "0.0.0.0", port });
+console.log(`server listening on port ${port}`);
