@@ -77,6 +77,15 @@ export function registerFileRoutes(api: FastifyInstance, ctx: Context): void {
     },
   );
 
+  // A file the user uploaded (or any file, for administrators): status and signed URLs.
+  api.get("/files/:id", { schema: { params: { type: "object", properties: { id: { type: "integer", minimum: 1 } } } } }, async (req, reply) => {
+    const a = ctx.signedIn(req);
+    const id = (req.params as { id: number }).id;
+    const f = await files().get(id);
+    if (!f || (!a.user.isAdmin && Number(f.uploaded_by) !== a.user.id)) return reply.code(404).send({ error: { code: "not_found", message: `file ${id} does not exist` } });
+    return files().describe(id);
+  });
+
   // Signed URLs for a file field, only for records and fields the user may see.
   api.get(
     "/records/:type/:id/files/:field",

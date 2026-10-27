@@ -18,7 +18,7 @@ log "safety backup of the current data before replacing it"
 "$DEPLOY_DIR/backup.sh" >/dev/null
 
 log "stopping server"
-compose stop server
+compose stop server worker
 
 log "restoring database"
 compose exec -T postgres psql -U cuetrack -d postgres -v ON_ERROR_STOP=1 -q \

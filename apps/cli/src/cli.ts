@@ -45,6 +45,8 @@ Records      query TYPE [--filter JSON] [--sort f,-g] [--limit N] [--all] [--del
              get TYPE ID | history TYPE ID [--limit N] | count TYPE [--filter JSON] | group TYPE FIELD [--filter JSON]
              create TYPE --set k=v... | update TYPE ID --version N --set k=v... | delete TYPE ID --version N
              restore TYPE ID --version N | batch FILE|-
+Files        upload FILE [--attach TYPE:ID:FIELD --version N] [--wait]   (resumable, 8 MB chunks)
+             files show ID
 Live         watch TYPE [--filter JSON] [--sort f,-g]       (JSON lines until Ctrl+C)
 Admin        users list | users add LOGIN --name N [--email E] [--password-stdin] [--admin] [--person type:id]
              users update ID [--name N] [--active true|false] [--admin true|false] [--password-stdin] [--person type:id|none]
@@ -131,6 +133,13 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
     }
     case "watch":
       return watch(rest, io, print);
+    case "upload":
+      return upload(rest, io);
+    case "files": {
+      const [sub, id] = rest;
+      if (sub !== "show" || !id) throw new CliError(EXIT.usage, "files show ID");
+      return (await client(io)).call("GET", `/api/files/${int(id, "ID")}`);
+    }
     case "users":
       return users(rest, io);
     case "groups":
@@ -328,6 +337,66 @@ async function watch(rest: string[], io: Io, print: (v: unknown) => void): Promi
   return undefined;
 }
 
+export const UPLOAD_CHUNK = 8 * 1024 * 1024;
+
+/** Chunked upload (ADR-0013): asks the server where to resume, so a rerun after a failure continues. */
+async function upload(rest: string[], io: Io): Promise<unknown> {
+  const { values, positionals } = parse(rest, { attach: { type: "string" }, version: { type: "string" }, wait: { type: "boolean" }, mime: { type: "string" } });
+  const [path] = need(positionals, 1, "upload FILE");
+  const { open, stat } = await import("node:fs/promises");
+  const { basename } = await import("node:path");
+  const { createHash } = await import("node:crypto");
+  const size = (await stat(path)).size;
+  const api = await client(io);
+  const mime = values.mime ?? guessMime(path);
+  const created = (await api.call("POST", "/api/uploads", { name: basename(path), size, mime })) as { id: string };
+  const handle = await open(path, "r");
+  const hash = createHash("sha256");
+  try {
+    let offset = 0;
+    while (offset < size) {
+      const length = Math.min(UPLOAD_CHUNK, size - offset);
+      const buf = Buffer.alloc(length);
+      await handle.read(buf, 0, length, offset);
+      try {
+        await api.send("PUT", `/api/uploads/${created.id}`, buf, { "content-range": `bytes ${offset}-${offset + length - 1}/${size}` });
+        hash.update(buf);
+        offset += length;
+      } catch (e) {
+        // Ask the server what it has and continue from there (it may have kept the chunk).
+        const status = (await api.call("GET", `/api/uploads/${created.id}`)) as { received: number };
+        if (status.received === offset) throw e;
+        if (status.received === offset + length) hash.update(buf);
+        else throw new CliError(EXIT.server, `upload out of step: server has ${status.received} bytes, client sent ${offset}`);
+        offset = status.received;
+      }
+    }
+  } finally {
+    await handle.close();
+  }
+  let file = (await api.call("POST", `/api/uploads/${created.id}/complete`, { sha256: hash.digest("hex") })) as { id: number; status: string };
+  while (values.wait && file.status === "processing") {
+    await new Promise((r) => setTimeout(r, 1000));
+    file = (await api.call("GET", `/api/files/${file.id}`)) as typeof file;
+  }
+  if (values.attach) {
+    const m = /^([a-z][a-z0-9_]*):(\d+):([a-z][a-z0-9_]*)$/.exec(values.attach);
+    if (!m || !values.version) throw new CliError(EXIT.usage, "--attach TYPE:ID:FIELD needs --version N");
+    await api.call("POST", "/api/batch", { ops: [{ op: "update", type: m[1], id: Number(m[2]), version: int(values.version, "--version"), fields: { [m[3]!]: { id: file.id } } }] });
+  }
+  return file;
+}
+
+function guessMime(path: string): string {
+  const ext = path.slice(path.lastIndexOf(".") + 1).toLowerCase();
+  const known: Record<string, string> = {
+    mov: "video/quicktime", mp4: "video/mp4", mkv: "video/x-matroska", avi: "video/x-msvideo", webm: "video/webm",
+    png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", exr: "image/x-exr", tif: "image/tiff", tiff: "image/tiff", dpx: "image/x-dpx", webp: "image/webp",
+    pdf: "application/pdf", blend: "application/x-blender", txt: "text/plain",
+  };
+  return known[ext] ?? "application/octet-stream";
+}
+
 async function users(rest: string[], io: Io): Promise<unknown> {
   const [sub, ...more] = rest;
   const api = await client(io);
@@ -418,13 +487,22 @@ class Api {
     this.token = token;
   }
 
-  async call(method: string, path: string, body?: unknown): Promise<unknown> {
+  call(method: string, path: string, body?: unknown): Promise<unknown> {
+    return this.request(method, path, body === undefined ? undefined : JSON.stringify(body), body === undefined ? {} : { "content-type": "application/json" });
+  }
+
+  /** Sends raw bytes (upload chunks). */
+  send(method: string, path: string, bytes: Buffer, headers: Record<string, string>): Promise<unknown> {
+    return this.request(method, path, bytes, { "content-type": "application/octet-stream", ...headers });
+  }
+
+  private async request(method: string, path: string, body: string | Buffer | undefined, headers: Record<string, string>): Promise<unknown> {
     let res: Response;
     try {
       res = await fetch(this.server + path, {
         method,
-        headers: { ...(body !== undefined ? { "content-type": "application/json" } : {}), ...(this.token ? { authorization: `Bearer ${this.token}` } : {}) },
-        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+        headers: { ...headers, ...(this.token ? { authorization: `Bearer ${this.token}` } : {}) },
+        ...(body !== undefined ? { body } : {}),
       });
     } catch (e) {
       throw new CliError(EXIT.server, `cannot reach ${this.server}: ${(e as Error).message}`);

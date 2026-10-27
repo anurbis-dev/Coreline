@@ -1,0 +1,17 @@
+{
+  "name": "@cuetrack/worker",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --test \"src/**/*.test.ts\"",
+    "start": "node src/main.ts"
+  },
+  "dependencies": {
+    "@cuetrack/shared": "*"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0"
+  }
+}

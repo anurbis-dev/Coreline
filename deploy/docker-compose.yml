@@ -20,6 +20,7 @@ services:
     build:
       context: ..
       dockerfile: Dockerfile
+      target: server
     restart: unless-stopped
     depends_on:
       postgres:
@@ -32,6 +33,23 @@ services:
       PORT: "3000"
     ports:
       - "${CUETRACK_PORT:-3000}:3000"
+    volumes:
+      - files:/data/files
+
+  # Media processing (ADR-0013): same code, image with ffmpeg, same files volume.
+  worker:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      target: worker
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://cuetrack:${POSTGRES_PASSWORD}@postgres:5432/cuetrack
+      FILES_ROOT: /data/files
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-1}
     volumes:
       - files:/data/files
 

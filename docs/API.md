@@ -67,3 +67,19 @@ Connect to `/api/ws` with the session cookie (same host only) or `Authorization:
 | server | `{ t: "error", sub?, message }` | for example an invalid filter or a hidden field |
 
 After re-subscribing with `since`, the client gets the new id list and upserts for the records in the view that changed after `since`; ids missing from the new list are gone.
+
+## Files and media (ADR-0013)
+
+| Method and path | Body | Returns |
+|---|---|---|
+| `POST /api/uploads` | `{ name, size, mime? }` | `{ id, received, size, chunkSize }` |
+| `PUT /api/uploads/:id` | raw bytes, `Content-Type: application/octet-stream`, `Content-Range: bytes A-B/TOTAL` | `{ received }`; 409 with `details.received` when the chunk does not start where the server is |
+| `GET /api/uploads/:id` | | `{ received, size }` (resume after a dropped connection) |
+| `POST /api/uploads/:id/complete` | `{ sha256? }` | file with signed URLs; processing starts |
+| `GET /api/files/:id` | | file (uploader or admin): `status` (`processing`, `ready`, `failed`), `kind`, size, duration, `urls`, `renditions` |
+| `GET /api/records/:type/:id/files/:field` | | the file in a record's file field, with signed URLs (only if the reader may see the record and field) |
+| `GET /api/media/:id/:kind?exp=&sig=` | | bytes, with HTTP Range; `kind` is `original` or a rendition |
+
+A file field is written as `{ "id": <file id> }` (only by its uploader or an administrator, unless it is already on the record) and read as `{ id, name, size, mime }`.
+
+Renditions made by the media worker: video — `web` (H.264 MP4 with fast start, up to 1920 px), `poster` (JPEG), `scrub` (JPEG sprite; `renditions.scrub` has `frames`, `columns`, `rows`, `tileWidth`, `tileHeight`, `interval`: for hover scrubbing show frame `floor(x / width * frames)`); image — `web` (WebP up to 2048 px), `thumb` (WebP up to 480 px).
