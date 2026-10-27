@@ -7,7 +7,8 @@ Last updated: 2026-10-27
 Stage 0: done, except running the install on a real rented server (none chosen yet; GitHub Codespaces covers trying the system).
 M1 (schema and data core): done and merged.
 M2 (users and permissions): done and merged (#11).
-M3 (event journal and realtime): built on `stage/m3-realtime`, pull request open.
+M3 (event journal and realtime): done and merged (#12).
+Agent spike: built on `stage/agent-spike`, pull request open.
 
 ## Done
 
@@ -20,9 +21,12 @@ M3 (event journal and realtime): built on `stage/m3-realtime`, pull request open
   - `install.sh` creates the first administrator and prints the password once; `API_TOKEN` is gone.
 - M3 (ADR-0010), `apps/server/src/realtime/hub.ts`: WebSocket views at `/api/ws` (protocol in `docs/API.md`). A view starts with its ordered ids from one snapshot together with the journal position; journal events become upserts and removes decided in memory with the shared evaluator (or in SQL for filters through links, which also follow changes of the linked records), filtered by the reader's permissions and stripped to visible fields; catch-up with `since`, `reload` after more than 10,000 events or permission and schema changes. Load test: 500 subscribers, a change reaches all affected ones in 20 ms p95 (`docs/benchmarks/2026-10-27-m3.md`).
 
+- Agent spike (ADR-0011), `apps/agent`: Node.js daemon with an SQLite cache (`node:sqlite`), syncs configured views through the realtime WebSocket with per-view journal positions, catches up after restarts, serves `/records`, `/views`, `/status` on localhost behind a local token with browser and DNS-rebinding protection. A task opens from the cache in 2.6 ms p95 (budget 200 ms).
+- Fix found by the agent: link fields keep all their targets in a user's view of the schema, so `{ "me": true }` works even when the user cannot see the linked type (for example Person).
+
 ## Next steps
 
-1. Agent spike (roadmap): a minimal desktop agent that syncs by `seq`, keeps a local cache, and serves a record over localhost.
+1. M4 (admin panel): needs the web client shell from M5 to show anything, so start with the parts that are server-side or shared: schema export/import is done; next the i18n layer and the web client skeleton (vanilla JS, Web Components) with sign-in, so M4 and M5 screens have a home. Ask the owner for UI priorities before designing screens.
 2. Audit view of the journal filtered by the reader's permissions (part of M2 in the roadmap, small).
 3. Run `deploy/install.sh` on a real rented server once a provider is chosen; add HTTPS (reverse proxy) instructions with it.
 4. Later optimizations noted by benchmarks: composite indexes for common filter + group pairs on huge projects, set-based batch path for bulk imports, full-text search for common words.

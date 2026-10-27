@@ -4,6 +4,8 @@
 import { findField, isEntityRef, type EntityRef, type FieldDef, type FieldType, type Schema } from "../schema.ts";
 
 const ME_UNSUPPORTED = Symbol("me unsupported");
+const isNoRecord = (v: unknown): boolean =>
+  (isEntityRef(v) && v.id === NO_RECORD_ID) || (Array.isArray(v) && v.length > 0 && v.every((x) => isEntityRef(x) && x.id === NO_RECORD_ID));
 import { OPERATORS_BY_TYPE, isAnd, isCondition, isNot, isOr, type Condition, type Filter, type Operator } from "./types.ts";
 
 /** One hop through a single-entity link: the link field on `from`, leading to records of type `to`. */
@@ -110,7 +112,8 @@ export function validateFilter(filter: unknown, schema: Schema, entityType: stri
     if (!allowed.includes(c.op)) return fail(`${at}/op`, `operator "${String(c.op)}" does not apply to ${def.type} field "${def.key}"`);
     const value = resolveMe(def, c.value);
     if (value === ME_UNSUPPORTED) return fail(`${at}/value`, `"me" only applies to link fields`);
-    const problem = checkValue(def, c.op, value);
+    // `me` that resolved to "no record" is well-formed even when the reader cannot see any target type.
+    const problem = isNoRecord(value) ? undefined : checkValue(def, c.op, value);
     if (problem) return fail(`${at}/value`, problem);
     return { kind: "condition", steps, owner, field: def, op: c.op, value };
   }

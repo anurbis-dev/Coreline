@@ -107,7 +107,7 @@ export function compileAccess(user: User, schema: LoadedSchema, assignments: Arr
     return field.builtin || g.view === "all" || g.view.has(field.def.key);
   };
 
-  // The user's view of the schema: visible types, visible fields, links only to visible types.
+  // The user's view of the schema: visible types and visible fields.
   const types = new Map<string, EntityTypeMeta>();
   for (const [key, type] of schema.types) {
     if (rows(key, "view") === "deny") continue;
@@ -115,12 +115,8 @@ export function compileAccess(user: User, schema: LoadedSchema, assignments: Arr
     for (const [fk, f] of type.fields) if (visible(key, f)) fields.set(fk, f);
     types.set(key, { ...type, fields });
   }
-  for (const type of types.values()) {
-    for (const [fk, f] of type.fields) {
-      if (!f.def.targets) continue;
-      (type.fields as Map<string, FieldMeta>).set(fk, { ...f, def: { ...f.def, targets: f.def.targets.filter((t) => types.has(t)) } });
-    }
-  }
+  // Link fields keep all their targets: the references are visible in records anyway, and a path into a hidden
+  // type still fails because that type is missing from the restricted schema.
   const restricted: Record<string, EntityTypeDef> = {};
   for (const t of types.values()) restricted[t.key] = { key: t.key, fields: [...t.fields.values()].map((f) => f.def) };
 
