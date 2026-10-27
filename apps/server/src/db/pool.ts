@@ -26,5 +26,11 @@ export function timestampToIso(v: string): string {
 /** Sessions run in UTC so timestamps arrive as +00 and keep full precision. */
 export function createPool(connectionString: string, max = 10): pg.Pool {
   configureTypes();
-  return new pg.Pool({ connectionString, max, options: "-c TimeZone=UTC" });
+  const pool = new pg.Pool({ connectionString, max, options: "-c TimeZone=UTC" });
+  // An idle connection can be cut by the database (restart, failover, admin). Without a listener pg rethrows the
+  // error and the process dies; with one, the pool drops that connection and opens a new one when needed.
+  pool.on("error", (err) => {
+    if (!process.env.CUETRACK_QUIET_POOL_ERRORS) console.error(`database connection lost: ${err.message}`);
+  });
+  return pool;
 }

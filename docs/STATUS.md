@@ -8,7 +8,8 @@ Stage 0: done, except running the install on a real rented server (none chosen y
 M1 (schema and data core): done and merged.
 M2 (users and permissions): done and merged (#11).
 M3 (event journal and realtime): done and merged (#12).
-Agent spike: built on `stage/agent-spike`, pull request open.
+Agent spike: done and merged (#13).
+CLI (added to the roadmap by the owner): built on `stage/cli`, pull request open.
 
 ## Done
 
@@ -23,6 +24,9 @@ Agent spike: built on `stage/agent-spike`, pull request open.
 
 - Agent spike (ADR-0011), `apps/agent`: Node.js daemon with an SQLite cache (`node:sqlite`), syncs configured views through the realtime WebSocket with per-view journal positions, catches up after restarts, serves `/records`, `/views`, `/status` on localhost behind a local token with browser and DNS-rebinding protection. A task opens from the cache in 2.6 ms p95 (budget 200 ms).
 - Fix found by the agent: link fields keep all their targets in a user's view of the schema, so `{ "me": true }` works even when the user cannot see the linked type (for example Person).
+- CLI (ADR-0012), `apps/cli`: `cuetrack` manages sign-in, API keys, schema (types, fields, status lists, filterable jobs, export, import), users, groups, roles, records (query with paging, get, history, count, group, create, update, delete, restore, batch), and live changes (`watch`, JSON lines). JSON output, stable exit codes, credentials from `cuetrack login` or `CUETRACK_SERVER` / `CUETRACK_TOKEN`. New server capabilities get a CLI command in the same pull request (AGENTS.md).
+
+- Database connections cut by PostgreSQL (restart, failover) no longer crash the server: pools handle the error and reconnect. This was also the rare test failure seen earlier.
 
 ## Next steps
 

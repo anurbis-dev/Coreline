@@ -1,0 +1,173 @@
+// ROADMAP "CLI" done criterion: build a schema, users, and roles and read data back with the CLI only.
+
+import { after, before, describe, test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { AddressInfo } from "node:net";
+import type { FastifyInstance } from "fastify";
+import { buildApp } from "../../server/src/app.ts";
+import { MetaService } from "../../server/src/meta/meta.ts";
+import { AuthService } from "../../server/src/auth/auth.ts";
+import { PermissionService } from "../../server/src/auth/permissions.ts";
+import { SchemaCache } from "../../server/src/api/schema-cache.ts";
+import { RealtimeHub } from "../../server/src/realtime/hub.ts";
+import { createTestDb, skipWithoutDb, type TestDb } from "../../server/src/db/testing.ts";
+import { EXIT, run, USAGE } from "./cli.ts";
+
+describe("cuetrack CLI end to end", { skip: skipWithoutDb }, () => {
+  let db: TestDb;
+  let app: FastifyInstance;
+  let hub: RealtimeHub;
+  let server = "";
+  let dir = "";
+
+  /** Runs the CLI in-process as a given person (separate config files = separate terminals). */
+  const cli = async (who: string, args: string[], opts: { stdin?: string; env?: Record<string, string>; interrupted?: Promise<void>; onOut?: (line: string) => void } = {}) => {
+    const out: string[] = [];
+    const err: string[] = [];
+    const code = await run(args, {
+      out: (t) => {
+        out.push(t);
+        opts.onOut?.(t);
+      },
+      err: (t) => err.push(t),
+      readStdin: async () => opts.stdin ?? "",
+      env: opts.env ?? {},
+      configPath: join(dir, `${who}.json`),
+      ...(opts.interrupted ? { interrupted: opts.interrupted } : {}),
+    });
+    const parse = (lines: string[]) => (lines.length === 1 ? JSON.parse(lines[0]!) : lines.map((l) => JSON.parse(l)));
+    return { code, json: out.length ? parse(out) : null, error: err.length ? JSON.parse(err[0]!).error : null };
+  };
+  const ok = async (who: string, args: string[], opts?: Parameters<typeof cli>[2]) => {
+    const r = await cli(who, args, opts);
+    assert.equal(r.code, 0, `${args.join(" ")}: ${JSON.stringify(r.error)}`);
+    return r.json;
+  };
+
+  before(async () => {
+    db = await createTestDb();
+    const meta = new MetaService(db.pool);
+    await meta.ensureBuiltins();
+    const auth = new AuthService(db.pool);
+    const perms = new PermissionService(db.pool);
+    await auth.createUser({ login: "admin", name: "Admin", password: "admin-password", isAdmin: true });
+    app = buildApp({ checkDatabase: async () => {}, version: "test", api: { pool: db.pool, meta, auth, perms, secureCookies: false } });
+    await app.listen({ host: "127.0.0.1", port: 0 });
+    server = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`;
+    hub = new RealtimeHub({ pool: db.pool, databaseUrl: db.url, schemas: new SchemaCache(db.pool, meta), auth, perms });
+    await hub.start(app.server);
+    dir = await mkdtemp(join(tmpdir(), "cli-"));
+  });
+  after(async () => {
+    await hub.stop();
+    await app.close();
+    await db.drop();
+  });
+
+  test("help and usage errors", async () => {
+    const help: string[] = [];
+    await run(["help"], { out: (t) => help.push(t), err: () => {}, readStdin: async () => "", env: {}, configPath: join(dir, "x.json") });
+    assert.equal(help[0], USAGE);
+    assert.equal((await cli("nobody", ["frobnicate"])).code, EXIT.usage);
+    assert.equal((await cli("nobody", ["whoami"])).code, EXIT.auth);
+    assert.equal((await cli("nobody", ["login", "--server", server, "--login", "admin", "--password-stdin"], { stdin: "wrong" })).code, EXIT.auth);
+  });
+
+  test("an administrator builds a schema, users, and roles; an artist reads only what the role allows", async () => {
+    const me = await ok("admin", ["login", "--server", server, "--login", "admin", "--password-stdin"], { stdin: "admin-password\n" });
+    assert.equal(me.user.login, "admin");
+    assert.equal((await ok("admin", ["whoami"])).user.isAdmin, true);
+
+    await ok("admin", ["schema", "add-status-list", "task_status", "--label", "Task status", "--statuses", "wtg:Waiting,ip:In progress,fin:Final"]);
+    await ok("admin", ["schema", "add-type", "person", "--label", "Person", "--global"]);
+    await ok("admin", ["schema", "add-field", "person", "name", "--label", "Name", "--type", "text"]);
+    await ok("admin", ["schema", "add-type", "task", "--label", "Task", "--plural", "Tasks"]);
+    await ok("admin", ["schema", "add-field", "task", "name", "--label", "Name", "--type", "text", "--required"]);
+    await ok("admin", ["schema", "add-field", "task", "status", "--label", "Status", "--type", "status", "--filterable", "--settings", '{"statusList":"task_status"}']);
+    await ok("admin", ["schema", "add-field", "task", "assignees", "--label", "Assignees", "--type", "multi_entity", "--settings", '{"targets":["person"]}']);
+    await ok("admin", ["schema", "add-field", "task", "cost", "--label", "Cost", "--type", "number"]);
+    const job = await ok("admin", ["schema", "filterable", "task", "assignees", "on", "--wait"]);
+    assert.equal(job.state, "done");
+
+    const batchFile = join(dir, "seed.json");
+    await writeFile(
+      batchFile,
+      JSON.stringify({
+        ops: [
+          { op: "create", type: "project", ref: "p", fields: { name: "Moon" } },
+          { op: "create", type: "person", ref: "ann", fields: { name: "Ann" } },
+          { op: "create", type: "task", fields: { project: { type: "project", ref: "p" }, name: "anim", status: "ip", assignees: [{ type: "person", ref: "ann" }], cost: 7 } },
+          { op: "create", type: "task", fields: { project: { type: "project", ref: "p" }, name: "comp", status: "wtg", cost: 9 } },
+        ],
+      }),
+    );
+    const seeded = await ok("admin", ["batch", batchFile]);
+    const annPerson = seeded.records[1].id;
+
+    const user = await ok("admin", ["users", "add", "ann", "--name", "Ann", "--person", `person:${annPerson}`, "--password-stdin"], { stdin: "ann-password-1" });
+    await ok("admin", ["roles", "set", "artist", "--name", "Artist", "--rules", JSON.stringify([
+      { entityType: "task", ops: ["view", "edit"], where: { field: "assignees", op: "contains", value: { me: true } }, fields: { view: ["name", "status"], edit: ["status"] } },
+    ])]);
+    await ok("admin", ["groups", "add", "artists", "--name", "Artists"]);
+    await ok("admin", ["groups", "member", "artists", String(user.user.id)]);
+    await ok("admin", ["roles", "assign", "artist", "--group", "artists"]);
+    assert.equal((await ok("admin", ["roles", "list"])).assignments[0].group, "artists");
+
+    // Ann works from her own terminal.
+    await ok("ann", ["login", "--server", server, "--login", "ann", "--password-stdin"], { stdin: "ann-password-1" });
+    const mine = await ok("ann", ["query", "task", "--sort", "name"]);
+    assert.deepEqual(mine.records.map((r: { fields: { name: string } }) => r.fields.name), ["anim"]);
+    assert.equal("cost" in mine.records[0].fields, false);
+    const task = mine.records[0];
+    const updated = await ok("ann", ["update", "task", String(task.id), "--version", String(task.version), "--set", "status=fin"]);
+    assert.equal(updated.records[0].fields.status, "fin");
+    assert.equal((await cli("ann", ["update", "task", String(task.id), "--version", String(task.version), "--set", "status=ip"])).code, EXIT.conflict);
+    assert.equal((await cli("ann", ["update", "task", String(task.id), "--version", String(task.version + 1), "--set", "name=x"])).code, EXIT.auth);
+    assert.equal((await cli("ann", ["schema", "add-type", "asset", "--label", "Asset"])).code, EXIT.auth);
+    assert.equal((await cli("ann", ["get", "task", "999999"])).code, EXIT.notFound);
+    assert.deepEqual((await ok("ann", ["count", "task"])).count, 1);
+    const history = await ok("ann", ["history", "task", String(task.id)]);
+    assert.deepEqual(history.entries[0].changes, { status: ["ip", "fin"] });
+
+    // Scripts and agents use an API key through the environment.
+    const key = await ok("ann", ["keys", "create", "blender"]);
+    const env = { CUETRACK_SERVER: server, CUETRACK_TOKEN: key.token };
+    assert.equal((await ok("script", ["whoami"], { env })).via, "api_key");
+
+    // Admin sees everything, including the field hidden from Ann, and paging with --all.
+    const all = await ok("admin", ["query", "task", "--all", "--filter", '{"field":"cost","op":"gt","value":0}']);
+    assert.equal(all.records.length, 2);
+    const exported = await ok("admin", ["schema", "export"]);
+    assert.equal(exported.format, "cuetrack-schema");
+    assert.deepEqual((await ok("admin", ["schema", "import", "-", "--dry-run"], { stdin: JSON.stringify(exported) })).plan.conflicts, []);
+  });
+
+  test("watch streams live changes as JSON lines", async () => {
+    let stop!: () => void;
+    const interrupted = new Promise<void>((r) => (stop = r));
+    const lines: Array<{ t: string; changes?: Array<{ op: string; record?: { fields: { name: string } } }> }> = [];
+    let gotView!: () => void;
+    const viewSeen = new Promise<void>((r) => (gotView = r));
+    let gotDelta!: () => void;
+    const deltaSeen = new Promise<void>((r) => (gotDelta = r));
+    const watching = cli("admin", ["watch", "task", "--filter", '{"field":"status","op":"is","value":"wtg"}'], {
+      interrupted,
+      onOut: (line) => {
+        const m = JSON.parse(line);
+        lines.push(m);
+        if (m.t === "view") gotView();
+        if (m.t === "delta") gotDelta();
+      },
+    });
+    await viewSeen;
+    await ok("admin", ["create", "task", "--set", 'project={"type":"project","id":1}', "--set", "name=live", "--set", "status=wtg"]);
+    await deltaSeen;
+    stop();
+    assert.equal((await watching).code, 0);
+    const delta = lines.find((l) => l.t === "delta")!;
+    assert.equal(delta.changes![0]!.record!.fields.name, "live");
+  });
+});

@@ -2,7 +2,7 @@
 
 Sizes: S is a few days, M is 1-2 weeks, L is 2-4 weeks, XL is 4-8 weeks. Total MVP estimate: roughly 17 to 33 weeks for one developer working with two AI agents. Rough; refined after Stage 0 and M1.
 
-Order: Stage 0, M1, M2, M3, agent spike, M4, M5, M6, M7.
+Order: Stage 0, M1, M2, M3, agent spike, CLI, M4, M5, M6, M7.
 
 ## MVP definition
 
@@ -46,6 +46,11 @@ Out of MVP: media player and transcoding, computed fields, webhooks, reports, em
 ## Agent spike (S)
 
 A minimal agent that syncs by `seq`, keeps a local cache, and serves a record over localhost. Verifies the main advantage over ShotGrid before the full UI exists.
+
+## CLI (M)
+
+A `cuetrack` command-line tool that manages the whole system through the HTTP API: sign-in and API keys, schema (types, fields, status lists, filterable flag, export and import), users, groups, roles, records (query, get, create, update, delete, batch, history), and live changes as a stream. JSON in and out with stable exit codes, so scripts, the desktop agent, and AI coding agents can drive Cuetrack without a UI.
+- **Done when:** every server capability that exists has a CLI command, outputs are machine-readable, and an end-to-end test builds a schema, users, and roles and reads data back with the CLI only.
 
 ## M4. Admin panel (L)
 
