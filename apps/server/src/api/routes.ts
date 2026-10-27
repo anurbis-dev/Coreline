@@ -9,6 +9,7 @@ import { MetaError, type LoadedSchema, type MetaService } from "../meta/meta.ts"
 import { applyBatch, ConflictError, MAX_BATCH, StaleSchemaError, WriteError, type WriteOp } from "../data/write.ts";
 import { countRecords, groupCounts, MAX_LIMIT, queryRecords, QueryError } from "../data/query.ts";
 import { SchemaCache } from "./schema-cache.ts";
+import { exportSchema, importSchema, planImport } from "../meta/transfer.ts";
 
 export interface ApiDeps {
   pool: pg.Pool;
@@ -117,6 +118,23 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
           const { type } = req.params as { type: string };
           await deps.meta.createField(null, type, req.body as Parameters<MetaService["createField"]>[2]);
           return reply.code(201).send(describeSchema(await schemas.reload()));
+        },
+      );
+
+      api.get("/schema/export", async (_req, reply) => {
+        reply.header("content-disposition", 'attachment; filename="cuetrack-schema.json"');
+        return exportSchema(deps.pool);
+      });
+
+      api.post(
+        "/schema/import",
+        { schema: { body: { type: "object", required: ["document"], additionalProperties: false, properties: { document: { type: "object" }, dryRun: { type: "boolean" } } } } },
+        async (req) => {
+          const { document, dryRun } = req.body as { document: unknown; dryRun?: boolean };
+          if (dryRun) return { plan: (await planImport(deps.pool, document)).plan, applied: false };
+          const plan = await importSchema(deps.pool, deps.meta, null, document);
+          await schemas.reload();
+          return { plan, applied: true };
         },
       );
 

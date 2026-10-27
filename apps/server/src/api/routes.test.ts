@@ -93,6 +93,15 @@ describe("HTTP API", { skip: skipWithoutDb }, () => {
     }
   });
 
+  test("schema export and dry-run import", async () => {
+    const exp = await call("GET", "/api/schema/export");
+    assert.equal(exp.status, 200);
+    assert.equal(exp.body.format, "cuetrack-schema");
+    const dry = await call("POST", "/api/schema/import", { document: exp.body, dryRun: true });
+    assert.deepEqual(dry.body, { plan: { statusLists: [], entityTypes: [], fields: [], conflicts: [] }, applied: false });
+    assert.equal((await call("POST", "/api/schema/import", { document: { format: "other" } })).status, 400);
+  });
+
   test("a schema change made elsewhere is picked up without a restart", async () => {
     const other = new MetaService(db.pool);
     await other.createEntityType(null, { key: "asset", label: "Asset" });
