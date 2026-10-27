@@ -48,3 +48,21 @@ Batch operations (one transaction, up to 1000):
 ```
 
 Filters: see ADR-0006. Sorting: `[{ "field": "due", "dir": "desc" }]`; ascending puts empty values last, descending first. Records: `{ type, id, version, projectId, createdAt, updatedAt, deleted, fields }`.
+
+## Realtime (WebSocket, ADR-0010)
+
+Connect to `/api/ws` with the session cookie (same host only) or `Authorization: Bearer <token>`. Messages are JSON.
+
+| Direction | Message | Meaning |
+|---|---|---|
+| server | `{ t: "hello", seq, schemaVersion }` | connected; `seq` is the server's journal position |
+| client | `{ t: "sub", sub, type, filter?, sort?, since? }` | subscribe a view; `since` is the last `seq` the client applied (after a reconnect) |
+| server | `{ t: "view", sub, seq, ids }` | the view's ordered ids at `seq` (at most 100,000) |
+| server | `{ t: "delta", seq, changes: [{ sub, op: "upsert", id, record } \| { sub, op: "remove", id }] }` | apply by id; records carry only fields the user may see |
+| server | `{ t: "seq", seq }` | journal moved, nothing changed for this client |
+| server | `{ t: "reload", sub, reason }` | re-subscribe (too many changes since `since`, permissions or schema changed) |
+| server | `{ t: "schema", version }` | the schema changed; fetch `/api/schema` again |
+| client | `{ t: "unsub", sub }`, `{ t: "ping" }` | `ping` gets `{ t: "pong", seq }` |
+| server | `{ t: "error", sub?, message }` | for example an invalid filter or a hidden field |
+
+After re-subscribing with `since`, the client gets the new id list and upserts for the records in the view that changed after `since`; ids missing from the new list are gone.

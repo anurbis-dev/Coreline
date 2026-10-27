@@ -1,0 +1,281 @@
+import { after, before, describe, test } from "node:test";
+import assert from "node:assert/strict";
+import type { AddressInfo } from "node:net";
+import type { FastifyInstance } from "fastify";
+import { WebSocket } from "ws";
+import { buildApp } from "../app.ts";
+import { MetaService, type LoadedSchema } from "../meta/meta.ts";
+import { AuthService, type User } from "../auth/auth.ts";
+import { PermissionService } from "../auth/permissions.ts";
+import { SchemaCache } from "../api/schema-cache.ts";
+import { createTestDb, skipWithoutDb, type TestDb } from "../db/testing.ts";
+import { applyBatch, type WriteOp } from "../data/write.ts";
+import { queryIds } from "../data/query.ts";
+import { appendEvents } from "../journal.ts";
+import { RealtimeHub } from "./hub.ts";
+
+type Msg = { t: string; [k: string]: unknown };
+
+/** A test client that queues server messages and waits for the next one matching a predicate. */
+class Client {
+  readonly ws: WebSocket;
+  private readonly inbox: Msg[] = [];
+  private waiters: Array<{ pred: (m: Msg) => boolean; resolve: (m: Msg) => void }> = [];
+
+  constructor(url: string, token: string) {
+    this.ws = new WebSocket(url, { headers: { authorization: `Bearer ${token}` } });
+    this.ws.on("message", (d) => {
+      const m = JSON.parse(d.toString()) as Msg;
+      const w = this.waiters.find((x) => x.pred(m));
+      if (w) {
+        this.waiters = this.waiters.filter((x) => x !== w);
+        w.resolve(m);
+      } else this.inbox.push(m);
+    });
+  }
+
+  opened(): Promise<void> {
+    return new Promise((resolve, reject) => {
+      this.ws.once("open", () => resolve());
+      this.ws.once("unexpected-response", (_req, res) => reject(new Error(`HTTP ${res.statusCode}`)));
+      this.ws.once("error", reject);
+    });
+  }
+
+  send(m: unknown): void {
+    this.ws.send(JSON.stringify(m));
+  }
+
+  next(pred: (m: Msg) => boolean = () => true, timeoutMs = 3000): Promise<Msg> {
+    const i = this.inbox.findIndex(pred);
+    if (i >= 0) return Promise.resolve(this.inbox.splice(i, 1)[0]!);
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`no matching message within ${timeoutMs} ms; inbox: ${JSON.stringify(this.inbox)}`)), timeoutMs);
+      this.waiters.push({ pred, resolve: (m) => (clearTimeout(timer), resolve(m)) });
+    });
+  }
+
+  /** The next delta that carries a change for the given subscription. */
+  delta(sub: string, timeoutMs?: number): Promise<Msg> {
+    return this.next((m) => m.t === "delta" && (m.changes as Array<{ sub: string }>).some((c) => c.sub === sub), timeoutMs);
+  }
+
+  drain(): void {
+    this.inbox.length = 0;
+  }
+
+  close(): void {
+    this.ws.close();
+  }
+}
+
+const changesOf = (m: Msg, sub: string) =>
+  (m.changes as Array<{ sub: string; op: string; id: number; record?: { fields: Record<string, unknown> } }>).filter((c) => c.sub === sub);
+
+describe("realtime views", { skip: skipWithoutDb }, () => {
+  let db: TestDb;
+  let app: FastifyInstance;
+  let hub: RealtimeHub;
+  let schema: LoadedSchema;
+  let url = "";
+  const tokens: Record<string, string> = {};
+  const users: Record<string, User> = {};
+  const P = { type: "project", id: 1 };
+  const clients: Client[] = [];
+  const connect = async (who: string) => {
+    const c = new Client(url, tokens[who]!);
+    clients.push(c);
+    await c.opened();
+    await c.next((m) => m.t === "hello");
+    return c;
+  };
+  const write = (ops: WriteOp[]) => applyBatch(db.pool, schema, users.admin!.id, ops);
+  let task1 = { id: 0, version: 0 };
+
+  before(async () => {
+    db = await createTestDb();
+    const meta = new MetaService(db.pool);
+    await meta.ensureBuiltins();
+    await meta.createStatusList(null, { key: "st", label: "S", statuses: ["wtg", "ip", "fin"].map((k) => ({ key: k, label: k })) });
+    await meta.createEntityType(null, { key: "person", label: "Person", projectScoped: false });
+    await meta.createEntityType(null, { key: "shot", label: "Shot" });
+    await meta.createField(null, "shot", { key: "code", label: "Code", type: "text", filterable: true });
+    await meta.createEntityType(null, { key: "task", label: "Task" });
+    await meta.createField(null, "task", { key: "name", label: "Name", type: "text" });
+    await meta.createField(null, "task", { key: "status", label: "Status", type: "status", filterable: true, settings: { statusList: "st" } });
+    await meta.createField(null, "task", { key: "entity", label: "Shot", type: "entity", filterable: true, settings: { targets: ["shot"] } });
+    await meta.createField(null, "task", { key: "assignees", label: "Assignees", type: "multi_entity", filterable: true, settings: { targets: ["person"] } });
+    await meta.createField(null, "task", { key: "cost", label: "Cost", type: "number" });
+    schema = await meta.load();
+
+    const auth = new AuthService(db.pool);
+    const perms = new PermissionService(db.pool);
+    users.admin = await auth.createUser({ login: "admin", name: "Admin", password: "admin-password", isAdmin: true });
+    const w = await applyBatch(db.pool, schema, null, [
+      { op: "create", type: "project", fields: { name: "P" } },
+      { op: "create", type: "person", fields: {} },
+      { op: "create", type: "shot", fields: { project: P, code: "sh010" } },
+      { op: "create", type: "shot", fields: { project: P, code: "sh020" } },
+      { op: "create", type: "task", fields: { project: P, name: "t1", status: "wtg", entity: { type: "shot", id: 1 }, cost: 5 } },
+    ]);
+    task1 = w.records[4]!;
+    users.ann = await auth.createUser({ login: "ann", name: "Ann", password: "ann-password-1", person: { type: "person", id: w.records[1]!.id } });
+    await perms.saveRole("artist", "Artist", [
+      { entityType: "task", ops: ["view"], where: { field: "assignees", op: "contains", value: { me: true } }, fields: { view: ["name", "status"] } },
+    ]);
+    await perms.assignRole("artist", { userId: users.ann.id });
+
+    app = buildApp({ checkDatabase: async () => {}, version: "test", api: { pool: db.pool, meta, auth, perms, secureCookies: false } });
+    await app.listen({ host: "127.0.0.1", port: 0 });
+    url = `ws://127.0.0.1:${(app.server.address() as AddressInfo).port}/api/ws`;
+    hub = new RealtimeHub({ pool: db.pool, databaseUrl: db.url, schemas: new SchemaCache(db.pool, meta), auth, perms });
+    await hub.start(app.server);
+    for (const [who, pw] of [["admin", "admin-password"], ["ann", "ann-password-1"]] as const) tokens[who] = (await auth.login(who, pw))!.token;
+  });
+  after(async () => {
+    for (const c of clients) c.close();
+    await hub.stop();
+    await app.close();
+    await db.drop();
+  });
+
+  test("rejects connections without a valid token", async () => {
+    await assert.rejects(new Client(url, "cts_bogus").opened(), /401/);
+  });
+
+  test("a view starts with its ids and receives upserts and removes as records change", async () => {
+    const c = await connect("admin");
+    c.send({ t: "sub", sub: "ip", type: "task", filter: { field: "status", op: "is", value: "ip" } });
+    const view = await c.next((m) => m.t === "view");
+    assert.deepEqual(view.ids, []);
+
+    const t0 = performance.now();
+    await write([{ op: "update", type: "task", id: task1.id, version: task1.version, fields: { status: "ip" } }]);
+    task1.version += 1;
+    const up = await c.delta("ip");
+    const latency = performance.now() - t0;
+    assert.deepEqual(changesOf(up, "ip").map((x) => [x.op, x.id]), [["upsert", task1.id]]);
+    assert.equal(changesOf(up, "ip")[0]!.record!.fields.status, "ip");
+    assert.ok(latency < 300, `delivered in ${latency.toFixed(0)} ms (budget 300 ms)`);
+
+    await write([{ op: "update", type: "task", id: task1.id, version: task1.version, fields: { status: "fin" } }]);
+    task1.version += 1;
+    assert.deepEqual(changesOf(await c.delta("ip"), "ip").map((x) => [x.op, x.id]), [["remove", task1.id]]);
+
+    const created = await write([{ op: "create", type: "task", fields: { project: P, name: "t2", status: "ip" } }]);
+    const t2 = created.records[0]!;
+    assert.deepEqual(changesOf(await c.delta("ip"), "ip").map((x) => [x.op, x.id]), [["upsert", t2.id]]);
+    await write([{ op: "delete", type: "task", id: t2.id, version: t2.version }]);
+    assert.deepEqual(changesOf(await c.delta("ip"), "ip").map((x) => [x.op, x.id]), [["remove", t2.id]]);
+    c.close();
+  });
+
+  test("deltas respect the reader's permissions and hide fields", async () => {
+    const ann = await connect("ann");
+    ann.send({ t: "sub", sub: "mine", type: "task" });
+    assert.deepEqual((await ann.next((m) => m.t === "view")).ids, []);
+    // A change to a task Ann cannot see produces nothing for her view.
+    await write([{ op: "update", type: "task", id: task1.id, version: task1.version, fields: { name: "renamed" } }]);
+    task1.version += 1;
+    await ann.next((m) => m.t === "seq");
+    // Assigning her makes it appear, without the hidden cost field.
+    await write([{ op: "update", type: "task", id: task1.id, version: task1.version, fields: { assignees: [users.ann!.person!] } }]);
+    task1.version += 1;
+    const d = changesOf(await ann.delta("mine"), "mine");
+    assert.equal(d[0]!.op, "upsert");
+    assert.deepEqual(Object.keys(d[0]!.record!.fields).sort(), ["created_at", "id", "name", "project", "status", "updated_at"]);
+    // Unassigning removes it.
+    await write([{ op: "update", type: "task", id: task1.id, version: task1.version, fields: { assignees: [] } }]);
+    task1.version += 1;
+    assert.equal(changesOf(await ann.delta("mine"), "mine")[0]!.op, "remove");
+    // Hidden fields cannot be used in a subscription filter.
+    ann.send({ t: "sub", sub: "bad", type: "task", filter: { field: "cost", op: "gt", value: 1 } });
+    assert.match(String((await ann.next((m) => m.t === "error")).message), /unknown field/);
+    ann.close();
+  });
+
+  test("views through links follow changes of the linked records", async () => {
+    const c = await connect("admin");
+    c.send({ t: "sub", sub: "sh020", type: "task", filter: { field: "entity.code", op: "is", value: "sh020" } });
+    assert.deepEqual((await c.next((m) => m.t === "view")).ids, []);
+    // Renaming the shot moves task1 into the view without any change to the task itself.
+    await write([{ op: "update", type: "shot", id: 1, version: 1, fields: { code: "sh020" } }]);
+    assert.deepEqual(changesOf(await c.delta("sh020"), "sh020").map((x) => [x.op, x.id]), [["upsert", task1.id]]);
+    await write([{ op: "update", type: "shot", id: 1, version: 2, fields: { code: "sh010" } }]);
+    assert.deepEqual(changesOf(await c.delta("sh020"), "sh020").map((x) => [x.op, x.id]), [["remove", task1.id]]);
+    c.close();
+  });
+
+  test("catch-up after a dropped connection sends the new id list and only changed records", async () => {
+    const c1 = await connect("admin");
+    c1.send({ t: "sub", sub: "all", type: "task", sort: [{ field: "name" }] });
+    const v1 = await c1.next((m) => m.t === "view");
+    const since = v1.seq as number;
+    c1.close();
+
+    const created = await write([{ op: "create", type: "task", fields: { project: P, name: "a-new", status: "wtg" } }]);
+    await write([{ op: "update", type: "task", id: task1.id, version: task1.version, fields: { name: "zz" } }]);
+    task1.version += 1;
+
+    const c2 = await connect("admin");
+    c2.send({ t: "sub", sub: "all", type: "task", sort: [{ field: "name" }], since });
+    const v2 = await c2.next((m) => m.t === "view");
+    assert.deepEqual(v2.ids, [created.records[0]!.id, task1.id], "ordered by name, deleted task gone");
+    const d = changesOf(await c2.delta("all"), "all");
+    assert.deepEqual(d.map((x) => x.id).sort((a, b) => a - b), [task1.id, created.records[0]!.id].sort((a, b) => a - b));
+    c2.close();
+  });
+
+  test("a large gap asks the client to reload", async () => {
+    const c = await connect("admin");
+    const client = await db.pool.connect();
+    try {
+      await client.query("BEGIN");
+      await appendEvents(client, null, Array.from({ length: 10_050 }, () => ({ entityType: "nothing", entityId: 1, op: "update" as const, projectId: null, changes: {} })));
+      await client.query("COMMIT");
+    } finally {
+      client.release();
+    }
+    c.send({ t: "sub", sub: "old", type: "task", since: 1 });
+    assert.equal((await c.next((m) => m.t === "reload")).sub, "old");
+    c.close();
+  });
+
+  test("subscribing during a stream of writes ends with exactly the right view", async () => {
+    const c = await connect("admin");
+    let stop = false;
+    const writer = (async () => {
+      for (let i = 0; !stop && i < 200; i++) {
+        await write([{ op: "create", type: "task", fields: { project: P, name: `w${i}`, status: i % 2 ? "ip" : "wtg" } }]);
+      }
+    })();
+    await new Promise((r) => setTimeout(r, 30));
+    c.send({ t: "sub", sub: "live", type: "task", filter: { field: "status", op: "is", value: "ip" } });
+    const view = await c.next((m) => m.t === "view");
+    const ids = new Set(view.ids as number[]);
+    await new Promise((r) => setTimeout(r, 100));
+    stop = true;
+    await writer;
+    // Apply every delta that arrives until the hub has processed the last write.
+    const head = Number((await db.pool.query("SELECT seq FROM journal_counter")).rows[0].seq);
+    for (;;) {
+      const m = await c.next((x) => x.t === "delta" || x.t === "seq");
+      if (m.t === "delta") for (const ch of changesOf(m, "live")) ch.op === "upsert" ? ids.add(ch.id) : ids.delete(ch.id);
+      if ((m.seq as number) >= head) break;
+    }
+    const truth = await queryIds(db.pool, schema, { type: "task", filter: { field: "status", op: "is", value: "ip" } });
+    assert.deepEqual([...ids].sort((a, b) => a - b), truth.sort((a, b) => a - b));
+    c.close();
+  });
+
+  test("permission changes ask affected views to reload", async () => {
+    const ann = await connect("ann");
+    ann.send({ t: "sub", sub: "mine", type: "task" });
+    await ann.next((m) => m.t === "view");
+    await new PermissionService(db.pool).saveRole("artist", "Artist", [{ entityType: "task", ops: ["view"] }]);
+    // The version check runs with the next batch of events.
+    await write([{ op: "create", type: "task", fields: { project: P, name: "trigger" } }]);
+    assert.equal((await ann.next((m) => m.t === "reload")).sub, "mine");
+    ann.close();
+  });
+});

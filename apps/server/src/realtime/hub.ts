@@ -1,0 +1,384 @@
+// Realtime views over WebSocket (ADR-0010): subscriptions hold ordered id lists; journal events become
+// permission-filtered upserts and removes. Work is serialized per server process so views see events in seq order.
+
+import type { IncomingMessage, Server } from "node:http";
+import type { Duplex } from "node:stream";
+import pg from "pg";
+import { WebSocketServer, type WebSocket } from "ws";
+import { evaluateFilter, validateFilter, type EntityRecord, type ResolvedFilter } from "@cuetrack/shared";
+import type { AuthService, User } from "../auth/auth.ts";
+import type { Access, PermissionService } from "../auth/permissions.ts";
+import type { SchemaCache } from "../api/schema-cache.ts";
+import { readCookie, SESSION_COOKIE } from "../api/auth-routes.ts";
+import { queryIds, QueryError, type SortKey } from "../data/query.ts";
+import { rowToRecord, selectColumns, type StoredRecord } from "../data/records.ts";
+import type { EntityTypeMeta, LoadedSchema } from "../meta/meta.ts";
+
+export const MAX_CATCH_UP_EVENTS = 10_000;
+export const MAX_SUBS_PER_CONNECTION = 50;
+const BATCH = 1000;
+
+interface Subscription {
+  sub: string;
+  type: string;
+  filterInput: unknown;
+  sort: SortKey[] | undefined;
+  /** The user's filter, resolved against their view of the schema; null when the view has no filter. */
+  filter: ResolvedFilter | null;
+  /** Filter or row condition goes through links: membership is decided in SQL, and linked types are watched. */
+  viaSql: boolean;
+  dependsOn: Set<string>;
+  ids: Set<number>;
+  /** Events up to this seq are already reflected in `ids`. */
+  fromSeq: number;
+}
+
+interface Connection {
+  ws: WebSocket;
+  user: User;
+  access: Access;
+  subs: Map<string, Subscription>;
+}
+
+type Change = { sub: string; op: "upsert"; id: number; record: StoredRecord } | { sub: string; op: "remove"; id: number };
+
+export interface HubDeps {
+  pool: pg.Pool;
+  databaseUrl: string;
+  schemas: SchemaCache;
+  auth: AuthService;
+  perms: PermissionService;
+}
+
+export class RealtimeHub {
+  private readonly deps: HubDeps;
+  private readonly wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
+  private readonly conns = new Set<Connection>();
+  private listener: pg.Client | null = null;
+  private lastSeq = 0;
+  private permVersion = 0;
+  /** Serializes the event pump and subscription setup. */
+  private chain: Promise<unknown> = Promise.resolve();
+  private pumping = false;
+  private closed = false;
+
+  constructor(deps: HubDeps) {
+    this.deps = deps;
+  }
+
+  async start(server: Server): Promise<void> {
+    this.lastSeq = await this.counter();
+    this.permVersion = await this.permissionsVersion();
+    this.listener = new pg.Client({ connectionString: this.deps.databaseUrl });
+    await this.listener.connect();
+    this.listener.on("notification", () => this.schedulePump());
+    this.listener.on("error", () => {
+      // Connection lost: a restart of the server process reconnects; keep serving existing sockets meanwhile.
+    });
+    await this.listener.query("LISTEN events");
+    server.on("upgrade", (req, socket, head) => {
+      if (new URL(req.url ?? "/", "http://x").pathname !== "/api/ws") return;
+      this.upgrade(req, socket, head).catch(() => socket.destroy());
+    });
+  }
+
+  async stop(): Promise<void> {
+    this.closed = true;
+    for (const c of this.conns) c.ws.terminate();
+    this.conns.clear();
+    await this.chain.catch(() => {});
+    await this.listener?.end().catch(() => {});
+    this.wss.close();
+  }
+
+  /** Number of open connections and subscriptions, for monitoring and tests. */
+  stats(): { connections: number; subscriptions: number; lastSeq: number } {
+    let subscriptions = 0;
+    for (const c of this.conns) subscriptions += c.subs.size;
+    return { connections: this.conns.size, subscriptions, lastSeq: this.lastSeq };
+  }
+
+  // --- Connections -----------------------------------------------------------------------------
+
+  private async upgrade(req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
+    const bearer = /^Bearer (.+)$/.exec(req.headers.authorization ?? "")?.[1];
+    const cookie = readCookie(req.headers.cookie, SESSION_COOKIE);
+    // A cookie travels with cross-site requests too: accept it only from pages of the same host.
+    if (!bearer && cookie && req.headers.origin && new URL(req.headers.origin).host !== req.headers.host) {
+      socket.end("HTTP/1.1 403 Forbidden\r\n\r\n");
+      return;
+    }
+    const authenticated = await this.deps.auth.authenticate(bearer ?? cookie ?? "");
+    if (!authenticated) {
+      socket.end("HTTP/1.1 401 Unauthorized\r\n\r\n");
+      return;
+    }
+    const schema = await this.deps.schemas.get();
+    const access = await this.deps.perms.accessFor(authenticated.user, schema);
+    this.wss.handleUpgrade(req, socket, head, (ws) => {
+      const conn: Connection = { ws, user: authenticated.user, access, subs: new Map() };
+      this.conns.add(conn);
+      ws.on("close", () => this.conns.delete(conn));
+      ws.on("message", (data) => {
+        this.serialize(() => this.onMessage(conn, data.toString())).catch((e: unknown) => send(conn, { t: "error", message: (e as Error).message }));
+      });
+      send(conn, { t: "hello", seq: this.lastSeq, schemaVersion: schema.version });
+    });
+  }
+
+  private async onMessage(conn: Connection, raw: string): Promise<void> {
+    let msg: { t?: string; sub?: unknown; type?: unknown; filter?: unknown; sort?: unknown; since?: unknown };
+    try {
+      msg = JSON.parse(raw);
+    } catch {
+      send(conn, { t: "error", message: "messages must be JSON" });
+      return;
+    }
+    if (msg.t === "ping") return send(conn, { t: "pong", seq: this.lastSeq });
+    if (typeof msg.sub !== "string" || msg.sub.length === 0 || msg.sub.length > 64) {
+      return send(conn, { t: "error", message: "sub must be a short string" });
+    }
+    if (msg.t === "unsub") {
+      conn.subs.delete(msg.sub);
+      return;
+    }
+    if (msg.t !== "sub") return send(conn, { t: "error", sub: msg.sub, message: `unknown message type "${String(msg.t)}"` });
+    if (!conn.subs.has(msg.sub) && conn.subs.size >= MAX_SUBS_PER_CONNECTION) {
+      return send(conn, { t: "error", sub: msg.sub, message: `at most ${MAX_SUBS_PER_CONNECTION} subscriptions per connection` });
+    }
+    const since = typeof msg.since === "number" && Number.isInteger(msg.since) ? msg.since : null;
+    try {
+      await this.subscribe(conn, msg.sub, String(msg.type), msg.filter, msg.sort as SortKey[] | undefined, since);
+    } catch (e) {
+      if (e instanceof QueryError) return send(conn, { t: "error", sub: msg.sub, message: e.message });
+      throw e;
+    }
+  }
+
+  private async subscribe(conn: Connection, subId: string, type: string, filterInput: unknown, sort: SortKey[] | undefined, since: number | null) {
+    const schema = await this.deps.schemas.get();
+    const view = conn.access.schema.types.get(type);
+    if (!view) throw new QueryError(`unknown entity type "${type}"`);
+    let filter: ResolvedFilter | null = null;
+    if (filterInput !== undefined) {
+      const v = validateFilter(filterInput, conn.access.schema.schema, type, { me: conn.user.person });
+      if (!v.ok) throw new QueryError(`invalid filter: ${v.errors.map((e) => `${e.at || "/"} ${e.message}`).join("; ")}`);
+      filter = v.filter;
+    }
+    const rows = conn.access.rows(type, "view");
+    const dependsOn = new Set<string>();
+    for (const f of [filter, rows === "deny" ? null : rows]) if (f) collectPathTypes(f, dependsOn);
+    const sub: Subscription = { sub: subId, type, filterInput, sort, filter, viaSql: dependsOn.size > 0, dependsOn, ids: new Set(), fromSeq: 0 };
+
+    // The id list and the journal position come from one snapshot, so they agree exactly (ADR-0010).
+    const client = await this.deps.pool.connect();
+    let ids: number[];
+    let seq: number;
+    try {
+      await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+      seq = Number((await client.query("SELECT seq FROM journal_counter")).rows[0].seq);
+      ids = await queryIds(client, schema, { type, ...(filterInput !== undefined ? { filter: filterInput } : {}), ...(sort ? { sort } : {}) }, conn.access);
+      await client.query("COMMIT");
+    } catch (e) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw e;
+    } finally {
+      client.release();
+    }
+    if (since !== null && seq - since > MAX_CATCH_UP_EVENTS) {
+      send(conn, { t: "reload", sub: subId, reason: "too many changes since the last update" });
+      return;
+    }
+    sub.ids = new Set(ids);
+    sub.fromSeq = seq;
+    conn.subs.set(subId, sub);
+    send(conn, { t: "view", sub: subId, seq, ids });
+
+    // Records in the view that changed after the client's last update: send them so it refetches nothing.
+    if (since !== null && since < seq) {
+      const changed = await this.changedIds(type, since, seq);
+      const inView = changed.filter((id) => sub.ids.has(id));
+      if (inView.length) {
+        const records = await this.loadRecords(schema.types.get(type)!, inView);
+        send(conn, { t: "delta", seq, changes: inView.map((id) => ({ sub: subId, op: "upsert", id, record: strip(records.get(id)!, view) })) });
+      }
+    }
+    // Events the pump already processed after the snapshot: re-check those records now.
+    if (this.lastSeq > seq) {
+      const changed = await this.changedIds(type, seq, this.lastSeq);
+      const changes = await this.refreshMembership(conn, sub, schema, changed);
+      sub.fromSeq = this.lastSeq;
+      if (changes.length) send(conn, { t: "delta", seq: this.lastSeq, changes });
+    }
+  }
+
+  // --- Event pump ------------------------------------------------------------------------------
+
+  private schedulePump(): void {
+    if (this.pumping || this.closed) return;
+    this.pumping = true;
+    this.serialize(async () => {
+      this.pumping = false;
+      await this.pump();
+    }).catch(() => {
+      this.pumping = false;
+    });
+  }
+
+  private async pump(): Promise<void> {
+    for (;;) {
+      const r = await this.deps.pool.query("SELECT seq, entity_type, entity_id, op FROM events WHERE seq > $1 ORDER BY seq LIMIT $2", [this.lastSeq, BATCH]);
+      if (r.rowCount === 0) return;
+      await this.processBatch(r.rows as Array<{ seq: number; entity_type: string; entity_id: number; op: string }>);
+      if (r.rowCount! < BATCH) return;
+    }
+  }
+
+  private async processBatch(events: Array<{ seq: number; entity_type: string; entity_id: number; op: string }>): Promise<void> {
+    const lastSeq = events[events.length - 1]!.seq;
+    const schemaChanged = events.some((e) => e.op === "schema");
+    const permVersion = await this.permissionsVersion();
+    if (schemaChanged || permVersion !== this.permVersion) {
+      // Schema or permissions moved: every view may be different; clients re-subscribe (and refetch the schema).
+      this.permVersion = permVersion;
+      const schema = schemaChanged ? await this.deps.schemas.reload() : await this.deps.schemas.get();
+      for (const conn of this.conns) {
+        conn.access = await this.deps.perms.accessFor(conn.user, schema);
+        if (schemaChanged) send(conn, { t: "schema", version: schema.version });
+        for (const sub of conn.subs.keys()) send(conn, { t: "reload", sub, reason: schemaChanged ? "schema changed" : "permissions changed" });
+        conn.subs.clear();
+      }
+      this.lastSeq = lastSeq;
+      return;
+    }
+
+    const schema = await this.deps.schemas.get();
+    const byType = new Map<string, Array<{ seq: number; id: number }>>();
+    for (const e of events) byType.set(e.entity_type, [...(byType.get(e.entity_type) ?? []), { seq: e.seq, id: e.entity_id }]);
+    const records = new Map<string, Map<number, StoredRecord>>();
+    for (const [type, list] of byType) {
+      const meta = schema.types.get(type);
+      if (meta) records.set(type, await this.loadRecords(meta, [...new Set(list.map((x) => x.id))]));
+    }
+
+    for (const conn of this.conns) {
+      const changes: Change[] = [];
+      for (const sub of conn.subs.values()) {
+        const own = (byType.get(sub.type) ?? []).filter((x) => x.seq > sub.fromSeq).map((x) => x.id);
+        const linkedChanged = [...sub.dependsOn].some((t) => (byType.get(t) ?? []).some((x) => x.seq > sub.fromSeq));
+        if (linkedChanged) {
+          changes.push(...(await this.recomputeView(conn, sub, schema)));
+        } else if (own.length) {
+          const ids = [...new Set(own)];
+          if (sub.viaSql) changes.push(...(await this.refreshMembership(conn, sub, schema, ids)));
+          else changes.push(...this.evaluateInMemory(conn, sub, ids, records.get(sub.type) ?? new Map()));
+        }
+        sub.fromSeq = Math.max(sub.fromSeq, lastSeq);
+      }
+      send(conn, changes.length ? { t: "delta", seq: lastSeq, changes } : { t: "seq", seq: lastSeq });
+    }
+    this.lastSeq = lastSeq;
+  }
+
+  /** Membership decided with the shared evaluator: the same result the SQL compiler gives (shared cases). */
+  private evaluateInMemory(conn: Connection, sub: Subscription, ids: number[], records: Map<number, StoredRecord>): Change[] {
+    const view = conn.access.schema.types.get(sub.type);
+    const rows = conn.access.rows(sub.type, "view");
+    const changes: Change[] = [];
+    for (const id of ids) {
+      const r = records.get(id);
+      const entity: EntityRecord | null = r && !r.deleted ? { type: r.type, id: r.id, fields: r.fields } : null;
+      const noLookup = () => undefined;
+      const matches =
+        !!entity && !!view && rows !== "deny" && (!rows || evaluateFilter(rows, entity, noLookup)) && (!sub.filter || evaluateFilter(sub.filter, entity, noLookup));
+      if (matches) {
+        sub.ids.add(id);
+        changes.push({ sub: sub.sub, op: "upsert", id, record: strip(r!, view!) });
+      } else if (sub.ids.delete(id)) {
+        changes.push({ sub: sub.sub, op: "remove", id });
+      }
+    }
+    return changes;
+  }
+
+  /** Membership of some records decided in SQL (filters through links). */
+  private async refreshMembership(conn: Connection, sub: Subscription, schema: LoadedSchema, ids: number[]): Promise<Change[]> {
+    if (ids.length === 0) return [];
+    const matched = new Set(
+      await queryIds(this.deps.pool, schema, { type: sub.type, ...(sub.filterInput !== undefined ? { filter: sub.filterInput } : {}), onlyIds: ids }, conn.access),
+    );
+    const view = conn.access.schema.types.get(sub.type)!;
+    const records = matched.size ? await this.loadRecords(schema.types.get(sub.type)!, [...matched]) : new Map<number, StoredRecord>();
+    const changes: Change[] = [];
+    for (const id of ids) {
+      if (matched.has(id)) {
+        sub.ids.add(id);
+        changes.push({ sub: sub.sub, op: "upsert", id, record: strip(records.get(id)!, view) });
+      } else if (sub.ids.delete(id)) {
+        changes.push({ sub: sub.sub, op: "remove", id });
+      }
+    }
+    return changes;
+  }
+
+  /** A linked record changed: re-run the view and send the difference. */
+  private async recomputeView(conn: Connection, sub: Subscription, schema: LoadedSchema): Promise<Change[]> {
+    const fresh = new Set(
+      await queryIds(this.deps.pool, schema, { type: sub.type, ...(sub.filterInput !== undefined ? { filter: sub.filterInput } : {}) }, conn.access),
+    );
+    const added = [...fresh].filter((id) => !sub.ids.has(id));
+    const removed = [...sub.ids].filter((id) => !fresh.has(id));
+    const view = conn.access.schema.types.get(sub.type)!;
+    const records = added.length ? await this.loadRecords(schema.types.get(sub.type)!, added) : new Map<number, StoredRecord>();
+    sub.ids = fresh;
+    return [
+      ...added.map((id): Change => ({ sub: sub.sub, op: "upsert", id, record: strip(records.get(id)!, view) })),
+      ...removed.map((id): Change => ({ sub: sub.sub, op: "remove", id })),
+    ];
+  }
+
+  // --- Helpers ---------------------------------------------------------------------------------
+
+  private serialize<T>(fn: () => Promise<T>): Promise<T> {
+    const next = this.chain.then(fn, fn);
+    this.chain = next.catch(() => {});
+    return next;
+  }
+
+  private async loadRecords(type: EntityTypeMeta, ids: number[]): Promise<Map<number, StoredRecord>> {
+    const r = await this.deps.pool.query(`SELECT ${selectColumns(type)} FROM "${type.table}" WHERE id = ANY($1::bigint[])`, [ids]);
+    return new Map(r.rows.map((row) => [row.id as number, rowToRecord(type, row)]));
+  }
+
+  private async changedIds(type: string, afterSeq: number, toSeq: number): Promise<number[]> {
+    const r = await this.deps.pool.query(
+      "SELECT DISTINCT entity_id FROM events WHERE entity_type = $1 AND seq > $2 AND seq <= $3",
+      [type, afterSeq, toSeq],
+    );
+    return r.rows.map((x) => x.entity_id as number);
+  }
+
+  private async counter(): Promise<number> {
+    return Number((await this.deps.pool.query("SELECT seq FROM journal_counter")).rows[0].seq);
+  }
+
+  private async permissionsVersion(): Promise<number> {
+    return Number((await this.deps.pool.query("SELECT version FROM permissions_version")).rows[0].version);
+  }
+}
+
+function send(conn: Connection, msg: unknown): void {
+  if (conn.ws.readyState === conn.ws.OPEN) conn.ws.send(JSON.stringify(msg));
+}
+
+function strip(record: StoredRecord, view: EntityTypeMeta): StoredRecord {
+  const fields: Record<string, unknown> = {};
+  for (const key of Object.keys(record.fields)) if (view.fields.has(key)) fields[key] = record.fields[key];
+  return { ...record, fields };
+}
+
+function collectPathTypes(f: ResolvedFilter, out: Set<string>): void {
+  if (f.kind === "condition") for (const s of f.steps) out.add(s.to);
+  else if (f.kind === "not") collectPathTypes(f.child, out);
+  else for (const c of f.children) collectPathTypes(c, out);
+}

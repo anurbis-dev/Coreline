@@ -86,19 +86,7 @@ export async function queryRecords(db: pg.Pool | pg.ClientBase, schema: LoadedSc
   const limit = input.limit ?? DEFAULT_LIMIT;
   if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LIMIT) throw new QueryError(`limit must be 1..${MAX_LIMIT}`);
 
-  const keys = (input.sort ?? []).map((s) => {
-    const f = type.fields.get(s.field);
-    if (!f) throw new QueryError(`unknown sort field "${s.field}"`);
-    if (!SORTABLE.has(f.def.type)) throw new QueryError(`cannot sort by ${f.def.type} field "${s.field}"`);
-    if (s.dir !== undefined && s.dir !== "asc" && s.dir !== "desc") throw new QueryError(`sort direction must be asc or desc`);
-    return { def: f.def, desc: s.dir === "desc", ...fieldValueExpr(schema.storage, ALIAS, type.key, f.def) };
-  });
-  // id breaks ties, in the direction of the first key, so the order is total and pagination is stable.
-  const idDesc = keys[0]?.desc ?? false;
-  const order = [
-    ...keys.map((k) => `${k.expr} ${k.desc ? "DESC NULLS FIRST" : "ASC NULLS LAST"}`),
-    `${ALIAS}.id ${idDesc ? "DESC" : "ASC"}`,
-  ];
+  const { keys, idDesc, order } = sortOrder(schema, type, input.sort);
 
   if (input.cursor) {
     const c = decodeCursor(input.cursor, keys.length);
@@ -133,6 +121,46 @@ export async function queryRecords(db: pg.Pool | pg.ClientBase, schema: LoadedSc
   const last = records[records.length - 1];
   const nextCursor = res.rows.length > limit && last ? encodeCursor(keys.map((k) => sortValue(k.def, last.fields[k.def.key])), last.id) : null;
   return { records, nextCursor };
+}
+
+function sortOrder(schema: LoadedSchema, type: EntityTypeMeta, sort: readonly SortKey[] | undefined) {
+  const keys = (sort ?? []).map((s) => {
+    const f = type.fields.get(s.field);
+    if (!f) throw new QueryError(`unknown sort field "${s.field}"`);
+    if (!SORTABLE.has(f.def.type)) throw new QueryError(`cannot sort by ${f.def.type} field "${s.field}"`);
+    if (s.dir !== undefined && s.dir !== "asc" && s.dir !== "desc") throw new QueryError(`sort direction must be asc or desc`);
+    return { def: f.def, desc: s.dir === "desc", ...fieldValueExpr(schema.storage, ALIAS, type.key, f.def) };
+  });
+  // id breaks ties, in the direction of the first key, so the order is total and pagination is stable.
+  const idDesc = keys[0]?.desc ?? false;
+  const order = [...keys.map((k) => `${k.expr} ${k.desc ? "DESC NULLS FIRST" : "ASC NULLS LAST"}`), `${ALIAS}.id ${idDesc ? "DESC" : "ASC"}`];
+  return { keys, idDesc, order };
+}
+
+export const MAX_VIEW_IDS = 100_000;
+
+/**
+ * Ordered ids of every record in a view (realtime subscriptions, ADR-0010). Optionally restricted to some ids.
+ * Throws when the view holds more than MAX_VIEW_IDS records.
+ */
+export async function queryIds(
+  db: pg.Pool | pg.ClientBase,
+  schema: LoadedSchema,
+  input: { type: string; filter?: unknown; sort?: readonly SortKey[]; onlyIds?: readonly number[] },
+  access?: Access,
+): Promise<number[]> {
+  const { type, where, params } = prepare(schema, input, access);
+  const { order } = sortOrder(schema, type, input.sort);
+  if (input.onlyIds) {
+    params.push(input.onlyIds);
+    where.push(`${ALIAS}.id = ANY($${params.length}::bigint[])`);
+  }
+  const res = await db.query(
+    `SELECT ${ALIAS}.id FROM "${type.table}" ${ALIAS} ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY ${order.join(", ")} LIMIT ${MAX_VIEW_IDS + 1}`,
+    params,
+  );
+  if (res.rows.length > MAX_VIEW_IDS) throw new QueryError(`the view has more than ${MAX_VIEW_IDS} records; narrow the filter`);
+  return res.rows.map((r) => r.id as number);
 }
 
 export async function countRecords(
