@@ -268,6 +268,20 @@ describe("realtime views", { skip: skipWithoutDb }, () => {
     c.close();
   });
 
+  test("deactivating a user closes their open sockets", async () => {
+    const auth = new AuthService(db.pool);
+    const u = await auth.createUser({ login: "temp", name: "Temp", password: "temp-password-1", isAdmin: true });
+    const token = (await auth.login("temp", "temp-password-1"))!.token;
+    const c = new Client(url, token);
+    clients.push(c);
+    await c.opened();
+    const closed = new Promise<number>((resolve) => c.ws.once("close", (code) => resolve(code)));
+    await db.pool.query("UPDATE users SET active = false WHERE id = $1", [u.id]);
+    await db.pool.query("UPDATE permissions_version SET version = version + 1");
+    await write([{ op: "create", type: "task", fields: { project: P, name: "wake the hub" } }]);
+    assert.equal(await closed, 4401);
+  });
+
   test("permission changes ask affected views to reload", async () => {
     const ann = await connect("ann");
     ann.send({ t: "sub", sub: "mine", type: "task" });

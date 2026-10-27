@@ -16,6 +16,9 @@ import type { EntityTypeMeta, LoadedSchema } from "../meta/meta.ts";
 
 export const MAX_CATCH_UP_EVENTS = 10_000;
 export const MAX_SUBS_PER_CONNECTION = 50;
+/** WebSocket close code for an ended session (4000-4999 are application codes). */
+export const CLOSE_SESSION_ENDED = 4401;
+const RECHECK_MS = 60_000;
 const BATCH = 1000;
 
 interface Subscription {
@@ -35,6 +38,8 @@ interface Subscription {
 
 interface Connection {
   ws: WebSocket;
+  /** Kept to re-check the session: sign-out, expiry, or deactivation closes the socket. */
+  token: string;
   user: User;
   access: Access;
   subs: Map<string, Subscription>;
@@ -61,6 +66,7 @@ export class RealtimeHub {
   private chain: Promise<unknown> = Promise.resolve();
   private pumping = false;
   private closed = false;
+  private recheckTimer: NodeJS.Timeout | null = null;
 
   constructor(deps: HubDeps) {
     this.deps = deps;
@@ -76,6 +82,8 @@ export class RealtimeHub {
       // Connection lost: a restart of the server process reconnects; keep serving existing sockets meanwhile.
     });
     await this.listener.query("LISTEN events");
+    this.recheckTimer = setInterval(() => void this.serialize(() => this.recheckSessions()).catch(() => {}), RECHECK_MS);
+    this.recheckTimer.unref();
     server.on("upgrade", (req, socket, head) => {
       if (new URL(req.url ?? "/", "http://x").pathname !== "/api/ws") return;
       this.upgrade(req, socket, head).catch(() => socket.destroy());
@@ -84,6 +92,7 @@ export class RealtimeHub {
 
   async stop(): Promise<void> {
     this.closed = true;
+    if (this.recheckTimer) clearInterval(this.recheckTimer);
     for (const c of this.conns) c.ws.terminate();
     this.conns.clear();
     await this.chain.catch(() => {});
@@ -108,7 +117,8 @@ export class RealtimeHub {
       socket.end("HTTP/1.1 403 Forbidden\r\n\r\n");
       return;
     }
-    const authenticated = await this.deps.auth.authenticate(bearer ?? cookie ?? "");
+    const token = bearer ?? cookie ?? "";
+    const authenticated = await this.deps.auth.authenticate(token);
     if (!authenticated) {
       socket.end("HTTP/1.1 401 Unauthorized\r\n\r\n");
       return;
@@ -116,7 +126,7 @@ export class RealtimeHub {
     const schema = await this.deps.schemas.get();
     const access = await this.deps.perms.accessFor(authenticated.user, schema);
     this.wss.handleUpgrade(req, socket, head, (ws) => {
-      const conn: Connection = { ws, user: authenticated.user, access, subs: new Map() };
+      const conn: Connection = { ws, token, user: authenticated.user, access, subs: new Map() };
       this.conns.add(conn);
       ws.on("close", () => this.conns.delete(conn));
       ws.on("message", (data) => {
@@ -242,6 +252,8 @@ export class RealtimeHub {
       // Schema or permissions moved: every view may be different; clients re-subscribe (and refetch the schema).
       this.permVersion = permVersion;
       const schema = schemaChanged ? await this.deps.schemas.reload() : await this.deps.schemas.get();
+      // Admin changes (deactivation, admin flag, person link) also bump the permissions version.
+      await this.recheckSessions();
       for (const conn of this.conns) {
         conn.access = await this.deps.perms.accessFor(conn.user, schema);
         if (schemaChanged) send(conn, { t: "schema", version: schema.version });
@@ -335,6 +347,19 @@ export class RealtimeHub {
       ...added.map((id): Change => ({ sub: sub.sub, op: "upsert", id, record: strip(records.get(id)!, view) })),
       ...removed.map((id): Change => ({ sub: sub.sub, op: "remove", id })),
     ];
+  }
+
+  /** Closes sockets whose session ended and refreshes the user record of the others. */
+  private async recheckSessions(): Promise<void> {
+    for (const conn of [...this.conns]) {
+      const a = await this.deps.auth.authenticate(conn.token);
+      if (!a) {
+        conn.ws.close(CLOSE_SESSION_ENDED, "session ended");
+        this.conns.delete(conn);
+      } else {
+        conn.user = a.user;
+      }
+    }
   }
 
   // --- Helpers ---------------------------------------------------------------------------------

@@ -11,7 +11,7 @@ M3: a change must reach other clients in under 300 ms, clients apply deltas by k
 
 ### Protocol
 
-One WebSocket per client at `/api/ws`, authenticated like HTTP (session cookie or Bearer token at upgrade). JSON messages:
+One WebSocket per client at `/api/ws`, authenticated like HTTP (session cookie or Bearer token at upgrade). A cookie is accepted only when the page's `Origin` is the same host. The session is re-checked every minute and on permission changes; a socket whose session ended (sign-out, expiry, deactivation) is closed with code 4401. JSON messages:
 
 - client: `sub { sub, type, filter?, sort? }`, `unsub { sub }`, `ping`;
 - server: `hello { seq, schemaVersion }`, `view { sub, seq, ids }` (the full ordered id list of the view at `seq`), `delta { seq, changes: [{ sub, op: "upsert" | "remove", record? , id }] }`, `reload { sub?, reason }`, `schema { version }`, `error { sub?, message }`, `pong`.
