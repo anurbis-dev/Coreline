@@ -17,13 +17,18 @@ try {
 } finally {
   migrator.release();
 }
-await new MetaService(pool).ensureBuiltins();
+const meta = new MetaService(pool);
+await meta.ensureBuiltins();
+
+const apiToken = process.env.API_TOKEN;
+if (!apiToken) console.warn("API_TOKEN is not set: the data API is disabled");
 
 const app = buildApp({
   checkDatabase: async () => {
     await pool.query("SELECT 1");
   },
   version: process.env.CUETRACK_VERSION ?? "dev",
+  ...(apiToken ? { api: { pool, meta, apiToken } } : {}),
 });
 
 const shutdown = async () => {

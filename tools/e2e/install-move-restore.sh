@@ -41,6 +41,9 @@ check "rows restored" "$(c $B exec -T postgres psql -U cuetrack -d cuetrack -tAc
 check "server file restored" "$(c $B exec -T server cat /data/files/shots/sh010.txt)" "plate v001"
 check "server file writable by server" "$(c $B exec -T server sh -c 'touch /data/files/w && echo yes')" "yes"
 check "health" "$(curl -fsS http://127.0.0.1:3102/health | grep -o '"database":"ok"')" '"database":"ok"'
+TOKEN="$(grep '^API_TOKEN=' "$ROOT/deploy/.env.$B" | cut -d= -f2)"
+check "api refuses requests without the token" "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3102/api/schema)" "401"
+check "api answers with the token" "$(curl -fsS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:3102/api/schema | grep -o '"key":"project"' | head -1)" '"key":"project"'
 check "secrets differ between servers" "$(cmp -s "$ROOT/deploy/.env.$A" "$ROOT/deploy/.env.$B" && echo same || echo differ)" "differ"
 check "backups before restore and before update" "$(ls "$ROOT/deploy/backups" | grep -c . || true)" "2"
 check "migrations applied" "$(c $B exec -T postgres psql -U cuetrack -d cuetrack -tAc 'SELECT count(*) > 0 FROM schema_migrations')" "t"
