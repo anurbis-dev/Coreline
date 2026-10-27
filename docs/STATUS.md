@@ -4,16 +4,19 @@ Last updated: 2026-10-27
 
 ## Current stage
 
-Stage 0 (preparation): in progress.
+Stage 0 (preparation): done except the real-VPS check. M1 (schema and data core): started.
 
 Done:
 - Skeleton pushed to GitHub (`anurbis-dev/cuetrack`).
 - Test runner: built-in `node:test` with native type stripping, no extra dependencies (ADR-0004). `npm test` runs in CI; smoke tests in `packages/shared` and `apps/server`.
 
+- Filter language (ADR-0006, branch `stage/m1-filter-language`): validator and JavaScript evaluator in `packages/shared`, SQL compiler in `apps/server/src/filter`. 64 shared cases pass in JavaScript and in PostgreSQL, with fields in JSONB and in real columns. CI runs PostgreSQL 17 for these tests.
+
 ## Decisions made
 
 - Working name: Cuetrack (alternatives: Reelboard, Shotpilot). Name availability not checked.
 - Stack: TypeScript on Node.js (server, worker, shared, agent), Fastify, `ws`, PostgreSQL, pg-boss, S3-compatible storage (MinIO in dev), Docker Compose. Web client in vanilla JavaScript with JSDoc `checkJs`.
+- Filter language: JSON tree, explicit null semantics, `not` pushed down in SQL (ADR-0006).
 - Tests: `node:test` + Node type stripping (ADR-0004). Erasable TypeScript only, `.ts` extensions in relative imports.
 - Data storage ADR-001 (JSONB per entity type with expression indexes) is proposed and must be confirmed by a 10M-record benchmark.
 - Development on a local machine, with easy move to a rented server.

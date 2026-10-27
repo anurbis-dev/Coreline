@@ -8,9 +8,11 @@
     "test": "node --test \"src/**/*.test.ts\""
   },
   "dependencies": {
-    "@cuetrack/shared": "*"
+    "@cuetrack/shared": "*",
+    "pg": "^8.23.1"
   },
   "devDependencies": {
-    "@types/node": "^22.0.0"
+    "@types/node": "^22.0.0",
+    "@types/pg": "^8.23.1"
   }
 }
