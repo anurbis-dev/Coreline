@@ -1,0 +1,87 @@
+// Field value validation and normalization, shared by the server write path and client forms.
+// Empty values normalize to null: "", [], and missing are all stored as "no value".
+
+import { isEntityRef, type EntityRef, type FieldDef } from "./schema.ts";
+
+export type ValueResult = { ok: true; value: unknown } | { ok: false; message: string };
+
+export const LIMITS = { text: 1_000, longtext: 100_000, url: 2_000, listItems: 1_000, tag: 100 } as const;
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const DATETIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,6})?)?(Z|[+-]\d{2}:\d{2})$/;
+
+const ok = (value: unknown): ValueResult => ({ ok: true, value });
+const fail = (message: string): ValueResult => ({ ok: false, message });
+
+export function normalizeFieldValue(def: FieldDef, value: unknown): ValueResult {
+  if (value === undefined || value === null) return ok(def.type === "checkbox" ? false : null);
+  switch (def.type) {
+    case "text":
+    case "longtext":
+    case "url": {
+      if (typeof value !== "string") return fail("expected text");
+      if (value.includes("\u0000")) return fail("text contains a null character");
+      if (value.length > LIMITS[def.type]) return fail(`text is longer than ${LIMITS[def.type]} characters`);
+      return ok(value === "" ? null : value);
+    }
+    case "number":
+    case "percent":
+    case "duration":
+      return typeof value === "number" && Number.isFinite(value) ? ok(value) : fail("expected a number");
+    case "checkbox":
+      return typeof value === "boolean" ? ok(value) : fail("expected true or false");
+    case "date":
+      return typeof value === "string" && DATE_RE.test(value) && validDate(value) ? ok(value) : fail("expected a date YYYY-MM-DD");
+    case "datetime": {
+      if (typeof value !== "string" || !DATETIME_RE.test(value)) return fail("expected an ISO 8601 date-time with a time zone");
+      const t = Date.parse(value);
+      return Number.isNaN(t) ? fail("expected a valid date-time") : ok(new Date(t).toISOString());
+    }
+    case "enum":
+    case "status":
+      if (typeof value !== "string") return fail("expected a choice key");
+      return def.values?.includes(value) ? ok(value) : fail(`"${value}" is not an allowed value`);
+    case "entity":
+      return refOf(def, value);
+    case "multi_entity": {
+      if (!Array.isArray(value)) return fail("expected a list of links");
+      if (value.length > LIMITS.listItems) return fail(`more than ${LIMITS.listItems} links`);
+      const out: EntityRef[] = [];
+      for (const item of value) {
+        const r = refOf(def, item);
+        if (!r.ok) return r;
+        const ref = r.value as EntityRef;
+        if (!out.some((o) => o.type === ref.type && o.id === ref.id)) out.push(ref);
+      }
+      return ok(out.length === 0 ? null : out);
+    }
+    case "tags": {
+      if (!Array.isArray(value)) return fail("expected a list of tags");
+      if (value.length > LIMITS.listItems) return fail(`more than ${LIMITS.listItems} tags`);
+      const out: string[] = [];
+      for (const item of value) {
+        if (typeof item !== "string") return fail("expected tags as text");
+        const tag = item.trim();
+        if (tag === "" || tag.length > LIMITS.tag || tag.includes("\u0000")) return fail(`invalid tag "${item}"`);
+        if (!out.includes(tag)) out.push(tag);
+      }
+      return ok(out.length === 0 ? null : out);
+    }
+    case "file":
+      return fail("file fields cannot be written until storage adapters exist");
+  }
+}
+
+function refOf(def: FieldDef, value: unknown): ValueResult {
+  if (!isEntityRef(value) || value.id <= 0) return fail("expected a link { type, id }");
+  if (!def.targets?.includes(value.type)) return fail(`"${def.key}" cannot link to "${value.type}"`);
+  return ok({ type: value.type, id: value.id });
+}
+
+function validDate(s: string): boolean {
+  const d = new Date(`${s}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().startsWith(s);
+}
+
+export function isEmptyFieldValue(v: unknown): boolean {
+  return v === null || v === undefined || (Array.isArray(v) && v.length === 0);
+}
