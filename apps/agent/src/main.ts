@@ -9,6 +9,7 @@ import { dirname, join } from "node:path";
 import { AgentCache } from "./cache.ts";
 import { startLocalApi } from "./local-api.ts";
 import { Sync, type ViewConfig } from "./sync.ts";
+import type { AppConfig, LocalApi } from "./local-api.ts";
 
 interface Config {
   server: string;
@@ -17,6 +18,8 @@ interface Config {
   views: ViewConfig[];
   cachePath?: string;
   localToken?: string;
+  /** Software the agent can start with task context (ADR-0014), for example { "blender": { "path": "/usr/bin/blender" } }. */
+  apps?: Record<string, AppConfig>;
 }
 
 const path = process.env.CUETRACK_AGENT_CONFIG ?? join(homedir(), ".cuetrack", "agent.json");
@@ -31,10 +34,13 @@ const cachePath = config.cachePath ?? join(dirname(path), "cache.sqlite");
 await mkdir(dirname(cachePath), { recursive: true });
 
 const cache = new AgentCache(cachePath);
-const sync = new Sync({ server: config.server.replace(/\/$/, ""), token: config.apiKey, views: config.views, cache });
+// The local API starts after the sync; changes arriving before that have no listeners yet anyway.
+let publish: LocalApi["publish"] | null = null;
+const sync = new Sync({ server: config.server.replace(/\/$/, ""), token: config.apiKey, views: config.views, cache, onChange: (c) => publish?.(c) });
 sync.start();
 const port = config.port ?? 7801;
-await startLocalApi({ cache, sync, port, token: config.localToken });
+const api = await startLocalApi({ cache, sync, port, token: config.localToken, apps: config.apps ?? {} });
+publish = api.publish;
 console.log(`cuetrack agent: http://127.0.0.1:${port} (token in ${path}), cache ${cachePath}`);
 
 const shutdown = async () => {

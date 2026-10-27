@@ -22,6 +22,7 @@ apps/worker     background jobs (later: media transcoding)
 apps/web        web client
 apps/agent      desktop agent (local mini-server)
 apps/cli        cuetrack command-line tool (manages everything through the API)
+integrations/   plugins for integrated software (Blender add-on)
 packages/shared schema types, filter language, protocol, validators
 deploy/         Docker Compose and install scripts
 docs/           architecture, roadmap, status, decision records (ADR)

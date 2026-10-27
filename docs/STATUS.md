@@ -10,7 +10,9 @@ M2 (users and permissions): done and merged (#11).
 M3 (event journal and realtime): done and merged (#12).
 Agent spike: done and merged (#13).
 CLI: done and merged (#15).
-Media pipeline (requested by the owner ahead of the roadmap): built on `stage/media`, pull request open.
+Media pipeline (requested by the owner ahead of the roadmap): done and merged (#16).
+HTTPS deploy: pull request #17.
+Agent launch and Blender add-on (M7 technical part): built on `stage/m7-blender`, pull request open.
 Frontend (M4/M5): to start in a fresh session, per the owner.
 
 ## Done
@@ -31,6 +33,8 @@ Frontend (M4/M5): to start in a fresh session, per the owner.
 - Database connections cut by PostgreSQL (restart, failover) no longer crash the server: pools handle the error and reconnect. This was also the rare test failure seen earlier.
 
 - Files and media (ADR-0013): disk storage adapter, resumable chunked uploads with SHA-256, file fields, signed expiring media URLs with byte ranges (issued only through permission checks), and `apps/worker`: a pg-boss media worker with ffmpeg that makes a fast-start web MP4, a poster, and a 60-frame scrub sprite for videos, and WebP web and thumbnail versions for images (EXR, DPX, TIFF, PNG). Separate `worker` Compose service with ffmpeg in its image. CLI: `cuetrack upload`, `cuetrack files show`.
+
+- Agent launch and Blender add-on (ADR-0014): the agent starts configured programs with the task context in their environment (`POST /launch`) and streams cache changes as server-sent events (`GET /events`); `integrations/blender/cuetrack` is a sidebar panel that reads the task and redraws on live changes. Its client is plain Python, unit-tested in CI and exercised end to end by the agent test.
 
 ## Next steps
 

@@ -20,6 +20,8 @@ export interface SyncOptions {
   cache: AgentCache;
   /** Called with the journal position once every view reflects it; tests and status use it. */
   onUpdate?: (seq: number) => void;
+  /** Called after records changed in the cache, for the localhost event stream (ADR-0014). */
+  onChange?: (change: { records: CachedRecord[]; removed: Array<{ view: string; id: number }> }) => void;
 }
 
 type ServerRecord = { type: string; id: number; version: number; fields: Record<string, unknown> };
@@ -138,6 +140,8 @@ export class Sync {
           cache.setView(view.name, view.type, current.ids, current.seq);
         }
         cache.putRecords(upserts);
+        const removed = msg.changes.filter((c) => c.op === "remove").map((c) => ({ view: c.sub, id: c.id }));
+        if (upserts.length || removed.length) this.opts.onChange?.({ records: upserts, removed });
         this.advance(msg.seq);
         return;
       }

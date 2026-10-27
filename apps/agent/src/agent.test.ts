@@ -2,11 +2,11 @@
 
 import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp } from "node:fs/promises";
+import { mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
-import { request, type Server } from "node:http";
+import { request } from "node:http";
 import type { FastifyInstance } from "fastify";
 import { buildApp } from "../../server/src/app.ts";
 import { MetaService, type LoadedSchema } from "../../server/src/meta/meta.ts";
@@ -89,8 +89,8 @@ describe("agent spike", { skip: skipWithoutDb }, () => {
     assert.equal(cache.getView("my_tasks")!.ids.length, 100);
 
     // Local API: the record comes from SQLite, not the server.
-    const local: Server = await startLocalApi({ cache, sync, port: 0, token: LOCAL_TOKEN });
-    const base = `http://127.0.0.1:${(local.address() as AddressInfo).port}`;
+    const local = await startLocalApi({ cache, sync, port: 0, token: LOCAL_TOKEN });
+    const base = `http://127.0.0.1:${(local.server.address() as AddressInfo).port}`;
     const id = cache.getView("my_tasks")!.ids[0]!;
     const samples: number[] = [];
     for (let i = 0; i < 50; i++) {
@@ -130,7 +130,7 @@ describe("agent spike", { skip: skipWithoutDb }, () => {
 
     // Stop the agent, change things, start again: only the changes come over.
     await sync.stop();
-    local.close();
+    await local.close();
     cache.close();
     const unassign = await db.pool.query("SELECT id, version FROM e_task WHERE id = $1", [id]);
     await write([{ op: "update", type: "task", id, version: unassign.rows[0].version, fields: { assignees: [] } }]);
@@ -147,6 +147,51 @@ describe("agent spike", { skip: skipWithoutDb }, () => {
     assert.equal(ids.includes(created.records[0]!.id), true, "new task joined the view");
     assert.equal(cache.getRecord("task", created.records[0]!.id)!.fields.name, "new while offline");
     assert.equal(ids.length, 100);
+    await sync.stop();
+    cache.close();
+  });
+
+  test("launches software with the task context, which reads it and follows live changes", async () => {
+    const waiters: Array<(s: number) => void> = [];
+    const cache = new AgentCache(join(dir, "launch.sqlite"));
+    let api: Awaited<ReturnType<typeof startLocalApi>> | null = null;
+    const sync = new Sync({ server, token: apiKey, views: views(), cache, onUpdate: (s) => waiters.forEach((w) => w(s)), onChange: (c) => api?.publish(c) });
+    const head = Number((await db.pool.query("SELECT seq FROM journal_counter")).rows[0].seq);
+    const ready = reached(head, waiters);
+    sync.start();
+    await ready;
+    const script = join(import.meta.dirname, "../../../integrations/blender/tests/check_client.py");
+    api = await startLocalApi({ cache, sync, port: 0, token: LOCAL_TOKEN, apps: { blender: { path: "python3", args: [script] } } });
+    const base = `http://127.0.0.1:${(api.server.address() as AddressInfo).port}`;
+    const out = join(dir, "check.jsonl");
+    process.env.CHECK_OUT = out;
+    const task = cache.getView("my_tasks")!.ids[0]!;
+
+    const bad = await fetch(`${base}/launch`, { method: "POST", headers: { [TOKEN_HEADER]: LOCAL_TOKEN }, body: JSON.stringify({ app: "maya" }) });
+    assert.equal(bad.status, 400);
+    const launched = await fetch(`${base}/launch`, { method: "POST", headers: { [TOKEN_HEADER]: LOCAL_TOKEN }, body: JSON.stringify({ app: "blender", task: { type: "task", id: task } }) });
+    assert.equal(launched.status, 202);
+
+    const lines = async () => (await readFile(out, "utf8").catch(() => "")).split("\n").filter(Boolean).map((l) => JSON.parse(l) as { kind: string; payload: any });
+    const waitFor = async (kind: string) => {
+      for (let i = 0; i < 100; i++) {
+        const found = (await lines()).find((l) => l.kind === kind);
+        if (found) return found.payload;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      throw new Error(`the launched program did not report "${kind}": ${JSON.stringify(await lines())}`);
+    };
+    assert.deepEqual((await waitFor("context")).task, ["task", task]);
+    assert.equal((await waitFor("context")).project, "1");
+    assert.equal((await waitFor("record")).id, task);
+    await waitFor("listening");
+
+    // A change made elsewhere (the browser) reaches the program without any action in it.
+    const v = await db.pool.query("SELECT version FROM e_task WHERE id = $1", [task]);
+    await write([{ op: "update", type: "task", id: task, version: v.rows[0].version, fields: { name: "changed in the browser" } }]);
+    assert.equal((await waitFor("change")).fields.name, "changed in the browser");
+
+    await api.close();
     await sync.stop();
     cache.close();
   });
