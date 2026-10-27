@@ -66,8 +66,11 @@ export function normalizeFieldValue(def: FieldDef, value: unknown): ValueResult 
       }
       return ok(out.length === 0 ? null : out);
     }
-    case "file":
-      return fail("file fields cannot be written until storage adapters exist");
+    case "file": {
+      // A reference to an uploaded file; the server checks it and stores { id, name, size, mime } (ADR-0013).
+      const id = (value as { id?: unknown }).id;
+      return typeof value === "object" && Number.isInteger(id) && (id as number) > 0 ? ok({ id }) : fail("expected an uploaded file { id }");
+    }
   }
 }
 

@@ -13,6 +13,7 @@
     "@cuetrack/shared": "*",
     "fastify": "^5.12.7",
     "pg": "^8.23.1",
+    "pg-boss": "^10.4.2",
     "ws": "^8.22.0"
   },
   "devDependencies": {

@@ -101,7 +101,7 @@ export async function applyBatch(
       }
       let result: Awaited<ReturnType<typeof applyOne>>;
       try {
-        result = await applyOne(client, schema, type, actorId, op, index, refs);
+        result = await applyOne(client, schema, type, actorId, op, index, refs, access.admin);
       } catch (e) {
         if (e instanceof ConflictError && e.current) throw new ConflictError(index, strip(e.current, view));
         throw e;
@@ -164,12 +164,13 @@ async function applyOne(
   op: WriteOp,
   index: number,
   refs: Map<string, EntityRef>,
+  admin = true,
 ): Promise<{ record: StoredRecord; event: NewEvent | null }> {
   const table = `"${type.table}"`;
   const cols = selectColumns(type);
 
   if (op.op === "create") {
-    const values = await prepareFields(c, schema, type, op.fields, index, refs, "create");
+    const values = await prepareFields(c, schema, type, op.fields, index, refs, "create", { id: actorId, admin }, {});
     const projectId = await projectOf(c, type, op.fields, index, refs, true);
     const { names, params } = toColumns(type, values);
     const allNames = ["project_id", "created_by", "updated_by", "data", ...names];
@@ -206,7 +207,7 @@ async function applyOne(
   }
 
   if (before.deleted) throw new WriteError(index, "record is deleted; restore it first");
-  const values = await prepareFields(c, schema, type, op.fields, index, refs, "update");
+  const values = await prepareFields(c, schema, type, op.fields, index, refs, "update", { id: actorId, admin }, before.fields);
   const changed: Record<string, unknown> = {};
   const changes: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(values)) {
@@ -243,6 +244,8 @@ async function prepareFields(
   index: number,
   refs: Map<string, EntityRef>,
   mode: "create" | "update",
+  actor: { id: number | null; admin: boolean },
+  current: Record<string, unknown>,
 ): Promise<Record<string, unknown>> {
   const out: Record<string, unknown> = {};
   const links = new Map<string, Set<number>>();
@@ -255,7 +258,7 @@ async function prepareFields(
     const r = normalizeFieldValue(f.def, resolved);
     if (!r.ok) throw new WriteError(index, r.message, key);
     if (f.required && isEmptyFieldValue(r.value)) throw new WriteError(index, "a value is required", key);
-    out[key] = r.value;
+    out[key] = f.def.type === "file" && r.value !== null ? await fileValue(c, (r.value as { id: number }).id, actor, current[key], index, key) : r.value;
     const list = Array.isArray(r.value) ? r.value : [r.value];
     for (const item of list) if (isEntityRef(item)) links.set(item.type, (links.get(item.type) ?? new Set()).add(item.id));
   }
@@ -277,6 +280,19 @@ async function prepareFields(
     }
   }
   return out;
+}
+
+/**
+ * The stored form of a file field: { id, name, size, mime }. A file can be attached by the person who uploaded it
+ * or an administrator; a value that is already on the record can be kept by anyone allowed to edit it (ADR-0013).
+ */
+async function fileValue(c: pg.ClientBase, id: number, actor: { id: number | null; admin: boolean }, current: unknown, index: number, key: string) {
+  const r = await c.query("SELECT id, name, size, mime, uploaded_by FROM files WHERE id = $1", [id]);
+  const f = r.rows[0];
+  if (!f) throw new WriteError(index, `file ${id} does not exist`, key);
+  const unchanged = typeof current === "object" && current !== null && (current as { id?: unknown }).id === id;
+  if (!actor.admin && !unchanged && f.uploaded_by !== actor.id) throw new PermissionError(`operation ${index}: file ${id} was uploaded by someone else`);
+  return { id: Number(f.id), name: f.name, size: Number(f.size), mime: f.mime };
 }
 
 async function projectOf(

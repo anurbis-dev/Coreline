@@ -72,6 +72,9 @@ test("tags trim and dedupe", () => {
   bad(f("tags"), [1]);
 });
 
-test("file fields are not writable yet", () => {
+test("file fields take an uploaded file id", () => {
+  good(f("file"), { id: 7, name: "ignored" }, { id: 7 });
   bad(f("file"), { path: "a" });
+  bad(f("file"), { id: 0 });
+  bad(f("file"), "7");
 });

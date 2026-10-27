@@ -1,0 +1,133 @@
+import { after, before, describe, test } from "node:test";
+import assert from "node:assert/strict";
+import { createHash, randomBytes } from "node:crypto";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { FastifyInstance } from "fastify";
+import { buildApp } from "../app.ts";
+import { MetaService } from "../meta/meta.ts";
+import { AuthService } from "../auth/auth.ts";
+import { PermissionService } from "../auth/permissions.ts";
+import { DiskStorage, StorageRegistry } from "../files/storage.ts";
+import { FileService } from "../files/files.ts";
+import { createTestDb, skipWithoutDb, type TestDb } from "../db/testing.ts";
+
+describe("uploads and media delivery", { skip: skipWithoutDb }, () => {
+  let db: TestDb;
+  let app: FastifyInstance;
+  const tokens: Record<string, string> = {};
+  const data = randomBytes(300_000);
+  const sha = createHash("sha256").update(data).digest("hex");
+
+  const call = async (who: string | null, method: "GET" | "POST" | "PUT", url: string, opts: { json?: unknown; body?: Buffer; headers?: Record<string, string> } = {}) => {
+    const headers: Record<string, string> = { ...(opts.headers ?? {}) };
+    if (who) headers.authorization = `Bearer ${tokens[who]}`;
+    if (opts.body) headers["content-type"] = "application/octet-stream";
+    const res = await app.inject({ method, url, headers, ...(opts.json !== undefined ? { payload: opts.json as object } : opts.body ? { payload: opts.body } : {}) });
+    let body: unknown = res.rawPayload;
+    if (String(res.headers["content-type"] ?? "").includes("json")) body = res.json();
+    return { status: res.statusCode, body: body as Record<string, any>, raw: res.rawPayload, headers: res.headers };
+  };
+
+  before(async () => {
+    db = await createTestDb();
+    const meta = new MetaService(db.pool);
+    await meta.ensureBuiltins();
+    await meta.createEntityType(null, { key: "version", label: "Version" });
+    await meta.createField(null, "version", { key: "code", label: "Code", type: "text" });
+    await meta.createField(null, "version", { key: "movie", label: "Movie", type: "file" });
+    const auth = new AuthService(db.pool);
+    const perms = new PermissionService(db.pool);
+    await auth.createUser({ login: "admin", name: "Admin", password: "admin-password", isAdmin: true });
+    await auth.createUser({ login: "ann", name: "Ann", password: "ann-password-1" });
+    await auth.createUser({ login: "bob", name: "Bob", password: "bob-password-1" });
+    await perms.saveRole("editor", "Editor", [{ entityType: "*", ops: ["view", "create", "edit"] }]);
+    await perms.saveRole("blind", "Blind", [{ entityType: "version", ops: ["view"], fields: { view: ["code"] } }]);
+    await perms.assignRole("editor", { userId: 2 });
+    await perms.assignRole("editor", { userId: 3 });
+    const storage = new DiskStorage(await mkdtemp(join(tmpdir(), "files-")));
+    const files = new FileService(db.pool, new StorageRegistry([storage]), "test-secret-long-enough", null);
+    app = buildApp({ checkDatabase: async () => {}, version: "test", api: { pool: db.pool, meta, auth, perms, secureCookies: false, files } });
+    for (const [who, pw] of [["admin", "admin-password"], ["ann", "ann-password-1"], ["bob", "bob-password-1"]] as const) tokens[who] = (await auth.login(who, pw))!.token;
+    await call("admin", "POST", "/api/batch", { json: { ops: [{ op: "create", type: "project", fields: { name: "P" } }] } });
+  });
+  after(async () => {
+    await app.close();
+    await db.drop();
+  });
+
+  let fileId = 0;
+  let urls: Record<string, string> = {};
+
+  test("a chunked upload resumes after a dropped chunk and completes with a checksum", async () => {
+    const created = await call("ann", "POST", "/api/uploads", { json: { name: "plate.mov", size: data.length, mime: "video/quicktime" } });
+    assert.equal(created.status, 201);
+    const id = created.body.id as string;
+    const put = (start: number, end: number, who = "ann") =>
+      call(who, "PUT", `/api/uploads/${id}`, { body: data.subarray(start, end + 1), headers: { "content-range": `bytes ${start}-${end}/${data.length}` } });
+
+    assert.equal((await put(0, 99_999)).body.received, 100_000);
+    // A retry of an old chunk, or a gap, is refused with the offset to resume from.
+    const wrong = await put(0, 99_999);
+    assert.equal(wrong.status, 409);
+    assert.equal(wrong.body.error.details.received, 100_000);
+    assert.equal((await put(150_000, 199_999)).status, 409);
+    // Someone else cannot write into Ann's upload.
+    assert.equal((await put(100_000, 199_999, "bob")).status, 404);
+    assert.equal((await call("ann", "GET", `/api/uploads/${id}`)).body.received, 100_000);
+    // Completing early is refused.
+    assert.equal((await call("ann", "POST", `/api/uploads/${id}/complete`, { json: {} })).status, 409);
+    await put(100_000, data.length - 1);
+    assert.equal((await call("ann", "POST", `/api/uploads/${id}/complete`, { json: { sha256: "0".repeat(64) } })).status, 400);
+    const done = await call("ann", "POST", `/api/uploads/${id}/complete`, { json: { sha256: sha } });
+    assert.equal(done.status, 200, JSON.stringify(done.body));
+    assert.equal(done.body.sha256, sha);
+    assert.equal(done.body.status, "ready");
+    fileId = done.body.id;
+    urls = done.body.urls;
+  });
+
+  test("media is served by signed URL with byte ranges", async () => {
+    const path = new URL(urls.original!, "http://x");
+    const full = await call(null, "GET", path.pathname + path.search);
+    assert.equal(full.status, 200);
+    assert.ok(Buffer.compare(full.raw, data) === 0);
+    const part = await call(null, "GET", path.pathname + path.search, { headers: { range: "bytes=1000-1999" } });
+    assert.equal(part.status, 206);
+    assert.equal(part.headers["content-range"], `bytes 1000-1999/${data.length}`);
+    assert.ok(Buffer.compare(part.raw, data.subarray(1000, 2000)) === 0);
+    const tail = await call(null, "GET", path.pathname + path.search, { headers: { range: "bytes=-10" } });
+    assert.ok(Buffer.compare(tail.raw, data.subarray(-10)) === 0);
+    assert.equal((await call(null, "GET", path.pathname + path.search, { headers: { range: `bytes=${data.length}-` } })).status, 416);
+    const forged = path.search.replace(/sig=[^&]+/, "sig=AAAA");
+    assert.equal((await call(null, "GET", path.pathname + forged)).status, 403);
+    assert.equal((await call(null, "GET", `/api/media/${fileId}/original?exp=1&sig=x`)).status, 403);
+  });
+
+  test("files are attached by their uploader and reached through records the reader may see", async () => {
+    const steal = await call("bob", "POST", "/api/batch", { json: { ops: [{ op: "create", type: "version", fields: { project: { type: "project", id: 1 }, code: "v1", movie: { id: fileId } } }] } });
+    assert.equal(steal.status, 403);
+    const w = await call("ann", "POST", "/api/batch", { json: { ops: [{ op: "create", type: "version", fields: { project: { type: "project", id: 1 }, code: "v1", movie: { id: fileId } } }] } });
+    assert.equal(w.status, 200, JSON.stringify(w.body));
+    const rec = w.body.records[0];
+    assert.deepEqual(rec.fields.movie, { id: fileId, name: "plate.mov", size: data.length, mime: "video/quicktime" });
+    // Bob may edit the record and keep the file, even though he did not upload it.
+    const keep = await call("bob", "POST", "/api/batch", { json: { ops: [{ op: "update", type: "version", id: rec.id, version: 1, fields: { code: "v1b", movie: { id: fileId } } }] } });
+    assert.equal(keep.status, 200, JSON.stringify(keep.body));
+
+    const viaRecord = await call("bob", "GET", `/api/records/version/${rec.id}/files/movie`);
+    assert.equal(viaRecord.status, 200);
+    assert.ok(viaRecord.body.urls.original);
+    // A reader who cannot see the field gets no URL.
+    await new PermissionService(db.pool).unassignRole("editor", { userId: 3 });
+    await new PermissionService(db.pool).assignRole("blind", { userId: 3 });
+    assert.equal((await call("bob", "GET", `/api/records/version/${rec.id}/files/movie`)).status, 404);
+  });
+
+  test("uploads need a signed-in user and sane input", async () => {
+    assert.equal((await call(null, "POST", "/api/uploads", { json: { name: "x", size: 1 } })).status, 401);
+    assert.equal((await call("ann", "POST", "/api/uploads", { json: { name: "../evil", size: 1 } })).status, 400);
+    assert.equal((await call("ann", "POST", "/api/uploads", { json: { name: "huge", size: 10 ** 12 } })).status, 400);
+  });
+});
