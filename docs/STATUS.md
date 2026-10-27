@@ -11,9 +11,9 @@ M3 (event journal and realtime): done and merged (#12).
 Agent spike: done and merged (#13).
 CLI: done and merged (#15).
 Media pipeline (requested by the owner ahead of the roadmap): done and merged (#16).
-HTTPS deploy: pull request #17.
-Agent launch and Blender add-on (M7 technical part): built on `stage/m7-blender`, pull request open.
-Frontend (M4/M5): to start in a fresh session, per the owner.
+HTTPS deploy: done and merged (#17).
+Agent launch and Blender add-on (M7 technical part): done and merged (#18).
+The technical part planned for this phase is finished. Frontend (M4/M5) starts in a fresh session, per the owner: see "Next steps".
 
 ## Done
 
@@ -35,13 +35,28 @@ Frontend (M4/M5): to start in a fresh session, per the owner.
 - Files and media (ADR-0013): disk storage adapter, resumable chunked uploads with SHA-256, file fields, signed expiring media URLs with byte ranges (issued only through permission checks), and `apps/worker`: a pg-boss media worker with ffmpeg that makes a fast-start web MP4, a poster, and a 60-frame scrub sprite for videos, and WebP web and thumbnail versions for images (EXR, DPX, TIFF, PNG). Separate `worker` Compose service with ffmpeg in its image. CLI: `cuetrack upload`, `cuetrack files show`.
 
 - Agent launch and Blender add-on (ADR-0014): the agent starts configured programs with the task context in their environment (`POST /launch`) and streams cache changes as server-sent events (`GET /events`); `integrations/blender/cuetrack` is a sidebar panel that reads the task and redraws on live changes. Its client is plain Python, unit-tested in CI and exercised end to end by the agent test.
+- HTTPS deploy (ADR-0005 amendment): `install.sh --domain example.com` enables a Caddy reverse proxy with automatic certificates; `TRUST_PROXY` and `COOKIE_SECURE` are set for it.
+- Starter production schema: `templates/production-schema.json` (projects, people, pipeline steps, episodes, sequences, assets, shots, tasks, versions, notes, with ShotGrid-like status lists). Load it with `cuetrack schema import templates/production-schema.json`; a test keeps it importable. The frontend can use it as realistic demo data.
 
 ## Next steps
 
-1. M4 (admin panel): needs the web client shell from M5 to show anything, so start with the parts that are server-side or shared: schema export/import is done; next the i18n layer and the web client skeleton (vanilla JS, Web Components) with sign-in, so M4 and M5 screens have a home. Ask the owner for UI priorities before designing screens.
-2. Audit view of the journal filtered by the reader's permissions (part of M2 in the roadmap, small).
-3. Run `deploy/install.sh` on a real rented server once a provider is chosen; add HTTPS (reverse proxy) instructions with it.
-4. Later optimizations noted by benchmarks: composite indexes for common filter + group pairs on huge projects, set-based batch path for bulk imports, full-text search for common words.
+Frontend, in a fresh session:
+
+1. Ask the owner for UI priorities and any mockups or references before designing screens (asked twice, no answer yet). Default if there is still no answer: sign-in, then a task grid.
+2. i18n layer (English first, strings in translation files) and the web client shell in `apps/web`: vanilla JS ES modules, Web Components, JSDoc with `checkJs`, served by the server; responsive from the first screen (phone-sized screens are first-class).
+3. Sign-in page on the existing cookie session API (`docs/API.md`).
+4. Task grid on a realtime view (`/api/ws`): columns from the schema, filters in the shared filter language, delta updates by key, IndexedDB cache. Video thumbnails scrub on hover with the `scrub` sprite (`extra` holds the tile layout); play the `web` rendition.
+5. Admin panel (M4): entity types, fields, status lists, users, groups, roles, on top of the existing admin routes.
+6. Journal audit view filtered by the reader's permissions (small, server part of M2).
+
+Technical items left for later:
+
+- Run `deploy/install.sh --domain ...` on a real rented server once a provider is chosen.
+- Google Drive storage adapter (needs OAuth and an admin settings screen, so it goes with M4).
+- EXR and other linear images are converted without color management (no linear-to-sRGB); add an OCIO-aware step when color-accurate review is needed.
+- Optional GIF preview for places that cannot use the scrub sprite (chat, email).
+- Optimizations noted by benchmarks: composite indexes for common filter + group pairs on huge projects, set-based batch path for bulk imports, full-text search for common words.
+- Linter: `tsc --strict` with `checkJs` is the only static check for now; add a linter only if review keeps finding style issues.
 
 ## Decisions made
 
