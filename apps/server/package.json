@@ -5,10 +5,12 @@
   "type": "module",
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
+    "start": "node src/index.ts",
     "test": "node --test \"src/**/*.test.ts\""
   },
   "dependencies": {
     "@cuetrack/shared": "*",
+    "fastify": "^5.12.7",
     "pg": "^8.23.1"
   },
   "devDependencies": {
