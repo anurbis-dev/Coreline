@@ -76,6 +76,11 @@ test("me resolves to the user's linked record, or to nothing", () => {
   const inList = validateFilter({ field: "entity", op: "in", value: [{ me: true }, { type: "shot", id: 2 }] }, CASE_SCHEMA, "task", { me: { type: "shot", id: 1 } });
   assert.ok(inList.ok);
   assert.deepEqual(tasks.filter((t) => evaluateFilter(inList.filter, t, lookup)).map((t) => t.id), [1, 2, 3]);
+  // The reader may not see the link's target type at all: `me` still works and matches nothing.
+  const hiddenTargets = { ...CASE_SCHEMA, task: { key: "task", fields: CASE_SCHEMA.task!.fields.map((f) => (f.key === "assignees" ? { ...f, targets: [] } : f)) } };
+  const noTargets = validateFilter(filter, hiddenTargets, "task", { me: { type: "person", id: 1 } });
+  assert.ok(noTargets.ok, JSON.stringify(!noTargets.ok && noTargets.errors));
+  assert.deepEqual(tasks.filter((t) => evaluateFilter(noTargets.filter, t, lookup)).map((t) => t.id), []);
   const notOnText = validateFilter({ field: "name", op: "is", value: { me: true } }, CASE_SCHEMA, "task");
   assert.equal(notOnText.ok, false);
 });

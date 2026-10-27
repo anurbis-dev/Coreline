@@ -1,0 +1,174 @@
+// Keeps the cache in step with the server through realtime views (ADR-0010, ADR-0011).
+
+import { WebSocket } from "ws";
+import type { AgentCache, CachedRecord } from "./cache.ts";
+
+export interface ViewConfig {
+  /** Local name, used in the localhost API: /views/<name>. */
+  name: string;
+  type: string;
+  filter?: unknown;
+  sort?: Array<{ field: string; dir?: "asc" | "desc" }>;
+}
+
+export interface SyncOptions {
+  /** Server base URL, for example http://127.0.0.1:3000 */
+  server: string;
+  /** API key or session token. */
+  token: string;
+  views: ViewConfig[];
+  cache: AgentCache;
+  /** Called after every applied server message; tests and status use it. */
+  onUpdate?: (seq: number) => void;
+}
+
+type ServerRecord = { type: string; id: number; version: number; fields: Record<string, unknown> };
+type Msg =
+  | { t: "hello"; seq: number }
+  | { t: "view"; sub: string; seq: number; ids: number[] }
+  | { t: "delta"; seq: number; changes: Array<{ sub: string; op: "upsert"; id: number; record: ServerRecord } | { sub: string; op: "remove"; id: number }> }
+  | { t: "seq"; seq: number }
+  | { t: "reload"; sub: string }
+  | { t: "schema"; version: number }
+  | { t: "error"; sub?: string; message: string };
+
+export class Sync {
+  private readonly opts: SyncOptions;
+  private ws: WebSocket | null = null;
+  private stopped = false;
+  private retryMs = 500;
+  /** Messages are applied strictly one after another. */
+  private chain: Promise<void> = Promise.resolve();
+  connected = false;
+  lastError: string | null = null;
+
+  constructor(opts: SyncOptions) {
+    this.opts = opts;
+  }
+
+  start(): void {
+    this.stopped = false;
+    this.connect();
+  }
+
+  async stop(): Promise<void> {
+    this.stopped = true;
+    this.ws?.close();
+    await this.chain;
+  }
+
+  private connect(): void {
+    const url = this.opts.server.replace(/^http/, "ws") + "/api/ws";
+    const ws = new WebSocket(url, { headers: { authorization: `Bearer ${this.opts.token}` } });
+    this.ws = ws;
+    ws.on("open", () => {
+      this.connected = true;
+      this.retryMs = 500;
+    });
+    ws.on("message", (data) => {
+      const msg = JSON.parse(data.toString()) as Msg;
+      this.chain = this.chain.then(() => this.apply(msg)).catch((e: unknown) => {
+        this.lastError = (e as Error).message;
+      });
+    });
+    ws.on("unexpected-response", (_req, res) => {
+      this.lastError = `server refused the connection: HTTP ${res.statusCode}`;
+    });
+    ws.on("error", (e) => {
+      this.lastError = e.message;
+    });
+    ws.on("close", () => {
+      this.connected = false;
+      if (this.stopped) return;
+      // Reconnect with backoff; catch-up through `since` makes the gap cheap.
+      setTimeout(() => this.connect(), this.retryMs).unref();
+      this.retryMs = Math.min(this.retryMs * 2, 30_000);
+    });
+  }
+
+  private subscribe(view: ViewConfig, withSince: boolean): void {
+    // Each view remembers its own journal position, so a crash between two views loses nothing.
+    const since = withSince ? (this.opts.cache.getView(view.name)?.seq ?? null) : null;
+    this.ws?.send(
+      JSON.stringify({
+        t: "sub",
+        sub: view.name,
+        type: view.type,
+        ...(view.filter !== undefined ? { filter: view.filter } : {}),
+        ...(view.sort ? { sort: view.sort } : {}),
+        ...(since !== null ? { since } : {}),
+      }),
+    );
+  }
+
+  private async apply(msg: Msg): Promise<void> {
+    const cache = this.opts.cache;
+    switch (msg.t) {
+      case "hello":
+        for (const v of this.opts.views) this.subscribe(v, true);
+        return;
+      case "view": {
+        const view = this.opts.views.find((v) => v.name === msg.sub);
+        if (!view) return;
+        await this.fetchMissing(view.type, msg.ids);
+        cache.setView(view.name, view.type, msg.ids, msg.seq);
+        this.advance(msg.seq, false);
+        return;
+      }
+      case "delta": {
+        const upserts: CachedRecord[] = [];
+        for (const c of msg.changes) {
+          const view = this.opts.views.find((v) => v.name === c.sub);
+          if (!view) continue;
+          const current = cache.getView(view.name);
+          if (!current) continue;
+          if (c.op === "upsert") {
+            upserts.push({ type: c.record.type, id: c.record.id, version: c.record.version, fields: c.record.fields });
+            if (!current.ids.includes(c.id)) current.ids.push(c.id);
+          } else {
+            current.ids = current.ids.filter((id) => id !== c.id);
+          }
+          cache.setView(view.name, view.type, current.ids, current.seq);
+        }
+        cache.putRecords(upserts);
+        this.advance(msg.seq, true);
+        return;
+      }
+      case "seq":
+        this.advance(msg.seq, true);
+        return;
+      case "reload":
+      case "schema": {
+        const views = msg.t === "reload" ? this.opts.views.filter((v) => v.name === msg.sub) : this.opts.views;
+        for (const v of views) this.subscribe(v, false);
+        return;
+      }
+      case "error":
+        this.lastError = msg.message;
+        return;
+    }
+  }
+
+  private advance(seq: number, allViews: boolean): void {
+    const cache = this.opts.cache;
+    if (allViews) cache.advanceViews(seq);
+    if (cache.seq === null || seq > cache.seq) cache.seq = seq;
+    this.opts.onUpdate?.(seq);
+  }
+
+  /** Loads records the cache does not have yet, 1000 per request. */
+  private async fetchMissing(type: string, ids: number[]): Promise<void> {
+    const missing = this.opts.cache.missing(type, ids);
+    for (let i = 0; i < missing.length; i += 1000) {
+      const chunk = missing.slice(i, i + 1000);
+      const res = await fetch(`${this.opts.server}/api/query`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${this.opts.token}` },
+        body: JSON.stringify({ type, filter: { field: "id", op: "in", value: chunk }, limit: 1000 }),
+      });
+      if (!res.ok) throw new Error(`fetching ${type} records failed: HTTP ${res.status}`);
+      const body = (await res.json()) as { records: ServerRecord[] };
+      this.opts.cache.putRecords(body.records.map((r) => ({ type: r.type, id: r.id, version: r.version, fields: r.fields })));
+    }
+  }
+}
