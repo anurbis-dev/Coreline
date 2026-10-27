@@ -1,0 +1,39 @@
+# Production stack: the same file on a local machine and a rented server.
+# Started by deploy/install.sh, which also creates the env file with generated secrets.
+services:
+  postgres:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: cuetrack
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run deploy/install.sh}
+      POSTGRES_DB: cuetrack
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cuetrack -d cuetrack"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  server:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://cuetrack:${POSTGRES_PASSWORD}@postgres:5432/cuetrack
+      SESSION_SECRET: ${SESSION_SECRET:?run deploy/install.sh}
+      FILES_ROOT: /data/files
+      PORT: "3000"
+    ports:
+      - "${CUETRACK_PORT:-3000}:3000"
+    volumes:
+      - files:/data/files
+
+volumes:
+  pgdata:
+  files:

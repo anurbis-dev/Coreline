@@ -16,7 +16,7 @@ Cuetrack is a multi-user production tracking system (a faster, realtime, fully c
 ## Stack
 
 - Server, worker, shared package, agent: TypeScript on Node.js (ES modules), Fastify, `ws`.
-- Database: PostgreSQL. Background jobs: pg-boss. Files: S3-compatible storage (MinIO in development) behind a storage adapter layer.
+- Database: PostgreSQL. Background jobs: pg-boss. Files: behind a storage adapter layer (server disk and Google Drive in MVP; an S3-compatible service is added with media, see ADR-0005).
 - Web client: vanilla JavaScript (ES modules), Web Components, IndexedDB. Types checked with JSDoc and `checkJs`. No UI framework.
 - Deploy: Docker Compose, same for a local machine and a rented server.
 - Keep dependencies minimal. Adding a dependency needs a one-line reason in the PR, and its license must allow closed-source commercial use.

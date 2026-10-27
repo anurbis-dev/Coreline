@@ -16,3 +16,10 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+
+  install:
+    # Install, back up, move to a fresh instance, restore, verify (deploy/*.sh).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: tools/e2e/install-move-restore.sh
