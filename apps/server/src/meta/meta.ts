@@ -1,0 +1,314 @@
+// Metadata service (ADR-0007): entity types, fields, status lists, and the loaded schema.
+// Every metadata change bumps meta_version and writes a "schema" journal event in the same transaction.
+
+import type pg from "pg";
+import { FIELD_TYPES, type EntityTypeDef, type FieldDef, type FieldType, type Schema } from "@cuetrack/shared";
+import type { FieldStorage, StorageResolver } from "../filter/compile.ts";
+import { appendEvents, inTransaction, notifyEvents } from "../journal.ts";
+
+export const KEY_RE = /^[a-z][a-z0-9_]{0,39}$/;
+/** Field keys taken by built-in fields and system columns. */
+export const RESERVED_FIELD_KEYS = new Set(["id", "project", "created_at", "updated_at", "created_by", "updated_by", "version", "data", "deleted_at"]);
+const NOT_FILTERABLE: ReadonlySet<FieldType> = new Set(["longtext", "file"]);
+
+export class MetaError extends Error {}
+
+export interface EntityTypeInput {
+  key: string;
+  label: string;
+  labelPlural?: string;
+  projectScoped?: boolean;
+}
+
+export interface FieldInput {
+  key: string;
+  label: string;
+  type: FieldType;
+  required?: boolean;
+  filterable?: boolean;
+  /** entity / multi_entity: { targets: string[] }; enum: { values: [{ key, label }] }; status: { statusList: string } */
+  settings?: Record<string, unknown>;
+}
+
+export interface StatusListInput {
+  key: string;
+  label: string;
+  statuses: Array<{ key: string; label: string; color?: string }>;
+}
+
+export interface FieldMeta {
+  def: FieldDef;
+  label: string;
+  required: boolean;
+  filterable: boolean;
+  storage: FieldStorage;
+  /** Built-in fields map to system columns and cannot be changed. */
+  builtin: boolean;
+}
+
+export interface EntityTypeMeta {
+  key: string;
+  label: string;
+  labelPlural: string;
+  projectScoped: boolean;
+  table: string;
+  fields: ReadonlyMap<string, FieldMeta>;
+}
+
+export interface LoadedSchema {
+  version: number;
+  types: ReadonlyMap<string, EntityTypeMeta>;
+  /** Filter-language view of the schema. */
+  schema: Schema;
+  storage: StorageResolver;
+}
+
+export const PROJECT_TYPE = "project";
+export const tableFor = (key: string) => `e_${key}`;
+const columnFor = (key: string) => `f_${key}`;
+
+export class MetaService {
+  private readonly pool: pg.Pool;
+
+  constructor(pool: pg.Pool) {
+    this.pool = pool;
+  }
+
+  /** Creates the built-in project type if it does not exist. Idempotent; called at server start. */
+  async ensureBuiltins(): Promise<void> {
+    const exists = await this.pool.query("SELECT 1 FROM entity_types WHERE key = $1", [PROJECT_TYPE]);
+    if (exists.rowCount) return;
+    await this.createEntityType(null, { key: PROJECT_TYPE, label: "Project", labelPlural: "Projects", projectScoped: false });
+    await this.createField(null, PROJECT_TYPE, { key: "name", label: "Name", type: "text", required: true, filterable: true });
+  }
+
+  async createStatusList(actorId: number | null, input: StatusListInput): Promise<void> {
+    checkKey(input.key, "status list");
+    if (input.statuses.length === 0) throw new MetaError("a status list needs at least one status");
+    const keys = new Set<string>();
+    for (const s of input.statuses) {
+      checkKey(s.key, "status");
+      if (keys.has(s.key)) throw new MetaError(`duplicate status "${s.key}"`);
+      keys.add(s.key);
+    }
+    await inTransaction(this.pool, async (c) => {
+      await c.query("INSERT INTO status_lists (key, label) VALUES ($1, $2)", [input.key, input.label]);
+      for (const [i, s] of input.statuses.entries()) {
+        await c.query("INSERT INTO statuses (list_key, key, label, color, position) VALUES ($1, $2, $3, $4, $5)", [
+          input.key,
+          s.key,
+          s.label,
+          s.color ?? "#888888",
+          i,
+        ]);
+      }
+      await schemaEvent(c, actorId, { status_list: [null, input] });
+    });
+  }
+
+  async createEntityType(actorId: number | null, input: EntityTypeInput): Promise<void> {
+    checkKey(input.key, "entity type");
+    const projectScoped = input.projectScoped ?? true;
+    if (projectScoped && input.key === PROJECT_TYPE) throw new MetaError("the project type cannot be project-scoped");
+    const table = tableFor(input.key);
+    await inTransaction(this.pool, async (c) => {
+      const dup = await c.query("SELECT 1 FROM entity_types WHERE key = $1", [input.key]);
+      if (dup.rowCount) throw new MetaError(`entity type "${input.key}" already exists`);
+      if (projectScoped) {
+        const p = await c.query("SELECT 1 FROM entity_types WHERE key = $1 AND deleted_at IS NULL", [PROJECT_TYPE]);
+        if (!p.rowCount) throw new MetaError("create the project type first (ensureBuiltins)");
+      }
+      await c.query(
+        "INSERT INTO entity_types (key, label, label_plural, project_scoped, table_name) VALUES ($1, $2, $3, $4, $5)",
+        [input.key, input.label, input.labelPlural ?? input.label, projectScoped, table],
+      );
+      await c.query(`CREATE TABLE "${table}" (
+        id          bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+        project_id  bigint ${projectScoped ? "NOT NULL" : ""},
+        version     integer     NOT NULL DEFAULT 1,
+        created_at  timestamptz NOT NULL DEFAULT now(),
+        updated_at  timestamptz NOT NULL DEFAULT now(),
+        created_by  bigint,
+        updated_by  bigint,
+        deleted_at  timestamptz,
+        data        jsonb       NOT NULL DEFAULT '{}'
+      )`);
+      await c.query(
+        `CREATE INDEX "${table}_updated" ON "${table}" (${projectScoped ? "project_id, " : ""}updated_at DESC, id DESC) WHERE deleted_at IS NULL`,
+      );
+      await schemaEvent(c, actorId, { entity_type: [null, { ...input, projectScoped }] });
+    });
+  }
+
+  /** Adds a field. Filterable fields get a real column now and their index right after the commit. */
+  async createField(actorId: number | null, entityType: string, input: FieldInput): Promise<void> {
+    checkKey(input.key, "field");
+    if (RESERVED_FIELD_KEYS.has(input.key)) throw new MetaError(`"${input.key}" is a built-in field`);
+    if (!(FIELD_TYPES as readonly string[]).includes(input.type)) throw new MetaError(`unknown field type "${input.type}"`);
+    const filterable = input.filterable ?? false;
+    if (filterable && NOT_FILTERABLE.has(input.type)) throw new MetaError(`${input.type} fields cannot be filterable`);
+    const settings = input.settings ?? {};
+    const indexes: string[] = [];
+
+    await inTransaction(this.pool, async (c) => {
+      const t = await c.query("SELECT table_name, project_scoped FROM entity_types WHERE key = $1 AND deleted_at IS NULL", [entityType]);
+      if (!t.rowCount) throw new MetaError(`unknown entity type "${entityType}"`);
+      const table: string = t.rows[0].table_name;
+      const projectScoped: boolean = t.rows[0].project_scoped;
+      const dup = await c.query("SELECT 1 FROM fields WHERE entity_type = $1 AND key = $2", [entityType, input.key]);
+      if (dup.rowCount) throw new MetaError(`field "${input.key}" already exists on "${entityType}"`);
+      await checkSettings(c, input.type, settings);
+
+      let column: string | null = null;
+      if (filterable) {
+        column = columnFor(input.key);
+        const targets = (settings.targets as string[] | undefined) ?? [];
+        for (const [name, sqlType] of columnsFor(input.type, column, targets.length)) {
+          await c.query(`ALTER TABLE "${table}" ADD COLUMN "${name}" ${sqlType}`);
+        }
+        indexes.push(...indexDdl(table, input.type, column, targets.length, projectScoped));
+      }
+      const position = Number((await c.query("SELECT count(*) FROM fields WHERE entity_type = $1", [entityType])).rows[0].count);
+      await c.query(
+        `INSERT INTO fields (entity_type, key, label, type, settings, required, filterable, storage, column_name, position)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+        [entityType, input.key, input.label, input.type, settings, input.required ?? false, filterable, column ? "column" : "json", column, position],
+      );
+      await schemaEvent(c, actorId, { field: [null, { entityType, ...input, settings }] });
+    });
+
+    // Concurrent builds cannot run inside a transaction and do not block writes on large tables.
+    for (const ddl of indexes) await this.pool.query(ddl);
+  }
+
+  async load(): Promise<LoadedSchema> {
+    const [version, typeRows, fieldRows, statusRows] = await Promise.all([
+      this.pool.query("SELECT version FROM meta_version"),
+      this.pool.query("SELECT * FROM entity_types WHERE deleted_at IS NULL ORDER BY key"),
+      this.pool.query("SELECT * FROM fields WHERE deleted_at IS NULL ORDER BY entity_type, position, key"),
+      this.pool.query("SELECT list_key, key FROM statuses ORDER BY list_key, position"),
+    ]);
+    const statusKeys = new Map<string, string[]>();
+    for (const r of statusRows.rows) statusKeys.set(r.list_key, [...(statusKeys.get(r.list_key) ?? []), r.key]);
+
+    const types = new Map<string, EntityTypeMeta>();
+    for (const t of typeRows.rows) {
+      const fields = new Map<string, FieldMeta>();
+      const builtin = (def: FieldDef, column: string) =>
+        fields.set(def.key, { def, label: def.key, required: false, filterable: true, storage: { kind: "column", column }, builtin: true });
+      builtin({ key: "id", type: "number" }, "id");
+      builtin({ key: "created_at", type: "datetime" }, "created_at");
+      builtin({ key: "updated_at", type: "datetime" }, "updated_at");
+      if (t.project_scoped) builtin({ key: "project", type: "entity", targets: [PROJECT_TYPE] }, "project_id");
+      types.set(t.key, { key: t.key, label: t.label, labelPlural: t.label_plural, projectScoped: t.project_scoped, table: t.table_name, fields });
+    }
+    for (const f of fieldRows.rows) {
+      const type = types.get(f.entity_type);
+      if (!type) continue;
+      const settings = f.settings as Record<string, unknown>;
+      const def: FieldDef = { key: f.key, type: f.type };
+      if (Array.isArray(settings.targets)) def.targets = (settings.targets as string[]).filter((t) => types.has(t));
+      if (f.type === "enum") def.values = ((settings.values as Array<{ key: string }> | undefined) ?? []).map((v) => v.key);
+      if (f.type === "status") def.values = statusKeys.get(settings.statusList as string) ?? [];
+      // The column layout is fixed when the field is created: a type column exists when it had several targets.
+      const multiTarget = ((settings.targets as string[] | undefined)?.length ?? 0) > 1;
+      const storage: FieldStorage =
+        f.storage === "column"
+          ? f.type === "entity"
+            ? { kind: "column", column: `${f.column_name}_id`, ...(multiTarget ? { typeColumn: `${f.column_name}_type` } : {}) }
+            : { kind: "column", column: f.column_name }
+          : { kind: "json", key: f.key };
+      (type.fields as Map<string, FieldMeta>).set(f.key, { def, label: f.label, required: f.required, filterable: f.filterable, storage, builtin: false });
+    }
+
+    const schema: Record<string, EntityTypeDef> = {};
+    for (const t of types.values()) schema[t.key] = { key: t.key, fields: [...t.fields.values()].map((f) => f.def) };
+    const storage: StorageResolver = {
+      table: (key) => {
+        const t = types.get(key);
+        if (!t) throw new MetaError(`unknown entity type "${key}"`);
+        return `"${t.table}"`;
+      },
+      field: (key, def) => {
+        const f = types.get(key)?.fields.get(def.key);
+        if (!f) throw new MetaError(`unknown field "${def.key}" on "${key}"`);
+        return f.storage;
+      },
+    };
+    return { version: Number(version.rows[0].version), types, schema, storage };
+  }
+}
+
+function checkKey(key: string, what: string): void {
+  if (!KEY_RE.test(key)) throw new MetaError(`${what} key "${key}" must be lowercase letters, digits and _, starting with a letter, at most 40 characters`);
+}
+
+async function checkSettings(c: pg.ClientBase, type: FieldType, settings: Record<string, unknown>): Promise<void> {
+  if (type === "entity" || type === "multi_entity") {
+    const targets = settings.targets;
+    if (!Array.isArray(targets) || targets.length === 0) throw new MetaError("link fields need settings.targets");
+    const found = await c.query("SELECT key FROM entity_types WHERE key = ANY($1) AND deleted_at IS NULL", [targets]);
+    if (found.rowCount !== new Set(targets).size) throw new MetaError(`unknown link target in ${JSON.stringify(targets)}`);
+  }
+  if (type === "enum") {
+    const values = settings.values;
+    if (!Array.isArray(values) || values.length === 0) throw new MetaError("enum fields need settings.values");
+    for (const v of values) checkKey((v as { key: string }).key, "enum value");
+  }
+  if (type === "status") {
+    const list = await c.query("SELECT 1 FROM status_lists WHERE key = $1", [settings.statusList]);
+    if (!list.rowCount) throw new MetaError("status fields need settings.statusList naming an existing status list");
+  }
+}
+
+/** Real columns for a promoted field (ADR-0001). Links store id and, with several targets, the type. */
+export function columnsFor(type: FieldType, column: string, targetCount: number): Array<[string, string]> {
+  switch (type) {
+    case "number":
+    case "percent":
+    case "duration":
+      return [[column, "numeric"]];
+    case "checkbox":
+      return [[column, "boolean"]];
+    case "date":
+      return [[column, "date"]];
+    case "datetime":
+      return [[column, "timestamptz"]];
+    case "entity":
+      return targetCount > 1 ? [[`${column}_id`, "bigint"], [`${column}_type`, "text"]] : [[`${column}_id`, "bigint"]];
+    case "multi_entity":
+    case "tags":
+      return [[column, "jsonb"]];
+    default:
+      return [[column, "text"]];
+  }
+}
+
+export function indexDdl(table: string, type: FieldType, column: string, targetCount: number, projectScoped: boolean): string[] {
+  const prefix = projectScoped ? "project_id, " : "";
+  const where = "WHERE deleted_at IS NULL";
+  const name = indexName(table, column);
+  if (type === "multi_entity" || type === "tags") return [`CREATE INDEX CONCURRENTLY IF NOT EXISTS "${name}" ON "${table}" USING gin ("${column}" jsonb_path_ops) ${where}`];
+  if (type === "entity") {
+    const cols = targetCount > 1 ? `"${column}_id", "${column}_type"` : `"${column}_id"`;
+    return [`CREATE INDEX CONCURRENTLY IF NOT EXISTS "${name}" ON "${table}" (${cols}) ${where}`];
+  }
+  const btree = `CREATE INDEX CONCURRENTLY IF NOT EXISTS "${name}" ON "${table}" (${prefix}"${column}") ${where}`;
+  if (type === "text" || type === "url") return [btree, `CREATE INDEX CONCURRENTLY IF NOT EXISTS "${name}_trgm" ON "${table}" USING gin ("${column}" gin_trgm_ops) ${where}`];
+  return [btree];
+}
+
+/** Index names stay under PostgreSQL's 63-byte limit and unique even when keys are long. */
+function indexName(table: string, column: string): string {
+  const full = `${table}_${column}`;
+  if (full.length <= 50) return full;
+  let h = 0;
+  for (const ch of full) h = (Math.imul(h, 31) + ch.charCodeAt(0)) >>> 0;
+  return `${full.slice(0, 40)}_${h.toString(36)}`;
+}
+
+async function schemaEvent(c: pg.ClientBase, actorId: number | null, changes: Record<string, unknown>): Promise<void> {
+  const v = await c.query("UPDATE meta_version SET version = version + 1 RETURNING version");
+  const { last } = await appendEvents(c, actorId, [{ entityType: "_schema", entityId: Number(v.rows[0].version), op: "schema", projectId: null, changes }]);
+  await notifyEvents(c, last);
+}

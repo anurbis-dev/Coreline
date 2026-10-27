@@ -104,16 +104,8 @@ export function compileFilter(filter: ResolvedFilter, storage: StorageResolver, 
     return s.typeColumn ? { id: `${alias}.${ident(s.column)}`, type: `${alias}.${ident(s.typeColumn)}` } : { id: `${alias}.${ident(s.column)}` };
   }
 
-  /** Typed scalar expression for a field, and the cast used for its parameters. */
   function valueExpr(alias: string, owner: string, def: FieldDef): { expr: string; cast: string } {
-    const s = storage.field(owner, def);
-    const cast = castFor(def);
-    if (s.kind === "column") return { expr: `${alias}.${ident(s.column)}`, cast };
-    const key = jsonKey(def.key);
-    if (def.type === "multi_entity" || def.type === "tags") return { expr: `(${alias}.data->${key})`, cast };
-    const text = `(${alias}.data->>${key})`;
-    // Dates in JSONB compare as ISO text; other non-text types are cast from text.
-    return { expr: cast === "text" || def.type === "date" ? text : `(${text})::${cast}`, cast: def.type === "date" ? "text" : cast };
+    return fieldValueExpr(storage, alias, owner, def);
   }
 
   function leafSql(alias: string, owner: string, def: FieldDef, op: Operator, value: unknown): string {
@@ -164,6 +156,18 @@ export function compileFilter(filter: ResolvedFilter, storage: StorageResolver, 
     if (op === "in") return `(${(value as EntityRef[]).map(match).join(" OR ")})`;
     throw new Error(`operator ${op} is not supported for entity`);
   }
+}
+
+/** Typed SQL expression for a field (no parameters), and the cast to use for values compared with it. */
+export function fieldValueExpr(storage: StorageResolver, alias: string, owner: string, def: FieldDef): { expr: string; cast: string } {
+  const s = storage.field(owner, def);
+  const cast = castFor(def);
+  if (s.kind === "column") return { expr: `${alias}.${ident(s.column)}`, cast };
+  const key = jsonKey(def.key);
+  if (def.type === "multi_entity" || def.type === "tags") return { expr: `(${alias}.data->${key})`, cast };
+  const text = `(${alias}.data->>${key})`;
+  // Dates in JSONB compare as ISO text; other non-text types are cast from text.
+  return { expr: cast === "text" || def.type === "date" ? text : `(${text})::${cast}`, cast: def.type === "date" ? "text" : cast };
 }
 
 function castFor(def: FieldDef): string {

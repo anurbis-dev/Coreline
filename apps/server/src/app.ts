@@ -1,10 +1,13 @@
 import Fastify, { type FastifyInstance } from "fastify";
 import { PROJECT_NAME } from "@cuetrack/shared";
+import { registerApi, type ApiDeps } from "./api/routes.ts";
 
 export interface AppDeps {
   /** Resolves when the database answers a trivial query. */
   checkDatabase: () => Promise<void>;
   version: string;
+  /** The data API; omitted in tests that only need /health. */
+  api?: ApiDeps;
 }
 
 export function buildApp(deps: AppDeps): FastifyInstance {
@@ -20,5 +23,6 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     }
   });
 
+  if (deps.api) registerApi(app, deps.api);
   return app;
 }

@@ -1,0 +1,131 @@
+// Schema export and import as one JSON document (ROADMAP M1/M4: move a schema to another server as one file).
+// Import only adds: items that already exist must match, otherwise the import stops before changing anything.
+
+import type pg from "pg";
+import type { FieldType } from "@cuetrack/shared";
+import { canonical } from "../data/records.ts";
+import { MetaError, PROJECT_TYPE, type MetaService } from "./meta.ts";
+
+export const SCHEMA_FORMAT = "cuetrack-schema";
+export const SCHEMA_FORMAT_VERSION = 1;
+
+export interface ExportedField {
+  key: string;
+  label: string;
+  type: FieldType;
+  required: boolean;
+  filterable: boolean;
+  settings: Record<string, unknown>;
+}
+
+export interface ExportedEntityType {
+  key: string;
+  label: string;
+  labelPlural: string;
+  projectScoped: boolean;
+  fields: ExportedField[];
+}
+
+export interface ExportedStatusList {
+  key: string;
+  label: string;
+  statuses: Array<{ key: string; label: string; color: string }>;
+}
+
+export interface SchemaDocument {
+  format: typeof SCHEMA_FORMAT;
+  version: typeof SCHEMA_FORMAT_VERSION;
+  exportedAt: string;
+  statusLists: ExportedStatusList[];
+  entityTypes: ExportedEntityType[];
+}
+
+export async function exportSchema(pool: pg.Pool): Promise<SchemaDocument> {
+  const [lists, statuses, types, fields] = await Promise.all([
+    pool.query("SELECT key, label FROM status_lists ORDER BY key"),
+    pool.query("SELECT list_key, key, label, color FROM statuses ORDER BY list_key, position"),
+    pool.query("SELECT key, label, label_plural, project_scoped FROM entity_types WHERE deleted_at IS NULL ORDER BY created_at, key"),
+    pool.query("SELECT * FROM fields WHERE deleted_at IS NULL ORDER BY entity_type, position, key"),
+  ]);
+  return {
+    format: SCHEMA_FORMAT,
+    version: SCHEMA_FORMAT_VERSION,
+    exportedAt: new Date().toISOString(),
+    statusLists: lists.rows.map((l) => ({
+      key: l.key,
+      label: l.label,
+      statuses: statuses.rows.filter((s) => s.list_key === l.key).map((s) => ({ key: s.key, label: s.label, color: s.color })),
+    })),
+    entityTypes: types.rows.map((t) => ({
+      key: t.key,
+      label: t.label,
+      labelPlural: t.label_plural,
+      projectScoped: t.project_scoped,
+      fields: fields.rows
+        .filter((f) => f.entity_type === t.key)
+        .map((f) => ({ key: f.key, label: f.label, type: f.type, required: f.required, filterable: f.filterable, settings: f.settings })),
+    })),
+  };
+}
+
+export interface ImportPlan {
+  statusLists: string[];
+  entityTypes: string[];
+  /** "type.field" */
+  fields: string[];
+  /** Items present on both sides that differ; any conflict blocks the import. */
+  conflicts: string[];
+}
+
+/** Compares a document with the current schema. Nothing is changed. */
+export async function planImport(pool: pg.Pool, doc: unknown): Promise<{ doc: SchemaDocument; plan: ImportPlan }> {
+  const d = checkDocument(doc);
+  const current = await exportSchema(pool);
+  const plan: ImportPlan = { statusLists: [], entityTypes: [], fields: [], conflicts: [] };
+  const same = (a: unknown, b: unknown) => canonical(a) === canonical(b);
+
+  for (const list of d.statusLists) {
+    const existing = current.statusLists.find((l) => l.key === list.key);
+    if (!existing) plan.statusLists.push(list.key);
+    else if (!same(existing.statuses.map((s) => s.key), list.statuses.map((s) => s.key))) plan.conflicts.push(`status list "${list.key}" has different statuses`);
+  }
+  for (const type of d.entityTypes) {
+    const existing = current.entityTypes.find((t) => t.key === type.key);
+    if (!existing) plan.entityTypes.push(type.key);
+    else if (existing.projectScoped !== type.projectScoped) plan.conflicts.push(`entity type "${type.key}" differs in project scoping`);
+    for (const field of type.fields) {
+      const ef = existing?.fields.find((f) => f.key === field.key);
+      if (!ef) plan.fields.push(`${type.key}.${field.key}`);
+      else if (ef.type !== field.type || ef.filterable !== field.filterable || !same(ef.settings, field.settings))
+        plan.conflicts.push(`field "${type.key}.${field.key}" differs (type, filterable, or settings)`);
+    }
+  }
+  return { doc: d, plan };
+}
+
+/** Applies a document: status lists, then entity types, then fields (so link targets exist). */
+export async function importSchema(pool: pg.Pool, meta: MetaService, actorId: number | null, doc: unknown): Promise<ImportPlan> {
+  const { doc: d, plan } = await planImport(pool, doc);
+  if (plan.conflicts.length > 0) throw new MetaError(`import blocked by conflicts: ${plan.conflicts.join("; ")}`);
+  for (const list of d.statusLists) if (plan.statusLists.includes(list.key)) await meta.createStatusList(actorId, list);
+  for (const type of d.entityTypes) {
+    if (plan.entityTypes.includes(type.key) && type.key !== PROJECT_TYPE) {
+      await meta.createEntityType(actorId, { key: type.key, label: type.label, labelPlural: type.labelPlural, projectScoped: type.projectScoped });
+    }
+  }
+  for (const type of d.entityTypes) {
+    for (const field of type.fields) {
+      if (plan.fields.includes(`${type.key}.${field.key}`)) await meta.createField(actorId, type.key, field);
+    }
+  }
+  return plan;
+}
+
+function checkDocument(doc: unknown): SchemaDocument {
+  const d = doc as Partial<SchemaDocument> | null;
+  if (!d || d.format !== SCHEMA_FORMAT) throw new MetaError(`not a ${SCHEMA_FORMAT} document`);
+  if (d.version !== SCHEMA_FORMAT_VERSION) throw new MetaError(`unsupported schema format version ${String(d.version)}`);
+  if (!Array.isArray(d.statusLists) || !Array.isArray(d.entityTypes)) throw new MetaError("statusLists and entityTypes must be arrays");
+  for (const t of d.entityTypes) if (!Array.isArray(t?.fields)) throw new MetaError(`entity type "${String(t?.key)}" has no fields array`);
+  return d as SchemaDocument;
+}
