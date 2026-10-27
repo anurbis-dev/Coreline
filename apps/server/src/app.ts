@@ -8,10 +8,12 @@ export interface AppDeps {
   version: string;
   /** The data API; omitted in tests that only need /health. */
   api?: ApiDeps;
+  /** Behind a reverse proxy (Caddy): take the client address from X-Forwarded-For, for login rate limits. */
+  trustProxy?: boolean;
 }
 
 export function buildApp(deps: AppDeps): FastifyInstance {
-  const app = Fastify({ logger: false });
+  const app = Fastify({ logger: false, trustProxy: deps.trustProxy ?? false });
 
   // Used by the install script, Docker health checks, and monitoring.
   app.get("/health", async (_req, reply) => {

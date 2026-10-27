@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
 # Installs or updates Cuetrack on this machine: generates secrets once, builds, starts, waits for health.
-# Usage: deploy/install.sh [--port 3000]
+# Usage: deploy/install.sh [--port 3000] [--domain cuetrack.example.com]
+#   --domain turns on HTTPS: Caddy answers on ports 80 and 443 with a Let's Encrypt certificate for that name
+#   (its DNS record must point at this machine), and the server itself only listens on 127.0.0.1.
 source "$(dirname "$0")/lib.sh"
 
 PORT=3000
+DOMAIN=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --port) PORT="$2"; shift 2 ;;
+    --domain) DOMAIN="$2"; shift 2 ;;
     *) die "unknown argument: $1" ;;
   esac
 done
@@ -28,6 +32,22 @@ ENV
 else
   log "using existing $ENV_FILE"
   FRESH=0
+fi
+
+# Sets KEY=VALUE in the env file, replacing an earlier value.
+set_env() {
+  grep -v "^$1=" "$ENV_FILE" > "$ENV_FILE.tmp" || true
+  echo "$1=$2" >> "$ENV_FILE.tmp"
+  mv "$ENV_FILE.tmp" "$ENV_FILE"
+}
+if [ -n "$DOMAIN" ]; then
+  echo "$DOMAIN" | grep -Eq '^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$' || die "--domain must be a host name like cuetrack.example.com"
+  set_env DOMAIN "$DOMAIN"
+  set_env COMPOSE_PROFILES https
+  set_env COOKIE_SECURE true
+  set_env TRUST_PROXY true
+  set_env CUETRACK_BIND 127.0.0.1
+  log "HTTPS on https://$DOMAIN (DNS for $DOMAIN must point at this machine; ports 80 and 443 must be open)"
 fi
 
 compose up -d --build --wait postgres

@@ -48,6 +48,7 @@ const app = buildApp({
   },
   version: process.env.CUETRACK_VERSION ?? "dev",
   api: { pool, meta, auth, perms, secureCookies, files },
+  trustProxy: process.env.TRUST_PROXY === "true",
 });
 
 const shutdown = async () => {

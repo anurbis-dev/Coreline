@@ -29,10 +29,12 @@ services:
       DATABASE_URL: postgres://cuetrack:${POSTGRES_PASSWORD}@postgres:5432/cuetrack
       SESSION_SECRET: ${SESSION_SECRET:?run deploy/install.sh}
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      TRUST_PROXY: ${TRUST_PROXY:-false}
       FILES_ROOT: /data/files
       PORT: "3000"
     ports:
-      - "${CUETRACK_PORT:-3000}:3000"
+      # With HTTPS (Caddy in front) the server listens on the machine itself only.
+      - "${CUETRACK_BIND:-0.0.0.0}:${CUETRACK_PORT:-3000}:3000"
     volumes:
       - files:/data/files
 
@@ -53,6 +55,25 @@ services:
     volumes:
       - files:/data/files
 
+  # HTTPS reverse proxy, enabled by deploy/install.sh --domain (profile "https").
+  caddy:
+    image: caddy:2
+    profiles: ["https"]
+    restart: unless-stopped
+    depends_on:
+      - server
+    environment:
+      DOMAIN: ${DOMAIN:-localhost}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
 volumes:
+  caddy_data:
+  caddy_config:
   pgdata:
   files:
