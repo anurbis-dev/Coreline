@@ -1,2 +1,51 @@
-# CueTrack
-Media production tracker
+# Cuetrack
+
+> Working name. Renaming later is a project-wide search and replace.
+
+A multi-user production tracking system in the spirit of ShotGrid / Flow Production Tracking, built to be faster, realtime, and fully configurable from an admin panel without code.
+
+**Status:** pre-MVP. Planning is complete, Stage 0 has not started. See [docs/STATUS.md](docs/STATUS.md).
+
+## What it is
+
+- **Schema as data.** Entity types, fields, status lists, roles and page layouts are stored as data and edited in the admin panel, no deploys.
+- **Event journal.** Every change is written to an append-only journal with a monotonic number. Realtime, caching, agent sync and audit are built on it.
+- **Realtime by deltas.** Clients subscribe to a view and receive only the changes. No page refreshes.
+- **Fast everywhere.** Local cache in the browser and in the desktop agent, so opening a task inside Blender does not wait for a network round trip.
+- **Desktop agent.** A local mini-server that launches integrated software, keeps modules updated, and links the database with real project files.
+
+## Repository layout
+
+```
+apps/server     API, WebSocket gateway, permissions, migrations
+apps/worker     background jobs (later: media transcoding)
+apps/web        web client
+apps/agent      desktop agent (local mini-server)
+packages/shared schema types, filter language, protocol, validators
+deploy/         Docker Compose and install scripts
+docs/           architecture, roadmap, status, decision records (ADR)
+tools/          test data generator, benchmarks
+```
+
+## Getting started (development)
+
+Requirements: Node.js 22 or newer, Docker.
+
+```bash
+cp .env.example .env
+npm install
+docker compose -f deploy/docker-compose.dev.yml up -d
+npm run typecheck
+```
+
+## Documentation
+
+- [AGENTS.md](AGENTS.md): rules for AI coding agents (Claude Code, Grok) and humans
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- [docs/ROADMAP.md](docs/ROADMAP.md)
+- [docs/STATUS.md](docs/STATUS.md)
+- [docs/decisions/](docs/decisions/): architecture decision records
+
+## License
+
+Proprietary, all rights reserved. The distribution model (own use, per-studio contracts or subscriptions) is not finalized.
