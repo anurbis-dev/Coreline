@@ -1,0 +1,7 @@
+# HTTPS in front of Cuetrack (deploy/install.sh --domain). Caddy gets and renews the certificate from Let's Encrypt.
+{$DOMAIN} {
+	encode zstd gzip
+	header Strict-Transport-Security "max-age=31536000"
+	# WebSocket (/api/ws) and large uploads pass through as they are.
+	reverse_proxy server:3000
+}
