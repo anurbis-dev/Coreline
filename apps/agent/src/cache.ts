@@ -67,9 +67,10 @@ export class AgentCache {
     return row ? { type: row.type, ids: JSON.parse(row.ids), seq: row.seq } : null;
   }
 
-  /** Every stored view now reflects the journal up to `seq`. */
-  advanceViews(seq: number): void {
-    this.db.prepare("UPDATE views SET seq = ? WHERE seq < ?").run(seq, seq);
+  /** The named views now reflect the journal up to `seq`. */
+  advanceViews(names: readonly string[], seq: number): void {
+    const stmt = this.db.prepare("UPDATE views SET seq = ? WHERE name = ? AND seq < ?");
+    for (const name of names) stmt.run(seq, name, seq);
   }
 
   dropView(name: string): void {

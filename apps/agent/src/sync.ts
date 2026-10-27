@@ -18,7 +18,7 @@ export interface SyncOptions {
   token: string;
   views: ViewConfig[];
   cache: AgentCache;
-  /** Called after every applied server message; tests and status use it. */
+  /** Called with the journal position once every view reflects it; tests and status use it. */
   onUpdate?: (seq: number) => void;
 }
 
@@ -39,6 +39,11 @@ export class Sync {
   private retryMs = 500;
   /** Messages are applied strictly one after another. */
   private chain: Promise<void> = Promise.resolve();
+  /**
+   * Views re-established on the current connection. Journal progress applies only to these: a view still waiting
+   * for its `view` message after a reconnect must keep its old position, or a crash would skip changes.
+   */
+  private readonly live = new Set<string>();
   connected = false;
   lastError: string | null = null;
 
@@ -105,6 +110,7 @@ export class Sync {
     const cache = this.opts.cache;
     switch (msg.t) {
       case "hello":
+        this.live.clear();
         for (const v of this.opts.views) this.subscribe(v, true);
         return;
       case "view": {
@@ -112,7 +118,8 @@ export class Sync {
         if (!view) return;
         await this.fetchMissing(view.type, msg.ids);
         cache.setView(view.name, view.type, msg.ids, msg.seq);
-        this.advance(msg.seq, false);
+        this.live.add(view.name);
+        this.advance(msg.seq);
         return;
       }
       case "delta": {
@@ -131,16 +138,19 @@ export class Sync {
           cache.setView(view.name, view.type, current.ids, current.seq);
         }
         cache.putRecords(upserts);
-        this.advance(msg.seq, true);
+        this.advance(msg.seq);
         return;
       }
       case "seq":
-        this.advance(msg.seq, true);
+        this.advance(msg.seq);
         return;
       case "reload":
       case "schema": {
         const views = msg.t === "reload" ? this.opts.views.filter((v) => v.name === msg.sub) : this.opts.views;
-        for (const v of views) this.subscribe(v, false);
+        for (const v of views) {
+          this.live.delete(v.name);
+          this.subscribe(v, false);
+        }
         return;
       }
       case "error":
@@ -149,9 +159,11 @@ export class Sync {
     }
   }
 
-  private advance(seq: number, allViews: boolean): void {
+  /** Records journal progress for live views; reports it once every configured view is live. */
+  private advance(seq: number): void {
     const cache = this.opts.cache;
-    if (allViews) cache.advanceViews(seq);
+    cache.advanceViews([...this.live], seq);
+    if (this.live.size < this.opts.views.length) return;
     if (cache.seq === null || seq > cache.seq) cache.seq = seq;
     this.opts.onUpdate?.(seq);
   }
