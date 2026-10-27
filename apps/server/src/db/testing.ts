@@ -3,6 +3,7 @@
 
 import pg from "pg";
 import { migrate } from "./migrate.ts";
+import { createPool } from "./pool.ts";
 
 export const TEST_DATABASE_URL = process.env.DATABASE_URL;
 if (!TEST_DATABASE_URL && process.env.CI) throw new Error("DATABASE_URL is required in CI");
@@ -21,7 +22,7 @@ export async function createTestDb(options: { migrate?: boolean } = {}): Promise
   await admin.end();
   const url = new URL(TEST_DATABASE_URL!);
   url.pathname = `/${name}`;
-  const pool = new pg.Pool({ connectionString: url.toString(), max: 8 });
+  const pool = createPool(url.toString(), 8);
   if (options.migrate !== false) {
     const c = await pool.connect();
     try {
