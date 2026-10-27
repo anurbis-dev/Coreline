@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Starts the server in the background each time the codespace starts. Log: /tmp/cuetrack-server.log
+# On the first start it creates the administrator; the password is saved in .devcontainer/admin-password.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-TOKEN_FILE=.devcontainer/api-token
-if [ ! -f "$TOKEN_FILE" ]; then
-  head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$TOKEN_FILE"
+PASSWORD_FILE=.devcontainer/admin-password
+if [ ! -f "$PASSWORD_FILE" ]; then
+  node apps/server/src/auth/create-admin-cli.ts admin --if-none | sed -n 's/.*password: \([^ ]*\)$/\1/p' > "$PASSWORD_FILE"
 fi
 pkill -f "node apps/server/src/index.ts" 2>/dev/null || true
-API_TOKEN="$(cat "$TOKEN_FILE")" nohup node apps/server/src/index.ts > /tmp/cuetrack-server.log 2>&1 &
-echo "Cuetrack server starting on port 3000 (log: /tmp/cuetrack-server.log). API token: $TOKEN_FILE"
+nohup node apps/server/src/index.ts > /tmp/cuetrack-server.log 2>&1 &
+echo "Cuetrack server starting on port 3000 (log: /tmp/cuetrack-server.log). Sign in as admin, password in $PASSWORD_FILE"

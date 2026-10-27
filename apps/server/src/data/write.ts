@@ -2,10 +2,12 @@
 // validate, check expected versions, write rows, then append journal events as the last step.
 
 import type pg from "pg";
-import { isEntityRef, isEmptyFieldValue, normalizeFieldValue, type EntityRef } from "@cuetrack/shared";
+import { isEntityRef, isEmptyFieldValue, normalizeFieldValue, type EntityRef, type ResolvedFilter } from "@cuetrack/shared";
 import { appendEvents, notifyEvents, type NewEvent } from "../journal.ts";
 import { PROJECT_TYPE, type EntityTypeMeta, type LoadedSchema } from "../meta/meta.ts";
 import { canonical, rowToRecord, selectColumns, type StoredRecord } from "./records.ts";
+import { PermissionError, type Access, type Op } from "../auth/permissions.ts";
+import { compileFilter } from "../filter/compile.ts";
 
 export type WriteOp =
   /** `ref` names the new record so later operations in the batch can link to it with { type, ref }. */
@@ -46,7 +48,19 @@ export class ConflictError extends Error {
 /** The schema changed after it was loaded; reload and retry. */
 export class StaleSchemaError extends Error {}
 
-export async function applyBatch(pool: pg.Pool, schema: LoadedSchema, actorId: number | null, ops: readonly WriteOp[]): Promise<WriteResult> {
+/**
+ * With an Access (ADR-0009) every operation is checked: the operation must be allowed for the type, each written
+ * field must be editable, the record must match the user's row condition before (update, delete, restore) and
+ * after (create, update) the change, and returned records only carry fields the user may see. A record the user
+ * may not see is reported as not found.
+ */
+export async function applyBatch(
+  pool: pg.Pool,
+  schema: LoadedSchema,
+  actorId: number | null,
+  ops: readonly WriteOp[],
+  access?: Access,
+): Promise<WriteResult> {
   if (ops.length === 0) return { seq: null, records: [] };
   if (ops.length > MAX_BATCH) throw new WriteError(MAX_BATCH, `a batch holds at most ${MAX_BATCH} operations`);
   const client = await pool.connect();
@@ -62,9 +76,41 @@ export async function applyBatch(pool: pg.Pool, schema: LoadedSchema, actorId: n
     for (const [index, op] of ops.entries()) {
       const type = schema.types.get(op.type);
       if (!type) throw new WriteError(index, `unknown entity type "${op.type}"`);
-      const result = await applyOne(client, schema, type, actorId, op, index, refs);
+      if (!access) {
+        const result = await applyOne(client, schema, type, actorId, op, index, refs);
+        if (result.event) events.push(result.event);
+        records.push(result.record);
+        continue;
+      }
+      const view = access.schema.types.get(op.type);
+      if (!view) throw new WriteError(index, `unknown entity type "${op.type}"`);
+      const permOp: Op = op.op === "create" ? "create" : op.op === "update" ? "edit" : "delete";
+      const allowed = access.rows(type.key, permOp);
+      if (allowed === "deny") throw new PermissionError(`operation ${index}: you may not ${permOp} ${type.key} records`);
+      if (op.op === "create" || op.op === "update") {
+        for (const key of Object.keys(op.fields)) {
+          if (key === "project") continue;
+          if (!view.fields.has(key)) throw new WriteError(index, `unknown field on "${type.key}"`, key);
+          if (!access.canEditField(type.key, key)) throw new PermissionError(`operation ${index}: field "${key}" is not editable for you`);
+        }
+      }
+      if (op.op !== "create") {
+        const seen = access.rows(type.key, "view");
+        const visibleAndAllowed = await rowMatches(client, schema, type, op.id, [seen === "deny" ? FALSE : seen, allowed]);
+        if (!visibleAndAllowed) throw new ConflictError(index, null);
+      }
+      let result: Awaited<ReturnType<typeof applyOne>>;
+      try {
+        result = await applyOne(client, schema, type, actorId, op, index, refs);
+      } catch (e) {
+        if (e instanceof ConflictError && e.current) throw new ConflictError(index, strip(e.current, view));
+        throw e;
+      }
+      if ((op.op === "create" || op.op === "update") && !(await rowMatches(client, schema, type, result.record.id, [allowed]))) {
+        throw new PermissionError(`operation ${index}: the result is outside what you may ${permOp}`);
+      }
       if (result.event) events.push(result.event);
-      records.push(result.record);
+      records.push(strip(result.record, view));
     }
     let seq: WriteResult["seq"] = null;
     if (events.length > 0) {
@@ -79,6 +125,35 @@ export async function applyBatch(pool: pg.Pool, schema: LoadedSchema, actorId: n
   } finally {
     client.release();
   }
+}
+
+const FALSE = { kind: "or", children: [] } as const;
+
+/** Whether a record satisfies all given row conditions (null = no condition). Locks the row for the transaction. */
+async function rowMatches(
+  c: pg.ClientBase,
+  schema: LoadedSchema,
+  type: EntityTypeMeta,
+  id: number,
+  conditions: ReadonlyArray<ResolvedFilter | null>,
+): Promise<boolean> {
+  const parts: string[] = [];
+  const params: unknown[] = [id];
+  for (const cond of conditions) {
+    if (!cond) continue;
+    const compiled = compileFilter(cond, schema.storage, { alias: "t", entityType: type.key, paramOffset: params.length });
+    parts.push(compiled.sql);
+    params.push(...compiled.params);
+  }
+  const r = await c.query(`SELECT 1 FROM "${type.table}" t WHERE t.id = $1 ${parts.map((p) => `AND ${p}`).join(" ")} FOR UPDATE`, params);
+  return r.rowCount === 1;
+}
+
+/** Drops fields the user may not see. */
+function strip(record: StoredRecord, view: EntityTypeMeta): StoredRecord {
+  const fields: Record<string, unknown> = {};
+  for (const key of Object.keys(record.fields)) if (view.fields.has(key)) fields[key] = record.fields[key];
+  return { ...record, fields };
 }
 
 async function applyOne(

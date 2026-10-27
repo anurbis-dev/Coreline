@@ -14,4 +14,4 @@ coverage/
 deploy/data/
 *.tsbuildinfo
 deploy/backups/
-.devcontainer/api-token
+.devcontainer/admin-password

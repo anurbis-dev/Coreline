@@ -1,0 +1,291 @@
+// Sign-in, API keys, and administration of users, groups, and roles (ADR-0009).
+
+import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { Authenticated } from "../auth/auth.ts";
+import { MIN_PASSWORD_LENGTH } from "../auth/password.ts";
+import { SESSION_DAYS } from "../auth/auth.ts";
+import type { ApiDeps } from "./routes.ts";
+
+export const SESSION_COOKIE = "cuetrack_session";
+const LOGIN = { type: "string", minLength: 1, maxLength: 64 } as const;
+const KEY = { type: "string", pattern: "^[a-z][a-z0-9_]{0,39}$" } as const;
+const ID = { type: "integer", minimum: 1 } as const;
+const REF = { type: "object", required: ["type", "id"], additionalProperties: false, properties: { type: KEY, id: ID } } as const;
+
+export function readCookie(header: string | undefined, name: string): string | undefined {
+  if (!header) return undefined;
+  for (const part of header.split(";")) {
+    const [k, ...v] = part.trim().split("=");
+    if (k === name) return decodeURIComponent(v.join("="));
+  }
+  return undefined;
+}
+
+/**
+ * Failed sign-ins per login and per address; blocks for the rest of the window after too many.
+ * The address limit is much higher: a whole studio often shares one public address.
+ */
+export class LoginLimiter {
+  private readonly failures = new Map<string, number[]>();
+  private readonly max: number;
+  private readonly maxPerAddress: number;
+  private readonly windowMs: number;
+
+  constructor(max = 10, windowMs = 15 * 60 * 1000, maxPerAddress = 200) {
+    this.max = max;
+    this.windowMs = windowMs;
+    this.maxPerAddress = maxPerAddress;
+  }
+
+  blocked(keys: string[], now = Date.now()): boolean {
+    return keys.some((k) => this.recent(k, now).length >= (k.startsWith("ip:") ? this.maxPerAddress : this.max));
+  }
+
+  fail(keys: string[], now = Date.now()): void {
+    for (const k of keys) this.failures.set(k, [...this.recent(k, now), now]);
+    if (this.failures.size > 100_000) this.failures.clear();
+  }
+
+  clear(key: string): void {
+    this.failures.delete(key);
+  }
+
+  private recent(key: string, now: number): number[] {
+    return (this.failures.get(key) ?? []).filter((t) => now - t < this.windowMs);
+  }
+}
+
+interface Guards {
+  signedIn(req: FastifyRequest): Authenticated;
+  requireAdmin(req: FastifyRequest): number;
+}
+
+export function registerAuthRoutes(api: FastifyInstance, deps: ApiDeps, guards: Guards): void {
+  const limiter = new LoginLimiter();
+  const cookie = (value: string, maxAgeSeconds: number) =>
+    `${SESSION_COOKIE}=${encodeURIComponent(value)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}${deps.secureCookies ? "; Secure" : ""}`;
+
+  api.post(
+    "/auth/login",
+    {
+      schema: {
+        body: {
+          type: "object",
+          required: ["login", "password"],
+          additionalProperties: false,
+          properties: { login: LOGIN, password: { type: "string", minLength: 1, maxLength: 1000 }, returnToken: { type: "boolean" } },
+        },
+      },
+    },
+    async (req, reply) => {
+      const body = req.body as { login: string; password: string; returnToken?: boolean };
+      const keys = [`login:${body.login.trim().toLowerCase()}`, `ip:${req.ip}`];
+      if (limiter.blocked(keys)) return reply.code(429).send({ error: { code: "too_many_attempts", message: "too many failed sign-ins, try again later" } });
+      const session = await deps.auth.login(body.login, body.password);
+      if (!session) {
+        limiter.fail(keys);
+        return reply.code(401).send({ error: { code: "unauthorized", message: "wrong login or password" } });
+      }
+      limiter.clear(keys[0]!);
+      reply.header("set-cookie", cookie(session.token, SESSION_DAYS * 24 * 3600));
+      // The token goes into the body only on request (scripts, the desktop agent); browsers rely on the HttpOnly cookie.
+      return { user: session.user, expiresAt: session.expiresAt, ...(body.returnToken ? { token: session.token } : {}) };
+    },
+  );
+
+  api.post("/auth/logout", async (req, reply) => {
+    const bearer = /^Bearer (cts_.+)$/.exec(req.headers.authorization ?? "")?.[1];
+    const token = bearer ?? readCookie(req.headers.cookie, SESSION_COOKIE);
+    if (token) await deps.auth.logout(token);
+    reply.header("set-cookie", cookie("", 0));
+    return { ok: true };
+  });
+
+  api.get("/auth/me", async (req) => {
+    const a = guards.signedIn(req);
+    return { user: a.user, via: a.via };
+  });
+
+  api.get("/auth/api-keys", async (req) => ({ keys: await deps.auth.listApiKeys(guards.signedIn(req).user.id) }));
+
+  api.post(
+    "/auth/api-keys",
+    {
+      schema: {
+        body: {
+          type: "object",
+          required: ["name"],
+          additionalProperties: false,
+          properties: { name: { type: "string", minLength: 1, maxLength: 100 }, expiresAt: { type: ["string", "null"], format: "date-time" } },
+        },
+      },
+    },
+    async (req, reply) => {
+      const { name, expiresAt } = req.body as { name: string; expiresAt?: string | null };
+      const key = await deps.auth.createApiKey(guards.signedIn(req).user.id, name, expiresAt ?? null);
+      return reply.code(201).send({ id: key.id, token: key.token, note: "Store this token now; it is not shown again." });
+    },
+  );
+
+  api.delete("/auth/api-keys/:id", { schema: { params: { type: "object", properties: { id: ID } } } }, async (req, reply) => {
+    const revoked = await deps.auth.revokeApiKey(guards.signedIn(req).user.id, (req.params as { id: number }).id);
+    if (!revoked) return reply.code(404).send({ error: { code: "not_found", message: "no such active API key" } });
+    return { ok: true };
+  });
+
+  // --- Administration -------------------------------------------------------------------------
+
+  api.get("/admin/users", async (req) => {
+    guards.requireAdmin(req);
+    const r = await deps.pool.query("SELECT id, login, name, email, is_admin, active, person_type, person_id FROM users ORDER BY login");
+    return {
+      users: r.rows.map((u) => ({
+        id: u.id,
+        login: u.login,
+        name: u.name,
+        email: u.email,
+        isAdmin: u.is_admin,
+        active: u.active,
+        person: u.person_type ? { type: u.person_type, id: u.person_id } : null,
+      })),
+    };
+  });
+
+  api.post(
+    "/admin/users",
+    {
+      schema: {
+        body: {
+          type: "object",
+          required: ["login", "name"],
+          additionalProperties: false,
+          properties: {
+            login: LOGIN,
+            name: { type: "string", minLength: 1, maxLength: 200 },
+            email: { type: ["string", "null"], maxLength: 320 },
+            password: { type: "string", minLength: MIN_PASSWORD_LENGTH, maxLength: 1000 },
+            isAdmin: { type: "boolean" },
+            person: { anyOf: [REF, { type: "null" }] },
+          },
+        },
+      },
+    },
+    async (req, reply) => {
+      guards.requireAdmin(req);
+      return reply.code(201).send({ user: await deps.auth.createUser(req.body as Parameters<ApiDeps["auth"]["createUser"]>[0]) });
+    },
+  );
+
+  api.patch(
+    "/admin/users/:id",
+    {
+      schema: {
+        params: { type: "object", properties: { id: ID } },
+        body: {
+          type: "object",
+          additionalProperties: false,
+          properties: {
+            name: { type: "string", minLength: 1, maxLength: 200 },
+            active: { type: "boolean" },
+            isAdmin: { type: "boolean" },
+            password: { type: "string", minLength: MIN_PASSWORD_LENGTH, maxLength: 1000 },
+            person: { anyOf: [REF, { type: "null" }] },
+          },
+        },
+      },
+    },
+    async (req, reply) => {
+      const adminId = guards.requireAdmin(req);
+      const id = (req.params as { id: number }).id;
+      const b = req.body as { name?: string; active?: boolean; isAdmin?: boolean; password?: string; person?: { type: string; id: number } | null };
+      if (id === adminId && (b.active === false || b.isAdmin === false)) {
+        return reply.code(400).send({ error: { code: "invalid", message: "you cannot deactivate or demote yourself" } });
+      }
+      const user = await deps.auth.getUser(id);
+      if (!user) return reply.code(404).send({ error: { code: "not_found", message: `user ${id} does not exist` } });
+      await deps.pool.query(
+        `UPDATE users SET name = coalesce($2, name), active = coalesce($3, active), is_admin = coalesce($4, is_admin),
+           person_type = CASE WHEN $5 THEN $6 ELSE person_type END, person_id = CASE WHEN $5 THEN $7 ELSE person_id END, updated_at = now()
+         WHERE id = $1`,
+        [id, b.name ?? null, b.active ?? null, b.isAdmin ?? null, "person" in b, b.person?.type ?? null, b.person?.id ?? null],
+      );
+      if (b.password) await deps.auth.setPassword(id, b.password);
+      if (b.active === false) await deps.pool.query("DELETE FROM sessions WHERE user_id = $1", [id]);
+      // Admin flag and person link change what the user may see.
+      await deps.pool.query("UPDATE permissions_version SET version = version + 1");
+      return { user: await deps.auth.getUser(id) };
+    },
+  );
+
+  api.post(
+    "/admin/groups",
+    { schema: { body: { type: "object", required: ["key", "name"], additionalProperties: false, properties: { key: KEY, name: { type: "string", minLength: 1, maxLength: 200 } } } } },
+    async (req, reply) => {
+      guards.requireAdmin(req);
+      const { key, name } = req.body as { key: string; name: string };
+      return reply.code(201).send({ id: await deps.perms.createGroup(key, name) });
+    },
+  );
+
+  api.post(
+    "/admin/groups/:key/members",
+    { schema: { params: { type: "object", properties: { key: KEY } }, body: { type: "object", required: ["userId"], additionalProperties: false, properties: { userId: ID, remove: { type: "boolean" } } } } },
+    async (req) => {
+      guards.requireAdmin(req);
+      const { key } = req.params as { key: string };
+      const { userId, remove } = req.body as { userId: number; remove?: boolean };
+      if (remove) await deps.perms.removeMember(key, userId);
+      else await deps.perms.addMember(key, userId);
+      return { ok: true };
+    },
+  );
+
+  api.put(
+    "/admin/roles/:key",
+    { schema: { params: { type: "object", properties: { key: KEY } }, body: { type: "object", required: ["name", "rules"], additionalProperties: false, properties: { name: { type: "string", minLength: 1, maxLength: 200 }, rules: { type: "array" } } } } },
+    async (req) => {
+      guards.requireAdmin(req);
+      const { key } = req.params as { key: string };
+      const { name, rules } = req.body as { name: string; rules: unknown };
+      await deps.perms.saveRole(key, name, rules);
+      return { ok: true };
+    },
+  );
+
+  api.get("/admin/roles", async (req) => {
+    guards.requireAdmin(req);
+    const roles = await deps.pool.query("SELECT key, name, rules FROM roles ORDER BY key");
+    const assignments = await deps.pool.query(
+      `SELECT r.key AS role, ra.user_id, g.key AS group_key, ra.project_id FROM role_assignments ra
+       JOIN roles r ON r.id = ra.role_id LEFT JOIN groups g ON g.id = ra.group_id ORDER BY r.key, ra.id`,
+    );
+    return {
+      roles: roles.rows,
+      assignments: assignments.rows.map((a) => ({ role: a.role, userId: a.user_id, group: a.group_key, projectId: a.project_id })),
+    };
+  });
+
+  api.post(
+    "/admin/roles/:key/assignments",
+    {
+      schema: {
+        params: { type: "object", properties: { key: KEY } },
+        body: {
+          type: "object",
+          additionalProperties: false,
+          properties: { userId: ID, group: KEY, projectId: { anyOf: [ID, { type: "null" }] }, remove: { type: "boolean" } },
+          oneOf: [{ required: ["userId"] }, { required: ["group"] }],
+        },
+      },
+    },
+    async (req) => {
+      guards.requireAdmin(req);
+      const { key } = req.params as { key: string };
+      const b = req.body as { userId?: number; group?: string; projectId?: number | null; remove?: boolean };
+      const to = b.userId !== undefined ? { userId: b.userId } : { groupKey: b.group! };
+      if (b.remove) await deps.perms.unassignRole(key, to, b.projectId ?? null);
+      else await deps.perms.assignRole(key, to, b.projectId ?? null);
+      return { ok: true };
+    },
+  );
+}

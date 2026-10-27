@@ -1,7 +1,9 @@
 // Validates a filter against the schema and resolves field paths, so evaluation and SQL compilation
 // never see an unknown field, an operator that does not fit the type, or a malformed value.
 
-import { findField, isEntityRef, type FieldDef, type FieldType, type Schema } from "../schema.ts";
+import { findField, isEntityRef, type EntityRef, type FieldDef, type FieldType, type Schema } from "../schema.ts";
+
+const ME_UNSUPPORTED = Symbol("me unsupported");
 import { OPERATORS_BY_TYPE, isAnd, isCondition, isNot, isOr, type Condition, type Filter, type Operator } from "./types.ts";
 
 /** One hop through a single-entity link: the link field on `from`, leading to records of type `to`. */
@@ -37,7 +39,18 @@ export type ValidationResult = { ok: true; filter: ResolvedFilter } | { ok: fals
 
 const MAX_DEPTH = 32;
 
-export function validateFilter(filter: unknown, schema: Schema, entityType: string): ValidationResult {
+export interface ValidationContext {
+  /**
+   * The production record `{ "me": true }` stands for (ADR-0009). Null means the user has none:
+   * then `me` matches no record.
+   */
+  me?: EntityRef | null;
+}
+
+/** Id that no record has; `me` resolves to it when the user has no linked record. */
+export const NO_RECORD_ID = -1;
+
+export function validateFilter(filter: unknown, schema: Schema, entityType: string, context: ValidationContext = {}): ValidationResult {
   const errors: FilterError[] = [];
   if (!schema[entityType]) return { ok: false, errors: [{ at: "", message: `unknown entity type "${entityType}"` }] };
   const resolved = walk(filter, "", 0);
@@ -95,9 +108,22 @@ export function validateFilter(filter: unknown, schema: Schema, entityType: stri
   function operand(c: Condition, at: string, steps: PathStep[], owner: string, def: FieldDef): ResolvedCondition | undefined {
     const allowed = OPERATORS_BY_TYPE[def.type];
     if (!allowed.includes(c.op)) return fail(`${at}/op`, `operator "${String(c.op)}" does not apply to ${def.type} field "${def.key}"`);
-    const problem = checkValue(def, c.op, c.value);
+    const value = resolveMe(def, c.value);
+    if (value === ME_UNSUPPORTED) return fail(`${at}/value`, `"me" only applies to link fields`);
+    const problem = checkValue(def, c.op, value);
     if (problem) return fail(`${at}/value`, problem);
-    return { kind: "condition", steps, owner, field: def, op: c.op, value: c.value };
+    return { kind: "condition", steps, owner, field: def, op: c.op, value };
+  }
+
+  /** Replaces { me: true } (alone or inside a list) with the user's linked record. */
+  function resolveMe(def: FieldDef, value: unknown): unknown {
+    const isMe = (v: unknown) => typeof v === "object" && v !== null && !Array.isArray(v) && (v as { me?: unknown }).me === true && Object.keys(v).length === 1;
+    const hasMe = isMe(value) || (Array.isArray(value) && value.some(isMe));
+    if (!hasMe) return value;
+    if (def.type !== "entity" && def.type !== "multi_entity") return ME_UNSUPPORTED;
+    const me = context.me && def.targets?.includes(context.me.type) ? context.me : { type: def.targets?.[0] ?? "", id: NO_RECORD_ID };
+    const replace = (v: unknown) => (isMe(v) ? { type: me.type, id: me.id } : v);
+    return Array.isArray(value) ? value.map(replace) : replace(value);
   }
 
   function fail(at: string, message: string): undefined {

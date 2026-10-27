@@ -29,6 +29,12 @@ export interface CompileOptions {
   entityType: string;
   /** Number of parameters already used by the surrounding query. */
   paramOffset?: number;
+  /**
+   * Row permissions (ADR-0009): the view condition for records of a type reached through a link path,
+   * so a path cannot probe records the user may not see. Null means unrestricted.
+   * Conditions themselves are compiled without further row filters (they come from admins, not users).
+   */
+  rowFilter?: (entityType: string) => ResolvedFilter | null;
 }
 
 const SAFE_NAME = /^[a-z_][a-z0-9_]*$/;
@@ -51,38 +57,40 @@ export function compileFilter(filter: ResolvedFilter, storage: StorageResolver, 
     return `$${offset + params.length}::${cast}`;
   };
 
-  const sql = node(filter, false);
+  const sql = node(filter, false, options.alias, options.entityType, true);
   return { sql, params };
 
-  function node(f: ResolvedFilter, negate: boolean): string {
+  function node(f: ResolvedFilter, negate: boolean, alias: string, type: string, guarded: boolean): string {
     switch (f.kind) {
       case "and":
       case "or": {
         // De Morgan: a negated AND becomes an OR of negated children, and the other way round.
         const joinAnd = (f.kind === "and") !== negate;
         if (f.children.length === 0) return joinAnd ? "TRUE" : "FALSE";
-        return `(${f.children.map((c) => node(c, negate)).join(joinAnd ? " AND " : " OR ")})`;
+        return `(${f.children.map((c) => node(c, negate, alias, type, guarded)).join(joinAnd ? " AND " : " OR ")})`;
       }
       case "not":
-        return node(f.child, !negate);
+        return node(f.child, !negate, alias, type, guarded);
       case "condition": {
         const positiveOp = NEGATIVE_OF[f.op];
         const op = positiveOp ?? f.op;
-        const leaf = conditionSql(f, op);
+        const leaf = conditionSql(f, op, alias, type, guarded);
         return negate !== (positiveOp !== undefined) ? `((${leaf}) IS NOT TRUE)` : leaf;
       }
     }
   }
 
-  function conditionSql(c: ResolvedCondition, op: Operator): string {
-    let alias = options.alias;
-    let owner = options.entityType;
+  function conditionSql(c: ResolvedCondition, op: Operator, baseAlias: string, baseType: string, guarded: boolean): string {
+    let alias = baseAlias;
+    let owner = baseType;
     const joins: string[] = [];
     for (const step of c.steps) {
       const next = `f${++aliasCounter}`;
       const link = linkExprs(alias, owner, step.field);
       const typeCheck = link.type ? ` AND ${link.type} = ${param(step.to, "text")}` : "";
-      joins.push(`${storage.table(step.to)} ${next} WHERE ${next}.id = ${link.id}${typeCheck} AND ${next}.deleted_at IS NULL`);
+      const rows = guarded ? options.rowFilter?.(step.to) : null;
+      const rowCheck = rows ? ` AND ${node(rows, false, next, step.to, false)}` : "";
+      joins.push(`${storage.table(step.to)} ${next} WHERE ${next}.id = ${link.id}${typeCheck} AND ${next}.deleted_at IS NULL${rowCheck}`);
       alias = next;
       owner = step.to;
     }

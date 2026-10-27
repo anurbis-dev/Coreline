@@ -22,19 +22,12 @@ if [ ! -f "$ENV_FILE" ]; then
 CUETRACK_PORT=$PORT
 POSTGRES_PASSWORD=$(secret)
 SESSION_SECRET=$(secret)
-API_TOKEN=$(secret)
 ENV
   log "created $ENV_FILE with generated secrets"
   FRESH=1
 else
   log "using existing $ENV_FILE"
   FRESH=0
-  # Instances installed before a setting existed get it added once.
-  if ! grep -q '^API_TOKEN=' "$ENV_FILE"; then
-    secret() { head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
-    echo "API_TOKEN=$(secret)" >> "$ENV_FILE"
-    log "added API_TOKEN to $ENV_FILE"
-  fi
 fi
 
 compose up -d --build --wait postgres
@@ -45,4 +38,6 @@ if [ "$FRESH" = 0 ] && [ -n "$(compose ps -aq server)" ]; then
 fi
 compose up -d --build
 wait_healthy
+# First install: create the administrator and show the generated password once.
+compose exec -T server node apps/server/src/auth/create-admin-cli.ts admin --if-none
 log "installed instance '$INSTANCE'"

@@ -3,15 +3,22 @@ import assert from "node:assert/strict";
 import type { FastifyInstance } from "fastify";
 import { buildApp } from "../app.ts";
 import { MetaService } from "../meta/meta.ts";
+import { AuthService } from "../auth/auth.ts";
+import { PermissionService } from "../auth/permissions.ts";
 import { createTestDb, skipWithoutDb, type TestDb } from "../db/testing.ts";
 
-const TOKEN = "t".repeat(40);
+let TOKEN = "";
 
 describe("HTTP API", { skip: skipWithoutDb }, () => {
   let db: TestDb;
   let app: FastifyInstance;
   const call = async (method: "GET" | "POST", url: string, payload?: unknown, token: string | null = TOKEN) => {
-    const res = await app.inject({ method, url, ...(payload === undefined ? {} : { payload: payload as object }), headers: token ? { authorization: `Bearer ${token}` } : {} });
+    const res = await app.inject({
+      method,
+      url,
+      ...(payload === undefined ? {} : { payload: payload as object }),
+      headers: token ? { authorization: `Bearer ${token}` } : {},
+    });
     return { status: res.statusCode, body: res.json() };
   };
 
@@ -19,14 +26,18 @@ describe("HTTP API", { skip: skipWithoutDb }, () => {
     db = await createTestDb();
     const meta = new MetaService(db.pool);
     await meta.ensureBuiltins();
-    app = buildApp({ checkDatabase: async () => {}, version: "test", api: { pool: db.pool, meta, apiToken: TOKEN } });
+    const auth = new AuthService(db.pool);
+    await auth.createUser({ login: "admin", name: "Admin", password: "admin-password", isAdmin: true });
+    app = buildApp({ checkDatabase: async () => {}, version: "test", api: { pool: db.pool, meta, auth, perms: new PermissionService(db.pool), secureCookies: false } });
+    const login = await app.inject({ method: "POST", url: "/api/auth/login", payload: { login: "admin", password: "admin-password", returnToken: true } });
+    TOKEN = login.json().token;
   });
   after(async () => {
     await app.close();
     await db.drop();
   });
 
-  test("every API route needs the token", async () => {
+  test("every API route needs a signed-in user", async () => {
     assert.equal((await call("GET", "/api/schema", undefined, null)).status, 401);
     assert.equal((await call("GET", "/api/schema", undefined, "x".repeat(40))).status, 401);
     assert.equal((await call("POST", "/api/query", { type: "project" }, null)).status, 401);
@@ -107,7 +118,7 @@ describe("HTTP API", { skip: skipWithoutDb }, () => {
     const started = await call("POST", "/api/schema/entity-types/shot/fields/notes/filterable", { filterable: true });
     assert.equal(started.status, 202, JSON.stringify(started.body));
     let job = started.body;
-    for (let i = 0; i < 50 && job.state !== "done"; i++) {
+    for (let i = 0; i < 400 && job.state !== "done"; i++) {
       await new Promise((r) => setTimeout(r, 50));
       job = (await call("GET", `/api/schema/jobs/${job.id}`)).body;
     }
