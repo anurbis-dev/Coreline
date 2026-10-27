@@ -4,8 +4,8 @@ import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto
 import { Readable } from "node:stream";
 import type pg from "pg";
 import type { StorageRegistry } from "./storage.ts";
+import { loadSettings } from "../settings.ts";
 
-export const MAX_FILE_SIZE = 20 * 1024 ** 3;
 export const MAX_CHUNK = 64 * 1024 ** 2;
 export const UPLOAD_HOURS = 24;
 export const URL_SECONDS = 6 * 3600;
@@ -20,9 +20,20 @@ export class FileError extends Error {
   }
 }
 
-/** Sends a file to the media worker; the server only enqueues. */
+/** Sends a file to the media worker; the server only enqueues. Higher priority runs first. */
 export interface MediaQueue {
-  enqueue(fileId: number): Promise<void>;
+  enqueue(fileId: number, priority?: number): Promise<void>;
+}
+
+/** Upload limits for one user, and what is left of the daily volume (ADR-0015). */
+export interface UploadLimits {
+  maxFileSize: number;
+  /** null: no daily limit (administrators, or the setting is 0). */
+  dailyBytes: number | null;
+  usedToday: number;
+  remainingToday: number | null;
+  maxActive: number;
+  active: number;
 }
 
 export interface FileRow {
@@ -41,6 +52,9 @@ export interface FileRow {
   fps: number | null;
   error: string | null;
   uploaded_by: number | null;
+  processed_at: Date | null;
+  skipped: string | null;
+  original_deleted_at: Date | null;
 }
 
 export interface RenditionRow {
@@ -78,10 +92,36 @@ export class FileService {
 
   // --- Upload ------------------------------------------------------------------------------------
 
-  async createUpload(userId: number, input: { name: string; size: number; mime: string }): Promise<{ id: string; received: number }> {
+  async uploadLimits(user: { id: number; isAdmin: boolean }): Promise<UploadLimits> {
+    const s = await loadSettings(this.pool);
+    const r = await this.pool.query(
+      `SELECT (SELECT coalesce(sum(size), 0) FROM files WHERE uploaded_by = $1 AND created_at > now() - interval '24 hours')
+            + (SELECT coalesce(sum(size), 0) FROM uploads WHERE user_id = $1 AND created_at > now() - interval '24 hours') AS used,
+              (SELECT count(*) FROM uploads WHERE user_id = $1 AND expires_at > now()) AS active`,
+      [user.id],
+    );
+    const used = Number(r.rows[0].used);
+    const daily = user.isAdmin || s["uploads.dailyBytesPerUser"] === 0 ? null : s["uploads.dailyBytesPerUser"];
+    return {
+      maxFileSize: s["uploads.maxFileSize"],
+      dailyBytes: daily,
+      usedToday: used,
+      remainingToday: daily === null ? null : Math.max(0, daily - used),
+      maxActive: s["uploads.maxActivePerUser"],
+      active: Number(r.rows[0].active),
+    };
+  }
+
+  async createUpload(user: { id: number; isAdmin: boolean }, input: { name: string; size: number; mime: string }): Promise<{ id: string; received: number }> {
+    const userId = user.id;
     const name = input.name.trim();
     if (!name || name.length > 255 || /[\u0000/\\]/.test(name)) throw new FileError(400, "invalid file name");
-    if (!Number.isInteger(input.size) || input.size < 0 || input.size > MAX_FILE_SIZE) throw new FileError(400, `size must be 0..${MAX_FILE_SIZE} bytes`);
+    const limits = await this.uploadLimits(user);
+    if (!Number.isInteger(input.size) || input.size < 0 || input.size > limits.maxFileSize)
+      throw new FileError(413, `files may be at most ${limits.maxFileSize} bytes`, { maxFileSize: limits.maxFileSize });
+    if (limits.active >= limits.maxActive) throw new FileError(429, `finish or wait out your ${limits.active} unfinished uploads first`, { active: limits.active, maxActive: limits.maxActive });
+    if (limits.remainingToday !== null && input.size > limits.remainingToday)
+      throw new FileError(429, `daily upload limit reached: ${limits.remainingToday} bytes left in the last 24 hours`, { remainingToday: limits.remainingToday, dailyBytes: limits.dailyBytes });
     const mime = /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(input.mime) ? input.mime.toLowerCase() : "application/octet-stream";
     const id = randomUUID();
     const storage = this.storages.default;
@@ -161,7 +201,11 @@ export class FileService {
     } finally {
       client.release();
     }
-    if (this.queue) await this.queue.enqueue(file.id);
+    if (this.queue) {
+      // Fair order: the more of this person's files are already waiting, the lower the new one's priority.
+      const waiting = await this.pool.query("SELECT count(*) AS n FROM files WHERE uploaded_by = $1 AND status = 'processing'", [userId]);
+      await this.queue.enqueue(file.id, Math.max(0, 1000 - Number(waiting.rows[0].n)));
+    }
     else await this.pool.query("UPDATE files SET status = 'ready' WHERE id = $1", [file.id]);
     return (await this.get(file.id))!;
   }
@@ -213,7 +257,9 @@ export class FileService {
       duration: f.duration,
       fps: f.fps,
       error: f.error,
-      urls: { original: url("original"), ...Object.fromEntries(renditions.map((r) => [r.kind, url(r.kind)])) },
+      skipped: f.skipped,
+      originalDeleted: f.original_deleted_at !== null,
+      urls: { ...(f.original_deleted_at ? {} : { original: url("original") }), ...Object.fromEntries(renditions.map((r) => [r.kind, url(r.kind)])) },
       renditions: Object.fromEntries(renditions.map((r) => [r.kind, { mime: r.mime, size: Number(r.size), width: r.width, height: r.height, ...r.extra }])),
       expiresAt: new Date(exp * 1000).toISOString(),
     };
@@ -234,7 +280,7 @@ export class FileService {
   async locate(fileId: number, kind: string): Promise<{ storage: string; key: string; mime: string; size: number; name: string } | null> {
     const f = await this.get(fileId);
     if (!f) return null;
-    if (kind === "original") return { storage: f.storage, key: f.key, mime: f.mime, size: Number(f.size), name: f.name };
+    if (kind === "original") return f.original_deleted_at ? null : { storage: f.storage, key: f.key, mime: f.mime, size: Number(f.size), name: f.name };
     const r = (await this.pool.query("SELECT * FROM renditions WHERE file_id = $1 AND kind = $2", [fileId, kind])).rows[0] as RenditionRow | undefined;
     return r ? { storage: f.storage, key: r.key, mime: r.mime, size: Number(r.size), name: `${f.name}.${kind}` } : null;
   }
@@ -261,4 +307,30 @@ async function* limitStream(body: Readable, limit: number): AsyncGenerator<Buffe
     left -= part.length;
     yield part;
   }
+}
+
+/**
+ * In "delete" mode, removes stored originals of processed videos and images whose web version exists
+ * and whose delay has passed (ADR-0015). Other files are never touched. Returns how many were deleted.
+ */
+export async function deleteDueOriginals(pool: pg.Pool, storages: StorageRegistry, limit = 500): Promise<number> {
+  const s = await loadSettings(pool);
+  if (s["media.originals"] !== "delete") return 0;
+  const due = await pool.query(
+    `SELECT f.id, f.storage, f.key FROM files f
+     WHERE f.status = 'ready' AND f.original_deleted_at IS NULL AND f.kind IN ('video', 'image')
+       AND f.processed_at <= now() - make_interval(hours => $1)
+       AND EXISTS (SELECT 1 FROM renditions r WHERE r.file_id = f.id AND r.kind = 'web')
+     ORDER BY f.processed_at LIMIT $2`,
+    [s["media.deleteOriginalsAfterHours"], limit],
+  );
+  let n = 0;
+  for (const f of due.rows) {
+    // Mark first: a crash between the two steps leaves a stray file on disk, never a link to a missing one.
+    const marked = await pool.query("UPDATE files SET original_deleted_at = now(), updated_at = now() WHERE id = $1 AND original_deleted_at IS NULL", [f.id]);
+    if (!marked.rowCount) continue;
+    await storages.get(f.storage).remove(f.key);
+    n++;
+  }
+  return n;
 }

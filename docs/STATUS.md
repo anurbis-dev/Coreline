@@ -13,6 +13,7 @@ CLI: done and merged (#15).
 Media pipeline (requested by the owner ahead of the roadmap): done and merged (#16).
 HTTPS deploy: done and merged (#17).
 Agent launch and Blender add-on (M7 technical part): done and merged (#18).
+Upload limits, fair media processing, and original retention (ADR-0015): built on `stage/media-limits`.
 The technical part planned for this phase is finished. Frontend (M4/M5) starts in a fresh session, per the owner: see "Next steps".
 
 ## Done
@@ -36,13 +37,14 @@ The technical part planned for this phase is finished. Frontend (M4/M5) starts i
 
 - Agent launch and Blender add-on (ADR-0014): the agent starts configured programs with the task context in their environment (`POST /launch`) and streams cache changes as server-sent events (`GET /events`); `integrations/blender/cuetrack` is a sidebar panel that reads the task and redraws on live changes. Its client is plain Python, unit-tested in CI and exercised end to end by the agent test.
 - HTTPS deploy (ADR-0005 amendment): `install.sh --domain example.com` enables a Caddy reverse proxy with automatic certificates; `TRUST_PROXY` and `COOKIE_SECURE` are set for it.
+- Upload limits and original retention (ADR-0015): server settings table edited by administrators (`/api/settings`, `cuetrack settings`), journaled as `_settings` events. Per-file size limit, daily upload volume and number of unfinished uploads per person (`/api/uploads/limits`, `cuetrack files limits`); fair queue order between uploaders; ffmpeg at low CPU priority; files past a size or duration ceiling are kept without previews. Originals are kept by default; in `delete` mode the worker removes originals of processed videos and images after a delay (other files are never deleted).
 - Starter production schema: `templates/production-schema.json` (projects, people, pipeline steps, episodes, sequences, assets, shots, tasks, versions, notes, with ShotGrid-like status lists). Load it with `cuetrack schema import templates/production-schema.json`; a test keeps it importable. The frontend can use it as realistic demo data.
 
 ## Next steps
 
 Frontend, in a fresh session:
 
-1. Ask the owner for UI priorities and any mockups or references before designing screens (asked twice, no answer yet). Default if there is still no answer: sign-in, then a task grid.
+1. The owner's answer on UI priorities: build a simple but working prototype of everything first (sign-in, task grid, admin panel). The polished design comes later, informed by the prototype. No mockups yet. Include the admin settings screen for ADR-0015 (limits, "delete originals" with a warning that previews cannot be remade after that).
 2. i18n layer (English first, strings in translation files) and the web client shell in `apps/web`: vanilla JS ES modules, Web Components, JSDoc with `checkJs`, served by the server; responsive from the first screen (phone-sized screens are first-class).
 3. Sign-in page on the existing cookie session API (`docs/API.md`).
 4. Task grid on a realtime view (`/api/ws`): columns from the schema, filters in the shared filter language, delta updates by key, IndexedDB cache. Video thumbnails scrub on hover with the `scrub` sprite (`extra` holds the tile layout); play the `web` rendition.

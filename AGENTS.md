@@ -10,6 +10,7 @@ Cuetrack is a multi-user production tracking system (a faster, realtime, fully c
 
 - **Talk to the owner in Russian.** Code, comments, commit messages, docs, and UI strings are in English.
 - The owner is a solo developer who knows ShotGrid very well and does not want to review low-level infrastructure choices. Make technical decisions yourself, record them as ADRs, and ask the owner only about product goals, budget, and priorities.
+- The owner wants their requests adjusted toward the technically sounder solution: when a request has a better technical form, build that and explain the change in a sentence or two.
 - Do not copy a ShotGrid feature just because it exists there. Take what is good, rethink what is awkward, skip what is outdated. When unsure, ask.
 - At the end of every session, update `docs/STATUS.md`: what was done, what is in progress, what is next. Agents do not remember previous sessions; this file and the ADRs are the project memory.
 

@@ -5,6 +5,7 @@ import { createPool } from "../../server/src/db/pool.ts";
 import { migrate } from "../../server/src/db/migrate.ts";
 import { DiskStorage, StorageRegistry } from "../../server/src/files/storage.ts";
 import { MEDIA_QUEUE, PgBossMediaQueue } from "../../server/src/files/queue.ts";
+import { deleteDueOriginals } from "../../server/src/files/files.ts";
 import { markFailed, processFile, runTool } from "./media.ts";
 
 const databaseUrl = process.env.DATABASE_URL;
@@ -44,7 +45,20 @@ for (let i = 0; i < concurrency; i++) {
 }
 console.log(`media worker: ${concurrency} at a time, files in ${filesRoot}`);
 
+// In "delete" mode, originals of processed media are removed after the configured delay (ADR-0015).
+const sweep = async () => {
+  try {
+    const n = await deleteDueOriginals(pool, storages);
+    if (n) console.log(`deleted ${n} originals that have web versions`);
+  } catch (e) {
+    console.error(`original cleanup: ${(e as Error).message}`);
+  }
+};
+void sweep();
+const sweeper = setInterval(sweep, 10 * 60_000);
+
 const shutdown = async () => {
+  clearInterval(sweeper);
   await queue.stop();
   await pool.end();
   process.exit(0);

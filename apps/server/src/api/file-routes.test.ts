@@ -20,7 +20,7 @@ describe("uploads and media delivery", { skip: skipWithoutDb }, () => {
   const data = randomBytes(300_000);
   const sha = createHash("sha256").update(data).digest("hex");
 
-  const call = async (who: string | null, method: "GET" | "POST" | "PUT", url: string, opts: { json?: unknown; body?: Buffer; headers?: Record<string, string> } = {}) => {
+  const call = async (who: string | null, method: "GET" | "POST" | "PUT" | "PATCH", url: string, opts: { json?: unknown; body?: Buffer; headers?: Record<string, string> } = {}) => {
     const headers: Record<string, string> = { ...(opts.headers ?? {}) };
     if (who) headers.authorization = `Bearer ${tokens[who]}`;
     if (opts.body) headers["content-type"] = "application/octet-stream";
@@ -128,6 +128,36 @@ describe("uploads and media delivery", { skip: skipWithoutDb }, () => {
   test("uploads need a signed-in user and sane input", async () => {
     assert.equal((await call(null, "POST", "/api/uploads", { json: { name: "x", size: 1 } })).status, 401);
     assert.equal((await call("ann", "POST", "/api/uploads", { json: { name: "../evil", size: 1 } })).status, 400);
-    assert.equal((await call("ann", "POST", "/api/uploads", { json: { name: "huge", size: 10 ** 12 } })).status, 400);
+    assert.equal((await call("ann", "POST", "/api/uploads", { json: { name: "huge", size: 10 ** 12 } })).status, 413);
+  });
+
+  test("administrators set upload limits; people see what is left and are stopped at the limit", async () => {
+    assert.equal((await call("ann", "GET", "/api/settings")).status, 403);
+    assert.equal((await call("ann", "PATCH", "/api/settings", { json: { "uploads.maxFileSize": 1 } })).status, 403);
+    assert.equal((await call("admin", "PATCH", "/api/settings", { json: { "uploads.maxFileSize": "big" } })).status, 400);
+    const set = await call("admin", "PATCH", "/api/settings", {
+      json: { "uploads.maxFileSize": 1_000_000, "uploads.dailyBytesPerUser": data.length + 1_500_000, "uploads.maxActivePerUser": 2 },
+    });
+    assert.equal(set.status, 200, JSON.stringify(set.body));
+    assert.equal((await call("admin", "GET", "/api/settings")).body.defaults["media.originals"], "keep");
+
+    // Ann already uploaded the 300 KB plate today.
+    const limits = (await call("ann", "GET", "/api/uploads/limits")).body;
+    assert.deepEqual(limits, { maxFileSize: 1_000_000, dailyBytes: data.length + 1_500_000, usedToday: data.length, remainingToday: 1_500_000, maxActive: 2, active: 0 });
+
+    const big = await call("ann", "POST", "/api/uploads", { json: { name: "big.mov", size: 1_000_001 } });
+    assert.equal(big.status, 413);
+    assert.equal(big.body.error.details.maxFileSize, 1_000_000);
+    assert.equal((await call("ann", "POST", "/api/uploads", { json: { name: "a.mov", size: 900_000 } })).status, 201);
+    // Unfinished uploads count toward the daily volume: 600 KB left, so 900 KB more is refused.
+    const daily = await call("ann", "POST", "/api/uploads", { json: { name: "b.mov", size: 900_000 } });
+    assert.equal(daily.status, 429);
+    assert.equal(daily.body.error.code, "limit_exceeded");
+    assert.equal((await call("ann", "POST", "/api/uploads", { json: { name: "c.mov", size: 10 } })).status, 201);
+    assert.equal((await call("ann", "POST", "/api/uploads", { json: { name: "d.mov", size: 10 } })).status, 429, "two unfinished uploads at most");
+    // Administrators have no daily limit; the per-file limit applies to everyone.
+    assert.equal((await call("admin", "GET", "/api/uploads/limits")).body.remainingToday, null);
+    assert.equal((await call("admin", "POST", "/api/uploads", { json: { name: "e.mov", size: 1_000_001 } })).status, 413);
+    await call("admin", "PATCH", "/api/settings", { json: { "uploads.maxFileSize": null, "uploads.dailyBytesPerUser": null, "uploads.maxActivePerUser": null } });
   });
 });

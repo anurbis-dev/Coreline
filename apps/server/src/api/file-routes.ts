@@ -42,10 +42,12 @@ export function registerFileRoutes(api: FastifyInstance, ctx: Context): void {
     },
     async (req, reply) => {
       const b = req.body as { name: string; size: number; mime?: string };
-      const upload = await files().createUpload(ctx.signedIn(req).user.id, { name: b.name, size: b.size, mime: b.mime ?? "application/octet-stream" });
+      const upload = await files().createUpload(ctx.signedIn(req).user, { name: b.name, size: b.size, mime: b.mime ?? "application/octet-stream" });
       return reply.code(201).send({ ...upload, size: b.size, chunkSize: MAX_CHUNK });
     },
   );
+
+  api.get("/uploads/limits", async (req) => files().uploadLimits(ctx.signedIn(req).user));
 
   api.get("/uploads/:id", { schema: { params: { type: "object", properties: { id: UUID } } } }, async (req) =>
     files().uploadStatus(ctx.signedIn(req).user.id, (req.params as { id: string }).id),

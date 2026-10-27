@@ -11,6 +11,7 @@ import { SchemaCache } from "./schema-cache.ts";
 import { exportSchema, importSchema, planImport } from "../meta/transfer.ts";
 import { FieldJobs } from "../meta/field-jobs.ts";
 import { recordHistory } from "../data/history.ts";
+import { loadSettings, SETTINGS, SettingsError, updateSettings } from "../settings.ts";
 import { AuthError, type Authenticated, type AuthService } from "../auth/auth.ts";
 import { PermissionError, type Access, type PermissionService } from "../auth/permissions.ts";
 import { registerAuthRoutes, SESSION_COOKIE, readCookie } from "./auth-routes.ts";
@@ -76,6 +77,16 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
       registerFileRoutes(api, { files: deps.files, signedIn, accessOf, schema: () => schemas.get(), pool: deps.pool });
 
       api.get("/schema", async (req) => describeSchema((await accessOf(req)).schema));
+
+      // Server settings (ADR-0015): administrators only; `null` resets a key to its default.
+      api.get("/settings", async (req) => {
+        requireAdmin(req);
+        return { settings: await loadSettings(deps.pool), defaults: Object.fromEntries(Object.entries(SETTINGS).map(([k, v]) => [k, v.default])) };
+      });
+      api.patch("/settings", { schema: { body: { type: "object", minProperties: 1, maxProperties: 50 } } }, async (req) => {
+        const settings = await updateSettings(deps.pool, requireAdmin(req), req.body as Record<string, unknown>);
+        return { settings };
+      });
 
       api.post(
         "/schema/status-lists",
@@ -342,12 +353,12 @@ function sendError(reply: FastifyReply, err: unknown): FastifyReply {
   if (err instanceof PermissionError) return reply.code(403).send({ error: { code: "forbidden", message: err.message } });
   if (err instanceof AuthError) return reply.code(400).send({ error: { code: "invalid", message: err.message } });
   if (err instanceof FileError) {
-    const code = { 400: "invalid", 403: "forbidden", 404: "not_found", 409: "conflict", 415: "invalid", 503: "unavailable" }[err.status] ?? "invalid";
+    const code = { 400: "invalid", 403: "forbidden", 404: "not_found", 409: "conflict", 413: "too_large", 415: "invalid", 429: "limit_exceeded", 503: "unavailable" }[err.status] ?? "invalid";
     return reply.code(err.status).send({ error: { code, message: err.message, ...(err.details ? { details: err.details } : {}) } });
   }
   if (err instanceof ConflictError) return reply.code(409).send({ error: { code: "conflict", message: err.message, index: err.index, current: err.current } });
   if (err instanceof WriteError) return reply.code(400).send({ error: { code: "invalid", message: err.message, index: err.index, field: err.field ?? null } });
-  if (err instanceof QueryError || err instanceof MetaError) return reply.code(400).send({ error: { code: "invalid", message: err.message } });
+  if (err instanceof QueryError || err instanceof MetaError || err instanceof SettingsError) return reply.code(400).send({ error: { code: "invalid", message: err.message } });
   const e = err as { validation?: unknown; statusCode?: number; message?: string };
   if (e.validation) return reply.code(400).send({ error: { code: "invalid", message: e.message } });
   if (e.statusCode && e.statusCode < 500) return reply.code(e.statusCode).send({ error: { code: "bad_request", message: e.message } });

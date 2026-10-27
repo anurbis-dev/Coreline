@@ -22,9 +22,9 @@ export class PgBossMediaQueue implements MediaQueue {
     return this.started;
   }
 
-  async enqueue(fileId: number): Promise<void> {
+  async enqueue(fileId: number, priority = 0): Promise<void> {
     await this.start();
-    await this.boss.send(MEDIA_QUEUE, { fileId }, { retryLimit: 3, retryDelay: 30, retryBackoff: true, expireInSeconds: 6 * 3600 });
+    await this.boss.send(MEDIA_QUEUE, { fileId }, { priority, retryLimit: 3, retryDelay: 30, retryBackoff: true, expireInSeconds: 6 * 3600 });
   }
 
   async stop(): Promise<void> {

@@ -72,14 +72,17 @@ After re-subscribing with `since`, the client gets the new id list and upserts f
 
 | Method and path | Body | Returns |
 |---|---|---|
-| `POST /api/uploads` | `{ name, size, mime? }` | `{ id, received, size, chunkSize }` |
+| `GET /api/uploads/limits` | | `{ maxFileSize, dailyBytes, usedToday, remainingToday, maxActive, active }` for the signed-in user (`null` = no daily limit) |
+| `POST /api/uploads` | `{ name, size, mime? }` | `{ id, received, size, chunkSize }`; 413 above the file size limit, 429 (`limit_exceeded`) past the daily volume or the number of unfinished uploads |
 | `PUT /api/uploads/:id` | raw bytes, `Content-Type: application/octet-stream`, `Content-Range: bytes A-B/TOTAL` | `{ received }`; 409 with `details.received` when the chunk does not start where the server is |
 | `GET /api/uploads/:id` | | `{ received, size }` (resume after a dropped connection) |
 | `POST /api/uploads/:id/complete` | `{ sha256? }` | file with signed URLs; processing starts |
-| `GET /api/files/:id` | | file (uploader or admin): `status` (`processing`, `ready`, `failed`), `kind`, size, duration, `urls`, `renditions` |
+| `GET /api/files/:id` | | file (uploader or admin): `status` (`processing`, `ready`, `failed`), `kind`, size, duration, `skipped` (`too_large` when no previews were made on purpose), `originalDeleted`, `urls` (no `original` once it is deleted), `renditions` |
 | `GET /api/records/:type/:id/files/:field` | | the file in a record's file field, with signed URLs (only if the reader may see the record and field) |
 | `GET /api/media/:id/:kind?exp=&sig=` | | bytes, with HTTP Range; `kind` is `original` or a rendition |
 
 A file field is written as `{ "id": <file id> }` (only by its uploader or an administrator, unless it is already on the record) and read as `{ id, name, size, mime }`.
+
+Server settings (ADR-0015, administrators only): `GET /api/settings` returns `{ settings, defaults }`; `PATCH /api/settings` with `{ "key": value }` changes them (`null` resets to the default) and returns `{ settings }`. Keys: `uploads.maxFileSize`, `uploads.dailyBytesPerUser` (0 = no limit), `uploads.maxActivePerUser`, `media.maxProcessSize` and `media.maxProcessDuration` (0 = no limit; larger files are kept without previews), `media.originals` (`keep` or `delete`), `media.deleteOriginalsAfterHours`.
 
 Renditions made by the media worker: video — `web` (H.264 MP4 with fast start, up to 1920 px), `poster` (JPEG), `scrub` (JPEG sprite; `renditions.scrub` has `frames`, `columns`, `rows`, `tileWidth`, `tileHeight`, `interval`: for hover scrubbing show frame `floor(x / width * frames)`); image — `web` (WebP up to 2048 px), `thumb` (WebP up to 480 px).

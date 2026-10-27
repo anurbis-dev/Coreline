@@ -46,13 +46,14 @@ Records      query TYPE [--filter JSON] [--sort f,-g] [--limit N] [--all] [--del
              create TYPE --set k=v... | update TYPE ID --version N --set k=v... | delete TYPE ID --version N
              restore TYPE ID --version N | batch FILE|-
 Files        upload FILE [--attach TYPE:ID:FIELD --version N] [--wait]   (resumable, 8 MB chunks)
-             files show ID
+             files show ID | files limits
 Live         watch TYPE [--filter JSON] [--sort f,-g]       (JSON lines until Ctrl+C)
 Admin        users list | users add LOGIN --name N [--email E] [--password-stdin] [--admin] [--person type:id]
              users update ID [--name N] [--active true|false] [--admin true|false] [--password-stdin] [--person type:id|none]
              groups add KEY --name N | groups member KEY USER_ID [--remove]
              roles list | roles set KEY --name N --rules JSON|@FILE
              roles assign KEY (--user ID | --group KEY) [--project ID] [--remove]
+Settings     settings show | settings set KEY=VALUE... | settings reset KEY...
 
 JSON values may be given inline, as @FILE, or as - for stdin. --set takes JSON values; text that is not JSON is taken as text.
 Credentials: ~/.cuetrack/cli.json after login, or CUETRACK_SERVER and CUETRACK_TOKEN (an API key).
@@ -137,9 +138,12 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
       return upload(rest, io);
     case "files": {
       const [sub, id] = rest;
-      if (sub !== "show" || !id) throw new CliError(EXIT.usage, "files show ID");
+      if (sub === "limits") return (await client(io)).call("GET", "/api/uploads/limits");
+      if (sub !== "show" || !id) throw new CliError(EXIT.usage, "files show ID | files limits");
       return (await client(io)).call("GET", `/api/files/${int(id, "ID")}`);
     }
+    case "settings":
+      return settings(rest, io);
     case "users":
       return users(rest, io);
     case "groups":
@@ -287,6 +291,26 @@ async function query(rest: string[], io: Io): Promise<unknown> {
     cursor = page.nextCursor;
   } while (cursor);
   return { records, nextCursor: null };
+}
+
+async function settings(rest: string[], io: Io): Promise<unknown> {
+  const [sub, ...items] = rest;
+  const api = await client(io);
+  if (sub === "show") return api.call("GET", "/api/settings");
+  const changes: Record<string, unknown> = {};
+  if (sub === "set") {
+    for (const pair of items) {
+      const i = pair.indexOf("=");
+      if (i <= 0) throw new CliError(EXIT.usage, `settings set expects KEY=VALUE, got "${pair}"`);
+      changes[pair.slice(0, i)] = jsonOrText(pair.slice(i + 1));
+    }
+  } else if (sub === "reset") {
+    for (const key of items) changes[key] = null;
+  } else {
+    throw new CliError(EXIT.usage, "settings show | settings set KEY=VALUE... | settings reset KEY...");
+  }
+  if (!items.length) throw new CliError(EXIT.usage, `settings ${sub} needs at least one key`);
+  return api.call("PATCH", "/api/settings", changes);
 }
 
 async function writeOne(op: "create" | "update" | "delete" | "restore", rest: string[], io: Io): Promise<unknown> {
@@ -512,7 +536,7 @@ class Api {
     if (res.ok) return data;
     const error = (data as { error?: { message?: string } } | null)?.error;
     const code =
-      res.status === 401 || res.status === 403 ? EXIT.auth : res.status === 404 ? EXIT.notFound : res.status === 409 ? EXIT.conflict : res.status === 400 || res.status === 429 ? EXIT.invalid : EXIT.server;
+      res.status === 401 || res.status === 403 ? EXIT.auth : res.status === 404 ? EXIT.notFound : res.status === 409 ? EXIT.conflict : res.status === 400 || res.status === 413 || res.status === 429 ? EXIT.invalid : EXIT.server;
     throw new CliError(code, error?.message ?? `HTTP ${res.status}`, error);
   }
 }
