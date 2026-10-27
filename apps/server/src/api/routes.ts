@@ -10,6 +10,7 @@ import { applyBatch, ConflictError, MAX_BATCH, StaleSchemaError, WriteError, typ
 import { countRecords, groupCounts, MAX_LIMIT, queryRecords, QueryError } from "../data/query.ts";
 import { SchemaCache } from "./schema-cache.ts";
 import { exportSchema, importSchema, planImport } from "../meta/transfer.ts";
+import { FieldJobs } from "../meta/field-jobs.ts";
 
 export interface ApiDeps {
   pool: pg.Pool;
@@ -29,6 +30,7 @@ const sortSchema = {
 
 export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
   const schemas = new SchemaCache(deps.pool, deps.meta);
+  const jobs = new FieldJobs(deps.pool);
   const token = Buffer.from(deps.apiToken);
   if (deps.apiToken.length < 32) throw new Error("API token must be at least 32 characters");
 
@@ -121,6 +123,27 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
         },
       );
 
+      // Changing "filterable" on an existing field moves its data in the background (ADR-0008).
+      api.post(
+        "/schema/entity-types/:type/fields/:field/filterable",
+        {
+          schema: {
+            params: { type: "object", properties: { type: KEY, field: KEY } },
+            body: { type: "object", required: ["filterable"], additionalProperties: false, properties: { filterable: { type: "boolean" } } },
+          },
+        },
+        async (req, reply) => {
+          const { type, field } = req.params as { type: string; field: string };
+          const id = await jobs.request(type, field, (req.body as { filterable: boolean }).filterable);
+          jobs.run(id).catch((e: unknown) => req.log.error(e));
+          return reply.code(202).send(await describeJob(jobs, id));
+        },
+      );
+
+      api.get("/schema/jobs/:id", { schema: { params: { type: "object", properties: { id: { type: "integer", minimum: 1 } } } } }, async (req) =>
+        describeJob(jobs, (req.params as { id: number }).id),
+      );
+
       api.get("/schema/export", async (_req, reply) => {
         reply.header("content-disposition", 'attachment; filename="cuetrack-schema.json"');
         return exportSchema(deps.pool);
@@ -208,6 +231,21 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
     },
     { prefix: "/api" },
   );
+}
+
+async function describeJob(jobs: FieldJobs, id: number) {
+  const j = await jobs.get(id);
+  const total = Math.max(j.max_id, 1);
+  return {
+    id: j.id,
+    entityType: j.entity_type,
+    field: j.field_key,
+    action: j.action,
+    state: j.state,
+    // Copying is the long phase; the rest is short.
+    progress: j.state === "done" ? 1 : j.state === "copying" ? Math.min(0.9, (0.9 * j.last_id) / total) : 0.95,
+    error: j.error,
+  };
 }
 
 function describeSchema(s: LoadedSchema) {
