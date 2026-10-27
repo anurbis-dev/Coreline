@@ -262,7 +262,7 @@ async function checkSettings(c: pg.ClientBase, type: FieldType, settings: Record
 }
 
 /** Real columns for a promoted field (ADR-0001). Links store id and, with several targets, the type. */
-function columnsFor(type: FieldType, column: string, targetCount: number): Array<[string, string]> {
+export function columnsFor(type: FieldType, column: string, targetCount: number): Array<[string, string]> {
   switch (type) {
     case "number":
     case "percent":
@@ -284,7 +284,7 @@ function columnsFor(type: FieldType, column: string, targetCount: number): Array
   }
 }
 
-function indexDdl(table: string, type: FieldType, column: string, targetCount: number, projectScoped: boolean): string[] {
+export function indexDdl(table: string, type: FieldType, column: string, targetCount: number, projectScoped: boolean): string[] {
   const prefix = projectScoped ? "project_id, " : "";
   const where = "WHERE deleted_at IS NULL";
   const name = indexName(table, column);

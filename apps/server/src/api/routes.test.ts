@@ -102,6 +102,23 @@ describe("HTTP API", { skip: skipWithoutDb }, () => {
     assert.equal((await call("POST", "/api/schema/import", { document: { format: "other" } })).status, 400);
   });
 
+  test("making an existing field filterable runs as a background job", async () => {
+    assert.equal((await call("POST", "/api/schema/entity-types/shot/fields", { key: "notes", label: "Notes", type: "text" })).status, 201);
+    const started = await call("POST", "/api/schema/entity-types/shot/fields/notes/filterable", { filterable: true });
+    assert.equal(started.status, 202, JSON.stringify(started.body));
+    let job = started.body;
+    for (let i = 0; i < 50 && job.state !== "done"; i++) {
+      await new Promise((r) => setTimeout(r, 50));
+      job = (await call("GET", `/api/schema/jobs/${job.id}`)).body;
+    }
+    assert.equal(job.state, "done");
+    assert.equal(job.progress, 1);
+    const schema = (await call("GET", "/api/schema")).body;
+    const notes = schema.entityTypes.find((t: { key: string }) => t.key === "shot").fields.find((f: { key: string }) => f.key === "notes");
+    assert.equal(notes.filterable, true);
+    assert.equal((await call("POST", "/api/schema/entity-types/shot/fields/notes/filterable", { filterable: true })).status, 400);
+  });
+
   test("a schema change made elsewhere is picked up without a restart", async () => {
     const other = new MetaService(db.pool);
     await other.createEntityType(null, { key: "asset", label: "Asset" });

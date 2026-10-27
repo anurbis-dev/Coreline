@@ -58,6 +58,8 @@ function columnValue(f: FieldMeta, row: Record<string, unknown>): unknown {
     const type = f.storage.typeColumn ? (row[f.storage.typeColumn] as string) : (f.def.targets?.[0] ?? "");
     return { type, id: v as number } satisfies EntityRef;
   }
+  // Field date-times use one format whatever the storage: ISO 8601 UTC with milliseconds (as normalized on write).
+  if (f.def.type === "datetime") return new Date(v as string).toISOString();
   return v;
 }
 
