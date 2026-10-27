@@ -62,3 +62,20 @@ test("rejects unknown entity type and excessive nesting", () => {
   for (let i = 0; i < 40; i++) deep = { not: deep };
   assert.equal(validateFilter(deep, CASE_SCHEMA, "task").ok, false);
 });
+
+test("me resolves to the user's linked record, or to nothing", () => {
+  const filter = { field: "assignees", op: "contains", value: { me: true } };
+  const run = (me: { type: string; id: number } | null) => {
+    const v = validateFilter(filter, CASE_SCHEMA, "task", { me });
+    assert.ok(v.ok);
+    return tasks.filter((t) => evaluateFilter(v.filter, t, lookup)).map((t) => t.id);
+  };
+  assert.deepEqual(run({ type: "person", id: 1 }), [1, 3]);
+  assert.deepEqual(run(null), []);
+  assert.deepEqual(run({ type: "shot", id: 1 }), [], "a linked record of another type matches nothing");
+  const inList = validateFilter({ field: "entity", op: "in", value: [{ me: true }, { type: "shot", id: 2 }] }, CASE_SCHEMA, "task", { me: { type: "shot", id: 1 } });
+  assert.ok(inList.ok);
+  assert.deepEqual(tasks.filter((t) => evaluateFilter(inList.filter, t, lookup)).map((t) => t.id), [1, 2, 3]);
+  const notOnText = validateFilter({ field: "name", op: "is", value: { me: true } }, CASE_SCHEMA, "task");
+  assert.equal(notOnText.ok, false);
+});

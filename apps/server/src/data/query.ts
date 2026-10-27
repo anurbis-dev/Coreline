@@ -4,6 +4,7 @@ import type pg from "pg";
 import { validateFilter, type FieldDef, type FieldType } from "@cuetrack/shared";
 import { compileFilter, fieldValueExpr } from "../filter/compile.ts";
 import type { EntityTypeMeta, LoadedSchema } from "../meta/meta.ts";
+import type { Access } from "../auth/permissions.ts";
 import { rowToRecord, selectColumns, type StoredRecord } from "./records.ts";
 
 export interface SortKey {
@@ -40,23 +41,48 @@ interface Prepared {
   params: unknown[];
 }
 
-function prepare(schema: LoadedSchema, input: { type: string; filter?: unknown; includeDeleted?: boolean }): Prepared {
-  const type = schema.types.get(input.type);
+/**
+ * Resolves the entity type and builds the WHERE parts. With an Access (ADR-0009), the user's view of the schema
+ * hides types and fields they may not see, and their row condition for "view" is added, also on link paths.
+ */
+function prepare(schema: LoadedSchema, input: { type: string; filter?: unknown; includeDeleted?: boolean }, access?: Access): Prepared {
+  const view = access?.schema ?? schema;
+  const type = view.types.get(input.type);
   if (!type) throw new QueryError(`unknown entity type "${input.type}"`);
   const where: string[] = input.includeDeleted ? [] : [`${ALIAS}.deleted_at IS NULL`];
   const params: unknown[] = [];
+  const rowFilter = access
+    ? (t: string) => {
+        const r = access.rows(t, "view");
+        return r === "deny" ? ({ kind: "or", children: [] } as const) : r;
+      }
+    : undefined;
+  if (access) {
+    const own = access.rows(type.key, "view");
+    if (own === "deny") throw new QueryError(`unknown entity type "${input.type}"`);
+    if (own) {
+      const compiled = compileFilter(own, schema.storage, { alias: ALIAS, entityType: type.key, paramOffset: params.length });
+      where.push(compiled.sql);
+      params.push(...compiled.params);
+    }
+  }
   if (input.filter !== undefined) {
-    const v = validateFilter(input.filter, schema.schema, type.key);
+    const v = validateFilter(input.filter, view.schema, type.key, { me: access?.user.person ?? null });
     if (!v.ok) throw new QueryError(`invalid filter: ${v.errors.map((e) => `${e.at || "/"} ${e.message}`).join("; ")}`);
-    const compiled = compileFilter(v.filter, schema.storage, { alias: ALIAS, entityType: type.key, paramOffset: 0 });
+    const compiled = compileFilter(v.filter, schema.storage, {
+      alias: ALIAS,
+      entityType: type.key,
+      paramOffset: params.length,
+      ...(rowFilter ? { rowFilter } : {}),
+    });
     where.push(compiled.sql);
     params.push(...compiled.params);
   }
   return { type, where, params };
 }
 
-export async function queryRecords(db: pg.Pool | pg.ClientBase, schema: LoadedSchema, input: QueryInput): Promise<QueryResult> {
-  const { type, where, params } = prepare(schema, input);
+export async function queryRecords(db: pg.Pool | pg.ClientBase, schema: LoadedSchema, input: QueryInput, access?: Access): Promise<QueryResult> {
+  const { type, where, params } = prepare(schema, input, access);
   const limit = input.limit ?? DEFAULT_LIMIT;
   if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LIMIT) throw new QueryError(`limit must be 1..${MAX_LIMIT}`);
 
@@ -109,8 +135,13 @@ export async function queryRecords(db: pg.Pool | pg.ClientBase, schema: LoadedSc
   return { records, nextCursor };
 }
 
-export async function countRecords(db: pg.Pool | pg.ClientBase, schema: LoadedSchema, input: { type: string; filter?: unknown }): Promise<number> {
-  const { type, where, params } = prepare(schema, input);
+export async function countRecords(
+  db: pg.Pool | pg.ClientBase,
+  schema: LoadedSchema,
+  input: { type: string; filter?: unknown },
+  access?: Access,
+): Promise<number> {
+  const { type, where, params } = prepare(schema, input, access);
   const res = await db.query(`SELECT count(*) AS n FROM "${type.table}" ${ALIAS} ${where.length ? `WHERE ${where.join(" AND ")}` : ""}`, params);
   return Number(res.rows[0].n);
 }
@@ -125,8 +156,9 @@ export async function groupCounts(
   db: pg.Pool | pg.ClientBase,
   schema: LoadedSchema,
   input: { type: string; filter?: unknown; field: string },
+  access?: Access,
 ): Promise<GroupCount[]> {
-  const { type, where, params } = prepare(schema, input);
+  const { type, where, params } = prepare(schema, input, access);
   const f = type.fields.get(input.field);
   if (!f) throw new QueryError(`unknown field "${input.field}"`);
   if (!GROUPABLE.has(f.def.type)) throw new QueryError(`cannot group by ${f.def.type} field "${input.field}"`);

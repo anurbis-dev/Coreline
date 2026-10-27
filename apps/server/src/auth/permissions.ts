@@ -1,0 +1,232 @@
+// Roles, rules, and compiled per-user access (ADR-0009). Union-only: a user may do what any of their rules allows.
+
+import type pg from "pg";
+import { validateFilter, type EntityTypeDef, type ResolvedFilter } from "@cuetrack/shared";
+import { PROJECT_TYPE, type EntityTypeMeta, type FieldMeta, type LoadedSchema } from "../meta/meta.ts";
+import type { User } from "./auth.ts";
+
+export const OPS = ["view", "create", "edit", "delete"] as const;
+export type Op = (typeof OPS)[number];
+
+export interface RoleRule {
+  /** Entity type key, or "*" for every type. */
+  entityType: string;
+  ops: Op[];
+  /** Row condition in the filter language; `{ "me": true }` is the user's linked record. */
+  where?: unknown;
+  /** Narrows visible and editable fields; omitted means all fields. */
+  fields?: { view?: string[]; edit?: string[] };
+}
+
+export class PermissionError extends Error {}
+
+/** What one user may do, compiled against one schema version. */
+export interface Access {
+  user: User;
+  admin: boolean;
+  /** The schema as this user sees it: only visible entity types and fields. */
+  schema: LoadedSchema;
+  /** Row condition for an operation: null = every row, "deny" = no rows. */
+  rows(entityType: string, op: Op): ResolvedFilter | null | "deny";
+  canEditField(entityType: string, field: string): boolean;
+}
+
+interface TypeGrant {
+  rows: Record<Op, Array<ResolvedFilter | null>>;
+  view: Set<string> | "all";
+  edit: Set<string> | "all";
+}
+
+export function adminAccess(user: User, schema: LoadedSchema): Access {
+  return { user, admin: true, schema, rows: () => null, canEditField: () => true };
+}
+
+export function checkRules(rules: unknown): RoleRule[] {
+  if (!Array.isArray(rules)) throw new PermissionError("rules must be an array");
+  return rules.map((r, i) => {
+    const rule = r as Partial<RoleRule>;
+    if (typeof rule.entityType !== "string" || !rule.entityType) throw new PermissionError(`rule ${i}: entityType is required`);
+    if (!Array.isArray(rule.ops) || rule.ops.length === 0 || !rule.ops.every((o) => (OPS as readonly string[]).includes(o)))
+      throw new PermissionError(`rule ${i}: ops must list some of ${OPS.join(", ")}`);
+    const f = rule.fields;
+    if (f !== undefined && (typeof f !== "object" || [f.view, f.edit].some((l) => l !== undefined && !(Array.isArray(l) && l.every((k) => typeof k === "string")))))
+      throw new PermissionError(`rule ${i}: fields.view and fields.edit must be lists of field keys`);
+    return rule as RoleRule;
+  });
+}
+
+/** Compiles a user's rules against a schema. Rules naming unknown types or with invalid conditions grant nothing. */
+export function compileAccess(user: User, schema: LoadedSchema, assignments: Array<{ rules: RoleRule[]; projectId: number | null }>): Access {
+  if (user.isAdmin) return adminAccess(user, schema);
+  const grants = new Map<string, TypeGrant>();
+  const grantFor = (type: string): TypeGrant => {
+    let g = grants.get(type);
+    if (!g) {
+      g = { rows: { view: [], create: [], edit: [], delete: [] }, view: new Set(), edit: new Set() };
+      grants.set(type, g);
+    }
+    return g;
+  };
+
+  for (const { rules, projectId } of assignments) {
+    for (const rule of rules) {
+      const types = rule.entityType === "*" ? [...schema.types.keys()] : [rule.entityType];
+      for (const typeKey of types) {
+        const type = schema.types.get(typeKey);
+        if (!type) continue;
+        const parts: unknown[] = [];
+        if (projectId !== null) {
+          if (type.projectScoped) parts.push({ field: "project", op: "is", value: { type: PROJECT_TYPE, id: projectId } });
+          else if (typeKey === PROJECT_TYPE) parts.push({ field: "id", op: "is", value: projectId });
+          else continue; // a project role says nothing about types outside projects
+        }
+        if (rule.where !== undefined) parts.push(rule.where);
+        let condition: ResolvedFilter | null = null;
+        if (parts.length > 0) {
+          const v = validateFilter(parts.length === 1 ? parts[0] : { and: parts }, schema.schema, typeKey, { me: user.person });
+          if (!v.ok) continue;
+          condition = v.filter;
+        }
+        const g = grantFor(typeKey);
+        for (const op of rule.ops) g.rows[op].push(condition);
+        if (rule.ops.includes("view")) g.view = union(g.view, rule.fields?.view);
+        if (rule.ops.includes("edit") || rule.ops.includes("create")) g.edit = union(g.edit, rule.fields?.edit);
+      }
+    }
+  }
+
+  const rows = (entityType: string, op: Op): ResolvedFilter | null | "deny" => {
+    const list = grants.get(entityType)?.rows[op] ?? [];
+    if (list.length === 0) return "deny";
+    if (list.some((c) => c === null)) return null;
+    return { kind: "or", children: list as ResolvedFilter[] };
+  };
+  const visible = (typeKey: string, field: FieldMeta) => {
+    const g = grants.get(typeKey);
+    if (!g || g.rows.view.length === 0) return false;
+    return field.builtin || g.view === "all" || g.view.has(field.def.key);
+  };
+
+  // The user's view of the schema: visible types, visible fields, links only to visible types.
+  const types = new Map<string, EntityTypeMeta>();
+  for (const [key, type] of schema.types) {
+    if (rows(key, "view") === "deny") continue;
+    const fields = new Map<string, FieldMeta>();
+    for (const [fk, f] of type.fields) if (visible(key, f)) fields.set(fk, f);
+    types.set(key, { ...type, fields });
+  }
+  for (const type of types.values()) {
+    for (const [fk, f] of type.fields) {
+      if (!f.def.targets) continue;
+      (type.fields as Map<string, FieldMeta>).set(fk, { ...f, def: { ...f.def, targets: f.def.targets.filter((t) => types.has(t)) } });
+    }
+  }
+  const restricted: Record<string, EntityTypeDef> = {};
+  for (const t of types.values()) restricted[t.key] = { key: t.key, fields: [...t.fields.values()].map((f) => f.def) };
+
+  return {
+    user,
+    admin: false,
+    schema: { version: schema.version, types, schema: restricted, storage: schema.storage },
+    rows,
+    canEditField: (entityType, field) => {
+      const g = grants.get(entityType);
+      const f = types.get(entityType)?.fields.get(field);
+      if (!g || !f || f.builtin) return false;
+      return g.edit === "all" || g.edit.has(field);
+    },
+  };
+}
+
+function union(current: Set<string> | "all", add: string[] | undefined): Set<string> | "all" {
+  if (current === "all" || add === undefined) return "all";
+  return new Set([...current, ...add]);
+}
+
+/** Loads role assignments and caches compiled access per user, schema version, and permissions version. */
+export class PermissionService {
+  private readonly pool: pg.Pool;
+  private readonly cache = new Map<string, Access>();
+
+  constructor(pool: pg.Pool) {
+    this.pool = pool;
+  }
+
+  async accessFor(user: User, schema: LoadedSchema): Promise<Access> {
+    if (user.isAdmin) return adminAccess(user, schema);
+    const version = Number((await this.pool.query("SELECT version FROM permissions_version")).rows[0].version);
+    const key = `${user.id}:${version}:${schema.version}:${user.person?.type ?? ""}:${user.person?.id ?? ""}`;
+    const hit = this.cache.get(key);
+    if (hit) return hit;
+    const r = await this.pool.query(
+      `SELECT r.rules, ra.project_id FROM role_assignments ra JOIN roles r ON r.id = ra.role_id
+       WHERE ra.user_id = $1 OR ra.group_id IN (SELECT group_id FROM group_members WHERE user_id = $1)`,
+      [user.id],
+    );
+    const access = compileAccess(
+      user,
+      schema,
+      r.rows.map((row) => ({ rules: checkRules(row.rules), projectId: row.project_id })),
+    );
+    if (this.cache.size > 5000) this.cache.clear();
+    this.cache.set(key, access);
+    return access;
+  }
+
+  async createGroup(key: string, name: string): Promise<number> {
+    const r = await this.pool.query("INSERT INTO groups (key, name) VALUES ($1, $2) RETURNING id", [key, name]);
+    await this.bump();
+    return r.rows[0].id;
+  }
+
+  async addMember(groupKey: string, userId: number): Promise<void> {
+    await this.pool.query("INSERT INTO group_members (group_id, user_id) SELECT id, $2 FROM groups WHERE key = $1 ON CONFLICT DO NOTHING", [groupKey, userId]);
+    await this.bump();
+  }
+
+  async removeMember(groupKey: string, userId: number): Promise<void> {
+    await this.pool.query("DELETE FROM group_members WHERE user_id = $2 AND group_id = (SELECT id FROM groups WHERE key = $1)", [groupKey, userId]);
+    await this.bump();
+  }
+
+  async saveRole(key: string, name: string, rules: unknown): Promise<void> {
+    const checked = checkRules(rules);
+    await this.pool.query(
+      `INSERT INTO roles (key, name, rules) VALUES ($1, $2, $3) ON CONFLICT (key) DO UPDATE SET name = EXCLUDED.name, rules = EXCLUDED.rules`,
+      [key, name, JSON.stringify(checked)],
+    );
+    await this.bump();
+  }
+
+  /** Gives a role to a user or a group, system-wide or for one project. */
+  async assignRole(roleKey: string, to: { userId: number } | { groupKey: string }, projectId: number | null = null): Promise<void> {
+    const role = await this.pool.query("SELECT id FROM roles WHERE key = $1", [roleKey]);
+    if (!role.rowCount) throw new PermissionError(`unknown role "${roleKey}"`);
+    let groupId: number | null = null;
+    if ("groupKey" in to) {
+      const g = await this.pool.query("SELECT id FROM groups WHERE key = $1", [to.groupKey]);
+      if (!g.rowCount) throw new PermissionError(`unknown group "${to.groupKey}"`);
+      groupId = g.rows[0].id;
+    }
+    await this.pool.query(
+      `INSERT INTO role_assignments (role_id, user_id, group_id, project_id) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`,
+      [role.rows[0].id, "userId" in to ? to.userId : null, groupId, projectId],
+    );
+    await this.bump();
+  }
+
+  async unassignRole(roleKey: string, to: { userId: number } | { groupKey: string }, projectId: number | null = null): Promise<void> {
+    await this.pool.query(
+      `DELETE FROM role_assignments WHERE role_id = (SELECT id FROM roles WHERE key = $1)
+         AND coalesce(user_id, 0) = coalesce($2, 0)
+         AND coalesce(group_id, 0) = coalesce((SELECT id FROM groups WHERE key = $3), 0)
+         AND coalesce(project_id, 0) = coalesce($4, 0)`,
+      [roleKey, "userId" in to ? to.userId : null, "groupKey" in to ? to.groupKey : null, projectId],
+    );
+    await this.bump();
+  }
+
+  private async bump(): Promise<void> {
+    await this.pool.query("UPDATE permissions_version SET version = version + 1");
+  }
+}
