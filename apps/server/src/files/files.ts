@@ -9,6 +9,10 @@ import { loadSettings } from "../settings.ts";
 export const MAX_CHUNK = 64 * 1024 ** 2;
 export const UPLOAD_HOURS = 24;
 export const URL_SECONDS = 6 * 3600;
+/** Thumbnail picture kinds, best first (ADR-0028). */
+const PICTURE_KINDS = ["thumb", "poster", "web", "original"];
+const BROWSER_IMAGES: ReadonlySet<string> = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
+const MAX_ORIGINAL_PICTURE = 10 * 1024 ** 2;
 
 export class FileError extends Error {
   readonly status: number;
@@ -270,6 +274,37 @@ export class FileService {
       renditions: Object.fromEntries(renditions.map((r) => [r.kind, { mime: r.mime, size: Number(r.size), width: r.width, height: r.height, ...r.extra }])),
       expiresAt: new Date(exp * 1000).toISOString(),
     };
+  }
+
+  /**
+   * A small picture per file for thumbnails (ADR-0028): the thumb rendition, a video's poster, an image's web
+   * rendition, or the original when browsers show it and it is small. Files with none of these are left out.
+   */
+  async pictures(fileIds: number[], baseUrl = ""): Promise<Map<number, { url: string; width: number | null; height: number | null }>> {
+    const out = new Map<number, { url: string; width: number | null; height: number | null }>();
+    if (!fileIds.length) return out;
+    const r = await this.pool.query(
+      `SELECT f.id, f.mime, f.size, f.width, f.height, f.original_deleted_at, r.kind, r.mime AS r_mime, r.width AS r_width, r.height AS r_height
+         FROM files f LEFT JOIN renditions r ON r.file_id = f.id AND r.kind IN ('thumb', 'poster', 'web')
+        WHERE f.id = ANY($1::bigint[])`,
+      [fileIds],
+    );
+    // The same URLs for an hour, so browsers keep thumbnails cached across refreshes; still valid five hours or more.
+    const exp = (Math.floor(Date.now() / 1000 / 3600) + 1) * 3600 + URL_SECONDS - 3600;
+    const rank = (kind: string) => PICTURE_KINDS.indexOf(kind);
+    const best = new Map<number, { kind: string; width: number | null; height: number | null }>();
+    for (const row of r.rows) {
+      const id = Number(row.id);
+      const options: Array<{ kind: string; width: number | null; height: number | null }> = [];
+      if (row.kind && String(row.r_mime).startsWith("image/")) options.push({ kind: row.kind, width: row.r_width, height: row.r_height });
+      if (!row.original_deleted_at && BROWSER_IMAGES.has(row.mime) && Number(row.size) <= MAX_ORIGINAL_PICTURE) options.push({ kind: "original", width: row.width, height: row.height });
+      for (const o of options) {
+        const current = best.get(id);
+        if (!current || rank(o.kind) < rank(current.kind)) best.set(id, o);
+      }
+    }
+    for (const [id, b] of best) out.set(id, { url: `${baseUrl}/api/media/${id}/${b.kind}?exp=${exp}&sig=${this.sign(id, b.kind, exp)}`, width: b.width, height: b.height });
+    return out;
   }
 
   sign(fileId: number, kind: string, exp: number): string {

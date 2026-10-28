@@ -30,6 +30,7 @@ import { ViewError } from "../data/views.ts";
 import { PipelineError, PipelineService } from "../pipeline/pipeline.ts";
 import { PathError } from "@cuetrack/shared";
 import { FileError, type FileService } from "../files/files.ts";
+import { thumbnailSources } from "../meta/thumbnail.ts";
 
 export interface ApiDeps {
   pool: pg.Pool;
@@ -162,6 +163,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
                 core: { type: "boolean" },
                 projectDefault: { type: "boolean" },
                 searchable: { type: "boolean" },
+                thumbnailField: { type: "boolean" },
               },
             },
           },
@@ -350,7 +352,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
         const result = await queryRecords(deps.pool, schema, body, access);
         if (!body.columns?.length) return result;
         // Columns from linked records (ADR-0020), computed for this page with the reader's permissions.
-        const values = await computeColumns(deps.pool, schema, access, body.type, result.records, body.columns, body.timeZone);
+        const values = await computeColumns(deps.pool, schema, access, body.type, result.records, body.columns, body.timeZone, deps.files);
         return { ...result, records: result.records.map((r) => ({ ...r, columns: values.get(r.id) ?? {} })) };
       });
 
@@ -369,7 +371,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
         },
         async (req) => {
           const b = req.body as { type: string; ids: number[]; columns: ColumnSpec[]; timeZone?: string };
-          const values = await computeColumns(deps.pool, await schemas.get(), await accessOf(req), b.type, b.ids, b.columns, b.timeZone);
+          const values = await computeColumns(deps.pool, await schemas.get(), await accessOf(req), b.type, b.ids, b.columns, b.timeZone, deps.files);
           return { values: Object.fromEntries(values) };
         },
       );
@@ -465,6 +467,8 @@ export function describeSchema(s: LoadedSchema, project?: number) {
       projectDefault: t.projectDefault,
       searchable: t.searchable,
       displayField: t.displayField,
+      thumbnail: t.thumbnail,
+      thumbnailSources: thumbnailSources(t),
       ...(project !== undefined && t.projectScoped ? { enabled: s.enabledIn(project, t.key) } : {}),
       fields: [...t.fields.values()].map((f) => ({
         key: f.def.key,

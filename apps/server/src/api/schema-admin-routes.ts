@@ -48,6 +48,7 @@ export function registerSchemaAdminRoutes(api: FastifyInstance, ctx: Context): v
             projectDefault: { type: "boolean" },
             searchable: { type: "boolean" },
             displayField: { anyOf: [KEY, { type: "null" }] },
+            thumbnail: { anyOf: [{ type: "array", maxItems: 5, items: { type: "object" } }, { type: "null" }] },
           },
         },
       },

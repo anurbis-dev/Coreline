@@ -42,10 +42,10 @@ Session      login --server URL --login NAME [--password-stdin] | logout | whoam
 API keys     keys list | keys create NAME [--expires ISO] | keys revoke ID
 Schema       schema show | schema export [--out FILE] | schema import FILE [--dry-run]
              schema add-status-list KEY --label L --statuses wtg:Waiting,ip:In progress
-             schema add-type KEY --label L [--plural P] [--global]
+             schema add-type KEY --label L [--plural P] [--global] [--no-thumbnail]
              schema add-field TYPE KEY --label L --type T [--required] [--filterable] [--settings JSON]
              schema filterable TYPE FIELD on|off [--wait]
-             schema update-type TYPE [--label L] [--plural P] [--description D] [--core|--project-default|--searchable true|false] [--display FIELD|none]
+             schema update-type TYPE [--label L] [--plural P] [--description D] [--core|--project-default|--searchable true|false] [--display FIELD|none] [--thumbnail JSON|@file|default]
              schema update-field TYPE FIELD [--label L] [--description D] [--required|--unique true|false] [--settings JSON]
              schema retire-type|restore-type TYPE | retire-field|restore-field TYPE FIELD | retired
              schema order-fields TYPE f1,f2,... | update-status-list KEY [--label L] [--statuses JSON]
@@ -289,8 +289,9 @@ async function schema(rest: string[], io: Io): Promise<unknown> {
         "project-default": { type: "string" },
         searchable: { type: "string" },
         display: { type: "string" },
+        thumbnail: { type: "string" },
       });
-      const [type] = need(positionals, 1, "schema update-type TYPE [--label L] [--plural P] [--description D] [--core|--project-default|--searchable true|false] [--display FIELD|none]");
+      const [type] = need(positionals, 1, "schema update-type TYPE [--label L] [--plural P] [--description D] [--core|--project-default|--searchable true|false] [--display FIELD|none] [--thumbnail JSON|@file|default]");
       const body: Record<string, unknown> = {};
       if (values.label !== undefined) body.label = values.label;
       if (values.plural !== undefined) body.labelPlural = values.plural;
@@ -299,6 +300,8 @@ async function schema(rest: string[], io: Io): Promise<unknown> {
       if (values["project-default"] !== undefined) body.projectDefault = bool(values["project-default"], "--project-default");
       if (values.searchable !== undefined) body.searchable = bool(values.searchable, "--searchable");
       if (values.display !== undefined) body.displayField = values.display === "none" ? null : values.display;
+      // Thumbnail sources (ADR-0028); "default" goes back to the type's thumbnail or first image field.
+      if (values.thumbnail !== undefined) body.thumbnail = values.thumbnail === "default" ? null : await json(values.thumbnail, io);
       return api.call("PATCH", `/api/schema/entity-types/${type}`, body);
     }
     case "retire-type":
@@ -378,7 +381,7 @@ async function schema(rest: string[], io: Io): Promise<unknown> {
       return api.call("POST", "/api/schema/status-lists", { key, label: values.label, statuses });
     }
     case "add-type": {
-      const { values, positionals } = parse(more, { label: { type: "string" }, plural: { type: "string" }, global: { type: "boolean" } });
+      const { values, positionals } = parse(more, { label: { type: "string" }, plural: { type: "string" }, global: { type: "boolean" }, "no-thumbnail": { type: "boolean" } });
       const [key] = need(positionals, 1, "schema add-type KEY --label L");
       if (!values.label) throw new CliError(EXIT.usage, "--label is required");
       return api.call("POST", "/api/schema/entity-types", {
@@ -386,6 +389,7 @@ async function schema(rest: string[], io: Io): Promise<unknown> {
         label: values.label,
         ...(values.plural ? { labelPlural: values.plural } : {}),
         ...(values.global ? { projectScoped: false } : {}),
+        ...(values["no-thumbnail"] ? { thumbnailField: false } : {}),
       });
     }
     case "add-field": {

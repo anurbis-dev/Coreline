@@ -119,7 +119,7 @@ describe("schema management", { skip: skipWithoutDb }, () => {
 
     assert.equal((await call("PUT", "/api/schema/entity-types/shot/field-order", { fields: ["status", "code"] })).status, 200);
     const order = (await typeOf("shot")).fields.filter((f: { builtin: boolean }) => !f.builtin).map((f: { key: string }) => f.key);
-    assert.deepEqual(order.slice(0, 3), ["status", "code", "notes"]);
+    assert.deepEqual(order.slice(0, 4), ["status", "code", "thumbnail", "notes"]);
   });
 
   test("unique fields are checked against existing values and enforced per project", async () => {

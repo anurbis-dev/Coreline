@@ -151,6 +151,14 @@
       "projectScoped": false,
       "fields": [
         {
+          "key": "thumbnail",
+          "label": "Thumbnail",
+          "type": "image",
+          "required": false,
+          "filterable": false,
+          "settings": {}
+        },
+        {
           "key": "code",
           "label": "Code",
           "type": "text",
@@ -218,6 +226,14 @@
       "projectScoped": false,
       "fields": [
         {
+          "key": "thumbnail",
+          "label": "Thumbnail",
+          "type": "image",
+          "required": false,
+          "filterable": false,
+          "settings": {}
+        },
+        {
           "key": "name",
           "label": "Name",
           "type": "text",
@@ -281,6 +297,14 @@
       "projectScoped": false,
       "fields": [
         {
+          "key": "thumbnail",
+          "label": "Thumbnail",
+          "type": "image",
+          "required": false,
+          "filterable": false,
+          "settings": {}
+        },
+        {
           "key": "code",
           "label": "Code",
           "type": "text",
@@ -321,6 +345,14 @@
       "projectScoped": true,
       "fields": [
         {
+          "key": "thumbnail",
+          "label": "Thumbnail",
+          "type": "image",
+          "required": false,
+          "filterable": false,
+          "settings": {}
+        },
+        {
           "key": "code",
           "label": "Code",
           "type": "text",
@@ -356,6 +388,14 @@
       "projectScoped": true,
       "fields": [
         {
+          "key": "thumbnail",
+          "label": "Thumbnail",
+          "type": "image",
+          "required": false,
+          "filterable": false,
+          "settings": {}
+        },
+        {
           "key": "code",
           "label": "Code",
           "type": "text",
@@ -382,6 +422,24 @@
           "required": false,
           "filterable": false,
           "settings": {}
+        }
+      ],
+      "thumbnail": [
+        {
+          "field": "thumbnail"
+        },
+        {
+          "latest": {
+            "type": "shot",
+            "via": "sequence",
+            "field": "thumbnail",
+            "sort": [
+              {
+                "field": "code",
+                "dir": "asc"
+              }
+            ]
+          }
         }
       ]
     },
@@ -463,6 +521,18 @@
           "required": false,
           "filterable": true,
           "settings": {}
+        }
+      ],
+      "thumbnail": [
+        {
+          "field": "thumbnail"
+        },
+        {
+          "latest": {
+            "type": "version",
+            "via": "entity",
+            "field": "media"
+          }
         }
       ]
     },
@@ -554,6 +624,18 @@
           "filterable": true,
           "settings": {}
         }
+      ],
+      "thumbnail": [
+        {
+          "field": "thumbnail"
+        },
+        {
+          "latest": {
+            "type": "version",
+            "via": "entity",
+            "field": "media"
+          }
+        }
       ]
     },
     {
@@ -562,6 +644,14 @@
       "labelPlural": "Tasks",
       "projectScoped": true,
       "fields": [
+        {
+          "key": "thumbnail",
+          "label": "Thumbnail",
+          "type": "image",
+          "required": false,
+          "filterable": false,
+          "settings": {}
+        },
         {
           "key": "name",
           "label": "Name",
@@ -677,7 +767,22 @@
           "settings": {}
         }
       ],
-      "core": true
+      "core": true,
+      "thumbnail": [
+        {
+          "field": "thumbnail"
+        },
+        {
+          "latest": {
+            "type": "version",
+            "via": "task",
+            "field": "media"
+          }
+        },
+        {
+          "link": "entity"
+        }
+      ]
     },
     {
       "key": "version",
@@ -685,6 +790,14 @@
       "labelPlural": "Versions",
       "projectScoped": true,
       "fields": [
+        {
+          "key": "thumbnail",
+          "label": "Thumbnail",
+          "type": "image",
+          "required": false,
+          "filterable": false,
+          "settings": {}
+        },
         {
           "key": "code",
           "label": "Code",
@@ -765,7 +878,18 @@
           "settings": {}
         }
       ],
-      "core": true
+      "core": true,
+      "thumbnail": [
+        {
+          "field": "thumbnail"
+        },
+        {
+          "field": "media"
+        },
+        {
+          "link": "entity"
+        }
+      ]
     },
     {
       "key": "note",
@@ -773,6 +897,14 @@
       "labelPlural": "Notes",
       "projectScoped": true,
       "fields": [
+        {
+          "key": "thumbnail",
+          "label": "Thumbnail",
+          "type": "image",
+          "required": false,
+          "filterable": false,
+          "settings": {}
+        },
         {
           "key": "subject",
           "label": "Subject",
@@ -867,6 +999,14 @@
       "labelPlural": "Published Files",
       "projectScoped": true,
       "fields": [
+        {
+          "key": "thumbnail",
+          "label": "Thumbnail",
+          "type": "image",
+          "required": false,
+          "filterable": false,
+          "settings": {}
+        },
         {
           "key": "name",
           "label": "Name",
@@ -973,7 +1113,15 @@
           "settings": {}
         }
       ],
-      "searchable": false
+      "searchable": false,
+      "thumbnail": [
+        {
+          "field": "thumbnail"
+        },
+        {
+          "link": "task"
+        }
+      ]
     }
   ]
 }

@@ -29,7 +29,7 @@ describe("schema export and import", { skip: skipWithoutDb }, () => {
     const doc = JSON.parse(JSON.stringify(await exportSchema(source.pool)));
     const plan = await importSchema(target.pool, new MetaService(target.pool), null, doc);
     assert.deepEqual(plan.entityTypes, ["shot", "task"]);
-    assert.deepEqual(plan.fields, ["project.code", "shot.code", "task.status", "task.entity"]);
+    assert.deepEqual(plan.fields, ["project.code", "shot.thumbnail", "shot.code", "task.thumbnail", "task.status", "task.entity"]);
     const strip = (d: Awaited<ReturnType<typeof exportSchema>>) => ({ ...d, exportedAt: "" });
     assert.deepEqual(strip(await exportSchema(target.pool)), strip(await exportSchema(source.pool)));
     const loaded = await new MetaService(target.pool).load();
@@ -50,6 +50,16 @@ describe("schema export and import", { skip: skipWithoutDb }, () => {
     const version = (await new MetaService(target.pool).load()).version;
     await assert.rejects(importSchema(target.pool, new MetaService(target.pool), null, doc), /task\.status/);
     assert.equal((await new MetaService(target.pool).load()).version, version);
+  });
+
+  test("a thumbnail source naming a missing field blocks the import before anything changes", async () => {
+    const doc = await exportSchema(source.pool);
+    doc.entityTypes.push({ key: "clip", label: "Clip", labelPlural: "Clips", projectScoped: true, fields: [], thumbnail: [{ field: "nope" }] });
+    const { plan } = await planImport(target.pool, doc);
+    assert.equal(plan.conflicts.length, 1);
+    assert.match(plan.conflicts[0]!, /clip/);
+    doc.entityTypes.at(-1)!.fields.push({ key: "nope", label: "Nope", type: "image", required: false, filterable: false, settings: {} });
+    assert.deepEqual((await planImport(target.pool, doc)).plan.conflicts, []);
   });
 
   test("rejects documents that are not schema exports", async () => {

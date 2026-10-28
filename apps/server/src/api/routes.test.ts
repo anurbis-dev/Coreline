@@ -51,7 +51,7 @@ describe("HTTP API", { skip: skipWithoutDb }, () => {
     const s = await call("POST", "/api/schema/entity-types/shot/fields", { key: "status", label: "Status", type: "status", filterable: true, settings: { statusList: "st" } });
     assert.equal(s.status, 201);
     const shot = s.body.entityTypes.find((t: { key: string }) => t.key === "shot");
-    assert.deepEqual(shot.fields.map((f: { key: string }) => f.key), ["id", "created_at", "updated_at", "project", "code", "status"]);
+    assert.deepEqual(shot.fields.map((f: { key: string }) => f.key), ["id", "created_at", "updated_at", "project", "thumbnail", "code", "status"]);
 
     const w = await call("POST", "/api/batch", {
       ops: [
