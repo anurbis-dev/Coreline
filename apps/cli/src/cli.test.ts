@@ -193,6 +193,59 @@ describe("cuetrack CLI end to end", { skip: skipWithoutDb }, () => {
     assert.equal((await ok("admin", ["pipeline", "history"])).versions.length, 1);
   });
 
+  test("folders, work files, and publishes on disk", async () => {
+    const root = await mkdtemp(join(tmpdir(), "cli-root-"));
+    await ok("admin", ["schema", "add-type", "publish", "--label", "Publish"]);
+    const publishFields: Array<[string, string]> = [["path", "text"], ["template", "text"], ["version_number", "number"], ["sha256", "text"], ["frame_range", "text"], ["size", "number"]];
+    for (const [key, type] of publishFields)
+      await ok("admin", ["schema", "add-field", "publish", key, "--label", key, "--type", type, "--filterable"]);
+    await ok("admin", ["schema", "add-field", "publish", "task", "--label", "Task", "--type", "entity", "--settings", '{"targets":["task"]}']);
+    const os = process.platform === "win32" ? "windows" : process.platform === "darwin" ? "mac" : "linux";
+    const doc = {
+      publish: { entityType: "publish" },
+      roots: { work: { [os]: root } },
+      keys: { version: { type: "int", pad: 3 }, ext: { type: "str" }, frame: { type: "frame", pad: 4 } },
+      templates: {
+        task_dir: { root: "work", kind: "folder", path: "{project.name}/{task.name}" },
+        task_work: { root: "work", path: "@task_dir/work/{task.name}_v{version}.{ext}" },
+        task_pub: { root: "work", path: "@task_dir/pub/{task.name}_v{version}.{ext}", publishType: "scene" },
+        task_render: { root: "work", path: "@task_dir/render/v{version}/{task.name}.{frame}.{ext}", publishType: "render" },
+      },
+    };
+    const file = join(dir, "pipeline2.json");
+    await writeFile(file, JSON.stringify(doc));
+    await ok("admin", ["pipeline", "set", file]);
+    const anim = (await ok("admin", ["query", "task", "--filter", '{"field":"name","op":"is","value":"anim"}'])).records[0];
+
+    const folders = (await ok("admin", ["folders", "task", String(anim.id)])).folders;
+    assert.deepEqual(folders, [join(root, "Moon", "anim")]);
+
+    const w1 = await ok("admin", ["workfile", "task", String(anim.id), "--template", "task_work", "--set", "ext=blend"]);
+    assert.equal(w1.path, join(root, "Moon", "anim", "work", "anim_v001.blend"));
+    await writeFile(w1.path, "scene v1");
+    assert.equal((await ok("admin", ["workfile", "task", String(anim.id), "--template", "task_work", "--set", "ext=blend"])).version, 2);
+
+    const p1 = await ok("admin", ["publish", w1.path, "--record", `task:${anim.id}`, "--template", "task_pub", "--description", "first"]);
+    assert.equal(p1.plan.version, 1);
+    assert.deepEqual(p1.files, [join(root, "Moon", "anim", "pub", "anim_v001.blend")]);
+    assert.equal(p1.record.fields.version_number, 1);
+    assert.equal(p1.record.fields.size, "scene v1".length);
+    assert.deepEqual(p1.record.fields.task, { type: "task", id: anim.id });
+    assert.equal((await ok("admin", ["publish", w1.path, "--record", `task:${anim.id}`, "--template", "task_pub"])).plan.version, 2);
+
+    // An image sequence goes to its own version folder, frame by frame.
+    const frames = await mkdtemp(join(tmpdir(), "frames-"));
+    for (const f of [1, 2, 3]) await writeFile(join(frames, `out.${String(f).padStart(4, "0")}.exr`), `f${f}`);
+    const seq = await ok("admin", ["publish", join(frames, "out.####.exr"), "--record", `task:${anim.id}`, "--template", "task_render"]);
+    assert.equal(seq.record.fields.frame_range, "1-3");
+    assert.equal(seq.files.length, 3);
+    assert.equal(seq.files[0], join(root, "Moon", "anim", "render", "v001", "anim.0001.exr"));
+    // A sequence into a template without frames is refused before anything is copied.
+    const wrong = await cli("admin", ["publish", join(frames, "out.####.exr"), "--record", `task:${anim.id}`, "--template", "task_pub"]);
+    assert.equal(wrong.code, EXIT.invalid, JSON.stringify(wrong.error));
+    assert.equal((await cli("admin", ["publish", w1.path, "--template", "task_pub"])).code, EXIT.usage);
+  });
+
   test("watch streams live changes as JSON lines", async () => {
     let stop!: () => void;
     const interrupted = new Promise<void>((r) => (stop = r));

@@ -27,10 +27,16 @@ export interface TemplateDef {
   description?: string;
 }
 
+/** Where publishes are recorded: an ordinary entity type chosen by the studio (ADR-0016). */
+export interface PublishDef {
+  entityType: string;
+}
+
 export interface PipelineConfig {
   roots: Record<string, RootDef>;
   keys: Record<string, KeyDef>;
   templates: Record<string, TemplateDef>;
+  publish?: PublishDef;
 }
 
 /** Values by token: entity fields as "shot.code", free keys as "version". */

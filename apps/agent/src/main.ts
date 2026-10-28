@@ -7,7 +7,7 @@ import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { AgentCache } from "./cache.ts";
-import { startLocalApi } from "./local-api.ts";
+import { serverCaller, startLocalApi } from "./local-api.ts";
 import { Sync, type ViewConfig } from "./sync.ts";
 import type { AppConfig, LocalApi } from "./local-api.ts";
 
@@ -39,7 +39,7 @@ let publish: LocalApi["publish"] | null = null;
 const sync = new Sync({ server: config.server.replace(/\/$/, ""), token: config.apiKey, views: config.views, cache, onChange: (c) => publish?.(c) });
 sync.start();
 const port = config.port ?? 7801;
-const api = await startLocalApi({ cache, sync, port, token: config.localToken, apps: config.apps ?? {} });
+const api = await startLocalApi({ cache, sync, port, token: config.localToken, apps: config.apps ?? {}, call: serverCaller(config.server.replace(/\/$/, ""), config.apiKey) });
 publish = api.publish;
 console.log(`cuetrack agent: http://127.0.0.1:${port} (token in ${path}), cache ${cachePath}`);
 

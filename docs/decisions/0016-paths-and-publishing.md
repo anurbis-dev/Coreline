@@ -121,34 +121,33 @@ The project's effective configuration is the studio document merged with its ove
 
 ### Publishing
 
-- **Built-in type `published_file`.** It is project-scoped, created by `ensureBuiltins` like `project`, and administrators may add fields to it. Built-in fields:
-  - `name`;
-  - `task` (link);
-  - `entity` (link);
-  - `template`;
-  - `publish_type`;
-  - `path` (relative to the root);
-  - `root`;
-  - `version_number`;
-  - `size`;
-  - `sha256`;
-  - `frame_range`.
+- **The publish type is chosen by the studio, not built in.** The configuration's `publish.entityType` names an ordinary entity type, for example `published_file` in `templates/production-schema.json`.
+  - It must have these fields: `path` (text), `template` (text), `version_number` (number).
+  - It may have: `name`, `root`, `publish_type`, `size`, `sha256`, `frame_range`, `description`, plus the links `task` and `entity`. Each link is set to the nearest context record whose type it accepts.
+  - The configuration is validated against these rules.
   
-  Because it is an ordinary entity type, permissions, realtime, history, the CLI, and the agent cache work on it with no extra code.
-- **`POST /api/publishes { task, template, values }`:**
-  - resolves the context;
-  - takes the next version number for the same template, task, and `name` if none is given;
-  - builds the path;
-  - creates the record through `applyBatch` (journal).
-  
-  Two publishes racing for the same version are serialized by a transaction-scoped advisory lock on (task, template, name). A given version is refused if it already exists.
+  A built-in type was considered and rejected. Its links would need targets (task, shot) that exist only in the studio's schema, and rule 1 keeps business entities out of code. Because publishes are ordinary records, permissions, realtime, history, the CLI, and the agent cache work on them with no extra code.
+- **`POST /api/publishes/plan`** returns the next version and its path. Nothing is written.
+  - "The same thing" is the same template and the same values except `version` and `frame`. So different names or different shots count separately.
+  - Existing versions are found by path prefix and read back with the template.
+  - Deleted publishes, and publishes the reader cannot see, still count, so a version number is never reused.
+- **`POST /api/publishes`** records a publish whose files are in place.
+  - It is serialized per "thing" by an advisory lock.
+  - A version that is not above the latest is refused (409, with the next free version).
+  - The record is written through `applyBatch`, so it is journaled and the writer needs create permission on the publish type.
 - **Copying is done where the files are.** `cuetrack publish FILE --task ID --template KEY` and the agent `POST /publish`:
   1. ask the server for the path and version;
   2. copy the file (or sequence) into place, failing if the target exists;
   3. register it with size and SHA-256.
   
   The record is created after the copy succeeds, so a published file in the database always exists on disk.
-- **Folders.** The agent `POST /folders { type, id }` creates the folder templates of a record's context. The Blender add-on gets "Save work file" (next version of `*_work`) and "Publish".
+- **Work files are not records.** Their next version is found on disk: the highest version among existing files that fit the template with the same values, plus one.
+- **Folders, work files, and publishing on the artist's machine** (`@cuetrack/shared/node`), used by both:
+  - the CLI: `cuetrack folders`, `workfile`, `publish`;
+  - the agent's local API: `POST /folders`, `/workfile`, `/publish`.
+  
+  The Blender add-on calls the agent through "Create Folders", "Save New Version", and "Publish". Its template keys are set in the add-on preferences.
+- **Configuration on artists' machines.** The plan, and `resolve` with `includeConfig`, include the effective configuration, so clients can name every frame of a sequence. Artists who may see a task but not its project record still get it.
 
 ## Consequences
 

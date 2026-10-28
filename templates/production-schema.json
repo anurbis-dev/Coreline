@@ -808,6 +808,119 @@
           "settings": {}
         }
       ]
+    },
+    {
+      "key": "published_file",
+      "label": "Published File",
+      "labelPlural": "Published Files",
+      "projectScoped": true,
+      "fields": [
+        {
+          "key": "name",
+          "label": "Name",
+          "type": "text",
+          "required": false,
+          "filterable": true,
+          "settings": {}
+        },
+        {
+          "key": "task",
+          "label": "Task",
+          "type": "entity",
+          "required": false,
+          "filterable": true,
+          "settings": {
+            "targets": [
+              "task"
+            ]
+          }
+        },
+        {
+          "key": "entity",
+          "label": "Link",
+          "type": "entity",
+          "required": false,
+          "filterable": true,
+          "settings": {
+            "targets": [
+              "shot",
+              "asset"
+            ]
+          }
+        },
+        {
+          "key": "template",
+          "label": "Template",
+          "type": "text",
+          "required": true,
+          "filterable": true,
+          "settings": {}
+        },
+        {
+          "key": "publish_type",
+          "label": "Type",
+          "type": "text",
+          "required": false,
+          "filterable": true,
+          "settings": {}
+        },
+        {
+          "key": "path",
+          "label": "Path",
+          "type": "text",
+          "required": true,
+          "filterable": true,
+          "settings": {}
+        },
+        {
+          "key": "root",
+          "label": "Root",
+          "type": "text",
+          "required": false,
+          "filterable": false,
+          "settings": {}
+        },
+        {
+          "key": "version_number",
+          "label": "Version",
+          "type": "number",
+          "required": true,
+          "filterable": true,
+          "settings": {}
+        },
+        {
+          "key": "size",
+          "label": "Size",
+          "type": "number",
+          "required": false,
+          "filterable": false,
+          "settings": {}
+        },
+        {
+          "key": "sha256",
+          "label": "SHA-256",
+          "type": "text",
+          "required": false,
+          "filterable": false,
+          "settings": {}
+        },
+        {
+          "key": "frame_range",
+          "label": "Frame range",
+          "type": "text",
+          "required": false,
+          "filterable": false,
+          "settings": {}
+        },
+        {
+          "key": "description",
+          "label": "Description",
+          "type": "longtext",
+          "required": false,
+          "filterable": false,
+          "settings": {}
+        }
+      ]
     }
   ]
 }

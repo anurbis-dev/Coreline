@@ -4,6 +4,8 @@ import { parseArgs } from "node:util";
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { WebSocket } from "ws";
+import { PathError } from "@cuetrack/shared";
+import { makeFolders, nextWorkFile, publishFile, TargetExistsError, type ApiCall } from "@cuetrack/shared/node";
 
 export const EXIT = { ok: 0, usage: 1, auth: 2, notFound: 3, conflict: 4, invalid: 5, server: 6 } as const;
 
@@ -57,6 +59,10 @@ Pipeline     pipeline show [--project ID] [--effective] | pipeline history
              pipeline set FILE|- [--project ID] [--expect-version N]   (studio document, or {"override": ...} for a project)
 Paths        paths TYPE ID [--set key=value...] [--template KEY...] [--project ID]
              paths parse PATH --project ID [--find TYPE]
+             folders TYPE ID                           (creates every folder template that fits the record)
+             workfile TYPE ID --template KEY [--set key=value...]   (path of the next work file version on disk)
+             publish FILE --record TYPE:ID --template KEY [--set key=value...] [--description TEXT]
+                                                       (FILE may be a sequence: render.####.exr)
 Settings     settings show | settings set KEY=VALUE... | settings reset KEY...
 
 JSON values may be given inline, as @FILE, or as - for stdin. --set takes JSON values; text that is not JSON is taken as text.
@@ -150,6 +156,10 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
       return settings(rest, io);
     case "pipeline":
       return pipeline(rest, io);
+    case "folders":
+    case "workfile":
+    case "publish":
+      return filesOnDisk(command, rest, io);
     case "paths":
       return paths(rest, io);
     case "users":
@@ -344,6 +354,58 @@ async function paths(rest: string[], io: Io): Promise<unknown> {
     ...(values.template ? { templates: values.template } : {}),
     ...(values.project ? { project: int(values.project, "--project") } : {}),
   });
+}
+
+function setValues(pairs: string[] | undefined): Record<string, string | number | null> {
+  const out: Record<string, string | number | null> = {};
+  for (const pair of pairs ?? []) {
+    const i = pair.indexOf("=");
+    if (i <= 0) throw new CliError(EXIT.usage, `--set expects key=value, got "${pair}"`);
+    const v = jsonOrText(pair.slice(i + 1));
+    out[pair.slice(0, i)] = typeof v === "number" || typeof v === "string" || v === null ? v : String(v);
+  }
+  return out;
+}
+
+/** Folders, work files, and publishes on this machine (ADR-0016). */
+async function filesOnDisk(command: string, rest: string[], io: Io): Promise<unknown> {
+  const api = await client(io);
+  const call: ApiCall = (method, path, body) => api.call(method, path, body);
+  const { values, positionals } = parse(rest, {
+    set: { type: "string", multiple: true },
+    template: { type: "string" },
+    record: { type: "string" },
+    project: { type: "string" },
+    description: { type: "string" },
+  });
+  const project = values.project ? { project: int(values.project, "--project") } : {};
+  try {
+    if (command === "folders") {
+      const [type, id] = need(positionals, 2, "folders TYPE ID");
+      return { folders: await makeFolders(call, { type, id: int(id, "ID"), ...project }) };
+    }
+    if (command === "workfile") {
+      const [type, id] = need(positionals, 2, "workfile TYPE ID --template KEY");
+      if (!values.template) throw new CliError(EXIT.usage, "workfile needs --template KEY");
+      return await nextWorkFile(call, { type, id: int(id, "ID"), ...project, template: values.template, values: setValues(values.set) });
+    }
+    const [file] = need(positionals, 1, "publish FILE --record TYPE:ID --template KEY");
+    const m = /^([a-z][a-z0-9_]*):(\d+)$/.exec(values.record ?? "");
+    if (!m || !values.template) throw new CliError(EXIT.usage, "publish needs --record TYPE:ID and --template KEY");
+    return await publishFile(call, {
+      type: m[1]!,
+      id: Number(m[2]),
+      ...project,
+      template: values.template,
+      source: file,
+      values: setValues(values.set),
+      ...(values.description ? { description: values.description } : {}),
+    });
+  } catch (e) {
+    if (e instanceof TargetExistsError) throw new CliError(EXIT.conflict, e.message);
+    if (e instanceof PathError) throw new CliError(EXIT.invalid, e.message);
+    throw e;
+  }
 }
 
 async function settings(rest: string[], io: Io): Promise<unknown> {

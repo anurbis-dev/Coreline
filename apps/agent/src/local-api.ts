@@ -3,6 +3,8 @@
 import { spawn } from "node:child_process";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { timingSafeEqual } from "node:crypto";
+import { PathError } from "@cuetrack/shared";
+import { makeFolders, nextWorkFile, publishFile, TargetExistsError, type ApiCall } from "@cuetrack/shared/node";
 import type { AgentCache, CachedRecord } from "./cache.ts";
 import type { Sync } from "./sync.ts";
 
@@ -12,6 +14,32 @@ export interface AppConfig {
   /** Executable to start, for example the path to blender. */
   path: string;
   args?: string[];
+}
+
+/** A server API error, with its HTTP status and body. */
+export class ServerError extends Error {
+  readonly status: number;
+  readonly body: unknown;
+  constructor(status: number, body: unknown) {
+    super(`server answered ${status}`);
+    this.status = status;
+    this.body = body;
+  }
+}
+
+/** Calls the server with the agent's API key. */
+export function serverCaller(server: string, apiKey: string): ApiCall {
+  return async (method, path, body) => {
+    const res = await fetch(server + path, {
+      method,
+      headers: { authorization: `Bearer ${apiKey}`, ...(body === undefined ? {} : { "content-type": "application/json" }) },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    const text = await res.text();
+    const data = text ? JSON.parse(text) : null;
+    if (!res.ok) throw new ServerError(res.status, data);
+    return data;
+  };
 }
 
 export interface LocalApi {
@@ -29,6 +57,8 @@ export function startLocalApi(opts: {
   apps?: Record<string, AppConfig>;
   /** Base URL children use to reach this API; defaults to http://127.0.0.1:<port>. */
   selfUrl?: string;
+  /** Server API for folders, work files, and publishing (ADR-0016). */
+  call?: ApiCall;
 }): Promise<LocalApi> {
   const expected = Buffer.from(opts.token);
   const streams = new Set<ServerResponse>();
@@ -47,6 +77,7 @@ export function startLocalApi(opts: {
 
     const path = new URL(req.url ?? "/", "http://127.0.0.1").pathname.split("/").filter(Boolean);
     if (req.method === "POST" && path[0] === "launch" && path.length === 1) return launch(req, reply);
+    if (req.method === "POST" && path.length === 1 && (path[0] === "folders" || path[0] === "workfile" || path[0] === "publish")) return onDisk(path[0], req, reply);
     if (req.method !== "GET") return reply(405, { error: "method not allowed" });
 
     if (path[0] === "status" && path.length === 1) {
@@ -71,6 +102,36 @@ export function startLocalApi(opts: {
     }
     return reply(404, { error: "not found" });
   });
+
+  /** Folders, work files, and publishes on this machine, with paths from the server's pipeline configuration. */
+  function onDisk(action: string, req: IncomingMessage, reply: (status: number, body: unknown) => void): void {
+    let raw = "";
+    req.on("data", (d) => (raw = (raw + d).slice(0, 65_536)));
+    req.on("end", async () => {
+      if (!opts.call) return reply(503, { error: "the agent has no server connection configured" });
+      let b: { type?: unknown; id?: unknown; project?: unknown; template?: unknown; values?: unknown; file?: unknown; description?: unknown };
+      try {
+        b = JSON.parse(raw || "{}");
+      } catch {
+        return reply(400, { error: "body must be JSON" });
+      }
+      if (typeof b.type !== "string" || !Number.isInteger(b.id)) return reply(400, { error: "type and id are required" });
+      const target = { type: b.type, id: b.id as number, ...(Number.isInteger(b.project) ? { project: b.project as number } : {}) };
+      const values = (b.values && typeof b.values === "object" ? b.values : {}) as Record<string, string | number | null>;
+      try {
+        if (action === "folders") return reply(200, { folders: await makeFolders(opts.call, target) });
+        if (typeof b.template !== "string") return reply(400, { error: "template is required" });
+        if (action === "workfile") return reply(200, await nextWorkFile(opts.call, { ...target, template: b.template, values }));
+        if (typeof b.file !== "string") return reply(400, { error: "file is required" });
+        return reply(201, await publishFile(opts.call, { ...target, template: b.template, source: b.file, values, ...(typeof b.description === "string" ? { description: b.description } : {}) }));
+      } catch (e) {
+        if (e instanceof ServerError) return reply(e.status, e.body);
+        if (e instanceof TargetExistsError) return reply(409, { error: e.message });
+        if (e instanceof PathError) return reply(400, { error: e.message });
+        return reply(500, { error: (e as Error).message });
+      }
+    });
+  }
 
   function launch(req: IncomingMessage, reply: (status: number, body: unknown) => void): void {
     let raw = "";

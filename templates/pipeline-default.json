@@ -2,6 +2,7 @@
   "format": "cuetrack-pipeline",
   "version": 1,
   "config": {
+    "publish": { "entityType": "published_file" },
     "roots": {
       "projects": { "windows": "P:\\projects", "mac": "/Volumes/projects", "linux": "/mnt/projects" }
     },

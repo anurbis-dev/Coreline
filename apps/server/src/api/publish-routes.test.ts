@@ -1,0 +1,117 @@
+import { after, before, describe, test } from "node:test";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import type { FastifyInstance } from "fastify";
+import { buildApp } from "../app.ts";
+import { MetaService } from "../meta/meta.ts";
+import { AuthService } from "../auth/auth.ts";
+import { PermissionService } from "../auth/permissions.ts";
+import { importSchema } from "../meta/transfer.ts";
+import { createTestDb, skipWithoutDb, type TestDb } from "../db/testing.ts";
+
+const templates = new URL("../../../../templates/", import.meta.url);
+
+describe("publishing", { skip: skipWithoutDb }, () => {
+  let db: TestDb;
+  let app: FastifyInstance;
+  const tokens: Record<string, string> = {};
+  const ids: Record<string, number> = {};
+
+  const call = async (who: string, method: "GET" | "POST" | "PUT", url: string, json?: unknown) => {
+    const res = await app.inject({ method, url, headers: { authorization: `Bearer ${tokens[who]}` }, ...(json !== undefined ? { payload: json as object } : {}) });
+    return { status: res.statusCode, body: res.json() as Record<string, any> };
+  };
+  const work = { app: "blender", ext: "blend" };
+
+  before(async () => {
+    db = await createTestDb();
+    const meta = new MetaService(db.pool);
+    await meta.ensureBuiltins();
+    await importSchema(db.pool, meta, null, JSON.parse(await readFile(new URL("production-schema.json", templates), "utf8")));
+    const auth = new AuthService(db.pool);
+    const perms = new PermissionService(db.pool);
+    await auth.createUser({ login: "admin", name: "Admin", password: "admin-password", isAdmin: true });
+    await auth.createUser({ login: "ann", name: "Ann", password: "ann-password-1" });
+    await auth.createUser({ login: "viewer", name: "Viewer", password: "viewer-password" });
+    await perms.saveRole("artist", "Artist", [{ entityType: "*", ops: ["view", "create"] }]);
+    await perms.saveRole("viewer", "Viewer", [{ entityType: "*", ops: ["view"] }]);
+    await perms.assignRole("artist", { userId: 2 });
+    await perms.assignRole("viewer", { userId: 3 });
+    app = buildApp({ checkDatabase: async () => {}, version: "test", api: { pool: db.pool, meta, auth, perms, secureCookies: false } });
+    for (const [who, pw] of [["admin", "admin-password"], ["ann", "ann-password-1"], ["viewer", "viewer-password"]] as const) tokens[who] = (await auth.login(who, pw))!.token;
+    const studio = JSON.parse(await readFile(new URL("pipeline-default.json", templates), "utf8"));
+    assert.equal((await call("admin", "PUT", "/api/pipeline", studio)).status, 200);
+
+    const P = { type: "project", ref: "p" };
+    const seeded = await call("admin", "POST", "/api/batch", {
+      ops: [
+        { op: "create", type: "project", ref: "p", fields: { name: "Moon", code: "moon" } },
+        { op: "create", type: "step", ref: "anim", fields: { code: "anim" } },
+        { op: "create", type: "sequence", ref: "sq", fields: { project: P, code: "sq010" } },
+        { op: "create", type: "shot", ref: "sh", fields: { project: P, code: "sh0100", sequence: { type: "sequence", ref: "sq" } } },
+        { op: "create", type: "task", ref: "t", fields: { project: P, name: "animate", entity: { type: "shot", ref: "sh" }, step: { type: "step", ref: "anim" } } },
+      ],
+    });
+    assert.equal(seeded.status, 200, JSON.stringify(seeded.body));
+    for (const [i, name] of ["project", "step", "sequence", "shot", "task"].entries()) ids[name] = seeded.body.records[i].id;
+  });
+  after(async () => {
+    await app.close();
+    await db.drop();
+  });
+
+  const plan = (values: Record<string, unknown> = {}, template = "shot_publish", who = "ann") =>
+    call(who, "POST", "/api/publishes/plan", { type: "task", id: ids.task, template, values: { ...work, ...values } });
+  const register = (version: number, values: Record<string, unknown> = {}, who = "ann") =>
+    call(who, "POST", "/api/publishes", { type: "task", id: ids.task, template: "shot_publish", values: { ...work, ...values, version }, size: 10, sha256: "a".repeat(64) });
+
+  test("versions count up per task, template, and name", async () => {
+    const first = await plan();
+    assert.equal(first.status, 200, JSON.stringify(first.body));
+    assert.equal(first.body.version, 1);
+    assert.equal(first.body.path, "moon/shots/sq010/sh0100/anim/publish/blender/sh0100_anim_main_v001.blend");
+    assert.equal(first.body.absolute.linux, "/mnt/projects/moon/shots/sq010/sh0100/anim/publish/blender/sh0100_anim_main_v001.blend");
+
+    const r = await register(1);
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    const rec = r.body.record;
+    assert.equal(rec.type, "published_file");
+    assert.deepEqual(rec.fields.task, { type: "task", id: ids.task });
+    assert.deepEqual(rec.fields.entity, { type: "shot", id: ids.shot });
+    assert.equal(rec.fields.version_number, 1);
+    assert.equal(rec.fields.publish_type, "scene");
+    assert.equal(rec.fields.name, "main");
+    assert.equal(rec.fields.path, first.body.path);
+
+    assert.equal((await plan()).body.version, 2);
+    // Another name is another thing: it starts at version 1.
+    assert.equal((await plan({ name: "cam" })).body.version, 1);
+    // The same version twice is refused with the next free one.
+    const dup = await register(1);
+    assert.equal(dup.status, 409);
+    assert.equal(dup.body.error.details.next, 2);
+    // Skipping ahead is allowed; the next plan continues from there.
+    assert.equal((await register(5)).status, 201);
+    assert.equal((await plan()).body.version, 6);
+  });
+
+  test("concurrent publishes of the same version record it once", async () => {
+    const results = await Promise.all([register(7), register(7), register(7)]);
+    assert.deepEqual(results.map((r) => r.status).sort(), [201, 409, 409]);
+  });
+
+  test("publish records are ordinary records: visible, journaled, permission-checked", async () => {
+    const q = await call("viewer", "POST", "/api/query", { type: "published_file", filter: { field: "task", op: "is", value: { type: "task", id: ids.task } }, sort: [{ field: "version_number" }] });
+    assert.deepEqual(q.body.records.map((r: { fields: { version_number: number } }) => r.fields.version_number), [1, 5, 7]);
+    // The viewer may plan (it reads) but may not create publish records.
+    assert.equal((await plan({}, "shot_publish", "viewer")).status, 200);
+    assert.equal((await register(8, {}, "viewer")).status, 403);
+  });
+
+  test("only publish templates can be published, and the version is required to register", async () => {
+    assert.equal((await plan({}, "shot_work")).status, 400);
+    assert.equal((await plan({}, "shot_root")).status, 400);
+    assert.equal((await call("ann", "POST", "/api/publishes", { type: "task", id: ids.task, template: "shot_publish", values: work })).status, 400);
+    assert.equal((await plan({}, "nope")).status, 404);
+  });
+});
