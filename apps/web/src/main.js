@@ -1,0 +1,12 @@
+// Entry point: loads translations, then defines the elements; <ct-app> in index.html starts the app.
+
+import { initI18n } from "./i18n/index.js";
+import { CtApp } from "./components/ct-app.js";
+import { CtHome, CtNotFound } from "./components/ct-home.js";
+import { CtSignIn } from "./components/ct-sign-in.js";
+
+await initI18n();
+customElements.define("ct-sign-in", CtSignIn);
+customElements.define("ct-home", CtHome);
+customElements.define("ct-not-found", CtNotFound);
+customElements.define("ct-app", CtApp);

@@ -1,0 +1,58 @@
+// JSON calls to the server's /api on the same origin; the session is the HttpOnly cookie (docs/API.md).
+
+/** An error answer from the API (`{ error: { code, message } }`) or a network failure (`code` "network"). */
+export class ApiError extends Error {
+  /**
+   * @param {number} status HTTP status, 0 for a network failure
+   * @param {string} code
+   * @param {string} message
+   */
+  constructor(status, code, message) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+/**
+ * @param {string} method
+ * @param {string} path below /api, for example "/auth/me"
+ * @param {unknown} [body]
+ * @returns {Promise<any>}
+ */
+export async function api(method, path, body) {
+  /** @type {RequestInit} */
+  const init = { method, credentials: "same-origin", headers: { accept: "application/json" } };
+  if (body !== undefined) {
+    init.headers = { accept: "application/json", "content-type": "application/json" };
+    init.body = JSON.stringify(body);
+  }
+  let res;
+  try {
+    res = await fetch(`/api${path}`, init);
+  } catch (e) {
+    throw new ApiError(0, "network", e instanceof Error ? e.message : String(e));
+  }
+  const data = res.status === 204 ? null : await res.json().catch(() => null);
+  if (!res.ok) {
+    const error = data?.error ?? {};
+    throw new ApiError(res.status, String(error.code ?? "internal"), String(error.message ?? res.statusText));
+  }
+  return data;
+}
+
+/**
+ * The translation key for an error shown to a person.
+ * @param {unknown} error
+ */
+export function errorMessageKey(error) {
+  if (!(error instanceof ApiError)) return "error.unknown";
+  switch (error.code) {
+    case "network":
+      return "error.network";
+    case "too_many_attempts":
+      return "error.tooManyAttempts";
+    default:
+      return "error.unknown";
+  }
+}

@@ -1,0 +1,38 @@
+// Every t("...") key used in the client exists in en.json, and every language file has the same keys.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { join } from "node:path";
+
+const src = fileURLToPath(new URL("..", import.meta.url));
+const en = JSON.parse(readFileSync(join(src, "locales", "en.json"), "utf8"));
+
+/** @param {string} dir */
+function sources(dir) {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+    const path = join(dir, e.name);
+    if (e.isDirectory()) return sources(path);
+    return e.name.endsWith(".js") && !e.name.endsWith(".test.js") ? [path] : [];
+  });
+}
+
+test("every translation key used in the source is in en.json", () => {
+  const used = new Set();
+  for (const file of sources(src)) {
+    for (const m of readFileSync(file, "utf8").matchAll(/\bt\(\s*"([^"]+)"/g)) used.add(m[1]);
+    // Keys chosen at runtime: t(cond ? "a" : "b") and functions that return keys.
+    for (const m of readFileSync(file, "utf8").matchAll(/"((?:error|signIn|app|nav|home|notFound)\.[A-Za-z.]+)"/g)) used.add(m[1]);
+  }
+  const missing = [...used].filter((k) => !(k in en));
+  assert.deepEqual(missing, []);
+  assert.ok(used.size > 10);
+});
+
+test("other languages have exactly the English keys", () => {
+  for (const file of readdirSync(join(src, "locales")).filter((f) => f.endsWith(".json") && f !== "en.json")) {
+    const other = JSON.parse(readFileSync(join(src, "locales", file), "utf8"));
+    assert.deepEqual(Object.keys(other).sort(), Object.keys(en).sort(), file);
+  }
+});

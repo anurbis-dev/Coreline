@@ -1,0 +1,10 @@
+{
+  "name": "@cuetrack/web",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --test \"src/**/*.test.js\""
+  }
+}

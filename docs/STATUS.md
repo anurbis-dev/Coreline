@@ -25,6 +25,7 @@ Storage adapters, S3-compatible (Cloudflare R2 and others) and Google Drive (ADR
 Codespaces with R2 (#40, #41, `stage/codespaces-start`): Codespaces secrets `S3_ENDPOINT`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` (set as the owner's user secrets) switch a codespace to S3 storage under the `codespaces/` prefix (`docs/storage.md`, "In GitHub Codespaces"). Verified in the owner's codespace "Coreline space": server and media worker running, `cuetrack storage check s3` ok against the `cuetrack` R2 bucket. Fixed on the way: the server and worker were killed when `postStartCommand` ended (now `setsid`), secrets are not in a Compose container's environment (`start.sh` reads them from `/workspaces/.codespaces/shared/.env`), ffmpeg was never installed (no `sudo` in the image), and the codespace had no SSH server.
 Local development on Windows (`stage/local-windows`): the server did not start on Windows (migrations folder resolved to `D:D:...`), fixed with `fileURLToPath`; three tests made portable (Python is `python` on Windows, Linux catalog paths, work file roots for the current system). `.claude/launch.json` runs the server as `cuetrack-server`.
 The technical part planned for this phase is finished. Frontend (M4/M5) starts in a fresh session, per the owner: see "Next steps".
+Web client prototype started (ADR-0025, `stage/m4-web-shell`): `apps/web` with no build step, served by the server itself (`apps/server/src/web.ts`, `WEB_ROOT`); i18n layer with JSON translation files (`apps/web/src/locales/en.json`), plural forms, English fallback, and a test that every key used exists; app shell (light DOM Web Components, one stylesheet on CSS tokens with a dark scheme, History API router); sign-in page on the cookie session (wrong password, too many attempts, network errors, return to the requested page), start page with "my projects", sign-out. Checked in the built-in browser at phone and desktop widths against the local server.
 
 ## Done
 
@@ -80,8 +81,8 @@ Frontend, in a fresh session:
    - project start page from `GET /api/me/projects`, project members screen, "new project from…" (ADR-0022);
    - storage screen: default storage, files and bytes per storage, "check", "move files" (ADR-0024);
    - notification bell with the unread count from the socket, inbox, follow button on records, mute settings, admin rule editor (ADR-0023).
-2. i18n layer (English first, strings in translation files) and the web client shell in `apps/web`: vanilla JS ES modules, Web Components, JSDoc with `checkJs`, served by the server; responsive from the first screen (phone-sized screens are first-class).
-3. Sign-in page on the existing cookie session API (`docs/API.md`).
+2. Done: i18n layer, web client shell, sign-in page (ADR-0025). Open `http://localhost:3000/` with the server running. New pages are `ct-*` elements in `apps/web/src/components`, added to `ROUTES` in `ct-app.js` and defined in `main.js`; every string goes into `locales/en.json`.
+3. Next: a language switch only when a second language is added (the layer picks the browser's language today).
 4. Task grid on a realtime view (`/api/ws`): columns from the schema, filters in the shared filter language, delta updates by key, IndexedDB cache. Video thumbnails scrub on hover with the `scrub` sprite (`extra` holds the tile layout); play the `web` rendition.
 5. Admin panel (M4): entity types, fields, status lists, users, groups, roles, on top of the existing admin routes.
 6. Journal audit view filtered by the reader's permissions (small, server part of M2).
@@ -98,6 +99,7 @@ Technical items left for later:
 - Software catalog: add programs studios ask for; versions not visible in install paths are detected without a version.
 - Bulk edits above 5,000 records would need a set-based path that keeps the journal and permission guarantees (ADR-0017).
 - Optimizations noted by benchmarks: composite indexes for common filter + group pairs on huge projects, set-based batch path for bulk imports, full-text search for common words.
+- Web client: measure the first-load size and request count against the budgets once the grid exists; add a bundler only if needed (ADR-0025).
 - Linter: `tsc --strict` with `checkJs` is the only static check for now; add a linter only if review keeps finding style issues.
 
 ## Decisions made

@@ -1,0 +1,316 @@
+/* One stylesheet for the whole client (ADR-0025). A redesign changes the tokens first. */
+
+:root {
+  --ct-bg: #f6f7f9;
+  --ct-surface: #ffffff;
+  --ct-text: #1b1f24;
+  --ct-muted: #5d6570;
+  --ct-border: #d8dce2;
+  --ct-accent: #2f6fde;
+  --ct-accent-text: #ffffff;
+  --ct-danger: #c62f2f;
+  --ct-focus: #2f6fde66;
+
+  --ct-font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --ct-text-sm: 0.875rem;
+  --ct-text-md: 1rem;
+  --ct-text-lg: 1.25rem;
+  --ct-text-xl: 1.5rem;
+
+  --ct-space-1: 0.25rem;
+  --ct-space-2: 0.5rem;
+  --ct-space-3: 0.75rem;
+  --ct-space-4: 1rem;
+  --ct-space-6: 1.5rem;
+  --ct-space-8: 2rem;
+
+  --ct-radius: 0.5rem;
+  --ct-touch: 2.75rem; /* minimum height of anything tapped */
+  --ct-header-height: 3.5rem;
+
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ct-bg: #14171b;
+    --ct-surface: #1d2126;
+    --ct-text: #e7eaee;
+    --ct-muted: #9aa3ad;
+    --ct-border: #343a42;
+    --ct-accent: #5b8ff0;
+    --ct-accent-text: #0d1117;
+    --ct-danger: #ff7070;
+    --ct-focus: #5b8ff088;
+    color-scheme: dark;
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  min-height: 100dvh;
+  background: var(--ct-bg);
+  color: var(--ct-text);
+  font: var(--ct-text-md) / 1.5 var(--ct-font);
+}
+
+a {
+  color: var(--ct-accent);
+}
+
+:focus-visible {
+  outline: 3px solid var(--ct-focus);
+  outline-offset: 2px;
+}
+
+h1,
+h2,
+p {
+  margin: 0;
+}
+
+ct-app {
+  display: block;
+  min-height: 100dvh;
+}
+
+/* --- Shell ------------------------------------------------------------------------------- */
+
+.ct-app__header {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ct-space-4);
+  min-height: var(--ct-header-height);
+  padding: 0 max(var(--ct-space-4), env(safe-area-inset-right)) 0 max(var(--ct-space-4), env(safe-area-inset-left));
+  padding-top: env(safe-area-inset-top);
+  background: var(--ct-surface);
+  border-bottom: 1px solid var(--ct-border);
+}
+
+.ct-app__brand {
+  color: var(--ct-text);
+  font-weight: 700;
+  font-size: var(--ct-text-lg);
+  text-decoration: none;
+}
+
+.ct-app__account {
+  display: flex;
+  align-items: center;
+  gap: var(--ct-space-2);
+  min-width: 0;
+}
+
+.ct-app__user {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ct-muted);
+  font-size: var(--ct-text-sm);
+}
+
+.ct-app__main {
+  display: block;
+  width: 100%;
+  max-width: 72rem;
+  margin: 0 auto;
+  padding: var(--ct-space-6) max(var(--ct-space-4), env(safe-area-inset-right)) var(--ct-space-8) max(var(--ct-space-4), env(safe-area-inset-left));
+}
+
+.ct-app__main--bare {
+  display: grid;
+  place-items: center;
+  min-height: 100dvh;
+}
+
+.ct-app__status {
+  padding: var(--ct-space-8);
+  color: var(--ct-muted);
+  text-align: center;
+}
+
+/* --- Building blocks --------------------------------------------------------------------- */
+
+.ct-card {
+  display: grid;
+  gap: var(--ct-space-3);
+  padding: var(--ct-space-6);
+  background: var(--ct-surface);
+  border: 1px solid var(--ct-border);
+  border-radius: var(--ct-radius);
+}
+
+.ct-label {
+  font-size: var(--ct-text-sm);
+  font-weight: 600;
+  margin-bottom: calc(-1 * var(--ct-space-2));
+}
+
+.ct-input {
+  width: 100%;
+  min-height: var(--ct-touch);
+  padding: var(--ct-space-2) var(--ct-space-3);
+  /* 16px and up keeps phones from zooming into the field. */
+  font: inherit;
+  font-size: max(1rem, 16px);
+  color: var(--ct-text);
+  background: var(--ct-bg);
+  border: 1px solid var(--ct-border);
+  border-radius: var(--ct-radius);
+}
+
+.ct-input[aria-invalid="true"] {
+  border-color: var(--ct-danger);
+}
+
+.ct-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--ct-touch);
+  padding: var(--ct-space-2) var(--ct-space-4);
+  font: inherit;
+  font-weight: 600;
+  color: var(--ct-text);
+  background: var(--ct-surface);
+  border: 1px solid var(--ct-border);
+  border-radius: var(--ct-radius);
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.ct-button:disabled {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+.ct-button--primary {
+  color: var(--ct-accent-text);
+  background: var(--ct-accent);
+  border-color: var(--ct-accent);
+}
+
+.ct-button--quiet {
+  background: transparent;
+  border-color: transparent;
+}
+
+.ct-page-title {
+  font-size: var(--ct-text-xl);
+  line-height: 1.25;
+  margin-bottom: var(--ct-space-2);
+}
+
+.ct-section-title {
+  font-size: var(--ct-text-lg);
+  margin: var(--ct-space-8) 0 var(--ct-space-2);
+}
+
+.ct-muted {
+  color: var(--ct-muted);
+}
+
+.ct-list {
+  margin: var(--ct-space-3) 0 0;
+  padding: 0;
+  list-style: none;
+  background: var(--ct-surface);
+  border: 1px solid var(--ct-border);
+  border-radius: var(--ct-radius);
+}
+
+.ct-list__item {
+  min-height: var(--ct-touch);
+  padding: var(--ct-space-3) var(--ct-space-4);
+}
+
+.ct-list__item + .ct-list__item {
+  border-top: 1px solid var(--ct-border);
+}
+
+/* --- Sign-in ----------------------------------------------------------------------------- */
+
+.ct-sign-in {
+  width: 100%;
+  max-width: 24rem;
+  padding: var(--ct-space-4);
+}
+
+.ct-sign-in__brand {
+  margin-bottom: var(--ct-space-4);
+  font-size: var(--ct-text-xl);
+  font-weight: 700;
+  text-align: center;
+}
+
+.ct-sign-in__title {
+  font-size: var(--ct-text-lg);
+}
+
+.ct-sign-in__subtitle {
+  color: var(--ct-muted);
+  font-size: var(--ct-text-sm);
+  margin-bottom: var(--ct-space-2);
+}
+
+.ct-sign-in__password {
+  position: relative;
+}
+
+.ct-sign-in__password .ct-input {
+  padding-right: 7.5rem;
+}
+
+.ct-sign-in__reveal {
+  position: absolute;
+  top: 0;
+  right: 0;
+  font-size: var(--ct-text-sm);
+  font-weight: 500;
+  color: var(--ct-muted);
+}
+
+.ct-sign-in__error {
+  min-height: 1.5em;
+  color: var(--ct-danger);
+  font-size: var(--ct-text-sm);
+}
+
+.ct-sign-in__submit {
+  width: 100%;
+}
+
+/* Phones: the card fills the width and the page scrolls with the keyboard open. */
+@media (max-width: 30rem) {
+  .ct-app__main--bare {
+    place-items: start center;
+    padding-top: var(--ct-space-8);
+  }
+
+  .ct-sign-in {
+    padding: 0;
+  }
+
+  .ct-card {
+    padding: var(--ct-space-4);
+  }
+
+  .ct-app__user {
+    max-width: 8rem;
+  }
+}
