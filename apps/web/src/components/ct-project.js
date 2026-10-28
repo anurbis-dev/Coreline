@@ -1,0 +1,46 @@
+// A project's start page: the entity types switched on in it, each opening its grid.
+
+import { t } from "../i18n/index.js";
+import { errorMessageKey } from "../lib/api.js";
+import { h, render } from "../lib/dom.js";
+import { NAMES_EVENT, links } from "../lib/links.js";
+import { loadSchema } from "../lib/schema.js";
+
+export class CtProject extends HTMLElement {
+  /** @type {{ project?: string }} */
+  params = {};
+
+  connectedCallback() {
+    const id = Number(this.params.project);
+    render(this, h("p", { class: "ct-muted" }, t("app.loading")));
+    loadSchema(id).then(
+      (schema) => {
+        if (!this.isConnected) return;
+        links.setTypes(schema.entityTypes);
+        const title = h("h1", { class: "ct-page-title", tabindex: "-1" }, links.name({ type: "project", id }) ?? t("grid.project"));
+        // The name may arrive a moment later from the link name cache.
+        links.addEventListener(
+          NAMES_EVENT,
+          () => {
+            title.textContent = links.name({ type: "project", id }) ?? title.textContent;
+            document.title = `${title.textContent} · ${t("app.name")}`;
+          },
+          { once: true },
+        );
+        document.title = `${title.textContent} · ${t("app.name")}`;
+        const types = schema.entityTypes.filter((x) => x.projectScoped && x.enabled !== false);
+        render(
+          this,
+          title,
+          h("h2", { class: "ct-section-title" }, t("project.data")),
+          h(
+            "ul",
+            { class: "ct-list" },
+            types.map((x) => h("li", { class: "ct-list__item ct-list__item--link" }, h("a", { href: `/projects/${id}/${x.key}` }, x.labelPlural))),
+          ),
+        );
+      },
+      (e) => render(this, h("p", { class: "ct-grid__message", role: "alert" }, t(errorMessageKey(e)))),
+    );
+  }
+}

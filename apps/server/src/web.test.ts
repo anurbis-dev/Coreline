@@ -63,3 +63,16 @@ test("the default root is the web client in the repository", async () => {
   const strings = await real.inject({ method: "GET", url: "/locales/en.json" });
   assert.equal(strings.json()["app.name"], "Cuetrack");
 });
+
+test("serves the shared package's browser modules with their types stripped", async () => {
+  const res = await app.inject({ method: "GET", url: "/shared/filter/types.ts" });
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.headers["content-type"], "text/javascript; charset=utf-8");
+  assert.match(res.body, /export const OPERATORS_BY_TYPE/);
+  assert.doesNotMatch(res.body, /import type|export interface/);
+  const again = await app.inject({ method: "GET", url: "/shared/filter/types.ts", headers: { "if-none-match": res.headers.etag as string } });
+  assert.equal(again.statusCode, 304);
+  for (const url of ["/shared/node/index.ts", "/shared/filter/filter.test.ts", "/shared/../package.json", "/shared/%2e%2e/schema.ts", "/shared/missing.ts", "/shared/filter/"]) {
+    assert.equal((await app.inject({ method: "GET", url })).statusCode, 404, url);
+  }
+});

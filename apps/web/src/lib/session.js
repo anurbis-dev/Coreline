@@ -14,9 +14,23 @@ export function currentUser() {
   return current;
 }
 
+/** @type {Set<() => void>} */
+const resets = new Set();
+
+/**
+ * Registers a function that drops per-user state (the realtime socket, caches) whenever the signed-in user changes,
+ * so nothing loaded for one user is shown to the next one in the same tab.
+ * @param {() => void} fn
+ */
+export function onSessionChange(fn) {
+  resets.add(fn);
+}
+
 /** @param {User | null} user */
 function setUser(user) {
+  const changed = (current?.id ?? null) !== (user?.id ?? null);
   current = user;
+  if (changed) for (const fn of resets) fn();
 }
 
 /** Forgets the user after the server said the session is gone. */

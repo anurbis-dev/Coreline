@@ -4,7 +4,8 @@
     "lib": ["ES2023", "DOM", "DOM.Iterable"],
     "types": [],
     "allowJs": true,
-    "checkJs": true
+    "checkJs": true,
+    "paths": { "/shared/*": ["../../packages/shared/src/*"] }
   },
   "include": ["src"],
   "exclude": ["src/**/*.test.js"]
