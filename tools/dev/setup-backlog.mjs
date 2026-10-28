@@ -1,6 +1,7 @@
 // Sets up the Cuetrack backlog in a local Cuetrack (docs/backlog.md, ADR-0027). Safe to run again.
 //   node tools/dev/setup-backlog.mjs [--server http://localhost:3000] [--owner "Full Name"]
-// Signs in as `admin` with deploy/data/admin-password and makes sure that:
+// Signs in as `admin` with CUETRACK_ADMIN_PASSWORD, or deploy/data/admin-password (the password set at install),
+// and makes sure that:
 // - the starter schema is imported (note statuses and threads come with it);
 // - a project "Cuetrack" exists, with the admin and the `claude` user as members;
 // - the owner has a person record linked to `admin`, and `claude` one named "Claude";
@@ -43,7 +44,10 @@ async function signIn(login, password) {
   return (await res.json()).token;
 }
 
-const admin = await signIn("admin", readFileSync(`${repo}deploy/data/admin-password`, "utf8").trim());
+const adminPassword = process.env.CUETRACK_ADMIN_PASSWORD ?? readFileSync(`${repo}deploy/data/admin-password`, "utf8").trim();
+const admin = await signIn("admin", adminPassword).catch((e) => {
+  throw new Error(`${e.message}. If the admin password was changed, run with CUETRACK_ADMIN_PASSWORD set (ask the owner).`);
+});
 
 const schema = JSON.parse(readFileSync(`${repo}templates/production-schema.json`, "utf8"));
 const imported = await call(admin, "POST", "/schema/import", { document: schema });

@@ -31,16 +31,18 @@ export function notesOf(schema) {
 }
 
 /**
- * The view filter of a project's topics (notes that are not replies) with the given statuses.
+ * The view filter of a project's topics (notes that are not replies) with the given statuses. A note without a
+ * status (made in the grid, or before statuses existed) counts as open.
  * @param {number} projectId
  * @param {string[]} statuses
  */
 export function topicsFilter(projectId, statuses) {
+  const status = { field: NOTE.status, op: "in", value: statuses };
   return {
     and: [
       { field: "project", op: "is", value: { type: "project", id: projectId } },
       { field: NOTE.replyTo, op: "is_null" },
-      { field: NOTE.status, op: "in", value: statuses },
+      statuses.includes(NEW_STATUS) ? { or: [status, { field: NOTE.status, op: "is_null" }] } : status,
     ],
   };
 }

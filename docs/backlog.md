@@ -34,9 +34,9 @@ ct() { node apps/cli/bin/cuetrack.js "$@"; }
 
 ## The loop
 
-1. **List open items**, oldest first:
+1. **List open items**, oldest first (a note without a status, for example one added in the grid, counts as open):
    ```bash
-   ct query note --sort created_at --filter "{\"and\":[{\"field\":\"project\",\"op\":\"is\",\"value\":{\"type\":\"project\",\"id\":$P}},{\"field\":\"status\",\"op\":\"is\",\"value\":\"open\"},{\"field\":\"reply_to\",\"op\":\"is_null\"}]}"
+   ct query note --sort created_at --filter "{\"and\":[{\"field\":\"project\",\"op\":\"is\",\"value\":{\"type\":\"project\",\"id\":$P}},{\"or\":[{\"field\":\"status\",\"op\":\"is\",\"value\":\"open\"},{\"field\":\"status\",\"op\":\"is_null\"}]},{\"field\":\"reply_to\",\"op\":\"is_null\"}]}"
    ```
 2. **Read each item's thread**:
    ```bash

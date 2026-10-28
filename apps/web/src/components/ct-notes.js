@@ -63,9 +63,9 @@ export class CtNotes extends HTMLElement {
   frame = 0;
   onChange = () => {
     cancelAnimationFrame(this.frame);
-    // Lists are short; a timer as well as a frame keeps updates flowing in a background tab.
-    this.frame = requestAnimationFrame(() => this.draw());
-    setTimeout(() => this.draw(), 100);
+    // Frames do not run in a background tab; a note changed there still shows when the tab comes back.
+    if (document.hidden) setTimeout(() => this.isConnected && this.draw(), 100);
+    else this.frame = requestAnimationFrame(() => this.draw());
   };
 
   get projectId() {

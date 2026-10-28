@@ -38,8 +38,9 @@ export class CtNote extends HTMLElement {
   frame = 0;
   onChange = () => {
     cancelAnimationFrame(this.frame);
-    this.frame = requestAnimationFrame(() => this.draw());
-    setTimeout(() => this.draw(), 100);
+    // Frames do not run in a background tab; a note changed there still shows when the tab comes back.
+    if (document.hidden) setTimeout(() => this.isConnected && this.draw(), 100);
+    else this.frame = requestAnimationFrame(() => this.draw());
   };
 
   get projectId() {
@@ -178,6 +179,8 @@ export class CtNote extends HTMLElement {
       this.message.textContent = "";
     } catch (e) {
       this.message.textContent = e instanceof ApiError && e.status === 409 ? t("grid.conflict") : errorText(e);
+      // Draw the header again so the select goes back to the saved status.
+      delete this.head.dataset.key;
     }
     this.onChange();
   }

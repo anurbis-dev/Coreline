@@ -15,14 +15,15 @@ test("the starter schema has every note field and status the screens use", () =>
   for (const s of [NEW_STATUS, ...DEFAULT_SHOWN, "closed"]) assert.ok(statuses.includes(s), s);
 });
 
-test("topics are a project's notes that are not replies", () => {
+test("topics are a project's notes that are not replies; no status counts as open", () => {
+  const base = [
+    { field: "project", op: "is", value: { type: "project", id: 3 } },
+    { field: "reply_to", op: "is_null" },
+  ];
   assert.deepEqual(topicsFilter(3, ["open"]), {
-    and: [
-      { field: "project", op: "is", value: { type: "project", id: 3 } },
-      { field: "reply_to", op: "is_null" },
-      { field: "status", op: "in", value: ["open"] },
-    ],
+    and: [...base, { or: [{ field: "status", op: "in", value: ["open"] }, { field: "status", op: "is_null" }] }],
   });
+  assert.deepEqual(topicsFilter(3, ["done"]), { and: [...base, { field: "status", op: "in", value: ["done"] }] });
 });
 
 test("a reply is created with the topic's status change in one batch", () => {
