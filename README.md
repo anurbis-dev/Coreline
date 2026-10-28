@@ -43,6 +43,8 @@ npm test
 
 Without Docker (the owner's Windows machine): PostgreSQL 17 binaries in `%LOCALAPPDATA%\Programs\PostgreSQL-17`, data in `%LOCALAPPDATA%\Cuetrack\pgdata` (builtin `C.UTF-8` locale, trust auth on localhost, no Windows service). Start it with `pg_ctl -D %LOCALAPPDATA%\Cuetrack\pgdata -l %LOCALAPPDATA%\Cuetrack\postgres.log -w start`, set `DATABASE_URL=postgres://cuetrack@localhost:5432/cuetrack` in `.env`, and run the server with `node --env-file=.env apps/server/src/index.ts` (`.claude/launch.json` has it as `cuetrack-server`). Tests: `DATABASE_URL=postgres://cuetrack@localhost:5432/postgres npm test`. The local administrator's password is in `deploy/data/admin-password`.
 
+One command starts both in the background (PostgreSQL if needed, then the server with `--watch` so changes appear on reload; logs in `%LOCALAPPDATA%\Cuetrack\server.log`): `powershell -ExecutionPolicy Bypass -File tools\dev\start-local.ps1`. Add `-Autostart` to also run it at every Windows sign-in (a shortcut in the Startup folder), `-NoAutostart` to remove that. The web client is then at http://localhost:3000.
+
 ## Try it in GitHub Codespaces
 
 In the repository on GitHub: **Code -> Codespaces -> Create codespace on main**. The codespace installs dependencies, starts PostgreSQL and the server, and forwards port 3000 (sign in as `admin`; the password is in `.devcontainer/admin-password`). Run `npm test` in its terminal to run all tests against its database. Files stay on the codespace's disk unless you add Codespaces secrets for Cloudflare R2 or another S3-compatible service, see [docs/storage.md](docs/storage.md#in-github-codespaces).
