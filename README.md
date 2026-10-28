@@ -43,7 +43,7 @@ npm test
 
 ## Try it in GitHub Codespaces
 
-In the repository on GitHub: **Code -> Codespaces -> Create codespace on main**. The codespace installs dependencies, starts PostgreSQL and the server, and forwards port 3000 (sign in as `admin`; the password is in `.devcontainer/admin-password`). Run `npm test` in its terminal to run all tests against its database.
+In the repository on GitHub: **Code -> Codespaces -> Create codespace on main**. The codespace installs dependencies, starts PostgreSQL and the server, and forwards port 3000 (sign in as `admin`; the password is in `.devcontainer/admin-password`). Run `npm test` in its terminal to run all tests against its database. Files stay on the codespace's disk unless you add Codespaces secrets for Cloudflare R2 or another S3-compatible service, see [docs/storage.md](docs/storage.md#in-github-codespaces).
 
 ## Documentation
 

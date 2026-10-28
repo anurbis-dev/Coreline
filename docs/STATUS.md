@@ -22,6 +22,7 @@ Schema management, project entity types, more field types (ADR-0019): merged (#2
 Project members, `{ "myProjects": true }` in rules, "my projects", copying a project's settings and team (ADR-0022): merged (#33).
 Notifications (ADR-0023): merged (#34).
 Storage adapters, S3-compatible (Cloudflare R2 and others) and Google Drive (ADR-0024): merged (#36). Verified against the owner's real Cloudflare R2 bucket `cuetrack` (bucket-scoped token; `S3_TEST_*` variables are set in the cloud environment, so `node --test apps/server/src/files/s3-live.test.ts` re-runs it). No server is deployed yet: the next infrastructure step is a test server (Oracle Cloud Always Free VM, or the owner's PC with a Cloudflare Tunnel) with `STORAGE=s3` pointing at that bucket.
+Codespaces with R2 (`stage/codespaces-r2`): Codespaces secrets `S3_ENDPOINT`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` switch a codespace to S3 storage under the `codespaces/` prefix; `devcontainer.json` lists them as recommended secrets and the start message prints the active storage (`docs/storage.md`, "In GitHub Codespaces"). Not yet run in a real codespace.
 The technical part planned for this phase is finished. Frontend (M4/M5) starts in a fresh session, per the owner: see "Next steps".
 
 ## Done
@@ -131,4 +132,5 @@ Technical items left for later:
 
 - In the cloud sandbox, Docker needs `dockerd` started by hand, Docker Hub rate-limits pulls (use `mirror.gcr.io/library/...` and retag), and image builds need the sandbox CA. None of this applies to GitHub CI or a normal machine.
 - Local PostgreSQL 16 for tests: `initdb -U cuetrack --auth=trust` into `/var/tmp/cuetrack-pg` (as the postgres user), start it with `pg_ctl`, then `DATABASE_URL=postgres://cuetrack@localhost:5432/postgres npm test`. After a sandbox restart the server has to be started again. Python tests: `python3 -m unittest discover -s integrations/blender/tests`.
+- On the owner's Windows machine (Node 22.19) three tests fail for Windows path reasons only (migration numbering scandir builds `D:\D:\...`, Linux software catalog detection, work file version with OS roots); CI on Linux is the reference.
 - Merging several open branches: each adds lines to `apps/cli/src/cli.ts` (usage text and the command switch) and `docs/STATUS.md`; keep both sides and run the CLI tests.

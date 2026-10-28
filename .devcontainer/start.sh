@@ -10,7 +10,15 @@ fi
 pkill -f "node apps/server/src/index.ts" 2>/dev/null || true
 pkill -f "node apps/worker/src/main.ts" 2>/dev/null || true
 mkdir -p "$FILES_ROOT"
+# Codespaces secrets arrive as environment variables. S3_BUCKET alone switches to S3 storage, and objects go under
+# codespaces/ so this disposable database never shares keys with a real server's files in the same bucket.
+if [ -n "${S3_BUCKET:-}" ]; then
+  export STORAGE="${STORAGE:-s3}" S3_REGION="${S3_REGION:-auto}" S3_PREFIX="${S3_PREFIX-codespaces/}"
+fi
+STORAGE_INFO="${STORAGE:-disk}"
+if [ "$STORAGE_INFO" = s3 ]; then STORAGE_INFO="s3 (bucket $S3_BUCKET, prefix '${S3_PREFIX:-}')"; fi
 nohup node apps/server/src/index.ts > /tmp/cuetrack-server.log 2>&1 &
 # The media worker needs ffmpeg; the codespace installs it on creation.
 if command -v ffmpeg >/dev/null; then nohup node apps/worker/src/main.ts > /tmp/cuetrack-worker.log 2>&1 & fi
 echo "Cuetrack server starting on port 3000 (log: /tmp/cuetrack-server.log). Sign in as admin, password in $PASSWORD_FILE"
+echo "File storage: $STORAGE_INFO"
