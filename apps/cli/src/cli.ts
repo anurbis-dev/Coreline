@@ -79,7 +79,7 @@ Files        upload FILE [--attach TYPE:ID:FIELD --version N] [--wait]   (resuma
 Live         watch TYPE [--filter JSON] [--sort f,-g]       (JSON lines until Ctrl+C)
 Admin        users list | users add LOGIN --name N [--email E] [--password-stdin] [--admin] [--person type:id]
              users update ID [--name N] [--active true|false] [--admin true|false] [--password-stdin] [--person type:id|none]
-             groups add KEY --name N | groups member KEY USER_ID [--remove]
+             groups list | groups add KEY --name N | groups member KEY USER_ID [--remove]
              roles list | roles set KEY --name N --rules JSON|@FILE
              roles assign KEY (--user ID | --group KEY) [--project ID] [--remove]
 Pipeline     pipeline show [--project ID] [--effective] | pipeline history
@@ -1014,6 +1014,7 @@ async function users(rest: string[], io: Io): Promise<unknown> {
 async function groups(rest: string[], io: Io): Promise<unknown> {
   const [sub, ...more] = rest;
   const api = await client(io);
+  if (sub === "list") return api.call("GET", "/api/admin/groups");
   if (sub === "add") {
     const { values, positionals } = parse(more, { name: { type: "string" } });
     const [key] = need(positionals, 1, "groups add KEY --name N");
@@ -1025,7 +1026,7 @@ async function groups(rest: string[], io: Io): Promise<unknown> {
     const [key, userId] = need(positionals, 2, "groups member KEY USER_ID [--remove]");
     return api.call("POST", `/api/admin/groups/${enc(key)}/members`, { userId: int(userId, "USER_ID"), remove: values.remove ?? false });
   }
-  throw new CliError(EXIT.usage, "groups add KEY --name N | member KEY USER_ID [--remove]");
+  throw new CliError(EXIT.usage, "groups list | add KEY --name N | member KEY USER_ID [--remove]");
 }
 
 async function roles(rest: string[], io: Io): Promise<unknown> {

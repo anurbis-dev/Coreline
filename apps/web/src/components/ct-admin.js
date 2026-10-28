@@ -1,0 +1,50 @@
+// The admin panel (M4): /admin/:section, and /admin/types/:type for a type's fields. Administrators only;
+// the server refuses these calls for anyone else, the page just says so first.
+
+import { t } from "../i18n/index.js";
+import { h, render } from "../lib/dom.js";
+import { errorText } from "../lib/form.js";
+import { currentUser } from "../lib/session.js";
+import { renderGroups, renderRoles, renderUsers } from "./admin-access.js";
+import { renderFields, renderStatusLists, renderTypes } from "./admin-schema.js";
+
+/** @type {{ key: string, label: string, draw: (el: HTMLElement) => Promise<void> }[]} */
+export const ADMIN_SECTIONS = [
+  { key: "types", label: "admin.types", draw: renderTypes },
+  { key: "status-lists", label: "admin.statusLists", draw: renderStatusLists },
+  { key: "users", label: "admin.users", draw: renderUsers },
+  { key: "groups", label: "admin.groups", draw: renderGroups },
+  { key: "roles", label: "admin.roles", draw: renderRoles },
+];
+
+export class CtAdmin extends HTMLElement {
+  /** @type {{ section?: string, type?: string }} */
+  params = {};
+
+  connectedCallback() {
+    document.title = `${t("admin.title")} · ${t("app.name")}`;
+    if (!currentUser()?.isAdmin) {
+      render(this, h("h1", { class: "ct-page-title", tabindex: "-1" }, t("admin.title")), h("p", {}, t("admin.adminsOnly")));
+      return;
+    }
+    const current = this.params.type ? "types" : (this.params.section ?? "types");
+    const section = ADMIN_SECTIONS.find((s) => s.key === current);
+    const body = h("div", { class: "ct-admin__body" }, h("p", { class: "ct-muted" }, t("app.loading")));
+    render(
+      this,
+      h("h1", { class: "ct-page-title", tabindex: "-1" }, t("admin.title")),
+      h(
+        "nav",
+        { class: "ct-tabs", "aria-label": t("admin.title") },
+        ADMIN_SECTIONS.map((s) => h("a", { class: "ct-tabs__tab", href: `/admin/${s.key}`, "aria-current": s.key === current ? "page" : null }, t(s.label))),
+      ),
+      body,
+    );
+    if (!section) {
+      render(body, h("p", {}, t("notFound.title")));
+      return;
+    }
+    const draw = this.params.type ? renderFields(body, this.params.type) : section.draw(body);
+    draw.catch((e) => render(body, h("p", { class: "ct-form__error", role: "alert" }, errorText(e))));
+  }
+}

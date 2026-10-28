@@ -58,6 +58,14 @@ export function errorMessageKey(error) {
       return "error.network";
     case "too_many_attempts":
       return "error.tooManyAttempts";
+    case "invalid":
+      return "error.invalid";
+    case "forbidden":
+      return "error.forbidden";
+    case "not_found":
+      return "error.notFound";
+    case "conflict":
+      return "error.conflict";
     default:
       return "error.unknown";
   }

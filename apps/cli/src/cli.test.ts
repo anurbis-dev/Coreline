@@ -119,6 +119,7 @@ describe("cuetrack CLI end to end", { skip: skipWithoutDb }, () => {
     ])]);
     await ok("admin", ["groups", "add", "artists", "--name", "Artists"]);
     await ok("admin", ["groups", "member", "artists", String(user.user.id)]);
+    assert.deepEqual((await ok("admin", ["groups", "list"])).groups, [{ key: "artists", name: "Artists", members: [user.user.id] }]);
     await ok("admin", ["roles", "assign", "artist", "--group", "artists"]);
     assert.equal((await ok("admin", ["roles", "list"])).assignments[0].group, "artists");
 

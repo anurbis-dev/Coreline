@@ -17,6 +17,9 @@ const ROUTES = [
   { path: "/projects/:project", tag: "ct-project" },
   { path: "/projects/:project/:type", tag: "ct-grid", wide: true },
   { path: "/data/:type", tag: "ct-grid", wide: true },
+  { path: "/admin", tag: "ct-admin" },
+  { path: "/admin/:section", tag: "ct-admin" },
+  { path: "/admin/types/:type", tag: "ct-admin" },
 ];
 
 export class CtApp extends HTMLElement {
