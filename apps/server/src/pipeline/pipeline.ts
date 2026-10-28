@@ -114,7 +114,7 @@ export class PipelineService {
     expectedVersion?: number | null,
   ): Promise<StoredDoc<PipelineOverride>> {
     for (const section of Object.keys(override)) {
-      if (!["roots", "keys", "templates"].includes(section)) throw new PipelineError(400, `unknown section "${section}"; use roots, keys, templates`);
+      if (!["roots", "keys", "templates", "publish"].includes(section)) throw new PipelineError(400, `unknown section "${section}"; use roots, keys, templates, publish`);
     }
     return inTransaction(this.pool, async (c) => {
       await c.query("SELECT pg_advisory_xact_lock($1, 0)", [SCOPE_LOCK]);
@@ -190,6 +190,42 @@ export interface Resolution {
   context: Record<string, { id: number }>;
   values: PathValues;
   templates: ResolvedTemplate[];
+  /** The effective configuration, when asked for (clients that build paths themselves, such as the agent). */
+  config?: PipelineConfig;
+}
+
+export interface RecordContext {
+  record: StoredRecord;
+  projectId: number;
+  pipeline: Pipeline;
+  versions: { studio: number | null; project: number | null };
+  context: Map<string, EntityRecord>;
+  /** Entity token values from the context. */
+  values: PathValues;
+}
+
+/** A record's project, effective configuration, context records, and entity token values, as the reader sees them. */
+export async function contextFor(pool: pg.Pool, service: PipelineService, access: Access, type: string, id: number, project?: number): Promise<RecordContext> {
+  const record = await visibleRecord(pool, access, type, id);
+  const projectId = projectOf(record, project);
+  const { pipeline, studioVersion, overrideVersion } = await service.effective(projectId);
+  const load = permittedLoader(pool, access);
+  // A record outside any project still gets the project it is used in, for {project.code}.
+  const extra = record.projectId === null && record.type !== PROJECT_TYPE ? await load([{ type: PROJECT_TYPE, id: projectId }]) : [];
+  const context = await collectContext(access.schema.schema, toEntity(record), load);
+  for (const p of extra) if (!context.has(p.type)) context.set(p.type, p);
+  const entityTokens = new Set([...pipeline.templates.values()].flatMap((t) => t.entityTokens));
+  return { record, projectId, pipeline, versions: { studio: studioVersion, project: overrideVersion }, context, values: contextValues(context, entityTokens) };
+}
+
+/** Adds caller-given free values; values that come from records cannot be given. */
+export function withFreeValues(base: PathValues, given: PathValues | undefined): PathValues {
+  const values: PathValues = { ...base };
+  for (const [k, v] of Object.entries(given ?? {})) {
+    if (k.includes(".")) throw new PipelineError(400, `"${k}" comes from the records; only free keys may be given`);
+    values[k] = v;
+  }
+  return values;
 }
 
 /** Builds every template for a record's context, plus any free values given (version, name, ...). */
@@ -197,23 +233,11 @@ export async function resolvePaths(
   pool: pg.Pool,
   service: PipelineService,
   access: Access,
-  input: { type: string; id: number; project?: number; values?: PathValues; templates?: string[] },
+  input: { type: string; id: number; project?: number; values?: PathValues; templates?: string[]; includeConfig?: boolean },
 ): Promise<Resolution> {
-  const record = await visibleRecord(pool, access, input.type, input.id);
-  const projectId = projectOf(record, input.project);
-  const { pipeline, studioVersion, overrideVersion } = await service.effective(projectId);
-  const start = toEntity(record);
-  const load = permittedLoader(pool, access);
-  // A record outside any project still gets the project it is used in, for {project.code}.
-  const extra = record.projectId === null && record.type !== PROJECT_TYPE ? await load([{ type: PROJECT_TYPE, id: projectId }]) : [];
-  const context = await collectContext(access.schema.schema, start, load);
-  for (const p of extra) if (!context.has(p.type)) context.set(p.type, p);
-  const entityTokens = new Set([...pipeline.templates.values()].flatMap((t) => t.entityTokens));
-  const values: PathValues = { ...contextValues(context, entityTokens) };
-  for (const [k, v] of Object.entries(input.values ?? {})) {
-    if (k.includes(".")) throw new PipelineError(400, `"${k}" comes from the records; only free keys may be given`);
-    values[k] = v;
-  }
+  const rc = await contextFor(pool, service, access, input.type, input.id, input.project);
+  const { pipeline, context } = rc;
+  const values = withFreeValues(rc.values, input.values);
   const keys = input.templates ?? [...pipeline.templates.keys()];
   const templates = keys.map((key): ResolvedTemplate => {
     const t = pipeline.templates.get(key);
@@ -230,11 +254,12 @@ export async function resolvePaths(
     }
   });
   return {
-    project: projectId,
-    versions: { studio: studioVersion, project: overrideVersion },
+    project: rc.projectId,
+    versions: rc.versions,
     context: Object.fromEntries([...context].map(([type, r]) => [type, { id: r.id }])),
     values,
     templates,
+    ...(input.includeConfig ? { config: pipeline.config } : {}),
   };
 }
 

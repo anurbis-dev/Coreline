@@ -9,6 +9,7 @@
     "test": "node --test \"src/**/*.test.ts\""
   },
   "dependencies": {
+    "@cuetrack/shared": "*",
     "ws": "^8.22.0"
   },
   "devDependencies": {
