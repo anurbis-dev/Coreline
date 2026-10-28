@@ -45,6 +45,9 @@ Records      query TYPE [--filter JSON] [--sort f,-g] [--limit N] [--all] [--del
              get TYPE ID | history TYPE ID [--limit N] | count TYPE [--filter JSON] | group TYPE FIELD [--filter JSON]
              create TYPE --set k=v... | update TYPE ID --version N --set k=v... | delete TYPE ID --version N
              restore TYPE ID --version N | batch FILE|-
+Bulk         bulk TYPE (--ids 1,2,3 | --filter JSON) [--set k=v...] [--add field=N...] [--append field=JSON...]
+                  [--remove field=JSON...] [--expect COUNT]      (one transaction; prints its tx for undo)
+             undo TX [--partial]
 Files        upload FILE [--attach TYPE:ID:FIELD --version N] [--wait]   (resumable, 8 MB chunks)
              files show ID | files limits
 Live         watch TYPE [--filter JSON] [--sort f,-g]       (JSON lines until Ctrl+C)
@@ -150,6 +153,13 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
       return settings(rest, io);
     case "pipeline":
       return pipeline(rest, io);
+    case "bulk":
+      return bulk(rest, io);
+    case "undo": {
+      const { values, positionals } = parse(rest, { partial: { type: "boolean" } });
+      const [tx] = need(positionals, 1, "undo TX [--partial]");
+      return (await client(io)).call("POST", "/api/undo", { tx: int(tx, "TX"), partial: values.partial ?? false });
+    }
     case "paths":
       return paths(rest, io);
     case "users":
@@ -344,6 +354,33 @@ async function paths(rest: string[], io: Io): Promise<unknown> {
     ...(values.template ? { templates: values.template } : {}),
     ...(values.project ? { project: int(values.project, "--project") } : {}),
   });
+}
+
+async function bulk(rest: string[], io: Io): Promise<unknown> {
+  const many = { type: "string", multiple: true } as const;
+  const { values, positionals } = parse(rest, { ids: { type: "string" }, filter: { type: "string" }, set: many, add: many, append: many, remove: many, expect: { type: "string" } });
+  const [type] = need(positionals, 1, "bulk TYPE (--ids 1,2,3 | --filter JSON) ...");
+  const pairs = (list: string[] | undefined, flag: string) =>
+    (list ?? []).map((pair) => {
+      const i = pair.indexOf("=");
+      if (i <= 0) throw new CliError(EXIT.usage, `--${flag} expects field=value, got "${pair}"`);
+      return [pair.slice(0, i), jsonOrText(pair.slice(i + 1))] as const;
+    });
+  const set = Object.fromEntries(pairs(values.set, "set"));
+  const compute: Record<string, unknown> = {};
+  for (const [k, v] of pairs(values.add, "add")) {
+    if (typeof v !== "number") throw new CliError(EXIT.usage, `--add ${k} needs a number`);
+    compute[k] = { add: v };
+  }
+  for (const flag of ["append", "remove"] as const)
+    for (const [k, v] of pairs(values[flag], flag)) compute[k] = { [flag]: Array.isArray(v) ? v : [v] };
+  const body: Record<string, unknown> = { type };
+  if (values.ids) body.ids = values.ids.split(",").map((x) => int(x.trim(), "--ids"));
+  if (values.filter) body.filter = await json(values.filter, io);
+  if (Object.keys(set).length) body.set = set;
+  if (Object.keys(compute).length) body.compute = compute;
+  if (values.expect !== undefined) body.expectedCount = int(values.expect, "--expect");
+  return (await client(io)).call("POST", "/api/bulk/update", body);
 }
 
 async function settings(rest: string[], io: Io): Promise<unknown> {

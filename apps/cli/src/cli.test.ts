@@ -193,6 +193,19 @@ describe("cuetrack CLI end to end", { skip: skipWithoutDb }, () => {
     assert.equal((await ok("admin", ["pipeline", "history"])).versions.length, 1);
   });
 
+  test("bulk edits and undo", async () => {
+    const tasks = (await ok("admin", ["query", "task", "--all"])).records as Array<{ id: number; fields: { cost?: number } }>;
+    const ids = tasks.map((t) => t.id).join(",");
+    const r = await ok("admin", ["bulk", "task", "--ids", ids, "--add", "cost=5", "--set", "status=ip", "--expect", String(tasks.length)]);
+    assert.equal(r.matched, tasks.length);
+    const costs = (await ok("admin", ["query", "task", "--all", "--filter", '{"field":"cost","op":"gt","value":0}'])).records;
+    assert.ok(costs.every((t: { fields: { status: string } }) => t.fields.status === "ip"));
+    assert.equal((await cli("admin", ["bulk", "task", "--ids", ids, "--add", "cost=x"])).code, EXIT.usage);
+    assert.equal((await cli("admin", ["bulk", "task", "--ids", ids, "--set", "status=ip", "--expect", "999"])).code, EXIT.conflict);
+    const undone = await ok("admin", ["undo", String(r.tx)]);
+    assert.equal(undone.undone, r.changed);
+  });
+
   test("watch streams live changes as JSON lines", async () => {
     let stop!: () => void;
     const interrupted = new Promise<void>((r) => (stop = r));

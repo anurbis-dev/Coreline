@@ -50,6 +50,15 @@ Batch operations (one transaction, up to 1000):
 
 Filters: see ADR-0006. Sorting: `[{ "field": "due", "dir": "desc" }]`; ascending puts empty values last, descending first. Records: `{ type, id, version, projectId, createdAt, updatedAt, deleted, fields }`.
 
+## Bulk edits and undo (ADR-0017)
+
+| Method and path | Body | Returns |
+|---|---|---|
+| `POST /api/bulk/update` | `{ type, ids \| filter, set?, compute?, expectedCount? }` | `{ tx, matched, changed }`; 409 when the selection no longer holds `expectedCount` records; all or nothing |
+| `POST /api/undo` | `{ tx, partial? }` | `{ tx, undone, conflicts }`; 409 with `details.conflicts` when fields changed again since (unless `partial`) |
+
+`compute` maps fields to `{ add: n }` (numbers, percent, duration; dates by days), `{ append: [...] }` or `{ remove: [...] }` (multi links, tags), evaluated on each record's current value inside the transaction. At most 5,000 records per edit. `/api/batch` keeps requiring `version` on changes to existing records.
+
 ## Realtime (WebSocket, ADR-0010)
 
 Connect to `/api/ws` with the session cookie (same host only) or `Authorization: Bearer <token>`. Messages are JSON.
