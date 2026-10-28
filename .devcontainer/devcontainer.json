@@ -7,7 +7,10 @@
   "workspaceFolder": "/workspaces/cuetrack",
   "forwardPorts": [3000],
   "portsAttributes": { "3000": { "label": "Cuetrack server", "onAutoForward": "notify" } },
-  "postCreateCommand": "sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg; npm ci",
+  // SSH lets `gh codespace ssh` and `gh codespace logs` reach the codespace (the node image has no SSH server).
+  "features": { "ghcr.io/devcontainers/features/sshd:1": {} },
+  // The node image runs as root without sudo; use sudo only where it exists.
+  "postCreateCommand": "$(command -v sudo) apt-get update -qq && $(command -v sudo) apt-get install -y -qq ffmpeg; npm ci",
   "postStartCommand": "bash .devcontainer/start.sh",
   // Optional: files in Cloudflare R2 or another S3-compatible service (docs/storage.md). Add these as Codespaces
   // secrets; without S3_BUCKET the codespace keeps files on its own disk.
