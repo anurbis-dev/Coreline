@@ -6,7 +6,7 @@
   "bin": { "cuetrack": "./bin/cuetrack.js" },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
-    "test": "node --test \"src/**/*.test.ts\""
+    "test": "node --test --test-timeout=300000 \"src/**/*.test.ts\""
   },
   "dependencies": {
     "@cuetrack/shared": "*",
