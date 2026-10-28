@@ -43,7 +43,7 @@ npm test
 
 Without Docker (the owner's Windows machine): PostgreSQL 17 binaries in `%LOCALAPPDATA%\Programs\PostgreSQL-17`, data in `%LOCALAPPDATA%\Cuetrack\pgdata` (builtin `C.UTF-8` locale, trust auth on localhost, no Windows service). Start it with `pg_ctl -D %LOCALAPPDATA%\Cuetrack\pgdata -l %LOCALAPPDATA%\Cuetrack\postgres.log -w start`, set `DATABASE_URL=postgres://cuetrack@localhost:5432/cuetrack` in `.env`, and run the server with `node --env-file=.env apps/server/src/index.ts` (`.claude/launch.json` has it as `cuetrack-server`). Tests: `DATABASE_URL=postgres://cuetrack@localhost:5432/postgres npm test`. The local administrator's password is in `deploy/data/admin-password`.
 
-One command starts both in the background (PostgreSQL if needed, then the server with `--watch` so changes appear on reload; logs in `%LOCALAPPDATA%\Cuetrack\server.log`): `powershell -ExecutionPolicy Bypass -File tools\dev\start-local.ps1`. Add `-Autostart` to also run it at every Windows sign-in (a shortcut in the Startup folder), `-NoAutostart` to remove that. The web client is then at http://localhost:3000.
+Double-click `start-cuetrack.cmd` in the repository root to start both in the background (PostgreSQL if needed, then the server with `--watch` so changes appear on reload; logs in `%LOCALAPPDATA%\Cuetrack\server.log`) and open http://localhost:3000; `stop-cuetrack.cmd` stops the server and PostgreSQL. Both call `tools\dev\start-local.ps1` (`-Stop` to stop).
 
 ## Try it in GitHub Codespaces
 
