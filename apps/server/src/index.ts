@@ -8,7 +8,7 @@ import { PermissionService } from "./auth/permissions.ts";
 import { RealtimeHub } from "./realtime/hub.ts";
 import { SchemaCache } from "./api/schema-cache.ts";
 import { Notifier } from "./notifications/notifier.ts";
-import { DiskStorage, StorageRegistry } from "./files/storage.ts";
+import { storagesFromEnv } from "./files/storage-config.ts";
 import { FileService } from "./files/files.ts";
 import { PgBossMediaQueue } from "./files/queue.ts";
 
@@ -35,11 +35,13 @@ new FieldJobs(pool).runPending().catch((e: unknown) => console.error("field job 
 const secureCookies = process.env.COOKIE_SECURE === "true";
 const auth = new AuthService(pool);
 const perms = new PermissionService(pool);
-// Files (ADR-0013): server disk storage; processing happens in apps/worker through the job queue.
+// Files (ADR-0013, ADR-0024): uploads are staged on the server disk, processed in apps/worker through the job queue,
+// then moved to the storage named by STORAGE (disk, s3, gdrive).
+const storages = storagesFromEnv(process.env);
 const sessionSecret = process.env.SESSION_SECRET ?? "";
 const mediaQueue = new PgBossMediaQueue(databaseUrl);
 await mediaQueue.start();
-const files = new FileService(pool, new StorageRegistry([new DiskStorage(process.env.FILES_ROOT ?? "/data/files")]), sessionSecret, mediaQueue);
+const files = new FileService(pool, storages, sessionSecret, mediaQueue);
 setInterval(() => void files.purgeExpiredUploads().catch(() => {}), 3600_000).unref();
 const schemas = new SchemaCache(pool, meta);
 const hub = new RealtimeHub({ pool, databaseUrl, schemas, auth, perms });

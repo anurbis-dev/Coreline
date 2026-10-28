@@ -23,6 +23,8 @@ export class FileError extends Error {
 /** Sends a file to the media worker; the server only enqueues. Higher priority runs first. */
 export interface MediaQueue {
   enqueue(fileId: number, priority?: number): Promise<void>;
+  /** Moves a file to another storage in the worker (ADR-0024). */
+  enqueueMove?(fileId: number, to: string): Promise<void>;
 }
 
 /** Upload limits for one user, and what is left of the daily volume (ADR-0015). */
@@ -124,7 +126,8 @@ export class FileService {
       throw new FileError(429, `daily upload limit reached: ${limits.remainingToday} bytes left in the last 24 hours`, { remainingToday: limits.remainingToday, dailyBytes: limits.dailyBytes });
     const mime = /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(input.mime) ? input.mime.toLowerCase() : "application/octet-stream";
     const id = randomUUID();
-    const storage = this.storages.default;
+    // Uploads are staged on the server disk; finished files move to the default storage (ADR-0024).
+    const storage = this.storages.staging;
     const key = `originals/${id.slice(0, 2)}/${id.slice(2, 4)}/${id}`;
     await storage.put(key, Readable.from([]));
     await this.pool.query(
@@ -151,9 +154,9 @@ export class FileService {
       if (range.start !== received) throw new FileError(409, `expected a chunk starting at byte ${received}`, { received });
       const length = range.end - range.start + 1;
       if (length <= 0 || length > MAX_CHUNK || range.end >= range.total) throw new FileError(400, `a chunk is 1..${MAX_CHUNK} bytes inside the file`);
-      const storage = this.storages.get(u.storage);
+      const storage = this.staging(u.storage);
       try {
-        await storage.put(u.key, Readable.from(limitStream(body, length)), { append: true });
+        await storage.append(u.key, Readable.from(limitStream(body, length)));
       } catch {
         // The connection dropped mid-chunk: fall through to the size check below.
       }
@@ -179,9 +182,9 @@ export class FileService {
   async completeUpload(userId: number, id: string, expectedSha256?: string): Promise<FileRow> {
     const u = await this.ownUpload(this.pool, userId, id);
     if (Number(u.received) !== Number(u.size)) throw new FileError(409, `upload has ${u.received} of ${u.size} bytes`, { received: Number(u.received) });
-    const storage = this.storages.get(u.storage);
+    const storage = this.staging(u.storage);
     const hash = createHash("sha256");
-    for await (const chunk of storage.read(u.key)) hash.update(chunk as Buffer);
+    for await (const chunk of await storage.read(u.key)) hash.update(chunk as Buffer);
     const sha256 = hash.digest("hex");
     if (expectedSha256 && expectedSha256.toLowerCase() !== sha256) throw new FileError(400, "SHA-256 does not match the uploaded bytes");
     const client = await this.pool.connect();
@@ -206,14 +209,18 @@ export class FileService {
       const waiting = await this.pool.query("SELECT count(*) AS n FROM files WHERE uploaded_by = $1 AND status = 'processing'", [userId]);
       await this.queue.enqueue(file.id, Math.max(0, 1000 - Number(waiting.rows[0].n)));
     }
-    else await this.pool.query("UPDATE files SET status = 'ready' WHERE id = $1", [file.id]);
+    else {
+      // Without a worker (tests, tools), the file moves to the default storage right away.
+      await this.pool.query("UPDATE files SET status = 'ready' WHERE id = $1", [file.id]);
+      await moveFile(this.pool, this.storages, file.id, this.storages.defaultName);
+    }
     return (await this.get(file.id))!;
   }
 
   /** Removes expired, unfinished uploads and their bytes. */
   async purgeExpiredUploads(): Promise<number> {
     const r = await this.pool.query("DELETE FROM uploads WHERE expires_at < now() RETURNING storage, key");
-    for (const row of r.rows) await this.storages.get(row.storage).remove(row.key);
+    for (const row of r.rows) await this.staging(row.storage).remove(row.key);
     return r.rowCount ?? 0;
   }
 
@@ -289,6 +296,74 @@ export class FileService {
     return this.storages.get(name);
   }
 
+  /** Storages, which one new files go to, and how much each holds (ADR-0024). */
+  async storageSummary(): Promise<{ default: string; storages: Array<{ name: string; files: number; bytes: number }> }> {
+    const r = await this.pool.query(
+      `SELECT f.storage, count(*) AS files,
+              sum(CASE WHEN f.original_deleted_at IS NULL THEN f.size ELSE 0 END) + coalesce(sum((SELECT sum(size) FROM renditions r WHERE r.file_id = f.id)), 0) AS bytes
+       FROM files f GROUP BY f.storage`,
+    );
+    const used = new Map(r.rows.map((x) => [x.storage as string, { files: Number(x.files), bytes: Number(x.bytes) }]));
+    const names = [...new Set([...this.storages.names(), ...used.keys()])];
+    return { default: this.storages.defaultName, storages: names.map((name) => ({ name, ...(used.get(name) ?? { files: 0, bytes: 0 }) })) };
+  }
+
+  /** Writes, reads back, and removes a small object: proves the storage's settings and credentials work. */
+  async checkStorage(name: string): Promise<{ storage: string; ok: true; ms: number }> {
+    let storage;
+    try {
+      storage = this.storages.get(name);
+    } catch {
+      throw new FileError(404, `storage "${name}" is not configured`);
+    }
+    const started = Date.now();
+    const key = `checks/${randomUUID()}`;
+    const data = Buffer.from(`cuetrack storage check ${new Date().toISOString()}`);
+    try {
+      await storage.put(key, Readable.from([data]), data.length);
+      if ((await storage.stat(key))?.size !== data.length) throw new Error("the written object has the wrong size");
+      const chunks: Buffer[] = [];
+      for await (const c of await storage.read(key)) chunks.push(c as Buffer);
+      if (!Buffer.concat(chunks).equals(data)) throw new Error("the object read back differs");
+      const part = await storage.read(key, { start: 0, end: 7 });
+      const head: Buffer[] = [];
+      for await (const c of part) head.push(c as Buffer);
+      if (Buffer.concat(head).toString() !== "cuetrack") throw new Error("range reads do not work");
+    } catch (e) {
+      throw new FileError(502, `storage "${name}" check failed: ${(e as Error).message}`);
+    } finally {
+      await storage.remove(key).catch(() => {});
+    }
+    return { storage: name, ok: true, ms: Date.now() - started };
+  }
+
+  /**
+   * Moves files from other storages to `to`: through the worker when there is one, otherwise right away.
+   * Files still being processed are left out (they move when processing ends).
+   */
+  async moveFiles(to: string, options: { from?: string; limit?: number } = {}): Promise<{ queued: number; moved: number }> {
+    if (!this.storages.names().includes(to)) throw new FileError(404, `storage "${to}" is not configured`);
+    const r = await this.pool.query(
+      `SELECT id FROM files WHERE storage <> $1 AND ($2::text IS NULL OR storage = $2) AND status <> 'processing' ORDER BY id LIMIT $3`,
+      [to, options.from ?? null, Math.min(Math.max(options.limit ?? 1000, 1), 100_000)],
+    );
+    let queued = 0;
+    let moved = 0;
+    for (const { id } of r.rows) {
+      if (this.queue?.enqueueMove) {
+        await this.queue.enqueueMove(Number(id), to);
+        queued++;
+      } else if (await moveFile(this.pool, this.storages, Number(id), to)) moved++;
+    }
+    return { queued, moved };
+  }
+
+  /** The disk storage that holds an upload in progress. */
+  private staging(name: string) {
+    if (name !== this.storages.staging.name) throw new FileError(409, `upload is stored in "${name}", which is not the staging disk`);
+    return this.storages.staging;
+  }
+
   private async ownUpload(db: pg.Pool | pg.ClientBase, userId: number, id: string, lock = false) {
     if (!/^[0-9a-f-]{36}$/.test(id)) throw new FileError(404, "no such upload");
     const r = await db.query(`SELECT * FROM uploads WHERE id = $1 AND user_id = $2 AND expires_at > now()${lock ? " FOR UPDATE" : ""}`, [id, userId]);
@@ -334,3 +409,28 @@ export async function deleteDueOriginals(pool: pg.Pool, storages: StorageRegistr
   }
   return n;
 }
+
+/**
+ * Moves a file with its renditions to another storage (ADR-0024): copies every object and checks its size, switches
+ * the file row, then removes the old objects. A failure before the switch leaves the file where it was.
+ * Returns false when there was nothing to move.
+ */
+export async function moveFile(pool: pg.Pool, storages: StorageRegistry, fileId: number, to: string): Promise<boolean> {
+  const f = (await pool.query("SELECT * FROM files WHERE id = $1", [fileId])).rows[0] as FileRow | undefined;
+  if (!f || f.storage === to) return false;
+  const from = storages.get(f.storage);
+  const dest = storages.get(to);
+  const keys = [...(f.original_deleted_at ? [] : [f.key]), ...(await pool.query("SELECT key FROM renditions WHERE file_id = $1", [fileId])).rows.map((r) => r.key as string)];
+  for (const key of keys) {
+    const st = await from.stat(key);
+    if (!st) throw new FileError(500, `file ${fileId}: ${key} is missing in storage "${from.name}"`);
+    await dest.put(key, await from.read(key), st.size);
+    const copied = await dest.stat(key);
+    if (copied?.size !== st.size) throw new FileError(500, `file ${fileId}: ${key} has ${copied?.size ?? "no"} bytes in "${dest.name}", expected ${st.size}`);
+  }
+  const switched = await pool.query("UPDATE files SET storage = $3, updated_at = now() WHERE id = $1 AND storage = $2", [fileId, f.storage, to]);
+  if (!switched.rowCount) return false;
+  for (const key of keys) await from.remove(key).catch(() => {});
+  return true;
+}
+

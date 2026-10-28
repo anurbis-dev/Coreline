@@ -1,6 +1,8 @@
 // ROADMAP "CLI" done criterion: build a schema, users, and roles and read data back with the CLI only.
 
 import { after, before, describe, test } from "node:test";
+import { createServer } from "node:http";
+import { text } from "node:stream/consumers";
 import assert from "node:assert/strict";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -323,6 +325,47 @@ describe("cuetrack CLI end to end", { skip: skipWithoutDb }, () => {
     assert.equal((await ok("ann", ["notifications", "unread"])).unread, 0);
     assert.deepEqual((await ok("ann", ["follow", "task", "1", "--remove"])).unfollowed, { type: "task", id: 1 });
     assert.equal((await ok("admin", ["notifications", "rule-delete", "task_status"])).deleted, "task_status");
+  });
+
+  test("storage: status, check, move, and the Google Drive sign-in helper", async () => {
+    const status = await ok("admin", ["storage", "status"]);
+    assert.equal(status.default, "disk");
+    assert.equal((await ok("admin", ["storage", "check", "disk"])).ok, true);
+    assert.equal((await cli("admin", ["storage", "check", "s3"])).code, EXIT.notFound);
+    assert.deepEqual(await ok("admin", ["storage", "move", "--to", "disk"]), { queued: 0, moved: 0 });
+    assert.equal((await cli("admin", ["storage", "move"])).code, EXIT.usage);
+
+    // Google: a fake token endpoint; the "browser" follows the printed link's redirect with a code.
+    const google = createServer(async (req, res) => {
+      if (req.url?.startsWith("/drive/v3/files")) {
+        const meta = JSON.parse(await text(req)) as { mimeType?: string };
+        const authorized = req.headers.authorization === "Bearer access-1" && meta.mimeType === "application/vnd.google-apps.folder";
+        return void res.writeHead(authorized ? 200 : 401, { "content-type": "application/json" }).end(JSON.stringify({ id: "folder-1" }));
+      }
+      const form = new URLSearchParams(await text(req));
+      const good = form.get("code") === "the-code" && form.get("grant_type") === "authorization_code" && form.get("client_secret") === "cs";
+      res.writeHead(good ? 200 : 400, { "content-type": "application/json" }).end(JSON.stringify(good ? { refresh_token: "1//refresh", access_token: "access-1" } : { error: "invalid_grant" }));
+    });
+    await new Promise<void>((r) => google.listen(0, "127.0.0.1", r));
+    const base = `http://127.0.0.1:${(google.address() as AddressInfo).port}`;
+    try {
+      const out: string[] = [];
+      const code = await run(["storage", "gdrive-auth", "--client-id", "cid", "--client-secret", "cs", "--token-url", `${base}/token`, "--api-base", base], {
+        out: (t) => out.push(t),
+        err: (t) => {
+          const link = new URL(t.split("\n")[1]!);
+          assert.equal(link.searchParams.get("scope"), "https://www.googleapis.com/auth/drive.file");
+          void fetch(`${link.searchParams.get("redirect_uri")}/?code=the-code`);
+        },
+        readStdin: async () => "",
+        env: {},
+        configPath: join(dir, "google.json"),
+      });
+      assert.equal(code, EXIT.ok);
+      assert.deepEqual([JSON.parse(out[0]!).refreshToken, JSON.parse(out[0]!).folderId], ["1//refresh", "folder-1"]);
+    } finally {
+      google.close();
+    }
   });
 
   test("projects: members and copied settings", async () => {

@@ -30,9 +30,17 @@ jobs:
         with:
           node-version: 22
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - name: Start an S3-compatible server for the storage adapter test (ADR-0024)
+        run: |
+          docker run -d --name minio -p 9000:9000 -e MINIO_ROOT_USER=cuetrack -e MINIO_ROOT_PASSWORD=cuetrack-ci-secret minio/minio:latest server /data
+          for i in $(seq 60); do curl -sf http://localhost:9000/minio/health/live && break; sleep 1; done
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+        env:
+          S3_TEST_ENDPOINT: http://localhost:9000
+          S3_TEST_ACCESS_KEY_ID: cuetrack
+          S3_TEST_SECRET_ACCESS_KEY: cuetrack-ci-secret
       - run: python3 -m unittest discover -s integrations/blender/tests
 
   install:

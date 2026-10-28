@@ -9,10 +9,11 @@ import { DiskStorage } from "./storage.ts";
 
 test("disk storage writes, appends, reads ranges, and stays inside its root", async () => {
   const s = new DiskStorage(await mkdtemp(join(tmpdir(), "store-")));
-  await s.put("a/b/obj", Readable.from(["hello "]));
-  await s.put("a/b/obj", Readable.from(["world"]), { append: true });
-  assert.equal(await text(s.read("a/b/obj")), "hello world");
-  assert.equal(await text(s.read("a/b/obj", { start: 6, end: 10 })), "world");
+  await s.put("a/b/obj", Readable.from(["hello "]), 6);
+  await s.append("a/b/obj", Readable.from(["world"]));
+  assert.equal(await text(await s.read("a/b/obj")), "hello world");
+  assert.equal(await text(await s.read("a/b/obj", { start: 6, end: 10 })), "world");
+  await assert.rejects(s.read("missing"));
   assert.deepEqual(await s.stat("a/b/obj"), { size: 11 });
   assert.equal(await s.stat("missing"), null);
   for (const bad of ["../x", "a/../../x", "/etc/passwd", "A/upper", ""]) assert.throws(() => s.localPath(bad), bad);

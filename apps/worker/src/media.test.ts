@@ -32,7 +32,7 @@ describe("media processing", { skip: skipWithoutDb || (hasFfmpeg ? false : "ffmp
   /** Puts a local file into storage and registers it as uploaded. */
   const addFile = async (path: string, name: string, mime: string): Promise<number> => {
     const key = `originals/test/${name}`;
-    await storages.default.put(key, (await import("node:fs")).createReadStream(path));
+    await storages.default.put(key, (await import("node:fs")).createReadStream(path), (await (await import("node:fs/promises")).stat(path)).size);
     const r = await db.pool.query(`INSERT INTO files (storage, key, name, size, mime, sha256) VALUES ('disk', $1, $2, 1, $3, 'x') RETURNING id`, [key, name, mime]);
     return Number(r.rows[0].id);
   };
