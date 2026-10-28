@@ -57,7 +57,12 @@ export interface ValidationContext {
   timeZone?: string;
   /** False where a filter is compiled once and kept (role rules): relative dates would go stale there. */
   relativeDates?: boolean;
+  /** Projects the user is a member of: what `{ "myProjects": true }` stands for (ADR-0022). */
+  myProjects?: readonly number[];
 }
+
+/** The built-in project type's key (the one entity type that exists in every schema). */
+const PROJECT_KEY = "project";
 
 /** Id that no record has; `me` resolves to it when the user has no linked record. */
 export const NO_RECORD_ID = -1;
@@ -152,6 +157,17 @@ export function validateFilter(filter: unknown, schema: Schema, entityType: stri
       const between: ResolvedCondition = { kind: "condition", steps, owner, field: def, op: "between", value: range };
       // Negated: the complement, so records without a date match "not in the last week" (as with other negatives).
       return c.op.startsWith("not_") ? { kind: "not", child: between } : between;
+    }
+    const isMine = (v: unknown) => typeof v === "object" && v !== null && !Array.isArray(v) && (v as { myProjects?: unknown }).myProjects === true && Object.keys(v).length === 1;
+    if (isMine(c.value)) {
+      // { "myProjects": true } is the list of the user's projects: on a link to projects, or on a project's id.
+      if (c.op !== "in" && c.op !== "not_in") return fail(`${at}/op`, `"myProjects" works with "in" and "not_in"`);
+      const ids = context.myProjects?.length ? [...context.myProjects] : [NO_RECORD_ID];
+      let list: unknown[];
+      if (def.type === "entity" && def.targets?.includes(PROJECT_KEY)) list = ids.map((id) => ({ type: PROJECT_KEY, id }));
+      else if (def.key === "id" && owner === PROJECT_KEY) list = ids;
+      else return fail(`${at}/value`, `"myProjects" applies to links to projects and to a project's id`);
+      return { kind: "condition", steps, owner, field: def, op: c.op, value: list };
     }
     const value = resolveMe(def, c.value);
     if (value === ME_UNSUPPORTED) return fail(`${at}/value`, `"me" only applies to link fields`);

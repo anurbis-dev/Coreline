@@ -55,6 +55,10 @@ Records      query TYPE [--filter JSON] [--sort f,-g] [--limit N] [--all] [--del
 Bulk         bulk TYPE (--ids 1,2,3 | --filter JSON) [--set k=v...] [--add field=N...] [--append field=JSON...]
                   [--remove field=JSON...] [--expect COUNT]      (one transaction; prints its tx for undo)
              undo TX [--partial]
+Projects     projects mine | projects members PROJECT_ID
+             projects add-member PROJECT_ID USER_ID [--roles r1,r2]   (roles replace the user's roles in the project)
+             projects remove-member PROJECT_ID USER_ID
+             projects copy-settings PROJECT_ID --from PROJECT_ID [--members]
 Views        views list TYPE [--project ID] | views show ID | views delete ID
              views create TYPE --name N [--project ID] [--shared true|false] --definition JSON|@FILE
              views update ID [--name N] [--shared true|false] [--project ID|none] [--definition JSON] [--version N]
@@ -172,6 +176,8 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
       return pipeline(rest, io);
     case "bulk":
       return bulk(rest, io);
+    case "projects":
+      return projects(args.slice(1), io);
     case "views":
       return views(rest, io);
     case "search": {
@@ -489,6 +495,37 @@ async function paths(rest: string[], io: Io): Promise<unknown> {
     ...(values.template ? { templates: values.template } : {}),
     ...(values.project ? { project: int(values.project, "--project") } : {}),
   });
+}
+
+async function projects(rest: string[], io: Io): Promise<unknown> {
+  const [sub, ...more] = rest;
+  const api = await client(io);
+  const { values, positionals } = parse(more, { roles: { type: "string" }, from: { type: "string" }, members: { type: "boolean" } });
+  switch (sub) {
+    case "mine":
+      return api.call("GET", "/api/me/projects");
+    case "members": {
+      const [id] = need(positionals, 1, "projects members PROJECT_ID");
+      return api.call("GET", `/api/projects/${int(id, "PROJECT_ID")}/members`);
+    }
+    case "add-member": {
+      const [id, user] = need(positionals, 2, "projects add-member PROJECT_ID USER_ID [--roles r1,r2]");
+      const body = values.roles !== undefined ? { roles: values.roles.split(",").map((r) => r.trim()).filter(Boolean) } : {};
+      return api.call("PUT", `/api/projects/${int(id, "PROJECT_ID")}/members/${int(user, "USER_ID")}`, body);
+    }
+    case "remove-member": {
+      const [id, user] = need(positionals, 2, "projects remove-member PROJECT_ID USER_ID");
+      await api.call("DELETE", `/api/projects/${int(id, "PROJECT_ID")}/members/${int(user, "USER_ID")}`);
+      return { removed: { project: Number(id), user: Number(user) } };
+    }
+    case "copy-settings": {
+      const [id] = need(positionals, 1, "projects copy-settings PROJECT_ID --from PROJECT_ID [--members]");
+      if (!values.from) throw new CliError(EXIT.usage, "projects copy-settings needs --from");
+      return api.call("POST", `/api/projects/${int(id, "PROJECT_ID")}/copy-settings`, { from: int(values.from, "--from"), members: values.members ?? false });
+    }
+    default:
+      throw new CliError(EXIT.usage, "projects mine | members | add-member | remove-member | copy-settings");
+  }
 }
 
 async function views(rest: string[], io: Io): Promise<unknown> {

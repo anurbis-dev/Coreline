@@ -151,3 +151,16 @@ Columns (ADR-0020): `{ "path": "sequence.episode.code", "key"? }` reads a field 
 | `DELETE /api/views/:id` | | 204; owner or admin |
 | `GET /api/search?q=&project=&types=&limit=` | | `{ results: [{ type, label, records: [{ id, display, project }] }] }`: every word in the display field, over searchable types the reader may see |
 | `GET /api/activity?project=&type=&id=&before=&limit=` | | `{ events: [{ seq, tx, at, op, type, id, display, project, actor, changes }], nextBefore }`, newest first, as the reader may see them |
+
+## Projects and members (ADR-0022)
+
+| Method and path | Body | Returns |
+|---|---|---|
+| `GET /api/me/projects` | | `{ projects: [{ id, display, fields }] }`: projects the reader is a member of and may see |
+| `GET /api/projects/:id/members` | | `{ members: [{ user: { id, login, name, active }, roles, addedAt }] }`; 404 when the project is not visible |
+| `PUT /api/projects/:id/members/:userId` | `{ roles? }` | `{ members }`; admin; adds the member, `roles` replaces their roles in this project |
+| `DELETE /api/projects/:id/members/:userId` | | 204; admin; also removes their roles in this project |
+| `POST /api/projects/:id/copy-settings` | `{ from, members? }` | `{ pipeline, entityTypes, members }`; admin; copies the pipeline override, entity type switches, and optionally members with roles |
+
+Filters and role rules accept `{ "myProjects": true }` as the value of `in` / `not_in` on a project link field or on the project type's `id`.
+

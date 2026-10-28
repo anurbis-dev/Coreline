@@ -304,6 +304,18 @@ describe("cuetrack CLI end to end", { skip: skipWithoutDb }, () => {
     assert.equal((await cli("admin", ["search"])).code, EXIT.usage);
   });
 
+  test("projects: members and copied settings", async () => {
+    const added = await ok("admin", ["projects", "add-member", "1", "1"]);
+    assert.equal(added.members[0].user.login, "admin");
+    assert.deepEqual((await ok("admin", ["projects", "mine"])).projects.map((p: { id: number }) => p.id), [1]);
+    assert.equal((await ok("admin", ["projects", "members", "1"])).members.length, 1);
+    const mars = (await ok("admin", ["create", "project", "--set", "name=Mars"])).records[0].id;
+    assert.equal((await ok("admin", ["projects", "copy-settings", String(mars), "--from", "1", "--members"])).members, 1);
+    assert.equal((await cli("admin", ["projects", "add-member", "1", "1", "--roles", "nope"])).code, EXIT.invalid);
+    assert.deepEqual((await ok("admin", ["projects", "remove-member", "1", "1"])).removed, { project: 1, user: 1 });
+    assert.equal((await cli("admin", ["projects", "copy-settings", "1"])).code, EXIT.usage);
+  });
+
   test("watch streams live changes as JSON lines", async () => {
     let stop!: () => void;
     const interrupted = new Promise<void>((r) => (stop = r));
