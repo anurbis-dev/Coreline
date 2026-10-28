@@ -135,6 +135,7 @@ Technical items left for later:
 
 ## Notes for the next session
 
+- CI (`.github/workflows`): `ci.yml` runs the type check and the tests as two parallel jobs, with ffmpeg cached (`awalsh128/cache-apt-pkgs-action`) and the S3 test server booting while packages install; `install.yml` (the deploy scripts end to end, 1.5 min) runs on every push to main but on pull requests only when deployment files, package manifests, or migrations change.
 - In the cloud sandbox, Docker needs `dockerd` started by hand, Docker Hub rate-limits pulls (use `mirror.gcr.io/library/...` and retag), and image builds need the sandbox CA. None of this applies to GitHub CI or a normal machine.
 - Local PostgreSQL 16 for tests: `initdb -U cuetrack --auth=trust` into `/var/tmp/cuetrack-pg` (as the postgres user), start it with `pg_ctl`, then `DATABASE_URL=postgres://cuetrack@localhost:5432/postgres npm test`. After a sandbox restart the server has to be started again. Python tests: `python3 -m unittest discover -s integrations/blender/tests`.
 - The owner's Windows PC is the main development machine (no Docker): PostgreSQL 17 runs from `%LOCALAPPDATA%ProgramsPostgreSQL-17` with data in `%LOCALAPPDATA%Cuetrackpgdata` (README, "Without Docker"). After a reboot start it with `pg_ctl ... -w start`. The full suite passes there with `DATABASE_URL=postgres://cuetrack@localhost:5432/postgres npm test` (455 pass, 2 skipped). In Git Bash on Windows, pass non-ASCII SQL to `psql` through a file, not on the command line.
