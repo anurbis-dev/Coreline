@@ -886,13 +886,15 @@ async function watch(rest: string[], io: Io, print: (v: unknown) => void): Promi
   const { server, token } = await credentials(io);
   const ws = new WebSocket(server.replace(/^http/, "ws") + "/api/ws", { headers: { authorization: `Bearer ${token}` } });
   const filter = values.filter ? await json(values.filter, io) : undefined;
+  const subscribe = () =>
+    ws.send(JSON.stringify({ t: "sub", sub: "watch", type, ...(filter !== undefined ? { filter } : {}), ...(values.sort ? { sort: sortOf(values.sort) } : {}) }));
   await new Promise<void>((resolve, reject) => {
     ws.on("unexpected-response", (_req, res) => reject(new CliError(res.statusCode === 401 ? EXIT.auth : EXIT.server, `server refused: HTTP ${res.statusCode}`)));
     ws.on("error", (e) => reject(new CliError(EXIT.server, e.message)));
     ws.on("message", (data) => {
       const msg = JSON.parse(data.toString()) as { t: string; message?: string };
       if (msg.t === "hello") {
-        ws.send(JSON.stringify({ t: "sub", sub: "watch", type, ...(filter !== undefined ? { filter } : {}), ...(values.sort ? { sort: sortOf(values.sort) } : {}) }));
+        subscribe();
         return;
       }
       if (msg.t === "error") {
@@ -900,7 +902,8 @@ async function watch(rest: string[], io: Io, print: (v: unknown) => void): Promi
         reject(new CliError(EXIT.invalid, msg.message ?? "subscription failed"));
         return;
       }
-      if (msg.t === "reload") ws.send(JSON.stringify({ t: "sub", sub: "watch", type, ...(filter !== undefined ? { filter } : {}) }));
+      // The server asks for a fresh subscription after schema or permission changes; the new view follows.
+      if (msg.t === "reload") subscribe();
       if (msg.t !== "seq") print(msg);
     });
     ws.on("close", () => resolve());

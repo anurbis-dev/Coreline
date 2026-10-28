@@ -8,6 +8,8 @@ on:
 jobs:
   check:
     runs-on: ubuntu-latest
+    # A hung test fails the job instead of holding a runner for hours.
+    timeout-minutes: 20
     services:
       postgres:
         image: postgres:17

@@ -380,29 +380,37 @@ describe("cuetrack CLI end to end", { skip: skipWithoutDb }, () => {
     assert.equal((await cli("admin", ["projects", "copy-settings", "1"])).code, EXIT.usage);
   });
 
-  test("watch streams live changes as JSON lines", async () => {
+  test("watch streams live changes as JSON lines, and re-subscribes when the server asks", async () => {
     let stop!: () => void;
     const interrupted = new Promise<void>((r) => (stop = r));
-    const lines: Array<{ t: string; changes?: Array<{ op: string; record?: { fields: { name: string } } }> }> = [];
+    const lines: Array<{ t: string; ids?: number[]; changes?: Array<{ op: string; id: number; record?: { fields: { name: string } } }> }> = [];
+    let created = 0;
     let gotView!: () => void;
     const viewSeen = new Promise<void>((r) => (gotView = r));
-    let gotDelta!: () => void;
-    const deltaSeen = new Promise<void>((r) => (gotDelta = r));
+    let gotNew!: () => void;
+    const newSeen = new Promise<void>((r) => (gotNew = r));
+    // The new record arrives as a delta, or in a fresh view when a permission change from an earlier test makes the
+    // server ask for a new subscription first ("reload").
+    const check = () => {
+      if (created && lines.some((l) => (l.t === "delta" && l.changes!.some((c) => c.id === created)) || (l.t === "view" && l.ids!.includes(created)))) gotNew();
+    };
     const watching = cli("admin", ["watch", "task", "--filter", '{"field":"status","op":"is","value":"wtg"}'], {
       interrupted,
       onOut: (line) => {
         const m = JSON.parse(line);
         lines.push(m);
         if (m.t === "view") gotView();
-        if (m.t === "delta") gotDelta();
+        check();
       },
     });
     await viewSeen;
-    await ok("admin", ["create", "task", "--set", 'project={"type":"project","id":1}', "--set", "name=live", "--set", "status=wtg"]);
-    await deltaSeen;
+    created = (await ok("admin", ["create", "task", "--set", 'project={"type":"project","id":1}', "--set", "name=live", "--set", "status=wtg"])).records[0].id;
+    check();
+    await newSeen;
     stop();
     assert.equal((await watching).code, 0);
-    const delta = lines.find((l) => l.t === "delta")!;
-    assert.equal(delta.changes![0]!.record!.fields.name, "live");
+    const delta = lines.find((l) => l.t === "delta");
+    if (delta) assert.equal(delta.changes!.find((c) => c.id === created)!.record!.fields.name, "live");
+    else assert.ok(lines.some((l) => l.t === "reload"), "a fresh view only after a reload");
   });
 });
