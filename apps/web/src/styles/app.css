@@ -262,6 +262,12 @@ ct-app {
   text-align: center;
 }
 
+/* "Continue as …" on a machine with local sign-in (ADR-0029). */
+.ct-sign-in__local {
+  display: grid;
+  margin-bottom: var(--ct-space-4);
+}
+
 .ct-sign-in__title {
   font-size: var(--ct-text-lg);
 }

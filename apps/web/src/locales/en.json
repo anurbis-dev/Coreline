@@ -13,6 +13,7 @@
   "signIn.submit": "Sign in",
   "signIn.submitting": "Signing in…",
   "signIn.showPassword": "Show password",
+  "signIn.continueAs": "Continue as {login} (this computer)",
   "signIn.hidePassword": "Hide password",
   "error.wrongCredentials": "Wrong login or password.",
   "error.tooManyAttempts": "Too many failed attempts. Try again in a few minutes.",

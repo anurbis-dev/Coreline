@@ -60,7 +60,7 @@ describe("cuetrack CLI end to end", { skip: skipWithoutDb }, () => {
     const perms = new PermissionService(db.pool);
     await auth.createUser({ login: "admin", name: "Admin", password: "admin-password", isAdmin: true });
     const files = new FileService(db.pool, new StorageRegistry([new DiskStorage(await mkdtemp(join(tmpdir(), "cli-files-")))]), "cli-test-secret-long", null);
-    app = buildApp({ checkDatabase: async () => {}, version: "test", api: { pool: db.pool, meta, auth, perms, secureCookies: false, files } });
+    app = buildApp({ checkDatabase: async () => {}, version: "test", api: { pool: db.pool, meta, auth, perms, secureCookies: false, files, localSignIn: "admin" } });
     await app.listen({ host: "127.0.0.1", port: 0 });
     server = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`;
     hub = new RealtimeHub({ pool: db.pool, databaseUrl: db.url, schemas: new SchemaCache(db.pool, meta), auth, perms });
@@ -80,6 +80,9 @@ describe("cuetrack CLI end to end", { skip: skipWithoutDb }, () => {
     assert.equal((await cli("nobody", ["frobnicate"])).code, EXIT.usage);
     assert.equal((await cli("nobody", ["whoami"])).code, EXIT.auth);
     assert.equal((await cli("nobody", ["login", "--server", server, "--login", "admin", "--password-stdin"], { stdin: "wrong" })).code, EXIT.auth);
+    // Local sign-in (ADR-0029): the test server runs on this machine and allows it for "admin".
+    assert.equal((await ok("local", ["login", "--server", server, "--local"])).user.login, "admin");
+    assert.equal((await ok("local", ["whoami"])).user.login, "admin");
   });
 
   test("an administrator builds a schema, users, and roles; an artist reads only what the role allows", async () => {

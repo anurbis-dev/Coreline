@@ -89,6 +89,16 @@ export class AuthService {
     // Always run one hash so an unknown login takes as long as a wrong password.
     const ok = await verifyPassword(password, stored ?? (await DUMMY_HASH_PROMISE));
     if (!row || !stored || !ok || !row.active) return null;
+    return this.startSession(row);
+  }
+
+  /** A session for an active user without a password: local sign-in on a developer's machine (ADR-0029). */
+  async localSession(login: string): Promise<{ token: string; user: User; expiresAt: string } | null> {
+    const r = await this.pool.query("SELECT * FROM users WHERE login = $1 AND active", [login.trim().toLowerCase()]);
+    return r.rows[0] ? this.startSession(r.rows[0]) : null;
+  }
+
+  private async startSession(row: Record<string, any>): Promise<{ token: string; user: User; expiresAt: string }> {
     const token = newToken("cts");
     const s = await this.pool.query(
       `INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ($1, $2, now() + make_interval(days => $3)) RETURNING expires_at`,

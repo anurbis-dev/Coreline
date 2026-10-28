@@ -57,10 +57,58 @@ export async function loadSession() {
 export async function signIn(login, password) {
   const { user } = await api("POST", "/auth/login", { login, password });
   setUser(user);
+  remember(SIGNED_OUT, null);
   return /** @type {User} */ (user);
 }
 
 export async function signOut() {
   await api("POST", "/auth/logout");
   setUser(null);
+  // Local sign-in would bring the person straight back; the sign-in page waits for a click instead.
+  remember(SIGNED_OUT, "1");
+}
+
+/** Set in this tab after signing out. */
+const SIGNED_OUT = "ct-signed-out";
+
+/**
+ * @param {string} key
+ * @param {string | null} value
+ */
+function remember(key, value) {
+  try {
+    if (value === null) sessionStorage.removeItem(key);
+    else sessionStorage.setItem(key, value);
+  } catch {
+    // Storage may be refused (private windows); the page then signs in by itself after a sign-out too.
+  }
+}
+
+/** Whether the person signed out in this tab. */
+export function signedOutHere() {
+  try {
+    return sessionStorage.getItem(SIGNED_OUT) === "1";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The login this machine may sign in as without a password (ADR-0029), or null.
+ * @returns {Promise<string | null>}
+ */
+export async function localLogin() {
+  try {
+    return (await api("GET", "/auth/local")).login ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Signs in without a password from this machine (ADR-0029). */
+export async function signInLocally() {
+  const { user } = await api("POST", "/auth/local", {});
+  setUser(user);
+  remember(SIGNED_OUT, null);
+  return /** @type {User} */ (user);
 }

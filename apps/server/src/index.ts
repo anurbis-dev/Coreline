@@ -49,12 +49,20 @@ const hub = new RealtimeHub({ pool, databaseUrl, schemas, auth, perms });
 // Notifications (ADR-0023): follows the journal; safe to run in every server process.
 const notifier = new Notifier({ pool, databaseUrl, schemas, perms });
 
+// Local sign-in without a password (ADR-0029), for a developer's own machine only: never behind HTTPS or a proxy.
+let localSignIn = process.env.LOCAL_SIGN_IN?.trim() || undefined;
+if (localSignIn && (secureCookies || process.env.TRUST_PROXY === "true")) {
+  console.warn("LOCAL_SIGN_IN is ignored: COOKIE_SECURE or TRUST_PROXY marks this server as deployed");
+  localSignIn = undefined;
+}
+if (localSignIn) console.log(`local sign-in as "${localSignIn}" is on for requests from this machine`);
+
 const app = buildApp({
   checkDatabase: async () => {
     await pool.query("SELECT 1");
   },
   version: process.env.CUETRACK_VERSION ?? "dev",
-  api: { pool, meta, auth, perms, secureCookies, files },
+  api: { pool, meta, auth, perms, secureCookies, files, ...(localSignIn ? { localSignIn } : {}) },
   trustProxy: process.env.TRUST_PROXY === "true",
   webRoot: process.env.WEB_ROOT ?? DEFAULT_WEB_ROOT,
 });
