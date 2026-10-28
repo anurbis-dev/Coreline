@@ -4,7 +4,7 @@ import { mkdtemp, readdir, writeFile, mkdir, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Pipeline, type PipelineConfig } from "../paths/index.ts";
-import { copyExclusive, createFolders, expandSource, frameRange, nextVersionOnDisk } from "./files.ts";
+import { copyExclusive, createFolders, currentOs, expandSource, frameRange, nextVersionOnDisk } from "./files.ts";
 
 test("frame ranges are compact", () => {
   assert.equal(frameRange([1001, 1002, 1003]), "1001-1003");
@@ -42,8 +42,9 @@ test("a sequence pattern expands to its frames; publishing copies them and never
 
 test("the next work file version comes from what is on disk", async () => {
   const root = await mkdtemp(join(tmpdir(), "root-"));
+  const os = currentOs();
   const config: PipelineConfig = {
-    roots: { work: { linux: root, mac: root } },
+    roots: { work: { [os]: root } },
     keys: { version: { type: "int", pad: 3 }, name: { type: "str", default: "main" }, ext: { type: "str" } },
     templates: {
       shot_dir: { root: "work", kind: "folder", path: "{shot.code}/work" },
@@ -52,7 +53,6 @@ test("the next work file version comes from what is on disk", async () => {
     },
   };
   const p = new Pipeline(config);
-  const os = process.platform === "darwin" ? "mac" : "linux";
   const values = { "shot.code": "sh010", ext: "blend" };
   assert.equal(await nextVersionOnDisk(p, "shot_work", values, os), 1, "nothing on disk yet");
   await createFolders(p.folders("shot_dir", values, os));
