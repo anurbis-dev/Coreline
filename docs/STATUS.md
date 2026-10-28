@@ -15,6 +15,7 @@ HTTPS deploy: done and merged (#17).
 Agent launch and Blender add-on (M7 technical part): done and merged (#18).
 Upload limits, fair media processing, and original retention (ADR-0015): done and merged (#20).
 Path templates and publishing (ADR-0016, requested by the owner): done. Step 1, the shared template engine: merged (#21). Step 2, configuration storage (studio document plus project overrides, versioned and journaled), `/api/paths/resolve` and `/api/paths/parse`, `cuetrack pipeline` and `cuetrack paths`: merged (#22). Step 3, publishing (plan and register with race-free versions, the publish record type chosen in the configuration), folders and work files on disk through `cuetrack folders|workfile|publish`, the agent's `/folders`, `/workfile`, `/publish`, and Blender buttons: merged (#23).
+Bulk edits and undo (ADR-0017, requested by the owner): merged (#24).
 Pinning a project's pipeline to a studio configuration version (ADR-0016): on `stage/m7-project-pin`.
 The technical part planned for this phase is finished. Frontend (M4/M5) starts in a fresh session, per the owner: see "Next steps".
 

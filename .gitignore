@@ -15,3 +15,5 @@ deploy/data/
 *.tsbuildinfo
 deploy/backups/
 .devcontainer/admin-password
+__pycache__/
+*.pyc

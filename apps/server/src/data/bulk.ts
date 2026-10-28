@@ -1,0 +1,173 @@
+// Bulk edits and undo (ADR-0017): one change applied to many records in one transaction, and undoing a
+// whole transaction from the journal.
+
+import type pg from "pg";
+import type { Access } from "../auth/permissions.ts";
+import { PermissionError } from "../auth/permissions.ts";
+import type { LoadedSchema } from "../meta/meta.ts";
+import { PROJECT_TYPE } from "../meta/meta.ts";
+import { queryIds, queryRecords } from "./query.ts";
+import { canonical } from "./records.ts";
+import { applyBatch, type FieldChange, type WriteOp } from "./write.ts";
+
+export const MAX_BULK = 5000;
+
+export class BulkError extends Error {
+  readonly status: number;
+  readonly details: unknown;
+  constructor(status: number, message: string, details?: unknown) {
+    super(message);
+    this.status = status;
+    this.details = details;
+  }
+}
+
+export interface BulkInput {
+  type: string;
+  /** The selected records, or a filter that selects them (as the user sees them). */
+  ids?: number[];
+  filter?: unknown;
+  /** Values set on every record. */
+  set?: Record<string, unknown>;
+  /** Changes computed from each record's current value (shift numbers and dates, add or remove list items). */
+  compute?: Record<string, FieldChange>;
+  /** How many records the user saw selected; the edit is refused if the selection now holds a different number. */
+  expectedCount?: number;
+}
+
+export interface BulkResult {
+  /** Journal transaction of this edit (pass it to undo); null when nothing changed. */
+  tx: number | null;
+  matched: number;
+  changed: number;
+}
+
+/** Applies the same change to every selected record, all or nothing, with the user's permissions. */
+export async function bulkUpdate(pool: pg.Pool, schema: LoadedSchema, access: Access, input: BulkInput): Promise<BulkResult> {
+  const set = input.set ?? {};
+  const compute = input.compute ?? {};
+  if (!Object.keys(set).length && !Object.keys(compute).length) throw new BulkError(400, "nothing to change: give set or compute");
+  if ((input.ids === undefined) === (input.filter === undefined)) throw new BulkError(400, "select records with either ids or filter");
+  if (!access.schema.types.has(input.type)) throw new BulkError(400, `unknown entity type "${input.type}"`);
+  let ids: number[];
+  if (input.ids) {
+    ids = [...new Set(input.ids)];
+  } else {
+    ids = await queryIds(pool, access.schema, { type: input.type, filter: input.filter }, access);
+  }
+  if (ids.length > MAX_BULK) throw new BulkError(400, `a bulk edit changes at most ${MAX_BULK} records; this selection has ${ids.length}`);
+  if (input.expectedCount !== undefined && input.expectedCount !== ids.length)
+    throw new BulkError(409, `the selection now holds ${ids.length} records, not ${input.expectedCount}`, { matched: ids.length });
+  if (!ids.length) return { tx: null, matched: 0, changed: 0 };
+  const ops: WriteOp[] = ids.map((id) => ({ op: "update", type: input.type, id, fields: set, ...(Object.keys(compute).length ? { compute } : {}) }));
+  const res = await applyBatch(pool, schema, access.user.id, ops, access, { maxOps: MAX_BULK });
+  const changed = res.seq ? res.seq.last - res.seq.first + 1 : 0;
+  return { tx: res.seq?.first ?? null, matched: ids.length, changed };
+}
+
+export interface UndoConflict {
+  type: string;
+  id: number;
+  field?: string;
+  reason: string;
+}
+
+interface JournalEvent {
+  seq: number;
+  actor_id: number | null;
+  entity_type: string;
+  entity_id: number;
+  op: string;
+  changes: Record<string, [unknown, unknown]>;
+}
+
+/**
+ * Reverts a journal transaction: updates go back to their earlier values, creates are deleted, deletes restored.
+ * A field changed again since then is a conflict: nothing is undone unless `partial` is set, in which case
+ * everything else is. The undo is itself a transaction (and can be undone). Only the author or an administrator
+ * may undo, and the undo runs with the current user's permissions.
+ */
+export async function undoTransaction(
+  pool: pg.Pool,
+  schema: LoadedSchema,
+  access: Access,
+  tx: number,
+  options: { partial?: boolean } = {},
+): Promise<{ tx: number | null; undone: number; conflicts: UndoConflict[] }> {
+  const r = await pool.query("SELECT seq, actor_id, entity_type, entity_id, op, changes FROM events WHERE tx_seq = $1 ORDER BY seq", [tx]);
+  const events = r.rows.map((e) => ({ ...e, seq: Number(e.seq), actor_id: e.actor_id === null ? null : Number(e.actor_id), entity_id: Number(e.entity_id) })) as JournalEvent[];
+  if (!events.length) throw new BulkError(404, `transaction ${tx} is not in the journal`);
+  if (events.some((e) => e.entity_type.startsWith("_"))) throw new BulkError(400, "schema, settings, and pipeline changes cannot be undone here");
+  if (!access.admin && events.some((e) => e.actor_id !== access.user.id)) throw new PermissionError("only the author of a change or an administrator may undo it");
+
+  // One net change per record: the earliest "before" and the latest "after" of each field.
+  const net = new Map<string, { type: string; id: number; created: boolean; deleted: boolean | null; fields: Map<string, [unknown, unknown]> }>();
+  for (const e of events) {
+    const key = `${e.entity_type}:${e.entity_id}`;
+    const n = net.get(key) ?? { type: e.entity_type, id: e.entity_id, created: false, deleted: null, fields: new Map() };
+    if (e.op === "create") n.created = true;
+    if (e.op === "delete") n.deleted = true;
+    if (e.op === "restore") n.deleted = false;
+    for (const [field, [before, after]] of Object.entries(e.changes ?? {})) {
+      const prev = n.fields.get(field);
+      n.fields.set(field, [prev ? prev[0] : before, after]);
+    }
+    net.set(key, n);
+  }
+
+  // Current state of every record involved, deleted ones included.
+  const current = new Map<string, { version: number; deleted: boolean; fields: Record<string, unknown> }>();
+  const byType = new Map<string, number[]>();
+  for (const n of net.values()) byType.set(n.type, [...(byType.get(n.type) ?? []), n.id]);
+  for (const [type, ids] of byType) {
+    if (!schema.types.has(type)) continue;
+    for (let i = 0; i < ids.length; i += 1000) {
+      const chunk = ids.slice(i, i + 1000);
+      const res = await queryRecords(pool, schema, { type, filter: { field: "id", op: "in", value: chunk }, limit: chunk.length, includeDeleted: true });
+      for (const rec of res.records) current.set(`${type}:${rec.id}`, { version: rec.version, deleted: rec.deleted, fields: rec.fields });
+    }
+  }
+
+  const ops: WriteOp[] = [];
+  const conflicts: UndoConflict[] = [];
+  for (const [key, n] of net) {
+    const now = current.get(key);
+    if (!now) {
+      conflicts.push({ type: n.type, id: n.id, reason: "the record no longer exists" });
+      continue;
+    }
+    if (n.created) {
+      if (now.deleted) conflicts.push({ type: n.type, id: n.id, reason: "already deleted" });
+      else ops.push({ op: "delete", type: n.type, id: n.id });
+      continue;
+    }
+    if (n.deleted === true) {
+      if (!now.deleted) conflicts.push({ type: n.type, id: n.id, reason: "restored since" });
+      else ops.push({ op: "restore", type: n.type, id: n.id });
+      continue;
+    }
+    if (n.deleted === false) {
+      if (now.deleted) conflicts.push({ type: n.type, id: n.id, reason: "deleted since" });
+      else ops.push({ op: "delete", type: n.type, id: n.id });
+      continue;
+    }
+    if (now.deleted) {
+      conflicts.push({ type: n.type, id: n.id, reason: "deleted since" });
+      continue;
+    }
+    const fields: Record<string, unknown> = {};
+    for (const [field, [before, after]] of n.fields) {
+      const value = field === "project" ? now.fields.project ?? null : now.fields[field] ?? null;
+      if (canonical(value) !== canonical(after ?? null)) {
+        conflicts.push({ type: n.type, id: n.id, field, reason: "changed again since" });
+        continue;
+      }
+      fields[field] = field === "project" && before && typeof before === "object" ? { type: PROJECT_TYPE, id: (before as { id: number }).id } : before;
+    }
+    if (Object.keys(fields).length) ops.push({ op: "update", type: n.type, id: n.id, fields });
+  }
+  if (conflicts.length && !options.partial) throw new BulkError(409, `${conflicts.length} changes were made again since; undo the rest with partial`, { conflicts });
+  if (!ops.length) return { tx: null, undone: 0, conflicts };
+  const res = await applyBatch(pool, schema, access.user.id, ops, access, { maxOps: MAX_BULK * 2 });
+  return { tx: res.seq?.first ?? null, undone: ops.length, conflicts };
+}

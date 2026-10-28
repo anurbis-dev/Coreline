@@ -9,12 +9,23 @@ import { canonical, rowToRecord, selectColumns, type StoredRecord } from "./reco
 import { PermissionError, type Access, type Op } from "../auth/permissions.ts";
 import { compileFilter } from "../filter/compile.ts";
 
+/**
+ * A change computed from the record's current value, inside the write transaction:
+ * `add` shifts numbers (number, percent, duration) and dates (by days); empty values stay empty.
+ * `append` / `remove` add or take items from multi links and tags.
+ */
+export type FieldChange = { add: number } | { append: unknown[] } | { remove: unknown[] };
+
 export type WriteOp =
   /** `ref` names the new record so later operations in the batch can link to it with { type, ref }. */
   | { op: "create"; type: string; ref?: string; fields: Record<string, unknown> }
-  | { op: "update"; type: string; id: number; version: number; fields: Record<string, unknown> }
-  | { op: "delete"; type: string; id: number; version: number }
-  | { op: "restore"; type: string; id: number; version: number };
+  /**
+   * Without `version`, the update applies to whatever the record holds now (field by field, last write wins):
+   * used by bulk edits and undo. `compute` holds changes derived from current values.
+   */
+  | { op: "update"; type: string; id: number; version?: number; fields: Record<string, unknown>; compute?: Record<string, FieldChange> }
+  | { op: "delete"; type: string; id: number; version?: number }
+  | { op: "restore"; type: string; id: number; version?: number };
 
 export interface WriteResult {
   /** Journal range written by this batch; null when nothing changed. */
@@ -60,9 +71,11 @@ export async function applyBatch(
   actorId: number | null,
   ops: readonly WriteOp[],
   access?: Access,
+  options: { maxOps?: number } = {},
 ): Promise<WriteResult> {
   if (ops.length === 0) return { seq: null, records: [] };
-  if (ops.length > MAX_BATCH) throw new WriteError(MAX_BATCH, `a batch holds at most ${MAX_BATCH} operations`);
+  const maxOps = options.maxOps ?? MAX_BATCH;
+  if (ops.length > maxOps) throw new WriteError(maxOps, `a batch holds at most ${maxOps} operations`);
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -88,7 +101,7 @@ export async function applyBatch(
       const allowed = access.rows(type.key, permOp);
       if (allowed === "deny") throw new PermissionError(`operation ${index}: you may not ${permOp} ${type.key} records`);
       if (op.op === "create" || op.op === "update") {
-        for (const key of Object.keys(op.fields)) {
+        for (const key of [...Object.keys(op.fields), ...Object.keys((op.op === "update" && op.compute) || {})]) {
           if (key === "project") continue;
           if (!view.fields.has(key)) throw new WriteError(index, `unknown field on "${type.key}"`, key);
           if (!access.canEditField(type.key, key)) throw new PermissionError(`operation ${index}: field "${key}" is not editable for you`);
@@ -193,7 +206,7 @@ async function applyOne(
 
   const current = await c.query(`SELECT ${cols} FROM ${table} WHERE id = $1 FOR UPDATE`, [op.id]);
   const before = current.rowCount ? rowToRecord(type, current.rows[0]) : null;
-  if (!before || before.version !== op.version) throw new ConflictError(index, before);
+  if (!before || (op.version !== undefined && before.version !== op.version)) throw new ConflictError(index, before);
 
   if (op.op === "delete" || op.op === "restore") {
     const deleting = op.op === "delete";
@@ -207,7 +220,8 @@ async function applyOne(
   }
 
   if (before.deleted) throw new WriteError(index, "record is deleted; restore it first");
-  const values = await prepareFields(c, schema, type, op.fields, index, refs, "update", { id: actorId, admin }, before.fields);
+  const input = op.compute ? { ...op.fields, ...computeFields(type, before.fields, op.fields, op.compute, index) } : op.fields;
+  const values = await prepareFields(c, schema, type, input, index, refs, "update", { id: actorId, admin }, before.fields);
   const changed: Record<string, unknown> = {};
   const changes: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(values)) {
@@ -233,6 +247,36 @@ async function applyOne(
     [op.id, JSON.stringify(json), removed, projectId, ...params, actorId],
   );
   return { record: rowToRecord(type, res.rows[0]), event: { entityType: type.key, entityId: op.id, op: "update", projectId, changes } };
+}
+
+const DAY_MS = 86_400_000;
+
+/** New values for `compute` changes, from the record's current values (validated afterwards like any value). */
+function computeFields(type: EntityTypeMeta, current: Record<string, unknown>, fields: Record<string, unknown>, compute: Record<string, FieldChange>, index: number): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, change] of Object.entries(compute)) {
+    const f = type.fields.get(key);
+    if (!f) throw new WriteError(index, `unknown field on "${type.key}"`, key);
+    if (key in fields) throw new WriteError(index, "a field is either set or computed, not both", key);
+    const value = current[key] ?? null;
+    if ("add" in change) {
+      if (typeof change.add !== "number" || !Number.isFinite(change.add)) throw new WriteError(index, "add takes a number", key);
+      if (value === null) continue;
+      if (f.def.type === "number" || f.def.type === "percent" || f.def.type === "duration") out[key] = (value as number) + change.add;
+      else if (f.def.type === "date") {
+        if (!Number.isInteger(change.add)) throw new WriteError(index, "dates move by whole days", key);
+        out[key] = new Date(Date.parse(`${value as string}T00:00:00Z`) + change.add * DAY_MS).toISOString().slice(0, 10);
+      } else throw new WriteError(index, `add works on number, percent, duration, and date fields, not ${f.def.type}`, key);
+    } else if ("append" in change || "remove" in change) {
+      if (f.def.type !== "multi_entity" && f.def.type !== "tags") throw new WriteError(index, `append and remove work on multi_entity and tags fields, not ${f.def.type}`, key);
+      const items = "append" in change ? change.append : change.remove;
+      if (!Array.isArray(items)) throw new WriteError(index, "append and remove take a list", key);
+      const list = Array.isArray(value) ? [...value] : [];
+      const same = (a: unknown, b: unknown) => canonical(a) === canonical(b);
+      out[key] = "append" in change ? [...list, ...items.filter((x, i) => !list.some((y) => same(x, y)) && items.findIndex((z) => same(x, z)) === i)] : list.filter((y) => !items.some((x) => same(x, y)));
+    } else throw new WriteError(index, "a computed change is { add }, { append }, or { remove }", key);
+  }
+  return out;
 }
 
 /** Validates and normalizes field values; resolves batch refs; checks required fields and link targets. */
