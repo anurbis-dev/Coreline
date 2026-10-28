@@ -1,0 +1,74 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { LiveView } from "./live-view.js";
+
+/** @param {number} id @param {number} version @param {string} [name] */
+const rec = (id, version, name = `r${id}`) => ({ type: "task", id, version, projectId: 1, fields: { name } });
+
+test("a view message sets the ids and drops records that left", () => {
+  const view = new LiveView(async () => []);
+  view.apply({ t: "view", seq: 1, ids: [3, 1, 2] });
+  view.put(rec(1, 1));
+  view.put(rec(2, 1));
+  view.apply({ t: "view", seq: 2, ids: [2, 4] });
+  assert.deepEqual(view.ids, [2, 4]);
+  assert.deepEqual([...view.records.keys()], [2]);
+  assert.equal(view.ready, true);
+});
+
+test("deltas update records by key, append new rows, and remove rows", () => {
+  const view = new LiveView(async () => []);
+  let changes = 0;
+  view.addEventListener("change", () => changes++);
+  view.apply({ t: "view", seq: 1, ids: [1, 2, 3] });
+  view.apply({
+    t: "delta",
+    seq: 2,
+    changes: [
+      { sub: "v1", op: "upsert", id: 2, record: rec(2, 2, "renamed") },
+      { sub: "v1", op: "upsert", id: 9, record: rec(9, 1) },
+      { sub: "v1", op: "remove", id: 1 },
+    ],
+  });
+  assert.deepEqual(view.ids, [2, 3, 9]);
+  assert.equal(view.records.get(2)?.fields.name, "renamed");
+  assert.equal(view.position(9), 2);
+  assert.equal(view.has(1), false);
+  assert.equal(changes, 2);
+});
+
+test("a fetched record never replaces a newer version from a delta", async () => {
+  /** @type {(v: any) => void} */
+  let release = () => {};
+  const view = new LiveView((ids) => new Promise((resolve) => (release = () => resolve(ids.map((id) => rec(id, 1, "old"))))));
+  view.apply({ t: "view", seq: 1, ids: [1, 2] });
+  const loading = view.ensure(0, 2);
+  assert.deepEqual([...view.loading], [1, 2]);
+  view.apply({ t: "delta", seq: 2, changes: [{ sub: "v1", op: "upsert", id: 1, record: rec(1, 2, "new") }] });
+  release(null);
+  await loading;
+  assert.equal(view.records.get(1)?.fields.name, "new");
+  assert.equal(view.records.get(2)?.fields.name, "old");
+  assert.equal(view.loading.size, 0);
+});
+
+test("ensure fetches only missing rows, in pages of 200", async () => {
+  /** @type {number[][]} */
+  const calls = [];
+  const view = new LiveView(async (ids) => {
+    calls.push(ids);
+    return ids.map((id) => rec(id, 1));
+  });
+  view.apply({ t: "view", seq: 1, ids: Array.from({ length: 450 }, (_, i) => i + 1) });
+  view.put(rec(1, 1));
+  await view.ensure(0, 450);
+  assert.deepEqual(calls.map((c) => c.length), [200, 200, 49]);
+  await view.ensure(0, 450);
+  assert.equal(calls.length, 3);
+});
+
+test("an error message is kept for the page to show", () => {
+  const view = new LiveView(async () => []);
+  view.apply({ t: "error", message: "unknown field" });
+  assert.equal(view.error, "unknown field");
+});

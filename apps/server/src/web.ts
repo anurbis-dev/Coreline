@@ -1,13 +1,17 @@
 // Serves the web client (apps/web/src) as it is, with no build step (ADR-0025).
 
 import { createReadStream } from "node:fs";
-import { stat } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
+import { stripTypeScriptTypes } from "node:module";
 import { extname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { FastifyInstance, FastifyReply } from "fastify";
 
 /** The client sources in the repository; the Docker image keeps the same layout. */
 export const DEFAULT_WEB_ROOT = fileURLToPath(new URL("../../web/src", import.meta.url));
+
+/** The shared package's sources; browser code imports its pure modules from /shared/ (ADR-0026). */
+export const SHARED_ROOT = fileURLToPath(new URL("../../../packages/shared/src", import.meta.url));
 
 const TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -57,6 +61,32 @@ export function registerWeb(app: FastifyInstance, root: string): void {
     if (matches) return reply.code(304).send();
     return reply.header("content-length", info.size).send(createReadStream(file));
   };
+
+  // The filter language and other pure shared modules, with their types stripped, so the browser runs the same
+  // code as the server (AGENTS.md rule 4). Node-only modules and tests are not served.
+  const shared = resolve(SHARED_ROOT);
+  const stripped = new Map<string, { etag: string; code: string }>();
+  app.get("/shared/*", async (req, reply) => {
+    const path = (req.url.split("?")[0] ?? "").slice("/shared/".length);
+    const file = resolve(shared, path);
+    const allowed =
+      /^[a-z0-9_/-]+\.ts$/i.test(path) && file.startsWith(shared + sep) && !path.startsWith("node/") && !path.endsWith(".test.ts");
+    const info = allowed ? await stat(file).catch(() => null) : null;
+    if (!info?.isFile()) return reply.code(404).type("text/plain; charset=utf-8").send("Not found");
+    const etag = `W/"ts-${info.size.toString(36)}-${Math.floor(info.mtimeMs).toString(36)}"`;
+    let entry = stripped.get(file);
+    if (entry?.etag !== etag) {
+      entry = { etag, code: stripTypeScriptTypes(await readFile(file, "utf8"), { mode: "strip" }) };
+      stripped.set(file, entry);
+    }
+    reply
+      .header("content-type", "text/javascript; charset=utf-8")
+      .header("etag", etag)
+      .header("cache-control", "no-cache")
+      .header("x-content-type-options", "nosniff");
+    if (req.headers["if-none-match"]?.split(",").some((tag) => tag.trim() === etag)) return reply.code(304).send();
+    return reply.send(entry.code);
+  });
 
   app.get("/*", async (req, reply) => {
     let path: string;

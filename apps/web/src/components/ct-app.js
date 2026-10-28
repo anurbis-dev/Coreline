@@ -8,11 +8,15 @@ import { currentUser, forgetSession, loadSession, signOut } from "../lib/session
 
 /**
  * Pages by path. `public` pages are shown without a signed-in user.
- * @type {{ path: string, tag: string, public?: boolean }[]}
+ * `wide` pages (grids) use the whole window width.
+ * @type {{ path: string, tag: string, public?: boolean, wide?: boolean }[]}
  */
 const ROUTES = [
   { path: "/login", tag: "ct-sign-in", public: true },
   { path: "/", tag: "ct-home" },
+  { path: "/projects/:project", tag: "ct-project" },
+  { path: "/projects/:project/:type", tag: "ct-grid", wide: true },
+  { path: "/data/:type", tag: "ct-grid", wide: true },
 ];
 
 export class CtApp extends HTMLElement {
@@ -52,11 +56,14 @@ export class CtApp extends HTMLElement {
       return;
     }
     const page = document.createElement(route?.tag ?? "ct-not-found");
+    // Pages read their path parameters from `params`, set before they are connected.
+    /** @type {any} */ (page).params = route ? matchPath(route.path, location.pathname) : {};
     if (user) this.drawShell(user.name);
     else {
       this.main = h("main", { class: "ct-app__main ct-app__main--bare" });
       render(this, this.main);
     }
+    this.main?.classList.toggle("ct-app__main--wide", Boolean(route?.wide));
     render(/** @type {HTMLElement} */ (this.main), page);
     // Move focus to the new page's heading so keyboard and screen-reader users land on it.
     if (!this.contains(document.activeElement)) {
