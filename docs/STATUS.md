@@ -21,6 +21,7 @@ Project software, detection by the agent, launching in project or task context (
 Schema management, project entity types, more field types (ADR-0019): merged (#28). Filters: relative dates, link type, multi-word search (ADR-0006 amendment): merged (#29). Linked columns: fields up the links, summaries and pivots down, with realtime stale notices (ADR-0020): merged (#30). Saved views, global search with per-type exclusion, activity feed (ADR-0021): merged (#31).
 Project members, `{ "myProjects": true }` in rules, "my projects", copying a project's settings and team (ADR-0022): merged (#33).
 Notifications (ADR-0023): merged (#34).
+Storage adapters, S3-compatible (Cloudflare R2 and others) and Google Drive (ADR-0024): PR in review (#36).
 The technical part planned for this phase is finished. Frontend (M4/M5) starts in a fresh session, per the owner: see "Next steps".
 
 ## Done
@@ -59,6 +60,7 @@ The technical part planned for this phase is finished. Frontend (M4/M5) starts i
 - Saved views, global search with per-type exclusion, activity feed (ADR-0021).
 - Project members (ADR-0022): membership separate from roles, `{ "myProjects": true }` in role rules and filters, `GET /api/me/projects`, members API with project roles, copying a project's pipeline override, entity type switches and team to a new project. CLI: `cuetrack projects`.
 - Notifications (ADR-0023): admin rules (`link_added`, `mention`, `watch_field`) as data, defaults in `templates/notification-rules.json` (load with `cuetrack notifications import-rules`); personal follows and mutes; a journal-following notifier, exactly once across server processes, permission-checked when written and when read; unread count pushed over the realtime socket. CLI: `cuetrack notifications`, `cuetrack follow`.
+- Storage adapters (ADR-0024): uploads staged on the server disk, processed there, then moved to `STORAGE` (`disk`, `s3`, `gdrive`). S3-compatible adapter with hand-written SigV4 (no SDK), streamed multipart for large files, media served by redirect to presigned URLs; Google Drive adapter with a narrow `drive.file` OAuth token. Setup guide: `docs/storage.md`. CLI: `cuetrack storage status|check|move|gdrive-auth`. CI runs the S3 adapter against a real S3-compatible server (SeaweedFS).
 - Starter production schema: `templates/production-schema.json` (projects, people, pipeline steps, episodes, sequences, assets, shots, tasks, versions, notes, with ShotGrid-like status lists). Load it with `cuetrack schema import templates/production-schema.json`; a test keeps it importable. The frontend can use it as realistic demo data.
 
 ## Next steps
@@ -74,6 +76,7 @@ Frontend, in a fresh session:
    - grid features: the filter builder with nested groups and relative dates, the search box (search node), linked columns and summaries (ADR-0020), saved views personal and shared (ADR-0021);
    - global search box, and the activity feed on project and record pages (ADR-0021);
    - project start page from `GET /api/me/projects`, project members screen, "new project from…" (ADR-0022);
+   - storage screen: default storage, files and bytes per storage, "check", "move files" (ADR-0024);
    - notification bell with the unread count from the socket, inbox, follow button on records, mute settings, admin rule editor (ADR-0023).
 2. i18n layer (English first, strings in translation files) and the web client shell in `apps/web`: vanilla JS ES modules, Web Components, JSDoc with `checkJs`, served by the server; responsive from the first screen (phone-sized screens are first-class).
 3. Sign-in page on the existing cookie session API (`docs/API.md`).
@@ -85,8 +88,8 @@ Frontend, in a fresh session:
 Technical items left for later:
 
 - Notifications: email delivery, digests, rules over link paths ("notes on my tasks"), groups as recipients (ADR-0023 consequences).
-- Run `deploy/install.sh --domain ...` on a real rented server once a provider is chosen.
-- Google Drive storage adapter (needs OAuth and an admin settings screen, so it goes with M4).
+- Run `deploy/install.sh --domain ...` (free option for tests: Oracle Cloud Always Free VM, files in Cloudflare R2 via `STORAGE=s3`, see `docs/storage.md`) on a real rented server once a provider is chosen.
+- Storage settings in the admin panel (today: `.env`, ADR-0024); an optional copy-out backup of cloud storage.
 - EXR and other linear images are converted without color management (no linear-to-sRGB); add an OCIO-aware step when color-accurate review is needed.
 - Optional GIF preview for places that cannot use the scrub sprite (chat, email).
 - Paths: warn in the admin panel when a field used in templates changes on a record that already has folders or publishes, and later a "move" tool that renames folders with the record (ADR-0016 consequences). Optionally create folders automatically when shots or assets are created.

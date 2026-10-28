@@ -14,6 +14,7 @@ interface Context {
   accessOf(req: FastifyRequest): Promise<Access>;
   schema(): Promise<LoadedSchema>;
   pool: import("pg").Pool;
+  requireAdmin(req: FastifyRequest): number;
 }
 
 const UUID = { type: "string", pattern: "^[0-9a-f-]{36}$" } as const;
@@ -104,6 +105,40 @@ export function registerFileRoutes(api: FastifyInstance, ctx: Context): void {
     },
   );
 
+  // Storages (ADR-0024), administrators only.
+  api.get("/admin/storage", async (req) => {
+    ctx.requireAdmin(req);
+    return files().storageSummary();
+  });
+
+  api.post(
+    "/admin/storage/check",
+    { schema: { body: { type: "object", required: ["storage"], additionalProperties: false, properties: { storage: KEY } } } },
+    async (req) => {
+      ctx.requireAdmin(req);
+      return files().checkStorage((req.body as { storage: string }).storage);
+    },
+  );
+
+  api.post(
+    "/admin/storage/move",
+    {
+      schema: {
+        body: {
+          type: "object",
+          required: ["to"],
+          additionalProperties: false,
+          properties: { to: KEY, from: KEY, limit: { type: "integer", minimum: 1, maximum: 100000 } },
+        },
+      },
+    },
+    async (req) => {
+      ctx.requireAdmin(req);
+      const b = req.body as { to: string; from?: string; limit?: number };
+      return files().moveFiles(b.to, { ...(b.from ? { from: b.from } : {}), ...(b.limit ? { limit: b.limit } : {}) });
+    },
+  );
+
   // Media by signed URL: no session needed, so <video>, <img>, and the agent can fetch it directly.
   api.get(
     "/media/:id/:kind",
@@ -119,6 +154,12 @@ export function registerFileRoutes(api: FastifyInstance, ctx: Context): void {
       if (!files().verify(id, kind, exp, sig)) return reply.code(403).send({ error: { code: "forbidden", message: "link expired or invalid" } });
       const where = await files().locate(id, kind);
       if (!where) return reply.code(404).send({ error: { code: "not_found", message: "no such file or rendition" } });
+      // Object storages serve the bytes themselves through a link that expires with this one (ADR-0024).
+      const storage = files().storage(where.storage);
+      if (storage.signedUrl) {
+        reply.header("cache-control", "no-store");
+        return reply.redirect(storage.signedUrl(where.key, exp - Math.floor(Date.now() / 1000), { mime: where.mime, filename: where.name }), 302);
+      }
       return sendRange(req, reply, files(), where);
     },
   );
@@ -152,8 +193,8 @@ async function sendRange(
     }
     reply.header("content-range", `bytes ${start}-${end}/${where.size}`);
     reply.header("content-length", String(end - start + 1));
-    return reply.code(206).send(storage.read(where.key, { start, end }));
+    return reply.code(206).send(await storage.read(where.key, { start, end }));
   }
   reply.header("content-length", String(where.size));
-  return reply.send(storage.read(where.key));
+  return reply.send(await storage.read(where.key));
 }

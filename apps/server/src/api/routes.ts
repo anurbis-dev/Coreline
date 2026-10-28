@@ -91,7 +91,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
       api.setErrorHandler((err, _req, reply) => sendError(reply, err));
 
       registerAuthRoutes(api, deps, { signedIn, requireAdmin });
-      registerFileRoutes(api, { files: deps.files, signedIn, accessOf, schema: () => schemas.get(), pool: deps.pool });
+      registerFileRoutes(api, { files: deps.files, signedIn, accessOf, schema: () => schemas.get(), pool: deps.pool, requireAdmin });
       registerPipelineRoutes(api, { pool: deps.pool, pipeline: deps.pipeline ?? new PipelineService(deps.pool), accessOf, requireAdmin, schema: () => schemas.get() });
 
       api.get("/schema", { schema: { querystring: { type: "object", properties: { project: { type: "integer", minimum: 1 } } } } }, async (req) =>

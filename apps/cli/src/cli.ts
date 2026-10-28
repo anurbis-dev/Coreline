@@ -3,6 +3,8 @@
 import { parseArgs } from "node:util";
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { WebSocket } from "ws";
 import { PathError } from "@cuetrack/shared";
 import { makeFolders, nextWorkFile, publishFile, TargetExistsError, type ApiCall } from "@cuetrack/shared/node";
@@ -64,6 +66,9 @@ Notifications notifications [--unread] [--limit N] [--before ID] | notifications
              notifications rules | notifications rule-set KEY --json JSON|@FILE | notifications rule-delete KEY
              notifications import-rules FILE|-         (templates/notification-rules.json: { "rules": { KEY: rule } })
              follow TYPE ID [--remove] | follows
+Storage      storage status | storage check NAME | storage move --to NAME [--from NAME] [--limit N]   (admin; ADR-0024)
+             storage gdrive-auth --client-id ID --client-secret SECRET
+                                                       (signs in to Google, creates the files folder, prints GDRIVE_ values)
 Views        views list TYPE [--project ID] | views show ID | views delete ID
              views create TYPE --name N [--project ID] [--shared true|false] --definition JSON|@FILE
              views update ID [--name N] [--shared true|false] [--project ID|none] [--definition JSON] [--version N]
@@ -181,6 +186,8 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
       return pipeline(rest, io);
     case "bulk":
       return bulk(rest, io);
+    case "storage":
+      return storage(args.slice(1), io);
     case "notifications":
       return notifications(args.slice(1), io);
     case "follow": {
@@ -510,6 +517,111 @@ async function paths(rest: string[], io: Io): Promise<unknown> {
     ...(values.template ? { templates: values.template } : {}),
     ...(values.project ? { project: int(values.project, "--project") } : {}),
   });
+}
+
+async function storage(rest: string[], io: Io): Promise<unknown> {
+  const { values, positionals } = parse(rest, {
+    to: { type: "string" },
+    from: { type: "string" },
+    limit: { type: "string" },
+    "client-id": { type: "string" },
+    "client-secret": { type: "string" },
+    "auth-url": { type: "string" },
+    "token-url": { type: "string" },
+    "api-base": { type: "string" },
+    "folder-name": { type: "string" },
+  });
+  const [sub, ...more] = positionals;
+  if (sub === "gdrive-auth") {
+    if (!values["client-id"] || !values["client-secret"]) throw new CliError(EXIT.usage, "storage gdrive-auth needs --client-id and --client-secret");
+    return googleRefreshToken(io, {
+      clientId: values["client-id"],
+      clientSecret: values["client-secret"],
+      authUrl: values["auth-url"] ?? "https://accounts.google.com/o/oauth2/v2/auth",
+      tokenUrl: values["token-url"] ?? "https://oauth2.googleapis.com/token",
+      apiBase: values["api-base"] ?? "https://www.googleapis.com",
+      folderName: values["folder-name"] ?? "Cuetrack files",
+    });
+  }
+  const api = await client(io);
+  switch (sub) {
+    case undefined:
+    case "status":
+      return api.call("GET", "/api/admin/storage");
+    case "check": {
+      const [name] = need(more, 1, "storage check NAME");
+      return api.call("POST", "/api/admin/storage/check", { storage: name });
+    }
+    case "move": {
+      if (!values.to) throw new CliError(EXIT.usage, "storage move needs --to NAME");
+      return api.call("POST", "/api/admin/storage/move", {
+        to: values.to,
+        ...(values.from ? { from: values.from } : {}),
+        ...(values.limit ? { limit: int(values.limit, "--limit") } : {}),
+      });
+    }
+    default:
+      throw new CliError(EXIT.usage, "storage status | check | move | gdrive-auth");
+  }
+}
+
+/**
+ * Google's flow for desktop apps: a one-off local web page receives the sign-in result, which is exchanged for a
+ * refresh token. The browser link goes to stderr, so stdout stays JSON.
+ */
+async function googleRefreshToken(
+  io: Io,
+  o: { clientId: string; clientSecret: string; authUrl: string; tokenUrl: string; apiBase: string; folderName: string },
+): Promise<unknown> {
+  let finish: (v: { code?: string; error?: string }) => void = () => {};
+  const result = new Promise<{ code?: string; error?: string }>((r) => (finish = r));
+  const server = createServer((req, res) => {
+    const u = new URL(req.url ?? "/", "http://127.0.0.1");
+    const code = u.searchParams.get("code");
+    const error = u.searchParams.get("error");
+    if (!code && !error) return void res.writeHead(404).end();
+    res.writeHead(200, { "content-type": "text/plain; charset=utf-8" }).end(code ? "Cuetrack: done, you can close this tab." : `Cuetrack: ${error}`);
+    finish(code ? { code } : { error: error ?? "unknown" });
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const redirect = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  try {
+    const auth = new URL(o.authUrl);
+    auth.search = new URLSearchParams({
+      client_id: o.clientId,
+      redirect_uri: redirect,
+      response_type: "code",
+      // drive.file: only files this app created, not the rest of the Drive.
+      scope: "https://www.googleapis.com/auth/drive.file",
+      access_type: "offline",
+      prompt: "consent",
+    }).toString();
+    io.err(`Open this link in a browser on this computer and allow access:\n${auth}\n`);
+    const got = await Promise.race([result, io.interrupted?.then((): { code?: string; error?: string } => ({ error: "interrupted" })) ?? new Promise<never>(() => {})]);
+    if (!got.code) throw new CliError(EXIT.server, `Google sign-in failed: ${got.error}`);
+    const res = await fetch(o.tokenUrl, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ grant_type: "authorization_code", code: got.code, client_id: o.clientId, client_secret: o.clientSecret, redirect_uri: redirect }),
+    });
+    const body = (await res.json().catch(() => ({}))) as { refresh_token?: string; access_token?: string; error?: string; error_description?: string };
+    if (!res.ok || !body.refresh_token) throw new CliError(EXIT.server, `Google token exchange failed: ${body.error_description ?? body.error ?? `HTTP ${res.status}`}`);
+    // With the drive.file scope the app sees only what it created, so it makes its own folder.
+    const folder = await fetch(new URL("/drive/v3/files?fields=id", o.apiBase), {
+      method: "POST",
+      headers: { authorization: `Bearer ${body.access_token}`, "content-type": "application/json" },
+      body: JSON.stringify({ name: o.folderName, mimeType: "application/vnd.google-apps.folder" }),
+    });
+    const created = (await folder.json().catch(() => ({}))) as { id?: string };
+    if (!folder.ok || !created.id) throw new CliError(EXIT.server, `could not create the Google Drive folder: HTTP ${folder.status}`);
+    return {
+      refreshToken: body.refresh_token,
+      folderId: created.id,
+      next: "Put them in GDRIVE_REFRESH_TOKEN and GDRIVE_FOLDER_ID in .env (never commit .env), with GDRIVE_CLIENT_ID and GDRIVE_CLIENT_SECRET.",
+    };
+  } finally {
+    server.close();
+  }
 }
 
 async function notifications(rest: string[], io: Io): Promise<unknown> {

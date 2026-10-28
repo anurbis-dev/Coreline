@@ -1,16 +1,16 @@
 // Media worker (ADR-0013): takes jobs from the pg-boss queue and runs ffmpeg.
-// Env: DATABASE_URL, FILES_ROOT, WORKER_CONCURRENCY (default 1; video encoding uses several cores per job).
+// Env: DATABASE_URL, FILES_ROOT, WORKER_CONCURRENCY (default 1; video encoding uses several cores per job),
+// STORAGE and the S3_ / GDRIVE_ variables (ADR-0024): processed files move to that storage.
 
 import { createPool } from "../../server/src/db/pool.ts";
 import { migrate } from "../../server/src/db/migrate.ts";
-import { DiskStorage, StorageRegistry } from "../../server/src/files/storage.ts";
-import { MEDIA_QUEUE, PgBossMediaQueue } from "../../server/src/files/queue.ts";
-import { deleteDueOriginals } from "../../server/src/files/files.ts";
+import { storagesFromEnv } from "../../server/src/files/storage-config.ts";
+import { MEDIA_QUEUE, MOVE_QUEUE, PgBossMediaQueue } from "../../server/src/files/queue.ts";
+import { deleteDueOriginals, moveFile } from "../../server/src/files/files.ts";
 import { markFailed, processFile, runTool } from "./media.ts";
 
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl) throw new Error("DATABASE_URL is not set");
-const filesRoot = process.env.FILES_ROOT ?? "/data/files";
 const concurrency = Math.max(1, Number(process.env.WORKER_CONCURRENCY ?? 1));
 
 await runTool("ffmpeg", ["-version"]).catch(() => {
@@ -23,7 +23,7 @@ try {
 } finally {
   c.release();
 }
-const storages = new StorageRegistry([new DiskStorage(filesRoot)]);
+const storages = storagesFromEnv(process.env);
 const queue = new PgBossMediaQueue(databaseUrl);
 await queue.start();
 
@@ -34,6 +34,14 @@ for (let i = 0; i < concurrency; i++) {
     try {
       await processFile(pool, storages, job.data.fileId);
       console.log(`file ${job.data.fileId}: done in ${((Date.now() - started) / 1000).toFixed(1)} s`);
+      // Processed on the staging disk (fast, no download); now off to the default storage. A failed move is
+      // retried by its own job: the file stays readable where it is meanwhile.
+      if (storages.defaultName !== storages.staging.name) {
+        await moveFile(pool, storages, job.data.fileId, storages.defaultName).catch(async (e: unknown) => {
+          console.error(`file ${job.data.fileId}: move to ${storages.defaultName} failed: ${(e as Error).message}`);
+          await queue.enqueueMove(job.data.fileId, storages.defaultName);
+        });
+      }
     } catch (e) {
       const message = (e as Error).message;
       console.error(`file ${job.data.fileId}: ${message}`);
@@ -43,7 +51,11 @@ for (let i = 0; i < concurrency; i++) {
     }
   });
 }
-console.log(`media worker: ${concurrency} at a time, files in ${filesRoot}`);
+await queue.boss.work<{ fileId: number; to: string }>(MOVE_QUEUE, { batchSize: 1, pollingIntervalSeconds: 2 }, async ([job]) => {
+  if (!job) return;
+  if (await moveFile(pool, storages, job.data.fileId, job.data.to)) console.log(`file ${job.data.fileId}: moved to ${job.data.to}`);
+});
+console.log(`media worker: ${concurrency} at a time, new files go to storage "${storages.defaultName}" (${storages.names().join(", ")} configured)`);
 
 // In "delete" mode, originals of processed media are removed after the configured delay (ADR-0015).
 const sweep = async () => {

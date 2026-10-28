@@ -180,3 +180,13 @@ Filters and role rules accept `{ "myProjects": true }` as the value of `in` / `n
 | `PUT /api/follows/:type/:id` | | 204; 404 when the record is not visible |
 | `DELETE /api/follows/:type/:id` | | 204 |
 
+## Storage (ADR-0024), administrators
+
+| Method and path | Body | Returns |
+|---|---|---|
+| `GET /api/admin/storage` | | `{ default, storages: [{ name, files, bytes }] }` |
+| `POST /api/admin/storage/check` | `{ storage }` | `{ storage, ok, ms }`; 502 with the reason when writing, reading or deleting fails |
+| `POST /api/admin/storage/move` | `{ to, from?, limit? }` | `{ queued, moved }`: files moved by the worker (queued) or right away without one |
+
+`GET /api/media/:id/:kind` answers with a 302 redirect to a short-lived presigned URL when the file is in an S3-compatible storage.
+

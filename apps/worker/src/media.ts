@@ -166,7 +166,7 @@ export async function processFile(pool: pg.Pool, storages: StorageRegistry, file
       input = join(dir, "original");
       const { createWriteStream } = await import("node:fs");
       const { pipeline } = await import("node:stream/promises");
-      await pipeline(storage.read(f.key), createWriteStream(input));
+      await pipeline(await storage.read(f.key), createWriteStream(input));
     }
     const p = await probe(input);
     await pool.query("UPDATE files SET kind = $2, width = $3, height = $4, duration = $5, fps = $6, updated_at = now() WHERE id = $1", [
@@ -189,8 +189,8 @@ export async function processFile(pool: pg.Pool, storages: StorageRegistry, file
     const renditions = p.kind === "video" ? await makeVideoRenditions(input, dir, p) : p.kind === "image" ? await makeImageRenditions(input, dir, p) : [];
     for (const r of renditions) {
       const key = `media/${fileId}/${r.kind}${r.file.slice(r.file.lastIndexOf("."))}`;
-      await storage.put(key, createReadStream(r.file));
       const size = (await stat(r.file)).size;
+      await storage.put(key, createReadStream(r.file), size);
       await pool.query(
         `INSERT INTO renditions (file_id, kind, key, mime, size, width, height, extra) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
          ON CONFLICT (file_id, kind) DO UPDATE SET key = EXCLUDED.key, mime = EXCLUDED.mime, size = EXCLUDED.size,
