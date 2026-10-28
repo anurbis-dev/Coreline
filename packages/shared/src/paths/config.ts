@@ -29,6 +29,11 @@ export interface PipelineOverride {
   keys?: Record<string, KeyDef | null>;
   templates?: Record<string, PipelineConfig["templates"][string] | null>;
   publish?: PublishDef | null;
+  /**
+   * Studio configuration version this project builds on. Unset: always the latest. Pinning keeps a project in
+   * production on the paths it started with while the studio configuration moves on.
+   */
+  base?: number | null;
 }
 
 /**

@@ -54,14 +54,23 @@ export class PipelineService {
     return r.rows[0] ? { version: Number(r.rows[0].id), doc: r.rows[0].doc } : { version: null, doc: EMPTY_CONFIG };
   }
 
+  /** A given studio version, or the latest when `version` is null or undefined. */
+  async studioAt(version: number | null | undefined, db: pg.Pool | pg.ClientBase = this.pool): Promise<StoredDoc<PipelineConfig>> {
+    if (version === null || version === undefined) return this.studio(db);
+    const r = await db.query("SELECT id, doc FROM pipeline_configs WHERE project_id IS NULL AND id = $1", [version]);
+    if (!r.rows[0]) throw new PipelineError(400, `studio configuration version ${version} does not exist`);
+    return { version: Number(r.rows[0].id), doc: r.rows[0].doc };
+  }
+
   async override(projectId: number, db: pg.Pool | pg.ClientBase = this.pool): Promise<StoredDoc<PipelineOverride>> {
     const r = await db.query("SELECT id, doc FROM pipeline_configs WHERE project_id = $1 ORDER BY id DESC LIMIT 1", [projectId]);
     return r.rows[0] ? { version: Number(r.rows[0].id), doc: r.rows[0].doc } : { version: null, doc: {} };
   }
 
   /** The compiled configuration a project uses, cached by the versions it is built from. */
-  async effective(projectId: number): Promise<{ pipeline: Pipeline; studioVersion: number | null; overrideVersion: number | null }> {
-    const [s, o] = await Promise.all([this.studio(), this.override(projectId)]);
+  async effective(projectId: number): Promise<{ pipeline: Pipeline; studioVersion: number | null; overrideVersion: number | null; pinned: boolean }> {
+    const o = await this.override(projectId);
+    const s = await this.studioAt(o.doc.base);
     const cacheKey = `${s.version}:${o.version}`;
     let pipeline = this.compiled.get(cacheKey);
     if (!pipeline) {
@@ -73,7 +82,7 @@ export class PipelineService {
       if (this.compiled.size > 200) this.compiled.clear();
       this.compiled.set(cacheKey, pipeline);
     }
-    return { pipeline, studioVersion: s.version, overrideVersion: o.version };
+    return { pipeline, studioVersion: s.version, overrideVersion: o.version, pinned: typeof o.doc.base === "number" };
   }
 
   /** History of a scope, newest first (without documents). */
@@ -87,7 +96,7 @@ export class PipelineService {
 
   /**
    * Saves the studio configuration. It must be valid against the schema, and so must every project's
-   * configuration built on top of it.
+   * configuration built on top of it (projects pinned to an earlier version are not affected).
    */
   async saveStudio(actorId: number | null, config: PipelineConfig, schema: LoadedSchema, expectedVersion?: number | null): Promise<StoredDoc<PipelineConfig>> {
     const problems = validateConfig(config, schema.schema);
@@ -99,6 +108,7 @@ export class PipelineService {
         throw new PipelineError(409, `the studio configuration changed (now version ${current.version})`, { version: current.version });
       const overrides = await c.query("SELECT DISTINCT ON (project_id) project_id, doc FROM pipeline_configs WHERE project_id IS NOT NULL ORDER BY project_id, id DESC");
       for (const o of overrides.rows) {
+        if (typeof o.doc.base === "number") continue;
         const p = validateConfig(mergeConfig(config, o.doc), schema.schema);
         if (p.length) throw new PipelineError(400, `project ${o.project_id} would get an invalid configuration`, { project: Number(o.project_id), problems: p });
       }
@@ -114,14 +124,14 @@ export class PipelineService {
     expectedVersion?: number | null,
   ): Promise<StoredDoc<PipelineOverride>> {
     for (const section of Object.keys(override)) {
-      if (!["roots", "keys", "templates", "publish"].includes(section)) throw new PipelineError(400, `unknown section "${section}"; use roots, keys, templates, publish`);
+      if (!["roots", "keys", "templates", "publish", "base"].includes(section)) throw new PipelineError(400, `unknown section "${section}"; use roots, keys, templates, publish, base`);
     }
     return inTransaction(this.pool, async (c) => {
       await c.query("SELECT pg_advisory_xact_lock($1, 0)", [SCOPE_LOCK]);
       const current = await this.override(projectId, c);
       if (expectedVersion !== undefined && expectedVersion !== current.version)
         throw new PipelineError(409, `the configuration of project ${projectId} changed (now version ${current.version})`, { version: current.version });
-      const problems = validateConfig(mergeConfig((await this.studio(c)).doc, override), schema.schema);
+      const problems = validateConfig(mergeConfig((await this.studioAt(override.base, c)).doc, override), schema.schema);
       if (problems.length) throw new PipelineError(400, "invalid pipeline configuration", { problems });
       return this.insert(c, actorId, projectId, override, current.version);
     });

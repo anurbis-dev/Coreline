@@ -143,4 +143,24 @@ describe("pipeline configuration and paths", { skip: skipWithoutDb }, () => {
     assert.equal(refused.body.error.details.project, ids.project);
     assert.match(refused.body.error.details.problems.join(), /unknown template "shot_root"/);
   });
+  test("a pinned project keeps its paths while the studio configuration moves on", async () => {
+    const studioNow = (await call("ann", "GET", "/api/pipeline")).body.version;
+    const before = await call("ann", "POST", "/api/paths/resolve", { type: "task", id: ids.task, templates: ["shot_root"] });
+    const pin = await call("admin", "PUT", `/api/pipeline/projects/${ids.project}`, { override: { base: studioNow } });
+    assert.equal(pin.status, 200, JSON.stringify(pin.body));
+    assert.equal((await call("admin", "PUT", `/api/pipeline/projects/${ids.project}`, { override: { base: 99_999 } })).status, 400);
+    // The studio renames the shots folder; the pinned project is not checked against it and keeps its paths.
+    const moved = structuredClone(studio);
+    moved.config.templates.shot_root.path = "@project_root/sequences/{sequence.code}/{shot.code}";
+    for (const k of ["shot_step", "shot_work", "shot_publish", "shot_render", "shot_review"]) delete moved.config.templates[k];
+    assert.equal((await call("admin", "PUT", "/api/pipeline", moved)).status, 200);
+    const after = await call("ann", "POST", "/api/paths/resolve", { type: "task", id: ids.task, templates: ["shot_root"] });
+    assert.equal(after.body.templates[0].path, before.body.templates[0].path);
+    const eff = await call("ann", "GET", `/api/pipeline/projects/${ids.project}/effective`);
+    assert.deepEqual({ pinned: eff.body.pinned, studio: eff.body.versions.studio }, { pinned: true, studio: studioNow });
+    // Unpinning moves the project to the latest studio version.
+    assert.equal((await call("admin", "PUT", `/api/pipeline/projects/${ids.project}`, { override: {} })).status, 200);
+    const latest = await call("ann", "POST", "/api/paths/resolve", { type: "task", id: ids.task, templates: ["shot_root"] });
+    assert.equal(latest.body.templates[0].path, "moon/sequences/sq010/sh0100");
+  });
 });

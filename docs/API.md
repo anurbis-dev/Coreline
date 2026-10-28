@@ -94,9 +94,9 @@ Renditions made by the media worker: video — `web` (H.264 MP4 with fast start,
 | `GET /api/pipeline` | | `{ format, version, config }`: the studio configuration (roots, keys, templates); `version` is null until one is saved |
 | `PUT /api/pipeline` | `{ config, expectedVersion? }` (admin) | the saved document; 400 with `details.problems` when invalid against the schema or when it would break a project's override; 409 when `expectedVersion` is stale |
 | `GET /api/pipeline/history` | (admin) | `{ versions: [{ version, createdBy, createdAt }] }` |
-| `GET /api/pipeline/projects/:id` | | `{ project, version, override }`: the project's changes (entries replace the studio's, `null` removes one) |
+| `GET /api/pipeline/projects/:id` | | `{ project, version, override }`: the project's changes (entries replace the studio's, `null` removes one; `base` pins the project to a studio version) |
 | `PUT /api/pipeline/projects/:id` | `{ override, expectedVersion? }` (admin) | the saved override |
-| `GET /api/pipeline/projects/:id/effective` | | `{ project, versions, config }`: what the project uses |
+| `GET /api/pipeline/projects/:id/effective` | | `{ project, versions, pinned, config }`: what the project uses |
 | `POST /api/paths/resolve` | `{ type, id, values?, templates?, project?, includeConfig? }` | `{ project, versions, context, values, templates: [{ key, kind, root, publishType, path, absolute: { windows, mac, linux }, missing, error }] }` |
 | `POST /api/publishes/plan` | `{ type, id, template, values?, project? }` | `{ project, template, publishType, entityType, version, root, path, absolute, values, config }`: the next version of a publish template (or the given `values.version`); nothing is written |
 | `POST /api/publishes` | `{ type, id, template, values: { ..., version }, size?, sha256?, frameRange?, description? }` | 201 `{ plan, record }` once the files are in place; 409 with `details.next` when that version exists |
