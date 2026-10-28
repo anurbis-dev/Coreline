@@ -5,6 +5,7 @@ import type pg from "pg";
 import type { FieldType } from "@cuetrack/shared";
 import { canonical } from "../data/records.ts";
 import { MetaError, PROJECT_TYPE, type MetaService } from "./meta.ts";
+import type { ThumbnailSource } from "./thumbnail.ts";
 
 export const SCHEMA_FORMAT = "cuetrack-schema";
 export const SCHEMA_FORMAT_VERSION = 1;
@@ -29,6 +30,8 @@ export interface ExportedEntityType {
   core?: boolean;
   projectDefault?: boolean;
   searchable?: boolean;
+  /** Thumbnail sources (ADR-0028); absent: the type's default. */
+  thumbnail?: ThumbnailSource[];
 }
 
 export interface ExportedStatusList {
@@ -49,7 +52,7 @@ export async function exportSchema(pool: pg.Pool): Promise<SchemaDocument> {
   const [lists, statuses, types, fields] = await Promise.all([
     pool.query("SELECT key, label FROM status_lists ORDER BY key"),
     pool.query("SELECT list_key, key, label, color, hidden FROM statuses ORDER BY list_key, position"),
-    pool.query("SELECT key, label, label_plural, project_scoped, description, core, project_default, searchable FROM entity_types WHERE deleted_at IS NULL ORDER BY created_at, key"),
+    pool.query("SELECT key, label, label_plural, project_scoped, description, core, project_default, searchable, thumbnail FROM entity_types WHERE deleted_at IS NULL ORDER BY created_at, key"),
     pool.query("SELECT * FROM fields WHERE deleted_at IS NULL ORDER BY entity_type, position, key"),
   ]);
   return {
@@ -70,6 +73,7 @@ export async function exportSchema(pool: pg.Pool): Promise<SchemaDocument> {
       ...(t.core ? { core: true } : {}),
       ...(t.project_default ? {} : { projectDefault: false }),
       ...(t.searchable ? {} : { searchable: false }),
+      ...(t.thumbnail ? { thumbnail: t.thumbnail } : {}),
       fields: fields.rows
         .filter((f) => f.entity_type === t.key)
         .map((f) => ({ key: f.key, label: f.label, type: f.type, required: f.required, filterable: f.filterable, settings: f.settings, ...(f.description ? { description: f.description } : {}) })),
@@ -128,6 +132,8 @@ export async function importSchema(pool: pg.Pool, meta: MetaService, actorId: nu
         ...(type.core !== undefined ? { core: type.core } : {}),
         ...(type.projectDefault !== undefined ? { projectDefault: type.projectDefault } : {}),
         ...(type.searchable !== undefined ? { searchable: type.searchable } : {}),
+        // The document lists every field, the thumbnail field included when it has one.
+        thumbnailField: false,
       });
     }
   }
@@ -135,6 +141,10 @@ export async function importSchema(pool: pg.Pool, meta: MetaService, actorId: nu
     for (const field of type.fields) {
       if (plan.fields.includes(`${type.key}.${field.key}`)) await meta.createField(actorId, type.key, field);
     }
+  }
+  // Thumbnail sources name fields and links, so they are set once every field exists.
+  for (const type of d.entityTypes) {
+    if (plan.entityTypes.includes(type.key) && type.thumbnail) await meta.updateEntityType(actorId, type.key, { thumbnail: type.thumbnail });
   }
   return plan;
 }

@@ -1,11 +1,13 @@
 // Columns from other records (ADR-0020): values up the links ("Shot > Sequence > Episode > Code") and summaries of
 // records that link down to a record (task count, status breakdown, latest version, a pivot such as "Anim status").
 // Computed for a page of records with the reader's permissions on every record they touch.
+// Thumbnails (ADR-0028) are a column too: the first of the type's sources that gives a picture.
 
 import type pg from "pg";
-import { CHOICE_TYPES, NUMBER_TYPES, TEXT_TYPES, isEntityRef, validateFilter, type FieldDef, type FieldType, type ResolvedCondition } from "@cuetrack/shared";
+import { CHOICE_TYPES, FILE_TYPES, NUMBER_TYPES, TEXT_TYPES, isEntityRef, validateFilter, type FieldDef, type FieldType, type ResolvedCondition } from "@cuetrack/shared";
 import type { Access } from "../auth/permissions.ts";
 import type { LoadedSchema } from "../meta/meta.ts";
+import { thumbnailSources } from "../meta/thumbnail.ts";
 import { fieldValueExpr, linkExpressions } from "../filter/compile.ts";
 import { prepare, queryRecords, QueryError, type SortKey } from "./query.ts";
 import type { StoredRecord } from "./records.ts";
@@ -17,7 +19,22 @@ const LIST_LIMIT = 100;
 export const SUMMARY_OPS = ["count", "count_distinct", "sum", "avg", "min", "max", "breakdown", "list", "latest"] as const;
 export type SummaryOp = (typeof SUMMARY_OPS)[number];
 
+/** Small pictures for files, with signed URLs; files without one are left out. */
+export interface PictureSource {
+  pictures(fileIds: number[]): Promise<Map<number, Picture>>;
+}
+
+export interface Picture {
+  url: string;
+  width: number | null;
+  height: number | null;
+}
+
+export const THUMBNAIL_KEY = "@thumbnail";
+
 export type ColumnSpec =
+  /** The record's thumbnail from its type's sources (ADR-0028). */
+  | { key?: string; thumbnail: true }
   /** A field reached through single links, written like a filter path: "entity:shot.sequence.code". */
   | { key?: string; path: string }
   | {
@@ -44,6 +61,7 @@ const LIST_TYPES_OK: ReadonlySet<FieldType> = new Set([...TEXT_TYPES, ...NUMBER_
 /** The key a column's values are returned under. */
 export function columnKey(spec: ColumnSpec): string {
   if (spec.key) return spec.key;
+  if ("thumbnail" in spec) return THUMBNAIL_KEY;
   if ("path" in spec) return spec.path;
   const s = spec.summary;
   return `${s.type}.${s.via}:${s.op}${s.field ? `:${s.field}` : ""}`;
@@ -57,7 +75,15 @@ interface PreparedColumn {
 }
 
 /** Validates column specs against what the reader may see and prepares their computation. */
-export function prepareColumns(pool: pg.Pool, schema: LoadedSchema, access: Access, type: string, specs: ColumnSpec[], timeZone?: string): PreparedColumn[] {
+export function prepareColumns(
+  pool: pg.Pool,
+  schema: LoadedSchema,
+  access: Access,
+  type: string,
+  specs: ColumnSpec[],
+  timeZone?: string,
+  pictures?: PictureSource,
+): PreparedColumn[] {
   if (!Array.isArray(specs)) throw new QueryError("columns must be a list");
   if (specs.length > MAX_COLUMNS) throw new QueryError(`at most ${MAX_COLUMNS} columns`);
   const keys = new Set<string>();
@@ -65,9 +91,10 @@ export function prepareColumns(pool: pg.Pool, schema: LoadedSchema, access: Acce
     const key = columnKey(spec);
     if (keys.has(key)) throw new QueryError(`column ${i}: key "${key}" is used twice`);
     keys.add(key);
+    if (spec && typeof spec === "object" && "thumbnail" in spec && spec.thumbnail === true) return thumbnailColumn(pool, schema, access, type, key, timeZone, pictures);
     if (spec && typeof spec === "object" && "path" in spec && typeof spec.path === "string") return pathColumn(pool, access, type, key, spec.path, i);
     if (spec && typeof spec === "object" && "summary" in spec && spec.summary) return summaryColumn(pool, schema, access, type, key, spec.summary, i, timeZone);
-    throw new QueryError(`column ${i}: expected { path } or { summary }`);
+    throw new QueryError(`column ${i}: expected { path }, { summary }, or { thumbnail: true }`);
   });
 }
 
@@ -217,10 +244,86 @@ function summaryColumn(
   };
 }
 
+/**
+ * The first picture each record gets from its type's sources: its own field, a field up the links, or the latest
+ * linking record's field. A source the reader may not see is skipped for that reader.
+ */
+function thumbnailColumn(
+  pool: pg.Pool,
+  schema: LoadedSchema,
+  access: Access,
+  type: string,
+  key: string,
+  timeZone: string | undefined,
+  pictures: PictureSource | undefined,
+): PreparedColumn {
+  const full = schema.types.get(type);
+  const view = access.schema.types.get(type);
+  if (!full || !view) throw new QueryError(`unknown entity type "${type}"`);
+  /** Reads a file reference per record id from one source. */
+  const parts: Array<{ dependsOn: string[]; files(ids: number[], records: Map<number, StoredRecord>): Promise<Map<number, unknown>> }> = [];
+  for (const [i, source] of thumbnailSources(full).entries()) {
+    try {
+      if ("field" in source) {
+        const f = view.fields.get(source.field);
+        if (!f || !FILE_TYPES.has(f.def.type)) continue;
+        parts.push({ dependsOn: [], files: async (ids, records) => new Map(ids.map((id) => [id, records.get(id)?.fields[source.field]])) });
+      } else if ("path" in source) {
+        const col = pathColumn(pool, access, type, key, source.path, i);
+        parts.push({ dependsOn: col.dependsOn, files: (ids, records) => col.compute(ids, records) });
+      } else {
+        const l = source.latest;
+        // Only records that have a file, so an older version's picture shows when the newest has none.
+        const hasFile = { field: l.field, op: "is_not_null" };
+        const filter = l.filter === undefined ? hasFile : { and: [l.filter, hasFile] };
+        const col = summaryColumn(pool, schema, access, type, key, { type: l.type, via: l.via, op: "latest", field: l.field, filter, ...(l.sort ? { sort: l.sort } : {}) }, i, timeZone);
+        parts.push({
+          dependsOn: col.dependsOn,
+          files: async (ids, records) => new Map([...(await col.compute(ids, records))].map(([id, v]) => [id, (v as { value?: unknown } | null)?.value])),
+        });
+      }
+    } catch (err) {
+      // The schema changed since the sources were set, or the reader may not see this source.
+      if (err instanceof QueryError) continue;
+      throw err;
+    }
+  }
+  return {
+    key,
+    dependsOn: [...new Set(parts.flatMap((p) => p.dependsOn))],
+    async compute(ids, records) {
+      const out = new Map<number, unknown>(ids.map((id) => [id, null]));
+      if (!pictures) return out;
+      let left = ids;
+      for (const part of parts) {
+        if (!left.length) break;
+        const values = await part.files(left, records);
+        const fileOf = new Map<number, number>();
+        for (const id of left) {
+          const file = (values.get(id) as { id?: unknown } | null | undefined)?.id;
+          if (typeof file === "number") fileOf.set(id, file);
+        }
+        const found = fileOf.size ? await pictures.pictures([...new Set(fileOf.values())]) : new Map<number, Picture>();
+        const next: number[] = [];
+        for (const id of left) {
+          const file = fileOf.get(id);
+          const pic = file === undefined ? undefined : found.get(file);
+          if (pic) out.set(id, { file, ...pic });
+          else next.push(id);
+        }
+        left = next;
+      }
+      return out;
+    },
+  };
+}
+
 /** Values read straight from SQL, in the same form records carry them. */
 function normalize(def: FieldDef, v: unknown): unknown {
   if (v === null || v === undefined) return null;
   if (NUMBER_TYPES.has(def.type)) return Number(v);
+  // File references are JSON objects read as text from JSONB.
+  if (FILE_TYPES.has(def.type) && typeof v === "string") return JSON.parse(v);
   if (def.type === "datetime") return new Date(v as string).toISOString();
   if (def.type === "date") return typeof v === "string" ? v.slice(0, 10) : new Date(v as string).toISOString().slice(0, 10);
   return v;
@@ -235,8 +338,9 @@ export async function computeColumns(
   rows: StoredRecord[] | number[],
   specs: ColumnSpec[],
   timeZone?: string,
+  pictures?: PictureSource,
 ): Promise<Map<number, Record<string, unknown>>> {
-  const prepared = prepareColumns(pool, schema, access, type, specs, timeZone);
+  const prepared = prepareColumns(pool, schema, access, type, specs, timeZone, pictures);
   let records: StoredRecord[];
   if (rows.length && typeof rows[0] === "number") {
     const ids = rows as number[];

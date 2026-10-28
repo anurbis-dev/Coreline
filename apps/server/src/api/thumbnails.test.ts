@@ -1,0 +1,151 @@
+import { after, before, describe, test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { FastifyInstance } from "fastify";
+import { buildApp } from "../app.ts";
+import { MetaService } from "../meta/meta.ts";
+import { AuthService } from "../auth/auth.ts";
+import { PermissionService } from "../auth/permissions.ts";
+import { DiskStorage, StorageRegistry } from "../files/storage.ts";
+import { FileService } from "../files/files.ts";
+import { columnDependencies } from "../data/columns.ts";
+import { exportSchema } from "../meta/transfer.ts";
+import { createTestDb, skipWithoutDb, type TestDb } from "../db/testing.ts";
+
+describe("thumbnails (ADR-0028)", { skip: skipWithoutDb }, () => {
+  let db: TestDb;
+  let app: FastifyInstance;
+  let meta: MetaService;
+  let perms: PermissionService;
+  const tokens: Record<string, string> = {};
+  const ids: Record<string, number> = {};
+
+  const call = async (who: string, method: "GET" | "POST" | "PATCH", url: string, payload?: unknown) => {
+    const res = await app.inject({ method, url, headers: { authorization: `Bearer ${tokens[who]}` }, ...(payload !== undefined ? { payload: payload as object } : {}) });
+    return { status: res.statusCode, body: res.json() as Record<string, any> };
+  };
+  const file = async (name: string, mime: string, size: number, renditions: Array<[string, string]> = []) => {
+    const r = await db.pool.query("INSERT INTO files (storage, key, name, size, mime, sha256, status) VALUES ('disk', $1, $1, $2, $3, '', 'ready') RETURNING id", [name, size, mime]);
+    const id = Number(r.rows[0].id);
+    for (const [kind, m] of renditions) await db.pool.query("INSERT INTO renditions (file_id, kind, key, mime, size, width, height) VALUES ($1, $2, $3, $4, 1, 200, 100)", [id, kind, `${name}/${kind}`, m]);
+    return { id, name, size, mime };
+  };
+  const create = async (type: string, fields: Record<string, unknown>) => {
+    const r = await call("admin", "POST", "/api/batch", { ops: [{ op: "create", type, fields: { project: { type: "project", id: ids.project }, ...fields } }] });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    return r.body.records[0].id as number;
+  };
+  const thumbs = async (who: string, type: string) => {
+    const r = await call(who, "POST", "/api/query", { type, sort: [{ field: "id" }], columns: [{ thumbnail: true }] });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    return Object.fromEntries(r.body.records.map((rec: { id: number; columns: Record<string, any> }) => [rec.id, rec.columns["@thumbnail"]]));
+  };
+
+  before(async () => {
+    db = await createTestDb();
+    meta = new MetaService(db.pool);
+    await meta.ensureBuiltins();
+    await meta.createEntityType(null, { key: "shot", label: "Shot" });
+    await meta.createField(null, "shot", { key: "code", label: "Code", type: "text" });
+    await meta.createEntityType(null, { key: "task", label: "Task" });
+    await meta.createField(null, "task", { key: "entity", label: "Link", type: "entity", settings: { targets: ["shot"] } });
+    await meta.createEntityType(null, { key: "version", label: "Version", thumbnailField: false });
+    await meta.createField(null, "version", { key: "entity", label: "Link", type: "entity", settings: { targets: ["shot"] } });
+    await meta.createField(null, "version", { key: "media", label: "Media", type: "file" });
+    const auth = new AuthService(db.pool);
+    perms = new PermissionService(db.pool);
+    await auth.createUser({ login: "admin", name: "Admin", password: "admin-password", isAdmin: true });
+    await auth.createUser({ login: "ann", name: "Ann", password: "ann-password-1" });
+    await perms.saveRole("shots", "Shots only", [{ entityType: "project", ops: ["view"] }, { entityType: "shot", ops: ["view"] }, { entityType: "task", ops: ["view"] }]);
+    await perms.assignRole("shots", { userId: 2 });
+    const storage = new DiskStorage(await mkdtemp(join(tmpdir(), "thumbs-")));
+    const files = new FileService(db.pool, new StorageRegistry([storage]), "test-secret-long-enough", null);
+    app = buildApp({ checkDatabase: async () => {}, version: "test", api: { pool: db.pool, meta, auth, perms, secureCookies: false, files } });
+    for (const [who, pw] of [["admin", "admin-password"], ["ann", "ann-password-1"]] as const) tokens[who] = (await auth.login(who, pw))!.token;
+    const p = await call("admin", "POST", "/api/batch", { ops: [{ op: "create", type: "project", fields: { name: "P" } }] });
+    ids.project = p.body.records[0].id;
+  });
+  after(async () => {
+    await app.close();
+    await db.drop();
+  });
+
+  test("new types get a thumbnail image field unless asked not to", async () => {
+    const s = (await call("admin", "GET", "/api/schema")).body;
+    const type = (key: string) => s.entityTypes.find((t: { key: string }) => t.key === key);
+    assert.equal(type("shot").fields.find((f: { key: string }) => f.key === "thumbnail").type, "image");
+    assert.deepEqual(type("shot").thumbnailSources, [{ field: "thumbnail" }]);
+    assert.equal(type("shot").thumbnail, null);
+    assert.equal(type("version").fields.some((f: { key: string }) => f.key === "thumbnail"), false);
+    assert.deepEqual(type("version").thumbnailSources, []);
+  });
+
+  test("sources are checked when they are saved", async () => {
+    const bad = [
+      [{ field: "code" }],
+      [{ field: "nope" }],
+      [{ path: "thumbnail" }],
+      [{ path: "entity.code" }],
+      [{ latest: { type: "version", via: "media", field: "media" } }],
+      [{ latest: { type: "version", via: "entity", field: "entity" } }],
+      [{ latest: { type: "version", via: "entity", field: "media", filter: { field: "nope", op: "is_null" } } }],
+      [{ field: "thumbnail", path: "entity.thumbnail" }],
+    ];
+    for (const thumbnail of bad) assert.equal((await call("admin", "PATCH", "/api/schema/entity-types/shot", { thumbnail })).status, 400, JSON.stringify(thumbnail));
+    const ok = await call("admin", "PATCH", "/api/schema/entity-types/shot", { thumbnail: [{ field: "thumbnail" }, { latest: { type: "version", via: "entity", field: "media" } }] });
+    assert.equal(ok.status, 200, JSON.stringify(ok.body));
+    assert.equal((await call("admin", "PATCH", "/api/schema/entity-types/task", { thumbnail: [{ field: "thumbnail" }, { path: "entity.thumbnail" }] })).status, 200);
+    assert.equal((await call("ann", "PATCH", "/api/schema/entity-types/task", { thumbnail: null })).status, 403);
+  });
+
+  test("the first source with a picture wins, through the reader's permissions", async () => {
+    const png = await file("own.png", "image/png", 5000);
+    const exr = await file("plate.exr", "image/x-exr", 9_000_000, [["thumb", "image/webp"], ["web", "image/webp"]]);
+    const mov = await file("anim.mov", "video/quicktime", 50_000_000, [["web", "video/mp4"], ["poster", "image/jpeg"]]);
+    const raw = await file("raw.exr", "image/x-exr", 9_000_000);
+    ids.own = await create("shot", { code: "own", thumbnail: png });
+    ids.fromVersion = await create("shot", { code: "from version" });
+    ids.poster = await create("shot", { code: "poster" });
+    ids.none = await create("shot", { code: "none" });
+    await create("version", { entity: { type: "shot", id: ids.own }, media: exr });
+    await create("version", { entity: { type: "shot", id: ids.fromVersion }, media: mov });
+    await create("version", { entity: { type: "shot", id: ids.fromVersion }, media: exr });
+    // The newest version has no file: the newest one with a file counts.
+    await create("version", { entity: { type: "shot", id: ids.poster }, media: mov });
+    await create("version", { entity: { type: "shot", id: ids.poster } });
+    // A file browsers cannot show and that has no renditions gives no picture.
+    await create("version", { entity: { type: "shot", id: ids.none }, media: raw });
+    const task = await create("task", { entity: { type: "shot", id: ids.own } });
+
+    const t = await thumbs("admin", "shot");
+    assert.equal(t[ids.own].file, png.id);
+    assert.match(t[ids.own].url, new RegExp(`^/api/media/${png.id}/original\\?exp=\\d+&sig=`));
+    assert.equal(t[ids.fromVersion].file, exr.id);
+    assert.match(t[ids.fromVersion].url, /\/thumb\?/);
+    assert.deepEqual([t[ids.fromVersion].width, t[ids.fromVersion].height], [200, 100]);
+    assert.equal(t[ids.poster].file, mov.id);
+    assert.match(t[ids.poster].url, /\/poster\?/);
+    assert.equal(t[ids.none], null);
+    assert.equal((await thumbs("admin", "task"))[task].file, png.id, "a task shows its shot's picture");
+
+    // Ann may not see versions: only pictures uploaded onto the shots themselves.
+    const a = await thumbs("ann", "shot");
+    assert.equal(a[ids.own].file, png.id);
+    assert.equal(a[ids.fromVersion], null);
+
+    const c = await call("admin", "POST", "/api/columns", { type: "shot", ids: [ids.fromVersion], columns: [{ thumbnail: true, key: "pic" }] });
+    assert.equal(c.body.values[ids.fromVersion].pic.file, exr.id);
+  });
+
+  test("realtime marks thumbnails stale when their sources change, and export keeps the sources", async () => {
+    const schema = await meta.load();
+    const access = await perms.accessFor({ id: 1, isAdmin: true } as Parameters<PermissionService["accessFor"]>[0], schema);
+    assert.deepEqual([...columnDependencies(db.pool, schema, access, "shot", [{ thumbnail: true }])], ["version"]);
+    assert.deepEqual([...columnDependencies(db.pool, schema, access, "task", [{ thumbnail: true }])], ["shot"]);
+    const doc = await exportSchema(db.pool);
+    assert.deepEqual(doc.entityTypes.find((t) => t.key === "task")!.thumbnail, [{ field: "thumbnail" }, { path: "entity.thumbnail" }]);
+    assert.equal(doc.entityTypes.find((t) => t.key === "version")!.thumbnail, undefined);
+  });
+});

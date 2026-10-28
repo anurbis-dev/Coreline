@@ -273,6 +273,16 @@ describe("cuetrack CLI end to end", { skip: skipWithoutDb }, () => {
     await ok("admin", ["schema", "update-type", "episode", "--project-default", "false", "--display", "code", "--searchable", "false"]);
     const ep = (await ok("admin", ["schema", "show", "--project", "1"])).entityTypes.find((t: { key: string }) => t.key === "episode");
     assert.deepEqual([ep.enabled, ep.displayField, ep.searchable], [false, "code", false]);
+    // Thumbnail sources (ADR-0028): new types have a thumbnail field; sources are set and reset.
+    await ok("admin", ["schema", "add-type", "season", "--label", "Season", "--no-thumbnail"]);
+    await ok("admin", ["schema", "update-type", "episode", "--thumbnail", '[{"field":"thumbnail"}]']);
+    let types = (await ok("admin", ["schema", "show"])).entityTypes;
+    assert.deepEqual(types.find((t: { key: string }) => t.key === "episode").thumbnail, [{ field: "thumbnail" }]);
+    assert.equal(types.find((t: { key: string }) => t.key === "season").fields.some((f: { key: string }) => f.key === "thumbnail"), false);
+    assert.equal((await cli("admin", ["schema", "update-type", "episode", "--thumbnail", '[{"field":"code"}]'])).code, EXIT.invalid);
+    await ok("admin", ["schema", "update-type", "episode", "--thumbnail", "default"]);
+    types = (await ok("admin", ["schema", "show"])).entityTypes;
+    assert.equal(types.find((t: { key: string }) => t.key === "episode").thumbnail, null);
     await ok("admin", ["schema", "project-types", "1", "--set", "episode=true"]);
     await ok("admin", ["schema", "update-field", "episode", "code", "--label", "Episode code", "--unique", "true"]);
     await ok("admin", ["create", "episode", "--set", 'project={"type":"project","id":1}', "--set", "code=ep01"]);

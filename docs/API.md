@@ -55,13 +55,13 @@ Filters: see ADR-0006. Sorting: `[{ "field": "due", "dir": "desc" }]`; ascending
 
 ## Schema management (ADR-0019)
 
-`GET /api/schema?project=ID` returns types with `description`, `core`, `projectDefault`, `searchable`, `displayField` (and `enabled` for project-scoped types when a project is given), fields with `label`, `description`, `required`, `unique`, `targets`, `values`, `settings` (choice labels, colors, hidden flags, decimals, currency, fps), and `statusLists` with labels, colors, and hidden flags.
+`GET /api/schema?project=ID` returns types with `description`, `core`, `projectDefault`, `searchable`, `displayField`, `thumbnail` (sources as set, or null) and `thumbnailSources` (the sources in use, ADR-0028) (and `enabled` for project-scoped types when a project is given), fields with `label`, `description`, `required`, `unique`, `targets`, `values`, `settings` (choice labels, colors, hidden flags, decimals, currency, fps), and `statusLists` with labels, colors, and hidden flags.
 
 Administrators only:
 
 | Method and path | Body | Effect |
 |---|---|---|
-| `PATCH /api/schema/entity-types/:type` | `{ label?, labelPlural?, description?, core?, projectDefault?, searchable?, displayField? }` | edits a type |
+| `PATCH /api/schema/entity-types/:type` | `{ label?, labelPlural?, description?, core?, projectDefault?, searchable?, displayField?, thumbnail? }` | edits a type; `thumbnail` is a list of sources or null (ADR-0028) |
 | `POST /api/schema/entity-types/:type/retire` / `restore` | | hides a type (data kept) / brings it back; base types cannot be retired |
 | `PATCH /api/schema/entity-types/:type/fields/:field` | `{ label?, description?, required?, unique?, settings?: { values?, targets?, decimals?, currency?, fps? } }` | edits a field; choices are a full ordered list (add, relabel, recolor, hide; never remove); targets can only be added; `unique` is refused while duplicates exist |
 | `POST /api/schema/entity-types/:type/fields/:field/retire` / `restore` | | hides a field (data kept) / brings it back |
@@ -142,6 +142,8 @@ The desktop agent's localhost API (header `X-Cuetrack-Agent-Token`) does the fil
 The agent also lists and starts software (ADR-0018): `GET /software` (every detected install) and `GET /software?project=ID` (each program the project uses, with installed versions marked allowed or not, and whether one is available); `POST /launch { app, project? | task?, version? }` starts the newest allowed version (or the one asked for) with the project or task context in its environment. The software a project uses is the `software` section of its pipeline configuration.
 
 Columns (ADR-0020): `{ "path": "sequence.episode.code", "key"? }` reads a field up single links; `{ "summary": { "type": "task", "via": "entity", "op": "count" | "count_distinct" | "sum" | "avg" | "min" | "max" | "breakdown" | "list" | "latest", "field"?, "filter"?, "sort"? }, "key"? }` summarizes the records that link to each row (a pivot is `latest` with a filter, for example `step.code is anim`). Every record involved goes through the reader's permissions.
+
+Thumbnails (ADR-0028): `{ "thumbnail": true, "key"? }` (key `@thumbnail`) gives `{ file, url, width, height }` or null per record, from the first of the type's sources that has a picture the reader may see. Sources, set with `PATCH /api/schema/entity-types/:type`: `{ "field": "thumbnail" }` (an image or file field of the record), `{ "path": "entity:shot.thumbnail" }` (up single links), `{ "latest": { "type": "version", "via": "entity", "field": "media", "filter"?, "sort"? } }` (the newest linking record with a file). `url` is a signed media URL of the `thumb` rendition, a video's `poster`, an image's `web` rendition, or a small JPEG, PNG, WebP, or GIF original. New types get an `image` field `thumbnail` unless created with `thumbnailField: false`.
 
 ## Saved views, search, activity (ADR-0021)
 
