@@ -59,6 +59,11 @@ Projects     projects mine | projects members PROJECT_ID
              projects add-member PROJECT_ID USER_ID [--roles r1,r2]   (roles replace the user's roles in the project)
              projects remove-member PROJECT_ID USER_ID
              projects copy-settings PROJECT_ID --from PROJECT_ID [--members]
+Notifications notifications [--unread] [--limit N] [--before ID] | notifications unread
+             notifications read (ID,ID... | --all) | notifications mute KEY,KEY...|none   ("follow" mutes followed records)
+             notifications rules | notifications rule-set KEY --json JSON|@FILE | notifications rule-delete KEY
+             notifications import-rules FILE|-         (templates/notification-rules.json: { "rules": { KEY: rule } })
+             follow TYPE ID [--remove] | follows
 Views        views list TYPE [--project ID] | views show ID | views delete ID
              views create TYPE --name N [--project ID] [--shared true|false] --definition JSON|@FILE
              views update ID [--name N] [--shared true|false] [--project ID|none] [--definition JSON] [--version N]
@@ -176,6 +181,16 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
       return pipeline(rest, io);
     case "bulk":
       return bulk(rest, io);
+    case "notifications":
+      return notifications(args.slice(1), io);
+    case "follow": {
+      const { values, positionals } = parse(args.slice(1), { remove: { type: "boolean" } });
+      const [type, id] = need(positionals, 2, "follow TYPE ID [--remove]");
+      await (await client(io)).call(values.remove ? "DELETE" : "PUT", `/api/follows/${type}/${int(id, "ID")}`);
+      return { [values.remove ? "unfollowed" : "following"]: { type, id: Number(id) } };
+    }
+    case "follows":
+      return (await client(io)).call("GET", "/api/follows");
     case "projects":
       return projects(args.slice(1), io);
     case "views":
@@ -495,6 +510,63 @@ async function paths(rest: string[], io: Io): Promise<unknown> {
     ...(values.template ? { templates: values.template } : {}),
     ...(values.project ? { project: int(values.project, "--project") } : {}),
   });
+}
+
+async function notifications(rest: string[], io: Io): Promise<unknown> {
+  const api = await client(io);
+  const { values, positionals } = parse(rest, {
+    unread: { type: "boolean" },
+    all: { type: "boolean" },
+    limit: { type: "string" },
+    before: { type: "string" },
+    json: { type: "string" },
+  });
+  const [sub, ...more] = positionals;
+  switch (sub) {
+    case undefined: {
+      const q = new URLSearchParams();
+      if (values.unread) q.set("unread", "true");
+      if (values.limit) q.set("limit", String(int(values.limit, "--limit")));
+      if (values.before) q.set("before", String(int(values.before, "--before")));
+      return api.call("GET", `/api/notifications${q.size ? `?${q}` : ""}`);
+    }
+    case "unread":
+      return api.call("GET", "/api/notifications/unread");
+    case "read": {
+      if (values.all) return api.call("POST", "/api/notifications/read", { all: true });
+      const [list] = need(more, 1, "notifications read (ID,ID... | --all)");
+      return api.call("POST", "/api/notifications/read", { ids: list.split(",").map((x) => int(x.trim(), "ID")) });
+    }
+    case "mute": {
+      const [list] = need(more, 1, "notifications mute KEY,KEY...|none");
+      return api.call("PUT", "/api/me/notification-mutes", { muted: list === "none" ? [] : list.split(",").map((x) => x.trim()).filter(Boolean) });
+    }
+    case "rules":
+      return api.call("GET", "/api/notification-rules");
+    case "rule-set": {
+      const [key] = need(more, 1, "notifications rule-set KEY --json JSON|@FILE");
+      if (!values.json) throw new CliError(EXIT.usage, "notifications rule-set needs --json");
+      return api.call("PUT", `/api/notification-rules/${key}`, await json(values.json, io));
+    }
+    case "rule-delete": {
+      const [key] = need(more, 1, "notifications rule-delete KEY");
+      await api.call("DELETE", `/api/notification-rules/${key}`);
+      return { deleted: key };
+    }
+    case "import-rules": {
+      const [file] = need(more, 1, "notifications import-rules FILE");
+      const doc = (await json(file === "-" ? "-" : `@${file}`, io)) as { rules?: Record<string, unknown> };
+      if (!doc.rules || typeof doc.rules !== "object") throw new CliError(EXIT.usage, 'the file needs { "rules": { KEY: rule } }');
+      const saved: string[] = [];
+      for (const [key, rule] of Object.entries(doc.rules)) {
+        await api.call("PUT", `/api/notification-rules/${key}`, rule);
+        saved.push(key);
+      }
+      return { saved };
+    }
+    default:
+      throw new CliError(EXIT.usage, "notifications [--unread] | unread | read | mute | rules | rule-set | rule-delete | import-rules");
+  }
 }
 
 async function projects(rest: string[], io: Io): Promise<unknown> {

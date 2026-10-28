@@ -1,0 +1,9 @@
+{
+  "rules": {
+    "task_assigned": { "label": "Assigned to a task", "kind": "link_added", "entityType": "task", "field": "assignees" },
+    "task_status": { "label": "Status of my task changed", "kind": "watch_field", "entityType": "task", "field": "status", "notify": ["assignees"] },
+    "version_status": { "label": "Status of my version changed", "kind": "watch_field", "entityType": "version", "field": "status", "notify": ["artist"] },
+    "note_to": { "label": "A note addressed to me", "kind": "link_added", "entityType": "note", "field": "to" },
+    "note_mention": { "label": "Mentioned in a note", "kind": "mention", "entityType": "note", "field": "body" }
+  }
+}
