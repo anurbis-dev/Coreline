@@ -304,6 +304,27 @@ describe("cuetrack CLI end to end", { skip: skipWithoutDb }, () => {
     assert.equal((await cli("admin", ["search"])).code, EXIT.usage);
   });
 
+  test("notifications: rules, follows, read state", async () => {
+    const rules = {
+      rules: {
+        task_assigned: { label: "Assigned", kind: "link_added", entityType: "task", field: "assignees" },
+        task_status: { label: "Status", kind: "watch_field", entityType: "task", field: "status", notify: ["assignees"] },
+      },
+    };
+    assert.deepEqual((await ok("admin", ["notifications", "import-rules", "-"], { stdin: JSON.stringify(rules) })).saved, ["task_assigned", "task_status"]);
+    assert.equal((await ok("admin", ["notifications", "rules"])).rules.length, 2);
+    assert.equal((await cli("admin", ["notifications", "rule-set", "bad", "--json", '{"label":"x","kind":"mention","entityType":"task","field":"status"}'])).code, EXIT.invalid);
+    assert.deepEqual((await ok("ann", ["follow", "task", "1"])).following, { type: "task", id: 1 });
+    assert.equal((await ok("ann", ["follows"])).follows.length, 1);
+    assert.deepEqual((await ok("ann", ["notifications", "mute", "follow"])).muted, ["follow"]);
+    assert.deepEqual((await ok("ann", ["notifications", "mute", "none"])).muted, []);
+    assert.equal((await ok("ann", ["notifications", "--unread"])).unread, 0);
+    assert.equal((await ok("ann", ["notifications", "read", "--all"])).unread, 0);
+    assert.equal((await ok("ann", ["notifications", "unread"])).unread, 0);
+    assert.deepEqual((await ok("ann", ["follow", "task", "1", "--remove"])).unfollowed, { type: "task", id: 1 });
+    assert.equal((await ok("admin", ["notifications", "rule-delete", "task_status"])).deleted, "task_status");
+  });
+
   test("projects: members and copied settings", async () => {
     const added = await ok("admin", ["projects", "add-member", "1", "1"]);
     assert.equal(added.members[0].user.login, "admin");

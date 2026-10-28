@@ -85,7 +85,8 @@ Connect to `/api/ws` with the session cookie (same host only) or `Authorization:
 
 | Direction | Message | Meaning |
 |---|---|---|
-| server | `{ t: "hello", seq, schemaVersion }` | connected; `seq` is the server's journal position |
+| server | `{ t: "hello", seq, schemaVersion, unread }` | connected; `seq` is the server's journal position, `unread` the user's unread notifications |
+| server | `{ t: "notifications", unread }` | the user's unread notification count changed (ADR-0023) |
 | client | `{ t: "sub", sub, type, filter?, sort?, since?, timeZone?, columns? }` | subscribe a view; `since` is the last `seq` the client applied (after a reconnect) |
 | server | `{ t: "view", sub, seq, ids }` | the view's ordered ids at `seq` (at most 100,000) |
 | server | `{ t: "delta", seq, changes: [{ sub, op: "upsert", id, record } \| { sub, op: "remove", id }] }` | apply by id; records carry only fields the user may see |
@@ -163,4 +164,19 @@ Columns (ADR-0020): `{ "path": "sequence.episode.code", "key"? }` reads a field 
 | `POST /api/projects/:id/copy-settings` | `{ from, members? }` | `{ pipeline, entityTypes, members }`; admin; copies the pipeline override, entity type switches, and optionally members with roles |
 
 Filters and role rules accept `{ "myProjects": true }` as the value of `in` / `not_in` on a project link field or on the project type's `id`.
+
+## Notifications (ADR-0023)
+
+| Method and path | Body | Returns |
+|---|---|---|
+| `GET /api/notifications?unread=&before=&limit=` | | `{ notifications: [{ id, seq, at, read, reasons, op, type, recordId, display, project, actor, changes }], unread, nextBefore }`, newest first, as the reader may see them |
+| `GET /api/notifications/unread` | | `{ unread }` |
+| `POST /api/notifications/read` | `{ ids? , all? }` | `{ unread }` |
+| `GET /api/notification-rules` | | `{ rules: [{ key, label, kind, entityType, field, notify, values, enabled }], muted }` |
+| `PUT /api/notification-rules/:key` | `{ label, kind: link_added\|mention\|watch_field, entityType, field, notify?, values?, enabled? }` | rule; admin; checked against the schema |
+| `DELETE /api/notification-rules/:key` | | 204; admin |
+| `PUT /api/me/notification-mutes` | `{ muted: [ruleKey or "follow"] }` | `{ muted }` |
+| `GET /api/follows` | | `{ follows: [{ type, id, display }] }` |
+| `PUT /api/follows/:type/:id` | | 204; 404 when the record is not visible |
+| `DELETE /api/follows/:type/:id` | | 204 |
 

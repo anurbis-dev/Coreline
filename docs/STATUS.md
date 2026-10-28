@@ -19,8 +19,8 @@ Bulk edits and undo (ADR-0017, requested by the owner): merged (#24).
 Pinning a project's pipeline to a studio configuration version (ADR-0016): merged (#25).
 Project software, detection by the agent, launching in project or task context (ADR-0018): merged (#26).
 Schema management, project entity types, more field types (ADR-0019): merged (#28). Filters: relative dates, link type, multi-word search (ADR-0006 amendment): merged (#29). Linked columns: fields up the links, summaries and pivots down, with realtime stale notices (ADR-0020): merged (#30). Saved views, global search with per-type exclusion, activity feed (ADR-0021): merged (#31).
-Project members, `{ "myProjects": true }` in rules, "my projects", copying a project's settings and team (ADR-0022): PR in review (#33).
-Notifications (ADR-0023): next, in progress.
+Project members, `{ "myProjects": true }` in rules, "my projects", copying a project's settings and team (ADR-0022): merged (#33).
+Notifications (ADR-0023): PR in review (#34).
 The technical part planned for this phase is finished. Frontend (M4/M5) starts in a fresh session, per the owner: see "Next steps".
 
 ## Done
@@ -58,6 +58,7 @@ The technical part planned for this phase is finished. Frontend (M4/M5) starts i
 - Linked columns (ADR-0020): fields up the links and summaries down (count, sum, breakdown, list, latest; pivots via a filter), permission-aware, refreshed with `/api/columns` after `columns_stale` notices.
 - Saved views, global search with per-type exclusion, activity feed (ADR-0021).
 - Project members (ADR-0022): membership separate from roles, `{ "myProjects": true }` in role rules and filters, `GET /api/me/projects`, members API with project roles, copying a project's pipeline override, entity type switches and team to a new project. CLI: `cuetrack projects`.
+- Notifications (ADR-0023): admin rules (`link_added`, `mention`, `watch_field`) as data, defaults in `templates/notification-rules.json` (load with `cuetrack notifications import-rules`); personal follows and mutes; a journal-following notifier, exactly once across server processes, permission-checked when written and when read; unread count pushed over the realtime socket. CLI: `cuetrack notifications`, `cuetrack follow`.
 - Starter production schema: `templates/production-schema.json` (projects, people, pipeline steps, episodes, sequences, assets, shots, tasks, versions, notes, with ShotGrid-like status lists). Load it with `cuetrack schema import templates/production-schema.json`; a test keeps it importable. The frontend can use it as realistic demo data.
 
 ## Next steps
@@ -72,7 +73,8 @@ Frontend, in a fresh session:
    - schema editor (ADR-0019): types, fields, choices and statuses, field order, retire and restore, unique, per-project type switches, search settings;
    - grid features: the filter builder with nested groups and relative dates, the search box (search node), linked columns and summaries (ADR-0020), saved views personal and shared (ADR-0021);
    - global search box, and the activity feed on project and record pages (ADR-0021);
-   - project start page from `GET /api/me/projects`, project members screen, "new project from…" (ADR-0022).
+   - project start page from `GET /api/me/projects`, project members screen, "new project from…" (ADR-0022);
+   - notification bell with the unread count from the socket, inbox, follow button on records, mute settings, admin rule editor (ADR-0023).
 2. i18n layer (English first, strings in translation files) and the web client shell in `apps/web`: vanilla JS ES modules, Web Components, JSDoc with `checkJs`, served by the server; responsive from the first screen (phone-sized screens are first-class).
 3. Sign-in page on the existing cookie session API (`docs/API.md`).
 4. Task grid on a realtime view (`/api/ws`): columns from the schema, filters in the shared filter language, delta updates by key, IndexedDB cache. Video thumbnails scrub on hover with the `scrub` sprite (`extra` holds the tile layout); play the `web` rendition.
@@ -82,6 +84,7 @@ Frontend, in a fresh session:
 
 Technical items left for later:
 
+- Notifications: email delivery, digests, rules over link paths ("notes on my tasks"), groups as recipients (ADR-0023 consequences).
 - Run `deploy/install.sh --domain ...` on a real rented server once a provider is chosen.
 - Google Drive storage adapter (needs OAuth and an admin settings screen, so it goes with M4).
 - EXR and other linear images are converted without color management (no linear-to-sRGB); add an OCIO-aware step when color-accurate review is needed.

@@ -7,6 +7,7 @@ import { AuthService } from "./auth/auth.ts";
 import { PermissionService } from "./auth/permissions.ts";
 import { RealtimeHub } from "./realtime/hub.ts";
 import { SchemaCache } from "./api/schema-cache.ts";
+import { Notifier } from "./notifications/notifier.ts";
 import { DiskStorage, StorageRegistry } from "./files/storage.ts";
 import { FileService } from "./files/files.ts";
 import { PgBossMediaQueue } from "./files/queue.ts";
@@ -40,7 +41,10 @@ const mediaQueue = new PgBossMediaQueue(databaseUrl);
 await mediaQueue.start();
 const files = new FileService(pool, new StorageRegistry([new DiskStorage(process.env.FILES_ROOT ?? "/data/files")]), sessionSecret, mediaQueue);
 setInterval(() => void files.purgeExpiredUploads().catch(() => {}), 3600_000).unref();
-const hub = new RealtimeHub({ pool, databaseUrl, schemas: new SchemaCache(pool, meta), auth, perms });
+const schemas = new SchemaCache(pool, meta);
+const hub = new RealtimeHub({ pool, databaseUrl, schemas, auth, perms });
+// Notifications (ADR-0023): follows the journal; safe to run in every server process.
+const notifier = new Notifier({ pool, databaseUrl, schemas, perms });
 
 const app = buildApp({
   checkDatabase: async () => {
@@ -52,6 +56,7 @@ const app = buildApp({
 });
 
 const shutdown = async () => {
+  await notifier.stop();
   await hub.stop();
   await app.close();
   await mediaQueue.stop();
@@ -63,4 +68,5 @@ process.on("SIGINT", shutdown);
 
 await app.listen({ host: "0.0.0.0", port });
 await hub.start(app.server);
+await notifier.start();
 console.log(`server listening on port ${port}`);

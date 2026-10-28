@@ -14,6 +14,7 @@ import { columnDependencies, type ColumnSpec } from "../data/columns.ts";
 import { queryIds, QueryError, type SortKey } from "../data/query.ts";
 import { rowToRecord, selectColumns, type StoredRecord } from "../data/records.ts";
 import type { EntityTypeMeta, LoadedSchema } from "../meta/meta.ts";
+import { unreadCount } from "../notifications/notifications.ts";
 
 export const MAX_CATCH_UP_EVENTS = 10_000;
 export const MAX_SUBS_PER_CONNECTION = 50;
@@ -80,11 +81,15 @@ export class RealtimeHub {
     this.permVersion = await this.permissionsVersion();
     this.listener = new pg.Client({ connectionString: this.deps.databaseUrl });
     await this.listener.connect();
-    this.listener.on("notification", () => this.schedulePump());
+    this.listener.on("notification", (n) => {
+      if (n.channel === "notifications") void this.serialize(() => this.pushUnread(n.payload ?? "*")).catch(() => {});
+      else this.schedulePump();
+    });
     this.listener.on("error", () => {
       // Connection lost: a restart of the server process reconnects; keep serving existing sockets meanwhile.
     });
     await this.listener.query("LISTEN events");
+    await this.listener.query("LISTEN notifications");
     this.recheckTimer = setInterval(() => void this.serialize(() => this.recheckSessions()).catch(() => {}), RECHECK_MS);
     this.recheckTimer.unref();
     server.on("upgrade", (req, socket, head) => {
@@ -128,6 +133,7 @@ export class RealtimeHub {
     }
     const schema = await this.deps.schemas.get();
     const access = await this.deps.perms.accessFor(authenticated.user, schema);
+    const unread = await unreadCount(this.deps.pool, authenticated.user.id);
     this.wss.handleUpgrade(req, socket, head, (ws) => {
       const conn: Connection = { ws, token, user: authenticated.user, access, subs: new Map() };
       this.conns.add(conn);
@@ -135,7 +141,7 @@ export class RealtimeHub {
       ws.on("message", (data) => {
         this.serialize(() => this.onMessage(conn, data.toString())).catch((e: unknown) => send(conn, { t: "error", message: (e as Error).message }));
       });
-      send(conn, { t: "hello", seq: this.lastSeq, schemaVersion: schema.version });
+      send(conn, { t: "hello", seq: this.lastSeq, schemaVersion: schema.version, unread });
     });
   }
 
@@ -371,6 +377,22 @@ export class RealtimeHub {
       ...added.map((id): Change => ({ sub: sub.sub, op: "upsert", id, record: strip(records.get(id)!, view) })),
       ...removed.map((id): Change => ({ sub: sub.sub, op: "remove", id })),
     ];
+  }
+
+  /** Sends the new unread notification count to the connections of these users (ADR-0023). */
+  private async pushUnread(payload: string): Promise<void> {
+    let users: Set<number> | null = null;
+    try {
+      if (payload !== "*") users = new Set(JSON.parse(payload) as number[]);
+    } catch {
+      return;
+    }
+    const counts = new Map<number, number>();
+    for (const conn of this.conns) {
+      if (users && !users.has(conn.user.id)) continue;
+      if (!counts.has(conn.user.id)) counts.set(conn.user.id, await unreadCount(this.deps.pool, conn.user.id));
+      send(conn, { t: "notifications", unread: counts.get(conn.user.id) });
+    }
   }
 
   /** Closes sockets whose session ended and refreshes the user record of the others. */
