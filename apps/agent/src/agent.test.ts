@@ -2,9 +2,9 @@
 
 import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { AddressInfo } from "node:net";
 import { request } from "node:http";
 import type { FastifyInstance } from "fastify";
@@ -66,6 +66,7 @@ describe("agent spike", { skip: skipWithoutDb }, () => {
     schema = await meta.load();
     await perms.saveRole("artist", "Artist", [
       { entityType: "task", ops: ["view"] },
+      { entityType: "project", ops: ["view"] },
       { entityType: "publish", ops: ["view", "create"] },
     ]);
     await perms.assignRole("artist", { userId: user.id });
@@ -169,14 +170,14 @@ describe("agent spike", { skip: skipWithoutDb }, () => {
     sync.start();
     await ready;
     const script = join(import.meta.dirname, "../../../integrations/blender/tests/check_client.py");
-    api = await startLocalApi({ cache, sync, port: 0, token: LOCAL_TOKEN, apps: { blender: { path: "python3", args: [script] } } });
+    api = await startLocalApi({ cache, sync, port: 0, token: LOCAL_TOKEN, apps: { blender: { path: "python3", args: [script] } }, scan: { fsRoot: await mkdtemp(join(tmpdir(), "empty-")) } });
     const base = `http://127.0.0.1:${(api.server.address() as AddressInfo).port}`;
     const out = join(dir, "check.jsonl");
     process.env.CHECK_OUT = out;
     const task = cache.getView("my_tasks")!.ids[0]!;
 
     const bad = await fetch(`${base}/launch`, { method: "POST", headers: { [TOKEN_HEADER]: LOCAL_TOKEN }, body: JSON.stringify({ app: "maya" }) });
-    assert.equal(bad.status, 400);
+    assert.equal(bad.status, 404, "not configured and not installed");
     const launched = await fetch(`${base}/launch`, { method: "POST", headers: { [TOKEN_HEADER]: LOCAL_TOKEN }, body: JSON.stringify({ app: "blender", task: { type: "task", id: task } }) });
     assert.equal(launched.status, 202);
 
@@ -242,6 +243,53 @@ describe("agent spike", { skip: skipWithoutDb }, () => {
       // Server refusals come through with their status.
       assert.equal((await post("publish", { type: "task", id, template: "task_dir", file: wf.body.path })).status, 400);
       assert.equal((await post("folders", { type: "task", id: 99_999_999 })).status, 404);
+    } finally {
+      await api.close();
+      cache.close();
+    }
+  });
+
+  test("lists the project's software found on this machine and starts the allowed version in project context", { skip: process.platform === "win32" }, async () => {
+    // A fake machine with two Blender versions; each "blender" records how it was started.
+    const fsRoot = await mkdtemp(join(tmpdir(), "machine-"));
+    const out = join(fsRoot, "started.txt");
+    for (const v of ["4.1.1", "4.2.3"]) {
+      const exe = join(fsRoot, "opt", `blender-${v}-linux-x64`, "blender");
+      await mkdir(dirname(exe), { recursive: true });
+      await writeFile(exe, `#!/bin/sh\necho "${v} $CUETRACK_PROJECT_ID $STUDIO_FLAG $1" > "${out}"\n`);
+      await chmod(exe, 0o755);
+    }
+    await new PipelineService(db.pool).saveStudio(null, {
+      roots: {},
+      keys: {},
+      templates: {},
+      software: { blender: { versions: ["4.2"], args: ["--from-cuetrack"], env: { STUDIO_FLAG: "on" } }, nuke: { label: "Nuke" } },
+    }, await new MetaService(db.pool).load());
+    const cache = new AgentCache(join(dir, "software.sqlite"));
+    const sync = new Sync({ server, token: apiKey, views: views(), cache });
+    const api = await startLocalApi({ cache, sync, port: 0, token: LOCAL_TOKEN, call: serverCaller(server, apiKey), scan: { os: "linux", fsRoot, home: "/nobody" } });
+    const base = `http://127.0.0.1:${(api.server.address() as AddressInfo).port}`;
+    const headers = { [TOKEN_HEADER]: LOCAL_TOKEN };
+    try {
+      const sw = (await (await fetch(`${base}/software?project=1`, { headers })).json()) as any;
+      const blender = sw.software.find((x: { key: string }) => x.key === "blender");
+      assert.equal(blender.available, true);
+      assert.deepEqual(blender.installed.map((i: { version: string; allowed: boolean }) => [i.version, i.allowed]), [["4.2.3", true], ["4.1.1", false]]);
+      assert.equal(sw.software.find((x: { key: string }) => x.key === "nuke").available, false);
+
+      const launch = (body: unknown) => fetch(`${base}/launch`, { method: "POST", headers, body: JSON.stringify(body) });
+      const started = await launch({ app: "blender", project: 1 });
+      assert.equal(started.status, 202);
+      assert.equal(((await started.json()) as any).version, "4.2.3");
+      let line = "";
+      for (let i = 0; i < 50 && !line; i++) {
+        line = (await readFile(out, "utf8").catch(() => "")).trim();
+        if (!line) await new Promise((r) => setTimeout(r, 100));
+      }
+      assert.equal(line, "4.2.3 1 on --from-cuetrack");
+      assert.equal((await launch({ app: "blender", project: 1, version: "4.1.1" })).status, 404, "installed but not allowed in this project");
+      assert.equal((await launch({ app: "maya", project: 1 })).status, 400, "not used in this project");
+      assert.equal((await launch({ app: "nuke", project: 1 })).status, 404, "used but not installed");
     } finally {
       await api.close();
       cache.close();
