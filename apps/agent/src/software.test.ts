@@ -39,7 +39,8 @@ test("finds Linux installs from the catalog with their versions, newest first", 
   const found = await scanSoftware({ os: "linux", fsRoot, home: "/home/ann" });
   const brief = found.map((i) => `${i.key} ${i.version}`);
   assert.deepEqual(brief, ["blender 4.3.0", "blender 4.2.3", "blender 4.1.1", "houdini 20.5.332", "krita null", "maya 2025", "nuke 15.0v4"]);
-  assert.equal(found[0]!.path, join(fsRoot, "home/ann/blender-4.3.0-linux-x64/blender"));
+  // The scan for Linux builds paths with "/"; compare without the host separator, which is a backslash on Windows.
+  assert.equal(found[0]!.path.replaceAll("\\", "/"), join(fsRoot, "home/ann/blender-4.3.0-linux-x64/blender").replaceAll("\\", "/"));
   // The project allows 4.2 only: 4.3 is installed but not started.
   assert.equal(pickInstall(found, "blender", { versions: ["4.2"] })!.version, "4.2.3");
   assert.equal(pickInstall(found, "blender", { versions: ["4.2"] }, "4.3.0"), null);

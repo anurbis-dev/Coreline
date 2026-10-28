@@ -170,7 +170,7 @@ describe("agent spike", { skip: skipWithoutDb }, () => {
     sync.start();
     await ready;
     const script = join(import.meta.dirname, "../../../integrations/blender/tests/check_client.py");
-    api = await startLocalApi({ cache, sync, port: 0, token: LOCAL_TOKEN, apps: { blender: { path: "python3", args: [script] } }, scan: { fsRoot: await mkdtemp(join(tmpdir(), "empty-")) } });
+    api = await startLocalApi({ cache, sync, port: 0, token: LOCAL_TOKEN, apps: { blender: { path: process.platform === "win32" ? "python" : "python3", args: [script] } }, scan: { fsRoot: await mkdtemp(join(tmpdir(), "empty-")) } });
     const base = `http://127.0.0.1:${(api.server.address() as AddressInfo).port}`;
     const out = join(dir, "check.jsonl");
     process.env.CHECK_OUT = out;

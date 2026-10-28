@@ -2,9 +2,10 @@
 
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type pg from "pg";
 
-export const MIGRATIONS_DIR = new URL("../../migrations/", import.meta.url).pathname;
+export const MIGRATIONS_DIR = fileURLToPath(new URL("../../migrations/", import.meta.url));
 const LOCK_ID = 7_007_001;
 const FILE_RE = /^(\d{4})_[a-z0-9_]+\.sql$/;
 
