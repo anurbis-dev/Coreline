@@ -1,0 +1,33 @@
+{
+  "format": "cuetrack-pipeline",
+  "version": 1,
+  "config": {
+    "roots": {
+      "projects": { "windows": "P:\\projects", "mac": "/Volumes/projects", "linux": "/mnt/projects" }
+    },
+    "keys": {
+      "version": { "type": "int", "pad": 3 },
+      "name": { "type": "str", "pattern": "^[A-Za-z0-9]+$", "default": "main" },
+      "ext": { "type": "str", "pattern": "^[a-z0-9]+$" },
+      "app": { "type": "str", "choices": ["blender", "nuke", "houdini", "maya", "krita", "photoshop"] },
+      "frame": { "type": "frame", "pad": 4 },
+      "aov": { "type": "str", "pattern": "^[A-Za-z0-9_]+$" }
+    },
+    "templates": {
+      "project_root": { "root": "projects", "kind": "folder", "path": "{project.code}" },
+
+      "shot_root": { "root": "projects", "kind": "folder", "path": "@project_root/shots/{sequence.code}/{shot.code}" },
+      "shot_step": { "root": "projects", "kind": "folder", "path": "@shot_root/{step.code}" },
+      "shot_work": { "root": "projects", "path": "@shot_step/work/{app}/{shot.code}_{step.code}[_{name}]_v{version}.{ext}", "description": "Work files people save while working" },
+      "shot_publish": { "root": "projects", "path": "@shot_step/publish/{app}/{shot.code}_{step.code}[_{name}]_v{version}.{ext}", "publishType": "scene" },
+      "shot_render": { "root": "projects", "path": "@shot_step/render/v{version}[/{aov}]/{shot.code}_{step.code}_v{version}[_{aov}].{frame}.{ext}", "publishType": "render" },
+      "shot_review": { "root": "projects", "path": "@shot_step/review/{shot.code}_{step.code}_v{version}.{ext}", "publishType": "review" },
+
+      "asset_root": { "root": "projects", "kind": "folder", "path": "@project_root/assets/{asset.asset_type}/{asset.code}" },
+      "asset_step": { "root": "projects", "kind": "folder", "path": "@asset_root/{step.code}" },
+      "asset_work": { "root": "projects", "path": "@asset_step/work/{app}/{asset.code}_{step.code}[_{name}]_v{version}.{ext}" },
+      "asset_publish": { "root": "projects", "path": "@asset_step/publish/{app}/{asset.code}_{step.code}[_{name}]_v{version}.{ext}", "publishType": "scene" },
+      "asset_texture": { "root": "projects", "path": "@asset_step/publish/textures/v{version}/{asset.code}_{name}.{ext}", "publishType": "texture" }
+    }
+  }
+}
