@@ -6,7 +6,11 @@ import { TEXT_TYPES, findField, isEntityRef, type EntityRef, type FieldDef, type
 const ME_UNSUPPORTED = Symbol("me unsupported");
 const isNoRecord = (v: unknown): boolean =>
   (isEntityRef(v) && v.id === NO_RECORD_ID) || (Array.isArray(v) && v.length > 0 && v.every((x) => isEntityRef(x) && x.id === NO_RECORD_ID));
-import { OPERATORS_BY_TYPE, isAnd, isCondition, isNot, isOr, type Condition, type Filter, type Operator } from "./types.ts";
+import { OPERATORS_BY_TYPE, RELATIVE_DATE_OPS, isAnd, isCondition, isNot, isOr, isSearch, type Condition, type Filter, type Operator } from "./types.ts";
+import { isRelativeValue, resolveRelative } from "./dates.ts";
+
+/** Most parts a search node may have, and the longest search text. */
+export const SEARCH_LIMITS = { parts: 10, length: 200 } as const;
 
 /** One hop through a single-entity link: the link field on `from`, leading to records of type `to`. */
 export interface PathStep {
@@ -47,6 +51,12 @@ export interface ValidationContext {
    * then `me` matches no record.
    */
   me?: EntityRef | null;
+  /** The moment relative dates ("in the last 7 days") are counted from; default: now. */
+  now?: number;
+  /** The time zone calendar days and weeks are counted in; default: UTC. */
+  timeZone?: string;
+  /** False where a filter is compiled once and kept (role rules): relative dates would go stale there. */
+  relativeDates?: boolean;
 }
 
 /** Id that no record has; `me` resolves to it when the user has no linked record. */
@@ -76,11 +86,30 @@ export function validateFilter(filter: unknown, schema: Schema, entityType: stri
       const child = walk(f.not, `${at}/not`, depth + 1);
       return child && { kind: "not", child };
     }
+    if (isSearch(f)) return search(f.search, (f as { fields?: unknown }).fields, keys, at, depth);
     if (isCondition(f)) return condition(f, at);
-    return fail(at, `expected "and", "or", "not", or a condition with "field"`);
+    return fail(at, `expected "and", "or", "not", "search", or a condition with "field"`);
   }
 
-  function condition(c: Condition, at: string): ResolvedCondition | undefined {
+  /** A search node is shorthand: every part must be contained in one of the fields (and / or of "contains"). */
+  function search(text: unknown, fields: unknown, keys: string[], at: string, depth: number): ResolvedFilter | undefined {
+    if (keys.some((k) => k !== "search" && k !== "fields")) return fail(at, `"search" node takes only "search" and "fields"`);
+    if (typeof text !== "string" || text.length > SEARCH_LIMITS.length) return fail(`${at}/search`, `expected text of at most ${SEARCH_LIMITS.length} characters`);
+    const parts = [...new Set(text.trim().split(/\s+/).filter(Boolean))];
+    if (parts.length > SEARCH_LIMITS.parts) return fail(`${at}/search`, `at most ${SEARCH_LIMITS.parts} words`);
+    let list: string[];
+    if (fields === undefined) {
+      list = (schema[entityType]?.fields ?? []).filter((d) => TEXT_TYPES.has(d.type) && d.type !== "longtext" && d.type !== "color").map((d) => d.key);
+      if (!list.length) return fail(`${at}/search`, `"${entityType}" has no text fields to search; give "fields"`);
+    } else {
+      if (!Array.isArray(fields) || fields.length === 0 || fields.length > 20 || fields.some((x) => typeof x !== "string")) return fail(`${at}/fields`, "expected 1 to 20 field paths");
+      list = fields as string[];
+    }
+    const node: Filter = { and: parts.map((part) => ({ or: list.map((field) => ({ field, op: "contains" as const, value: part })) })) };
+    return walk(node, at, depth + 1);
+  }
+
+  function condition(c: Condition, at: string): ResolvedFilter | undefined {
     const extra = Object.keys(c).filter((k) => k !== "field" && k !== "op" && k !== "value");
     if (extra.length > 0) return fail(at, `unknown keys: ${extra.join(", ")}`);
     if (typeof c.field !== "string" || c.field === "") return fail(`${at}/field`, "expected a field path");
@@ -107,9 +136,23 @@ export function validateFilter(filter: unknown, schema: Schema, entityType: stri
     return undefined;
   }
 
-  function operand(c: Condition, at: string, steps: PathStep[], owner: string, def: FieldDef): ResolvedCondition | undefined {
+  function operand(c: Condition, at: string, steps: PathStep[], owner: string, def: FieldDef): ResolvedFilter | undefined {
     const allowed = OPERATORS_BY_TYPE[def.type];
     if (!allowed.includes(c.op)) return fail(`${at}/op`, `operator "${String(c.op)}" does not apply to ${def.type} field "${def.key}"`);
+    if ((RELATIVE_DATE_OPS as readonly string[]).includes(c.op)) {
+      if (context.relativeDates === false) return fail(`${at}/op`, "relative dates are not allowed here");
+      if (!isRelativeValue(c.value, c.op))
+        return fail(`${at}/value`, c.op.endsWith("calendar") ? 'expected { "unit": "day|week|month|year", "offset"?: -1|0|1... }' : 'expected { "n": 7, "unit": "day|week|month|year" }');
+      let range: [string, string];
+      try {
+        range = resolveRelative(c.op, c.value, def.type === "date" ? "date" : "datetime", context.now ?? Date.now(), context.timeZone ?? "UTC");
+      } catch {
+        return fail(`${at}/value`, `unknown time zone "${context.timeZone}"`);
+      }
+      const between: ResolvedCondition = { kind: "condition", steps, owner, field: def, op: "between", value: range };
+      // Negated: the complement, so records without a date match "not in the last week" (as with other negatives).
+      return c.op.startsWith("not_") ? { kind: "not", child: between } : between;
+    }
     const value = resolveMe(def, c.value);
     if (value === ME_UNSUPPORTED) return fail(`${at}/value`, `"me" only applies to link fields`);
     // `me` that resolved to "no record" is well-formed even when the reader cannot see any target type.
@@ -137,6 +180,13 @@ export function validateFilter(filter: unknown, schema: Schema, entityType: stri
 
 function checkValue(def: FieldDef, op: Operator, value: unknown): string | undefined {
   switch (op) {
+    case "type_is":
+    case "type_is_not": {
+      const list = Array.isArray(value) ? value : [value];
+      if (list.length === 0 || list.some((t) => typeof t !== "string")) return "expected an entity type or a list of them";
+      const bad = list.find((t) => !def.targets?.includes(t as string));
+      return bad === undefined ? undefined : `"${def.key}" cannot link to "${String(bad)}"`;
+    }
     case "is_null":
     case "is_not_null":
       return value === undefined ? undefined : `"${op}" takes no value`;

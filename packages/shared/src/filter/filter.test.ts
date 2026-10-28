@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { evaluateFilter, validateFilter } from "./index.ts";
+import { evaluateFilter, resolveRelative, validateFilter } from "./index.ts";
+import { CASE_CONTEXT } from "./cases.ts";
 import { CASE_RECORDS, CASE_SCHEMA, FILTER_CASES } from "./cases.ts";
 import type { EntityRecord } from "../schema.ts";
 
@@ -10,7 +11,7 @@ const tasks = CASE_RECORDS.filter((r) => r.type === "task");
 
 for (const c of FILTER_CASES) {
   test(`shared case: ${c.name}`, () => {
-    const v = validateFilter(c.filter, CASE_SCHEMA, "task");
+    const v = validateFilter(c.filter, CASE_SCHEMA, "task", CASE_CONTEXT);
     assert.ok(v.ok, JSON.stringify(!v.ok && v.errors));
     const got = tasks.filter((t) => evaluateFilter(v.filter, t, lookup)).map((t) => t.id);
     assert.deepEqual(got, c.expect);
@@ -83,4 +84,35 @@ test("me resolves to the user's linked record, or to nothing", () => {
   assert.deepEqual(tasks.filter((t) => evaluateFilter(noTargets.filter, t, lookup)).map((t) => t.id), []);
   const notOnText = validateFilter({ field: "name", op: "is", value: { me: true } }, CASE_SCHEMA, "task");
   assert.equal(notOnText.ok, false);
+});
+
+test("relative dates follow the reader's time zone and calendar", () => {
+  const now = Date.parse("2026-10-28T20:00:00Z"); // already Thursday the 29th in Tokyo
+  assert.deepEqual(resolveRelative("in_calendar", { unit: "day" }, "date", now, "UTC"), ["2026-10-28", "2026-10-28"]);
+  assert.deepEqual(resolveRelative("in_calendar", { unit: "day" }, "date", now, "Asia/Tokyo"), ["2026-10-29", "2026-10-29"]);
+  // A Tokyo day starts at 15:00 UTC the day before.
+  assert.deepEqual(resolveRelative("in_calendar", { unit: "day" }, "datetime", now, "Asia/Tokyo"), ["2026-10-28T15:00:00.000Z", "2026-10-29T14:59:59.999Z"]);
+  // Across a daylight-saving change: Berlin's last October Sunday has 25 hours.
+  assert.deepEqual(resolveRelative("in_calendar", { unit: "day", offset: -3 }, "datetime", now, "Europe/Berlin"), ["2026-10-24T22:00:00.000Z", "2026-10-25T22:59:59.999Z"]);
+  assert.deepEqual(resolveRelative("in_calendar", { unit: "month", offset: -1 }, "date", now, "UTC"), ["2026-09-01", "2026-09-30"]);
+  assert.deepEqual(resolveRelative("in_last", { n: 1, unit: "month" }, "date", Date.parse("2026-03-31T12:00:00Z"), "UTC"), ["2026-02-28", "2026-03-31"]);
+  assert.deepEqual(resolveRelative("in_calendar", { unit: "week" }, "date", now, "UTC"), ["2026-10-26", "2026-11-01"]);
+});
+
+test("relative date values, time zones, and where they are allowed are checked", () => {
+  const bad = [
+    { field: "due", op: "in_last", value: { n: -1, unit: "day" } },
+    { field: "due", op: "in_last", value: { n: 3, unit: "fortnight" } },
+    { field: "due", op: "in_calendar", value: { n: 3, unit: "week" } },
+    { field: "bid", op: "in_last", value: { n: 3, unit: "day" } },
+    { field: "entity", op: "type_is", value: "person" },
+    { search: "x", fields: [] },
+    { search: "a b c d e f g h i j k" },
+    { search: "x", extra: 1 },
+  ];
+  for (const f of bad) assert.equal(validateFilter(f, CASE_SCHEMA, "task", CASE_CONTEXT).ok, false, JSON.stringify(f));
+  assert.equal(validateFilter({ field: "due", op: "in_last", value: { n: 3, unit: "day" } }, CASE_SCHEMA, "task", { timeZone: "Mars/Olympus" }).ok, false);
+  assert.equal(validateFilter({ field: "due", op: "in_last", value: { n: 3, unit: "day" } }, CASE_SCHEMA, "task", { relativeDates: false }).ok, false);
+  assert.equal(validateFilter({ search: "x" }, CASE_SCHEMA, "person").ok, true);
+  assert.equal(validateFilter({ search: "x" }, { person: { key: "person", fields: [{ key: "n", type: "number" }] } }, "person").ok, false, "no text fields to search");
 });

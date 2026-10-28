@@ -18,7 +18,7 @@ Path templates and publishing (ADR-0016, requested by the owner): done. Step 1, 
 Bulk edits and undo (ADR-0017, requested by the owner): merged (#24).
 Pinning a project's pipeline to a studio configuration version (ADR-0016): merged (#25).
 Project software, detection by the agent, launching in project or task context (ADR-0018): merged (#26).
-Schema management, project entity types, more field types (ADR-0019): on `stage/m4-schema-admin`. Next, in order: filters (relative dates, link type, multi-word search), linked columns (fields up the links, summaries and pivots down), saved views, global search with per-type exclusion, activity feed.
+Schema management, project entity types, more field types (ADR-0019): on `stage/m4-schema-admin`. Filters: relative dates, link type, multi-word search (ADR-0006 amendment): on `stage/m4-filters`. Next, in order: linked columns (fields up the links, summaries and pivots down), saved views, global search with per-type exclusion, activity feed.
 The technical part planned for this phase is finished. Frontend (M4/M5) starts in a fresh session, per the owner: see "Next steps".
 
 ## Done

@@ -83,7 +83,7 @@ export function compileAccess(user: User, schema: LoadedSchema, assignments: Arr
         if (rule.where !== undefined) parts.push(rule.where);
         let condition: ResolvedFilter | null = null;
         if (parts.length > 0) {
-          const v = validateFilter(parts.length === 1 ? parts[0] : { and: parts }, schema.schema, typeKey, { me: user.person });
+          const v = validateFilter(parts.length === 1 ? parts[0] : { and: parts }, schema.schema, typeKey, { me: user.person, relativeDates: false });
           if (!v.ok) continue;
           condition = v.filter;
         }

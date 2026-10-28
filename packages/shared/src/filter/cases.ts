@@ -78,6 +78,9 @@ export const CASE_RECORDS: readonly EntityRecord[] = [
   rec("task", 7, { project: ref("project", 1), name: "Orphan task", status: "wtg", entity: null, approved: false }),
 ];
 
+/** Relative dates in the cases are counted from Wednesday 2026-10-28 12:00 UTC. */
+export const CASE_CONTEXT = { now: Date.parse("2026-10-28T12:00:00Z"), timeZone: "UTC" } as const;
+
 export interface FilterCase {
   name: string;
   filter: Filter;
@@ -169,4 +172,27 @@ export const FILTER_CASES: readonly FilterCase[] = [
   { name: "tags contains is exact per tag", filter: { field: "tags", op: "contains", value: "urg" }, expect: [] },
   { name: "tags contains_any", filter: { field: "tags", op: "contains_any", value: ["comp", "anim"] }, expect: [1, 2] },
   { name: "tags is_null covers empty list", filter: { field: "tags", op: "is_null" }, expect: [3, 4, 6, 7] },
+
+  // Relative dates (ADR-0006 amendment), counted from CASE_CONTEXT
+  { name: "date in the last 30 days", filter: { field: "due", op: "in_last", value: { n: 30, unit: "day" } }, expect: [3] },
+  { name: "date in the next week", filter: { field: "due", op: "in_next", value: { n: 1, unit: "week" } }, expect: [1] },
+  { name: "date in next calendar month", filter: { field: "due", op: "in_calendar", value: { unit: "month", offset: 1 } }, expect: [1, 2] },
+  { name: "date not in next calendar month includes empty", filter: { field: "due", op: "not_in_calendar", value: { unit: "month", offset: 1 } }, expect: [3, 4, 5, 6, 7] },
+  { name: "date-time in the last 7 days", filter: { field: "started_at", op: "in_last", value: { n: 7, unit: "day" } }, expect: [2] },
+  { name: "date-time in this calendar week (Monday start)", filter: { field: "started_at", op: "in_calendar", value: { unit: "week" } }, expect: [] },
+  { name: "date-time in last calendar week", filter: { field: "started_at", op: "in_calendar", value: { unit: "week", offset: -1 } }, expect: [1, 2] },
+  { name: "date-time in this year", filter: { field: "started_at", op: "in_calendar", value: { unit: "year" } }, expect: [1, 2] },
+  // Link types
+  { name: "link type is", filter: { field: "entity", op: "type_is", value: "shot" }, expect: [1, 2, 3, 6] },
+  { name: "link type is one of", filter: { field: "entity", op: "type_is", value: ["asset"] }, expect: [4, 5] },
+  { name: "link type is not includes empty", filter: { field: "entity", op: "type_is_not", value: "shot" }, expect: [4, 5, 7] },
+  { name: "multi link has a link of type", filter: { field: "assignees", op: "type_is", value: "person" }, expect: [1, 2, 3, 6] },
+  { name: "link type through a path", filter: { field: "entity:shot.project", op: "type_is", value: "project" }, expect: [1, 2, 3, 6] },
+  // Search: every part, case-insensitive, in any of the fields
+  { name: "search all parts", filter: { search: "anim sh0" }, expect: [1, 3] },
+  { name: "search is case-insensitive, any order", filter: { search: "SHIP model" }, expect: [5] },
+  { name: "search through a link", filter: { search: "sh020 anim", fields: ["name", "entity:shot.code"] }, expect: [3] },
+  { name: "search a link only", filter: { search: "sq02", fields: ["entity:shot.sequence"] }, expect: [6] },
+  { name: "empty search matches all", filter: { search: "  " }, expect: [1, 2, 3, 4, 5, 6, 7] },
+  { name: "search inside groups", filter: { and: [{ search: "sh010" }, { or: [{ field: "status", op: "is", value: "rev" }, { field: "bid", op: "gt", value: 2 }] }] }, expect: [1, 2] },
 ];
