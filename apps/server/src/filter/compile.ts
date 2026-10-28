@@ -104,12 +104,7 @@ export function compileFilter(filter: ResolvedFilter, storage: StorageResolver, 
   }
 
   function linkExprs(alias: string, owner: string, def: FieldDef): { id: string; type?: string } {
-    const s = storage.field(owner, def);
-    if (s.kind === "json") {
-      const key = jsonKey(def.key);
-      return { id: `((${alias}.data->${key})->>'id')::bigint`, type: `((${alias}.data->${key})->>'type')` };
-    }
-    return s.typeColumn ? { id: `${alias}.${ident(s.column)}`, type: `${alias}.${ident(s.typeColumn)}` } : { id: `${alias}.${ident(s.column)}` };
+    return linkExpressions(storage, alias, owner, def);
   }
 
   function valueExpr(alias: string, owner: string, def: FieldDef): { expr: string; cast: string } {
@@ -175,6 +170,16 @@ export function compileFilter(filter: ResolvedFilter, storage: StorageResolver, 
     if (op === "in") return `(${(value as EntityRef[]).map(match).join(" OR ")})`;
     throw new Error(`operator ${op} is not supported for entity`);
   }
+}
+
+/** SQL expressions for a single link's id and, when stored, its type (none when the link has one target and a column). */
+export function linkExpressions(storage: StorageResolver, alias: string, owner: string, def: FieldDef): { id: string; type?: string } {
+  const s = storage.field(owner, def);
+  if (s.kind === "json") {
+    const key = jsonKey(def.key);
+    return { id: `((${alias}.data->${key})->>'id')::bigint`, type: `((${alias}.data->${key})->>'type')` };
+  }
+  return s.typeColumn ? { id: `${alias}.${ident(s.column)}`, type: `${alias}.${ident(s.typeColumn)}` } : { id: `${alias}.${ident(s.column)}` };
 }
 
 /** Typed SQL expression for a field (no parameters), and the cast to use for values compared with it. */

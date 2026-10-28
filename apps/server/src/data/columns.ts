@@ -1,0 +1,260 @@
+// Columns from other records (ADR-0020): values up the links ("Shot > Sequence > Episode > Code") and summaries of
+// records that link down to a record (task count, status breakdown, latest version, a pivot such as "Anim status").
+// Computed for a page of records with the reader's permissions on every record they touch.
+
+import type pg from "pg";
+import { CHOICE_TYPES, NUMBER_TYPES, TEXT_TYPES, isEntityRef, validateFilter, type FieldDef, type FieldType, type ResolvedCondition } from "@cuetrack/shared";
+import type { Access } from "../auth/permissions.ts";
+import type { LoadedSchema } from "../meta/meta.ts";
+import { fieldValueExpr, linkExpressions } from "../filter/compile.ts";
+import { prepare, queryRecords, QueryError, type SortKey } from "./query.ts";
+import type { StoredRecord } from "./records.ts";
+
+export const MAX_COLUMNS = 20;
+export const MAX_COLUMN_IDS = 1000;
+const LIST_LIMIT = 100;
+
+export const SUMMARY_OPS = ["count", "count_distinct", "sum", "avg", "min", "max", "breakdown", "list", "latest"] as const;
+export type SummaryOp = (typeof SUMMARY_OPS)[number];
+
+export type ColumnSpec =
+  /** A field reached through single links, written like a filter path: "entity:shot.sequence.code". */
+  | { key?: string; path: string }
+  | {
+      key?: string;
+      summary: {
+        /** Records of this type that link to the row through `via`. */
+        type: string;
+        via: string;
+        op: SummaryOp;
+        /** The field summarized; not needed for count. */
+        field?: string;
+        /** Only these child records (any filter, including relative dates and search). */
+        filter?: unknown;
+        /** latest: which record is "latest"; default newest first by creation. */
+        sort?: SortKey[];
+      };
+    };
+
+const SUM_TYPES: ReadonlySet<FieldType> = NUMBER_TYPES;
+const ORDER_TYPES: ReadonlySet<FieldType> = new Set([...NUMBER_TYPES, "date", "datetime", "text", "url", "email"]);
+const BREAKDOWN_TYPES: ReadonlySet<FieldType> = new Set([...CHOICE_TYPES, "checkbox", "text"]);
+const LIST_TYPES_OK: ReadonlySet<FieldType> = new Set([...TEXT_TYPES, ...NUMBER_TYPES, ...CHOICE_TYPES, "date", "checkbox"]);
+
+/** The key a column's values are returned under. */
+export function columnKey(spec: ColumnSpec): string {
+  if (spec.key) return spec.key;
+  if ("path" in spec) return spec.path;
+  const s = spec.summary;
+  return `${s.type}.${s.via}:${s.op}${s.field ? `:${s.field}` : ""}`;
+}
+
+interface PreparedColumn {
+  key: string;
+  /** Entity types whose changes can change this column (realtime marks it stale). */
+  dependsOn: string[];
+  compute(ids: number[], records: Map<number, StoredRecord>): Promise<Map<number, unknown>>;
+}
+
+/** Validates column specs against what the reader may see and prepares their computation. */
+export function prepareColumns(pool: pg.Pool, schema: LoadedSchema, access: Access, type: string, specs: ColumnSpec[], timeZone?: string): PreparedColumn[] {
+  if (!Array.isArray(specs)) throw new QueryError("columns must be a list");
+  if (specs.length > MAX_COLUMNS) throw new QueryError(`at most ${MAX_COLUMNS} columns`);
+  const keys = new Set<string>();
+  return specs.map((spec, i) => {
+    const key = columnKey(spec);
+    if (keys.has(key)) throw new QueryError(`column ${i}: key "${key}" is used twice`);
+    keys.add(key);
+    if (spec && typeof spec === "object" && "path" in spec && typeof spec.path === "string") return pathColumn(pool, access, type, key, spec.path, i);
+    if (spec && typeof spec === "object" && "summary" in spec && spec.summary) return summaryColumn(pool, schema, access, type, key, spec.summary, i, timeZone);
+    throw new QueryError(`column ${i}: expected { path } or { summary }`);
+  });
+}
+
+function pathColumn(pool: pg.Pool, access: Access, type: string, key: string, path: string, i: number): PreparedColumn {
+  // A path column is the field a filter path names; the validator resolves hops and checks visibility.
+  const v = validateFilter({ field: path, op: "is_null" }, access.schema.schema, type);
+  if (!v.ok) throw new QueryError(`column ${i}: ${v.errors.map((e) => e.message).join("; ")}`);
+  const c = v.filter as ResolvedCondition;
+  if (!c.steps.length) throw new QueryError(`column ${i}: "${path}" is a field of the record itself; read it from the record`);
+  return {
+    key,
+    dependsOn: c.steps.map((s) => s.to),
+    async compute(ids, records) {
+      // Walk hop by hop: one query per hop for the whole page, through the reader's permissions.
+      let current = new Map<number, StoredRecord | undefined>(ids.map((id) => [id, records.get(id)]));
+      for (const step of c.steps) {
+        const want = new Set<number>();
+        for (const rec of current.values()) {
+          const ref = rec?.fields[step.field.key];
+          if (isEntityRef(ref) && ref.type === step.to) want.add(ref.id);
+        }
+        const loaded = new Map<number, StoredRecord>();
+        const list = [...want];
+        for (let k = 0; k < list.length; k += 1000) {
+          const chunk = list.slice(k, k + 1000);
+          const r = await queryRecords(pool, access.schema, { type: step.to, filter: { field: "id", op: "in", value: chunk }, limit: chunk.length }, access);
+          for (const rec of r.records) loaded.set(rec.id, rec);
+        }
+        const next = new Map<number, StoredRecord | undefined>();
+        for (const [id, rec] of current) {
+          const ref = rec?.fields[step.field.key];
+          next.set(id, isEntityRef(ref) && ref.type === step.to ? loaded.get(ref.id) : undefined);
+        }
+        current = next;
+      }
+      const out = new Map<number, unknown>();
+      for (const [id, rec] of current) out.set(id, rec?.fields[c.field.key] ?? null);
+      return out;
+    },
+  };
+}
+
+function summaryColumn(
+  pool: pg.Pool,
+  schema: LoadedSchema,
+  access: Access,
+  parentType: string,
+  key: string,
+  s: Extract<ColumnSpec, { summary: unknown }>["summary"],
+  i: number,
+  timeZone?: string,
+): PreparedColumn {
+  const at = `column ${i}`;
+  if (!SUMMARY_OPS.includes(s.op)) throw new QueryError(`${at}: op must be one of ${SUMMARY_OPS.join(", ")}`);
+  const child = access.schema.types.get(s.type);
+  if (!child) throw new QueryError(`${at}: unknown entity type "${s.type}"`);
+  const via = child.fields.get(s.via);
+  if (!via || (via.def.type !== "entity" && via.def.type !== "multi_entity") || !via.def.targets?.includes(parentType))
+    throw new QueryError(`${at}: "${s.type}.${s.via}" is not a link to "${parentType}"`);
+  let field: FieldDef | null = null;
+  if (s.op !== "count") {
+    const f = s.field ? child.fields.get(s.field) : undefined;
+    if (!f) throw new QueryError(`${at}: ${s.op} needs a visible "field" of "${s.type}"`);
+    field = f.def;
+    const allowed =
+      s.op === "sum" || s.op === "avg" ? SUM_TYPES : s.op === "min" || s.op === "max" ? ORDER_TYPES : s.op === "breakdown" ? BREAKDOWN_TYPES : s.op === "list" ? LIST_TYPES_OK : null;
+    if (allowed && !allowed.has(f.def.type)) throw new QueryError(`${at}: ${s.op} does not apply to ${f.def.type} field "${f.def.key}"`);
+    if (s.op === "count_distinct" && f.def.type === "multi_entity") throw new QueryError(`${at}: count_distinct does not apply to multi_entity fields`);
+  }
+  // The child records the reader may see, matching the optional filter: the same WHERE as a query.
+  const base = prepare(schema, { type: s.type, ...(s.filter !== undefined ? { filter: s.filter } : {}), ...(timeZone ? { timeZone } : {}) }, access);
+  const sortKeys = (s.sort ?? [{ field: "created_at", dir: "desc" }]).map((k) => {
+    const f = child.fields.get(k.field);
+    if (!f) throw new QueryError(`${at}: unknown sort field "${k.field}"`);
+    return `${fieldValueExpr(schema.storage, "t", s.type, f.def).expr} ${k.dir === "asc" ? "ASC NULLS LAST" : "DESC NULLS LAST"}`;
+  });
+
+  return {
+    key,
+    dependsOn: [s.type],
+    async compute(ids) {
+      const params = [...base.params, ids, parentType];
+      const idsParam = `$${base.params.length + 1}::bigint[]`;
+      const typeParam = `$${base.params.length + 2}::text`;
+      // The parent id each child record links to: one per child for a single link, one per element for a list.
+      let from = `"${child.table}" t`;
+      let parent: string;
+      let linkWhere: string;
+      if (via.def.type === "entity") {
+        const link = linkExpressions(schema.storage, "t", s.type, via.def);
+        parent = link.id;
+        // A link stored for one target type has no type column; that target is the parent type (checked above).
+        linkWhere = `${link.id} = ANY(${idsParam})${link.type ? ` AND ${link.type} = ${typeParam}` : ` AND ${typeParam} IS NOT NULL`}`;
+      } else {
+        const list = fieldValueExpr(schema.storage, "t", s.type, via.def).expr;
+        from += ` CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(${list}) = 'array' THEN ${list} ELSE '[]'::jsonb END) AS e(link)`;
+        parent = `(e.link->>'id')::bigint`;
+        linkWhere = `${parent} = ANY(${idsParam}) AND (e.link->>'type') = ${typeParam}`;
+      }
+      const where = [...base.where, linkWhere].join(" AND ");
+      const value = field ? fieldValueExpr(schema.storage, "t", s.type, field).expr : "";
+      const out = new Map<number, unknown>();
+      // A fresh empty value per row: rows must not share one object.
+      for (const id of ids) out.set(id, s.op === "count" || s.op === "count_distinct" ? 0 : s.op === "breakdown" ? {} : s.op === "list" ? [] : null);
+
+      if (s.op === "breakdown") {
+        const r = await pool.query(`SELECT ${parent} AS p, ${value} AS k, count(*)::int AS n FROM ${from} WHERE ${where} GROUP BY 1, 2`, params);
+        for (const row of r.rows) {
+          const o = out.get(Number(row.p)) as Record<string, number>;
+          o[row.k === null ? "" : String(row.k)] = row.n;
+        }
+        return out;
+      }
+      if (s.op === "latest") {
+        const linkValue = field!.type === "entity" ? linkExpressions(schema.storage, "t", s.type, field!) : null;
+        const select = linkValue
+          ? `${linkValue.id} AS v_id, ${linkValue.type ?? `'${(field!.targets?.[0] ?? "").replace(/'/g, "")}'`} AS v_type`
+          : `${value} AS v`;
+        const r = await pool.query(
+          `SELECT DISTINCT ON (${parent}) ${parent} AS p, t.id AS child, ${select} FROM ${from} WHERE ${where} ORDER BY ${parent}, ${[...sortKeys, "t.id DESC"].join(", ")}`,
+          params,
+        );
+        for (const row of r.rows) {
+          const v = linkValue ? (row.v_id === null ? null : { type: row.v_type, id: Number(row.v_id) }) : normalize(field!, row.v);
+          out.set(Number(row.p), { id: Number(row.child), value: v });
+        }
+        return out;
+      }
+      const agg =
+        s.op === "count"
+          ? "count(*)::int"
+          : s.op === "count_distinct"
+            ? `count(DISTINCT ${field!.type === "entity" ? linkExpressions(schema.storage, "t", s.type, field!).id : value})::int`
+            : s.op === "list"
+              ? `(array_agg(DISTINCT ${value}) FILTER (WHERE ${value} IS NOT NULL))[1:${LIST_LIMIT}]`
+              : `${s.op}(${value})`;
+      const r = await pool.query(`SELECT ${parent} AS p, ${agg} AS v FROM ${from} WHERE ${where} GROUP BY 1`, params);
+      for (const row of r.rows) {
+        let v: unknown = row.v;
+        if (s.op === "sum" || s.op === "avg") v = v === null ? null : Number(v);
+        else if (s.op === "min" || s.op === "max") v = normalize(field!, v);
+        else if (s.op === "list") v = (v as unknown[] | null)?.map((x) => normalize(field!, x)).sort() ?? [];
+        out.set(Number(row.p), v);
+      }
+      return out;
+    },
+  };
+}
+
+/** Values read straight from SQL, in the same form records carry them. */
+function normalize(def: FieldDef, v: unknown): unknown {
+  if (v === null || v === undefined) return null;
+  if (NUMBER_TYPES.has(def.type)) return Number(v);
+  if (def.type === "datetime") return new Date(v as string).toISOString();
+  if (def.type === "date") return typeof v === "string" ? v.slice(0, 10) : new Date(v as string).toISOString().slice(0, 10);
+  return v;
+}
+
+/** Computes columns for records already loaded (a query page) or for ids (a refresh). */
+export async function computeColumns(
+  pool: pg.Pool,
+  schema: LoadedSchema,
+  access: Access,
+  type: string,
+  rows: StoredRecord[] | number[],
+  specs: ColumnSpec[],
+  timeZone?: string,
+): Promise<Map<number, Record<string, unknown>>> {
+  const prepared = prepareColumns(pool, schema, access, type, specs, timeZone);
+  let records: StoredRecord[];
+  if (rows.length && typeof rows[0] === "number") {
+    const ids = rows as number[];
+    if (ids.length > MAX_COLUMN_IDS) throw new QueryError(`at most ${MAX_COLUMN_IDS} ids`);
+    records = (await queryRecords(pool, access.schema, { type, filter: { field: "id", op: "in", value: ids }, limit: Math.max(1, ids.length) }, access)).records;
+  } else records = rows as StoredRecord[];
+  const byId = new Map(records.map((r) => [r.id, r]));
+  const ids = records.map((r) => r.id);
+  const out = new Map<number, Record<string, unknown>>(ids.map((id) => [id, {}]));
+  if (!ids.length) return out;
+  for (const col of prepared) {
+    const values = await col.compute(ids, byId);
+    for (const [id, v] of values) out.get(id)![col.key] = v;
+  }
+  return out;
+}
+
+/** Entity types whose changes can change the given columns. */
+export function columnDependencies(pool: pg.Pool, schema: LoadedSchema, access: Access, type: string, specs: ColumnSpec[]): Set<string> {
+  return new Set(prepareColumns(pool, schema, access, type, specs).flatMap((c) => c.dependsOn));
+}

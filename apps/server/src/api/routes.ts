@@ -6,7 +6,7 @@ import type pg from "pg";
 import { FIELD_TYPES } from "@cuetrack/shared";
 import { MetaError, type LoadedSchema, type MetaService } from "../meta/meta.ts";
 import { applyBatch, ConflictError, MAX_BATCH, StaleSchemaError, WriteError, type WriteOp } from "../data/write.ts";
-import { countRecords, groupCounts, MAX_LIMIT, queryRecords, QueryError } from "../data/query.ts";
+import { countRecords, groupCounts, MAX_LIMIT, queryRecords, QueryError, type QueryInput } from "../data/query.ts";
 import { SchemaCache } from "./schema-cache.ts";
 import { exportSchema, importSchema, planImport } from "../meta/transfer.ts";
 import { FieldJobs } from "../meta/field-jobs.ts";
@@ -16,6 +16,7 @@ import { AuthError, type Authenticated, type AuthService } from "../auth/auth.ts
 import { PermissionError, type Access, type PermissionService } from "../auth/permissions.ts";
 import { registerAuthRoutes, SESSION_COOKIE, readCookie } from "./auth-routes.ts";
 import { registerFileRoutes } from "./file-routes.ts";
+import { computeColumns, MAX_COLUMN_IDS, type ColumnSpec } from "../data/columns.ts";
 import { BulkError, bulkUpdate, MAX_BULK, undoTransaction, type BulkInput } from "../data/bulk.ts";
 import { registerPipelineRoutes } from "./pipeline-routes.ts";
 import { registerSchemaAdminRoutes } from "./schema-admin-routes.ts";
@@ -58,6 +59,7 @@ function requireAdmin(req: FastifyRequest): number {
 const KEY = { type: "string", pattern: "^[a-z][a-z0-9_]{0,39}$" } as const;
 const LABEL = { type: "string", minLength: 1, maxLength: 200 } as const;
 const filterSchema = { type: "object" } as const;
+const COLUMNS = { type: "array", maxItems: 20, items: { type: "object" } } as const;
 const TIME_ZONE = { type: "string", maxLength: 64, pattern: "^[A-Za-z_]+(/[A-Za-z0-9_+-]+)*$" } as const;
 const sortSchema = {
   type: "array",
@@ -327,12 +329,39 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
           cursor: { type: ["string", "null"] },
           includeDeleted: { type: "boolean" },
           timeZone: TIME_ZONE,
+          columns: COLUMNS,
         },
       } as const;
       api.post("/query", { schema: { body: queryBody } }, async (req) => {
         const access = await accessOf(req);
-        return queryRecords(deps.pool, await schemas.get(), req.body as never, access);
+        const body = req.body as QueryInput & { columns?: ColumnSpec[] };
+        const schema = await schemas.get();
+        const result = await queryRecords(deps.pool, schema, body, access);
+        if (!body.columns?.length) return result;
+        // Columns from linked records (ADR-0020), computed for this page with the reader's permissions.
+        const values = await computeColumns(deps.pool, schema, access, body.type, result.records, body.columns, body.timeZone);
+        return { ...result, records: result.records.map((r) => ({ ...r, columns: values.get(r.id) ?? {} })) };
       });
+
+      // Fresh column values for some rows, for example the visible ones after a "columns_stale" notice.
+      api.post(
+        "/columns",
+        {
+          schema: {
+            body: {
+              type: "object",
+              required: ["type", "ids", "columns"],
+              additionalProperties: false,
+              properties: { type: KEY, ids: { type: "array", minItems: 1, maxItems: MAX_COLUMN_IDS, items: { type: "integer", minimum: 1 } }, columns: COLUMNS, timeZone: TIME_ZONE },
+            },
+          },
+        },
+        async (req) => {
+          const b = req.body as { type: string; ids: number[]; columns: ColumnSpec[]; timeZone?: string };
+          const values = await computeColumns(deps.pool, await schemas.get(), await accessOf(req), b.type, b.ids, b.columns, b.timeZone);
+          return { values: Object.fromEntries(values) };
+        },
+      );
 
       api.post(
         "/count",

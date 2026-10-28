@@ -284,6 +284,13 @@ describe("cuetrack CLI end to end", { skip: skipWithoutDb }, () => {
     assert.equal((await cli("admin", ["schema", "retire-type", "project"])).code, EXIT.invalid);
   });
 
+  test("query with linked columns and relative dates", async () => {
+    const r = await ok("admin", ["query", "task", "--limit", "5", "--tz", "Europe/Berlin", "--filter", '{"field":"created_at","op":"in_last","value":{"n":1,"unit":"day"}}', "--columns", '[{"path":"project.name"}]']);
+    assert.ok(r.records.length > 0);
+    assert.equal(r.records[0].columns["project.name"], "Moon");
+    assert.equal((await cli("admin", ["query", "task", "--columns", '[{"path":"nope.x"}]'])).code, EXIT.invalid);
+  });
+
   test("watch streams live changes as JSON lines", async () => {
     let stop!: () => void;
     const interrupted = new Promise<void>((r) => (stop = r));
