@@ -191,6 +191,11 @@ describe("cuetrack CLI end to end", { skip: skipWithoutDb }, () => {
     assert.deepEqual(parsed.matches[0].records.task, { id: anim.id });
     assert.equal((await cli("admin", ["paths", "parse", "/p/x"])).code, EXIT.usage);
     assert.equal((await ok("admin", ["pipeline", "history"])).versions.length, 1);
+    const pinned = await ok("admin", ["pipeline", "pin", "--project", String(r.project)]);
+    assert.equal(pinned.override.base, saved.version);
+    assert.equal((await ok("admin", ["pipeline", "show", "--project", String(r.project), "--effective"])).pinned, true);
+    assert.equal("base" in (await ok("admin", ["pipeline", "pin", "--project", String(r.project), "--version", "latest"])).override, false);
+    assert.equal((await cli("admin", ["pipeline", "pin"])).code, EXIT.usage);
   });
 
   test("bulk edits and undo", async () => {

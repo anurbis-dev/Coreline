@@ -106,6 +106,14 @@ The project's effective configuration is the studio document merged with its ove
 - Every signed-in user can read the effective configuration of projects they can see, because artists' machines need it.
 - Import and export use the same document format as `templates/pipeline-default.json`.
 
+### Pinning a project
+
+A project override may set `base` to a studio configuration version. The project then builds on that version, not the latest one, so a project in production keeps its paths while the studio configuration moves on (what Toolkit gets by copying configurations per project, without the copies).
+
+- Studio saves are not checked against pinned projects.
+- Removing `base` moves the project to the latest studio version, after validation.
+- `cuetrack pipeline pin --project ID [--version N|latest]` does this from the command line.
+
 ### API (server)
 
 - `GET/PUT /api/pipeline` and `GET/PUT /api/pipeline/projects/:id`: the studio document and project overrides. Writes are admin-only.

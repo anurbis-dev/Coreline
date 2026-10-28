@@ -20,7 +20,7 @@ interface Context {
 const KEY = { type: "string", pattern: "^[a-z][a-z0-9_]{0,39}$" } as const;
 const ID = { type: "integer", minimum: 1 } as const;
 const VALUES = { type: "object", maxProperties: 50, additionalProperties: { type: ["string", "number", "null"] } } as const;
-const DOC = { type: "object", additionalProperties: false, properties: { roots: { type: "object" }, keys: { type: "object" }, templates: { type: "object" }, publish: { type: ["object", "null"] } } } as const;
+const DOC = { type: "object", additionalProperties: false, properties: { roots: { type: "object" }, keys: { type: "object" }, templates: { type: "object" }, publish: { type: ["object", "null"] }, base: { type: ["integer", "null"], minimum: 1 } } } as const;
 const EXPECTED = { type: ["integer", "null"] } as const;
 
 export function registerPipelineRoutes(api: FastifyInstance, ctx: Context): void {
@@ -70,7 +70,7 @@ export function registerPipelineRoutes(api: FastifyInstance, ctx: Context): void
     const id = (req.params as { id: number }).id;
     await visibleRecord(ctx.pool, await ctx.accessOf(req), PROJECT_TYPE, id);
     const e = await ctx.pipeline.effective(id);
-    return { project: id, versions: { studio: e.studioVersion, project: e.overrideVersion }, config: e.pipeline.config };
+    return { project: id, versions: { studio: e.studioVersion, project: e.overrideVersion }, pinned: e.pinned, config: e.pipeline.config };
   });
 
   api.post(

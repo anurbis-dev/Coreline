@@ -60,6 +60,7 @@ Admin        users list | users add LOGIN --name N [--email E] [--password-stdin
              roles assign KEY (--user ID | --group KEY) [--project ID] [--remove]
 Pipeline     pipeline show [--project ID] [--effective] | pipeline history
              pipeline set FILE|- [--project ID] [--expect-version N]   (studio document, or {"override": ...} for a project)
+             pipeline pin --project ID [--version N|latest]   (keep a project on a studio version; latest unpins)
 Paths        paths TYPE ID [--set key=value...] [--template KEY...] [--project ID]
              paths parse PATH --project ID [--find TYPE]
              folders TYPE ID                           (creates every folder template that fits the record)
@@ -324,13 +325,25 @@ async function query(rest: string[], io: Io): Promise<unknown> {
 async function pipeline(rest: string[], io: Io): Promise<unknown> {
   const [sub, ...more] = rest;
   const api = await client(io);
-  const { values, positionals } = parse(more, { project: { type: "string" }, effective: { type: "boolean" }, "expect-version": { type: "string" } });
+  const { values, positionals } = parse(more, { project: { type: "string" }, effective: { type: "boolean" }, "expect-version": { type: "string" }, version: { type: "string" } });
   const project = values.project === undefined ? null : int(values.project, "--project");
   if (sub === "show") {
     if (project === null) return api.call("GET", "/api/pipeline");
     return api.call("GET", `/api/pipeline/projects/${project}${values.effective ? "/effective" : ""}`);
   }
   if (sub === "history") return api.call("GET", "/api/pipeline/history");
+  if (sub === "pin") {
+    if (project === null) throw new CliError(EXIT.usage, "pipeline pin --project ID [--version N|latest]");
+    const current = (await api.call("GET", `/api/pipeline/projects/${project}`)) as { version: number | null; override: Record<string, unknown> };
+    let base: number | null;
+    if (values.version === "latest") base = null;
+    else if (values.version !== undefined) base = int(values.version, "--version");
+    else base = ((await api.call("GET", "/api/pipeline")) as { version: number | null }).version;
+    const override = { ...current.override };
+    if (base === null) delete override.base;
+    else override.base = base;
+    return api.call("PUT", `/api/pipeline/projects/${project}`, { override, expectedVersion: current.version });
+  }
   if (sub === "set") {
     const [file] = need(positionals, 1, "pipeline set FILE|- [--project ID]");
     const doc = (await json(file === "-" ? "-" : `@${file}`, io)) as Record<string, unknown>;
