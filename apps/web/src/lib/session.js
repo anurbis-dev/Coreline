@@ -19,6 +19,11 @@ function setUser(user) {
   current = user;
 }
 
+/** Forgets the user after the server said the session is gone. */
+export function forgetSession() {
+  setUser(null);
+}
+
 /** Asks the server who is signed in; `null` when nobody is. Other errors are thrown. */
 export async function loadSession() {
   try {

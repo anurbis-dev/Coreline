@@ -36,6 +36,8 @@ test("serves modules with their type and answers 304 to a matching ETag", async 
   assert.equal(res.body, "export const a = 1;");
   const again = await app.inject({ method: "GET", url: "/lib/a.js", headers: { "if-none-match": res.headers.etag as string } });
   assert.equal(again.statusCode, 304);
+  const listed = await app.inject({ method: "GET", url: "/lib/a.js", headers: { "if-none-match": `W/"x", ${res.headers.etag as string}` } });
+  assert.equal(listed.statusCode, 304);
 });
 
 test("missing assets, test files, dotfiles, and paths outside the root are 404", async () => {

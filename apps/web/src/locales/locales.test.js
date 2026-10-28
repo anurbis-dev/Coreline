@@ -22,8 +22,8 @@ test("every translation key used in the source is in en.json", () => {
   const used = new Set();
   for (const file of sources(src)) {
     for (const m of readFileSync(file, "utf8").matchAll(/\bt\(\s*"([^"]+)"/g)) used.add(m[1]);
-    // Keys chosen at runtime: t(cond ? "a" : "b") and functions that return keys.
-    for (const m of readFileSync(file, "utf8").matchAll(/"((?:error|signIn|app|nav|home|notFound)\.[A-Za-z.]+)"/g)) used.add(m[1]);
+    // Keys chosen at runtime (t(cond ? "a" : "b"), functions that return keys): every "word.word" string literal.
+    for (const m of readFileSync(file, "utf8").matchAll(/"([a-z][A-Za-z]*(?:\.[a-z][A-Za-z]*)+)"/g)) used.add(m[1]);
   }
   const missing = [...used].filter((k) => !(k in en));
   assert.deepEqual(missing, []);

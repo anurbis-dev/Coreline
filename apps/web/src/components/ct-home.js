@@ -37,7 +37,7 @@ export class CtNotFound extends HTMLElement {
     document.title = `${t("notFound.title")} · ${t("app.name")}`;
     render(
       this,
-      h("h1", { class: "ct-page-title" }, t("notFound.title")),
+      h("h1", { class: "ct-page-title", tabindex: "-1" }, t("notFound.title")),
       h("p", {}, h("a", { href: "/" }, t("notFound.back"))),
     );
   }

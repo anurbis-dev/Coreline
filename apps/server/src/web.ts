@@ -53,7 +53,8 @@ export function registerWeb(app: FastifyInstance, root: string): void {
       .header("x-content-type-options", "nosniff")
       .header("referrer-policy", "same-origin");
     if (type.startsWith("text/html")) reply.header("content-security-policy", CSP);
-    if (ifNoneMatch === etag) return reply.code(304).send();
+    const matches = ifNoneMatch?.split(",").some((tag) => tag.trim() === etag || tag.trim() === "*");
+    if (matches) return reply.code(304).send();
     return reply.header("content-length", info.size).send(createReadStream(file));
   };
 

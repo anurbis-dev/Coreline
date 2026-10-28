@@ -1,9 +1,10 @@
 // The app shell: checks the session, routes, and draws the header around the current page.
 
 import { t } from "../i18n/index.js";
+import { UNAUTHORIZED_EVENT } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
 import { interceptLinks, matchPath, navigate, onNavigate, safeNext } from "../lib/router.js";
-import { currentUser, loadSession, signOut } from "../lib/session.js";
+import { currentUser, forgetSession, loadSession, signOut } from "../lib/session.js";
 
 /**
  * Pages by path. `public` pages are shown without a signed-in user.
@@ -18,9 +19,19 @@ export class CtApp extends HTMLElement {
   /** @type {HTMLElement | null} */
   main = null;
 
+  started = false;
+
   connectedCallback() {
+    // The shell is created once per page load; a re-attached element must not add listeners again.
+    if (this.started) return;
+    this.started = true;
     this.addEventListener("click", interceptLinks);
     onNavigate(() => this.route());
+    window.addEventListener(UNAUTHORIZED_EVENT, () => {
+      if (!currentUser()) return;
+      forgetSession();
+      this.route();
+    });
     render(this, h("p", { class: "ct-app__status", role: "status" }, t("app.loading")));
     loadSession().then(
       () => this.route(),
@@ -47,6 +58,10 @@ export class CtApp extends HTMLElement {
       render(this, this.main);
     }
     render(/** @type {HTMLElement} */ (this.main), page);
+    // Move focus to the new page's heading so keyboard and screen-reader users land on it.
+    if (!this.contains(document.activeElement)) {
+      page.querySelector("h1")?.focus();
+    }
   }
 
   /** @param {string} userName */
