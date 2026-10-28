@@ -16,6 +16,7 @@ import { AuthError, type Authenticated, type AuthService } from "../auth/auth.ts
 import { PermissionError, type Access, type PermissionService } from "../auth/permissions.ts";
 import { registerAuthRoutes, SESSION_COOKIE, readCookie } from "./auth-routes.ts";
 import { registerFileRoutes } from "./file-routes.ts";
+import { BulkError, bulkUpdate, MAX_BULK, undoTransaction, type BulkInput } from "../data/bulk.ts";
 import { registerPipelineRoutes } from "./pipeline-routes.ts";
 import { PipelineError, PipelineService } from "../pipeline/pipeline.ts";
 import { PathError } from "@cuetrack/shared";
@@ -214,6 +215,61 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
         },
       );
 
+      const withSchemaRetry = async <T>(req: FastifyRequest, fn: (schema: LoadedSchema, access: Access) => Promise<T>): Promise<T> => {
+        const actor = signedIn(req).user;
+        try {
+          const schema = await schemas.get();
+          return await fn(schema, await deps.perms.accessFor(actor, schema));
+        } catch (e) {
+          if (!(e instanceof StaleSchemaError)) throw e;
+          const schema = await schemas.reload();
+          return fn(schema, await deps.perms.accessFor(actor, schema));
+        }
+      };
+
+      // One change on many records (ADR-0017): set values, or compute from current ones; all or nothing.
+      api.post(
+        "/bulk/update",
+        {
+          schema: {
+            body: {
+              type: "object",
+              required: ["type"],
+              additionalProperties: false,
+              properties: {
+                type: KEY,
+                ids: { type: "array", maxItems: MAX_BULK, items: { type: "integer", minimum: 1 } },
+                filter: filterSchema,
+                set: { type: "object", maxProperties: 100 },
+                compute: {
+                  type: "object",
+                  maxProperties: 100,
+                  additionalProperties: {
+                    type: "object",
+                    minProperties: 1,
+                    maxProperties: 1,
+                    properties: { add: { type: "number" }, append: { type: "array", maxItems: 1000 }, remove: { type: "array", maxItems: 1000 } },
+                    additionalProperties: false,
+                  },
+                },
+                expectedCount: { type: "integer", minimum: 0 },
+              },
+            },
+          },
+        },
+        async (req) => withSchemaRetry(req, (schema, access) => bulkUpdate(deps.pool, schema, access, req.body as BulkInput)),
+      );
+
+      // Undo a whole journal transaction (a bulk edit, a batch, or an earlier undo).
+      api.post(
+        "/undo",
+        { schema: { body: { type: "object", required: ["tx"], additionalProperties: false, properties: { tx: { type: "integer", minimum: 1 }, partial: { type: "boolean" } } } } },
+        async (req) => {
+          const b = req.body as { tx: number; partial?: boolean };
+          return withSchemaRetry(req, (schema, access) => undoTransaction(deps.pool, schema, access, b.tx, { partial: b.partial ?? false }));
+        },
+      );
+
       api.post(
         "/batch",
         {
@@ -229,6 +285,9 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
         async (req) => {
           const ops = (req.body as { ops: WriteOp[] }).ops;
           const actor = signedIn(req).user;
+          // Batches are optimistic: changes to existing records name the version they were made against.
+          const unversioned = ops.findIndex((o) => o.op !== "create" && !Number.isInteger((o as { version?: unknown }).version));
+          if (unversioned >= 0) throw new WriteError(unversioned, "version is required (bulk edits without versions go through /api/bulk/update)");
           try {
             const schema = await schemas.get();
             return await applyBatch(deps.pool, schema, actor.id, ops, await deps.perms.accessFor(actor, schema));
@@ -360,6 +419,10 @@ function sendError(reply: FastifyReply, err: unknown): FastifyReply {
   if (err instanceof AuthError) return reply.code(400).send({ error: { code: "invalid", message: err.message } });
   if (err instanceof FileError) {
     const code = { 400: "invalid", 403: "forbidden", 404: "not_found", 409: "conflict", 413: "too_large", 415: "invalid", 429: "limit_exceeded", 503: "unavailable" }[err.status] ?? "invalid";
+    return reply.code(err.status).send({ error: { code, message: err.message, ...(err.details ? { details: err.details } : {}) } });
+  }
+  if (err instanceof BulkError) {
+    const code = { 400: "invalid", 404: "not_found", 409: "conflict" }[err.status] ?? "invalid";
     return reply.code(err.status).send({ error: { code, message: err.message, ...(err.details ? { details: err.details } : {}) } });
   }
   if (err instanceof PipelineError) {
