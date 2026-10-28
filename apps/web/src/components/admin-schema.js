@@ -3,7 +3,7 @@
 import { t } from "../i18n/index.js";
 import { api } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
-import { choicesEditor, confirmAction, openForm, FormError } from "../lib/form.js";
+import { choicesEditor, confirmAction, errorText, openForm, FormError } from "../lib/form.js";
 import { choicesOf, forgetSchema, loadSchema } from "../lib/schema.js";
 
 /**
@@ -44,6 +44,15 @@ const TYPE_LABELS = {
 /** @param {string} type */
 const typeLabel = (type) => t(TYPE_LABELS[type] ?? type);
 
+/**
+ * Draws a section again after a change; a failure shows in place of the stale list.
+ * @param {HTMLElement} el
+ * @param {() => Promise<void>} draw
+ */
+export function reload(el, draw) {
+  draw().catch((e) => render(el, h("p", { class: "ct-form__error", role: "alert" }, errorText(e))));
+}
+
 /** Loads the schema again after a change made here. */
 async function freshSchema() {
   forgetSchema();
@@ -67,7 +76,7 @@ const flags = (values) => h("span", { class: "ct-admin__flags" }, values.filter(
 /** @param {HTMLElement} el */
 export async function renderTypes(el) {
   const [schema, retired] = await Promise.all([freshSchema(), /** @type {Promise<Retired>} */ (api("GET", "/schema/retired"))]);
-  const redraw = () => void renderTypes(el);
+  const redraw = () => reload(el, () => renderTypes(el));
   render(
     el,
     h("div", { class: "ct-admin__bar" }, h("h2", { class: "ct-section-title" }, t("admin.types")), button(t("admin.addType"), () => void addType().then((ok) => ok && redraw()), "ct-button--primary")),
@@ -147,7 +156,8 @@ function addType() {
 
 /** @param {EntityType} type */
 function editType(type) {
-  const textFields = type.fields.filter((f) => ["text", "email", "url"].includes(f.type));
+  // Text fields, plus the current name field whatever its type, so saving never clears it.
+  const textFields = type.fields.filter((f) => ["text", "email", "url"].includes(f.type) || f.key === type.displayField);
   return openForm({
     title: t("admin.editType", { name: type.label }),
     fields: [
@@ -195,7 +205,7 @@ export async function renderFields(el, typeKey) {
     render(el, h("p", {}, t("notFound.title")), h("p", {}, h("a", { href: "/admin/types" }, t("admin.backToTypes"))));
     return;
   }
-  const redraw = () => void renderFields(el, typeKey);
+  const redraw = () => reload(el, () => renderFields(el, typeKey));
   const own = type.fields.filter((f) => !f.builtin);
   const move = async (/** @type {number} */ i, /** @type {number} */ by) => {
     const order = own.map((f) => f.key);
@@ -404,7 +414,7 @@ function editField(schema, type, field) {
 /** @param {HTMLElement} el */
 export async function renderStatusLists(el) {
   const schema = await freshSchema();
-  const redraw = () => void renderStatusLists(el);
+  const redraw = () => reload(el, () => renderStatusLists(el));
   render(
     el,
     h("div", { class: "ct-admin__bar" }, h("h2", { class: "ct-section-title" }, t("admin.statusLists")), button(t("admin.addStatusList"), () => void editStatusList(null).then((ok) => ok && redraw()), "ct-button--primary")),

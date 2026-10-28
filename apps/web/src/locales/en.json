@@ -245,5 +245,6 @@
   "admin.assignTo": "To",
   "admin.groupOption": "Group: {name}",
   "admin.inProject": "Where",
-  "admin.everywhere": "Studio-wide"
+  "admin.everywhere": "Studio-wide",
+  "admin.keyTaken": "This key is already used. Choose another one, or edit the existing item."
 }

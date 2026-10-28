@@ -6,7 +6,7 @@ import { h, render } from "../lib/dom.js";
 import { FormError, openForm } from "../lib/form.js";
 import { loadSchema } from "../lib/schema.js";
 import { currentUser } from "../lib/session.js";
-import { button } from "./admin-schema.js";
+import { button, reload } from "./admin-schema.js";
 
 /**
  * @typedef {{ id: number, login: string, name: string, email: string | null, isAdmin: boolean, active: boolean,
@@ -53,7 +53,7 @@ function refFrom(value) {
 /** @param {HTMLElement} el */
 export async function renderUsers(el) {
   const [users, persons] = await Promise.all([loadUsers(), personOptions()]);
-  const redraw = () => void renderUsers(el);
+  const redraw = () => reload(el, () => renderUsers(el));
   const personLabel = (/** @type {AdminUser["person"]} */ p) => (p ? persons.find((o) => o.value === `${p.type}:${p.id}`)?.label ?? `${p.type} #${p.id}` : "");
   render(
     el,
@@ -122,7 +122,7 @@ function editUser(user, persons) {
 /** @param {HTMLElement} el */
 export async function renderGroups(el) {
   const [users, groups] = await Promise.all([loadUsers(), api("GET", "/admin/groups").then((/** @type {{ groups: Group[] }} */ d) => d.groups)]);
-  const redraw = () => void renderGroups(el);
+  const redraw = () => reload(el, () => renderGroups(el));
   const nameOf = (/** @type {number} */ id) => users.find((u) => u.id === id)?.name ?? `#${id}`;
   render(
     el,
@@ -192,13 +192,13 @@ export async function renderRoles(el) {
     /** @type {Promise<{ roles: Role[], assignments: Assignment[] }>} */ (api("GET", "/admin/roles")),
     recordOptions("project", "name").catch(() => []),
   ]);
-  const redraw = () => void renderRoles(el);
+  const redraw = () => reload(el, () => renderRoles(el));
   const who = (/** @type {Assignment} */ a) =>
     a.userId !== null ? users.find((u) => u.id === a.userId)?.name ?? `#${a.userId}` : groups.find((g) => g.key === a.group)?.name ?? String(a.group);
   const where = (/** @type {Assignment} */ a) => (a.projectId === null ? t("admin.everywhere") : projects.find((p) => p.value === `project:${a.projectId}`)?.label ?? `#${a.projectId}`);
   render(
     el,
-    h("div", { class: "ct-admin__bar" }, h("h2", { class: "ct-section-title" }, t("admin.roles")), button(t("admin.addRole"), () => void editRole(null).then((ok) => ok && redraw()), "ct-button--primary")),
+    h("div", { class: "ct-admin__bar" }, h("h2", { class: "ct-section-title" }, t("admin.roles")), button(t("admin.addRole"), () => void editRole(null, data.roles).then((ok) => ok && redraw()), "ct-button--primary")),
     h("p", { class: "ct-muted" }, t("admin.rolesIntro")),
     data.roles.length === 0 ? h("p", { class: "ct-muted" }, t("admin.noRoles")) : null,
     h(
@@ -241,7 +241,7 @@ export async function renderRoles(el) {
             "div",
             { class: "ct-admin__actions" },
             button(t("admin.assign"), () => void assignRole(role, users, groups, projects).then((ok) => ok && redraw())),
-            button(t("admin.edit"), () => void editRole(role).then((ok) => ok && redraw())),
+            button(t("admin.edit"), () => void editRole(role, data.roles).then((ok) => ok && redraw())),
           ),
         );
       }),
@@ -252,16 +252,20 @@ export async function renderRoles(el) {
 /** A starting rule, so the JSON editor shows the shape. */
 const EXAMPLE_RULES = [{ entityType: "*", ops: ["view"] }];
 
-/** @param {Role | null} role */
-function editRole(role) {
+/**
+ * @param {Role | null} role
+ * @param {Role[]} roles every role, so a new one cannot replace an existing key (PUT saves by key)
+ */
+function editRole(role, roles) {
   return openForm({
     title: role ? t("admin.editRole", { name: role.name }) : t("admin.addRole"),
     fields: [
       { key: "name", label: t("admin.name"), type: "text", required: true, value: role?.name ?? "" },
       ...(role ? [] : [/** @type {import("../lib/form.js").FormField} */ ({ key: "key", label: t("admin.key"), type: "text", required: true, hint: t("admin.keyHint") })]),
-      { key: "rules", label: t("admin.rules"), hint: t("admin.rulesHint"), type: "textarea", required: true, value: JSON.stringify(role?.rules ?? EXAMPLE_RULES, null, 2) },
+      { key: "rules", label: t("admin.rules"), hint: t("admin.rulesHint"), type: "textarea", code: true, required: true, value: JSON.stringify(role?.rules ?? EXAMPLE_RULES, null, 2) },
     ],
     submit: (v) => {
+      if (!role && roles.some((r) => r.key === v.key.trim())) throw new FormError(t("admin.keyTaken"));
       let rules;
       try {
         rules = JSON.parse(v.rules);

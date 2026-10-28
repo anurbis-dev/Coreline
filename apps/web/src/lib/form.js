@@ -7,7 +7,7 @@ import { h, render } from "./dom.js";
 /**
  * @typedef {{ value: string, label: string }} Option
  * @typedef {{ key: string, label: string, hint?: string, required?: boolean, disabled?: boolean } & (
- *   { type: "text" | "password" | "textarea" | "number" | "color", value?: string | number | null, placeholder?: string }
+ *   { type: "text" | "password" | "textarea" | "number" | "color", value?: string | number | null, placeholder?: string, code?: boolean }
  *   | { type: "select", value?: string | null, options: Option[] }
  *   | { type: "checkbox", value?: boolean }
  *   | { type: "checks", value?: string[], options: Option[] }
@@ -59,7 +59,7 @@ function input(f) {
       };
     }
     case "textarea": {
-      const area = h("textarea", { class: "ct-input ct-form__textarea", id, required: f.required, disabled: f.disabled, placeholder: f.placeholder, spellcheck: "false" });
+      const area = h("textarea", { class: f.code ? "ct-input ct-form__textarea ct-form__textarea--code" : "ct-input ct-form__textarea", id, required: f.required, disabled: f.disabled, placeholder: f.placeholder, spellcheck: f.code ? "false" : null });
       area.value = f.value === null || f.value === undefined ? "" : String(f.value);
       return { el: labelled(area), read: () => area.value };
     }
@@ -248,9 +248,10 @@ export function choicesEditor(choices) {
   return {
     element: list,
     read: () => {
-      const out = rows.filter((r) => r.locked || r.row.key).map((r) => ({ ...r.row, label: r.row.label || r.row.key }));
-      if (out.some((r) => !/^[a-z][a-z0-9_]{0,39}$/.test(r.key))) throw new FormError(t("form.badChoiceKey"));
-      return out;
+      const kept = rows.filter((r) => r.locked || r.row.key);
+      // Only new keys are checked here; existing ones were accepted when they were created.
+      if (kept.some((r) => !r.locked && !/^[a-z][a-z0-9_]{0,39}$/.test(r.row.key))) throw new FormError(t("form.badChoiceKey"));
+      return kept.map((r) => ({ ...r.row, label: r.row.label || r.row.key }));
     },
   };
 }

@@ -772,7 +772,11 @@ ct-grid {
 }
 
 .ct-form__textarea {
-  min-height: 10rem;
+  min-height: 6rem;
+}
+
+.ct-form__textarea--code {
+  min-height: 12rem;
   font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
   font-size: var(--ct-text-sm);
 }
