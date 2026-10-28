@@ -3,10 +3,10 @@
 bl_info = {
     "name": "Cuetrack",
     "author": "Cuetrack",
-    "version": (0, 1, 0),
+    "version": (0, 2, 0),
     "blender": (3, 6, 0),
     "location": "3D Viewport > Sidebar > Cuetrack",
-    "description": "Task context from the Cuetrack desktop agent, updated in real time",
+    "description": "Task context from the Cuetrack desktop agent, updated in real time; folders, work files, and publishing",
     "category": "Pipeline",
 }
 
@@ -97,6 +97,96 @@ class CUETRACK_OT_refresh(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class CUETRACK_Preferences(bpy.types.AddonPreferences):
+    bl_idname = __name__
+
+    # Template keys from the studio's pipeline configuration (ADR-0016).
+    work_template: bpy.props.StringProperty(name="Work file template", default="shot_work")
+    publish_template: bpy.props.StringProperty(name="Publish template", default="shot_publish")
+    app: bpy.props.StringProperty(name="App key", default="blender")
+
+    def draw(self, context):
+        for prop in ("work_template", "publish_template", "app"):
+            self.layout.prop(self, prop)
+
+
+def _prefs(context):
+    return context.preferences.addons[__name__].preferences
+
+
+def _task_or_report(op):
+    task = current_task()
+    if not task:
+        op.report({"ERROR"}, "Blender was not started from Cuetrack (no task in the environment)")
+    return task
+
+
+class CUETRACK_OT_folders(bpy.types.Operator):
+    bl_idname = "cuetrack.folders"
+    bl_label = "Create Folders"
+    bl_description = "Create the task's folders from the studio's folder templates"
+
+    def execute(self, context):
+        task = _task_or_report(self)
+        if not task:
+            return {"CANCELLED"}
+        try:
+            made = AgentClient().folders(*task)
+        except AgentError as e:
+            self.report({"ERROR"}, str(e))
+            return {"CANCELLED"}
+        self.report({"INFO"}, "%d folders ready" % len(made))
+        return {"FINISHED"}
+
+
+class CUETRACK_OT_save_version(bpy.types.Operator):
+    bl_idname = "cuetrack.save_version"
+    bl_label = "Save New Version"
+    bl_description = "Save this scene as the next work file version, named by the studio template"
+
+    def execute(self, context):
+        task = _task_or_report(self)
+        if not task:
+            return {"CANCELLED"}
+        prefs = _prefs(context)
+        try:
+            target = AgentClient().workfile(task[0], task[1], prefs.work_template, {"app": prefs.app, "ext": "blend"})
+        except AgentError as e:
+            self.report({"ERROR"}, str(e))
+            return {"CANCELLED"}
+        bpy.ops.wm.save_as_mainfile(filepath=target["path"])
+        self.report({"INFO"}, "Saved version %d: %s" % (target["version"], target["path"]))
+        return {"FINISHED"}
+
+
+class CUETRACK_OT_publish(bpy.types.Operator):
+    bl_idname = "cuetrack.publish"
+    bl_label = "Publish"
+    bl_description = "Save, then copy this scene into the next publish version and record it in Cuetrack"
+
+    description: bpy.props.StringProperty(name="Description")
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_props_dialog(self)
+
+    def execute(self, context):
+        task = _task_or_report(self)
+        if not task:
+            return {"CANCELLED"}
+        if not bpy.data.filepath:
+            self.report({"ERROR"}, "Save the scene first (Save New Version)")
+            return {"CANCELLED"}
+        bpy.ops.wm.save_mainfile()
+        prefs = _prefs(context)
+        try:
+            result = AgentClient().publish(task[0], task[1], prefs.publish_template, bpy.data.filepath, {"app": prefs.app, "ext": "blend"}, self.description)
+        except AgentError as e:
+            self.report({"ERROR"}, str(e))
+            return {"CANCELLED"}
+        self.report({"INFO"}, "Published version %d" % result["plan"]["version"])
+        return {"FINISHED"}
+
+
 class CUETRACK_PT_task(bpy.types.Panel):
     bl_label = "Cuetrack Task"
     bl_space_type = "VIEW_3D"
@@ -118,9 +208,13 @@ class CUETRACK_PT_task(bpy.types.Panel):
                 row.label(text=key.replace("_", " ").capitalize())
                 row.label(text=_format(fields[key]))
         layout.operator(CUETRACK_OT_refresh.bl_idname, icon="FILE_REFRESH")
+        col = layout.column(align=True)
+        col.operator(CUETRACK_OT_folders.bl_idname, icon="NEWFOLDER")
+        col.operator(CUETRACK_OT_save_version.bl_idname, icon="FILE_TICK")
+        col.operator(CUETRACK_OT_publish.bl_idname, icon="EXPORT")
 
 
-_classes = (CUETRACK_OT_refresh, CUETRACK_PT_task)
+_classes = (CUETRACK_Preferences, CUETRACK_OT_refresh, CUETRACK_OT_folders, CUETRACK_OT_save_version, CUETRACK_OT_publish, CUETRACK_PT_task)
 
 
 def register():

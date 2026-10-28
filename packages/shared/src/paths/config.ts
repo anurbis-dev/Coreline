@@ -13,6 +13,7 @@ import {
   type ParsedTemplate,
   type PathValues,
   type PipelineConfig,
+  type PublishDef,
   type RootDef,
 } from "./template.ts";
 
@@ -27,7 +28,27 @@ export interface PipelineOverride {
   roots?: Record<string, RootDef | null>;
   keys?: Record<string, KeyDef | null>;
   templates?: Record<string, PipelineConfig["templates"][string] | null>;
+  publish?: PublishDef | null;
 }
+
+/**
+ * Fields the publish entity type must have (key and allowed field types), and fields it may have.
+ * Link fields `task` and `entity` are filled from the context when their targets fit.
+ */
+export const PUBLISH_FIELDS: Readonly<Record<string, { types: readonly string[]; required: boolean }>> = {
+  path: { types: ["text"], required: true },
+  template: { types: ["text"], required: true },
+  version_number: { types: ["number"], required: true },
+  name: { types: ["text"], required: false },
+  root: { types: ["text"], required: false },
+  publish_type: { types: ["text", "enum"], required: false },
+  size: { types: ["number"], required: false },
+  sha256: { types: ["text"], required: false },
+  frame_range: { types: ["text"], required: false },
+  description: { types: ["text", "longtext"], required: false },
+  task: { types: ["entity"], required: false },
+  entity: { types: ["entity"], required: false },
+};
 
 export const EMPTY_CONFIG: PipelineConfig = { roots: {}, keys: {}, templates: {} };
 
@@ -41,7 +62,10 @@ export function mergeConfig(base: PipelineConfig, override: PipelineOverride | n
     }
     return out;
   };
-  return { roots: merge(base.roots, override?.roots), keys: merge(base.keys, override?.keys), templates: merge(base.templates, override?.templates) };
+  const out: PipelineConfig = { roots: merge(base.roots, override?.roots), keys: merge(base.keys, override?.keys), templates: merge(base.templates, override?.templates) };
+  const publish = override && "publish" in override ? override.publish : base.publish;
+  if (publish) out.publish = publish;
+  return out;
 }
 
 function isAbsoluteFor(os: Os, p: string): boolean {
@@ -55,6 +79,7 @@ function isAbsoluteFor(os: Os, p: string): boolean {
 export function validateConfig(config: PipelineConfig, schema?: Schema): string[] {
   const problems: string[] = [];
   if (!config || typeof config !== "object") return ["configuration must be an object"];
+  for (const k of Object.keys(config)) if (!["roots", "keys", "templates", "publish"].includes(k)) problems.push(`unknown section "${k}"`);
   for (const section of ["roots", "keys", "templates"] as const) {
     if (!config[section] || typeof config[section] !== "object" || Array.isArray(config[section])) problems.push(`${section} must be an object`);
   }
@@ -119,6 +144,21 @@ export function validateConfig(config: PipelineConfig, schema?: Schema): string[
       if (!et) problems.push(`template "${name}" uses unknown entity type "${type}"`);
       else if (!f && field !== "id") problems.push(`template "${name}" uses unknown field "${token}"`);
       else if (f && !PATH_FIELD_TYPES.has(f.type)) problems.push(`template "${name}" field "${token}" is a ${f.type} field; use a text, number, enum, status, or date field`);
+    }
+  }
+  if (config.publish !== undefined) {
+    const pub = config.publish;
+    if (!pub || typeof pub.entityType !== "string") problems.push("publish.entityType must name an entity type");
+    else if (schema) {
+      const et = schema[pub.entityType];
+      if (!et) problems.push(`publish.entityType "${pub.entityType}" does not exist`);
+      else
+        for (const [key, spec] of Object.entries(PUBLISH_FIELDS)) {
+          const f = et.fields.find((x) => x.key === key);
+          if (!f) {
+            if (spec.required) problems.push(`publish type "${pub.entityType}" needs a ${spec.types.join(" or ")} field "${key}"`);
+          } else if (!spec.types.includes(f.type)) problems.push(`publish type field "${pub.entityType}.${key}" must be ${spec.types.join(" or ")}, not ${f.type}`);
+        }
     }
   }
   return problems;

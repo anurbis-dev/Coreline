@@ -30,6 +30,9 @@ class AgentClient:
         except urllib.error.HTTPError as e:
             try:
                 message = json.loads(e.read().decode("utf-8")).get("error", str(e))
+                # Server errors passed through the agent are {"code", "message"} objects.
+                if isinstance(message, dict):
+                    message = message.get("message", str(message))
             except ValueError:
                 message = str(e)
             raise AgentError("%s %s: %s" % (method, path, message)) from None
@@ -54,6 +57,23 @@ class AgentClient:
         if entity_type:
             body["task"] = {"type": entity_type, "id": int(record_id)}
         return self._json("/launch", method="POST", body=body)
+
+    # Folders, work files, and publishing (ADR-0016). Paths come from the studio's pipeline configuration.
+
+    def folders(self, entity_type, record_id):
+        """Creates the folders for a record; returns their paths."""
+        return self._json("/folders", method="POST", body={"type": entity_type, "id": int(record_id)})["folders"]
+
+    def workfile(self, entity_type, record_id, template, values=None):
+        """Path of the next work file version: {"path", "version", "template"}. Its folder is created."""
+        return self._json("/workfile", method="POST", body={"type": entity_type, "id": int(record_id), "template": template, "values": values or {}})
+
+    def publish(self, entity_type, record_id, template, file, values=None, description=None):
+        """Copies a file (or "name.####.exr" sequence) into the next publish version and records it."""
+        body = {"type": entity_type, "id": int(record_id), "template": template, "file": file, "values": values or {}}
+        if description:
+            body["description"] = description
+        return self._json("/publish", method="POST", body=body)
 
     def events(self, timeout=60.0):
         """Yields (event, data) from the agent's event stream. Blocks; run it in a thread."""

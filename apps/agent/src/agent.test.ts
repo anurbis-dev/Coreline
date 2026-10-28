@@ -2,7 +2,7 @@
 
 import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
@@ -18,7 +18,8 @@ import { applyBatch, type WriteOp } from "../../server/src/data/write.ts";
 import { createTestDb, skipWithoutDb, type TestDb } from "../../server/src/db/testing.ts";
 import { AgentCache } from "./cache.ts";
 import { Sync } from "./sync.ts";
-import { startLocalApi, TOKEN_HEADER } from "./local-api.ts";
+import { serverCaller, startLocalApi, TOKEN_HEADER } from "./local-api.ts";
+import { PipelineService } from "../../server/src/pipeline/pipeline.ts";
 
 describe("agent spike", { skip: skipWithoutDb }, () => {
   let db: TestDb;
@@ -59,7 +60,14 @@ describe("agent spike", { skip: skipWithoutDb }, () => {
     const auth = new AuthService(db.pool);
     const perms = new PermissionService(db.pool);
     const user = await auth.createUser({ login: "artist", name: "Artist", person: { type: "person", id: personId } });
-    await perms.saveRole("artist", "Artist", [{ entityType: "task", ops: ["view"] }]);
+    await meta.createEntityType(null, { key: "publish", label: "Publish" });
+    for (const [key, type] of [["path", "text"], ["template", "text"], ["version_number", "number"]] as const) await meta.createField(null, "publish", { key, label: key, type, filterable: true });
+    await meta.createField(null, "publish", { key: "task", label: "Task", type: "entity", settings: { targets: ["task"] } });
+    schema = await meta.load();
+    await perms.saveRole("artist", "Artist", [
+      { entityType: "task", ops: ["view"] },
+      { entityType: "publish", ops: ["view", "create"] },
+    ]);
     await perms.assignRole("artist", { userId: user.id });
     apiKey = (await auth.createApiKey(user.id, "agent")).token;
 
@@ -194,5 +202,49 @@ describe("agent spike", { skip: skipWithoutDb }, () => {
     await api.close();
     await sync.stop();
     cache.close();
+  });
+
+  test("creates folders, finds the next work file, and publishes through the local API", async () => {
+    const root = await mkdtemp(join(tmpdir(), "agent-root-"));
+    const os = process.platform === "win32" ? "windows" : process.platform === "darwin" ? "mac" : "linux";
+    await new PipelineService(db.pool).saveStudio(null, {
+      publish: { entityType: "publish" },
+      roots: { work: { [os]: root } },
+      keys: { version: { type: "int", pad: 3 }, ext: { type: "str" } },
+      templates: {
+        task_dir: { root: "work", kind: "folder", path: "tasks/{task.id}" },
+        task_work: { root: "work", path: "@task_dir/work/t{task.id}_v{version}.{ext}" },
+        task_pub: { root: "work", path: "@task_dir/pub/t{task.id}_v{version}.{ext}", publishType: "scene" },
+      },
+    }, await new MetaService(db.pool).load());
+    const cache = new AgentCache(join(dir, "disk.sqlite"));
+    const sync = new Sync({ server, token: apiKey, views: views(), cache });
+    const api = await startLocalApi({ cache, sync, port: 0, token: LOCAL_TOKEN, call: serverCaller(server, apiKey) });
+    const base = `http://127.0.0.1:${(api.server.address() as AddressInfo).port}`;
+    const post = async (path: string, body: unknown) => {
+      const r = await fetch(`${base}/${path}`, { method: "POST", headers: { [TOKEN_HEADER]: LOCAL_TOKEN }, body: JSON.stringify(body) });
+      return { status: r.status, body: (await r.json()) as any };
+    };
+    try {
+      const id = Number((await db.pool.query("SELECT id FROM e_task ORDER BY id LIMIT 1")).rows[0].id);
+
+      const folders = await post("folders", { type: "task", id });
+      assert.equal(folders.status, 200, JSON.stringify(folders.body));
+      assert.deepEqual(folders.body.folders, [join(root, "tasks", String(id))]);
+      const wf = await post("workfile", { type: "task", id, template: "task_work", values: { ext: "blend" } });
+      assert.equal(wf.body.path, join(root, "tasks", String(id), "work", `t${id}_v001.blend`));
+      await writeFile(wf.body.path, "scene");
+      const pub = await post("publish", { type: "task", id, template: "task_pub", file: wf.body.path });
+      assert.equal(pub.status, 201, JSON.stringify(pub.body));
+      assert.equal(pub.body.record.fields.version_number, 1);
+      assert.equal(await readFile(join(root, "tasks", String(id), "pub", `t${id}_v001.blend`), "utf8"), "scene");
+      assert.equal((await post("publish", { type: "task", id, template: "task_pub", file: wf.body.path })).body.plan.version, 2);
+      // Server refusals come through with their status.
+      assert.equal((await post("publish", { type: "task", id, template: "task_dir", file: wf.body.path })).status, 400);
+      assert.equal((await post("folders", { type: "task", id: 99_999_999 })).status, 404);
+    } finally {
+      await api.close();
+      cache.close();
+    }
   });
 });
