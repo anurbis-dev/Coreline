@@ -1,0 +1,27 @@
+name: Install
+
+# Install, back up, move to a fresh instance, restore, verify (deploy/*.sh). It takes a minute and a half, so pull
+# requests run it only when the deployment can change; every push to main runs it.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - "deploy/**"
+      - "tools/e2e/**"
+      - "Dockerfile"
+      - ".dockerignore"
+      - "package.json"
+      - "package-lock.json"
+      - "apps/*/package.json"
+      - "packages/*/package.json"
+      - "apps/server/migrations/**"
+      - ".github/workflows/install.yml"
+
+jobs:
+  install:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: tools/e2e/install-move-restore.sh
