@@ -18,7 +18,8 @@ export function formatValue(field, value, ctx = {}) {
   switch (field.type) {
     case "number": {
       const decimals = field.settings?.decimals;
-      return new Intl.NumberFormat(locale, decimals === undefined ? {} : { minimumFractionDigits: decimals, maximumFractionDigits: decimals }).format(Number(value));
+      // No thousands separators: plain numbers here are mostly frames, counts and versions (1001, not 1,001).
+      return new Intl.NumberFormat(locale, { useGrouping: false, ...(decimals === undefined ? {} : { minimumFractionDigits: decimals, maximumFractionDigits: decimals }) }).format(Number(value));
     }
     case "percent":
       return `${new Intl.NumberFormat(locale).format(Number(value))}%`;

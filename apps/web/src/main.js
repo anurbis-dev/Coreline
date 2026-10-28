@@ -5,6 +5,7 @@ import { CtAdmin } from "./components/ct-admin.js";
 import { CtApp } from "./components/ct-app.js";
 import { CtHome, CtNotFound } from "./components/ct-home.js";
 import { CtGrid } from "./components/ct-grid.js";
+import { CtNav } from "./components/ct-nav.js";
 import { CtProject } from "./components/ct-project.js";
 import { CtSignIn } from "./components/ct-sign-in.js";
 
@@ -15,4 +16,5 @@ customElements.define("ct-not-found", CtNotFound);
 customElements.define("ct-project", CtProject);
 customElements.define("ct-grid", CtGrid);
 customElements.define("ct-admin", CtAdmin);
+customElements.define("ct-nav", CtNav);
 customElements.define("ct-app", CtApp);

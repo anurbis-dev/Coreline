@@ -5,6 +5,7 @@ import { UNAUTHORIZED_EVENT } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
 import { interceptLinks, matchPath, navigate, onNavigate, safeNext } from "../lib/router.js";
 import { currentUser, forgetSession, loadSession, signOut } from "../lib/session.js";
+import { CtNav } from "./ct-nav.js";
 
 /**
  * Pages by path. `public` pages are shown without a signed-in user.
@@ -27,6 +28,12 @@ export class CtApp extends HTMLElement {
   main = null;
 
   started = false;
+
+  /** The navigation drawn as a sidebar (wide screens) and in the drawer (phones). @type {CtNav[]} */
+  navs = [];
+
+  /** @type {HTMLDialogElement | null} */
+  drawer = null;
 
   connectedCallback() {
     // The shell is created once per page load; a re-attached element must not add listeners again.
@@ -61,8 +68,13 @@ export class CtApp extends HTMLElement {
     const page = document.createElement(route?.tag ?? "ct-not-found");
     // Pages read their path parameters from `params`, set before they are connected.
     /** @type {any} */ (page).params = route ? matchPath(route.path, location.pathname) : {};
-    if (user) this.drawShell(user.name);
-    else {
+    if (user) {
+      this.drawShell(user.name);
+      this.drawer?.close();
+      for (const nav of this.navs) void nav.update();
+    } else {
+      this.navs = [];
+      this.drawer = null;
       this.main = h("main", { class: "ct-app__main ct-app__main--bare" });
       render(this, this.main);
     }
@@ -82,12 +94,32 @@ export class CtApp extends HTMLElement {
       return;
     }
     this.main = h("main", { class: "ct-app__main", id: "main" });
+    const sideNav = /** @type {CtNav} */ (document.createElement("ct-nav"));
+    const drawerNav = /** @type {CtNav} */ (document.createElement("ct-nav"));
+    this.navs = [sideNav, drawerNav];
+    const menu = h("button", { class: "ct-button ct-button--quiet ct-app__menu", type: "button", "aria-haspopup": "dialog", "aria-expanded": "false" }, "☰ ", t("nav.menu"));
+    const drawer = h(
+      "dialog",
+      { class: "ct-app__drawer", "aria-label": t("nav.main") },
+      h("div", { class: "ct-app__drawer-head" }, h("span", { class: "ct-app__brand" }, t("app.name")), h("button", { class: "ct-button ct-button--quiet", type: "button", onclick: () => drawer.close() }, t("nav.close"))),
+      drawerNav,
+    );
+    this.drawer = drawer;
+    menu.addEventListener("click", () => {
+      drawer.showModal();
+      menu.setAttribute("aria-expanded", "true");
+    });
+    drawer.addEventListener("close", () => menu.setAttribute("aria-expanded", "false"));
+    // A tap on the dimmed area outside the drawer closes it.
+    drawer.addEventListener("click", (e) => {
+      if (e.target === drawer) drawer.close();
+    });
     render(
       this,
       h(
         "header",
         { class: "ct-app__header" },
-        h("a", { class: "ct-app__brand", href: "/" }, t("app.name")),
+        h("div", { class: "ct-app__start" }, menu, h("a", { class: "ct-app__brand", href: "/" }, t("app.name"))),
         h(
           "div",
           { class: "ct-app__account" },
@@ -95,7 +127,8 @@ export class CtApp extends HTMLElement {
           h("button", { class: "ct-button ct-button--quiet", type: "button", onclick: () => void this.signOut() }, t("nav.signOut")),
         ),
       ),
-      this.main,
+      h("div", { class: "ct-app__layout" }, h("aside", { class: "ct-app__sidebar" }, sideNav), this.main),
+      drawer,
     );
   }
 

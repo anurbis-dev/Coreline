@@ -246,5 +246,8 @@
   "admin.groupOption": "Group: {name}",
   "admin.inProject": "Where",
   "admin.everywhere": "Studio-wide",
-  "admin.keyTaken": "This key is already used. Choose another one, or edit the existing item."
+  "admin.keyTaken": "This key is already used. Choose another one, or edit the existing item.",
+  "nav.main": "Main",
+  "nav.close": "Close",
+  "nav.noProjects": "No projects yet"
 }
