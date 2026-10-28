@@ -49,6 +49,11 @@ function positive(def: FieldDef, op: Operator, v: unknown, arg: unknown): boolea
     case "contains":
       if (Array.isArray(v)) return v.some((item) => same(def, item, arg));
       return typeof v === "string" && v.toLowerCase().includes((arg as string).toLowerCase());
+    case "type_is": {
+      const types = Array.isArray(arg) ? arg : [arg];
+      if (Array.isArray(v)) return v.some((item) => isEntityRef(item) && types.includes(item.type));
+      return isEntityRef(v) && types.includes(v.type);
+    }
     case "contains_any":
       return Array.isArray(v) && v.some((item) => (arg as unknown[]).some((a) => same(def, item, a)));
     case "starts_with":

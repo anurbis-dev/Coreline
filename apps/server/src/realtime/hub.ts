@@ -137,7 +137,7 @@ export class RealtimeHub {
   }
 
   private async onMessage(conn: Connection, raw: string): Promise<void> {
-    let msg: { t?: string; sub?: unknown; type?: unknown; filter?: unknown; sort?: unknown; since?: unknown };
+    let msg: { t?: string; sub?: unknown; type?: unknown; filter?: unknown; sort?: unknown; since?: unknown; timeZone?: unknown };
     try {
       msg = JSON.parse(raw);
     } catch {
@@ -158,20 +158,21 @@ export class RealtimeHub {
     }
     const since = typeof msg.since === "number" && Number.isInteger(msg.since) ? msg.since : null;
     try {
-      await this.subscribe(conn, msg.sub, String(msg.type), msg.filter, msg.sort as SortKey[] | undefined, since);
+      await this.subscribe(conn, msg.sub, String(msg.type), msg.filter, msg.sort as SortKey[] | undefined, since, typeof msg.timeZone === "string" ? msg.timeZone : undefined);
     } catch (e) {
       if (e instanceof QueryError) return send(conn, { t: "error", sub: msg.sub, message: e.message });
       throw e;
     }
   }
 
-  private async subscribe(conn: Connection, subId: string, type: string, filterInput: unknown, sort: SortKey[] | undefined, since: number | null) {
+  private async subscribe(conn: Connection, subId: string, type: string, filterInput: unknown, sort: SortKey[] | undefined, since: number | null, timeZone?: string) {
     const schema = await this.deps.schemas.get();
     const view = conn.access.schema.types.get(type);
     if (!view) throw new QueryError(`unknown entity type "${type}"`);
     let filter: ResolvedFilter | null = null;
     if (filterInput !== undefined) {
-      const v = validateFilter(filterInput, conn.access.schema.schema, type, { me: conn.user.person });
+      // Relative dates are fixed when the view starts; clients re-subscribe to move them (for example each day).
+      const v = validateFilter(filterInput, conn.access.schema.schema, type, { me: conn.user.person, ...(timeZone ? { timeZone } : {}) });
       if (!v.ok) throw new QueryError(`invalid filter: ${v.errors.map((e) => `${e.at || "/"} ${e.message}`).join("; ")}`);
       filter = v.filter;
     }

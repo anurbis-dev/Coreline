@@ -120,6 +120,11 @@ export function compileFilter(filter: ResolvedFilter, storage: StorageResolver, 
     if (def.type === "entity") return entityLeaf(alias, owner, def, op, value);
     const { expr, cast } = valueExpr(alias, owner, def);
     const isList = LIST_TYPES.has(def.type);
+    if (op === "type_is") {
+      // A list of links holds a link of one of the types: containment of a partial object.
+      const types = (Array.isArray(value) ? value : [value]) as string[];
+      return `(${expr} @> ANY (${param(types.map((t) => JSON.stringify([{ type: t }])), "jsonb[]")}))`;
+    }
     if (op === "is_null") return isList ? `(${expr} IS NULL OR ${expr} IN ('null'::jsonb, '[]'::jsonb))` : `(${expr} IS NULL)`;
     if (isList) {
       const element = (v: unknown) => JSON.stringify([isEntityRef(v) ? { type: v.type, id: v.id } : v]);
@@ -160,6 +165,12 @@ export function compileFilter(filter: ResolvedFilter, storage: StorageResolver, 
     if (op === "is_null") return `(${link.id} IS NULL)`;
     const match = (ref: EntityRef) =>
       link.type ? `(${link.id} = ${param(ref.id, "bigint")} AND ${link.type} = ${param(ref.type, "text")})` : `(${link.id} = ${param(ref.id, "bigint")})`;
+    if (op === "type_is") {
+      const types = (Array.isArray(value) ? value : [value]) as string[];
+      // A link stored for a single target type has no type column: its type is that target.
+      const typeExpr = link.type ?? param(def.targets?.[0] ?? "", "text");
+      return `(${link.id} IS NOT NULL AND ${typeExpr} = ANY (${param(types, "text[]")}))`;
+    }
     if (op === "is") return match(value as EntityRef);
     if (op === "in") return `(${(value as EntityRef[]).map(match).join(" OR ")})`;
     throw new Error(`operator ${op} is not supported for entity`);

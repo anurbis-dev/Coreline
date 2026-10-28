@@ -58,6 +58,7 @@ function requireAdmin(req: FastifyRequest): number {
 const KEY = { type: "string", pattern: "^[a-z][a-z0-9_]{0,39}$" } as const;
 const LABEL = { type: "string", minLength: 1, maxLength: 200 } as const;
 const filterSchema = { type: "object" } as const;
+const TIME_ZONE = { type: "string", maxLength: 64, pattern: "^[A-Za-z_]+(/[A-Za-z0-9_+-]+)*$" } as const;
 const sortSchema = {
   type: "array",
   maxItems: 5,
@@ -325,6 +326,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
           limit: { type: "integer", minimum: 1, maximum: MAX_LIMIT },
           cursor: { type: ["string", "null"] },
           includeDeleted: { type: "boolean" },
+          timeZone: TIME_ZONE,
         },
       } as const;
       api.post("/query", { schema: { body: queryBody } }, async (req) => {
@@ -334,7 +336,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
 
       api.post(
         "/count",
-        { schema: { body: { type: "object", required: ["type"], additionalProperties: false, properties: { type: KEY, filter: filterSchema } } } },
+        { schema: { body: { type: "object", required: ["type"], additionalProperties: false, properties: { type: KEY, filter: filterSchema, timeZone: TIME_ZONE } } } },
         async (req) => {
           const access = await accessOf(req);
           return { count: await countRecords(deps.pool, await schemas.get(), req.body as never, access) };

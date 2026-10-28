@@ -4,7 +4,7 @@
 import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import pg from "pg";
-import { CASE_RECORDS, CASE_SCHEMA, FILTER_CASES, validateFilter, type EntityRecord, type FieldDef } from "@cuetrack/shared";
+import { CASE_CONTEXT, CASE_RECORDS, CASE_SCHEMA, FILTER_CASES, validateFilter, type EntityRecord, type FieldDef } from "@cuetrack/shared";
 import { compileFilter, escapeLike, type FieldStorage, type StorageResolver } from "./compile.ts";
 
 test("escapeLike escapes wildcards and backslash", () => {
@@ -123,7 +123,7 @@ for (const variant of ["json", "columns"] as const) {
 
     for (const c of FILTER_CASES) {
       test(c.name, async () => {
-        const v = validateFilter(c.filter, CASE_SCHEMA, "task");
+        const v = validateFilter(c.filter, CASE_SCHEMA, "task", CASE_CONTEXT);
         assert.ok(v.ok, JSON.stringify(!v.ok && v.errors));
         const where = compileFilter(v.filter, resolver, { alias: "t", entityType: "task", paramOffset: 0 });
         const res = await client.query(

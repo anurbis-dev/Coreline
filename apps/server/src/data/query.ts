@@ -19,6 +19,8 @@ export interface QueryInput {
   limit?: number;
   cursor?: string | null;
   includeDeleted?: boolean;
+  /** IANA time zone for relative dates in the filter ("in the last 7 days"); default UTC. */
+  timeZone?: string;
 }
 
 export interface QueryResult {
@@ -45,7 +47,7 @@ interface Prepared {
  * Resolves the entity type and builds the WHERE parts. With an Access (ADR-0009), the user's view of the schema
  * hides types and fields they may not see, and their row condition for "view" is added, also on link paths.
  */
-function prepare(schema: LoadedSchema, input: { type: string; filter?: unknown; includeDeleted?: boolean }, access?: Access): Prepared {
+function prepare(schema: LoadedSchema, input: { type: string; filter?: unknown; includeDeleted?: boolean; timeZone?: string }, access?: Access): Prepared {
   const view = access?.schema ?? schema;
   const type = view.types.get(input.type);
   if (!type) throw new QueryError(`unknown entity type "${input.type}"`);
@@ -67,7 +69,8 @@ function prepare(schema: LoadedSchema, input: { type: string; filter?: unknown; 
     }
   }
   if (input.filter !== undefined) {
-    const v = validateFilter(input.filter, view.schema, type.key, { me: access?.user.person ?? null });
+    // Relative dates count calendar days in the reader's time zone (default UTC).
+    const v = validateFilter(input.filter, view.schema, type.key, { me: access?.user.person ?? null, ...(input.timeZone ? { timeZone: input.timeZone } : {}) });
     if (!v.ok) throw new QueryError(`invalid filter: ${v.errors.map((e) => `${e.at || "/"} ${e.message}`).join("; ")}`);
     const compiled = compileFilter(v.filter, schema.storage, {
       alias: ALIAS,
@@ -146,7 +149,7 @@ export const MAX_VIEW_IDS = 100_000;
 export async function queryIds(
   db: pg.Pool | pg.ClientBase,
   schema: LoadedSchema,
-  input: { type: string; filter?: unknown; sort?: readonly SortKey[]; onlyIds?: readonly number[] },
+  input: { type: string; filter?: unknown; sort?: readonly SortKey[]; onlyIds?: readonly number[]; timeZone?: string },
   access?: Access,
 ): Promise<number[]> {
   const { type, where, params } = prepare(schema, input, access);
@@ -166,7 +169,7 @@ export async function queryIds(
 export async function countRecords(
   db: pg.Pool | pg.ClientBase,
   schema: LoadedSchema,
-  input: { type: string; filter?: unknown },
+  input: { type: string; filter?: unknown; timeZone?: string },
   access?: Access,
 ): Promise<number> {
   const { type, where, params } = prepare(schema, input, access);
@@ -183,7 +186,7 @@ export interface GroupCount {
 export async function groupCounts(
   db: pg.Pool | pg.ClientBase,
   schema: LoadedSchema,
-  input: { type: string; filter?: unknown; field: string },
+  input: { type: string; filter?: unknown; field: string; timeZone?: string },
   access?: Access,
 ): Promise<GroupCount[]> {
   const { type, where, params } = prepare(schema, input, access);

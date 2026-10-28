@@ -30,7 +30,7 @@ A rule: `{ "entityType": "task", "ops": ["view", "edit"], "where": { "field": "a
 | `GET /api/schema/export` | | schema document (`format: "cuetrack-schema"`) as a file |
 | `POST /api/schema/import` | `{ document, dryRun? }` | `{ plan: { statusLists, entityTypes, fields, conflicts }, applied }`; only adds, any conflict blocks it |
 | `POST /api/batch` | `{ ops: [...] }`, see below | `{ seq: { first, last } \| null, records }` |
-| `POST /api/query` | `{ type, filter?, sort?, limit?, cursor?, includeDeleted? }` | `{ records, nextCursor }` |
+| `POST /api/query` | `{ type, filter?, sort?, limit?, cursor?, includeDeleted?, timeZone? }` | `{ records, nextCursor }`; `timeZone` (IANA) is where relative dates in the filter count days |
 | `POST /api/count` | `{ type, filter? }` | `{ count }` |
 | `POST /api/group-counts` | `{ type, field, filter? }` | `{ groups: [{ value, count }] }` |
 | `GET /api/records/:type/:id` | | record |
@@ -85,7 +85,7 @@ Connect to `/api/ws` with the session cookie (same host only) or `Authorization:
 | Direction | Message | Meaning |
 |---|---|---|
 | server | `{ t: "hello", seq, schemaVersion }` | connected; `seq` is the server's journal position |
-| client | `{ t: "sub", sub, type, filter?, sort?, since? }` | subscribe a view; `since` is the last `seq` the client applied (after a reconnect) |
+| client | `{ t: "sub", sub, type, filter?, sort?, since?, timeZone? }` | subscribe a view; `since` is the last `seq` the client applied (after a reconnect) |
 | server | `{ t: "view", sub, seq, ids }` | the view's ordered ids at `seq` (at most 100,000) |
 | server | `{ t: "delta", seq, changes: [{ sub, op: "upsert", id, record } \| { sub, op: "remove", id }] }` | apply by id; records carry only fields the user may see |
 | server | `{ t: "seq", seq }` | journal moved, nothing changed for this client |

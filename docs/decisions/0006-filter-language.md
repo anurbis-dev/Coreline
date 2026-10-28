@@ -41,10 +41,35 @@ Option 2. A filter is plain JSON:
 - `packages/shared` holds the types, the validator, the JavaScript evaluator, and the shared test cases (a dataset plus filters plus expected ids). The SQL compiler lives in `apps/server` and must pass the same cases against PostgreSQL in CI.
 - The SQL compiler pushes `not` down to the leaves (De Morgan), so indexes stay usable for positive conditions and negated leaves are written null-safe. Values are always bound as parameters, never concatenated.
 
-Out of scope for now, added as needed: relative dates ("in the last 7 days", "today"), `me` (current user), paths through multi-entity links, filters on fields of linked records' links in realtime (the evaluator needs those records in its cache).
+Out of scope for now, added as needed: paths through multi-entity links, filters on fields of linked records' links in realtime (the evaluator needs those records in its cache).
 
 ## Consequences
 
 - The UI filter builder, permission rules, and saved views all store the same JSON.
 - Realtime and the agent can evaluate a view locally, provided they cache the linked records a path touches.
 - Case-insensitive matching can differ for non-ASCII letters between PostgreSQL collations and JavaScript; shared tests cover ASCII and Cyrillic, other scripts are a known gap.
+
+## Amendment (2026-10-28): relative dates, link types, search
+
+Added at the owner's request: the filter must be as flexible as ShotGrid's. Groups already nest `and`, `or`, and `not` to any depth, with any conditions inside and between groups.
+
+- **Relative dates** on date and date-time fields:
+  - `in_last` / `in_next` take `{ n, unit }` with unit `day`, `week`, `month`, or `year`;
+  - `in_calendar` takes `{ unit, offset }`: `offset` 0 is this week or month, -1 the previous one, 1 the next one;
+  - each has a `not_` form, which includes empty values like other negatives.
+  
+  Bounds:
+  - The validator turns them into fixed `between` ranges, so SQL and JavaScript compare the same bounds.
+  - Ranges are counted from a given moment in the reader's time zone (`timeZone` on queries and view subscriptions; default UTC).
+  - Weeks start on Monday.
+  - Months clamp to the last day (31 March minus a month is 28 February).
+  
+  Where they apply:
+  - A realtime view keeps the range it started with; clients re-subscribe to move it, for example daily.
+  - Role rules may not use relative dates, because they are compiled once and cached.
+- **Link type:** `type_is` / `type_is_not` with a type key or a list:
+  - on an entity link, the link's type;
+  - on a multi link, whether it holds a link of that type.
+- **Search node** `{ "search": "sh01 anim", "fields"?: [...] }`: every whitespace-separated part must appear, case-insensitively, in at least one of the fields. The default fields are the type's own text, URL, and email fields; paths through links are allowed (`"entity:shot.code"`). It is shorthand, expanded at validation into `and` / `or` of `contains`, so it nests inside groups and needs no separate SQL or JavaScript implementation. There are at most 10 parts.
+- **Choice values in filters** must be among the field's choices; an unknown value is a validation error.
+
