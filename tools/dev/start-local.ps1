@@ -1,42 +1,58 @@
-# Starts the local Cuetrack on a Windows machine without Docker (README, "Without Docker"):
-# PostgreSQL from %LOCALAPPDATA%\Programs\PostgreSQL-17 if it is not running, then the server in the background
-# with --watch, so code changes appear on reload. Safe to run again: running parts are left alone.
-#   powershell -ExecutionPolicy Bypass -File tools\dev\start-local.ps1              start now
-#   powershell -ExecutionPolicy Bypass -File tools\dev\start-local.ps1 -Autostart   also start at every sign-in to Windows
-#   powershell -ExecutionPolicy Bypass -File tools\dev\start-local.ps1 -NoAutostart remove that again
-param([switch]$Autostart, [switch]$NoAutostart)
+# Starts or stops the local Cuetrack on a Windows machine without Docker (README, "Without Docker"):
+# PostgreSQL from %LOCALAPPDATA%\Programs\PostgreSQL-17, and the server in the background with --watch,
+# so code changes appear on reload. Safe to run again: running parts are left alone.
+# start-cuetrack.cmd and stop-cuetrack.cmd in the repository root call this script.
+#   powershell -ExecutionPolicy Bypass -File tools\dev\start-local.ps1         start
+#   powershell -ExecutionPolicy Bypass -File tools\dev\start-local.ps1 -Stop   stop the server and PostgreSQL
+param([switch]$Stop)
 $ErrorActionPreference = "Stop"
 
 $repo = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 $data = Join-Path $env:LOCALAPPDATA "Cuetrack"
 $pgBin = Join-Path $env:LOCALAPPDATA "Programs\PostgreSQL-17\pgsql\bin"
-$shortcut = Join-Path ([Environment]::GetFolderPath("Startup")) "Cuetrack local server.lnk"
+$pgData = Join-Path $data "pgdata"
+$port = 3000
 
-if ($NoAutostart) {
-  if (Test-Path $shortcut) { Remove-Item $shortcut -Confirm:$false }
-  Write-Output "autostart removed"
+function Test-Postgres {
+  & (Join-Path $pgBin "pg_isready.exe") -h localhost -q
+  return $LASTEXITCODE -eq 0
+}
+
+if ($Stop) {
+  $listener = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($listener) {
+    # node --watch restarts its child, so stop the topmost node process above the one that listens.
+    $target = Get-CimInstance Win32_Process -Filter "ProcessId = $($listener.OwningProcess)"
+    while ($true) {
+      $parent = Get-CimInstance Win32_Process -Filter "ProcessId = $($target.ParentProcessId)" -ErrorAction SilentlyContinue
+      if (-not $parent -or $parent.Name -ne "node.exe") { break }
+      $target = $parent
+    }
+    & taskkill.exe /PID $target.ProcessId /T /F | Out-Null
+    Write-Output "server stopped"
+  } else {
+    Write-Output "server was not running"
+  }
+  if (Test-Postgres) {
+    & (Join-Path $pgBin "pg_ctl.exe") -D $pgData -m fast -w stop | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "PostgreSQL did not stop" }
+    Write-Output "PostgreSQL stopped"
+  } else {
+    Write-Output "PostgreSQL was not running"
+  }
   return
 }
-if ($Autostart) {
-  $shell = New-Object -ComObject WScript.Shell
-  $link = $shell.CreateShortcut($shortcut)
-  $link.TargetPath = "powershell.exe"
-  $link.Arguments = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$PSCommandPath`""
-  $link.WorkingDirectory = $repo
-  $link.WindowStyle = 7
-  $link.Save()
-  Write-Output "autostart: $shortcut"
-}
 
-& (Join-Path $pgBin "pg_isready.exe") -h localhost -q
-if ($LASTEXITCODE -ne 0) {
-  & (Join-Path $pgBin "pg_ctl.exe") -D (Join-Path $data "pgdata") -l (Join-Path $data "postgres.log") -w start | Out-Null
+if (-not (Test-Postgres)) {
+  # Not `& pg_ctl ... | Out-Null`: PostgreSQL inherits the pipe and the script would wait for it forever.
+  $pgCtl = Start-Process -FilePath (Join-Path $pgBin "pg_ctl.exe") -PassThru -WindowStyle Hidden `
+    -ArgumentList "-D", "`"$pgData`"", "-l", "`"$(Join-Path $data 'postgres.log')`"", "-w", "start"
+  $pgCtl.WaitForExit()
+  if ($pgCtl.ExitCode -ne 0) { throw "PostgreSQL did not start; see $(Join-Path $data 'postgres.log')" }
   Write-Output "PostgreSQL started"
 }
 
-$port = 3000
-$listening = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue
-if ($listening) {
+if (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue) {
   Write-Output "server already running: http://localhost:$port"
   return
 }
