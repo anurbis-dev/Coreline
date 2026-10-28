@@ -320,7 +320,8 @@
           "filterable": false,
           "settings": {}
         }
-      ]
+      ],
+      "projectDefault": false
     },
     {
       "key": "sequence",
@@ -649,7 +650,8 @@
           "filterable": false,
           "settings": {}
         }
-      ]
+      ],
+      "core": true
     },
     {
       "key": "version",
@@ -736,7 +738,8 @@
           "filterable": false,
           "settings": {}
         }
-      ]
+      ],
+      "core": true
     },
     {
       "key": "note",
@@ -807,7 +810,8 @@
           "filterable": false,
           "settings": {}
         }
-      ]
+      ],
+      "core": true
     },
     {
       "key": "published_file",
@@ -920,7 +924,8 @@
           "filterable": false,
           "settings": {}
         }
-      ]
+      ],
+      "searchable": false
     }
   ]
 }

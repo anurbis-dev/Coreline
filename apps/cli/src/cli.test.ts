@@ -264,6 +264,26 @@ describe("cuetrack CLI end to end", { skip: skipWithoutDb }, () => {
     assert.equal((await cli("admin", ["publish", w1.path, "--template", "task_pub"])).code, EXIT.usage);
   });
 
+  test("schema management commands", async () => {
+    await ok("admin", ["schema", "add-type", "episode", "--label", "Episode"]);
+    await ok("admin", ["schema", "add-field", "episode", "code", "--label", "Code", "--type", "text"]);
+    await ok("admin", ["schema", "update-type", "episode", "--project-default", "false", "--display", "code", "--searchable", "false"]);
+    const ep = (await ok("admin", ["schema", "show", "--project", "1"])).entityTypes.find((t: { key: string }) => t.key === "episode");
+    assert.deepEqual([ep.enabled, ep.displayField, ep.searchable], [false, "code", false]);
+    await ok("admin", ["schema", "project-types", "1", "--set", "episode=true"]);
+    await ok("admin", ["schema", "update-field", "episode", "code", "--label", "Episode code", "--unique", "true"]);
+    await ok("admin", ["create", "episode", "--set", 'project={"type":"project","id":1}', "--set", "code=ep01"]);
+    assert.equal((await cli("admin", ["create", "episode", "--set", 'project={"type":"project","id":1}', "--set", "code=ep01"])).code, EXIT.invalid);
+    await ok("admin", ["schema", "retire-field", "episode", "code"]);
+    assert.deepEqual((await ok("admin", ["schema", "retired"])).fields.map((f: { key: string }) => f.key), ["code"]);
+    await ok("admin", ["schema", "restore-field", "episode", "code"]);
+    await ok("admin", ["schema", "update-status-list", "task_status", "--statuses", '[{"key":"wtg","label":"Waiting"},{"key":"ip","label":"In progress"},{"key":"fin","label":"Final"},{"key":"omt","label":"Omitted","hidden":true}]']);
+    await ok("admin", ["schema", "order-fields", "task", "status,name"]);
+    await ok("admin", ["schema", "retire-type", "episode"]);
+    await ok("admin", ["schema", "restore-type", "episode"]);
+    assert.equal((await cli("admin", ["schema", "retire-type", "project"])).code, EXIT.invalid);
+  });
+
   test("watch streams live changes as JSON lines", async () => {
     let stop!: () => void;
     const interrupted = new Promise<void>((r) => (stop = r));

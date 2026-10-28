@@ -60,6 +60,12 @@ export const OPERATORS_BY_TYPE: Readonly<Record<FieldType, readonly Operator[]>>
   multi_entity: LIST_OPS,
   tags: LIST_OPS,
   file: NULL_OPS,
+  email: TEXT_OPS,
+  color: CHOICE_OPS,
+  currency: ORDERED_OPS,
+  timecode: ORDERED_OPS,
+  multi_enum: LIST_OPS,
+  image: NULL_OPS,
 };
 
 /** Operators whose result is the exact complement of a positive operator, so they match empty values. */

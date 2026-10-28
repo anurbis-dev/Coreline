@@ -17,8 +17,28 @@ export const FIELD_TYPES = [
   "multi_entity",
   "tags",
   "file",
+  "email",
+  "color",
+  "currency",
+  "timecode",
+  "multi_enum",
+  "image",
 ] as const;
 export type FieldType = (typeof FIELD_TYPES)[number];
+
+/**
+ * Field types grouped by how they store, compare, and filter. Code that is generic over field types should
+ * branch on these families, so a new type needs one entry here rather than a case in every module.
+ */
+export const TEXT_TYPES: ReadonlySet<FieldType> = new Set(["text", "longtext", "url", "email", "color"]);
+/** Numbers: number (decimals setting), percent, duration (seconds), currency (amount), timecode (frames). */
+export const NUMBER_TYPES: ReadonlySet<FieldType> = new Set(["number", "percent", "duration", "currency", "timecode"]);
+/** Single choices from a fixed list of keys. */
+export const CHOICE_TYPES: ReadonlySet<FieldType> = new Set(["enum", "status"]);
+/** JSON arrays: links, tags, and choices. */
+export const LIST_TYPES: ReadonlySet<FieldType> = new Set(["multi_entity", "tags", "multi_enum"]);
+/** References to uploaded files; image fields accept images only (thumbnails). */
+export const FILE_TYPES: ReadonlySet<FieldType> = new Set(["file", "image"]);
 
 export interface FieldDef {
   /** Stable internal key, never shown to users. */
@@ -26,8 +46,10 @@ export interface FieldDef {
   type: FieldType;
   /** Entity type keys a link field can point to (entity and multi_entity only). */
   targets?: readonly string[];
-  /** Allowed keys for enum fields, and for status fields the keys of their status list. */
+  /** Allowed keys for enum and multi_enum fields, and for status fields the keys of their status list. */
   values?: readonly string[];
+  /** number and currency: digits after the point (0 means whole numbers); absent means any. */
+  decimals?: number;
 }
 
 export interface EntityTypeDef {

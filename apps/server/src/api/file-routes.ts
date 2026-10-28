@@ -96,7 +96,7 @@ export function registerFileRoutes(api: FastifyInstance, ctx: Context): void {
       const { type, id, field } = req.params as { type: string; id: number; field: string };
       const access = await ctx.accessOf(req);
       const view = access.schema.types.get(type)?.fields.get(field);
-      if (!view || view.def.type !== "file") return reply.code(404).send({ error: { code: "not_found", message: `no file field "${field}" on ${type}` } });
+      if (!view || (view.def.type !== "file" && view.def.type !== "image")) return reply.code(404).send({ error: { code: "not_found", message: `no file field "${field}" on ${type}` } });
       const res = await queryRecords(ctx.pool, await ctx.schema(), { type, filter: { field: "id", op: "is", value: id }, limit: 1 }, access);
       const value = res.records[0]?.fields[field] as { id?: number } | null | undefined;
       if (!value?.id) return reply.code(404).send({ error: { code: "not_found", message: "no file there" } });

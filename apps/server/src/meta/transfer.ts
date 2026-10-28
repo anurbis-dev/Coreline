@@ -16,6 +16,7 @@ export interface ExportedField {
   required: boolean;
   filterable: boolean;
   settings: Record<string, unknown>;
+  description?: string;
 }
 
 export interface ExportedEntityType {
@@ -24,12 +25,16 @@ export interface ExportedEntityType {
   labelPlural: string;
   projectScoped: boolean;
   fields: ExportedField[];
+  description?: string;
+  core?: boolean;
+  projectDefault?: boolean;
+  searchable?: boolean;
 }
 
 export interface ExportedStatusList {
   key: string;
   label: string;
-  statuses: Array<{ key: string; label: string; color: string }>;
+  statuses: Array<{ key: string; label: string; color: string; hidden?: boolean }>;
 }
 
 export interface SchemaDocument {
@@ -43,8 +48,8 @@ export interface SchemaDocument {
 export async function exportSchema(pool: pg.Pool): Promise<SchemaDocument> {
   const [lists, statuses, types, fields] = await Promise.all([
     pool.query("SELECT key, label FROM status_lists ORDER BY key"),
-    pool.query("SELECT list_key, key, label, color FROM statuses ORDER BY list_key, position"),
-    pool.query("SELECT key, label, label_plural, project_scoped FROM entity_types WHERE deleted_at IS NULL ORDER BY created_at, key"),
+    pool.query("SELECT list_key, key, label, color, hidden FROM statuses ORDER BY list_key, position"),
+    pool.query("SELECT key, label, label_plural, project_scoped, description, core, project_default, searchable FROM entity_types WHERE deleted_at IS NULL ORDER BY created_at, key"),
     pool.query("SELECT * FROM fields WHERE deleted_at IS NULL ORDER BY entity_type, position, key"),
   ]);
   return {
@@ -54,16 +59,20 @@ export async function exportSchema(pool: pg.Pool): Promise<SchemaDocument> {
     statusLists: lists.rows.map((l) => ({
       key: l.key,
       label: l.label,
-      statuses: statuses.rows.filter((s) => s.list_key === l.key).map((s) => ({ key: s.key, label: s.label, color: s.color })),
+      statuses: statuses.rows.filter((s) => s.list_key === l.key).map((s) => ({ key: s.key, label: s.label, color: s.color, ...(s.hidden ? { hidden: true } : {}) })),
     })),
     entityTypes: types.rows.map((t) => ({
       key: t.key,
       label: t.label,
       labelPlural: t.label_plural,
       projectScoped: t.project_scoped,
+      ...(t.description ? { description: t.description } : {}),
+      ...(t.core ? { core: true } : {}),
+      ...(t.project_default ? {} : { projectDefault: false }),
+      ...(t.searchable ? {} : { searchable: false }),
       fields: fields.rows
         .filter((f) => f.entity_type === t.key)
-        .map((f) => ({ key: f.key, label: f.label, type: f.type, required: f.required, filterable: f.filterable, settings: f.settings })),
+        .map((f) => ({ key: f.key, label: f.label, type: f.type, required: f.required, filterable: f.filterable, settings: f.settings, ...(f.description ? { description: f.description } : {}) })),
     })),
   };
 }
@@ -110,7 +119,16 @@ export async function importSchema(pool: pg.Pool, meta: MetaService, actorId: nu
   for (const list of d.statusLists) if (plan.statusLists.includes(list.key)) await meta.createStatusList(actorId, list);
   for (const type of d.entityTypes) {
     if (plan.entityTypes.includes(type.key) && type.key !== PROJECT_TYPE) {
-      await meta.createEntityType(actorId, { key: type.key, label: type.label, labelPlural: type.labelPlural, projectScoped: type.projectScoped });
+      await meta.createEntityType(actorId, {
+        key: type.key,
+        label: type.label,
+        labelPlural: type.labelPlural,
+        projectScoped: type.projectScoped,
+        ...(type.description !== undefined ? { description: type.description } : {}),
+        ...(type.core !== undefined ? { core: type.core } : {}),
+        ...(type.projectDefault !== undefined ? { projectDefault: type.projectDefault } : {}),
+        ...(type.searchable !== undefined ? { searchable: type.searchable } : {}),
+      });
     }
   }
   for (const type of d.entityTypes) {

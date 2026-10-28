@@ -2,14 +2,14 @@
 // Every metadata change bumps meta_version and writes a "schema" journal event in the same transaction.
 
 import type pg from "pg";
-import { FIELD_TYPES, type EntityTypeDef, type FieldDef, type FieldType, type Schema } from "@cuetrack/shared";
+import { FIELD_TYPES, LIST_TYPES, NUMBER_TYPES, TEXT_TYPES, type EntityTypeDef, type FieldDef, type FieldType, type Schema } from "@cuetrack/shared";
 import type { FieldStorage, StorageResolver } from "../filter/compile.ts";
 import { appendEvents, inTransaction, notifyEvents } from "../journal.ts";
 
 export const KEY_RE = /^[a-z][a-z0-9_]{0,39}$/;
 /** Field keys taken by built-in fields and system columns. */
 export const RESERVED_FIELD_KEYS = new Set(["id", "project", "created_at", "updated_at", "created_by", "updated_by", "version", "data", "deleted_at"]);
-const NOT_FILTERABLE: ReadonlySet<FieldType> = new Set(["longtext", "file"]);
+const NOT_FILTERABLE: ReadonlySet<FieldType> = new Set(["longtext", "file", "image"]);
 
 export class MetaError extends Error {}
 
@@ -18,6 +18,10 @@ export interface EntityTypeInput {
   label: string;
   labelPlural?: string;
   projectScoped?: boolean;
+  description?: string;
+  core?: boolean;
+  projectDefault?: boolean;
+  searchable?: boolean;
 }
 
 export interface FieldInput {
@@ -26,14 +30,18 @@ export interface FieldInput {
   type: FieldType;
   required?: boolean;
   filterable?: boolean;
-  /** entity / multi_entity: { targets: string[] }; enum: { values: [{ key, label }] }; status: { statusList: string } */
+  /**
+   * entity / multi_entity: { targets }; enum / multi_enum: { values: [{ key, label, color?, hidden? }] };
+   * status: { statusList }; number / currency: { decimals? }; currency: { currency }; timecode: { fps }
+   */
   settings?: Record<string, unknown>;
+  description?: string;
 }
 
 export interface StatusListInput {
   key: string;
   label: string;
-  statuses: Array<{ key: string; label: string; color?: string }>;
+  statuses: Array<{ key: string; label: string; color?: string; hidden?: boolean }>;
 }
 
 export interface FieldMeta {
@@ -44,6 +52,10 @@ export interface FieldMeta {
   storage: FieldStorage;
   /** Built-in fields map to system columns and cannot be changed. */
   builtin: boolean;
+  description: string;
+  /** No two live records hold the same value (per project for project-scoped types). */
+  unique: boolean;
+  settings: Record<string, unknown>;
 }
 
 export interface EntityTypeMeta {
@@ -53,6 +65,22 @@ export interface EntityTypeMeta {
   projectScoped: boolean;
   table: string;
   fields: ReadonlyMap<string, FieldMeta>;
+  description: string;
+  /** Base types cannot be retired or disabled in a project (ADR-0019). */
+  core: boolean;
+  /** Enabled in projects that did not switch the type themselves. */
+  projectDefault: boolean;
+  /** Included in global search. */
+  searchable: boolean;
+  /** The field that names a record (search results, pickers); null when the type has no text field. */
+  displayField: string | null;
+}
+
+export interface StatusMeta {
+  key: string;
+  label: string;
+  color: string;
+  hidden: boolean;
 }
 
 export interface LoadedSchema {
@@ -61,7 +89,39 @@ export interface LoadedSchema {
   /** Filter-language view of the schema. */
   schema: Schema;
   storage: StorageResolver;
+  statusLists: ReadonlyMap<string, { label: string; statuses: StatusMeta[] }>;
+  /** Whether a project-scoped type takes new records in a project (core types always do). */
+  enabledIn(projectId: number, type: string): boolean;
 }
+
+export interface EntityTypePatch {
+  label?: string;
+  labelPlural?: string;
+  description?: string;
+  core?: boolean;
+  projectDefault?: boolean;
+  searchable?: boolean;
+  displayField?: string | null;
+}
+
+export interface FieldPatch {
+  label?: string;
+  description?: string;
+  required?: boolean;
+  unique?: boolean;
+  /** Only settings that may change: choices (full list), added link targets, decimals, currency, fps. */
+  settings?: Record<string, unknown>;
+}
+
+export interface ChoiceInput {
+  key: string;
+  label: string;
+  color?: string;
+  hidden?: boolean;
+}
+
+/** Field types that can be unique: single plain values. */
+const UNIQUE_TYPES: ReadonlySet<FieldType> = new Set(["text", "url", "email", ...NUMBER_TYPES, "date"]);
 
 export const PROJECT_TYPE = "project";
 export const tableFor = (key: string) => `e_${key}`;
@@ -94,12 +154,13 @@ export class MetaService {
     await inTransaction(this.pool, async (c) => {
       await c.query("INSERT INTO status_lists (key, label) VALUES ($1, $2)", [input.key, input.label]);
       for (const [i, s] of input.statuses.entries()) {
-        await c.query("INSERT INTO statuses (list_key, key, label, color, position) VALUES ($1, $2, $3, $4, $5)", [
+        await c.query("INSERT INTO statuses (list_key, key, label, color, position, hidden) VALUES ($1, $2, $3, $4, $5, $6)", [
           input.key,
           s.key,
           s.label,
           s.color ?? "#888888",
           i,
+          s.hidden ?? false,
         ]);
       }
       await schemaEvent(c, actorId, { status_list: [null, input] });
@@ -119,8 +180,9 @@ export class MetaService {
         if (!p.rowCount) throw new MetaError("create the project type first (ensureBuiltins)");
       }
       await c.query(
-        "INSERT INTO entity_types (key, label, label_plural, project_scoped, table_name) VALUES ($1, $2, $3, $4, $5)",
-        [input.key, input.label, input.labelPlural ?? input.label, projectScoped, table],
+        `INSERT INTO entity_types (key, label, label_plural, project_scoped, table_name, description, core, project_default, searchable)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+        [input.key, input.label, input.labelPlural ?? input.label, projectScoped, table, input.description ?? "", input.core ?? false, input.projectDefault ?? true, input.searchable ?? true],
       );
       await c.query(`CREATE TABLE "${table}" (
         id          bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
@@ -170,9 +232,9 @@ export class MetaService {
       }
       const position = Number((await c.query("SELECT count(*) FROM fields WHERE entity_type = $1", [entityType])).rows[0].count);
       await c.query(
-        `INSERT INTO fields (entity_type, key, label, type, settings, required, filterable, storage, column_name, position)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-        [entityType, input.key, input.label, input.type, settings, input.required ?? false, filterable, column ? "column" : "json", column, position],
+        `INSERT INTO fields (entity_type, key, label, type, settings, required, filterable, storage, column_name, position, description)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+        [entityType, input.key, input.label, input.type, settings, input.required ?? false, filterable, column ? "column" : "json", column, position, input.description ?? ""],
       );
       await schemaEvent(c, actorId, { field: [null, { entityType, ...input, settings }] });
     });
@@ -181,26 +243,220 @@ export class MetaService {
     for (const ddl of indexes) await this.pool.query(ddl);
   }
 
+  // --- Editing (ADR-0019) -----------------------------------------------------------------------
+
+  async updateEntityType(actorId: number | null, key: string, patch: EntityTypePatch): Promise<void> {
+    await inTransaction(this.pool, async (c) => {
+      const t = await this.liveType(c, key);
+      if (patch.displayField !== undefined && patch.displayField !== null) {
+        const f = await c.query("SELECT type FROM fields WHERE entity_type = $1 AND key = $2 AND deleted_at IS NULL", [key, patch.displayField]);
+        if (!f.rowCount || !TEXT_TYPES.has(f.rows[0].type)) throw new MetaError(`display field "${patch.displayField}" must be a text field of "${key}"`);
+      }
+      if (patch.core === false && key === PROJECT_TYPE) throw new MetaError("the project type is always a base type");
+      const sets: Record<string, unknown> = {
+        label: patch.label,
+        label_plural: patch.labelPlural,
+        description: patch.description,
+        core: patch.core,
+        project_default: patch.projectDefault,
+        searchable: patch.searchable,
+      };
+      const cols = Object.entries(sets).filter(([, v]) => v !== undefined);
+      if ("displayField" in patch) cols.push(["display_field", patch.displayField]);
+      if (!cols.length) throw new MetaError("nothing to change");
+      await c.query(`UPDATE entity_types SET ${cols.map(([k], i) => `${k} = $${i + 2}`).join(", ")}, updated_at = now() WHERE key = $1`, [key, ...cols.map(([, v]) => v)]);
+      await schemaEvent(c, actorId, { entity_type: [{ key, label: t.label }, { key, ...patch }] });
+    });
+  }
+
+  /** Hides a type and its records; its data stays and restoreEntityType brings it back. */
+  async retireEntityType(actorId: number | null, key: string): Promise<void> {
+    await inTransaction(this.pool, async (c) => {
+      const t = await this.liveType(c, key);
+      if (key === PROJECT_TYPE || t.core) throw new MetaError(`"${key}" is a base type and cannot be retired`);
+      await c.query("UPDATE entity_types SET deleted_at = now(), updated_at = now() WHERE key = $1", [key]);
+      await schemaEvent(c, actorId, { entity_type: [{ key }, null], retired: true });
+    });
+  }
+
+  async restoreEntityType(actorId: number | null, key: string): Promise<void> {
+    await inTransaction(this.pool, async (c) => {
+      const r = await c.query("UPDATE entity_types SET deleted_at = NULL, updated_at = now() WHERE key = $1 AND deleted_at IS NOT NULL", [key]);
+      if (!r.rowCount) throw new MetaError(`"${key}" is not a retired entity type`);
+      await schemaEvent(c, actorId, { entity_type: [null, { key }], restored: true });
+    });
+  }
+
+  async updateField(actorId: number | null, entityType: string, key: string, patch: FieldPatch): Promise<void> {
+    if (RESERVED_FIELD_KEYS.has(key)) throw new MetaError(`"${key}" is a built-in field`);
+    let uniqueDdl: string | null = null;
+    await inTransaction(this.pool, async (c) => {
+      const t = await this.liveType(c, entityType);
+      const r = await c.query("SELECT * FROM fields WHERE entity_type = $1 AND key = $2 AND deleted_at IS NULL FOR UPDATE", [entityType, key]);
+      const f = r.rows[0];
+      if (!f) throw new MetaError(`unknown field "${key}" on "${entityType}"`);
+      const settings = patch.settings ? await mergeSettings(c, f, patch.settings) : f.settings;
+      if (patch.unique !== undefined && patch.unique !== f.is_unique) {
+        if (patch.unique) {
+          if (!UNIQUE_TYPES.has(f.type)) throw new MetaError(`${f.type} fields cannot be unique`);
+          const expr = f.storage === "column" ? `"${f.column_name}"` : `(data->>'${key}')`;
+          const scope = t.project_scoped ? "project_id, " : "";
+          const dups = await c.query(
+            `SELECT ${expr} AS v, count(*)::int AS n FROM "${t.table_name}" WHERE deleted_at IS NULL AND ${expr} IS NOT NULL GROUP BY ${scope}${expr} HAVING count(*) > 1 ORDER BY n DESC LIMIT 10`,
+          );
+          if (dups.rowCount) throw new MetaError(`"${key}" has duplicate values, for example ${dups.rows.map((d) => `"${d.v}" (${d.n})`).join(", ")}; fix them first`);
+          uniqueDdl = `CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS "uq_${indexName(t.table_name, key)}" ON "${t.table_name}" (${scope}${expr}) WHERE deleted_at IS NULL`;
+        } else {
+          uniqueDdl = `DROP INDEX CONCURRENTLY IF EXISTS "uq_${indexName(t.table_name, key)}"`;
+        }
+      }
+      const sets: Array<[string, unknown]> = [];
+      if (patch.label !== undefined) sets.push(["label", patch.label]);
+      if (patch.description !== undefined) sets.push(["description", patch.description]);
+      if (patch.required !== undefined) sets.push(["required", patch.required]);
+      if (patch.unique !== undefined) sets.push(["is_unique", patch.unique]);
+      if (patch.settings) sets.push(["settings", settings]);
+      if (!sets.length) throw new MetaError("nothing to change");
+      await c.query(`UPDATE fields SET ${sets.map(([k], i) => `${k} = $${i + 3}`).join(", ")}, updated_at = now() WHERE entity_type = $1 AND key = $2`, [
+        entityType,
+        key,
+        ...sets.map(([, v]) => v),
+      ]);
+      await schemaEvent(c, actorId, { field: [{ entityType, key, label: f.label, required: f.required, unique: f.is_unique, settings: f.settings }, { entityType, key, ...patch, settings }] });
+    });
+    // Index builds and drops run outside the transaction so they do not block writes on large tables.
+    if (uniqueDdl) await this.pool.query(uniqueDdl);
+  }
+
+  async retireField(actorId: number | null, entityType: string, key: string): Promise<void> {
+    if (RESERVED_FIELD_KEYS.has(key)) throw new MetaError(`"${key}" is a built-in field`);
+    await inTransaction(this.pool, async (c) => {
+      await this.liveType(c, entityType);
+      const r = await c.query("UPDATE fields SET deleted_at = now(), updated_at = now() WHERE entity_type = $1 AND key = $2 AND deleted_at IS NULL", [entityType, key]);
+      if (!r.rowCount) throw new MetaError(`unknown field "${key}" on "${entityType}"`);
+      const t = await c.query("SELECT display_field FROM entity_types WHERE key = $1", [entityType]);
+      if (t.rows[0].display_field === key) await c.query("UPDATE entity_types SET display_field = NULL WHERE key = $1", [entityType]);
+      await schemaEvent(c, actorId, { field: [{ entityType, key }, null], retired: true });
+    });
+  }
+
+  async restoreField(actorId: number | null, entityType: string, key: string): Promise<void> {
+    await inTransaction(this.pool, async (c) => {
+      await this.liveType(c, entityType);
+      const r = await c.query("UPDATE fields SET deleted_at = NULL, updated_at = now() WHERE entity_type = $1 AND key = $2 AND deleted_at IS NOT NULL", [entityType, key]);
+      if (!r.rowCount) throw new MetaError(`"${key}" is not a retired field of "${entityType}"`);
+      await schemaEvent(c, actorId, { field: [null, { entityType, key }], restored: true });
+    });
+  }
+
+  /** Sets the order of fields: the given keys first, in that order; the rest keep their relative order after them. */
+  async orderFields(actorId: number | null, entityType: string, keys: string[]): Promise<void> {
+    await inTransaction(this.pool, async (c) => {
+      await this.liveType(c, entityType);
+      const r = await c.query("SELECT key FROM fields WHERE entity_type = $1 AND deleted_at IS NULL ORDER BY position, key", [entityType]);
+      const all = r.rows.map((x) => x.key as string);
+      for (const k of keys) if (!all.includes(k)) throw new MetaError(`unknown field "${k}" on "${entityType}"`);
+      if (new Set(keys).size !== keys.length) throw new MetaError("a field is listed twice");
+      const order = [...keys, ...all.filter((k) => !keys.includes(k))];
+      for (const [i, k] of order.entries()) await c.query("UPDATE fields SET position = $3 WHERE entity_type = $1 AND key = $2", [entityType, k, i]);
+      await schemaEvent(c, actorId, { field_order: [all, order], entityType });
+    });
+  }
+
+  /** Replaces a status list's statuses with a full ordered list; existing keys must stay (hide them instead). */
+  async updateStatusList(actorId: number | null, key: string, patch: { label?: string; statuses?: ChoiceInput[] }): Promise<void> {
+    await inTransaction(this.pool, async (c) => {
+      const l = await c.query("SELECT label FROM status_lists WHERE key = $1 FOR UPDATE", [key]);
+      if (!l.rowCount) throw new MetaError(`unknown status list "${key}"`);
+      const before = (await c.query("SELECT key, label, color, hidden FROM statuses WHERE list_key = $1 ORDER BY position", [key])).rows;
+      if (patch.label !== undefined) await c.query("UPDATE status_lists SET label = $2 WHERE key = $1", [key, patch.label]);
+      if (patch.statuses) {
+        checkChoices(patch.statuses, before.map((s) => s.key as string), "status");
+        for (const [i, st] of patch.statuses.entries()) {
+          await c.query(
+            `INSERT INTO statuses (list_key, key, label, color, position, hidden) VALUES ($1, $2, $3, $4, $5, $6)
+             ON CONFLICT (list_key, key) DO UPDATE SET label = EXCLUDED.label, color = EXCLUDED.color, position = EXCLUDED.position, hidden = EXCLUDED.hidden`,
+            [key, st.key, st.label, st.color ?? "#888888", i, st.hidden ?? false],
+          );
+        }
+      }
+      await schemaEvent(c, actorId, { status_list: [{ key, label: l.rows[0].label, statuses: before }, { key, ...patch }] });
+    });
+  }
+
+  /** Switches project-scoped types on or off in a project; null goes back to the type's default. */
+  async setProjectEntityTypes(actorId: number | null, projectId: number, changes: Record<string, boolean | null>): Promise<void> {
+    await inTransaction(this.pool, async (c) => {
+      const p = await c.query(`SELECT 1 FROM "${tableFor(PROJECT_TYPE)}" WHERE id = $1 AND deleted_at IS NULL`, [projectId]);
+      if (!p.rowCount) throw new MetaError(`project ${projectId} does not exist`);
+      for (const [type, enabled] of Object.entries(changes)) {
+        const t = await this.liveType(c, type);
+        if (!t.project_scoped) throw new MetaError(`"${type}" is not project-scoped; it is available in every project`);
+        if (enabled === false && t.core) throw new MetaError(`"${type}" is a base type and cannot be disabled`);
+        if (enabled === null) await c.query("DELETE FROM project_entity_types WHERE project_id = $1 AND entity_type = $2", [projectId, type]);
+        else
+          await c.query(
+            "INSERT INTO project_entity_types (project_id, entity_type, enabled) VALUES ($1, $2, $3) ON CONFLICT (project_id, entity_type) DO UPDATE SET enabled = EXCLUDED.enabled",
+            [projectId, type, enabled],
+          );
+      }
+      await schemaEvent(c, actorId, { project_entity_types: [null, { project: projectId, ...changes }] });
+    });
+  }
+
+  /** Retired types and fields, for the admin panel's restore list. */
+  async retired(): Promise<{ entityTypes: Array<{ key: string; label: string; retiredAt: string }>; fields: Array<{ entityType: string; key: string; label: string; retiredAt: string }> }> {
+    const [t, f] = await Promise.all([
+      this.pool.query("SELECT key, label, deleted_at FROM entity_types WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC"),
+      this.pool.query("SELECT entity_type, key, label, deleted_at FROM fields WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC"),
+    ]);
+    return {
+      entityTypes: t.rows.map((r) => ({ key: r.key, label: r.label, retiredAt: String(r.deleted_at) })),
+      fields: f.rows.map((r) => ({ entityType: r.entity_type, key: r.key, label: r.label, retiredAt: String(r.deleted_at) })),
+    };
+  }
+
+  private async liveType(c: pg.ClientBase, key: string): Promise<{ label: string; core: boolean; project_scoped: boolean; table_name: string }> {
+    const r = await c.query("SELECT label, core, project_scoped, table_name FROM entity_types WHERE key = $1 AND deleted_at IS NULL", [key]);
+    if (!r.rowCount) throw new MetaError(`unknown entity type "${key}"`);
+    return r.rows[0];
+  }
+
   async load(): Promise<LoadedSchema> {
-    const [version, typeRows, fieldRows, statusRows] = await Promise.all([
+    const [version, typeRows, fieldRows, statusRows, listRows, projectRows] = await Promise.all([
       this.pool.query("SELECT version FROM meta_version"),
       this.pool.query("SELECT * FROM entity_types WHERE deleted_at IS NULL ORDER BY key"),
       this.pool.query("SELECT * FROM fields WHERE deleted_at IS NULL ORDER BY entity_type, position, key"),
-      this.pool.query("SELECT list_key, key FROM statuses ORDER BY list_key, position"),
+      this.pool.query("SELECT list_key, key, label, color, hidden FROM statuses ORDER BY list_key, position"),
+      this.pool.query("SELECT key, label FROM status_lists ORDER BY key"),
+      this.pool.query("SELECT project_id, entity_type, enabled FROM project_entity_types"),
     ]);
-    const statusKeys = new Map<string, string[]>();
-    for (const r of statusRows.rows) statusKeys.set(r.list_key, [...(statusKeys.get(r.list_key) ?? []), r.key]);
+    const statusLists = new Map<string, { label: string; statuses: StatusMeta[] }>();
+    for (const l of listRows.rows) statusLists.set(l.key, { label: l.label, statuses: [] });
+    for (const r of statusRows.rows) statusLists.get(r.list_key)?.statuses.push({ key: r.key, label: r.label, color: r.color, hidden: r.hidden });
 
     const types = new Map<string, EntityTypeMeta>();
     for (const t of typeRows.rows) {
       const fields = new Map<string, FieldMeta>();
       const builtin = (def: FieldDef, column: string) =>
-        fields.set(def.key, { def, label: def.key, required: false, filterable: true, storage: { kind: "column", column }, builtin: true });
+        fields.set(def.key, { def, label: def.key, required: false, filterable: true, storage: { kind: "column", column }, builtin: true, description: "", unique: false, settings: {} });
       builtin({ key: "id", type: "number" }, "id");
       builtin({ key: "created_at", type: "datetime" }, "created_at");
       builtin({ key: "updated_at", type: "datetime" }, "updated_at");
       if (t.project_scoped) builtin({ key: "project", type: "entity", targets: [PROJECT_TYPE] }, "project_id");
-      types.set(t.key, { key: t.key, label: t.label, labelPlural: t.label_plural, projectScoped: t.project_scoped, table: t.table_name, fields });
+      types.set(t.key, {
+        key: t.key,
+        label: t.label,
+        labelPlural: t.label_plural,
+        projectScoped: t.project_scoped,
+        table: t.table_name,
+        fields,
+        description: t.description,
+        core: t.core,
+        projectDefault: t.project_default,
+        searchable: t.searchable,
+        displayField: t.display_field,
+      });
     }
     for (const f of fieldRows.rows) {
       const type = types.get(f.entity_type);
@@ -208,8 +464,9 @@ export class MetaService {
       const settings = f.settings as Record<string, unknown>;
       const def: FieldDef = { key: f.key, type: f.type };
       if (Array.isArray(settings.targets)) def.targets = (settings.targets as string[]).filter((t) => types.has(t));
-      if (f.type === "enum") def.values = ((settings.values as Array<{ key: string }> | undefined) ?? []).map((v) => v.key);
-      if (f.type === "status") def.values = statusKeys.get(settings.statusList as string) ?? [];
+      if (f.type === "enum" || f.type === "multi_enum") def.values = ((settings.values as Array<{ key: string }> | undefined) ?? []).map((v) => v.key);
+      if (typeof settings.decimals === "number") def.decimals = settings.decimals;
+      if (f.type === "status") def.values = (statusLists.get(settings.statusList as string)?.statuses ?? []).map((s) => s.key);
       // The column layout is fixed when the field is created: a type column exists when it had several targets.
       const multiTarget = ((settings.targets as string[] | undefined)?.length ?? 0) > 1;
       const storage: FieldStorage =
@@ -218,7 +475,23 @@ export class MetaService {
             ? { kind: "column", column: `${f.column_name}_id`, ...(multiTarget ? { typeColumn: `${f.column_name}_type` } : {}) }
             : { kind: "column", column: f.column_name }
           : { kind: "json", key: f.key };
-      (type.fields as Map<string, FieldMeta>).set(f.key, { def, label: f.label, required: f.required, filterable: f.filterable, storage, builtin: false });
+      (type.fields as Map<string, FieldMeta>).set(f.key, {
+        def,
+        label: f.label,
+        required: f.required,
+        filterable: f.filterable,
+        storage,
+        builtin: false,
+        description: f.description,
+        unique: f.is_unique,
+        settings,
+      });
+    }
+    // Default display field: name, code, or the first text field.
+    for (const t of types.values()) {
+      if (t.displayField && t.fields.has(t.displayField)) continue;
+      const text = [...t.fields.values()].filter((f) => !f.builtin && TEXT_TYPES.has(f.def.type) && f.def.type !== "longtext");
+      (t as { displayField: string | null }).displayField = (text.find((f) => f.def.key === "name") ?? text.find((f) => f.def.key === "code") ?? text[0])?.def.key ?? null;
     }
 
     const schema: Record<string, EntityTypeDef> = {};
@@ -235,8 +508,60 @@ export class MetaService {
         return f.storage;
       },
     };
-    return { version: Number(version.rows[0].version), types, schema, storage };
+    const switched = new Map<string, boolean>();
+    for (const r of projectRows.rows) switched.set(`${r.project_id}:${r.entity_type}`, r.enabled);
+    const enabledIn = (projectId: number, type: string): boolean => {
+      const t = types.get(type);
+      if (!t || !t.projectScoped || t.core) return !!t;
+      return switched.get(`${projectId}:${type}`) ?? t.projectDefault;
+    };
+    return { version: Number(version.rows[0].version), types, schema, storage, statusLists, enabledIn };
   }
+}
+
+/** Checks a full ordered list of choices against the keys that must stay. */
+function checkChoices(list: ChoiceInput[], existing: string[], what: string): void {
+  if (!Array.isArray(list) || list.length === 0) throw new MetaError(`at least one ${what} is needed`);
+  const keys = new Set<string>();
+  for (const c of list) {
+    checkKey(c.key, what);
+    if (keys.has(c.key)) throw new MetaError(`duplicate ${what} "${c.key}"`);
+    keys.add(c.key);
+    if (typeof c.label !== "string" || !c.label.trim()) throw new MetaError(`${what} "${c.key}" needs a label`);
+    if (c.color !== undefined && !/^#[0-9a-fA-F]{6}$/.test(c.color)) throw new MetaError(`${what} "${c.key}" color must look like #1a2b3c`);
+  }
+  const missing = existing.filter((k) => !keys.has(k));
+  if (missing.length) throw new MetaError(`${what}s ${missing.map((k) => `"${k}"`).join(", ")} may be in use; hide them instead of removing`);
+}
+
+/** New settings for a field: only what may change after creation (ADR-0019). */
+async function mergeSettings(c: pg.ClientBase, f: { type: FieldType; settings: Record<string, unknown>; storage: string }, patch: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const out = { ...f.settings };
+  for (const [k, v] of Object.entries(patch)) {
+    if (k === "values" && (f.type === "enum" || f.type === "multi_enum")) {
+      checkChoices(v as ChoiceInput[], ((f.settings.values as ChoiceInput[] | undefined) ?? []).map((x) => x.key), "choice");
+      out.values = v;
+    } else if (k === "targets" && (f.type === "entity" || f.type === "multi_entity")) {
+      const before = (f.settings.targets as string[] | undefined) ?? [];
+      if (!Array.isArray(v) || before.some((t) => !(v as string[]).includes(t))) throw new MetaError("link targets can be added, not removed");
+      const found = await c.query("SELECT key FROM entity_types WHERE key = ANY($1) AND deleted_at IS NULL", [v]);
+      if (found.rowCount !== new Set(v as string[]).size) throw new MetaError(`unknown link target in ${JSON.stringify(v)}`);
+      if (f.type === "entity" && f.storage === "column" && before.length === 1 && (v as string[]).length > 1)
+        throw new MetaError("this link is stored in a column for one target; make it non-filterable before adding targets");
+      out.targets = v;
+    } else if (k === "decimals" && (f.type === "number" || f.type === "currency")) {
+      if (v !== null && (!Number.isInteger(v) || (v as number) < 0 || (v as number) > 10)) throw new MetaError("decimals must be 0..10");
+      if (v === null) delete out.decimals;
+      else out.decimals = v;
+    } else if (k === "currency" && f.type === "currency") {
+      if (!(typeof v === "string" && /^[A-Z]{3}$/.test(v))) throw new MetaError('currency must be a code like "USD"');
+      out.currency = v;
+    } else if (k === "fps" && f.type === "timecode") {
+      if (!(typeof v === "number" && v > 0 && v <= 240)) throw new MetaError("fps must be above 0 and at most 240");
+      out.fps = v;
+    } else throw new MetaError(`setting "${k}" of a ${f.type} field cannot be changed`);
+  }
+  return out;
 }
 
 function checkKey(key: string, what: string): void {
@@ -250,11 +575,22 @@ async function checkSettings(c: pg.ClientBase, type: FieldType, settings: Record
     const found = await c.query("SELECT key FROM entity_types WHERE key = ANY($1) AND deleted_at IS NULL", [targets]);
     if (found.rowCount !== new Set(targets).size) throw new MetaError(`unknown link target in ${JSON.stringify(targets)}`);
   }
-  if (type === "enum") {
+  if (type === "enum" || type === "multi_enum") {
     const values = settings.values;
-    if (!Array.isArray(values) || values.length === 0) throw new MetaError("enum fields need settings.values");
-    for (const v of values) checkKey((v as { key: string }).key, "enum value");
+    if (!Array.isArray(values) || values.length === 0) throw new MetaError(`${type} fields need settings.values`);
+    const keys = new Set<string>();
+    for (const v of values) {
+      checkKey((v as { key: string }).key, "choice");
+      if (keys.has((v as { key: string }).key)) throw new MetaError(`duplicate choice "${(v as { key: string }).key}"`);
+      keys.add((v as { key: string }).key);
+      if (typeof (v as { label?: unknown }).label !== "string") throw new MetaError("every choice needs a label");
+    }
   }
+  if ((type === "number" || type === "currency") && settings.decimals !== undefined) {
+    if (!Number.isInteger(settings.decimals) || (settings.decimals as number) < 0 || (settings.decimals as number) > 10) throw new MetaError("decimals must be 0..10");
+  }
+  if (type === "currency" && !(typeof settings.currency === "string" && /^[A-Z]{3}$/.test(settings.currency))) throw new MetaError('currency fields need settings.currency, a code like "USD"');
+  if (type === "timecode" && !(typeof settings.fps === "number" && settings.fps > 0 && settings.fps <= 240)) throw new MetaError("timecode fields need settings.fps (frames per second)");
   if (type === "status") {
     const list = await c.query("SELECT 1 FROM status_lists WHERE key = $1", [settings.statusList]);
     if (!list.rowCount) throw new MetaError("status fields need settings.statusList naming an existing status list");
@@ -263,11 +599,9 @@ async function checkSettings(c: pg.ClientBase, type: FieldType, settings: Record
 
 /** Real columns for a promoted field (ADR-0001). Links store id and, with several targets, the type. */
 export function columnsFor(type: FieldType, column: string, targetCount: number): Array<[string, string]> {
+  if (NUMBER_TYPES.has(type)) return [[column, "numeric"]];
+  if (LIST_TYPES.has(type)) return [[column, "jsonb"]];
   switch (type) {
-    case "number":
-    case "percent":
-    case "duration":
-      return [[column, "numeric"]];
     case "checkbox":
       return [[column, "boolean"]];
     case "date":
@@ -288,13 +622,13 @@ export function indexDdl(table: string, type: FieldType, column: string, targetC
   const prefix = projectScoped ? "project_id, " : "";
   const where = "WHERE deleted_at IS NULL";
   const name = indexName(table, column);
-  if (type === "multi_entity" || type === "tags") return [`CREATE INDEX CONCURRENTLY IF NOT EXISTS "${name}" ON "${table}" USING gin ("${column}" jsonb_path_ops) ${where}`];
+  if (LIST_TYPES.has(type)) return [`CREATE INDEX CONCURRENTLY IF NOT EXISTS "${name}" ON "${table}" USING gin ("${column}" jsonb_path_ops) ${where}`];
   if (type === "entity") {
     const cols = targetCount > 1 ? `"${column}_id", "${column}_type"` : `"${column}_id"`;
     return [`CREATE INDEX CONCURRENTLY IF NOT EXISTS "${name}" ON "${table}" (${cols}) ${where}`];
   }
   const btree = `CREATE INDEX CONCURRENTLY IF NOT EXISTS "${name}" ON "${table}" (${prefix}"${column}") ${where}`;
-  if (type === "text" || type === "url") return [btree, `CREATE INDEX CONCURRENTLY IF NOT EXISTS "${name}_trgm" ON "${table}" USING gin ("${column}" gin_trgm_ops) ${where}`];
+  if (type === "text" || type === "url" || type === "email") return [btree, `CREATE INDEX CONCURRENTLY IF NOT EXISTS "${name}_trgm" ON "${table}" USING gin ("${column}" gin_trgm_ops) ${where}`];
   return [btree];
 }
 
