@@ -32,11 +32,28 @@ export interface PublishDef {
   entityType: string;
 }
 
+/**
+ * A program the project uses (ADR-0018). The key matches the agent's detection catalog (blender, maya, houdini, ...);
+ * `paths` adds install locations for programs the catalog does not know or studio-specific installs.
+ */
+export interface SoftwareDef {
+  label?: string;
+  /** Allowed versions as prefixes ("4.2" allows 4.2.x); empty or absent allows any. The newest allowed is started. */
+  versions?: string[];
+  args?: string[];
+  env?: Record<string, string>;
+  /** Extra executable locations per system; "*" matches within one folder name, the version is read from the path. */
+  paths?: Partial<Record<Os, string[]>>;
+  /** Icon name for the desktop window. */
+  icon?: string;
+}
+
 export interface PipelineConfig {
   roots: Record<string, RootDef>;
   keys: Record<string, KeyDef>;
   templates: Record<string, TemplateDef>;
   publish?: PublishDef;
+  software?: Record<string, SoftwareDef>;
 }
 
 /** Values by token: entity fields as "shot.code", free keys as "version". */

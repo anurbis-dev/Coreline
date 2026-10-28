@@ -86,7 +86,7 @@ describe("HTTP sign-in and access", { skip: skipWithoutDb }, () => {
 
     await req("POST", "/api/batch", {
       token: admin,
-      payload: { ops: [{ op: "create", type: "project", ref: "p", fields: { name: "P" } }, { op: "create", type: "task", fields: { project: { type: "project", ref: "p" }, name: "t1", cost: 99 } }] },
+      payload: { ops: [{ op: "create", type: "project", ref: "p", fields: { name: "P" } }, { op: "create", type: "task", fields: { project: { type: "project", ref: "p" }, name: "t1", cost: 7340129 } }] },
     });
     assert.equal(
       (await req("PUT", "/api/admin/roles/viewer", { token: admin, payload: { name: "Viewer", rules: [{ entityType: "task", ops: ["view"], fields: { view: ["name"] } }] } })).status,
@@ -97,7 +97,7 @@ describe("HTTP sign-in and access", { skip: skipWithoutDb }, () => {
     const q = await req("POST", "/api/query", { token: max, payload: { type: "task" } });
     assert.equal(q.status, 200);
     assert.deepEqual(Object.keys(q.body.records[0].fields).sort(), ["created_at", "id", "name", "project", "updated_at"]);
-    assert.equal(JSON.stringify(q.body).includes("99"), false, "the hidden value appears nowhere in the response");
+    assert.equal(JSON.stringify(q.body).includes("7340129"), false, "the hidden value appears nowhere in the response");
     const write = await req("POST", "/api/batch", { token: max, payload: { ops: [{ op: "create", type: "task", fields: { project: { type: "project", id: 1 }, name: "x" } }] } });
     assert.equal(write.status, 403);
     for (const [method, url, payload] of [

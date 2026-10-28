@@ -6,6 +6,9 @@ import { timingSafeEqual } from "node:crypto";
 import { PathError } from "@cuetrack/shared";
 import { makeFolders, nextWorkFile, publishFile, TargetExistsError, type ApiCall } from "@cuetrack/shared/node";
 import type { AgentCache, CachedRecord } from "./cache.ts";
+import { currentOs } from "@cuetrack/shared/node";
+import type { PipelineConfig, SoftwareDef } from "@cuetrack/shared";
+import { pickInstall, scanSoftware, versionAllowed, type Install, type ScanOptions } from "./software.ts";
 import type { Sync } from "./sync.ts";
 
 export const TOKEN_HEADER = "x-cuetrack-agent-token";
@@ -59,6 +62,8 @@ export function startLocalApi(opts: {
   selfUrl?: string;
   /** Server API for folders, work files, and publishing (ADR-0016). */
   call?: ApiCall;
+  /** Software detection options (tests point it at a fake file tree). */
+  scan?: Partial<ScanOptions>;
 }): Promise<LocalApi> {
   const expected = Buffer.from(opts.token);
   const streams = new Set<ServerResponse>();
@@ -77,6 +82,13 @@ export function startLocalApi(opts: {
 
     const path = new URL(req.url ?? "/", "http://127.0.0.1").pathname.split("/").filter(Boolean);
     if (req.method === "POST" && path[0] === "launch" && path.length === 1) return launch(req, reply);
+    if (req.method === "GET" && path[0] === "software" && path.length === 1) {
+      const q = new URL(req.url ?? "/", "http://127.0.0.1").searchParams;
+      return void software(q.get("project") ? Number(q.get("project")) : null, q.get("rescan") === "1").then(
+        (r) => reply(200, r),
+        (e) => (e instanceof ServerError ? reply(e.status, e.body) : reply(500, { error: (e as Error).message })),
+      );
+    }
     if (req.method === "POST" && path.length === 1 && (path[0] === "folders" || path[0] === "workfile" || path[0] === "publish")) return onDisk(path[0], req, reply);
     if (req.method !== "GET") return reply(405, { error: "method not allowed" });
 
@@ -133,34 +145,114 @@ export function startLocalApi(opts: {
     });
   }
 
+  // --- Software (ADR-0018) ------------------------------------------------------------------------
+
+  let scanned: { at: number; installs: Install[]; projects: Set<number> } | null = null;
+  const projectSoftware = new Map<number, { at: number; software: Record<string, SoftwareDef> }>();
+
+  /** The software a project uses, from its pipeline configuration (cached for a minute). */
+  async function softwareOf(project: number): Promise<Record<string, SoftwareDef>> {
+    const hit = projectSoftware.get(project);
+    if (hit && Date.now() - hit.at < 60_000) return hit.software;
+    if (!opts.call) throw new ServerError(503, { error: "the agent has no server connection configured" });
+    const e = (await opts.call("GET", `/api/pipeline/projects/${project}/effective`)) as { config: PipelineConfig };
+    const software = e.config.software ?? {};
+    projectSoftware.set(project, { at: Date.now(), software });
+    return software;
+  }
+
+  /** Installed programs (scanned at most every 10 minutes unless asked), with studio locations of known projects. */
+  async function installs(rescan: boolean): Promise<Install[]> {
+    if (!scanned || rescan || Date.now() - scanned.at > 600_000) {
+      const extra: Record<string, SoftwareDef> = {};
+      for (const { software } of projectSoftware.values()) for (const [k, v] of Object.entries(software)) if (v.paths) extra[k] = { ...extra[k], ...v, paths: { ...extra[k]?.paths, ...v.paths } };
+      scanned = { at: Date.now(), installs: await scanSoftware({ os: currentOs(), ...opts.scan, extra: { ...extra, ...opts.scan?.extra } }), projects: new Set(projectSoftware.keys()) };
+    }
+    return scanned.installs;
+  }
+
+  /** Everything installed, or, for a project, each program it uses with the installed versions it allows. */
+  async function software(project: number | null, rescan: boolean): Promise<unknown> {
+    if (project === null) return { installed: await installs(rescan) };
+    const used = await softwareOf(project);
+    // A project with its own install locations is scanned with them the first time it is asked about.
+    const all = await installs(rescan || (Object.values(used).some((u) => u.paths) && !scanned?.projects.has(project)));
+    return {
+      project,
+      software: Object.entries(used).map(([key, def]) => {
+        const mine = all.filter((i) => i.key === key);
+        return {
+          key,
+          label: def.label ?? mine[0]?.label ?? key,
+          icon: def.icon ?? mine[0]?.icon ?? key,
+          versions: def.versions ?? [],
+          installed: mine.map((i) => ({ version: i.version, path: i.path, allowed: versionAllowed(i.version, def.versions) })),
+          available: mine.some((i) => versionAllowed(i.version, def.versions)),
+        };
+      }),
+    };
+  }
+
+  /**
+   * Starts a program in a project's or a task's context. Programs listed under "apps" in the agent config start as
+   * configured; others are found on this machine and must be used by the project, in an allowed version.
+   */
   function launch(req: IncomingMessage, reply: (status: number, body: unknown) => void): void {
     let raw = "";
     req.on("data", (d) => (raw = (raw + d).slice(0, 10_000)));
-    req.on("end", () => {
-      let body: { app?: string; task?: { type?: string; id?: number } };
+    req.on("end", async () => {
+      let body: { app?: string; version?: string; project?: number; task?: { type?: string; id?: number } };
       try {
         body = JSON.parse(raw || "{}");
       } catch {
         return reply(400, { error: "body must be JSON" });
       }
-      const app = body.app ? opts.apps?.[body.app] : undefined;
-      if (!app) return reply(400, { error: `unknown app "${String(body.app)}"; configure it under "apps" in the agent config` });
+      if (typeof body.app !== "string") return reply(400, { error: "app is required" });
       const task = body.task?.type && Number.isInteger(body.task.id) ? opts.cache.getRecord(body.task.type, body.task.id!) : null;
       if (body.task && !task) return reply(404, { error: "the task is not in the local cache" });
-      const project = task?.fields.project as { id?: number } | undefined;
+      const taskProject = (task?.fields.project as { id?: number } | undefined)?.id;
+      if (body.project !== undefined && taskProject !== undefined && body.project !== taskProject) return reply(400, { error: "the task belongs to another project" });
+      const project = taskProject ?? (Number.isInteger(body.project) ? body.project! : null);
+
+      let executable: string;
+      let args: string[] = [];
+      let extraEnv: Record<string, string> = {};
+      let version: string | null = null;
+      const configured = opts.apps?.[body.app];
+      try {
+        if (configured) {
+          executable = configured.path;
+          args = configured.args ?? [];
+        } else {
+          const def = project !== null ? (await softwareOf(project))[body.app] : undefined;
+          if (project !== null && !def) return reply(400, { error: `${body.app} is not used in project ${project}` });
+          let install = pickInstall(await installs(def?.paths !== undefined && !scanned?.projects.has(project!)), body.app, def, body.version);
+          // A program installed since the last scan is found on a fresh one.
+          install ??= pickInstall(await installs(true), body.app, def, body.version);
+          if (!install) return reply(404, { error: `no allowed ${body.app}${body.version ? ` ${body.version}` : ""} is installed on this machine` });
+          executable = install.path;
+          version = install.version;
+          args = def?.args ?? [];
+          extraEnv = def?.env ?? {};
+        }
+      } catch (e) {
+        if (e instanceof ServerError) return reply(e.status, e.body);
+        return reply(500, { error: (e as Error).message });
+      }
       // The child gets everything it needs to talk to the agent and to know its context.
       const env = {
         ...process.env,
+        ...extraEnv,
         CUETRACK_AGENT_URL: opts.selfUrl ?? `http://127.0.0.1:${(server.address() as { port: number }).port}`,
         CUETRACK_AGENT_TOKEN: opts.token,
         ...(task ? { CUETRACK_TASK_TYPE: task.type, CUETRACK_TASK_ID: String(task.id) } : {}),
-        ...(project?.id ? { CUETRACK_PROJECT_ID: String(project.id) } : {}),
+        ...(project !== null ? { CUETRACK_PROJECT_ID: String(project) } : {}),
       };
       try {
-        const child = spawn(app.path, app.args ?? [], { env, detached: true, stdio: "ignore" });
+        const child = spawn(executable, args, { env, detached: true, stdio: "ignore" });
         child.on("error", () => {});
         child.unref();
-        reply(202, { pid: child.pid ?? null, app: body.app, task: task ? { type: task.type, id: task.id } : null });
+        reply(202, { pid: child.pid ?? null, app: body.app, version, path: executable, project, task: task ? { type: task.type, id: task.id } : null });
       } catch (e) {
         reply(500, { error: `could not start ${body.app}: ${(e as Error).message}` });
       }

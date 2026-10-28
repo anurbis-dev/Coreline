@@ -124,7 +124,7 @@ export class PipelineService {
     expectedVersion?: number | null,
   ): Promise<StoredDoc<PipelineOverride>> {
     for (const section of Object.keys(override)) {
-      if (!["roots", "keys", "templates", "publish", "base"].includes(section)) throw new PipelineError(400, `unknown section "${section}"; use roots, keys, templates, publish, base`);
+      if (!["roots", "keys", "templates", "publish", "software", "base"].includes(section)) throw new PipelineError(400, `unknown section "${section}"; use roots, keys, templates, publish, software, base`);
     }
     return inTransaction(this.pool, async (c) => {
       await c.query("SELECT pg_advisory_xact_lock($1, 0)", [SCOPE_LOCK]);

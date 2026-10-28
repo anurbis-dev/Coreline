@@ -14,6 +14,7 @@ import {
   type PathValues,
   type PipelineConfig,
   type PublishDef,
+  type SoftwareDef,
   type RootDef,
 } from "./template.ts";
 
@@ -29,6 +30,7 @@ export interface PipelineOverride {
   keys?: Record<string, KeyDef | null>;
   templates?: Record<string, PipelineConfig["templates"][string] | null>;
   publish?: PublishDef | null;
+  software?: Record<string, SoftwareDef | null>;
   /**
    * Studio configuration version this project builds on. Unset: always the latest. Pinning keeps a project in
    * production on the paths it started with while the studio configuration moves on.
@@ -70,6 +72,8 @@ export function mergeConfig(base: PipelineConfig, override: PipelineOverride | n
   const out: PipelineConfig = { roots: merge(base.roots, override?.roots), keys: merge(base.keys, override?.keys), templates: merge(base.templates, override?.templates) };
   const publish = override && "publish" in override ? override.publish : base.publish;
   if (publish) out.publish = publish;
+  const software = merge(base.software ?? {}, override?.software);
+  if (Object.keys(software).length) out.software = software;
   return out;
 }
 
@@ -84,7 +88,7 @@ function isAbsoluteFor(os: Os, p: string): boolean {
 export function validateConfig(config: PipelineConfig, schema?: Schema): string[] {
   const problems: string[] = [];
   if (!config || typeof config !== "object") return ["configuration must be an object"];
-  for (const k of Object.keys(config)) if (!["roots", "keys", "templates", "publish"].includes(k)) problems.push(`unknown section "${k}"`);
+  for (const k of Object.keys(config)) if (!["roots", "keys", "templates", "publish", "software"].includes(k)) problems.push(`unknown section "${k}"`);
   for (const section of ["roots", "keys", "templates"] as const) {
     if (!config[section] || typeof config[section] !== "object" || Array.isArray(config[section])) problems.push(`${section} must be an object`);
   }
@@ -150,6 +154,26 @@ export function validateConfig(config: PipelineConfig, schema?: Schema): string[
       else if (!f && field !== "id") problems.push(`template "${name}" uses unknown field "${token}"`);
       else if (f && !PATH_FIELD_TYPES.has(f.type)) problems.push(`template "${name}" field "${token}" is a ${f.type} field; use a text, number, enum, status, or date field`);
     }
+  }
+  if (config.software !== undefined) {
+    if (!config.software || typeof config.software !== "object" || Array.isArray(config.software)) problems.push("software must be an object");
+    else
+      for (const [key, sw] of Object.entries(config.software)) {
+        if (!/^[a-z][a-z0-9_]{0,39}$/.test(key)) problems.push(`software key "${key}" must be lower case letters, digits, "_"`);
+        if (!sw || typeof sw !== "object") {
+          problems.push(`software "${key}" must be an object`);
+          continue;
+        }
+        if (sw.versions !== undefined && (!Array.isArray(sw.versions) || sw.versions.some((v) => typeof v !== "string" || !/^[0-9][0-9A-Za-z.]*$/.test(v))))
+          problems.push(`software "${key}" versions must be a list like ["4.2", "4.3"]`);
+        if (sw.args !== undefined && (!Array.isArray(sw.args) || sw.args.some((a) => typeof a !== "string"))) problems.push(`software "${key}" args must be a list of strings`);
+        if (sw.env !== undefined && (typeof sw.env !== "object" || Object.entries(sw.env).some(([k, v]) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(k) || typeof v !== "string")))
+          problems.push(`software "${key}" env must map variable names to strings`);
+        for (const [os, list] of Object.entries(sw.paths ?? {})) {
+          if (!OSES.includes(os as Os)) problems.push(`software "${key}" has paths for unknown system "${os}"`);
+          else if (!Array.isArray(list) || list.some((p) => typeof p !== "string" || !isAbsoluteFor(os as Os, p))) problems.push(`software "${key}" ${os} paths must be absolute`);
+        }
+      }
   }
   if (config.publish !== undefined) {
     const pub = config.publish;
