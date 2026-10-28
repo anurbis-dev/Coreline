@@ -93,6 +93,13 @@ describe("HTTP sign-in and access", { skip: skipWithoutDb }, () => {
       200,
     );
     assert.equal((await req("POST", "/api/admin/roles/viewer/assignments", { token: admin, payload: { userId: u.body.user.id } })).status, 200);
+    assert.equal((await req("POST", "/api/admin/groups", { token: admin, payload: { key: "artists", name: "Artists" } })).status, 201);
+    assert.equal((await req("POST", "/api/admin/groups", { token: admin, payload: { key: "empty", name: "Empty" } })).status, 201);
+    await req("POST", "/api/admin/groups/artists/members", { token: admin, payload: { userId: u.body.user.id } });
+    assert.deepEqual((await req("GET", "/api/admin/groups", { token: admin })).body.groups, [
+      { key: "artists", name: "Artists", members: [u.body.user.id] },
+      { key: "empty", name: "Empty", members: [] },
+    ]);
 
     const q = await req("POST", "/api/query", { token: max, payload: { type: "task" } });
     assert.equal(q.status, 200);
@@ -104,6 +111,7 @@ describe("HTTP sign-in and access", { skip: skipWithoutDb }, () => {
       ["POST", "/api/schema/entity-types", { key: "asset", label: "Asset" }],
       ["GET", "/api/schema/export", undefined],
       ["GET", "/api/admin/users", undefined],
+      ["GET", "/api/admin/groups", undefined],
       ["PUT", "/api/admin/roles/x", { name: "X", rules: [] }],
     ] as const) {
       assert.equal((await req(method, url, { token: max, payload })).status, 403, url);

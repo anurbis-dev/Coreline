@@ -217,6 +217,15 @@ export function registerAuthRoutes(api: FastifyInstance, deps: ApiDeps, guards: 
     },
   );
 
+  api.get("/admin/groups", async (req) => {
+    guards.requireAdmin(req);
+    const r = await deps.pool.query(
+      `SELECT g.key, g.name, coalesce(array_agg(m.user_id ORDER BY m.user_id) FILTER (WHERE m.user_id IS NOT NULL), '{}') AS members
+       FROM groups g LEFT JOIN group_members m ON m.group_id = g.id GROUP BY g.id ORDER BY g.key`,
+    );
+    return { groups: r.rows.map((g) => ({ key: g.key, name: g.name, members: (g.members as string[]).map(Number) })) };
+  });
+
   api.post(
     "/admin/groups",
     { schema: { body: { type: "object", required: ["key", "name"], additionalProperties: false, properties: { key: KEY, name: { type: "string", minLength: 1, maxLength: 200 } } } } },

@@ -15,7 +15,7 @@ Every other `GET` path outside `/api` and `/health` serves the web client (ADR-0
 | `GET /api/auth/me` | | `{ user, via }` |
 | `GET /api/auth/api-keys`, `POST /api/auth/api-keys`, `DELETE /api/auth/api-keys/:id` | `{ name, expiresAt? }` | the token is shown once at creation |
 
-Administrators only: `GET/POST /api/admin/users`, `PATCH /api/admin/users/:id` (`name`, `active`, `isAdmin`, `password`, `person`), `POST /api/admin/groups`, `POST /api/admin/groups/:key/members` (`{ userId, remove? }`), `GET /api/admin/roles`, `PUT /api/admin/roles/:key` (`{ name, rules }`), `POST /api/admin/roles/:key/assignments` (`{ userId | group, projectId?, remove? }`). Schema changes, export, import, and field jobs are administrators only too.
+Administrators only: `GET/POST /api/admin/users`, `PATCH /api/admin/users/:id` (`name`, `active`, `isAdmin`, `password`, `person`), `GET /api/admin/groups` (`{ groups: [{ key, name, members: [userId] }] }`), `POST /api/admin/groups`, `POST /api/admin/groups/:key/members` (`{ userId, remove? }`), `GET /api/admin/roles`, `PUT /api/admin/roles/:key` (`{ name, rules }`), `POST /api/admin/roles/:key/assignments` (`{ userId | group, projectId?, remove? }`). Schema changes, export, import, and field jobs are administrators only too.
 
 A rule: `{ "entityType": "task", "ops": ["view", "edit"], "where": { "field": "assignees", "op": "contains", "value": { "me": true } }, "fields": { "view": ["name", "status"], "edit": ["status"] } }`. `entityType` may be `"*"`. A role assigned with `projectId` applies only inside that project.
 

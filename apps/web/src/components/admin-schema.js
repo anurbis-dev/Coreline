@@ -1,0 +1,455 @@
+// Admin panel, schema sections (ADR-0019): entity types, their fields, status lists.
+
+import { t } from "../i18n/index.js";
+import { api } from "../lib/api.js";
+import { h, render } from "../lib/dom.js";
+import { choicesEditor, confirmAction, openForm, FormError } from "../lib/form.js";
+import { choicesOf, forgetSchema, loadSchema } from "../lib/schema.js";
+
+/**
+ * @typedef {import("../lib/schema.js").Schema} Schema
+ * @typedef {import("../lib/schema.js").EntityType} EntityType
+ * @typedef {import("../lib/schema.js").Field} Field
+ * @typedef {{ entityTypes: { key: string, label: string }[], fields: { entityType: string, key: string, label: string }[] }} Retired
+ */
+
+/** Field types offered when adding a field, in the order people look for them. */
+const FIELD_TYPES = ["text", "longtext", "number", "percent", "currency", "duration", "timecode", "checkbox", "date", "datetime", "enum", "multi_enum", "status", "entity", "multi_entity", "tags", "url", "email", "color", "file", "image"];
+
+/** @type {Record<string, string>} */
+const TYPE_LABELS = {
+  text: "admin.fieldType.text",
+  longtext: "admin.fieldType.longtext",
+  number: "admin.fieldType.number",
+  percent: "admin.fieldType.percent",
+  currency: "admin.fieldType.currency",
+  duration: "admin.fieldType.duration",
+  timecode: "admin.fieldType.timecode",
+  checkbox: "admin.fieldType.checkbox",
+  date: "admin.fieldType.date",
+  datetime: "admin.fieldType.datetime",
+  enum: "admin.fieldType.enum",
+  multi_enum: "admin.fieldType.multiEnum",
+  status: "admin.fieldType.status",
+  entity: "admin.fieldType.entity",
+  multi_entity: "admin.fieldType.multiEntity",
+  tags: "admin.fieldType.tags",
+  url: "admin.fieldType.url",
+  email: "admin.fieldType.email",
+  color: "admin.fieldType.color",
+  file: "admin.fieldType.file",
+  image: "admin.fieldType.image",
+};
+
+/** @param {string} type */
+const typeLabel = (type) => t(TYPE_LABELS[type] ?? type);
+
+/** Loads the schema again after a change made here. */
+async function freshSchema() {
+  forgetSchema();
+  return loadSchema();
+}
+
+/**
+ * @param {string} text
+ * @param {() => void} onclick
+ * @param {string} [extra]
+ */
+export const button = (text, onclick, extra = "") => h("button", { type: "button", class: `ct-button ${extra}`.trim(), onclick }, text);
+
+/**
+ * @param {string[]} values
+ */
+const flags = (values) => h("span", { class: "ct-admin__flags" }, values.filter(Boolean).map((v) => h("span", { class: "ct-badge" }, v)));
+
+// --- Entity types -------------------------------------------------------------------------------
+
+/** @param {HTMLElement} el */
+export async function renderTypes(el) {
+  const [schema, retired] = await Promise.all([freshSchema(), /** @type {Promise<Retired>} */ (api("GET", "/schema/retired"))]);
+  const redraw = () => void renderTypes(el);
+  render(
+    el,
+    h("div", { class: "ct-admin__bar" }, h("h2", { class: "ct-section-title" }, t("admin.types")), button(t("admin.addType"), () => void addType().then((ok) => ok && redraw()), "ct-button--primary")),
+    h(
+      "ul",
+      { class: "ct-list" },
+      schema.entityTypes.map((type) =>
+        h(
+          "li",
+          { class: "ct-list__item ct-admin__item" },
+          h(
+            "div",
+            { class: "ct-admin__main" },
+            h("a", { href: `/admin/types/${type.key}`, class: "ct-admin__name" }, type.labelPlural),
+            h("code", { class: "ct-muted" }, type.key),
+            flags([type.projectScoped ? t("admin.projectScoped") : t("admin.studioWide"), type.core ? t("admin.core") : "", type.searchable ? t("admin.searchable") : ""]),
+          ),
+          h(
+            "div",
+            { class: "ct-admin__actions" },
+            h("a", { class: "ct-button", href: `/admin/types/${type.key}` }, t("admin.fields")),
+            button(t("admin.edit"), () => void editType(type).then((ok) => ok && redraw())),
+            type.key === "project"
+              ? null
+              : button(t("admin.retire"), () =>
+                  void confirmAction(t("admin.retireTypeTitle", { name: type.labelPlural }), t("admin.retireTypeText"), t("admin.retire"), () => api("POST", `/schema/entity-types/${type.key}/retire`)).then((ok) => ok && redraw()),
+                ),
+          ),
+        ),
+      ),
+    ),
+    retiredList(
+      retired.entityTypes.map((r) => ({ label: r.label, key: r.key, restore: () => api("POST", `/schema/entity-types/${r.key}/restore`) })),
+      redraw,
+    ),
+  );
+}
+
+/**
+ * @param {{ label: string, key: string, restore: () => Promise<unknown> }[]} items
+ * @param {() => void} redraw
+ */
+function retiredList(items, redraw) {
+  if (items.length === 0) return null;
+  return h(
+    "div",
+    {},
+    h("h3", { class: "ct-admin__subtitle" }, t("admin.retired")),
+    h(
+      "ul",
+      { class: "ct-list" },
+      items.map((r) =>
+        h(
+          "li",
+          { class: "ct-list__item ct-admin__item" },
+          h("div", { class: "ct-admin__main" }, h("span", {}, r.label), h("code", { class: "ct-muted" }, r.key)),
+          h("div", { class: "ct-admin__actions" }, button(t("admin.restore"), () => void r.restore().then(redraw))),
+        ),
+      ),
+    ),
+  );
+}
+
+function addType() {
+  return openForm({
+    title: t("admin.addType"),
+    fields: [
+      { key: "label", label: t("admin.label"), type: "text", required: true, placeholder: t("admin.typeLabelExample") },
+      { key: "labelPlural", label: t("admin.labelPlural"), type: "text", placeholder: t("admin.typePluralExample") },
+      { key: "key", label: t("admin.key"), type: "text", required: true, hint: t("admin.keyHint"), placeholder: "shot" },
+      { key: "projectScoped", label: t("admin.projectScopedQuestion"), type: "checkbox", value: true },
+    ],
+    submit: (v) =>
+      api("POST", "/schema/entity-types", { key: v.key.trim(), label: v.label.trim(), ...(v.labelPlural.trim() ? { labelPlural: v.labelPlural.trim() } : {}), projectScoped: v.projectScoped }),
+  });
+}
+
+/** @param {EntityType} type */
+function editType(type) {
+  const textFields = type.fields.filter((f) => ["text", "email", "url"].includes(f.type));
+  return openForm({
+    title: t("admin.editType", { name: type.label }),
+    fields: [
+      { key: "label", label: t("admin.label"), type: "text", required: true, value: type.label },
+      { key: "labelPlural", label: t("admin.labelPlural"), type: "text", required: true, value: type.labelPlural },
+      { key: "description", label: t("admin.description"), type: "textarea", value: type.description },
+      {
+        key: "displayField",
+        label: t("admin.displayField"),
+        hint: t("admin.displayFieldHint"),
+        type: "select",
+        value: type.displayField ?? "",
+        options: [{ value: "", label: "—" }, ...textFields.map((f) => ({ value: f.key, label: f.label }))],
+      },
+      { key: "searchable", label: t("admin.searchableQuestion"), type: "checkbox", value: type.searchable },
+      ...(type.projectScoped
+        ? [
+            /** @type {import("../lib/form.js").FormField} */ ({ key: "core", label: t("admin.coreQuestion"), type: "checkbox", value: type.core }),
+            /** @type {import("../lib/form.js").FormField} */ ({ key: "projectDefault", label: t("admin.projectDefaultQuestion"), type: "checkbox", value: type.projectDefault }),
+          ]
+        : []),
+    ],
+    submit: (v) =>
+      api("PATCH", `/schema/entity-types/${type.key}`, {
+        label: v.label,
+        labelPlural: v.labelPlural,
+        description: v.description,
+        displayField: v.displayField || null,
+        searchable: v.searchable,
+        ...(type.projectScoped ? { core: v.core, projectDefault: v.projectDefault } : {}),
+      }),
+  });
+}
+
+// --- Fields of a type ---------------------------------------------------------------------------
+
+/**
+ * @param {HTMLElement} el
+ * @param {string} typeKey
+ */
+export async function renderFields(el, typeKey) {
+  const [schema, retired] = await Promise.all([freshSchema(), /** @type {Promise<Retired>} */ (api("GET", "/schema/retired"))]);
+  const type = schema.entityTypes.find((x) => x.key === typeKey);
+  if (!type) {
+    render(el, h("p", {}, t("notFound.title")), h("p", {}, h("a", { href: "/admin/types" }, t("admin.backToTypes"))));
+    return;
+  }
+  const redraw = () => void renderFields(el, typeKey);
+  const own = type.fields.filter((f) => !f.builtin);
+  const move = async (/** @type {number} */ i, /** @type {number} */ by) => {
+    const order = own.map((f) => f.key);
+    order.splice(i + by, 0, ...order.splice(i, 1));
+    await api("PUT", `/schema/entity-types/${type.key}/field-order`, { fields: order });
+    redraw();
+  };
+  render(
+    el,
+    h("p", {}, h("a", { href: "/admin/types" }, t("admin.backToTypes"))),
+    h(
+      "div",
+      { class: "ct-admin__bar" },
+      h("h2", { class: "ct-section-title" }, t("admin.fieldsOf", { name: type.labelPlural })),
+      button(t("admin.addField"), () => void addField(schema, type).then((ok) => ok && redraw()), "ct-button--primary"),
+    ),
+    h(
+      "ul",
+      { class: "ct-list" },
+      // The type's own fields in their order, system fields after them.
+      [...own, ...type.fields.filter((f) => f.builtin)].map((f) => {
+        const i = own.indexOf(f);
+        return h(
+          "li",
+          { class: "ct-list__item ct-admin__item" },
+          h(
+            "div",
+            { class: "ct-admin__main" },
+            h("span", { class: "ct-admin__name" }, f.label),
+            h("code", { class: "ct-muted" }, f.key),
+            flags([typeLabel(f.type), f.builtin ? t("admin.builtin") : "", f.required ? t("admin.required") : "", f.unique ? t("admin.unique") : "", f.filterable ? t("admin.filterable") : ""]),
+            f.type === "enum" || f.type === "multi_enum" || f.type === "status" ? h("span", { class: "ct-muted ct-admin__choices" }, choicesOf(schema, f).map((c) => c.label ?? c.key).join(", ")) : null,
+            f.targets ? h("span", { class: "ct-muted ct-admin__choices" }, t("admin.linksTo", { types: f.targets.join(", ") })) : null,
+          ),
+          f.builtin
+            ? null
+            : h(
+                "div",
+                { class: "ct-admin__actions" },
+                h("button", { type: "button", class: "ct-button ct-button--quiet", "aria-label": t("form.moveUp"), disabled: i === 0, onclick: () => void move(i, -1) }, "↑"),
+                h("button", { type: "button", class: "ct-button ct-button--quiet", "aria-label": t("form.moveDown"), disabled: i === own.length - 1, onclick: () => void move(i, 1) }, "↓"),
+                button(t("admin.edit"), () => void editField(schema, type, f).then((ok) => ok && redraw())),
+                type.displayField === f.key
+                  ? null
+                  : button(t("admin.retire"), () =>
+                      void confirmAction(t("admin.retireFieldTitle", { name: f.label }), t("admin.retireFieldText"), t("admin.retire"), () =>
+                        api("POST", `/schema/entity-types/${type.key}/fields/${f.key}/retire`),
+                      ).then((ok) => ok && redraw()),
+                    ),
+              ),
+        );
+      }),
+    ),
+    retiredList(
+      retired.fields.filter((r) => r.entityType === type.key).map((r) => ({ label: r.label, key: r.key, restore: () => api("POST", `/schema/entity-types/${type.key}/fields/${r.key}/restore`) })),
+      redraw,
+    ),
+  );
+}
+
+/**
+ * Inputs for the settings a field type takes when it is created.
+ * @param {Schema} schema
+ * @param {string} fieldType
+ * @returns {import("../lib/form.js").FormField[]}
+ */
+function settingsInputs(schema, fieldType) {
+  switch (fieldType) {
+    case "enum":
+    case "multi_enum": {
+      const editor = choicesEditor([]);
+      return [{ key: "values", label: t("admin.choices"), type: "custom", element: editor.element, read: editor.read }];
+    }
+    case "status":
+      return [
+        {
+          key: "statusList",
+          label: t("admin.statusList"),
+          type: "select",
+          required: true,
+          options: Object.entries(schema.statusLists).map(([key, l]) => ({ value: key, label: l.label })),
+        },
+      ];
+    case "entity":
+    case "multi_entity":
+      return [{ key: "targets", label: t("admin.targets"), type: "checks", options: schema.entityTypes.map((x) => ({ value: x.key, label: x.label })) }];
+    case "number":
+      return [{ key: "decimals", label: t("admin.decimals"), type: "number", value: 0 }];
+    case "currency":
+      return [
+        { key: "currency", label: t("admin.currency"), type: "text", value: "USD", required: true },
+        { key: "decimals", label: t("admin.decimals"), type: "number", value: 2 },
+      ];
+    case "timecode":
+      return [{ key: "fps", label: t("admin.fps"), type: "number", value: 24, required: true }];
+    default:
+      return [];
+  }
+}
+
+/**
+ * Settings from the form values, with the types the server expects.
+ * @param {string} fieldType
+ * @param {Record<string, any>} v
+ */
+function settingsFrom(fieldType, v) {
+  /** @type {Record<string, unknown>} */
+  const s = {};
+  if (Array.isArray(v.values)) s.values = v.values;
+  if (v.statusList) s.statusList = v.statusList;
+  if (Array.isArray(v.targets)) {
+    if (v.targets.length === 0) throw new FormError(t("admin.targetsRequired"));
+    s.targets = v.targets;
+  }
+  if (typeof v.decimals === "number") s.decimals = v.decimals;
+  if (typeof v.currency === "string" && v.currency) s.currency = v.currency.trim().toUpperCase();
+  if (typeof v.fps === "number") s.fps = v.fps;
+  if ((fieldType === "enum" || fieldType === "multi_enum") && !(Array.isArray(s.values) && s.values.length > 0)) throw new FormError(t("admin.choicesRequired"));
+  return s;
+}
+
+/**
+ * Two steps: the field type first, because the settings depend on it.
+ * @param {Schema} schema
+ * @param {EntityType} type
+ */
+async function addField(schema, type) {
+  let fieldType = "";
+  const picked = await openForm({
+    title: t("admin.addField"),
+    submitLabel: t("admin.next"),
+    fields: [{ key: "type", label: t("admin.fieldTypeQuestion"), type: "select", options: FIELD_TYPES.map((x) => ({ value: x, label: typeLabel(x) })) }],
+    submit: async (v) => {
+      fieldType = v.type;
+    },
+  });
+  if (!picked) return false;
+  return openForm({
+    title: t("admin.addFieldOfType", { type: typeLabel(fieldType) }),
+    fields: [
+      { key: "label", label: t("admin.label"), type: "text", required: true },
+      { key: "key", label: t("admin.key"), type: "text", required: true, hint: t("admin.keyHint") },
+      { key: "description", label: t("admin.description"), type: "textarea" },
+      { key: "required", label: t("admin.requiredQuestion"), type: "checkbox" },
+      { key: "filterable", label: t("admin.filterableQuestion"), type: "checkbox", value: true, hint: t("admin.filterableHint") },
+      ...settingsInputs(schema, fieldType),
+    ],
+    submit: (v) => {
+      const settings = settingsFrom(fieldType, v);
+      return api("POST", `/schema/entity-types/${type.key}/fields`, {
+        key: v.key.trim(),
+        label: v.label.trim(),
+        type: fieldType,
+        required: v.required,
+        filterable: v.filterable,
+        ...(v.description ? { description: v.description } : {}),
+        ...(Object.keys(settings).length ? { settings } : {}),
+      });
+    },
+  });
+}
+
+/**
+ * @param {Schema} schema
+ * @param {EntityType} type
+ * @param {Field} field
+ */
+function editField(schema, type, field) {
+  /** @type {import("../lib/form.js").FormField[]} */
+  const extra = [];
+  if (field.type === "enum" || field.type === "multi_enum") {
+    const editor = choicesEditor(field.settings?.values ?? []);
+    extra.push({ key: "values", label: t("admin.choices"), type: "custom", element: editor.element, read: editor.read });
+  } else if (field.type === "entity" || field.type === "multi_entity") {
+    extra.push({ key: "targets", label: t("admin.targetsAddOnly"), type: "checks", value: field.targets ?? [], options: schema.entityTypes.map((x) => ({ value: x.key, label: x.label })) });
+  } else if (field.type === "number" || field.type === "currency") {
+    extra.push({ key: "decimals", label: t("admin.decimals"), type: "number", value: field.settings?.decimals ?? null });
+    if (field.type === "currency") extra.push({ key: "currency", label: t("admin.currency"), type: "text", value: field.settings?.currency ?? "" });
+  } else if (field.type === "timecode") {
+    extra.push({ key: "fps", label: t("admin.fps"), type: "number", value: field.settings?.fps ?? 24 });
+  }
+  return openForm({
+    title: t("admin.editField", { name: field.label }),
+    fields: [
+      { key: "label", label: t("admin.label"), type: "text", required: true, value: field.label },
+      { key: "description", label: t("admin.description"), type: "textarea", value: field.description },
+      { key: "required", label: t("admin.requiredQuestion"), type: "checkbox", value: field.required },
+      { key: "unique", label: t("admin.uniqueQuestion"), type: "checkbox", value: field.unique },
+      ...extra,
+    ],
+    submit: (v) => {
+      const settings = settingsFrom(field.type, v);
+      return api("PATCH", `/schema/entity-types/${type.key}/fields/${field.key}`, {
+        label: v.label,
+        description: v.description,
+        required: v.required,
+        unique: v.unique,
+        ...(Object.keys(settings).length ? { settings } : {}),
+      });
+    },
+  });
+}
+
+// --- Status lists -------------------------------------------------------------------------------
+
+/** @param {HTMLElement} el */
+export async function renderStatusLists(el) {
+  const schema = await freshSchema();
+  const redraw = () => void renderStatusLists(el);
+  render(
+    el,
+    h("div", { class: "ct-admin__bar" }, h("h2", { class: "ct-section-title" }, t("admin.statusLists")), button(t("admin.addStatusList"), () => void editStatusList(null).then((ok) => ok && redraw()), "ct-button--primary")),
+    h(
+      "ul",
+      { class: "ct-list" },
+      Object.entries(schema.statusLists).map(([key, list]) =>
+        h(
+          "li",
+          { class: "ct-list__item ct-admin__item" },
+          h(
+            "div",
+            { class: "ct-admin__main" },
+            h("span", { class: "ct-admin__name" }, list.label),
+            h("code", { class: "ct-muted" }, key),
+            h(
+              "span",
+              { class: "ct-admin__statuses" },
+              list.statuses.map((s) => {
+                const chip = h("span", { class: s.hidden ? "ct-chip ct-chip--static ct-chip--hidden" : "ct-chip ct-chip--static" }, h("span", { class: "ct-chip__dot", "aria-hidden": "true" }), s.label ?? s.key);
+                if (s.color) chip.style.setProperty("--ct-chip-color", s.color);
+                return chip;
+              }),
+            ),
+          ),
+          h("div", { class: "ct-admin__actions" }, button(t("admin.edit"), () => void editStatusList({ key, ...list }).then((ok) => ok && redraw()))),
+        ),
+      ),
+    ),
+  );
+}
+
+/** @param {{ key: string, label: string, statuses: import("../lib/form.js").ChoiceRow[] } | null} list */
+function editStatusList(list) {
+  const editor = choicesEditor(list?.statuses ?? []);
+  return openForm({
+    title: list ? t("admin.editStatusList", { name: list.label }) : t("admin.addStatusList"),
+    fields: [
+      { key: "label", label: t("admin.label"), type: "text", required: true, value: list?.label ?? "" },
+      ...(list ? [] : [/** @type {import("../lib/form.js").FormField} */ ({ key: "key", label: t("admin.key"), type: "text", required: true, hint: t("admin.keyHint") })]),
+      { key: "statuses", label: t("admin.statuses"), type: "custom", element: editor.element, read: editor.read },
+    ],
+    submit: (v) => {
+      if (v.statuses.length === 0) throw new FormError(t("admin.choicesRequired"));
+      return list ? api("PATCH", `/schema/status-lists/${list.key}`, { label: v.label, statuses: v.statuses }) : api("POST", "/schema/status-lists", { key: v.key.trim(), label: v.label, statuses: v.statuses });
+    },
+  });
+}
