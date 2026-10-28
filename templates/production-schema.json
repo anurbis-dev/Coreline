@@ -115,6 +115,32 @@
           "color": "#4caf50"
         }
       ]
+    },
+    {
+      "key": "note_status",
+      "label": "Note status",
+      "statuses": [
+        {
+          "key": "open",
+          "label": "Open",
+          "color": "#2f6fde"
+        },
+        {
+          "key": "in_progress",
+          "label": "In progress",
+          "color": "#ff9800"
+        },
+        {
+          "key": "done",
+          "label": "Done",
+          "color": "#8bc34a"
+        },
+        {
+          "key": "closed",
+          "label": "Closed",
+          "color": "#607d8b"
+        }
+      ]
     }
   ],
   "entityTypes": [
@@ -756,6 +782,16 @@
           "settings": {}
         },
         {
+          "key": "status",
+          "label": "Status",
+          "type": "status",
+          "required": false,
+          "filterable": true,
+          "settings": {
+            "statusList": "note_status"
+          }
+        },
+        {
           "key": "body",
           "label": "Body",
           "type": "longtext",
@@ -809,6 +845,18 @@
           "required": false,
           "filterable": false,
           "settings": {}
+        },
+        {
+          "key": "reply_to",
+          "label": "Reply to",
+          "type": "entity",
+          "required": false,
+          "filterable": true,
+          "settings": {
+            "targets": [
+              "note"
+            ]
+          }
         }
       ],
       "core": true

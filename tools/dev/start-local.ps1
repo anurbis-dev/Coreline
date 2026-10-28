@@ -52,6 +52,13 @@ if (-not (Test-Postgres)) {
   Write-Output "PostgreSQL started"
 }
 
+# The local database holds real data (the backlog notes); keep a dump from every start.
+try {
+  & (Join-Path $PSScriptRoot "backup-local.ps1")
+} catch {
+  Write-Warning "database backup failed: $_"
+}
+
 if (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue) {
   Write-Output "server already running: http://localhost:$port"
   return
