@@ -17,7 +17,7 @@ Upload limits, fair media processing, and original retention (ADR-0015): done an
 Path templates and publishing (ADR-0016, requested by the owner): done. Step 1, the shared template engine: merged (#21). Step 2, configuration storage (studio document plus project overrides, versioned and journaled), `/api/paths/resolve` and `/api/paths/parse`, `cuetrack pipeline` and `cuetrack paths`: merged (#22). Step 3, publishing (plan and register with race-free versions, the publish record type chosen in the configuration), folders and work files on disk through `cuetrack folders|workfile|publish`, the agent's `/folders`, `/workfile`, `/publish`, and Blender buttons: merged (#23).
 Bulk edits and undo (ADR-0017, requested by the owner): merged (#24).
 Pinning a project's pipeline to a studio configuration version (ADR-0016): merged (#25).
-Project software, detection by the agent, launching in project or task context (ADR-0018): on `stage/m7-software`.
+Project software, detection by the agent, launching in project or task context (ADR-0018): merged (#26).
 The technical part planned for this phase is finished. Frontend (M4/M5) starts in a fresh session, per the owner: see "Next steps".
 
 ## Done
@@ -42,18 +42,31 @@ The technical part planned for this phase is finished. Frontend (M4/M5) starts i
 - Agent launch and Blender add-on (ADR-0014): the agent starts configured programs with the task context in their environment (`POST /launch`) and streams cache changes as server-sent events (`GET /events`); `integrations/blender/cuetrack` is a sidebar panel that reads the task and redraws on live changes. Its client is plain Python, unit-tested in CI and exercised end to end by the agent test.
 - HTTPS deploy (ADR-0005 amendment): `install.sh --domain example.com` enables a Caddy reverse proxy with automatic certificates; `TRUST_PROXY` and `COOKIE_SECURE` are set for it.
 - Upload limits and original retention (ADR-0015): server settings table edited by administrators (`/api/settings`, `cuetrack settings`), journaled as `_settings` events. Per-file size limit, daily upload volume and number of unfinished uploads per person (`/api/uploads/limits`, `cuetrack files limits`); fair queue order between uploaders; ffmpeg at low CPU priority; files past a size or duration ceiling are kept without previews. Originals are kept by default; in `delete` mode the worker removes originals of processed videos and images after a delay (other files are never deleted).
+- Path templates and publishing (ADR-0016), the studio's alternative to ShotGrid Toolkit:
+  - `packages/shared/src/paths`: one template engine for the server, agent, CLI, and browser. Tokens are schema fields (`{shot.code}`) and typed keys (`{version}` padded, `{frame}` with `####`), with `[optional]` sections, `@template` references, and roots per Windows/macOS/Linux. It builds paths, lists folders to create, and reads any path back into template values. No path cache: building a path takes 4 µs and reading one back 6 µs.
+  - Pipeline configuration as data: a studio document plus per-project overrides, versioned, validated against the schema, journaled (`_pipeline`), editable through `/api/pipeline` and `cuetrack pipeline`. A project can be pinned to a studio version (`base`) so its paths stay stable in production. Starter configuration: `templates/pipeline-default.json`.
+  - `/api/paths/resolve` builds every template for a record's context (task → shot → sequence → project, as the reader may see it); `/api/paths/parse` reads a file path back into records and finds the task.
+  - Publishing: the publish record type is an ordinary entity type chosen in the configuration (`published_file` in the starter schema). `/api/publishes/plan` gives the next version without races; files are copied without overwriting, then registered (`/api/publishes`). Sequences (`####`) are supported.
+  - On artists' machines (`@cuetrack/shared/node`): `cuetrack folders|workfile|publish`, the agent's `/folders`, `/workfile`, `/publish`, and Blender buttons "Create Folders", "Save New Version", "Publish".
+- Bulk edits and undo (ADR-0017): `/api/bulk/update` sets values or computes them from current ones (`add` to numbers and dates, `append`/`remove` list items) on up to 5,000 records chosen by ids or filter, all or nothing under the user's permissions, as one journal transaction; `expectedCount` guards against a changed selection. `/api/undo` reverts any journal transaction with per-field conflict detection (partial mode, redo by undoing the undo). 2,000 records in 1.8 s. CLI: `cuetrack bulk`, `cuetrack undo`.
+- Project software (ADR-0018): the configuration's `software` section lists the programs a project uses (allowed version prefixes, args, env, studio install locations). The agent detects installs from a catalog of standard locations (Blender, Maya, Houdini, Nuke, Krita, Photoshop, After Effects, Substance 3D Painter, Unreal, Resolve) on all three systems, lists them per project (`GET /software?project=ID`), and starts the newest allowed version in project or task context (`POST /launch`).
 - Starter production schema: `templates/production-schema.json` (projects, people, pipeline steps, episodes, sequences, assets, shots, tasks, versions, notes, with ShotGrid-like status lists). Load it with `cuetrack schema import templates/production-schema.json`; a test keeps it importable. The frontend can use it as realistic demo data.
 
 ## Next steps
 
 Frontend, in a fresh session:
 
-1. The owner's answer on UI priorities: build a simple but working prototype of everything first (sign-in, task grid, admin panel). The polished design comes later, informed by the prototype. No mockups yet. Include the admin settings screen for ADR-0015 (limits, "delete originals" with a warning that previews cannot be remade after that).
+1. The owner's answer on UI priorities: build a simple but working prototype of everything first (sign-in, task grid, admin panel). The polished design comes later, informed by the prototype. No mockups yet. The prototype should also cover the server features built since:
+   - admin settings for ADR-0015 (limits, "delete originals" with a warning that previews cannot be remade after that);
+   - bulk edit (ADR-0017): select rows in a grid, a dialog to set or shift fields, "N records will change" from `expectedCount`, and an Undo action with the returned `tx`;
+   - pipeline configuration (ADR-0016): roots, keys, templates, publish type, software; project overrides and pinning; a path preview for a chosen task;
+   - publishes in the task view (records of the publish type, with paths per OS).
 2. i18n layer (English first, strings in translation files) and the web client shell in `apps/web`: vanilla JS ES modules, Web Components, JSDoc with `checkJs`, served by the server; responsive from the first screen (phone-sized screens are first-class).
 3. Sign-in page on the existing cookie session API (`docs/API.md`).
 4. Task grid on a realtime view (`/api/ws`): columns from the schema, filters in the shared filter language, delta updates by key, IndexedDB cache. Video thumbnails scrub on hover with the `scrub` sprite (`extra` holds the tile layout); play the `web` rendition.
 5. Admin panel (M4): entity types, fields, status lists, users, groups, roles, on top of the existing admin routes.
 6. Journal audit view filtered by the reader's permissions (small, server part of M2).
+7. Desktop app window (with or after the web prototype): the project's software icons from the agent's `GET /software?project=ID`, launch at project or task level through `POST /launch`, the user's tasks from the agent cache. Shell choice still open (Electron or Tauri, see Open items).
 
 Technical items left for later:
 
@@ -61,6 +74,9 @@ Technical items left for later:
 - Google Drive storage adapter (needs OAuth and an admin settings screen, so it goes with M4).
 - EXR and other linear images are converted without color management (no linear-to-sRGB); add an OCIO-aware step when color-accurate review is needed.
 - Optional GIF preview for places that cannot use the scrub sprite (chat, email).
+- Paths: warn in the admin panel when a field used in templates changes on a record that already has folders or publishes, and later a "move" tool that renames folders with the record (ADR-0016 consequences). Optionally create folders automatically when shots or assets are created.
+- Software catalog: add programs studios ask for; versions not visible in install paths are detected without a version.
+- Bulk edits above 5,000 records would need a set-based path that keeps the journal and permission guarantees (ADR-0017).
 - Optimizations noted by benchmarks: composite indexes for common filter + group pairs on huge projects, set-based batch path for bulk imports, full-text search for common words.
 - Linter: `tsc --strict` with `checkJs` is the only static check for now; add a linter only if review keeps finding style issues.
 
@@ -96,4 +112,5 @@ Technical items left for later:
 ## Notes for the next session
 
 - In the cloud sandbox, Docker needs `dockerd` started by hand, Docker Hub rate-limits pulls (use `mirror.gcr.io/library/...` and retag), and image builds need the sandbox CA. None of this applies to GitHub CI or a normal machine.
-- Local PostgreSQL 16 for tests: `initdb` into `/var/tmp/cuetrack-pg`, then `DATABASE_URL=postgres://cuetrack@localhost:5432/postgres npm test`.
+- Local PostgreSQL 16 for tests: `initdb -U cuetrack --auth=trust` into `/var/tmp/cuetrack-pg` (as the postgres user), start it with `pg_ctl`, then `DATABASE_URL=postgres://cuetrack@localhost:5432/postgres npm test`. After a sandbox restart the server has to be started again. Python tests: `python3 -m unittest discover -s integrations/blender/tests`.
+- Merging several open branches: each adds lines to `apps/cli/src/cli.ts` (usage text and the command switch) and `docs/STATUS.md`; keep both sides and run the CLI tests.
