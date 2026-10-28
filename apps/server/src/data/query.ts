@@ -37,7 +37,7 @@ const SORTABLE: ReadonlySet<FieldType> = new Set(["text", "url", "email", "color
 const GROUPABLE: ReadonlySet<FieldType> = new Set(["text", "url", "email", "color", ...NUMBER_TYPES, "checkbox", "date", "enum", "status", "entity"]);
 const ALIAS = "t";
 
-interface Prepared {
+export interface Prepared {
   type: EntityTypeMeta;
   where: string[];
   params: unknown[];
@@ -47,7 +47,7 @@ interface Prepared {
  * Resolves the entity type and builds the WHERE parts. With an Access (ADR-0009), the user's view of the schema
  * hides types and fields they may not see, and their row condition for "view" is added, also on link paths.
  */
-function prepare(schema: LoadedSchema, input: { type: string; filter?: unknown; includeDeleted?: boolean; timeZone?: string }, access?: Access): Prepared {
+export function prepare(schema: LoadedSchema, input: { type: string; filter?: unknown; includeDeleted?: boolean; timeZone?: string }, access?: Access): Prepared {
   const view = access?.schema ?? schema;
   const type = view.types.get(input.type);
   if (!type) throw new QueryError(`unknown entity type "${input.type}"`);

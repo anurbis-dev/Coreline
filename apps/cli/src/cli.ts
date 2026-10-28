@@ -48,7 +48,7 @@ Schema       schema show | schema export [--out FILE] | schema import FILE [--dr
              schema retire-type|restore-type TYPE | retire-field|restore-field TYPE FIELD | retired
              schema order-fields TYPE f1,f2,... | update-status-list KEY [--label L] [--statuses JSON]
              schema project-types PROJECT_ID [--set type=true|false|default...] | schema show [--project ID]
-Records      query TYPE [--filter JSON] [--sort f,-g] [--limit N] [--all] [--deleted]
+Records      query TYPE [--filter JSON] [--sort f,-g] [--limit N] [--all] [--deleted] [--columns JSON] [--tz ZONE]
              get TYPE ID | history TYPE ID [--limit N] | count TYPE [--filter JSON] | group TYPE FIELD [--filter JSON]
              create TYPE --set k=v... | update TYPE ID --version N --set k=v... | delete TYPE ID --version N
              restore TYPE ID --version N | batch FILE|-
@@ -385,6 +385,8 @@ async function query(rest: string[], io: Io): Promise<unknown> {
     limit: { type: "string" },
     all: { type: "boolean" },
     deleted: { type: "boolean" },
+    columns: { type: "string" },
+    tz: { type: "string" },
   });
   const [type] = need(positionals, 1, "query TYPE");
   const api = await client(io);
@@ -393,6 +395,8 @@ async function query(rest: string[], io: Io): Promise<unknown> {
     ...(values.filter ? { filter: await json(values.filter, io) } : {}),
     ...(values.sort ? { sort: sortOf(values.sort) } : {}),
     ...(values.deleted ? { includeDeleted: true } : {}),
+    ...(values.columns ? { columns: await json(values.columns, io) } : {}),
+    ...(values.tz ? { timeZone: values.tz } : {}),
     limit: values.limit ? int(values.limit, "--limit") : values.all ? 1000 : 100,
   };
   if (!values.all) return api.call("POST", "/api/query", body);

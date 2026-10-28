@@ -10,6 +10,7 @@ import type { AuthService, User } from "../auth/auth.ts";
 import type { Access, PermissionService } from "../auth/permissions.ts";
 import type { SchemaCache } from "../api/schema-cache.ts";
 import { readCookie, SESSION_COOKIE } from "../api/auth-routes.ts";
+import { columnDependencies, type ColumnSpec } from "../data/columns.ts";
 import { queryIds, QueryError, type SortKey } from "../data/query.ts";
 import { rowToRecord, selectColumns, type StoredRecord } from "../data/records.ts";
 import type { EntityTypeMeta, LoadedSchema } from "../meta/meta.ts";
@@ -31,6 +32,8 @@ interface Subscription {
   /** Filter or row condition goes through links: membership is decided in SQL, and linked types are watched. */
   viaSql: boolean;
   dependsOn: Set<string>;
+  /** Types whose changes can change the view's linked columns (ADR-0020); empty without columns. */
+  columnTypes: Set<string>;
   ids: Set<number>;
   /** Events up to this seq are already reflected in `ids`. */
   fromSeq: number;
@@ -137,7 +140,7 @@ export class RealtimeHub {
   }
 
   private async onMessage(conn: Connection, raw: string): Promise<void> {
-    let msg: { t?: string; sub?: unknown; type?: unknown; filter?: unknown; sort?: unknown; since?: unknown; timeZone?: unknown };
+    let msg: { t?: string; sub?: unknown; type?: unknown; filter?: unknown; sort?: unknown; since?: unknown; timeZone?: unknown; columns?: unknown };
     try {
       msg = JSON.parse(raw);
     } catch {
@@ -158,14 +161,23 @@ export class RealtimeHub {
     }
     const since = typeof msg.since === "number" && Number.isInteger(msg.since) ? msg.since : null;
     try {
-      await this.subscribe(conn, msg.sub, String(msg.type), msg.filter, msg.sort as SortKey[] | undefined, since, typeof msg.timeZone === "string" ? msg.timeZone : undefined);
+      await this.subscribe(conn, msg.sub, String(msg.type), msg.filter, msg.sort as SortKey[] | undefined, since, typeof msg.timeZone === "string" ? msg.timeZone : undefined, msg.columns);
     } catch (e) {
       if (e instanceof QueryError) return send(conn, { t: "error", sub: msg.sub, message: e.message });
       throw e;
     }
   }
 
-  private async subscribe(conn: Connection, subId: string, type: string, filterInput: unknown, sort: SortKey[] | undefined, since: number | null, timeZone?: string) {
+  private async subscribe(
+    conn: Connection,
+    subId: string,
+    type: string,
+    filterInput: unknown,
+    sort: SortKey[] | undefined,
+    since: number | null,
+    timeZone?: string,
+    columns?: unknown,
+  ) {
     const schema = await this.deps.schemas.get();
     const view = conn.access.schema.types.get(type);
     if (!view) throw new QueryError(`unknown entity type "${type}"`);
@@ -179,7 +191,10 @@ export class RealtimeHub {
     const rows = conn.access.rows(type, "view");
     const dependsOn = new Set<string>();
     for (const f of [filter, rows === "deny" ? null : rows]) if (f) collectPathTypes(f, dependsOn);
-    const sub: Subscription = { sub: subId, type, filterInput, sort, filter, viaSql: dependsOn.size > 0, dependsOn, ids: new Set(), fromSeq: 0 };
+    // Linked columns are not sent over the socket: the client reads them with /api/columns and gets a
+    // "columns_stale" notice when records they depend on change.
+    const columnTypes = columns === undefined ? new Set<string>() : columnDependencies(this.deps.pool, schema, conn.access, type, columns as ColumnSpec[]);
+    const sub: Subscription = { sub: subId, type, filterInput, sort, filter, viaSql: dependsOn.size > 0, dependsOn, columnTypes, ids: new Set(), fromSeq: 0 };
 
     // The id list and the journal position come from one snapshot, so they agree exactly (ADR-0010).
     const client = await this.deps.pool.connect();
@@ -188,7 +203,7 @@ export class RealtimeHub {
     try {
       await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
       seq = Number((await client.query("SELECT seq FROM journal_counter")).rows[0].seq);
-      ids = await queryIds(client, schema, { type, ...(filterInput !== undefined ? { filter: filterInput } : {}), ...(sort ? { sort } : {}) }, conn.access);
+      ids = await queryIds(client, schema, { type, ...(filterInput !== undefined ? { filter: filterInput } : {}), ...(sort ? { sort } : {}), ...(timeZone ? { timeZone } : {}) }, conn.access);
       await client.query("COMMIT");
     } catch (e) {
       await client.query("ROLLBACK").catch(() => {});
@@ -276,6 +291,7 @@ export class RealtimeHub {
 
     for (const conn of this.conns) {
       const changes: Change[] = [];
+      const stale: unknown[] = [];
       for (const sub of conn.subs.values()) {
         const own = (byType.get(sub.type) ?? []).filter((x) => x.seq > sub.fromSeq).map((x) => x.id);
         const linkedChanged = [...sub.dependsOn].some((t) => (byType.get(t) ?? []).some((x) => x.seq > sub.fromSeq));
@@ -286,9 +302,16 @@ export class RealtimeHub {
           if (sub.viaSql) changes.push(...(await this.refreshMembership(conn, sub, schema, ids)));
           else changes.push(...this.evaluateInMemory(conn, sub, ids, records.get(sub.type) ?? new Map()));
         }
+        if (sub.columnTypes.size) {
+          const types = [...sub.columnTypes].filter((t) => (byType.get(t) ?? []).some((x) => x.seq > sub.fromSeq));
+          const ownIds = [...new Set(own)].filter((id) => sub.ids.has(id));
+          if (types.length || ownIds.length) stale.push({ t: "columns_stale", sub: sub.sub, ...(types.length ? { types } : {}), ...(ownIds.length ? { ids: ownIds } : {}) });
+        }
         sub.fromSeq = Math.max(sub.fromSeq, lastSeq);
       }
       send(conn, changes.length ? { t: "delta", seq: lastSeq, changes } : { t: "seq", seq: lastSeq });
+      // After the delta, so a client refreshing columns already holds the new rows.
+      for (const m of stale) send(conn, m as Parameters<typeof send>[1]);
     }
     this.lastSeq = lastSeq;
   }

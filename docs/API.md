@@ -30,7 +30,8 @@ A rule: `{ "entityType": "task", "ops": ["view", "edit"], "where": { "field": "a
 | `GET /api/schema/export` | | schema document (`format: "cuetrack-schema"`) as a file |
 | `POST /api/schema/import` | `{ document, dryRun? }` | `{ plan: { statusLists, entityTypes, fields, conflicts }, applied }`; only adds, any conflict blocks it |
 | `POST /api/batch` | `{ ops: [...] }`, see below | `{ seq: { first, last } \| null, records }` |
-| `POST /api/query` | `{ type, filter?, sort?, limit?, cursor?, includeDeleted?, timeZone? }` | `{ records, nextCursor }`; `timeZone` (IANA) is where relative dates in the filter count days |
+| `POST /api/query` | `{ type, filter?, sort?, limit?, cursor?, includeDeleted?, timeZone?, columns? }` | `{ records, nextCursor }`; `timeZone` (IANA) is where relative dates in the filter count days; with `columns` (ADR-0020) each record has `columns: { key: value }` |
+| `POST /api/columns` | `{ type, ids, columns, timeZone? }` | `{ values: { id: { key: value } } }` for up to 1,000 rows |
 | `POST /api/count` | `{ type, filter? }` | `{ count }` |
 | `POST /api/group-counts` | `{ type, field, filter? }` | `{ groups: [{ value, count }] }` |
 | `GET /api/records/:type/:id` | | record |
@@ -85,13 +86,14 @@ Connect to `/api/ws` with the session cookie (same host only) or `Authorization:
 | Direction | Message | Meaning |
 |---|---|---|
 | server | `{ t: "hello", seq, schemaVersion }` | connected; `seq` is the server's journal position |
-| client | `{ t: "sub", sub, type, filter?, sort?, since?, timeZone? }` | subscribe a view; `since` is the last `seq` the client applied (after a reconnect) |
+| client | `{ t: "sub", sub, type, filter?, sort?, since?, timeZone?, columns? }` | subscribe a view; `since` is the last `seq` the client applied (after a reconnect) |
 | server | `{ t: "view", sub, seq, ids }` | the view's ordered ids at `seq` (at most 100,000) |
 | server | `{ t: "delta", seq, changes: [{ sub, op: "upsert", id, record } \| { sub, op: "remove", id }] }` | apply by id; records carry only fields the user may see |
 | server | `{ t: "seq", seq }` | journal moved, nothing changed for this client |
 | server | `{ t: "reload", sub, reason }` | re-subscribe (too many changes since `since`, permissions or schema changed) |
 | server | `{ t: "schema", version }` | the schema changed; fetch `/api/schema` again |
 | client | `{ t: "unsub", sub }`, `{ t: "ping" }` | `ping` gets `{ t: "pong", seq }` |
+| server | `{ t: "columns_stale", sub, types?, ids? }` | after a delta: linked columns may have changed (records of `types`, or the view's rows `ids`); refresh visible rows with `/api/columns` |
 | server | `{ t: "error", sub?, message }` | for example an invalid filter or a hidden field |
 
 After re-subscribing with `since`, the client gets the new id list and upserts for the records in the view that changed after `since`; ids missing from the new list are gone.
@@ -135,3 +137,5 @@ Renditions made by the media worker: video — `web` (H.264 MP4 with fast start,
 The desktop agent's localhost API (header `X-Cuetrack-Agent-Token`) does the file work on the artist's machine with these routes: `POST /folders { type, id }` creates the folder templates that fit the record; `POST /workfile { type, id, template, values }` returns `{ path, version }` for the next work file version found on disk; `POST /publish { type, id, template, file, values?, description? }` copies a file or a `name.####.ext` sequence into the next publish version (never overwriting) and records it. The CLI has the same as `cuetrack folders`, `workfile`, and `publish`.
 
 The agent also lists and starts software (ADR-0018): `GET /software` (every detected install) and `GET /software?project=ID` (each program the project uses, with installed versions marked allowed or not, and whether one is available); `POST /launch { app, project? | task?, version? }` starts the newest allowed version (or the one asked for) with the project or task context in its environment. The software a project uses is the `software` section of its pipeline configuration.
+
+Columns (ADR-0020): `{ "path": "sequence.episode.code", "key"? }` reads a field up single links; `{ "summary": { "type": "task", "via": "entity", "op": "count" | "count_distinct" | "sum" | "avg" | "min" | "max" | "breakdown" | "list" | "latest", "field"?, "filter"?, "sort"? }, "key"? }` summarizes the records that link to each row (a pivot is `latest` with a filter, for example `step.code is anim`). Every record involved goes through the reader's permissions.
