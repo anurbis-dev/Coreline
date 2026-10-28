@@ -11,6 +11,8 @@ RUN npm ci --omit=dev --workspace @cuetrack/server --workspace @cuetrack/worker 
 COPY packages/shared packages/shared
 COPY apps/server apps/server
 COPY apps/worker apps/worker
+# The web client is served by the server as it is (ADR-0025).
+COPY apps/web/src apps/web/src
 RUN mkdir -p /data/files && chown node:node /data/files
 USER node
 EXPOSE 3000

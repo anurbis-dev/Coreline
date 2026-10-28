@@ -11,6 +11,7 @@ import { Notifier } from "./notifications/notifier.ts";
 import { storagesFromEnv } from "./files/storage-config.ts";
 import { FileService } from "./files/files.ts";
 import { PgBossMediaQueue } from "./files/queue.ts";
+import { DEFAULT_WEB_ROOT } from "./web.ts";
 
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl) throw new Error("DATABASE_URL is not set");
@@ -55,6 +56,7 @@ const app = buildApp({
   version: process.env.CUETRACK_VERSION ?? "dev",
   api: { pool, meta, auth, perms, secureCookies, files },
   trustProxy: process.env.TRUST_PROXY === "true",
+  webRoot: process.env.WEB_ROOT ?? DEFAULT_WEB_ROOT,
 });
 
 const shutdown = async () => {

@@ -1,6 +1,7 @@
 import Fastify, { type FastifyInstance } from "fastify";
 import { PROJECT_NAME } from "@cuetrack/shared";
 import { registerApi, type ApiDeps } from "./api/routes.ts";
+import { registerWeb } from "./web.ts";
 
 export interface AppDeps {
   /** Resolves when the database answers a trivial query. */
@@ -10,6 +11,8 @@ export interface AppDeps {
   api?: ApiDeps;
   /** Behind a reverse proxy (Caddy): take the client address from X-Forwarded-For, for login rate limits. */
   trustProxy?: boolean;
+  /** Folder with the web client (ADR-0025); omitted in tests that do not serve it. */
+  webRoot?: string;
 }
 
 export function buildApp(deps: AppDeps): FastifyInstance {
@@ -26,5 +29,6 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   });
 
   if (deps.api) registerApi(app, deps.api);
+  if (deps.webRoot) registerWeb(app, deps.webRoot);
   return app;
 }

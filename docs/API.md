@@ -2,6 +2,8 @@
 
 Every `/api` route except sign-in needs a signed-in user: the `cuetrack_session` cookie set by `POST /api/auth/login` (browsers), or `Authorization: Bearer <token>` with a session token or an API key (scripts, the desktop agent). Data routes run with the user's permissions (ADR-0009): hidden types and fields behave as if they did not exist, hidden records as if missing. Request and response bodies are JSON. Errors look like `{ "error": { "code", "message", ... } }` with codes `unauthorized` (401), `forbidden` (403), `invalid` (400), `not_found` (404), `conflict` (409, with `current` record), `too_many_attempts` (429), `internal` (500).
 
+Every other `GET` path outside `/api` and `/health` serves the web client (ADR-0025): a file from `apps/web/src`, or `index.html` for client pages such as `/login`.
+
 `deploy/install.sh` creates the first administrator (`admin`) and prints the generated password once.
 
 ## Accounts

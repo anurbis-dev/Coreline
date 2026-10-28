@@ -6,5 +6,4 @@ node_modules
 deploy
 docs
 tools
-apps/web
 apps/agent

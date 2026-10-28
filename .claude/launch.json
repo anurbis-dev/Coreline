@@ -4,7 +4,7 @@
     {
       "name": "cuetrack-server",
       "runtimeExecutable": "node",
-      "runtimeArgs": ["--env-file=.env", "apps/server/src/index.ts"],
+      "runtimeArgs": ["--watch", "--env-file=.env", "apps/server/src/index.ts"],
       "port": 3000
     }
   ]
