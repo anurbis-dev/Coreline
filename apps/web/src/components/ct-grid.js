@@ -1,5 +1,6 @@
 // The grid of records of any entity type on a realtime view (ADR-0026): /projects/:project/:type and /data/:type.
 // Rows are drawn only around the viewport; below 40rem the same list is drawn as cards.
+// The thumbnail is a column of its own (ADR-0028), read with the records and refreshed when the server says so.
 
 import { t } from "../i18n/index.js";
 import { ApiError, api, errorMessageKey } from "../lib/api.js";
@@ -10,6 +11,7 @@ import { NAMES_EVENT, links } from "../lib/links.js";
 import { CHANGE_EVENT, LiveView } from "../lib/live-view.js";
 import { STATE_EVENT, realtime } from "../lib/realtime.js";
 import { choicesOf, entityType, loadSchema } from "../lib/schema.js";
+import { THUMBNAIL_COLUMN, THUMBNAIL_KEY, uploadField, uploadFile, waitForProcessing } from "../lib/thumbnails.js";
 import { editFilter } from "./ct-filter-dialog.js";
 
 /**
@@ -26,7 +28,7 @@ const MARGIN = 10;
 const PHONE = "(max-width: 40rem)";
 
 /** Column widths by field type, in rem. @type {Record<string, number>} */
-const WIDTHS = { checkbox: 4, number: 6, percent: 6, duration: 6, currency: 7, timecode: 8, date: 8, datetime: 11, status: 9, enum: 8, color: 6, longtext: 18, multi_entity: 12, tags: 10, multi_enum: 10, file: 4, image: 4 };
+const WIDTHS = { thumbnail: 5, checkbox: 4, number: 6, percent: 6, duration: 6, currency: 7, timecode: 8, date: 8, datetime: 11, status: 9, enum: 8, color: 6, longtext: 18, multi_entity: 12, tags: 10, multi_enum: 10, file: 4, image: 4 };
 const EDITABLE = new Set(["status", "enum"]);
 const HIDDEN_BY_DEFAULT = new Set(["longtext", "file", "image"]);
 
@@ -53,6 +55,8 @@ export class CtGrid extends HTMLElement {
   /** @type {ReturnType<typeof setTimeout> | undefined} */
   searchTimer = undefined;
   phone = matchMedia(PHONE);
+  /** Records whose thumbnail is being uploaded. @type {Set<number>} */
+  uploading = new Set();
 
   scroller = h("div", { class: "ct-grid__scroller" });
   headRow = h("div", { class: "ct-grid__row ct-grid__row--head", role: "row" });
@@ -152,10 +156,28 @@ export class CtGrid extends HTMLElement {
     this.subscribe();
   }
 
-  /** The columns: saved per type in this browser, else every field that fits a grid, display field first. */
+  /**
+   * The fields a column can show: the thumbnail when the type has sources, then the type's fields.
+   * @returns {Field[]}
+   */
+  columnFields() {
+    const type = /** @type {EntityType} */ (this.type);
+    const fields = type.fields.filter((f) => !(f.key === "project" && this.projectId !== null));
+    if (!type.thumbnailSources?.length) return fields;
+    /** @type {Field} */
+    const thumbnail = { key: THUMBNAIL_KEY, label: t("grid.thumbnail"), type: "thumbnail", required: false, filterable: false, unique: false, builtin: false, description: "" };
+    return [thumbnail, ...fields];
+  }
+
+  /** Whether the thumbnail column is shown. */
+  hasThumbnail() {
+    return this.columns.some((f) => f.key === THUMBNAIL_KEY);
+  }
+
+  /** The columns: saved per type in this browser, else the thumbnail and every field that fits a grid, display field first. */
   chooseColumns() {
     const type = /** @type {EntityType} */ (this.type);
-    const usable = type.fields.filter((f) => !(f.key === "project" && this.projectId !== null));
+    const usable = this.columnFields();
     let saved = null;
     try {
       saved = JSON.parse(localStorage.getItem(`ct.columns.${type.key}`) ?? "null");
@@ -167,8 +189,9 @@ export class CtGrid extends HTMLElement {
       if (chosen.length) return chosen;
     }
     const display = usable.find((f) => f.key === type.displayField);
-    const rest = usable.filter((f) => f !== display && !f.builtin && !HIDDEN_BY_DEFAULT.has(f.type));
-    return display ? [display, ...rest] : rest;
+    const thumbnail = usable.find((f) => f.key === THUMBNAIL_KEY);
+    const rest = usable.filter((f) => f !== display && f !== thumbnail && !f.builtin && !HIDDEN_BY_DEFAULT.has(f.type));
+    return [thumbnail, display, ...rest].filter((f) => f !== undefined);
   }
 
   /** (Re)subscribes the view for the current filter and sort. */
@@ -176,12 +199,16 @@ export class CtGrid extends HTMLElement {
     const type = /** @type {EntityType} */ (this.type);
     this.unsubscribe?.();
     this.view?.removeEventListener(CHANGE_EVENT, this.onChange);
-    const view = new LiveView(async (ids) => {
-      const { records } = await api("POST", "/query", { type: type.key, filter: { field: "id", op: "in", value: ids }, limit: ids.length });
-      const display = type.displayField;
-      if (display) for (const r of records) if (r.fields[display]) links.remember(type.key, r.id, String(r.fields[display]));
-      return records;
-    });
+    const columns = this.hasThumbnail() ? [THUMBNAIL_COLUMN] : [];
+    const view = new LiveView(
+      async (ids) => {
+        const { records } = await api("POST", "/query", { type: type.key, filter: { field: "id", op: "in", value: ids }, limit: ids.length, ...(columns.length ? { columns } : {}) });
+        const display = type.displayField;
+        if (display) for (const r of records) if (r.fields[display]) links.remember(type.key, r.id, String(r.fields[display]));
+        return records;
+      },
+      columns.length ? async (ids) => (await api("POST", "/columns", { type: type.key, ids, columns })).values : null,
+    );
     view.addEventListener(CHANGE_EVENT, this.onChange);
     this.view = view;
     this.scroller.scrollTop = 0;
@@ -192,6 +219,8 @@ export class CtGrid extends HTMLElement {
         ...(filter ? { filter } : {}),
         ...(this.state.sort.length ? { sort: this.state.sort } : {}),
         timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+        // With columns the server says when they are stale (ADR-0020).
+        ...(columns.length ? { columns } : {}),
       },
       (msg) => view.apply(msg),
     );
@@ -218,7 +247,7 @@ export class CtGrid extends HTMLElement {
   openColumns() {
     const type = /** @type {EntityType} */ (this.type);
     const chosen = new Set(this.columns.map((f) => f.key));
-    const fields = type.fields.filter((f) => !(f.key === "project" && this.projectId !== null));
+    const fields = this.columnFields();
     const dialog = h(
       "dialog",
       { class: "ct-dialog", "aria-labelledby": "ct-columns-title" },
@@ -262,9 +291,12 @@ export class CtGrid extends HTMLElement {
                 } catch {
                   // Private windows may refuse storage; the choice then lasts for this page only.
                 }
+                const thumbnail = this.hasThumbnail();
                 this.columns = keys.length ? fields.filter((f) => chosen.has(f.key)) : this.chooseColumns();
                 this.drawHead();
-                this.scheduleDraw();
+                // Thumbnails are fetched with the records, so showing or hiding them subscribes again.
+                if (thumbnail !== this.hasThumbnail()) this.subscribe();
+                else this.scheduleDraw();
               },
             },
             t("grid.apply"),
@@ -296,6 +328,7 @@ export class CtGrid extends HTMLElement {
     render(
       this.headRow,
       this.columns.map((f) => {
+        if (f.key === THUMBNAIL_KEY) return h("div", { class: "ct-grid__cell", role: "columnheader" }, h("span", { class: "ct-visually-hidden" }, f.label));
         const dir = sort?.field === f.key ? sort.dir : null;
         return h(
           "div",
@@ -372,18 +405,26 @@ export class CtGrid extends HTMLElement {
   drawCard(id, record, index) {
     const type = /** @type {EntityType} */ (this.type);
     if (!record) return h("div", { class: "ct-grid__card", role: "row", "aria-rowindex": index + 1 }, h("span", { class: "ct-grid__placeholder" }));
-    const title = this.columns.find((f) => f.key === type.displayField) ?? this.columns[0];
-    const statuses = this.columns.filter((f) => f !== title && f.type === "status");
-    const others = this.columns.filter((f) => f !== title && f.type !== "status").slice(0, 3);
-    return h(
+    const fields = this.columns.filter((f) => f.key !== THUMBNAIL_KEY);
+    const title = fields.find((f) => f.key === type.displayField) ?? fields[0];
+    const statuses = fields.filter((f) => f !== title && f.type === "status");
+    const others = fields.filter((f) => f !== title && f.type !== "status").slice(0, 3);
+    const body = h(
       "div",
-      { class: "ct-grid__card", role: "row", "aria-rowindex": index + 1, "data-id": id },
+      { class: "ct-grid__card-body" },
       h("div", { class: "ct-grid__card-top", role: "gridcell" }, h("span", { class: "ct-grid__card-title" }, title ? this.text(title, record) || `#${id}` : `#${id}`), statuses.map((f) => this.drawValue(f, record))),
       h(
         "dl",
         { class: "ct-grid__card-fields", role: "gridcell" },
         others.map((f) => h("div", { class: "ct-grid__card-field" }, h("dt", {}, f.label), h("dd", {}, this.text(f, record) || "—"))),
       ),
+    );
+    const thumbnail = this.hasThumbnail();
+    return h(
+      "div",
+      { class: thumbnail ? "ct-grid__card ct-grid__card--thumbnail" : "ct-grid__card", role: "row", "aria-rowindex": index + 1, "data-id": id },
+      thumbnail ? h("div", { class: "ct-grid__card-thumbnail", role: "gridcell" }, this.drawThumbnail(record)) : null,
+      body,
     );
   }
 
@@ -405,6 +446,7 @@ export class CtGrid extends HTMLElement {
    * @returns {Node | string}
    */
   drawValue(field, record) {
+    if (field.key === THUMBNAIL_KEY) return this.drawThumbnail(record);
     const value = record.fields[field.key];
     if (EDITABLE.has(field.type)) {
       const choice = choicesOf(/** @type {Schema} */ (this.schema), field).find((c) => c.key === value);
@@ -426,6 +468,58 @@ export class CtGrid extends HTMLElement {
       return h("a", { href: value, target: "_blank", rel: "noopener noreferrer" }, value);
     }
     return this.text(field, record);
+  }
+
+  /**
+   * The record's picture; a button that uploads a new one when the type has a field for it.
+   * @param {RecordData} record
+   * @returns {Node}
+   */
+  drawThumbnail(record) {
+    /** @type {import("../lib/thumbnails.js").Thumbnail | null | undefined} */
+    const pic = this.view?.columns.get(record.id)?.[THUMBNAIL_KEY];
+    const busy = this.uploading.has(record.id);
+    const content = busy
+      ? h("span", { class: "ct-thumbnail__busy" }, t("grid.uploading"))
+      : pic
+        ? h("img", { class: "ct-thumbnail__img", src: pic.url, alt: "", loading: "lazy", decoding: "async" })
+        : h("span", { class: "ct-thumbnail__empty", "aria-hidden": "true" });
+    const field = uploadField(/** @type {EntityType} */ (this.type));
+    if (!field || busy) return h("span", { class: "ct-thumbnail" }, content);
+    const label = t(pic ? "grid.replaceThumbnail" : "grid.addThumbnail");
+    return h("button", { type: "button", class: "ct-thumbnail ct-thumbnail--button", title: label, "aria-label": label, onclick: () => this.pickThumbnail(record.id, field) }, content);
+  }
+
+  /**
+   * Uploads a picture into the record's thumbnail field, then shows it once the media worker has made its preview.
+   * @param {number} id
+   * @param {Field} field
+   */
+  pickThumbnail(id, field) {
+    const input = h("input", { type: "file", accept: "image/*", hidden: true });
+    input.addEventListener("change", async () => {
+      const file = input.files?.[0];
+      input.remove();
+      if (!file) return;
+      this.uploading.add(id);
+      this.scheduleDraw();
+      try {
+        const fileId = await uploadFile(file);
+        const record = this.view?.records.get(id);
+        if (record) await this.save(record, field.key, { id: fileId });
+        this.uploading.delete(id);
+        this.scheduleDraw();
+        await waitForProcessing(fileId);
+        await this.view?.refreshColumns([id]);
+      } catch (e) {
+        this.messageEl.dataset.saveError = e instanceof ApiError && e.status === 413 ? t("grid.tooLarge") : t(errorMessageKey(e));
+      } finally {
+        this.uploading.delete(id);
+        this.scheduleDraw();
+      }
+    });
+    document.body.append(input);
+    input.click();
   }
 
   /**

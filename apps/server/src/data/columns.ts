@@ -6,7 +6,7 @@
 import type pg from "pg";
 import { CHOICE_TYPES, FILE_TYPES, NUMBER_TYPES, TEXT_TYPES, isEntityRef, validateFilter, type FieldDef, type FieldType, type ResolvedCondition } from "@cuetrack/shared";
 import type { Access } from "../auth/permissions.ts";
-import type { LoadedSchema } from "../meta/meta.ts";
+import type { EntityTypeMeta, LoadedSchema } from "../meta/meta.ts";
 import { thumbnailSources } from "../meta/thumbnail.ts";
 import { fieldValueExpr, linkExpressions } from "../filter/compile.ts";
 import { prepare, queryRecords, QueryError, type SortKey } from "./query.ts";
@@ -244,9 +244,16 @@ function summaryColumn(
   };
 }
 
+/** How many links a thumbnail may follow to the linked record's own thumbnail (task → shot → sequence). */
+const MAX_THUMBNAIL_LINKS = 2;
+
+type Thumb = Picture & { file: number };
+type ThumbnailPart = { dependsOn: string[]; resolve(ids: number[], records: Map<number, StoredRecord>): Promise<Map<number, Thumb>> };
+
 /**
- * The first picture each record gets from its type's sources: its own field, a field up the links, or the latest
- * linking record's field. A source the reader may not see is skipped for that reader.
+ * The first picture each record gets from its type's sources: its own field, a field up the links, the latest
+ * linking record's field, or the thumbnail of a linked record. A source the reader may not see is skipped for that
+ * reader.
  */
 function thumbnailColumn(
   pool: pg.Pool,
@@ -256,31 +263,49 @@ function thumbnailColumn(
   key: string,
   timeZone: string | undefined,
   pictures: PictureSource | undefined,
+  depth = 0,
 ): PreparedColumn {
   const full = schema.types.get(type);
   const view = access.schema.types.get(type);
   if (!full || !view) throw new QueryError(`unknown entity type "${type}"`);
-  /** Reads a file reference per record id from one source. */
-  const parts: Array<{ dependsOn: string[]; files(ids: number[], records: Map<number, StoredRecord>): Promise<Map<number, unknown>> }> = [];
+  /** A part that reads file references: the pictures of those files. */
+  const fromFiles = (dependsOn: string[], files: (ids: number[], records: Map<number, StoredRecord>) => Promise<Map<number, unknown>>): ThumbnailPart => ({
+    dependsOn,
+    async resolve(ids, records) {
+      const values = await files(ids, records);
+      const fileOf = new Map<number, number>();
+      for (const id of ids) {
+        const file = (values.get(id) as { id?: unknown } | null | undefined)?.id;
+        if (typeof file === "number") fileOf.set(id, file);
+      }
+      const found = fileOf.size && pictures ? await pictures.pictures([...new Set(fileOf.values())]) : new Map<number, Picture>();
+      const out = new Map<number, Thumb>();
+      for (const [id, file] of fileOf) {
+        const pic = found.get(file);
+        if (pic) out.set(id, { file, ...pic });
+      }
+      return out;
+    },
+  });
+  const parts: ThumbnailPart[] = [];
   for (const [i, source] of thumbnailSources(full).entries()) {
     try {
       if ("field" in source) {
         const f = view.fields.get(source.field);
         if (!f || !FILE_TYPES.has(f.def.type)) continue;
-        parts.push({ dependsOn: [], files: async (ids, records) => new Map(ids.map((id) => [id, records.get(id)?.fields[source.field]])) });
+        parts.push(fromFiles([], async (ids, records) => new Map(ids.map((id) => [id, records.get(id)?.fields[source.field]]))));
       } else if ("path" in source) {
         const col = pathColumn(pool, access, type, key, source.path, i);
-        parts.push({ dependsOn: col.dependsOn, files: (ids, records) => col.compute(ids, records) });
-      } else {
+        parts.push(fromFiles(col.dependsOn, (ids, records) => col.compute(ids, records)));
+      } else if ("latest" in source) {
         const l = source.latest;
         // Only records that have a file, so an older version's picture shows when the newest has none.
         const hasFile = { field: l.field, op: "is_not_null" };
         const filter = l.filter === undefined ? hasFile : { and: [l.filter, hasFile] };
         const col = summaryColumn(pool, schema, access, type, key, { type: l.type, via: l.via, op: "latest", field: l.field, filter, ...(l.sort ? { sort: l.sort } : {}) }, i, timeZone);
-        parts.push({
-          dependsOn: col.dependsOn,
-          files: async (ids, records) => new Map([...(await col.compute(ids, records))].map(([id, v]) => [id, (v as { value?: unknown } | null)?.value])),
-        });
+        parts.push(fromFiles(col.dependsOn, async (ids, records) => new Map([...(await col.compute(ids, records))].map(([id, v]) => [id, (v as { value?: unknown } | null)?.value]))));
+      } else {
+        parts.push(linkedThumbnail(pool, schema, access, view, source.link, key, timeZone, pictures, depth));
       }
     } catch (err) {
       // The schema changed since the sources were set, or the reader may not see this source.
@@ -297,21 +322,56 @@ function thumbnailColumn(
       let left = ids;
       for (const part of parts) {
         if (!left.length) break;
-        const values = await part.files(left, records);
-        const fileOf = new Map<number, number>();
-        for (const id of left) {
-          const file = (values.get(id) as { id?: unknown } | null | undefined)?.id;
-          if (typeof file === "number") fileOf.set(id, file);
+        const found = await part.resolve(left, records);
+        for (const [id, thumb] of found) out.set(id, thumb);
+        left = left.filter((id) => !found.has(id));
+      }
+      return out;
+    },
+  };
+}
+
+/** The thumbnail a linked record shows itself (a task shows its shot's), through the reader's permissions. */
+function linkedThumbnail(
+  pool: pg.Pool,
+  schema: LoadedSchema,
+  access: Access,
+  view: EntityTypeMeta,
+  link: string,
+  key: string,
+  timeZone: string | undefined,
+  pictures: PictureSource | undefined,
+  depth: number,
+): ThumbnailPart {
+  const f = view.fields.get(link);
+  if (!f || f.def.type !== "entity") throw new QueryError(`"${view.key}.${link}" is not a single link`);
+  // Deeper links are not followed, which also stops cycles (a shot showing its task's thumbnail and back).
+  if (depth >= MAX_THUMBNAIL_LINKS) throw new QueryError("thumbnail links nested too deep");
+  const targets = new Map<string, PreparedColumn>();
+  for (const target of f.def.targets ?? []) {
+    try {
+      targets.set(target, thumbnailColumn(pool, schema, access, target, key, timeZone, pictures, depth + 1));
+    } catch (err) {
+      if (!(err instanceof QueryError)) throw err;
+    }
+  }
+  return {
+    dependsOn: [...targets.keys(), ...[...targets.values()].flatMap((c) => c.dependsOn)],
+    async resolve(ids, records) {
+      const out = new Map<number, Thumb>();
+      for (const [target, col] of targets) {
+        const rows = new Map<number, number[]>();
+        for (const id of ids) {
+          const ref = records.get(id)?.fields[link];
+          if (isEntityRef(ref) && ref.type === target) rows.set(ref.id, [...(rows.get(ref.id) ?? []), id]);
         }
-        const found = fileOf.size ? await pictures.pictures([...new Set(fileOf.values())]) : new Map<number, Picture>();
-        const next: number[] = [];
-        for (const id of left) {
-          const file = fileOf.get(id);
-          const pic = file === undefined ? undefined : found.get(file);
-          if (pic) out.set(id, { file, ...pic });
-          else next.push(id);
-        }
-        left = next;
+        if (!rows.size) continue;
+        const linked = await queryRecords(pool, access.schema, { type: target, filter: { field: "id", op: "in", value: [...rows.keys()] }, limit: rows.size }, access);
+        const values = await col.compute(
+          linked.records.map((r) => r.id),
+          new Map(linked.records.map((r) => [r.id, r])),
+        );
+        for (const [linkedId, thumb] of values) if (thumb) for (const id of rows.get(linkedId) ?? []) out.set(id, thumb as Thumb);
       }
       return out;
     },

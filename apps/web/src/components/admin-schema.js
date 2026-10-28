@@ -5,6 +5,7 @@ import { api } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
 import { choicesEditor, confirmAction, errorText, openForm, FormError } from "../lib/form.js";
 import { choicesOf, forgetSchema, loadSchema } from "../lib/schema.js";
+import { sameSource, sameSources, thumbnailCandidates } from "../lib/thumbnails.js";
 
 /**
  * @typedef {import("../lib/schema.js").Schema} Schema
@@ -154,10 +155,105 @@ function addType() {
   });
 }
 
+/**
+ * The text for a thumbnail source: what it reads, in the administrator's words.
+ * @param {Schema} schema
+ * @param {EntityType} type
+ * @param {import("../lib/thumbnails.js").ThumbnailSource} source
+ */
+function sourceLabel(schema, type, source) {
+  const found = thumbnailCandidates(schema, type).find((c) => sameSource(c.source, source));
+  if (!found) return JSON.stringify(source);
+  if ("field" in source) return t("admin.thumbnailOwn", { field: found.parts[0] ?? "" });
+  if ("path" in source) return t("admin.thumbnailLinked", { path: found.parts.join(" › ") });
+  if ("link" in source) return t("admin.thumbnailOfLink", { link: found.parts[0] ?? "" });
+  const [child, via, field] = found.parts;
+  return t("admin.thumbnailLatest", { type: child ?? "", via: via ?? "", field: field ?? "" });
+}
+
+/**
+ * An ordered list of thumbnail sources (ADR-0028): the first with a picture wins.
+ * @param {Schema} schema
+ * @param {EntityType} type
+ * @returns {{ element: HTMLElement, read: () => import("../lib/thumbnails.js").ThumbnailSource[] }}
+ */
+function thumbnailEditor(schema, type) {
+  const chosen = [...(type.thumbnailSources ?? [])];
+  const candidates = thumbnailCandidates(schema, type);
+  const box = h("div", { class: "ct-choices" });
+  const draw = () => {
+    const left = candidates.filter((c) => !chosen.some((s) => sameSource(s, c.source)));
+    const picker = h("select", { class: "ct-input", "aria-label": t("admin.thumbnailAddSource") }, left.map((c, i) => h("option", { value: String(i) }, sourceLabel(schema, type, c.source))));
+    render(
+      box,
+      chosen.length ? null : h("p", { class: "ct-muted" }, t("admin.thumbnailNone")),
+      chosen.map((s, i) =>
+        h(
+          "div",
+          { class: "ct-choices__row ct-choices__row--wide" },
+          h("span", { class: "ct-choices__text" }, `${i + 1}. ${sourceLabel(schema, type, s)}`),
+          h(
+            "button",
+            {
+              type: "button",
+              class: "ct-button ct-button--quiet",
+              "aria-label": t("form.moveUp"),
+              disabled: i === 0,
+              onclick: () => {
+                chosen.splice(i - 1, 0, ...chosen.splice(i, 1));
+                draw();
+              },
+            },
+            "↑",
+          ),
+          h(
+            "button",
+            {
+              type: "button",
+              class: "ct-button ct-button--quiet",
+              "aria-label": t("form.remove"),
+              onclick: () => {
+                chosen.splice(i, 1);
+                draw();
+              },
+            },
+            "✕",
+          ),
+        ),
+      ),
+      left.length
+        ? h(
+            "div",
+            { class: "ct-choices__row ct-choices__row--wide" },
+            picker,
+            h(
+              "button",
+              {
+                type: "button",
+                class: "ct-button",
+                onclick: () => {
+                  const c = left[Number(picker.value)];
+                  if (c) chosen.push(c.source);
+                  draw();
+                },
+              },
+              t("admin.thumbnailAdd"),
+            ),
+          )
+        : null,
+    );
+  };
+  draw();
+  return { element: box, read: () => chosen };
+}
+
 /** @param {EntityType} type */
-function editType(type) {
+async function editType(type) {
   // Text fields, plus the current name field whatever its type, so saving never clears it.
   const textFields = type.fields.filter((f) => ["text", "email", "url"].includes(f.type) || f.key === type.displayField);
+  const schema = await loadSchema();
+  const thumbnails = thumbnailEditor(schema, type);
+  const before = type.thumbnailSources ?? [];
   return openForm({
     title: t("admin.editType", { name: type.label }),
     fields: [
@@ -173,6 +269,7 @@ function editType(type) {
         options: [{ value: "", label: "—" }, ...textFields.map((f) => ({ value: f.key, label: f.label }))],
       },
       { key: "searchable", label: t("admin.searchableQuestion"), type: "checkbox", value: type.searchable },
+      { key: "thumbnail", label: t("admin.thumbnailSources"), hint: t("admin.thumbnailSourcesHint"), type: "custom", element: thumbnails.element, read: thumbnails.read },
       ...(type.projectScoped
         ? [
             /** @type {import("../lib/form.js").FormField} */ ({ key: "core", label: t("admin.coreQuestion"), type: "checkbox", value: type.core }),
@@ -188,6 +285,8 @@ function editType(type) {
         displayField: v.displayField || null,
         searchable: v.searchable,
         ...(type.projectScoped ? { core: v.core, projectDefault: v.projectDefault } : {}),
+        // Sent only when changed, so a type on the default keeps following its fields.
+        ...(sameSources(v.thumbnail, before) ? {} : { thumbnail: v.thumbnail }),
       }),
   });
 }

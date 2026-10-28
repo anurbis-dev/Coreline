@@ -780,10 +780,7 @@
           }
         },
         {
-          "path": "entity:shot.thumbnail"
-        },
-        {
-          "path": "entity:asset.thumbnail"
+          "link": "entity"
         }
       ]
     },
@@ -888,6 +885,9 @@
         },
         {
           "field": "media"
+        },
+        {
+          "link": "entity"
         }
       ]
     },
@@ -1113,7 +1113,15 @@
           "settings": {}
         }
       ],
-      "searchable": false
+      "searchable": false,
+      "thumbnail": [
+        {
+          "field": "thumbnail"
+        },
+        {
+          "link": "task"
+        }
+      ]
     }
   ]
 }

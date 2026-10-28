@@ -92,11 +92,14 @@ describe("thumbnails (ADR-0028)", { skip: skipWithoutDb }, () => {
       [{ latest: { type: "version", via: "entity", field: "entity" } }],
       [{ latest: { type: "version", via: "entity", field: "media", filter: { field: "nope", op: "is_null" } } }],
       [{ field: "thumbnail", path: "entity.thumbnail" }],
+      [{ link: "code" }],
     ];
     for (const thumbnail of bad) assert.equal((await call("admin", "PATCH", "/api/schema/entity-types/shot", { thumbnail })).status, 400, JSON.stringify(thumbnail));
     const ok = await call("admin", "PATCH", "/api/schema/entity-types/shot", { thumbnail: [{ field: "thumbnail" }, { latest: { type: "version", via: "entity", field: "media" } }] });
     assert.equal(ok.status, 200, JSON.stringify(ok.body));
-    assert.equal((await call("admin", "PATCH", "/api/schema/entity-types/task", { thumbnail: [{ field: "thumbnail" }, { path: "entity.thumbnail" }] })).status, 200);
+    assert.equal((await call("admin", "PATCH", "/api/schema/entity-types/task", { thumbnail: [{ field: "thumbnail" }, { path: "entity.thumbnail" }, { link: "entity" }] })).status, 200);
+    // A version shows its shot's thumbnail, which comes from versions: links are followed two deep at most.
+    assert.equal((await call("admin", "PATCH", "/api/schema/entity-types/version", { thumbnail: [{ field: "media" }, { link: "entity" }] })).status, 200);
     assert.equal((await call("ann", "PATCH", "/api/schema/entity-types/task", { thumbnail: null })).status, 403);
   });
 
@@ -118,6 +121,8 @@ describe("thumbnails (ADR-0028)", { skip: skipWithoutDb }, () => {
     // A file browsers cannot show and that has no renditions gives no picture.
     await create("version", { entity: { type: "shot", id: ids.none }, media: raw });
     const task = await create("task", { entity: { type: "shot", id: ids.own } });
+    const taskOfVersions = await create("task", { entity: { type: "shot", id: ids.fromVersion } });
+    const empty = await create("version", { entity: { type: "shot", id: ids.poster } });
 
     const t = await thumbs("admin", "shot");
     assert.equal(t[ids.own].file, png.id);
@@ -128,7 +133,10 @@ describe("thumbnails (ADR-0028)", { skip: skipWithoutDb }, () => {
     assert.equal(t[ids.poster].file, mov.id);
     assert.match(t[ids.poster].url, /\/poster\?/);
     assert.equal(t[ids.none], null);
-    assert.equal((await thumbs("admin", "task"))[task].file, png.id, "a task shows its shot's picture");
+    const tasks = await thumbs("admin", "task");
+    assert.equal(tasks[task].file, png.id, "a task shows its shot's own picture");
+    assert.equal(tasks[taskOfVersions].file, exr.id, "and the picture its shot shows from versions");
+    assert.equal((await thumbs("admin", "version"))[empty].file, mov.id, "a version without media shows its shot's thumbnail");
 
     // Ann may not see versions: only pictures uploaded onto the shots themselves.
     const a = await thumbs("ann", "shot");
@@ -143,9 +151,9 @@ describe("thumbnails (ADR-0028)", { skip: skipWithoutDb }, () => {
     const schema = await meta.load();
     const access = await perms.accessFor({ id: 1, isAdmin: true } as Parameters<PermissionService["accessFor"]>[0], schema);
     assert.deepEqual([...columnDependencies(db.pool, schema, access, "shot", [{ thumbnail: true }])], ["version"]);
-    assert.deepEqual([...columnDependencies(db.pool, schema, access, "task", [{ thumbnail: true }])], ["shot"]);
+    assert.deepEqual([...columnDependencies(db.pool, schema, access, "task", [{ thumbnail: true }])].sort(), ["shot", "version"]);
     const doc = await exportSchema(db.pool);
-    assert.deepEqual(doc.entityTypes.find((t) => t.key === "task")!.thumbnail, [{ field: "thumbnail" }, { path: "entity.thumbnail" }]);
-    assert.equal(doc.entityTypes.find((t) => t.key === "version")!.thumbnail, undefined);
+    assert.deepEqual(doc.entityTypes.find((t) => t.key === "task")!.thumbnail, [{ field: "thumbnail" }, { path: "entity.thumbnail" }, { link: "entity" }]);
+    assert.equal(doc.entityTypes.find((t) => t.key === "shot")!.thumbnail?.length, 2);
   });
 });

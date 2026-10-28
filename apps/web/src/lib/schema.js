@@ -11,6 +11,7 @@ import { onSessionChange } from "./session.js";
  *   settings?: { values?: Choice[], statusList?: string, decimals?: number, currency?: string, fps?: number, targets?: string[] } }} Field
  * @typedef {{ key: string, label: string, labelPlural: string, projectScoped: boolean, description: string,
  *   core: boolean, projectDefault: boolean, searchable: boolean, displayField: string | null, enabled?: boolean,
+ *   thumbnail?: import("./thumbnails.js").ThumbnailSource[] | null, thumbnailSources?: import("./thumbnails.js").ThumbnailSource[],
  *   fields: Field[] }} EntityType
  * @typedef {{ label: string, statuses: Choice[] }} StatusList
  * @typedef {{ version: number, entityTypes: EntityType[], statusLists: Record<string, StatusList> }} Schema

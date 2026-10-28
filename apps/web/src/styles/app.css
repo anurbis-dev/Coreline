@@ -659,6 +659,56 @@ ct-grid {
   vertical-align: middle;
 }
 
+/* Text for screen readers only. */
+.ct-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* Thumbnails (ADR-0028): 16:9 boxes that fit a 40px row; the picture keeps its aspect inside. */
+.ct-thumbnail {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 4rem;
+  height: 2.25rem;
+  padding: 0;
+  overflow: hidden;
+  font: inherit;
+  font-size: var(--ct-text-sm);
+  color: var(--ct-muted);
+  background: var(--ct-border);
+  border: 0;
+  border-radius: 0.25rem;
+}
+
+.ct-thumbnail--button {
+  cursor: pointer;
+}
+
+.ct-thumbnail--button:hover,
+.ct-thumbnail--button:focus-visible {
+  outline: 2px solid var(--ct-accent);
+  outline-offset: 1px;
+}
+
+.ct-thumbnail__img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.ct-thumbnail__busy {
+  overflow: hidden;
+  font-size: 0.625rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* Cards on phones: the same windowed list, one card per record (120px plus an 8px gap = CARD_HEIGHT). */
 .ct-grid__scroller--cards {
   background: transparent;
@@ -676,6 +726,24 @@ ct-grid {
   background: var(--ct-surface);
   border: 1px solid var(--ct-border);
   border-radius: var(--ct-radius);
+}
+
+.ct-grid__card--thumbnail {
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  column-gap: var(--ct-space-3);
+}
+
+.ct-grid__card--thumbnail .ct-thumbnail {
+  width: 6rem;
+  height: 3.375rem;
+}
+
+.ct-grid__card-body {
+  display: grid;
+  align-content: start;
+  gap: var(--ct-space-1);
+  min-width: 0;
 }
 
 .ct-grid__card-top {
@@ -831,6 +899,15 @@ a.ct-button {
   gap: var(--ct-space-2);
 }
 
+/* A row of text or a picker followed by its buttons (thumbnail sources). */
+.ct-choices__row--wide {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
+
+.ct-choices__text {
+  overflow-wrap: anywhere;
+}
+
 /* --- Admin panel --------------------------------------------------------------------------- */
 
 .ct-tabs {
@@ -953,6 +1030,10 @@ a.ct-button {
 
   .ct-choices__row > :first-child {
     grid-column: 1 / -1;
+  }
+
+  .ct-choices__row--wide {
+    grid-template-columns: 1fr auto auto;
   }
 
   .ct-admin__actions {

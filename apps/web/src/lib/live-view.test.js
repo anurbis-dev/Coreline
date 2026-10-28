@@ -72,3 +72,32 @@ test("an error message is kept for the page to show", () => {
   view.apply({ t: "error", message: "unknown field" });
   assert.equal(view.error, "unknown field");
 });
+
+test("linked columns survive deltas and are fetched again for loaded rows when stale", async () => {
+  /** @type {number[][]} */
+  const asked = [];
+  const view = new LiveView(
+    async () => [],
+    async (ids) => {
+      asked.push(ids);
+      return Object.fromEntries(ids.map((id) => [id, { pic: `new${id}` }]));
+    },
+  );
+  view.apply({ t: "view", seq: 1, ids: [1, 2, 3] });
+  view.put({ ...rec(1, 1), columns: { pic: "a" } });
+  view.put({ ...rec(2, 1), columns: { pic: "b" } });
+  view.apply({ t: "delta", seq: 2, changes: [{ sub: "v1", op: "upsert", id: 1, record: rec(1, 2, "renamed") }] });
+  assert.equal(view.columns.get(1)?.pic, "a", "a delta carries no columns and keeps the old ones");
+
+  view.apply({ t: "columns_stale", ids: [1, 3] });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(asked, [[1]], "only loaded rows are refreshed");
+  assert.equal(view.columns.get(1)?.pic, "new1");
+
+  view.apply({ t: "columns_stale", types: ["version"] });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(asked[1], [1, 2]);
+
+  view.apply({ t: "delta", seq: 3, changes: [{ sub: "v1", op: "remove", id: 2 }] });
+  assert.equal(view.columns.has(2), false);
+});

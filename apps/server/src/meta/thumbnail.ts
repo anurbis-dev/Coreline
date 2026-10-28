@@ -8,6 +8,8 @@ export type ThumbnailSource =
   | { field: string }
   /** An image or file field up single links, written like a filter path: "entity.thumbnail". */
   | { path: string }
+  /** The thumbnail a record behind a single link shows (a task shows its shot's). */
+  | { link: string }
   /** The field of the latest record linking to this one (ADR-0020 `latest`). */
   | { latest: { type: string; via: string; field: string; filter?: unknown; sort?: Array<{ field: string; dir?: "asc" | "desc" }> } };
 
@@ -33,7 +35,7 @@ export function checkThumbnailSources(schema: LoadedSchema, typeKey: string, sou
     const at = `thumbnail source ${i}`;
     const o = s as Record<string, unknown> | null;
     const keys = o && typeof o === "object" ? Object.keys(o) : [];
-    if (keys.length !== 1) return errors.push(`${at}: expected one of { field }, { path }, { latest }`);
+    if (keys.length !== 1) return errors.push(`${at}: expected one of { field }, { path }, { link }, { latest }`);
     if (typeof o!.field === "string") {
       const f = type.fields.get(o!.field);
       if (!f || !FILE_TYPES.has(f.def.type)) errors.push(`${at}: "${o!.field}" is not an image or file field of "${typeKey}"`);
@@ -45,6 +47,9 @@ export function checkThumbnailSources(schema: LoadedSchema, typeKey: string, sou
         if (!c.steps.length) errors.push(`${at}: "${o!.path}" is a field of the record itself; use { field }`);
         else if (!FILE_TYPES.has(c.field.type)) errors.push(`${at}: "${o!.path}" does not end in an image or file field`);
       }
+    } else if (typeof o!.link === "string") {
+      const f = type.fields.get(o!.link);
+      if (!f || f.def.type !== "entity") errors.push(`${at}: "${o!.link}" is not a single link of "${typeKey}"`);
     } else if (o!.latest && typeof o!.latest === "object") {
       const l = o!.latest as Record<string, unknown>;
       const child = schema.types.get(String(l.type));
@@ -62,7 +67,7 @@ export function checkThumbnailSources(schema: LoadedSchema, typeKey: string, sou
         errors.push(`${at}: sort must list fields of "${String(l.type)}"`);
       const extra = Object.keys(l).filter((k) => !["type", "via", "field", "filter", "sort"].includes(k));
       if (extra.length) errors.push(`${at}: unknown keys ${extra.join(", ")}`);
-    } else errors.push(`${at}: expected one of { field }, { path }, { latest }`);
+    } else errors.push(`${at}: expected one of { field }, { path }, { link }, { latest }`);
   });
   return errors;
 }

@@ -25,7 +25,8 @@ Option 2.
 `entity_types.thumbnail` holds an ordered list of sources (data, edited in the admin panel and with `cuetrack schema update-type --thumbnail`). For each record, the first source that gives a picture wins:
 
 - `{ "field": "thumbnail" }`: an `image` or `file` field of the record itself (uploaded straight onto it);
-- `{ "path": "entity.thumbnail" }`: an `image` or `file` field up single links, written like a filter path (a task shows its shot's picture);
+- `{ "link": "entity" }`: the thumbnail the record behind a single link shows, from that type's own sources (a task shows whatever its shot shows, including the shot's latest version). Links are followed two deep at most (task → shot → sequence), which also stops cycles;
+- `{ "path": "entity.thumbnail" }`: an `image` or `file` field up single links, written like a filter path (only that field, not the linked record's sources);
 - `{ "latest": { "type": "version", "via": "entity", "field": "media", "filter"?, "sort"? } }`: the field of the latest record linking to this one, as the `latest` summary of ADR-0020 (default: newest first), with an optional filter (only approved versions, for example).
 
 When the list is not set (null), the type uses its field `thumbnail` if it has one, otherwise its first `image` field. An empty list turns thumbnails off for the type.

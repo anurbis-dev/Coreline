@@ -5,10 +5,10 @@ import { UNAUTHORIZED_EVENT } from "./api.js";
 import { onSessionChange } from "./session.js";
 
 /**
- * @typedef {{ type: string, filter?: unknown, sort?: { field: string, dir: "asc" | "desc" }[], timeZone?: string }} ViewSpec
+ * @typedef {{ type: string, filter?: unknown, sort?: { field: string, dir: "asc" | "desc" }[], timeZone?: string, columns?: unknown[] }} ViewSpec
  * @typedef {{ sub: string, op: "upsert", id: number, record: any } | { sub: string, op: "remove", id: number }} Change
  * @typedef {{ t: "view", seq: number, ids: number[] } | { t: "delta", seq: number, changes: Change[] }
- *   | { t: "reload" } | { t: "error", message: string }} ViewMessage
+ *   | { t: "columns_stale", types?: string[], ids?: number[] } | { t: "reload" } | { t: "error", message: string }} ViewMessage
  * @typedef {"connecting" | "live" | "offline"} ConnectionState
  */
 
@@ -126,6 +126,11 @@ class Realtime extends EventTarget {
         entry.seq = null;
         entry.handler({ t: "reload" });
         this.sendSub(msg.sub);
+        return;
+      }
+      case "columns_stale": {
+        const entry = this.subs.get(msg.sub);
+        if (entry) entry.handler({ t: "columns_stale", ...(msg.types ? { types: msg.types } : {}), ...(msg.ids ? { ids: msg.ids } : {}) });
         return;
       }
       case "schema":
