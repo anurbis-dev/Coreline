@@ -1,10 +1,11 @@
-// Sign-in page on the cookie session API (POST /api/auth/login).
+// Sign-in page on the cookie session API (POST /api/auth/login). On a developer's machine with local sign-in
+// (ADR-0029) it signs in by itself, except right after a sign-out in this tab, where it offers a button.
 
 import { t } from "../i18n/index.js";
 import { ApiError, errorMessageKey } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
 import { navigate, safeNext } from "../lib/router.js";
-import { signIn } from "../lib/session.js";
+import { localLogin, signIn, signInLocally, signedOutHere } from "../lib/session.js";
 
 export class CtSignIn extends HTMLElement {
   connectedCallback() {
@@ -91,7 +92,32 @@ export class CtSignIn extends HTMLElement {
       }
     });
 
-    render(this, h("div", { class: "ct-sign-in" }, h("p", { class: "ct-sign-in__brand" }, t("app.name")), form));
+    const local = h("div", { class: "ct-sign-in__local", hidden: true });
+    render(this, h("div", { class: "ct-sign-in" }, h("p", { class: "ct-sign-in__brand" }, t("app.name")), local, form));
     login.focus();
+    void this.offerLocal(local, showError);
+  }
+
+  /**
+   * @param {HTMLElement} box
+   * @param {(text: string) => void} showError
+   */
+  async offerLocal(box, showError) {
+    const name = await localLogin();
+    if (!name || !this.isConnected) return;
+    const go = async () => {
+      try {
+        await signInLocally();
+        navigate(safeNext(new URLSearchParams(location.search).get("next")), { replace: true });
+      } catch (e) {
+        showError(t(errorMessageKey(e)));
+      }
+    };
+    if (!signedOutHere()) {
+      await go();
+      return;
+    }
+    render(box, h("button", { class: "ct-button ct-button--primary ct-sign-in__submit", type: "button", onclick: () => void go() }, t("signIn.continueAs", { login: name })));
+    box.hidden = false;
   }
 }

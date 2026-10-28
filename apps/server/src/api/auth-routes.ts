@@ -12,6 +12,35 @@ const KEY = { type: "string", pattern: "^[a-z][a-z0-9_]{0,39}$" } as const;
 const ID = { type: "integer", minimum: 1 } as const;
 const REF = { type: "object", required: ["type", "id"], additionalProperties: false, properties: { type: KEY, id: ID } } as const;
 
+const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+const LOOPBACK = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
+
+/** The host name of a Host header or URL origin, without the port; null when it cannot be read. */
+function hostName(value: string): string | null {
+  try {
+    return new URL(value.includes("://") ? value : `http://${value}`).hostname;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether a request comes from this machine and was not relayed (ADR-0029): a loopback peer, no forwarding headers,
+ * a local Host (a rebinding DNS name is refused), and a local Origin when one is sent.
+ */
+export function isLocalRequest(req: Pick<FastifyRequest, "headers"> & { socket: { remoteAddress?: string | undefined } }): boolean {
+  const h = req.headers;
+  if (!LOOPBACK.has(req.socket.remoteAddress ?? "")) return false;
+  if (h["x-forwarded-for"] !== undefined || h.forwarded !== undefined) return false;
+  const host = hostName(String(h.host ?? ""));
+  if (!host || !LOCAL_HOSTS.has(host)) return false;
+  if (h.origin !== undefined) {
+    const origin = hostName(String(h.origin));
+    if (!origin || !LOCAL_HOSTS.has(origin)) return false;
+  }
+  return true;
+}
+
 export function readCookie(header: string | undefined, name: string): string | undefined {
   if (!header) return undefined;
   for (const part of header.split(";")) {
@@ -90,6 +119,22 @@ export function registerAuthRoutes(api: FastifyInstance, deps: ApiDeps, guards: 
       reply.header("set-cookie", cookie(session.token, SESSION_DAYS * 24 * 3600));
       // The token goes into the body only on request (scripts, the desktop agent); browsers rely on the HttpOnly cookie.
       return { user: session.user, expiresAt: session.expiresAt, ...(body.returnToken ? { token: session.token } : {}) };
+    },
+  );
+
+  // Local sign-in without a password (ADR-0029): only when configured, and only for requests from this machine.
+  const localLogin = (req: FastifyRequest) => (deps.localSignIn && isLocalRequest(req) ? deps.localSignIn : null);
+  api.get("/auth/local", async (req) => ({ login: localLogin(req) }));
+  api.post(
+    "/auth/local",
+    { schema: { body: { type: ["object", "null"], additionalProperties: false, properties: { returnToken: { type: "boolean" } } } } },
+    async (req, reply) => {
+      const login = localLogin(req);
+      const session = login ? await deps.auth.localSession(login) : null;
+      if (!session) return reply.code(404).send({ error: { code: "not_found", message: "local sign-in is not available" } });
+      reply.header("set-cookie", cookie(session.token, SESSION_DAYS * 24 * 3600));
+      const returnToken = (req.body as { returnToken?: boolean } | null)?.returnToken;
+      return { user: session.user, expiresAt: session.expiresAt, ...(returnToken ? { token: session.token } : {}) };
     },
   );
 

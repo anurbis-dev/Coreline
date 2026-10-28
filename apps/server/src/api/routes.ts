@@ -41,6 +41,8 @@ export interface ApiDeps {
   secureCookies: boolean;
   /** Uploads and media (ADR-0013); without it file routes answer 503. */
   files?: FileService;
+  /** Login signed in without a password from this machine (ADR-0029); unset in every deployment. */
+  localSignIn?: string;
   /** Path templates (ADR-0016); one is created when not given. */
   pipeline?: PipelineService;
 }

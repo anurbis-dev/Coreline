@@ -11,6 +11,8 @@ Every other `GET` path outside `/api` and `/health` serves the web client (ADR-0
 | Method and path | Body | Returns |
 |---|---|---|
 | `POST /api/auth/login` | `{ login, password, returnToken? }` | `{ user, expiresAt, token? }` and the session cookie; 429 after repeated failures |
+| `GET /api/auth/local` | | `{ login }`: the login this request may sign in as without a password (ADR-0029), or null |
+| `POST /api/auth/local` | `{ returnToken? }` | like `/auth/login`, without a password; 404 unless `LOCAL_SIGN_IN` is set and the request comes from the same machine |
 | `POST /api/auth/logout` | | clears the session |
 | `GET /api/auth/me` | | `{ user, via }` |
 | `GET /api/auth/api-keys`, `POST /api/auth/api-keys`, `DELETE /api/auth/api-keys/:id` | `{ name, expiresAt? }` | the token is shown once at creation |

@@ -38,7 +38,7 @@ class CliError extends Error {
 
 export const USAGE = `cuetrack <command> [options]   (all output is JSON; add --pretty for indentation)
 
-Session      login --server URL --login NAME [--password-stdin] | logout | whoami
+Session      login --server URL --login NAME [--password-stdin] | login --server URL --local | logout | whoami
 API keys     keys list | keys create NAME [--expires ISO] | keys revoke ID
 Schema       schema show | schema export [--out FILE] | schema import FILE [--dry-run]
              schema add-status-list KEY --label L --statuses wtg:Waiting,ip:In progress
@@ -244,9 +244,15 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
 // --- Commands -------------------------------------------------------------------------------------
 
 async function login(rest: string[], io: Io): Promise<unknown> {
-  const { values } = parse(rest, { server: { type: "string" }, login: { type: "string" }, "password-stdin": { type: "boolean" } });
+  const { values } = parse(rest, { server: { type: "string" }, login: { type: "string" }, "password-stdin": { type: "boolean" }, local: { type: "boolean" } });
   const config = await loadConfig(io);
   const server = (values.server ?? io.env.CUETRACK_SERVER ?? config.server)?.replace(/\/$/, "");
+  if (server && values.local) {
+    // Without a password, on the server's own machine when it allows it (ADR-0029).
+    const res = (await new Api(server, null).call("POST", "/api/auth/local", { returnToken: true })) as { token: string; user: unknown; expiresAt: string };
+    await saveConfig(io, { server, token: res.token });
+    return { user: res.user, expiresAt: res.expiresAt, server };
+  }
   if (!server || !values.login) throw new CliError(EXIT.usage, "login needs --server URL and --login NAME");
   const password = values["password-stdin"] ? (await io.readStdin()).replace(/\r?\n$/, "") : io.env.CUETRACK_PASSWORD;
   if (!password) throw new CliError(EXIT.usage, "give the password on stdin with --password-stdin (or CUETRACK_PASSWORD)");
