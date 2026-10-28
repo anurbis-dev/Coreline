@@ -291,6 +291,19 @@ describe("cuetrack CLI end to end", { skip: skipWithoutDb }, () => {
     assert.equal((await cli("admin", ["query", "task", "--columns", '[{"path":"nope.x"}]'])).code, EXIT.invalid);
   });
 
+  test("views, search, and activity", async () => {
+    const v = await ok("admin", ["views", "create", "task", "--name", "Mine", "--shared", "true", "--definition", '{"filter":{"search":"anim"},"fields":["name","status"]}']);
+    assert.equal((await ok("ann", ["views", "list", "task"])).views[0].name, "Mine");
+    assert.equal((await ok("admin", ["views", "update", String(v.id), "--name", "Animation", "--version", String(v.version)])).name, "Animation");
+    assert.equal((await cli("admin", ["views", "create", "task", "--name", "bad", "--definition", '{"fields":["nope"]}'])).code, EXIT.invalid);
+    assert.equal((await ok("admin", ["views", "delete", String(v.id)])).deleted, v.id);
+    const found = await ok("admin", ["search", "anim"]);
+    assert.ok(found.results.some((g: { type: string }) => g.type === "task"));
+    const feed = await ok("admin", ["activity", "--limit", "3"]);
+    assert.equal(feed.events.length, 3);
+    assert.equal((await cli("admin", ["search"])).code, EXIT.usage);
+  });
+
   test("watch streams live changes as JSON lines", async () => {
     let stop!: () => void;
     const interrupted = new Promise<void>((r) => (stop = r));

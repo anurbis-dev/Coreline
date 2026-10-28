@@ -18,7 +18,7 @@ Path templates and publishing (ADR-0016, requested by the owner): done. Step 1, 
 Bulk edits and undo (ADR-0017, requested by the owner): merged (#24).
 Pinning a project's pipeline to a studio configuration version (ADR-0016): merged (#25).
 Project software, detection by the agent, launching in project or task context (ADR-0018): merged (#26).
-Schema management, project entity types, more field types (ADR-0019): merged (#28). Filters: relative dates, link type, multi-word search (ADR-0006 amendment): merged (#29). Linked columns: fields up the links, summaries and pivots down, with realtime stale notices (ADR-0020): on `stage/m5-linked-columns`. Next, in order: saved views, global search with per-type exclusion, activity feed.
+Schema management, project entity types, more field types (ADR-0019): merged (#28). Filters: relative dates, link type, multi-word search (ADR-0006 amendment): merged (#29). Linked columns: fields up the links, summaries and pivots down, with realtime stale notices (ADR-0020): merged (#30). Saved views, global search with per-type exclusion, activity feed (ADR-0021): on `stage/m5-saved-views`.
 The technical part planned for this phase is finished. Frontend (M4/M5) starts in a fresh session, per the owner: see "Next steps".
 
 ## Done
@@ -51,6 +51,10 @@ The technical part planned for this phase is finished. Frontend (M4/M5) starts i
   - On artists' machines (`@cuetrack/shared/node`): `cuetrack folders|workfile|publish`, the agent's `/folders`, `/workfile`, `/publish`, and Blender buttons "Create Folders", "Save New Version", "Publish".
 - Bulk edits and undo (ADR-0017): `/api/bulk/update` sets values or computes them from current ones (`add` to numbers and dates, `append`/`remove` list items) on up to 5,000 records chosen by ids or filter, all or nothing under the user's permissions, as one journal transaction; `expectedCount` guards against a changed selection. `/api/undo` reverts any journal transaction with per-field conflict detection (partial mode, redo by undoing the undo). 2,000 records in 1.8 s. CLI: `cuetrack bulk`, `cuetrack undo`.
 - Project software (ADR-0018): the configuration's `software` section lists the programs a project uses (allowed version prefixes, args, env, studio install locations). The agent detects installs from a catalog of standard locations (Blender, Maya, Houdini, Nuke, Krita, Photoshop, After Effects, Substance 3D Painter, Unreal, Resolve) on all three systems, lists them per project (`GET /software?project=ID`), and starts the newest allowed version in project or task context (`POST /launch`).
+- Schema management (ADR-0019): types and fields are edited, reordered, retired and restored (data kept); choices and statuses are extended, relabelled, recoloured, hidden (never removed); unique fields; projects switch project-scoped types on or off, base (core) types always on; per-type search settings (searchable, display field). New field types: email, color, currency, timecode, multi_enum, image; number decimals.
+- Filters (ADR-0006 amendment): relative dates (in the last / next N units, calendar periods) in the reader's time zone, link type conditions, a multi-word search node usable inside groups.
+- Linked columns (ADR-0020): fields up the links and summaries down (count, sum, breakdown, list, latest; pivots via a filter), permission-aware, refreshed with `/api/columns` after `columns_stale` notices.
+- Saved views, global search with per-type exclusion, activity feed (ADR-0021).
 - Starter production schema: `templates/production-schema.json` (projects, people, pipeline steps, episodes, sequences, assets, shots, tasks, versions, notes, with ShotGrid-like status lists). Load it with `cuetrack schema import templates/production-schema.json`; a test keeps it importable. The frontend can use it as realistic demo data.
 
 ## Next steps
@@ -61,7 +65,10 @@ Frontend, in a fresh session:
    - admin settings for ADR-0015 (limits, "delete originals" with a warning that previews cannot be remade after that);
    - bulk edit (ADR-0017): select rows in a grid, a dialog to set or shift fields, "N records will change" from `expectedCount`, and an Undo action with the returned `tx`;
    - pipeline configuration (ADR-0016): roots, keys, templates, publish type, software; project overrides and pinning; a path preview for a chosen task;
-   - publishes in the task view (records of the publish type, with paths per OS).
+   - publishes in the task view (records of the publish type, with paths per OS);
+   - schema editor (ADR-0019): types, fields, choices and statuses, field order, retire and restore, unique, per-project type switches, search settings;
+   - grid features: the filter builder with nested groups and relative dates, the search box (search node), linked columns and summaries (ADR-0020), saved views personal and shared (ADR-0021);
+   - global search box, and the activity feed on project and record pages (ADR-0021).
 2. i18n layer (English first, strings in translation files) and the web client shell in `apps/web`: vanilla JS ES modules, Web Components, JSDoc with `checkJs`, served by the server; responsive from the first screen (phone-sized screens are first-class).
 3. Sign-in page on the existing cookie session API (`docs/API.md`).
 4. Task grid on a realtime view (`/api/ws`): columns from the schema, filters in the shared filter language, delta updates by key, IndexedDB cache. Video thumbnails scrub on hover with the `scrub` sprite (`extra` holds the tile layout); play the `web` rendition.

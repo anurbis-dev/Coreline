@@ -55,6 +55,11 @@ Records      query TYPE [--filter JSON] [--sort f,-g] [--limit N] [--all] [--del
 Bulk         bulk TYPE (--ids 1,2,3 | --filter JSON) [--set k=v...] [--add field=N...] [--append field=JSON...]
                   [--remove field=JSON...] [--expect COUNT]      (one transaction; prints its tx for undo)
              undo TX [--partial]
+Views        views list TYPE [--project ID] | views show ID | views delete ID
+             views create TYPE --name N [--project ID] [--shared true|false] --definition JSON|@FILE
+             views update ID [--name N] [--shared true|false] [--project ID|none] [--definition JSON] [--version N]
+Search       search TEXT [--project ID] [--types a,b] [--limit N]
+Activity     activity [--project ID] [--type T --id N] [--before SEQ] [--limit N]
 Files        upload FILE [--attach TYPE:ID:FIELD --version N] [--wait]   (resumable, 8 MB chunks)
              files show ID | files limits
 Live         watch TYPE [--filter JSON] [--sort f,-g]       (JSON lines until Ctrl+C)
@@ -167,6 +172,25 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
       return pipeline(rest, io);
     case "bulk":
       return bulk(rest, io);
+    case "views":
+      return views(rest, io);
+    case "search": {
+      const { values, positionals } = parse(rest, { project: { type: "string" }, types: { type: "string" }, limit: { type: "string" } });
+      const q = positionals.join(" ");
+      if (!q.trim()) throw new CliError(EXIT.usage, "search TEXT [--project ID] [--types a,b] [--limit N]");
+      const params = new URLSearchParams({ q });
+      if (values.project) params.set("project", String(int(values.project, "--project")));
+      if (values.types) params.set("types", values.types);
+      if (values.limit) params.set("limit", String(int(values.limit, "--limit")));
+      return (await client(io)).call("GET", `/api/search?${params}`);
+    }
+    case "activity": {
+      const { values } = parse(rest, { project: { type: "string" }, type: { type: "string" }, id: { type: "string" }, before: { type: "string" }, limit: { type: "string" } });
+      const params = new URLSearchParams();
+      for (const k of ["project", "id", "before", "limit"] as const) if (values[k]) params.set(k, String(int(values[k]!, `--${k}`)));
+      if (values.type) params.set("type", values.type);
+      return (await client(io)).call("GET", `/api/activity?${params}`);
+    }
     case "undo": {
       const { values, positionals } = parse(rest, { partial: { type: "boolean" } });
       const [tx] = need(positionals, 1, "undo TX [--partial]");
@@ -465,6 +489,56 @@ async function paths(rest: string[], io: Io): Promise<unknown> {
     ...(values.template ? { templates: values.template } : {}),
     ...(values.project ? { project: int(values.project, "--project") } : {}),
   });
+}
+
+async function views(rest: string[], io: Io): Promise<unknown> {
+  const [sub, ...more] = rest;
+  const api = await client(io);
+  const { values, positionals } = parse(more, {
+    project: { type: "string" },
+    name: { type: "string" },
+    shared: { type: "string" },
+    definition: { type: "string" },
+    version: { type: "string" },
+  });
+  switch (sub) {
+    case "list": {
+      const [type] = need(positionals, 1, "views list TYPE [--project ID]");
+      return api.call("GET", `/api/views?type=${type}${values.project ? `&project=${int(values.project, "--project")}` : ""}`);
+    }
+    case "show": {
+      const [id] = need(positionals, 1, "views show ID");
+      return api.call("GET", `/api/views/${int(id, "ID")}`);
+    }
+    case "create": {
+      const [type] = need(positionals, 1, "views create TYPE --name N [--project ID] [--shared true|false] --definition JSON|@FILE");
+      if (!values.name) throw new CliError(EXIT.usage, "views create needs --name");
+      return api.call("POST", "/api/views", {
+        entityType: type,
+        name: values.name,
+        ...(values.project ? { project: int(values.project, "--project") } : {}),
+        ...(values.shared ? { shared: bool(values.shared, "--shared") } : {}),
+        definition: values.definition ? await json(values.definition, io) : {},
+      });
+    }
+    case "update": {
+      const [id] = need(positionals, 1, "views update ID [--name N] [--shared true|false] [--project ID|none] [--definition JSON] [--version N]");
+      const body: Record<string, unknown> = {};
+      if (values.name) body.name = values.name;
+      if (values.shared) body.shared = bool(values.shared, "--shared");
+      if (values.project) body.project = values.project === "none" ? null : int(values.project, "--project");
+      if (values.definition) body.definition = await json(values.definition, io);
+      if (values.version) body.version = int(values.version, "--version");
+      return api.call("PATCH", `/api/views/${int(id, "ID")}`, body);
+    }
+    case "delete": {
+      const [id] = need(positionals, 1, "views delete ID");
+      await api.call("DELETE", `/api/views/${int(id, "ID")}`);
+      return { deleted: Number(id) };
+    }
+    default:
+      throw new CliError(EXIT.usage, "views list | show | create | update | delete");
+  }
 }
 
 async function bulk(rest: string[], io: Io): Promise<unknown> {

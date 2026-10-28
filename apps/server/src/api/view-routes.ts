@@ -1,0 +1,72 @@
+// Saved views over HTTP (ADR-0021).
+
+import type { FastifyInstance, FastifyRequest } from "fastify";
+import type pg from "pg";
+import type { Access } from "../auth/permissions.ts";
+import type { LoadedSchema } from "../meta/meta.ts";
+import { createView, deleteView, getView, listViews, updateView, type ViewDefinition } from "../data/views.ts";
+
+interface Context {
+  pool: pg.Pool;
+  accessOf(req: FastifyRequest): Promise<Access>;
+  schema(): Promise<LoadedSchema>;
+}
+
+const KEY = { type: "string", pattern: "^[a-z][a-z0-9_]{0,39}$" } as const;
+const ID = { type: "integer", minimum: 1 } as const;
+const NAME = { type: "string", minLength: 1, maxLength: 200 } as const;
+const DEFINITION = { type: "object" } as const;
+
+export function registerViewRoutes(api: FastifyInstance, ctx: Context): void {
+  api.get(
+    "/views",
+    { schema: { querystring: { type: "object", required: ["type"], properties: { type: KEY, project: ID } } } },
+    async (req) => {
+      const q = req.query as { type: string; project?: number };
+      return { views: await listViews(ctx.pool, await ctx.accessOf(req), q.type, q.project ?? null) };
+    },
+  );
+
+  api.get("/views/:id", { schema: { params: { type: "object", properties: { id: ID } } } }, async (req) =>
+    getView(ctx.pool, await ctx.accessOf(req), (req.params as { id: number }).id),
+  );
+
+  api.post(
+    "/views",
+    {
+      schema: {
+        body: {
+          type: "object",
+          required: ["entityType", "name", "definition"],
+          additionalProperties: false,
+          properties: { entityType: KEY, project: { anyOf: [ID, { type: "null" }] }, name: NAME, shared: { type: "boolean" }, definition: DEFINITION },
+        },
+      },
+    },
+    async (req, reply) => {
+      const b = req.body as { entityType: string; project?: number | null; name: string; shared?: boolean; definition: ViewDefinition };
+      return reply.code(201).send(await createView(ctx.pool, await ctx.schema(), await ctx.accessOf(req), b));
+    },
+  );
+
+  api.patch(
+    "/views/:id",
+    {
+      schema: {
+        params: { type: "object", properties: { id: ID } },
+        body: {
+          type: "object",
+          minProperties: 1,
+          additionalProperties: false,
+          properties: { name: NAME, shared: { type: "boolean" }, project: { anyOf: [ID, { type: "null" }] }, definition: DEFINITION, version: { type: "integer" } },
+        },
+      },
+    },
+    async (req) => updateView(ctx.pool, await ctx.schema(), await ctx.accessOf(req), (req.params as { id: number }).id, req.body as Parameters<typeof updateView>[4]),
+  );
+
+  api.delete("/views/:id", { schema: { params: { type: "object", properties: { id: ID } } } }, async (req, reply) => {
+    await deleteView(ctx.pool, await ctx.accessOf(req), (req.params as { id: number }).id);
+    return reply.code(204).send();
+  });
+}

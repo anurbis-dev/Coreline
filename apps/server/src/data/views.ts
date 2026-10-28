@@ -1,0 +1,172 @@
+// Saved views (ADR-0021): a grid's filter, sort, fields, linked columns, and grouping, kept per entity type,
+// personal or shared, for one project or all. Changes are journaled as "_view" events.
+
+import type pg from "pg";
+import { validateFilter } from "@cuetrack/shared";
+import type { Access } from "../auth/permissions.ts";
+import { appendEvents, inTransaction, notifyEvents } from "../journal.ts";
+import type { LoadedSchema } from "../meta/meta.ts";
+import { prepareColumns, type ColumnSpec } from "./columns.ts";
+import type { SortKey } from "./query.ts";
+
+export interface ViewDefinition {
+  filter?: unknown;
+  sort?: SortKey[];
+  /** The record's own fields shown, in order. */
+  fields?: string[];
+  /** Columns from linked records (ADR-0020). */
+  columns?: ColumnSpec[];
+  /** A field rows are grouped by. */
+  groupBy?: string | null;
+}
+
+export interface SavedView {
+  id: number;
+  entityType: string;
+  project: number | null;
+  owner: { id: number; name: string };
+  shared: boolean;
+  name: string;
+  definition: ViewDefinition;
+  version: number;
+  updatedAt: string;
+  /** Whether the reader may change it (its owner, or an administrator). */
+  editable: boolean;
+}
+
+export class ViewError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+const MAX_VIEWS_PER_USER = 500;
+
+/** Checks a definition against what its author may see; a reader with less access gets errors when using it. */
+export function checkDefinition(pool: pg.Pool, schema: LoadedSchema, access: Access, type: string, d: ViewDefinition): ViewDefinition {
+  const t = access.schema.types.get(type);
+  if (!t) throw new ViewError(400, `unknown entity type "${type}"`);
+  if (typeof d !== "object" || d === null || Array.isArray(d)) throw new ViewError(400, "definition must be an object");
+  const extra = Object.keys(d).filter((k) => !["filter", "sort", "fields", "columns", "groupBy"].includes(k));
+  if (extra.length) throw new ViewError(400, `unknown definition keys: ${extra.join(", ")}`);
+  if (d.filter !== undefined) {
+    const v = validateFilter(d.filter, access.schema.schema, type, { me: access.user.person });
+    if (!v.ok) throw new ViewError(400, `invalid filter: ${v.errors.map((e) => `${e.at || "/"} ${e.message}`).join("; ")}`);
+  }
+  for (const s of d.sort ?? []) if (!t.fields.has(s.field)) throw new ViewError(400, `unknown sort field "${s.field}"`);
+  if (d.sort !== undefined && (!Array.isArray(d.sort) || d.sort.length > 5)) throw new ViewError(400, "sort is a list of at most 5 keys");
+  if (d.fields !== undefined) {
+    if (!Array.isArray(d.fields) || d.fields.length > 200) throw new ViewError(400, "fields is a list of at most 200 field keys");
+    for (const f of d.fields) if (!t.fields.has(f)) throw new ViewError(400, `unknown field "${f}"`);
+  }
+  if (d.columns !== undefined) {
+    try {
+      prepareColumns(pool, schema, access, type, d.columns);
+    } catch (e) {
+      throw new ViewError(400, (e as Error).message);
+    }
+  }
+  if (d.groupBy !== undefined && d.groupBy !== null && !t.fields.has(d.groupBy)) throw new ViewError(400, `unknown group field "${d.groupBy}"`);
+  return d;
+}
+
+function rowToView(r: Record<string, any>, access: Access): SavedView {
+  return {
+    id: Number(r.id),
+    entityType: r.entity_type,
+    project: r.project_id === null ? null : Number(r.project_id),
+    owner: { id: Number(r.owner_id), name: r.owner_name },
+    shared: r.shared,
+    name: r.name,
+    definition: r.definition,
+    version: r.version,
+    updatedAt: String(r.updated_at),
+    editable: access.admin || Number(r.owner_id) === access.user.id,
+  };
+}
+
+const SELECT = `SELECT v.*, u.name AS owner_name FROM saved_views v JOIN users u ON u.id = v.owner_id`;
+
+/** The reader's own views and shared ones, for an entity type the reader may see, in a project (and all-project ones). */
+export async function listViews(pool: pg.Pool, access: Access, type: string, project: number | null): Promise<SavedView[]> {
+  if (!access.schema.types.has(type)) throw new ViewError(404, `unknown entity type "${type}"`);
+  const r = await pool.query(
+    `${SELECT} WHERE v.entity_type = $1 AND (v.project_id IS NULL OR v.project_id = $2) AND (v.shared OR v.owner_id = $3)
+     ORDER BY v.shared, lower(v.name), v.id`,
+    [type, project, access.user.id],
+  );
+  return r.rows.map((row) => rowToView(row, access));
+}
+
+async function getVisible(db: pg.Pool | pg.ClientBase, access: Access, id: number, lock = false): Promise<Record<string, any>> {
+  const r = await db.query(`${SELECT} WHERE v.id = $1${lock ? " FOR UPDATE OF v" : ""}`, [id]);
+  const row = r.rows[0];
+  if (!row || (!row.shared && Number(row.owner_id) !== access.user.id && !access.admin) || !access.schema.types.has(row.entity_type))
+    throw new ViewError(404, `view ${id} does not exist`);
+  return row;
+}
+
+export async function getView(pool: pg.Pool, access: Access, id: number): Promise<SavedView> {
+  return rowToView(await getVisible(pool, access, id), access);
+}
+
+async function journal(c: pg.ClientBase, actorId: number, id: number, projectId: number | null, changes: Record<string, unknown>): Promise<void> {
+  const { last } = await appendEvents(c, actorId, [{ entityType: "_view", entityId: id, op: "update", projectId, changes }]);
+  await notifyEvents(c, last);
+}
+
+export async function createView(
+  pool: pg.Pool,
+  schema: LoadedSchema,
+  access: Access,
+  input: { entityType: string; project?: number | null; name: string; shared?: boolean; definition: ViewDefinition },
+): Promise<SavedView> {
+  const definition = checkDefinition(pool, schema, access, input.entityType, input.definition);
+  return inTransaction(pool, async (c) => {
+    const n = await c.query("SELECT count(*)::int AS n FROM saved_views WHERE owner_id = $1", [access.user.id]);
+    if (n.rows[0].n >= MAX_VIEWS_PER_USER) throw new ViewError(400, `at most ${MAX_VIEWS_PER_USER} views per person`);
+    const r = await c.query(
+      "INSERT INTO saved_views (entity_type, project_id, owner_id, shared, name, definition) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
+      [input.entityType, input.project ?? null, access.user.id, input.shared ?? false, input.name.trim(), JSON.stringify(definition)],
+    );
+    const id = Number(r.rows[0].id);
+    await journal(c, access.user.id, id, input.project ?? null, { view: [null, { name: input.name, shared: input.shared ?? false }] });
+    return rowToView((await c.query(`${SELECT} WHERE v.id = $1`, [id])).rows[0], access);
+  });
+}
+
+/** Changes a view; only its owner or an administrator may. `version` guards against overwriting someone's newer edit. */
+export async function updateView(
+  pool: pg.Pool,
+  schema: LoadedSchema,
+  access: Access,
+  id: number,
+  patch: { name?: string; shared?: boolean; project?: number | null; definition?: ViewDefinition; version?: number },
+): Promise<SavedView> {
+  return inTransaction(pool, async (c) => {
+    const row = await getVisible(c, access, id, true);
+    if (!access.admin && Number(row.owner_id) !== access.user.id) throw new ViewError(403, "only the view's owner or an administrator may change it");
+    if (patch.version !== undefined && patch.version !== row.version) throw new ViewError(409, `the view changed (now version ${row.version})`);
+    const definition = patch.definition ? checkDefinition(pool, schema, access, row.entity_type, patch.definition) : row.definition;
+    await c.query(
+      `UPDATE saved_views SET name = $2, shared = $3, project_id = $4, definition = $5, version = version + 1, updated_at = now() WHERE id = $1`,
+      [id, patch.name?.trim() ?? row.name, patch.shared ?? row.shared, patch.project === undefined ? row.project_id : patch.project, JSON.stringify(definition)],
+    );
+    await journal(c, access.user.id, id, row.project_id === null ? null : Number(row.project_id), {
+      view: [{ name: row.name, shared: row.shared }, { name: patch.name ?? row.name, shared: patch.shared ?? row.shared }],
+    });
+    return rowToView((await c.query(`${SELECT} WHERE v.id = $1`, [id])).rows[0], access);
+  });
+}
+
+export async function deleteView(pool: pg.Pool, access: Access, id: number): Promise<void> {
+  await inTransaction(pool, async (c) => {
+    const row = await getVisible(c, access, id, true);
+    if (!access.admin && Number(row.owner_id) !== access.user.id) throw new ViewError(403, "only the view's owner or an administrator may delete it");
+    await c.query("DELETE FROM saved_views WHERE id = $1", [id]);
+    await journal(c, access.user.id, id, row.project_id === null ? null : Number(row.project_id), { view: [{ name: row.name, definition: row.definition, shared: row.shared }, null] });
+  });
+}
+

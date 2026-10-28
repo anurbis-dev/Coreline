@@ -20,6 +20,9 @@ import { computeColumns, MAX_COLUMN_IDS, type ColumnSpec } from "../data/columns
 import { BulkError, bulkUpdate, MAX_BULK, undoTransaction, type BulkInput } from "../data/bulk.ts";
 import { registerPipelineRoutes } from "./pipeline-routes.ts";
 import { registerSchemaAdminRoutes } from "./schema-admin-routes.ts";
+import { registerViewRoutes } from "./view-routes.ts";
+import { registerSearchRoutes } from "./search-routes.ts";
+import { ViewError } from "../data/views.ts";
 import { PipelineError, PipelineService } from "../pipeline/pipeline.ts";
 import { PathError } from "@cuetrack/shared";
 import { FileError, type FileService } from "../files/files.ts";
@@ -90,6 +93,8 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
       api.get("/schema", { schema: { querystring: { type: "object", properties: { project: { type: "integer", minimum: 1 } } } } }, async (req) =>
         describeSchema((await accessOf(req)).schema, (req.query as { project?: number }).project),
       );
+      registerViewRoutes(api, { pool: deps.pool, accessOf, schema: () => schemas.get() });
+      registerSearchRoutes(api, { pool: deps.pool, accessOf });
       registerSchemaAdminRoutes(api, { meta: deps.meta, requireAdmin, reload: () => schemas.reload(), describe: describeSchema });
 
       // Server settings (ADR-0015): administrators only; `null` resets a key to its default.
@@ -480,6 +485,10 @@ function sendError(reply: FastifyReply, err: unknown): FastifyReply {
   if (err instanceof FileError) {
     const code = { 400: "invalid", 403: "forbidden", 404: "not_found", 409: "conflict", 413: "too_large", 415: "invalid", 429: "limit_exceeded", 503: "unavailable" }[err.status] ?? "invalid";
     return reply.code(err.status).send({ error: { code, message: err.message, ...(err.details ? { details: err.details } : {}) } });
+  }
+  if (err instanceof ViewError) {
+    const code = { 400: "invalid", 403: "forbidden", 404: "not_found", 409: "conflict" }[err.status] ?? "invalid";
+    return reply.code(err.status).send({ error: { code, message: err.message } });
   }
   if (err instanceof BulkError) {
     const code = { 400: "invalid", 404: "not_found", 409: "conflict" }[err.status] ?? "invalid";

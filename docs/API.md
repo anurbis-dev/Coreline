@@ -139,3 +139,15 @@ The desktop agent's localhost API (header `X-Cuetrack-Agent-Token`) does the fil
 The agent also lists and starts software (ADR-0018): `GET /software` (every detected install) and `GET /software?project=ID` (each program the project uses, with installed versions marked allowed or not, and whether one is available); `POST /launch { app, project? | task?, version? }` starts the newest allowed version (or the one asked for) with the project or task context in its environment. The software a project uses is the `software` section of its pipeline configuration.
 
 Columns (ADR-0020): `{ "path": "sequence.episode.code", "key"? }` reads a field up single links; `{ "summary": { "type": "task", "via": "entity", "op": "count" | "count_distinct" | "sum" | "avg" | "min" | "max" | "breakdown" | "list" | "latest", "field"?, "filter"?, "sort"? }, "key"? }` summarizes the records that link to each row (a pivot is `latest` with a filter, for example `step.code is anim`). Every record involved goes through the reader's permissions.
+
+## Saved views, search, activity (ADR-0021)
+
+| Method and path | Body | Returns |
+|---|---|---|
+| `GET /api/views?type=&project=` | | `{ views }`: the reader's own and shared views of a type, for the project and for all projects |
+| `POST /api/views` | `{ entityType, project?, name, shared?, definition: { filter?, sort?, fields?, columns?, groupBy? } }` | 201 view; the definition is checked against the author's permissions |
+| `GET /api/views/:id` | | view (`editable` says whether the reader may change it) |
+| `PATCH /api/views/:id` | `{ name?, shared?, project?, definition?, version? }` | view; owner or admin; 409 when `version` is stale |
+| `DELETE /api/views/:id` | | 204; owner or admin |
+| `GET /api/search?q=&project=&types=&limit=` | | `{ results: [{ type, label, records: [{ id, display, project }] }] }`: every word in the display field, over searchable types the reader may see |
+| `GET /api/activity?project=&type=&id=&before=&limit=` | | `{ events: [{ seq, tx, at, op, type, id, display, project, actor, changes }], nextBefore }`, newest first, as the reader may see them |
