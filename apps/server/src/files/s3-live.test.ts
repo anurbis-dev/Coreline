@@ -1,4 +1,4 @@
-// Runs the S3 adapter against a real S3-compatible server when S3_TEST_ENDPOINT is set (CI starts MinIO).
+// Runs the S3 adapter against a real S3-compatible server when S3_TEST_ENDPOINT is set (CI starts SeaweedFS).
 
 import { test } from "node:test";
 import assert from "node:assert/strict";

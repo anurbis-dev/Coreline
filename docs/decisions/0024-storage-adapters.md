@@ -16,7 +16,7 @@ ADR-0003 and ADR-0013 put file bytes behind storage adapters, with only the serv
 - **Google Drive adapter** (`apps/server/src/files/gdrive.ts`): one folder, files named by their storage key, ids cached in memory. Access is an OAuth client with a refresh token and the narrow `drive.file` scope (the app sees only what it created). `cuetrack storage gdrive-auth` runs Google's desktop sign-in flow, creates the folder, and prints the values for `.env`. Drive media is relayed by the server (Drive has no presigned links).
 - **Configuration from the environment** (`STORAGE`, `S3_*`, `GDRIVE_*`; placeholders in `.env.example`, secrets only in `.env`). The disk storage is always configured: it stages uploads and keeps files written before another default was chosen. Several storages can be configured at once; each file remembers its own.
 - **Administration:** `GET /api/admin/storage` (default storage, files and bytes per storage), `POST /api/admin/storage/check` (write, read back, range read, delete a small object), `POST /api/admin/storage/move` (move older files to another storage, through the worker). CLI: `cuetrack storage status|check|move|gdrive-auth`.
-- **Tests:** in-memory S3 and Drive servers check signatures, tokens, exact lengths, ranges and multipart assembly; CI also runs the S3 adapter against a real MinIO server.
+- **Tests:** in-memory S3 and Drive servers check signatures, tokens, exact lengths, ranges and multipart assembly; CI also runs the S3 adapter against a real S3-compatible server (SeaweedFS, with signature checks).
 
 ## Consequences
 
