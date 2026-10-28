@@ -57,6 +57,10 @@ export class CtGrid extends HTMLElement {
   phone = matchMedia(PHONE);
   /** Records whose thumbnail is being uploaded. @type {Set<number>} */
   uploading = new Set();
+  /** Thumbnail images by record and URL, kept across draws so they are not decoded again. @type {Map<string, HTMLImageElement>} */
+  images = new Map();
+  /** @type {ReturnType<typeof setInterval> | undefined} */
+  thumbnailTimer = undefined;
 
   scroller = h("div", { class: "ct-grid__scroller" });
   headRow = h("div", { class: "ct-grid__row ct-grid__row--head", role: "row" });
@@ -91,6 +95,7 @@ export class CtGrid extends HTMLElement {
     this.unsubscribe = null;
     cancelAnimationFrame(this.frame);
     clearTimeout(this.searchTimer);
+    clearInterval(this.thumbnailTimer);
     links.removeEventListener(NAMES_EVENT, this.onChange);
     realtime.removeEventListener(STATE_EVENT, this.onLive);
     this.phone.removeEventListener("change", this.onLayout);
@@ -211,6 +216,10 @@ export class CtGrid extends HTMLElement {
     );
     view.addEventListener(CHANGE_EVENT, this.onChange);
     this.view = view;
+    this.images.clear();
+    // Signed picture URLs last five hours or more; fetching them hourly keeps an open grid's pictures working.
+    clearInterval(this.thumbnailTimer);
+    if (columns.length) this.thumbnailTimer = setInterval(() => view.markColumnsStale([...view.columns.keys()]), 3600_000);
     this.scroller.scrollTop = 0;
     const filter = viewFilter(this.state, this.projectId);
     this.unsubscribe = realtime.subscribe(
@@ -482,12 +491,28 @@ export class CtGrid extends HTMLElement {
     const content = busy
       ? h("span", { class: "ct-thumbnail__busy" }, t("grid.uploading"))
       : pic
-        ? h("img", { class: "ct-thumbnail__img", src: pic.url, alt: "", loading: "lazy", decoding: "async" })
+        ? this.image(record.id, pic.url)
         : h("span", { class: "ct-thumbnail__empty", "aria-hidden": "true" });
     const field = uploadField(/** @type {EntityType} */ (this.type));
     if (!field || busy) return h("span", { class: "ct-thumbnail" }, content);
     const label = t(pic ? "grid.replaceThumbnail" : "grid.addThumbnail");
     return h("button", { type: "button", class: "ct-thumbnail ct-thumbnail--button", title: label, "aria-label": label, onclick: () => this.pickThumbnail(record.id, field) }, content);
+  }
+
+  /**
+   * The same image element for a record and URL on every draw.
+   * @param {number} id
+   * @param {string} url
+   */
+  image(id, url) {
+    const key = `${id} ${url}`;
+    let img = this.images.get(key);
+    if (!img) {
+      for (const k of this.images.keys()) if (k.startsWith(`${id} `)) this.images.delete(k);
+      img = /** @type {HTMLImageElement} */ (h("img", { class: "ct-thumbnail__img", src: url, alt: "", decoding: "async" }));
+      this.images.set(key, img);
+    }
+    return img;
   }
 
   /**
@@ -497,6 +522,7 @@ export class CtGrid extends HTMLElement {
    */
   pickThumbnail(id, field) {
     const input = h("input", { type: "file", accept: "image/*", hidden: true });
+    input.addEventListener("cancel", () => input.remove());
     input.addEventListener("change", async () => {
       const file = input.files?.[0];
       input.remove();
@@ -506,7 +532,7 @@ export class CtGrid extends HTMLElement {
       try {
         const fileId = await uploadFile(file);
         const record = this.view?.records.get(id);
-        if (record) await this.save(record, field.key, { id: fileId });
+        if (!record || !(await this.save(record, field.key, { id: fileId }))) return;
         this.uploading.delete(id);
         this.scheduleDraw();
         await waitForProcessing(fileId);
@@ -563,16 +589,20 @@ export class CtGrid extends HTMLElement {
    * @param {RecordData} record
    * @param {string} field
    * @param {unknown} value
+   * @returns {Promise<boolean>} whether the change was saved; a failure is shown in the message line
    */
   async save(record, field, value) {
+    let saved = false;
     const type = /** @type {EntityType} */ (this.type);
     try {
       const { records } = await api("POST", "/batch", { ops: [{ op: "update", type: type.key, id: record.id, version: record.version, fields: { [field]: value } }] });
       if (records?.[0]) this.view?.put(records[0]);
       delete this.messageEl.dataset.saveError;
+      saved = true;
     } catch (e) {
       this.messageEl.dataset.saveError = e instanceof ApiError && e.status === 409 ? t("grid.conflict") : e instanceof ApiError && e.status === 403 ? t("grid.forbidden") : t(errorMessageKey(e));
     }
     this.scheduleDraw();
+    return saved;
   }
 }

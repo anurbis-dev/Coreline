@@ -113,6 +113,26 @@ export async function planImport(pool: pg.Pool, doc: unknown): Promise<{ doc: Sc
         plan.conflicts.push(`field "${type.key}.${field.key}" differs (type, filterable, or settings)`);
     }
   }
+  // Thumbnail sources are set after every field exists, so they are checked here, before anything changes.
+  const fieldOf = (type: string, key: string) =>
+    d.entityTypes.find((t) => t.key === type)?.fields.find((f) => f.key === key) ?? current.entityTypes.find((t) => t.key === type)?.fields.find((f) => f.key === key);
+  const isFile = (f: ExportedField | undefined) => f?.type === "file" || f?.type === "image";
+  for (const type of d.entityTypes) {
+    if (!plan.entityTypes.includes(type.key) || !type.thumbnail) continue;
+    for (const s of type.thumbnail) {
+      const ok =
+        "field" in s
+          ? isFile(fieldOf(type.key, s.field))
+          : "link" in s
+            ? fieldOf(type.key, s.link)?.type === "entity"
+            : "path" in s
+              ? fieldOf(type.key, s.path.split(".")[0]!.split(":")[0]!)?.type === "entity"
+              : "latest" in s
+                ? isFile(fieldOf(s.latest.type, s.latest.field)) && ["entity", "multi_entity"].includes(fieldOf(s.latest.type, s.latest.via)?.type ?? "")
+                : false;
+      if (!ok) plan.conflicts.push(`thumbnail source ${JSON.stringify(s)} of "${type.key}" names a missing or unsuitable field`);
+    }
+  }
   return { doc: d, plan };
 }
 

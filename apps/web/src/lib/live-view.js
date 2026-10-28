@@ -1,6 +1,6 @@
 // A realtime view's rows: the ordered ids and the records fetched so far, both changed only by key (ADR-0026).
-// Linked columns (ADR-0020), such as thumbnails, are kept apart: deltas do not carry them, so they are fetched again
-// for the loaded rows when the server says they are stale.
+// Linked columns (ADR-0020), such as thumbnails, are kept apart: deltas do not carry them. When the server says they
+// are stale, rows are marked, and only the rows around the viewport are fetched again; others when they come into view.
 
 /**
  * @typedef {{ type: string, id: number, version: number, projectId: number | null, fields: Record<string, any>, columns?: Record<string, any> }} RecordData
@@ -27,6 +27,10 @@ export class LiveView extends EventTarget {
   loading = new Set();
   /** @type {Map<number, Record<string, any>>} linked column values by record id */
   columns = new Map();
+  /** @type {Set<number>} rows whose linked columns must be fetched again before they are drawn */
+  staleColumns = new Set();
+  /** The rows last asked for by `ensure`, from and to (exclusive): what the client shows. */
+  shown = [0, 0];
   /** @type {Map<number, number>} id → position, rebuilt lazily */
   index = new Map();
   indexValid = false;
@@ -52,6 +56,8 @@ export class LiveView extends EventTarget {
         // Records that left the view are dropped; the rest stay, and upserts after `since` refresh them.
         for (const id of this.records.keys()) if (!this.has(id)) this.records.delete(id);
         for (const id of this.columns.keys()) if (!this.has(id)) this.columns.delete(id);
+        // After a reconnect, notices sent while offline are lost: every kept row may be stale.
+        this.markColumnsStale([...this.columns.keys()]);
         break;
       case "delta":
         for (const c of msg.changes) {
@@ -72,8 +78,7 @@ export class LiveView extends EventTarget {
         break;
       case "columns_stale": {
         // Records of other types changed: every loaded row may show something else. Otherwise only these rows.
-        const ids = msg.types?.length ? [...this.records.keys()] : (msg.ids ?? []).filter((id) => this.records.has(id));
-        void this.refreshColumns(ids).catch(() => {});
+        this.markColumnsStale(msg.types?.length ? [...this.records.keys()] : (msg.ids ?? []).filter((id) => this.records.has(id)));
         return;
       }
       case "reload":
@@ -93,7 +98,28 @@ export class LiveView extends EventTarget {
   put(record) {
     const old = this.records.get(record.id);
     if (!old || old.version <= record.version) this.records.set(record.id, record);
-    if (record.columns) this.columns.set(record.id, record.columns);
+    if (record.columns) {
+      this.columns.set(record.id, record.columns);
+      this.staleColumns.delete(record.id);
+    }
+  }
+
+  /**
+   * Marks rows' linked columns stale and fetches them again for the rows shown now.
+   * @param {number[]} ids
+   */
+  markColumnsStale(ids) {
+    if (!this.fetchColumns) return;
+    for (const id of ids) this.staleColumns.add(id);
+    void this.refreshShown().catch(() => {});
+  }
+
+  /** Fetches the stale linked columns of the rows shown. */
+  async refreshShown() {
+    if (!this.staleColumns.size) return;
+    const ids = this.ids.slice(this.shown[0], this.shown[1]).filter((id) => this.staleColumns.has(id) && this.records.has(id));
+    for (const id of ids) this.staleColumns.delete(id);
+    await this.refreshColumns(ids);
   }
 
   /**
@@ -129,6 +155,8 @@ export class LiveView extends EventTarget {
    * @param {number} to
    */
   async ensure(from, to) {
+    this.shown = [Math.max(0, from), to];
+    void this.refreshShown().catch(() => {});
     const want = this.ids.slice(Math.max(0, from), to).filter((id) => !this.records.has(id) && !this.loading.has(id));
     for (let i = 0; i < want.length; i += PAGE) {
       const chunk = want.slice(i, i + PAGE);

@@ -84,6 +84,7 @@ test("linked columns survive deltas and are fetched again for loaded rows when s
     },
   );
   view.apply({ t: "view", seq: 1, ids: [1, 2, 3] });
+  await view.ensure(0, 1);
   view.put({ ...rec(1, 1), columns: { pic: "a" } });
   view.put({ ...rec(2, 1), columns: { pic: "b" } });
   view.apply({ t: "delta", seq: 2, changes: [{ sub: "v1", op: "upsert", id: 1, record: rec(1, 2, "renamed") }] });
@@ -94,9 +95,19 @@ test("linked columns survive deltas and are fetched again for loaded rows when s
   assert.deepEqual(asked, [[1]], "only loaded rows are refreshed");
   assert.equal(view.columns.get(1)?.pic, "new1");
 
+  // Other types changed: only the rows shown are fetched now, the rest when they are shown.
   view.apply({ t: "columns_stale", types: ["version"] });
   await new Promise((r) => setTimeout(r, 0));
-  assert.deepEqual(asked[1], [1, 2]);
+  assert.deepEqual(asked[1], [1]);
+  assert.equal(view.staleColumns.has(2), true);
+  await view.ensure(0, 3);
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(asked[2], [2]);
+
+  // A view message after a reconnect marks kept rows stale.
+  view.apply({ t: "view", seq: 5, ids: [1, 2, 3] });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(asked[3], [1, 2]);
 
   view.apply({ t: "delta", seq: 3, changes: [{ sub: "v1", op: "remove", id: 2 }] });
   assert.equal(view.columns.has(2), false);

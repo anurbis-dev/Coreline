@@ -50,4 +50,4 @@ A column `{ "thumbnail": true }` (key `@thumbnail` unless given) in `/api/query`
 - No extra writes or events when versions are created; thumbnails follow deletes, permission changes, and new versions immediately.
 - A picture cannot be filtered or sorted on (as any linked column). "Has a thumbnail" can be filtered through the own field (`is_null`).
 - A file that is still being processed shows the next source (or nothing) until the client refreshes the column; the web client refreshes it after an upload finishes processing.
-- Signed URLs expire after six hours; a grid open longer reloads the column.
+- Signed URLs stay the same within an hour (so browsers cache the pictures) and are valid for five hours or more; an open grid fetches the column again every hour. Stale notices refetch only the rows on screen; others are refetched when they are scrolled into view.

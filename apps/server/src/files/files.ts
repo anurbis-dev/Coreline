@@ -289,7 +289,8 @@ export class FileService {
         WHERE f.id = ANY($1::bigint[])`,
       [fileIds],
     );
-    const exp = Math.floor(Date.now() / 1000) + URL_SECONDS;
+    // The same URLs for an hour, so browsers keep thumbnails cached across refreshes; still valid five hours or more.
+    const exp = (Math.floor(Date.now() / 1000 / 3600) + 1) * 3600 + URL_SECONDS - 3600;
     const rank = (kind: string) => PICTURE_KINDS.indexOf(kind);
     const best = new Map<number, { kind: string; width: number | null; height: number | null }>();
     for (const row of r.rows) {

@@ -52,6 +52,16 @@ describe("schema export and import", { skip: skipWithoutDb }, () => {
     assert.equal((await new MetaService(target.pool).load()).version, version);
   });
 
+  test("a thumbnail source naming a missing field blocks the import before anything changes", async () => {
+    const doc = await exportSchema(source.pool);
+    doc.entityTypes.push({ key: "clip", label: "Clip", labelPlural: "Clips", projectScoped: true, fields: [], thumbnail: [{ field: "nope" }] });
+    const { plan } = await planImport(target.pool, doc);
+    assert.equal(plan.conflicts.length, 1);
+    assert.match(plan.conflicts[0]!, /clip/);
+    doc.entityTypes.at(-1)!.fields.push({ key: "nope", label: "Nope", type: "image", required: false, filterable: false, settings: {} });
+    assert.deepEqual((await planImport(target.pool, doc)).plan.conflicts, []);
+  });
+
   test("rejects documents that are not schema exports", async () => {
     for (const bad of [null, {}, { format: "cuetrack-schema", version: 2 }, { format: "cuetrack-schema", version: 1, statusLists: [], entityTypes: [{ key: "x" }] }]) {
       await assert.rejects(planImport(target.pool, bad), MetaError);
