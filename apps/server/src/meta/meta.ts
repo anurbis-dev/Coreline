@@ -641,7 +641,7 @@ function indexName(table: string, column: string): string {
   return `${full.slice(0, 40)}_${h.toString(36)}`;
 }
 
-async function schemaEvent(c: pg.ClientBase, actorId: number | null, changes: Record<string, unknown>): Promise<void> {
+export async function schemaEvent(c: pg.ClientBase, actorId: number | null, changes: Record<string, unknown>): Promise<void> {
   const v = await c.query("UPDATE meta_version SET version = version + 1 RETURNING version");
   const { last } = await appendEvents(c, actorId, [{ entityType: "_schema", entityId: Number(v.rows[0].version), op: "schema", projectId: null, changes }]);
   await notifyEvents(c, last);

@@ -70,7 +70,7 @@ export function prepare(schema: LoadedSchema, input: { type: string; filter?: un
   }
   if (input.filter !== undefined) {
     // Relative dates count calendar days in the reader's time zone (default UTC).
-    const v = validateFilter(input.filter, view.schema, type.key, { me: access?.user.person ?? null, ...(input.timeZone ? { timeZone: input.timeZone } : {}) });
+    const v = validateFilter(input.filter, view.schema, type.key, { me: access?.user.person ?? null, myProjects: access?.myProjects ?? [], ...(input.timeZone ? { timeZone: input.timeZone } : {}) });
     if (!v.ok) throw new QueryError(`invalid filter: ${v.errors.map((e) => `${e.at || "/"} ${e.message}`).join("; ")}`);
     const compiled = compileFilter(v.filter, schema.storage, {
       alias: ALIAS,

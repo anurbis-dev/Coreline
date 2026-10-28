@@ -22,6 +22,8 @@ import { registerPipelineRoutes } from "./pipeline-routes.ts";
 import { registerSchemaAdminRoutes } from "./schema-admin-routes.ts";
 import { registerViewRoutes } from "./view-routes.ts";
 import { registerSearchRoutes } from "./search-routes.ts";
+import { registerMemberRoutes } from "./member-routes.ts";
+import { MemberError } from "../projects/members.ts";
 import { ViewError } from "../data/views.ts";
 import { PipelineError, PipelineService } from "../pipeline/pipeline.ts";
 import { PathError } from "@cuetrack/shared";
@@ -95,6 +97,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
       );
       registerViewRoutes(api, { pool: deps.pool, accessOf, schema: () => schemas.get() });
       registerSearchRoutes(api, { pool: deps.pool, accessOf });
+      registerMemberRoutes(api, { pool: deps.pool, perms: deps.perms, accessOf, requireAdmin });
       registerSchemaAdminRoutes(api, { meta: deps.meta, requireAdmin, reload: () => schemas.reload(), describe: describeSchema });
 
       // Server settings (ADR-0015): administrators only; `null` resets a key to its default.
@@ -485,6 +488,10 @@ function sendError(reply: FastifyReply, err: unknown): FastifyReply {
   if (err instanceof FileError) {
     const code = { 400: "invalid", 403: "forbidden", 404: "not_found", 409: "conflict", 413: "too_large", 415: "invalid", 429: "limit_exceeded", 503: "unavailable" }[err.status] ?? "invalid";
     return reply.code(err.status).send({ error: { code, message: err.message, ...(err.details ? { details: err.details } : {}) } });
+  }
+  if (err instanceof MemberError) {
+    const code = { 400: "invalid", 404: "not_found" }[err.status] ?? "invalid";
+    return reply.code(err.status).send({ error: { code, message: err.message } });
   }
   if (err instanceof ViewError) {
     const code = { 400: "invalid", 403: "forbidden", 404: "not_found", 409: "conflict" }[err.status] ?? "invalid";

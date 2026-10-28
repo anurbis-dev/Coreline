@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-10-27
+Last updated: 2026-10-28
 
 ## Current stage
 
@@ -19,6 +19,8 @@ Bulk edits and undo (ADR-0017, requested by the owner): merged (#24).
 Pinning a project's pipeline to a studio configuration version (ADR-0016): merged (#25).
 Project software, detection by the agent, launching in project or task context (ADR-0018): merged (#26).
 Schema management, project entity types, more field types (ADR-0019): merged (#28). Filters: relative dates, link type, multi-word search (ADR-0006 amendment): merged (#29). Linked columns: fields up the links, summaries and pivots down, with realtime stale notices (ADR-0020): merged (#30). Saved views, global search with per-type exclusion, activity feed (ADR-0021): merged (#31).
+Project members, `{ "myProjects": true }` in rules, "my projects", copying a project's settings and team (ADR-0022): PR in review (#33).
+Notifications (ADR-0023): next, in progress.
 The technical part planned for this phase is finished. Frontend (M4/M5) starts in a fresh session, per the owner: see "Next steps".
 
 ## Done
@@ -55,6 +57,7 @@ The technical part planned for this phase is finished. Frontend (M4/M5) starts i
 - Filters (ADR-0006 amendment): relative dates (in the last / next N units, calendar periods) in the reader's time zone, link type conditions, a multi-word search node usable inside groups.
 - Linked columns (ADR-0020): fields up the links and summaries down (count, sum, breakdown, list, latest; pivots via a filter), permission-aware, refreshed with `/api/columns` after `columns_stale` notices.
 - Saved views, global search with per-type exclusion, activity feed (ADR-0021).
+- Project members (ADR-0022): membership separate from roles, `{ "myProjects": true }` in role rules and filters, `GET /api/me/projects`, members API with project roles, copying a project's pipeline override, entity type switches and team to a new project. CLI: `cuetrack projects`.
 - Starter production schema: `templates/production-schema.json` (projects, people, pipeline steps, episodes, sequences, assets, shots, tasks, versions, notes, with ShotGrid-like status lists). Load it with `cuetrack schema import templates/production-schema.json`; a test keeps it importable. The frontend can use it as realistic demo data.
 
 ## Next steps
@@ -68,7 +71,8 @@ Frontend, in a fresh session:
    - publishes in the task view (records of the publish type, with paths per OS);
    - schema editor (ADR-0019): types, fields, choices and statuses, field order, retire and restore, unique, per-project type switches, search settings;
    - grid features: the filter builder with nested groups and relative dates, the search box (search node), linked columns and summaries (ADR-0020), saved views personal and shared (ADR-0021);
-   - global search box, and the activity feed on project and record pages (ADR-0021).
+   - global search box, and the activity feed on project and record pages (ADR-0021);
+   - project start page from `GET /api/me/projects`, project members screen, "new project from…" (ADR-0022).
 2. i18n layer (English first, strings in translation files) and the web client shell in `apps/web`: vanilla JS ES modules, Web Components, JSDoc with `checkJs`, served by the server; responsive from the first screen (phone-sized screens are first-class).
 3. Sign-in page on the existing cookie session API (`docs/API.md`).
 4. Task grid on a realtime view (`/api/ws`): columns from the schema, filters in the shared filter language, delta updates by key, IndexedDB cache. Video thumbnails scrub on hover with the `scrub` sprite (`extra` holds the tile layout); play the `web` rendition.

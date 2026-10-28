@@ -184,7 +184,7 @@ export class RealtimeHub {
     let filter: ResolvedFilter | null = null;
     if (filterInput !== undefined) {
       // Relative dates are fixed when the view starts; clients re-subscribe to move them (for example each day).
-      const v = validateFilter(filterInput, conn.access.schema.schema, type, { me: conn.user.person, ...(timeZone ? { timeZone } : {}) });
+      const v = validateFilter(filterInput, conn.access.schema.schema, type, { me: conn.user.person, myProjects: conn.access.myProjects, ...(timeZone ? { timeZone } : {}) });
       if (!v.ok) throw new QueryError(`invalid filter: ${v.errors.map((e) => `${e.at || "/"} ${e.message}`).join("; ")}`);
       filter = v.filter;
     }

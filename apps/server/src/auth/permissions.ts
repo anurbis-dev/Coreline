@@ -29,6 +29,8 @@ export interface Access {
   /** Row condition for an operation: null = every row, "deny" = no rows. */
   rows(entityType: string, op: Op): ResolvedFilter | null | "deny";
   canEditField(entityType: string, field: string): boolean;
+  /** Projects the user is a member of (ADR-0022): `{ "myProjects": true }` in filters. */
+  myProjects: readonly number[];
 }
 
 interface TypeGrant {
@@ -37,8 +39,8 @@ interface TypeGrant {
   edit: Set<string> | "all";
 }
 
-export function adminAccess(user: User, schema: LoadedSchema): Access {
-  return { user, admin: true, schema, rows: () => null, canEditField: () => true };
+export function adminAccess(user: User, schema: LoadedSchema, myProjects: readonly number[] = []): Access {
+  return { user, admin: true, schema, rows: () => null, canEditField: () => true, myProjects };
 }
 
 export function checkRules(rules: unknown): RoleRule[] {
@@ -56,8 +58,13 @@ export function checkRules(rules: unknown): RoleRule[] {
 }
 
 /** Compiles a user's rules against a schema. Rules naming unknown types or with invalid conditions grant nothing. */
-export function compileAccess(user: User, schema: LoadedSchema, assignments: Array<{ rules: RoleRule[]; projectId: number | null }>): Access {
-  if (user.isAdmin) return adminAccess(user, schema);
+export function compileAccess(
+  user: User,
+  schema: LoadedSchema,
+  assignments: Array<{ rules: RoleRule[]; projectId: number | null }>,
+  myProjects: readonly number[] = [],
+): Access {
+  if (user.isAdmin) return adminAccess(user, schema, myProjects);
   const grants = new Map<string, TypeGrant>();
   const grantFor = (type: string): TypeGrant => {
     let g = grants.get(type);
@@ -83,7 +90,7 @@ export function compileAccess(user: User, schema: LoadedSchema, assignments: Arr
         if (rule.where !== undefined) parts.push(rule.where);
         let condition: ResolvedFilter | null = null;
         if (parts.length > 0) {
-          const v = validateFilter(parts.length === 1 ? parts[0] : { and: parts }, schema.schema, typeKey, { me: user.person, relativeDates: false });
+          const v = validateFilter(parts.length === 1 ? parts[0] : { and: parts }, schema.schema, typeKey, { me: user.person, relativeDates: false, myProjects });
           if (!v.ok) continue;
           condition = v.filter;
         }
@@ -124,6 +131,7 @@ export function compileAccess(user: User, schema: LoadedSchema, assignments: Arr
     user,
     admin: false,
     schema: { version: schema.version, types, schema: restricted, storage: schema.storage, statusLists: schema.statusLists, enabledIn: schema.enabledIn },
+    myProjects,
     rows,
     canEditField: (entityType, field) => {
       const g = grants.get(entityType);
@@ -149,11 +157,17 @@ export class PermissionService {
   }
 
   async accessFor(user: User, schema: LoadedSchema): Promise<Access> {
-    if (user.isAdmin) return adminAccess(user, schema);
     const version = Number((await this.pool.query("SELECT version FROM permissions_version")).rows[0].version);
     const key = `${user.id}:${version}:${schema.version}:${user.person?.type ?? ""}:${user.person?.id ?? ""}`;
     const hit = this.cache.get(key);
     if (hit) return hit;
+    // Memberships change the permissions version too (ADR-0022), so this cache key covers them.
+    const mine = (await this.pool.query("SELECT project_id FROM project_members WHERE user_id = $1 ORDER BY project_id", [user.id])).rows.map((x) => Number(x.project_id));
+    if (user.isAdmin) {
+      const access = adminAccess(user, schema, mine);
+      this.cache.set(key, access);
+      return access;
+    }
     const r = await this.pool.query(
       `SELECT r.rules, ra.project_id FROM role_assignments ra JOIN roles r ON r.id = ra.role_id
        WHERE ra.user_id = $1 OR ra.group_id IN (SELECT group_id FROM group_members WHERE user_id = $1)`,
@@ -163,6 +177,7 @@ export class PermissionService {
       user,
       schema,
       r.rows.map((row) => ({ rules: checkRules(row.rules), projectId: row.project_id })),
+      mine,
     );
     if (this.cache.size > 5000) this.cache.clear();
     this.cache.set(key, access);
@@ -222,7 +237,8 @@ export class PermissionService {
     await this.bump();
   }
 
-  private async bump(): Promise<void> {
+  /** Marks compiled permissions stale (role, group, membership changes). */
+  async bump(): Promise<void> {
     await this.pool.query("UPDATE permissions_version SET version = version + 1");
   }
 }

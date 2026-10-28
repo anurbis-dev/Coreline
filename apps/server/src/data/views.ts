@@ -52,7 +52,7 @@ export function checkDefinition(pool: pg.Pool, schema: LoadedSchema, access: Acc
   const extra = Object.keys(d).filter((k) => !["filter", "sort", "fields", "columns", "groupBy"].includes(k));
   if (extra.length) throw new ViewError(400, `unknown definition keys: ${extra.join(", ")}`);
   if (d.filter !== undefined) {
-    const v = validateFilter(d.filter, access.schema.schema, type, { me: access.user.person });
+    const v = validateFilter(d.filter, access.schema.schema, type, { me: access.user.person, myProjects: access.myProjects });
     if (!v.ok) throw new ViewError(400, `invalid filter: ${v.errors.map((e) => `${e.at || "/"} ${e.message}`).join("; ")}`);
   }
   for (const s of d.sort ?? []) if (!t.fields.has(s.field)) throw new ViewError(400, `unknown sort field "${s.field}"`);
