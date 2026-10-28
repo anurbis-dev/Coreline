@@ -11,6 +11,7 @@ test("empty values are empty text", () => {
 
 test("numbers, percent, currency and timecode", () => {
   assert.equal(formatValue(field("number", { decimals: 2 }), 3, { locale: "en" }), "3.00");
+  assert.equal(formatValue(field("number"), 1001, { locale: "en" }), "1001");
   assert.equal(formatValue(field("percent"), 45, { locale: "en" }), "45%");
   assert.equal(formatValue(field("currency", { currency: "EUR" }), 12.5, { locale: "en" }), "€12.50");
   assert.equal(formatValue(field("timecode", { fps: 24 }), 24 * 3661 + 5), "01:01:01:05");

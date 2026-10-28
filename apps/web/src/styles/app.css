@@ -959,3 +959,135 @@ a.ct-button {
     width: 100%;
   }
 }
+
+/* --- Navigation ---------------------------------------------------------------------------- */
+
+.ct-app__start {
+  display: flex;
+  align-items: center;
+  gap: var(--ct-space-2);
+}
+
+.ct-app__layout {
+  display: grid;
+  grid-template-columns: 15rem minmax(0, 1fr);
+}
+
+.ct-app__sidebar {
+  position: sticky;
+  top: var(--ct-header-height);
+  height: calc(100dvh - var(--ct-header-height));
+  overflow-y: auto;
+  border-right: 1px solid var(--ct-border);
+  background: var(--ct-surface);
+}
+
+/* Wide screens: the sidebar is always there, so no menu button. */
+@media (min-width: 64rem) {
+  .ct-app__menu {
+    display: none;
+  }
+}
+
+/* Narrower screens: the navigation lives in the drawer. */
+@media (max-width: 63.99rem) {
+  .ct-app__layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ct-app__sidebar {
+    display: none;
+  }
+}
+
+.ct-app__drawer {
+  width: min(20rem, 85vw);
+  max-width: none;
+  height: 100dvh;
+  max-height: none;
+  margin: 0;
+  padding: 0 0 env(safe-area-inset-bottom);
+  color: var(--ct-text);
+  background: var(--ct-surface);
+  border: 0;
+  border-right: 1px solid var(--ct-border);
+}
+
+.ct-app__drawer::backdrop {
+  background: #0008;
+}
+
+.ct-app__drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: var(--ct-header-height);
+  padding: env(safe-area-inset-top) var(--ct-space-2) 0 var(--ct-space-4);
+  border-bottom: 1px solid var(--ct-border);
+}
+
+.ct-nav {
+  display: block;
+  padding: var(--ct-space-3) var(--ct-space-2);
+}
+
+.ct-nav__heading {
+  margin: var(--ct-space-4) var(--ct-space-2) var(--ct-space-1);
+  color: var(--ct-muted);
+  font-size: var(--ct-text-sm);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.ct-nav__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ct-nav__list--nested {
+  margin-left: var(--ct-space-3);
+  padding-left: var(--ct-space-2);
+  border-left: 1px solid var(--ct-border);
+}
+
+.ct-nav__list--end {
+  margin-top: var(--ct-space-4);
+  padding-top: var(--ct-space-2);
+  border-top: 1px solid var(--ct-border);
+}
+
+.ct-nav__link {
+  display: flex;
+  align-items: center;
+  min-height: var(--ct-touch);
+  padding: 0 var(--ct-space-2);
+  overflow: hidden;
+  color: var(--ct-text);
+  text-decoration: none;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  border-radius: var(--ct-radius);
+}
+
+.ct-nav__link:hover {
+  background: var(--ct-bg);
+}
+
+.ct-nav__link[aria-current="page"] {
+  font-weight: 600;
+  color: var(--ct-accent);
+  background: var(--ct-bg);
+}
+
+.ct-nav__empty {
+  padding: 0 var(--ct-space-2);
+  font-size: var(--ct-text-sm);
+}
+
+@media (min-width: 64rem) {
+  .ct-nav__link {
+    min-height: 2.25rem;
+  }
+}
