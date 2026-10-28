@@ -16,6 +16,9 @@ import { AuthError, type Authenticated, type AuthService } from "../auth/auth.ts
 import { PermissionError, type Access, type PermissionService } from "../auth/permissions.ts";
 import { registerAuthRoutes, SESSION_COOKIE, readCookie } from "./auth-routes.ts";
 import { registerFileRoutes } from "./file-routes.ts";
+import { registerPipelineRoutes } from "./pipeline-routes.ts";
+import { PipelineError, PipelineService } from "../pipeline/pipeline.ts";
+import { PathError } from "@cuetrack/shared";
 import { FileError, type FileService } from "../files/files.ts";
 
 export interface ApiDeps {
@@ -27,6 +30,8 @@ export interface ApiDeps {
   secureCookies: boolean;
   /** Uploads and media (ADR-0013); without it file routes answer 503. */
   files?: FileService;
+  /** Path templates (ADR-0016); one is created when not given. */
+  pipeline?: PipelineService;
 }
 
 declare module "fastify" {
@@ -75,6 +80,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
 
       registerAuthRoutes(api, deps, { signedIn, requireAdmin });
       registerFileRoutes(api, { files: deps.files, signedIn, accessOf, schema: () => schemas.get(), pool: deps.pool });
+      registerPipelineRoutes(api, { pool: deps.pool, pipeline: deps.pipeline ?? new PipelineService(deps.pool), accessOf, requireAdmin, schema: () => schemas.get() });
 
       api.get("/schema", async (req) => describeSchema((await accessOf(req)).schema));
 
@@ -356,6 +362,11 @@ function sendError(reply: FastifyReply, err: unknown): FastifyReply {
     const code = { 400: "invalid", 403: "forbidden", 404: "not_found", 409: "conflict", 413: "too_large", 415: "invalid", 429: "limit_exceeded", 503: "unavailable" }[err.status] ?? "invalid";
     return reply.code(err.status).send({ error: { code, message: err.message, ...(err.details ? { details: err.details } : {}) } });
   }
+  if (err instanceof PipelineError) {
+    const code = { 400: "invalid", 403: "forbidden", 404: "not_found", 409: "conflict" }[err.status] ?? "invalid";
+    return reply.code(err.status).send({ error: { code, message: err.message, ...(err.details ? { details: err.details } : {}) } });
+  }
+  if (err instanceof PathError) return reply.code(400).send({ error: { code: "invalid", message: err.message, ...(err.missing.length ? { details: { missing: err.missing } } : {}) } });
   if (err instanceof ConflictError) return reply.code(409).send({ error: { code: "conflict", message: err.message, index: err.index, current: err.current } });
   if (err instanceof WriteError) return reply.code(400).send({ error: { code: "invalid", message: err.message, index: err.index, field: err.field ?? null } });
   if (err instanceof QueryError || err instanceof MetaError || err instanceof SettingsError) return reply.code(400).send({ error: { code: "invalid", message: err.message } });

@@ -174,6 +174,25 @@ describe("cuetrack CLI end to end", { skip: skipWithoutDb }, () => {
     assert.equal((await ok("ann", ["files", "limits"])).maxActive, 20);
   });
 
+  test("pipeline configuration and paths", async () => {
+    const doc = { config: { roots: { work: { linux: "/p" } }, keys: { version: { type: "int", pad: 2 } }, templates: { task_dir: { root: "work", kind: "folder", path: "{project.name}/{task.name}" }, task_file: { root: "work", path: "@task_dir/{task.name}_v{version}.txt" } } } };
+    const file = join(dir, "pipeline.json");
+    await writeFile(file, JSON.stringify(doc));
+    const saved = await ok("admin", ["pipeline", "set", file, "--expect-version", "none"]);
+    assert.ok(saved.version);
+    assert.equal((await cli("admin", ["pipeline", "set", file, "--expect-version", "none"])).code, EXIT.conflict);
+    assert.equal((await ok("ann", ["pipeline", "show"])).config.templates.task_dir.path, "{project.name}/{task.name}");
+    const anim = (await ok("admin", ["query", "task", "--filter", '{"field":"name","op":"is","value":"anim"}'])).records[0];
+    const r = await ok("admin", ["paths", "task", String(anim.id), "--set", "version=4"]);
+    const byKey = Object.fromEntries(r.templates.map((t: { key: string; path: string }) => [t.key, t.path]));
+    assert.deepEqual(byKey, { task_dir: "Moon/anim", task_file: "Moon/anim/anim_v04.txt" });
+    const parsed = await ok("admin", ["paths", "parse", "/p/Moon/anim/anim_v04.txt", "--project", String(r.project), "--find", "task"]);
+    assert.equal(parsed.matches[0].values.version, 4);
+    assert.deepEqual(parsed.matches[0].records.task, { id: anim.id });
+    assert.equal((await cli("admin", ["paths", "parse", "/p/x"])).code, EXIT.usage);
+    assert.equal((await ok("admin", ["pipeline", "history"])).versions.length, 1);
+  });
+
   test("watch streams live changes as JSON lines", async () => {
     let stop!: () => void;
     const interrupted = new Promise<void>((r) => (stop = r));

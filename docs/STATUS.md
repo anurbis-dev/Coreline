@@ -14,7 +14,7 @@ Media pipeline (requested by the owner ahead of the roadmap): done and merged (#
 HTTPS deploy: done and merged (#17).
 Agent launch and Blender add-on (M7 technical part): done and merged (#18).
 Upload limits, fair media processing, and original retention (ADR-0015): done and merged (#20).
-Path templates and publishing (ADR-0016, requested by the owner): in progress. Step 1, the shared template engine, is on `stage/m7-paths-engine`; next come configuration storage with the resolve/parse API, then publishing through the CLI, agent, and Blender.
+Path templates and publishing (ADR-0016, requested by the owner): in progress. Step 1, the shared template engine: merged (#21). Step 2, configuration storage (studio document plus project overrides, versioned and journaled), `/api/paths/resolve` and `/api/paths/parse`, `cuetrack pipeline` and `cuetrack paths`: on `stage/m7-pipeline-config`. Next: publishing through the CLI, agent, and Blender.
 The technical part planned for this phase is finished. Frontend (M4/M5) starts in a fresh session, per the owner: see "Next steps".
 
 ## Done
