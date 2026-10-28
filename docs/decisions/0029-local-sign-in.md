@@ -31,4 +31,5 @@ Option 3.
 
 - On the owner's PC the browser opens straight into Cuetrack; other devices on the network still need the password.
 - Anything running on the same machine can sign in as that user. This is acceptable on a single-person development machine and is why the switch is off unless set.
+- A tunnel or proxy running on the same machine (for example a Cloudflare Tunnel to a home PC) connects from loopback, but it sends the public host name and forwarding headers, so its requests never count as local.
 - The sessions are ordinary ones: sign-out, expiry, and the journal's actor work as with a password.
