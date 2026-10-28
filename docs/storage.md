@@ -33,6 +33,21 @@ cuetrack storage move --to s3    # move files stored earlier on the disk
 
 Video and images are then delivered from R2 directly (short-lived signed links), not through the server.
 
+### In GitHub Codespaces
+
+A codespace has no `.env`; it reads the same variables from Codespaces secrets.
+
+1. On GitHub: **Settings → Secrets and variables → Codespaces → New secret** (your account, or the repository), and give the secret access to this repository. Add `S3_ENDPOINT`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` with the values above. `STORAGE` and `S3_REGION` are not needed: `.devcontainer/start.sh` sets `STORAGE=s3` and `S3_REGION=auto` when `S3_BUCKET` is present.
+2. Create a new codespace, or restart a running one (**Codespaces → … → Stop**, then open it again): secrets are read only when a codespace starts.
+3. In the codespace terminal the start message ends with `File storage: s3 (bucket cuetrack, prefix 'codespaces/')`. Then check the connection:
+
+   ```sh
+   npx cuetrack login --server http://127.0.0.1:3000 --login admin --password-stdin < .devcontainer/admin-password
+   npx cuetrack storage check s3
+   ```
+
+A codespace's database is disposable, so its objects go under `codespaces/` in the bucket and never mix with a real server's files there. Delete that folder in the R2 dashboard to clean up after a codespace is deleted. Add an `S3_PREFIX` secret to choose another prefix.
+
 Other S3 services work the same way: Backblaze B2 (`S3_ENDPOINT=https://s3.<region>.backblazeb2.com`, `S3_REGION=<region>`), Wasabi, MinIO, AWS S3 (`https://s3.<region>.amazonaws.com`). Use `S3_PREFIX=cuetrack/` to share a bucket with other data.
 
 ## Google Drive

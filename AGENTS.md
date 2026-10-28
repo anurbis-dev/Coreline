@@ -40,7 +40,7 @@ Cuetrack is a multi-user production tracking system (a faster, realtime, fully c
 2. Keep tasks small, one concern per branch. Branch names: `stage/<id>-<topic>`, for example `stage/m1-field-types`.
 3. Write tests with the code. Run `npm run typecheck` and `npm test` before finishing.
 4. Commit messages: Conventional Commits (`feat:`, `fix:`, `docs:`, `refactor:`, `test:`, `chore:`).
-5. Open a pull request. Code written by one agent should be reviewed by the other agent before merging; CI must be green.
+5. Open a pull request, review its whole diff yourself in a separate pass (for example `/code-review` in Claude Code), fix what it finds, and merge once CI is green. No second agent or owner review is required.
 6. A new server capability gets a `cuetrack` CLI command in the same pull request (ADR-0012).
 7. Update `docs/STATUS.md`.
 
