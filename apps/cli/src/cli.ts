@@ -53,6 +53,10 @@ Admin        users list | users add LOGIN --name N [--email E] [--password-stdin
              groups add KEY --name N | groups member KEY USER_ID [--remove]
              roles list | roles set KEY --name N --rules JSON|@FILE
              roles assign KEY (--user ID | --group KEY) [--project ID] [--remove]
+Pipeline     pipeline show [--project ID] [--effective] | pipeline history
+             pipeline set FILE|- [--project ID] [--expect-version N]   (studio document, or {"override": ...} for a project)
+Paths        paths TYPE ID [--set key=value...] [--template KEY...] [--project ID]
+             paths parse PATH --project ID [--find TYPE]
 Settings     settings show | settings set KEY=VALUE... | settings reset KEY...
 
 JSON values may be given inline, as @FILE, or as - for stdin. --set takes JSON values; text that is not JSON is taken as text.
@@ -144,6 +148,10 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
     }
     case "settings":
       return settings(rest, io);
+    case "pipeline":
+      return pipeline(rest, io);
+    case "paths":
+      return paths(rest, io);
     case "users":
       return users(rest, io);
     case "groups":
@@ -291,6 +299,51 @@ async function query(rest: string[], io: Io): Promise<unknown> {
     cursor = page.nextCursor;
   } while (cursor);
   return { records, nextCursor: null };
+}
+
+async function pipeline(rest: string[], io: Io): Promise<unknown> {
+  const [sub, ...more] = rest;
+  const api = await client(io);
+  const { values, positionals } = parse(more, { project: { type: "string" }, effective: { type: "boolean" }, "expect-version": { type: "string" } });
+  const project = values.project === undefined ? null : int(values.project, "--project");
+  if (sub === "show") {
+    if (project === null) return api.call("GET", "/api/pipeline");
+    return api.call("GET", `/api/pipeline/projects/${project}${values.effective ? "/effective" : ""}`);
+  }
+  if (sub === "history") return api.call("GET", "/api/pipeline/history");
+  if (sub === "set") {
+    const [file] = need(positionals, 1, "pipeline set FILE|- [--project ID]");
+    const doc = (await json(file === "-" ? "-" : `@${file}`, io)) as Record<string, unknown>;
+    const expected = values["expect-version"] === undefined ? {} : { expectedVersion: values["expect-version"] === "none" ? null : int(values["expect-version"], "--expect-version") };
+    if (project === null) return api.call("PUT", "/api/pipeline", { config: doc.config ?? doc, ...expected });
+    return api.call("PUT", `/api/pipeline/projects/${project}`, { override: doc.override ?? doc, ...expected });
+  }
+  throw new CliError(EXIT.usage, "pipeline show | history | set");
+}
+
+async function paths(rest: string[], io: Io): Promise<unknown> {
+  const api = await client(io);
+  if (rest[0] === "parse") {
+    const { values, positionals } = parse(rest.slice(1), { project: { type: "string" }, find: { type: "string" } });
+    const [path] = need(positionals, 1, "paths parse PATH --project ID [--find TYPE]");
+    if (values.project === undefined) throw new CliError(EXIT.usage, "paths parse needs --project ID");
+    return api.call("POST", "/api/paths/parse", { path, project: int(values.project, "--project"), ...(values.find ? { find: values.find } : {}) });
+  }
+  const { values, positionals } = parse(rest, { set: { type: "string", multiple: true }, template: { type: "string", multiple: true }, project: { type: "string" } });
+  const [type, id] = need(positionals, 2, "paths TYPE ID [--set key=value...] [--template KEY...]");
+  const given: Record<string, unknown> = {};
+  for (const pair of values.set ?? []) {
+    const i = pair.indexOf("=");
+    if (i <= 0) throw new CliError(EXIT.usage, `--set expects key=value, got "${pair}"`);
+    given[pair.slice(0, i)] = jsonOrText(pair.slice(i + 1));
+  }
+  return api.call("POST", "/api/paths/resolve", {
+    type,
+    id: int(id, "ID"),
+    values: given,
+    ...(values.template ? { templates: values.template } : {}),
+    ...(values.project ? { project: int(values.project, "--project") } : {}),
+  });
 }
 
 async function settings(rest: string[], io: Io): Promise<unknown> {

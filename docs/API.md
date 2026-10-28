@@ -86,3 +86,18 @@ A file field is written as `{ "id": <file id> }` (only by its uploader or an adm
 Server settings (ADR-0015, administrators only): `GET /api/settings` returns `{ settings, defaults }`; `PATCH /api/settings` with `{ "key": value }` changes them (`null` resets to the default) and returns `{ settings }`. Keys: `uploads.maxFileSize`, `uploads.dailyBytesPerUser` (0 = no limit), `uploads.maxActivePerUser`, `media.maxProcessSize` and `media.maxProcessDuration` (0 = no limit; larger files are kept without previews), `media.originals` (`keep` or `delete`), `media.deleteOriginalsAfterHours`.
 
 Renditions made by the media worker: video — `web` (H.264 MP4 with fast start, up to 1920 px), `poster` (JPEG), `scrub` (JPEG sprite; `renditions.scrub` has `frames`, `columns`, `rows`, `tileWidth`, `tileHeight`, `interval`: for hover scrubbing show frame `floor(x / width * frames)`); image — `web` (WebP up to 2048 px), `thumb` (WebP up to 480 px).
+
+## Pipeline configuration and paths (ADR-0016)
+
+| Method and path | Body | Returns |
+|---|---|---|
+| `GET /api/pipeline` | | `{ format, version, config }`: the studio configuration (roots, keys, templates); `version` is null until one is saved |
+| `PUT /api/pipeline` | `{ config, expectedVersion? }` (admin) | the saved document; 400 with `details.problems` when invalid against the schema or when it would break a project's override; 409 when `expectedVersion` is stale |
+| `GET /api/pipeline/history` | (admin) | `{ versions: [{ version, createdBy, createdAt }] }` |
+| `GET /api/pipeline/projects/:id` | | `{ project, version, override }`: the project's changes (entries replace the studio's, `null` removes one) |
+| `PUT /api/pipeline/projects/:id` | `{ override, expectedVersion? }` (admin) | the saved override |
+| `GET /api/pipeline/projects/:id/effective` | | `{ project, versions, config }`: what the project uses |
+| `POST /api/paths/resolve` | `{ type, id, values?, templates?, project? }` | `{ project, versions, context, values, templates: [{ key, kind, root, publishType, path, absolute: { windows, mac, linux }, missing, error }] }` |
+| `POST /api/paths/parse` | `{ path, project, find? }` | `{ matches: [{ template, root, relative, values, records: { type: { id } \| null \| "ambiguous" }, found }] }` |
+
+`resolve` collects the record's context (the nearest record of each type through single links, as the reader may see them), builds every template, and reports `missing` tokens for those it cannot build: missing entity tokens mean the template does not fit this record, missing free keys (`version`, `name`) mean the caller has to give them in `values`. `parse` reads a full path from any operating system (or a root-relative one) back into template values and finds the records they name; `find: "task"` also returns the tasks linked to those records.
