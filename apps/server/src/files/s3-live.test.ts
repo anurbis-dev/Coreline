@@ -1,4 +1,5 @@
 // Runs the S3 adapter against a real S3-compatible server when S3_TEST_ENDPOINT is set (CI starts SeaweedFS).
+// The bucket must exist, unless S3_TEST_CREATE_BUCKET=true lets the test create it.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -15,12 +16,15 @@ const live = env.S3_TEST_ENDPOINT
 
 test("S3 adapter against a real S3-compatible server", { skip: live ? false : "set S3_TEST_ENDPOINT to run" }, async () => {
   const c = live!;
-  // Create the bucket (an existing one answers 409, which is fine).
-  const url = new URL(`${c.endpoint.replace(/\/+$/, "")}/${c.bucket}`);
-  const headers = { host: url.host, "x-amz-content-sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "x-amz-date": amzDate() };
-  const res = await request(url, { method: "PUT", headers: { ...headers, authorization: signRequest({ method: "PUT", url, headers, payloadHash: headers["x-amz-content-sha256"], region: c.region, accessKeyId: c.accessKeyId, secretAccessKey: c.secretAccessKey, amzDate: headers["x-amz-date"] }) } });
-  await drain(res);
-  assert.ok([200, 409].includes(res.status), `create bucket: HTTP ${res.status}`);
+  if (env.S3_TEST_CREATE_BUCKET === "true") {
+    // A fresh test server (CI) has no bucket yet; an existing one answers 409. Real buckets are made in the
+    // provider's console, and bucket-scoped keys (as on R2) may not create buckets at all.
+    const url = new URL(`${c.endpoint.replace(/\/+$/, "")}/${c.bucket}`);
+    const headers = { host: url.host, "x-amz-content-sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "x-amz-date": amzDate() };
+    const res = await request(url, { method: "PUT", headers: { ...headers, authorization: signRequest({ method: "PUT", url, headers, payloadHash: headers["x-amz-content-sha256"], region: c.region, accessKeyId: c.accessKeyId, secretAccessKey: c.secretAccessKey, amzDate: headers["x-amz-date"] }) } });
+    await drain(res);
+    assert.ok([200, 409].includes(res.status), `create bucket: HTTP ${res.status}`);
+  }
 
   const s = new S3Storage({ ...c, prefix: "live/", multipartThreshold: 6 * 1024 ** 2, partSize: 5 * 1024 ** 2 });
   const small = Buffer.from("hello from cuetrack");

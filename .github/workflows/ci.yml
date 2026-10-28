@@ -45,6 +45,7 @@ jobs:
       - run: npm test
         env:
           S3_TEST_ENDPOINT: http://localhost:8333
+          S3_TEST_CREATE_BUCKET: "true"
           S3_TEST_ACCESS_KEY_ID: cuetrack
           S3_TEST_SECRET_ACCESS_KEY: cuetrack-ci-secret
       - run: python3 -m unittest discover -s integrations/blender/tests
