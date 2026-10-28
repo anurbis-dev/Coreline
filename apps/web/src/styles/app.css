@@ -1091,3 +1091,122 @@ a.ct-button {
     min-height: 2.25rem;
   }
 }
+
+/* --- Notes --------------------------------------------------------------------------------- */
+
+ct-notes,
+ct-note {
+  display: block;
+  max-width: 48rem;
+}
+
+.ct-notes__filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ct-space-2);
+  margin-bottom: var(--ct-space-3);
+}
+
+.ct-notes__filter {
+  min-height: 2.25rem;
+  font-weight: 500;
+}
+
+.ct-notes__filter[aria-pressed="true"] {
+  color: var(--ct-accent);
+  border-color: var(--ct-accent);
+}
+
+.ct-notes__list,
+.ct-note__thread {
+  display: grid;
+  gap: var(--ct-space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ct-notes__item,
+.ct-note__reply-item {
+  background: var(--ct-surface);
+  border: 1px solid var(--ct-border);
+  border-radius: var(--ct-radius);
+}
+
+.ct-notes__link {
+  display: grid;
+  gap: var(--ct-space-1);
+  padding: var(--ct-space-3) var(--ct-space-4);
+  color: var(--ct-text);
+  text-decoration: none;
+}
+
+.ct-notes__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ct-space-2);
+}
+
+.ct-notes__subject {
+  overflow: hidden;
+  font-weight: 600;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.ct-notes__preview {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  white-space: pre-line;
+}
+
+.ct-notes__byline,
+.ct-note__byline {
+  font-size: var(--ct-text-sm);
+}
+
+.ct-notes__empty {
+  padding: var(--ct-space-4) 0;
+}
+
+.ct-note__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ct-space-2) var(--ct-space-3);
+  margin: var(--ct-space-2) 0 var(--ct-space-4);
+}
+
+.ct-note__status {
+  width: auto;
+}
+
+.ct-note__body {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ct-note__reply-item {
+  padding: var(--ct-space-3) var(--ct-space-4);
+}
+
+.ct-note__reply {
+  display: grid;
+  gap: var(--ct-space-2);
+  margin-top: var(--ct-space-4);
+}
+
+.ct-note__reply-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--ct-space-2);
+}
+
+.ct-note__reply-status {
+  width: auto;
+  flex: 1 1 12rem;
+}

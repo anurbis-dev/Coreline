@@ -1,0 +1,256 @@
+// A project's notes (ADR-0027): topics newest first with their status, live; "New note"; a status filter
+// that shows open, in progress and done by default. /projects/:project/notes
+
+import { t } from "../i18n/index.js";
+import { api } from "../lib/api.js";
+import { h, render } from "../lib/dom.js";
+import { errorText, openForm } from "../lib/form.js";
+import { formatValue } from "../lib/format.js";
+import { NAMES_EVENT, links } from "../lib/links.js";
+import { CHANGE_EVENT, LiveView } from "../lib/live-view.js";
+import { DEFAULT_SHOWN, NEW_STATUS, NOTE, notesOf, topicsFilter } from "../lib/notes.js";
+import { realtime } from "../lib/realtime.js";
+import { navigate } from "../lib/router.js";
+import { loadSchema } from "../lib/schema.js";
+import { currentUser } from "../lib/session.js";
+
+/**
+ * @typedef {import("../lib/schema.js").Schema} Schema
+ * @typedef {import("../lib/schema.js").Choice} Choice
+ * @typedef {NonNullable<ReturnType<typeof notesOf>>} Notes
+ */
+
+/** How many topics the list loads; the backlog of one studio stays well below it. */
+const LIMIT = 500;
+
+/**
+ * A status chip, colored by the status list.
+ * @param {Choice[]} statuses
+ * @param {unknown} value
+ */
+export function statusChip(statuses, value) {
+  const choice = statuses.find((s) => s.key === value);
+  const chip = h("span", { class: "ct-chip ct-chip--static" }, h("span", { class: "ct-chip__dot", "aria-hidden": "true" }), choice?.label ?? String(value ?? "—"));
+  if (choice?.color) chip.style.setProperty("--ct-chip-color", choice.color);
+  return chip;
+}
+
+/**
+ * Who wrote a note and when, for lists and threads.
+ * @param {{ createdAt?: string, fields: Record<string, any> }} note
+ */
+export function byline(note) {
+  const author = note.fields[NOTE.author];
+  const who = author ? links.name(author) ?? "…" : t("notes.unknownAuthor");
+  const when = note.createdAt ? new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(note.createdAt)) : "";
+  return `${who} · ${when}`;
+}
+
+export class CtNotes extends HTMLElement {
+  /** @type {{ project?: string }} */
+  params = {};
+  /** @type {Notes | null} */
+  notes = null;
+  /** @type {LiveView | null} */
+  view = null;
+  /** @type {(() => void) | null} */
+  unsubscribe = null;
+  shown = new Set(DEFAULT_SHOWN);
+  list = h("ul", { class: "ct-notes__list", "aria-live": "polite" });
+  filters = h("div", { class: "ct-notes__filters", role: "group" });
+  message = h("p", { class: "ct-form__error", role: "alert" });
+  crumb = h("a", { class: "ct-grid__crumb" });
+  frame = 0;
+  onChange = () => {
+    cancelAnimationFrame(this.frame);
+    // Frames do not run in a background tab; a note changed there still shows when the tab comes back.
+    if (document.hidden) setTimeout(() => this.isConnected && this.draw(), 100);
+    else this.frame = requestAnimationFrame(() => this.draw());
+  };
+
+  get projectId() {
+    return Number(this.params.project);
+  }
+
+  connectedCallback() {
+    render(this, h("p", { class: "ct-muted" }, t("app.loading")));
+    loadSchema(this.projectId).then(
+      (schema) => this.start(schema),
+      (e) => render(this, h("p", { class: "ct-form__error", role: "alert" }, errorText(e))),
+    );
+  }
+
+  disconnectedCallback() {
+    this.unsubscribe?.();
+    links.removeEventListener(NAMES_EVENT, this.onChange);
+  }
+
+  /** @param {Schema} schema */
+  start(schema) {
+    if (!this.isConnected) return;
+    links.setTypes(schema.entityTypes);
+    this.notes = notesOf(schema);
+    const title = h("h1", { class: "ct-page-title", tabindex: "-1" }, t("notes.title"));
+    document.title = `${t("notes.title")} · ${t("app.name")}`;
+    if (!this.notes) {
+      render(this, title, h("p", {}, t("notes.unavailable")));
+      return;
+    }
+    render(
+      this,
+      this.crumb,
+      h("div", { class: "ct-admin__bar" }, title, h("button", { type: "button", class: "ct-button ct-button--primary", onclick: () => void this.newNote() }, t("notes.new"))),
+      this.filters,
+      this.message,
+      this.list,
+    );
+    this.crumb.setAttribute("href", `/projects/${this.projectId}`);
+    links.addEventListener(NAMES_EVENT, this.onChange);
+    this.drawFilters();
+    this.subscribe();
+  }
+
+  drawFilters() {
+    const notes = /** @type {Notes} */ (this.notes);
+    render(
+      this.filters,
+      notes.statuses
+        .filter((s) => !s.hidden)
+        .map((s) =>
+          h(
+            "button",
+            {
+              type: "button",
+              class: "ct-button ct-notes__filter",
+              "aria-pressed": this.shown.has(s.key) ? "true" : "false",
+              onclick: () => {
+                if (this.shown.has(s.key)) this.shown.delete(s.key);
+                else this.shown.add(s.key);
+                this.drawFilters();
+                this.subscribe();
+              },
+            },
+            s.label ?? s.key,
+          ),
+        ),
+    );
+  }
+
+  subscribe() {
+    this.unsubscribe?.();
+    this.unsubscribe = null;
+    this.view?.removeEventListener(CHANGE_EVENT, this.onChange);
+    if (this.shown.size === 0) {
+      this.view = null;
+      render(this.list, h("li", { class: "ct-muted ct-notes__empty" }, t("notes.empty")));
+      return;
+    }
+    const view = new LiveView(async (ids) => (await api("POST", "/query", { type: NOTE.type, filter: { field: "id", op: "in", value: ids }, limit: ids.length })).records);
+    view.addEventListener(CHANGE_EVENT, this.onChange);
+    this.view = view;
+    this.unsubscribe = realtime.subscribe(
+      { type: NOTE.type, filter: topicsFilter(this.projectId, [...this.shown]), sort: [{ field: "created_at", dir: "desc" }] },
+      (msg) => view.apply(msg),
+    );
+    this.onChange();
+  }
+
+  draw() {
+    const view = this.view;
+    const notes = this.notes;
+    if (!notes) return;
+    // The project's name may arrive after the page is drawn.
+    this.crumb.textContent = links.name({ type: "project", id: this.projectId }) ?? t("grid.project");
+    if (!view) return;
+    this.message.textContent = view.error ? t("grid.viewError") : "";
+    if (!view.ready) return render(this.list, h("li", { class: "ct-muted" }, t("app.loading")));
+    if (view.ids.length === 0) return render(this.list, h("li", { class: "ct-muted ct-notes__empty" }, t("notes.empty")));
+    void view.ensure(0, LIMIT).catch((e) => (this.message.textContent = errorText(e)));
+    const body = notes.type.fields.find((f) => f.key === NOTE.body);
+    render(
+      this.list,
+      view.ids.slice(0, LIMIT).map((id) => {
+        const note = view.records.get(id);
+        if (!note) return h("li", { class: "ct-notes__item" }, h("span", { class: "ct-grid__placeholder" }));
+        const href = `/projects/${this.projectId}/notes/${id}`;
+        return h(
+          "li",
+          { class: "ct-notes__item" },
+          h(
+            "a",
+            { class: "ct-notes__link", href },
+            h("span", { class: "ct-notes__top" }, h("span", { class: "ct-notes__subject" }, String(note.fields[NOTE.subject] || t("notes.noSubject"))), statusChip(notes.statuses, note.fields[NOTE.status])),
+            h("span", { class: "ct-notes__preview" }, body ? formatValue(body, note.fields[NOTE.body]) : ""),
+            h("span", { class: "ct-notes__byline ct-muted" }, byline(/** @type {any} */ (note))),
+          ),
+        );
+      }),
+    );
+  }
+
+  async newNote() {
+    const notes = /** @type {Notes} */ (this.notes);
+    const about = await aboutOptions(notes, this.projectId);
+    let created = 0;
+    const ok = await openForm({
+      title: t("notes.new"),
+      submitLabel: t("notes.create"),
+      fields: [
+        { key: "subject", label: t("notes.subject"), type: "text", required: true },
+        { key: "body", label: t("notes.body"), type: "textarea", required: true },
+        ...(about.length > 1 ? [/** @type {import("../lib/form.js").FormField} */ ({ key: "about", label: t("notes.about"), hint: t("notes.aboutHint"), type: "select", options: about })] : []),
+      ],
+      submit: async (v) => {
+        const m = /^([a-z0-9_]+):(\d+)$/.exec(v.about ?? "");
+        const author = currentUser()?.person ?? null;
+        const { records } = await api("POST", "/batch", {
+          ops: [
+            {
+              op: "create",
+              type: NOTE.type,
+              fields: {
+                project: { type: "project", id: this.projectId },
+                [NOTE.subject]: v.subject.trim(),
+                [NOTE.body]: v.body,
+                [NOTE.status]: NEW_STATUS,
+                ...(author ? { [NOTE.author]: author } : {}),
+                ...(m ? { [NOTE.about]: { type: m[1], id: Number(m[2]) } } : {}),
+              },
+            },
+          ],
+        });
+        created = records[0].id;
+      },
+    });
+    if (ok && created) navigate(`/projects/${this.projectId}/notes/${created}`);
+  }
+}
+
+/**
+ * Records of this project a note can be about, as "type:id" options, grouped by type in the labels.
+ * @param {Notes} notes
+ * @param {number} projectId
+ */
+async function aboutOptions(notes, projectId) {
+  const targets = notes.about?.targets ?? [];
+  const schema = await loadSchema(projectId);
+  const lists = await Promise.all(
+    targets.map(async (type) => {
+      const def = schema.entityTypes.find((x) => x.key === type);
+      if (!def || def.enabled === false) return [];
+      const display = def.displayField;
+      try {
+        const { records } = await api("POST", "/query", {
+          type,
+          filter: { field: "project", op: "is", value: { type: "project", id: projectId } },
+          limit: 200,
+          ...(display ? { sort: [{ field: display, dir: "asc" }] } : {}),
+        });
+        return records.map((/** @type {{ id: number, fields: Record<string, any> }} */ r) => ({ value: `${type}:${r.id}`, label: `${def.label}: ${(display && r.fields[display]) || `#${r.id}`}` }));
+      } catch {
+        return [];
+      }
+    }),
+  );
+  return [{ value: "", label: t("notes.aboutNothing") }, ...lists.flat()];
+}

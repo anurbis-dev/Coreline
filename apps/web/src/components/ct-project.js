@@ -4,6 +4,7 @@ import { t } from "../i18n/index.js";
 import { errorMessageKey } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
 import { NAMES_EVENT, links } from "../lib/links.js";
+import { notesOf } from "../lib/notes.js";
 import { loadSchema } from "../lib/schema.js";
 
 export class CtProject extends HTMLElement {
@@ -32,6 +33,7 @@ export class CtProject extends HTMLElement {
         render(
           this,
           title,
+          notesOf(schema) ? h("p", {}, h("a", { class: "ct-button ct-button--primary", href: `/projects/${id}/notes` }, t("notes.title"))) : null,
           h("h2", { class: "ct-section-title" }, t("project.data")),
           h(
             "ul",

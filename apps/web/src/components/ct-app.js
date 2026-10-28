@@ -16,6 +16,8 @@ const ROUTES = [
   { path: "/login", tag: "ct-sign-in", public: true },
   { path: "/", tag: "ct-home" },
   { path: "/projects/:project", tag: "ct-project" },
+  { path: "/projects/:project/notes", tag: "ct-notes" },
+  { path: "/projects/:project/notes/:note", tag: "ct-note" },
   { path: "/projects/:project/:type", tag: "ct-grid", wide: true },
   { path: "/data/:type", tag: "ct-grid", wide: true },
   { path: "/admin", tag: "ct-admin" },

@@ -4,6 +4,7 @@
 import { t } from "../i18n/index.js";
 import { api } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
+import { notesOf } from "../lib/notes.js";
 import { loadSchema } from "../lib/schema.js";
 import { currentUser, onSessionChange } from "../lib/session.js";
 
@@ -61,6 +62,7 @@ export class CtNav extends HTMLElement {
                   ? h(
                       "ul",
                       { class: "ct-nav__list ct-nav__list--nested" },
+                      notesOf(inProject) ? h("li", {}, link(`/projects/${p.id}/notes`, t("notes.title"), false)) : null,
                       inProject.entityTypes.filter((x) => x.projectScoped && x.enabled !== false).map((x) => h("li", {}, link(`/projects/${p.id}/${x.key}`, x.labelPlural))),
                     )
                   : null,
