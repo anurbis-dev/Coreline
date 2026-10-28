@@ -20,7 +20,7 @@ Pinning a project's pipeline to a studio configuration version (ADR-0016): merge
 Project software, detection by the agent, launching in project or task context (ADR-0018): merged (#26).
 Schema management, project entity types, more field types (ADR-0019): merged (#28). Filters: relative dates, link type, multi-word search (ADR-0006 amendment): merged (#29). Linked columns: fields up the links, summaries and pivots down, with realtime stale notices (ADR-0020): merged (#30). Saved views, global search with per-type exclusion, activity feed (ADR-0021): merged (#31).
 Project members, `{ "myProjects": true }` in rules, "my projects", copying a project's settings and team (ADR-0022): merged (#33).
-Notifications (ADR-0023): PR in review (#34).
+Notifications (ADR-0023): merged (#34).
 The technical part planned for this phase is finished. Frontend (M4/M5) starts in a fresh session, per the owner: see "Next steps".
 
 ## Done
