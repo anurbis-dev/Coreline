@@ -18,6 +18,7 @@ import { registerAuthRoutes, SESSION_COOKIE, readCookie } from "./auth-routes.ts
 import { registerFileRoutes } from "./file-routes.ts";
 import { BulkError, bulkUpdate, MAX_BULK, undoTransaction, type BulkInput } from "../data/bulk.ts";
 import { registerPipelineRoutes } from "./pipeline-routes.ts";
+import { registerSchemaAdminRoutes } from "./schema-admin-routes.ts";
 import { PipelineError, PipelineService } from "../pipeline/pipeline.ts";
 import { PathError } from "@cuetrack/shared";
 import { FileError, type FileService } from "../files/files.ts";
@@ -83,7 +84,10 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
       registerFileRoutes(api, { files: deps.files, signedIn, accessOf, schema: () => schemas.get(), pool: deps.pool });
       registerPipelineRoutes(api, { pool: deps.pool, pipeline: deps.pipeline ?? new PipelineService(deps.pool), accessOf, requireAdmin, schema: () => schemas.get() });
 
-      api.get("/schema", async (req) => describeSchema((await accessOf(req)).schema));
+      api.get("/schema", { schema: { querystring: { type: "object", properties: { project: { type: "integer", minimum: 1 } } } } }, async (req) =>
+        describeSchema((await accessOf(req)).schema, (req.query as { project?: number }).project),
+      );
+      registerSchemaAdminRoutes(api, { meta: deps.meta, requireAdmin, reload: () => schemas.reload(), describe: describeSchema });
 
       // Server settings (ADR-0015): administrators only; `null` resets a key to its default.
       api.get("/settings", async (req) => {
@@ -135,7 +139,16 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
               type: "object",
               required: ["key", "label"],
               additionalProperties: false,
-              properties: { key: KEY, label: LABEL, labelPlural: LABEL, projectScoped: { type: "boolean" } },
+              properties: {
+                key: KEY,
+                label: LABEL,
+                labelPlural: LABEL,
+                projectScoped: { type: "boolean" },
+                description: { type: "string", maxLength: 2000 },
+                core: { type: "boolean" },
+                projectDefault: { type: "boolean" },
+                searchable: { type: "boolean" },
+              },
             },
           },
         },
@@ -161,6 +174,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
                 required: { type: "boolean" },
                 filterable: { type: "boolean" },
                 settings: { type: "object" },
+                description: { type: "string", maxLength: 2000 },
               },
             },
           },
@@ -391,25 +405,40 @@ async function describeJob(jobs: FieldJobs, id: number) {
   };
 }
 
-function describeSchema(s: LoadedSchema) {
+/**
+ * The schema as clients need it: types with their settings, fields with labels, choices, and settings, status lists
+ * with labels and colors. With a project, project-scoped types say whether they are enabled there (ADR-0019).
+ */
+export function describeSchema(s: LoadedSchema, project?: number) {
   return {
     version: s.version,
+    ...(project !== undefined ? { project } : {}),
     entityTypes: [...s.types.values()].map((t) => ({
       key: t.key,
       label: t.label,
       labelPlural: t.labelPlural,
       projectScoped: t.projectScoped,
+      description: t.description,
+      core: t.core,
+      projectDefault: t.projectDefault,
+      searchable: t.searchable,
+      displayField: t.displayField,
+      ...(project !== undefined && t.projectScoped ? { enabled: s.enabledIn(project, t.key) } : {}),
       fields: [...t.fields.values()].map((f) => ({
         key: f.def.key,
         label: f.label,
         type: f.def.type,
         required: f.required,
         filterable: f.filterable,
+        unique: f.unique,
         builtin: f.builtin,
+        description: f.description,
         ...(f.def.targets ? { targets: f.def.targets } : {}),
         ...(f.def.values ? { values: f.def.values } : {}),
+        ...(Object.keys(f.settings).length ? { settings: f.settings } : {}),
       })),
     })),
+    statusLists: Object.fromEntries([...s.statusLists].map(([key, l]) => [key, l])),
   };
 }
 

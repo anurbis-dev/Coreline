@@ -1,7 +1,7 @@
 // Reading records: filter (ADR-0006), sort, keyset pagination, counts and group counts.
 
 import type pg from "pg";
-import { validateFilter, type FieldDef, type FieldType } from "@cuetrack/shared";
+import { NUMBER_TYPES, validateFilter, type FieldDef, type FieldType } from "@cuetrack/shared";
 import { compileFilter, fieldValueExpr } from "../filter/compile.ts";
 import type { EntityTypeMeta, LoadedSchema } from "../meta/meta.ts";
 import type { Access } from "../auth/permissions.ts";
@@ -31,8 +31,8 @@ export class QueryError extends Error {}
 
 export const DEFAULT_LIMIT = 100;
 export const MAX_LIMIT = 1000;
-const SORTABLE: ReadonlySet<FieldType> = new Set(["text", "url", "number", "percent", "duration", "checkbox", "date", "datetime", "enum", "status"]);
-const GROUPABLE: ReadonlySet<FieldType> = new Set(["text", "url", "number", "percent", "duration", "checkbox", "date", "enum", "status", "entity"]);
+const SORTABLE: ReadonlySet<FieldType> = new Set(["text", "url", "email", "color", ...NUMBER_TYPES, "checkbox", "date", "datetime", "enum", "status"]);
+const GROUPABLE: ReadonlySet<FieldType> = new Set(["text", "url", "email", "color", ...NUMBER_TYPES, "checkbox", "date", "enum", "status", "entity"]);
 const ALIAS = "t";
 
 interface Prepared {

@@ -1,0 +1,166 @@
+// Schema editing for the admin panel (ADR-0019): change, order, retire, and restore types and fields; edit status
+// lists; switch entity types per project. Every change is a schema event; clients reload the schema.
+
+import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { LoadedSchema, MetaService } from "../meta/meta.ts";
+
+interface Context {
+  meta: MetaService;
+  requireAdmin(req: FastifyRequest): number;
+  reload(): Promise<LoadedSchema>;
+  describe(s: LoadedSchema, project?: number): unknown;
+}
+
+const KEY = { type: "string", pattern: "^[a-z][a-z0-9_]{0,39}$" } as const;
+const LABEL = { type: "string", minLength: 1, maxLength: 200 } as const;
+const TEXT = { type: "string", maxLength: 2000 } as const;
+const CHOICES = {
+  type: "array",
+  minItems: 1,
+  maxItems: 500,
+  items: {
+    type: "object",
+    required: ["key", "label"],
+    additionalProperties: false,
+    properties: { key: KEY, label: LABEL, color: { type: "string", pattern: "^#[0-9a-fA-F]{6}$" }, hidden: { type: "boolean" } },
+  },
+} as const;
+const TYPE_PARAMS = { type: "object", properties: { type: KEY } } as const;
+const FIELD_PARAMS = { type: "object", properties: { type: KEY, field: KEY } } as const;
+
+export function registerSchemaAdminRoutes(api: FastifyInstance, ctx: Context): void {
+  const done = async () => ctx.describe(await ctx.reload());
+
+  api.patch(
+    "/schema/entity-types/:type",
+    {
+      schema: {
+        params: TYPE_PARAMS,
+        body: {
+          type: "object",
+          minProperties: 1,
+          additionalProperties: false,
+          properties: {
+            label: LABEL,
+            labelPlural: LABEL,
+            description: TEXT,
+            core: { type: "boolean" },
+            projectDefault: { type: "boolean" },
+            searchable: { type: "boolean" },
+            displayField: { anyOf: [KEY, { type: "null" }] },
+          },
+        },
+      },
+    },
+    async (req) => {
+      await ctx.meta.updateEntityType(ctx.requireAdmin(req), (req.params as { type: string }).type, req.body as Parameters<MetaService["updateEntityType"]>[2]);
+      return done();
+    },
+  );
+
+  api.post("/schema/entity-types/:type/retire", { schema: { params: TYPE_PARAMS } }, async (req) => {
+    await ctx.meta.retireEntityType(ctx.requireAdmin(req), (req.params as { type: string }).type);
+    return done();
+  });
+  api.post("/schema/entity-types/:type/restore", { schema: { params: TYPE_PARAMS } }, async (req) => {
+    await ctx.meta.restoreEntityType(ctx.requireAdmin(req), (req.params as { type: string }).type);
+    return done();
+  });
+
+  api.patch(
+    "/schema/entity-types/:type/fields/:field",
+    {
+      schema: {
+        params: FIELD_PARAMS,
+        body: {
+          type: "object",
+          minProperties: 1,
+          additionalProperties: false,
+          properties: {
+            label: LABEL,
+            description: TEXT,
+            required: { type: "boolean" },
+            unique: { type: "boolean" },
+            settings: {
+              type: "object",
+              minProperties: 1,
+              additionalProperties: false,
+              properties: {
+                values: CHOICES,
+                targets: { type: "array", minItems: 1, maxItems: 50, items: KEY },
+                decimals: { type: ["integer", "null"] },
+                currency: { type: "string" },
+                fps: { type: "number" },
+              },
+            },
+          },
+        },
+      },
+    },
+    async (req) => {
+      const { type, field } = req.params as { type: string; field: string };
+      await ctx.meta.updateField(ctx.requireAdmin(req), type, field, req.body as Parameters<MetaService["updateField"]>[3]);
+      return done();
+    },
+  );
+
+  api.post("/schema/entity-types/:type/fields/:field/retire", { schema: { params: FIELD_PARAMS } }, async (req) => {
+    const { type, field } = req.params as { type: string; field: string };
+    await ctx.meta.retireField(ctx.requireAdmin(req), type, field);
+    return done();
+  });
+  api.post("/schema/entity-types/:type/fields/:field/restore", { schema: { params: FIELD_PARAMS } }, async (req) => {
+    const { type, field } = req.params as { type: string; field: string };
+    await ctx.meta.restoreField(ctx.requireAdmin(req), type, field);
+    return done();
+  });
+
+  api.put(
+    "/schema/entity-types/:type/field-order",
+    { schema: { params: TYPE_PARAMS, body: { type: "object", required: ["fields"], additionalProperties: false, properties: { fields: { type: "array", maxItems: 500, items: KEY } } } } },
+    async (req) => {
+      await ctx.meta.orderFields(ctx.requireAdmin(req), (req.params as { type: string }).type, (req.body as { fields: string[] }).fields);
+      return done();
+    },
+  );
+
+  api.patch(
+    "/schema/status-lists/:key",
+    {
+      schema: {
+        params: { type: "object", properties: { key: KEY } },
+        body: { type: "object", minProperties: 1, additionalProperties: false, properties: { label: LABEL, statuses: CHOICES } },
+      },
+    },
+    async (req) => {
+      await ctx.meta.updateStatusList(ctx.requireAdmin(req), (req.params as { key: string }).key, req.body as Parameters<MetaService["updateStatusList"]>[2]);
+      return done();
+    },
+  );
+
+  api.get("/schema/retired", async (req) => {
+    ctx.requireAdmin(req);
+    return ctx.meta.retired();
+  });
+
+  // Entity types per project: true / false switch a type, null goes back to its default.
+  api.put(
+    "/projects/:id/entity-types",
+    {
+      schema: {
+        params: { type: "object", properties: { id: { type: "integer", minimum: 1 } } },
+        body: {
+          type: "object",
+          required: ["types"],
+          additionalProperties: false,
+          properties: { types: { type: "object", minProperties: 1, maxProperties: 200, additionalProperties: { type: ["boolean", "null"] } } },
+        },
+      },
+    },
+    async (req) => {
+      const id = (req.params as { id: number }).id;
+      await ctx.meta.setProjectEntityTypes(ctx.requireAdmin(req), id, (req.body as { types: Record<string, boolean | null> }).types);
+      return ctx.describe(await ctx.reload(), id);
+    },
+  );
+}

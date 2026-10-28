@@ -2,12 +2,12 @@
 // validate, check expected versions, write rows, then append journal events as the last step.
 
 import type pg from "pg";
-import { isEntityRef, isEmptyFieldValue, normalizeFieldValue, type EntityRef, type ResolvedFilter } from "@cuetrack/shared";
+import { FILE_TYPES, LIST_TYPES, NUMBER_TYPES, isEntityRef, isEmptyFieldValue, normalizeFieldValue, type EntityRef, type ResolvedFilter } from "@cuetrack/shared";
 import { appendEvents, notifyEvents, type NewEvent } from "../journal.ts";
 import { PROJECT_TYPE, type EntityTypeMeta, type LoadedSchema } from "../meta/meta.ts";
 import { canonical, rowToRecord, selectColumns, type StoredRecord } from "./records.ts";
 import { PermissionError, type Access, type Op } from "../auth/permissions.ts";
-import { compileFilter } from "../filter/compile.ts";
+import { compileFilter, fieldValueExpr } from "../filter/compile.ts";
 
 /**
  * A change computed from the record's current value, inside the write transaction:
@@ -77,6 +77,7 @@ export async function applyBatch(
   const maxOps = options.maxOps ?? MAX_BATCH;
   if (ops.length > maxOps) throw new WriteError(maxOps, `a batch holds at most ${maxOps} operations`);
   const client = await pool.connect();
+  let current = 0;
   try {
     await client.query("BEGIN");
     // Holding meta_version FOR SHARE blocks metadata changes until commit, so storage cannot move under this batch.
@@ -87,6 +88,7 @@ export async function applyBatch(
     const events: NewEvent[] = [];
     const records: StoredRecord[] = [];
     for (const [index, op] of ops.entries()) {
+      current = index;
       const type = schema.types.get(op.type);
       if (!type) throw new WriteError(index, `unknown entity type "${op.type}"`);
       if (!access) {
@@ -134,6 +136,9 @@ export async function applyBatch(
     return { seq, records };
   } catch (e) {
     await client.query("ROLLBACK").catch(() => {});
+    // A concurrent writer took the same unique value between our check and the insert (ADR-0019).
+    const pgErr = e as { code?: string; constraint?: string };
+    if (pgErr.code === "23505" && pgErr.constraint?.startsWith("uq_")) throw new WriteError(current, "this value is already used by another record");
     throw e;
   } finally {
     client.release();
@@ -185,6 +190,8 @@ async function applyOne(
   if (op.op === "create") {
     const values = await prepareFields(c, schema, type, op.fields, index, refs, "create", { id: actorId, admin }, {});
     const projectId = await projectOf(c, type, op.fields, index, refs, true);
+    if (projectId !== null && !schema.enabledIn(projectId, type.key)) throw new WriteError(index, `"${type.key}" is not enabled in project ${projectId}`);
+    await checkUnique(c, schema, type, values, projectId, null, index);
     const { names, params } = toColumns(type, values);
     const allNames = ["project_id", "created_by", "updated_by", "data", ...names];
     const json = Object.fromEntries(Object.entries(jsonPart(type, values)).filter(([, v]) => v !== null));
@@ -232,9 +239,12 @@ async function applyOne(
   let projectId = before.projectId;
   if ("project" in op.fields) {
     projectId = await projectOf(c, type, op.fields, index, refs, false);
+    if (projectId !== null && projectId !== before.projectId && !schema.enabledIn(projectId, type.key)) throw new WriteError(index, `"${type.key}" is not enabled in project ${projectId}`);
     if (projectId !== before.projectId) changes.project = [{ type: PROJECT_TYPE, id: before.projectId }, { type: PROJECT_TYPE, id: projectId }];
   }
   if (Object.keys(changes).length === 0) return { record: before, event: null };
+  // Unique values are checked for changed fields, and for all of them when the record moves to another project.
+  await checkUnique(c, schema, type, projectId !== before.projectId ? { ...before.fields, ...changed } : changed, projectId, op.id, index);
 
   const { names, params } = toColumns(type, changed);
   const json = jsonPart(type, changed);
@@ -262,13 +272,16 @@ function computeFields(type: EntityTypeMeta, current: Record<string, unknown>, f
     if ("add" in change) {
       if (typeof change.add !== "number" || !Number.isFinite(change.add)) throw new WriteError(index, "add takes a number", key);
       if (value === null) continue;
-      if (f.def.type === "number" || f.def.type === "percent" || f.def.type === "duration") out[key] = (value as number) + change.add;
+      if (NUMBER_TYPES.has(f.def.type)) {
+        if (f.def.type === "timecode" && !Number.isInteger(change.add)) throw new WriteError(index, "timecodes move by whole frames", key);
+        out[key] = (value as number) + change.add;
+      }
       else if (f.def.type === "date") {
         if (!Number.isInteger(change.add)) throw new WriteError(index, "dates move by whole days", key);
         out[key] = new Date(Date.parse(`${value as string}T00:00:00Z`) + change.add * DAY_MS).toISOString().slice(0, 10);
-      } else throw new WriteError(index, `add works on number, percent, duration, and date fields, not ${f.def.type}`, key);
+      } else throw new WriteError(index, `add works on number, percent, duration, currency, timecode, and date fields, not ${f.def.type}`, key);
     } else if ("append" in change || "remove" in change) {
-      if (f.def.type !== "multi_entity" && f.def.type !== "tags") throw new WriteError(index, `append and remove work on multi_entity and tags fields, not ${f.def.type}`, key);
+      if (!LIST_TYPES.has(f.def.type)) throw new WriteError(index, `append and remove work on list fields (multi_entity, tags, multi_enum), not ${f.def.type}`, key);
       const items = "append" in change ? change.append : change.remove;
       if (!Array.isArray(items)) throw new WriteError(index, "append and remove take a list", key);
       const list = Array.isArray(value) ? [...value] : [];
@@ -277,6 +290,26 @@ function computeFields(type: EntityTypeMeta, current: Record<string, unknown>, f
     } else throw new WriteError(index, "a computed change is { add }, { append }, or { remove }", key);
   }
   return out;
+}
+
+/**
+ * Refuses a value a unique field already holds on another live record (in the same project for project-scoped
+ * types). A partial unique index backs this up against concurrent writers (ADR-0019).
+ */
+async function checkUnique(c: pg.ClientBase, schema: LoadedSchema, type: EntityTypeMeta, values: Record<string, unknown>, projectId: number | null, id: number | null, index: number): Promise<void> {
+  for (const [key, value] of Object.entries(values)) {
+    const f = type.fields.get(key);
+    if (!f?.unique || value === null || value === undefined) continue;
+    const { expr, cast } = fieldValueExpr(schema.storage, "t", type.key, f.def);
+    const params: unknown[] = [value];
+    let sql = `SELECT 1 FROM "${type.table}" t WHERE t.deleted_at IS NULL AND ${expr} = $1::${cast}`;
+    if (id !== null) sql += ` AND t.id <> ${Number(id)}`;
+    if (type.projectScoped) {
+      params.push(projectId);
+      sql += ` AND t.project_id = $2`;
+    }
+    if ((await c.query(`${sql} LIMIT 1`, params)).rowCount) throw new WriteError(index, `"${String(value)}" is already used by another ${type.label}`, key);
+  }
 }
 
 /** Validates and normalizes field values; resolves batch refs; checks required fields and link targets. */
@@ -302,7 +335,7 @@ async function prepareFields(
     const r = normalizeFieldValue(f.def, resolved);
     if (!r.ok) throw new WriteError(index, r.message, key);
     if (f.required && isEmptyFieldValue(r.value)) throw new WriteError(index, "a value is required", key);
-    out[key] = f.def.type === "file" && r.value !== null ? await fileValue(c, (r.value as { id: number }).id, actor, current[key], index, key) : r.value;
+    out[key] = FILE_TYPES.has(f.def.type) && r.value !== null ? await fileValue(c, (r.value as { id: number }).id, actor, current[key], index, key, f.def.type === "image") : r.value;
     const list = Array.isArray(r.value) ? r.value : [r.value];
     for (const item of list) if (isEntityRef(item)) links.set(item.type, (links.get(item.type) ?? new Set()).add(item.id));
   }
@@ -330,12 +363,13 @@ async function prepareFields(
  * The stored form of a file field: { id, name, size, mime }. A file can be attached by the person who uploaded it
  * or an administrator; a value that is already on the record can be kept by anyone allowed to edit it (ADR-0013).
  */
-async function fileValue(c: pg.ClientBase, id: number, actor: { id: number | null; admin: boolean }, current: unknown, index: number, key: string) {
+async function fileValue(c: pg.ClientBase, id: number, actor: { id: number | null; admin: boolean }, current: unknown, index: number, key: string, imageOnly = false) {
   const r = await c.query("SELECT id, name, size, mime, uploaded_by FROM files WHERE id = $1", [id]);
   const f = r.rows[0];
   if (!f) throw new WriteError(index, `file ${id} does not exist`, key);
   const unchanged = typeof current === "object" && current !== null && (current as { id?: unknown }).id === id;
   if (!actor.admin && !unchanged && f.uploaded_by !== actor.id) throw new PermissionError(`operation ${index}: file ${id} was uploaded by someone else`);
+  if (imageOnly && !unchanged && !String(f.mime).startsWith("image/")) throw new WriteError(index, `file ${id} is not an image`, key);
   return { id: Number(f.id), name: f.name, size: Number(f.size), mime: f.mime };
 }
 
@@ -387,7 +421,7 @@ function toColumns(type: EntityTypeMeta, values: Record<string, unknown>): { nam
       }
     } else {
       names.push(f.storage.column);
-      params.push(f.def.type === "multi_entity" || f.def.type === "tags" ? (value === null ? null : JSON.stringify(value)) : value);
+      params.push(LIST_TYPES.has(f.def.type) ? (value === null ? null : JSON.stringify(value)) : value);
     }
   }
   return { names, params };

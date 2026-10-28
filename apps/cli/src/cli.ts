@@ -43,6 +43,11 @@ Schema       schema show | schema export [--out FILE] | schema import FILE [--dr
              schema add-type KEY --label L [--plural P] [--global]
              schema add-field TYPE KEY --label L --type T [--required] [--filterable] [--settings JSON]
              schema filterable TYPE FIELD on|off [--wait]
+             schema update-type TYPE [--label L] [--plural P] [--description D] [--core|--project-default|--searchable true|false] [--display FIELD|none]
+             schema update-field TYPE FIELD [--label L] [--description D] [--required|--unique true|false] [--settings JSON]
+             schema retire-type|restore-type TYPE | retire-field|restore-field TYPE FIELD | retired
+             schema order-fields TYPE f1,f2,... | update-status-list KEY [--label L] [--statuses JSON]
+             schema project-types PROJECT_ID [--set type=true|false|default...] | schema show [--project ID]
 Records      query TYPE [--filter JSON] [--sort f,-g] [--limit N] [--all] [--deleted]
              get TYPE ID | history TYPE ID [--limit N] | count TYPE [--filter JSON] | group TYPE FIELD [--filter JSON]
              create TYPE --set k=v... | update TYPE ID --version N --set k=v... | delete TYPE ID --version N
@@ -219,8 +224,84 @@ async function schema(rest: string[], io: Io): Promise<unknown> {
   const [sub, ...more] = rest;
   const api = await client(io);
   switch (sub) {
-    case "show":
-      return api.call("GET", "/api/schema");
+    case "show": {
+      const { values } = parse(more, { project: { type: "string" } });
+      return api.call("GET", `/api/schema${values.project ? `?project=${int(values.project, "--project")}` : ""}`);
+    }
+    case "update-type": {
+      const { values, positionals } = parse(more, {
+        label: { type: "string" },
+        plural: { type: "string" },
+        description: { type: "string" },
+        core: { type: "string" },
+        "project-default": { type: "string" },
+        searchable: { type: "string" },
+        display: { type: "string" },
+      });
+      const [type] = need(positionals, 1, "schema update-type TYPE [--label L] [--plural P] [--description D] [--core|--project-default|--searchable true|false] [--display FIELD|none]");
+      const body: Record<string, unknown> = {};
+      if (values.label !== undefined) body.label = values.label;
+      if (values.plural !== undefined) body.labelPlural = values.plural;
+      if (values.description !== undefined) body.description = values.description;
+      if (values.core !== undefined) body.core = bool(values.core, "--core");
+      if (values["project-default"] !== undefined) body.projectDefault = bool(values["project-default"], "--project-default");
+      if (values.searchable !== undefined) body.searchable = bool(values.searchable, "--searchable");
+      if (values.display !== undefined) body.displayField = values.display === "none" ? null : values.display;
+      return api.call("PATCH", `/api/schema/entity-types/${type}`, body);
+    }
+    case "retire-type":
+    case "restore-type": {
+      const [type] = need(more, 1, `schema ${sub} TYPE`);
+      return api.call("POST", `/api/schema/entity-types/${type}/${sub === "retire-type" ? "retire" : "restore"}`);
+    }
+    case "update-field": {
+      const { values, positionals } = parse(more, {
+        label: { type: "string" },
+        description: { type: "string" },
+        required: { type: "string" },
+        unique: { type: "string" },
+        settings: { type: "string" },
+      });
+      const [type, field] = need(positionals, 2, "schema update-field TYPE FIELD [--label L] [--description D] [--required|--unique true|false] [--settings JSON]");
+      const body: Record<string, unknown> = {};
+      if (values.label !== undefined) body.label = values.label;
+      if (values.description !== undefined) body.description = values.description;
+      if (values.required !== undefined) body.required = bool(values.required, "--required");
+      if (values.unique !== undefined) body.unique = bool(values.unique, "--unique");
+      if (values.settings !== undefined) body.settings = await json(values.settings, io);
+      return api.call("PATCH", `/api/schema/entity-types/${type}/fields/${field}`, body);
+    }
+    case "retire-field":
+    case "restore-field": {
+      const [type, field] = need(more, 2, `schema ${sub} TYPE FIELD`);
+      return api.call("POST", `/api/schema/entity-types/${type}/fields/${field}/${sub === "retire-field" ? "retire" : "restore"}`);
+    }
+    case "order-fields": {
+      const [type, list] = need(more, 2, "schema order-fields TYPE field1,field2,...");
+      return api.call("PUT", `/api/schema/entity-types/${type}/field-order`, { fields: list.split(",").map((x) => x.trim()) });
+    }
+    case "update-status-list": {
+      const { values, positionals } = parse(more, { label: { type: "string" }, statuses: { type: "string" } });
+      const [key] = need(positionals, 1, "schema update-status-list KEY [--label L] [--statuses JSON]");
+      const body: Record<string, unknown> = {};
+      if (values.label !== undefined) body.label = values.label;
+      if (values.statuses !== undefined) body.statuses = await json(values.statuses, io);
+      return api.call("PATCH", `/api/schema/status-lists/${key}`, body);
+    }
+    case "retired":
+      return api.call("GET", "/api/schema/retired");
+    case "project-types": {
+      const { values, positionals } = parse(more, { set: { type: "string", multiple: true } });
+      const [project] = need(positionals, 1, "schema project-types PROJECT_ID --set type=true|false|default...");
+      const types: Record<string, boolean | null> = {};
+      for (const pair of values.set ?? []) {
+        const [k, v] = pair.split("=");
+        if (!k || !v) throw new CliError(EXIT.usage, `--set expects type=true|false|default, got "${pair}"`);
+        types[k] = v === "default" ? null : bool(v, `--set ${k}`);
+      }
+      if (!Object.keys(types).length) return api.call("GET", `/api/schema?project=${int(project, "PROJECT_ID")}`);
+      return api.call("PUT", `/api/projects/${int(project, "PROJECT_ID")}/entity-types`, { types });
+    }
     case "export": {
       const { values } = parse(more, { out: { type: "string" } });
       const doc = await api.call("GET", "/api/schema/export");
@@ -290,7 +371,10 @@ async function schema(rest: string[], io: Io): Promise<unknown> {
       return job;
     }
     default:
-      throw new CliError(EXIT.usage, "schema show | export | import | add-status-list | add-type | add-field | filterable");
+      throw new CliError(
+        EXIT.usage,
+        "schema show | export | import | add-status-list | add-type | add-field | filterable | update-type | retire-type | restore-type | update-field | retire-field | restore-field | order-fields | update-status-list | retired | project-types",
+      );
   }
 }
 

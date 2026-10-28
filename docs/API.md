@@ -50,6 +50,25 @@ Batch operations (one transaction, up to 1000):
 
 Filters: see ADR-0006. Sorting: `[{ "field": "due", "dir": "desc" }]`; ascending puts empty values last, descending first. Records: `{ type, id, version, projectId, createdAt, updatedAt, deleted, fields }`.
 
+## Schema management (ADR-0019)
+
+`GET /api/schema?project=ID` returns types with `description`, `core`, `projectDefault`, `searchable`, `displayField` (and `enabled` for project-scoped types when a project is given), fields with `label`, `description`, `required`, `unique`, `targets`, `values`, `settings` (choice labels, colors, hidden flags, decimals, currency, fps), and `statusLists` with labels, colors, and hidden flags.
+
+Administrators only:
+
+| Method and path | Body | Effect |
+|---|---|---|
+| `PATCH /api/schema/entity-types/:type` | `{ label?, labelPlural?, description?, core?, projectDefault?, searchable?, displayField? }` | edits a type |
+| `POST /api/schema/entity-types/:type/retire` / `restore` | | hides a type (data kept) / brings it back; base types cannot be retired |
+| `PATCH /api/schema/entity-types/:type/fields/:field` | `{ label?, description?, required?, unique?, settings?: { values?, targets?, decimals?, currency?, fps? } }` | edits a field; choices are a full ordered list (add, relabel, recolor, hide; never remove); targets can only be added; `unique` is refused while duplicates exist |
+| `POST /api/schema/entity-types/:type/fields/:field/retire` / `restore` | | hides a field (data kept) / brings it back |
+| `PUT /api/schema/entity-types/:type/field-order` | `{ fields: [...] }` | puts these fields first, in this order |
+| `PATCH /api/schema/status-lists/:key` | `{ label?, statuses? }` | statuses as a full ordered list, same rules as choices |
+| `GET /api/schema/retired` | | retired types and fields |
+| `PUT /api/projects/:id/entity-types` | `{ types: { key: true \| false \| null } }` | switches project-scoped types in a project (`null`: back to the type's default); base types stay on |
+
+Field types: `text`, `longtext`, `url`, `email`, `color`, `number` (`decimals`), `percent`, `duration`, `currency` (`currency`, `decimals`), `timecode` (`fps`, value in frames), `checkbox`, `date`, `datetime`, `enum`, `multi_enum`, `status`, `entity`, `multi_entity`, `tags`, `file`, `image`.
+
 ## Bulk edits and undo (ADR-0017)
 
 | Method and path | Body | Returns |

@@ -123,7 +123,7 @@ export function compileAccess(user: User, schema: LoadedSchema, assignments: Arr
   return {
     user,
     admin: false,
-    schema: { version: schema.version, types, schema: restricted, storage: schema.storage },
+    schema: { version: schema.version, types, schema: restricted, storage: schema.storage, statusLists: schema.statusLists, enabledIn: schema.enabledIn },
     rows,
     canEditField: (entityType, field) => {
       const g = grants.get(entityType);

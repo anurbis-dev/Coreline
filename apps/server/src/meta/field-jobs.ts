@@ -32,7 +32,7 @@ interface FieldRow {
   project_scoped: boolean;
 }
 
-const NOT_FILTERABLE: ReadonlySet<FieldType> = new Set(["longtext", "file"]);
+const NOT_FILTERABLE: ReadonlySet<FieldType> = new Set(["longtext", "file", "image"]);
 export const DEFAULT_BATCH = 20_000;
 const JOB_LOCK = 8008;
 
@@ -47,13 +47,15 @@ export class FieldJobs {
   async request(entityType: string, fieldKey: string, filterable: boolean): Promise<number> {
     return inTransaction(this.pool, async (c) => {
       const f = await c.query(
-        `SELECT f.type, f.filterable, f.storage, t.table_name FROM fields f JOIN entity_types t ON t.key = f.entity_type
+        `SELECT f.type, f.filterable, f.storage, f.is_unique, t.table_name FROM fields f JOIN entity_types t ON t.key = f.entity_type
          WHERE f.entity_type = $1 AND f.key = $2 AND f.deleted_at IS NULL FOR UPDATE OF f`,
         [entityType, fieldKey],
       );
       const row = f.rows[0];
       if (!row) throw new MetaError(`unknown field "${fieldKey}" on "${entityType}"`);
       if (row.filterable === filterable) throw new MetaError(`field "${fieldKey}" is already ${filterable ? "" : "not "}filterable`);
+      // The unique index is built on the field's storage; moving the storage would leave it behind (ADR-0019).
+      if (row.is_unique) throw new MetaError(`field "${fieldKey}" is unique; turn that off, change filterable, then turn it on again`);
       if (filterable && NOT_FILTERABLE.has(row.type)) throw new MetaError(`${row.type} fields cannot be filterable`);
       const active = await c.query(`SELECT id FROM field_jobs WHERE entity_type = $1 AND field_key = $2 AND state NOT IN ('done', 'failed')`, [entityType, fieldKey]);
       if (active.rowCount) throw new MetaError(`field "${fieldKey}" already has a running job`);
@@ -208,10 +210,13 @@ function copySql(job: JobRow, f: FieldRow): string {
           : `UPDATE ${table} SET "${col}_id" = (${j}->>'id')::bigint`;
       case "multi_entity":
       case "tags":
+      case "multi_enum":
         return `UPDATE ${table} SET "${col}" = CASE WHEN jsonb_typeof(${j}) = 'array' THEN ${j} END`;
       case "number":
       case "percent":
       case "duration":
+      case "currency":
+      case "timecode":
         return `UPDATE ${table} SET "${col}" = (${t})::numeric`;
       case "checkbox":
         return `UPDATE ${table} SET "${col}" = (${t})::boolean`;
@@ -240,6 +245,7 @@ function copySql(job: JobRow, f: FieldRow): string {
       break;
     case "multi_entity":
     case "tags":
+    case "multi_enum":
       value = c;
       break;
     default:

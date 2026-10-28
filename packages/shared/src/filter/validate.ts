@@ -1,7 +1,7 @@
 // Validates a filter against the schema and resolves field paths, so evaluation and SQL compilation
 // never see an unknown field, an operator that does not fit the type, or a malformed value.
 
-import { findField, isEntityRef, type EntityRef, type FieldDef, type FieldType, type Schema } from "../schema.ts";
+import { TEXT_TYPES, findField, isEntityRef, type EntityRef, type FieldDef, type FieldType, type Schema } from "../schema.ts";
 
 const ME_UNSUPPORTED = Symbol("me unsupported");
 const isNoRecord = (v: unknown): boolean =>
@@ -159,7 +159,7 @@ function checkValue(def: FieldDef, op: Operator, value: unknown): string | undef
   }
 }
 
-const isTextual = (t: FieldType) => t === "text" || t === "longtext" || t === "url";
+const isTextual = (t: FieldType) => TEXT_TYPES.has(t);
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const DATETIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,6})?)?Z$/;
 
@@ -169,13 +169,20 @@ function checkScalar(def: FieldDef, v: unknown): string | undefined {
     case "text":
     case "longtext":
     case "url":
-    case "enum":
-    case "status":
+    case "email":
+    case "color":
     case "tags":
       return typeof v === "string" ? undefined : "expected text";
+    case "enum":
+    case "status":
+    case "multi_enum":
+      if (typeof v !== "string") return "expected a choice key";
+      return def.values && !def.values.includes(v) ? `"${v}" is not an allowed value` : undefined;
     case "number":
     case "percent":
     case "duration":
+    case "currency":
+    case "timecode":
       return typeof v === "number" && Number.isFinite(v) ? undefined : "expected a number";
     case "checkbox":
       return typeof v === "boolean" ? undefined : "expected true or false";
@@ -188,6 +195,7 @@ function checkScalar(def: FieldDef, v: unknown): string | undefined {
       if (!isEntityRef(v)) return "expected { type, id }";
       return def.targets?.includes(v.type) ? undefined : `"${def.key}" cannot link to "${v.type}"`;
     case "file":
+    case "image":
       return "file fields only support is_null and is_not_null";
   }
 }

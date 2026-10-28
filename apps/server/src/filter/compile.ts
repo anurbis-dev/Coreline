@@ -5,7 +5,7 @@
 // evaluator says true and FALSE or NULL otherwise; since no NOT remains above it, NULL behaves as FALSE.
 // A negated leaf is written `(leaf) IS NOT TRUE`, which is never NULL.
 
-import { NEGATIVE_OF, isEntityRef, type EntityRef, type FieldDef, type Operator, type ResolvedCondition, type ResolvedFilter } from "@cuetrack/shared";
+import { LIST_TYPES, NEGATIVE_OF, NUMBER_TYPES, isEntityRef, type EntityRef, type FieldDef, type Operator, type ResolvedCondition, type ResolvedFilter } from "@cuetrack/shared";
 
 export type FieldStorage =
   | { kind: "json"; key: string }
@@ -119,7 +119,7 @@ export function compileFilter(filter: ResolvedFilter, storage: StorageResolver, 
   function leafSql(alias: string, owner: string, def: FieldDef, op: Operator, value: unknown): string {
     if (def.type === "entity") return entityLeaf(alias, owner, def, op, value);
     const { expr, cast } = valueExpr(alias, owner, def);
-    const isList = def.type === "multi_entity" || def.type === "tags";
+    const isList = LIST_TYPES.has(def.type);
     if (op === "is_null") return isList ? `(${expr} IS NULL OR ${expr} IN ('null'::jsonb, '[]'::jsonb))` : `(${expr} IS NULL)`;
     if (isList) {
       const element = (v: unknown) => JSON.stringify([isEntityRef(v) ? { type: v.type, id: v.id } : v]);
@@ -172,18 +172,16 @@ export function fieldValueExpr(storage: StorageResolver, alias: string, owner: s
   const cast = castFor(def);
   if (s.kind === "column") return { expr: `${alias}.${ident(s.column)}`, cast };
   const key = jsonKey(def.key);
-  if (def.type === "multi_entity" || def.type === "tags") return { expr: `(${alias}.data->${key})`, cast };
+  if (LIST_TYPES.has(def.type)) return { expr: `(${alias}.data->${key})`, cast };
   const text = `(${alias}.data->>${key})`;
   // Dates in JSONB compare as ISO text; other non-text types are cast from text.
   return { expr: cast === "text" || def.type === "date" ? text : `(${text})::${cast}`, cast: def.type === "date" ? "text" : cast };
 }
 
 function castFor(def: FieldDef): string {
+  if (NUMBER_TYPES.has(def.type)) return "numeric";
+  if (LIST_TYPES.has(def.type)) return "jsonb";
   switch (def.type) {
-    case "number":
-    case "percent":
-    case "duration":
-      return "numeric";
     case "checkbox":
       return "boolean";
     case "date":

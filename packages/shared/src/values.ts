@@ -3,9 +3,12 @@
 
 import { isEntityRef, type EntityRef, type FieldDef } from "./schema.ts";
 
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const COLOR_RE = /^#[0-9a-f]{6}$/;
+
 export type ValueResult = { ok: true; value: unknown } | { ok: false; message: string };
 
-export const LIMITS = { text: 1_000, longtext: 100_000, url: 2_000, listItems: 1_000, tag: 100 } as const;
+export const LIMITS = { text: 1_000, longtext: 100_000, url: 2_000, email: 320, listItems: 1_000, tag: 100 } as const;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const DATETIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,6})?)?(Z|[+-]\d{2}:\d{2})$/;
 
@@ -23,10 +26,42 @@ export function normalizeFieldValue(def: FieldDef, value: unknown): ValueResult 
       if (value.length > LIMITS[def.type]) return fail(`text is longer than ${LIMITS[def.type]} characters`);
       return ok(value === "" ? null : value);
     }
+    case "email": {
+      if (typeof value !== "string") return fail("expected an email address");
+      const v = value.trim();
+      if (v === "") return ok(null);
+      return v.length <= LIMITS.email && EMAIL_RE.test(v) ? ok(v) : fail("expected an email address");
+    }
+    case "color": {
+      if (typeof value !== "string") return fail("expected a color like #1a2b3c");
+      if (value === "") return ok(null);
+      const v = value.toLowerCase();
+      return COLOR_RE.test(v) ? ok(v) : fail("expected a color like #1a2b3c");
+    }
     case "number":
+    case "currency": {
+      if (typeof value !== "number" || !Number.isFinite(value)) return fail("expected a number");
+      if (def.decimals === undefined) return ok(value);
+      // Stored rounded to the field's precision, so 0.1 + 0.2 shows and compares as 0.3.
+      const f = 10 ** def.decimals;
+      return ok(Math.round(value * f) / f);
+    }
     case "percent":
     case "duration":
       return typeof value === "number" && Number.isFinite(value) ? ok(value) : fail("expected a number");
+    case "timecode":
+      return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? ok(value) : fail("expected a frame count (a whole number of 0 or more)");
+    case "multi_enum": {
+      if (!Array.isArray(value)) return fail("expected a list of choice keys");
+      const out: string[] = [];
+      for (const item of value) {
+        if (typeof item !== "string" || !def.values?.includes(item)) return fail(`"${String(item)}" is not an allowed value`);
+        if (!out.includes(item)) out.push(item);
+      }
+      // Kept in the field's order of choices, so equal selections compare equal.
+      out.sort((a, b) => def.values!.indexOf(a) - def.values!.indexOf(b));
+      return ok(out.length === 0 ? null : out);
+    }
     case "checkbox":
       return typeof value === "boolean" ? ok(value) : fail("expected true or false");
     case "date":
@@ -66,7 +101,8 @@ export function normalizeFieldValue(def: FieldDef, value: unknown): ValueResult 
       }
       return ok(out.length === 0 ? null : out);
     }
-    case "file": {
+    case "file":
+    case "image": {
       // A reference to an uploaded file; the server checks it and stores { id, name, size, mime } (ADR-0013).
       const id = (value as { id?: unknown }).id;
       return typeof value === "object" && Number.isInteger(id) && (id as number) > 0 ? ok({ id }) : fail("expected an uploaded file { id }");
