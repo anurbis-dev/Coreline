@@ -1,6 +1,9 @@
 // One WebSocket per tab for every realtime view (docs/API.md "Realtime", ADR-0026). Reconnects with backoff and
 // re-subscribes with `since`, so after a dropped connection only the changes are sent.
 
+import { UNAUTHORIZED_EVENT } from "./api.js";
+import { onSessionChange } from "./session.js";
+
 /**
  * @typedef {{ type: string, filter?: unknown, sort?: { field: string, dir: "asc" | "desc" }[], timeZone?: string }} ViewSpec
  * @typedef {{ sub: string, op: "upsert", id: number, record: any } | { sub: string, op: "remove", id: number }} Change
@@ -8,6 +11,9 @@
  *   | { t: "reload" } | { t: "error", message: string }} ViewMessage
  * @typedef {"connecting" | "live" | "offline"} ConnectionState
  */
+
+/** The close code the server uses when the session behind a socket ended. */
+const CLOSE_SESSION_ENDED = 4401;
 
 /** Fired on `realtime` with the connection state in `detail`. */
 export const STATE_EVENT = "state";
@@ -50,12 +56,27 @@ class Realtime extends EventTarget {
     this.setState("connecting");
     const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/ws`);
     this.ws = ws;
-    ws.onmessage = (e) => this.receive(JSON.parse(String(e.data)));
-    ws.onclose = () => {
+    let greeted = false;
+    ws.onmessage = (e) => {
+      const msg = JSON.parse(String(e.data));
+      if (msg.t === "hello") greeted = true;
+      this.receive(msg);
+    };
+    ws.onclose = async (e) => {
       if (this.ws !== ws) return;
       this.ws = null;
       clearInterval(this.pinger);
       this.setState("offline");
+      // The server closes with 4401 when the session ended, and refuses the upgrade (no hello) without one.
+      if (e.code === CLOSE_SESSION_ENDED || !greeted) {
+        const res = await fetch("/api/auth/me", { credentials: "same-origin" }).catch(() => null);
+        if (res?.status === 401) {
+          this.subs.clear();
+          window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
+          return;
+        }
+      }
+      if (this.ws) return;
       // Reconnect only while something is subscribed: 1 s, 2 s, 4 s ... up to 30 s.
       if (this.subs.size === 0) return;
       const delay = Math.min(30_000, 1000 * 2 ** this.retry++);
@@ -149,3 +170,5 @@ class Realtime extends EventTarget {
 }
 
 export const realtime = new Realtime();
+
+onSessionChange(() => realtime.close());

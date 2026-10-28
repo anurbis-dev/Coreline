@@ -49,7 +49,7 @@
   "grid.live": "Live",
   "grid.connecting": "Connecting…",
   "grid.offline": "Offline, reconnecting",
-  "grid.viewError": "The server refused this view:",
+  "grid.viewError": "The server refused this view. Check the filter.",
   "grid.change": "Change {field}",
   "grid.conflict": "Someone changed this record a moment ago. The grid shows the current value; try again.",
   "grid.forbidden": "You may not change this field.",

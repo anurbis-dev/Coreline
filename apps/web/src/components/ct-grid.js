@@ -47,6 +47,8 @@ export class CtGrid extends HTMLElement {
   /** @type {Field[]} */
   columns = [];
   cards = false;
+  /** While a cell editor is open, redraws wait so the editor is not replaced. */
+  editing = false;
   frame = 0;
   /** @type {ReturnType<typeof setTimeout> | undefined} */
   searchTimer = undefined;
@@ -173,6 +175,7 @@ export class CtGrid extends HTMLElement {
   subscribe() {
     const type = /** @type {EntityType} */ (this.type);
     this.unsubscribe?.();
+    this.view?.removeEventListener(CHANGE_EVENT, this.onChange);
     const view = new LiveView(async (ids) => {
       const { records } = await api("POST", "/query", { type: type.key, filter: { field: "id", op: "in", value: ids }, limit: ids.length });
       const display = type.displayField;
@@ -320,10 +323,10 @@ export class CtGrid extends HTMLElement {
 
   draw() {
     const view = this.view;
-    if (!view || !this.type) return;
-    if (view.error) {
-      this.messageEl.textContent = `${t("grid.viewError")} ${view.error}`;
-    } else this.messageEl.textContent = "";
+    if (!view || !this.type || this.editing) return;
+    // The server's message is English and for diagnosis; the person sees a translated one.
+    if (view.error) console.warn(`view refused: ${view.error}`);
+    this.messageEl.textContent = view.error ? t("grid.viewError") : this.messageEl.dataset.saveError ?? "";
     if (this.crumb && this.projectId !== null) this.crumb.textContent = links.name({ type: "project", id: this.projectId }) ?? t("grid.project");
     this.countEl.textContent = view.ready ? t("grid.count", { count: view.ids.length }) : t("app.loading");
     const height = this.cards ? CARD_HEIGHT : ROW_HEIGHT;
@@ -433,27 +436,30 @@ export class CtGrid extends HTMLElement {
    */
   editChoice(field, record, chip) {
     const choices = choicesOf(/** @type {Schema} */ (this.schema), field).filter((c) => !c.hidden || c.key === record.fields[field.key]);
-    let done = false;
+    const finish = () => {
+      if (!this.editing) return;
+      this.editing = false;
+      this.scheduleDraw();
+    };
     const select = h(
       "select",
       {
         class: "ct-input ct-grid__editor",
         "aria-label": field.label,
         onchange: () => {
-          done = true;
+          this.editing = false;
           void this.save(record, field.key, select.value || null);
         },
-        onblur: () => {
-          if (!done) this.scheduleDraw();
-        },
+        onblur: finish,
         onkeydown: (e) => {
-          if (/** @type {KeyboardEvent} */ (e).key === "Escape") this.scheduleDraw();
+          if (/** @type {KeyboardEvent} */ (e).key === "Escape") finish();
         },
       },
       field.required ? null : h("option", { value: "" }, "—"),
       choices.map((c) => h("option", { value: c.key, selected: c.key === record.fields[field.key] }, c.label ?? c.key)),
     );
-    // The row is redrawn on the next change; until then the select stands where the chip was.
+    // Deltas keep arriving while the select is open; they are drawn once it closes.
+    this.editing = true;
     cancelAnimationFrame(this.frame);
     chip.replaceWith(select);
     select.focus();
@@ -469,9 +475,9 @@ export class CtGrid extends HTMLElement {
     try {
       const { records } = await api("POST", "/batch", { ops: [{ op: "update", type: type.key, id: record.id, version: record.version, fields: { [field]: value } }] });
       if (records?.[0]) this.view?.put(records[0]);
-      this.messageEl.textContent = "";
+      delete this.messageEl.dataset.saveError;
     } catch (e) {
-      this.messageEl.textContent = e instanceof ApiError && e.status === 409 ? t("grid.conflict") : e instanceof ApiError && e.status === 403 ? t("grid.forbidden") : t(errorMessageKey(e));
+      this.messageEl.dataset.saveError = e instanceof ApiError && e.status === 409 ? t("grid.conflict") : e instanceof ApiError && e.status === 403 ? t("grid.forbidden") : t(errorMessageKey(e));
     }
     this.scheduleDraw();
   }

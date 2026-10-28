@@ -48,9 +48,12 @@ test("cleaning drops incomplete conditions and empty groups", () => {
       { field: "due", op: "is_null", value: undefined },
       { or: [{ field: "bid", op: "between", value: [1, null] }] },
       { search: "hero" },
+      { field: "entity.code", op: "contains", value: "sq010" },
     ],
   };
-  assert.deepEqual(cleanFilter(filter, (f) => types[f]), { and: [{ field: "due", op: "is_null" }, { search: "hero" }] });
+  assert.deepEqual(cleanFilter(filter, (f) => types[f]), {
+    and: [{ field: "due", op: "is_null" }, { search: "hero" }, { field: "entity.code", op: "contains", value: "sq010" }],
+  });
   assert.equal(cleanFilter({ and: [] }, () => "text"), null);
   assert.equal(isComplete({ field: "bid", op: "between", value: [1, 2] }, "number"), true);
 });

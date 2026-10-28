@@ -7,6 +7,7 @@ import { api } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
 import { cleanFilter, defaultValue, formatInput, parseInput, valueKind } from "../lib/filter-editor.js";
 import { choicesOf } from "../lib/schema.js";
+import { onSessionChange } from "../lib/session.js";
 
 /**
  * @typedef {import("../lib/schema.js").Schema} Schema
@@ -52,6 +53,7 @@ const OFFSET_LABELS = { "-1": "filter.calendar.last", "0": "filter.calendar.this
 
 /** Records offered for link conditions, by type, loaded once per page. @type {Map<string, Promise<{ value: string, label: string }[]>>} */
 const linkOptions = new Map();
+onSessionChange(() => linkOptions.clear());
 
 /**
  * @param {Schema} schema
@@ -319,10 +321,9 @@ export function editFilter({ schema, type, filter }) {
         return checkboxes(
           (field.targets ?? []).map((key) => ({ value: key, label: schema.entityTypes.find((x) => x.key === key)?.label ?? key })),
           cond,
-          (v) => v,
         );
       case "list":
-        if (kind.input === "choice") return checkboxes(choicesOf(schema, field).map((c) => ({ value: c.key, label: c.label ?? c.key })), cond, (v) => v);
+        if (kind.input === "choice") return checkboxes(choicesOf(schema, field).map((c) => ({ value: c.key, label: c.label ?? c.key })), cond);
         if (kind.input === "link") return linkSelect(field, cond, true);
         return h("input", {
           class: "ct-input",
@@ -362,9 +363,8 @@ export function editFilter({ schema, type, filter }) {
   /**
    * @param {{ value: string, label: string }[]} options
    * @param {Cond} cond
-   * @param {(v: string) => unknown} toValue
    */
-  const checkboxes = (options, cond, toValue) => {
+  const checkboxes = (options, cond) => {
     const chosen = new Set((Array.isArray(cond.value) ? cond.value : []).map(String));
     return h(
       "div",
@@ -379,7 +379,7 @@ export function editFilter({ schema, type, filter }) {
             onchange: (e) => {
               if (/** @type {HTMLInputElement} */ (e.target).checked) chosen.add(o.value);
               else chosen.delete(o.value);
-              cond.value = options.filter((x) => chosen.has(x.value)).map((x) => toValue(x.value));
+              cond.value = options.filter((x) => chosen.has(x.value)).map((x) => x.value);
             },
           }),
           o.label,

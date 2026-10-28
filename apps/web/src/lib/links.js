@@ -1,6 +1,7 @@
 // Names of linked records (a task's shot, step, assignees), cached by (type, id) and fetched in batches (ADR-0026).
 
 import { api } from "./api.js";
+import { onSessionChange } from "./session.js";
 
 /** Fired on `links` when names arrived; grids redraw their visible rows. */
 export const NAMES_EVENT = "names";
@@ -57,14 +58,16 @@ class LinkNames extends EventTarget {
         const list = [...ids];
         for (let i = 0; i < list.length; i += 500) {
           const chunk = list.slice(i, i + 500);
+          // Records the user may not see (or a whole hidden type) are named "#id".
+          for (const id of chunk) this.names.set(`${type}:${id}`, `#${id}`);
           try {
             const { records } = await api("POST", "/query", { type, filter: { field: "id", op: "in", value: chunk }, limit: chunk.length });
             for (const r of records) {
               const value = field ? r.fields[field] : null;
-              this.names.set(`${type}:${r.id}`, value === null || value === undefined || value === "" ? `#${r.id}` : String(value));
+              if (value !== null && value !== undefined && value !== "") this.names.set(`${type}:${r.id}`, String(value));
             }
           } catch {
-            // A type the user may not see: the ids stay unnamed and show as "#id".
+            // Keep "#id": the type is hidden from this user or the server is unreachable.
           }
         }
       }),
@@ -74,3 +77,5 @@ class LinkNames extends EventTarget {
 }
 
 export const links = new LinkNames();
+
+onSessionChange(() => links.names.clear());

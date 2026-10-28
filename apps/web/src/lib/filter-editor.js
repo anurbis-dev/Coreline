@@ -172,7 +172,9 @@ export function cleanFilter(node, typeOf) {
   }
   if ("field" in node) {
     const type = typeOf(node.field);
-    if (!type || !isComplete(node, type)) return null;
+    // A field the editor does not offer (a path through links such as entity.code) is kept as it is.
+    if (!type) return node;
+    if (!isComplete(node, type)) return null;
     return node.value === undefined ? { field: node.field, op: node.op } : { field: node.field, op: node.op, value: node.value };
   }
   // Nodes the editor does not draw (not, search) are kept as they are.

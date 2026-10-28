@@ -2,6 +2,7 @@
 
 import { api } from "./api.js";
 import { SCHEMA_EVENT, realtime } from "./realtime.js";
+import { onSessionChange } from "./session.js";
 
 /**
  * @typedef {{ key: string, label?: string, color?: string, hidden?: boolean }} Choice
@@ -19,6 +20,8 @@ import { SCHEMA_EVENT, realtime } from "./realtime.js";
 const cache = new Map();
 
 realtime.addEventListener(SCHEMA_EVENT, () => cache.clear());
+// Another user may see other types and fields.
+onSessionChange(() => cache.clear());
 
 /**
  * @param {number | null} [projectId] with a project, types carry `enabled` for that project
