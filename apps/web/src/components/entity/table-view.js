@@ -168,7 +168,7 @@ export class TableView {
     if (field.key === THUMBNAIL_KEY) return page.thumbs.draw(record.id, page.view?.columns.get(record.id)?.[THUMBNAIL_KEY]);
     if (field.key === page.type?.displayField) {
       const subtitle = this.rowHeight() === ROW_TALL ? page.subtitle(record) : "";
-      return h("div", { class: "ct-table__title-box" }, h("a", { class: "ct-table__title ct-mono", href: page.titleHref(record), onclick: (e) => e.stopPropagation() }, fieldText(page.schema, field, record.fields[field.key]) || `#${record.id}`), subtitle ? h("div", { class: "ct-table__subtitle" }, subtitle) : null);
+      return h("div", { class: "ct-table__title-box" }, h("a", { class: "ct-table__title ct-mono", href: page.titleHref(record) }, fieldText(page.schema, field, record.fields[field.key]) || `#${record.id}`), subtitle ? h("div", { class: "ct-table__subtitle" }, subtitle) : null);
     }
     return fieldView(field, record, page.fieldCtx);
   }

@@ -6,7 +6,7 @@ import { h, render } from "../../lib/dom.js";
 import { openForm } from "../../lib/form.js";
 import { saveBulk } from "../../lib/save.js";
 import { choicesOf } from "../../lib/schema.js";
-import { fieldInput, isEditable, openLinkPicker } from "../../ui/fields.js";
+import { fieldInput, isEditable, openLinkPicker, readInput } from "../../ui/fields.js";
 import { openMenu } from "../../ui/popover.js";
 
 /** @typedef {import("../ct-grid.js").CtGrid} Page */
@@ -120,10 +120,31 @@ export class BatchBar {
         },
         name,
       );
+    } else if (field.type === "checkbox") {
+      const box = h("input", { type: "checkbox" });
+      element = h("label", { class: "ct-check" }, box, field.label);
+      read = () => box.checked;
+    } else if (field.type === "status" || field.type === "enum") {
+      const select = h(
+        "select",
+        { class: "ct-input" },
+        field.required ? null : h("option", { value: "" }, "—"),
+        choicesOf(page.schema, field)
+          .filter((c) => !c.hidden)
+          .map((c) => h("option", { value: c.key }, c.label ?? c.key)),
+      );
+      element = select;
+      read = () => select.value || null;
+    } else if (field.type === "multi_enum") {
+      const boxes = choicesOf(page.schema, field)
+        .filter((c) => !c.hidden)
+        .map((c) => ({ key: c.key, box: h("input", { type: "checkbox" }), label: c.label ?? c.key }));
+      element = h("div", {}, boxes.map((x) => h("label", { class: "ct-check" }, x.box, x.label)));
+      read = () => boxes.filter((x) => x.box.checked).map((x) => x.key);
     } else {
       const input = fieldInput(field, null, { commit: () => {}, cancel: () => {} });
       element = input;
-      read = () => (field.type === "checkbox" ? /** @type {HTMLInputElement} */ (input).value === "true" : readValue(field, input));
+      read = () => readInput(field, input.value);
     }
     await openForm({
       title: t("batch.setField", { field: field.label }),
@@ -134,20 +155,4 @@ export class BatchBar {
       },
     });
   }
-}
-
-/**
- * @param {import("../../lib/schema.js").Field} field
- * @param {HTMLInputElement | HTMLTextAreaElement} input
- */
-function readValue(field, input) {
-  const text = input.value.trim();
-  if (field.type === "tags") {
-    return text
-      .split(",")
-      .map((x) => x.trim())
-      .filter(Boolean);
-  }
-  if (text === "") return null;
-  return input.type === "number" ? Number(text) : text;
 }

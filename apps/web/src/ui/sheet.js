@@ -3,7 +3,14 @@
 
 import { t } from "../i18n/index.js";
 import { h } from "../lib/dom.js";
+import { onNavigate } from "../lib/router.js";
 import { icon } from "./icons.js";
+
+/** The open sheets; a sheet belongs to the page it was opened on, so moving to another page closes it. @type {Set<HTMLDialogElement>} */
+const open = new Set();
+onNavigate(() => {
+  for (const dialog of open) dialog.close();
+});
 
 /**
  * @param {{ content: HTMLElement, label: string, onClose?: () => void }} o
@@ -51,10 +58,12 @@ export function openSheet(o) {
     h("div", { class: "ct-sheet__body" }, o.content),
   );
   dialog.addEventListener("close", () => {
+    open.delete(dialog);
     dialog.remove();
     o.onClose?.();
   });
   document.body.append(dialog);
+  open.add(dialog);
   dialog.showModal();
   return { close };
 }

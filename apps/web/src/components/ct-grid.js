@@ -99,6 +99,8 @@ export class CtGrid extends HTMLElement {
   body = h("div", { class: "ct-page__body" });
   toolbarLeft = h("div", { class: "ct-toolbar__left" });
   toolbarRight = h("div", { class: "ct-toolbar__right" });
+  /** The toolbar's buttons, redrawn apart from the search box, which must keep its focus while the person types. */
+  toolbarTools = h("div", { class: "ct-toolbar__tools" });
   footer = h("div", { class: "ct-page__footer ct-mono" });
   noticeEl = h("p", { class: "ct-page__notice", role: "status" });
   searchInput = h("input", {
@@ -175,6 +177,7 @@ export class CtGrid extends HTMLElement {
     this.searchInput.value = this.state.q;
     this.searchInput.placeholder = t("grid.searchIn", { type: type.labelPlural });
     this.searchInput.setAttribute("aria-label", this.searchInput.placeholder);
+    render(this.toolbarRight, this.searchInput, this.toolbarTools);
     render(this, h("div", { class: "ct-toolbar" }, this.toolbarLeft, this.toolbarRight), this.noticeEl, this.body, this.footer, this.batch.el);
     links.addEventListener(NAMES_EVENT, this.onChange);
     realtime.addEventListener(STATE_EVENT, this.onLive);
@@ -356,6 +359,7 @@ export class CtGrid extends HTMLElement {
     this.view = view;
     this.thumbs.clear();
     this.selected = new Set();
+    this.batch.draw();
     // Signed picture URLs last five hours or more; fetching them hourly keeps an open grid's pictures working.
     clearInterval(this.thumbnailTimer);
     if (columns.length) this.thumbnailTimer = setInterval(() => view.markColumnsStale([...view.columns.keys()]), 3600_000);
@@ -582,7 +586,7 @@ export class CtGrid extends HTMLElement {
       h(
         "div",
         { class: "ct-record-row__top" },
-        h("a", { class: "ct-table__title ct-mono", href: this.titleHref(record), onclick: (e) => e.preventDefault() }, display ? fieldText(this.schema, display, record.fields[display.key]) || `#${id}` : `#${id}`),
+        h("span", { class: "ct-table__title ct-mono" }, display ? fieldText(this.schema, display, record.fields[display.key]) || `#${id}` : `#${id}`),
         status && record.fields[status.key] ? fieldView(status, record, this.fieldCtx) : null,
       ),
       // The description, or the first link when there is none: something that tells rows apart.
@@ -636,8 +640,7 @@ export class CtGrid extends HTMLElement {
     );
     const filters = activeFilterCount(this.state);
     render(
-      this.toolbarRight,
-      this.searchInput,
+      this.toolbarTools,
       iconButton({
         icon: "filter",
         label: t("grid.filter"),
@@ -726,8 +729,9 @@ export class CtGrid extends HTMLElement {
     // The server's message is English and for diagnosis; the person sees a translated one.
     if (view.error) console.warn(`view refused: ${view.error}`);
     // Records that left the view leave the selection, so a bulk edit never counts them.
+    const selectedBefore = this.selected.size;
     for (const id of this.selected) if (view.ready && !view.has(id)) this.selected.delete(id);
-    this.batch.draw();
+    if (this.selected.size !== selectedBefore) this.batch.draw();
     this.computeGroups();
     this.table?.drawHead();
     this.table?.win.draw();

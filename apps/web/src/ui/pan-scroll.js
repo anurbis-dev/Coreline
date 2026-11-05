@@ -1,5 +1,5 @@
 // Panning (ADR-0030): the middle button drags any scrollable area, the left button drags areas marked `data-pan` (grid,
-// tab bars), and Shift+wheel scrolls sideways. Touch screens scroll by themselves. A drag that moved does not count as a click.
+// tab bars). Touch screens and Shift+wheel scroll by themselves. A drag that moved does not count as a click.
 
 const NO_PAN = "input, textarea, select, button, a, [contenteditable], [data-no-pan], .ct-pop, dialog";
 const THRESHOLD = 5;
@@ -79,17 +79,5 @@ export function installPanScroll() {
       if (e.button === 1 && !(/** @type {Element} */ (e.target).closest("a"))) e.preventDefault();
     },
     { capture: true },
-  );
-  window.addEventListener(
-    "wheel",
-    (e) => {
-      if (!e.shiftKey) return;
-      const scroller = scrollableParent(/** @type {Element} */ (e.target));
-      if (scroller && scroller.scrollWidth > scroller.clientWidth) {
-        e.preventDefault();
-        scroller.scrollLeft += e.deltaY || e.deltaX;
-      }
-    },
-    { passive: false },
   );
 }

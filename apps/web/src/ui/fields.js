@@ -148,7 +148,7 @@ export function fieldView(field, record, ctx) {
  */
 function linkView(value, ctx, record) {
   const ref = /** @type {{ type: string, id: number }} */ (value);
-  return h("a", { class: "ct-link", href: recordHref(ctx.schema, ref, ctx.projectId ?? record.projectId), onclick: (e) => e.stopPropagation() }, links.name(ref) ?? "…");
+  return h("a", { class: "ct-link", href: recordHref(ctx.schema, ref, ctx.projectId ?? record.projectId) }, links.name(ref) ?? "…");
 }
 
 /**
@@ -211,7 +211,7 @@ export function editField(at, field, record, ctx) {
       const input = fieldInput(field, value, {
         commit: (next) => {
           finish();
-          if (!sameValue(next, value)) commit(next);
+          commit(next);
         },
         cancel: finish,
       });
@@ -222,13 +222,9 @@ export function editField(at, field, record, ctx) {
   }
 }
 
-/** @param {unknown} a @param {unknown} b */
-function sameValue(a, b) {
-  return JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
-}
-
 /**
- * An input for a typed value. Enter commits, Escape cancels, leaving the input commits.
+ * An input for a typed value. Enter commits, Escape cancels, leaving the input commits. Text left as it was counts as
+ * cancelled, so opening a field cannot change it (a datetime shown to the minute would lose its seconds).
  * @param {Field} field
  * @param {unknown} value
  * @param {{ commit: (value: unknown) => void, cancel: () => void }} on
@@ -239,7 +235,7 @@ export function fieldInput(field, value, on) {
   const finish = (/** @type {boolean} */ save) => {
     if (done) return;
     done = true;
-    if (save) on.commit(readInput(field, input.value));
+    if (save && input.value !== initial) on.commit(readInput(field, input.value));
     else on.cancel();
   };
   const handlers = {
@@ -263,7 +259,8 @@ export function fieldInput(field, value, on) {
     field.type === "longtext"
       ? h("textarea", { ...common, rows: 3 })
       : h("input", { ...common, type: inputType(field.type), ...(field.type === "percent" ? { min: 0, max: 100 } : {}), ...(numberStep(field) ? { step: numberStep(field) } : {}) });
-  input.value = writeInput(field, value);
+  const initial = writeInput(field, value);
+  input.value = initial;
   return input;
 }
 

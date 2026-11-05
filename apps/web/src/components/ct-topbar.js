@@ -9,7 +9,7 @@ import { NAMES_EVENT, links } from "../lib/links.js";
 import { CHANGE_EVENT, LiveView } from "../lib/live-view.js";
 import { notesOf } from "../lib/notes.js";
 import { myTasksFilter, tasksOf } from "../lib/pipeline.js";
-import { UNREAD_EVENT, realtime } from "../lib/realtime.js";
+import { SCHEMA_EVENT, UNREAD_EVENT, realtime } from "../lib/realtime.js";
 import { recordHref } from "../lib/record-paths.js";
 import { navigate } from "../lib/router.js";
 import { forgetSchema, loadSchema } from "../lib/schema.js";
@@ -85,11 +85,19 @@ export class CtTopbar extends HTMLElement {
   stopTasks = null;
   onUnread = () => this.drawCounts();
   onNames = () => void this.drawProject();
+  onSchema = () => {
+    loadSchema().then(
+      (schema) => this.drawGlobal(schema),
+      () => {},
+    );
+    void this.drawProject();
+  };
 
   connectedCallback() {
     render(this, this.global, this.project);
     realtime.addEventListener(UNREAD_EVENT, this.onUnread);
     links.addEventListener(NAMES_EVENT, this.onNames);
+    realtime.addEventListener(SCHEMA_EVENT, this.onSchema);
     realtime.keepOpen = true;
     realtime.connect();
     void this.start();
@@ -98,6 +106,7 @@ export class CtTopbar extends HTMLElement {
   disconnectedCallback() {
     realtime.removeEventListener(UNREAD_EVENT, this.onUnread);
     links.removeEventListener(NAMES_EVENT, this.onNames);
+    realtime.removeEventListener(SCHEMA_EVENT, this.onSchema);
     this.stopTasks?.();
     this.stopTasks = null;
   }

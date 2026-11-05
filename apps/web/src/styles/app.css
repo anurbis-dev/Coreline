@@ -1586,7 +1586,8 @@ ct-my-tasks {
 }
 
 .ct-toolbar__left,
-.ct-toolbar__right {
+.ct-toolbar__right,
+.ct-toolbar__tools {
   display: flex;
   align-items: center;
   gap: var(--ct-space-2);

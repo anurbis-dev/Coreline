@@ -75,6 +75,7 @@ export class CtRecordView extends HTMLElement {
   /** @type {import("../../ui/fields.js").FieldContext | null} */
   ctx = null;
   composer = h("textarea", { class: "ct-input ct-record__composer-input", rows: 2 });
+  layoutName = h("input", { class: "ct-input ct-record__editor-name", type: "text", placeholder: t("record.saveViewAs"), "aria-label": t("record.saveViewAs") });
 
   onChange = () => this.schedule();
 
@@ -296,15 +297,15 @@ export class CtRecordView extends HTMLElement {
     }
     const scroller = this.querySelector(".ct-record__scroll");
     const top = scroller?.scrollTop ?? 0;
-    // A note being typed survives redraws: the composer element is kept and gets its focus back.
-    const typing = document.activeElement === this.composer;
-    const caret = this.composer.selectionStart;
+    // Text being typed survives redraws: these inputs are kept and get their focus back.
+    const typing = [this.composer, this.layoutName].find((x) => x === document.activeElement);
+    const caret = typing?.selectionStart ?? 0;
     render(this, props.compact ? this.drawCompact(record) : this.drawFull(record));
     const after = this.querySelector(".ct-record__scroll");
     if (after) after.scrollTop = top;
     if (typing) {
-      this.composer.focus();
-      this.composer.setSelectionRange(caret, caret);
+      typing.focus();
+      typing.setSelectionRange(caret, caret);
     }
   }
 
@@ -781,7 +782,7 @@ export class CtRecordView extends HTMLElement {
       saveLayouts(props.type.key, layouts);
       this.schedule();
     };
-    const name = h("input", { class: "ct-input ct-record__editor-name", type: "text", placeholder: t("record.saveViewAs"), "aria-label": t("record.saveViewAs") });
+    const name = this.layoutName;
     const allTabs = [TAB_ACTIVITY, ...this.linkTabs().map((x) => x.tab), TAB_FIELDS];
     return h(
       "div",
@@ -872,6 +873,7 @@ export class CtRecordView extends HTMLElement {
             const id = `view-${Date.now()}`;
             layouts.views.push({ id, name: text, headerFields: [...layout.headerFields], tabs: [...layout.tabs] });
             layouts.active = id;
+            name.value = "";
             commit();
           },
         },
