@@ -1,0 +1,912 @@
+// A record, live: the whole page (header, configurable views, tabs) or, compact, the inspector beside a grid. The same
+// element serves the record page, the inspector, the list's right pane, the inbox, My Tasks, and the phone's sheet.
+
+import { t } from "../../i18n/index.js";
+import { api, errorMessageKey } from "../../lib/api.js";
+import { h, render } from "../../lib/dom.js";
+import { errorText } from "../../lib/form.js";
+import { NAMES_EVENT, links } from "../../lib/links.js";
+import { CHANGE_EVENT, LiveView } from "../../lib/live-view.js";
+import { NEW_STATUS, NOTE, notesOf } from "../../lib/notes.js";
+import { pipelineOf } from "../../lib/pipeline.js";
+import { realtime } from "../../lib/realtime.js";
+import { TAB_ACTIVITY, TAB_FIELDS, headerCandidates, linkTab, loadLayouts, moveItem, saveLayouts } from "../../lib/record-layout.js";
+import { linkFilter, linkingFields, recordHref } from "../../lib/record-paths.js";
+import { saveField } from "../../lib/save.js";
+import { currentUser } from "../../lib/session.js";
+import { THUMBNAIL_COLUMN, THUMBNAIL_KEY } from "../../lib/thumbnails.js";
+import { checkItem, chip, iconButton } from "../../ui/controls.js";
+import { editField, fieldText, fieldView, isEditable } from "../../ui/fields.js";
+import { icon } from "../../ui/icons.js";
+import { openMenu } from "../../ui/popover.js";
+import { showError } from "../../ui/toast.js";
+import { Thumbnails } from "./thumbnail.js";
+
+/**
+ * @typedef {import("../../lib/schema.js").Schema} Schema
+ * @typedef {import("../../lib/schema.js").EntityType} EntityType
+ * @typedef {import("../../lib/schema.js").Field} Field
+ * @typedef {import("../../lib/live-view.js").RecordData} RecordData
+ * @typedef {{ schema: Schema, type: EntityType, id: number, projectId: number | null, compact?: boolean }} RecordProps
+ */
+
+const LINKED_SHOWN = 100;
+
+export class CtRecordView extends HTMLElement {
+  /** @type {RecordProps | null} */
+  props = null;
+  /** @type {LiveView | null} */
+  view = null;
+  /** @type {LiveView | null} */
+  tasks = null;
+  /** @type {LiveView | null} */
+  notes = null;
+  /** @type {LiveView | null} */
+  linked = null;
+  /** @type {(() => void) | null} */
+  linkedSub = null;
+  /** @type {(() => void)[]} */
+  subs = [];
+  /** @type {import("../../lib/record-layout.js").RecordLayouts | null} */
+  layouts = null;
+  tab = TAB_ACTIVITY;
+  editMode = false;
+  /** While a field editor is open, redraws wait. */
+  editing = false;
+  frame = 0;
+  loadedVersion = -1;
+  /** @type {any[]} */
+  events = [];
+  /** @type {Record<string, number>} */
+  counts = {};
+  /** @type {string | null} */
+  failure = null;
+  thumbs = new Thumbnails({
+    type: () => this.props?.type ?? null,
+    redraw: () => this.schedule(),
+    setField: async (_id, field, value) => {
+      const record = this.record();
+      return record ? this.save(record, field, value) : false;
+    },
+    refresh: async (id) => {
+      await this.view?.refreshColumns([id]);
+    },
+  });
+  /** @type {import("../../ui/fields.js").FieldContext | null} */
+  ctx = null;
+  composer = h("textarea", { class: "ct-input ct-record__composer-input", rows: 2 });
+
+  onChange = () => this.schedule();
+
+  connectedCallback() {
+    links.addEventListener(NAMES_EVENT, this.onChange);
+    if (this.props && !this.view) this.open();
+  }
+
+  disconnectedCallback() {
+    links.removeEventListener(NAMES_EVENT, this.onChange);
+    this.closeSubs();
+    cancelAnimationFrame(this.frame);
+  }
+
+  closeSubs() {
+    for (const u of this.subs) u();
+    this.subs = [];
+    this.linkedSub?.();
+    this.linkedSub = null;
+    for (const v of [this.view, this.tasks, this.notes, this.linked]) v?.removeEventListener(CHANGE_EVENT, this.onChange);
+    this.view = null;
+    this.tasks = null;
+    this.notes = null;
+    this.linked = null;
+  }
+
+  /** Shows nothing, when there is no record to show. */
+  clear() {
+    this.closeSubs();
+    this.props = null;
+    render(this, h("p", { class: "ct-record__empty ct-muted" }, t("record.nothingSelected")));
+  }
+
+  /** @param {RecordProps} props */
+  setRecord(props) {
+    const same = this.props && this.props.id === props.id && this.props.type.key === props.type.key && this.props.compact === props.compact;
+    this.props = props;
+    if (same && this.view) return;
+    this.closeSubs();
+    if (this.isConnected) this.open();
+  }
+
+  /** Subscribes to the record and what the tabs show. */
+  open() {
+    const props = /** @type {RecordProps} */ (this.props);
+    const { schema, type, id } = props;
+    links.setTypes(schema.entityTypes);
+    this.ctx = {
+      schema,
+      projectId: props.projectId,
+      save: (record, field, value) => this.save(record, field, value),
+      editStart: () => {
+        this.editing = true;
+        cancelAnimationFrame(this.frame);
+      },
+      editEnd: () => {
+        this.editing = false;
+        this.schedule();
+      },
+    };
+    this.failure = null;
+    this.events = [];
+    this.loadedVersion = -1;
+    this.counts = {};
+    this.thumbs.clear();
+    this.layouts = loadLayouts(type, this.linkTabs().map((x) => x.tab));
+    const columns = type.thumbnailSources?.length ? [THUMBNAIL_COLUMN] : [];
+    const view = new LiveView(
+      async (ids) => (await api("POST", "/query", { type: type.key, filter: { field: "id", op: "in", value: ids }, limit: ids.length, ...(columns.length ? { columns } : {}) })).records,
+      columns.length ? async (ids) => (await api("POST", "/columns", { type: type.key, ids, columns })).values : null,
+    );
+    view.addEventListener(CHANGE_EVENT, this.onChange);
+    this.view = view;
+    this.subs.push(realtime.subscribe({ type: type.key, filter: { field: "id", op: "is", value: id }, ...(columns.length ? { columns } : {}) }, (msg) => view.apply(msg)));
+    const pipeline = pipelineOf(schema, type.key);
+    if (pipeline) {
+      const watched = this.watch(pipeline.type.key, { field: pipeline.entity.key, op: "is", value: { type: type.key, id } });
+      this.tasks = watched.view;
+      this.subs.push(watched.stop);
+    }
+    const notes = notesOf(schema);
+    if (notes?.about && (notes.about.targets ?? []).includes(type.key) && !props.compact) {
+      const watched = this.watch(notes.type.key, { field: notes.about.key, op: "is", value: { type: type.key, id } });
+      this.notes = watched.view;
+      this.subs.push(watched.stop);
+    }
+    if (!props.compact) void this.loadCounts();
+    this.openTab(this.visibleTab());
+    this.schedule();
+  }
+
+  /**
+   * A live view of records of a type, all loaded up to what is shown.
+   * @param {string} typeKey
+   * @param {unknown} filter
+   */
+  watch(typeKey, filter) {
+    const view = new LiveView(async (ids) => (await api("POST", "/query", { type: typeKey, filter: { field: "id", op: "in", value: ids }, limit: ids.length })).records);
+    view.addEventListener(CHANGE_EVENT, this.onChange);
+    const stop = realtime.subscribe({ type: typeKey, filter, sort: [{ field: "id", dir: "asc" }] }, (msg) => {
+      view.apply(msg);
+      void view.ensure(0, LINKED_SHOWN).catch(() => {});
+    });
+    return { view, stop };
+  }
+
+  /** The tabs for types that link to this one. */
+  linkTabs() {
+    const { schema, type } = /** @type {RecordProps} */ (this.props);
+    return linkingFields(schema, type.key).map((x) => ({ ...x, tab: linkTab(x.type.key, x.field.key) }));
+  }
+
+  currentLayout() {
+    const layouts = /** @type {import("../../lib/record-layout.js").RecordLayouts} */ (this.layouts);
+    return /** @type {import("../../lib/record-layout.js").RecordView} */ (layouts.views.find((v) => v.id === layouts.active) ?? layouts.views[0]);
+  }
+
+  visibleTab() {
+    const tabs = this.currentLayout().tabs;
+    return tabs.includes(this.tab) ? this.tab : (tabs[0] ?? TAB_ACTIVITY);
+  }
+
+  /** @param {string} tab */
+  openTab(tab) {
+    this.tab = tab;
+    const props = /** @type {RecordProps} */ (this.props);
+    if (props.compact) return;
+    this.linkedSub?.();
+    this.linkedSub = null;
+    this.linked?.removeEventListener(CHANGE_EVENT, this.onChange);
+    this.linked = null;
+    const link = this.linkTabs().find((x) => x.tab === tab);
+    if (link) {
+      const watched = this.watch(link.type.key, linkFilter(link.field, { type: props.type.key, id: props.id }));
+      this.linked = watched.view;
+      this.linkedSub = watched.stop;
+    }
+    this.schedule();
+  }
+
+  async loadCounts() {
+    const { type, id } = /** @type {RecordProps} */ (this.props);
+    await Promise.all(
+      this.linkTabs().map(async (x) => {
+        try {
+          const { count } = await api("POST", "/count", { type: x.type.key, filter: linkFilter(x.field, { type: type.key, id }) });
+          this.counts[x.tab] = count;
+        } catch {
+          // A type this reader may not count just shows no number.
+        }
+      }),
+    );
+    this.schedule();
+  }
+
+  async loadActivity() {
+    const props = this.props;
+    if (!props) return;
+    try {
+      const { events } = await api("GET", `/activity?type=${encodeURIComponent(props.type.key)}&id=${props.id}&limit=30`);
+      if (this.props === props) {
+        this.events = events;
+        this.schedule();
+      }
+    } catch {
+      // The feed is an extra; the rest of the page stands without it.
+    }
+  }
+
+  record() {
+    const props = this.props;
+    return props ? this.view?.records.get(props.id) : undefined;
+  }
+
+  /**
+   * @param {RecordData} record
+   * @param {Field} field
+   * @param {unknown} value
+   */
+  save(record, field, value) {
+    this.editing = false;
+    return saveField(record, field, value, (saved) => {
+      this.view?.put(saved);
+      this.schedule();
+    });
+  }
+
+  schedule() {
+    cancelAnimationFrame(this.frame);
+    this.frame = requestAnimationFrame(() => this.draw());
+  }
+
+  draw() {
+    const props = this.props;
+    const view = this.view;
+    if (!props || !view || this.editing) return;
+    if (view.ready && view.ids.length === 0) {
+      render(this, h("p", { class: "ct-record__empty ct-muted" }, t("record.notFound")));
+      return;
+    }
+    if (view.ready && !this.record()) {
+      view.ensure(0, 1).catch((e) => {
+        this.failure = errorMessageKey(e);
+        this.schedule();
+      });
+    }
+    const record = this.record();
+    if (this.failure) {
+      render(this, h("p", { class: "ct-form__error", role: "alert" }, t(this.failure)));
+      return;
+    }
+    if (!record) {
+      render(this, h("p", { class: "ct-record__empty ct-muted" }, t("app.loading")));
+      return;
+    }
+    if (record.version !== this.loadedVersion && !props.compact) {
+      this.loadedVersion = record.version;
+      void this.loadActivity();
+    }
+    const scroller = this.querySelector(".ct-record__scroll");
+    const top = scroller?.scrollTop ?? 0;
+    // A note being typed survives redraws: the composer element is kept and gets its focus back.
+    const typing = document.activeElement === this.composer;
+    const caret = this.composer.selectionStart;
+    render(this, props.compact ? this.drawCompact(record) : this.drawFull(record));
+    const after = this.querySelector(".ct-record__scroll");
+    if (after) after.scrollTop = top;
+    if (typing) {
+      this.composer.focus();
+      this.composer.setSelectionRange(caret, caret);
+    }
+  }
+
+  /**
+   * @param {RecordData} record
+   * @param {string} [className]
+   */
+  drawThumbnail(record, className) {
+    if (!this.props?.type.thumbnailSources?.length) return null;
+    return this.thumbs.draw(record.id, this.view?.columns.get(record.id)?.[THUMBNAIL_KEY], className);
+  }
+
+  /** @param {RecordData} record */
+  titleOf(record) {
+    const { schema, type } = /** @type {RecordProps} */ (this.props);
+    const field = type.displayField ? type.fields.find((f) => f.key === type.displayField) : undefined;
+    const text = field ? fieldText(schema, field, record.fields[field.key]) : "";
+    if (text) links.remember(type.key, record.id, text);
+    return text || `#${record.id}`;
+  }
+
+  /** @param {RecordData} record */
+  fullHref(record) {
+    const { schema, type, projectId } = /** @type {RecordProps} */ (this.props);
+    return recordHref(schema, { type: type.key, id: record.id }, projectId ?? record.projectId);
+  }
+
+  /**
+   * The inspector beside a grid: the picture, the status, the pipeline, every field.
+   * @param {RecordData} record
+   */
+  drawCompact(record) {
+    const { type } = /** @type {RecordProps} */ (this.props);
+    return h(
+      "div",
+      { class: "ct-record ct-record--compact ct-record__scroll" },
+      h(
+        "div",
+        { class: "ct-record__compact-head" },
+        h("div", {}, h("a", { class: "ct-record__compact-title ct-mono", href: this.fullHref(record) }, this.titleOf(record)), h("div", { class: "ct-record__type ct-mono" }, type.label)),
+        this.drawStatuses(record),
+      ),
+      this.drawThumbnail(record, "ct-record__picture"),
+      this.drawDescription(record),
+      this.drawPipeline(),
+      this.drawFields(record, true),
+    );
+  }
+
+  /** @param {RecordData} record */
+  drawFull(record) {
+    const props = /** @type {RecordProps} */ (this.props);
+    const { type, schema } = props;
+    const layout = this.currentLayout();
+    const projectId = props.projectId ?? record.projectId;
+    const tab = this.visibleTab();
+    return h(
+      "div",
+      { class: "ct-record" },
+      this.editMode ? this.drawLayoutEditor() : null,
+      h(
+        "header",
+        { class: "ct-record__head" },
+        h(
+          "div",
+          { class: "ct-record__crumbs" },
+          projectId !== null
+            ? [
+                h("a", { class: "ct-link ct-mono ct-record__crumb-project", href: `/projects/${projectId}` }, links.name({ type: "project", id: projectId }) ?? t("grid.project")),
+                h("span", { class: "ct-muted" }, "/"),
+              ]
+            : null,
+          h("a", { class: "ct-record__type ct-record__type--badge ct-mono", href: projectId !== null && type.projectScoped ? `/projects/${projectId}/${type.key}` : `/data/${type.key}` }, type.label),
+          layout.name ? h("span", { class: "ct-record__view-name ct-mono" }, `[${layout.name}]`) : null,
+          h("span", { class: "ct-record__spacer" }),
+          iconButton({ icon: "more", label: t("record.pageSettings"), haspopup: true, onclick: (e) => this.openPageMenu(/** @type {Element} */ (e.currentTarget)) }),
+        ),
+        h(
+          "div",
+          { class: "ct-record__title-row" },
+          this.drawThumbnail(record, "ct-record__head-picture"),
+          h("div", { class: "ct-record__title-box" }, h("div", { class: "ct-record__title-line" }, h("h1", { class: "ct-record__title ct-mono", tabindex: "-1" }, this.titleOf(record)), this.drawStatuses(record)), this.drawDescription(record)),
+          layout.headerFields.length ? this.drawHeaderFields(record, layout.headerFields) : null,
+        ),
+        h(
+          "div",
+          { class: "ct-record__tabs-row" },
+          h(
+            "div",
+            { class: "ct-record__tabs", role: "tablist", "data-pan": "" },
+            layout.tabs.map((key) => h("button", { type: "button", role: "tab", class: `ct-record__tab${key === tab ? " ct-record__tab--active" : ""}`, "aria-selected": String(key === tab), onclick: () => this.openTab(key) }, this.tabLabel(key), this.tabBadge(key))),
+          ),
+          this.drawPipeline(),
+        ),
+      ),
+      h("div", { class: "ct-record__scroll ct-record__body", role: "tabpanel" }, this.drawTab(record, tab, schema)),
+    );
+  }
+
+  /** @param {string} key */
+  tabLabel(key) {
+    if (key === TAB_ACTIVITY) return t("record.activity");
+    if (key === TAB_FIELDS) return t("record.fields");
+    const link = this.linkTabs().find((x) => x.tab === key);
+    if (!link) return key;
+    // A type linking through two fields needs the field's name to tell the tabs apart.
+    const twice = this.linkTabs().filter((x) => x.type.key === link.type.key).length > 1;
+    return twice ? `${link.type.labelPlural} (${link.field.label})` : link.type.labelPlural;
+  }
+
+  /** @param {string} key */
+  tabBadge(key) {
+    const count = key === TAB_ACTIVITY ? (this.notes?.ids.length ?? 0) + this.events.length : this.counts[key];
+    return count === undefined ? null : h("span", { class: "ct-record__tab-count ct-mono" }, count);
+  }
+
+  /**
+   * @param {RecordData} record
+   * @param {string} tab
+   * @param {Schema} schema
+   * @returns {Node | Node[]}
+   */
+  drawTab(record, tab, schema) {
+    if (tab === TAB_ACTIVITY) return this.drawActivity(record, schema);
+    if (tab === TAB_FIELDS) return this.drawFields(record, false);
+    return this.drawLinked(tab);
+  }
+
+  /** @param {RecordData} record */
+  drawStatuses(record) {
+    const { type } = /** @type {RecordProps} */ (this.props);
+    return h(
+      "span",
+      { class: "ct-record__statuses" },
+      type.fields.filter((f) => f.type === "status").map((f) => fieldView(f, record, /** @type {import("../../ui/fields.js").FieldContext} */ (this.ctx))),
+    );
+  }
+
+  /** @param {RecordData} record */
+  drawDescription(record) {
+    const { type } = /** @type {RecordProps} */ (this.props);
+    const field = type.fields.find((f) => f.type === "longtext" && !f.builtin);
+    const value = field ? record.fields[field.key] : null;
+    return typeof value === "string" && value ? h("p", { class: "ct-record__description" }, value) : null;
+  }
+
+  /**
+   * @param {RecordData} record
+   * @param {string[]} keys
+   */
+  drawHeaderFields(record, keys) {
+    const { type } = /** @type {RecordProps} */ (this.props);
+    const ctx = /** @type {import("../../ui/fields.js").FieldContext} */ (this.ctx);
+    return h(
+      "dl",
+      { class: "ct-record__strip", "data-pan": "" },
+      keys.map((key) => {
+        const field = type.fields.find((f) => f.key === key);
+        if (!field) return null;
+        return h("div", { class: "ct-record__strip-item" }, h("dt", { class: "ct-mono" }, field.label), this.valueCell(field, record, ctx, "dd"));
+      }),
+    );
+  }
+
+  /**
+   * A field's value that starts editing when clicked.
+   * @param {Field} field
+   * @param {RecordData} record
+   * @param {import("../../ui/fields.js").FieldContext} ctx
+   * @param {"dd" | "div"} tag
+   */
+  valueCell(field, record, ctx, tag) {
+    const editable = isEditable(field);
+    const shown = fieldView(field, record, ctx);
+    const cell = h(tag, { class: `ct-record__value${editable ? " ct-record__value--editable" : ""}`, title: editable ? t("grid.change", { field: field.label }) : null }, shown || (editable ? h("span", { class: "ct-muted" }, "—") : ""));
+    if (editable) {
+      cell.addEventListener("click", (e) => {
+        if (/** @type {Element} */ (e.target).closest("a, button, input, textarea")) return;
+        editField(cell, field, record, ctx);
+      });
+    }
+    return cell;
+  }
+
+  /**
+   * Every field, as label and value.
+   * @param {RecordData} record
+   * @param {boolean} compact
+   */
+  drawFields(record, compact) {
+    const { type } = /** @type {RecordProps} */ (this.props);
+    const ctx = /** @type {import("../../ui/fields.js").FieldContext} */ (this.ctx);
+    const fields = type.fields.filter((f) => f.key !== type.displayField && !(compact && (f.builtin || f.type === "status" || f.type === "longtext")) && !(f.key === "project" && this.props?.projectId !== null));
+    return h(
+      "dl",
+      { class: "ct-record__fields" },
+      fields.map((f) => h("div", { class: "ct-record__field" }, h("dt", { class: "ct-record__label" }, f.label), this.valueCell(f, record, ctx, "dd"))),
+    );
+  }
+
+  /** The tasks of this record per step, each with its status; a click changes the status. */
+  drawPipeline() {
+    const props = /** @type {RecordProps} */ (this.props);
+    const pipeline = pipelineOf(props.schema, props.type.key);
+    const tasks = this.tasks;
+    if (!pipeline || !tasks || !tasks.ids.length) return null;
+    const ctx = /** @type {import("../../ui/fields.js").FieldContext} */ (this.ctx);
+    const rows = tasks.ids.map((id) => tasks.records.get(id)).filter((r) => r !== undefined);
+    const name = (/** @type {RecordData} */ r) => {
+      const ref = r.fields[pipeline.step.key];
+      return ref ? (links.name(ref) ?? "…") : "—";
+    };
+    return h(
+      "div",
+      { class: "ct-record__pipeline", "data-pan": "", role: "group", "aria-label": t("record.pipeline") },
+      rows
+        .sort((a, b) => name(a).localeCompare(name(b), undefined, { numeric: true }))
+        .map((r) => {
+          const choice = pipeline.statuses.find((c) => c.key === r.fields[pipeline.status.key]);
+          /** @type {HTMLElement} */
+          const el = chip({
+            label: `${name(r)}: ${choice?.key?.toUpperCase() ?? "—"}`,
+            color: choice?.color,
+            small: true,
+            title: choice?.label,
+            onclick: (e) => {
+              e.stopPropagation();
+              editField(el, pipeline.status, r, {
+                ...ctx,
+                save: (record, field, value) =>
+                  saveField(record, field, value, (saved) => {
+                    tasks.put(saved);
+                    this.schedule();
+                  }),
+              });
+            },
+          });
+          return el;
+        }),
+    );
+  }
+
+  /**
+   * Notes about the record and its history, newest first.
+   * @param {RecordData} record
+   * @param {Schema} schema
+   */
+  drawActivity(record, schema) {
+    const props = /** @type {RecordProps} */ (this.props);
+    /** @type {{ at: string, node: Node }[]} */
+    const items = [];
+    const notesInfo = notesOf(schema);
+    for (const id of this.notes?.ids ?? []) {
+      const note = this.notes?.records.get(id);
+      if (!note || !notesInfo) continue;
+      const author = note.fields[NOTE.author];
+      const authorName = author ? (links.name(author) ?? "…") : t("record.unknownAuthor");
+      const project = props.projectId ?? note.projectId;
+      const subject = String(note.fields[NOTE.subject] ?? "");
+      items.push({
+        at: String(note.fields.created_at ?? ""),
+        node: this.activityItem(authorName, String(note.fields.created_at ?? ""), [
+          project !== null ? h("a", { class: "ct-record__note-subject", href: `/projects/${project}/notes/${note.id}` }, subject) : h("span", { class: "ct-record__note-subject" }, subject),
+          h("p", { class: "ct-record__note-body" }, String(note.fields[NOTE.body] ?? "")),
+        ]),
+      });
+    }
+    for (const event of this.events) {
+      items.push({ at: String(event.at), node: this.activityItem(event.actor?.name ?? t("record.unknownAuthor"), String(event.at), this.describeEvent(event, schema)) });
+    }
+    items.sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
+    const canPost = notesInfo?.about && (notesInfo.about.targets ?? []).includes(props.type.key) && this.projectOf(record) !== null;
+    this.composer.placeholder = t("record.postNote", { name: this.titleOf(record) });
+    this.composer.setAttribute("aria-label", this.composer.placeholder);
+    return h(
+      "section",
+      { class: "ct-record__panel" },
+      h("h2", { class: "ct-record__panel-title" }, icon("activity"), t("record.activityTitle")),
+      canPost
+        ? h(
+            "form",
+            {
+              class: "ct-record__composer",
+              onsubmit: (e) => {
+                e.preventDefault();
+                void this.postNote(record);
+              },
+              onkeydown: (e) => {
+                const k = /** @type {KeyboardEvent} */ (e);
+                if (k.key === "Enter" && (k.ctrlKey || k.metaKey)) {
+                  e.preventDefault();
+                  void this.postNote(record);
+                }
+              },
+            },
+            this.composer,
+            h("button", { type: "submit", class: "ct-button ct-button--primary" }, t("record.post")),
+          )
+        : null,
+      items.length ? h("ul", { class: "ct-record__feed" }, items.map((x) => x.node)) : h("p", { class: "ct-muted" }, t("record.noActivity")),
+    );
+  }
+
+  /** @param {RecordData} record */
+  projectOf(record) {
+    return record.type === "project" ? record.id : (record.projectId ?? this.props?.projectId ?? null);
+  }
+
+  /**
+   * @param {string} who
+   * @param {string} at
+   * @param {Node | Node[]} body
+   */
+  activityItem(who, at, body) {
+    const initials = who
+      .split(/\s+/)
+      .slice(0, 2)
+      .map((w) => w[0] ?? "")
+      .join("")
+      .toUpperCase();
+    return h(
+      "li",
+      { class: "ct-record__item" },
+      h("span", { class: "ct-avatar ct-mono", "aria-hidden": "true" }, initials),
+      h("div", { class: "ct-record__item-body" }, h("div", { class: "ct-record__item-head" }, h("span", { class: "ct-record__who" }, who), h("time", { class: "ct-muted ct-mono", datetime: at }, formatWhen(at))), body),
+    );
+  }
+
+  /**
+   * @param {any} event
+   * @param {Schema} schema
+   * @returns {Node[]}
+   */
+  describeEvent(event, schema) {
+    const type = /** @type {RecordProps} */ (this.props).type;
+    if (event.op === "create") return [h("p", { class: "ct-record__item-text" }, t("record.created", { type: type.label }))];
+    if (event.op === "delete") return [h("p", { class: "ct-record__item-text" }, t("record.deleted", { type: type.label }))];
+    if (event.op === "restore") return [h("p", { class: "ct-record__item-text" }, t("record.restored", { type: type.label }))];
+    return Object.entries(event.changes ?? {}).map(([key, pair]) => {
+      const field = type.fields.find((f) => f.key === key);
+      const [from, to] = /** @type {[unknown, unknown]} */ (pair);
+      const text = (/** @type {unknown} */ v) => (field ? fieldText(schema, field, v) : String(v ?? "")) || "—";
+      return h("p", { class: "ct-record__item-text" }, h("span", { class: "ct-muted" }, `${field?.label ?? key}: `), text(from), " → ", h("strong", {}, text(to)));
+    });
+  }
+
+  /** @param {RecordData} record */
+  async postNote(record) {
+    const props = /** @type {RecordProps} */ (this.props);
+    const body = this.composer.value.trim();
+    const project = this.projectOf(record);
+    if (!body || project === null) return;
+    const user = currentUser();
+    try {
+      await api("POST", "/batch", {
+        ops: [
+          {
+            op: "create",
+            type: NOTE.type,
+            fields: {
+              project: { type: "project", id: project },
+              [NOTE.subject]: body.split("\n")[0]?.slice(0, 80),
+              [NOTE.body]: body,
+              [NOTE.about]: { type: props.type.key, id: props.id },
+              [NOTE.status]: NEW_STATUS,
+              ...(user?.person ? { [NOTE.author]: user.person } : {}),
+            },
+          },
+        ],
+      });
+      this.composer.value = "";
+    } catch (e) {
+      showError(errorText(e));
+    }
+  }
+
+  /**
+   * The records of a linking type, live.
+   * @param {string} tab
+   */
+  drawLinked(tab) {
+    const props = /** @type {RecordProps} */ (this.props);
+    const link = this.linkTabs().find((x) => x.tab === tab);
+    const view = this.linked;
+    if (!link || !view) return h("p", { class: "ct-muted" }, t("app.loading"));
+    const type = link.type;
+    const ctx = /** @type {import("../../ui/fields.js").FieldContext} */ (this.ctx);
+    const display = type.displayField ? type.fields.find((f) => f.key === type.displayField) : undefined;
+    const columns = type.fields.filter((f) => !f.builtin && f.key !== type.displayField && f.key !== link.field.key && !["longtext", "file", "image"].includes(f.type)).slice(0, 5);
+    const saveCtx = {
+      ...ctx,
+      save: (/** @type {RecordData} */ record, /** @type {Field} */ field, /** @type {unknown} */ value) =>
+        saveField(record, field, value, (saved) => {
+          view.put(saved);
+          this.schedule();
+        }),
+    };
+    const rows = view.ids.slice(0, LINKED_SHOWN);
+    const project = props.projectId;
+    const more = project !== null && type.projectScoped ? `/projects/${project}/${type.key}?f=${encodeURIComponent(JSON.stringify(linkFilter(link.field, { type: props.type.key, id: props.id })))}` : null;
+    const template = `minmax(11rem, 1.4fr) repeat(${columns.length}, minmax(7rem, 1fr))`;
+    /** @param {HTMLElement} row */
+    const sized = (row) => {
+      row.style.gridTemplateColumns = template;
+      return row;
+    };
+    return h(
+      "section",
+      { class: "ct-record__panel" },
+      h("h2", { class: "ct-record__panel-title" }, this.tabLabel(tab), h("span", { class: "ct-count ct-mono" }, view.ids.length), more ? h("a", { class: "ct-link ct-record__panel-link", href: more }, t("record.openInGrid")) : null),
+      rows.length === 0 && view.ready ? h("p", { class: "ct-muted" }, t("record.noneLinked", { type: type.labelPlural })) : null,
+      rows.length
+        ? h(
+            "div",
+            { class: "ct-record__linked", role: "table", "data-pan": "" },
+            sized(h("div", { class: "ct-record__linked-row ct-record__linked-row--head ct-mono", role: "row" }, h("span", { role: "columnheader" }, display?.label ?? "#"), columns.map((f) => h("span", { role: "columnheader" }, f.label)))),
+            rows.map((id) => {
+              const r = view.records.get(id);
+              if (!r) return sized(h("div", { class: "ct-record__linked-row", role: "row" }, h("span", { class: "ct-table__placeholder" })));
+              return sized(
+                h(
+                  "div",
+                  { class: "ct-record__linked-row", role: "row" },
+                  h("a", { class: "ct-table__title ct-mono", role: "cell", href: recordHref(props.schema, { type: type.key, id }, props.projectId ?? r.projectId) }, display ? fieldText(props.schema, display, r.fields[display.key]) || `#${id}` : `#${id}`),
+                  columns.map((f) => h("span", { role: "cell" }, fieldView(f, r, saveCtx))),
+                ),
+              );
+            }),
+          )
+        : null,
+      view.ids.length > LINKED_SHOWN ? h("p", { class: "ct-muted" }, t("record.moreLinked", { count: view.ids.length - LINKED_SHOWN })) : null,
+    );
+  }
+
+  // --- Page views ------------------------------------------------------------------------------
+
+  /** @param {Element} anchor */
+  openPageMenu(anchor) {
+    const layouts = /** @type {import("../../lib/record-layout.js").RecordLayouts} */ (this.layouts);
+    const { type } = /** @type {RecordProps} */ (this.props);
+    openMenu({
+      anchor,
+      align: "end",
+      items: [
+        { heading: t("record.switchView") },
+        ...layouts.views.map((v) => ({
+          label: v.name ?? t("record.defaultView"),
+          checked: v.id === layouts.active,
+          onSelect: () => {
+            layouts.active = v.id;
+            saveLayouts(type.key, layouts);
+            this.openTab(this.visibleTab());
+          },
+        })),
+        { separator: true },
+        {
+          label: this.editMode ? t("record.leaveEditor") : t("record.configure"),
+          icon: "layout",
+          onSelect: () => {
+            this.editMode = !this.editMode;
+            this.schedule();
+          },
+        },
+      ],
+    });
+  }
+
+  /** The bar that edits the current view: header fields, tabs, and saving as a new view. */
+  drawLayoutEditor() {
+    const props = /** @type {RecordProps} */ (this.props);
+    const layouts = /** @type {import("../../lib/record-layout.js").RecordLayouts} */ (this.layouts);
+    const layout = this.currentLayout();
+    const commit = () => {
+      saveLayouts(props.type.key, layouts);
+      this.schedule();
+    };
+    const name = h("input", { class: "ct-input ct-record__editor-name", type: "text", placeholder: t("record.saveViewAs"), "aria-label": t("record.saveViewAs") });
+    const allTabs = [TAB_ACTIVITY, ...this.linkTabs().map((x) => x.tab), TAB_FIELDS];
+    return h(
+      "div",
+      { class: "ct-record__editor" },
+      h("span", { class: "ct-record__editor-title ct-mono" }, icon("layout"), t("record.editorTitle", { name: layout.name ?? t("record.defaultView") })),
+      h(
+        "div",
+        { class: "ct-record__editor-group" },
+        h("span", { class: "ct-record__editor-label ct-mono" }, t("record.headerFields")),
+        headerCandidates(props.type).map((f) => {
+          const on = layout.headerFields.includes(f.key);
+          return h(
+            "span",
+            { class: "ct-record__editor-item" },
+            checkItem({
+              checked: on,
+              label: f.label,
+              onclick: () => {
+                layout.headerFields = on ? layout.headerFields.filter((k) => k !== f.key) : [...layout.headerFields, f.key];
+                commit();
+              },
+            }),
+            on
+              ? [
+                  h(
+                    "button",
+                    {
+                      type: "button",
+                      class: "ct-record__editor-move",
+                      title: t("record.moveLeft"),
+                      "aria-label": t("record.moveLeft"),
+                      onclick: () => {
+                        layout.headerFields = moveItem(layout.headerFields, f.key, -1);
+                        commit();
+                      },
+                    },
+                    "←",
+                  ),
+                  h(
+                    "button",
+                    {
+                      type: "button",
+                      class: "ct-record__editor-move",
+                      title: t("record.moveRight"),
+                      "aria-label": t("record.moveRight"),
+                      onclick: () => {
+                        layout.headerFields = moveItem(layout.headerFields, f.key, 1);
+                        commit();
+                      },
+                    },
+                    "→",
+                  ),
+                ]
+              : null,
+          );
+        }),
+      ),
+      h(
+        "div",
+        { class: "ct-record__editor-group" },
+        h("span", { class: "ct-record__editor-label ct-mono" }, t("record.tabs")),
+        allTabs.map((key) => {
+          const on = layout.tabs.includes(key);
+          return h(
+            "span",
+            { class: "ct-record__editor-item" },
+            checkItem({
+              checked: on,
+              label: this.tabLabel(key),
+              onclick: () => {
+                const next = on ? layout.tabs.filter((k) => k !== key) : [...layout.tabs, key];
+                if (next.length) layout.tabs = next;
+                this.openTab(this.visibleTab());
+                commit();
+              },
+            }),
+          );
+        }),
+      ),
+      h(
+        "form",
+        {
+          class: "ct-record__editor-save",
+          onsubmit: (e) => {
+            e.preventDefault();
+            const text = name.value.trim();
+            if (!text) return;
+            const id = `view-${Date.now()}`;
+            layouts.views.push({ id, name: text, headerFields: [...layout.headerFields], tabs: [...layout.tabs] });
+            layouts.active = id;
+            commit();
+          },
+        },
+        name,
+        h("button", { type: "submit", class: "ct-button" }, icon("save"), t("record.saveView")),
+      ),
+      h(
+        "button",
+        {
+          type: "button",
+          class: "ct-button ct-button--primary",
+          onclick: () => {
+            this.editMode = false;
+            this.schedule();
+          },
+        },
+        t("record.done"),
+      ),
+    );
+  }
+}
+
+/** A new, empty record element. @returns {CtRecordView} */
+export function createRecordView() {
+  return /** @type {any} */ (document.createElement("ct-record-view"));
+}
+
+/** @param {string} at */
+function formatWhen(at) {
+  const d = new Date(at);
+  if (Number.isNaN(d.getTime())) return "";
+  const minutes = Math.round((Date.now() - d.getTime()) / 60000);
+  const rtf = new Intl.RelativeTimeFormat(undefined, { numeric: "auto", style: "short" });
+  if (minutes < 60) return rtf.format(-minutes, "minute");
+  if (minutes < 24 * 60) return rtf.format(-Math.round(minutes / 60), "hour");
+  if (minutes < 7 * 24 * 60) return rtf.format(-Math.round(minutes / 1440), "day");
+  return new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(d);
+}

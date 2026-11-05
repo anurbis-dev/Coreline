@@ -431,7 +431,7 @@ function settingsFrom(fieldType, v) {
  * @param {Schema} schema
  * @param {EntityType} type
  */
-async function addField(schema, type) {
+export async function addField(schema, type) {
   let fieldType = "";
   const picked = await openForm({
     title: t("admin.addField"),
@@ -472,7 +472,7 @@ async function addField(schema, type) {
  * @param {EntityType} type
  * @param {Field} field
  */
-function editField(schema, type, field) {
+export function editField(schema, type, field) {
   /** @type {import("../lib/form.js").FormField[]} */
   const extra = [];
   if (field.type === "enum" || field.type === "multi_enum") {

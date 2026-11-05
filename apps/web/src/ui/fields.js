@@ -1,0 +1,460 @@
+// The field registry (ADR-0030): how each schema field type is shown and edited. The table, cards, inspector, record
+// page and bulk edit all go through here, so a new field type needs one entry in this file.
+
+import { t } from "../i18n/index.js";
+import { api } from "../lib/api.js";
+import { h, render } from "../lib/dom.js";
+import { formatValue } from "../lib/format.js";
+import { links } from "../lib/links.js";
+import { recordHref } from "../lib/record-paths.js";
+import { choicesOf } from "../lib/schema.js";
+import { chip } from "./controls.js";
+import { icon } from "./icons.js";
+import { openMenu, openPopover } from "./popover.js";
+
+/**
+ * @typedef {import("../lib/schema.js").Field} Field
+ * @typedef {import("../lib/schema.js").Schema} Schema
+ * @typedef {import("../lib/live-view.js").RecordData} RecordData
+ * @typedef {{ schema: Schema, projectId: number | null,
+ *   save?: ((record: RecordData, field: Field, value: unknown) => Promise<boolean>) | undefined,
+ *   editStart?: (() => void) | undefined, editEnd?: (() => void) | undefined }} FieldContext
+ */
+
+const NOT_EDITABLE_TYPES = new Set(["file", "image"]);
+/** Types drawn in the data's own monospaced style, like the prototype's technical columns. */
+const MONO_TYPES = new Set(["number", "percent", "duration", "currency", "timecode", "date", "datetime", "color"]);
+
+/** @param {Field} field */
+export function isEditable(field) {
+  return !field.builtin && !NOT_EDITABLE_TYPES.has(field.type);
+}
+
+/**
+ * The value as plain text.
+ * @param {Schema} schema
+ * @param {Field} field
+ * @param {unknown} value
+ */
+export function fieldText(schema, field, value) {
+  return formatValue(field, value, {
+    choices: field.type === "status" || field.type === "enum" || field.type === "multi_enum" ? choicesOf(schema, field) : undefined,
+    linkName: (ref) => links.name(ref),
+  });
+}
+
+/**
+ * The value as an element: choices as chips in their color, links as links.
+ * @param {Field} field
+ * @param {RecordData} record
+ * @param {FieldContext} ctx
+ * @returns {Node | string}
+ */
+export function fieldView(field, record, ctx) {
+  const value = record.fields[field.key];
+  const { schema } = ctx;
+  const editable = Boolean(ctx.save) && isEditable(field);
+  switch (field.type) {
+    case "status":
+    case "enum": {
+      const choice = choicesOf(schema, field).find((c) => c.key === value);
+      const label = value ? (choice?.label ?? String(value)) : "—";
+      if (!editable && !value) return "";
+      /** @type {HTMLElement} */
+      const el = chip({
+        label,
+        color: choice?.color,
+        title: editable ? t("grid.change", { field: field.label }) : undefined,
+        onclick: editable
+          ? (e) => {
+              e.stopPropagation();
+              editField(el, field, record, ctx);
+            }
+          : undefined,
+      });
+      return el;
+    }
+    case "checkbox": {
+      const box = icon(value ? "checked" : "unchecked", { class: value ? "ct-field__check ct-field__check--on" : "ct-field__check", size: 15 });
+      if (!editable) return box;
+      return h(
+        "button",
+        {
+          type: "button",
+          class: "ct-field__toggle",
+          role: "checkbox",
+          "aria-checked": String(Boolean(value)),
+          "aria-label": field.label,
+          onclick: (e) => {
+            e.stopPropagation();
+            void ctx.save?.(record, field, !value);
+          },
+        },
+        box,
+      );
+    }
+    case "entity":
+      return value ? linkView(value, ctx, record) : "";
+    case "multi_entity": {
+      const list = Array.isArray(value) ? value : [];
+      return h(
+        "span",
+        { class: "ct-field__links" },
+        list.slice(0, 4).map((ref, i) => [i ? ", " : null, linkView(ref, ctx, record)]).flat(),
+        list.length > 4 ? h("span", { class: "ct-muted" }, ` +${list.length - 4}`) : null,
+      );
+    }
+    case "tags":
+      return h("span", { class: "ct-field__tags" }, (Array.isArray(value) ? value : []).map((v) => h("span", { class: "ct-tag" }, String(v))));
+    case "multi_enum": {
+      const choices = choicesOf(schema, field);
+      return h(
+        "span",
+        { class: "ct-field__tags" },
+        (Array.isArray(value) ? value : []).map((v) => {
+          const c = choices.find((x) => x.key === v);
+          return chip({ label: c?.label ?? String(v), color: c?.color, small: true });
+        }),
+      );
+    }
+    case "color": {
+      if (typeof value !== "string") return "";
+      const swatch = h("span", { class: "ct-swatch", "aria-hidden": "true" });
+      swatch.style.background = value;
+      return h("span", { class: "ct-mono" }, swatch, value);
+    }
+    case "url":
+      return typeof value === "string" && /^https?:\/\//i.test(value) ? h("a", { href: value, target: "_blank", rel: "noopener noreferrer", class: "ct-link" }, value) : fieldText(schema, field, value);
+    case "email":
+      return typeof value === "string" && value ? h("a", { href: `mailto:${value}`, class: "ct-link" }, value) : "";
+    case "percent": {
+      const n = Number(value);
+      if (value === null || value === undefined || value === "") return "";
+      const bar = h("span", { class: "ct-field__bar-fill" });
+      bar.style.width = `${Math.max(0, Math.min(100, n))}%`;
+      return h("span", { class: "ct-field__percent ct-mono" }, h("span", { class: "ct-field__bar", "aria-hidden": "true" }, bar), fieldText(schema, field, value));
+    }
+    default: {
+      const text = fieldText(schema, field, value);
+      return MONO_TYPES.has(field.type) ? h("span", { class: "ct-mono" }, text) : text;
+    }
+  }
+}
+
+/**
+ * @param {unknown} value
+ * @param {FieldContext} ctx
+ * @param {RecordData} record
+ */
+function linkView(value, ctx, record) {
+  const ref = /** @type {{ type: string, id: number }} */ (value);
+  return h("a", { class: "ct-link", href: recordHref(ctx.schema, ref, ctx.projectId ?? record.projectId), onclick: (e) => e.stopPropagation() }, links.name(ref) ?? "…");
+}
+
+/**
+ * Starts editing a field in the way that suits its type: a menu for choices, a picker for links, an input in place otherwise.
+ * @param {HTMLElement} at the cell or chip to edit at
+ * @param {Field} field
+ * @param {RecordData} record
+ * @param {FieldContext} ctx
+ */
+export function editField(at, field, record, ctx) {
+  if (!ctx.save || !isEditable(field)) return;
+  const save = ctx.save;
+  const value = record.fields[field.key];
+  const commit = (/** @type {unknown} */ next) => void save(record, field, next);
+  switch (field.type) {
+    case "checkbox":
+      commit(!value);
+      return;
+    case "status":
+    case "enum": {
+      const choices = choicesOf(ctx.schema, field).filter((c) => !c.hidden || c.key === value);
+      openMenu({
+        anchor: at,
+        items: [
+          ...(field.required ? [] : [{ label: "—", active: value === null || value === undefined, onSelect: () => commit(null) }]),
+          ...choices.map((c) => ({ label: c.label ?? c.key, ...(c.color ? { swatch: c.color } : {}), active: c.key === value, onSelect: () => c.key !== value && commit(c.key) })),
+        ],
+      });
+      return;
+    }
+    case "multi_enum": {
+      const chosen = new Set(Array.isArray(value) ? value : []);
+      const before = [...chosen].join();
+      openMenu({
+        anchor: at,
+        items: choicesOf(ctx.schema, field)
+          .filter((c) => !c.hidden || chosen.has(c.key))
+          .map((c) => ({
+            label: c.label ?? c.key,
+            checked: chosen.has(c.key),
+            keepOpen: true,
+            onSelect: () => {
+              if (chosen.has(c.key)) chosen.delete(c.key);
+              else chosen.add(c.key);
+            },
+          })),
+        onClose: () => {
+          if ([...chosen].join() !== before) commit([...chosen]);
+        },
+      });
+      return;
+    }
+    case "entity":
+    case "multi_entity":
+      openLinkPicker(at, field, value, ctx, commit);
+      return;
+    default: {
+      ctx.editStart?.();
+      const finish = () => ctx.editEnd?.();
+      const input = fieldInput(field, value, {
+        commit: (next) => {
+          finish();
+          if (!sameValue(next, value)) commit(next);
+        },
+        cancel: finish,
+      });
+      render(at, input);
+      input.focus();
+      if (input instanceof HTMLInputElement && input.type !== "date" && input.type !== "datetime-local") input.select();
+    }
+  }
+}
+
+/** @param {unknown} a @param {unknown} b */
+function sameValue(a, b) {
+  return JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+}
+
+/**
+ * An input for a typed value. Enter commits, Escape cancels, leaving the input commits.
+ * @param {Field} field
+ * @param {unknown} value
+ * @param {{ commit: (value: unknown) => void, cancel: () => void }} on
+ * @returns {HTMLInputElement | HTMLTextAreaElement}
+ */
+export function fieldInput(field, value, on) {
+  let done = false;
+  const finish = (/** @type {boolean} */ save) => {
+    if (done) return;
+    done = true;
+    if (save) on.commit(readInput(field, input.value));
+    else on.cancel();
+  };
+  const handlers = {
+    onblur: () => finish(true),
+    onkeydown: (/** @type {Event} */ e) => {
+      const key = /** @type {KeyboardEvent} */ (e);
+      if (key.key === "Escape") {
+        key.stopPropagation();
+        finish(false);
+      } else if (key.key === "Enter" && (field.type !== "longtext" || key.ctrlKey || key.metaKey)) {
+        key.preventDefault();
+        finish(true);
+      }
+    },
+    onclick: (/** @type {Event} */ e) => e.stopPropagation(),
+    ondblclick: (/** @type {Event} */ e) => e.stopPropagation(),
+  };
+  const common = { class: "ct-input ct-field__input", "aria-label": field.label, ...handlers };
+  /** @type {HTMLInputElement | HTMLTextAreaElement} */
+  const input =
+    field.type === "longtext"
+      ? h("textarea", { ...common, rows: 3 })
+      : h("input", { ...common, type: inputType(field.type), ...(field.type === "percent" ? { min: 0, max: 100 } : {}), ...(numberStep(field) ? { step: numberStep(field) } : {}) });
+  input.value = writeInput(field, value);
+  return input;
+}
+
+/** @param {string} type */
+function inputType(type) {
+  switch (type) {
+    case "number":
+    case "percent":
+    case "duration":
+    case "currency":
+    case "timecode":
+      return "number";
+    case "date":
+      return "date";
+    case "datetime":
+      return "datetime-local";
+    case "email":
+      return "email";
+    case "url":
+      return "url";
+    default:
+      return "text";
+  }
+}
+
+/** @param {Field} field */
+function numberStep(field) {
+  if (field.type === "timecode" || field.type === "duration") return "1";
+  if (field.type === "number" || field.type === "currency" || field.type === "percent") return field.settings?.decimals === undefined ? "any" : String(10 ** -field.settings.decimals);
+  return null;
+}
+
+/**
+ * @param {Field} field
+ * @param {unknown} value
+ */
+function writeInput(field, value) {
+  if (value === null || value === undefined) return "";
+  if (field.type === "tags") return Array.isArray(value) ? value.join(", ") : "";
+  if (field.type === "datetime") {
+    const d = new Date(String(value));
+    if (Number.isNaN(d.getTime())) return "";
+    const pad = (/** @type {number} */ n) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+  return String(value);
+}
+
+/**
+ * @param {Field} field
+ * @param {string} text
+ * @returns {unknown} the value to store; empty is null
+ */
+export function readInput(field, text) {
+  const trimmed = text.trim();
+  if (field.type === "tags") {
+    return trimmed
+      .split(",")
+      .map((x) => x.trim())
+      .filter(Boolean);
+  }
+  if (trimmed === "") return null;
+  switch (field.type) {
+    case "number":
+    case "percent":
+    case "duration":
+    case "currency":
+    case "timecode": {
+      const n = Number(trimmed);
+      return Number.isFinite(n) ? n : null;
+    }
+    case "datetime": {
+      const d = new Date(trimmed);
+      return Number.isNaN(d.getTime()) ? null : d.toISOString();
+    }
+    default:
+      return text;
+  }
+}
+
+/**
+ * A search box over the types a link field may point to.
+ * @param {HTMLElement} anchor
+ * @param {Field} field
+ * @param {unknown} value
+ * @param {FieldContext} ctx
+ * @param {(value: unknown) => void} commit
+ */
+export function openLinkPicker(anchor, field, value, ctx, commit) {
+  const multi = field.type === "multi_entity";
+  /** @type {{ type: string, id: number }[]} */
+  const chosen = multi ? (Array.isArray(value) ? [.../** @type {any[]} */ (value)] : []) : value ? [/** @type {any} */ (value)] : [];
+  const before = JSON.stringify(chosen);
+  const isChosen = (/** @type {{ type: string, id: number }} */ ref) => chosen.some((c) => c.type === ref.type && c.id === ref.id);
+  const results = h("div", { class: "ct-picker-list" });
+  /** @type {import("./popover.js").PopoverHandle | null} */
+  let handle = null;
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let timer;
+  let asked = 0;
+  const targets = (field.targets ?? []).map((key) => ctx.schema.entityTypes.find((x) => x.key === key)).filter((x) => x !== undefined);
+
+  /** @param {string} q */
+  const search = async (q) => {
+    const ticket = ++asked;
+    /** @type {{ label: string, ref: { type: string, id: number }, name: string }[]} */
+    const found = [];
+    await Promise.all(
+      targets.map(async (type) => {
+        const parts = [];
+        if (type.projectScoped && ctx.projectId !== null) parts.push({ field: "project", op: "is", value: { type: "project", id: ctx.projectId } });
+        if (q.trim()) parts.push({ search: q.trim() });
+        const filter = parts.length > 1 ? { and: parts } : parts[0];
+        const display = type.displayField;
+        const { records } = await api("POST", "/query", { type: type.key, limit: 30, ...(filter ? { filter } : {}), ...(display ? { sort: [{ field: display, dir: "asc" }] } : {}) });
+        for (const r of records) {
+          const name = display && r.fields[display] ? String(r.fields[display]) : `#${r.id}`;
+          links.remember(type.key, r.id, name);
+          found.push({ label: type.label, ref: { type: type.key, id: r.id }, name });
+        }
+      }),
+    ).catch(() => {});
+    if (ticket !== asked) return;
+    render(
+      results,
+      found.length ? null : h("p", { class: "ct-picker-list__empty ct-muted" }, t("grid.empty")),
+      found.map((f) =>
+        h(
+          "button",
+          {
+            type: "button",
+            class: `ct-menu__item${isChosen(f.ref) ? " ct-menu__item--active" : ""}`,
+            onclick: (e) => {
+              if (!multi) {
+                chosen.splice(0, chosen.length, f.ref);
+                handle?.close();
+                return;
+              }
+              const i = chosen.findIndex((c) => c.type === f.ref.type && c.id === f.ref.id);
+              if (i >= 0) chosen.splice(i, 1);
+              else chosen.push(f.ref);
+              /** @type {HTMLElement} */ (e.currentTarget).classList.toggle("ct-menu__item--active", isChosen(f.ref));
+            },
+          },
+          multi ? icon(isChosen(f.ref) ? "checked" : "unchecked", { class: "ct-menu__check" }) : null,
+          h("span", { class: "ct-menu__label" }, f.name),
+          targets.length > 1 ? h("span", { class: "ct-menu__hint ct-mono" }, f.label) : null,
+        ),
+      ),
+    );
+  };
+  const box = h("input", {
+    class: "ct-input",
+    type: "search",
+    placeholder: t("grid.search"),
+    "aria-label": t("grid.search"),
+    oninput: () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => void search(box.value), 200);
+    },
+  });
+  handle = openPopover({
+    anchor,
+    className: "ct-pop--picker",
+    content: [
+      box,
+      results,
+      h(
+        "div",
+        { class: "ct-picker-list__actions" },
+        field.required
+          ? null
+          : h(
+              "button",
+              {
+                type: "button",
+                class: "ct-link-button",
+                onclick: () => {
+                  chosen.splice(0, chosen.length);
+                  handle?.close();
+                },
+              },
+              t("grid.clearValue"),
+            ),
+      ),
+    ],
+    onClose: () => {
+      clearTimeout(timer);
+      if (JSON.stringify(chosen) !== before) commit(multi ? chosen : (chosen[0] ?? null));
+    },
+  });
+  box.focus();
+  void search("");
+}

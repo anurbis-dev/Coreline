@@ -1,25 +1,33 @@
-// The app shell: checks the session, routes, and draws the header around the current page.
+// The app shell: checks the session, routes, and draws the top bars above the current page.
 
 import { t } from "../i18n/index.js";
 import { UNAUTHORIZED_EVENT } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
 import { interceptLinks, matchPath, navigate, onNavigate, safeNext } from "../lib/router.js";
-import { currentUser, forgetSession, loadSession, signOut } from "../lib/session.js";
-import { CtNav } from "./ct-nav.js";
+import { currentUser, forgetSession, loadSession } from "../lib/session.js";
+import { closeAllPopovers } from "../ui/popover.js";
+import { CtTopbar } from "./ct-topbar.js";
 
 /**
- * Pages by path. `public` pages are shown without a signed-in user.
- * `wide` pages (grids) use the whole window width.
- * @type {{ path: string, tag: string, public?: boolean, wide?: boolean }[]}
+ * Pages by path, first match wins. `public` pages are shown without a signed-in user.
+ * `wide` pages fill the window under the bars and scroll inside themselves.
+ * `redirect` sends the bare address on.
+ * @type {{ path: string, tag: string, public?: boolean, wide?: boolean, params?: Record<string, string> }[]}
  */
 const ROUTES = [
   { path: "/login", tag: "ct-sign-in", public: true },
-  { path: "/", tag: "ct-home" },
+  { path: "/", tag: "ct-grid", wide: true, params: { type: "project" } },
+  { path: "/projects", tag: "ct-grid", wide: true, params: { type: "project" } },
+  { path: "/inbox", tag: "ct-inbox", wide: true },
+  { path: "/my-tasks", tag: "ct-my-tasks", wide: true },
+  { path: "/settings/theme", tag: "ct-theme-studio" },
   { path: "/projects/:project", tag: "ct-project" },
   { path: "/projects/:project/notes", tag: "ct-notes" },
   { path: "/projects/:project/notes/:note", tag: "ct-note" },
   { path: "/projects/:project/:type", tag: "ct-grid", wide: true },
+  { path: "/projects/:project/:type/:id", tag: "ct-record", wide: true },
   { path: "/data/:type", tag: "ct-grid", wide: true },
+  { path: "/data/:type/:id", tag: "ct-record", wide: true },
   { path: "/admin", tag: "ct-admin" },
   { path: "/admin/:section", tag: "ct-admin" },
   { path: "/admin/types/:type", tag: "ct-admin" },
@@ -29,19 +37,20 @@ export class CtApp extends HTMLElement {
   /** @type {HTMLElement | null} */
   main = null;
 
+  /** @type {CtTopbar | null} */
+  topbar = null;
+
   started = false;
-
-  /** The navigation drawn as a sidebar (wide screens) and in the drawer (phones). @type {CtNav[]} */
-  navs = [];
-
-  /** @type {HTMLDialogElement | null} */
-  drawer = null;
 
   connectedCallback() {
     // The shell is created once per page load; a re-attached element must not add listeners again.
     if (this.started) return;
     this.started = true;
     this.addEventListener("click", interceptLinks);
+    // Dialogs and panels are placed on <body>, outside the shell; their links route too.
+    document.addEventListener("click", (e) => {
+      if (!this.contains(/** @type {Node} */ (e.target))) interceptLinks(e);
+    });
     onNavigate(() => this.route());
     window.addEventListener(UNAUTHORIZED_EVENT, () => {
       if (!currentUser()) return;
@@ -56,6 +65,7 @@ export class CtApp extends HTMLElement {
   }
 
   route() {
+    closeAllPopovers();
     const user = currentUser();
     const route = ROUTES.find((r) => matchPath(r.path, location.pathname));
     if (!user && !route?.public) {
@@ -69,14 +79,12 @@ export class CtApp extends HTMLElement {
     }
     const page = document.createElement(route?.tag ?? "ct-not-found");
     // Pages read their path parameters from `params`, set before they are connected.
-    /** @type {any} */ (page).params = route ? matchPath(route.path, location.pathname) : {};
+    /** @type {any} */ (page).params = route ? { ...matchPath(route.path, location.pathname), ...route.params } : {};
     if (user) {
-      this.drawShell(user.name);
-      this.drawer?.close();
-      for (const nav of this.navs) void nav.update();
+      this.drawShell();
+      void this.topbar?.update();
     } else {
-      this.navs = [];
-      this.drawer = null;
+      this.topbar = null;
       this.main = h("main", { class: "ct-app__main ct-app__main--bare" });
       render(this, this.main);
     }
@@ -88,59 +96,11 @@ export class CtApp extends HTMLElement {
     }
   }
 
-  /** @param {string} userName */
-  drawShell(userName) {
-    if (this.main?.classList.contains("ct-app__main--bare") === false) {
-      const name = this.querySelector(".ct-app__user");
-      if (name) name.textContent = userName;
-      return;
-    }
+  drawShell() {
+    if (this.topbar && this.main?.classList.contains("ct-app__main--bare") === false) return;
     this.main = h("main", { class: "ct-app__main", id: "main" });
-    const sideNav = /** @type {CtNav} */ (document.createElement("ct-nav"));
-    const drawerNav = /** @type {CtNav} */ (document.createElement("ct-nav"));
-    this.navs = [sideNav, drawerNav];
-    const menu = h("button", { class: "ct-button ct-button--quiet ct-app__menu", type: "button", "aria-haspopup": "dialog", "aria-expanded": "false" }, "☰ ", t("nav.menu"));
-    const drawer = h(
-      "dialog",
-      { class: "ct-app__drawer", "aria-label": t("nav.main") },
-      h("div", { class: "ct-app__drawer-head" }, h("span", { class: "ct-app__brand" }, t("app.name")), h("button", { class: "ct-button ct-button--quiet", type: "button", onclick: () => drawer.close() }, t("nav.close"))),
-      drawerNav,
-    );
-    this.drawer = drawer;
-    menu.addEventListener("click", () => {
-      drawer.showModal();
-      menu.setAttribute("aria-expanded", "true");
-    });
-    drawer.addEventListener("close", () => menu.setAttribute("aria-expanded", "false"));
-    // A tap on the dimmed area outside the drawer closes it.
-    drawer.addEventListener("click", (e) => {
-      if (e.target === drawer) drawer.close();
-    });
-    render(
-      this,
-      h(
-        "header",
-        { class: "ct-app__header" },
-        h("div", { class: "ct-app__start" }, menu, h("a", { class: "ct-app__brand", href: "/" }, t("app.name"))),
-        h(
-          "div",
-          { class: "ct-app__account" },
-          h("span", { class: "ct-app__user" }, userName),
-          h("button", { class: "ct-button ct-button--quiet", type: "button", onclick: () => void this.signOut() }, t("nav.signOut")),
-        ),
-      ),
-      h("div", { class: "ct-app__layout" }, h("aside", { class: "ct-app__sidebar" }, sideNav), this.main),
-      drawer,
-    );
-  }
-
-  async signOut() {
-    try {
-      await signOut();
-    } catch {
-      // The session may already be gone on the server; the sign-in page is shown either way.
-    }
-    navigate("/login", { replace: true });
+    this.topbar = /** @type {CtTopbar} */ (document.createElement("ct-topbar"));
+    render(this, this.topbar, this.main);
   }
 
   showLoadFailure() {

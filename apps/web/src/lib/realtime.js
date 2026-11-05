@@ -19,6 +19,8 @@ const CLOSE_SESSION_ENDED = 4401;
 export const STATE_EVENT = "state";
 /** Fired on `realtime` when the schema changed on the server. */
 export const SCHEMA_EVENT = "schema";
+/** Fired on `realtime` when the reader's unread notification count changed; the count is in `unread`. */
+export const UNREAD_EVENT = "unread";
 
 class Realtime extends EventTarget {
   /** @type {WebSocket | null} */
@@ -33,6 +35,10 @@ class Realtime extends EventTarget {
   timer = undefined;
   /** @type {ReturnType<typeof setInterval> | undefined} */
   pinger = undefined;
+  /** Unread notifications as the server last said (ADR-0023). */
+  unread = 0;
+  /** Stay connected with no view subscribed, for the unread count in the top bar. */
+  keepOpen = false;
 
   /**
    * Subscribes a view; `handler` gets its messages. Returns the function that ends the subscription.
@@ -78,7 +84,7 @@ class Realtime extends EventTarget {
       }
       if (this.ws) return;
       // Reconnect only while something is subscribed: 1 s, 2 s, 4 s ... up to 30 s.
-      if (this.subs.size === 0) return;
+      if (this.subs.size === 0 && !this.keepOpen) return;
       const delay = Math.min(30_000, 1000 * 2 ** this.retry++);
       this.timer = setTimeout(() => this.connect(), delay);
     };
@@ -90,6 +96,7 @@ class Realtime extends EventTarget {
       case "hello":
         this.retry = 0;
         this.setState("live");
+        this.setUnread(msg.unread);
         // Keeps proxies from closing an idle connection.
         clearInterval(this.pinger);
         this.pinger = setInterval(() => this.send({ t: "ping" }), 25_000);
@@ -136,12 +143,21 @@ class Realtime extends EventTarget {
       case "schema":
         this.dispatchEvent(new Event(SCHEMA_EVENT));
         return;
+      case "notifications":
+        this.setUnread(msg.unread);
+        return;
       case "error": {
         const entry = msg.sub ? this.subs.get(msg.sub) : undefined;
         if (entry) entry.handler({ t: "error", message: String(msg.message) });
         return;
       }
     }
+  }
+
+  /** @param {unknown} unread */
+  setUnread(unread) {
+    this.unread = Number(unread) || 0;
+    this.dispatchEvent(new Event(UNREAD_EVENT));
   }
 
   /** @param {string} sub */
@@ -165,6 +181,7 @@ class Realtime extends EventTarget {
   /** Closes the connection, for example after signing out. */
   close() {
     this.subs.clear();
+    this.keepOpen = false;
     clearTimeout(this.timer);
     const ws = this.ws;
     this.ws = null;

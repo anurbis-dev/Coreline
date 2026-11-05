@@ -1,8 +1,8 @@
-// A grid's search, filter and sort, kept in the address so a filtered grid can be shared as a link (ADR-0026).
+// A grid's search, filter, quick filters and sort, kept in the address so a filtered grid can be shared as a link (ADR-0026).
 
 /**
  * @typedef {{ field: string, dir: "asc" | "desc" }} SortKey
- * @typedef {{ q: string, filter: any, sort: SortKey[] }} GridState
+ * @typedef {{ q: string, filter: any, facets?: Record<string, unknown[]>, sort: SortKey[] }} GridState
  */
 
 /**
@@ -11,21 +11,37 @@
  */
 export function readGridState(search) {
   const params = new URLSearchParams(search);
-  let filter = null;
-  const f = params.get("f");
-  if (f) {
-    try {
-      filter = JSON.parse(f);
-    } catch {
-      filter = null;
-    }
-  }
   /** @type {SortKey[]} */
   const sort = (params.get("sort") ?? "")
     .split(",")
     .filter(Boolean)
     .map((s) => (s.startsWith("-") ? { field: s.slice(1), dir: "desc" } : { field: s, dir: "asc" }));
-  return { q: params.get("q") ?? "", filter, sort };
+  const facets = cleanFacets(parseJson(params.get("fc")));
+  return { q: params.get("q") ?? "", filter: parseJson(params.get("f")), ...(Object.keys(facets).length ? { facets } : {}), sort };
+}
+
+/** @param {string | null} text */
+function parseJson(text) {
+  if (!text) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Keeps only non-empty value lists.
+ * @param {unknown} raw
+ * @returns {Record<string, unknown[]>}
+ */
+function cleanFacets(raw) {
+  /** @type {Record<string, unknown[]>} */
+  const out = {};
+  if (raw && typeof raw === "object") {
+    for (const [field, values] of Object.entries(raw)) if (Array.isArray(values) && values.length) out[field] = values;
+  }
+  return out;
 }
 
 /**
@@ -36,20 +52,38 @@ export function writeGridState(state) {
   const params = new URLSearchParams();
   if (state.q.trim()) params.set("q", state.q);
   if (state.filter && countConditions(state.filter) > 0) params.set("f", JSON.stringify(state.filter));
+  const facets = cleanFacets(state.facets);
+  if (Object.keys(facets).length) params.set("fc", JSON.stringify(facets));
   if (state.sort.length) params.set("sort", state.sort.map((s) => (s.dir === "desc" ? `-${s.field}` : s.field)).join(","));
   const text = params.toString();
   return text ? `?${text}` : "";
 }
 
 /**
- * The filter sent to the server: the project, the user's filter, and the search text, all required.
+ * Quick filters as a condition of the filter language: any of the chosen values; null means "no value".
+ * @param {string} field
+ * @param {unknown[]} values
+ */
+export function facetCondition(field, values) {
+  const present = values.filter((v) => v !== null);
+  const parts = [];
+  if (present.length) parts.push({ field, op: "in", value: present });
+  if (present.length !== values.length) parts.push({ field, op: "is_null" });
+  return parts.length === 1 ? parts[0] : { or: parts };
+}
+
+/**
+ * The filter sent to the server: the project, the user's filter, the quick filters, and the search text, all required.
  * @param {GridState} state
  * @param {number | null} projectId
+ * @param {unknown} [extra] a condition the page always adds
  */
-export function viewFilter(state, projectId) {
+export function viewFilter(state, projectId, extra) {
   const parts = [];
   if (projectId !== null) parts.push({ field: "project", op: "is", value: { type: "project", id: projectId } });
+  if (extra) parts.push(extra);
   if (state.filter && countConditions(state.filter) > 0) parts.push(state.filter);
+  for (const [field, values] of Object.entries(cleanFacets(state.facets))) parts.push(facetCondition(field, values));
   if (state.q.trim()) parts.push({ search: state.q.trim() });
   if (parts.length === 0) return undefined;
   return parts.length === 1 ? parts[0] : { and: parts };

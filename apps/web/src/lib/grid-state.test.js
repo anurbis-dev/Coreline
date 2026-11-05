@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { countConditions, nextSort, readGridState, viewFilter, writeGridState } from "./grid-state.js";
+import { countConditions, facetCondition, nextSort, readGridState, viewFilter, writeGridState } from "./grid-state.js";
 
 test("the state survives a trip through the address", () => {
   const state = {
@@ -33,4 +33,23 @@ test("a header click cycles ascending, descending, none", () => {
   assert.deepEqual(nextSort([{ field: "due", dir: "asc" }], "due"), [{ field: "due", dir: "desc" }]);
   assert.deepEqual(nextSort([{ field: "due", dir: "desc" }], "due"), []);
   assert.deepEqual(nextSort([{ field: "due", dir: "desc" }], "name"), [{ field: "name", dir: "asc" }]);
+});
+
+test("quick filters survive the address and become conditions", () => {
+  const facets = { status: ["ip", "rev"], step: [{ type: "step", id: 1 }, null] };
+  const state = readGridState(writeGridState({ q: "", filter: null, facets, sort: [] }));
+  assert.deepEqual(state.facets, facets);
+  assert.equal(writeGridState({ q: "", filter: null, facets: { status: [] }, sort: [] }), "");
+  assert.deepEqual(viewFilter({ q: "", filter: null, facets, sort: [] }, null), {
+    and: [
+      { field: "status", op: "in", value: ["ip", "rev"] },
+      { or: [{ field: "step", op: "in", value: [{ type: "step", id: 1 }] }, { field: "step", op: "is_null" }] },
+    ],
+  });
+  assert.deepEqual(facetCondition("a", [null]), { field: "a", op: "is_null" });
+});
+
+test("a page's own condition is always part of the view filter", () => {
+  const mine = { field: "assignees", op: "contains", value: { me: true } };
+  assert.deepEqual(viewFilter({ q: "", filter: null, sort: [] }, null, mine), mine);
 });

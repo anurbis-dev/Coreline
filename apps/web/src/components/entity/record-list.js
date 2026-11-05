@@ -1,0 +1,43 @@
+// The left pane of master-detail screens: a windowed list of records, used by the list view and My Tasks.
+
+import { t } from "../../i18n/index.js";
+import { h } from "../../lib/dom.js";
+import { Windowed } from "./windowed.js";
+
+const ROW = 68;
+
+export class RecordList {
+  /**
+   * @param {{ count: () => number, idAt: (i: number) => number, draw: (id: number) => Node[], isActive: (id: number) => boolean,
+   *   ready: () => boolean, drawn: (first: number, last: number) => void, onClick: (id: number, e: MouseEvent) => void }} o
+   */
+  constructor(o) {
+    this.o = o;
+    this.win = new Windowed({
+      count: o.count,
+      height: () => ROW,
+      draw: (first, last) => {
+        const out = [];
+        for (let i = first; i < last; i++) {
+          const id = o.idAt(i);
+          out.push(h("div", { class: `ct-record-row${o.isActive(id) ? " ct-record-row--active" : ""}`, "data-id": id, role: "row" }, o.draw(id)));
+        }
+        return out;
+      },
+      empty: () => (o.ready() ? h("p", { class: "ct-table__empty ct-muted" }, t("grid.empty")) : null),
+      drawn: o.drawn,
+    });
+    this.el = this.win.scroller;
+    this.el.classList.add("ct-record-list");
+    this.win.rows.addEventListener("click", (e) => {
+      const target = /** @type {Element} */ (e.target);
+      if (target.closest("a, button, input")) return;
+      const row = /** @type {HTMLElement | null} */ (target.closest("[data-id]"));
+      if (row) o.onClick(Number(row.dataset.id), /** @type {MouseEvent} */ (e));
+    });
+  }
+
+  schedule() {
+    this.win.schedule();
+  }
+}
