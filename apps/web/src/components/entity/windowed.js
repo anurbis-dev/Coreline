@@ -14,7 +14,7 @@ export class Windowed {
   frame = 0;
 
   /**
-   * @param {{ count: () => number, height: () => number, perRow?: () => number, draw: (first: number, last: number) => Node[], empty?: () => Node | null, drawn?: (first: number, last: number) => void }} o
+   * @param {{ count: () => number, height: () => number, perRow?: () => number, draw: (first: number, last: number) => Node[], empty?: () => Node | null, drawn?: (first: number, last: number) => void, paused?: () => boolean }} o
    */
   constructor(o) {
     this.o = o;
@@ -30,13 +30,10 @@ export class Windowed {
     this.frame = requestAnimationFrame(() => this.draw());
   }
 
-  cancel() {
-    cancelAnimationFrame(this.frame);
-  }
-
   /** The list's rows for what is in view: items per row (cards) count as one row. */
   draw() {
     const { o } = this;
+    if (o.paused?.()) return;
     const height = o.height();
     const perRow = Math.max(1, o.perRow?.() ?? 1);
     const count = o.count();
@@ -54,13 +51,5 @@ export class Windowed {
     const last = Math.min(count, lastRow * perRow);
     render(this.rows, o.draw(first, last));
     o.drawn?.(first, last);
-  }
-
-  /** @param {number} index */
-  scrollToRow(index) {
-    const height = this.o.height();
-    const y = index * height;
-    if (y < this.scroller.scrollTop) this.scroller.scrollTop = y;
-    else if (y + height > this.scroller.scrollTop + this.scroller.clientHeight - this.headHeight()) this.scroller.scrollTop = y + height - this.scroller.clientHeight + this.headHeight();
   }
 }

@@ -40,6 +40,7 @@ export class TableView {
       draw: (first, last) => this.drawRows(first, last),
       empty: () => (page.view?.ready ? h("p", { class: "ct-table__empty ct-muted" }, t("grid.empty")) : null),
       drawn: (first, last) => page.rowsDrawn(first, last),
+      paused: () => page.editing,
     });
     this.win.headHeight = () => this.head.offsetHeight;
     this.win.scroller.classList.add("ct-table");
@@ -88,6 +89,16 @@ export class TableView {
             "aria-sort": rule ? (rule.dir === "asc" ? "ascending" : "descending") : null,
             "data-col": col.key,
             "data-no-pan": "",
+            tabindex: "0",
+            onkeydown: (e) => {
+              const key = /** @type {KeyboardEvent} */ (e).key;
+              if (key === "Enter" && !NOT_SORTABLE.has(field.type)) page.sortBy(col.key);
+              if (key === "ContextMenu") {
+                e.preventDefault();
+                const r = cell.getBoundingClientRect();
+                page.openColumnMenu(col.key, { x: r.left, y: r.bottom });
+              }
+            },
             oncontextmenu: (e) => {
               e.preventDefault();
               const m = /** @type {MouseEvent} */ (e);
@@ -95,7 +106,7 @@ export class TableView {
             },
           },
           h("span", { class: "ct-table__label" }, field.type === "thumbnail" ? h("span", { class: "ct-visually-hidden" }, field.label) : field.label),
-          rule ? icon(rule.dir === "asc" ? "chevron-down" : "chevron-down", { class: rule.dir === "asc" ? "ct-table__sort ct-table__sort--asc" : "ct-table__sort", size: 12 }) : null,
+          rule ? icon("chevron-down", { class: rule.dir === "asc" ? "ct-table__sort ct-table__sort--asc" : "ct-table__sort", size: 12 }) : null,
           h("span", { class: "ct-table__resizer", "data-resize": col.key, "aria-hidden": "true" }),
         );
         if (left !== undefined) cell.style.left = `${left}px`;
@@ -180,8 +191,14 @@ export class TableView {
         class: "ct-table__group",
         role: "row",
         title: t("grid.groupHint"),
+        "aria-expanded": String(!row.collapsed),
         "data-no-pan": "",
+        tabindex: "0",
         onclick: (e) => page.toggleGroup(row, /** @type {MouseEvent} */ (e).shiftKey),
+        onkeydown: (e) => {
+          const k = /** @type {KeyboardEvent} */ (e);
+          if (k.key === "Enter") page.toggleGroup(row, k.shiftKey);
+        },
       },
       box,
     );

@@ -47,7 +47,7 @@ export function defaultConfig(fields, displayField, options = {}) {
     formats: {},
     group: [],
     collapsed: {},
-    cardFields: fields.filter((f) => shown(f) && f.type !== "thumbnail" && f.type !== "longtext").slice(0, 4).map((f) => f.key),
+    cardFields: fields.filter((f) => shown(f) && f.key !== displayField && f.type !== "thumbnail" && f.type !== "longtext").slice(0, 4).map((f) => f.key),
     inspector: true,
     inspectorWidth: 360,
     listWidth: 340,

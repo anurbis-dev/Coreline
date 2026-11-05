@@ -3,7 +3,7 @@
 import { t } from "../i18n/index.js";
 import { errorMessageKey } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
-import { navigate } from "../lib/router.js";
+import { goBack } from "../lib/router.js";
 import { entityType, loadSchema } from "../lib/schema.js";
 import { createRecordView } from "./entity/record-view.js";
 
@@ -15,8 +15,7 @@ export class CtRecord extends HTMLElement {
     if (e.key !== "Escape" || e.defaultPrevented || document.querySelector("dialog[open]")) return;
     const target = /** @type {Element} */ (e.target);
     if (target.closest?.("input, textarea, select")) return;
-    if (history.length > 1) history.back();
-    else navigate(this.params.project ? `/projects/${this.params.project}/${this.params.type}` : `/data/${this.params.type}`);
+    goBack(this.params.project ? `/projects/${this.params.project}/${this.params.type}` : `/data/${this.params.type}`);
   };
 
   connectedCallback() {

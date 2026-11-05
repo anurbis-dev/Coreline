@@ -18,13 +18,13 @@ import { clickSelection } from "../lib/selection.js";
 import { currentUser } from "../lib/session.js";
 import { THUMBNAIL_COLUMN, THUMBNAIL_KEY } from "../lib/thumbnails.js";
 import { iconButton } from "../ui/controls.js";
-import { fieldText } from "../ui/fields.js";
+import { fieldText, fieldView } from "../ui/fields.js";
 import { icon } from "../ui/icons.js";
 import { openMenu } from "../ui/popover.js";
 import { openSheet } from "../ui/sheet.js";
 import { splitResizer } from "../ui/split.js";
 import { showError } from "../ui/toast.js";
-import { addField, editField as editFieldForm } from "./admin-schema.js";
+import { addField, editField as editFieldForm, typeLabel } from "./admin-schema.js";
 import { BatchBar } from "./entity/batch-bar.js";
 import { CardsView } from "./entity/cards-view.js";
 import { activeFilterCount, openFacets } from "./entity/facets.js";
@@ -577,15 +577,16 @@ export class CtGrid extends HTMLElement {
     if (!record) return [h("span", { class: "ct-table__placeholder" })];
     const display = type.displayField ? type.fields.find((f) => f.key === type.displayField) : undefined;
     const status = type.fields.find((f) => f.type === "status");
-    const statusChoice = status ? fieldText(this.schema, status, record.fields[status.key]) : "";
+    const link = type.fields.find((f) => f.type === "entity" && !f.builtin && record.fields[f.key]);
     return [
       h(
         "div",
         { class: "ct-record-row__top" },
         h("a", { class: "ct-table__title ct-mono", href: this.titleHref(record), onclick: (e) => e.preventDefault() }, display ? fieldText(this.schema, display, record.fields[display.key]) || `#${id}` : `#${id}`),
-        statusChoice ? h("span", { class: "ct-record-row__status ct-mono" }, statusChoice) : null,
+        status && record.fields[status.key] ? fieldView(status, record, this.fieldCtx) : null,
       ),
-      h("p", { class: "ct-record-row__text" }, this.subtitle(record)),
+      // The description, or the first link when there is none: something that tells rows apart.
+      h("p", { class: "ct-record-row__text" }, this.subtitle(record) || (link ? fieldText(this.schema, link, record.fields[link.key]) : "")),
     ];
   }
 
@@ -724,6 +725,9 @@ export class CtGrid extends HTMLElement {
     if (!view || !this.type || this.editing) return;
     // The server's message is English and for diagnosis; the person sees a translated one.
     if (view.error) console.warn(`view refused: ${view.error}`);
+    // Records that left the view leave the selection, so a bulk edit never counts them.
+    for (const id of this.selected) if (view.ready && !view.has(id)) this.selected.delete(id);
+    this.batch.draw();
     this.computeGroups();
     this.table?.drawHead();
     this.table?.win.draw();
@@ -760,7 +764,7 @@ export class CtGrid extends HTMLElement {
         const field = this.fieldOf(c.key);
         return {
           label: field?.label ?? c.key,
-          hint: field?.type === "thumbnail" ? "" : (field?.type ?? ""),
+          hint: !field || field.type === "thumbnail" ? "" : typeLabel(field.type),
           mono: true,
           checked: c.visible,
           keepOpen: true,
@@ -794,7 +798,7 @@ export class CtGrid extends HTMLElement {
     openMenu({
       point,
       items: [
-        { heading: `${field.label}${field.type === "thumbnail" ? "" : ` (${field.type})`}` },
+        { heading: `${field.label}${field.type === "thumbnail" ? "" : ` (${typeLabel(field.type)})`}` },
         { label: t("grid.fields"), icon: "columns", hint: `${config.columns.filter((c) => c.visible).length}/${config.columns.length}`, submenu: () => this.fieldItems() },
         {
           label: t("grid.togglePin"),

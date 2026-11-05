@@ -8,7 +8,7 @@ import { icon } from "./icons.js";
 /**
  * @typedef {{ el: HTMLElement, close: () => void, closed: boolean }} PopoverHandle
  * @typedef {{ el: HTMLElement, close: () => void, closed: boolean, parent: Entry | null, proximity: number,
- *   entered: boolean, anchor: Element | null, onClose: (() => void) | undefined }} Entry
+ *   entered: boolean, onClose: (() => void) | undefined }} Entry
  * @typedef {{ label?: string, icon?: string, hint?: string, checked?: boolean, active?: boolean, danger?: boolean, disabled?: boolean,
  *   mono?: boolean, keepOpen?: boolean, onSelect?: () => void, submenu?: () => (MenuItem[] | HTMLElement), heading?: string, separator?: boolean,
  *   swatch?: string, element?: HTMLElement }} MenuItem
@@ -16,8 +16,8 @@ import { icon } from "./icons.js";
 
 /** @type {Entry[]} */
 const stack = [];
-/** The anchor of the panel closed by the last tap outside: tapping it again must not open the panel again. */
-let closedAnchor = /** @type {Element | null} */ (null);
+/** What the press that closed a panel landed on: if that is the panel's button, its click must not open the panel again. */
+let closingPress = /** @type {Node | null} */ (null);
 let closedAt = 0;
 
 /** @param {number} x @param {number} y @param {DOMRect} r */
@@ -28,10 +28,9 @@ function onPointerDown(e) {
   const target = /** @type {Node} */ (e.target);
   const inside = stack.findLastIndex((p) => p.el.contains(target));
   for (let i = stack.length - 1; i > inside; i--) {
-    const p = /** @type {Entry} */ (stack[i]);
-    closedAnchor = p.anchor;
+    closingPress = target;
     closedAt = performance.now();
-    p.close();
+    /** @type {Entry} */ (stack[i]).close();
   }
 }
 
@@ -86,8 +85,8 @@ export function closeAllPopovers() {
  */
 export function openPopover(options) {
   const { anchor, point, content, className, side = "bottom", align = "start", proximity = 0, parent, onClose } = options;
-  if (anchor && anchor === closedAnchor && performance.now() - closedAt < 400) {
-    closedAnchor = null;
+  if (anchor && closingPress && anchor.contains(closingPress) && performance.now() - closedAt < 400) {
+    closingPress = null;
     return null;
   }
   const el = h("div", { class: className ? `ct-pop ${className}` : "ct-pop", popover: "manual" });
@@ -103,7 +102,6 @@ export function openPopover(options) {
     parent: /** @type {Entry | null} */ (parent ?? null),
     proximity,
     entered: false,
-    anchor: anchor ?? null,
     onClose,
     close() {
       if (entry.closed) return;
@@ -203,9 +201,7 @@ export function menuList(items, owner) {
               const box = row.querySelector(".ct-menu__check");
               box?.replaceWith(icon(item.checked ? "checked" : "unchecked", { class: `ct-menu__check${item.checked ? " ct-menu__check--on" : ""}` }));
             } else if (!item.keepOpen) {
-              let root = owner();
-              root?.close();
-              root = null;
+              closeChain(owner());
             }
             item.onSelect?.();
           },
@@ -220,6 +216,16 @@ export function menuList(items, owner) {
     }),
   );
   return list;
+}
+
+/**
+ * Closes a panel and the panels it opened from.
+ * @param {PopoverHandle | null} handle
+ */
+function closeChain(handle) {
+  let at = /** @type {Entry | null} */ (handle);
+  while (at?.parent) at = at.parent;
+  at?.close();
 }
 
 /** @param {string} color */

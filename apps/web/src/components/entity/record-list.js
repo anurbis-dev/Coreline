@@ -36,8 +36,4 @@ export class RecordList {
       if (row) o.onClick(Number(row.dataset.id), /** @type {MouseEvent} */ (e));
     });
   }
-
-  schedule() {
-    this.win.schedule();
-  }
 }

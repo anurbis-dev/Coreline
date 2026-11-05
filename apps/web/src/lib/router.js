@@ -2,6 +2,9 @@
 
 /** @typedef {{ [name: string]: string }} RouteParams */
 
+/** Pages this tab has moved forward through inside the app. */
+let depth = 0;
+
 /**
  * Matches a path against a pattern like "/projects/:id"; returns the parameters or null.
  * @param {string} pattern
@@ -42,7 +45,10 @@ const NAVIGATE = "ct-navigate";
  */
 export function navigate(path, options = {}) {
   if (options.replace) history.replaceState(null, "", path);
-  else history.pushState(null, "", path);
+  else {
+    history.pushState(null, "", path);
+    depth++;
+  }
   window.dispatchEvent(new Event(NAVIGATE));
 }
 
@@ -53,6 +59,17 @@ export function navigate(path, options = {}) {
 export function onNavigate(fn) {
   window.addEventListener(NAVIGATE, fn);
   window.addEventListener("popstate", fn);
+}
+
+/**
+ * Returns to the previous page of this app, or goes to `fallback` when there is none (the page was opened directly).
+ * @param {string} fallback
+ */
+export function goBack(fallback) {
+  if (depth > 0) {
+    depth--;
+    history.back();
+  } else navigate(fallback, { replace: true });
 }
 
 /**

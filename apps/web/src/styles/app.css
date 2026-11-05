@@ -115,6 +115,11 @@ a {
   display: none !important;
 }
 
+/* Focus moved to a heading by the router shows no ring: nobody tabbed there. */
+[tabindex="-1"]:focus {
+  outline: none;
+}
+
 h1,
 h2,
 p {
@@ -238,6 +243,10 @@ ct-topbar {
 
 .ct-bar__start {
   gap: var(--ct-space-3);
+}
+
+.ct-bar__nav {
+  overflow-x: auto;
 }
 
 .ct-bar__end {
@@ -623,10 +632,6 @@ ct-topbar {
   .ct-card {
     padding: var(--ct-space-4);
   }
-
-  .ct-app__user {
-    max-width: 8rem;
-  }
 }
 
 /* --- Lists of links ------------------------------------------------------------------------ */
@@ -644,10 +649,6 @@ ct-topbar {
 
 .ct-list__item--link a:hover {
   background: var(--ct-bg);
-}
-
-.ct-app__main--wide {
-  max-width: none;
 }
 
 /* --- Dialogs ------------------------------------------------------------------------------- */
@@ -1542,6 +1543,14 @@ textarea.ct-field__input {
   display: none;
 }
 
+.ct-grid__placeholder {
+  display: block;
+  width: 60%;
+  height: 0.625rem;
+  background: var(--ct-border-secondary);
+  border-radius: var(--ct-radius);
+}
+
 .ct-button--active {
   border-color: var(--ct-accent-highlight);
   color: var(--ct-accent-highlight);
@@ -2339,6 +2348,7 @@ ct-record-view {
 
 .ct-record__head {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   flex: none;
   gap: var(--ct-space-3);
   padding: var(--ct-space-3) var(--ct-space-4) 0;
@@ -2893,8 +2903,13 @@ ct-theme-studio {
   color: var(--ct-text-secondary);
 }
 
-/* Phones: the toolbar stacks and the search takes the free width. */
+/* Phones: the toolbar stacks and the search takes the free width; only the row number stays pinned, or the
+   pinned columns would fill the screen. */
 @media (max-width: 40rem) {
+  .ct-table__cell--pinned:not(.ct-table__cell--index) {
+    position: static;
+  }
+
   .ct-toolbar__right {
     width: 100%;
   }

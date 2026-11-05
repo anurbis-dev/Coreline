@@ -43,7 +43,7 @@ const TYPE_LABELS = {
 };
 
 /** @param {string} type */
-const typeLabel = (type) => t(TYPE_LABELS[type] ?? type);
+export const typeLabel = (type) => t(TYPE_LABELS[type] ?? type);
 
 /**
  * Draws a section again after a change; a failure shows in place of the stale list.

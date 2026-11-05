@@ -3,6 +3,7 @@
 
 import { t } from "../i18n/index.js";
 import { h, render } from "../lib/dom.js";
+import { goBack } from "../lib/router.js";
 import { PRESETS, TOKEN_GROUPS, loadTheme, saveTheme } from "../lib/theme.js";
 import { colorSwatch } from "../ui/color-picker.js";
 import { panel } from "../ui/controls.js";
@@ -13,7 +14,7 @@ export class CtThemeStudio extends HTMLElement {
   onKey = (/** @type {KeyboardEvent} */ e) => {
     if (e.key !== "Escape" || e.defaultPrevented || document.querySelector("dialog[open]")) return;
     if (/** @type {Element} */ (e.target).closest?.("input, textarea, select")) return;
-    if (history.length > 1) history.back();
+    goBack("/");
   };
 
   connectedCallback() {

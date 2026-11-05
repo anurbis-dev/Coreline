@@ -40,6 +40,8 @@ Changes from the prototype, made on purpose:
 
 Where settings live for now: view settings, record page layouts, and themes are per person in the browser (`localStorage`), like the column chooser before them.
 
+Two lists are not realtime views, because the server has no stream for them yet: the inbox merges the newest page by id when the socket says the unread count changed, and a record's activity feed reloads its newest page when the record's version changes. Neither refetches records, and both are small.
+
 ## Consequences
 
 - A redesign changes tokens and `ui/`, not pages. New field types need one entry in `ui/fields.js`.
