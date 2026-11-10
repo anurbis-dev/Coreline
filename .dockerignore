@@ -7,3 +7,4 @@ deploy
 docs
 tools
 apps/agent
+**/*.tsbuildinfo

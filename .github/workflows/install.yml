@@ -1,7 +1,9 @@
 name: Install
 
 # Install, back up, move to a fresh instance, restore, verify (deploy/*.sh). It takes a minute and a half, so pull
-# requests run it only when the deployment can change; every push to main runs it.
+# requests run it only when something that goes into the images or the deployment changes: the deploy scripts, and
+# the server, worker, web client, and shared sources the Dockerfile copies (sign-in, uploads, media processing, and
+# migrations are all checked end to end). Test files and docs do not; every push to main runs it anyway.
 on:
   push:
     branches: [main]
@@ -13,10 +15,15 @@ on:
       - ".dockerignore"
       - "package.json"
       - "package-lock.json"
-      - "apps/*/package.json"
-      - "packages/*/package.json"
-      - "apps/server/migrations/**"
+      - "apps/server/**"
+      - "apps/worker/**"
+      - "apps/web/src/**"
+      - "packages/shared/**"
       - ".github/workflows/install.yml"
+      # Exclusions come after the paths they narrow.
+      - "!**/*.test.ts"
+      - "!**/*.test.js"
+      - "!**/*.md"
 
 jobs:
   install:
