@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-10-28
+Last updated: 2026-11-10
 
 ## Current stage
 
@@ -101,7 +101,8 @@ Technical items left for later:
 - Software catalog: add programs studios ask for; versions not visible in install paths are detected without a version.
 - Bulk edits above 5,000 records would need a set-based path that keeps the journal and permission guarantees (ADR-0017).
 - Optimizations noted by benchmarks: composite indexes for common filter + group pairs on huge projects, set-based batch path for bulk imports, full-text search for common words.
-- Web client: measure the first-load size and request count against the budgets once the grid exists; add a bundler only if needed (ADR-0025).
+- Web client: measure the first-load size and request count against the budgets once the grid exists; add a bundler only if needed (ADR-0025). First cheap step: the server lists the whole module graph as `<link rel="modulepreload">` in `index.html`, so the browser fetches (and with `cache-control: no-cache`, revalidates) about 30 modules in one round instead of one round per import depth; this matters on a remote server, not on localhost.
+- CI tests: the server suite (50 s on a 4-core runner, 12 s on 36 cores) is bound by parallelism; a higher `--test-concurrency` in CI, or test databases cloned from one migrated template, are the next things to try if CI time matters again.
 - Linter: `tsc --strict` with `checkJs` is the only static check for now; add a linter only if review keeps finding style issues.
 
 ## Decisions made
@@ -135,7 +136,7 @@ Technical items left for later:
 
 ## Notes for the next session
 
-- CI (`.github/workflows`): `ci.yml` runs the type check and the tests as two parallel jobs, with ffmpeg cached (`awalsh128/cache-apt-pkgs-action`) and the S3 test server booting while packages install; `install.yml` (the deploy scripts end to end, 1.5 min) runs on every push to main but on pull requests only when deployment files, package manifests, or migrations change.
+- CI (`.github/workflows`): `ci.yml` runs the type check and the tests as two parallel jobs. The test job installs ffmpeg with `--no-install-recommends` and without rebuilding the man page index (a cache of apt package files, tried in #52, skipped the packages' install scripts and left ffmpeg unable to load its libraries, so every pull request failed; `stage/ci-fix` replaced it), and the S3 test server boots in the background while packages install (on failure the step prints the container log). `install.yml` (the deploy scripts end to end, 1.5 min) runs on every push to main, and on pull requests when the deploy files, package manifests, or the server, worker, web client, or shared sources change (not test files or docs). Measured on the runner: tests about 60 s (server 50 s), type check 30 s, starting the Postgres service 17 s. Type checking is incremental (`incremental` in `tsconfig.base.json`, build info files git- and docker-ignored), so a repeat local `npm run typecheck` takes about 8 s instead of 18 s.
 - In the cloud sandbox, Docker needs `dockerd` started by hand, Docker Hub rate-limits pulls (use `mirror.gcr.io/library/...` and retag), and image builds need the sandbox CA. None of this applies to GitHub CI or a normal machine.
 - Local PostgreSQL 16 for tests: `initdb -U cuetrack --auth=trust` into `/var/tmp/cuetrack-pg` (as the postgres user), start it with `pg_ctl`, then `DATABASE_URL=postgres://cuetrack@localhost:5432/postgres npm test`. After a sandbox restart the server has to be started again. Python tests: `python3 -m unittest discover -s integrations/blender/tests`.
 - The owner's Windows PC is the main development machine (no Docker): PostgreSQL 17 runs from `%LOCALAPPDATA%ProgramsPostgreSQL-17` with data in `%LOCALAPPDATA%Cuetrackpgdata` (README, "Without Docker"). After a reboot start it with `pg_ctl ... -w start`. The full suite passes there with `DATABASE_URL=postgres://cuetrack@localhost:5432/postgres npm test` (455 pass, 2 skipped). In Git Bash on Windows, pass non-ASCII SQL to `psql` through a file, not on the command line.
