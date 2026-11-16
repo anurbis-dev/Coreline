@@ -10,10 +10,17 @@ bl_info = {
     "category": "Pipeline",
 }
 
+import os
+import sys
 import threading
 import time
 
 import bpy
+
+# integrations/common, from this file's location, so opening Blender does not depend on the process cwd.
+_common = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "common"))
+if os.path.isdir(_common) and _common not in sys.path:
+    sys.path.insert(0, _common)
 
 from .client import AgentClient, AgentError, changed_record, current_task
 
