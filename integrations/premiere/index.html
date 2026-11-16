@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Cuetrack</title>
+    <style>
+      body {
+        margin: 0;
+        padding: 8px;
+        color: #e8e8e8;
+        background: #1e1e1e;
+        font: 12px/1.4 sans-serif;
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        margin-bottom: 8px;
+      }
+      th,
+      td {
+        text-align: left;
+        padding: 3px 4px;
+        border-bottom: 1px solid #333;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        max-width: 120px;
+      }
+      tr[aria-selected="true"] {
+        background: #3a3a3a;
+      }
+      tbody tr {
+        cursor: pointer;
+      }
+      button,
+      input,
+      select {
+        font: inherit;
+        color: inherit;
+        background: #2c2c2c;
+        border: 1px solid #555;
+        border-radius: 3px;
+      }
+      button {
+        display: block;
+        width: 100%;
+        margin: 0 0 6px;
+        padding: 5px 8px;
+        text-align: left;
+      }
+      button:hover {
+        background: #3a3a3a;
+      }
+      label {
+        display: block;
+        margin: 0 0 6px;
+      }
+      input,
+      select {
+        box-sizing: border-box;
+        width: 100%;
+        margin-top: 2px;
+        padding: 4px;
+      }
+      #message {
+        min-height: 2.8em;
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
+      #message[data-ok="false"] {
+        color: #ffb4b4;
+      }
+    </style>
+  </head>
+  <body>
+    <table>
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Status</th>
+          <th>Due</th>
+        </tr>
+      </thead>
+      <tbody id="tasks"></tbody>
+    </table>
+    <button id="use" type="button">Use</button>
+    <button id="open" type="button">Open</button>
+    <button id="save-version" type="button">Save version</button>
+    <label>
+      Description
+      <input id="description" type="text" />
+    </label>
+    <button id="publish" type="button">Publish</button>
+    <label>
+      Status
+      <select id="status"></select>
+    </label>
+    <button id="hand-in" type="button">Hand in</button>
+    <p id="message"></p>
+    <script type="module" src="index.js"></script>
+  </body>
+</html>
