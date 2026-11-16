@@ -53,6 +53,8 @@ test("finds Windows and macOS installs, and studio locations from the project", 
     "Program Files/Blender Foundation/Blender 4.2/blender.exe",
     "Program Files/Autodesk/Maya2024/bin/maya.exe",
     "Program Files/Epic Games/UE_5.4/Engine/Binaries/Win64/UnrealEditor.exe",
+    "Program Files/Adobe/Adobe Premiere Pro 2025/Adobe Premiere Pro.exe",
+    "Program Files/Adobe/Adobe Substance 3D Designer 15.0.1/Adobe Substance 3D Designer.exe",
     "Studio/tools/comper-2.1/comper.exe",
   ]);
   const found = await scanSoftware({
@@ -61,7 +63,7 @@ test("finds Windows and macOS installs, and studio locations from the project", 
     programFiles: "C:\\Program Files",
     extra: { comper: { label: "Comper", paths: { windows: ["S:\\Studio\\tools\\comper-*\\comper.exe"] } } },
   });
-  assert.deepEqual(found.map((i) => `${i.key} ${i.version}`), ["blender 4.2", "comper 2.1", "maya 2024", "unreal 5.4"]);
+  assert.deepEqual(found.map((i) => `${i.key} ${i.version}`), ["blender 4.2", "comper 2.1", "maya 2024", "premiere 2025", "substance_designer 15.0.1", "unreal 5.4"]);
   assert.equal(found.find((i) => i.key === "comper")!.label, "Comper");
 
   const mac = await tree(["Applications/Blender.app/Contents/MacOS/Blender", "Applications/Nuke15.1v1/Nuke15.1v1.app/Contents/MacOS/Nuke15.1"]);

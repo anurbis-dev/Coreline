@@ -3,13 +3,53 @@
 import { spawn } from "node:child_process";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { timingSafeEqual } from "node:crypto";
+import { chmod, readFile, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { PathError } from "@cuetrack/shared";
-import { makeFolders, nextWorkFile, publishFile, TargetExistsError, type ApiCall } from "@cuetrack/shared/node";
+import { latestWorkFile, makeFolders, nextWorkFile, publishFile, TargetExistsError, type ApiCall } from "@cuetrack/shared/node";
 import type { AgentCache, CachedRecord } from "./cache.ts";
 import { currentOs } from "@cuetrack/shared/node";
 import type { PipelineConfig, SoftwareDef } from "@cuetrack/shared";
 import { pickInstall, scanSoftware, versionAllowed, type Install, type ScanOptions } from "./software.ts";
-import type { Sync } from "./sync.ts";
+import type { Sync, ViewConfig } from "./sync.ts";
+
+/** Tasks assigned to the signed-in user, soonest due date first. Used when the config's views list is empty. */
+export function defaultViews(views: ViewConfig[]): ViewConfig[] {
+  if (views.length > 0) return views;
+  return [{ name: "my_tasks", type: "task", filter: { field: "assignees", op: "contains", value: { me: true } }, sort: [{ field: "due", dir: "asc" }] }];
+}
+
+interface SchemaDocument {
+  entityTypes?: Array<{
+    key: string;
+    fields?: Array<{ key: string; label: string; type: string; settings?: { statusList?: string } }>;
+  }>;
+  statusLists?: Record<string, { statuses?: Array<{ key: string; label: string; color?: string; hidden?: boolean }> }>;
+}
+
+interface PanelField {
+  key: string;
+  label: string;
+  type: string;
+  statuses?: Array<{ key: string; label: string; color: string }>;
+}
+
+/** What a panel needs from GET /api/schema: field key, label, type, and non-hidden statuses. */
+function panelMeta(doc: SchemaDocument, type: string): { key: string; fields: PanelField[] } | null {
+  const entity = doc.entityTypes?.find((t) => t.key === type);
+  if (!entity) return null;
+  const fields = (entity.fields ?? []).map((f) => {
+    const field: PanelField = { key: f.key, label: f.label, type: f.type };
+    if (f.type === "status") {
+      const listKey = f.settings?.statusList;
+      const statuses = (typeof listKey === "string" ? doc.statusLists?.[listKey]?.statuses : undefined) ?? [];
+      field.statuses = statuses.filter((s) => s.hidden !== true).map((s) => ({ key: s.key, label: s.label, color: s.color ?? "" }));
+    }
+    return field;
+  });
+  return { key: entity.key, fields };
+}
 
 export const TOKEN_HEADER = "x-cuetrack-agent-token";
 
@@ -64,9 +104,16 @@ export function startLocalApi(opts: {
   call?: ApiCall;
   /** Software detection options (tests point it at a fake file tree). */
   scan?: Partial<ScanOptions>;
+  /** Active task file. Tests point this at a temp file. Default: ~/.cuetrack/context.json, next to the default config. */
+  contextPath?: string;
 }): Promise<LocalApi> {
   const expected = Buffer.from(opts.token);
   const streams = new Set<ServerResponse>();
+  const contextPath = opts.contextPath ?? join(homedir(), ".cuetrack", "context.json");
+  let schemaDoc: SchemaDocument | null = null;
+  const dropSchema = opts.sync.whenSchema(() => {
+    schemaDoc = null;
+  });
 
   const server = createServer((req, res) => {
     const reply = (status: number, body: unknown) => {
@@ -89,7 +136,15 @@ export function startLocalApi(opts: {
         (e) => (e instanceof ServerError ? reply(e.status, e.body) : reply(500, { error: (e as Error).message })),
       );
     }
+    if (req.method === "POST" && path[0] === "update" && path.length === 1) return update(req, reply);
     if (req.method === "POST" && path.length === 1 && (path[0] === "folders" || path[0] === "workfile" || path[0] === "publish")) return onDisk(path[0], req, reply);
+    if (req.method === "GET" && path[0] === "meta" && path.length === 2) {
+      return void meta(decodeURIComponent(path[1]!)).then(
+        (r) => reply(r.status, r.body),
+        (e) => (e instanceof ServerError ? reply(e.status, e.body) : reply(500, { error: (e as Error).message })),
+      );
+    }
+    if ((req.method === "GET" || req.method === "PUT") && path[0] === "context" && path.length === 1) return contextRoute(req, reply);
     if (req.method !== "GET") return reply(405, { error: "method not allowed" });
 
     if (path[0] === "status" && path.length === 1) {
@@ -121,7 +176,7 @@ export function startLocalApi(opts: {
     req.on("data", (d) => (raw = (raw + d).slice(0, 65_536)));
     req.on("end", async () => {
       if (!opts.call) return reply(503, { error: "the agent has no server connection configured" });
-      let b: { type?: unknown; id?: unknown; project?: unknown; template?: unknown; values?: unknown; file?: unknown; description?: unknown };
+      let b: { type?: unknown; id?: unknown; project?: unknown; template?: unknown; values?: unknown; file?: unknown; description?: unknown; latest?: unknown };
       try {
         b = JSON.parse(raw || "{}");
       } catch {
@@ -133,7 +188,11 @@ export function startLocalApi(opts: {
       try {
         if (action === "folders") return reply(200, { folders: await makeFolders(opts.call, target) });
         if (typeof b.template !== "string") return reply(400, { error: "template is required" });
-        if (action === "workfile") return reply(200, await nextWorkFile(opts.call, { ...target, template: b.template, values }));
+        if (action === "workfile") {
+          const work = { ...target, template: b.template, values };
+          if (b.latest === true) return reply(200, await latestWorkFile(opts.call, work));
+          return reply(200, await nextWorkFile(opts.call, work));
+        }
         if (typeof b.file !== "string") return reply(400, { error: "file is required" });
         return reply(201, await publishFile(opts.call, { ...target, template: b.template, source: b.file, values, ...(typeof b.description === "string" ? { description: b.description } : {}) }));
       } catch (e) {
@@ -143,6 +202,77 @@ export function startLocalApi(opts: {
         return reply(500, { error: (e as Error).message });
       }
     });
+  }
+
+  function acceptJson(req: IncomingMessage, limit: number, reply: (status: number, body: unknown) => void, run: (body: Record<string, unknown>) => Promise<void>): void {
+    let raw = "";
+    req.on("data", (d) => (raw = (raw + d).slice(0, limit)));
+    req.on("end", () => {
+      let body: Record<string, unknown>;
+      try {
+        const parsed = JSON.parse(raw || "{}") as unknown;
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return reply(400, { error: "body must be JSON" });
+        body = parsed as Record<string, unknown>;
+      } catch {
+        return reply(400, { error: "body must be JSON" });
+      }
+      run(body).catch((e: unknown) => (e instanceof ServerError ? reply(e.status, e.body) : reply(500, { error: (e as Error).message })));
+    });
+  }
+
+  /**
+   * One record update. The cache is not written here: sync applies the server's change when it arrives.
+   * A 409 is the server's body, including `error.current`.
+   */
+  function update(req: IncomingMessage, reply: (status: number, body: unknown) => void): void {
+    acceptJson(req, 65_536, reply, async (b) => {
+      if (!opts.call) return reply(503, { error: "the agent has no server connection configured" });
+      if (typeof b.type !== "string" || !Number.isInteger(b.id) || !Number.isInteger(b.version) || !b.fields || typeof b.fields !== "object" || Array.isArray(b.fields))
+        return reply(400, { error: "type, id, version, and fields are required" });
+      const data = (await opts.call("POST", "/api/batch", { ops: [{ op: "update", type: b.type, id: b.id, version: b.version, fields: b.fields }] })) as { records?: unknown[] };
+      const record = data.records?.[0];
+      if (!record) return reply(500, { error: "the server returned no record" });
+      reply(200, record);
+    });
+  }
+
+  /** Panel fields for one entity type, from the permission-filtered schema, cached until a schema event. */
+  async function meta(type: string): Promise<{ status: number; body: unknown }> {
+    if (!opts.call) return { status: 503, body: { error: "the agent has no server connection configured" } };
+    if (!schemaDoc) schemaDoc = (await opts.call("GET", "/api/schema")) as SchemaDocument;
+    const panel = panelMeta(schemaDoc, type);
+    if (!panel) return { status: 404, body: { error: "unknown type" } };
+    return { status: 200, body: panel };
+  }
+
+  /** Active task for this machine. Environment variables are not read and do not overwrite the file. */
+  function contextRoute(req: IncomingMessage, reply: (status: number, body: unknown) => void): void {
+    if (req.method === "GET") {
+      readContext()
+        .then((body) => reply(200, body))
+        .catch((e: unknown) => reply(500, { error: (e as Error).message }));
+      return;
+    }
+    acceptJson(req, 10_000, reply, async (b) => {
+      if (typeof b.type !== "string" || b.type === "" || !Number.isInteger(b.id)) return reply(400, { error: "type and id are required" });
+      const saved = { type: b.type, id: b.id as number };
+      await writeFile(contextPath, JSON.stringify(saved, null, 2));
+      await chmod(contextPath, 0o600);
+      reply(200, saved);
+    });
+  }
+
+  async function readContext(): Promise<{ type: string | null; id: number | null }> {
+    let raw: string;
+    try {
+      raw = await readFile(contextPath, "utf8");
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") return { type: null, id: null };
+      throw e;
+    }
+    const data = JSON.parse(raw) as { type?: unknown; id?: unknown };
+    if (typeof data.type === "string" && Number.isInteger(data.id)) return { type: data.type, id: data.id as number };
+    return { type: null, id: null };
   }
 
   // --- Software (ADR-0018) ------------------------------------------------------------------------
@@ -277,6 +407,7 @@ export function startLocalApi(opts: {
         close: () =>
           new Promise<void>((done) => {
             clearInterval(ping);
+            dropSchema();
             for (const s of streams) s.end();
             server.close(() => done());
           }),

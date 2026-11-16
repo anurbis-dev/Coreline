@@ -2,7 +2,7 @@
 
 import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { chmod, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { AddressInfo } from "node:net";
@@ -18,7 +18,8 @@ import { applyBatch, type WriteOp } from "../../server/src/data/write.ts";
 import { createTestDb, skipWithoutDb, type TestDb } from "../../server/src/db/testing.ts";
 import { AgentCache } from "./cache.ts";
 import { Sync } from "./sync.ts";
-import { serverCaller, startLocalApi, TOKEN_HEADER } from "./local-api.ts";
+import type { ApiCall } from "@cuetrack/shared/node";
+import { defaultViews, serverCaller, ServerError, startLocalApi, TOKEN_HEADER } from "./local-api.ts";
 import { PipelineService } from "../../server/src/pipeline/pipeline.ts";
 
 describe("agent spike", { skip: skipWithoutDb }, () => {
@@ -232,9 +233,13 @@ describe("agent spike", { skip: skipWithoutDb }, () => {
       const folders = await post("folders", { type: "task", id });
       assert.equal(folders.status, 200, JSON.stringify(folders.body));
       assert.deepEqual(folders.body.folders, [join(root, "tasks", String(id))]);
+      const none = await post("workfile", { type: "task", id, template: "task_work", values: { ext: "blend" }, latest: true });
+      assert.deepEqual(none.body, { exists: false });
       const wf = await post("workfile", { type: "task", id, template: "task_work", values: { ext: "blend" } });
       assert.equal(wf.body.path, join(root, "tasks", String(id), "work", `t${id}_v001.blend`));
       await writeFile(wf.body.path, "scene");
+      const latest = await post("workfile", { type: "task", id, template: "task_work", values: { ext: "blend" }, latest: true });
+      assert.deepEqual(latest.body, { path: wf.body.path, version: 1, exists: true });
       const pub = await post("publish", { type: "task", id, template: "task_pub", file: wf.body.path });
       assert.equal(pub.status, 201, JSON.stringify(pub.body));
       assert.equal(pub.body.record.fields.version_number, 1);
@@ -291,6 +296,155 @@ describe("agent spike", { skip: skipWithoutDb }, () => {
       assert.equal((await launch({ app: "maya", project: 1 })).status, 400, "not used in this project");
       assert.equal((await launch({ app: "nuke", project: 1 })).status, 404, "used but not installed");
     } finally {
+      await api.close();
+      cache.close();
+    }
+  });
+
+  test("serves panel fields from the schema and drops them when the schema changes", async () => {
+    const waiters: Array<(s: number) => void> = [];
+    const cache = new AgentCache(join(dir, "meta.sqlite"));
+    const sync = new Sync({ server, token: apiKey, views: views(), cache, onUpdate: (s) => waiters.forEach((w) => w(s)) });
+    const head = Number((await db.pool.query("SELECT seq FROM journal_counter")).rows[0].seq);
+    const ready = reached(head, waiters);
+    sync.start();
+    await ready;
+    let schemaGets = 0;
+    const call: ApiCall = async (method, path, body) => {
+      if (method === "GET" && path.startsWith("/api/schema")) schemaGets++;
+      return serverCaller(server, apiKey)(method, path, body);
+    };
+    const api = await startLocalApi({ cache, sync, port: 0, token: LOCAL_TOKEN, call, contextPath: join(dir, "meta-context.json") });
+    const base = `http://127.0.0.1:${(api.server.address() as AddressInfo).port}`;
+    const headers = { [TOKEN_HEADER]: LOCAL_TOKEN };
+    const get = async (path: string) => {
+      const r = await fetch(`${base}${path}`, { headers });
+      return { status: r.status, body: (await r.json()) as any };
+    };
+    try {
+      const first = await get("/meta/task");
+      assert.equal(first.status, 200, JSON.stringify(first.body));
+      assert.equal(first.body.fields.some((f: { key: string }) => f.key === "status"), false);
+      assert.equal(schemaGets, 1);
+      const again = await get("/meta/task");
+      assert.equal(again.status, 200);
+      assert.equal(schemaGets, 1, "the schema stays in memory");
+      assert.equal((await get("/meta/no_such_type")).status, 404);
+      assert.equal(schemaGets, 1);
+
+      const meta = new MetaService(db.pool);
+      await meta.createStatusList(null, {
+        key: "task_status",
+        label: "Task status",
+        statuses: [
+          { key: "ip", label: "In progress", color: "#3399ff" },
+          { key: "old", label: "Retired", color: "#111111", hidden: true },
+        ],
+      });
+      await meta.createField(null, "task", { key: "status", label: "Status", type: "status", settings: { statusList: "task_status" } });
+      let panel: { fields: Array<{ key: string; label: string; type: string; statuses?: Array<{ key: string; label: string; color: string }> }> } | null = null;
+      for (let i = 0; i < 50; i++) {
+        const res = await get("/meta/task");
+        const status = res.body.fields?.find((f: { key: string }) => f.key === "status");
+        if (status && schemaGets > 1) {
+          panel = res.body;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      assert.ok(panel, "the schema cache was not dropped after the schema event");
+      const status = panel!.fields.find((f) => f.key === "status")!;
+      assert.deepEqual(status, { key: "status", label: "Status", type: "status", statuses: [{ key: "ip", label: "In progress", color: "#3399ff" }] });
+      const name = panel!.fields.find((f) => f.key === "name")!;
+      assert.deepEqual(name, { key: "name", label: "Name", type: "text" });
+    } finally {
+      await api.close();
+      await sync.stop();
+      cache.close();
+    }
+  });
+});
+
+describe("agent panel routes", () => {
+  test("an empty views list subscribes to my tasks and a non-empty list is kept", () => {
+    const custom = [{ name: "all", type: "shot" }];
+    assert.equal(defaultViews(custom), custom);
+    assert.deepEqual(defaultViews([]), [
+      { name: "my_tasks", type: "task", filter: { field: "assignees", op: "contains", value: { me: true } }, sort: [{ field: "due", dir: "asc" }] },
+    ]);
+  });
+
+  test("update proxies one batch update, passes 409 through, and does not write the cache", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "agent-update-"));
+    const cache = new AgentCache(join(dir, "cache.sqlite"));
+    cache.putRecords([{ type: "task", id: 7, version: 1, fields: { name: "old", status: "wtg" } }]);
+    const sync = new Sync({ server: "http://127.0.0.1:9", token: "unused", views: [], cache });
+    const seen: unknown[] = [];
+    let conflict = false;
+    const call: ApiCall = async (method, path, body) => {
+      seen.push({ method, path, body });
+      if (conflict) {
+        throw new ServerError(409, {
+          error: { code: "conflict", message: "record changed (now version 4)", index: 0, current: { type: "task", id: 7, version: 4, fields: { status: "ip" } } },
+        });
+      }
+      return { seq: { first: 1, last: 1 }, records: [{ type: "task", id: 7, version: 2, fields: { name: "old", status: "fin" } }] };
+    };
+    const api = await startLocalApi({ cache, sync, port: 0, token: "local-test-token", call, contextPath: join(dir, "context.json") });
+    const base = `http://127.0.0.1:${(api.server.address() as AddressInfo).port}`;
+    const post = (body: unknown) => fetch(`${base}/update`, { method: "POST", headers: { [TOKEN_HEADER]: "local-test-token" }, body: JSON.stringify(body) });
+    try {
+      const ok = await post({ type: "task", id: 7, version: 1, fields: { status: "fin" } });
+      assert.equal(ok.status, 200);
+      assert.deepEqual(await ok.json(), { type: "task", id: 7, version: 2, fields: { name: "old", status: "fin" } });
+      assert.deepEqual(seen, [{ method: "POST", path: "/api/batch", body: { ops: [{ op: "update", type: "task", id: 7, version: 1, fields: { status: "fin" } }] } }]);
+      assert.equal(cache.getRecord("task", 7)!.version, 1, "the route does not write the cache");
+      assert.equal(cache.getRecord("task", 7)!.fields.status, "wtg");
+
+      conflict = true;
+      const stale = await post({ type: "task", id: 7, version: 1, fields: { status: "rev" } });
+      assert.equal(stale.status, 409);
+      const body = (await stale.json()) as { error: { current: { version: number; fields: { status: string } } } };
+      assert.equal(body.error.current.version, 4);
+      assert.equal(body.error.current.fields.status, "ip");
+      assert.equal(cache.getRecord("task", 7)!.version, 1);
+      assert.equal((await post({ type: "task", id: 7, fields: {} })).status, 400);
+    } finally {
+      await api.close();
+      cache.close();
+    }
+  });
+
+  test("the context file is the active task and environment variables do not write it", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "agent-context-"));
+    const contextPath = join(dir, "context.json");
+    const cache = new AgentCache(join(dir, "cache.sqlite"));
+    const sync = new Sync({ server: "http://127.0.0.1:9", token: "unused", views: [], cache });
+    const api = await startLocalApi({ cache, sync, port: 0, token: "local-test-token", contextPath });
+    const base = `http://127.0.0.1:${(api.server.address() as AddressInfo).port}`;
+    const headers = { [TOKEN_HEADER]: "local-test-token" };
+    const prevType = process.env.CUETRACK_TASK_TYPE;
+    const prevId = process.env.CUETRACK_TASK_ID;
+    process.env.CUETRACK_TASK_TYPE = "task";
+    process.env.CUETRACK_TASK_ID = "5";
+    try {
+      const missing = await fetch(`${base}/context`, { headers });
+      assert.equal(missing.status, 200);
+      assert.deepEqual(await missing.json(), { type: null, id: null });
+      await assert.rejects(stat(contextPath), { code: "ENOENT" });
+
+      const saved = await fetch(`${base}/context`, { method: "PUT", headers, body: JSON.stringify({ type: "shot", id: 9 }) });
+      assert.equal(saved.status, 200);
+      assert.deepEqual(await saved.json(), { type: "shot", id: 9 });
+      assert.deepEqual(JSON.parse(await readFile(contextPath, "utf8")), { type: "shot", id: 9 });
+      if (process.platform !== "win32") assert.equal((await stat(contextPath)).mode & 0o777, 0o600);
+      assert.deepEqual(await (await fetch(`${base}/context`, { headers })).json(), { type: "shot", id: 9 });
+      assert.equal((await fetch(`${base}/context`)).status, 401);
+    } finally {
+      if (prevType === undefined) delete process.env.CUETRACK_TASK_TYPE;
+      else process.env.CUETRACK_TASK_TYPE = prevType;
+      if (prevId === undefined) delete process.env.CUETRACK_TASK_ID;
+      else process.env.CUETRACK_TASK_ID = prevId;
       await api.close();
       cache.close();
     }

@@ -46,6 +46,8 @@ export class Sync {
    * for its `view` message after a reconnect must keep its old position, or a crash would skip changes.
    */
   private readonly live = new Set<string>();
+  /** Dropped copies of GET /api/schema when the server sends a schema event (ADR-0030). */
+  private readonly schemaListeners = new Set<() => void>();
   connected = false;
   lastError: string | null = null;
 
@@ -56,6 +58,14 @@ export class Sync {
   start(): void {
     this.stopped = false;
     this.connect();
+  }
+
+  /** Called when a `schema` event arrives, before views are re-subscribed. Returns an unsubscribe function. */
+  whenSchema(listener: () => void): () => void {
+    this.schemaListeners.add(listener);
+    return () => {
+      this.schemaListeners.delete(listener);
+    };
   }
 
   async stop(): Promise<void> {
@@ -150,6 +160,7 @@ export class Sync {
         return;
       case "reload":
       case "schema": {
+        if (msg.t === "schema") for (const listener of this.schemaListeners) listener();
         const views = msg.t === "reload" ? this.opts.views.filter((v) => v.name === msg.sub) : this.opts.views;
         for (const v of views) {
           this.live.delete(v.name);
