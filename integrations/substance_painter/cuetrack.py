@@ -46,7 +46,12 @@ class PainterHost:
         project.open(path)
 
     def save(self):
-        substance_painter.project.save()
+        # save() throws when the project has no file. Publish then misses
+        # "Save the scene first (Save version)" from the shared action.
+        project = substance_painter.project
+        if not project.is_open() or not project.file_path():
+            return
+        project.save()
 
     def save_as(self, path):
         substance_painter.project.save_as(path)
