@@ -53,11 +53,14 @@ class MayaHost(object):
         cmds.file(path, open=True, force=True)
 
     def save(self):
+        # Untitled scenes have no path. publish() then reports "Save the scene first (Save version)".
+        if not self.current_path():
+            return
         cmds.file(save=True)
 
     def save_as(self, path):
         cmds.file(rename=path)
-        cmds.file(save=True)
+        cmds.file(save=True, type="mayaAscii")
 
 
 def _client():
