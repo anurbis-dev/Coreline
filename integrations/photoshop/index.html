@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <style>
+    body { margin: 8px; font: 12px sans-serif; }
+    select, button, input { display: block; width: 100%; margin: 4px 0; box-sizing: border-box; }
+    #tasks { height: 140px; }
+    #message { white-space: pre-wrap; margin-top: 8px; }
+  </style>
+</head>
+<body>
+  <select id="tasks" size="8"></select>
+  <button id="use" type="button">Use</button>
+  <button id="open" type="button">Open</button>
+  <button id="save" type="button">Save version</button>
+  <input id="description" type="text" placeholder="Description (optional)">
+  <button id="publish" type="button">Publish</button>
+  <select id="status"></select>
+  <button id="handin" type="button">Hand in</button>
+  <div id="message"></div>
+  <script type="module" src="index.js"></script>
+</body>
+</html>
