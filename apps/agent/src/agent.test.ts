@@ -449,4 +449,61 @@ describe("agent panel routes", () => {
       cache.close();
     }
   });
+
+  test("a schema event during the schema fetch is not cached", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "agent-meta-"));
+    const cache = new AgentCache(join(dir, "cache.sqlite"));
+    let onSchema: (() => void) | null = null;
+    const sync = {
+      connected: false,
+      lastError: null,
+      whenSchema(listener: () => void) {
+        onSchema = listener;
+        return () => {
+          onSchema = null;
+        };
+      },
+    } as unknown as Sync;
+    const stale = { entityTypes: [{ key: "task", fields: [{ key: "name", label: "Name", type: "text" }] }] };
+    const fresh = {
+      entityTypes: [{
+        key: "task",
+        fields: [
+          { key: "name", label: "Name", type: "text" },
+          { key: "status", label: "Status", type: "status", settings: { statusList: "task_status" } },
+        ],
+      }],
+      statusLists: { task_status: { statuses: [{ key: "ip", label: "In progress", color: "#3399ff" }, { key: "old", label: "Retired", color: "#111111", hidden: true }] } },
+    };
+    let schemaGets = 0;
+    const call: ApiCall = async () => {
+      schemaGets++;
+      if (schemaGets === 1) {
+        onSchema?.();
+        return stale;
+      }
+      return fresh;
+    };
+    const api = await startLocalApi({ cache, sync, port: 0, token: "local-test-token", call, contextPath: join(dir, "context.json") });
+    const base = `http://127.0.0.1:${(api.server.address() as AddressInfo).port}`;
+    const get = async () => {
+      const r = await fetch(`${base}/meta/task`, { headers: { [TOKEN_HEADER]: "local-test-token" } });
+      return { status: r.status, body: (await r.json()) as { fields: Array<{ key: string }> } };
+    };
+    try {
+      const first = await get();
+      assert.equal(first.status, 200);
+      assert.equal(first.body.fields.some((f) => f.key === "status"), false);
+      assert.equal(schemaGets, 1);
+      const second = await get();
+      assert.equal(schemaGets, 2, "the pre-event schema was cached");
+      assert.equal(second.body.fields.some((f) => f.key === "status"), true);
+      const third = await get();
+      assert.equal(schemaGets, 2, "a fetch that finished after the event is cached");
+      assert.equal(third.body.fields.some((f) => f.key === "status"), true);
+    } finally {
+      await api.close();
+      cache.close();
+    }
+  });
 });

@@ -111,8 +111,10 @@ export function startLocalApi(opts: {
   const streams = new Set<ServerResponse>();
   const contextPath = opts.contextPath ?? join(homedir(), ".cuetrack", "context.json");
   let schemaDoc: SchemaDocument | null = null;
+  let schemaGeneration = 0;
   const dropSchema = opts.sync.whenSchema(() => {
     schemaDoc = null;
+    schemaGeneration++;
   });
 
   const server = createServer((req, res) => {
@@ -239,8 +241,15 @@ export function startLocalApi(opts: {
   /** Panel fields for one entity type, from the permission-filtered schema, cached until a schema event. */
   async function meta(type: string): Promise<{ status: number; body: unknown }> {
     if (!opts.call) return { status: 503, body: { error: "the agent has no server connection configured" } };
-    if (!schemaDoc) schemaDoc = (await opts.call("GET", "/api/schema")) as SchemaDocument;
-    const panel = panelMeta(schemaDoc, type);
+    let doc = schemaDoc;
+    if (!doc) {
+      const generation = schemaGeneration;
+      const fetched = (await opts.call("GET", "/api/schema")) as SchemaDocument;
+      // A schema event during this fetch dropped the cache. Do not put the pre-event body back.
+      if (schemaGeneration === generation) schemaDoc = fetched;
+      doc = fetched;
+    }
+    const panel = panelMeta(doc, type);
     if (!panel) return { status: 404, body: { error: "unknown type" } };
     return { status: 200, body: panel };
   }
