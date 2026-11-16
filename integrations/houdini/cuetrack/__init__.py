@@ -63,6 +63,10 @@ class HoudiniHost(object):
 
     def save(self):
         import hou
+        # An unnamed hip has nothing to save in place. publish then reports
+        # "Save the scene first (Save version)" from current_path().
+        if hou.hipFile.isNewFile():
+            return
         hou.hipFile.save()
 
     def save_as(self, path):
