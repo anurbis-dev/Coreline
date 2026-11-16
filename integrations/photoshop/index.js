@@ -1,5 +1,5 @@
-import { AgentClient, discover } from "../common/client.js";
-import { Selection, handIn, listTasks, openTask, publish, saveVersion, statusChoices, useTask } from "../common/actions.js";
+import { AgentClient, discover } from "./client.js";
+import { Selection, handIn, listTasks, openTask, publish, saveVersion, statusChoices, useTask } from "./actions.js";
 
 const tasksEl = document.getElementById("tasks");
 const statusEl = document.getElementById("status");
@@ -81,9 +81,10 @@ const host = {
   },
   async save() {
     const { app } = uxpRequire("photoshop");
+    const document = activeDocument(app);
+    if (!document || !document.path) return;
     await modal("Cuetrack Save", async () => {
-      const document = activeDocument(app);
-      if (!document || typeof document.save !== "function") {
+      if (typeof document.save !== "function") {
         throw new Error("document.save is not available");
       }
       await document.save();

@@ -214,6 +214,20 @@ describe("AgentClient routes", () => {
   });
 });
 
+describe("photoshop copies", () => {
+  it("matches the shared client and actions byte for byte", () => {
+    const pairs = [
+      ["client.js", "../photoshop/client.js"],
+      ["actions.js", "../photoshop/actions.js"],
+    ];
+    for (const [sharedName, copyName] of pairs) {
+      const shared = readFileSync(new URL(sharedName, import.meta.url));
+      const copy = readFileSync(new URL(copyName, import.meta.url));
+      assert.deepEqual(copy, shared);
+    }
+  });
+});
+
 describe("actions", () => {
   it("lists tasks and does not hardcode status keys", async () => {
     const client = {
