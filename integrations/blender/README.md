@@ -1,9 +1,14 @@
 # Cuetrack for Blender
 
-Shows the current task from the Cuetrack desktop agent in the 3D Viewport sidebar (tab "Cuetrack") and updates it live when someone changes the task elsewhere. See ADR-0014.
+Viewport sidebar, category Cuetrack. The agent must be running.
 
-Install: zip the `cuetrack` folder, then in Blender open Edit → Preferences → Add-ons → Install and pick the zip, and enable "Cuetrack".
+Install:
+1. Zip the `cuetrack` folder (the one that contains `__init__.py`).
+2. In Blender open Edit → Preferences → Add-ons → Install and pick the zip.
+3. Enable Cuetrack.
+4. Open a 3D Viewport, press N, and choose the Cuetrack tab.
+5. Leave the add-on enabled. App key, extension, work template, and publish template are add-on preferences (defaults `blender`, `blend`, `shot_work`, `shot_publish`).
 
-Start Blender from the agent so it knows the task: add Blender to the agent config (`"apps": { "blender": { "path": "/path/to/blender" } }`) and call `POST /launch { "app": "blender", "task": { "type": "task", "id": 123 } }` on the agent (the web client and CLI will offer this as a button and a command).
+The panel, top to bottom: task list (name, status, due), Use, Open, Save version, Publish (optional description), a status dropdown for the selected task's type, and Hand in.
 
-Tests (no Blender needed): `python -m unittest discover -s integrations/common/tests` for the shared client and actions; `python -m unittest discover -s integrations/blender/tests` checks the add-on still imports that client.
+Tests (no Blender): `python -m unittest discover -s integrations/common/tests` and `python -m unittest discover -s integrations/blender/tests`.
