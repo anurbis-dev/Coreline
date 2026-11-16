@@ -10,6 +10,8 @@ The agent must be running.
 
 Task list (name, status, due), then Use, Open, Save version, Publish (optional description), the status dropdown, and Hand in.
 
+UXP cannot see CUETRACK_TASK_* from launch; Use stores the task, and the panel otherwise reads GET /context.
+
 Open and save use Premiere UXP calls that exist since 25.6: `Project.open`, `Project.getActiveProject`, `project.path`, `project.save`, and `project.saveAs` (`require("premierepro")`). None of those calls is missing. There is no CEP or ExtendScript path.
 
 Tests stay the shared `node --test integrations/common/client.test.js`. This host does not add one.

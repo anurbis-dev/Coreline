@@ -1,4 +1,4 @@
-import { AgentClient, discover } from "../common/client.js";
+import { AgentClient, discover } from "./client.js";
 import {
   Selection,
   handIn,
@@ -8,7 +8,7 @@ import {
   saveVersion,
   statusChoices,
   useTask,
-} from "../common/actions.js";
+} from "./actions.js";
 
 // Premiere UXP (premierepro), not CEP and not ExtendScript.
 // Project.open, Project.getActiveProject, project.path, project.save, and
@@ -43,7 +43,7 @@ async function openFile(path) {
 
 async function save() {
   const project = await activeProject();
-  if (!project) throw new Error("No Premiere project is open");
+  if (!project || !(await projectPath(project))) return;
   const saved = await project.save();
   if (saved === false) throw new Error("Premiere did not save the project");
 }
