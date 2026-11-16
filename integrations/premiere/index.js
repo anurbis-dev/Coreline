@@ -1,4 +1,4 @@
-import { client, discover } from "../common/client.js";
+import { AgentClient, discover } from "../common/client.js";
 import {
   Selection,
   handIn,
@@ -111,24 +111,8 @@ const selection = makeSelection();
 async function connect() {
   if (agent) return agent;
   const found = await discover();
-  agent = await openClient(found);
+  agent = new AgentClient(found);
   return agent;
-}
-
-async function openClient(found) {
-  if (typeof client !== "function") return client;
-  const attempts = [() => new client(found), () => client(found), () => new client(), () => client()];
-  let last;
-  for (const attempt of attempts) {
-    try {
-      const made = await attempt();
-      if (made && typeof made.view === "function") return made;
-    } catch (err) {
-      last = err;
-      if (!(err instanceof TypeError)) throw err;
-    }
-  }
-  throw last || new Error("integrations/common/client.js has no client.view");
 }
 
 function renderTasks() {
