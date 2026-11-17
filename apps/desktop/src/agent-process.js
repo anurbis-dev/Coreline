@@ -1,13 +1,20 @@
-// Starts the existing agent as a child process (ADR-0033). The window does not reimplement sync or launch.
+// Starts the existing agent as its own process (ADR-0033). The window does not reimplement sync or launch.
+// The agent outlives the window: programs started from it keep their panels after the window closes.
 
 import { spawn } from "node:child_process";
+import { closeSync, openSync } from "node:fs";
 import { createServer } from "node:net";
 import { readFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ApiError } from "./account.js";
 
 /** Agent entry, run by Node (or by Electron with ELECTRON_RUN_AS_NODE). */
 export const agentEntry = fileURLToPath(new URL("../../agent/src/main.ts", import.meta.url));
+
+/**
+ * @typedef {{ child: import("node:child_process").ChildProcess | null, port: number, token: string, base: string }} Running
+ */
 
 /**
  * @returns {Promise<number>}
@@ -30,7 +37,7 @@ export function freePort() {
  */
 export async function probeAgent(port, token) {
   try {
-    const res = await fetch(`http://127.0.0.1:${port}/status`, { headers: { "x-cuetrack-agent-token": token } });
+    const res = await fetch(`http://127.0.0.1:${port}/status`, { headers: { "x-cuetrack-agent-token": token }, signal: AbortSignal.timeout(2000) });
     return res.ok;
   } catch {
     return false;
@@ -39,6 +46,7 @@ export async function probeAgent(port, token) {
 
 /**
  * Localhost call with the agent token. Node's fetch sends no Origin header, which the agent requires.
+ * A failed connection is `agent_down`: the agent stopped, which is not the same as an unreachable server.
  * @param {string} base
  * @param {string} token
  * @param {string} method
@@ -58,7 +66,7 @@ export async function agentCall(base, token, method, path, body) {
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
   } catch (e) {
-    throw new ApiError(0, "network", e instanceof Error ? e.message : String(e));
+    throw new ApiError(0, "agent_down", e instanceof Error ? e.message : String(e));
   }
   const text = await res.text();
   /** @type {any} */
@@ -71,38 +79,54 @@ export async function agentCall(base, token, method, path, body) {
     }
   }
   if (!res.ok) {
-    const message = typeof data?.error === "string" ? data.error : res.statusText;
+    const message = typeof data?.error === "string" ? data.error : typeof data?.error?.message === "string" ? data.error.message : res.statusText;
     throw new ApiError(res.status, "agent", message);
   }
   return data;
 }
 
 /**
- * Spawns the agent and waits until its localhost API answers.
+ * The agent's output goes to agent.log next to the config: a pipe would break when the window quits.
+ * @param {string} configPath
+ */
+export function agentLogPath(configPath) {
+  return join(dirname(configPath), "agent.log");
+}
+
+/**
+ * Spawns the agent detached from the window and waits until its localhost API answers.
  * @param {{ configPath: string, entry?: string, execPath?: string, timeoutMs?: number }} opts
+ * @returns {Promise<Running>}
  */
 export async function startAgent(opts) {
   const cfg = JSON.parse(await readFile(opts.configPath, "utf8"));
   const port = cfg.port;
   if (!Number.isInteger(port)) throw new Error(`${opts.configPath} needs an integer port before the agent starts`);
-  let stderr = "";
-  const child = spawn(opts.execPath ?? process.execPath, ["--no-warnings=ExperimentalWarning", opts.entry ?? agentEntry], {
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", CUETRACK_AGENT_CONFIG: opts.configPath },
-    stdio: ["ignore", "pipe", "pipe"],
-    windowsHide: true,
-  });
-  child.stdout?.on("data", () => {});
-  child.stderr?.on("data", (chunk) => {
-    stderr = (stderr + String(chunk)).slice(-4000);
-  });
+  const logPath = agentLogPath(opts.configPath);
+  const log = openSync(logPath, "w", 0o600);
+  /** @type {import("node:child_process").ChildProcess} */
+  let child;
+  try {
+    child = spawn(opts.execPath ?? process.execPath, ["--no-warnings=ExperimentalWarning", opts.entry ?? agentEntry], {
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", CUETRACK_AGENT_CONFIG: opts.configPath },
+      stdio: ["ignore", log, log],
+      detached: true,
+      windowsHide: true,
+    });
+  } finally {
+    closeSync(log);
+  }
+  child.unref();
+  const output = async () => (await readFile(logPath, "utf8").catch(() => "")).slice(-4000).trim();
   const timeoutMs = opts.timeoutMs ?? 20_000;
   const started = Date.now();
   /** @type {string} */
   let token = typeof cfg.localToken === "string" ? cfg.localToken : "";
   while (Date.now() - started < timeoutMs) {
-    if (child.exitCode !== null) {
-      const busy = /EADDRINUSE|address already in use/i.test(stderr);
-      throw new ApiError(0, busy ? "agent_busy" : "agent", busy ? `port ${port} is already in use` : stderr.trim() || "the agent stopped before it was ready");
+    if (child.exitCode !== null || child.signalCode !== null) {
+      const text = await output();
+      const busy = /EADDRINUSE|address already in use/i.test(text);
+      throw new ApiError(0, busy ? "agent_busy" : "agent", busy ? `port ${port} is already in use` : text || "the agent stopped before it was ready");
     }
     if (!token) {
       try {
@@ -118,23 +142,32 @@ export async function startAgent(opts) {
     await new Promise((r) => setTimeout(r, 100));
   }
   child.kill();
-  throw new ApiError(0, "agent", stderr.trim() || "the agent did not become ready");
+  throw new ApiError(0, "agent", (await output()) || "the agent did not become ready");
 }
 
 /**
- * @param {import("node:child_process").ChildProcess | null | undefined} child
+ * Stops the agent that answers with this token, whether or not this window started it: `POST /shutdown`, then a
+ * signal to a child of this window that does not exit. True once nothing answers with the token any more.
+ * @param {{ port: number, token: string, child?: import("node:child_process").ChildProcess | null }} agent
+ * @param {number} [timeoutMs]
  */
-export async function stopAgent(child) {
-  if (!child || child.exitCode !== null) return;
-  child.kill("SIGTERM");
-  await new Promise((resolve) => {
-    const timer = setTimeout(() => {
-      child.kill();
-      resolve(undefined);
-    }, 2000);
-    child.once("exit", () => {
-      clearTimeout(timer);
-      resolve(undefined);
-    });
-  });
+export async function stopAgent(agent, timeoutMs = 5000) {
+  const child = agent.child ?? null;
+  const exited = () => child !== null && (child.exitCode !== null || child.signalCode !== null);
+  if (agent.token && (await probeAgent(agent.port, agent.token))) {
+    try {
+      await agentCall(`http://127.0.0.1:${agent.port}`, agent.token, "POST", "/shutdown");
+    } catch {
+      // An older agent has no shutdown route; a child of this window still gets a signal below.
+    }
+  }
+  const until = Date.now() + timeoutMs;
+  while (Date.now() < until) {
+    const answering = Boolean(agent.token) && (await probeAgent(agent.port, agent.token));
+    if (!answering && (child === null || exited())) return true;
+    if (Date.now() > until - timeoutMs / 2 && child && !exited()) child.kill("SIGTERM");
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  if (child && !exited()) child.kill("SIGKILL");
+  return !(agent.token && (await probeAgent(agent.port, agent.token)));
 }

@@ -21,6 +21,7 @@ import { Sync } from "./sync.ts";
 import type { ApiCall } from "@cuetrack/shared/node";
 import { defaultViews, serverCaller, ServerError, startLocalApi, TOKEN_HEADER } from "./local-api.ts";
 import { PipelineService } from "../../server/src/pipeline/pipeline.ts";
+import { keyIdentity, userDataDir, userIdentity } from "./data-dir.ts";
 
 describe("agent spike", { skip: skipWithoutDb }, () => {
   let db: TestDb;
@@ -508,5 +509,125 @@ describe("agent panel routes", () => {
       await api.close();
       cache.close();
     }
+  });
+});
+
+describe("agent robustness (ADR-0033)", () => {
+  /** A local API over a fresh cache, with a sync that never connects. */
+  const local = async (dir: string, extra: Partial<Parameters<typeof startLocalApi>[0]> = {}, cache = new AgentCache(join(dir, "cache.sqlite"))) => {
+    const sync = new Sync({ server: "http://127.0.0.1:9", token: "unused", views: [], cache });
+    const api = await startLocalApi({ cache, sync, port: 0, token: "local-test-token", contextPath: join(dir, "context.json"), ...extra });
+    const base = `http://127.0.0.1:${(api.server.address() as AddressInfo).port}`;
+    const headers = { [TOKEN_HEADER]: "local-test-token" };
+    return { api, cache, base, headers };
+  };
+
+  test("a malformed escape in the path is a 400 and the agent keeps answering", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "agent-uri-"));
+    const call: ApiCall = async () => ({ entityTypes: [] });
+    const { api, cache, base, headers } = await local(dir, { call });
+    try {
+      for (const path of ["/meta/%E0%A4%A", "/records/%E0%A4%A/1", "/views/%E0%A4%A"]) {
+        const res = await fetch(`${base}${path}`, { headers });
+        assert.equal(res.status, 400, path);
+        assert.deepEqual(await res.json(), { error: "malformed path" });
+      }
+      assert.equal((await fetch(`${base}/status`, { headers })).status, 200);
+    } finally {
+      await api.close();
+      cache.close();
+    }
+  });
+
+  test("POST /shutdown answers first, then stops; without a handler the route does not exist", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "agent-shutdown-"));
+    let stopped = 0;
+    const withHandler = await local(dir, { onShutdown: () => stopped++ });
+    const without = await local(dir, {}, new AgentCache(join(dir, "other.sqlite")));
+    try {
+      const res = await fetch(`${withHandler.base}/shutdown`, { method: "POST", headers: withHandler.headers });
+      assert.equal(res.status, 202);
+      assert.deepEqual(await res.json(), { stopping: true });
+      for (let i = 0; i < 20 && !stopped; i++) await new Promise((r) => setTimeout(r, 25));
+      assert.equal(stopped, 1);
+      assert.equal((await fetch(`${withHandler.base}/shutdown`, { method: "POST" })).status, 401, "the token is required");
+      assert.notEqual((await fetch(`${without.base}/shutdown`, { method: "POST", headers: without.headers })).status, 202);
+    } finally {
+      await withHandler.api.close();
+      await without.api.close();
+      withHandler.cache.close();
+      without.cache.close();
+    }
+  });
+
+  test("the last software configuration of a project is saved, so configured programs start offline with its variables", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "agent-offline-"));
+    const out = join(dir, "started.json");
+    const script = join(dir, "record.cjs");
+    await writeFile(script, `require("fs").writeFileSync(process.argv[2], JSON.stringify({ project: process.env.CUETRACK_PROJECT_ID || "", ocio: process.env.OCIO || "" }));\n`);
+    const apps = { blender: { path: process.execPath, args: [script, out] } };
+    const config = { config: { roots: {}, keys: {}, templates: {}, software: { blender: { label: "Blender", env: { OCIO: "/studio/config.ocio" } } } } };
+    let mode: "online" | "offline" | "refused" = "online";
+    const call: ApiCall = async (_method, path) => {
+      if (mode === "offline") throw new TypeError("fetch failed");
+      if (mode === "refused") throw new ServerError(404, { error: { code: "not_found", message: "no such project" } });
+      assert.match(path, /^\/api\/pipeline\/projects\/1\/effective$/);
+      return config;
+    };
+    const started = async () => {
+      for (let i = 0; i < 50; i++) {
+        const body = await readFile(out, "utf8").catch(() => "");
+        if (body) return JSON.parse(body) as { project: string; ocio: string };
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      throw new Error("the program did not start");
+    };
+    const cachePath = join(dir, "cache.sqlite");
+    const first = await local(dir, { call, apps, scan: { os: "linux", fsRoot: dir, home: "/nobody" } }, new AgentCache(cachePath));
+    const sw = (await (await fetch(`${first.base}/software?project=1`, { headers: first.headers })).json()) as any;
+    assert.deepEqual(sw.software[0].env, { OCIO: "/studio/config.ocio" });
+    await first.api.close();
+    first.cache.close();
+
+    // A restarted agent with no server: the saved copy is used.
+    mode = "offline";
+    const second = await local(dir, { call, apps, scan: { os: "linux", fsRoot: dir, home: "/nobody" } }, new AgentCache(cachePath));
+    const launch = (body: unknown) => fetch(`${second.base}/launch`, { method: "POST", headers: second.headers, body: JSON.stringify(body) });
+    try {
+      const offline = (await (await fetch(`${second.base}/software?project=1`, { headers: second.headers })).json()) as any;
+      assert.deepEqual(offline.software[0].env, { OCIO: "/studio/config.ocio" });
+      assert.equal((await launch({ app: "blender", project: 1 })).status, 202);
+      assert.deepEqual(await started(), { project: "1", ocio: "/studio/config.ocio" });
+
+      // Nothing saved for project 2: a program from the agent config still starts, without project variables.
+      await writeFile(out, "");
+      assert.equal((await fetch(`${second.base}/software?project=2`, { headers: second.headers })).status, 503);
+      assert.equal((await launch({ app: "blender", project: 2 })).status, 202);
+      assert.deepEqual(await started(), { project: "2", ocio: "" });
+      assert.equal((await launch({ app: "maya", project: 2 })).status, 503, "a program found on disk needs the project's configuration");
+    } finally {
+      await second.api.close();
+      second.cache.close();
+    }
+
+    // A refusal from the server is not answered from the saved copy.
+    mode = "refused";
+    const third = await local(dir, { call, apps, scan: { os: "linux", fsRoot: dir, home: "/nobody" } }, new AgentCache(cachePath));
+    try {
+      assert.equal((await fetch(`${third.base}/software?project=1`, { headers: third.headers })).status, 404);
+      assert.equal((await fetch(`${third.base}/launch`, { method: "POST", headers: third.headers, body: JSON.stringify({ app: "blender", project: 1 }) })).status, 404);
+    } finally {
+      await third.api.close();
+      third.cache.close();
+    }
+  });
+
+  test("each server and user has its own data folder", () => {
+    const a = userDataDir("/home/x/.cuetrack", "http://127.0.0.1:3000", userIdentity(1));
+    assert.equal(a, userDataDir("/home/x/.cuetrack", "http://127.0.0.1:3000/", userIdentity(1)), "the origin decides, not a trailing slash");
+    assert.notEqual(a, userDataDir("/home/x/.cuetrack", "http://127.0.0.1:3000", userIdentity(2)));
+    assert.notEqual(a, userDataDir("/home/x/.cuetrack", "http://studio.example", userIdentity(1)));
+    assert.notEqual(a, userDataDir("/home/x/.cuetrack", "http://127.0.0.1:3000", keyIdentity("ctk_a")));
+    assert.equal(dirname(dirname(a)), "/home/x/.cuetrack");
   });
 });

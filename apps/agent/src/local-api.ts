@@ -70,6 +70,13 @@ export class ServerError extends Error {
   }
 }
 
+/** The server could not be reached and nothing usable is saved on this computer. */
+export class Unreachable extends ServerError {
+  constructor(body: unknown) {
+    super(503, body);
+  }
+}
+
 /** Calls the server with the agent's API key. */
 export function serverCaller(server: string, apiKey: string): ApiCall {
   return async (method, path, body) => {
@@ -104,8 +111,10 @@ export function startLocalApi(opts: {
   call?: ApiCall;
   /** Software detection options (tests point it at a fake file tree). */
   scan?: Partial<ScanOptions>;
-  /** Active task file. Tests point this at a temp file. Default: ~/.cuetrack/context.json, next to the default config. */
+  /** Active task file. The agent puts it in the signed-in user's data folder (ADR-0033). Default: ~/.cuetrack/context.json. */
   contextPath?: string;
+  /** Called after `POST /shutdown` has been answered. Without it the route does not exist. */
+  onShutdown?: () => void;
 }): Promise<LocalApi> {
   const expected = Buffer.from(opts.token);
   const streams = new Set<ServerResponse>();
@@ -122,6 +131,17 @@ export function startLocalApi(opts: {
       res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
       res.end(JSON.stringify(body));
     };
+    try {
+      route(req, res, reply);
+    } catch (e) {
+      // A malformed escape such as /meta/%E0%A4%A is the caller's mistake; nothing here may stop the process.
+      if (res.headersSent) return void res.end();
+      if (e instanceof URIError) return reply(400, { error: "malformed path" });
+      reply(500, { error: (e as Error).message });
+    }
+  });
+
+  function route(req: IncomingMessage, res: ServerResponse, reply: (status: number, body: unknown) => void): void {
     // Web pages may call localhost too: refuse anything a browser sends, and names other than loopback (DNS rebinding).
     if (req.headers.origin) return reply(403, { error: "browser requests are not allowed" });
     const host = (req.headers.host ?? "").replace(/:\d+$/, "");
@@ -130,6 +150,11 @@ export function startLocalApi(opts: {
     if (given.length !== expected.length || !timingSafeEqual(given, expected)) return reply(401, { error: "missing or wrong agent token" });
 
     const path = new URL(req.url ?? "/", "http://127.0.0.1").pathname.split("/").filter(Boolean);
+    if (req.method === "POST" && path[0] === "shutdown" && path.length === 1 && opts.onShutdown) {
+      // The window stops the agent on sign-out or a user switch, also one it did not start (ADR-0033).
+      res.once("finish", () => setImmediate(() => opts.onShutdown?.()));
+      return reply(202, { stopping: true });
+    }
     if (req.method === "POST" && path[0] === "launch" && path.length === 1) return launch(req, reply);
     if (req.method === "GET" && path[0] === "software" && path.length === 1) {
       const q = new URL(req.url ?? "/", "http://127.0.0.1").searchParams;
@@ -170,7 +195,7 @@ export function startLocalApi(opts: {
       return;
     }
     return reply(404, { error: "not found" });
-  });
+  }
 
   /** Folders, work files, and publishes on this machine, with paths from the server's pipeline configuration. */
   function onDisk(action: string, req: IncomingMessage, reply: (status: number, body: unknown) => void): void {
@@ -265,7 +290,7 @@ export function startLocalApi(opts: {
     acceptJson(req, 10_000, reply, async (b) => {
       if (typeof b.type !== "string" || b.type === "" || !Number.isInteger(b.id)) return reply(400, { error: "type and id are required" });
       const saved = { type: b.type, id: b.id as number };
-      await writeFile(contextPath, JSON.stringify(saved, null, 2));
+      await writeFile(contextPath, JSON.stringify(saved, null, 2), { mode: 0o600 });
       await chmod(contextPath, 0o600);
       reply(200, saved);
     });
@@ -289,14 +314,27 @@ export function startLocalApi(opts: {
   let scanned: { at: number; installs: Install[]; projects: Set<number> } | null = null;
   const projectSoftware = new Map<number, { at: number; software: Record<string, SoftwareDef> }>();
 
-  /** The software a project uses, from its pipeline configuration (cached for a minute). */
+  /**
+   * The software a project uses, from its pipeline configuration (cached for a minute). The last answer is saved in
+   * the cache, so programs still start with the project's variables while the server cannot be reached (ADR-0033).
+   * A refusal from the server is passed on; only a failed connection falls back to the saved copy.
+   */
   async function softwareOf(project: number): Promise<Record<string, SoftwareDef>> {
     const hit = projectSoftware.get(project);
     if (hit && Date.now() - hit.at < 60_000) return hit.software;
     if (!opts.call) throw new ServerError(503, { error: "the agent has no server connection configured" });
-    const e = (await opts.call("GET", `/api/pipeline/projects/${project}/effective`)) as { config: PipelineConfig };
+    let e: { config: PipelineConfig };
+    try {
+      e = (await opts.call("GET", `/api/pipeline/projects/${project}/effective`)) as { config: PipelineConfig };
+    } catch (error) {
+      if (error instanceof ServerError) throw error;
+      const saved = opts.cache.getSaved<Record<string, SoftwareDef>>(`software:${project}`);
+      if (saved) return saved;
+      throw new Unreachable({ error: `cannot reach the server, and no software configuration of project ${project} is saved on this computer` });
+    }
     const software = e.config.software ?? {};
     projectSoftware.set(project, { at: Date.now(), software });
+    opts.cache.putSaved(`software:${project}`, software);
     return software;
   }
 
@@ -366,7 +404,16 @@ export function startLocalApi(opts: {
       try {
         // Project variables (software.env) apply even when the executable path comes from the agent config.
         // No server call is configured in some tests; those launches keep working without project variables.
-        const def = project !== null && opts.call ? (await softwareOf(project))[body.app] : undefined;
+        // A program set in the agent config also starts when the server is unreachable and nothing is saved yet,
+        // as it did before projects had software: without project variables.
+        let def: SoftwareDef | undefined;
+        if (project !== null && opts.call) {
+          try {
+            def = (await softwareOf(project))[body.app];
+          } catch (error) {
+            if (!configured || !(error instanceof Unreachable)) throw error;
+          }
+        }
         extraEnv = def?.env ?? {};
         if (configured) {
           executable = configured.path;

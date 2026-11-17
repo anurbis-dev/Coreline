@@ -2,13 +2,15 @@
 // { "server": "https://cuetrack.example", "apiKey": "ctk_...", "port": 7801, "views": [{ "name": "my_tasks", "type": "task", "filter": {...} }] }
 // An empty views list subscribes to my_tasks (assignees contains me, due ascending) without rewriting the file.
 // The local token for the localhost API is generated on first start and written back to the config (mode 600).
-// The active task is context.json next to this file (GET/PUT /context). Launch environment variables do not write it.
+// The cache and the active task (context.json, GET/PUT /context) live in a folder per server and user next to the
+// config (ADR-0033), so another user's agent never serves them. Launch environment variables do not write context.json.
 
 import { randomBytes } from "node:crypto";
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { AgentCache } from "./cache.ts";
+import { keyIdentity, userDataDir, userIdentity } from "./data-dir.ts";
 import { defaultViews, serverCaller, startLocalApi } from "./local-api.ts";
 import { Sync, type ViewConfig } from "./sync.ts";
 import type { AppConfig, LocalApi } from "./local-api.ts";
@@ -21,8 +23,11 @@ interface Config {
   apiKey: string;
   port?: number;
   views: ViewConfig[];
+  /** An explicit cache file; context.json is then kept next to it. */
   cachePath?: string;
   localToken?: string;
+  /** Written by the desktop window: who the API key belongs to. The server's answer wins when it is reachable. */
+  user?: { id?: number };
   /** Software the agent can start with task context (ADR-0014), for example { "blender": { "path": "/usr/bin/blender" } }. */
   apps?: Record<string, AppConfig>;
 }
@@ -32,35 +37,61 @@ const config = JSON.parse(await readFile(path, "utf8")) as Config;
 if (!config.server || !config.apiKey || !Array.isArray(config.views)) throw new Error(`${path} needs server, apiKey, and views`);
 if (!config.localToken) {
   config.localToken = randomBytes(24).toString("base64url");
-  await writeFile(path, JSON.stringify(config, null, 2));
+  await writeFile(path, JSON.stringify(config, null, 2), { mode: 0o600 });
   await chmod(path, 0o600);
 }
-const cachePath = config.cachePath ?? join(dirname(path), "cache.sqlite");
-await mkdir(dirname(cachePath), { recursive: true });
+const server = config.server.replace(/\/$/, "");
+
+/** Who this API key belongs to: the server's answer, else the user the window stored, else the key itself. */
+async function identity(): Promise<string> {
+  try {
+    const res = await fetch(`${server}/api/auth/me`, { headers: { authorization: `Bearer ${config.apiKey}` }, signal: AbortSignal.timeout(3000) });
+    if (res.ok) {
+      const me = (await res.json()) as { user?: { id?: unknown } };
+      if (Number.isInteger(me.user?.id)) return userIdentity(me.user!.id as number);
+    }
+  } catch {
+    // Offline: the agent still serves the cache it has for this user.
+  }
+  if (Number.isInteger(config.user?.id)) return userIdentity(config.user!.id!);
+  return keyIdentity(config.apiKey);
+}
+
+const dataDir = config.cachePath ? dirname(config.cachePath) : userDataDir(dirname(path), server, await identity());
+const cachePath = config.cachePath ?? join(dataDir, "cache.sqlite");
+await mkdir(dataDir, { recursive: true, mode: 0o700 });
 const views = defaultViews(config.views);
 
 const cache = new AgentCache(cachePath);
 // The local API starts after the sync; changes arriving before that have no listeners yet anyway.
 let publish: LocalApi["publish"] | null = null;
-const sync = new Sync({ server: config.server.replace(/\/$/, ""), token: config.apiKey, views, cache, onChange: (c) => publish?.(c) });
+const sync = new Sync({ server, token: config.apiKey, views, cache, onChange: (c) => publish?.(c) });
 sync.start();
 const port = config.port ?? 7801;
-const api = await startLocalApi({
+let api: LocalApi | null = null;
+let stopping = false;
+const shutdown = async () => {
+  if (stopping) return;
+  stopping = true;
+  // An open connection must not keep a stopped agent alive.
+  setTimeout(() => process.exit(0), 3000).unref();
+  await api?.close();
+  await sync.stop();
+  cache.close();
+  process.exit(0);
+};
+api = await startLocalApi({
   cache,
   sync,
   port,
   token: config.localToken,
   apps: config.apps ?? {},
-  call: serverCaller(config.server.replace(/\/$/, ""), config.apiKey),
-  contextPath: join(dirname(path), "context.json"),
+  call: serverCaller(server, config.apiKey),
+  contextPath: join(dataDir, "context.json"),
+  onShutdown: () => void shutdown(),
 });
 publish = api.publish;
 console.log(`cuetrack agent: http://127.0.0.1:${port} (token in ${path}), cache ${cachePath}`);
 
-const shutdown = async () => {
-  await sync.stop();
-  cache.close();
-  process.exit(0);
-};
-process.on("SIGTERM", shutdown);
-process.on("SIGINT", shutdown);
+process.on("SIGTERM", () => void shutdown());
+process.on("SIGINT", () => void shutdown());

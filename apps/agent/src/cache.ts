@@ -77,6 +77,16 @@ export class AgentCache {
     this.db.prepare("DELETE FROM views WHERE name = ?").run(name);
   }
 
+  /** A saved JSON value, such as the last software configuration of a project (ADR-0033). */
+  getSaved<T>(key: string): T | null {
+    const row = this.db.prepare("SELECT value FROM meta WHERE key = ?").get(`saved:${key}`) as { value: string } | undefined;
+    return row ? (JSON.parse(row.value) as T) : null;
+  }
+
+  putSaved(key: string, value: unknown): void {
+    this.db.prepare("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").run(`saved:${key}`, JSON.stringify(value));
+  }
+
   get seq(): number | null {
     const row = this.db.prepare("SELECT value FROM meta WHERE key = 'seq'").get() as { value: string } | undefined;
     return row ? Number(row.value) : null;

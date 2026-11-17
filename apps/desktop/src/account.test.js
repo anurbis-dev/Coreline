@@ -30,8 +30,8 @@ describe("desktop launcher", { skip: skipWithoutDb, concurrency: 1 }, () => {
   /** @type {Record<string, number>} */
   const ids = {};
   let dir = "";
-  /** @type {import("node:child_process").ChildProcess | null} */
-  let child = null;
+  /** @type {import("./agent-process.js").Running | null} */
+  let agent = null;
 
   const call = async (token, method, url, json) => {
     const res = await app.inject({ method, url, headers: { authorization: `Bearer ${token}` }, ...(json !== undefined ? { payload: json } : {}) });
@@ -47,10 +47,12 @@ describe("desktop launcher", { skip: skipWithoutDb, concurrency: 1 }, () => {
     const perms = new PermissionService(db.pool);
     const admin = await auth.createUser({ login: "admin", name: "Admin", password: "admin-password", isAdmin: true });
     ids.ann = (await auth.createUser({ login: "ann", name: "Ann", password: "ann-password-1" })).id;
+    ids.bob = (await auth.createUser({ login: "bob", name: "Bob", password: "bob-password-1" })).id;
     await perms.saveRole("artist", "Artist", [
       { entityType: "project", ops: ["view"], where: { field: "id", op: "in", value: { myProjects: true } } },
     ]);
     await perms.assignRole("artist", { userId: ids.ann });
+    await perms.assignRole("artist", { userId: ids.bob });
     app = buildApp({ checkDatabase: async () => {}, version: "test", api: { pool: db.pool, meta, auth, perms, secureCookies: false } });
     await app.listen({ host: "127.0.0.1", port: 0 });
     const address = /** @type {import("node:net").AddressInfo} */ (app.server.address());
@@ -76,7 +78,7 @@ describe("desktop launcher", { skip: skipWithoutDb, concurrency: 1 }, () => {
   });
 
   after(async () => {
-    await stopAgent(child);
+    if (agent) await stopAgent(agent);
     if (app) await app.close();
     if (db) await db.drop();
     if (dir) await rm(dir, { recursive: true, force: true });
@@ -92,6 +94,13 @@ describe("desktop launcher", { skip: skipWithoutDb, concurrency: 1 }, () => {
     assert.equal(raw.includes("ann-password-1"), false);
     assert.equal(raw.includes("password"), false);
     if (process.platform !== "win32") assert.equal((await stat(configPath)).mode & 0o777, 0o600);
+    // A new config folder is private from the start, and the file is created with mode 600, not changed afterwards.
+    const fresh = join(dir, "fresh", "agent.json");
+    await writeSession(fresh, session);
+    if (process.platform !== "win32") {
+      assert.equal((await stat(join(dir, "fresh"))).mode & 0o777, 0o700);
+      assert.equal((await stat(fresh)).mode & 0o777, 0o600);
+    }
     const projects = await myProjects(server, session.apiKey);
     assert.deepEqual(projects.map((project) => project.display), ["Moon"]);
     const again = await openSession(server, "ann", "ann-password-1", await readConfig(configPath));
@@ -115,7 +124,7 @@ describe("desktop launcher", { skip: skipWithoutDb, concurrency: 1 }, () => {
     cfg.apps = { blender: { path: process.execPath, args: [script, out] } };
     await writeConfig(configPath, cfg);
     const started = await startAgent({ configPath });
-    child = started.child;
+    agent = started;
     try {
       const software = await agentCall(started.base, started.token, "GET", `/software?project=${ids.moon}`);
       const blender = software.software.find((item) => item.key === "blender");
@@ -136,9 +145,20 @@ describe("desktop launcher", { skip: skipWithoutDb, concurrency: 1 }, () => {
       assert.equal(forgotten.revoked, true);
       await assert.rejects(() => whoami(server, session.apiKey), (error) => error instanceof ApiError && error.status === 401);
     } finally {
-      await stopAgent(child);
-      child = null;
+      await stopAgent(started);
+      agent = null;
     }
+  });
+
+  test("signing in as another user revokes the previous user's desktop key", async () => {
+    const configPath = join(dir, "switch.json");
+    const ann = await openSession(server, "ann", "ann-password-1");
+    await writeSession(configPath, ann);
+    const bob = await openSession(server, "bob", "bob-password-1", await readConfig(configPath));
+    assert.equal(bob.user.login, "bob");
+    assert.notEqual(bob.apiKey, ann.apiKey);
+    await assert.rejects(() => whoami(server, ann.apiKey), (error) => error instanceof ApiError && error.status === 401);
+    assert.equal((await whoami(server, bob.apiKey)).user.login, "bob");
   });
 });
 

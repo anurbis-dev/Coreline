@@ -1,7 +1,8 @@
 // Sign-in for the desktop launcher (ADR-0033). The password is sent once and never written.
 // The stored credential is an API key in the agent config, the same file the agent and the plugins already use.
 
-import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -129,11 +130,12 @@ export async function openSession(serverInput, login, password, previous = null)
     }
   }
   if (!reuse) {
-    if (previous?.apiKeyId && previous.server === server) {
+    // The stored key is replaced: revoke it with itself, so this also works when it belongs to another user or server.
+    if (previous?.server && typeof previous.apiKey === "string" && Number.isInteger(previous.apiKeyId)) {
       try {
-        await api(server, session.token, "DELETE", `/api/auth/api-keys/${previous.apiKeyId}`);
+        await api(previous.server, previous.apiKey, "DELETE", `/api/auth/api-keys/${previous.apiKeyId}`);
       } catch {
-        // The old key may already be gone. The new one still replaces it locally.
+        // The old key may already be gone, or its server unreachable. The new one still replaces it locally.
       }
     }
     const created = /** @type {{ id: number, token: string }} */ (await api(server, session.token, "POST", "/api/auth/api-keys", { name: DESKTOP_KEY_NAME }));
@@ -172,9 +174,43 @@ export async function readConfig(path) {
  * @param {Record<string, unknown>} config
  */
 export async function writeConfig(path, config) {
-  await mkdir(dirname(path), { recursive: true });
-  await writeFile(path, JSON.stringify(config, null, 2));
+  // Created private: the file holds the API key and must never be readable by others, not even briefly.
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+  await writeFile(path, JSON.stringify(config, null, 2), { mode: 0o600 });
   await chmod(path, 0o600);
+}
+
+/**
+ * The folder where the agent keeps one user's cache and active task (ADR-0033). Same rule as
+ * apps/agent/src/data-dir.ts (a test checks both): `<config folder>/users/<hash of server origin and user id>`.
+ * @param {string} configPath
+ * @param {string} server
+ * @param {number} userId
+ */
+export function userDataDir(configPath, server, userId) {
+  const origin = new URL(server).origin;
+  const name = createHash("sha256").update(`${origin}\nuser:${userId}`).digest("hex").slice(0, 24);
+  return join(dirname(configPath), "users", name);
+}
+
+/**
+ * Removes one user's local copy of the data. The agent must be stopped first.
+ * @param {string} configPath
+ * @param {string} server
+ * @param {number} userId
+ */
+export async function forgetLocalData(configPath, server, userId) {
+  await rm(userDataDir(configPath, server, userId), { recursive: true, force: true });
+}
+
+/**
+ * Removes the cache and active task of agents before ADR-0033, which kept one shared copy next to the config
+ * whoever was signed in. Its owner is unknown, so nobody may be served from it.
+ * @param {string} configPath
+ */
+export async function removeSharedData(configPath) {
+  const dir = dirname(configPath);
+  for (const name of ["cache.sqlite", "cache.sqlite-wal", "cache.sqlite-shm", "context.json"]) await rm(join(dir, name), { force: true });
 }
 
 /**

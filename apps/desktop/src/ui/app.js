@@ -8,7 +8,7 @@ const t = createTranslator(/** @type {Record<string, string>} */ (en));
 /** @typedef {{ id: number, display: string | null }} Project */
 /** @typedef {{ version: string | null, path: string, allowed: boolean }} Install */
 /** @typedef {{ key: string, label: string, args: string[], env: Record<string, string>, installed: Install[], configured: boolean, available: boolean }} Software */
-/** @typedef {{ ok: true, signedIn: boolean, server: string, user: { id: number, login: string, name: string } | null } | { ok: false, code: string, message: string }} StateResult */
+/** @typedef {{ ok: true, signedIn: boolean, offline: boolean, server: string, user: { id: number, login: string, name: string } | null } | { ok: false, code: string, message: string }} StateResult */
 /** @typedef {{ state: () => Promise<StateResult>, signIn: (body: { server: string, login: string, password: string }) => Promise<StateResult>, signOut: () => Promise<StateResult>, projects: () => Promise<{ ok: true, projects: Project[] } | { ok: false, code: string, message: string }>, software: (projectId: number) => Promise<{ ok: true, software: Software[] } | { ok: false, code: string, message: string }>, launch: (body: { app: string, project: number, version?: string }) => Promise<{ ok: true } | { ok: false, code: string, message: string }> }} DesktopApi */
 
 const api = /** @type {DesktopApi} */ (/** @type {any} */ (window).cuetrack);
@@ -40,6 +40,8 @@ function errorText(code, detail) {
   if (code === "too_many_attempts") return t("error.tooManyAttempts");
   if (code === "network") return t("error.network");
   if (code === "agent_busy") return t("error.agentBusy");
+  if (code === "agent_down") return t("error.agentDown");
+  if (code === "agent_stop") return t("error.agentStop");
   if (code === "agent") return detail ? `${t("error.agent")} ${detail}` : t("error.agent");
   return detail ? `${t("error.generic")} ${detail}` : t("error.generic");
 }
@@ -98,36 +100,57 @@ function shell(user, onSignOut) {
 }
 
 /**
+ * Sign-out is refused while the local agent does not stop; the reason is shown in `alert`.
+ * @param {HTMLElement} alert
+ */
+function signOutInto(alert) {
+  return () => {
+    void api.signOut().then((result) => {
+      if (result.ok) {
+        signInView(result.server);
+        return;
+      }
+      alert.hidden = false;
+      alert.textContent = errorText(result.code, result.message);
+    });
+  };
+}
+
+/**
  * @param {{ id: number, login: string, name: string }} user
  */
 function projectsView(user) {
   const alert = h("p", { class: "alert", role: "alert" });
   alert.hidden = true;
   const list = h("div", { class: "projects" }, [h("p", { class: "muted" }, [t("home.loading")])]);
-  const signOut = () => {
-    void api.signOut().then(() => signInView(""));
-  };
-  root.replaceChildren(shell(user, signOut), h("main", undefined, [h("h2", undefined, [t("home.projects")]), alert, list]));
-  void api.projects().then((result) => {
-    list.replaceChildren();
-    if (!result.ok) {
-      if (result.code === "unauthorized") {
-        signInView("");
+  root.replaceChildren(shell(user, signOutInto(alert)), h("main", undefined, [h("h2", undefined, [t("home.projects")]), alert, list]));
+  const load = () => {
+    list.replaceChildren(h("p", { class: "muted" }, [t("home.loading")]));
+    void api.projects().then((result) => {
+      list.replaceChildren();
+      if (!result.ok) {
+        if (result.code === "unauthorized") {
+          signInView("");
+          return;
+        }
+        // Offline is not signed out: programs keep working from this computer's copy.
+        alert.hidden = false;
+        alert.textContent = result.code === "network" ? t("home.offline") : errorText(result.code, result.message);
+        list.append(h("button", { type: "button", onclick: () => { alert.hidden = true; load(); } }, [t("home.retry")]));
         return;
       }
-      alert.hidden = false;
-      alert.textContent = errorText(result.code, result.message);
-      return;
-    }
-    if (!result.projects.length) {
-      list.append(h("p", { class: "muted" }, [t("home.noProjects")]));
-      return;
-    }
-    for (const project of result.projects) {
-      const label = project.display || `#${project.id}`;
-      list.append(h("button", { class: "project", type: "button", onclick: () => softwareView(user, project) }, [label]));
-    }
-  });
+      alert.hidden = true;
+      if (!result.projects.length) {
+        list.append(h("p", { class: "muted" }, [t("home.noProjects")]));
+        return;
+      }
+      for (const project of result.projects) {
+        const label = project.display || `#${project.id}`;
+        list.append(h("button", { class: "project", type: "button", onclick: () => softwareView(user, project) }, [label]));
+      }
+    });
+  };
+  load();
 }
 
 /**
@@ -142,11 +165,8 @@ function softwareView(user, project) {
   const list = h("div", { class: "software" }, [h("p", { class: "muted" }, [t("home.loading")])]);
   const title = project.display || `#${project.id}`;
   const back = h("button", { class: "back", type: "button", onclick: () => projectsView(user) }, [t("home.back")]);
-  const signOut = () => {
-    void api.signOut().then(() => signInView(""));
-  };
   root.replaceChildren(
-    shell(user, signOut),
+    shell(user, signOutInto(alert)),
     h("main", undefined, [back, h("h2", undefined, [`${title} — ${t("home.software")}`]), alert, note, list]),
   );
   const load = () => {
@@ -220,6 +240,8 @@ function softwareCard(projectId, program, note) {
   return h("article", { class: "card" }, [h("h2", undefined, [program.label]), ...status, ...variableNodes, controls]);
 }
 
+// The window opens before the stored session has loaded.
+root.replaceChildren(h("main", undefined, [h("p", { class: "muted" }, [t("home.loading")])]));
 void api.state().then((result) => {
   if (result.ok && result.signedIn && result.user) projectsView(result.user);
   else signInView(result.ok ? result.server : "");
