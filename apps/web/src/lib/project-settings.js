@@ -1,10 +1,13 @@
-// Project settings (ADR-0019, ADR-0022), the pure part: the three-state entity type switches and their patch,
-// and who can still be added as a member.
+// Project settings (ADR-0019, ADR-0022, ADR-0031), the pure part: the three-state entity type and field switches
+// and their patches, and who can still be added as a member.
 
 /**
  * @typedef {"default" | "on" | "off"} SwitchState
  * @typedef {{ key: string, projectScoped: boolean, core: boolean, projectDefault: boolean, enabled?: boolean,
  *   enabledOverride?: boolean | null }} SwitchableType
+ * @typedef {{ key: string, projectDefault?: boolean, alwaysOn?: string | null, enabled?: boolean,
+ *   enabledOverride?: boolean | null }} SwitchableField
+ * @typedef {SwitchableType & { fields: SwitchableField[] }} TypeWithFields
  * @typedef {{ id: number, name: string, login: string, active: boolean }} UserLike
  * @typedef {{ user: { id: number }, roles: string[] }} MemberLike
  */
@@ -48,6 +51,75 @@ export function typesPatch(types, chosen) {
     patch[type.key] = state === "default" ? null : state === "on";
   }
   return patch;
+}
+
+/**
+ * The state of a field's switch in a project, as the schema reports it (ADR-0031). Always-used fields are "on".
+ * @param {SwitchableField} field
+ * @returns {SwitchState}
+ */
+export function fieldSwitchState(field) {
+  if (field.alwaysOn || field.projectDefault === undefined) return "on";
+  if (field.enabledOverride === true) return "on";
+  if (field.enabledOverride === false) return "off";
+  return "default";
+}
+
+/**
+ * Whether a field would be used in the project with a switch state.
+ * @param {SwitchableField} field
+ * @param {SwitchState} state
+ */
+export function fieldEffectiveEnabled(field, state) {
+  if (field.alwaysOn || field.projectDefault === undefined) return true;
+  return state === "default" ? field.projectDefault : state === "on";
+}
+
+/**
+ * The fields a project can switch: per project-scoped type the project uses, its fields that are not always used.
+ * Types without such fields are left out.
+ * @template {TypeWithFields} T
+ * @param {T[]} types
+ * @returns {Array<{ type: T, fields: T["fields"] }>}
+ */
+export function switchableFields(types) {
+  return types
+    .filter((t) => t.projectScoped && t.enabled !== false)
+    .map((type) => ({ type, fields: type.fields.filter((f) => f.projectDefault !== undefined && !f.alwaysOn) }))
+    .filter((x) => x.fields.length > 0);
+}
+
+/**
+ * The body of PUT /api/projects/:id/fields for the switches that changed, keyed type.field; `null` goes back to
+ * the field's default. Always-used fields and fields of studio-wide types are never in it.
+ * @param {TypeWithFields[]} types
+ * @param {Record<string, SwitchState>} chosen the controls' values by type.field
+ * @returns {Record<string, boolean | null>}
+ */
+export function fieldsPatch(types, chosen) {
+  /** @type {Record<string, boolean | null>} */
+  const patch = {};
+  for (const type of types) {
+    if (!type.projectScoped) continue;
+    for (const field of type.fields) {
+      if (field.alwaysOn || field.projectDefault === undefined) continue;
+      const key = `${type.key}.${field.key}`;
+      const state = chosen[key];
+      if (state === undefined || state === fieldSwitchState(field)) continue;
+      patch[key] = state === "default" ? null : state === "on";
+    }
+  }
+  return patch;
+}
+
+/**
+ * Fields a screen may show and write in a project: those the project does not switch off (ADR-0031).
+ * @template {{ enabled?: boolean }} F
+ * @param {F[]} fields
+ * @returns {F[]}
+ */
+export function usedFields(fields) {
+  return fields.filter((f) => f.enabled !== false);
 }
 
 /**

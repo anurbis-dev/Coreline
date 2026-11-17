@@ -202,7 +202,8 @@ export class CtNotes extends HTMLElement {
       ],
       submit: async (v) => {
         const m = /^([a-z0-9_]+):(\d+)$/.exec(v.about ?? "");
-        const author = currentUser()?.person ?? null;
+        // A project that switched the author field off does not take it (ADR-0031).
+        const author = notes.author ? (currentUser()?.person ?? null) : null;
         const { records } = await api("POST", "/batch", {
           ops: [
             {
