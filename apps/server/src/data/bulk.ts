@@ -156,8 +156,11 @@ export async function undoTransaction(
       continue;
     }
     const fields: Record<string, unknown> = {};
-    // The project the record is in once undone: a field switched off there cannot be written back (ADR-0031).
-    const project = (n.fields.has("project") ? n.fields.get("project")![0] : now.fields.project) as { id?: unknown } | null | undefined;
+    // The project the record is in once undone: its earlier project when the move is undone, else its current one
+    // (also when the project changed again since). A field switched off there cannot be written back (ADR-0031).
+    const move = n.fields.get("project");
+    const moveUndone = move !== undefined && canonical(now.fields.project ?? null) === canonical(move[1] ?? null);
+    const project = (moveUndone ? move[0] : now.fields.project) as { id?: unknown } | null | undefined;
     const projectId = typeof project?.id === "number" ? project.id : null;
     for (const [field, [before, after]] of n.fields) {
       if (field !== "project" && projectId !== null && !schema.fieldEnabledIn(projectId, n.type, field)) {

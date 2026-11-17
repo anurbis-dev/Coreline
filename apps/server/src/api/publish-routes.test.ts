@@ -108,6 +108,24 @@ describe("publishing", { skip: skipWithoutDb }, () => {
     assert.equal((await register(8, {}, "viewer")).status, 403);
   });
 
+  test("fields the project switched off are not written; the ones publishing needs are always used (ADR-0031)", async () => {
+    const off = await call("admin", "PUT", `/api/projects/${ids.project}/fields`, { fields: { "published_file.sha256": false, "published_file.entity": false, "published_file.publish_type": false } });
+    assert.equal(off.status, 200, JSON.stringify(off.body));
+    const r = await register(9);
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    assert.deepEqual([r.body.record.fields.sha256 ?? null, r.body.record.fields.entity ?? null, r.body.record.fields.publish_type ?? null], [null, null, null]);
+    assert.deepEqual(r.body.record.fields.task, { type: "task", id: ids.task });
+    for (const key of ["path", "template", "version_number"]) {
+      const refused = await call("admin", "PUT", `/api/projects/${ids.project}/fields`, { fields: { [`published_file.${key}`]: false } });
+      assert.equal(refused.status, 400, key);
+      assert.match(refused.body.error.message, /needed to record publishes/);
+    }
+    const schema = (await call("admin", "GET", `/api/schema?project=${ids.project}`)).body;
+    const path = schema.entityTypes.find((t: { key: string }) => t.key === "published_file").fields.find((f: { key: string }) => f.key === "path");
+    assert.equal(path.alwaysOn, "publish");
+    assert.equal((await call("admin", "PUT", `/api/projects/${ids.project}/fields`, { fields: { "published_file.sha256": null, "published_file.entity": null, "published_file.publish_type": null } })).status, 200);
+  });
+
   test("only publish templates can be published, and the version is required to register", async () => {
     assert.equal((await plan({}, "shot_work")).status, 400);
     assert.equal((await plan({}, "shot_root")).status, 400);

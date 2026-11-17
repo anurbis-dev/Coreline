@@ -39,8 +39,9 @@ Some fields are used in every project whatever the switches say, because the sys
 | `required` | required fields: a create in a project without the field could never succeed |
 | `display` | the type's display field as resolved (set, or the default name / code / first text field): search, pickers and link names need it |
 | `thumbnail` | fields the type's thumbnail sources name: `{ field }`, `{ link }`, the first link of `{ path }`, and `via` and `field` of a `{ latest }` source (on that other type) |
+| `publish` | `path`, `template`, and `version_number` of the publish entity type (ADR-0016), named by the latest studio pipeline configuration or a project's latest override: every publish record is written with them |
 
-This is computed when the schema loads, not stored. Switching such a field off, or setting its `projectDefault` to false, is refused with the reason ("shot.code is always used: it is the display field"). When a field becomes always used later (it is made required, or becomes the display field), it is used everywhere at once; its stored switches stay in the table and apply again if it stops being always used. Built-in fields cannot be switched at all (they have no row in `fields`).
+This is computed when the schema loads, not stored. Pipeline saves do not change the schema version, so a server's cached schema can mark the `publish` fields late; switching a field off always checks against a freshly loaded schema, so the refusal itself is never stale. Switching such a field off, or setting its `projectDefault` to false with `PATCH`, is refused with the reason ("shot.code is always used: it is the display field"). Creating a field that is required and has `projectDefault: false` is accepted, because schema exports of a field made required later carry both; it is inert while the field is required. When a field becomes always used later (it is made required, or becomes the display field), it is used everywhere at once; its stored switches stay in the table and apply again if it stops being always used. Built-in fields cannot be switched at all (they have no row in `fields`).
 
 ### What a switch does
 
@@ -49,8 +50,10 @@ It is a presentation and data-entry switch, not a permission:
 - `GET /api/schema` gives every field of a project-scoped type `projectDefault` and `alwaysOn` (the reason code above, or null). With `?project=ID` each such field also has `enabled` and `enabledOverride` (the switch set for that project, null when it follows the default or is always used). Fields are marked, not omitted, so saved columns, view filters and linked columns that name a field do not break.
 - **Writes are refused** in a project where the field is off: a create, or an update of a record in that project (or moving to it), that names the field in `fields` or `compute` fails with `field "stereo_eye": not used in project 5`. An explicit `null` is refused too: the rule is "this project does not write this field", which is easy to explain and to check. Moving a record into such a project keeps its stored value.
 - **Defaults (ADR-0030) are not applied** for a field that is off in the record's project.
+- **Computed changes** (`compute`, ADR-0017) on such a field are refused too, also when the stored value is empty and nothing would change.
+- **Publishing** leaves out the optional publish fields (name, root, publish type, size, checksum, frame range, description, task and entity links) that are off in the project; the ones it needs are always used (above).
 - **Reads are unchanged.** Stored values stay and are returned by queries, records, history, and columns like any other value (subject to permissions). Filters and sorts on the field keep working, so cross-project views and reports see the data.
-- **Undo** of a transaction that set such a field reports it as a conflict ("not used in project P"), like a field changed again since; `partial` undoes the rest.
+- **Undo** of a transaction that set such a field reports it as a conflict ("not used in project P"), like a field changed again since; `partial` undoes the rest. The project checked is the one the record will be in: its earlier project when the undo moves it back, otherwise its current one (also when its project changed again since and the move is not undone).
 
 ### API and CLI
 

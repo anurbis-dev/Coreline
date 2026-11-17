@@ -5,7 +5,7 @@ import { buildApp } from "../app.ts";
 import { MetaService } from "../meta/meta.ts";
 import { AuthService } from "../auth/auth.ts";
 import { PermissionService } from "../auth/permissions.ts";
-import { exportSchema } from "../meta/transfer.ts";
+import { exportSchema, importSchema } from "../meta/transfer.ts";
 import { createTestDb, skipWithoutDb, type TestDb } from "../db/testing.ts";
 
 // Per-project field switches (ADR-0031).
@@ -41,6 +41,7 @@ describe("per-project field switches", { skip: skipWithoutDb }, () => {
     await meta.createField(null, "shot", { key: "stereo", label: "Stereo eye", type: "text", filterable: true });
     await meta.createField(null, "shot", { key: "eye", label: "Eye", type: "text", settings: { default: "left" } });
     await meta.createField(null, "shot", { key: "cut", label: "Cut", type: "number", required: true });
+    await meta.createField(null, "shot", { key: "frames", label: "Frames", type: "number" });
     await meta.createField(null, "version", { key: "code", label: "Code", type: "text" });
     await meta.createField(null, "version", { key: "shot", label: "Shot", type: "entity", settings: { targets: ["shot"] } });
     await meta.createField(null, "version", { key: "media", label: "Media", type: "file" });
@@ -171,13 +172,57 @@ describe("per-project field switches", { skip: skipWithoutDb }, () => {
     assert.equal((await call("PATCH", "/api/schema/entity-types/shot/fields/cut", { projectDefault: false })).status, 400, "required");
     assert.equal((await call("PATCH", "/api/schema/entity-types/shot/fields/notes", { projectDefault: false, required: true })).status, 400, "required by the same patch");
     assert.equal((await call("PATCH", "/api/schema/entity-types/person/fields/name", { projectDefault: false })).status, 400, "global type");
-    assert.equal((await call("POST", "/api/schema/entity-types/shot/fields", { key: "must", label: "Must", type: "text", required: true, projectDefault: false })).status, 400);
+
     assert.equal((await call("POST", "/api/schema/entity-types/person/fields", { key: "nick", label: "Nick", type: "text", projectDefault: false })).status, 400);
     assert.equal((await call("PATCH", "/api/schema/entity-types/shot/fields/rig", { projectDefault: false })).status, 200);
     const doc = await exportSchema(db.pool);
     const rig = doc.entityTypes.find((t) => t.key === "shot")!.fields.find((f) => f.key === "rig")!;
     assert.equal(rig.projectDefault, false, "export carries it");
     assert.equal(doc.entityTypes.find((t) => t.key === "shot")!.fields.find((f) => f.key === "code")!.projectDefault, undefined);
+  });
+
+  test("an exported required field that is off in new projects imports cleanly", async () => {
+    assert.equal((await call("PATCH", "/api/schema/entity-types/shot/fields/rig", { required: true })).status, 200);
+    const doc = await exportSchema(db.pool);
+    const rig = doc.entityTypes.find((t) => t.key === "shot")!.fields.find((f) => f.key === "rig")!;
+    assert.deepEqual([rig.required, rig.projectDefault], [true, false]);
+    const target = await createTestDb();
+    try {
+      const meta = new MetaService(target.pool);
+      await meta.ensureBuiltins();
+      await importSchema(target.pool, meta, null, doc);
+      const loaded = await meta.load();
+      const f = loaded.types.get("shot")!.fields.get("rig")!;
+      assert.deepEqual([f.required, f.projectDefault, f.alwaysOn], [true, false, "required"]);
+    } finally {
+      await target.drop();
+    }
+    assert.equal((await call("PATCH", "/api/schema/entity-types/shot/fields/rig", { required: false })).status, 200);
+    assert.equal((await fieldIn("shot", "rig", 1)).enabled, false, "off again once it is not required");
+  });
+
+  test("a computed change on a switched-off field is refused even when the value is empty", async () => {
+    const r = await batch([{ op: "create", type: "shot", fields: { project: P(1), code: "c1", cut: 1 } }]);
+    const shot = r.body.records[0];
+    assert.equal((await switchFields(1, { "shot.frames": false })).status, 200);
+    const refused = await batch([{ op: "update", type: "shot", id: shot.id, version: shot.version, fields: {}, compute: { frames: { add: 1 } } }]);
+    assert.equal(refused.status, 400, JSON.stringify(refused.body));
+    assert.match(refused.body.error.message, /field "frames": not used in project 1/);
+    assert.equal((await switchFields(1, { "shot.frames": null })).status, 200);
+  });
+
+  test("undo checks fields against the current project when the move itself is not undone", async () => {
+    const r = await batch([{ op: "create", type: "shot", fields: { project: P(1), code: "m1", cut: 1 } }]);
+    const shot = r.body.records[0];
+    const edit = await call("POST", "/api/bulk/update", { type: "shot", ids: [shot.id], set: { project: P(2), notes: "moved" } });
+    assert.equal(edit.status, 200, JSON.stringify(edit.body));
+    assert.equal((await call("POST", "/api/bulk/update", { type: "shot", ids: [shot.id], set: { project: P(3) } })).status, 200);
+    assert.equal((await switchFields(3, { "shot.notes": false })).status, 200);
+    const undone = await call("POST", "/api/undo", { tx: edit.body.tx, partial: true });
+    assert.equal(undone.status, 200, JSON.stringify(undone.body));
+    const reasons = Object.fromEntries(undone.body.conflicts.map((c: { field: string; reason: string }) => [c.field, c.reason]));
+    assert.deepEqual(reasons, { project: "changed again since", notes: "not used in project 3" });
+    assert.equal((await switchFields(3, { "shot.notes": null })).status, 200);
   });
 
   test("undo reports a field that is off in the record's project as a conflict", async () => {

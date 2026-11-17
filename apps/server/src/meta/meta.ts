@@ -2,7 +2,7 @@
 // Every metadata change bumps meta_version and writes a "schema" journal event in the same transaction.
 
 import type pg from "pg";
-import { FIELD_TYPES, LIST_TYPES, NUMBER_TYPES, TEXT_TYPES, checkFieldDefault, isEntityRef, type EntityTypeDef, type FieldDef, type FieldType, type Schema } from "@cuetrack/shared";
+import { FIELD_TYPES, LIST_TYPES, NUMBER_TYPES, PUBLISH_FIELDS, TEXT_TYPES, checkFieldDefault, isEntityRef, type EntityTypeDef, type FieldDef, type FieldType, type Schema } from "@cuetrack/shared";
 import type { FieldStorage, StorageResolver } from "../filter/compile.ts";
 import { appendEvents, inTransaction, notifyEvents } from "../journal.ts";
 import { checkThumbnailSources, thumbnailSources, type ThumbnailSource } from "./thumbnail.ts";
@@ -69,13 +69,14 @@ export interface FieldMeta {
 }
 
 /** Reasons a field of a project-scoped type cannot be switched off in a project (ADR-0031). */
-export type AlwaysOn = "builtin" | "required" | "display" | "thumbnail";
+export type AlwaysOn = "builtin" | "required" | "display" | "thumbnail" | "publish";
 
 const ALWAYS_ON_TEXT: Record<AlwaysOn, string> = {
   builtin: "a built-in field",
   required: "required",
   display: "the display field",
   thumbnail: "a thumbnail source",
+  publish: "needed to record publishes",
 };
 
 export interface EntityTypeMeta {
@@ -252,7 +253,8 @@ export class MetaService {
     if (!(FIELD_TYPES as readonly string[]).includes(input.type)) throw new MetaError(`unknown field type "${input.type}"`);
     const filterable = input.filterable ?? false;
     if (filterable && NOT_FILTERABLE.has(input.type)) throw new MetaError(`${input.type} fields cannot be filterable`);
-    if (input.projectDefault === false && input.required) throw new MetaError(`${entityType}.${input.key} is always used: it is required`);
+    // A required field with projectDefault false is accepted (exports of such fields carry both): it is used in every
+    // project while it is required, and the default applies again if it stops being required (ADR-0031).
     const settings = { ...(input.settings ?? {}) };
     const indexes: string[] = [];
 
@@ -543,7 +545,7 @@ export class MetaService {
   }
 
   async load(): Promise<LoadedSchema> {
-    const [version, typeRows, fieldRows, statusRows, listRows, projectRows, projectFieldRows] = await Promise.all([
+    const [version, typeRows, fieldRows, statusRows, listRows, projectRows, projectFieldRows, publishRows] = await Promise.all([
       this.pool.query("SELECT version FROM meta_version"),
       this.pool.query("SELECT * FROM entity_types WHERE deleted_at IS NULL ORDER BY key"),
       this.pool.query("SELECT * FROM fields WHERE deleted_at IS NULL ORDER BY entity_type, position, key"),
@@ -551,6 +553,12 @@ export class MetaService {
       this.pool.query("SELECT key, label FROM status_lists ORDER BY key"),
       this.pool.query("SELECT project_id, entity_type, enabled FROM project_entity_types"),
       this.pool.query("SELECT project_id, entity_type, field, enabled FROM project_fields"),
+      // Publish types of the latest studio configuration and of each project's latest override (ADR-0016).
+      this.pool.query(
+        `SELECT DISTINCT doc->'publish'->>'entityType' AS type FROM (
+           SELECT DISTINCT ON (coalesce(project_id, 0)) doc FROM pipeline_configs ORDER BY coalesce(project_id, 0), id DESC
+         ) latest WHERE doc->'publish'->>'entityType' IS NOT NULL`,
+      ),
     ]);
     const statusLists = new Map<string, { label: string; statuses: StatusMeta[] }>();
     for (const l of listRows.rows) statusLists.set(l.key, { label: l.label, statuses: [] });
@@ -622,6 +630,8 @@ export class MetaService {
       const f = types.get(type)?.fields.get(key ?? "");
       if (f && (!f.alwaysOn || f.alwaysOn === "required")) f.alwaysOn = reason;
     };
+    // Publishing writes these on every publish record; a project without them could not publish at all.
+    for (const r of publishRows.rows) for (const [key, spec] of Object.entries(PUBLISH_FIELDS)) if (spec.required) lock(r.type, key, "publish");
     for (const t of types.values()) {
       if (t.displayField) lock(t.key, t.displayField, "display");
       for (const s of thumbnailSources(t)) {

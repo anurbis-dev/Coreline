@@ -342,7 +342,7 @@ export async function renderFields(el, typeKey) {
               f.required ? t("admin.required") : "",
               f.unique ? t("admin.unique") : "",
               f.filterable ? t("admin.filterable") : "",
-              f.projectDefault === false ? t("admin.offInNewProjects") : "",
+              f.projectDefault === false && !f.alwaysOn ? t("admin.offInNewProjects") : "",
             ]),
             f.type === "enum" || f.type === "multi_enum" || f.type === "status" ? h("span", { class: "ct-muted ct-admin__choices" }, choicesOf(schema, f).map((c) => c.label ?? c.key).join(", ")) : null,
             f.targets ? h("span", { class: "ct-muted ct-admin__choices" }, t("admin.linksTo", { types: f.targets.join(", ") })) : null,

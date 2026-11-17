@@ -258,9 +258,13 @@ async function applyOne(
   }
 
   if (before.deleted) throw new WriteError(index, "record is deleted; restore it first");
-  const input = op.compute ? { ...op.fields, ...computeFields(type, before.fields, op.fields, op.compute, index) } : op.fields;
-  // Fields are checked against the project the record is in after this change (ADR-0031).
+  // Fields are checked against the project the record is in after this change (ADR-0031), computed ones included:
+  // a computed change on an empty value writes nothing, but is refused all the same.
   const projectId = "project" in op.fields ? await projectOf(c, type, op.fields, index, refs, false) : before.projectId;
+  for (const key of Object.keys(op.compute ?? {})) {
+    if (projectId !== null && type.fields.has(key) && !schema.fieldEnabledIn(projectId, type.key, key)) throw new WriteError(index, `not used in project ${projectId}`, key);
+  }
+  const input = op.compute ? { ...op.fields, ...computeFields(type, before.fields, op.fields, op.compute, index) } : op.fields;
   const values = await prepareFields(c, schema, type, input, index, refs, "update", { id: actorId, admin }, before.fields, projectId);
   const changed: Record<string, unknown> = {};
   const changes: Record<string, unknown> = {};

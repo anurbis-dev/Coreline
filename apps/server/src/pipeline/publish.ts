@@ -179,7 +179,8 @@ export async function registerPublish(
       template: p.plan.template,
       version_number: p.plan.version,
     };
-    const has = (k: string) => type.fields.has(k);
+    // Optional fields the project switched off are not written (ADR-0031); the required ones are always used.
+    const has = (k: string) => type.fields.has(k) && schema.fieldEnabledIn(p.plan.project, p.plan.entityType, k);
     const name = p.plan.values.name ?? (p.pipeline.config.keys.name?.type === "str" ? p.pipeline.config.keys.name.default : undefined);
     if (has("name")) fields.name = String(name ?? p.plan.path.split("/").pop());
     if (has("root")) fields.root = p.plan.root;
@@ -191,7 +192,7 @@ export async function registerPublish(
     // Links: the nearest context record whose type the link accepts.
     for (const link of ["task", "entity"]) {
       const f = type.fields.get(link);
-      if (f?.def.type !== "entity") continue;
+      if (f?.def.type !== "entity" || !has(link)) continue;
       const target = (f.def.targets ?? []).map((t) => p.context.get(t)).find((r) => r);
       if (target) fields[link] = { type: target.type, id: target.id };
     }
