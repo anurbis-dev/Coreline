@@ -163,12 +163,17 @@ describe("schema management", { skip: skipWithoutDb }, () => {
 
   test("projects enable the types they use; base and global types are always there", async () => {
     assert.equal((await typeOf("episode", 1)).enabled, false);
+    assert.equal((await typeOf("episode", 1)).enabledOverride, null, "follows the type's default");
     assert.equal((await typeOf("shot", 1)).enabled, true);
     assert.equal((await typeOf("person", 1)).enabled, undefined, "global types are not switched");
+    assert.equal((await typeOf("person", 1)).enabledOverride, undefined);
     const off = await batch([{ op: "create", type: "episode", fields: { project: P1 } }]);
     assert.equal(off.status, 400);
     assert.match(off.body.error.message, /not enabled in project 1/);
     assert.equal((await call("PUT", "/api/projects/1/entity-types", { types: { episode: true, shot: false } })).status, 200);
+    assert.equal((await typeOf("episode", 1)).enabledOverride, true);
+    assert.equal((await typeOf("shot", 1)).enabledOverride, false);
+    assert.equal((await typeOf("task", 1)).enabledOverride, null, "base types have no switch");
     assert.equal((await batch([{ op: "create", type: "episode", fields: { project: P1 } }])).status, 200);
     assert.equal((await batch([{ op: "create", type: "shot", fields: { project: P1, code: "nope" } }])).status, 400);
     assert.equal((await batch([{ op: "create", type: "shot", fields: { project: P2, code: "fine" } }])).status, 200, "other projects keep the default");
@@ -179,6 +184,7 @@ describe("schema management", { skip: skipWithoutDb }, () => {
     assert.equal((await call("PUT", "/api/projects/1/entity-types", { types: { person: false } })).status, 400);
     assert.equal((await call("PUT", "/api/projects/1/entity-types", { types: { shot: null } })).status, 200);
     assert.equal((await typeOf("shot", 1)).enabled, true, "back to the default");
+    assert.equal((await typeOf("shot", 1)).enabledOverride, null);
     assert.equal((await call("PUT", "/api/projects/99/entity-types", { types: { shot: true } })).status, 400);
   });
 
