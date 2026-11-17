@@ -553,11 +553,17 @@ export class MetaService {
       this.pool.query("SELECT key, label FROM status_lists ORDER BY key"),
       this.pool.query("SELECT project_id, entity_type, enabled FROM project_entity_types"),
       this.pool.query("SELECT project_id, entity_type, field, enabled FROM project_fields"),
-      // Publish types of the latest studio configuration and of each project's latest override (ADR-0016).
+      // Publish types any project may publish to (ADR-0016): the latest studio configuration's, each project's latest
+      // override's own, and those of the studio versions overrides are pinned to.
       this.pool.query(
-        `SELECT DISTINCT doc->'publish'->>'entityType' AS type FROM (
+        `WITH latest AS (
            SELECT DISTINCT ON (coalesce(project_id, 0)) doc FROM pipeline_configs ORDER BY coalesce(project_id, 0), id DESC
-         ) latest WHERE doc->'publish'->>'entityType' IS NOT NULL`,
+         )
+         SELECT doc->'publish'->>'entityType' AS type FROM latest WHERE doc->'publish'->>'entityType' IS NOT NULL
+         UNION
+         SELECT s.doc->'publish'->>'entityType' FROM latest o
+           JOIN pipeline_configs s ON s.project_id IS NULL AND jsonb_typeof(o.doc->'base') = 'number' AND s.id = (o.doc->>'base')::bigint
+           WHERE s.doc->'publish'->>'entityType' IS NOT NULL`,
       ),
     ]);
     const statusLists = new Map<string, { label: string; statuses: StatusMeta[] }>();
@@ -844,7 +850,17 @@ function indexName(table: string, column: string): string {
 }
 
 export async function schemaEvent(c: pg.ClientBase, actorId: number | null, changes: Record<string, unknown>): Promise<void> {
-  const v = await c.query("UPDATE meta_version SET version = version + 1 RETURNING version");
-  const { last } = await appendEvents(c, actorId, [{ entityType: "_schema", entityId: Number(v.rows[0].version), op: "schema", projectId: null, changes }]);
+  const version = await bumpMetaVersion(c);
+  const { last } = await appendEvents(c, actorId, [{ entityType: "_schema", entityId: version, op: "schema", projectId: null, changes }]);
   await notifyEvents(c, last);
+}
+
+/**
+ * Moves meta_version without a schema event, so servers reload their cached schema. Pipeline configuration saves use
+ * it: the loaded schema marks the publish type's fields as always used (ADR-0031), and they journal a `_pipeline`
+ * event of their own.
+ */
+export async function bumpMetaVersion(c: pg.ClientBase): Promise<number> {
+  const v = await c.query("UPDATE meta_version SET version = version + 1 RETURNING version");
+  return Number(v.rows[0].version);
 }

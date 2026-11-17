@@ -132,4 +132,29 @@ describe("publishing", { skip: skipWithoutDb }, () => {
     assert.equal((await call("ann", "POST", "/api/publishes", { type: "task", id: ids.task, template: "shot_publish", values: work })).status, 400);
     assert.equal((await plan({}, "nope")).status, 404);
   });
+
+  // Last: it changes the studio configuration.
+  test("a type that becomes the publish type, or that a pinned project still publishes to, keeps its publish fields (ADR-0031)", async () => {
+    const field = (key: string, type: string) => call("admin", "POST", "/api/schema/entity-types/alt_pub/fields", { key, label: key, type });
+    assert.equal((await call("admin", "POST", "/api/schema/entity-types", { key: "alt_pub", label: "Alt publish" })).status, 201);
+    for (const [key, type] of [["path", "text"], ["template", "text"], ["version_number", "number"]]) assert.equal((await field(key, type)).status, 201, key);
+    // Not a publish type yet: its template field can be switched off.
+    assert.equal((await call("admin", "PUT", `/api/projects/${ids.project}/fields`, { fields: { "alt_pub.template": false } })).status, 200);
+    // The project now publishes to alt_pub; the switch no longer applies and publishing works right away.
+    assert.equal((await call("admin", "PUT", `/api/pipeline/projects/${ids.project}`, { override: { publish: { entityType: "alt_pub" } } })).status, 200);
+    const r = await register(1, { name: "alt" });
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    assert.equal(r.body.record.type, "alt_pub");
+    assert.equal(r.body.record.fields.template, "shot_publish");
+
+    // Pinned to the current studio version, the project keeps publishing to published_file after the studio moves.
+    assert.equal((await call("admin", "PATCH", "/api/schema/entity-types/published_file/fields/version_number", { required: false })).status, 200);
+    const studio = (await call("admin", "GET", "/api/pipeline")).body;
+    assert.equal((await call("admin", "PUT", `/api/pipeline/projects/${ids.project}`, { override: { base: studio.version } })).status, 200);
+    assert.equal((await call("admin", "PUT", "/api/pipeline", { config: { ...studio.config, publish: { entityType: "alt_pub" } } })).status, 200);
+    const refused = await call("admin", "PUT", `/api/projects/${ids.project}/fields`, { fields: { "published_file.version_number": false } });
+    assert.equal(refused.status, 400);
+    assert.match(refused.body.error.message, /needed to record publishes/);
+    assert.equal((await register(20)).status, 201, "the pinned project still publishes");
+  });
 });

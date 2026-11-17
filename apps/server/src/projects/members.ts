@@ -5,7 +5,7 @@ import type pg from "pg";
 import type { Access } from "../auth/permissions.ts";
 import type { PermissionService } from "../auth/permissions.ts";
 import { appendEvents, inTransaction, notifyEvents } from "../journal.ts";
-import { PROJECT_TYPE, schemaEvent, tableFor } from "../meta/meta.ts";
+import { PROJECT_TYPE, bumpMetaVersion, schemaEvent, tableFor } from "../meta/meta.ts";
 import { queryRecords } from "../data/query.ts";
 
 export class MemberError extends Error {
@@ -125,6 +125,8 @@ export async function copyProjectSettings(
     let pipeline = false;
     if (o.rowCount) {
       const ins = await c.query("INSERT INTO pipeline_configs (project_id, doc, created_by) VALUES ($1, $2, $3) RETURNING id", [to, o.rows[0].doc, actorId]);
+      // The copied override may name another publish type, whose fields are then always used (ADR-0031).
+      await bumpMetaVersion(c);
       const { last } = await appendEvents(c, actorId, [{ entityType: "_pipeline", entityId: to, op: "update", projectId: to, changes: { version: [null, Number(ins.rows[0].id)], copiedFrom: from } }]);
       await notifyEvents(c, last);
       pipeline = true;
