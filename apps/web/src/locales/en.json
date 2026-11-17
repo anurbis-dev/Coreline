@@ -467,7 +467,7 @@
   "settings.maxProcessDurationHint": "Longer videos are kept without previews. 0 means no limit.",
   "settings.originalsMode": "What happens to originals",
   "settings.originalsKeep": "Keep originals",
-  "settings.originalsDelete": "Delete originals of videos and images after their previews are made",
+  "settings.originalsDelete": "Delete originals of videos and images",
   "settings.deleteAfter": "Delete after",
   "settings.deleteAfterHint": "Time between finished previews and deleting the original. Only used when originals are deleted.",
   "settings.originalsWarning": "Previews can never be made again for a file whose original was deleted: no new sizes, no fixes, no other formats. Other files are never deleted.",
