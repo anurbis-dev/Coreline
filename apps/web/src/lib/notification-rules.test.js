@@ -10,7 +10,7 @@ import { fieldsForKind, hasChoices, notifyFields, parseRulesFile, RuleFormError,
 const f = (key, type, builtin = false) => ({ key, type, builtin });
 const task = {
   key: "task",
-  fields: [f("id", "number", true), f("project", "entity", true), f("name", "text"), f("notes", "longtext"), f("status", "status"), f("assignees", "multi_entity"), f("reviewer", "entity"), f("due", "date")],
+  fields: [f("id", "number", true), f("project", "entity", true), f("name", "text"), f("notes", "longtext"), f("status", "status"), f("assignees", "multi_entity"), f("reviewer", "entity"), f("due", "date"), f("priority", "enum"), f("labels", "multi_enum"), f("approved", "checkbox")],
 };
 
 /**
@@ -22,10 +22,12 @@ const fails = (fn, code) => assert.throws(fn, (e) => e instanceof RuleFormError 
 test("each kind offers the fields the server accepts for it, without system fields", () => {
   assert.deepEqual(fieldsForKind(task, "link_added").map((x) => x.key), ["assignees", "reviewer"]);
   assert.deepEqual(fieldsForKind(task, "mention").map((x) => x.key), ["name", "notes"]);
-  assert.deepEqual(fieldsForKind(task, "watch_field").map((x) => x.key), ["name", "notes", "status", "assignees", "reviewer", "due"]);
+  assert.deepEqual(fieldsForKind(task, "watch_field").map((x) => x.key), ["name", "notes", "status", "assignees", "reviewer", "due", "priority", "labels", "approved"]);
   assert.deepEqual(notifyFields(task).map((x) => x.key), ["assignees", "reviewer"]);
   assert.equal(hasChoices(task.fields[4]), true);
   assert.equal(hasChoices(task.fields[7]), false);
+  assert.equal(hasChoices(task.fields[8]), true);
+  assert.equal(hasChoices(task.fields[9]), false, "the server compares the whole list, so one key never matches a multi_enum");
 });
 
 test("the form becomes the PUT body, without settings of other kinds", () => {
@@ -80,4 +82,19 @@ test("a bad rules file is refused with the reason", () => {
   fails(() => parseRulesFile('{"rules":[]}'), "notify.problem.noRules");
   fails(() => parseRulesFile('{"rules":{"Bad Key":{}}}'), "notify.problem.badKey");
   fails(() => parseRulesFile('{"rules":{"ok":{"label":"x","kind":"other","entityType":"t","field":"f"}}}'), "notify.problem.badRule");
+});
+
+test("values left over from another field are not saved", () => {
+  const form = { label: "P", kind: /** @type {const} */ ("watch_field"), entityType: "task", field: "priority", notify: ["reviewer"], values: ["fin"] };
+  assert.equal(ruleBody(form, task, { choices: ["low", "high"] }).values, null);
+  assert.deepEqual(ruleBody({ ...form, values: ["fin", "high"] }, task, { choices: ["low", "high"] }).values, ["high"]);
+  assert.equal(ruleBody({ ...form, field: "labels" }, task, { choices: ["fin"] }).values, null, "no values on a multi_enum");
+});
+
+test("values the form cannot show are kept for the rule's own field, as they were", () => {
+  const original = { key: "approved", label: "A", kind: /** @type {const} */ ("watch_field"), entityType: "task", field: "approved", notify: ["reviewer"], values: [true], enabled: true };
+  const form = { label: "A", kind: original.kind, entityType: "task", field: "approved", notify: ["reviewer"], values: ["true"], enabled: true };
+  assert.deepEqual(ruleBody(form, task, { original }), { label: "A", kind: "watch_field", entityType: "task", field: "approved", notify: ["reviewer"], values: [true], enabled: true });
+  assert.equal(ruleBody({ ...form, field: "due" }, task, { original }).values, null, "another field starts without values");
+  assert.equal(ruleBody(form, task).values, null, "a new rule has none");
 });

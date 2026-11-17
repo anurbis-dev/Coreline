@@ -23,8 +23,11 @@ export const KIND_HINTS = { link_added: "notify.kind.linkAddedHint", mention: "n
 
 const LINK_TYPES = new Set(["entity", "multi_entity"]);
 const TEXT_TYPES = new Set(["text", "longtext"]);
-/** Fields whose values a watch rule can be narrowed to. */
-const CHOICE_TYPES = new Set(["status", "enum", "multi_enum"]);
+/**
+ * Fields whose values a watch rule can be narrowed to by picking choices. The server compares `values` with the whole
+ * new value, so a multi_enum (a list) never equals one key and is left out.
+ */
+const CHOICE_TYPES = new Set(["status", "enum"]);
 export const RULE_KEY = /^[a-z][a-z0-9_]{0,39}$/;
 
 /** A problem in a rule form or a rules file; `code` is a translation key. */
@@ -75,9 +78,13 @@ export const hasChoices = (field) => Boolean(field && CHOICE_TYPES.has(field.typ
  * form never sends leftovers the server refuses.
  * @param {{ label: string, kind: RuleKind, entityType: string, field: string, notify?: string[], values?: unknown[] | null, enabled?: boolean }} form
  * @param {TypeLike | undefined} type the chosen entity type as the schema has it
+ * @param {{ choices?: string[], original?: NotificationRule | null }} [context] `choices`: the keys of the watched
+ *   field's choices, so values left over from another field are dropped; `original`: the rule being edited, whose
+ *   values on a field without choices (set through the API, for example `[true]` on a checkbox) the form cannot show
+ *   and keeps as they are
  * @returns {RuleBody}
  */
-export function ruleBody(form, type) {
+export function ruleBody(form, type, context = {}) {
   const label = form.label.trim();
   if (!label) throw new RuleFormError("notify.problem.noLabel");
   if (!RULE_KINDS.includes(form.kind)) throw new RuleFormError("notify.problem.noKind");
@@ -89,7 +96,16 @@ export function ruleBody(form, type) {
   const links = new Set(notifyFields(type).map((f) => f.key));
   const notify = (form.notify ?? []).filter((k) => links.has(k));
   if (notify.length === 0) throw new RuleFormError("notify.problem.noNotify");
-  const values = hasChoices(field) && form.values && form.values.length ? form.values : null;
+  const original = context.original;
+  /** @type {unknown[] | null} */
+  let values = null;
+  if (hasChoices(field)) {
+    const known = context.choices ? new Set(context.choices) : null;
+    const chosen = (form.values ?? []).filter((v) => !known || known.has(String(v)));
+    values = chosen.length ? chosen : null;
+  } else if (original && original.kind === "watch_field" && original.entityType === form.entityType && original.field === form.field) {
+    values = original.values;
+  }
   return { label, kind: form.kind, entityType: form.entityType, field: form.field, notify, values, enabled };
 }
 

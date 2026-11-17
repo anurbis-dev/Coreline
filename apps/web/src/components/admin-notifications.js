@@ -156,18 +156,26 @@ function ruleEditor(schema, rule) {
       ),
       hint ? h("p", { class: "ct-form__hint ct-muted" }, hint) : null,
     );
+  // Values belong to one field: picking another field (or type) starts with none, so nothing hidden is saved.
+  const setField = (/** @type {string} */ key) => {
+    if (key !== state.field) state.values.clear();
+    state.field = key;
+  };
   const draw = () => {
     const type = entityType(schema, state.entityType);
     const fields = type ? fieldsForKind(type, state.kind) : [];
-    if (!fields.some((f) => f.key === state.field)) state.field = fields[0]?.key ?? "";
+    if (!fields.some((f) => f.key === state.field)) setField(fields[0]?.key ?? "");
     const field = fields.find((f) => f.key === state.field);
     render(
       box,
       select(t("notify.kind"), state.kind, RULE_KINDS.map((k) => ({ value: k, label: t(KIND_LABELS[k]) })), (v) => (state.kind = /** @type {RuleKind} */ (v))),
       h("p", { class: "ct-form__hint ct-muted" }, t(KIND_HINTS[state.kind])),
-      select(t("admin.entityType"), state.entityType, schema.entityTypes.map((x) => ({ value: x.key, label: x.labelPlural })), (v) => (state.entityType = v)),
+      select(t("admin.entityType"), state.entityType, schema.entityTypes.map((x) => ({ value: x.key, label: x.labelPlural })), (v) => {
+        if (v !== state.entityType) state.values.clear();
+        state.entityType = v;
+      }),
       fields.length
-        ? select(state.kind === "watch_field" ? t("notify.watchedField") : state.kind === "mention" ? t("notify.textField") : t("notify.linkField"), state.field, fields.map((f) => ({ value: f.key, label: f.label })), (v) => (state.field = v))
+        ? select(state.kind === "watch_field" ? t("notify.watchedField") : state.kind === "mention" ? t("notify.textField") : t("notify.linkField"), state.field, fields.map((f) => ({ value: f.key, label: f.label })), setField)
         : h("p", { class: "ct-form__error" }, t("notify.noFieldsForKind")),
       state.kind === "watch_field" && type
         ? checks(t("notify.notify"), notifyFields(type).map((f) => ({ value: f.key, label: f.label })), state.notify, t("notify.notifyHint"))
@@ -208,7 +216,9 @@ function editRule(schema, rule) {
       if (!RULE_KEY.test(key)) throw new FormError(t("notify.problem.badKey"));
       let body;
       try {
-        body = ruleBody({ ...v.rule, label: v.label }, entityType(schema, v.rule.entityType));
+        const type = entityType(schema, v.rule.entityType);
+        const field = type?.fields.find((f) => f.key === v.rule.field);
+        body = ruleBody({ ...v.rule, label: v.label }, type, { choices: field && hasChoices(field) ? choicesOf(schema, field).map((c) => c.key) : [], original: rule });
       } catch (e) {
         if (e instanceof RuleFormError) throw new FormError(t(e.code));
         throw e;

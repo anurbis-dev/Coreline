@@ -423,7 +423,8 @@ function filterableSwitches(type, newest, redraw) {
         /** @type {FieldJob} */
         const next = await api("GET", `/schema/jobs/${job.id}`);
         jobs.set(job.field, next);
-        if (next.state === "done") finished = true;
+        // A promote job can fail in cleanup after the field was already switched, so a failure redraws too.
+        if (next.state === "done" || next.state === "failed") finished = true;
       }
       pollError = null;
     } catch (e) {
