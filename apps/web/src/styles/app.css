@@ -1047,6 +1047,14 @@ a.ct-button {
   min-width: 9rem;
 }
 
+/* A fieldset only to lock the switches together while saving; it draws nothing of its own. */
+.ct-admin__fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
 .ct-chip--static {
   cursor: default;
 }

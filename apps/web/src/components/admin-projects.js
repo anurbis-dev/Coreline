@@ -103,6 +103,9 @@ async function renderTypeSwitches(el, id) {
   /** @type {Record<string, SwitchState>} */
   const chosen = Object.fromEntries(list.map((x) => [x.key, switchState(x)]));
   const message = h("p", { class: "ct-form__error", role: "alert" });
+  // The switches sit in a fieldset so they can all be locked while a save is on its way: a change made during the
+  // request would be lost when the list is drawn again from the server's answer.
+  const switches = h("fieldset", { class: "ct-admin__fieldset" });
   const save = h(
     "button",
     {
@@ -111,12 +114,14 @@ async function renderTypeSwitches(el, id) {
       disabled: true,
       onclick: async () => {
         save.disabled = true;
+        switches.disabled = true;
         message.textContent = "";
         try {
           await api("PUT", `/projects/${id}/entity-types`, { types: typesPatch(list, chosen) });
           reload(el, () => renderTypeSwitches(el, id));
         } catch (e) {
           message.textContent = errorText(e);
+          switches.disabled = false;
           save.disabled = false;
         }
       },
@@ -126,9 +131,7 @@ async function renderTypeSwitches(el, id) {
   const refresh = () => (save.disabled = Object.keys(typesPatch(list, chosen)).length === 0);
   const onOff = (/** @type {boolean} */ on) => (on ? t("admin.switchOn") : t("admin.switchOff"));
   render(
-    el,
-    h("div", { class: "ct-admin__bar" }, h("h3", { class: "ct-admin__subtitle" }, t("admin.projectTypes")), save),
-    h("p", { class: "ct-muted" }, t("admin.projectTypesIntro")),
+    switches,
     h(
       "ul",
       { class: "ct-list" },
@@ -169,8 +172,8 @@ async function renderTypeSwitches(el, id) {
         );
       }),
     ),
-    message,
   );
+  render(el, h("div", { class: "ct-admin__bar" }, h("h3", { class: "ct-admin__subtitle" }, t("admin.projectTypes")), save), h("p", { class: "ct-muted" }, t("admin.projectTypesIntro")), switches, message);
 }
 
 // --- Members -------------------------------------------------------------------------------------
