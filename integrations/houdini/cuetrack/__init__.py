@@ -118,7 +118,7 @@ class CuetrackPanel(QtWidgets.QWidget):
         self.tasks.setSelectionBehavior(_enum(QtWidgets.QAbstractItemView, "SelectRows", "SelectionBehavior"))
         layout.addWidget(self.tasks, 1)
 
-        self._button(layout, "button.refresh", "tip.refresh", self._load)
+        self._button(layout, "button.refresh", "tip.refresh", lambda *a: self._run(self._load))
         self._button(layout, "button.use", "tip.use", self._use)
         # Disabled until there is an active task.
         self._actions = [
@@ -140,7 +140,7 @@ class CuetrackPanel(QtWidgets.QWidget):
         self.message.setTextInteractionFlags(_enum(QtCore.Qt, "TextSelectableByMouse", "TextInteractionFlag"))
         layout.addWidget(self.message)
 
-        self._load()
+        self._run(self._load)
 
     def _button(self, layout, label, tip, slot):
         button = QtWidgets.QPushButton(text(label))
@@ -219,16 +219,17 @@ class CuetrackPanel(QtWidgets.QWidget):
         """Task list and active task, with a fresh client (the agent may have started since). Also Refresh."""
         self.client = client.AgentClient()
         listed = self._reload_tasks()
-        self._show(listed)
-        self._show_active()
+        active = self._show_active()
         current = self.selection.task
         if current:
             self._select_task(current[0], current[1])
+        lines = [listed.get("message"), active.get("status_message")]
+        return dict(listed, message="\n".join(str(line) for line in lines if line))
 
     def _use(self, *args):
         if not self._rows:
             # Nothing listed yet (the agent was not reachable): load instead.
-            self._load()
+            self._run(self._load)
             return
         task = self._current_task()
         if not task or task.get("type") is None or task.get("id") is None:

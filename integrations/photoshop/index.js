@@ -185,9 +185,12 @@ async function refresh() {
   const found = await discover();
   client = new AgentClient({ url: found.url, token: found.token });
   const result = await reloadTasks();
-  await showActive();
+  const active = await showActive();
+  const lines = [result.message];
   // UXP has no process environment: an empty token means agent.json could not be read.
-  return found.token ? result : { ...result, message: `${text("error.agent_file")}\n${result.message}` };
+  if (!found.token) lines.unshift(text("error.agent_file"));
+  if (active.statusMessage) lines.push(active.statusMessage);
+  return { ...result, message: lines.filter(Boolean).join("\n") };
 }
 
 document.getElementById("refresh").addEventListener("click", () => run(refresh));
