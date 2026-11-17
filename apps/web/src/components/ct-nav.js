@@ -12,6 +12,15 @@ import { currentUser, onSessionChange } from "../lib/session.js";
 let projects = null;
 onSessionChange(() => (projects = null));
 
+/** The navigations on the page (the sidebar and the drawer), so a membership change can redraw them. @type {Set<CtNav>} */
+const navs = new Set();
+
+/** Loads "my projects" again and redraws the navigation, after this client changed a project's members. */
+export function refreshProjects() {
+  projects = null;
+  for (const nav of navs) void nav.update();
+}
+
 function loadProjects() {
   if (!projects) {
     projects = api("GET", "/me/projects").then((/** @type {{ projects: { id: number, display: string }[] }} */ d) => d.projects);
@@ -28,6 +37,14 @@ function projectOf(path) {
 
 /** The shell calls `update()` after every route change. */
 export class CtNav extends HTMLElement {
+  connectedCallback() {
+    navs.add(this);
+  }
+
+  disconnectedCallback() {
+    navs.delete(this);
+  }
+
   /** Redraws for the current address; data comes from caches after the first time. */
   async update() {
     const path = location.pathname;

@@ -108,4 +108,18 @@ describe("project members", { skip: skipWithoutDb }, () => {
     assert.ok(JSON.stringify(enabled.body).includes("episode"));
     assert.deepEqual((await call("ann", "GET", "/api/me/projects")).body.projects.map((x: { display: string }) => x.display), ["Mars", "Moon"]);
   });
+
+  test("copying from a project without switches clears the target's, in the schema too", async () => {
+    const sun = ids.sun!;
+    const episodeIn = async (project: number) => (await call("admin", "GET", `/api/schema?project=${project}`)).body.entityTypes.find((t: { key: string }) => t.key === "episode");
+    assert.equal((await call("admin", "PUT", `/api/projects/${sun}/entity-types`, { types: { episode: true } })).status, 200);
+    assert.equal((await episodeIn(sun)).enabledOverride, true);
+    const created = await call("admin", "POST", "/api/batch", { ops: [{ op: "create", type: "project", fields: { name: "Venus", code: "venus" } }] });
+    const venus = created.body.records[0].id;
+    const copied = await call("admin", "POST", `/api/projects/${sun}/copy-settings`, { from: venus });
+    assert.equal(copied.status, 200, JSON.stringify(copied.body));
+    assert.equal(copied.body.entityTypes, 0);
+    assert.equal((await episodeIn(sun)).enabledOverride, null, "the dropped switch is gone from the schema clients and the server use");
+    assert.equal((await call("admin", "POST", "/api/batch", { ops: [{ op: "create", type: "episode", fields: { project: { type: "project", id: sun } } }] })).status, 400, "back to the type's default: off");
+  });
 });

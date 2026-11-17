@@ -57,7 +57,7 @@ Filters: see ADR-0006. Sorting: `[{ "field": "due", "dir": "desc" }]`; ascending
 
 ## Schema management (ADR-0019)
 
-`GET /api/schema?project=ID` returns types with `description`, `core`, `projectDefault`, `searchable`, `displayField`, `thumbnail` (sources as set, or null) and `thumbnailSources` (the sources in use, ADR-0028) (and `enabled` for project-scoped types when a project is given), fields with `label`, `description`, `required`, `unique`, `targets`, `values`, `settings` (choice labels, colors, hidden flags, decimals, currency, fps), and `statusLists` with labels, colors, and hidden flags.
+`GET /api/schema?project=ID` returns types with `description`, `core`, `projectDefault`, `searchable`, `displayField`, `thumbnail` (sources as set, or null) and `thumbnailSources` (the sources in use, ADR-0028) (and, for project-scoped types when a project is given, `enabled` and `enabledOverride`: the switch set for that project, `null` when it follows the type's default), fields with `label`, `description`, `required`, `unique`, `targets`, `values`, `settings` (choice labels, colors, hidden flags, decimals, currency, fps), and `statusLists` with labels, colors, and hidden flags.
 
 Administrators only:
 
