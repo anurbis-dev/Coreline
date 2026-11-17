@@ -37,7 +37,7 @@ export function formatValue(field, value, ctx = {}) {
       // A calendar date has no time zone; format it on the UTC calendar so it never shifts by a day.
       return new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeZone: "UTC" }).format(new Date(`${String(value)}T00:00:00Z`));
     case "datetime":
-      return new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }).format(new Date(String(value)));
+      return formatDateTime(String(value), locale);
     case "enum":
     case "status":
       return choiceLabel(ctx.choices, String(value));
@@ -55,6 +55,15 @@ export function formatValue(field, value, ctx = {}) {
     default:
       return typeof value === "object" ? JSON.stringify(value) : String(value);
   }
+}
+
+/**
+ * A moment in time in the reader's locale and time zone, for example "Nov 17, 2026, 3:04 PM".
+ * @param {string} iso
+ * @param {string} [locale] the browser's when omitted
+ */
+export function formatDateTime(iso, locale) {
+  return new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }).format(new Date(iso));
 }
 
 /**
