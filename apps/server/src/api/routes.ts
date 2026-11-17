@@ -320,24 +320,26 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
               type: "object",
               required: ["ops"],
               additionalProperties: false,
-              properties: { ops: { type: "array", minItems: 1, maxItems: MAX_BATCH, items: { type: "object", required: ["op", "type"] } } },
+              // timeZone: where a { "today": true } default counts the date (ADR-0030).
+              properties: { ops: { type: "array", minItems: 1, maxItems: MAX_BATCH, items: { type: "object", required: ["op", "type"] } }, timeZone: TIME_ZONE },
             },
           },
         },
         async (req) => {
-          const ops = (req.body as { ops: WriteOp[] }).ops;
+          const { ops, timeZone } = req.body as { ops: WriteOp[]; timeZone?: string };
+          const options = timeZone ? { timeZone } : {};
           const actor = signedIn(req).user;
           // Batches are optimistic: changes to existing records name the version they were made against.
           const unversioned = ops.findIndex((o) => o.op !== "create" && !Number.isInteger((o as { version?: unknown }).version));
           if (unversioned >= 0) throw new WriteError(unversioned, "version is required (bulk edits without versions go through /api/bulk/update)");
           try {
             const schema = await schemas.get();
-            return await applyBatch(deps.pool, schema, actor.id, ops, await deps.perms.accessFor(actor, schema));
+            return await applyBatch(deps.pool, schema, actor.id, ops, await deps.perms.accessFor(actor, schema), options);
           } catch (e) {
             // Another server changed the schema between our check and the write: reload once and retry.
             if (!(e instanceof StaleSchemaError)) throw e;
             const schema = await schemas.reload();
-            return applyBatch(deps.pool, schema, actor.id, ops, await deps.perms.accessFor(actor, schema));
+            return applyBatch(deps.pool, schema, actor.id, ops, await deps.perms.accessFor(actor, schema), options);
           }
         },
       );

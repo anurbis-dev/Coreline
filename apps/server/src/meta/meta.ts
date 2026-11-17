@@ -2,7 +2,7 @@
 // Every metadata change bumps meta_version and writes a "schema" journal event in the same transaction.
 
 import type pg from "pg";
-import { FIELD_TYPES, LIST_TYPES, NUMBER_TYPES, TEXT_TYPES, type EntityTypeDef, type FieldDef, type FieldType, type Schema } from "@cuetrack/shared";
+import { FIELD_TYPES, LIST_TYPES, NUMBER_TYPES, TEXT_TYPES, checkFieldDefault, isEntityRef, type EntityTypeDef, type FieldDef, type FieldType, type Schema } from "@cuetrack/shared";
 import type { FieldStorage, StorageResolver } from "../filter/compile.ts";
 import { appendEvents, inTransaction, notifyEvents } from "../journal.ts";
 import { checkThumbnailSources, type ThumbnailSource } from "./thumbnail.ts";
@@ -35,7 +35,8 @@ export interface FieldInput {
   filterable?: boolean;
   /**
    * entity / multi_entity: { targets }; enum / multi_enum: { values: [{ key, label, color?, hidden? }] };
-   * status: { statusList }; number / currency: { decimals? }; currency: { currency }; timecode: { fps }
+   * status: { statusList }; number / currency: { decimals? }; currency: { currency }; timecode: { fps };
+   * any type but file and image: { default } (ADR-0030)
    */
   settings?: Record<string, unknown>;
   description?: string;
@@ -117,7 +118,7 @@ export interface FieldPatch {
   description?: string;
   required?: boolean;
   unique?: boolean;
-  /** Only settings that may change: choices (full list), added link targets, decimals, currency, fps. */
+  /** Only settings that may change: choices (full list), added link targets, decimals, currency, fps, default (null removes it). */
   settings?: Record<string, unknown>;
 }
 
@@ -229,7 +230,7 @@ export class MetaService {
     if (!(FIELD_TYPES as readonly string[]).includes(input.type)) throw new MetaError(`unknown field type "${input.type}"`);
     const filterable = input.filterable ?? false;
     if (filterable && NOT_FILTERABLE.has(input.type)) throw new MetaError(`${input.type} fields cannot be filterable`);
-    const settings = input.settings ?? {};
+    const settings = { ...(input.settings ?? {}) };
     const indexes: string[] = [];
 
     await inTransaction(this.pool, async (c) => {
@@ -240,6 +241,11 @@ export class MetaService {
       const dup = await c.query("SELECT 1 FROM fields WHERE entity_type = $1 AND key = $2", [entityType, input.key]);
       if (dup.rowCount) throw new MetaError(`field "${input.key}" already exists on "${entityType}"`);
       await checkSettings(c, input.type, settings);
+      if ("default" in settings) {
+        const value = await checkDefault(c, input.type, settings, settings.default);
+        if (value === null) delete settings.default;
+        else settings.default = value;
+      }
 
       let column: string | null = null;
       if (filterable) {
@@ -321,6 +327,8 @@ export class MetaService {
       const f = r.rows[0];
       if (!f) throw new MetaError(`unknown field "${key}" on "${entityType}"`);
       const settings = patch.settings ? await mergeSettings(c, f, patch.settings) : f.settings;
+      // A unique field cannot have a default: the second record would clash (ADR-0030).
+      if ((patch.unique ?? f.is_unique) && settings.default !== undefined) throw new MetaError("a unique field cannot have a default value");
       if (patch.unique !== undefined && patch.unique !== f.is_unique) {
         if (patch.unique) {
           if (!UNIQUE_TYPES.has(f.type)) throw new MetaError(`${f.type} fields cannot be unique`);
@@ -368,8 +376,18 @@ export class MetaService {
   async restoreField(actorId: number | null, entityType: string, key: string): Promise<void> {
     await inTransaction(this.pool, async (c) => {
       await this.liveType(c, entityType);
-      const r = await c.query("UPDATE fields SET deleted_at = NULL, updated_at = now() WHERE entity_type = $1 AND key = $2 AND deleted_at IS NOT NULL", [entityType, key]);
+      const r = await c.query("UPDATE fields SET deleted_at = NULL, updated_at = now() WHERE entity_type = $1 AND key = $2 AND deleted_at IS NOT NULL RETURNING type, settings", [entityType, key]);
       if (!r.rowCount) throw new MetaError(`"${key}" is not a retired field of "${entityType}"`);
+      // Its default must still be one people can pick (ADR-0030): a target type may have been retired meanwhile.
+      const { type, settings } = r.rows[0] as { type: FieldType; settings: Record<string, unknown> };
+      if (settings.default !== undefined) {
+        try {
+          await checkDefault(c, type, settings, settings.default, { records: false });
+        } catch (e) {
+          if (!(e instanceof MetaError)) throw e;
+          throw new MetaError(`"${key}" cannot be restored: its ${e.message}; make that value available again first (unhide it or restore its type)`);
+        }
+      }
       await schemaEvent(c, actorId, { field: [null, { entityType, key }], restored: true });
     });
   }
@@ -397,6 +415,15 @@ export class MetaService {
       if (patch.label !== undefined) await c.query("UPDATE status_lists SET label = $2 WHERE key = $1", [key, patch.label]);
       if (patch.statuses) {
         checkChoices(patch.statuses, before.map((s) => s.key as string), "status");
+        // A status that is a field's default stays visible (ADR-0030), retired fields included: they can come back.
+        const defaults = await c.query(
+          "SELECT entity_type, key, settings->>'default' AS d, deleted_at IS NOT NULL AS retired FROM fields WHERE type = 'status' AND settings->>'statusList' = $1 AND settings ? 'default'",
+          [key],
+        );
+        for (const d of defaults.rows) {
+          if (patch.statuses.some((st) => st.key === d.d && st.hidden))
+            throw new MetaError(`status "${d.d}" is the default of ${d.entity_type}.${d.key}${d.retired ? " (retired)" : ""}; change that default before hiding it`);
+        }
         for (const [i, st] of patch.statuses.entries()) {
           await c.query(
             `INSERT INTO statuses (list_key, key, label, color, position, hidden) VALUES ($1, $2, $3, $4, $5, $6)
@@ -565,6 +592,7 @@ function checkChoices(list: ChoiceInput[], existing: string[], what: string): vo
 async function mergeSettings(c: pg.ClientBase, f: { type: FieldType; settings: Record<string, unknown>; storage: string }, patch: Record<string, unknown>): Promise<Record<string, unknown>> {
   const out = { ...f.settings };
   for (const [k, v] of Object.entries(patch)) {
+    if (k === "default") continue;
     if (k === "values" && (f.type === "enum" || f.type === "multi_enum")) {
       checkChoices(v as ChoiceInput[], ((f.settings.values as ChoiceInput[] | undefined) ?? []).map((x) => x.key), "choice");
       out.values = v;
@@ -588,7 +616,45 @@ async function mergeSettings(c: pg.ClientBase, f: { type: FieldType; settings: R
       out.fps = v;
     } else throw new MetaError(`setting "${k}" of a ${f.type} field cannot be changed`);
   }
+  if ("default" in patch) {
+    const value = await checkDefault(c, f.type, out, patch.default);
+    if (value === null) delete out.default;
+    else out.default = value;
+  } else if (out.default !== undefined && "values" in patch) {
+    // Choices changed: the default must still be one people can pick.
+    try {
+      await checkDefault(c, f.type, out, out.default);
+    } catch {
+      throw new MetaError(`the default ${JSON.stringify(out.default)} would be hidden; change the default first`);
+    }
+  }
   return out;
+}
+
+/**
+ * Checks a field's default against its settings (ADR-0030) and returns the form to store, null for none: choices
+ * must be visible, links must point at live targets and existing records.
+ */
+async function checkDefault(c: pg.ClientBase, type: FieldType, settings: Record<string, unknown>, value: unknown, options: { records?: boolean } = {}): Promise<unknown> {
+  const def: FieldDef = { key: "default", type };
+  if (type === "entity" || type === "multi_entity") {
+    const targets = (settings.targets as string[] | undefined) ?? [];
+    def.targets = (await c.query("SELECT key FROM entity_types WHERE key = ANY($1) AND deleted_at IS NULL", [targets])).rows.map((r) => r.key as string);
+  }
+  if (type === "enum" || type === "multi_enum") def.values = ((settings.values as ChoiceInput[] | undefined) ?? []).filter((v) => !v.hidden).map((v) => v.key);
+  if (type === "status") {
+    def.values = (await c.query("SELECT key FROM statuses WHERE list_key = $1 AND NOT hidden ORDER BY position", [settings.statusList])).rows.map((r) => r.key as string);
+  }
+  if (typeof settings.decimals === "number") def.decimals = settings.decimals;
+  const r = checkFieldDefault(def, value);
+  if (!r.ok) throw new MetaError(`default: ${r.message}`);
+  // A deleted record only makes the default give nothing (see write.ts), so a restore does not wait for it.
+  const refs = options.records === false ? [] : (Array.isArray(r.value) ? r.value : [r.value]).filter(isEntityRef);
+  for (const ref of refs) {
+    const found = await c.query(`SELECT 1 FROM "${tableFor(ref.type)}" WHERE id = $1 AND deleted_at IS NULL`, [ref.id]);
+    if (!found.rowCount) throw new MetaError(`default: ${ref.type} ${ref.id} does not exist`);
+  }
+  return r.value;
 }
 
 function checkKey(key: string, what: string): void {

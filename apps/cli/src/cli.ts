@@ -43,16 +43,17 @@ API keys     keys list | keys create NAME [--expires ISO] | keys revoke ID
 Schema       schema show | schema export [--out FILE] | schema import FILE [--dry-run]
              schema add-status-list KEY --label L --statuses wtg:Waiting,ip:In progress
              schema add-type KEY --label L [--plural P] [--global] [--no-thumbnail]
-             schema add-field TYPE KEY --label L --type T [--required] [--filterable] [--settings JSON]
+             schema add-field TYPE KEY --label L --type T [--required] [--filterable] [--settings JSON] [--default VALUE]
              schema filterable TYPE FIELD on|off [--wait] | schema jobs TYPE   (newest storage move job per field)
              schema update-type TYPE [--label L] [--plural P] [--description D] [--core|--project-default|--searchable true|false] [--display FIELD|none] [--thumbnail JSON|@file|default]
              schema update-field TYPE FIELD [--label L] [--description D] [--required|--unique true|false] [--settings JSON]
+                  [--default VALUE|null]   (ADR-0030: wtg, 0, true, {"today":true}, {"now":true}, {"me":true}; null removes it)
              schema retire-type|restore-type TYPE | retire-field|restore-field TYPE FIELD | retired
              schema order-fields TYPE f1,f2,... | update-status-list KEY [--label L] [--statuses JSON]
              schema project-types PROJECT_ID [--set type=true|false|default...] | schema show [--project ID]
 Records      query TYPE [--filter JSON] [--sort f,-g] [--limit N] [--all] [--deleted] [--columns JSON] [--tz ZONE]
              get TYPE ID | history TYPE ID [--limit N] | count TYPE [--filter JSON] | group TYPE FIELD [--filter JSON]
-             create TYPE --set k=v... | update TYPE ID --version N --set k=v... | delete TYPE ID --version N
+             create TYPE --set k=v... [--tz ZONE] | update TYPE ID --version N --set k=v... | delete TYPE ID --version N
              restore TYPE ID --version N | batch FILE|-
 Bulk         bulk TYPE (--ids 1,2,3 | --filter JSON) [--set k=v...] [--add field=N...] [--append field=JSON...]
                   [--remove field=JSON...] [--expect COUNT]      (one transaction; prints its tx for undo)
@@ -323,14 +324,17 @@ async function schema(rest: string[], io: Io): Promise<unknown> {
         required: { type: "string" },
         unique: { type: "string" },
         settings: { type: "string" },
+        default: { type: "string" },
       });
-      const [type, field] = need(positionals, 2, "schema update-field TYPE FIELD [--label L] [--description D] [--required|--unique true|false] [--settings JSON]");
+      const [type, field] = need(positionals, 2, "schema update-field TYPE FIELD [--label L] [--description D] [--required|--unique true|false] [--settings JSON] [--default VALUE|null]");
       const body: Record<string, unknown> = {};
       if (values.label !== undefined) body.label = values.label;
       if (values.description !== undefined) body.description = values.description;
       if (values.required !== undefined) body.required = bool(values.required, "--required");
       if (values.unique !== undefined) body.unique = bool(values.unique, "--unique");
       if (values.settings !== undefined) body.settings = await json(values.settings, io);
+      // A default value (ADR-0030), JSON or plain text like --set; null removes it.
+      if (values.default !== undefined) body.settings = { ...(body.settings as object | undefined), default: jsonOrText(values.default) };
       return api.call("PATCH", `/api/schema/entity-types/${type}/fields/${field}`, body);
     }
     case "retire-field":
@@ -406,16 +410,21 @@ async function schema(rest: string[], io: Io): Promise<unknown> {
         required: { type: "boolean" },
         filterable: { type: "boolean" },
         settings: { type: "string" },
+        default: { type: "string" },
       });
       const [type, key] = need(positionals, 2, "schema add-field TYPE KEY --label L --type T");
       if (!values.label || !values.type) throw new CliError(EXIT.usage, "--label and --type are required");
+      const settings = {
+        ...(values.settings ? ((await json(values.settings, io)) as object) : {}),
+        ...(values.default !== undefined ? { default: jsonOrText(values.default) } : {}),
+      };
       return api.call("POST", `/api/schema/entity-types/${enc(type)}/fields`, {
         key,
         label: values.label,
         type: values.type,
         required: values.required ?? false,
         filterable: values.filterable ?? false,
-        ...(values.settings ? { settings: await json(values.settings, io) } : {}),
+        ...(Object.keys(settings).length ? { settings } : {}),
       });
     }
     case "filterable": {
@@ -877,7 +886,7 @@ async function settings(rest: string[], io: Io): Promise<unknown> {
 }
 
 async function writeOne(op: "create" | "update" | "delete" | "restore", rest: string[], io: Io): Promise<unknown> {
-  const { values, positionals } = parse(rest, { set: { type: "string", multiple: true }, version: { type: "string" } });
+  const { values, positionals } = parse(rest, { set: { type: "string", multiple: true }, version: { type: "string" }, tz: { type: "string" } });
   const fields: Record<string, unknown> = {};
   for (const pair of values.set ?? []) {
     const i = pair.indexOf("=");
@@ -887,7 +896,8 @@ async function writeOne(op: "create" | "update" | "delete" | "restore", rest: st
   const api = await client(io);
   if (op === "create") {
     const [type] = need(positionals, 1, "create TYPE --set k=v...");
-    return api.call("POST", "/api/batch", { ops: [{ op, type, fields }] });
+    // --tz: where a "today" default counts the date (ADR-0030); the server uses UTC without it.
+    return api.call("POST", "/api/batch", { ops: [{ op, type, fields }], ...(values.tz ? { timeZone: values.tz } : {}) });
   }
   const [type, id] = need(positionals, 2, `${op} TYPE ID --version N`);
   if (!values.version) throw new CliError(EXIT.usage, "--version is required (the record version you expect, from get or query)");

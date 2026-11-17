@@ -6,4 +6,5 @@ export * from "./schema.ts";
 export * from "./filter/index.ts";
 export { CASE_CONTEXT, CASE_SCHEMA, CASE_RECORDS, FILTER_CASES, type FilterCase } from "./filter/cases.ts";
 export * from "./values.ts";
+export * from "./defaults.ts";
 export * from "./paths/index.ts";

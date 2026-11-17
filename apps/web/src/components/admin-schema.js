@@ -7,6 +7,7 @@ import { choicesEditor, confirmAction, errorText, openForm, FormError } from "..
 import { filterableBlock, JOB_POLL_MS, jobRunning, jobsByField, jobText } from "../lib/admin-settings.js";
 import { choicesOf, forgetSchema, loadSchema } from "../lib/schema.js";
 import { sameSource, sameSources, thumbnailCandidates } from "../lib/thumbnails.js";
+import { defaultChoices, defaultKind, defaultShown, defaultToForm, formToDefault, sameDefault } from "../lib/field-defaults.js";
 
 /**
  * @typedef {import("../lib/schema.js").Schema} Schema
@@ -477,13 +478,34 @@ function filterableSwitches(type, newest, redraw) {
  * @returns {import("../lib/form.js").FormField[]}
  */
 function settingsInputs(schema, fieldType) {
+  /** @type {(element?: HTMLElement) => import("../lib/schema.js").Choice[]} */
+  let choices = () => [];
+  const inputs = typeSettingsInputs(schema, fieldType, (read) => (choices = read));
+  const allTypes = () => schema.entityTypes.map((x) => x.key);
+  const input = defaultInput(schema, fieldType, undefined, { choices: (el) => choices(el), targets: allTypes });
+  return input ? [...inputs, input] : inputs;
+}
+
+/**
+ * @param {Schema} schema
+ * @param {string} fieldType
+ * @param {(read: (element?: HTMLElement) => import("../lib/schema.js").Choice[]) => void} choicesFrom tells the default input where the choices are edited
+ * @returns {import("../lib/form.js").FormField[]}
+ */
+function typeSettingsInputs(schema, fieldType, choicesFrom) {
   switch (fieldType) {
     case "enum":
     case "multi_enum": {
       const editor = choicesEditor([]);
+      choicesFrom(() => editor.read());
       return [{ key: "values", label: t("admin.choices"), type: "custom", element: editor.element, read: editor.read }];
     }
     case "status":
+      // The statuses of the list chosen in the same dialog (form.js gives each input the id ct-form-<key>).
+      choicesFrom((el) => {
+        const list = /** @type {HTMLSelectElement | null | undefined} */ (el?.closest("form")?.querySelector("#ct-form-statusList"));
+        return (list && schema.statusLists[list.value]?.statuses) || [];
+      });
       return [
         {
           key: "statusList",
@@ -508,6 +530,180 @@ function settingsInputs(schema, fieldType) {
     default:
       return [];
   }
+}
+
+/**
+ * The "Default value" input of a field (ADR-0030), or null for types that take none. Choices and link targets come
+ * from functions, because in the add dialog they are edited in the same form; the lists are refreshed when the
+ * administrator reaches for the input.
+ * @param {Schema} schema
+ * @param {string} fieldType
+ * @param {unknown} stored the current `settings.default`
+ * @param {{ choices: (element?: HTMLElement) => import("../lib/schema.js").Choice[], targets: () => string[] }} from
+ * @returns {import("../lib/form.js").FormField | null}
+ */
+function defaultInput(schema, fieldType, stored, from) {
+  const kind = defaultKind(fieldType);
+  if (!kind) return null;
+  // A stored default the inputs cannot show (a hidden choice, a link to a type no longer offered) is shown as "keep".
+  const shown = stored === undefined || stored === null || defaultShown(fieldType, stored, from.choices(), from.targets());
+  const start = shown ? defaultToForm(fieldType, stored) : { mode: /** @type {const} */ ("keep"), value: stored };
+  const keepText = () => t("admin.defaultKeep", { value: JSON.stringify(stored) });
+  const label = t("admin.default");
+  /** @param {[string, string][]} modes */
+  const modeSelect = (modes) =>
+    h(
+      "select",
+      { class: "ct-input", "aria-label": label },
+      [...modes, ...(start.mode === "keep" ? [/** @type {[string, string]} */ (["keep", keepText()])] : [])].map(([value, text]) =>
+        h("option", { value, selected: value === start.mode }, text),
+      ),
+    );
+  /**
+   * Redraws `el` from `items` when they changed since the last time.
+   * @param {HTMLElement} el
+   * @param {() => string[]} keys
+   * @param {() => void} draw
+   */
+  const refreshing = (el, keys, draw) => {
+    let shown = "";
+    const refresh = () => {
+      const now = JSON.stringify(keys());
+      if (now !== shown) {
+        shown = now;
+        draw();
+      }
+    };
+    el.addEventListener("focusin", refresh);
+    el.addEventListener("pointerdown", refresh);
+    return refresh;
+  };
+  /** @type {HTMLElement} */
+  let element;
+  /** @type {() => import("../lib/field-defaults.js").DefaultForm} */
+  let read;
+  switch (kind) {
+    case "text":
+    case "number":
+    case "tags": {
+      const input = h("input", {
+        class: "ct-input",
+        type: kind === "number" ? "number" : "text",
+        step: kind === "number" ? "any" : null,
+        "aria-label": label,
+        placeholder: kind === "tags" ? t("admin.defaultTagsPlaceholder") : null,
+        autocomplete: "off",
+        value: start.mode === "value" ? String(start.value) : null,
+      });
+      element = input;
+      read = () => ({ mode: "value", value: input.value });
+      break;
+    }
+    case "checkbox": {
+      const value = start.mode === "value" ? String(start.value) : "";
+      const select = h(
+        "select",
+        { class: "ct-input", "aria-label": label },
+        [
+          ["", t("admin.defaultNone")],
+          ["true", t("admin.defaultOn")],
+          ["false", t("admin.defaultOff")],
+        ].map(([v, text]) => h("option", { value: v, selected: v === value }, text)),
+      );
+      element = select;
+      read = () => (select.value === "" ? { mode: "none" } : { mode: "value", value: select.value === "true" });
+      break;
+    }
+    case "choice": {
+      const select = h("select", { class: "ct-input", "aria-label": label });
+      // Choice keys start with a letter, so "@keep" cannot be one.
+      let chosen = start.mode === "value" ? String(start.value) : start.mode === "keep" ? "@keep" : "";
+      const choices = () => defaultChoices(from.choices(select));
+      const refresh = refreshing(select, () => choices().map((c) => `${c.key}:${c.label ?? ""}`), () => {
+        if (select.options.length) chosen = select.value;
+        render(
+          select,
+          h("option", { value: "" }, t("admin.defaultNone")),
+          choices().map((c) => h("option", { value: c.key, selected: c.key === chosen }, c.label || c.key)),
+          start.mode === "keep" ? h("option", { value: "@keep", selected: chosen === "@keep" }, keepText()) : null,
+        );
+      });
+      refresh();
+      element = select;
+      read = () => (select.value === "@keep" ? { mode: "keep", value: stored } : { mode: "value", value: select.value });
+      break;
+    }
+    case "multi": {
+      const box = h("div", { class: "ct-form__checks" });
+      let chosen = new Set(start.mode === "value" && Array.isArray(start.value) ? start.value : []);
+      const checked = () => [...box.querySelectorAll("input:checked")].map((x) => /** @type {HTMLInputElement} */ (x).value);
+      const choices = () => defaultChoices(from.choices(box));
+      let drawn = false;
+      const refresh = refreshing(box, () => choices().map((c) => `${c.key}:${c.label ?? ""}`), () => {
+        if (drawn) chosen = new Set(checked());
+        drawn = true;
+        const list = choices();
+        render(box, list.length ? list.map((c) => h("label", { class: "ct-check" }, h("input", { type: "checkbox", value: c.key, checked: chosen.has(c.key) }), c.label || c.key)) : h("span", { class: "ct-muted" }, t("admin.defaultNoChoices")));
+      });
+      refresh();
+      // The stored default holds a hidden choice: it is kept until a box is ticked or cleared (see below).
+      element = start.mode === "keep" ? h("div", { class: "ct-choices" }, h("span", { class: "ct-muted" }, keepText()), box) : box;
+      read = () => ({ mode: "value", value: checked() });
+      break;
+    }
+    case "date":
+    case "datetime": {
+      const dynamic = kind === "date" ? "today" : "now";
+      const select = modeSelect([
+        ["none", t("admin.defaultNone")],
+        [dynamic, t(kind === "date" ? "admin.defaultToday" : "admin.defaultNow")],
+      ]);
+      element = select;
+      read = () => ({ mode: /** @type {any} */ (select.value), value: start.value });
+      break;
+    }
+    case "link": {
+      const mode = modeSelect([
+        ["none", t("admin.defaultNone")],
+        ["me", t("admin.defaultMe")],
+        ["record", t("admin.defaultRecord")],
+      ]);
+      const target = h("select", { class: "ct-input", "aria-label": t("admin.defaultRecordType") });
+      let chosenTarget = start.target ?? "";
+      const refresh = refreshing(target, () => from.targets(), () => {
+        if (target.options.length) chosenTarget = target.value;
+        render(target, from.targets().map((key) => h("option", { value: key, selected: key === chosenTarget }, schema.entityTypes.find((x) => x.key === key)?.label ?? key)));
+      });
+      refresh();
+      const id = h("input", { class: "ct-input", type: "number", min: "1", step: "1", "aria-label": t("admin.defaultRecordId"), placeholder: t("admin.defaultRecordId"), value: start.id ?? null });
+      const record = h("div", { class: "ct-choices" }, target, id);
+      const show = () => (record.hidden = mode.value !== "record");
+      mode.addEventListener("change", show);
+      show();
+      element = h("div", { class: "ct-choices" }, mode, record);
+      read = () => ({ mode: /** @type {any} */ (mode.value), target: target.value, id: id.value, value: start.value });
+      break;
+    }
+  }
+  // Until the administrator touches the input, the stored default is sent back as it is (and so not sent at all).
+  let touched = false;
+  const touch = () => (touched = true);
+  element.addEventListener("input", touch);
+  element.addEventListener("change", touch);
+  const readInput = read;
+  return { key: "default", label, hint: t("admin.defaultHint"), type: "custom", element, read: () => (touched ? readInput() : { mode: "keep", value: stored ?? null }) };
+}
+
+/**
+ * The default to send from the form's value; throws a FormError for input that cannot be one.
+ * @param {string} fieldType
+ * @param {import("../lib/field-defaults.js").DefaultForm | undefined} form
+ */
+function defaultFrom(fieldType, form) {
+  if (!form) return null;
+  const r = formToDefault(fieldType, form);
+  if (!r.ok) throw new FormError(t(r.error));
+  return r.value;
 }
 
 /**
@@ -559,6 +755,8 @@ async function addField(schema, type) {
     ],
     submit: (v) => {
       const settings = settingsFrom(fieldType, v);
+      const value = defaultFrom(fieldType, v.default);
+      if (value !== null) settings.default = value;
       return api("POST", `/schema/entity-types/${type.key}/fields`, {
         key: v.key.trim(),
         label: v.label.trim(),
@@ -580,8 +778,11 @@ async function addField(schema, type) {
 function editField(schema, type, field) {
   /** @type {import("../lib/form.js").FormField[]} */
   const extra = [];
+  /** @type {() => import("../lib/schema.js").Choice[]} */
+  let choices = () => choicesOf(schema, field);
   if (field.type === "enum" || field.type === "multi_enum") {
     const editor = choicesEditor(field.settings?.values ?? []);
+    choices = () => editor.read();
     extra.push({ key: "values", label: t("admin.choices"), type: "custom", element: editor.element, read: editor.read });
   } else if (field.type === "entity" || field.type === "multi_entity") {
     extra.push({ key: "targets", label: t("admin.targetsAddOnly"), type: "checks", value: field.targets ?? [], options: schema.entityTypes.map((x) => ({ value: x.key, label: x.label })) });
@@ -591,6 +792,9 @@ function editField(schema, type, field) {
   } else if (field.type === "timecode") {
     extra.push({ key: "fps", label: t("admin.fps"), type: "number", value: field.settings?.fps ?? 24 });
   }
+  const before = field.settings?.default;
+  const defaultField = defaultInput(schema, field.type, before, { choices: () => choices(), targets: () => field.targets ?? [] });
+  if (defaultField) extra.push(defaultField);
   return openForm({
     title: t("admin.editField", { name: field.label }),
     fields: [
@@ -602,6 +806,9 @@ function editField(schema, type, field) {
     ],
     submit: (v) => {
       const settings = settingsFrom(field.type, v);
+      // Sent only when changed, so an unchanged default is not checked again; null removes it.
+      const value = defaultFrom(field.type, v.default);
+      if (defaultField && !sameDefault(value, before)) settings.default = value;
       return api("PATCH", `/schema/entity-types/${type.key}/fields/${field.key}`, {
         label: v.label,
         description: v.description,
