@@ -92,6 +92,8 @@ export function registerSchemaAdminRoutes(api: FastifyInstance, ctx: Context): v
                 decimals: { type: ["integer", "null"] },
                 currency: { type: "string" },
                 fps: { type: "number" },
+                // Any JSON value, checked against the field type (ADR-0030); null removes the default.
+                default: {},
               },
             },
           },
