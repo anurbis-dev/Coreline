@@ -97,14 +97,19 @@ export function ruleBody(form, type, context = {}) {
   const notify = (form.notify ?? []).filter((k) => links.has(k));
   if (notify.length === 0) throw new RuleFormError("notify.problem.noNotify");
   const original = context.original;
+  const sameField = Boolean(original && original.kind === "watch_field" && original.entityType === form.entityType && original.field === form.field);
   /** @type {unknown[] | null} */
   let values = null;
   if (hasChoices(field)) {
     const known = context.choices ? new Set(context.choices) : null;
     const chosen = (form.values ?? []).filter((v) => !known || known.has(String(v)));
-    values = chosen.length ? chosen : null;
-  } else if (original && original.kind === "watch_field" && original.entityType === form.entityType && original.field === form.field) {
-    values = original.values;
+    // The server does not check values against the choices: a rule saved through the API can hold values the form
+    // has no box for (a label, a key from another list, null for "became empty"). They are kept as they were, or the
+    // rule would quietly widen to every change.
+    const unseen = sameField && known ? (original?.values ?? []).filter((v) => !known.has(String(v))) : [];
+    values = unseen.length || chosen.length ? [...unseen, ...chosen] : null;
+  } else if (sameField) {
+    values = original?.values ?? null;
   }
   return { label, kind: form.kind, entityType: form.entityType, field: form.field, notify, values, enabled };
 }

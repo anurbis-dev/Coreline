@@ -98,3 +98,17 @@ test("values the form cannot show are kept for the rule's own field, as they wer
   assert.equal(ruleBody({ ...form, field: "due" }, task, { original }).values, null, "another field starts without values");
   assert.equal(ruleBody(form, task).values, null, "a new rule has none");
 });
+
+test("values the server accepted but the form has no box for survive open and save", () => {
+  const choices = ["wtg", "ip", "fin"];
+  /** @param {unknown[]} values */
+  const original = (values) => ({ key: "s", label: "S", kind: /** @type {const} */ ("watch_field"), entityType: "task", field: "status", notify: ["reviewer"], values, enabled: true });
+  /** @param {unknown[]} values */
+  const form = (values) => ({ label: "S", kind: /** @type {const} */ ("watch_field"), entityType: "task", field: "status", notify: ["reviewer"], values });
+  // The form starts with the saved values as strings; unknown ones have no box and stay as they were.
+  assert.deepEqual(ruleBody(form(["Final"]), task, { choices, original: original(["Final"]) }).values, ["Final"]);
+  assert.deepEqual(ruleBody(form(["null"]), task, { choices, original: original([null]) }).values, [null]);
+  assert.deepEqual(ruleBody(form(["null", "fin"]), task, { choices, original: original([null]) }).values, [null, "fin"], "a checked key is added");
+  assert.equal(ruleBody(form([]), task, { choices, original: original(["fin"]) }).values, null, "unchecking a known key removes it");
+  assert.equal(ruleBody({ ...form(["Final"]), field: "priority" }, task, { choices: ["low"], original: original(["Final"]) }).values, null, "another field starts clean");
+});
