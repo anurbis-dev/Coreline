@@ -173,6 +173,48 @@ describe("permissions", { skip: skipWithoutDb }, () => {
     assert.equal((await queryRecords(db.pool, schema, { type: "task", limit: 100 }, await access("carl"))).records.length, 3);
   });
 
+  test("access report: the matrix an admin reads, studio-wide and inside one project", async () => {
+    const sorted = (t: { fields: { view: "all" | string[]; edit: "all" | string[] } }) => ({
+      view: Array.isArray(t.fields.view) ? [...t.fields.view].sort() : t.fields.view,
+      edit: Array.isArray(t.fields.edit) ? [...t.fields.edit].sort() : t.fields.edit,
+    });
+    const ann = await perms.report(users.ann!, schema, null);
+    assert.equal(ann.admin, false);
+    assert.equal(ann.project, null);
+    assert.deepEqual(ann.user, { id: users.ann!.id, login: "ann", name: "Ann" });
+    assert.deepEqual(ann.types.map((t) => t.key).sort(), ["project", "shot", "task"]);
+    const task = ann.types.find((t) => t.key === "task")!;
+    assert.deepEqual(task.ops, { view: "filtered", create: "none", edit: "filtered", delete: "none" });
+    assert.deepEqual(sorted(task), { view: ["assignees", "created_at", "entity", "id", "name", "project", "status", "updated_at"], edit: ["status"] });
+    const shot = ann.types.find((t) => t.key === "shot")!;
+    assert.deepEqual(shot.ops, { view: "filtered", create: "none", edit: "none", delete: "none" }, "a project role filters rows studio-wide");
+    assert.deepEqual(sorted(shot), { view: ["code", "created_at", "id", "project", "updated_at"], edit: [] });
+
+    // Inside project 1 the project condition is implied: own tasks stay filtered, shots are open.
+    const annP1 = await perms.report(users.ann!, schema, 1);
+    assert.equal(annP1.project, 1);
+    assert.equal(annP1.types.find((t) => t.key === "shot")!.ops.view, "all");
+    assert.equal(annP1.types.find((t) => t.key === "task")!.ops.view, "filtered");
+    assert.equal(annP1.types.find((t) => t.key === "project")!.ops.view, "filtered", "the project type is still one record");
+    assert.deepEqual((await perms.report(users.ann!, schema, 2)).types, [], "nothing in a project without a role");
+
+    // Carl's group role: everything in project 2, nothing on studio-wide types there.
+    const carl = await perms.report(users.carl!, schema, 2);
+    assert.deepEqual(carl.types.map((t) => t.key).sort(), ["project", "shot", "task"]);
+    const carlTask = carl.types.find((t) => t.key === "task")!;
+    assert.deepEqual(carlTask.ops, { view: "all", create: "all", edit: "all", delete: "all" });
+    assert.deepEqual(carlTask.fields, { view: "all", edit: "all" });
+
+    const admin = await perms.report(users.admin!, schema, null);
+    assert.equal(admin.admin, true);
+    assert.deepEqual(admin.types.map((t) => t.key).sort(), ["person", "project", "shot", "task"]);
+    for (const t of admin.types) {
+      assert.deepEqual(t.ops, { view: "all", create: "all", edit: "all", delete: "all" });
+      assert.deepEqual(t.fields, { view: "all", edit: "all" });
+    }
+    assert.deepEqual((await perms.report(users.out!, schema, null)).types, []);
+  });
+
   test("rule validation", async () => {
     await assert.rejects(perms.saveRole("bad", "Bad", [{ entityType: "task", ops: ["fly"] }]), PermissionError);
     await assert.rejects(perms.saveRole("bad", "Bad", { not: "a list" }), PermissionError);

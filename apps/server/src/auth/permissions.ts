@@ -147,6 +147,74 @@ function union(current: Set<string> | "all", add: string[] | undefined): Set<str
   return new Set([...current, ...add]);
 }
 
+export type OpAccess = "all" | "filtered" | "none";
+
+/** One user's compiled access in the form the admin panel and the CLI show ("why can X see this?"). */
+export interface AccessReport {
+  user: { id: number; login: string; name: string };
+  admin: boolean;
+  /** When given, row access is relative to this project: a project role without a condition is "all". */
+  project: number | null;
+  /** Only the types the user may see. */
+  types: Array<{ key: string; ops: Record<Op, OpAccess>; fields: { view: "all" | string[]; edit: "all" | string[] } }>;
+}
+
+/**
+ * Assignments as they count inside one project: studio-wide ones as they are, this project's ones as studio-wide
+ * rules over the project's types (the "project is P" condition is implied), other projects' ones dropped.
+ */
+export function assignmentsInProject(
+  schema: LoadedSchema,
+  assignments: Array<{ rules: RoleRule[]; projectId: number | null }>,
+  projectId: number,
+): Array<{ rules: RoleRule[]; projectId: number | null }> {
+  const inProject = (rule: RoleRule): RoleRule[] => {
+    const types = rule.entityType === "*" ? [...schema.types.keys()] : [rule.entityType];
+    const out: RoleRule[] = [];
+    for (const key of types) {
+      const type = schema.types.get(key);
+      if (!type) continue;
+      if (type.projectScoped) out.push({ ...rule, entityType: key });
+      else if (key === PROJECT_TYPE) {
+        const own = { field: "id", op: "is", value: projectId };
+        out.push({ ...rule, entityType: key, where: rule.where === undefined ? own : { and: [own, rule.where] } });
+      }
+    }
+    return out;
+  };
+  const kept: Array<{ rules: RoleRule[]; projectId: number | null }> = [];
+  for (const a of assignments) {
+    if (a.projectId === null) kept.push(a);
+    else if (a.projectId === projectId) kept.push({ projectId: null, rules: a.rules.flatMap(inProject) });
+  }
+  return kept;
+}
+
+/** Reads compiled access back into a matrix: per visible type, each operation and the field lists. */
+export function describeAccess(access: Access, schema: LoadedSchema, projectId: number | null): AccessReport {
+  const types: AccessReport["types"] = [];
+  for (const [key, type] of schema.types) {
+    const visible = access.schema.types.get(key);
+    if (!visible) continue;
+    const ops = {} as Record<Op, OpAccess>;
+    for (const op of OPS) {
+      const rows = access.rows(key, op);
+      ops[op] = rows === "deny" ? "none" : rows === null ? "all" : "filtered";
+    }
+    const viewKeys = [...visible.fields.keys()];
+    const custom = [...type.fields.values()].filter((f) => !f.builtin).map((f) => f.def.key);
+    const editable = custom.filter((k) => access.canEditField(key, k));
+    const mayWrite = ops.edit !== "none" || ops.create !== "none";
+    types.push({
+      key,
+      ops,
+      fields: { view: viewKeys.length === type.fields.size ? "all" : viewKeys, edit: mayWrite && editable.length === custom.length ? "all" : editable },
+    });
+  }
+  const { id, login, name } = access.user;
+  return { user: { id, login, name }, admin: access.admin, project: projectId, types };
+}
+
 /** Loads role assignments and caches compiled access per user, schema version, and permissions version. */
 export class PermissionService {
   private readonly pool: pg.Pool;
@@ -162,26 +230,30 @@ export class PermissionService {
     const hit = this.cache.get(key);
     if (hit) return hit;
     // Memberships change the permissions version too (ADR-0022), so this cache key covers them.
-    const mine = (await this.pool.query("SELECT project_id FROM project_members WHERE user_id = $1 ORDER BY project_id", [user.id])).rows.map((x) => Number(x.project_id));
-    if (user.isAdmin) {
-      const access = adminAccess(user, schema, mine);
-      this.cache.set(key, access);
-      return access;
-    }
+    const { assignments, myProjects } = await this.load(user);
+    const access = compileAccess(user, schema, assignments, myProjects);
+    if (this.cache.size > 5000) this.cache.clear();
+    this.cache.set(key, access);
+    return access;
+  }
+
+  /** What a user may do, as a matrix; inside one project when `projectId` is given. Not cached: an admin's question. */
+  async report(user: User, schema: LoadedSchema, projectId: number | null): Promise<AccessReport> {
+    const { assignments, myProjects } = await this.load(user);
+    const access = compileAccess(user, schema, projectId === null ? assignments : assignmentsInProject(schema, assignments, projectId), myProjects);
+    return describeAccess(access, schema, projectId);
+  }
+
+  /** A user's memberships and role assignments (none for an admin, who bypasses rules). */
+  private async load(user: User): Promise<{ assignments: Array<{ rules: RoleRule[]; projectId: number | null }>; myProjects: number[] }> {
+    const myProjects = (await this.pool.query("SELECT project_id FROM project_members WHERE user_id = $1 ORDER BY project_id", [user.id])).rows.map((x) => Number(x.project_id));
+    if (user.isAdmin) return { assignments: [], myProjects };
     const r = await this.pool.query(
       `SELECT r.rules, ra.project_id FROM role_assignments ra JOIN roles r ON r.id = ra.role_id
        WHERE ra.user_id = $1 OR ra.group_id IN (SELECT group_id FROM group_members WHERE user_id = $1)`,
       [user.id],
     );
-    const access = compileAccess(
-      user,
-      schema,
-      r.rows.map((row) => ({ rules: checkRules(row.rules), projectId: row.project_id })),
-      mine,
-    );
-    if (this.cache.size > 5000) this.cache.clear();
-    this.cache.set(key, access);
-    return access;
+    return { assignments: r.rows.map((row) => ({ rules: checkRules(row.rules), projectId: row.project_id })), myProjects };
   }
 
   async createGroup(key: string, name: string): Promise<number> {

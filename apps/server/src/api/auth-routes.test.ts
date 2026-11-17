@@ -113,9 +113,22 @@ describe("HTTP sign-in and access", { skip: skipWithoutDb }, () => {
       ["GET", "/api/admin/users", undefined],
       ["GET", "/api/admin/groups", undefined],
       ["PUT", "/api/admin/roles/x", { name: "X", rules: [] }],
+      ["GET", `/api/admin/users/${u.body.user.id}/access`, undefined],
     ] as const) {
       assert.equal((await req(method, url, { token: max, payload })).status, 403, url);
     }
+
+    // "Why can Max see this?": the compiled access as a matrix, for administrators.
+    const access = await req("GET", `/api/admin/users/${u.body.user.id}/access`, { token: admin });
+    assert.equal(access.status, 200);
+    assert.deepEqual(access.body, {
+      user: { id: u.body.user.id, login: "max", name: "Max" },
+      admin: false,
+      project: null,
+      types: [{ key: "task", ops: { view: "all", create: "none", edit: "none", delete: "none" }, fields: { view: ["id", "created_at", "updated_at", "project", "name"], edit: [] } }],
+    });
+    assert.equal((await req("GET", `/api/admin/users/${u.body.user.id}/access?project=1`, { token: admin })).body.project, 1);
+    assert.equal((await req("GET", "/api/admin/users/999999/access", { token: admin })).status, 404);
   });
 
   test("API keys authenticate as their user until revoked", async () => {
