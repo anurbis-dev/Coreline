@@ -113,9 +113,43 @@ describe("HTTP sign-in and access", { skip: skipWithoutDb }, () => {
       ["GET", "/api/admin/users", undefined],
       ["GET", "/api/admin/groups", undefined],
       ["PUT", "/api/admin/roles/x", { name: "X", rules: [] }],
+      ["GET", `/api/admin/users/${u.body.user.id}/access`, undefined],
     ] as const) {
       assert.equal((await req(method, url, { token: max, payload })).status, 403, url);
     }
+
+    // "Why can Max see this?": the compiled access as a matrix, for administrators.
+    const access = await req("GET", `/api/admin/users/${u.body.user.id}/access`, { token: admin });
+    assert.equal(access.status, 200);
+    assert.deepEqual(access.body, {
+      user: { id: u.body.user.id, login: "max", name: "Max" },
+      admin: false,
+      project: null,
+      types: [{ key: "task", ops: { view: "all", create: "none", edit: "none", delete: "none" }, fields: { view: ["id", "created_at", "updated_at", "project", "name"], edit: [] } }],
+    });
+    assert.equal((await req("GET", `/api/admin/users/${u.body.user.id}/access?project=1`, { token: admin })).body.project, 1);
+    assert.equal((await req("GET", "/api/admin/users/999999/access", { token: admin })).status, 404);
+  });
+
+  test("a role stored in an old shape still works over HTTP, access report included", async (t) => {
+    t.mock.method(console, "warn", () => {});
+    await db.pool.query("INSERT INTO roles (key, name, rules) VALUES ('old_viewer', 'Old viewer', $1)", [
+      JSON.stringify([{ entityType: "task", ops: ["view"], fields: [] }, { entityType: "project", ops: ["view"], where: null }]),
+    ]);
+    const u = await req("POST", "/api/admin/users", { token: admin, payload: { login: "olga", name: "Olga", password: "olga-password-1" } });
+    assert.equal((await req("POST", "/api/admin/roles/old_viewer/assignments", { token: admin, payload: { userId: u.body.user.id } })).status, 200);
+    const olga = await login("olga", "olga-password-1");
+    const q = await req("POST", "/api/query", { token: olga, payload: { type: "task" } });
+    assert.equal(q.status, 200);
+    assert.equal(q.body.records[0].fields.cost, 7340129, "fields: [] still means all fields");
+    assert.equal((await req("POST", "/api/query", { token: olga, payload: { type: "project" } })).status, 400, "the where: null rule grants nothing");
+    const access = await req("GET", `/api/admin/users/${u.body.user.id}/access`, { token: admin });
+    assert.equal(access.status, 200);
+    assert.deepEqual(access.body.types, [{ key: "task", ops: { view: "all", create: "none", edit: "none", delete: "none" }, fields: { view: "all", edit: [] } }]);
+    // Saving the same rules again is refused with a message, so the old shape is not written anew.
+    const resave = await req("PUT", "/api/admin/roles/old_viewer", { token: admin, payload: { name: "Old viewer", rules: [{ entityType: "project", ops: ["view"], where: null }] } });
+    assert.equal(resave.status, 403);
+    assert.match(resave.body.error.message, /where must be a filter/);
   });
 
   test("API keys authenticate as their user until revoked", async () => {
