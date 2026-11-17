@@ -17,7 +17,7 @@ describe("publishing", { skip: skipWithoutDb }, () => {
   const tokens: Record<string, string> = {};
   const ids: Record<string, number> = {};
 
-  const call = async (who: string, method: "GET" | "POST" | "PUT", url: string, json?: unknown) => {
+  const call = async (who: string, method: "GET" | "POST" | "PUT" | "PATCH", url: string, json?: unknown) => {
     const res = await app.inject({ method, url, headers: { authorization: `Bearer ${tokens[who]}` }, ...(json !== undefined ? { payload: json as object } : {}) });
     return { status: res.statusCode, body: res.json() as Record<string, any> };
   };
@@ -137,7 +137,7 @@ describe("publishing", { skip: skipWithoutDb }, () => {
   test("a type that becomes the publish type, or that a pinned project still publishes to, keeps its publish fields (ADR-0031)", async () => {
     const field = (key: string, type: string) => call("admin", "POST", "/api/schema/entity-types/alt_pub/fields", { key, label: key, type });
     assert.equal((await call("admin", "POST", "/api/schema/entity-types", { key: "alt_pub", label: "Alt publish" })).status, 201);
-    for (const [key, type] of [["path", "text"], ["template", "text"], ["version_number", "number"]]) assert.equal((await field(key, type)).status, 201, key);
+    for (const [key, type] of [["path", "text"], ["template", "text"], ["version_number", "number"]] as const) assert.equal((await field(key, type)).status, 201, key);
     // Not a publish type yet: its template field can be switched off.
     assert.equal((await call("admin", "PUT", `/api/projects/${ids.project}/fields`, { fields: { "alt_pub.template": false } })).status, 200);
     // The project now publishes to alt_pub; the switch no longer applies and publishing works right away.
