@@ -50,8 +50,10 @@ export function checkRules(rules: unknown): RoleRule[] {
     if (typeof rule.entityType !== "string" || !rule.entityType) throw new PermissionError(`rule ${i}: entityType is required`);
     if (!Array.isArray(rule.ops) || rule.ops.length === 0 || !rule.ops.every((o) => (OPS as readonly string[]).includes(o)))
       throw new PermissionError(`rule ${i}: ops must list some of ${OPS.join(", ")}`);
+    // null is neither "every row" (leave where out) nor a filter: refuse it rather than guess which was meant.
+    if ("where" in rule && rule.where === null) throw new PermissionError(`rule ${i}: where must be a filter; leave it out to allow every row`);
     const f = rule.fields;
-    if (f !== undefined && (typeof f !== "object" || [f.view, f.edit].some((l) => l !== undefined && !(Array.isArray(l) && l.every((k) => typeof k === "string")))))
+    if (f !== undefined && (typeof f !== "object" || f === null || Array.isArray(f) || [f.view, f.edit].some((l) => l !== undefined && !(Array.isArray(l) && l.every((k) => typeof k === "string")))))
       throw new PermissionError(`rule ${i}: fields.view and fields.edit must be lists of field keys`);
     return rule as RoleRule;
   });

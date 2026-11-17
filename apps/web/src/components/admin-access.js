@@ -5,7 +5,7 @@ import { t } from "../i18n/index.js";
 import { api } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
 import { errorText, FormError, openForm } from "../lib/form.js";
-import { ALL_TYPES, fromModel, newModel, OPS, parseRules, RuleError, setFieldFlag, summarizeRule, toModel, usesOps, validateModels } from "../lib/rules.js";
+import { ALL_TYPES, fromModel, newModel, OPS, parseRules, RuleError, setEvery, setFieldFlag, summarizeRule, toModel, usesOps, validateModels } from "../lib/rules.js";
 import { entityType, loadSchema } from "../lib/schema.js";
 import { currentUser } from "../lib/session.js";
 import { button, reload } from "./admin-schema.js";
@@ -36,10 +36,14 @@ const OP_LABELS = { view: "admin.op.view", create: "admin.op.create", edit: "adm
 const typeName = (schema, key) => (key === ALL_TYPES ? t("admin.allTypes") : entityType(schema, key)?.labelPlural ?? key);
 
 /**
- * "3 visible, 1 editable" or "all fields".
- * @param {{ view: number, edit: number } | null} fields
+ * "3 visible, 1 editable", "all visible, 1 editable" or "all fields".
+ * @param {{ view: number | "all", edit: number | "all" } | null} fields
  */
-const fieldsText = (fields) => (fields ? t("admin.summaryFields", { view: fields.view, edit: fields.edit }) : t("admin.summaryAllFields"));
+const fieldsText = (fields) => {
+  if (!fields) return t("admin.summaryAllFields");
+  const n = (/** @type {number | "all"} */ v) => (v === "all" ? t("admin.summaryEvery") : v);
+  return t("admin.summaryFields", { view: n(fields.view), edit: n(fields.edit) });
+};
 
 /** @returns {Promise<AdminUser[]>} */
 const loadUsers = () => api("GET", "/admin/users").then((/** @type {{ users: AdminUser[] }} */ d) => d.users);
@@ -421,7 +425,7 @@ function ruleBuilder(schema, initial) {
   const ownFields = (/** @type {string} */ key) => entityType(schema, key)?.fields.filter((f) => !f.builtin) ?? [];
   const keysOf = (/** @type {string} */ key) => ownFields(key).map((f) => f.key);
   /** @type {RuleModel[]} */
-  let models = initial.map((r) => toModel(r, keysOf(r.entityType)));
+  let models = initial.map(toModel);
   const typeOptions = [{ value: ALL_TYPES, label: t("admin.allTypes") }, ...schema.entityTypes.map((x) => ({ value: x.key, label: x.labelPlural }))];
 
   const list = h("div", { class: "ct-rules" });
@@ -430,7 +434,7 @@ function ruleBuilder(schema, initial) {
   let jsonBad = false;
   json.addEventListener("input", () => {
     try {
-      models = parseRules(json.value).map((r) => toModel(r, keysOf(r.entityType)));
+      models = parseRules(json.value).map(toModel);
       jsonBad = false;
       jsonError.textContent = "";
       drawList();
@@ -457,6 +461,7 @@ function ruleBuilder(schema, initial) {
   const drawRule = (m, i) => {
     const any = m.entityType === ALL_TYPES;
     const fields = ownFields(m.entityType);
+    const canPick = !any && fields.length > 0;
     const mayEdit = m.ops.includes("edit") || m.ops.includes("create");
     const move = (/** @type {number} */ to) => {
       models.splice(to, 0, ...models.splice(i, 1));
@@ -553,27 +558,42 @@ function ruleBuilder(schema, initial) {
         any ? h("p", { class: "ct-form__hint ct-muted" }, t("admin.conditionNeedsType")) : null,
       ),
       h(
-        "div",
-        { class: "ct-form__field" },
-        h(
-          "label",
-          { class: "ct-check" },
-          h("input", {
-            type: "checkbox",
-            checked: m.fields === null,
-            disabled: any && m.fields === null,
-            onchange: (e) => {
-              m.fields = /** @type {HTMLInputElement} */ (e.target).checked ? null : { view: keysOf(m.entityType), edit: keysOf(m.entityType) };
-              changed();
-            },
-          }),
-          t("admin.allFields"),
-        ),
-        any ? h("p", { class: "ct-form__hint ct-muted" }, t("admin.fieldsNeedType")) : null,
-        m.fields === null || any ? null : fields.length === 0 ? h("p", { class: "ct-form__hint ct-muted" }, t("admin.noOwnFields")) : drawFields(m, fields, mayEdit),
-        // Pasted lists for every type, or for a type without known fields, are shown rather than hidden.
-        m.fields !== null && (any || fields.length === 0) ? h("code", { class: "ct-rules__where" }, JSON.stringify(m.fields)) : null,
+        "fieldset",
+        { class: "ct-form__checks" },
+        h("legend", { class: "ct-label" }, t("admin.fields")),
+        everyToggle(m, "view", canPick),
+        everyToggle(m, "edit", canPick),
+        any ? h("p", { class: "ct-form__hint ct-muted ct-rules__line" }, t("admin.fieldsNeedType")) : null,
+        !any && fields.length === 0 ? h("p", { class: "ct-form__hint ct-muted ct-rules__line" }, t("admin.noOwnFields")) : null,
+        m.fields === null || !canPick ? null : drawFields(m, fields, mayEdit),
+        // Lists pasted for every type, or for a type without known fields, are shown rather than hidden.
+        m.fields !== null && !canPick ? h("code", { class: "ct-rules__where ct-rules__line" }, JSON.stringify(fromModel(m).fields)) : null,
       ),
+    );
+  };
+
+  /**
+   * "Every field visible" / "Every field editable": on means the list is left out of the rule, so fields added
+   * to the type later are included too. Narrowing needs a type with fields to pick from.
+   * @param {RuleModel} m
+   * @param {"view" | "edit"} which
+   * @param {boolean} canPick
+   */
+  const everyToggle = (m, which, canPick) => {
+    const every = m.fields === null || m.fields[which] === "all";
+    return h(
+      "label",
+      { class: "ct-check" },
+      h("input", {
+        type: "checkbox",
+        checked: every,
+        disabled: every && !canPick,
+        onchange: (e) => {
+          m.fields = setEvery(m.fields, which, /** @type {HTMLInputElement} */ (e.target).checked, keysOf(m.entityType));
+          changed();
+        },
+      }),
+      t(which === "view" ? "admin.everyFieldVisible" : "admin.everyFieldEditable"),
     );
   };
 
@@ -585,12 +605,16 @@ function ruleBuilder(schema, initial) {
    */
   const drawFields = (m, fields, mayEdit) => {
     const lists = /** @type {import("../lib/rules.js").FieldLists} */ (m.fields);
+    // An "all" column shows every box checked and fixed; edit under "all" counts only visible fields.
+    const visible = (/** @type {string} */ key) => lists.view === "all" || lists.view.includes(key);
+    const checked = (/** @type {string} */ key, /** @type {"view" | "edit"} */ which) =>
+      which === "view" ? visible(key) : (lists.edit === "all" || lists.edit.includes(key)) && visible(key);
     const box = (/** @type {string} */ key, /** @type {"view" | "edit"} */ which) =>
       h("input", {
         type: "checkbox",
         "aria-label": t(which === "view" ? "admin.fieldSee" : "admin.fieldEdit"),
-        checked: lists[which].includes(key),
-        disabled: which === "edit" && !mayEdit,
+        checked: checked(key, which),
+        disabled: lists[which] === "all" || (which === "edit" && !mayEdit),
         onchange: (e) => {
           m.fields = setFieldFlag(lists, key, which, /** @type {HTMLInputElement} */ (e.target).checked);
           changed();
@@ -598,7 +622,7 @@ function ruleBuilder(schema, initial) {
       });
     return h(
       "div",
-      { class: "ct-rules__fields", role: "group", "aria-label": t("admin.fields") },
+      { class: "ct-rules__fields ct-rules__line", role: "group", "aria-label": t("admin.fields") },
       h("span", { class: "ct-label" }, t("admin.field")),
       h("span", { class: "ct-label" }, t("admin.fieldSee")),
       h("span", { class: "ct-label" }, t("admin.fieldEdit")),

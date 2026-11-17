@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { OPERATORS_BY_TYPE } from "../../../../packages/shared/src/filter/types.ts";
 import { FIELD_TYPES } from "../../../../packages/shared/src/schema.ts";
 import { validateFilter } from "../../../../packages/shared/src/filter/validate.ts";
-import { cleanFilter, defaultValue, formatInput, isComplete, isMyProjects, parseInput, valueKind } from "./filter-editor.js";
+import { cleanFilter, defaultValue, formatInput, isComplete, isMyProjects, parseInput, takesMyProjects, valueKind } from "./filter-editor.js";
 
 test("every operator of every field type has a value kind", () => {
   for (const type of FIELD_TYPES) {
@@ -66,8 +66,11 @@ test("my projects stands in for a whole list value on project links and a projec
   assert.equal(isMyProjects([{ myProjects: true }]), false);
   assert.equal(isComplete({ field: "project", op: "in", value: { myProjects: true } }, "entity"), true);
   assert.equal(isComplete({ field: "id", op: "not_in", value: { myProjects: true } }, "number"), true);
-  assert.equal(isComplete({ field: "project", op: "is", value: { myProjects: true } }, "entity"), true, "the server rejects it on other operators, the editor does not offer it there");
+  assert.equal(takesMyProjects("in") && takesMyProjects("not_in"), true);
+  assert.equal(takesMyProjects("contains_any"), false);
+  assert.equal(isComplete({ field: "shows", op: "contains_any", value: { myProjects: true } }, "multi_entity"), false, "the validator refuses it outside in / not in");
   assert.deepEqual(cleanFilter({ and: [{ field: "id", op: "in", value: { myProjects: true } }] }, () => "number"), { and: [{ field: "id", op: "in", value: { myProjects: true } }] });
+  assert.equal(cleanFilter({ and: [{ field: "shows", op: "contains_any", value: { myProjects: true } }] }, () => "multi_entity"), null);
   const schema = { project: { key: "project", fields: [{ key: "id", type: /** @type {const} */ ("number"), filterable: true, label: "Id", required: false }] } };
   assert.equal(validateFilter({ field: "id", op: "in", value: { myProjects: true } }, /** @type {any} */ (schema), "project", { myProjects: [3] }).ok, true);
 });

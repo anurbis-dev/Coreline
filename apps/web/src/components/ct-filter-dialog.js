@@ -5,7 +5,7 @@ import { OPERATORS_BY_TYPE } from "/shared/filter/types.ts";
 import { t } from "../i18n/index.js";
 import { api } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
-import { cleanFilter, defaultValue, formatInput, isMyProjects, MY_PROJECTS, parseInput, valueKind } from "../lib/filter-editor.js";
+import { cleanFilter, defaultValue, formatInput, isMyProjects, MY_PROJECTS, parseInput, takesMyProjects, valueKind } from "../lib/filter-editor.js";
 import { choicesOf } from "../lib/schema.js";
 import { onSessionChange } from "../lib/session.js";
 
@@ -260,8 +260,8 @@ export function editFilter({ schema, type, filter }) {
           const before = valueKind(field.type, cond.op);
           const after = valueKind(field.type, op);
           cond.op = op;
-          // Keep the value when the new operator takes the same kind of value.
-          if (JSON.stringify(before) !== JSON.stringify(after)) cond.value = defaultValue(after);
+          // Keep the value when the new operator takes the same kind of value ("my projects" only with in / not in).
+          if (JSON.stringify(before) !== JSON.stringify(after) || (isMyProjects(cond.value) && !takesMyProjects(op))) cond.value = defaultValue(after);
           redraw();
         },
       },
@@ -341,7 +341,7 @@ export function editFilter({ schema, type, filter }) {
           },
         });
         // A project's id may be "my projects" (ADR-0022): the projects the reader is a member of.
-        if (!(type.key === PROJECT_KEY && field.key === "id")) return list;
+        if (!(type.key === PROJECT_KEY && field.key === "id" && takesMyProjects(cond.op))) return list;
         return h(
           "div",
           { class: "ct-filter__inline" },
@@ -459,7 +459,7 @@ export function editFilter({ schema, type, filter }) {
   const linkSelect = (field, cond, multiple) => {
     const current = (multiple ? (Array.isArray(cond.value) ? cond.value : [cond.value]) : [cond.value]).filter(Boolean).map((v) => formatInput("link", v));
     // "My projects" is a whole list value (ADR-0022): chosen, it replaces the picked records.
-    const mine = multiple && (field.targets ?? []).includes(PROJECT_KEY);
+    const mine = multiple && takesMyProjects(cond.op) && (field.targets ?? []).includes(PROJECT_KEY);
     const select = h("select", {
       class: "ct-input",
       multiple,

@@ -147,6 +147,14 @@ export function isMyProjects(value) {
 }
 
 /**
+ * Whether an operator takes `{ "myProjects": true }`: only `in` and `not_in` (the shared validator refuses others).
+ * @param {string} op
+ */
+export function takesMyProjects(op) {
+  return op === "in" || op === "not_in";
+}
+
+/**
  * Whether a condition can be sent: every needed value is filled in.
  * @param {{ field: string, op: string, value?: unknown }} c
  * @param {string} fieldType
@@ -162,7 +170,7 @@ export function isComplete(c, fieldType) {
     case "types":
       return Array.isArray(c.value) && c.value.length > 0;
     case "list":
-      return (Array.isArray(c.value) && c.value.length > 0) || isMyProjects(c.value);
+      return (Array.isArray(c.value) && c.value.length > 0) || (isMyProjects(c.value) && takesMyProjects(c.op));
     case "range":
       return Array.isArray(c.value) && c.value.length === 2 && c.value.every((v) => v !== null && v !== undefined);
     default:

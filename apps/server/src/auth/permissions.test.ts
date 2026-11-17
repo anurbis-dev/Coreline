@@ -218,6 +218,8 @@ describe("permissions", { skip: skipWithoutDb }, () => {
   test("rule validation", async () => {
     await assert.rejects(perms.saveRole("bad", "Bad", [{ entityType: "task", ops: ["fly"] }]), PermissionError);
     await assert.rejects(perms.saveRole("bad", "Bad", { not: "a list" }), PermissionError);
+    await assert.rejects(perms.saveRole("bad", "Bad", [{ entityType: "task", ops: ["view"], where: null }]), /where must be a filter/);
+    for (const fields of [null, []]) await assert.rejects(perms.saveRole("bad", "Bad", [{ entityType: "task", ops: ["view"], fields }]), PermissionError);
     await assert.rejects(perms.assignRole("nope", { userId: users.ann!.id }), PermissionError);
   });
 });

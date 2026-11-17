@@ -1075,6 +1075,11 @@ a.ct-button {
   overflow-wrap: anywhere;
 }
 
+/* A full-width line inside a wrapping row of checkboxes (hints, the field grid). */
+.ct-rules__line {
+  flex-basis: 100%;
+}
+
 /* Field | See | Edit: the label column takes the room, the checkboxes stay touch-sized. */
 .ct-rules__fields {
   display: grid;
