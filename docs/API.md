@@ -32,6 +32,7 @@ A rule: `{ "entityType": "task", "ops": ["view", "edit"], "where": { "field": "a
 | `POST /api/schema/entity-types` | `{ key, label, labelPlural?, projectScoped? }` | schema |
 | `POST /api/schema/entity-types/:type/fields` | `{ key, label, type, required?, filterable?, settings? }` | schema |
 | `POST /api/schema/entity-types/:type/fields/:field/filterable` | `{ filterable }` | 202, job `{ id, state, progress, error }`; data moves in the background (ADR-0008) |
+| `GET /api/schema/jobs?entityType=TYPE` | | `{ jobs }`: the newest job of each field of the type, any state |
 | `GET /api/schema/jobs/:id` | | job |
 | `GET /api/schema/export` | | schema document (`format: "cuetrack-schema"`) as a file |
 | `POST /api/schema/import` | `{ document, dryRun? }` | `{ plan: { statusLists, entityTypes, fields, conflicts }, applied }`; only adds, any conflict blocks it |
