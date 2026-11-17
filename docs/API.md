@@ -30,7 +30,7 @@ A rule: `{ "entityType": "task", "ops": ["view", "edit"], "where": { "field": "a
 | `GET /api/schema` | | `{ version, entityTypes: [{ key, label, labelPlural, projectScoped, fields: [...] }] }` |
 | `POST /api/schema/status-lists` | `{ key, label, statuses: [{ key, label, color? }] }` | schema |
 | `POST /api/schema/entity-types` | `{ key, label, labelPlural?, projectScoped? }` | schema |
-| `POST /api/schema/entity-types/:type/fields` | `{ key, label, type, required?, filterable?, settings? }` | schema |
+| `POST /api/schema/entity-types/:type/fields` | `{ key, label, type, required?, filterable?, settings?, description?, projectDefault? }` | schema |
 | `POST /api/schema/entity-types/:type/fields/:field/filterable` | `{ filterable }` | 202, job `{ id, state, progress, error }`; data moves in the background (ADR-0008) |
 | `GET /api/schema/jobs?entityType=TYPE` | | `{ jobs }`: the newest job of each field of the type, any state |
 | `GET /api/schema/jobs/:id` | | job |
@@ -68,14 +68,17 @@ Administrators only:
 |---|---|---|
 | `PATCH /api/schema/entity-types/:type` | `{ label?, labelPlural?, description?, core?, projectDefault?, searchable?, displayField?, thumbnail? }` | edits a type; `thumbnail` is a list of sources or null (ADR-0028) |
 | `POST /api/schema/entity-types/:type/retire` / `restore` | | hides a type (data kept) / brings it back; base types cannot be retired |
-| `PATCH /api/schema/entity-types/:type/fields/:field` | `{ label?, description?, required?, unique?, settings?: { values?, targets?, decimals?, currency?, fps?, default? } }` | edits a field; choices are a full ordered list (add, relabel, recolor, hide; never remove); targets can only be added; `unique` is refused while duplicates exist; `default: null` removes the default |
+| `PATCH /api/schema/entity-types/:type/fields/:field` | `{ label?, description?, required?, unique?, projectDefault?, settings?: { values?, targets?, decimals?, currency?, fps?, default? } }` | edits a field; choices are a full ordered list (add, relabel, recolor, hide; never remove); targets can only be added; `unique` is refused while duplicates exist; `default: null` removes the default; `projectDefault` only on project-scoped types (ADR-0031) |
 | `POST /api/schema/entity-types/:type/fields/:field/retire` / `restore` | | hides a field (data kept) / brings it back |
 | `PUT /api/schema/entity-types/:type/field-order` | `{ fields: [...] }` | puts these fields first, in this order |
 | `PATCH /api/schema/status-lists/:key` | `{ label?, statuses? }` | statuses as a full ordered list, same rules as choices |
 | `GET /api/schema/retired` | | retired types and fields |
 | `PUT /api/projects/:id/entity-types` | `{ types: { key: true \| false \| null } }` | switches project-scoped types in a project (`null`: back to the type's default); base types stay on |
+| `PUT /api/projects/:id/fields` | `{ fields: { "type.field": true \| false \| null } }` | switches fields of project-scoped types in a project (`null`: back to the field's `projectDefault`); always-used fields cannot be switched off (ADR-0031); answers with the schema for that project |
 
 Field types: `text`, `longtext`, `url`, `email`, `color`, `number` (`decimals`), `percent`, `duration`, `currency` (`currency`, `decimals`), `timecode` (`fps`, value in frames), `checkbox`, `date`, `datetime`, `enum`, `multi_enum`, `status`, `entity`, `multi_entity`, `tags`, `file`, `image`.
+
+Per-project fields (ADR-0031): fields of project-scoped types carry `projectDefault` (used in projects without a switch) and `alwaysOn` (`builtin`, `required`, `display`, `thumbnail`, `publish`, or null when the field can be switched); with `?project=ID` also `enabled` and `enabledOverride`. Switched-off fields are marked, not left out. In a project where a field is off, a create or update that names it (an explicit `null` and `compute` included) is refused with `field "x": not used in project P`, its default is not applied, and publishing leaves it out; stored values stay readable, filterable, and sortable. Undo reports such a field as a conflict. CLI: `cuetrack schema project-fields PROJECT_ID [--set type.field=on|off|default...]`, `schema update-field ... --project-default true|false`, `schema add-field ... --project-default false`.
 
 Default values (ADR-0030): `settings.default` on any field but `file` and `image`, set when the field is added or with `PATCH` (`null` removes it). A literal value is checked and normalized like a written value (choices and statuses must be visible, linked records must exist); `{ "today": true }` (date), `{ "now": true }` (datetime), and `{ "me": true }` (entity and multi_entity: the creating user's linked record) are resolved on create. New records get the default of every field the create operation does not name (an explicit `null` stays empty), before the required check, the row condition check, and the journal event, and whether or not the user may edit that field. Unique fields take no default; a choice or status that is a default cannot be hidden. Schema export leaves out defaults that name records by id. CLI: `cuetrack schema update-field TYPE FIELD --default VALUE|null`, `schema add-field ... --default VALUE`, `create ... --tz ZONE`.
 
@@ -175,7 +178,7 @@ The journal audit view (`cuetrack journal`) is for administrators only in this v
 | `GET /api/projects/:id/members` | | `{ members: [{ user: { id, login, name, active }, roles, addedAt }] }`; 404 when the project is not visible |
 | `PUT /api/projects/:id/members/:userId` | `{ roles? }` | `{ members }`; admin; adds the member, `roles` replaces their roles in this project |
 | `DELETE /api/projects/:id/members/:userId` | | 204; admin; also removes their roles in this project |
-| `POST /api/projects/:id/copy-settings` | `{ from, members? }` | `{ pipeline, entityTypes, members }`; admin; copies the pipeline override, entity type switches, and optionally members with roles |
+| `POST /api/projects/:id/copy-settings` | `{ from, members? }` | `{ pipeline, entityTypes, fields, members }`; admin; copies the pipeline override, entity type and field switches, and optionally members with roles |
 
 Filters and role rules accept `{ "myProjects": true }` as the value of `in` / `not_in` on a project link field or on the project type's `id`.
 

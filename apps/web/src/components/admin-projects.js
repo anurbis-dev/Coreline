@@ -1,11 +1,11 @@
-// Admin panel, projects (ADR-0019, ADR-0022): the list of projects and one project's settings: which entity
-// types it uses, its members with their roles, and copying another project's settings into it.
+// Admin panel, projects (ADR-0019, ADR-0022, ADR-0031): the list of projects and one project's settings: which
+// entity types and fields it uses, its members with their roles, and copying another project's settings into it.
 
 import { t } from "../i18n/index.js";
 import { api } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
 import { confirmAction, errorText, openForm } from "../lib/form.js";
-import { effectiveEnabled, nonMembers, sameRoles, switchState, typesPatch } from "../lib/project-settings.js";
+import { effectiveEnabled, fieldEffectiveEnabled, fieldSwitchState, fieldsPatch, nonMembers, sameRoles, switchState, switchableFields, typesPatch } from "../lib/project-settings.js";
 import { forgetSchema, loadSchema } from "../lib/schema.js";
 import { button, reload } from "./admin-schema.js";
 import { refreshProjects } from "./ct-nav.js";
@@ -67,24 +67,50 @@ export async function renderProjectSettings(el, id) {
   }
   const loading = () => h("p", { class: "ct-muted" }, t("app.loading"));
   const types = h("section", { class: "ct-admin__block", "aria-label": t("admin.projectTypes") }, loading());
+  const fields = h("section", { class: "ct-admin__block", "aria-label": t("admin.projectFields") }, loading());
   const members = h("section", { class: "ct-admin__block", "aria-label": t("admin.members") }, loading());
   const copy = h("section", { class: "ct-admin__block", "aria-label": t("admin.copySettings") });
-  const drawTypes = () => reload(types, () => renderTypeSwitches(types, id));
+  const drawFields = () => reload(fields, () => renderFieldSwitches(fields, id));
+  // The fields block lists the types the project uses, so it follows the type switches.
+  const drawTypes = () => reload(types, () => renderTypeSwitches(types, id, drawFields));
   const drawMembers = () => reload(members, () => renderMembers(members, id));
   render(
     el,
     back,
     h("div", { class: "ct-admin__bar" }, h("h2", { class: "ct-section-title" }, t("admin.settingsOf", { name: project.name })), h("a", { class: "ct-button", href: `/projects/${id}` }, t("admin.openProject"))),
     types,
+    fields,
     members,
     copy,
   );
   drawTypes();
+  drawFields();
   drawMembers();
   renderCopy(copy, project, projects, () => {
     drawTypes();
+    drawFields();
     drawMembers();
   });
+}
+
+/**
+ * The three-state control of a switch: the default (with what it means), on, or off.
+ * @param {{ label: string, chosen: SwitchState, defaultOn: boolean, onchange: (state: SwitchState) => void }} o
+ */
+function switchSelect(o) {
+  const onOff = (/** @type {boolean} */ on) => (on ? t("admin.switchOn") : t("admin.switchOff"));
+  const option = (/** @type {SwitchState} */ value, /** @type {string} */ label) => h("option", { value, selected: o.chosen === value }, label);
+  return h(
+    "select",
+    {
+      class: "ct-input ct-admin__switch",
+      "aria-label": o.label,
+      onchange: (e) => o.onchange(/** @type {SwitchState} */ (/** @type {HTMLSelectElement} */ (e.target).value)),
+    },
+    option("default", t("admin.switchDefault", { state: onOff(o.defaultOn) })),
+    option("on", t("admin.switchOn")),
+    option("off", t("admin.switchOff")),
+  );
 }
 
 // --- Entity types --------------------------------------------------------------------------------
@@ -94,8 +120,9 @@ export async function renderProjectSettings(el, id) {
  * listed: they are the same in every project. Only the switches that changed are sent.
  * @param {HTMLElement} el
  * @param {number} id
+ * @param {() => void} saved called after the switches were saved
  */
-async function renderTypeSwitches(el, id) {
+async function renderTypeSwitches(el, id, saved) {
   // Another administrator (or the copy below) may have changed the switches since the schema was cached.
   forgetSchema();
   const schema = await loadSchema(id);
@@ -118,7 +145,8 @@ async function renderTypeSwitches(el, id) {
         message.textContent = "";
         try {
           await api("PUT", `/projects/${id}/entity-types`, { types: typesPatch(list, chosen) });
-          reload(el, () => renderTypeSwitches(el, id));
+          reload(el, () => renderTypeSwitches(el, id, saved));
+          saved();
         } catch (e) {
           message.textContent = errorText(e);
           switches.disabled = false;
@@ -174,6 +202,91 @@ async function renderTypeSwitches(el, id) {
     ),
   );
   render(el, h("div", { class: "ct-admin__bar" }, h("h3", { class: "ct-admin__subtitle" }, t("admin.projectTypes")), save), h("p", { class: "ct-muted" }, t("admin.projectTypesIntro")), switches, message);
+}
+
+// --- Fields --------------------------------------------------------------------------------------
+
+/**
+ * Per project-scoped type the project uses, its fields with the same three-state switch as types (ADR-0031).
+ * Always-used fields (built-in, required, the name field, thumbnail sources) are not listed.
+ * @param {HTMLElement} el
+ * @param {number} id
+ */
+async function renderFieldSwitches(el, id) {
+  forgetSchema();
+  const schema = await loadSchema(id);
+  const groups = switchableFields(schema.entityTypes);
+  /** @type {Record<string, SwitchState>} */
+  const chosen = {};
+  for (const g of groups) for (const f of g.fields) chosen[`${g.type.key}.${f.key}`] = fieldSwitchState(f);
+  const message = h("p", { class: "ct-form__error", role: "alert" });
+  const switches = h("fieldset", { class: "ct-admin__fieldset" });
+  const save = h(
+    "button",
+    {
+      type: "button",
+      class: "ct-button ct-button--primary",
+      disabled: true,
+      onclick: async () => {
+        save.disabled = true;
+        switches.disabled = true;
+        message.textContent = "";
+        try {
+          await api("PUT", `/projects/${id}/fields`, { fields: fieldsPatch(schema.entityTypes, chosen) });
+          reload(el, () => renderFieldSwitches(el, id));
+        } catch (e) {
+          message.textContent = errorText(e);
+          switches.disabled = false;
+          save.disabled = false;
+        }
+      },
+    },
+    t("form.save"),
+  );
+  const refresh = () => (save.disabled = Object.keys(fieldsPatch(schema.entityTypes, chosen)).length === 0);
+  render(
+    switches,
+    groups.flatMap((g) => [
+      h("h4", { class: "ct-admin__group" }, g.type.labelPlural),
+      h(
+        "ul",
+        { class: "ct-list" },
+        g.fields.map((f) => {
+          const key = `${g.type.key}.${f.key}`;
+          const state = h("span", { class: "ct-badge" });
+          const show = () => {
+            const on = fieldEffectiveEnabled(f, chosen[key] ?? "default");
+            state.textContent = on ? t("admin.switchOn") : t("admin.switchOff");
+            state.classList.toggle("ct-badge--on", on);
+          };
+          show();
+          const select = switchSelect({
+            label: t("admin.fieldSwitchFor", { field: f.label, type: g.type.labelPlural }),
+            chosen: chosen[key] ?? "default",
+            defaultOn: f.projectDefault !== false,
+            onchange: (value) => {
+              chosen[key] = value;
+              show();
+              refresh();
+            },
+          });
+          return h(
+            "li",
+            { class: "ct-list__item ct-admin__item" },
+            h("div", { class: "ct-admin__main" }, h("span", { class: "ct-admin__name" }, f.label), h("code", { class: "ct-muted" }, f.key), h("span", { class: "ct-admin__flags" }, state)),
+            h("div", { class: "ct-admin__actions" }, select),
+          );
+        }),
+      ),
+    ]),
+  );
+  render(
+    el,
+    h("div", { class: "ct-admin__bar" }, h("h3", { class: "ct-admin__subtitle" }, t("admin.projectFields")), groups.length ? save : null),
+    h("p", { class: "ct-muted" }, groups.length ? t("admin.projectFieldsIntro") : t("admin.noSwitchableFields")),
+    switches,
+    message,
+  );
 }
 
 // --- Members -------------------------------------------------------------------------------------
@@ -314,12 +427,13 @@ function renderCopy(el, project, projects, done) {
       ],
       submit: async (v) => {
         const from = others.find((p) => p.id === Number(v.from));
-        /** @type {{ pipeline: boolean, entityTypes: number, members: number }} */
+        /** @type {{ pipeline: boolean, entityTypes: number, fields: number, members: number }} */
         const r = await api("POST", `/projects/${project.id}/copy-settings`, { from: Number(v.from), members: Boolean(v.members) });
         result.textContent = t("admin.copied", {
           name: from?.name ?? v.from,
           pipeline: r.pipeline ? t("admin.copiedPipeline") : t("admin.copiedNoPipeline"),
           types: t("admin.copiedTypes", { count: r.entityTypes }),
+          fields: t("admin.copiedFields", { count: r.fields }),
           members: t("admin.copiedMembers", { count: r.members }),
         });
       },

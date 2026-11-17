@@ -17,7 +17,7 @@ describe("publishing", { skip: skipWithoutDb }, () => {
   const tokens: Record<string, string> = {};
   const ids: Record<string, number> = {};
 
-  const call = async (who: string, method: "GET" | "POST" | "PUT", url: string, json?: unknown) => {
+  const call = async (who: string, method: "GET" | "POST" | "PUT" | "PATCH", url: string, json?: unknown) => {
     const res = await app.inject({ method, url, headers: { authorization: `Bearer ${tokens[who]}` }, ...(json !== undefined ? { payload: json as object } : {}) });
     return { status: res.statusCode, body: res.json() as Record<string, any> };
   };
@@ -108,10 +108,53 @@ describe("publishing", { skip: skipWithoutDb }, () => {
     assert.equal((await register(8, {}, "viewer")).status, 403);
   });
 
+  test("fields the project switched off are not written; the ones publishing needs are always used (ADR-0031)", async () => {
+    const off = await call("admin", "PUT", `/api/projects/${ids.project}/fields`, { fields: { "published_file.sha256": false, "published_file.entity": false, "published_file.publish_type": false } });
+    assert.equal(off.status, 200, JSON.stringify(off.body));
+    const r = await register(9);
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    assert.deepEqual([r.body.record.fields.sha256 ?? null, r.body.record.fields.entity ?? null, r.body.record.fields.publish_type ?? null], [null, null, null]);
+    assert.deepEqual(r.body.record.fields.task, { type: "task", id: ids.task });
+    for (const key of ["path", "template", "version_number"]) {
+      const refused = await call("admin", "PUT", `/api/projects/${ids.project}/fields`, { fields: { [`published_file.${key}`]: false } });
+      assert.equal(refused.status, 400, key);
+      assert.match(refused.body.error.message, /needed to record publishes/);
+    }
+    const schema = (await call("admin", "GET", `/api/schema?project=${ids.project}`)).body;
+    const path = schema.entityTypes.find((t: { key: string }) => t.key === "published_file").fields.find((f: { key: string }) => f.key === "path");
+    assert.equal(path.alwaysOn, "publish");
+    assert.equal((await call("admin", "PUT", `/api/projects/${ids.project}/fields`, { fields: { "published_file.sha256": null, "published_file.entity": null, "published_file.publish_type": null } })).status, 200);
+  });
+
   test("only publish templates can be published, and the version is required to register", async () => {
     assert.equal((await plan({}, "shot_work")).status, 400);
     assert.equal((await plan({}, "shot_root")).status, 400);
     assert.equal((await call("ann", "POST", "/api/publishes", { type: "task", id: ids.task, template: "shot_publish", values: work })).status, 400);
     assert.equal((await plan({}, "nope")).status, 404);
+  });
+
+  // Last: it changes the studio configuration.
+  test("a type that becomes the publish type, or that a pinned project still publishes to, keeps its publish fields (ADR-0031)", async () => {
+    const field = (key: string, type: string) => call("admin", "POST", "/api/schema/entity-types/alt_pub/fields", { key, label: key, type });
+    assert.equal((await call("admin", "POST", "/api/schema/entity-types", { key: "alt_pub", label: "Alt publish" })).status, 201);
+    for (const [key, type] of [["path", "text"], ["template", "text"], ["version_number", "number"]] as const) assert.equal((await field(key, type)).status, 201, key);
+    // Not a publish type yet: its template field can be switched off.
+    assert.equal((await call("admin", "PUT", `/api/projects/${ids.project}/fields`, { fields: { "alt_pub.template": false } })).status, 200);
+    // The project now publishes to alt_pub; the switch no longer applies and publishing works right away.
+    assert.equal((await call("admin", "PUT", `/api/pipeline/projects/${ids.project}`, { override: { publish: { entityType: "alt_pub" } } })).status, 200);
+    const r = await register(1, { name: "alt" });
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    assert.equal(r.body.record.type, "alt_pub");
+    assert.equal(r.body.record.fields.template, "shot_publish");
+
+    // Pinned to the current studio version, the project keeps publishing to published_file after the studio moves.
+    assert.equal((await call("admin", "PATCH", "/api/schema/entity-types/published_file/fields/version_number", { required: false })).status, 200);
+    const studio = (await call("admin", "GET", "/api/pipeline")).body;
+    assert.equal((await call("admin", "PUT", `/api/pipeline/projects/${ids.project}`, { override: { base: studio.version } })).status, 200);
+    assert.equal((await call("admin", "PUT", "/api/pipeline", { config: { ...studio.config, publish: { entityType: "alt_pub" } } })).status, 200);
+    const refused = await call("admin", "PUT", `/api/projects/${ids.project}/fields`, { fields: { "published_file.version_number": false } });
+    assert.equal(refused.status, 400);
+    assert.match(refused.body.error.message, /needed to record publishes/);
+    assert.equal((await register(20)).status, 201, "the pinned project still publishes");
   });
 });

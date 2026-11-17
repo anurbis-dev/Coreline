@@ -971,6 +971,13 @@ a.ct-button {
   font-size: var(--ct-text-md);
 }
 
+/* A type's heading inside a list of fields grouped by type (project field switches). */
+.ct-admin__group {
+  margin: var(--ct-space-4) 0 var(--ct-space-1);
+  font-size: var(--ct-text-sm);
+  color: var(--ct-muted);
+}
+
 .ct-admin__item {
   display: flex;
   flex-wrap: wrap;

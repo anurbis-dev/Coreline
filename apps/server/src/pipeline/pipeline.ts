@@ -21,7 +21,7 @@ import { appendEvents, inTransaction, notifyEvents } from "../journal.ts";
 import { queryRecords } from "../data/query.ts";
 import type { StoredRecord } from "../data/records.ts";
 import type { Access } from "../auth/permissions.ts";
-import { PROJECT_TYPE, type LoadedSchema } from "../meta/meta.ts";
+import { PROJECT_TYPE, bumpMetaVersion, type LoadedSchema } from "../meta/meta.ts";
 
 export class PipelineError extends Error {
   readonly status: number;
@@ -140,6 +140,8 @@ export class PipelineService {
   private async insert<T>(c: pg.ClientBase, actorId: number | null, projectId: number | null, doc: T, previous: number | null): Promise<StoredDoc<T>> {
     const r = await c.query("INSERT INTO pipeline_configs (project_id, doc, created_by) VALUES ($1, $2, $3) RETURNING id", [projectId, JSON.stringify(doc), actorId]);
     const version = Number(r.rows[0].id);
+    // The publish type decides which fields are always used (ADR-0031): servers reload their schema.
+    await bumpMetaVersion(c);
     const { last } = await appendEvents(c, actorId, [{ entityType: "_pipeline", entityId: projectId ?? 0, op: "update", projectId, changes: { version: [previous, version] } }]);
     await notifyEvents(c, last);
     return { version, doc };

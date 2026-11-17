@@ -339,7 +339,14 @@ export async function renderFields(el, typeKey) {
             { class: "ct-admin__main" },
             h("span", { class: "ct-admin__name" }, f.label),
             h("code", { class: "ct-muted" }, f.key),
-            flags([typeLabel(f.type), f.builtin ? t("admin.builtin") : "", f.required ? t("admin.required") : "", f.unique ? t("admin.unique") : "", f.builtin && f.filterable ? t("admin.filterable") : ""]),
+            flags([
+              typeLabel(f.type),
+              f.builtin ? t("admin.builtin") : "",
+              f.required ? t("admin.required") : "",
+              f.unique ? t("admin.unique") : "",
+              f.builtin && f.filterable ? t("admin.filterable") : "",
+              f.projectDefault === false && !f.alwaysOn ? t("admin.offInNewProjects") : "",
+            ]),
             f.type === "enum" || f.type === "multi_enum" || f.type === "status" ? h("span", { class: "ct-muted ct-admin__choices" }, choicesOf(schema, f).map((c) => c.label ?? c.key).join(", ")) : null,
             f.targets ? h("span", { class: "ct-muted ct-admin__choices" }, t("admin.linksTo", { types: f.targets.join(", ") })) : null,
             f.builtin ? null : filterable.status(f),
@@ -752,6 +759,7 @@ async function addField(schema, type) {
       { key: "description", label: t("admin.description"), type: "textarea" },
       { key: "required", label: t("admin.requiredQuestion"), type: "checkbox" },
       { key: "filterable", label: t("admin.filterableQuestion"), type: "checkbox", value: true, hint: t("admin.filterableHint") },
+      ...projectDefaultInput(type, true),
       ...settingsInputs(schema, fieldType),
     ],
     submit: (v) => {
@@ -764,6 +772,7 @@ async function addField(schema, type) {
         type: fieldType,
         required: v.required,
         filterable: v.filterable,
+        ...(type.projectScoped && v.projectDefault === false ? { projectDefault: false } : {}),
         ...(v.description ? { description: v.description } : {}),
         ...(Object.keys(settings).length ? { settings } : {}),
       });
@@ -803,6 +812,7 @@ function editField(schema, type, field) {
       { key: "description", label: t("admin.description"), type: "textarea", value: field.description },
       { key: "required", label: t("admin.requiredQuestion"), type: "checkbox", value: field.required },
       { key: "unique", label: t("admin.uniqueQuestion"), type: "checkbox", value: field.unique },
+      ...(field.projectDefault === undefined ? [] : projectDefaultInput(type, field.projectDefault)),
       ...extra,
     ],
     submit: (v) => {
@@ -815,10 +825,23 @@ function editField(schema, type, field) {
         description: v.description,
         required: v.required,
         unique: v.unique,
+        // Sent only when changed: an always-used field keeps its value without being checked again.
+        ...(v.projectDefault !== undefined && v.projectDefault !== field.projectDefault ? { projectDefault: v.projectDefault } : {}),
         ...(Object.keys(settings).length ? { settings } : {}),
       });
     },
   });
+}
+
+/**
+ * "Shown in new projects by default" for fields of project-scoped types (ADR-0031); nothing for studio-wide types.
+ * @param {EntityType} type
+ * @param {boolean} value
+ * @returns {import("../lib/form.js").FormField[]}
+ */
+function projectDefaultInput(type, value) {
+  if (!type.projectScoped) return [];
+  return [{ key: "projectDefault", label: t("admin.fieldProjectDefaultQuestion"), hint: t("admin.fieldProjectDefaultHint"), type: "checkbox", value }];
 }
 
 // --- Status lists -------------------------------------------------------------------------------

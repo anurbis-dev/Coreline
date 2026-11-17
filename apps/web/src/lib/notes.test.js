@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { DEFAULT_SHOWN, NEW_STATUS, NOTE, replyOps, topicsFilter } from "./notes.js";
+import { DEFAULT_SHOWN, NEW_STATUS, NOTE, notesOf, replyOps, topicsFilter } from "./notes.js";
 
 const template = JSON.parse(readFileSync(new URL("../../../../templates/production-schema.json", import.meta.url), "utf8"));
 
@@ -13,6 +13,27 @@ test("the starter schema has every note field and status the screens use", () =>
   const list = template.statusLists.find((/** @type {any} */ l) => l.key === status.settings.statusList);
   const statuses = list.statuses.map((/** @type {any} */ s) => s.key);
   for (const s of [NEW_STATUS, ...DEFAULT_SHOWN, "closed"]) assert.ok(statuses.includes(s), s);
+});
+
+test("note fields switched off in the project count as missing (ADR-0031)", () => {
+  /** @param {Record<string, boolean>} enabled */
+  const schema = (enabled) =>
+    /** @type {any} */ ({
+      version: 1,
+      statusLists: { note_status: { label: "Note status", statuses: [{ key: "open" }] } },
+      entityTypes: [
+        {
+          key: NOTE.type,
+          enabled: true,
+          fields: ["subject", "body", "author", "about", "status", "reply_to"].map((key) => ({ key, type: key === "status" ? "status" : "text", settings: { statusList: "note_status" }, enabled: enabled[key] ?? true })),
+        },
+      ],
+    });
+  const all = notesOf(schema({}));
+  assert.deepEqual([all?.author?.key, all?.about?.key], ["author", "about"]);
+  const some = notesOf(schema({ author: false, about: false }));
+  assert.deepEqual([some?.author, some?.about], [null, null]);
+  assert.equal(notesOf(schema({ status: false })), null, "without statuses the generic grid takes over");
 });
 
 test("topics are a project's notes that are not replies; no status counts as open", () => {
