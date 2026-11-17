@@ -24,5 +24,7 @@ describe("production schema template", { skip: skipWithoutDb }, () => {
     assert.deepEqual(again, { statusLists: [], entityTypes: [], fields: [], conflicts: [] });
     const task = (await new MetaService(db.pool).load()).types.get("task")!;
     assert.equal(task.fields.get("status")!.def.type, "status");
+    // ShotGrid-like defaults (ADR-0030).
+    assert.equal(task.fields.get("status")!.settings.default, "wtg");
   });
 });
