@@ -218,6 +218,8 @@ export class CtNotes extends HTMLElement {
               },
             },
           ],
+          // Where a "today" default counts the date (ADR-0030).
+          timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
         });
         created = records[0].id;
       },

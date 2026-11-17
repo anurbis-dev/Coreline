@@ -125,6 +125,13 @@ describe("cuetrack CLI end to end", { skip: skipWithoutDb }, () => {
     assert.deepEqual((await ok("admin", ["groups", "list"])).groups, [{ key: "artists", name: "Artists", members: [user.user.id] }]);
     await ok("admin", ["roles", "assign", "artist", "--group", "artists"]);
     assert.equal((await ok("admin", ["roles", "list"])).assignments[0].group, "artists");
+    const access = await ok("admin", ["users", "access", "Ann"]);
+    assert.equal(access.user.login, "ann");
+    assert.deepEqual(access.types.map((t: { key: string }) => t.key), ["task"]);
+    assert.deepEqual(access.types[0].ops, { view: "filtered", create: "none", edit: "filtered", delete: "none" });
+    assert.deepEqual(access.types[0].fields.edit, ["status"]);
+    assert.equal((await ok("admin", ["users", "access", String(user.user.id), "--project", "1"])).project, 1);
+    assert.equal((await cli("admin", ["users", "access", "nobody"])).code, EXIT.notFound);
 
     // Ann works from her own terminal.
     await ok("ann", ["login", "--server", server, "--login", "ann", "--password-stdin"], { stdin: "ann-password-1" });
@@ -295,6 +302,15 @@ describe("cuetrack CLI end to end", { skip: skipWithoutDb }, () => {
     await ok("admin", ["schema", "restore-field", "episode", "code"]);
     await ok("admin", ["schema", "update-status-list", "task_status", "--statuses", '[{"key":"wtg","label":"Waiting"},{"key":"ip","label":"In progress"},{"key":"fin","label":"Final"},{"key":"omt","label":"Omitted","hidden":true}]']);
     await ok("admin", ["schema", "order-fields", "task", "status,name"]);
+    // Default values (ADR-0030): plain text or JSON; null removes; invalid ones are refused.
+    await ok("admin", ["schema", "update-field", "task", "status", "--default", "wtg"]);
+    await ok("admin", ["schema", "add-field", "task", "due", "--label", "Due", "--type", "date", "--default", '{"today":true}']);
+    assert.equal((await cli("admin", ["schema", "update-field", "task", "status", "--default", "omt"])).code, EXIT.invalid, "hidden status");
+    const created = (await ok("admin", ["create", "task", "--set", 'project={"type":"project","id":1}', "--set", "name=layout", "--tz", "UTC"])).records[0];
+    assert.deepEqual([created.fields.status, created.fields.due], ["wtg", new Date().toISOString().slice(0, 10)]);
+    await ok("admin", ["schema", "update-field", "task", "status", "--default", "null"]);
+    const status = (await ok("admin", ["schema", "show"])).entityTypes.find((t: { key: string }) => t.key === "task").fields.find((f: { key: string }) => f.key === "status");
+    assert.equal(status.settings.default, undefined);
     await ok("admin", ["schema", "retire-type", "episode"]);
     await ok("admin", ["schema", "restore-type", "episode"]);
     assert.equal((await cli("admin", ["schema", "retire-type", "project"])).code, EXIT.invalid);
@@ -318,6 +334,36 @@ describe("cuetrack CLI end to end", { skip: skipWithoutDb }, () => {
     const feed = await ok("admin", ["activity", "--limit", "3"]);
     assert.equal(feed.events.length, 3);
     assert.equal((await cli("admin", ["search"])).code, EXIT.usage);
+  });
+
+  test("journal: the admin audit view with filters and paging", async () => {
+    const byAnn = await ok("admin", ["journal", "--actor", "ann", "--type", "task", "--op", "update"]);
+    assert.ok(byAnn.events.length > 0);
+    assert.ok(byAnn.events.every((e: { actor: { login: string }; entityType: string; op: string }) => e.actor.login === "ann" && e.entityType === "task" && e.op === "update"));
+    const first = byAnn.events.at(-1);
+    const sameById = await ok("admin", ["journal", "--actor", String(first.actor.id), "--type", "task", "--id", String(first.entityId), "--to", new Date(Date.now() + 60_000).toISOString()]);
+    assert.ok(sameById.events.some((e: { seq: number }) => e.seq === first.seq));
+    const page = await ok("admin", ["journal", "--type", "_settings", "--limit", "1"]);
+    assert.equal(page.events.length, 1);
+    assert.equal(typeof page.next, "string");
+    assert.ok((await ok("admin", ["journal", "--type", "_settings", "--before", page.next])).events.every((e: { seq: number }) => e.seq < page.events[0].seq));
+    const since = new Date(Date.now() - 3_600_000).toISOString();
+    const timed = await ok("admin", ["journal", "--type", "_settings", "--from", since, "--limit", "1"]);
+    assert.match(timed.next, /\|\d+$/);
+    assert.ok((await ok("admin", ["journal", "--type", "_settings", "--from", since, "--before", timed.next])).events.every((e: { seq: number }) => e.seq < timed.events[0].seq));
+    // A login made of digits is a login first; digits that match no login are a user id.
+    const digits = await ok("admin", ["users", "add", "1001", "--name", "Digits", "--admin", "--password-stdin"], { stdin: "digits-password-1" });
+    await ok("digits", ["login", "--server", server, "--login", "1001", "--password-stdin"], { stdin: "digits-password-1" });
+    await ok("digits", ["settings", "set", "uploads.maxActivePerUser=7"]);
+    await ok("digits", ["settings", "reset", "uploads.maxActivePerUser"]);
+    const byDigits = await ok("admin", ["journal", "--actor", "1001"]);
+    assert.equal(byDigits.events.length, 2);
+    assert.ok(byDigits.events.every((e: { actor: { id: number } }) => e.actor.id === digits.user.id));
+    assert.deepEqual((await ok("admin", ["journal", "--actor", String(digits.user.id)])).events, byDigits.events);
+    assert.equal((await cli("admin", ["journal", "--actor", "nobody"])).code, EXIT.notFound);
+    assert.equal((await cli("admin", ["journal", "--id", "1"])).code, EXIT.usage);
+    assert.equal((await cli("admin", ["journal", "--op", "frob"])).code, EXIT.invalid);
+    assert.equal((await cli("ann", ["journal"])).code, EXIT.auth);
   });
 
   test("notifications: rules, follows, read state", async () => {

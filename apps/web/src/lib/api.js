@@ -9,11 +9,13 @@ export class ApiError extends Error {
    * @param {number} status HTTP status, 0 for a network failure
    * @param {string} code
    * @param {string} message
+   * @param {any} [details] `error.details`, for example the conflicts of an undo
    */
-  constructor(status, code, message) {
+  constructor(status, code, message, details) {
     super(message);
     this.status = status;
     this.code = code;
+    this.details = details ?? null;
   }
 }
 
@@ -42,7 +44,7 @@ export async function api(method, path, body) {
   if (res.status === 401 && !path.startsWith("/auth/")) window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
   if (!res.ok) {
     const error = data?.error ?? {};
-    throw new ApiError(res.status, String(error.code ?? "internal"), String(error.message ?? res.statusText));
+    throw new ApiError(res.status, String(error.code ?? "internal"), String(error.message ?? res.statusText), error.details);
   }
   return data;
 }

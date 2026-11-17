@@ -2,7 +2,7 @@
 // Import only adds: items that already exist must match, otherwise the import stops before changing anything.
 
 import type pg from "pg";
-import type { FieldType } from "@cuetrack/shared";
+import { isEntityRef, type FieldType } from "@cuetrack/shared";
 import { canonical } from "../data/records.ts";
 import { MetaError, PROJECT_TYPE, type MetaService } from "./meta.ts";
 import type { ThumbnailSource } from "./thumbnail.ts";
@@ -76,7 +76,7 @@ export async function exportSchema(pool: pg.Pool): Promise<SchemaDocument> {
       ...(t.thumbnail ? { thumbnail: t.thumbnail } : {}),
       fields: fields.rows
         .filter((f) => f.entity_type === t.key)
-        .map((f) => ({ key: f.key, label: f.label, type: f.type, required: f.required, filterable: f.filterable, settings: f.settings, ...(f.description ? { description: f.description } : {}) })),
+        .map((f) => ({ key: f.key, label: f.label, type: f.type, required: f.required, filterable: f.filterable, settings: exportedSettings(f.settings), ...(f.description ? { description: f.description } : {}) })),
     })),
   };
 }
@@ -109,7 +109,8 @@ export async function planImport(pool: pg.Pool, doc: unknown): Promise<{ doc: Sc
     for (const field of type.fields) {
       const ef = existing?.fields.find((f) => f.key === field.key);
       if (!ef) plan.fields.push(`${type.key}.${field.key}`);
-      else if (ef.type !== field.type || ef.filterable !== field.filterable || !same(ef.settings, field.settings))
+      // A different default is no conflict: the existing field keeps its own (ADR-0030).
+      else if (ef.type !== field.type || ef.filterable !== field.filterable || !same(withoutDefault(ef.settings), withoutDefault(field.settings ?? {})))
         plan.conflicts.push(`field "${type.key}.${field.key}" differs (type, filterable, or settings)`);
     }
   }
@@ -167,6 +168,18 @@ export async function importSchema(pool: pg.Pool, meta: MetaService, actorId: nu
     if (plan.entityTypes.includes(type.key) && type.thumbnail) await meta.updateEntityType(actorId, type.key, { thumbnail: type.thumbnail });
   }
   return plan;
+}
+
+/** Settings as exported: a default naming records by id is left out, because ids differ between servers (ADR-0030). */
+function exportedSettings(settings: Record<string, unknown>): Record<string, unknown> {
+  const d = settings.default;
+  const names = (Array.isArray(d) ? d : [d]).some(isEntityRef);
+  return names ? withoutDefault(settings) : settings;
+}
+
+function withoutDefault(settings: Record<string, unknown>): Record<string, unknown> {
+  const { default: _, ...rest } = settings;
+  return rest;
 }
 
 function checkDocument(doc: unknown): SchemaDocument {

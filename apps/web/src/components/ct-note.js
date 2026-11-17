@@ -192,6 +192,8 @@ export class CtNote extends HTMLElement {
     try {
       await api("POST", "/batch", {
         ops: replyOps({ projectId: this.projectId, topic: note, body, author: currentUser()?.person ?? null, status: this.replyStatus.value || null }),
+        // Where a "today" default counts the date (ADR-0030).
+        timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       });
       this.replyBody.value = "";
       this.replyStatus.value = "";

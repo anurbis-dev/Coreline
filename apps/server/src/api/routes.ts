@@ -22,6 +22,8 @@ import { registerPipelineRoutes } from "./pipeline-routes.ts";
 import { registerSchemaAdminRoutes } from "./schema-admin-routes.ts";
 import { registerViewRoutes } from "./view-routes.ts";
 import { registerSearchRoutes } from "./search-routes.ts";
+import { registerJournalRoutes } from "./journal-routes.ts";
+import { JournalError } from "../data/journal-log.ts";
 import { registerMemberRoutes } from "./member-routes.ts";
 import { MemberError } from "../projects/members.ts";
 import { registerNotificationRoutes } from "./notification-routes.ts";
@@ -93,7 +95,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
       });
       api.setErrorHandler((err, _req, reply) => sendError(reply, err));
 
-      registerAuthRoutes(api, deps, { signedIn, requireAdmin });
+      registerAuthRoutes(api, deps, { signedIn, requireAdmin, schema: () => schemas.get() });
       registerFileRoutes(api, { files: deps.files, signedIn, accessOf, schema: () => schemas.get(), pool: deps.pool, requireAdmin });
       registerPipelineRoutes(api, { pool: deps.pool, pipeline: deps.pipeline ?? new PipelineService(deps.pool), accessOf, requireAdmin, schema: () => schemas.get() });
 
@@ -102,6 +104,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
       );
       registerViewRoutes(api, { pool: deps.pool, accessOf, schema: () => schemas.get() });
       registerSearchRoutes(api, { pool: deps.pool, accessOf });
+      registerJournalRoutes(api, { pool: deps.pool, requireAdmin });
       registerMemberRoutes(api, { pool: deps.pool, perms: deps.perms, accessOf, requireAdmin });
       registerNotificationRoutes(api, { pool: deps.pool, accessOf, requireAdmin, schema: () => schemas.get() });
       registerSchemaAdminRoutes(api, { meta: deps.meta, requireAdmin, reload: () => schemas.reload(), describe: describeSchema });
@@ -310,24 +313,26 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
               type: "object",
               required: ["ops"],
               additionalProperties: false,
-              properties: { ops: { type: "array", minItems: 1, maxItems: MAX_BATCH, items: { type: "object", required: ["op", "type"] } } },
+              // timeZone: where a { "today": true } default counts the date (ADR-0030).
+              properties: { ops: { type: "array", minItems: 1, maxItems: MAX_BATCH, items: { type: "object", required: ["op", "type"] } }, timeZone: TIME_ZONE },
             },
           },
         },
         async (req) => {
-          const ops = (req.body as { ops: WriteOp[] }).ops;
+          const { ops, timeZone } = req.body as { ops: WriteOp[]; timeZone?: string };
+          const options = timeZone ? { timeZone } : {};
           const actor = signedIn(req).user;
           // Batches are optimistic: changes to existing records name the version they were made against.
           const unversioned = ops.findIndex((o) => o.op !== "create" && !Number.isInteger((o as { version?: unknown }).version));
           if (unversioned >= 0) throw new WriteError(unversioned, "version is required (bulk edits without versions go through /api/bulk/update)");
           try {
             const schema = await schemas.get();
-            return await applyBatch(deps.pool, schema, actor.id, ops, await deps.perms.accessFor(actor, schema));
+            return await applyBatch(deps.pool, schema, actor.id, ops, await deps.perms.accessFor(actor, schema), options);
           } catch (e) {
             // Another server changed the schema between our check and the write: reload once and retry.
             if (!(e instanceof StaleSchemaError)) throw e;
             const schema = await schemas.reload();
-            return applyBatch(deps.pool, schema, actor.id, ops, await deps.perms.accessFor(actor, schema));
+            return applyBatch(deps.pool, schema, actor.id, ops, await deps.perms.accessFor(actor, schema), options);
           }
         },
       );
@@ -453,7 +458,8 @@ async function describeJob(jobs: FieldJobs, id: number) {
 
 /**
  * The schema as clients need it: types with their settings, fields with labels, choices, and settings, status lists
- * with labels and colors. With a project, project-scoped types say whether they are enabled there (ADR-0019).
+ * with labels and colors. With a project, project-scoped types say whether they are enabled there and whether that
+ * is a switch set for the project or the type's default (ADR-0019).
  */
 export function describeSchema(s: LoadedSchema, project?: number) {
   return {
@@ -471,7 +477,7 @@ export function describeSchema(s: LoadedSchema, project?: number) {
       displayField: t.displayField,
       thumbnail: t.thumbnail,
       thumbnailSources: thumbnailSources(t),
-      ...(project !== undefined && t.projectScoped ? { enabled: s.enabledIn(project, t.key) } : {}),
+      ...(project !== undefined && t.projectScoped ? { enabled: s.enabledIn(project, t.key), enabledOverride: t.core ? null : s.switchIn(project, t.key) } : {}),
       fields: [...t.fields.values()].map((f) => ({
         key: f.def.key,
         label: f.label,
@@ -517,7 +523,7 @@ function sendError(reply: FastifyReply, err: unknown): FastifyReply {
   if (err instanceof PathError) return reply.code(400).send({ error: { code: "invalid", message: err.message, ...(err.missing.length ? { details: { missing: err.missing } } : {}) } });
   if (err instanceof ConflictError) return reply.code(409).send({ error: { code: "conflict", message: err.message, index: err.index, current: err.current } });
   if (err instanceof WriteError) return reply.code(400).send({ error: { code: "invalid", message: err.message, index: err.index, field: err.field ?? null } });
-  if (err instanceof QueryError || err instanceof MetaError || err instanceof SettingsError) return reply.code(400).send({ error: { code: "invalid", message: err.message } });
+  if (err instanceof QueryError || err instanceof MetaError || err instanceof SettingsError || err instanceof JournalError) return reply.code(400).send({ error: { code: "invalid", message: err.message } });
   const e = err as { validation?: unknown; statusCode?: number; message?: string };
   if (e.validation) return reply.code(400).send({ error: { code: "invalid", message: e.message } });
   if (e.statusCode && e.statusCode < 500) return reply.code(e.statusCode).send({ error: { code: "bad_request", message: e.message } });
