@@ -107,7 +107,7 @@ export async function myProjects(pool: pg.Pool, access: Access): Promise<Array<{
 
 /**
  * Starts a project from another one's settings: its pipeline configuration override (path templates, software,
- * pinning), its entity type switches, and optionally its members with their project roles.
+ * pinning), its entity type and field switches (ADR-0031), and optionally its members with their project roles.
  */
 export async function copyProjectSettings(
   pool: pg.Pool,
@@ -116,7 +116,7 @@ export async function copyProjectSettings(
   to: number,
   from: number,
   options: { members?: boolean } = {},
-): Promise<{ pipeline: boolean; entityTypes: number; members: number }> {
+): Promise<{ pipeline: boolean; entityTypes: number; fields: number; members: number }> {
   if (to === from) throw new MemberError(400, "a project cannot copy itself");
   const result = await inTransaction(pool, async (c) => {
     await projectExists(c, to);
@@ -131,9 +131,17 @@ export async function copyProjectSettings(
     }
     const dropped = await c.query("DELETE FROM project_entity_types WHERE project_id = $1", [to]);
     const types = await c.query("INSERT INTO project_entity_types (project_id, entity_type, enabled) SELECT $1, entity_type, enabled FROM project_entity_types WHERE project_id = $2", [to, from]);
-    // Entity type switches are part of the schema clients load (and of the server's cached schema): a schema event
+    const droppedFields = await c.query("DELETE FROM project_fields WHERE project_id = $1", [to]);
+    const fields = await c.query("INSERT INTO project_fields (project_id, entity_type, field, enabled) SELECT $1, entity_type, field, enabled FROM project_fields WHERE project_id = $2", [to, from]);
+    // Type and field switches are part of the schema clients load (and of the server's cached schema): a schema event
     // makes them reload it, also when the source has no switches and the target's were only dropped.
-    if (dropped.rowCount || types.rowCount) await schemaEvent(c, actorId, { project_entity_types: [null, { project: to, copiedFrom: from }] });
+    const typesChanged = Boolean(dropped.rowCount || types.rowCount);
+    const fieldsChanged = Boolean(droppedFields.rowCount || fields.rowCount);
+    if (typesChanged || fieldsChanged)
+      await schemaEvent(c, actorId, {
+        ...(typesChanged ? { project_entity_types: [null, { project: to, copiedFrom: from }] } : {}),
+        ...(fieldsChanged ? { project_fields: [null, { project: to, copiedFrom: from }] } : {}),
+      });
     let members = 0;
     if (options.members) {
       const m = await c.query(
@@ -147,8 +155,8 @@ export async function copyProjectSettings(
         [to, from],
       );
     }
-    await journal(c, actorId, to, { copied_settings: [null, { from, pipeline, entityTypes: types.rowCount ?? 0, members }] });
-    return { pipeline, entityTypes: types.rowCount ?? 0, members };
+    await journal(c, actorId, to, { copied_settings: [null, { from, pipeline, entityTypes: types.rowCount ?? 0, fields: fields.rowCount ?? 0, members }] });
+    return { pipeline, entityTypes: types.rowCount ?? 0, fields: fields.rowCount ?? 0, members };
   });
   await perms.bump();
   return result;

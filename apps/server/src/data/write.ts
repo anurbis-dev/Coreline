@@ -218,9 +218,10 @@ async function applyOne(
   const cols = selectColumns(type);
 
   if (op.op === "create") {
-    const values = await prepareFields(c, schema, type, op.fields, index, refs, "create", { id: actorId, admin }, {}, batch);
+    // The project first: it decides which fields the record may have and which defaults apply (ADR-0031).
     const projectId = await projectOf(c, type, op.fields, index, refs, true);
     if (projectId !== null && !schema.enabledIn(projectId, type.key)) throw new WriteError(index, `"${type.key}" is not enabled in project ${projectId}`);
+    const values = await prepareFields(c, schema, type, op.fields, index, refs, "create", { id: actorId, admin }, {}, projectId, batch);
     await checkUnique(c, schema, type, values, projectId, null, index);
     const { names, params } = toColumns(type, values);
     const allNames = ["project_id", "created_by", "updated_by", "data", ...names];
@@ -258,7 +259,9 @@ async function applyOne(
 
   if (before.deleted) throw new WriteError(index, "record is deleted; restore it first");
   const input = op.compute ? { ...op.fields, ...computeFields(type, before.fields, op.fields, op.compute, index) } : op.fields;
-  const values = await prepareFields(c, schema, type, input, index, refs, "update", { id: actorId, admin }, before.fields);
+  // Fields are checked against the project the record is in after this change (ADR-0031).
+  const projectId = "project" in op.fields ? await projectOf(c, type, op.fields, index, refs, false) : before.projectId;
+  const values = await prepareFields(c, schema, type, input, index, refs, "update", { id: actorId, admin }, before.fields, projectId);
   const changed: Record<string, unknown> = {};
   const changes: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(values)) {
@@ -266,9 +269,7 @@ async function applyOne(
     changed[key] = value;
     changes[key] = [before.fields[key] ?? null, value];
   }
-  let projectId = before.projectId;
   if ("project" in op.fields) {
-    projectId = await projectOf(c, type, op.fields, index, refs, false);
     if (projectId !== null && projectId !== before.projectId && !schema.enabledIn(projectId, type.key)) throw new WriteError(index, `"${type.key}" is not enabled in project ${projectId}`);
     if (projectId !== before.projectId) changes.project = [{ type: PROJECT_TYPE, id: before.projectId }, { type: PROJECT_TYPE, id: projectId }];
   }
@@ -342,7 +343,10 @@ async function checkUnique(c: pg.ClientBase, schema: LoadedSchema, type: EntityT
   }
 }
 
-/** Validates and normalizes field values; resolves batch refs; checks required fields and link targets. */
+/**
+ * Validates and normalizes field values; resolves batch refs; checks required fields and link targets. Fields that
+ * are switched off in the record's project are refused and get no default (ADR-0031).
+ */
 async function prepareFields(
   c: pg.ClientBase,
   schema: LoadedSchema,
@@ -353,8 +357,10 @@ async function prepareFields(
   mode: "create" | "update",
   actor: { id: number | null; admin: boolean },
   current: Record<string, unknown>,
+  projectId: number | null,
   batch?: BatchContext,
 ): Promise<Record<string, unknown>> {
+  const used = (key: string) => projectId === null || schema.fieldEnabledIn(projectId, type.key, key);
   const out: Record<string, unknown> = {};
   const links = new Map<string, Set<number>>();
   for (const [key, raw] of Object.entries(input)) {
@@ -362,6 +368,7 @@ async function prepareFields(
     const f = type.fields.get(key);
     if (!f) throw new WriteError(index, `unknown field on "${type.key}"`, key);
     if (f.builtin) throw new WriteError(index, "built-in fields cannot be written", key);
+    if (!used(key)) throw new WriteError(index, `not used in project ${projectId}`, key);
     const resolved = resolveRefs(raw, refs, index, key);
     const r = normalizeFieldValue(f.def, resolved);
     if (!r.ok) throw new WriteError(index, r.message, key);
@@ -373,7 +380,7 @@ async function prepareFields(
   if (mode === "create") {
     // Fields the operation does not name get their default (ADR-0030); an explicit null was kept above.
     for (const f of type.fields.values()) {
-      if (f.builtin || f.def.key in out) continue;
+      if (f.builtin || f.def.key in out || !used(f.def.key)) continue;
       const stored = f.settings.default;
       if (stored !== undefined && batch) {
         const context = { now: batch.now, timeZone: batch.timeZone, me: dynamicDefault(stored) === "me" ? await batch.me() : null };

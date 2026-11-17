@@ -18,6 +18,8 @@ export interface ExportedField {
   filterable: boolean;
   settings: Record<string, unknown>;
   description?: string;
+  /** False when new projects do not use the field (ADR-0031); absent means true. Not compared on import. */
+  projectDefault?: boolean;
 }
 
 export interface ExportedEntityType {
@@ -76,7 +78,16 @@ export async function exportSchema(pool: pg.Pool): Promise<SchemaDocument> {
       ...(t.thumbnail ? { thumbnail: t.thumbnail } : {}),
       fields: fields.rows
         .filter((f) => f.entity_type === t.key)
-        .map((f) => ({ key: f.key, label: f.label, type: f.type, required: f.required, filterable: f.filterable, settings: exportedSettings(f.settings), ...(f.description ? { description: f.description } : {}) })),
+        .map((f) => ({
+          key: f.key,
+          label: f.label,
+          type: f.type,
+          required: f.required,
+          filterable: f.filterable,
+          settings: exportedSettings(f.settings),
+          ...(f.description ? { description: f.description } : {}),
+          ...(f.project_default ? {} : { projectDefault: false }),
+        })),
     })),
   };
 }

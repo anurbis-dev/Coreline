@@ -5,7 +5,7 @@ import type pg from "pg";
 import { FIELD_TYPES, LIST_TYPES, NUMBER_TYPES, TEXT_TYPES, checkFieldDefault, isEntityRef, type EntityTypeDef, type FieldDef, type FieldType, type Schema } from "@cuetrack/shared";
 import type { FieldStorage, StorageResolver } from "../filter/compile.ts";
 import { appendEvents, inTransaction, notifyEvents } from "../journal.ts";
-import { checkThumbnailSources, type ThumbnailSource } from "./thumbnail.ts";
+import { checkThumbnailSources, thumbnailSources, type ThumbnailSource } from "./thumbnail.ts";
 
 export const KEY_RE = /^[a-z][a-z0-9_]{0,39}$/;
 /** Field keys taken by built-in fields and system columns. */
@@ -40,6 +40,8 @@ export interface FieldInput {
    */
   settings?: Record<string, unknown>;
   description?: string;
+  /** Project-scoped types: used in projects that did not switch the field (default true, ADR-0031). */
+  projectDefault?: boolean;
 }
 
 export interface StatusListInput {
@@ -60,7 +62,21 @@ export interface FieldMeta {
   /** No two live records hold the same value (per project for project-scoped types). */
   unique: boolean;
   settings: Record<string, unknown>;
+  /** Used in projects that did not switch the field themselves (project-scoped types, ADR-0031). */
+  projectDefault: boolean;
+  /** Why the field is used in every project whatever the switches say, or null when it can be switched. */
+  alwaysOn: AlwaysOn | null;
 }
+
+/** Reasons a field of a project-scoped type cannot be switched off in a project (ADR-0031). */
+export type AlwaysOn = "builtin" | "required" | "display" | "thumbnail";
+
+const ALWAYS_ON_TEXT: Record<AlwaysOn, string> = {
+  builtin: "a built-in field",
+  required: "required",
+  display: "the display field",
+  thumbnail: "a thumbnail source",
+};
 
 export interface EntityTypeMeta {
   key: string;
@@ -100,6 +116,10 @@ export interface LoadedSchema {
   enabledIn(projectId: number, type: string): boolean;
   /** The switch set for a type in a project, or null when the project follows the type's default. */
   switchIn(projectId: number, type: string): boolean | null;
+  /** Whether a field takes values in a project (ADR-0031): false only when switched off there (directly or by default). */
+  fieldEnabledIn(projectId: number, type: string, field: string): boolean;
+  /** The switch set for a field in a project, or null when the project follows the field's default. */
+  fieldSwitchIn(projectId: number, type: string, field: string): boolean | null;
 }
 
 export interface EntityTypePatch {
@@ -118,6 +138,8 @@ export interface FieldPatch {
   description?: string;
   required?: boolean;
   unique?: boolean;
+  /** Project-scoped types only (ADR-0031). */
+  projectDefault?: boolean;
   /** Only settings that may change: choices (full list), added link targets, decimals, currency, fps, default (null removes it). */
   settings?: Record<string, unknown>;
 }
@@ -230,6 +252,7 @@ export class MetaService {
     if (!(FIELD_TYPES as readonly string[]).includes(input.type)) throw new MetaError(`unknown field type "${input.type}"`);
     const filterable = input.filterable ?? false;
     if (filterable && NOT_FILTERABLE.has(input.type)) throw new MetaError(`${input.type} fields cannot be filterable`);
+    if (input.projectDefault === false && input.required) throw new MetaError(`${entityType}.${input.key} is always used: it is required`);
     const settings = { ...(input.settings ?? {}) };
     const indexes: string[] = [];
 
@@ -238,6 +261,7 @@ export class MetaService {
       if (!t.rowCount) throw new MetaError(`unknown entity type "${entityType}"`);
       const table: string = t.rows[0].table_name;
       const projectScoped: boolean = t.rows[0].project_scoped;
+      if (input.projectDefault !== undefined && !projectScoped) throw new MetaError(`"${entityType}" is not project-scoped; its fields are used in every project`);
       const dup = await c.query("SELECT 1 FROM fields WHERE entity_type = $1 AND key = $2", [entityType, input.key]);
       if (dup.rowCount) throw new MetaError(`field "${input.key}" already exists on "${entityType}"`);
       await checkSettings(c, input.type, settings);
@@ -258,9 +282,9 @@ export class MetaService {
       }
       const position = Number((await c.query("SELECT count(*) FROM fields WHERE entity_type = $1", [entityType])).rows[0].count);
       await c.query(
-        `INSERT INTO fields (entity_type, key, label, type, settings, required, filterable, storage, column_name, position, description)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-        [entityType, input.key, input.label, input.type, settings, input.required ?? false, filterable, column ? "column" : "json", column, position, input.description ?? ""],
+        `INSERT INTO fields (entity_type, key, label, type, settings, required, filterable, storage, column_name, position, description, project_default)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+        [entityType, input.key, input.label, input.type, settings, input.required ?? false, filterable, column ? "column" : "json", column, position, input.description ?? "", input.projectDefault ?? true],
       );
       await schemaEvent(c, actorId, { field: [null, { entityType, ...input, settings }] });
     });
@@ -320,12 +344,20 @@ export class MetaService {
 
   async updateField(actorId: number | null, entityType: string, key: string, patch: FieldPatch): Promise<void> {
     if (RESERVED_FIELD_KEYS.has(key)) throw new MetaError(`"${key}" is a built-in field`);
+    // The display field and thumbnail sources are resolved by the loaded schema (ADR-0031).
+    const locked = patch.projectDefault === false ? ((await this.load()).types.get(entityType)?.fields.get(key)?.alwaysOn ?? null) : null;
     let uniqueDdl: string | null = null;
     await inTransaction(this.pool, async (c) => {
       const t = await this.liveType(c, entityType);
       const r = await c.query("SELECT * FROM fields WHERE entity_type = $1 AND key = $2 AND deleted_at IS NULL FOR UPDATE", [entityType, key]);
       const f = r.rows[0];
       if (!f) throw new MetaError(`unknown field "${key}" on "${entityType}"`);
+      if (patch.projectDefault !== undefined && !t.project_scoped) throw new MetaError(`"${entityType}" is not project-scoped; its fields are used in every project`);
+      if (patch.projectDefault === false) {
+        // Required-ness as it will be after this patch; the other reasons come from the loaded schema.
+        const reason: AlwaysOn | null = (patch.required ?? f.required) ? "required" : locked === "required" ? null : locked;
+        if (reason) throw new MetaError(`${entityType}.${key} is always used: it is ${ALWAYS_ON_TEXT[reason]}`);
+      }
       const settings = patch.settings ? await mergeSettings(c, f, patch.settings) : f.settings;
       // A unique field cannot have a default: the second record would clash (ADR-0030).
       if ((patch.unique ?? f.is_unique) && settings.default !== undefined) throw new MetaError("a unique field cannot have a default value");
@@ -348,6 +380,7 @@ export class MetaService {
       if (patch.description !== undefined) sets.push(["description", patch.description]);
       if (patch.required !== undefined) sets.push(["required", patch.required]);
       if (patch.unique !== undefined) sets.push(["is_unique", patch.unique]);
+      if (patch.projectDefault !== undefined) sets.push(["project_default", patch.projectDefault]);
       if (patch.settings) sets.push(["settings", settings]);
       if (!sets.length) throw new MetaError("nothing to change");
       await c.query(`UPDATE fields SET ${sets.map(([k], i) => `${k} = $${i + 3}`).join(", ")}, updated_at = now() WHERE entity_type = $1 AND key = $2`, [
@@ -456,6 +489,41 @@ export class MetaService {
     });
   }
 
+  /**
+   * Switches fields of project-scoped types on or off in a project (ADR-0031), keyed "type.field"; null goes back
+   * to the field's default. Fields that are always used cannot be switched off; built-in fields not at all.
+   */
+  async setProjectFields(actorId: number | null, projectId: number, changes: Record<string, boolean | null>): Promise<void> {
+    const schema = await this.load();
+    const parsed: Array<{ type: string; field: string; enabled: boolean | null }> = [];
+    for (const [name, enabled] of Object.entries(changes)) {
+      const [type = "", field = "", ...extra] = name.split(".");
+      if (!type || !field || extra.length) throw new MetaError(`"${name}" must name a field as type.field`);
+      const t = schema.types.get(type);
+      if (!t) throw new MetaError(`unknown entity type "${type}"`);
+      if (!t.projectScoped) throw new MetaError(`"${type}" is not project-scoped; its fields are used in every project`);
+      const f = t.fields.get(field);
+      if (!f) throw new MetaError(`unknown field "${field}" on "${type}"`);
+      if (f.builtin) throw new MetaError(`${name} is a built-in field and is always used`);
+      if (enabled === false && f.alwaysOn) throw new MetaError(`${name} is always used: it is ${ALWAYS_ON_TEXT[f.alwaysOn]}`);
+      parsed.push({ type, field, enabled });
+    }
+    await inTransaction(this.pool, async (c) => {
+      const p = await c.query(`SELECT 1 FROM "${tableFor(PROJECT_TYPE)}" WHERE id = $1 AND deleted_at IS NULL`, [projectId]);
+      if (!p.rowCount) throw new MetaError(`project ${projectId} does not exist`);
+      for (const { type, field, enabled } of parsed) {
+        if (enabled === null) await c.query("DELETE FROM project_fields WHERE project_id = $1 AND entity_type = $2 AND field = $3", [projectId, type, field]);
+        else
+          await c.query(
+            `INSERT INTO project_fields (project_id, entity_type, field, enabled) VALUES ($1, $2, $3, $4)
+             ON CONFLICT (project_id, entity_type, field) DO UPDATE SET enabled = EXCLUDED.enabled`,
+            [projectId, type, field, enabled],
+          );
+      }
+      await schemaEvent(c, actorId, { project_fields: [null, { project: projectId, ...changes }] });
+    });
+  }
+
   /** Retired types and fields, for the admin panel's restore list. */
   async retired(): Promise<{ entityTypes: Array<{ key: string; label: string; retiredAt: string }>; fields: Array<{ entityType: string; key: string; label: string; retiredAt: string }> }> {
     const [t, f] = await Promise.all([
@@ -475,13 +543,14 @@ export class MetaService {
   }
 
   async load(): Promise<LoadedSchema> {
-    const [version, typeRows, fieldRows, statusRows, listRows, projectRows] = await Promise.all([
+    const [version, typeRows, fieldRows, statusRows, listRows, projectRows, projectFieldRows] = await Promise.all([
       this.pool.query("SELECT version FROM meta_version"),
       this.pool.query("SELECT * FROM entity_types WHERE deleted_at IS NULL ORDER BY key"),
       this.pool.query("SELECT * FROM fields WHERE deleted_at IS NULL ORDER BY entity_type, position, key"),
       this.pool.query("SELECT list_key, key, label, color, hidden FROM statuses ORDER BY list_key, position"),
       this.pool.query("SELECT key, label FROM status_lists ORDER BY key"),
       this.pool.query("SELECT project_id, entity_type, enabled FROM project_entity_types"),
+      this.pool.query("SELECT project_id, entity_type, field, enabled FROM project_fields"),
     ]);
     const statusLists = new Map<string, { label: string; statuses: StatusMeta[] }>();
     for (const l of listRows.rows) statusLists.set(l.key, { label: l.label, statuses: [] });
@@ -491,7 +560,7 @@ export class MetaService {
     for (const t of typeRows.rows) {
       const fields = new Map<string, FieldMeta>();
       const builtin = (def: FieldDef, column: string) =>
-        fields.set(def.key, { def, label: def.key, required: false, filterable: true, storage: { kind: "column", column }, builtin: true, description: "", unique: false, settings: {} });
+        fields.set(def.key, { def, label: def.key, required: false, filterable: true, storage: { kind: "column", column }, builtin: true, description: "", unique: false, settings: {}, projectDefault: true, alwaysOn: "builtin" });
       builtin({ key: "id", type: "number" }, "id");
       builtin({ key: "created_at", type: "datetime" }, "created_at");
       builtin({ key: "updated_at", type: "datetime" }, "updated_at");
@@ -538,6 +607,8 @@ export class MetaService {
         description: f.description,
         unique: f.is_unique,
         settings,
+        projectDefault: f.project_default,
+        alwaysOn: f.required ? "required" : null,
       });
     }
     // Default display field: name, code, or the first text field.
@@ -545,6 +616,23 @@ export class MetaService {
       if (t.displayField && t.fields.has(t.displayField)) continue;
       const text = [...t.fields.values()].filter((f) => !f.builtin && TEXT_TYPES.has(f.def.type) && f.def.type !== "longtext");
       (t as { displayField: string | null }).displayField = (text.find((f) => f.def.key === "name") ?? text.find((f) => f.def.key === "code") ?? text[0])?.def.key ?? null;
+    }
+    // Fields every project uses whatever the switches say (ADR-0031): what names a record and where its picture is.
+    const lock = (type: string, key: string | undefined, reason: AlwaysOn) => {
+      const f = types.get(type)?.fields.get(key ?? "");
+      if (f && (!f.alwaysOn || f.alwaysOn === "required")) f.alwaysOn = reason;
+    };
+    for (const t of types.values()) {
+      if (t.displayField) lock(t.key, t.displayField, "display");
+      for (const s of thumbnailSources(t)) {
+        if ("field" in s) lock(t.key, s.field, "thumbnail");
+        else if ("link" in s) lock(t.key, s.link, "thumbnail");
+        else if ("path" in s) lock(t.key, s.path.split(".")[0]?.split(":")[0], "thumbnail");
+        else if ("latest" in s) {
+          lock(s.latest.type, s.latest.via, "thumbnail");
+          lock(s.latest.type, s.latest.field, "thumbnail");
+        }
+      }
     }
 
     const schema: Record<string, EntityTypeDef> = {};
@@ -569,7 +657,18 @@ export class MetaService {
       return switched.get(`${projectId}:${type}`) ?? t.projectDefault;
     };
     const switchIn = (projectId: number, type: string): boolean | null => switched.get(`${projectId}:${type}`) ?? null;
-    return { version: Number(version.rows[0].version), types, schema, storage, statusLists, enabledIn, switchIn };
+    const fieldSwitched = new Map<string, boolean>();
+    for (const r of projectFieldRows.rows) fieldSwitched.set(`${r.project_id}:${r.entity_type}.${r.field}`, r.enabled);
+    const fieldSwitchIn = (projectId: number, type: string, field: string): boolean | null => fieldSwitched.get(`${projectId}:${type}.${field}`) ?? null;
+    const fieldEnabledIn = (projectId: number, type: string, field: string): boolean => {
+      const t = types.get(type);
+      const f = t?.fields.get(field);
+      // Unknown types and fields are refused elsewhere; here only a switch makes a field unused.
+      if (!t || !f) return true;
+      if (!t.projectScoped || f.alwaysOn) return true;
+      return fieldSwitchIn(projectId, type, field) ?? f.projectDefault;
+    };
+    return { version: Number(version.rows[0].version), types, schema, storage, statusLists, enabledIn, switchIn, fieldEnabledIn, fieldSwitchIn };
   }
 }
 
