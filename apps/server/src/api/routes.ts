@@ -22,6 +22,7 @@ import { registerPipelineRoutes } from "./pipeline-routes.ts";
 import { registerSchemaAdminRoutes } from "./schema-admin-routes.ts";
 import { registerViewRoutes } from "./view-routes.ts";
 import { registerSearchRoutes } from "./search-routes.ts";
+import { registerJournalRoutes } from "./journal-routes.ts";
 import { registerMemberRoutes } from "./member-routes.ts";
 import { MemberError } from "../projects/members.ts";
 import { registerNotificationRoutes } from "./notification-routes.ts";
@@ -102,6 +103,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
       );
       registerViewRoutes(api, { pool: deps.pool, accessOf, schema: () => schemas.get() });
       registerSearchRoutes(api, { pool: deps.pool, accessOf });
+      registerJournalRoutes(api, { pool: deps.pool, requireAdmin });
       registerMemberRoutes(api, { pool: deps.pool, perms: deps.perms, accessOf, requireAdmin });
       registerNotificationRoutes(api, { pool: deps.pool, accessOf, requireAdmin, schema: () => schemas.get() });
       registerSchemaAdminRoutes(api, { meta: deps.meta, requireAdmin, reload: () => schemas.reload(), describe: describeSchema });

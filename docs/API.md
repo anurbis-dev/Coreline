@@ -158,6 +158,9 @@ Thumbnails (ADR-0028): `{ "thumbnail": true, "key"? }` (key `@thumbnail`) gives 
 | `DELETE /api/views/:id` | | 204; owner or admin |
 | `GET /api/search?q=&project=&types=&limit=` | | `{ results: [{ type, label, records: [{ id, display, project }] }] }`: every word in the display field, over searchable types the reader may see |
 | `GET /api/activity?project=&type=&id=&before=&limit=` | | `{ events: [{ seq, tx, at, op, type, id, display, project, actor, changes }], nextBefore }`, newest first, as the reader may see them |
+| `GET /api/journal?before=&limit=&actor=&type=&id=&project=&op=&from=&to=` | (admin) | `{ events: [{ seq, tx, at, actor: { id, login, name } \| null, entityType, entityId, op, projectId, changes }], next }`, newest first |
+
+The journal audit view (`cuetrack journal`) is for administrators only in this version, so it shows every event and its `changes` exactly as stored, including retired types and fields and the system events: `_schema` (op `schema`, id = schema version), `_settings`, `_pipeline` (id = project, 0 for the studio), `_member` (id = project), `_view` (id = saved view), `_follow` (id = user). `actor` is a user id (null on events written by the server itself, such as field jobs); `id` needs `type`; `op` is one of `create`, `update`, `delete`, `restore`, `schema`; `from` (inclusive) and `to` (exclusive) are ISO timestamps on the event time. `limit` defaults to 100, at most 500; pass `next` as `before` for the next page (null on the last one). Undo a transaction with `POST /api/undo { tx }`.
 
 ## Projects and members (ADR-0022)
 
