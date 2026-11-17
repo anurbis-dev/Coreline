@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { formatValue, timecode } from "./format.js";
+import { formatDateTime, formatValue, timecode } from "./format.js";
 
 /** @param {string} type @param {any} [settings] */
 const field = (type, settings) => ({ key: "f", label: "F", type, required: false, filterable: false, unique: false, builtin: false, description: "", settings });
@@ -20,6 +20,13 @@ test("numbers, percent, currency and timecode", () => {
 
 test("a date never shifts by a day, whatever the time zone", () => {
   assert.equal(formatValue(field("date"), "2026-11-01", { locale: "en-US" }), "Nov 1, 2026");
+});
+
+test("a moment in time is shown in the reader's locale, the same as a datetime field", () => {
+  const at = "2026-11-17T10:00:00.000Z";
+  const expected = new Intl.DateTimeFormat("de-DE", { dateStyle: "medium", timeStyle: "short" }).format(new Date(at));
+  assert.equal(formatDateTime(at, "de-DE"), expected);
+  assert.equal(formatValue(field("datetime"), at, { locale: "de-DE" }), expected);
 });
 
 test("choices show their labels and unknown keys as they are", () => {

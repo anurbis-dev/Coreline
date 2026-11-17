@@ -336,6 +336,36 @@ describe("cuetrack CLI end to end", { skip: skipWithoutDb }, () => {
     assert.equal((await cli("admin", ["search"])).code, EXIT.usage);
   });
 
+  test("journal: the admin audit view with filters and paging", async () => {
+    const byAnn = await ok("admin", ["journal", "--actor", "ann", "--type", "task", "--op", "update"]);
+    assert.ok(byAnn.events.length > 0);
+    assert.ok(byAnn.events.every((e: { actor: { login: string }; entityType: string; op: string }) => e.actor.login === "ann" && e.entityType === "task" && e.op === "update"));
+    const first = byAnn.events.at(-1);
+    const sameById = await ok("admin", ["journal", "--actor", String(first.actor.id), "--type", "task", "--id", String(first.entityId), "--to", new Date(Date.now() + 60_000).toISOString()]);
+    assert.ok(sameById.events.some((e: { seq: number }) => e.seq === first.seq));
+    const page = await ok("admin", ["journal", "--type", "_settings", "--limit", "1"]);
+    assert.equal(page.events.length, 1);
+    assert.equal(typeof page.next, "string");
+    assert.ok((await ok("admin", ["journal", "--type", "_settings", "--before", page.next])).events.every((e: { seq: number }) => e.seq < page.events[0].seq));
+    const since = new Date(Date.now() - 3_600_000).toISOString();
+    const timed = await ok("admin", ["journal", "--type", "_settings", "--from", since, "--limit", "1"]);
+    assert.match(timed.next, /\|\d+$/);
+    assert.ok((await ok("admin", ["journal", "--type", "_settings", "--from", since, "--before", timed.next])).events.every((e: { seq: number }) => e.seq < timed.events[0].seq));
+    // A login made of digits is a login first; digits that match no login are a user id.
+    const digits = await ok("admin", ["users", "add", "1001", "--name", "Digits", "--admin", "--password-stdin"], { stdin: "digits-password-1" });
+    await ok("digits", ["login", "--server", server, "--login", "1001", "--password-stdin"], { stdin: "digits-password-1" });
+    await ok("digits", ["settings", "set", "uploads.maxActivePerUser=7"]);
+    await ok("digits", ["settings", "reset", "uploads.maxActivePerUser"]);
+    const byDigits = await ok("admin", ["journal", "--actor", "1001"]);
+    assert.equal(byDigits.events.length, 2);
+    assert.ok(byDigits.events.every((e: { actor: { id: number } }) => e.actor.id === digits.user.id));
+    assert.deepEqual((await ok("admin", ["journal", "--actor", String(digits.user.id)])).events, byDigits.events);
+    assert.equal((await cli("admin", ["journal", "--actor", "nobody"])).code, EXIT.notFound);
+    assert.equal((await cli("admin", ["journal", "--id", "1"])).code, EXIT.usage);
+    assert.equal((await cli("admin", ["journal", "--op", "frob"])).code, EXIT.invalid);
+    assert.equal((await cli("ann", ["journal"])).code, EXIT.auth);
+  });
+
   test("notifications: rules, follows, read state", async () => {
     const rules = {
       rules: {
