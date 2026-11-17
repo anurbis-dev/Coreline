@@ -1020,6 +1020,124 @@ a.ct-button {
   border-radius: 999px;
 }
 
+/* One line per rule on a role card. */
+.ct-admin__rules {
+  display: grid;
+  gap: var(--ct-space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--ct-text-sm);
+  overflow-wrap: anywhere;
+}
+
+/* --- Rule builder (roles) ------------------------------------------------------------------ */
+
+.ct-rules__editor,
+.ct-rules {
+  display: grid;
+  gap: var(--ct-space-3);
+}
+
+.ct-rules__rule {
+  display: grid;
+  gap: var(--ct-space-3);
+  padding: var(--ct-space-3);
+  border: 1px solid var(--ct-border);
+  border-radius: var(--ct-radius);
+  min-width: 0;
+}
+
+.ct-rules__head {
+  display: flex;
+  align-items: center;
+  gap: var(--ct-space-1);
+}
+
+.ct-rules__title {
+  font-weight: 600;
+}
+
+.ct-rules__icon {
+  min-width: var(--ct-touch);
+  padding: 0;
+}
+
+.ct-rules__rows {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ct-space-2);
+}
+
+.ct-rules__where {
+  font-size: var(--ct-text-sm);
+  overflow-wrap: anywhere;
+}
+
+/* Field | See | Edit: the label column takes the room, the checkboxes stay touch-sized. */
+.ct-rules__fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  column-gap: var(--ct-space-4);
+  row-gap: var(--ct-space-1);
+}
+
+.ct-rules__fields input {
+  width: 1.25rem;
+  height: 1.25rem;
+  margin: calc((var(--ct-touch) - 1.25rem) / 2) auto;
+}
+
+.ct-rules__field {
+  overflow-wrap: anywhere;
+}
+
+.ct-rules__fields-hint {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+
+.ct-rules__advanced summary {
+  min-height: var(--ct-touch);
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+}
+
+.ct-rules__advanced textarea {
+  margin-top: var(--ct-space-2);
+}
+
+/* --- Access matrix ("why can X see this?") ------------------------------------------------- */
+
+.ct-access__scroll {
+  overflow-x: auto;
+}
+
+.ct-access__table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--ct-text-sm);
+}
+
+.ct-access__table th,
+.ct-access__table td {
+  padding: var(--ct-space-2);
+  text-align: left;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--ct-border);
+}
+
+.ct-access__table th[scope="row"] {
+  font-weight: 600;
+}
+
+.ct-access__cell--none {
+  color: var(--ct-muted);
+}
+
 .ct-chip--static {
   cursor: default;
 }
