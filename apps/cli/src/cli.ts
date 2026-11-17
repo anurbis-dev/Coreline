@@ -492,7 +492,8 @@ async function schema(rest: string[], io: Io): Promise<unknown> {
     default:
       throw new CliError(
         EXIT.usage,
-        "schema show | export | import | add-status-list | add-type | add-field | filterable | jobs | update-type | retire-type | restore-type | update-field | retire-field | restore-field | order-fields | update-status-list | retired | project-types | project-fields",      );
+        "schema show | export | import | add-status-list | add-type | add-field | filterable | jobs | update-type | retire-type | restore-type | update-field | retire-field | restore-field | order-fields | update-status-list | retired | project-types | project-fields",
+      );
   }
 }
 
