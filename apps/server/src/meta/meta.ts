@@ -97,6 +97,8 @@ export interface LoadedSchema {
   statusLists: ReadonlyMap<string, { label: string; statuses: StatusMeta[] }>;
   /** Whether a project-scoped type takes new records in a project (core types always do). */
   enabledIn(projectId: number, type: string): boolean;
+  /** The switch set for a type in a project, or null when the project follows the type's default. */
+  switchIn(projectId: number, type: string): boolean | null;
 }
 
 export interface EntityTypePatch {
@@ -539,7 +541,8 @@ export class MetaService {
       if (!t || !t.projectScoped || t.core) return !!t;
       return switched.get(`${projectId}:${type}`) ?? t.projectDefault;
     };
-    return { version: Number(version.rows[0].version), types, schema, storage, statusLists, enabledIn };
+    const switchIn = (projectId: number, type: string): boolean | null => switched.get(`${projectId}:${type}`) ?? null;
+    return { version: Number(version.rows[0].version), types, schema, storage, statusLists, enabledIn, switchIn };
   }
 }
 

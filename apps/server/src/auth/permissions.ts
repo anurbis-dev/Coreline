@@ -132,7 +132,7 @@ export function compileAccess(
   return {
     user,
     admin: false,
-    schema: { version: schema.version, types, schema: restricted, storage: schema.storage, statusLists: schema.statusLists, enabledIn: schema.enabledIn },
+    schema: { version: schema.version, types, schema: restricted, storage: schema.storage, statusLists: schema.statusLists, enabledIn: schema.enabledIn, switchIn: schema.switchIn },
     myProjects,
     rows,
     canEditField: (entityType, field) => {

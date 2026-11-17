@@ -247,6 +247,18 @@ ct-app {
   border-top: 1px solid var(--ct-border);
 }
 
+/* --- Project page ------------------------------------------------------------------------- */
+
+.ct-project__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ct-space-2);
+}
+
+.ct-project__actions:empty {
+  display: none;
+}
+
 /* --- Sign-in ----------------------------------------------------------------------------- */
 
 .ct-sign-in {
@@ -1020,6 +1032,29 @@ a.ct-button {
   border-radius: 999px;
 }
 
+.ct-badge--on {
+  color: var(--ct-text);
+  border-color: var(--ct-accent);
+}
+
+/* Project settings: the blocks stack, each with its own bar. */
+.ct-admin__block {
+  margin-top: var(--ct-space-6);
+}
+
+.ct-admin__switch {
+  width: auto;
+  min-width: 9rem;
+}
+
+/* A fieldset only to lock the switches together while saving; it draws nothing of its own. */
+.ct-admin__fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
 /* One line per rule on a role card. */
 .ct-admin__rules {
   display: grid;
@@ -1166,6 +1201,10 @@ a.ct-button {
   }
 
   .ct-admin__actions {
+    width: 100%;
+  }
+
+  .ct-admin__switch {
     width: 100%;
   }
 }

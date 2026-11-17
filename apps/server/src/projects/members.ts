@@ -129,10 +129,11 @@ export async function copyProjectSettings(
       await notifyEvents(c, last);
       pipeline = true;
     }
-    await c.query("DELETE FROM project_entity_types WHERE project_id = $1", [to]);
+    const dropped = await c.query("DELETE FROM project_entity_types WHERE project_id = $1", [to]);
     const types = await c.query("INSERT INTO project_entity_types (project_id, entity_type, enabled) SELECT $1, entity_type, enabled FROM project_entity_types WHERE project_id = $2", [to, from]);
-    // Entity type switches are part of the schema clients load: a schema event makes them reload it.
-    if (types.rowCount) await schemaEvent(c, actorId, { project_entity_types: [null, { project: to, copiedFrom: from }] });
+    // Entity type switches are part of the schema clients load (and of the server's cached schema): a schema event
+    // makes them reload it, also when the source has no switches and the target's were only dropped.
+    if (dropped.rowCount || types.rowCount) await schemaEvent(c, actorId, { project_entity_types: [null, { project: to, copiedFrom: from }] });
     let members = 0;
     if (options.members) {
       const m = await c.query(

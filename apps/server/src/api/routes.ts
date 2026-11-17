@@ -453,7 +453,8 @@ async function describeJob(jobs: FieldJobs, id: number) {
 
 /**
  * The schema as clients need it: types with their settings, fields with labels, choices, and settings, status lists
- * with labels and colors. With a project, project-scoped types say whether they are enabled there (ADR-0019).
+ * with labels and colors. With a project, project-scoped types say whether they are enabled there and whether that
+ * is a switch set for the project or the type's default (ADR-0019).
  */
 export function describeSchema(s: LoadedSchema, project?: number) {
   return {
@@ -471,7 +472,7 @@ export function describeSchema(s: LoadedSchema, project?: number) {
       displayField: t.displayField,
       thumbnail: t.thumbnail,
       thumbnailSources: thumbnailSources(t),
-      ...(project !== undefined && t.projectScoped ? { enabled: s.enabledIn(project, t.key) } : {}),
+      ...(project !== undefined && t.projectScoped ? { enabled: s.enabledIn(project, t.key), enabledOverride: t.core ? null : s.switchIn(project, t.key) } : {}),
       fields: [...t.fields.values()].map((f) => ({
         key: f.def.key,
         label: f.label,
