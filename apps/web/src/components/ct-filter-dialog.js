@@ -5,7 +5,7 @@ import { OPERATORS_BY_TYPE } from "/shared/filter/types.ts";
 import { t } from "../i18n/index.js";
 import { api } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
-import { cleanFilter, defaultValue, formatInput, parseInput, valueKind } from "../lib/filter-editor.js";
+import { cleanFilter, defaultValue, formatInput, isMyProjects, MY_PROJECTS, parseInput, valueKind } from "../lib/filter-editor.js";
 import { choicesOf } from "../lib/schema.js";
 import { onSessionChange } from "../lib/session.js";
 
@@ -50,6 +50,9 @@ const OP_LABELS = {
 const UNIT_LABELS = { day: "filter.unit.day", week: "filter.unit.week", month: "filter.unit.month", year: "filter.unit.year" };
 /** @type {Record<string, string>} */
 const OFFSET_LABELS = { "-1": "filter.calendar.last", "0": "filter.calendar.this", "1": "filter.calendar.next" };
+
+/** The project type (ADR-0022): links to it and its own id take "my projects". */
+const PROJECT_KEY = "project";
 
 /** Records offered for link conditions, by type, loaded once per page. @type {Map<string, Promise<{ value: string, label: string }[]>>} */
 const linkOptions = new Map();
@@ -322,19 +325,42 @@ export function editFilter({ schema, type, filter }) {
           (field.targets ?? []).map((key) => ({ value: key, label: schema.entityTypes.find((x) => x.key === key)?.label ?? key })),
           cond,
         );
-      case "list":
+      case "list": {
         if (kind.input === "choice") return checkboxes(choicesOf(schema, field).map((c) => ({ value: c.key, label: c.label ?? c.key })), cond);
         if (kind.input === "link") return linkSelect(field, cond, true);
-        return h("input", {
+        const mine = isMyProjects(cond.value);
+        const list = h("input", {
           class: "ct-input",
           "aria-label": t("filter.values"),
           placeholder: t("filter.commaSeparated"),
+          disabled: mine,
           value: Array.isArray(cond.value) ? cond.value.map((v) => formatInput(kind.input, v)).join(", ") : "",
           oninput: (e) => {
             const parts = /** @type {HTMLInputElement} */ (e.target).value.split(",");
             cond.value = parts.map((p) => parseInput(kind.input, p)).filter((v) => v !== null);
           },
         });
+        // A project's id may be "my projects" (ADR-0022): the projects the reader is a member of.
+        if (!(type.key === PROJECT_KEY && field.key === "id")) return list;
+        return h(
+          "div",
+          { class: "ct-filter__inline" },
+          list,
+          h(
+            "label",
+            { class: "ct-check" },
+            h("input", {
+              type: "checkbox",
+              checked: mine,
+              onchange: (e) => {
+                cond.value = /** @type {HTMLInputElement} */ (e.target).checked ? { myProjects: true } : [];
+                redraw();
+              },
+            }),
+            t("filter.myProjects"),
+          ),
+        );
+      }
       case "range":
         return h(
           "div",
@@ -431,14 +457,18 @@ export function editFilter({ schema, type, filter }) {
    * @param {boolean} multiple
    */
   const linkSelect = (field, cond, multiple) => {
-    const current = (multiple ? (Array.isArray(cond.value) ? cond.value : []) : [cond.value]).filter(Boolean).map((v) => formatInput("link", v));
+    const current = (multiple ? (Array.isArray(cond.value) ? cond.value : [cond.value]) : [cond.value]).filter(Boolean).map((v) => formatInput("link", v));
+    // "My projects" is a whole list value (ADR-0022): chosen, it replaces the picked records.
+    const mine = multiple && (field.targets ?? []).includes(PROJECT_KEY);
     const select = h("select", {
       class: "ct-input",
       multiple,
       "aria-label": t("filter.value"),
       onchange: () => {
         const values = [...select.selectedOptions].map((o) => parseInput("link", o.value)).filter((v) => v !== null);
-        cond.value = multiple ? values : (values[0] ?? null);
+        const chosenMine = values.find(isMyProjects);
+        cond.value = multiple ? (chosenMine ?? values) : (values[0] ?? null);
+        if (chosenMine) for (const o of select.options) o.selected = o.value === MY_PROJECTS;
       },
     });
     const fill = (/** @type {{ value: string, label: string }[]} */ options) =>
@@ -446,6 +476,7 @@ export function editFilter({ schema, type, filter }) {
         select,
         multiple ? null : h("option", { value: "" }, "—"),
         (field.targets ?? []).includes("person") ? h("option", { value: "me", selected: current.includes("me") }, t("filter.me")) : null,
+        mine ? h("option", { value: MY_PROJECTS, selected: current.includes(MY_PROJECTS) }, t("filter.myProjects")) : null,
         options.map((o) => h("option", { value: o.value, selected: current.includes(o.value) }, o.label)),
       );
     fill([]);

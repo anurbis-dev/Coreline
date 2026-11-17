@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { OPERATORS_BY_TYPE } from "../../../../packages/shared/src/filter/types.ts";
 import { FIELD_TYPES } from "../../../../packages/shared/src/schema.ts";
 import { validateFilter } from "../../../../packages/shared/src/filter/validate.ts";
-import { cleanFilter, defaultValue, formatInput, isComplete, parseInput, valueKind } from "./filter-editor.js";
+import { cleanFilter, defaultValue, formatInput, isComplete, isMyProjects, parseInput, valueKind } from "./filter-editor.js";
 
 test("every operator of every field type has a value kind", () => {
   for (const type of FIELD_TYPES) {
@@ -56,4 +56,18 @@ test("cleaning drops incomplete conditions and empty groups", () => {
   });
   assert.equal(cleanFilter({ and: [] }, () => "text"), null);
   assert.equal(isComplete({ field: "bid", op: "between", value: [1, 2] }, "number"), true);
+});
+
+test("my projects stands in for a whole list value on project links and a project's id", () => {
+  assert.deepEqual(parseInput("link", "myProjects"), { myProjects: true });
+  assert.equal(formatInput("link", { myProjects: true }), "myProjects");
+  assert.equal(isMyProjects({ myProjects: true }), true);
+  assert.equal(isMyProjects({ myProjects: true, type: "project" }), false);
+  assert.equal(isMyProjects([{ myProjects: true }]), false);
+  assert.equal(isComplete({ field: "project", op: "in", value: { myProjects: true } }, "entity"), true);
+  assert.equal(isComplete({ field: "id", op: "not_in", value: { myProjects: true } }, "number"), true);
+  assert.equal(isComplete({ field: "project", op: "is", value: { myProjects: true } }, "entity"), true, "the server rejects it on other operators, the editor does not offer it there");
+  assert.deepEqual(cleanFilter({ and: [{ field: "id", op: "in", value: { myProjects: true } }] }, () => "number"), { and: [{ field: "id", op: "in", value: { myProjects: true } }] });
+  const schema = { project: { key: "project", fields: [{ key: "id", type: /** @type {const} */ ("number"), filterable: true, label: "Id", required: false }] } };
+  assert.equal(validateFilter({ field: "id", op: "in", value: { myProjects: true } }, /** @type {any} */ (schema), "project", { myProjects: [3] }).ok, true);
 });
