@@ -7,16 +7,37 @@ and call `context_task` only when the artist has not chosen a task yet.
 
 import json
 import os
+import socket
 import urllib.error
 import urllib.parse
 import urllib.request
 
+from .strings import text
+
 TOKEN_HEADER = "X-Cuetrack-Agent-Token"
 _DEFAULT_URL = "http://127.0.0.1:7801"
 
+# Short calls read the agent's cache. File calls (folders, work files, publish)
+# copy or create files, possibly on network storage, and get a long timeout.
+DEFAULT_TIMEOUT = 5.0
+FILE_TIMEOUT = 900.0
+
+# The agent is on this machine. A system proxy (http_proxy) must never see the
+# local token, so requests skip every proxy.
+_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
 
 class AgentError(Exception):
-    pass
+    """A failed agent call. `code` and `params` are the strings.json id, when this client wrote the message."""
+
+    def __init__(self, message, code=None, params=None):
+        Exception.__init__(self, message)
+        self.code = code
+        self.params = params or {}
+
+
+class AgentTimeout(AgentError):
+    """The agent did not answer in time. For a file call it may still be working."""
 
 
 def _default_config_path():
@@ -60,8 +81,12 @@ def discover(config_path=None):
     return {"url": (url or _DEFAULT_URL).rstrip("/"), "token": token or ""}
 
 
+def _is_timeout(error):
+    return isinstance(error, (socket.timeout, TimeoutError))
+
+
 class AgentClient:
-    def __init__(self, url=None, token=None, timeout=5.0, config_path=None):
+    def __init__(self, url=None, token=None, timeout=DEFAULT_TIMEOUT, config_path=None, file_timeout=FILE_TIMEOUT):
         # Explicit arguments win. Otherwise discover() (environment, then agent.json).
         if url is None or token is None:
             found = discover(config_path)
@@ -72,12 +97,19 @@ class AgentClient:
         self.url = url.rstrip("/")
         self.token = token
         self.timeout = timeout
+        self.file_timeout = file_timeout
 
-    def _open(self, path, timeout=None, method="GET", body=None):
+    def _timeout_error(self, path, timeout, timeout_code):
+        code = timeout_code or "error.timeout"
+        params = {"path": path, "seconds": int(timeout)}
+        return AgentTimeout(text(code, **params), code, params)
+
+    def _open(self, path, timeout=None, method="GET", body=None, timeout_code=None):
         data = None if body is None else json.dumps(body).encode("utf-8")
         req = urllib.request.Request(self.url + path, data=data, method=method, headers={TOKEN_HEADER: self.token, "Content-Type": "application/json"})
+        timeout = timeout or self.timeout
         try:
-            return urllib.request.urlopen(req, timeout=timeout or self.timeout)
+            return _OPENER.open(req, timeout=timeout)
         except urllib.error.HTTPError as e:
             try:
                 message = json.loads(e.read().decode("utf-8")).get("error", str(e))
@@ -86,13 +118,29 @@ class AgentClient:
                     message = message.get("message", str(message))
             except ValueError:
                 message = str(e)
-            raise AgentError("%s %s: %s" % (method, path, message)) from None
+            params = {"method": method, "path": path, "message": message}
+            raise AgentError(text("error.http", **params), "error.http", params) from None
         except urllib.error.URLError as e:
-            raise AgentError("the Cuetrack agent is not reachable at %s (%s)" % (self.url, e.reason)) from None
+            if _is_timeout(e.reason):
+                raise self._timeout_error(path, timeout, timeout_code) from None
+            params = {"url": self.url, "reason": e.reason}
+            raise AgentError(text("error.unreachable", **params), "error.unreachable", params) from None
+        except OSError as e:
+            if _is_timeout(e):
+                raise self._timeout_error(path, timeout, timeout_code) from None
+            params = {"url": self.url, "reason": e}
+            raise AgentError(text("error.unreachable", **params), "error.unreachable", params) from None
 
-    def _json(self, path, method="GET", body=None):
-        with self._open(path, method=method, body=body) as res:
-            return json.loads(res.read().decode("utf-8"))
+    def _json(self, path, method="GET", body=None, timeout=None, timeout_code=None):
+        timeout = timeout or self.timeout
+        with self._open(path, timeout=timeout, method=method, body=body, timeout_code=timeout_code) as res:
+            try:
+                raw = res.read()
+            except OSError as e:
+                if _is_timeout(e):
+                    raise self._timeout_error(path, timeout, timeout_code) from None
+                raise
+            return json.loads(raw.decode("utf-8"))
 
     def status(self):
         return self._json("/status")
@@ -110,10 +158,12 @@ class AgentClient:
         return self._json("/launch", method="POST", body=body)
 
     # Folders, work files, and publishing (ADR-0016). Paths come from the studio's pipeline configuration.
+    # These touch storage and use `file_timeout`.
 
     def folders(self, entity_type, record_id):
         """Creates the folders for a record; returns their paths."""
-        return self._json("/folders", method="POST", body={"type": entity_type, "id": int(record_id)})["folders"]
+        body = {"type": entity_type, "id": int(record_id)}
+        return self._json("/folders", method="POST", body=body, timeout=self.file_timeout)["folders"]
 
     def workfile(self, entity_type, record_id, template, values=None, latest=False):
         """Next work file, or with latest=True the highest version already on disk.
@@ -125,14 +175,18 @@ class AgentClient:
         body = {"type": entity_type, "id": int(record_id), "template": template, "values": values or {}}
         if latest:
             body["latest"] = True
-        return self._json("/workfile", method="POST", body=body)
+        return self._json("/workfile", method="POST", body=body, timeout=self.file_timeout)
 
     def publish(self, entity_type, record_id, template, file, values=None, description=None):
-        """Copies a file (or "name.####.exr" sequence) into the next publish version and records it."""
+        """Copies a file (or "name.####.exr" sequence) into the next publish version and records it.
+
+        A timeout raises AgentTimeout with the "error.timeout_publish" message: the
+        agent may still finish the copy, so the artist must check before retrying.
+        """
         body = {"type": entity_type, "id": int(record_id), "template": template, "file": file, "values": values or {}}
         if description:
             body["description"] = description
-        return self._json("/publish", method="POST", body=body)
+        return self._json("/publish", method="POST", body=body, timeout=self.file_timeout, timeout_code="error.timeout_publish")
 
     def update(self, entity_type, record_id, version, fields):
         """POST /update. `fields` is the partial record; the caller supplies every value."""

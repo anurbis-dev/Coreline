@@ -4,7 +4,7 @@ import json
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-from client import AgentClient
+from cuetrack_common.client import AgentClient
 
 
 class FakeAgent:
@@ -27,7 +27,7 @@ class FakeAgent:
                 pass
 
         self.httpd = HTTPServer(("127.0.0.1", 0), Handler)
-        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread = threading.Thread(target=self.httpd.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
         self.thread.start()
 
     def _serve(self, req):
@@ -37,11 +37,15 @@ class FakeAgent:
         self.seen.append((req.command, req.path, req.headers.get("X-Cuetrack-Agent-Token"), body))
         status, payload = self.responder(req.command, req.path, body)
         data = json.dumps(payload).encode("utf-8")
-        req.send_response(status)
-        req.send_header("Content-Type", "application/json")
-        req.send_header("Content-Length", str(len(data)))
-        req.end_headers()
-        req.wfile.write(data)
+        try:
+            req.send_response(status)
+            req.send_header("Content-Type", "application/json")
+            req.send_header("Content-Length", str(len(data)))
+            req.end_headers()
+            req.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError):
+            # The client gave up first (timeout tests).
+            pass
 
     @property
     def url(self):

@@ -1,62 +1,137 @@
-"""The Blender add-on still imports the shared client. No Blender required."""
+"""The Blender add-on works from a copied folder, the way Blender installs it. No Blender required.
 
-import importlib.util
-import inspect
+Blender's Install copies the `cuetrack` folder into its add-ons directory, so
+the add-on must not reach outside itself. It carries `cuetrack_common`, a copy
+of integrations/common/cuetrack_common kept in sync by `npm run sync:integrations`.
+"""
+
+import filecmp
+import importlib
 import os
+import shutil
 import sys
+import tempfile
+import types
 import unittest
 
-_ADDON = os.path.normpath(os.path.join(os.path.dirname(__file__), "..", "cuetrack"))
-_COMMON = os.path.normpath(os.path.join(os.path.dirname(__file__), "..", "..", "common", "client.py"))
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_ADDON = os.path.normpath(os.path.join(_HERE, "..", "cuetrack"))
+_COMMON = os.path.normpath(os.path.join(_HERE, "..", "..", "common"))
+_SHARED = os.path.join(_COMMON, "cuetrack_common")
+_GENERIC = ("client", "actions", "host", "strings", "cuetrack_common")
 
 
-class AddonImportTest(unittest.TestCase):
-    def test_addon_reexports_the_shared_client(self):
-        wrapper = os.path.join(_ADDON, "client.py")
-        with open(wrapper, encoding="utf-8") as fh:
-            text = fh.read()
-        self.assertNotIn("urllib.request", text)
-        self.assertNotIn("urlopen", text)
+def _stub_bpy(is_dirty=False):
+    """Just enough of bpy for the add-on module to import and its host to run."""
+    bpy = types.ModuleType("bpy")
 
-        sys.path.insert(0, _ADDON)
-        sys.modules.pop("client", None)
-        sys.modules.pop("cuetrack_common_client", None)
-        try:
-            import client as addon_client
-            self.assertTrue(os.path.samefile(inspect.getfile(addon_client.AgentClient), _COMMON))
-            self.assertTrue(callable(addon_client.current_task))
-            self.assertTrue(callable(addon_client.changed_record))
-            self.assertTrue(callable(addon_client.context_task))
-        finally:
-            sys.path.remove(_ADDON)
-            sys.modules.pop("client", None)
+    def prop(**kwargs):
+        return kwargs
 
-    def test_addon_adds_common_from_its_own_file(self):
-        init = os.path.join(_ADDON, "__init__.py")
-        with open(init, encoding="utf-8") as fh:
-            text = fh.read()
-        needle = 'os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "common")'
-        self.assertIn(needle, text)
-        self.assertIn("sys.path.insert", text)
-        derived = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(init)), "..", "..", "common"))
-        self.assertTrue(os.path.samefile(derived, os.path.dirname(_COMMON)))
+    bpy.types = types.SimpleNamespace(
+        AddonPreferences=type("AddonPreferences", (), {}),
+        PropertyGroup=type("PropertyGroup", (), {}),
+        UIList=type("UIList", (), {}),
+        Operator=type("Operator", (), {}),
+        Panel=type("Panel", (), {}),
+        WindowManager=type("WindowManager", (), {}),
+    )
+    bpy.props = types.SimpleNamespace(
+        StringProperty=prop,
+        IntProperty=prop,
+        EnumProperty=prop,
+        CollectionProperty=prop,
+    )
+    bpy.data = types.SimpleNamespace(filepath="", is_dirty=is_dirty)
+    bpy.context = types.SimpleNamespace(preferences=types.SimpleNamespace(addons={}), window_manager=None)
+    bpy.app = types.SimpleNamespace(timers=types.SimpleNamespace(register=lambda *args, **kwargs: None))
+    bpy.utils = types.SimpleNamespace(register_class=lambda cls: None, unregister_class=lambda cls: None)
+    bpy.ops = types.SimpleNamespace(wm=types.SimpleNamespace())
+    return bpy
 
-    def test_addon_and_actions_share_one_client(self):
-        common_dir = os.path.dirname(_COMMON)
-        sys.path.insert(0, common_dir)
-        for name in ("client", "cuetrack_common_client", "actions", "cuetrack.client"):
-            sys.modules.pop(name, None)
-        spec = importlib.util.spec_from_file_location("cuetrack.client", os.path.join(_ADDON, "client.py"))
-        module = importlib.util.module_from_spec(spec)
-        sys.modules["cuetrack.client"] = module
-        try:
-            spec.loader.exec_module(module)
-            import actions
-            self.assertIs(actions.AgentError, module.AgentError)
-            self.assertIs(actions.context_task, module.context_task)
-            self.assertTrue(os.path.samefile(inspect.getfile(module.AgentClient), _COMMON))
-        finally:
-            if common_dir in sys.path:
-                sys.path.remove(common_dir)
-            for name in ("client", "cuetrack_common_client", "actions", "cuetrack.client"):
-                sys.modules.pop(name, None)
+
+class CopiedAddonTest(unittest.TestCase):
+    def setUp(self):
+        self._path = list(sys.path)
+        self._modules = set(sys.modules)
+        self._saved_bpy = sys.modules.get("bpy")
+        self.addons = tempfile.mkdtemp(prefix="blender-addons-")
+        shutil.copytree(_ADDON, os.path.join(self.addons, "cuetrack"), ignore=shutil.ignore_patterns("__pycache__"))
+        # Only the add-ons folder: nothing from the repository is importable.
+        sys.path[:] = [self.addons] + [p for p in sys.path if os.path.normpath(p) not in (_COMMON, _ADDON)]
+        sys.modules["bpy"] = _stub_bpy(is_dirty=True)
+
+    def tearDown(self):
+        sys.path[:] = self._path
+        for name in set(sys.modules) - self._modules:
+            del sys.modules[name]
+        if self._saved_bpy is None:
+            sys.modules.pop("bpy", None)
+        else:
+            sys.modules["bpy"] = self._saved_bpy
+        shutil.rmtree(self.addons, ignore_errors=True)
+
+    def test_imports_from_the_copied_folder_only(self):
+        addon = importlib.import_module("cuetrack")
+        root = os.path.join(self.addons, "cuetrack")
+        self.assertEqual(addon.actions.__name__, "cuetrack.cuetrack_common.actions")
+        self.assertTrue(os.path.abspath(addon.actions.__file__).startswith(root))
+        self.assertTrue(os.path.abspath(sys.modules[addon.AgentClient.__module__].__file__).startswith(root))
+        # One client: the error class actions catch is the one the client raises.
+        self.assertIs(addon.actions.AgentError, sys.modules["cuetrack.cuetrack_common.client"].AgentError)
+        # Nothing generic lands at the top level, and sys.path is left alone.
+        for name in _GENERIC:
+            self.assertNotIn(name, sys.modules)
+        self.assertEqual(sys.path[0], self.addons)
+        self.assertNotIn(_COMMON, [os.path.normpath(p) for p in sys.path])
+
+    def test_host_defaults_and_dirty_state(self):
+        addon = importlib.import_module("cuetrack")
+        host = addon.BlenderHost()
+        self.assertEqual((host.app_key, host.ext), ("blender", "blend"))
+        self.assertEqual((host.work_template, host.publish_template), ("{link}_work", "{link}_publish"))
+        self.assertEqual(host.link_types, ("shot", "asset"))
+        self.assertEqual(host.default_link, "shot")
+        self.assertTrue(host.has_unsaved_changes())
+        self.assertIsNone(host.current_path())
+        asset_task = {"type": "task", "id": 1, "fields": {"entity": {"type": "asset", "id": 2}}}
+        self.assertEqual(addon.actions.templates_for(host, asset_task), ("asset_work", "asset_publish"))
+
+    def test_open_refuses_unsaved_changes_before_any_request(self):
+        addon = importlib.import_module("cuetrack")
+        selection = addon.actions.Selection()
+        selection.choose("task", 4)
+
+        class NoAgent:
+            def __getattr__(self, name):
+                raise AssertionError("the agent was called: %s" % name)
+
+        result = addon.actions.open_task(NoAgent(), addon.BlenderHost(), selection)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["code"], "open.unsaved")
+
+    def test_operators_wait_for_an_active_task(self):
+        addon = importlib.import_module("cuetrack")
+        for cls in (addon.CUETRACK_OT_open, addon.CUETRACK_OT_save_version, addon.CUETRACK_OT_publish, addon.CUETRACK_OT_hand_in):
+            self.assertFalse(cls.poll(None))
+        addon._apply_active({"task": ("task", 4), "message": "Active task: Layout (task 4)", "field": "status", "statuses": [{"key": "ip", "label": "In progress"}]})
+        for cls in (addon.CUETRACK_OT_open, addon.CUETRACK_OT_save_version, addon.CUETRACK_OT_publish, addon.CUETRACK_OT_hand_in):
+            self.assertTrue(cls.poll(None))
+        self.assertEqual(addon._active["items"], [("ip", "In progress")])
+        self.assertEqual(addon._status_items(None, None), [("ip", "In progress", "")])
+
+
+class BundledCopyTest(unittest.TestCase):
+    def test_the_add_on_carries_the_current_shared_package(self):
+        copy = os.path.join(_ADDON, "cuetrack_common")
+        names = sorted(n for n in os.listdir(_SHARED) if n.endswith((".py", ".json")))
+        copied = sorted(n for n in os.listdir(copy) if n.endswith((".py", ".json")))
+        self.assertEqual(copied, names, "run npm run sync:integrations")
+        _match, mismatch, errors = filecmp.cmpfiles(_SHARED, copy, names, shallow=False)
+        self.assertEqual(mismatch + errors, [], "run npm run sync:integrations")
+
+    def test_the_add_on_does_not_edit_sys_path(self):
+        with open(os.path.join(_ADDON, "__init__.py"), encoding="utf-8") as fh:
+            source = fh.read()
+        self.assertNotIn("sys.path", source)
+        self.assertNotIn('"..", "..", "common"', source)

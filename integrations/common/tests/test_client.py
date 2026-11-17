@@ -4,15 +4,25 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 
 sys.path.insert(0, os.path.normpath(os.path.join(os.path.dirname(__file__), "..")))
 sys.path.append(os.path.dirname(__file__))
 
-from client import AgentClient, AgentError, changed_record, context_task, current_task, discover  # noqa: E402
+from cuetrack_common.client import AgentClient, AgentError, AgentTimeout, changed_record, context_task, current_task, discover  # noqa: E402
 from support import FakeAgent  # noqa: E402
 
-_ENV = ("CUETRACK_AGENT_URL", "CUETRACK_AGENT_TOKEN", "CUETRACK_TASK_TYPE", "CUETRACK_TASK_ID")
+_ENV = (
+    "CUETRACK_AGENT_URL",
+    "CUETRACK_AGENT_TOKEN",
+    "CUETRACK_TASK_TYPE",
+    "CUETRACK_TASK_ID",
+    "http_proxy",
+    "HTTP_PROXY",
+    "no_proxy",
+    "NO_PROXY",
+)
 
 
 class IsolatedEnv(unittest.TestCase):
@@ -138,3 +148,41 @@ class DiskActionsTest(IsolatedEnv):
             self.client.publish("task", 7, "shot_publish", "/p/sh010_v004.blend", description="first")
         self.assertIn("already published", str(ctx.exception))
         self.assertEqual(self.agent.seen[0][3]["description"], "first")
+
+
+class TransportTest(IsolatedEnv):
+    def _agent(self, responder):
+        agent = FakeAgent(responder)
+        self.addCleanup(agent.close)
+        return agent
+
+    def test_requests_to_the_agent_skip_the_system_proxy(self):
+        agent = self._agent(lambda method, path, body: (200, {"ok": True}))
+        # Port 9 refuses connections: a request sent through this proxy would fail.
+        os.environ["http_proxy"] = os.environ["HTTP_PROXY"] = "http://127.0.0.1:9"
+        self.assertEqual(agent.client().status(), {"ok": True})
+        self.assertEqual(agent.seen[0][:3], ("GET", "/status", "tok"))
+
+    def test_file_calls_use_the_long_timeout(self):
+        def respond(method, path, body):
+            time.sleep(0.6)
+            return 200, {"path": "/p/v001.hip", "version": 1}
+        agent = self._agent(respond)
+        client = AgentClient(url=agent.url, token="tok", timeout=0.2, file_timeout=5)
+        self.assertEqual(client.workfile("task", 1, "shot_work")["version"], 1)
+        with self.assertRaises(AgentTimeout) as ctx:
+            client.status()
+        self.assertEqual(ctx.exception.code, "error.timeout")
+        self.assertIn("/status", str(ctx.exception))
+
+    def test_a_slow_publish_says_it_may_still_finish(self):
+        def respond(method, path, body):
+            time.sleep(0.8)
+            return 201, {"plan": {"version": 1}}
+        agent = self._agent(respond)
+        client = AgentClient(url=agent.url, token="tok", timeout=5, file_timeout=0.2)
+        with self.assertRaises(AgentTimeout) as ctx:
+            client.publish("task", 1, "shot_publish", "/p/a.hip")
+        self.assertIsInstance(ctx.exception, AgentError)
+        self.assertEqual(ctx.exception.code, "error.timeout_publish")
+        self.assertIn("may still finish", str(ctx.exception))

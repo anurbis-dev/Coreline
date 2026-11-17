@@ -1,23 +1,28 @@
 import { AgentClient, discover } from "./client.js";
-import { Selection, handIn, listTasks, openTask, publish, saveVersion, statusChoices, useTask } from "./actions.js";
+import { Selection, activeTask, handIn, listTasks, openTask, publish, saveVersion, useTask, LINK_TYPES, PUBLISH_TEMPLATE, WORK_TEMPLATE } from "./actions.js";
+import { localize, text } from "./strings.js";
 
+const activeEl = document.getElementById("active");
 const tasksEl = document.getElementById("tasks");
 const statusEl = document.getElementById("status");
 const descriptionEl = document.getElementById("description");
 const messageEl = document.getElementById("message");
+// Disabled until there is an active task.
+const actionEls = ["open", "save", "publish", "status", "handin"].map((id) => document.getElementById(id));
 
 const selection = new Selection();
 let client = null;
 let listed = [];
+let statusField = null;
 
-function show(text) {
-  messageEl.textContent = text == null ? "" : String(text);
+function show(message) {
+  messageEl.textContent = message == null ? "" : String(message);
 }
 
 function uxpRequire(name) {
   const req = globalThis.require;
   if (typeof req !== "function") {
-    throw new Error("Photoshop UXP require() is not available");
+    throw new Error(text("error.api_missing", { what: "require()", app: "Photoshop UXP" }));
   }
   return req(name);
 }
@@ -38,20 +43,22 @@ function fileUrl(filePath) {
   return slash;
 }
 
-async function fileEntry(filePath, create) {
+async function existingEntry(filePath) {
   const fs = uxpRequire("uxp").storage.localFileSystem;
-  const url = fileUrl(filePath);
-  if (!create) {
-    try {
-      return await fs.getEntryWithUrl(filePath);
-    } catch {
-      return fs.getEntryWithUrl(url);
-    }
-  }
   try {
-    return await fs.createEntryWithUrl(url, { overwrite: true });
+    return await fs.getEntryWithUrl(filePath);
   } catch {
-    return fs.createEntryWithUrl(filePath, { overwrite: true });
+    return fs.getEntryWithUrl(fileUrl(filePath));
+  }
+}
+
+async function newEntry(filePath) {
+  const fs = uxpRequire("uxp").storage.localFileSystem;
+  // overwrite: false. actions.saveVersion already refused an existing path; this is the second guard.
+  try {
+    return await fs.createEntryWithUrl(fileUrl(filePath), { overwrite: false });
+  } catch {
+    return fs.createEntryWithUrl(filePath, { overwrite: false });
   }
 }
 
@@ -64,18 +71,32 @@ async function modal(commandName, fn) {
 const host = {
   appKey: "photoshop",
   ext: "psd",
-  workTemplate: "shot_work",
-  publishTemplate: "shot_publish",
+  workTemplate: WORK_TEMPLATE,
+  publishTemplate: PUBLISH_TEMPLATE,
+  linkTypes: LINK_TYPES,
+  defaultLink: "shot",
   currentPath() {
     const { app } = uxpRequire("photoshop");
     const document = activeDocument(app);
     if (!document || !document.path) return null;
     return String(document.path);
   },
+  hasUnsavedChanges() {
+    // app.open adds a document next to the open ones and discards nothing.
+    return false;
+  },
+  async fileExists(filePath) {
+    try {
+      await existingEntry(filePath);
+      return true;
+    } catch {
+      return false;
+    }
+  },
   async openFile(filePath) {
     const { app } = uxpRequire("photoshop");
-    const entry = await fileEntry(filePath, false);
-    await modal("Cuetrack Open", async () => {
+    const entry = await existingEntry(filePath);
+    await modal(text("button.open"), async () => {
       await app.open(entry);
     });
   },
@@ -83,21 +104,22 @@ const host = {
     const { app } = uxpRequire("photoshop");
     const document = activeDocument(app);
     if (!document || !document.path) return;
-    await modal("Cuetrack Save", async () => {
+    await modal(text("button.publish"), async () => {
       if (typeof document.save !== "function") {
-        throw new Error("document.save is not available");
+        throw new Error(text("error.api_missing", { what: "document.save", app: "Photoshop" }));
       }
       await document.save();
     });
   },
   async saveAs(filePath) {
     const { app } = uxpRequire("photoshop");
-    const entry = await fileEntry(filePath, true);
-    await modal("Cuetrack Save Version", async () => {
+    const entry = await newEntry(filePath);
+    await modal(text("button.save_version"), async () => {
       const document = activeDocument(app);
-      const saveAs = document && document.saveAs;
+      if (!document) throw new Error(text("error.nothing_open", { app: "Photoshop" }));
+      const saveAs = document.saveAs;
       if (!saveAs || typeof saveAs.psd !== "function") {
-        throw new Error("document.saveAs.psd is not available");
+        throw new Error(text("error.api_missing", { what: "document.saveAs.psd", app: "Photoshop" }));
       }
       await saveAs.psd(entry);
     });
@@ -123,17 +145,22 @@ function fillTasks(tasks) {
   }
 }
 
-async function fillStatuses(entityType) {
+/** Resolve the task the actions use, show it, load its statuses, and enable the actions. */
+async function showActive() {
+  const result = await activeTask(client, selection);
+  activeEl.textContent = result.message || "";
+  statusField = result.field;
   statusEl.replaceChildren();
-  if (!entityType) return;
-  const result = await statusChoices(client, entityType);
   for (const status of result.statuses || []) {
+    if (!status || status.key == null) continue;
     const option = document.createElement("option");
     option.value = status.key;
     option.textContent = status.label || status.key;
     statusEl.append(option);
   }
-  if (!result.ok && result.message) show(result.message);
+  for (const el of actionEls) el.disabled = !result.task;
+  if (result.statusMessage) show(result.statusMessage);
+  return result;
 }
 
 async function reloadTasks() {
@@ -156,10 +183,10 @@ async function run(fn) {
 document.getElementById("use").addEventListener("click", () => run(async () => {
   const task = selectedTask();
   if (!task || !task.type || !Number.isInteger(task.id)) {
-    return { message: "No task selected" };
+    return { message: text("task.pick_row") };
   }
   const result = await useTask(client, selection, task.type, task.id);
-  if (result.ok) await fillStatuses(task.type);
+  if (result.ok) await showActive();
   return result;
 }));
 
@@ -168,30 +195,26 @@ document.getElementById("open").addEventListener("click", () => run(() => openTa
 document.getElementById("save").addEventListener("click", () => run(() => saveVersion(client, host, selection)));
 
 document.getElementById("publish").addEventListener("click", () => run(() => {
-  const description = descriptionEl.value;
-  return publish(client, host, selection, description);
+  const description = descriptionEl.value.trim();
+  return publish(client, host, selection, description || undefined);
 }));
 
 document.getElementById("handin").addEventListener("click", () => run(async () => {
-  const result = await handIn(client, selection, statusEl.value);
+  const result = await handIn(client, selection, statusField, statusEl.value);
   if (result.ok) await reloadTasks();
   return result;
 }));
 
-tasksEl.addEventListener("change", () => {
-  const task = selectedTask();
-  if (task && task.type) fillStatuses(task.type);
-});
+localize(document);
+for (const el of actionEls) el.disabled = true;
 
 discover().then((found) => {
   client = new AgentClient({ url: found.url, token: found.token });
-  return reloadTasks();
-}).then(async (result) => {
-  show(result.message);
-  if (listed[0]) {
-    tasksEl.selectedIndex = 0;
-    await fillStatuses(listed[0].type);
-  }
+  return reloadTasks().then((result) => ({ result, found }));
+}).then(async ({ result, found }) => {
+  // UXP has no process environment: an empty token means agent.json could not be read.
+  show(found.token ? result.message : `${text("error.agent_file")}\n${result.message}`);
+  await showActive();
 }).catch((error) => {
   show(error && error.message ? error.message : error);
 });

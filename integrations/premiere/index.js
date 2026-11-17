@@ -1,22 +1,30 @@
 import { AgentClient, discover } from "./client.js";
 import {
+  LINK_TYPES,
+  PUBLISH_TEMPLATE,
   Selection,
+  WORK_TEMPLATE,
+  activeTask,
   handIn,
   listTasks,
   openTask,
   publish,
   saveVersion,
-  statusChoices,
   useTask,
 } from "./actions.js";
+import { localize, text } from "./strings.js";
 
 // Premiere UXP (premierepro), not CEP and not ExtendScript.
 // Project.open, Project.getActiveProject, project.path, project.save, and
 // project.saveAs have been on the UXP surface since Premiere 25.6.
-function premiere() {
+function uxpRequire(name) {
   const req = typeof require === "function" ? require : globalThis.require;
-  if (typeof req !== "function") throw new Error("Premiere UXP require() is not available");
-  return req("premierepro");
+  if (typeof req !== "function") throw new Error(text("error.api_missing", { what: "require()", app: "Premiere UXP" }));
+  return req(name);
+}
+
+function premiere() {
+  return uxpRequire("premierepro");
 }
 
 async function activeProject() {
@@ -30,62 +38,77 @@ async function projectPath(project) {
   return path ? String(path) : null;
 }
 
-async function currentPath() {
-  const project = await activeProject();
-  if (!project) return null;
-  return projectPath(project);
+function fileUrl(filePath) {
+  const slash = String(filePath).replace(/\\/g, "/");
+  if (/^[A-Za-z]:\//.test(slash)) return `file:/${slash}`;
+  if (slash.startsWith("/")) return `file:${slash}`;
+  return slash;
 }
 
-async function openFile(path) {
-  const opened = await premiere().Project.open(path);
-  if (opened === false || opened === null) throw new Error("Premiere did not open the project");
-}
-
-async function save() {
-  const project = await activeProject();
-  if (!project || !(await projectPath(project))) return;
-  const saved = await project.save();
-  if (saved === false) throw new Error("Premiere did not save the project");
-}
-
-async function saveAs(path) {
-  const project = await activeProject();
-  if (!project) throw new Error("No Premiere project is open");
-  const saved = await project.saveAs(path);
-  if (saved === false) throw new Error("Premiere did not save the project");
-}
-
-// actions.js may read these camelCase names or the Python Host names.
 const host = {
   appKey: "premiere",
-  app_key: "premiere",
   ext: "prproj",
-  workTemplate: "shot_work",
-  work_template: "shot_work",
-  publishTemplate: "shot_publish",
-  publish_template: "shot_publish",
-  currentPath,
-  current_path: currentPath,
-  openFile,
-  open_file: openFile,
-  save,
-  saveAs,
-  save_as: saveAs,
+  workTemplate: WORK_TEMPLATE,
+  publishTemplate: PUBLISH_TEMPLATE,
+  linkTypes: LINK_TYPES,
+  defaultLink: "shot",
+  async currentPath() {
+    const project = await activeProject();
+    if (!project) return null;
+    return projectPath(project);
+  },
+  hasUnsavedChanges() {
+    // Project.open opens another project next to the ones already open; it discards nothing.
+    return false;
+  },
+  async fileExists(path) {
+    const fs = uxpRequire("uxp").storage.localFileSystem;
+    for (const url of [path, fileUrl(path)]) {
+      try {
+        await fs.getEntryWithUrl(url);
+        return true;
+      } catch {
+        // Not there, or not this URL shape.
+      }
+    }
+    return false;
+  },
+  async openFile(path) {
+    const opened = await premiere().Project.open(path);
+    if (opened === false || opened === null) throw new Error(text("error.open_failed", { app: "Premiere" }));
+  },
+  async save() {
+    const project = await activeProject();
+    if (!project || !(await projectPath(project))) return;
+    const saved = await project.save();
+    if (saved === false) throw new Error(text("error.save_failed", { app: "Premiere" }));
+  },
+  async saveAs(path) {
+    const project = await activeProject();
+    if (!project) throw new Error(text("error.nothing_open", { app: "Premiere" }));
+    const saved = await project.saveAs(path);
+    if (saved === false) throw new Error(text("error.save_failed", { app: "Premiere" }));
+  },
 };
 
+const activeEl = document.getElementById("active");
 const tasksBody = document.getElementById("tasks");
 const statusSelect = document.getElementById("status");
 const descriptionInput = document.getElementById("description");
 const message = document.getElementById("message");
+// Disabled until there is an active task.
+const actionEls = ["open", "save-version", "publish", "status", "hand-in"].map((id) => document.getElementById(id));
 
+const selection = new Selection();
 let agent = null;
 let tasks = [];
 let picked = -1;
-let statusType = "";
+let statusField = null;
+let noAgentFile = false;
 
 function show(result) {
-  const text = result && typeof result === "object" && "message" in result ? result.message : String(result ?? "");
-  message.textContent = text || "";
+  const shown = result && typeof result === "object" && "message" in result ? result.message : String(result ?? "");
+  message.textContent = shown || "";
   if (result && typeof result === "object" && "ok" in result) message.dataset.ok = result.ok ? "true" : "false";
   else delete message.dataset.ok;
 }
@@ -96,22 +119,12 @@ function cell(value) {
   return String(value);
 }
 
-function makeSelection() {
-  if (typeof Selection !== "function") return Selection;
-  try {
-    return new Selection();
-  } catch (err) {
-    if (!(err instanceof TypeError)) throw err;
-    return Selection();
-  }
-}
-
-const selection = makeSelection();
-
 async function connect() {
   if (agent) return agent;
   const found = await discover();
   agent = new AgentClient(found);
+  // UXP has no process environment: an empty token means agent.json could not be read.
+  noAgentFile = !found.token;
   return agent;
 }
 
@@ -126,7 +139,8 @@ function renderTasks() {
       row.append(td);
     }
     row.addEventListener("click", () => {
-      void run(() => selectTask(index));
+      picked = index;
+      renderTasks();
     });
     tasksBody.append(row);
   });
@@ -136,7 +150,7 @@ function fillStatuses(statuses) {
   statusSelect.replaceChildren();
   const blank = document.createElement("option");
   blank.value = "";
-  blank.textContent = "Pick a status";
+  blank.textContent = text("status.pick");
   statusSelect.append(blank);
   for (const status of statuses || []) {
     if (!status || status.key == null) continue;
@@ -147,23 +161,14 @@ function fillStatuses(statuses) {
   }
 }
 
-async function loadStatuses(entityType) {
-  if (!entityType || entityType === statusType) return;
-  const result = await statusChoices(await connect(), entityType);
-  if (!result.ok) {
-    fillStatuses([]);
-    show(result);
-    return;
-  }
-  statusType = entityType;
+/** Resolve the task the actions use, show it, load its statuses, and enable the actions. */
+async function showActive() {
+  const result = await activeTask(await connect(), selection);
+  activeEl.textContent = result.message || "";
+  statusField = result.field;
   fillStatuses(result.statuses);
-}
-
-async function selectTask(index) {
-  picked = index;
-  renderTasks();
-  const task = tasks[index];
-  if (task) await loadStatuses(task.type);
+  for (const el of actionEls) el.disabled = !result.task;
+  if (result.statusMessage) show({ ok: false, message: result.statusMessage });
 }
 
 async function loadTasks() {
@@ -171,19 +176,18 @@ async function loadTasks() {
   tasks = result.tasks || [];
   if (picked >= tasks.length) picked = -1;
   renderTasks();
-  show(result);
-  if (picked >= 0) await loadStatuses(tasks[picked].type);
+  show(noAgentFile ? { ok: false, message: `${text("error.agent_file")}\n${result.message}` } : result);
 }
 
 async function onUse() {
   const task = tasks[picked];
   if (!task) {
-    show({ ok: false, message: "Select a task" });
+    show({ ok: false, message: text("task.pick_row") });
     return;
   }
   const result = await useTask(await connect(), selection, task.type, task.id);
   show(result);
-  if (result.ok) await loadStatuses(task.type);
+  if (result.ok) await showActive();
 }
 
 async function onOpen() {
@@ -200,9 +204,12 @@ async function onPublish() {
 }
 
 async function onHandIn() {
-  const result = await handIn(await connect(), selection, statusSelect.value);
+  const result = await handIn(await connect(), selection, statusField, statusSelect.value);
   show(result);
-  if (result.ok) await loadTasks();
+  if (result.ok) {
+    await loadTasks();
+    show(result);
+  }
 }
 
 async function run(fn) {
@@ -219,4 +226,9 @@ document.getElementById("save-version").addEventListener("click", () => void run
 document.getElementById("publish").addEventListener("click", () => void run(onPublish));
 document.getElementById("hand-in").addEventListener("click", () => void run(onHandIn));
 
-void run(loadTasks);
+localize(document);
+for (const el of actionEls) el.disabled = true;
+void run(async () => {
+  await loadTasks();
+  await showActive();
+});
