@@ -1,4 +1,4 @@
-// Bridge to the main process (ADR-0031). No token is exposed to the page.
+// Bridge to the main process (ADR-0033). No token is exposed to the page.
 
 const { contextBridge, ipcRenderer } = require("electron");
 

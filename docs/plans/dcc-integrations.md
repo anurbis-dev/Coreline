@@ -8,7 +8,7 @@ Talk to the owner in Russian. Code, comments, UI strings, ADR, and this file's f
 
 The cache is `apps/agent` (SQLite, sync by `seq`, localhost API). Plugins stay thin and talk only to the agent. A tray or Electron window is out of this plan. The web client stays the place to browse the whole project.
 
-Write ADR-0030 before code (`docs/decisions/`, from `0000-template.md`). Branch: `stage/dcc-integrations`.
+Write ADR-0032 before code (`docs/decisions/`, from `0000-template.md`). Branch: `stage/dcc-integrations`.
 
 ## What "the same" means
 

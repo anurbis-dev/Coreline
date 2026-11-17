@@ -1,4 +1,4 @@
-// Launcher window (ADR-0031). Talks only to the preload bridge. Strings come from locales/en.json.
+// Launcher window (ADR-0033). Talks only to the preload bridge. Strings come from locales/en.json.
 
 import { createTranslator } from "./i18n.js";
 import en from "../locales/en.json" with { type: "json" };

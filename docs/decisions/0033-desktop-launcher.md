@@ -1,4 +1,4 @@
-# ADR-0031: Desktop launcher window
+# ADR-0033: Desktop launcher window
 
 - Status: accepted
 - Date: 2026-11-17

@@ -1,4 +1,4 @@
-// Starts the existing agent as a child process (ADR-0031). The window does not reimplement sync or launch.
+// Starts the existing agent as a child process (ADR-0033). The window does not reimplement sync or launch.
 
 import { spawn } from "node:child_process";
 import { createServer } from "node:net";

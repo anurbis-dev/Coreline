@@ -1,4 +1,4 @@
-# ADR-0030: The same artist actions in every DCC
+# ADR-0032: The same artist actions in every DCC
 
 - Status: accepted
 - Date: 2026-11-16

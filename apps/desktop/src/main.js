@@ -1,4 +1,4 @@
-// Desktop window (ADR-0031). The renderer has no token: every server and agent call happens here.
+// Desktop window (ADR-0033). The renderer has no token: every server and agent call happens here.
 
 import { app, BrowserWindow, ipcMain, net, protocol } from "electron";
 import { extname, join, normalize, sep } from "node:path";

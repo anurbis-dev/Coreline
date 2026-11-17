@@ -1,6 +1,6 @@
 # Cuetrack desktop
 
-The artist window (ADR-0031): sign in, pick a project you belong to, and start the software that project uses, with that project's variables (`env` on the software entry in the pipeline configuration).
+The artist window (ADR-0033): sign in, pick a project you belong to, and start the software that project uses, with that project's variables (`env` on the software entry in the pipeline configuration).
 
 The window is Electron. The API key stays in the main process. Plugins still talk to the agent on localhost; this app starts that agent.
 

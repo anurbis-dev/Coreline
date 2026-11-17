@@ -46,7 +46,7 @@ export class Sync {
    * for its `view` message after a reconnect must keep its old position, or a crash would skip changes.
    */
   private readonly live = new Set<string>();
-  /** Dropped copies of GET /api/schema when the server sends a schema event (ADR-0030). */
+  /** Dropped copies of GET /api/schema when the server sends a schema event (ADR-0032). */
   private readonly schemaListeners = new Set<() => void>();
   connected = false;
   lastError: string | null = null;

@@ -1,5 +1,5 @@
 /**
- * Localhost agent client for UXP panels (ADR-0030). Same routes as client.py.
+ * Localhost agent client for UXP panels (ADR-0032). Same routes as client.py.
  * No npm dependency. `discoverFromEnvAndFile` does not touch disk.
  */
 

@@ -1,4 +1,4 @@
-// Sign-in for the desktop launcher (ADR-0031). The password is sent once and never written.
+// Sign-in for the desktop launcher (ADR-0033). The password is sent once and never written.
 // The stored credential is an API key in the agent config, the same file the agent and the plugins already use.
 
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";

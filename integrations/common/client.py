@@ -1,4 +1,4 @@
-"""Client for the Cuetrack desktop agent's localhost API (ADR-0011, ADR-0014, ADR-0030).
+"""Client for the Cuetrack desktop agent's localhost API (ADR-0011, ADR-0014, ADR-0032).
 
 Pure standard library and no DCC imports. This module owns `discover` and
 `context_task` (the initial task selection). Panel actions live in `actions.py`
