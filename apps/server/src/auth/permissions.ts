@@ -43,6 +43,7 @@ export function adminAccess(user: User, schema: LoadedSchema, myProjects: readon
   return { user, admin: true, schema, rows: () => null, canEditField: () => true, myProjects };
 }
 
+/** Checks rules before they are saved: anything malformed is refused with a message naming the rule. */
 export function checkRules(rules: unknown): RoleRule[] {
   if (!Array.isArray(rules)) throw new PermissionError("rules must be an array");
   return rules.map((r, i) => {
@@ -57,6 +58,37 @@ export function checkRules(rules: unknown): RoleRule[] {
       throw new PermissionError(`rule ${i}: fields.view and fields.edit must be lists of field keys`);
     return rule as RoleRule;
   });
+}
+
+/**
+ * Reads rules as stored, which may predate today's checks (the raw JSON editor accepted `"where": null` and
+ * `"fields": []`). Never throws, and keeps what such rules always meant: a rule with `where: null` grants nothing
+ * (its condition never validated), `fields` that is not a plain object means all fields, any other malformed rule
+ * is skipped, and a `rules` value that is not a list gives no rules. `problems` says what was ignored.
+ */
+export function readStoredRules(rules: unknown): { rules: RoleRule[]; problems: string[] } {
+  if (!Array.isArray(rules)) return { rules: [], problems: ["rules is not a list"] };
+  const out: RoleRule[] = [];
+  const problems: string[] = [];
+  rules.forEach((r, i) => {
+    if (typeof r !== "object" || r === null || Array.isArray(r)) return void problems.push(`rule ${i} is not an object`);
+    const rule = r as Partial<RoleRule>;
+    if (typeof rule.entityType !== "string" || !rule.entityType) return void problems.push(`rule ${i} has no entityType`);
+    if (!Array.isArray(rule.ops) || rule.ops.length === 0 || !rule.ops.every((o) => (OPS as readonly string[]).includes(o)))
+      return void problems.push(`rule ${i} has invalid ops`);
+    if ("where" in rule && rule.where === null) return void problems.push(`rule ${i} has where: null and grants nothing`);
+    const f = rule.fields as unknown;
+    if (f === undefined || typeof f !== "object" || f === null || Array.isArray(f)) {
+      if (f !== undefined) problems.push(`rule ${i} has fields that are not an object: all fields`);
+      const { fields: _ignored, ...rest } = rule;
+      return void out.push(rest as RoleRule);
+    }
+    const lists = f as { view?: unknown; edit?: unknown };
+    if ([lists.view, lists.edit].some((l) => l !== undefined && !(Array.isArray(l) && l.every((k) => typeof k === "string"))))
+      return void problems.push(`rule ${i} has field lists that are not lists of keys`);
+    out.push(rule as RoleRule);
+  });
+  return { rules: out, problems };
 }
 
 /** Compiles a user's rules against a schema. Rules naming unknown types or with invalid conditions grant nothing. */
@@ -221,6 +253,8 @@ export function describeAccess(access: Access, schema: LoadedSchema, projectId: 
 export class PermissionService {
   private readonly pool: pg.Pool;
   private readonly cache = new Map<string, Access>();
+  /** Roles whose stored rules were partly ignored, warned about once per process. */
+  private readonly warned = new Set<string>();
 
   constructor(pool: pg.Pool) {
     this.pool = pool;
@@ -251,11 +285,20 @@ export class PermissionService {
     const myProjects = (await this.pool.query("SELECT project_id FROM project_members WHERE user_id = $1 ORDER BY project_id", [user.id])).rows.map((x) => Number(x.project_id));
     if (user.isAdmin) return { assignments: [], myProjects };
     const r = await this.pool.query(
-      `SELECT r.rules, ra.project_id FROM role_assignments ra JOIN roles r ON r.id = ra.role_id
+      `SELECT r.key, r.rules, ra.project_id FROM role_assignments ra JOIN roles r ON r.id = ra.role_id
        WHERE ra.user_id = $1 OR ra.group_id IN (SELECT group_id FROM group_members WHERE user_id = $1)`,
       [user.id],
     );
-    return { assignments: r.rows.map((row) => ({ rules: checkRules(row.rules), projectId: row.project_id })), myProjects };
+    // Lenient: one old or hand-edited role must not lock its holders out of everything (strict checks run on save).
+    const assignments = r.rows.map((row) => {
+      const { rules, problems } = readStoredRules(row.rules);
+      if (problems.length && !this.warned.has(row.key)) {
+        this.warned.add(row.key);
+        console.warn(`role "${row.key}": ${problems.join("; ")}`);
+      }
+      return { rules, projectId: row.project_id as number | null };
+    });
+    return { assignments, myProjects };
   }
 
   async createGroup(key: string, name: string): Promise<number> {

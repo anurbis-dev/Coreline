@@ -215,6 +215,37 @@ describe("permissions", { skip: skipWithoutDb }, () => {
     assert.deepEqual((await perms.report(users.out!, schema, null)).types, []);
   });
 
+  test("roles stored before today's checks still load with their old meaning", async (t) => {
+    const warn = t.mock.method(console, "warn", () => {});
+    // Shapes the raw JSON editor accepted, written straight into the table as an older server would have.
+    const legacy = [
+      { entityType: "shot", ops: ["view"], fields: [] },
+      { entityType: "task", ops: ["view", "edit"], where: null },
+      { ops: ["view"] },
+      "not a rule",
+    ];
+    await db.pool.query("INSERT INTO roles (key, name, rules) VALUES ('legacy', 'Legacy', $1), ('broken', 'Broken', $2)", [JSON.stringify(legacy), JSON.stringify({ not: "a list" })]);
+    const leg = await new AuthService(db.pool).createUser({ login: "leg", name: "Legacy holder" });
+    await perms.assignRole("legacy", { userId: leg.id });
+    await perms.assignRole("broken", { userId: leg.id });
+
+    const a = await perms.accessFor(leg, schema);
+    assert.deepEqual([...a.schema.types.keys()], ["shot"], "the where: null rule grants nothing, the malformed ones are skipped");
+    assert.equal(a.rows("shot", "view"), null);
+    assert.equal(a.schema.types.get("shot")!.fields.has("secret_note"), true, "fields: [] means all fields, as before");
+    assert.equal(a.rows("task", "view"), "deny");
+    const shots = await queryRecords(db.pool, schema, { type: "shot", limit: 10 }, a);
+    assert.equal(shots.records.length, 2);
+
+    const report = await perms.report(leg, schema, null);
+    assert.deepEqual(report.types, [{ key: "shot", ops: { view: "all", create: "none", edit: "none", delete: "none" }, fields: { view: "all", edit: [] } }]);
+    await perms.report(leg, schema, 1);
+    const messages = warn.mock.calls.map((c) => String(c.arguments[0]));
+    assert.equal(messages.filter((m) => m.startsWith('role "legacy"')).length, 1, "warned once per role");
+    assert.equal(messages.filter((m) => m.startsWith('role "broken"')).length, 1);
+    assert.match(messages.find((m) => m.startsWith('role "legacy"'))!, /where: null/);
+  });
+
   test("rule validation", async () => {
     await assert.rejects(perms.saveRole("bad", "Bad", [{ entityType: "task", ops: ["fly"] }]), PermissionError);
     await assert.rejects(perms.saveRole("bad", "Bad", { not: "a list" }), PermissionError);
