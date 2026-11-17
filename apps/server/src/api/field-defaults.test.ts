@@ -236,4 +236,30 @@ describe("field defaults", { skip: skipWithoutDb }, () => {
     fields.find((f) => f.key === "status")!.settings.default = "ip";
     assert.deepEqual((await planImport(db.pool, doc)).plan.conflicts, []);
   });
+
+  test("a retired field's default stays valid: its status cannot be hidden, and a restore checks it", async () => {
+    const statuses = (hideWtg: boolean) => [{ key: "wtg", label: "Waiting", hidden: hideWtg }, { key: "ip", label: "In progress" }, { key: "old", label: "Old", hidden: true }];
+    assert.equal((await call("POST", "/api/schema/entity-types/task/fields/status/retire")).status, 200);
+    const hide = await call("PATCH", "/api/schema/status-lists/st", { statuses: statuses(true) });
+    assert.equal(hide.status, 400);
+    assert.match(hide.body.error.message, /default of task\.status \(retired\)/);
+    // Hidden some other way (data from before this check): the restore is refused with the reason.
+    await db.pool.query("UPDATE statuses SET hidden = true WHERE list_key = 'st' AND key = 'wtg'");
+    await call("PATCH", "/api/schema/status-lists/st", { label: "Status" });
+    const refused = await call("POST", "/api/schema/entity-types/task/fields/status/restore");
+    assert.equal(refused.status, 400);
+    assert.match(refused.body.error.message, /cannot be restored/);
+    assert.equal((await call("PATCH", "/api/schema/status-lists/st", { statuses: statuses(false) })).status, 200);
+    assert.equal((await call("POST", "/api/schema/entity-types/task/fields/status/restore")).status, 200);
+    assert.equal((await create({ name: "Back" })).fields.status, "wtg");
+
+    // A link default whose target type was retired while the field was retired.
+    assert.equal((await call("POST", "/api/schema/entity-types/task/fields/step/retire")).status, 200);
+    assert.equal((await call("POST", "/api/schema/entity-types/step/retire")).status, 200);
+    const noTarget = await call("POST", "/api/schema/entity-types/task/fields/step/restore");
+    assert.equal(noTarget.status, 400);
+    assert.match(noTarget.body.error.message, /cannot be restored/);
+    assert.equal((await call("POST", "/api/schema/entity-types/step/restore")).status, 200);
+    assert.equal((await call("POST", "/api/schema/entity-types/task/fields/step/restore")).status, 200);
+  });
 });

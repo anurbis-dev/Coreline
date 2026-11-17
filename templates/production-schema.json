@@ -927,8 +927,7 @@
           "required": false,
           "filterable": true,
           "settings": {
-            "statusList": "note_status",
-            "default": "open"
+            "statusList": "note_status"
           }
         },
         {

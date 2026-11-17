@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { defaultChoices, defaultKind, defaultToForm, formToDefault, sameDefault } from "./field-defaults.js";
+import { defaultChoices, defaultKind, defaultShown, defaultToForm, formToDefault, sameDefault } from "./field-defaults.js";
 
 /**
  * @param {string} type
@@ -59,6 +59,24 @@ test("form input becomes the JSON the server expects", () => {
   assert.deepEqual(formToDefault("multi_entity", { mode: "record", target: "person", id: "4" }), { ok: true, value: [{ type: "person", id: 4 }] });
   assert.deepEqual(formToDefault("entity", { mode: "record", target: "step", id: "" }), { ok: false, error: "admin.defaultRecordInvalid" });
   assert.deepEqual(formToDefault("entity", { mode: "record", target: "", id: "3" }), { ok: false, error: "admin.defaultRecordInvalid" });
+});
+
+test("a stored default the inputs cannot show is kept as it is", () => {
+  const choices = [{ key: "wtg" }, { key: "old", hidden: true }];
+  assert.equal(defaultShown("status", "wtg", choices, []), true);
+  assert.equal(defaultShown("status", "old", choices, []), false, "hidden status");
+  assert.equal(defaultShown("multi_enum", ["wtg", "old"], choices, []), false);
+  assert.equal(defaultShown("entity", { type: "step", id: 3 }, [], ["step"]), true);
+  assert.equal(defaultShown("entity", { type: "step", id: 3 }, [], ["shot"]), false, "target type no longer offered");
+  assert.equal(defaultShown("entity", { me: true }, [], []), true);
+  assert.equal(defaultShown("multi_entity", [{ type: "person", id: 1 }, { type: "person", id: 2 }], [], ["person"]), false);
+  assert.equal(defaultShown("date", "2026-01-31", [], []), false);
+  assert.equal(defaultShown("number", 5, [], []), true);
+  // "keep" sends the stored value back untouched, so an unrelated save does not change it.
+  for (const stored of ["old", { type: "step", id: 3 }, ["wtg", "old"]]) {
+    const r = formToDefault("entity", { mode: "keep", value: stored });
+    assert.ok(r.ok && sameDefault(r.value, stored));
+  }
 });
 
 test("defaults compare by value and only visible choices are offered", () => {

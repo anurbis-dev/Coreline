@@ -87,6 +87,32 @@ export function defaultToForm(type, stored) {
 }
 
 /**
+ * Whether the dialog's inputs can show a stored default. When they cannot (a hidden choice or status, a link to a
+ * type the field no longer offers, several links), the dialog shows it as "keep", so saving other changes leaves it
+ * as it is.
+ * @param {string} type field type
+ * @param {unknown} stored
+ * @param {{ key: string, hidden?: boolean }[]} choices the field's choices or statuses
+ * @param {string[]} targets the link targets offered
+ */
+export function defaultShown(type, stored, choices, targets) {
+  const form = defaultToForm(type, stored);
+  if (form.mode === "keep") return false;
+  if (form.mode !== "value" && form.mode !== "record") return true;
+  const offered = new Set(defaultChoices(choices).map((c) => c.key));
+  switch (defaultKind(type)) {
+    case "choice":
+      return offered.has(String(form.value));
+    case "multi":
+      return Array.isArray(form.value) && form.value.every((k) => offered.has(k));
+    case "link":
+      return targets.includes(form.target ?? "");
+    default:
+      return true;
+  }
+}
+
+/**
  * `settings.default` from the form: null for no default, or the key of a message for input that cannot be one.
  * @param {string} type field type
  * @param {DefaultForm} form

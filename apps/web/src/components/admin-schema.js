@@ -6,7 +6,7 @@ import { h, render } from "../lib/dom.js";
 import { choicesEditor, confirmAction, errorText, openForm, FormError } from "../lib/form.js";
 import { choicesOf, forgetSchema, loadSchema } from "../lib/schema.js";
 import { sameSource, sameSources, thumbnailCandidates } from "../lib/thumbnails.js";
-import { defaultChoices, defaultKind, defaultToForm, formToDefault, sameDefault } from "../lib/field-defaults.js";
+import { defaultChoices, defaultKind, defaultShown, defaultToForm, formToDefault, sameDefault } from "../lib/field-defaults.js";
 
 /**
  * @typedef {import("../lib/schema.js").Schema} Schema
@@ -373,7 +373,7 @@ export async function renderFields(el, typeKey) {
  * @returns {import("../lib/form.js").FormField[]}
  */
 function settingsInputs(schema, fieldType) {
-  /** @type {(element: HTMLElement) => import("../lib/schema.js").Choice[]} */
+  /** @type {(element?: HTMLElement) => import("../lib/schema.js").Choice[]} */
   let choices = () => [];
   const inputs = typeSettingsInputs(schema, fieldType, (read) => (choices = read));
   const allTypes = () => schema.entityTypes.map((x) => x.key);
@@ -384,7 +384,7 @@ function settingsInputs(schema, fieldType) {
 /**
  * @param {Schema} schema
  * @param {string} fieldType
- * @param {(read: (element: HTMLElement) => import("../lib/schema.js").Choice[]) => void} choicesFrom tells the default input where the choices are edited
+ * @param {(read: (element?: HTMLElement) => import("../lib/schema.js").Choice[]) => void} choicesFrom tells the default input where the choices are edited
  * @returns {import("../lib/form.js").FormField[]}
  */
 function typeSettingsInputs(schema, fieldType, choicesFrom) {
@@ -398,7 +398,7 @@ function typeSettingsInputs(schema, fieldType, choicesFrom) {
     case "status":
       // The statuses of the list chosen in the same dialog (form.js gives each input the id ct-form-<key>).
       choicesFrom((el) => {
-        const list = /** @type {HTMLSelectElement | null | undefined} */ (el.closest("form")?.querySelector("#ct-form-statusList"));
+        const list = /** @type {HTMLSelectElement | null | undefined} */ (el?.closest("form")?.querySelector("#ct-form-statusList"));
         return (list && schema.statusLists[list.value]?.statuses) || [];
       });
       return [
@@ -434,20 +434,23 @@ function typeSettingsInputs(schema, fieldType, choicesFrom) {
  * @param {Schema} schema
  * @param {string} fieldType
  * @param {unknown} stored the current `settings.default`
- * @param {{ choices: (element: HTMLElement) => import("../lib/schema.js").Choice[], targets: () => string[] }} from
+ * @param {{ choices: (element?: HTMLElement) => import("../lib/schema.js").Choice[], targets: () => string[] }} from
  * @returns {import("../lib/form.js").FormField | null}
  */
 function defaultInput(schema, fieldType, stored, from) {
   const kind = defaultKind(fieldType);
   if (!kind) return null;
-  const start = defaultToForm(fieldType, stored);
+  // A stored default the inputs cannot show (a hidden choice, a link to a type no longer offered) is shown as "keep".
+  const shown = stored === undefined || stored === null || defaultShown(fieldType, stored, from.choices(), from.targets());
+  const start = shown ? defaultToForm(fieldType, stored) : { mode: /** @type {const} */ ("keep"), value: stored };
+  const keepText = () => t("admin.defaultKeep", { value: JSON.stringify(stored) });
   const label = t("admin.default");
   /** @param {[string, string][]} modes */
   const modeSelect = (modes) =>
     h(
       "select",
       { class: "ct-input", "aria-label": label },
-      [...modes, ...(start.mode === "keep" ? [/** @type {[string, string]} */ (["keep", t("admin.defaultKeep", { value: JSON.stringify(start.value) })])] : [])].map(([value, text]) =>
+      [...modes, ...(start.mode === "keep" ? [/** @type {[string, string]} */ (["keep", keepText()])] : [])].map(([value, text]) =>
         h("option", { value, selected: value === start.mode }, text),
       ),
     );
@@ -508,15 +511,21 @@ function defaultInput(schema, fieldType, stored, from) {
     }
     case "choice": {
       const select = h("select", { class: "ct-input", "aria-label": label });
-      let chosen = start.mode === "value" ? String(start.value) : "";
+      // Choice keys start with a letter, so "@keep" cannot be one.
+      let chosen = start.mode === "value" ? String(start.value) : start.mode === "keep" ? "@keep" : "";
       const choices = () => defaultChoices(from.choices(select));
       const refresh = refreshing(select, () => choices().map((c) => `${c.key}:${c.label ?? ""}`), () => {
         if (select.options.length) chosen = select.value;
-        render(select, h("option", { value: "" }, t("admin.defaultNone")), choices().map((c) => h("option", { value: c.key, selected: c.key === chosen }, c.label || c.key)));
+        render(
+          select,
+          h("option", { value: "" }, t("admin.defaultNone")),
+          choices().map((c) => h("option", { value: c.key, selected: c.key === chosen }, c.label || c.key)),
+          start.mode === "keep" ? h("option", { value: "@keep", selected: chosen === "@keep" }, keepText()) : null,
+        );
       });
       refresh();
       element = select;
-      read = () => ({ mode: "value", value: select.value });
+      read = () => (select.value === "@keep" ? { mode: "keep", value: stored } : { mode: "value", value: select.value });
       break;
     }
     case "multi": {
@@ -532,7 +541,8 @@ function defaultInput(schema, fieldType, stored, from) {
         render(box, list.length ? list.map((c) => h("label", { class: "ct-check" }, h("input", { type: "checkbox", value: c.key, checked: chosen.has(c.key) }), c.label || c.key)) : h("span", { class: "ct-muted" }, t("admin.defaultNoChoices")));
       });
       refresh();
-      element = box;
+      // The stored default holds a hidden choice: it is kept until a box is ticked or cleared (see below).
+      element = start.mode === "keep" ? h("div", { class: "ct-choices" }, h("span", { class: "ct-muted" }, keepText()), box) : box;
       read = () => ({ mode: "value", value: checked() });
       break;
     }
@@ -570,7 +580,13 @@ function defaultInput(schema, fieldType, stored, from) {
       break;
     }
   }
-  return { key: "default", label, hint: t("admin.defaultHint"), type: "custom", element, read };
+  // Until the administrator touches the input, the stored default is sent back as it is (and so not sent at all).
+  let touched = false;
+  const touch = () => (touched = true);
+  element.addEventListener("input", touch);
+  element.addEventListener("change", touch);
+  const readInput = read;
+  return { key: "default", label, hint: t("admin.defaultHint"), type: "custom", element, read: () => (touched ? readInput() : { mode: "keep", value: stored ?? null }) };
 }
 
 /**

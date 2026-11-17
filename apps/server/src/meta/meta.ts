@@ -376,8 +376,18 @@ export class MetaService {
   async restoreField(actorId: number | null, entityType: string, key: string): Promise<void> {
     await inTransaction(this.pool, async (c) => {
       await this.liveType(c, entityType);
-      const r = await c.query("UPDATE fields SET deleted_at = NULL, updated_at = now() WHERE entity_type = $1 AND key = $2 AND deleted_at IS NOT NULL", [entityType, key]);
+      const r = await c.query("UPDATE fields SET deleted_at = NULL, updated_at = now() WHERE entity_type = $1 AND key = $2 AND deleted_at IS NOT NULL RETURNING type, settings", [entityType, key]);
       if (!r.rowCount) throw new MetaError(`"${key}" is not a retired field of "${entityType}"`);
+      // Its default must still be one people can pick (ADR-0030): a target type may have been retired meanwhile.
+      const { type, settings } = r.rows[0] as { type: FieldType; settings: Record<string, unknown> };
+      if (settings.default !== undefined) {
+        try {
+          await checkDefault(c, type, settings, settings.default, { records: false });
+        } catch (e) {
+          if (!(e instanceof MetaError)) throw e;
+          throw new MetaError(`"${key}" cannot be restored: its ${e.message}; make that value available again first (unhide it or restore its type)`);
+        }
+      }
       await schemaEvent(c, actorId, { field: [null, { entityType, key }], restored: true });
     });
   }
@@ -405,13 +415,14 @@ export class MetaService {
       if (patch.label !== undefined) await c.query("UPDATE status_lists SET label = $2 WHERE key = $1", [key, patch.label]);
       if (patch.statuses) {
         checkChoices(patch.statuses, before.map((s) => s.key as string), "status");
-        // A status that is a field's default stays visible (ADR-0030).
+        // A status that is a field's default stays visible (ADR-0030), retired fields included: they can come back.
         const defaults = await c.query(
-          "SELECT entity_type, key, settings->>'default' AS d FROM fields WHERE type = 'status' AND deleted_at IS NULL AND settings->>'statusList' = $1 AND settings ? 'default'",
+          "SELECT entity_type, key, settings->>'default' AS d, deleted_at IS NOT NULL AS retired FROM fields WHERE type = 'status' AND settings->>'statusList' = $1 AND settings ? 'default'",
           [key],
         );
         for (const d of defaults.rows) {
-          if (patch.statuses.some((st) => st.key === d.d && st.hidden)) throw new MetaError(`status "${d.d}" is the default of ${d.entity_type}.${d.key}; change that default before hiding it`);
+          if (patch.statuses.some((st) => st.key === d.d && st.hidden))
+            throw new MetaError(`status "${d.d}" is the default of ${d.entity_type}.${d.key}${d.retired ? " (retired)" : ""}; change that default before hiding it`);
         }
         for (const [i, st] of patch.statuses.entries()) {
           await c.query(
@@ -624,7 +635,7 @@ async function mergeSettings(c: pg.ClientBase, f: { type: FieldType; settings: R
  * Checks a field's default against its settings (ADR-0030) and returns the form to store, null for none: choices
  * must be visible, links must point at live targets and existing records.
  */
-async function checkDefault(c: pg.ClientBase, type: FieldType, settings: Record<string, unknown>, value: unknown): Promise<unknown> {
+async function checkDefault(c: pg.ClientBase, type: FieldType, settings: Record<string, unknown>, value: unknown, options: { records?: boolean } = {}): Promise<unknown> {
   const def: FieldDef = { key: "default", type };
   if (type === "entity" || type === "multi_entity") {
     const targets = (settings.targets as string[] | undefined) ?? [];
@@ -637,7 +648,8 @@ async function checkDefault(c: pg.ClientBase, type: FieldType, settings: Record<
   if (typeof settings.decimals === "number") def.decimals = settings.decimals;
   const r = checkFieldDefault(def, value);
   if (!r.ok) throw new MetaError(`default: ${r.message}`);
-  const refs = (Array.isArray(r.value) ? r.value : [r.value]).filter(isEntityRef);
+  // A deleted record only makes the default give nothing (see write.ts), so a restore does not wait for it.
+  const refs = options.records === false ? [] : (Array.isArray(r.value) ? r.value : [r.value]).filter(isEntityRef);
   for (const ref of refs) {
     const found = await c.query(`SELECT 1 FROM "${tableFor(ref.type)}" WHERE id = $1 AND deleted_at IS NULL`, [ref.id]);
     if (!found.rowCount) throw new MetaError(`default: ${ref.type} ${ref.id} does not exist`);
