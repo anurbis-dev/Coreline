@@ -118,6 +118,7 @@ class CuetrackPanel(QtWidgets.QWidget):
         self.tasks.setSelectionBehavior(_enum(QtWidgets.QAbstractItemView, "SelectRows", "SelectionBehavior"))
         layout.addWidget(self.tasks, 1)
 
+        self._button(layout, "button.refresh", "tip.refresh", self._load)
         self._button(layout, "button.use", "tip.use", self._use)
         # Disabled until there is an active task.
         self._actions = [
@@ -214,7 +215,9 @@ class CuetrackPanel(QtWidgets.QWidget):
             self._show({"ok": False, "message": result["status_message"]})
         return result
 
-    def _load(self):
+    def _load(self, *args):
+        """Task list and active task, with a fresh client (the agent may have started since). Also Refresh."""
+        self.client = client.AgentClient()
         listed = self._reload_tasks()
         self._show(listed)
         self._show_active()
@@ -223,6 +226,10 @@ class CuetrackPanel(QtWidgets.QWidget):
             self._select_task(current[0], current[1])
 
     def _use(self, *args):
+        if not self._rows:
+            # Nothing listed yet (the agent was not reachable): load instead.
+            self._load()
+            return
         task = self._current_task()
         if not task or task.get("type") is None or task.get("id") is None:
             self._show({"ok": False, "message": text("task.pick_row")})

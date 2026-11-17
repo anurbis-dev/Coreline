@@ -121,6 +121,49 @@ class CopiedAddonTest(unittest.TestCase):
         self.assertEqual(addon._status_items(None, None), [("ip", "In progress", "")])
 
 
+    def test_a_listener_result_for_the_old_selection_does_not_undo_use(self):
+        addon = importlib.import_module("cuetrack")
+
+        class Tasks(list):
+            def add(self):
+                item = types.SimpleNamespace(entity_type="", record_id=0, task_name="", status="", due="")
+                self.append(item)
+                return item
+
+        wm = types.SimpleNamespace(cuetrack_tasks=Tasks(), cuetrack_task_index=0, cuetrack_status=addon._NO_STATUS, windows=[])
+        sys.modules["bpy"].context.window_manager = wm
+        listed = [{"type": "task", "id": 2, "name": "Lighting"}]
+
+        def active_task(client, selection):
+            return {"task": selection.task, "message": "Active task: %s %d" % selection.task, "field": "status", "statuses": []}
+
+        def use_task(client, selection, entity_type, record_id):
+            selection.choose(entity_type, record_id)
+            return {"ok": True, "message": "Using"}
+
+        addon.actions.list_tasks = lambda client: {"ok": True, "message": "", "tasks": listed}
+        addon.actions.active_task = active_task
+        addon.actions.use_task = use_task
+        addon._selection.choose("task", 1)
+
+        # The listener resolved task 1 and its result waits for the main thread.
+        addon._pull_tasks()
+        addon._fill_tasks(wm, listed)
+        # Meanwhile the artist presses Use on task 2.
+        operator = addon.CUETRACK_OT_use()
+        operator.report = lambda *args: None
+        self.assertEqual(operator.execute(types.SimpleNamespace(window_manager=wm)), {"FINISHED"})
+        self.assertEqual(addon._active["task"], ("task", 2))
+        # The stale result is dropped.
+        addon._apply_pending()
+        self.assertEqual(addon._active["task"], ("task", 2))
+        # A result computed after Use still applies.
+        addon._pull_tasks()
+        addon._active["message"] = ""
+        addon._apply_pending()
+        self.assertEqual(addon._active["message"], "Active task: task 2")
+
+
 class BundledCopyTest(unittest.TestCase):
     def test_the_add_on_carries_the_current_shared_package(self):
         copy = os.path.join(_ADDON, "cuetrack_common")

@@ -95,6 +95,7 @@ class CuetrackPanel(QtWidgets.QWidget):
         self.tasks.verticalHeader().setVisible(False)
         self.tasks.horizontalHeader().setStretchLastSection(True)
 
+        self.refresh_btn = self._button("button.refresh", "tip.refresh")
         self.use_btn = self._button("button.use", "tip.use")
         self.open_btn = self._button("button.open", "tip.open")
         self.save_btn = self._button("button.save_version", "tip.save_version")
@@ -112,6 +113,7 @@ class CuetrackPanel(QtWidgets.QWidget):
         layout = QtWidgets.QVBoxLayout(self)
         layout.addWidget(self.active)
         layout.addWidget(self.tasks)
+        layout.addWidget(self.refresh_btn)
         layout.addWidget(self.use_btn)
         layout.addWidget(self.open_btn)
         layout.addWidget(self.save_btn)
@@ -121,11 +123,17 @@ class CuetrackPanel(QtWidgets.QWidget):
         layout.addWidget(self.hand_in_btn)
         layout.addWidget(self.message)
 
+        self.refresh_btn.clicked.connect(self._refresh)
         self.use_btn.clicked.connect(self._on_use)
         self.open_btn.clicked.connect(self._on_open)
         self.save_btn.clicked.connect(self._on_save)
         self.publish_btn.clicked.connect(self._on_publish)
         self.hand_in_btn.clicked.connect(self._on_hand_in)
+        self._refresh()
+
+    def _refresh(self):
+        """Task list and active task again, with a fresh client (the agent may have started since)."""
+        self.client = AgentClient()
         self._load_tasks(show_message=True)
         self._show_active()
 
@@ -188,6 +196,10 @@ class CuetrackPanel(QtWidgets.QWidget):
             self.message.setText(result["status_message"])
 
     def _on_use(self):
+        if self.tasks.rowCount() == 0:
+            # Nothing listed yet (the agent was not reachable): load instead.
+            self._refresh()
+            return
         picked = self._selected()
         if not picked or picked[0] is None or picked[1] is None:
             self.message.setText(text("task.pick_row"))

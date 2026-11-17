@@ -155,6 +155,7 @@ class _Panel(object):
         layout = QtWidgets.QVBoxLayout()
         layout.addWidget(self.active)
         layout.addWidget(self.tasks)
+        layout.addWidget(self._button("button.refresh", "tip.refresh", lambda: self._run(self._refresh)))
         layout.addWidget(self._button("button.use", "tip.use", self._use))
         layout.addWidget(open_button)
         layout.addWidget(save_button)
@@ -164,6 +165,11 @@ class _Panel(object):
         layout.addWidget(hand_in_button)
         layout.addWidget(self.message)
         dock.setLayout(layout)
+        self._refresh()
+
+    def _refresh(self):
+        """Task list and active task again, with a fresh client (the agent may have started since)."""
+        self.client = AgentClient()
         self._fill_tasks(True)
         self._show_active()
 
@@ -239,6 +245,10 @@ class _Panel(object):
             self.message.setText(result["status_message"])
 
     def _use(self):
+        if self.tasks.topLevelItemCount() == 0:
+            # Nothing listed yet (the agent was not reachable): load instead.
+            self._run(self._refresh)
+            return
         selected = self._selected()
         if not selected:
             self.message.setText(text("task.pick_row"))

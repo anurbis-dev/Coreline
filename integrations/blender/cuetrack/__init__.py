@@ -30,6 +30,9 @@ from .cuetrack_common.strings import text
 _selection = actions.Selection()
 # The listener thread and the operators both resolve _selection.
 _selection_lock = threading.Lock()
+# Bumped by Use under _selection_lock. An active-task result computed for an
+# older selection is dropped instead of overwriting the one Use just showed.
+_selection_generation = 0
 
 _lock = threading.Lock()
 _pull_lock = threading.Lock()
@@ -44,6 +47,7 @@ _active = {"task": None, "message": text("task.none"), "field": None, "items": [
 _pending = {
     "tasks": [],
     "active": None,
+    "active_generation": 0,
     "list_ok": True,
     "list_message": "",
     "connection_error": "",
@@ -221,8 +225,9 @@ def _sync_status_value():
 
 
 def _resolve_active():
+    """(selection generation, actions.active_task result) for the current selection."""
     with _selection_lock:
-        return actions.active_task(_agent(), _selection)
+        return _selection_generation, actions.active_task(_agent(), _selection)
 
 
 def _fill_tasks(wm, tasks):
@@ -253,9 +258,10 @@ def _apply_pending():
     with _lock:
         tasks = list(_pending["tasks"])
         active = _pending["active"]
+        generation = _pending["active_generation"]
         _pending["active"] = None
     _fill_tasks(wm, tasks)
-    if active is not None:
+    if active is not None and generation == _selection_generation:
         _apply_active(active)
     _redraw()
     return True
@@ -296,10 +302,11 @@ def _request_apply():
 def _pull_tasks():
     with _pull_lock:
         result = actions.list_tasks(_agent())
-        active = _resolve_active()
+        generation, active = _resolve_active()
     with _lock:
         _pending["tasks"] = list(result.get("tasks") or [])
         _pending["active"] = active
+        _pending["active_generation"] = generation
         _pending["list_ok"] = bool(result.get("ok"))
         _pending["list_message"] = "" if result.get("ok") else str(result.get("message") or "")
         if result.get("ok"):
@@ -386,6 +393,7 @@ class CUETRACK_OT_use(bpy.types.Operator):
     bl_description = text("tip.use")
 
     def execute(self, context):
+        global _selection_generation
         item = _selected_item(context.window_manager)
         if item is None or not item.entity_type or not item.record_id:
             message = text("task.pick_row")
@@ -394,8 +402,12 @@ class CUETRACK_OT_use(bpy.types.Operator):
             return {"CANCELLED"}
         with _selection_lock:
             outcome = _run(self, lambda: actions.use_task(_agent(), _selection, item.entity_type, item.record_id))
+            if outcome == {"FINISHED"}:
+                _selection_generation += 1
         if outcome == {"FINISHED"}:
-            _apply_active(_resolve_active())
+            generation, active = _resolve_active()
+            if generation == _selection_generation:
+                _apply_active(active)
             _redraw()
         return outcome
 

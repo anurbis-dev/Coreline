@@ -169,7 +169,15 @@ def _load_tasks():
     _show_active()
 
 
+def _on_refresh(*_args):
+    _load_tasks()
+
+
 def _on_use(*_args):
+    if not _tasks:
+        # Nothing listed yet (the agent was not reachable): load instead.
+        _load_tasks()
+        return
     task = _selected_task()
     if not task or not task.get("type") or task.get("id") is None:
         _set_message(text("task.pick_row"))
@@ -206,6 +214,7 @@ def _build():
     _ui["active"] = cmds.text(label="", align="left", font="boldLabelFont")
     cmds.text(label=text("panel.tasks"), align="left")
     _ui["tasks"] = cmds.textScrollList(numberOfRows=10, allowMultiSelection=False)
+    cmds.button(label=text("button.refresh"), annotation=text("tip.refresh"), command=_on_refresh)
     cmds.button(label=text("button.use"), annotation=text("tip.use"), command=_on_use)
     _ui["open"] = cmds.button(label=text("button.open"), annotation=text("tip.open"), command=_on_open)
     _ui["save_version"] = cmds.button(label=text("button.save_version"), annotation=text("tip.save_version"), command=_on_save_version)

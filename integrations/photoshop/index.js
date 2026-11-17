@@ -180,7 +180,21 @@ async function run(fn) {
   }
 }
 
+/** Discover the agent again (it may have started since), then reload the task list and the active task. */
+async function refresh() {
+  const found = await discover();
+  client = new AgentClient({ url: found.url, token: found.token });
+  const result = await reloadTasks();
+  await showActive();
+  // UXP has no process environment: an empty token means agent.json could not be read.
+  return found.token ? result : { ...result, message: `${text("error.agent_file")}\n${result.message}` };
+}
+
+document.getElementById("refresh").addEventListener("click", () => run(refresh));
+
 document.getElementById("use").addEventListener("click", () => run(async () => {
+  // Nothing listed yet (the agent was not reachable): load instead.
+  if (!listed.length) return refresh();
   const task = selectedTask();
   if (!task || !task.type || !Number.isInteger(task.id)) {
     return { message: text("task.pick_row") };
@@ -208,13 +222,4 @@ document.getElementById("handin").addEventListener("click", () => run(async () =
 localize(document);
 for (const el of actionEls) el.disabled = true;
 
-discover().then((found) => {
-  client = new AgentClient({ url: found.url, token: found.token });
-  return reloadTasks().then((result) => ({ result, found }));
-}).then(async ({ result, found }) => {
-  // UXP has no process environment: an empty token means agent.json could not be read.
-  show(found.token ? result.message : `${text("error.agent_file")}\n${result.message}`);
-  await showActive();
-}).catch((error) => {
-  show(error && error.message ? error.message : error);
-});
+run(refresh);

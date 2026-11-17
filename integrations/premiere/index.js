@@ -179,7 +179,19 @@ async function loadTasks() {
   show(noAgentFile ? { ok: false, message: `${text("error.agent_file")}\n${result.message}` } : result);
 }
 
+/** Discover the agent again (it may have started since), then reload the task list and the active task. */
+async function refresh() {
+  agent = null;
+  await loadTasks();
+  await showActive();
+}
+
 async function onUse() {
+  if (!tasks.length) {
+    // Nothing listed yet (the agent was not reachable): load instead.
+    await refresh();
+    return;
+  }
   const task = tasks[picked];
   if (!task) {
     show({ ok: false, message: text("task.pick_row") });
@@ -220,6 +232,7 @@ async function run(fn) {
   }
 }
 
+document.getElementById("refresh").addEventListener("click", () => void run(refresh));
 document.getElementById("use").addEventListener("click", () => void run(onUse));
 document.getElementById("open").addEventListener("click", () => void run(onOpen));
 document.getElementById("save-version").addEventListener("click", () => void run(onSaveVersion));
@@ -228,7 +241,4 @@ document.getElementById("hand-in").addEventListener("click", () => void run(onHa
 
 localize(document);
 for (const el of actionEls) el.disabled = true;
-void run(async () => {
-  await loadTasks();
-  await showActive();
-});
+void run(refresh);
