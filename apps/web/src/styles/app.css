@@ -1062,6 +1062,114 @@ a.ct-button {
   border: 0;
 }
 
+/* Journal: a filter bar that wraps, and each event as a card with its changes underneath. */
+.ct-journal__filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr));
+  gap: var(--ct-space-2) var(--ct-space-3);
+  align-items: end;
+  margin: var(--ct-space-3) 0;
+}
+
+.ct-journal__filter {
+  display: grid;
+  gap: var(--ct-space-1);
+  min-width: 0;
+}
+
+.ct-journal__filter .ct-label {
+  margin: 0;
+}
+
+.ct-journal__event {
+  display: grid;
+  gap: var(--ct-space-1);
+}
+
+.ct-journal__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ct-space-1) var(--ct-space-3);
+  min-width: 0;
+}
+
+.ct-journal__time {
+  font-variant-numeric: tabular-nums;
+  color: var(--ct-muted);
+}
+
+.ct-journal__actor {
+  font-weight: 600;
+}
+
+.ct-journal__subject {
+  overflow-wrap: anywhere;
+}
+
+.ct-journal__tx {
+  font-size: var(--ct-text-sm);
+}
+
+.ct-journal__undo {
+  margin-left: auto;
+}
+
+.ct-journal__changes,
+.ct-journal__conflicts {
+  display: grid;
+  gap: var(--ct-space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--ct-text-sm);
+}
+
+.ct-journal__changes li {
+  overflow-wrap: anywhere;
+}
+
+.ct-journal__field {
+  font-weight: 600;
+}
+
+.ct-journal__value {
+  white-space: pre-wrap;
+}
+
+.ct-journal__more {
+  min-height: var(--ct-touch);
+  margin-left: var(--ct-space-2);
+  padding: 0 var(--ct-space-1);
+  font: inherit;
+  color: var(--ct-accent);
+  background: none;
+  border: 0;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.ct-journal__footer {
+  display: flex;
+  justify-content: center;
+  margin: var(--ct-space-3) 0;
+}
+
+@media (max-width: 40rem) {
+  .ct-journal__filters {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .ct-journal__undo {
+    width: 100%;
+    margin-left: 0;
+  }
+
+  .ct-journal__undo .ct-button {
+    width: 100%;
+  }
+}
+
 /* One line per rule on a role card. */
 .ct-admin__rules {
   display: grid;

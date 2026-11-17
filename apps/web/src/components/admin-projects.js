@@ -26,7 +26,7 @@ const PROJECT_TYPE = "project";
  * Every project the administrator may see, named by the project type's display field.
  * @returns {Promise<Project[]>}
  */
-async function loadProjects() {
+export async function loadProjects() {
   const schema = await loadSchema();
   const display = schema.entityTypes.find((x) => x.key === PROJECT_TYPE)?.displayField ?? null;
   const { records } = await api("POST", "/query", { type: PROJECT_TYPE, limit: 500, ...(display ? { sort: [{ field: display, dir: "asc" }] } : {}) });

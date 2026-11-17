@@ -22,6 +22,8 @@ import { registerPipelineRoutes } from "./pipeline-routes.ts";
 import { registerSchemaAdminRoutes } from "./schema-admin-routes.ts";
 import { registerViewRoutes } from "./view-routes.ts";
 import { registerSearchRoutes } from "./search-routes.ts";
+import { registerJournalRoutes } from "./journal-routes.ts";
+import { JournalError } from "../data/journal-log.ts";
 import { registerMemberRoutes } from "./member-routes.ts";
 import { MemberError } from "../projects/members.ts";
 import { registerNotificationRoutes } from "./notification-routes.ts";
@@ -102,6 +104,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
       );
       registerViewRoutes(api, { pool: deps.pool, accessOf, schema: () => schemas.get() });
       registerSearchRoutes(api, { pool: deps.pool, accessOf });
+      registerJournalRoutes(api, { pool: deps.pool, requireAdmin });
       registerMemberRoutes(api, { pool: deps.pool, perms: deps.perms, accessOf, requireAdmin });
       registerNotificationRoutes(api, { pool: deps.pool, accessOf, requireAdmin, schema: () => schemas.get() });
       registerSchemaAdminRoutes(api, { meta: deps.meta, requireAdmin, reload: () => schemas.reload(), describe: describeSchema });
@@ -527,7 +530,7 @@ function sendError(reply: FastifyReply, err: unknown): FastifyReply {
   if (err instanceof PathError) return reply.code(400).send({ error: { code: "invalid", message: err.message, ...(err.missing.length ? { details: { missing: err.missing } } : {}) } });
   if (err instanceof ConflictError) return reply.code(409).send({ error: { code: "conflict", message: err.message, index: err.index, current: err.current } });
   if (err instanceof WriteError) return reply.code(400).send({ error: { code: "invalid", message: err.message, index: err.index, field: err.field ?? null } });
-  if (err instanceof QueryError || err instanceof MetaError || err instanceof SettingsError) return reply.code(400).send({ error: { code: "invalid", message: err.message } });
+  if (err instanceof QueryError || err instanceof MetaError || err instanceof SettingsError || err instanceof JournalError) return reply.code(400).send({ error: { code: "invalid", message: err.message } });
   const e = err as { validation?: unknown; statusCode?: number; message?: string };
   if (e.validation) return reply.code(400).send({ error: { code: "invalid", message: e.message } });
   if (e.statusCode && e.statusCode < 500) return reply.code(e.statusCode).send({ error: { code: "bad_request", message: e.message } });
