@@ -250,6 +250,7 @@ describe("permissions", { skip: skipWithoutDb }, () => {
     await assert.rejects(perms.saveRole("bad", "Bad", [{ entityType: "task", ops: ["fly"] }]), PermissionError);
     await assert.rejects(perms.saveRole("bad", "Bad", { not: "a list" }), PermissionError);
     await assert.rejects(perms.saveRole("bad", "Bad", [{ entityType: "task", ops: ["view"], where: null }]), /where must be a filter/);
+    await assert.rejects(perms.saveRole("bad", "Bad", [null]), /rule 0: expected an object/);
     for (const fields of [null, []]) await assert.rejects(perms.saveRole("bad", "Bad", [{ entityType: "task", ops: ["view"], fields }]), PermissionError);
     await assert.rejects(perms.assignRole("nope", { userId: users.ann!.id }), PermissionError);
   });

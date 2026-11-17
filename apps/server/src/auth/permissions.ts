@@ -47,6 +47,7 @@ export function adminAccess(user: User, schema: LoadedSchema, myProjects: readon
 export function checkRules(rules: unknown): RoleRule[] {
   if (!Array.isArray(rules)) throw new PermissionError("rules must be an array");
   return rules.map((r, i) => {
+    if (typeof r !== "object" || r === null || Array.isArray(r)) throw new PermissionError(`rule ${i}: expected an object`);
     const rule = r as Partial<RoleRule>;
     if (typeof rule.entityType !== "string" || !rule.entityType) throw new PermissionError(`rule ${i}: entityType is required`);
     if (!Array.isArray(rule.ops) || rule.ops.length === 0 || !rule.ops.every((o) => (OPS as readonly string[]).includes(o)))
