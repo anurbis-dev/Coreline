@@ -58,6 +58,7 @@ A stored default that no longer applies (its linked record was deleted, its targ
 ### Other paths
 
 - Everything that creates goes through `applyBatch`, so `/api/batch`, publishing, and the CLI get defaults. Bulk edits only update, and undo turns creates into deletes and back into restores, which keep the record's own values: no defaults there.
+- Restoring a retired field re-checks its default in the same transaction and is refused while the default names a hidden status or choice or a retired target type; unhide or restore that first, then restore the field (a live field whose target type is retired just gets no value on create).
 - Schema export and import carry `settings.default` like other settings. Literal links name records by id, which differ between servers, so export leaves them out (`me` stays). Import validates a default like the API does. The import conflict check ignores `default`: a template with a new default does not block re-importing it into a server that has the field; the existing field keeps its default.
 - The starter schema sets ShotGrid-like defaults: status `wtg` for tasks, shots, assets, and episodes, `pend` (pending review) for versions, `active` for projects, `normal` task priority. Notes get none: replies are notes too (`reply_to`) and have no status, so a default would count every reply as an open note; the notes screen sends `open` for a new topic itself.
 
