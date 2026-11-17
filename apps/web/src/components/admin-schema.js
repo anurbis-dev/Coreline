@@ -4,6 +4,7 @@ import { t } from "../i18n/index.js";
 import { api } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
 import { choicesEditor, confirmAction, errorText, openForm, FormError } from "../lib/form.js";
+import { filterableBlock, JOB_POLL_MS, jobRunning, jobsByField, jobText } from "../lib/admin-settings.js";
 import { choicesOf, forgetSchema, loadSchema } from "../lib/schema.js";
 import { sameSource, sameSources, thumbnailCandidates } from "../lib/thumbnails.js";
 import { defaultChoices, defaultKind, defaultShown, defaultToForm, formToDefault, sameDefault } from "../lib/field-defaults.js";
@@ -13,6 +14,7 @@ import { defaultChoices, defaultKind, defaultShown, defaultToForm, formToDefault
  * @typedef {import("../lib/schema.js").EntityType} EntityType
  * @typedef {import("../lib/schema.js").Field} Field
  * @typedef {{ entityTypes: { key: string, label: string }[], fields: { entityType: string, key: string, label: string }[] }} Retired
+ * @typedef {import("../lib/admin-settings.js").FieldJob} FieldJob
  */
 
 /** Field types offered when adding a field, in the order people look for them. */
@@ -307,6 +309,7 @@ export async function renderFields(el, typeKey) {
   }
   const redraw = () => reload(el, () => renderFields(el, typeKey));
   const own = type.fields.filter((f) => !f.builtin);
+  const filterable = filterableSwitches(type, /** @type {{ jobs: FieldJob[] }} */ (await api("GET", `/schema/jobs?entityType=${encodeURIComponent(type.key)}`)).jobs, redraw);
   const move = async (/** @type {number} */ i, /** @type {number} */ by) => {
     const order = own.map((f) => f.key);
     order.splice(i + by, 0, ...order.splice(i, 1));
@@ -336,15 +339,17 @@ export async function renderFields(el, typeKey) {
             { class: "ct-admin__main" },
             h("span", { class: "ct-admin__name" }, f.label),
             h("code", { class: "ct-muted" }, f.key),
-            flags([typeLabel(f.type), f.builtin ? t("admin.builtin") : "", f.required ? t("admin.required") : "", f.unique ? t("admin.unique") : "", f.filterable ? t("admin.filterable") : ""]),
+            flags([typeLabel(f.type), f.builtin ? t("admin.builtin") : "", f.required ? t("admin.required") : "", f.unique ? t("admin.unique") : "", f.builtin && f.filterable ? t("admin.filterable") : ""]),
             f.type === "enum" || f.type === "multi_enum" || f.type === "status" ? h("span", { class: "ct-muted ct-admin__choices" }, choicesOf(schema, f).map((c) => c.label ?? c.key).join(", ")) : null,
             f.targets ? h("span", { class: "ct-muted ct-admin__choices" }, t("admin.linksTo", { types: f.targets.join(", ") })) : null,
+            f.builtin ? null : filterable.status(f),
           ),
           f.builtin
             ? null
             : h(
                 "div",
                 { class: "ct-admin__actions" },
+                filterable.box(f),
                 h("button", { type: "button", class: "ct-button ct-button--quiet", "aria-label": t("form.moveUp"), disabled: i === 0, onclick: () => void move(i, -1) }, "↑"),
                 h("button", { type: "button", class: "ct-button ct-button--quiet", "aria-label": t("form.moveDown"), disabled: i === own.length - 1, onclick: () => void move(i, 1) }, "↓"),
                 button(t("admin.edit"), () => void editField(schema, type, f).then((ok) => ok && redraw())),
@@ -364,6 +369,107 @@ export async function renderFields(el, typeKey) {
       redraw,
     ),
   );
+}
+
+/**
+ * The "Fast filters" switch of each field and the state of its storage move (ADR-0008): switching starts a background
+ * job, which is polled while the page shows it. The switch is locked while its field's job runs; a failed job shows
+ * its error until the next try. When a job finishes, the list is drawn again with the field's new storage.
+ * @param {EntityType} type
+ * @param {FieldJob[]} newest the newest job of each field
+ * @param {() => void} redraw
+ */
+function filterableSwitches(type, newest, redraw) {
+  const jobs = jobsByField(newest);
+  /** @type {Map<string, { field: Field, box: HTMLInputElement, status: HTMLElement }>} */
+  const rows = new Map();
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let timer;
+  /** @type {string | null} a polling failure, shown on the running jobs until a poll succeeds */
+  let pollError = null;
+
+  const row = (/** @type {Field} */ field) => {
+    let r = rows.get(field.key);
+    if (!r) {
+      const box = h("input", { type: "checkbox", checked: field.filterable, onchange: () => void toggle(field, box) });
+      const status = h("span", { class: "ct-admin__job", role: "status" });
+      r = { field, box, status };
+      rows.set(field.key, r);
+    }
+    return r;
+  };
+  const show = (/** @type {string} */ key) => {
+    const r = rows.get(key);
+    if (!r) return;
+    const job = jobs.get(key);
+    const block = filterableBlock(r.field, job);
+    r.box.disabled = block !== null;
+    r.box.title = block ? t(block) : "";
+    const text = job ? jobText(job) : null;
+    r.status.className = job?.state === "failed" ? "ct-admin__job ct-form__error" : "ct-admin__job ct-muted";
+    r.status.textContent = text ? t(text.key, text.params) + (pollError && job && jobRunning(job) ? ` ${pollError}` : "") : "";
+  };
+  // Stops by itself once the page no longer shows these switches (another page, or the list drawn again).
+  const visible = () => [...rows.values()].some((r) => r.box.isConnected);
+  const schedule = () => {
+    if (timer === undefined && [...jobs.values()].some(jobRunning)) timer = setTimeout(poll, JOB_POLL_MS);
+  };
+  const poll = async () => {
+    timer = undefined;
+    if (!visible()) return;
+    let finished = false;
+    try {
+      for (const job of [...jobs.values()].filter(jobRunning)) {
+        /** @type {FieldJob} */
+        const next = await api("GET", `/schema/jobs/${job.id}`);
+        jobs.set(job.field, next);
+        // A promote job can fail in cleanup after the field was already switched, so a failure redraws too.
+        if (next.state === "done" || next.state === "failed") finished = true;
+      }
+      pollError = null;
+    } catch (e) {
+      pollError = errorText(e);
+    }
+    if (!visible()) return;
+    if (finished) {
+      redraw();
+      return;
+    }
+    for (const key of rows.keys()) show(key);
+    schedule();
+  };
+  const toggle = async (/** @type {Field} */ field, /** @type {HTMLInputElement} */ box) => {
+    const on = box.checked;
+    box.checked = !on;
+    const ok = await openForm({
+      title: t(on ? "admin.filterableOnTitle" : "admin.filterableOffTitle", { name: field.label }),
+      fields: [{ key: "text", label: t(on ? "admin.filterableOnText" : "admin.filterableOffText"), type: "custom", element: h("span"), read: () => null }],
+      submitLabel: t(on ? "admin.filterableOn" : "admin.filterableOff"),
+      submit: async () => {
+        /** @type {FieldJob} */
+        const job = await api("POST", `/schema/entity-types/${type.key}/fields/${field.key}/filterable`, { filterable: on });
+        jobs.set(field.key, job);
+      },
+    });
+    if (!ok) return;
+    show(field.key);
+    schedule();
+  };
+  schedule();
+  return {
+    /** @param {Field} field */
+    box: (field) => {
+      const r = row(field);
+      show(field.key);
+      return h("label", { class: "ct-check ct-admin__filterable" }, r.box, t("admin.filterable"));
+    },
+    /** @param {Field} field */
+    status: (field) => {
+      const r = row(field);
+      show(field.key);
+      return r.status;
+    },
+  };
 }
 
 /**

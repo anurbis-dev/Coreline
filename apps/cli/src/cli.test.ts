@@ -100,6 +100,8 @@ describe("cuetrack CLI end to end", { skip: skipWithoutDb }, () => {
     await ok("admin", ["schema", "add-field", "task", "cost", "--label", "Cost", "--type", "number"]);
     const job = await ok("admin", ["schema", "filterable", "task", "assignees", "on", "--wait"]);
     assert.equal(job.state, "done");
+    const jobs = await ok("admin", ["schema", "jobs", "task"]);
+    assert.deepEqual(jobs.jobs.map((j: { id: number; field: string }) => [j.id, j.field]), [[job.id, "assignees"]]);
 
     const batchFile = join(dir, "seed.json");
     await writeFile(

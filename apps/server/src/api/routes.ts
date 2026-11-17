@@ -226,6 +226,16 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
         },
       );
 
+      // The newest job of each field of a type, so a page opened later still sees a running or failed move.
+      api.get(
+        "/schema/jobs",
+        { schema: { querystring: { type: "object", required: ["entityType"], additionalProperties: false, properties: { entityType: KEY } } } },
+        async (req) => {
+          requireAdmin(req);
+          return { jobs: (await jobs.latestFor((req.query as { entityType: string }).entityType)).map(jobView) };
+        },
+      );
+
       api.get("/schema/jobs/:id", { schema: { params: { type: "object", properties: { id: { type: "integer", minimum: 1 } } } } }, async (req) => {
         requireAdmin(req);
         return describeJob(jobs, (req.params as { id: number }).id);
@@ -442,7 +452,10 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
 }
 
 async function describeJob(jobs: FieldJobs, id: number) {
-  const j = await jobs.get(id);
+  return jobView(await jobs.get(id));
+}
+
+function jobView(j: Awaited<ReturnType<FieldJobs["get"]>>) {
   const total = Math.max(j.max_id, 1);
   return {
     id: j.id,
