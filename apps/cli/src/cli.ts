@@ -44,7 +44,7 @@ Schema       schema show | schema export [--out FILE] | schema import FILE [--dr
              schema add-status-list KEY --label L --statuses wtg:Waiting,ip:In progress
              schema add-type KEY --label L [--plural P] [--global] [--no-thumbnail]
              schema add-field TYPE KEY --label L --type T [--required] [--filterable] [--settings JSON] [--default VALUE] [--project-default true|false]
-             schema filterable TYPE FIELD on|off [--wait]
+             schema filterable TYPE FIELD on|off [--wait] | schema jobs TYPE   (newest storage move job per field)
              schema update-type TYPE [--label L] [--plural P] [--description D] [--core|--project-default|--searchable true|false] [--display FIELD|none] [--thumbnail JSON|@file|default]
              schema update-field TYPE FIELD [--label L] [--description D] [--required|--unique|--project-default true|false] [--settings JSON]
                   [--default VALUE|null]   (ADR-0030: wtg, 0, true, {"today":true}, {"now":true}, {"me":true}; null removes it)
@@ -485,11 +485,14 @@ async function schema(rest: string[], io: Io): Promise<unknown> {
       if (job.state === "failed") throw new CliError(EXIT.server, "the field job failed", job);
       return job;
     }
+    case "jobs": {
+      const [type] = need(more, 1, "schema jobs TYPE");
+      return api.call("GET", `/api/schema/jobs?entityType=${enc(type)}`);
+    }
     default:
       throw new CliError(
         EXIT.usage,
-        "schema show | export | import | add-status-list | add-type | add-field | filterable | update-type | retire-type | restore-type | update-field | retire-field | restore-field | order-fields | update-status-list | retired | project-types | project-fields",
-      );
+        "schema show | export | import | add-status-list | add-type | add-field | filterable | jobs | update-type | retire-type | restore-type | update-field | retire-field | restore-field | order-fields | update-status-list | retired | project-types | project-fields",      );
   }
 }
 

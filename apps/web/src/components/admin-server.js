@@ -1,0 +1,279 @@
+// Admin panel, server sections: settings (ADR-0015: upload limits, media processing, original retention) and
+// storage (ADR-0024: what each storage holds, checking one, moving files between them).
+
+import { t } from "../i18n/index.js";
+import { api } from "../lib/api.js";
+import {
+  BYTE_UNITS,
+  displayValue,
+  joinValue,
+  ORIGINALS,
+  SETTING_SPECS,
+  settingProblem,
+  settingsPatch,
+  splitValue,
+  startsDeletingOriginals,
+} from "../lib/admin-settings.js";
+import { h, render } from "../lib/dom.js";
+import { confirmAction, errorText, FormError, openForm } from "../lib/form.js";
+import { button, reload } from "./admin-schema.js";
+
+/**
+ * @typedef {import("../lib/admin-settings.js").SettingSpec} SettingSpec
+ * @typedef {import("../lib/admin-settings.js").Unit} Unit
+ * @typedef {{ default: string, storages: { name: string, files: number, bytes: number }[] }} StorageSummary
+ */
+
+/**
+ * "20 GB", "1 day", "No limit".
+ * @param {SettingSpec} spec
+ * @param {unknown} value
+ */
+function valueText(spec, value) {
+  if (spec.kind === "choice") {
+    const option = spec.options.find((o) => o.value === value);
+    return option ? t(option.label) : String(value);
+  }
+  const n = Number(value);
+  if (n === 0 && spec.zeroIsNoLimit) return t("settings.noLimit");
+  const { amount, unit } = displayValue(n, spec.units);
+  return t(unit.amount, { count: amount });
+}
+
+/** @param {number} bytes */
+const bytesText = (bytes) => {
+  const { amount, unit } = displayValue(bytes, BYTE_UNITS);
+  return t(unit.amount, { count: amount });
+};
+
+// --- Settings ------------------------------------------------------------------------------------
+
+/**
+ * One setting's input: an amount with a unit, or a choice. `read` gives the exact stored value or throws a
+ * translated problem.
+ * @param {SettingSpec} spec
+ * @param {unknown} value
+ * @param {unknown} fallback the server's default
+ * @param {() => void} onchange
+ * @returns {{ el: HTMLElement, read: () => unknown }}
+ */
+function settingInput(spec, value, fallback, onchange) {
+  const id = `ct-setting-${spec.key.replace(/\W/g, "-")}`;
+  const hints = [spec.hint ? t(spec.hint) : "", t("settings.default", { value: valueText(spec, fallback) })].filter(Boolean).join(" ");
+  const field = (/** @type {HTMLElement} */ control) =>
+    h("div", { class: "ct-form__field" }, h("label", { class: "ct-label", for: id }, t(spec.label)), control, h("p", { class: "ct-form__hint ct-muted" }, hints));
+  if (spec.kind === "choice") {
+    const select = h(
+      "select",
+      { class: "ct-input", id, onchange },
+      spec.options.map((o) => h("option", { value: o.value, selected: o.value === value }, t(o.label))),
+    );
+    return { el: field(select), read: () => select.value };
+  }
+  const split = splitValue(Number(value), spec.units);
+  const amount = h("input", { class: "ct-input", id, type: "number", min: "0", step: "any", inputmode: "decimal", required: true, value: String(split.amount) });
+  const unit =
+    spec.units.length > 1
+      ? h(
+          "select",
+          { class: "ct-input ct-settings__unit", "aria-label": t("settings.unit") },
+          spec.units.map((u, i) => h("option", { value: String(i), selected: u === split.unit }, t(u.name))),
+        )
+      : null;
+  const read = () => {
+    const chosen = /** @type {Unit} */ (spec.units[unit ? Number(unit.value) : 0]);
+    const exact = joinValue(amount.value === "" ? null : Number(amount.value), chosen);
+    const problem = settingProblem(spec, exact);
+    amount.setAttribute("aria-invalid", problem ? "true" : "false");
+    if (problem) throw new FormError(`${t(spec.label)}: ${t(problem.key)}`);
+    return exact;
+  };
+  return {
+    el: field(h("div", { class: "ct-settings__amount" }, amount, unit ?? h("span", { class: "ct-muted" }, t(/** @type {Unit} */ (spec.units[0]).name)))),
+    read,
+  };
+}
+
+/**
+ * @param {HTMLElement} el
+ * @param {string} [message] shown under the save button, after a save
+ */
+export async function renderSettings(el, message = "") {
+  /** @type {{ settings: Record<string, unknown>, defaults: Record<string, unknown> }} */
+  const { settings, defaults } = await api("GET", "/settings");
+  const status = h("span", { class: "ct-muted", role: "status" }, message);
+  const error = h("p", { class: "ct-form__error", role: "alert" });
+  const warning = h("p", { class: "ct-settings__warning" }, t("settings.originalsWarning"));
+  /** @type {Map<string, () => unknown>} */
+  const readers = new Map();
+  /** @type {HTMLSelectElement | null} */
+  let originals = null;
+  const markWarning = () => warning.classList.toggle("ct-settings__warning--active", originals?.value === "delete");
+  const groups = [...new Set(SETTING_SPECS.map((s) => s.group))].map((group) =>
+    h(
+      "fieldset",
+      { class: "ct-settings__group" },
+      h("legend", { class: "ct-admin__subtitle" }, t(group)),
+      SETTING_SPECS.filter((s) => s.group === group).flatMap((spec) => {
+        const input = settingInput(spec, settings[spec.key], defaults[spec.key], markWarning);
+        readers.set(spec.key, input.read);
+        if (spec.key === ORIGINALS) originals = input.el.querySelector("select");
+        return spec.key === ORIGINALS ? [input.el, warning] : input.el;
+      }),
+    ),
+  );
+  markWarning();
+  const save = h("button", { type: "submit", class: "ct-button ct-button--primary" }, t("form.save"));
+  const submit = async () => {
+    /** @type {Record<string, unknown>} */
+    const edited = {};
+    for (const [key, read] of readers) edited[key] = read();
+    const patch = settingsPatch(settings, edited);
+    if (Object.keys(patch).length === 0) {
+      status.textContent = t("settings.noChanges");
+      return;
+    }
+    const send = () => api("PATCH", "/settings", patch);
+    if (startsDeletingOriginals(settings, patch)) {
+      const ok = await confirmAction(t("settings.deleteConfirmTitle"), t("settings.deleteConfirmText"), t("settings.deleteConfirm"), send);
+      if (!ok) return;
+    } else {
+      await send();
+    }
+    await renderSettings(el, t("settings.saved"));
+  };
+  render(
+    el,
+    h("div", { class: "ct-admin__bar" }, h("h2", { class: "ct-section-title" }, t("admin.settings"))),
+    h("p", { class: "ct-muted" }, t("settings.intro")),
+    h(
+      "form",
+      {
+        class: "ct-form ct-settings",
+        novalidate: true,
+        onsubmit: async (e) => {
+          e.preventDefault();
+          save.disabled = true;
+          error.textContent = "";
+          status.textContent = "";
+          try {
+            await submit();
+          } catch (err) {
+            error.textContent = err instanceof FormError ? err.message : errorText(err);
+          } finally {
+            save.disabled = false;
+          }
+        },
+      },
+      groups,
+      error,
+      h("div", { class: "ct-settings__actions" }, save, status),
+    ),
+  );
+}
+
+// --- Storage -------------------------------------------------------------------------------------
+
+/**
+ * @param {HTMLElement} el
+ * @param {string} [message] the result of the last move
+ */
+export async function renderStorage(el, message = "") {
+  /** @type {StorageSummary} */
+  const summary = await api("GET", "/admin/storage");
+  const redraw = () => reload(el, () => renderStorage(el));
+  const moved = h("p", { role: "status" }, message);
+  const names = summary.storages.map((s) => s.name);
+  render(
+    el,
+    h(
+      "div",
+      { class: "ct-admin__bar" },
+      h("h2", { class: "ct-section-title" }, t("admin.storage")),
+      names.length > 1 ? button(t("storage.move"), () => void moveFiles(summary).then((text) => text !== null && reload(el, () => renderStorage(el, text)))) : null,
+    ),
+    h("p", { class: "ct-muted" }, t("storage.intro")),
+    moved,
+    h(
+      "ul",
+      { class: "ct-list" },
+      summary.storages.map((s) => {
+        const result = h("span", { class: "ct-muted", role: "status" });
+        const check = h("button", {
+          type: "button",
+          class: "ct-button",
+          onclick: async () => {
+            check.disabled = true;
+            result.className = "ct-muted";
+            result.textContent = t("storage.checking");
+            try {
+              /** @type {{ ok: boolean, ms: number }} */
+              const r = await api("POST", "/admin/storage/check", { storage: s.name });
+              result.textContent = t("storage.checkOk", { ms: r.ms });
+            } catch (e) {
+              result.className = "ct-form__error";
+              result.textContent = errorText(e);
+            } finally {
+              check.disabled = false;
+            }
+          },
+        }, t("storage.check"));
+        return h(
+          "li",
+          { class: "ct-list__item ct-admin__item" },
+          h(
+            "div",
+            { class: "ct-admin__main" },
+            h("code", { class: "ct-admin__name" }, s.name),
+            s.name === summary.default ? h("span", { class: "ct-badge ct-badge--on" }, t("storage.default")) : null,
+            h("span", { class: "ct-muted" }, t("storage.usage", { count: s.files, bytes: bytesText(s.bytes) })),
+            h("span", { class: "ct-admin__choices" }, result),
+          ),
+          h("div", { class: "ct-admin__actions" }, check),
+        );
+      }),
+    ),
+    h("p", {}, button(t("app.reload"), redraw, "ct-button--quiet")),
+  );
+}
+
+/**
+ * Asks where to move files, confirms, and moves them. Resolves to the result text, or null when cancelled.
+ * @param {StorageSummary} summary
+ * @returns {Promise<string | null>}
+ */
+async function moveFiles(summary) {
+  const names = summary.storages.map((s) => s.name);
+  /** @type {{ to: string, from: string, limit: number } | null} */
+  let chosen = null;
+  const picked = await openForm({
+    title: t("storage.move"),
+    submitLabel: t("admin.next"),
+    fields: [
+      { key: "to", label: t("storage.moveTo"), type: "select", value: summary.default, options: names.map((n) => ({ value: n, label: n })) },
+      { key: "from", label: t("storage.moveFrom"), type: "select", value: "", options: [{ value: "", label: t("storage.moveFromAny") }, ...names.map((n) => ({ value: n, label: n }))] },
+      { key: "limit", label: t("storage.moveLimit"), hint: t("storage.moveLimitHint"), type: "number", value: 1000 },
+    ],
+    submit: async (v) => {
+      if (v.from === v.to) throw new FormError(t("storage.moveSame"));
+      const limit = v.limit;
+      if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > 100000) throw new FormError(t("storage.moveBadLimit"));
+      chosen = { to: v.to, from: v.from, limit };
+    },
+  });
+  const c = /** @type {{ to: string, from: string, limit: number } | null} */ (chosen);
+  if (!picked || !c) return null;
+  /** @type {{ queued: number, moved: number } | null} */
+  let result = null;
+  const ok = await confirmAction(
+    t("storage.moveConfirmTitle"),
+    c.from ? t("storage.moveConfirmFrom", { limit: c.limit, from: c.from, to: c.to }) : t("storage.moveConfirmAny", { limit: c.limit, to: c.to }),
+    t("storage.moveConfirm"),
+    async () => {
+      result = await api("POST", "/admin/storage/move", { to: c.to, limit: c.limit, ...(c.from ? { from: c.from } : {}) });
+    },
+  );
+  const r = /** @type {{ queued: number, moved: number } | null} */ (result);
+  if (!ok || !r) return null;
+  return t("storage.moveResult", { queued: r.queued, moved: r.moved });
+}
