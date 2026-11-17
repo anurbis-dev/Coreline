@@ -173,9 +173,85 @@ describe("permissions", { skip: skipWithoutDb }, () => {
     assert.equal((await queryRecords(db.pool, schema, { type: "task", limit: 100 }, await access("carl"))).records.length, 3);
   });
 
+  test("access report: the matrix an admin reads, studio-wide and inside one project", async () => {
+    const sorted = (t: { fields: { view: "all" | string[]; edit: "all" | string[] } }) => ({
+      view: Array.isArray(t.fields.view) ? [...t.fields.view].sort() : t.fields.view,
+      edit: Array.isArray(t.fields.edit) ? [...t.fields.edit].sort() : t.fields.edit,
+    });
+    const ann = await perms.report(users.ann!, schema, null);
+    assert.equal(ann.admin, false);
+    assert.equal(ann.project, null);
+    assert.deepEqual(ann.user, { id: users.ann!.id, login: "ann", name: "Ann" });
+    assert.deepEqual(ann.types.map((t) => t.key).sort(), ["project", "shot", "task"]);
+    const task = ann.types.find((t) => t.key === "task")!;
+    assert.deepEqual(task.ops, { view: "filtered", create: "none", edit: "filtered", delete: "none" });
+    assert.deepEqual(sorted(task), { view: ["assignees", "created_at", "entity", "id", "name", "project", "status", "updated_at"], edit: ["status"] });
+    const shot = ann.types.find((t) => t.key === "shot")!;
+    assert.deepEqual(shot.ops, { view: "filtered", create: "none", edit: "none", delete: "none" }, "a project role filters rows studio-wide");
+    assert.deepEqual(sorted(shot), { view: ["code", "created_at", "id", "project", "updated_at"], edit: [] });
+
+    // Inside project 1 the project condition is implied: own tasks stay filtered, shots are open.
+    const annP1 = await perms.report(users.ann!, schema, 1);
+    assert.equal(annP1.project, 1);
+    assert.equal(annP1.types.find((t) => t.key === "shot")!.ops.view, "all");
+    assert.equal(annP1.types.find((t) => t.key === "task")!.ops.view, "filtered");
+    assert.equal(annP1.types.find((t) => t.key === "project")!.ops.view, "filtered", "the project type is still one record");
+    assert.deepEqual((await perms.report(users.ann!, schema, 2)).types, [], "nothing in a project without a role");
+
+    // Carl's group role: everything in project 2, nothing on studio-wide types there.
+    const carl = await perms.report(users.carl!, schema, 2);
+    assert.deepEqual(carl.types.map((t) => t.key).sort(), ["project", "shot", "task"]);
+    const carlTask = carl.types.find((t) => t.key === "task")!;
+    assert.deepEqual(carlTask.ops, { view: "all", create: "all", edit: "all", delete: "all" });
+    assert.deepEqual(carlTask.fields, { view: "all", edit: "all" });
+
+    const admin = await perms.report(users.admin!, schema, null);
+    assert.equal(admin.admin, true);
+    assert.deepEqual(admin.types.map((t) => t.key).sort(), ["person", "project", "shot", "task"]);
+    for (const t of admin.types) {
+      assert.deepEqual(t.ops, { view: "all", create: "all", edit: "all", delete: "all" });
+      assert.deepEqual(t.fields, { view: "all", edit: "all" });
+    }
+    assert.deepEqual((await perms.report(users.out!, schema, null)).types, []);
+  });
+
+  test("roles stored before today's checks still load with their old meaning", async (t) => {
+    const warn = t.mock.method(console, "warn", () => {});
+    // Shapes the raw JSON editor accepted, written straight into the table as an older server would have.
+    const legacy = [
+      { entityType: "shot", ops: ["view"], fields: [] },
+      { entityType: "task", ops: ["view", "edit"], where: null },
+      { ops: ["view"] },
+      "not a rule",
+    ];
+    await db.pool.query("INSERT INTO roles (key, name, rules) VALUES ('legacy', 'Legacy', $1), ('broken', 'Broken', $2)", [JSON.stringify(legacy), JSON.stringify({ not: "a list" })]);
+    const leg = await new AuthService(db.pool).createUser({ login: "leg", name: "Legacy holder" });
+    await perms.assignRole("legacy", { userId: leg.id });
+    await perms.assignRole("broken", { userId: leg.id });
+
+    const a = await perms.accessFor(leg, schema);
+    assert.deepEqual([...a.schema.types.keys()], ["shot"], "the where: null rule grants nothing, the malformed ones are skipped");
+    assert.equal(a.rows("shot", "view"), null);
+    assert.equal(a.schema.types.get("shot")!.fields.has("secret_note"), true, "fields: [] means all fields, as before");
+    assert.equal(a.rows("task", "view"), "deny");
+    const shots = await queryRecords(db.pool, schema, { type: "shot", limit: 10 }, a);
+    assert.equal(shots.records.length, 2);
+
+    const report = await perms.report(leg, schema, null);
+    assert.deepEqual(report.types, [{ key: "shot", ops: { view: "all", create: "none", edit: "none", delete: "none" }, fields: { view: "all", edit: [] } }]);
+    await perms.report(leg, schema, 1);
+    const messages = warn.mock.calls.map((c) => String(c.arguments[0]));
+    assert.equal(messages.filter((m) => m.startsWith('role "legacy"')).length, 1, "warned once per role");
+    assert.equal(messages.filter((m) => m.startsWith('role "broken"')).length, 1);
+    assert.match(messages.find((m) => m.startsWith('role "legacy"'))!, /where: null/);
+  });
+
   test("rule validation", async () => {
     await assert.rejects(perms.saveRole("bad", "Bad", [{ entityType: "task", ops: ["fly"] }]), PermissionError);
     await assert.rejects(perms.saveRole("bad", "Bad", { not: "a list" }), PermissionError);
+    await assert.rejects(perms.saveRole("bad", "Bad", [{ entityType: "task", ops: ["view"], where: null }]), /where must be a filter/);
+    await assert.rejects(perms.saveRole("bad", "Bad", [null]), /rule 0: expected an object/);
+    for (const fields of [null, []]) await assert.rejects(perms.saveRole("bad", "Bad", [{ entityType: "task", ops: ["view"], fields }]), PermissionError);
     await assert.rejects(perms.assignRole("nope", { userId: users.ann!.id }), PermissionError);
   });
 });

@@ -2,6 +2,7 @@
 
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { Authenticated } from "../auth/auth.ts";
+import type { LoadedSchema } from "../meta/meta.ts";
 import { MIN_PASSWORD_LENGTH } from "../auth/password.ts";
 import { SESSION_DAYS } from "../auth/auth.ts";
 import type { ApiDeps } from "./routes.ts";
@@ -87,6 +88,8 @@ export class LoginLimiter {
 interface Guards {
   signedIn(req: FastifyRequest): Authenticated;
   requireAdmin(req: FastifyRequest): number;
+  /** The current schema, for the access report. */
+  schema(): Promise<LoadedSchema>;
 }
 
 export function registerAuthRoutes(api: FastifyInstance, deps: ApiDeps, guards: Guards): void {
@@ -259,6 +262,19 @@ export function registerAuthRoutes(api: FastifyInstance, deps: ApiDeps, guards: 
       // Admin flag and person link change what the user may see.
       await deps.pool.query("UPDATE permissions_version SET version = version + 1");
       return { user: await deps.auth.getUser(id) };
+    },
+  );
+
+  // "Why can X see this?": the user's compiled access as a matrix, studio-wide or inside one project.
+  api.get(
+    "/admin/users/:id/access",
+    { schema: { params: { type: "object", properties: { id: ID } }, querystring: { type: "object", properties: { project: ID } } } },
+    async (req, reply) => {
+      guards.requireAdmin(req);
+      const id = (req.params as { id: number }).id;
+      const user = await deps.auth.getUser(id);
+      if (!user) return reply.code(404).send({ error: { code: "not_found", message: `user ${id} does not exist` } });
+      return deps.perms.report(user, await guards.schema(), (req.query as { project?: number }).project ?? null);
     },
   );
 

@@ -125,6 +125,13 @@ describe("cuetrack CLI end to end", { skip: skipWithoutDb }, () => {
     assert.deepEqual((await ok("admin", ["groups", "list"])).groups, [{ key: "artists", name: "Artists", members: [user.user.id] }]);
     await ok("admin", ["roles", "assign", "artist", "--group", "artists"]);
     assert.equal((await ok("admin", ["roles", "list"])).assignments[0].group, "artists");
+    const access = await ok("admin", ["users", "access", "Ann"]);
+    assert.equal(access.user.login, "ann");
+    assert.deepEqual(access.types.map((t: { key: string }) => t.key), ["task"]);
+    assert.deepEqual(access.types[0].ops, { view: "filtered", create: "none", edit: "filtered", delete: "none" });
+    assert.deepEqual(access.types[0].fields.edit, ["status"]);
+    assert.equal((await ok("admin", ["users", "access", String(user.user.id), "--project", "1"])).project, 1);
+    assert.equal((await cli("admin", ["users", "access", "nobody"])).code, EXIT.notFound);
 
     // Ann works from her own terminal.
     await ok("ann", ["login", "--server", server, "--login", "ann", "--password-stdin"], { stdin: "ann-password-1" });

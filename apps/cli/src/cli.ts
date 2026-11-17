@@ -79,6 +79,7 @@ Files        upload FILE [--attach TYPE:ID:FIELD --version N] [--wait]   (resuma
 Live         watch TYPE [--filter JSON] [--sort f,-g]       (JSON lines until Ctrl+C)
 Admin        users list | users add LOGIN --name N [--email E] [--password-stdin] [--admin] [--person type:id]
              users update ID [--name N] [--active true|false] [--admin true|false] [--password-stdin] [--person type:id|none]
+             users access LOGIN|ID [--project ID]      (what the user may see and change, per type and field)
              groups list | groups add KEY --name N | groups member KEY USER_ID [--remove]
              roles list | roles set KEY --name N --rules JSON|@FILE
              roles assign KEY (--user ID | --group KEY) [--project ID] [--remove]
@@ -1018,7 +1019,20 @@ async function users(rest: string[], io: Io): Promise<unknown> {
       ...(values["password-stdin"] ? { password: (await io.readStdin()).replace(/\r?\n$/, "") } : {}),
     });
   }
-  throw new CliError(EXIT.usage, "users list | add LOGIN --name N | update ID");
+  if (sub === "access") {
+    const { values, positionals } = parse(more, { project: { type: "string" } });
+    const [who] = need(positionals, 1, "users access LOGIN|ID [--project ID]");
+    let id: number;
+    if (/^\d+$/.test(who)) id = Number(who);
+    else {
+      const { users } = (await api.call("GET", "/api/admin/users")) as { users: Array<{ id: number; login: string }> };
+      const found = users.find((u) => u.login.toLowerCase() === who.toLowerCase());
+      if (!found) throw new CliError(EXIT.notFound, `no user with login "${who}"`);
+      id = found.id;
+    }
+    return api.call("GET", `/api/admin/users/${id}/access${values.project ? `?project=${int(values.project, "--project")}` : ""}`);
+  }
+  throw new CliError(EXIT.usage, "users list | add LOGIN --name N | update ID | access LOGIN|ID");
 }
 
 async function groups(rest: string[], io: Io): Promise<unknown> {
