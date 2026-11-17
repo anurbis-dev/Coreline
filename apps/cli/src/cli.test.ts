@@ -294,6 +294,20 @@ describe("cuetrack CLI end to end", { skip: skipWithoutDb }, () => {
     types = (await ok("admin", ["schema", "show"])).entityTypes;
     assert.equal(types.find((t: { key: string }) => t.key === "episode").thumbnail, null);
     await ok("admin", ["schema", "project-types", "1", "--set", "episode=true"]);
+    // Field switches per project (ADR-0031).
+    await ok("admin", ["schema", "add-field", "episode", "stereo", "--label", "Stereo", "--type", "text", "--project-default", "false"]);
+    const stereo = async (args: string[] = []) => (await ok("admin", ["schema", "project-fields", "1", ...args])).fields.find((f: { field: string }) => f.field === "episode.stereo");
+    assert.deepEqual(await stereo(), { field: "episode.stereo", enabled: false, switch: "default" });
+    assert.deepEqual(await stereo(["--set", "episode.stereo=on"]), { field: "episode.stereo", enabled: true, switch: "on" });
+    await ok("admin", ["schema", "update-field", "episode", "stereo", "--project-default", "true"]);
+    assert.deepEqual(await stereo(["--set", "episode.stereo=default"]), { field: "episode.stereo", enabled: true, switch: "default" });
+    assert.deepEqual(await stereo(["--set", "episode.stereo=off"]), { field: "episode.stereo", enabled: false, switch: "off" });
+    assert.equal((await cli("admin", ["create", "episode", "--set", 'project={"type":"project","id":1}', "--set", "code=ep00", "--set", "stereo=left"])).code, EXIT.invalid);
+    assert.equal((await cli("admin", ["schema", "project-fields", "1", "--set", "episode.code=off"])).code, EXIT.invalid, "the display field is always used");
+    assert.equal((await cli("admin", ["schema", "project-fields", "1", "--set", "episode.stereo=maybe"])).code, EXIT.usage);
+    assert.equal((await cli("admin", ["schema", "project-fields", "1", "--set", "stereo=on"])).code, EXIT.usage);
+    assert.equal((await cli("admin", ["schema", "update-field", "episode", "stereo", "--project-default", "maybe"])).code, EXIT.usage);
+    await ok("admin", ["schema", "project-fields", "1", "--set", "episode.stereo=default"]);
     await ok("admin", ["schema", "update-field", "episode", "code", "--label", "Episode code", "--unique", "true"]);
     await ok("admin", ["create", "episode", "--set", 'project={"type":"project","id":1}', "--set", "code=ep01"]);
     assert.equal((await cli("admin", ["create", "episode", "--set", 'project={"type":"project","id":1}', "--set", "code=ep01"])).code, EXIT.invalid);
