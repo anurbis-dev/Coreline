@@ -56,7 +56,7 @@ export async function renderJournal(el) {
   const status = h("p", { class: "ct-muted ct-journal__status", role: "status" });
   /** The outcome of the last undo; kept while the list reloads. */
   const notice = h("p", { class: "ct-journal__notice", role: "status" });
-  const more = button(t("journal.loadMore"), () => void load(true));
+  const more = button(t("journal.loadMore"), () => void load(true).catch((e) => (status.textContent = errorText(e))));
   const label = (/** @type {string} */ type) => {
     const l = typeLabel(type, schema, retired);
     return l.translate ? t(l.text) : l.text;
