@@ -75,7 +75,8 @@ Views        views list TYPE [--project ID] | views show ID | views delete ID
 Search       search TEXT [--project ID] [--types a,b] [--limit N]
 Activity     activity [--project ID] [--type T --id N] [--before SEQ] [--limit N]
 Journal      journal [--actor LOGIN|ID] [--type T [--id N]] [--project ID] [--op OP] [--from ISO] [--to ISO]
-                     [--limit N] [--before SEQ]   (admin; every event as stored, newest first; T may be _schema, _settings...)
+                     [--limit N] [--before CURSOR]   (admin; every event as stored, newest first; T may be _schema,
+                     _settings...; CURSOR is the "next" of the previous page)
 Files        upload FILE [--attach TYPE:ID:FIELD --version N] [--wait]   (resumable, 8 MB chunks)
              files show ID | files limits
 Live         watch TYPE [--filter JSON] [--sort f,-g]       (JSON lines until Ctrl+C)
@@ -989,21 +990,23 @@ function guessMime(path: string): string {
 async function journal(rest: string[], io: Io): Promise<unknown> {
   const s = { type: "string" } as const;
   const { values, positionals } = parse(rest, { actor: s, type: s, id: s, project: s, op: s, from: s, to: s, limit: s, before: s });
-  need(positionals, 0, "journal [--actor LOGIN|ID] [--type T [--id N]] [--project ID] [--op OP] [--from ISO] [--to ISO] [--limit N] [--before SEQ]");
+  need(positionals, 0, "journal [--actor LOGIN|ID] [--type T [--id N]] [--project ID] [--op OP] [--from ISO] [--to ISO] [--limit N] [--before CURSOR]");
   if (values.id && !values.type) throw new CliError(EXIT.usage, "--id needs --type");
   const api = await client(io);
   const params = new URLSearchParams();
-  if (values.actor) params.set("actor", String(/^\d+$/.test(values.actor) ? Number(values.actor) : await userIdByLogin(api, values.actor)));
-  for (const k of ["id", "project", "limit", "before"] as const) if (values[k]) params.set(k, String(int(values[k]!, `--${k}`)));
-  for (const k of ["type", "op", "from", "to"] as const) if (values[k]) params.set(k, values[k]!);
+  if (values.actor) params.set("actor", String(await actorId(api, values.actor)));
+  for (const k of ["id", "project", "limit"] as const) if (values[k]) params.set(k, String(int(values[k]!, `--${k}`)));
+  for (const k of ["type", "op", "from", "to", "before"] as const) if (values[k]) params.set(k, values[k]!);
   return api.call("GET", `/api/journal${params.size ? `?${params}` : ""}`);
 }
 
-async function userIdByLogin(api: Api, login: string): Promise<number> {
+/** A user by login, or by id when no login matches: logins may be digits only, so the login wins. */
+async function actorId(api: Api, loginOrId: string): Promise<number> {
   const { users } = (await api.call("GET", "/api/admin/users")) as { users: { id: number; login: string }[] };
-  const user = users.find((u) => u.login === login.trim().toLowerCase());
-  if (!user) throw new CliError(EXIT.notFound, `no user with login "${login}"`);
-  return user.id;
+  const byLogin = users.find((u) => u.login === loginOrId.trim().toLowerCase());
+  if (byLogin) return byLogin.id;
+  if (/^\d+$/.test(loginOrId.trim())) return int(loginOrId.trim(), "--actor");
+  throw new CliError(EXIT.notFound, `no user with login "${loginOrId}"`);
 }
 
 async function users(rest: string[], io: Io): Promise<unknown> {

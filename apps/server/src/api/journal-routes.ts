@@ -9,7 +9,7 @@ interface Context {
   requireAdmin(req: FastifyRequest): number;
 }
 
-const ID = { type: "integer", minimum: 1 } as const;
+const ID = { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER } as const;
 const TIME = { type: "string", format: "date-time" } as const;
 
 export function registerJournalRoutes(api: FastifyInstance, ctx: Context): void {
@@ -23,12 +23,13 @@ export function registerJournalRoutes(api: FastifyInstance, ctx: Context): void 
           // An entity id means nothing without its type.
           dependencies: { id: ["type"] },
           properties: {
-            before: ID,
+            // The `next` of the previous page: a seq, or "<time>|<seq>" on time-filtered pages.
+            before: { type: "string", minLength: 1, maxLength: 60 },
             limit: { type: "integer", minimum: 1, maximum: JOURNAL_MAX_LIMIT },
             actor: ID,
             // Entity type keys, and the system event types that start with "_" (`_schema`, `_settings`, ...).
             type: { type: "string", pattern: "^_?[a-z][a-z0-9_]{0,39}$" },
-            id: { type: "integer", minimum: 0 },
+            id: { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
             project: ID,
             op: { enum: ["create", "update", "delete", "restore", "schema"] },
             from: TIME,

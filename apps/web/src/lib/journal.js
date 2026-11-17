@@ -65,7 +65,7 @@ export function writeFilter(filter) {
  * The API query for one page: dates become the start of that day and the start of the day after `to` in the
  * reader's time zone, so both days are included; an id without a type and values that are not ids are left out.
  * @param {JournalFilter} filter
- * @param {{ before?: number | null, limit?: number }} [page]
+ * @param {{ before?: string | null, limit?: number }} [page] `before` is the `next` of the previous page
  * @returns {string} path below /api
  */
 export function journalPath(filter, page = {}) {
@@ -81,7 +81,7 @@ export function journalPath(filter, page = {}) {
   if (from) params.set("from", from);
   if (to) params.set("to", to);
   if (page.limit) params.set("limit", String(page.limit));
-  if (page.before) params.set("before", String(page.before));
+  if (page.before) params.set("before", page.before);
   const text = params.toString();
   return text ? `/journal?${text}` : "/journal";
 }
@@ -224,4 +224,29 @@ export function undoable(event) {
  */
 export function startsTx(events, index) {
   return index === 0 || events[index - 1]?.tx !== events[index]?.tx;
+}
+
+/** The reasons POST /api/undo gives for a record it cannot revert (apps/server/src/data/bulk.ts), translated. */
+const CONFLICT_REASONS = /** @type {Record<string, string>} */ ({
+  "the record no longer exists": "journal.conflict.gone",
+  "already deleted": "journal.conflict.alreadyDeleted",
+  "restored since": "journal.conflict.restoredSince",
+  "deleted since": "journal.conflict.deletedSince",
+  "changed again since": "journal.conflict.changedAgain",
+});
+
+/**
+ * One undo conflict as text parts: the record, the field's label when the conflict is about a field, and the reason
+ * as a translation key, or the server's own text for a reason this client does not know.
+ * @param {{ type: string, id: number, field?: string, reason: string }} conflict
+ * @param {Schema} schema
+ * @param {Retired} retired
+ * @returns {{ field: string | null, reasonKey: string | null, reason: string }}
+ */
+export function conflictParts(conflict, schema, retired) {
+  return {
+    field: conflict.field ? fieldLabel(conflict.type, conflict.field, schema, retired) : null,
+    reasonKey: CONFLICT_REASONS[conflict.reason] ?? null,
+    reason: conflict.reason,
+  };
 }

@@ -6,7 +6,7 @@ import { ApiError, api } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
 import { confirmAction, errorText, openForm } from "../lib/form.js";
 import { formatDateTime } from "../lib/format.js";
-import { changeRows, eventLink, journalPath, OPS, readFilter, shorten, startsTx, SYSTEM_TYPES, typeLabel, undoable, writeFilter } from "../lib/journal.js";
+import { changeRows, conflictParts, eventLink, journalPath, OPS, readFilter, shorten, startsTx, SYSTEM_TYPES, typeLabel, undoable, writeFilter } from "../lib/journal.js";
 import { NAMES_EVENT, links } from "../lib/links.js";
 import { entityType, loadSchema } from "../lib/schema.js";
 import { loadProjects } from "./admin-projects.js";
@@ -18,7 +18,7 @@ import { button } from "./admin-schema.js";
  * @typedef {import("../lib/journal.js").Retired} Retired
  * @typedef {import("../lib/schema.js").Schema} Schema
  * @typedef {import("./admin-access.js").AdminUser} AdminUser
- * @typedef {{ type: string, id: number, reason: string }} UndoConflict
+ * @typedef {{ type: string, id: number, field?: string, reason: string }} UndoConflict
  */
 
 /** @type {Record<string, string>} */
@@ -45,7 +45,8 @@ export async function renderJournal(el) {
   let filter = readFilter(location.search);
   /** @type {JournalEvent[]} */
   let events = [];
-  /** @type {number | null} */
+  /** The cursor of the next page (the server's `next`), null on the last one. */
+  /** @type {string | null} */
   let next = null;
   /** Bumped on every fresh load, so a slow answer for an older filter is dropped. */
   let generation = 0;
@@ -109,7 +110,11 @@ export async function renderJournal(el) {
     const known = new Set([...schema.entityTypes.map((x) => x.key), ...retired.entityTypes.map((x) => x.key), ...SYSTEM_TYPES.map((x) => x.key)]);
     render(
       filters,
-      select("actor", t("journal.actor"), [...users].sort((a, b) => a.name.localeCompare(b.name)).map((u) => option(String(u.id), `${u.name} (${u.login})`))),
+      select("actor", t("journal.actor"), [
+        ...[...users].sort((a, b) => a.name.localeCompare(b.name)).map((u) => option(String(u.id), `${u.name} (${u.login})`)),
+        // An id from a shared link that is not in the list still filters, so it is shown.
+        filter.actor && !users.some((u) => String(u.id) === filter.actor) ? option(filter.actor, t("journal.unknownUser", { id: filter.actor })) : null,
+      ]),
       select("type", t("journal.type"), [
         h("optgroup", { label: t("journal.recordTypes") }, [...schema.entityTypes].sort(byLabel).map((x) => option(x.key, x.label))),
         retired.entityTypes.length ? h("optgroup", { label: t("journal.retiredTypes") }, [...retired.entityTypes].sort(byLabel).map((x) => option(x.key, x.label))) : null,
@@ -131,7 +136,10 @@ export async function renderJournal(el) {
         }),
       ),
       select("op", t("journal.op"), OPS.map((op) => option(op, t(OP_LABELS[op] ?? op)))),
-      select("project", t("journal.project"), projects.map((p) => option(String(p.id), p.name))),
+      select("project", t("journal.project"), [
+        ...projects.map((p) => option(String(p.id), p.name)),
+        filter.project && !projects.some((p) => String(p.id) === filter.project) ? option(filter.project, t("journal.unknownProject", { id: filter.project })) : null,
+      ]),
       field(t("journal.from"), h("input", { class: "ct-input", type: "date", value: filter.from, max: filter.to || null, onchange: (e) => change({ from: /** @type {HTMLInputElement} */ (e.target).value }) })),
       field(t("journal.to"), h("input", { class: "ct-input", type: "date", value: filter.to, min: filter.from || null, onchange: (e) => change({ to: /** @type {HTMLInputElement} */ (e.target).value }) })),
       h("div", { class: "ct-journal__reset" }, button(t("journal.clear"), () => change({ actor: "", type: "", id: "", project: "", op: "", from: "", to: "" }), "ct-button--quiet")),
@@ -233,7 +241,11 @@ export async function renderJournal(el) {
           key: "conflicts",
           label: t("journal.conflictsText", { count: found.length }),
           type: "custom",
-          element: h("ul", { class: "ct-journal__conflicts" }, found.map((c) => h("li", {}, `${label(c.type)} #${c.id}: ${c.reason}`))),
+          element: h("ul", { class: "ct-journal__conflicts" }, found.map((c) => {
+            const parts = conflictParts(c, schema, retired);
+            const record = `${label(c.type)} #${c.id}${parts.field ? ` · ${parts.field}` : ""}`;
+            return h("li", {}, t("journal.conflictLine", { record, reason: parts.reasonKey ? t(parts.reasonKey) : parts.reason }));
+          })),
           read: () => null,
         },
       ],

@@ -24,7 +24,7 @@ describe("journal audit view", { skip: skipWithoutDb }, () => {
   const journal = async (query: string) => {
     const r = await call("admin", "GET", `/api/journal${query}`);
     assert.equal(r.status, 200, JSON.stringify(r.body));
-    return r.body as { events: any[]; next: number | null };
+    return r.body as { events: any[]; next: string | null };
   };
 
   before(async () => {
@@ -75,7 +75,7 @@ describe("journal audit view", { skip: skipWithoutDb }, () => {
   test("lists every event newest first, system events included, with actor and changes as stored", async () => {
     const page = await journal("");
     assert.equal(page.events.length, 100, "100 events by default");
-    assert.equal(page.next, page.events[99].seq);
+    assert.equal(page.next, String(page.events[99].seq));
     const events = page.events.filter((e) => e.seq > ids.base!);
     assert.equal(events.length, 6);
     const seqs = events.map((e) => e.seq);
@@ -114,7 +114,7 @@ describe("journal audit view", { skip: skipWithoutDb }, () => {
     assert.equal(all.length, 3);
     const first = await journal(`?actor=${ids.ann}&limit=2`);
     assert.deepEqual(first.events.map((e) => e.seq), all.slice(0, 2));
-    assert.equal(first.next, all[1]);
+    assert.equal(first.next, String(all[1]));
     const second = await journal(`?actor=${ids.ann}&limit=2&before=${first.next}`);
     assert.deepEqual(second.events.map((e) => e.seq), all.slice(2));
     assert.equal(second.next, null);
@@ -122,10 +122,45 @@ describe("journal audit view", { skip: skipWithoutDb }, () => {
     assert.equal((await journal(`?actor=${ids.ann}&limit=3`)).next, null);
   });
 
+  test("time-filtered pages go by event time, then seq, with a time cursor", async () => {
+    const from = encodeURIComponent(new Date(Date.now() - 3_600_000).toISOString());
+    const all = (await journal(`?actor=${ids.ann}`)).events.map((e) => e.seq);
+    const seen: number[] = [];
+    let before: string | null = null;
+    // Ann's two creates share one transaction and so one time: the cursor tells them apart by seq.
+    for (let i = 0; i < 4; i++) {
+      const page: { events: any[]; next: string | null } = await journal(`?actor=${ids.ann}&from=${from}&limit=1${before ? `&before=${encodeURIComponent(before)}` : ""}`);
+      seen.push(...page.events.map((e) => e.seq));
+      if (!page.next) break;
+      assert.match(page.next, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z\|\d+$/);
+      before = page.next;
+    }
+    assert.deepEqual(seen, all);
+    // A plain seq still works as a cursor on a time-filtered list.
+    assert.deepEqual((await journal(`?actor=${ids.ann}&from=${from}&before=${all[0]}`)).events.map((e) => e.seq), all.slice(1));
+  });
+
   test("rejects bad parameters", async () => {
-    for (const q of ["?id=1", "?op=frob", "?limit=501", "?from=yesterday", "?type=Bad-Type", "?actor=0"]) {
+    const huge = "9".repeat(20);
+    for (const q of [
+      "?id=1",
+      "?op=frob",
+      "?limit=501",
+      "?from=yesterday",
+      "?type=Bad-Type",
+      "?actor=0",
+      "?from=0000-01-01T00:00:00Z",
+      "?to=2026-02-30T00:00:00Z",
+      `?before=${huge}`,
+      `?actor=${huge}`,
+      `?type=shot&id=${huge}`,
+      `?project=${huge}`,
+      "?before=nope",
+      "?before=2026-01-01|5",
+    ]) {
       const r = await call("admin", "GET", `/api/journal${q}`);
-      assert.equal(r.status, 400, q);
+      assert.equal(r.status, 400, `${q}: ${JSON.stringify(r.body)}`);
+      assert.equal(r.body.error.code, "invalid", q);
     }
   });
 });

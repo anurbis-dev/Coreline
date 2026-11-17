@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { changeRows, emptyFilter, eventLink, fieldLabel, journalPath, readFilter, shorten, startsTx, typeLabel, undoable, writeFilter } from "./journal.js";
+import { changeRows, conflictParts, emptyFilter, eventLink, fieldLabel, journalPath, readFilter, shorten, startsTx, typeLabel, undoable, writeFilter } from "./journal.js";
 
 /** @param {string} key @param {string} type @param {any} [settings] */
 const field = (key, type, settings) => ({ key, label: key.toUpperCase(), type, required: false, filterable: false, unique: false, builtin: false, description: "", settings });
@@ -32,11 +32,11 @@ test("the filter round-trips through the address, empty values left out", () => 
 });
 
 test("the API path turns days into a local time range with both days included", () => {
-  const path = journalPath({ ...emptyFilter(), from: "2026-11-01", to: "2026-11-03" }, { before: 99, limit: 50 });
+  const path = journalPath({ ...emptyFilter(), from: "2026-11-01", to: "2026-11-03" }, { before: "2026-11-01T10:00:00.000000Z|99", limit: 50 });
   const params = new URLSearchParams(path.split("?")[1]);
   assert.equal(params.get("from"), new Date(2026, 10, 1).toISOString());
   assert.equal(params.get("to"), new Date(2026, 10, 4).toISOString());
-  assert.equal(params.get("before"), "99");
+  assert.equal(params.get("before"), "2026-11-01T10:00:00.000000Z|99");
   assert.equal(params.get("limit"), "50");
   assert.equal(journalPath(emptyFilter()), "/journal");
 });
@@ -124,4 +124,12 @@ test("undo is offered once per transaction run, for record changes only", () => 
   const events = [event({ seq: 5, tx: 4 }), event({ seq: 4, tx: 4 }), event({ seq: 3, tx: 3 }), event({ seq: 2, tx: 2, entityType: "_settings" })];
   assert.deepEqual(events.map((_, i) => startsTx(events, i)), [true, false, true, true]);
   assert.deepEqual(events.map(undoable), [true, true, true, false]);
+});
+
+test("undo conflicts name the field and translate the reasons the server gives", () => {
+  assert.deepEqual(conflictParts({ type: "shot", id: 5, field: "code", reason: "changed again since" }, schema, retired), { field: "CODE", reasonKey: "journal.conflict.changedAgain", reason: "changed again since" });
+  assert.deepEqual(conflictParts({ type: "shot", id: 5, field: "old_bid", reason: "changed again since" }, schema, retired).field, "Old bid");
+  assert.deepEqual(conflictParts({ type: "shot", id: 5, reason: "the record no longer exists" }, schema, retired), { field: null, reasonKey: "journal.conflict.gone", reason: "the record no longer exists" });
+  for (const reason of ["already deleted", "restored since", "deleted since"]) assert.ok(conflictParts({ type: "shot", id: 1, reason }, schema, retired).reasonKey);
+  assert.deepEqual(conflictParts({ type: "shot", id: 5, reason: "something new" }, schema, retired), { field: null, reasonKey: null, reason: "something new" });
 });
