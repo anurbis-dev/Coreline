@@ -1066,6 +1066,72 @@ a.ct-button {
   overflow-wrap: anywhere;
 }
 
+/* A field's storage move (ADR-0008): the switch sits with the actions, the progress under the field. */
+.ct-admin__filterable {
+  min-height: var(--ct-touch);
+  padding-right: var(--ct-space-2);
+  font-size: var(--ct-text-sm);
+}
+
+.ct-admin__job {
+  flex-basis: 100%;
+  font-size: var(--ct-text-sm);
+}
+
+.ct-admin__job:empty {
+  display: none;
+}
+
+/* Server settings: groups of fields, an amount with its unit side by side. */
+.ct-settings {
+  max-width: 40rem;
+}
+
+.ct-settings__group {
+  display: grid;
+  gap: var(--ct-space-3);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.ct-settings__group legend {
+  margin-bottom: var(--ct-space-2);
+  padding: 0;
+}
+
+.ct-settings__amount {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--ct-space-2);
+}
+
+.ct-settings__unit {
+  width: auto;
+  min-width: 6rem;
+}
+
+.ct-settings__warning {
+  margin: 0;
+  padding: var(--ct-space-2) var(--ct-space-3);
+  font-size: var(--ct-text-sm);
+  border-left: 3px solid var(--ct-border);
+}
+
+.ct-settings__warning--active {
+  color: var(--ct-danger);
+  border-left-color: var(--ct-danger);
+}
+
+.ct-settings__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ct-space-3);
+}
+
 /* --- Rule builder (roles) ------------------------------------------------------------------ */
 
 .ct-rules__editor,

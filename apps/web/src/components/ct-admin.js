@@ -7,7 +7,9 @@ import { errorText } from "../lib/form.js";
 import { currentUser } from "../lib/session.js";
 import { renderGroups, renderRoles, renderUsers } from "./admin-access.js";
 import { renderProjectSettings, renderProjects } from "./admin-projects.js";
+import { renderNotificationRules } from "./admin-notifications.js";
 import { renderFields, renderStatusLists, renderTypes } from "./admin-schema.js";
+import { renderSettings, renderStorage } from "./admin-server.js";
 
 /** @type {{ key: string, label: string, draw: (el: HTMLElement) => Promise<void> }[]} */
 export const ADMIN_SECTIONS = [
@@ -17,6 +19,9 @@ export const ADMIN_SECTIONS = [
   { key: "users", label: "admin.users", draw: renderUsers },
   { key: "groups", label: "admin.groups", draw: renderGroups },
   { key: "roles", label: "admin.roles", draw: renderRoles },
+  { key: "notifications", label: "admin.notifications", draw: renderNotificationRules },
+  { key: "storage", label: "admin.storage", draw: renderStorage },
+  { key: "settings", label: "admin.settings", draw: renderSettings },
 ];
 
 export class CtAdmin extends HTMLElement {
