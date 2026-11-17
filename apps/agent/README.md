@@ -1,5 +1,7 @@
 # Cuetrack desktop agent (spike)
 
+The desktop window (`apps/desktop`, ADR-0031) signs in and starts this process. You can still run it by hand with a config file:
+
 A local daemon that keeps a cache of the user's views and serves it over localhost, so integrated software (Blender first) opens tasks without a network round trip. See ADR-0011.
 
 1. Create an API key: `POST /api/auth/api-keys` (signed in as the user the agent works for).

@@ -60,7 +60,7 @@ The pipeline configuration (ADR-0016) gains `software`. It is per project throug
   - With a task, the project comes from the task. The program gets `CUETRACK_PROJECT_ID` and, for a task, `CUETRACK_TASK_TYPE` and `CUETRACK_TASK_ID`, plus the agent's address and token (ADR-0014).
   - A program the project does not use is refused (400).
   - A used program with no allowed install is reported (404).
-  - Programs set explicitly under `apps` in the agent config still start as configured, for odd cases and tests.
+  - Programs set explicitly under `apps` in the agent config still start at that path, for odd cases and tests. When the launch has a project and the project defines that program, the project's `env` is still applied. `args` from the config win; otherwise the project's `args` are used.
 
 ## Consequences
 

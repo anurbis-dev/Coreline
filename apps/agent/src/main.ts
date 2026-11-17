@@ -13,6 +13,9 @@ import { defaultViews, serverCaller, startLocalApi } from "./local-api.ts";
 import { Sync, type ViewConfig } from "./sync.ts";
 import type { AppConfig, LocalApi } from "./local-api.ts";
 
+// Electron sets this so its binary runs as Node. Programs this process starts must not inherit it.
+delete process.env.ELECTRON_RUN_AS_NODE;
+
 interface Config {
   server: string;
   apiKey: string;

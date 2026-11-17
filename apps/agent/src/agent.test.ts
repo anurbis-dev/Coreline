@@ -279,6 +279,9 @@ describe("agent spike", { skip: skipWithoutDb }, () => {
       const sw = (await (await fetch(`${base}/software?project=1`, { headers })).json()) as any;
       const blender = sw.software.find((x: { key: string }) => x.key === "blender");
       assert.equal(blender.available, true);
+      assert.equal(blender.configured, false);
+      assert.deepEqual(blender.env, { STUDIO_FLAG: "on" });
+      assert.deepEqual(blender.args, ["--from-cuetrack"]);
       assert.deepEqual(blender.installed.map((i: { version: string; allowed: boolean }) => [i.version, i.allowed]), [["4.2.3", true], ["4.1.1", false]]);
       assert.equal(sw.software.find((x: { key: string }) => x.key === "nuke").available, false);
 

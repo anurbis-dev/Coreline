@@ -320,13 +320,18 @@ export function startLocalApi(opts: {
       project,
       software: Object.entries(used).map(([key, def]) => {
         const mine = all.filter((i) => i.key === key);
+        const configured = Boolean(opts.apps?.[key]);
         return {
           key,
           label: def.label ?? mine[0]?.label ?? key,
           icon: def.icon ?? mine[0]?.icon ?? key,
           versions: def.versions ?? [],
+          args: def.args ?? [],
+          env: def.env ?? {},
           installed: mine.map((i) => ({ version: i.version, path: i.path, allowed: versionAllowed(i.version, def.versions) })),
-          available: mine.some((i) => versionAllowed(i.version, def.versions)),
+          // A path set in the agent config can start even when the catalog found nothing.
+          configured,
+          available: configured || mine.some((i) => versionAllowed(i.version, def.versions)),
         };
       }),
     };
@@ -359,11 +364,14 @@ export function startLocalApi(opts: {
       let version: string | null = null;
       const configured = opts.apps?.[body.app];
       try {
+        // Project variables (software.env) apply even when the executable path comes from the agent config.
+        // No server call is configured in some tests; those launches keep working without project variables.
+        const def = project !== null && opts.call ? (await softwareOf(project))[body.app] : undefined;
+        extraEnv = def?.env ?? {};
         if (configured) {
           executable = configured.path;
-          args = configured.args ?? [];
+          args = configured.args ?? def?.args ?? [];
         } else {
-          const def = project !== null ? (await softwareOf(project))[body.app] : undefined;
           if (project !== null && !def) return reply(400, { error: `${body.app} is not used in project ${project}` });
           let install = pickInstall(await installs(def?.paths !== undefined && !scanned?.projects.has(project!)), body.app, def, body.version);
           // A program installed since the last scan is found on a fresh one.
@@ -372,7 +380,6 @@ export function startLocalApi(opts: {
           executable = install.path;
           version = install.version;
           args = def?.args ?? [];
-          extraEnv = def?.env ?? {};
         }
       } catch (e) {
         if (e instanceof ServerError) return reply(e.status, e.body);
