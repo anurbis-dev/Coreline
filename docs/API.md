@@ -21,6 +21,8 @@ Administrators only: `GET/POST /api/admin/users`, `PATCH /api/admin/users/:id` (
 
 A rule: `{ "entityType": "task", "ops": ["view", "edit"], "where": { "field": "assignees", "op": "contains", "value": { "me": true } }, "fields": { "view": ["name", "status"], "edit": ["status"] } }`. `entityType` may be `"*"`. A role assigned with `projectId` applies only inside that project.
 
+`GET /api/admin/users/:id/access?project=ID` (administrators) answers "why can X see this?": the user's compiled access as `{ user: { id, login, name }, admin, project, types: [{ key, ops: { view, create, edit, delete }, fields: { view, edit } }] }`. Each op is `"all"`, `"filtered"` (a row condition applies) or `"none"`; `fields.view` and `fields.edit` are `"all"` or lists of field keys; only types the user may see are listed, and an administrator gets `"all"` everywhere. With `project`, rows are counted inside that project: a project role without a condition is `"all"` there, and roles for other projects do not count. The CLI has it as `cuetrack users access LOGIN|ID [--project ID]`.
+
 ## Data
 
 | Method and path | Body | Returns |
@@ -33,7 +35,7 @@ A rule: `{ "entityType": "task", "ops": ["view", "edit"], "where": { "field": "a
 | `GET /api/schema/jobs/:id` | | job |
 | `GET /api/schema/export` | | schema document (`format: "cuetrack-schema"`) as a file |
 | `POST /api/schema/import` | `{ document, dryRun? }` | `{ plan: { statusLists, entityTypes, fields, conflicts }, applied }`; only adds, any conflict blocks it |
-| `POST /api/batch` | `{ ops: [...] }`, see below | `{ seq: { first, last } \| null, records }` |
+| `POST /api/batch` | `{ ops: [...], timeZone? }`, see below; `timeZone` (IANA) is where a `{ "today": true }` default counts the date (default UTC) | `{ seq: { first, last } \| null, records }` |
 | `POST /api/query` | `{ type, filter?, sort?, limit?, cursor?, includeDeleted?, timeZone?, columns? }` | `{ records, nextCursor }`; `timeZone` (IANA) is where relative dates in the filter count days; with `columns` (ADR-0020) each record has `columns: { key: value }` |
 | `POST /api/columns` | `{ type, ids, columns, timeZone? }` | `{ values: { id: { key: value } } }` for up to 1,000 rows |
 | `POST /api/count` | `{ type, filter? }` | `{ count }` |
@@ -57,7 +59,7 @@ Filters: see ADR-0006. Sorting: `[{ "field": "due", "dir": "desc" }]`; ascending
 
 ## Schema management (ADR-0019)
 
-`GET /api/schema?project=ID` returns types with `description`, `core`, `projectDefault`, `searchable`, `displayField`, `thumbnail` (sources as set, or null) and `thumbnailSources` (the sources in use, ADR-0028) (and, for project-scoped types when a project is given, `enabled` and `enabledOverride`: the switch set for that project, `null` when it follows the type's default), fields with `label`, `description`, `required`, `unique`, `targets`, `values`, `settings` (choice labels, colors, hidden flags, decimals, currency, fps), and `statusLists` with labels, colors, and hidden flags.
+`GET /api/schema?project=ID` returns types with `description`, `core`, `projectDefault`, `searchable`, `displayField`, `thumbnail` (sources as set, or null) and `thumbnailSources` (the sources in use, ADR-0028) (and, for project-scoped types when a project is given, `enabled` and `enabledOverride`: the switch set for that project, `null` when it follows the type's default), fields with `label`, `description`, `required`, `unique`, `targets`, `values`, `settings` (choice labels, colors, hidden flags, decimals, currency, fps, `default`), and `statusLists` with labels, colors, and hidden flags.
 
 Administrators only:
 
@@ -65,7 +67,7 @@ Administrators only:
 |---|---|---|
 | `PATCH /api/schema/entity-types/:type` | `{ label?, labelPlural?, description?, core?, projectDefault?, searchable?, displayField?, thumbnail? }` | edits a type; `thumbnail` is a list of sources or null (ADR-0028) |
 | `POST /api/schema/entity-types/:type/retire` / `restore` | | hides a type (data kept) / brings it back; base types cannot be retired |
-| `PATCH /api/schema/entity-types/:type/fields/:field` | `{ label?, description?, required?, unique?, settings?: { values?, targets?, decimals?, currency?, fps? } }` | edits a field; choices are a full ordered list (add, relabel, recolor, hide; never remove); targets can only be added; `unique` is refused while duplicates exist |
+| `PATCH /api/schema/entity-types/:type/fields/:field` | `{ label?, description?, required?, unique?, settings?: { values?, targets?, decimals?, currency?, fps?, default? } }` | edits a field; choices are a full ordered list (add, relabel, recolor, hide; never remove); targets can only be added; `unique` is refused while duplicates exist; `default: null` removes the default |
 | `POST /api/schema/entity-types/:type/fields/:field/retire` / `restore` | | hides a field (data kept) / brings it back |
 | `PUT /api/schema/entity-types/:type/field-order` | `{ fields: [...] }` | puts these fields first, in this order |
 | `PATCH /api/schema/status-lists/:key` | `{ label?, statuses? }` | statuses as a full ordered list, same rules as choices |
@@ -73,6 +75,8 @@ Administrators only:
 | `PUT /api/projects/:id/entity-types` | `{ types: { key: true \| false \| null } }` | switches project-scoped types in a project (`null`: back to the type's default); base types stay on |
 
 Field types: `text`, `longtext`, `url`, `email`, `color`, `number` (`decimals`), `percent`, `duration`, `currency` (`currency`, `decimals`), `timecode` (`fps`, value in frames), `checkbox`, `date`, `datetime`, `enum`, `multi_enum`, `status`, `entity`, `multi_entity`, `tags`, `file`, `image`.
+
+Default values (ADR-0030): `settings.default` on any field but `file` and `image`, set when the field is added or with `PATCH` (`null` removes it). A literal value is checked and normalized like a written value (choices and statuses must be visible, linked records must exist); `{ "today": true }` (date), `{ "now": true }` (datetime), and `{ "me": true }` (entity and multi_entity: the creating user's linked record) are resolved on create. New records get the default of every field the create operation does not name (an explicit `null` stays empty), before the required check, the row condition check, and the journal event, and whether or not the user may edit that field. Unique fields take no default; a choice or status that is a default cannot be hidden. Schema export leaves out defaults that name records by id. CLI: `cuetrack schema update-field TYPE FIELD --default VALUE|null`, `schema add-field ... --default VALUE`, `create ... --tz ZONE`.
 
 ## Bulk edits and undo (ADR-0017)
 

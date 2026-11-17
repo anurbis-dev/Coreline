@@ -1,21 +1,49 @@
 // Admin panel, access sections (ADR-0009): users, groups, roles and their assignments.
 
+import { RELATIVE_DATE_OPS } from "/shared/filter/types.ts";
 import { t } from "../i18n/index.js";
 import { api } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
-import { FormError, openForm } from "../lib/form.js";
-import { loadSchema } from "../lib/schema.js";
+import { errorText, FormError, openForm } from "../lib/form.js";
+import { ALL_TYPES, fromModel, newModel, OPS, parseRules, RuleError, setEvery, setFieldFlag, summarizeRule, toModel, usesOps, validateModels } from "../lib/rules.js";
+import { entityType, loadSchema } from "../lib/schema.js";
 import { currentUser } from "../lib/session.js";
 import { button, reload } from "./admin-schema.js";
+import { editFilter } from "./ct-filter-dialog.js";
 
 /**
  * @typedef {{ id: number, login: string, name: string, email: string | null, isAdmin: boolean, active: boolean,
  *   person: { type: string, id: number } | null }} AdminUser
  * @typedef {{ key: string, name: string, members: number[] }} Group
- * @typedef {{ key: string, name: string, rules: unknown[] }} Role
+ * @typedef {{ key: string, name: string, rules: import("../lib/rules.js").Rule[] }} Role
  * @typedef {{ role: string, userId: number | null, group: string | null, projectId: number | null }} Assignment
  * @typedef {import("../lib/form.js").Option} Option
+ * @typedef {import("../lib/schema.js").Schema} Schema
+ * @typedef {import("../lib/rules.js").RuleModel} RuleModel
+ * @typedef {"all" | "filtered" | "none"} OpAccess
+ * @typedef {{ user: { id: number, login: string, name: string }, admin: boolean, project: number | null,
+ *   types: { key: string, ops: Record<string, OpAccess>, fields: { view: "all" | string[], edit: "all" | string[] } }[] }} AccessReport
  */
+
+/** @type {Record<string, string>} */
+const OP_LABELS = { view: "admin.op.view", create: "admin.op.create", edit: "admin.op.edit", delete: "admin.op.delete" };
+
+/**
+ * The name of an entity type in a rule: its plural label, "All types" for `*`, the key for a type no longer known.
+ * @param {Schema} schema
+ * @param {string} key
+ */
+const typeName = (schema, key) => (key === ALL_TYPES ? t("admin.allTypes") : entityType(schema, key)?.labelPlural ?? key);
+
+/**
+ * "3 visible, 1 editable", "all visible, 1 editable" or "all fields".
+ * @param {{ view: number | "all", edit: number | "all" } | null} fields
+ */
+const fieldsText = (fields) => {
+  if (!fields) return t("admin.summaryAllFields");
+  const n = (/** @type {number | "all"} */ v) => (v === "all" ? t("admin.summaryEvery") : v);
+  return t("admin.summaryFields", { view: n(fields.view), edit: n(fields.edit) });
+};
 
 /** @returns {Promise<AdminUser[]>} */
 const loadUsers = () => api("GET", "/admin/users").then((/** @type {{ users: AdminUser[] }} */ d) => d.users);
@@ -52,7 +80,7 @@ function refFrom(value) {
 
 /** @param {HTMLElement} el */
 export async function renderUsers(el) {
-  const [users, persons] = await Promise.all([loadUsers(), personOptions()]);
+  const [users, persons, schema, projects] = await Promise.all([loadUsers(), personOptions(), loadSchema(), recordOptions("project", "name").catch(() => [])]);
   const redraw = () => reload(el, () => renderUsers(el));
   const personLabel = (/** @type {AdminUser["person"]} */ p) => (p ? persons.find((o) => o.value === `${p.type}:${p.id}`)?.label ?? `${p.type} #${p.id}` : "");
   render(
@@ -78,11 +106,109 @@ export async function renderUsers(el) {
               u.person ? h("span", { class: "ct-badge" }, personLabel(u.person)) : null,
             ),
           ),
-          h("div", { class: "ct-admin__actions" }, button(t("admin.edit"), () => void editUser(u, persons).then((ok) => ok && redraw()))),
+          h(
+            "div",
+            { class: "ct-admin__actions" },
+            button(t("admin.access"), () => showAccess(u, schema, projects)),
+            button(t("admin.edit"), () => void editUser(u, persons).then((ok) => ok && redraw())),
+          ),
         ),
       ),
     ),
   );
+}
+
+/**
+ * "Why can X see this?": the user's compiled access as a matrix, studio-wide or inside one project.
+ * @param {AdminUser} user
+ * @param {Schema} schema
+ * @param {Option[]} projects
+ */
+function showAccess(user, schema, projects) {
+  const body = h("div", { class: "ct-access" });
+  const select = h(
+    "select",
+    { class: "ct-input", id: "ct-access-project", onchange: () => load() },
+    h("option", { value: "" }, t("admin.everywhere")),
+    projects.map((p) => h("option", { value: p.value }, p.label)),
+  );
+  const load = () => {
+    render(body, h("p", { class: "ct-muted" }, t("app.loading")));
+    const project = refFrom(select.value);
+    api("GET", `/admin/users/${user.id}/access${project ? `?project=${project.id}` : ""}`).then(
+      (/** @type {AccessReport} */ report) => render(body, drawAccess(report, schema)),
+      (e) => render(body, h("p", { class: "ct-form__error", role: "alert" }, errorText(e))),
+    );
+  };
+  const dialog = h("dialog", { class: "ct-dialog", "aria-label": t("admin.accessOf", { name: user.name }) });
+  render(
+    dialog,
+    h(
+      "form",
+      { method: "dialog", class: "ct-dialog__form" },
+      h("h2", { class: "ct-dialog__title" }, t("admin.accessOf", { name: user.name })),
+      h(
+        "div",
+        { class: "ct-dialog__body ct-form" },
+        h("p", { class: "ct-muted" }, t("admin.accessIntro")),
+        h("div", { class: "ct-form__field" }, h("label", { class: "ct-label", for: "ct-access-project" }, t("admin.inProject")), select),
+        body,
+      ),
+      h("div", { class: "ct-dialog__actions" }, h("span", { class: "ct-dialog__spacer" }), h("button", { type: "submit", class: "ct-button ct-button--primary" }, t("dialog.close"))),
+    ),
+  );
+  dialog.addEventListener("close", () => dialog.remove());
+  document.body.append(dialog);
+  dialog.showModal();
+  load();
+}
+
+/**
+ * The matrix: one row per visible type, a cell per operation, and the field counts.
+ * @param {AccessReport} report
+ * @param {Schema} schema
+ */
+function drawAccess(report, schema) {
+  // "all" counts every field for view and the type's own fields for edit (system fields are never editable).
+  const fieldCount = (/** @type {"all" | string[]} */ list, /** @type {string} */ key, /** @type {"view" | "edit"} */ which) =>
+    list === "all" ? (entityType(schema, key)?.fields.filter((f) => which === "view" || !f.builtin).length ?? 0) : list.length;
+  return [
+    report.admin ? h("p", { class: "ct-muted" }, t("admin.accessAdmin")) : null,
+    report.types.length === 0 ? h("p", { class: "ct-muted" }, t("admin.accessNone")) : null,
+    report.types.length === 0
+      ? null
+      : h(
+          "div",
+          { class: "ct-access__scroll" },
+          h(
+            "table",
+            { class: "ct-access__table" },
+            h("thead", {}, h("tr", {}, h("th", {}, t("admin.accessType")), OPS.map((op) => h("th", {}, t(OP_LABELS[op] ?? op))), h("th", {}, t("admin.fields")))),
+            h(
+              "tbody",
+              {},
+              report.types.map((row) =>
+                h(
+                  "tr",
+                  {},
+                  h("th", { scope: "row" }, typeName(schema, row.key)),
+                  OPS.map((op) => {
+                    const value = row.ops[op] ?? "none";
+                    return h("td", { class: `ct-access__cell ct-access__cell--${value}` }, t(`admin.accessLevel.${value}`));
+                  }),
+                  h(
+                    "td",
+                    {},
+                    row.fields.view === "all" && row.fields.edit === "all"
+                      ? t("admin.summaryAllFields")
+                      : t("admin.summaryFields", { view: fieldCount(row.fields.view, row.key, "view"), edit: fieldCount(row.fields.edit, row.key, "edit") }),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+  ];
 }
 
 /**
@@ -186,19 +312,25 @@ export async function renderGroups(el) {
 
 /** @param {HTMLElement} el */
 export async function renderRoles(el) {
-  const [users, groups, data, projects] = await Promise.all([
+  const [users, groups, data, projects, schema] = await Promise.all([
     loadUsers(),
     api("GET", "/admin/groups").then((/** @type {{ groups: Group[] }} */ d) => d.groups),
     /** @type {Promise<{ roles: Role[], assignments: Assignment[] }>} */ (api("GET", "/admin/roles")),
     recordOptions("project", "name").catch(() => []),
+    loadSchema(),
   ]);
   const redraw = () => reload(el, () => renderRoles(el));
+  /** One line per rule: "Tasks: view, edit · filtered rows · 3 visible, 1 editable". */
+  const ruleLine = (/** @type {import("../lib/rules.js").Rule} */ rule) => {
+    const s = summarizeRule(rule);
+    return [`${typeName(schema, s.entityType)}: ${s.ops.map((op) => t(OP_LABELS[op] ?? op)).join(", ")}`, t(s.filtered ? "admin.summaryRowsFiltered" : "admin.summaryRowsAny"), fieldsText(s.fields)].join(" · ");
+  };
   const who = (/** @type {Assignment} */ a) =>
     a.userId !== null ? users.find((u) => u.id === a.userId)?.name ?? `#${a.userId}` : groups.find((g) => g.key === a.group)?.name ?? String(a.group);
   const where = (/** @type {Assignment} */ a) => (a.projectId === null ? t("admin.everywhere") : projects.find((p) => p.value === `project:${a.projectId}`)?.label ?? `#${a.projectId}`);
   render(
     el,
-    h("div", { class: "ct-admin__bar" }, h("h2", { class: "ct-section-title" }, t("admin.roles")), button(t("admin.addRole"), () => void editRole(null, data.roles).then((ok) => ok && redraw()), "ct-button--primary")),
+    h("div", { class: "ct-admin__bar" }, h("h2", { class: "ct-section-title" }, t("admin.roles")), button(t("admin.addRole"), () => void editRole(null, data.roles, schema).then((ok) => ok && redraw()), "ct-button--primary")),
     h("p", { class: "ct-muted" }, t("admin.rolesIntro")),
     data.roles.length === 0 ? h("p", { class: "ct-muted" }, t("admin.noRoles")) : null,
     h(
@@ -216,6 +348,7 @@ export async function renderRoles(el) {
             h("code", { class: "ct-muted" }, role.key),
             h("span", { class: "ct-badge" }, t("admin.ruleCount", { count: role.rules.length })),
           ),
+          h("ul", { class: "ct-admin__rules" }, role.rules.length === 0 ? h("li", { class: "ct-muted" }, t("admin.noRulesYet")) : role.rules.map((rule) => h("li", {}, ruleLine(rule)))),
           h(
             "ul",
             { class: "ct-admin__assignments" },
@@ -241,7 +374,7 @@ export async function renderRoles(el) {
             "div",
             { class: "ct-admin__actions" },
             button(t("admin.assign"), () => void assignRole(role, users, groups, projects).then((ok) => ok && redraw())),
-            button(t("admin.edit"), () => void editRole(role, data.roles).then((ok) => ok && redraw())),
+            button(t("admin.edit"), () => void editRole(role, data.roles, schema).then((ok) => ok && redraw())),
           ),
         );
       }),
@@ -249,33 +382,283 @@ export async function renderRoles(el) {
   );
 }
 
-/** A starting rule, so the JSON editor shows the shape. */
-const EXAMPLE_RULES = [{ entityType: "*", ops: ["view"] }];
-
 /**
  * @param {Role | null} role
  * @param {Role[]} roles every role, so a new one cannot replace an existing key (PUT saves by key)
+ * @param {Schema} schema
  */
-function editRole(role, roles) {
+function editRole(role, roles, schema) {
+  const builder = ruleBuilder(schema, role?.rules ?? [fromModel(newModel())]);
   return openForm({
     title: role ? t("admin.editRole", { name: role.name }) : t("admin.addRole"),
     fields: [
       { key: "name", label: t("admin.name"), type: "text", required: true, value: role?.name ?? "" },
       ...(role ? [] : [/** @type {import("../lib/form.js").FormField} */ ({ key: "key", label: t("admin.key"), type: "text", required: true, hint: t("admin.keyHint") })]),
-      { key: "rules", label: t("admin.rules"), hint: t("admin.rulesHint"), type: "textarea", code: true, required: true, value: JSON.stringify(role?.rules ?? EXAMPLE_RULES, null, 2) },
+      { key: "rules", label: t("admin.rules"), type: "custom", element: builder.element, read: builder.read },
     ],
     submit: (v) => {
       if (!role && roles.some((r) => r.key === v.key.trim())) throw new FormError(t("admin.keyTaken"));
-      let rules;
-      try {
-        rules = JSON.parse(v.rules);
-      } catch {
-        throw new FormError(t("admin.rulesNotJson"));
-      }
-      if (!Array.isArray(rules)) throw new FormError(t("admin.rulesNotJson"));
-      return api("PUT", `/admin/roles/${role?.key ?? v.key.trim()}`, { name: v.name, rules });
+      return api("PUT", `/admin/roles/${role?.key ?? v.key.trim()}`, { name: v.name, rules: v.rules });
     },
   });
+}
+
+/**
+ * The text for a problem found in the rules: which rule and what is wrong.
+ * @param {unknown} e
+ */
+function ruleProblemText(e) {
+  if (e instanceof RuleError && e.code !== "notList") return t(`admin.ruleProblem.${e.code}`, { n: e.index + 1 });
+  return t("admin.rulesNotJson");
+}
+
+/**
+ * The permission matrix editor (ADR-0009): a list of rule cards, each with an entity type, the operations, a row
+ * condition from the filter builder, and field lists; plus the same rules as JSON, kept in sync both ways.
+ * @param {Schema} schema
+ * @param {import("../lib/rules.js").Rule[]} initial
+ * @returns {{ element: HTMLElement, read: () => import("../lib/rules.js").Rule[] }}
+ */
+function ruleBuilder(schema, initial) {
+  const relative = new Set(RELATIVE_DATE_OPS);
+  /** The type's own fields: system fields are always visible and never editable. */
+  const ownFields = (/** @type {string} */ key) => entityType(schema, key)?.fields.filter((f) => !f.builtin) ?? [];
+  const keysOf = (/** @type {string} */ key) => ownFields(key).map((f) => f.key);
+  /** @type {RuleModel[]} */
+  let models = initial.map(toModel);
+  const typeOptions = [{ value: ALL_TYPES, label: t("admin.allTypes") }, ...schema.entityTypes.map((x) => ({ value: x.key, label: x.labelPlural }))];
+
+  const list = h("div", { class: "ct-rules" });
+  const json = h("textarea", { class: "ct-input ct-form__textarea ct-form__textarea--code", spellcheck: "false", "aria-label": t("admin.rulesJson") });
+  const jsonError = h("p", { class: "ct-form__error", role: "alert" });
+  let jsonBad = false;
+  json.addEventListener("input", () => {
+    try {
+      models = parseRules(json.value).map(toModel);
+      jsonBad = false;
+      jsonError.textContent = "";
+      drawList();
+    } catch (e) {
+      jsonBad = true;
+      jsonError.textContent = ruleProblemText(e);
+    }
+  });
+  const syncJson = () => {
+    json.value = JSON.stringify(models.map(fromModel), null, 2);
+    jsonError.textContent = "";
+    jsonBad = false;
+  };
+  /** After a change made in the cards. */
+  const changed = () => {
+    drawList();
+    syncJson();
+  };
+
+  /**
+   * @param {RuleModel} m
+   * @param {number} i
+   */
+  const drawRule = (m, i) => {
+    const any = m.entityType === ALL_TYPES;
+    const fields = ownFields(m.entityType);
+    const canPick = !any && fields.length > 0;
+    const mayEdit = m.ops.includes("edit") || m.ops.includes("create");
+    const move = (/** @type {number} */ to) => {
+      models.splice(to, 0, ...models.splice(i, 1));
+      changed();
+    };
+    const iconButton = (/** @type {string} */ text, /** @type {string} */ label, /** @type {boolean} */ disabled, /** @type {() => void} */ onclick) =>
+      h("button", { type: "button", class: "ct-button ct-button--quiet ct-rules__icon", "aria-label": label, disabled, onclick }, text);
+    const condition = async () => {
+      const type = entityType(schema, m.entityType);
+      if (!type) return;
+      const where = await editFilter({ schema, type, filter: m.where ?? null });
+      if (where === undefined) return;
+      m.where = where ?? undefined;
+      changed();
+    };
+    return h(
+      "section",
+      { class: "ct-rules__rule", "aria-label": t("admin.rule", { n: i + 1 }) },
+      h(
+        "div",
+        { class: "ct-rules__head" },
+        h("span", { class: "ct-rules__title" }, t("admin.rule", { n: i + 1 })),
+        h("span", { class: "ct-dialog__spacer" }),
+        iconButton("↑", t("form.moveUp"), i === 0, () => move(i - 1)),
+        iconButton("↓", t("form.moveDown"), i === models.length - 1, () => move(i + 1)),
+        iconButton("✕", t("admin.removeRule"), false, () => {
+          models.splice(i, 1);
+          changed();
+        }),
+      ),
+      h(
+        "div",
+        { class: "ct-form__field" },
+        h("label", { class: "ct-label", for: `ct-rule-type-${i}` }, t("admin.entityType")),
+        h(
+          "select",
+          {
+            class: "ct-input",
+            id: `ct-rule-type-${i}`,
+            onchange: (e) => {
+              m.entityType = /** @type {HTMLSelectElement} */ (e.target).value;
+              // The condition and the field lists named the old type's fields.
+              m.where = undefined;
+              m.fields = null;
+              changed();
+            },
+          },
+          typeOptions.some((o) => o.value === m.entityType) ? null : h("option", { value: m.entityType, selected: true }, m.entityType),
+          typeOptions.map((o) => h("option", { value: o.value, selected: o.value === m.entityType }, o.label)),
+        ),
+      ),
+      h(
+        "fieldset",
+        { class: "ct-form__checks" },
+        h("legend", { class: "ct-label" }, t("admin.operations")),
+        OPS.map((op) =>
+          h(
+            "label",
+            { class: "ct-check" },
+            h("input", {
+              type: "checkbox",
+              checked: m.ops.includes(op),
+              onchange: (e) => {
+                const on = /** @type {HTMLInputElement} */ (e.target).checked;
+                m.ops = OPS.filter((x) => (x === op ? on : m.ops.includes(x)));
+                changed();
+              },
+            }),
+            t(OP_LABELS[op] ?? op),
+          ),
+        ),
+      ),
+      h(
+        "div",
+        { class: "ct-form__field" },
+        h("span", { class: "ct-label" }, t("admin.rows")),
+        h(
+          "div",
+          { class: "ct-rules__rows" },
+          h("span", {}, t(m.where === undefined ? "admin.rowsAny" : "admin.rowsFiltered")),
+          h("button", { type: "button", class: "ct-button", disabled: any || !entityType(schema, m.entityType), onclick: () => void condition() }, t(m.where === undefined ? "admin.setCondition" : "admin.editCondition")),
+          m.where === undefined
+            ? null
+            : button(
+                t("admin.clearCondition"),
+                () => {
+                  m.where = undefined;
+                  changed();
+                },
+                "ct-button--quiet",
+              ),
+        ),
+        m.where === undefined ? null : h("code", { class: "ct-rules__where" }, JSON.stringify(m.where)),
+        any ? h("p", { class: "ct-form__hint ct-muted" }, t("admin.conditionNeedsType")) : null,
+      ),
+      h(
+        "fieldset",
+        { class: "ct-form__checks" },
+        h("legend", { class: "ct-label" }, t("admin.fields")),
+        everyToggle(m, "view", canPick),
+        everyToggle(m, "edit", canPick),
+        any ? h("p", { class: "ct-form__hint ct-muted ct-rules__line" }, t("admin.fieldsNeedType")) : null,
+        !any && fields.length === 0 ? h("p", { class: "ct-form__hint ct-muted ct-rules__line" }, t("admin.noOwnFields")) : null,
+        m.fields === null || !canPick ? null : drawFields(m, fields, mayEdit),
+        // Lists pasted for every type, or for a type without known fields, are shown rather than hidden.
+        m.fields !== null && !canPick ? h("code", { class: "ct-rules__where ct-rules__line" }, JSON.stringify(fromModel(m).fields)) : null,
+      ),
+    );
+  };
+
+  /**
+   * "Every field visible" / "Every field editable": on means the list is left out of the rule, so fields added
+   * to the type later are included too. Narrowing needs a type with fields to pick from.
+   * @param {RuleModel} m
+   * @param {"view" | "edit"} which
+   * @param {boolean} canPick
+   */
+  const everyToggle = (m, which, canPick) => {
+    const every = m.fields === null || m.fields[which] === "all";
+    return h(
+      "label",
+      { class: "ct-check" },
+      h("input", {
+        type: "checkbox",
+        checked: every,
+        disabled: every && !canPick,
+        onchange: (e) => {
+          m.fields = setEvery(m.fields, which, /** @type {HTMLInputElement} */ (e.target).checked, keysOf(m.entityType));
+          changed();
+        },
+      }),
+      t(which === "view" ? "admin.everyFieldVisible" : "admin.everyFieldEditable"),
+    );
+  };
+
+  /**
+   * Per field: see and edit. Checking edit checks see; unchecking see unchecks edit (rules.js keeps that).
+   * @param {RuleModel} m
+   * @param {import("../lib/schema.js").Field[]} fields
+   * @param {boolean} mayEdit whether the rule grants edit or create at all
+   */
+  const drawFields = (m, fields, mayEdit) => {
+    const lists = /** @type {import("../lib/rules.js").FieldLists} */ (m.fields);
+    // An "all" column shows every box checked and fixed; edit under "all" counts only visible fields.
+    const visible = (/** @type {string} */ key) => lists.view === "all" || lists.view.includes(key);
+    const checked = (/** @type {string} */ key, /** @type {"view" | "edit"} */ which) =>
+      which === "view" ? visible(key) : (lists.edit === "all" || lists.edit.includes(key)) && visible(key);
+    const box = (/** @type {string} */ key, /** @type {"view" | "edit"} */ which) =>
+      h("input", {
+        type: "checkbox",
+        "aria-label": t(which === "view" ? "admin.fieldSee" : "admin.fieldEdit"),
+        checked: checked(key, which),
+        disabled: lists[which] === "all" || (which === "edit" && !mayEdit),
+        onchange: (e) => {
+          m.fields = setFieldFlag(lists, key, which, /** @type {HTMLInputElement} */ (e.target).checked);
+          changed();
+        },
+      });
+    return h(
+      "div",
+      { class: "ct-rules__fields ct-rules__line", role: "group", "aria-label": t("admin.fields") },
+      h("span", { class: "ct-label" }, t("admin.field")),
+      h("span", { class: "ct-label" }, t("admin.fieldSee")),
+      h("span", { class: "ct-label" }, t("admin.fieldEdit")),
+      fields.flatMap((f) => [h("span", { class: "ct-rules__field" }, f.label), box(f.key, "view"), box(f.key, "edit")]),
+      mayEdit ? null : h("p", { class: "ct-form__hint ct-muted ct-rules__fields-hint" }, t("admin.fieldEditNeedsOp")),
+    );
+  };
+
+  const drawList = () =>
+    render(
+      list,
+      models.length === 0 ? h("p", { class: "ct-muted" }, t("admin.noRulesYet")) : null,
+      models.map(drawRule),
+      button(t("admin.addRule"), () => {
+        models.push(newModel());
+        changed();
+      }),
+    );
+
+  changed();
+  return {
+    element: h(
+      "div",
+      { class: "ct-rules__editor" },
+      list,
+      h("details", { class: "ct-rules__advanced" }, h("summary", {}, t("admin.advancedJson")), h("p", { class: "ct-form__hint ct-muted" }, t("admin.rulesHint")), json, jsonError),
+    ),
+    read: () => {
+      if (jsonBad) throw new FormError(jsonError.textContent || t("admin.rulesNotJson"));
+      const problem = validateModels(models)[0];
+      if (problem) throw new FormError(t(`admin.ruleProblem.${problem.code}`, { n: problem.index + 1 }));
+      const dated = models.findIndex((m) => usesOps(m.where, relative));
+      if (dated >= 0) throw new FormError(t("admin.ruleProblem.relativeDates", { n: dated + 1 }));
+      return models.map(fromModel);
+    },
+  };
 }
 
 /**

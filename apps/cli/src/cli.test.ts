@@ -125,6 +125,13 @@ describe("cuetrack CLI end to end", { skip: skipWithoutDb }, () => {
     assert.deepEqual((await ok("admin", ["groups", "list"])).groups, [{ key: "artists", name: "Artists", members: [user.user.id] }]);
     await ok("admin", ["roles", "assign", "artist", "--group", "artists"]);
     assert.equal((await ok("admin", ["roles", "list"])).assignments[0].group, "artists");
+    const access = await ok("admin", ["users", "access", "Ann"]);
+    assert.equal(access.user.login, "ann");
+    assert.deepEqual(access.types.map((t: { key: string }) => t.key), ["task"]);
+    assert.deepEqual(access.types[0].ops, { view: "filtered", create: "none", edit: "filtered", delete: "none" });
+    assert.deepEqual(access.types[0].fields.edit, ["status"]);
+    assert.equal((await ok("admin", ["users", "access", String(user.user.id), "--project", "1"])).project, 1);
+    assert.equal((await cli("admin", ["users", "access", "nobody"])).code, EXIT.notFound);
 
     // Ann works from her own terminal.
     await ok("ann", ["login", "--server", server, "--login", "ann", "--password-stdin"], { stdin: "ann-password-1" });
@@ -295,6 +302,15 @@ describe("cuetrack CLI end to end", { skip: skipWithoutDb }, () => {
     await ok("admin", ["schema", "restore-field", "episode", "code"]);
     await ok("admin", ["schema", "update-status-list", "task_status", "--statuses", '[{"key":"wtg","label":"Waiting"},{"key":"ip","label":"In progress"},{"key":"fin","label":"Final"},{"key":"omt","label":"Omitted","hidden":true}]']);
     await ok("admin", ["schema", "order-fields", "task", "status,name"]);
+    // Default values (ADR-0030): plain text or JSON; null removes; invalid ones are refused.
+    await ok("admin", ["schema", "update-field", "task", "status", "--default", "wtg"]);
+    await ok("admin", ["schema", "add-field", "task", "due", "--label", "Due", "--type", "date", "--default", '{"today":true}']);
+    assert.equal((await cli("admin", ["schema", "update-field", "task", "status", "--default", "omt"])).code, EXIT.invalid, "hidden status");
+    const created = (await ok("admin", ["create", "task", "--set", 'project={"type":"project","id":1}', "--set", "name=layout", "--tz", "UTC"])).records[0];
+    assert.deepEqual([created.fields.status, created.fields.due], ["wtg", new Date().toISOString().slice(0, 10)]);
+    await ok("admin", ["schema", "update-field", "task", "status", "--default", "null"]);
+    const status = (await ok("admin", ["schema", "show"])).entityTypes.find((t: { key: string }) => t.key === "task").fields.find((f: { key: string }) => f.key === "status");
+    assert.equal(status.settings.default, undefined);
     await ok("admin", ["schema", "retire-type", "episode"]);
     await ok("admin", ["schema", "restore-type", "episode"]);
     assert.equal((await cli("admin", ["schema", "retire-type", "project"])).code, EXIT.invalid);
