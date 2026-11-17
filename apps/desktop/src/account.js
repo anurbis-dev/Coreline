@@ -1,10 +1,10 @@
 // Sign-in for the desktop launcher (ADR-0033). The password is sent once and never written.
 // The stored credential is an API key in the agent config, the same file the agent and the plugins already use.
 
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 /** Name of the API key the window creates. Reused for the same user so sign-in does not pile up keys. */
 export const DESKTOP_KEY_NAME = "desktop";
@@ -181,16 +181,32 @@ export async function writeConfig(path, config) {
 }
 
 /**
- * The folder where the agent keeps one user's cache and active task (ADR-0033). Same rule as
- * apps/agent/src/data-dir.ts (a test checks both): `<config folder>/users/<hash of server origin and user id>`.
+ * Who an agent's data belongs to, as GET /status reports it (ADR-0033). Same rule as apps/agent/src/data-dir.ts
+ * (a test checks both): a hash of the server origin and the user id.
+ * @param {string} server
+ * @param {number} userId
+ */
+export function ownerHash(server, userId) {
+  const origin = new URL(server).origin;
+  return createHash("sha256").update(`${origin}\nuser:${userId}`).digest("hex").slice(0, 24);
+}
+
+/**
+ * SHA-256 of an API key, stored next to `user` so the agent trusts `user` only for this key.
+ * @param {string} apiKey
+ */
+export function keyHash(apiKey) {
+  return createHash("sha256").update(apiKey).digest("hex");
+}
+
+/**
+ * The folder where the agent keeps one user's cache and active task: `<config folder>/users/<owner hash>`.
  * @param {string} configPath
  * @param {string} server
  * @param {number} userId
  */
 export function userDataDir(configPath, server, userId) {
-  const origin = new URL(server).origin;
-  const name = createHash("sha256").update(`${origin}\nuser:${userId}`).digest("hex").slice(0, 24);
-  return join(dirname(configPath), "users", name);
+  return join(dirname(configPath), "users", ownerHash(server, userId));
 }
 
 /**
@@ -214,7 +230,20 @@ export async function removeSharedData(configPath) {
 }
 
 /**
- * Merges a signed-in session into the agent config without dropping views, apps, or the local token.
+ * Removes the cache named by `cachePath` in the config, and the active task next to it. Every user of the config
+ * shares that file, so it goes on sign-out and when another user signs in. The agent must be stopped first.
+ * @param {string} configPath
+ * @param {unknown} cachePath
+ */
+export async function removeExplicitCache(configPath, cachePath) {
+  if (typeof cachePath !== "string" || !cachePath) return;
+  const file = resolve(dirname(configPath), cachePath);
+  for (const path of [file, `${file}-wal`, `${file}-shm`, join(dirname(file), "context.json")]) await rm(path, { force: true });
+}
+
+/**
+ * Merges a signed-in session into the agent config without dropping views or apps. Every session gets a new local
+ * token (ADR-0033): an agent left over from an earlier session can then neither be reused nor reached with it.
  * @param {string} path
  * @param {{ server: string, apiKey: string, apiKeyId: number, user: { id: number, login: string, name: string } }} session
  */
@@ -226,6 +255,8 @@ export async function writeSession(path, session) {
     apiKey: session.apiKey,
     apiKeyId: session.apiKeyId,
     user: session.user,
+    keyHash: keyHash(session.apiKey),
+    localToken: randomBytes(24).toString("base64url"),
     views: Array.isArray(existing.views) ? existing.views : [],
   };
   await writeConfig(path, next);
@@ -251,6 +282,8 @@ export async function forgetSession(path) {
   delete cfg.apiKey;
   delete cfg.apiKeyId;
   delete cfg.user;
+  delete cfg.keyHash;
+  delete cfg.localToken;
   await writeConfig(path, cfg);
   return { revoked };
 }

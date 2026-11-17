@@ -77,6 +77,26 @@ export class AgentCache {
     this.db.prepare("DELETE FROM views WHERE name = ?").run(name);
   }
 
+  /**
+   * Makes the cache belong to `owner` (ADR-0033). A cache of another owner, or one with data and no owner, is emptied,
+   * whatever path it has: an explicit `cachePath` is shared by every user of the config. True when the owner
+   * changed, so the caller also drops the active task.
+   */
+  claim(owner: string): boolean {
+    const row = this.db.prepare("SELECT value FROM meta WHERE key = 'owner'").get() as { value: string } | undefined;
+    if (row?.value === owner) return false;
+    this.db.exec("BEGIN");
+    try {
+      this.db.exec("DELETE FROM records; DELETE FROM views; DELETE FROM meta;");
+      this.db.prepare("INSERT INTO meta (key, value) VALUES ('owner', ?)").run(owner);
+      this.db.exec("COMMIT");
+    } catch (e) {
+      this.db.exec("ROLLBACK");
+      throw e;
+    }
+    return true;
+  }
+
   /** A saved JSON value, such as the last software configuration of a project (ADR-0033). */
   getSaved<T>(key: string): T | null {
     const row = this.db.prepare("SELECT value FROM meta WHERE key = ?").get(`saved:${key}`) as { value: string } | undefined;

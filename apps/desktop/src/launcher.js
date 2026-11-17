@@ -1,8 +1,21 @@
 // What the window does, without Electron (ADR-0033): sign-in and sign-out, the agent's lifetime, projects, software,
 // and launch. main.js only connects these to the window, so the tests drive the same code.
 
-import { ApiError, forgetLocalData, forgetSession, myProjects, openSession, readConfig, removeSharedData, whoami, writeConfig, writeSession } from "./account.js";
-import { agentCall, agentEntry, probeAgent, startAgent, stopAgent } from "./agent-process.js";
+import {
+  ApiError,
+  forgetLocalData,
+  forgetSession,
+  myProjects,
+  openSession,
+  ownerHash,
+  readConfig,
+  removeExplicitCache,
+  removeSharedData,
+  whoami,
+  writeConfig,
+  writeSession,
+} from "./account.js";
+import { agentCall, agentEntry, agentState, agentVersion, startAgent, stopAgent } from "./agent-process.js";
 
 /** Port the agent listens on when the config names none. */
 export const DEFAULT_PORT = 7801;
@@ -96,12 +109,14 @@ export class Launcher {
   }
 
   /**
-   * Starts the agent, or uses the one answering with this config's token. Every use checks that it still answers,
-   * so an agent that stopped is started again. Call inside `serial`.
+   * Starts the agent, or uses the one answering with this config's token, but only when it reports this window's
+   * agent version and serves this session's server and user (ADR-0033); any other is stopped and replaced. Every
+   * use checks that it still answers, so an agent that stopped is started again. Call inside `serial`.
    * @returns {Promise<Running>}
    */
   async ensureAgent() {
-    if (!this.session) throw notSignedIn();
+    const session = this.session;
+    if (!session) throw notSignedIn();
     const path = this.opts.configPath;
     let cfg = await readConfig(path);
     if (!cfg?.server || !cfg.apiKey) throw notSignedIn();
@@ -111,11 +126,19 @@ export class Launcher {
     }
     const port = /** @type {number} */ (cfg.port);
     const token = typeof cfg.localToken === "string" ? cfg.localToken : "";
-    if (token && (await probeAgent(port, token))) {
-      if (!this.running || this.running.port !== port || this.running.token !== token) {
-        this.running = { child: null, port, token, base: `http://127.0.0.1:${port}` };
+    const found = token ? await agentState(port, token) : { state: /** @type {const} */ ("other") };
+    if (found.state === "answering") {
+      const owner = ownerHash(session.server, session.user.id);
+      if (found.status?.version === agentVersion && found.status?.owner === owner) {
+        if (!this.running || this.running.port !== port || this.running.token !== token) {
+          this.running = { child: null, port, token, base: `http://127.0.0.1:${port}` };
+        }
+        return this.running;
       }
-      return this.running;
+      // Another version, or data of another server or user: never reused.
+      if (!(await stopAgent({ port, token, child: this.running?.child ?? null }))) {
+        throw new ApiError(0, "agent_stop", "the local agent did not stop");
+      }
     }
     // A child of this window that no longer answers is ended before a new one takes the port.
     if (this.running?.child) await stopAgent(this.running, 2000);
@@ -158,8 +181,10 @@ export class Launcher {
         this.session = null;
         const opened = await openSession(server, login, password, previous);
         const before = storedUser(previous?.user);
-        if (before && typeof previous?.server === "string" && (previous.server !== opened.server || before.id !== opened.user.id)) {
-          await forgetLocalData(path, previous.server, before.id);
+        if (!before || typeof previous?.server !== "string" || previous.server !== opened.server || before.id !== opened.user.id) {
+          // Another user (or an unknown one) used this config: an explicit cache file is theirs.
+          await removeExplicitCache(path, previous?.cachePath);
+          if (before && typeof previous?.server === "string") await forgetLocalData(path, previous.server, before.id);
         }
         await removeSharedData(path);
         await writeSession(path, opened);
@@ -190,6 +215,7 @@ export class Launcher {
         const server = this.session?.server ?? cfg?.server;
         await forgetSession(path);
         if (user && typeof server === "string") await forgetLocalData(path, server, user.id);
+        await removeExplicitCache(path, cfg?.cachePath);
         await removeSharedData(path);
         this.session = null;
         this.offline = false;

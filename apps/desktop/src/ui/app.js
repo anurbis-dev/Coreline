@@ -42,6 +42,9 @@ function errorText(code, detail) {
   if (code === "agent_busy") return t("error.agentBusy");
   if (code === "agent_down") return t("error.agentDown");
   if (code === "agent_stop") return t("error.agentStop");
+  if (code === "agent_offline") return t("error.agentOffline");
+  if (code === "server") return detail ? `${t("error.server")} ${detail}` : t("error.server");
+  if (code === "agent_refused") return detail ? `${t("error.agentRefused")} ${detail}` : t("error.agentRefused");
   if (code === "agent") return detail ? `${t("error.agent")} ${detail}` : t("error.agent");
   return detail ? `${t("error.generic")} ${detail}` : t("error.generic");
 }
@@ -221,7 +224,7 @@ function softwareCard(projectId, program, note) {
       launch.textContent = t("home.launch");
       note.hidden = false;
       note.className = result.ok ? "ok" : "alert";
-      note.textContent = result.ok ? t("home.started", { label: program.label }) : `${t("home.failed", { label: program.label })} ${result.message}`;
+      note.textContent = result.ok ? t("home.started", { label: program.label }) : `${t("home.failed", { label: program.label })} ${errorText(result.code, result.message)}`;
     });
   });
   /** @type {Array<Node | string>} */

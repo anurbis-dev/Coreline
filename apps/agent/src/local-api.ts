@@ -3,6 +3,7 @@
 import { spawn } from "node:child_process";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { timingSafeEqual } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { chmod, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -53,6 +54,9 @@ function panelMeta(doc: SchemaDocument, type: string): { key: string; fields: Pa
 
 export const TOKEN_HEADER = "x-cuetrack-agent-token";
 
+/** Version of this agent, from its package.json. The window reuses a running agent only of its own version. */
+export const AGENT_VERSION = (JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string }).version;
+
 export interface AppConfig {
   /** Executable to start, for example the path to blender. */
   path: string;
@@ -86,9 +90,17 @@ export function serverCaller(server: string, apiKey: string): ApiCall {
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
     const text = await res.text();
-    const data = text ? JSON.parse(text) : null;
-    if (!res.ok) throw new ServerError(res.status, data);
-    return data;
+    if (!res.ok) {
+      // A proxy may answer with HTML: the status still counts, the body only when it is JSON.
+      let body: unknown = null;
+      try {
+        body = text ? JSON.parse(text) : null;
+      } catch {
+        body = { error: { code: "http", message: `HTTP ${res.status}` } };
+      }
+      throw new ServerError(res.status, body);
+    }
+    return text ? JSON.parse(text) : null;
   };
 }
 
@@ -115,6 +127,8 @@ export function startLocalApi(opts: {
   contextPath?: string;
   /** Called after `POST /shutdown` has been answered. Without it the route does not exist. */
   onShutdown?: () => void;
+  /** Hash of the server and user whose data this agent serves (data-dir.ts), reported by GET /status. */
+  owner?: string;
 }): Promise<LocalApi> {
   const expected = Buffer.from(opts.token);
   const streams = new Set<ServerResponse>();
@@ -175,7 +189,14 @@ export function startLocalApi(opts: {
     if (req.method !== "GET") return reply(405, { error: "method not allowed" });
 
     if (path[0] === "status" && path.length === 1) {
-      return reply(200, { connected: opts.sync.connected, seq: opts.cache.seq, lastError: opts.sync.lastError, apps: Object.keys(opts.apps ?? {}) });
+      return reply(200, {
+        connected: opts.sync.connected,
+        seq: opts.cache.seq,
+        lastError: opts.sync.lastError,
+        apps: Object.keys(opts.apps ?? {}),
+        version: AGENT_VERSION,
+        owner: opts.owner ?? null,
+      });
     }
     if (path[0] === "records" && path.length === 3) {
       const record = opts.cache.getRecord(decodeURIComponent(path[1]!), Number(path[2]));
@@ -327,7 +348,8 @@ export function startLocalApi(opts: {
     try {
       e = (await opts.call("GET", `/api/pipeline/projects/${project}/effective`)) as { config: PipelineConfig };
     } catch (error) {
-      if (error instanceof ServerError) throw error;
+      // A gateway error from a proxy in front of the server means the server is down, like a failed connection.
+      if (error instanceof ServerError && ![502, 503, 504].includes(error.status)) throw error;
       const saved = opts.cache.getSaved<Record<string, SoftwareDef>>(`software:${project}`);
       if (saved) return saved;
       throw new Unreachable({ error: `cannot reach the server, and no software configuration of project ${project} is saved on this computer` });

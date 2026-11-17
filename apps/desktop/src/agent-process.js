@@ -2,7 +2,7 @@
 // The agent outlives the window: programs started from it keep their panels after the window closes.
 
 import { spawn } from "node:child_process";
-import { closeSync, openSync } from "node:fs";
+import { closeSync, openSync, readFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -12,8 +12,12 @@ import { ApiError } from "./account.js";
 /** Agent entry, run by Node (or by Electron with ELECTRON_RUN_AS_NODE). */
 export const agentEntry = fileURLToPath(new URL("../../agent/src/main.ts", import.meta.url));
 
+/** Version of the agent shipped with this window. A running agent of another version is restarted. */
+export const agentVersion = /** @type {string} */ (JSON.parse(readFileSync(new URL("../../agent/package.json", import.meta.url), "utf8")).version);
+
 /**
  * @typedef {{ child: import("node:child_process").ChildProcess | null, port: number, token: string, base: string }} Running
+ * @typedef {{ state: "answering", status: { version?: unknown, owner?: unknown } | null } | { state: "closed" | "other" | "unresponsive" }} AgentState
  */
 
 /**
@@ -32,17 +36,39 @@ export function freePort() {
 }
 
 /**
+ * What listens on the port: `answering` with this token (and its status), `closed` (connection refused, nothing
+ * listens), `other` (a listener that refuses this token), or `unresponsive` (no answer in time, such as a blocked
+ * agent). Only `closed` and `other` mean that no agent with this token runs there.
+ * @param {number} port
+ * @param {string} token
+ * @param {number} [timeoutMs]
+ * @returns {Promise<AgentState>}
+ */
+export async function agentState(port, token, timeoutMs = 2000) {
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/status`, { headers: { "x-cuetrack-agent-token": token }, signal: AbortSignal.timeout(timeoutMs) });
+    if (!res.ok) {
+      await res.body?.cancel();
+      return { state: "other" };
+    }
+    const status = await res.json().catch(() => null);
+    return { state: "answering", status };
+  } catch (e) {
+    const code = /** @type {{ cause?: { code?: string } }} */ (e)?.cause?.code;
+    return { state: code === "ECONNREFUSED" ? "closed" : "unresponsive" };
+  }
+}
+
+/**
  * @param {number} port
  * @param {string} token
  */
 export async function probeAgent(port, token) {
-  try {
-    const res = await fetch(`http://127.0.0.1:${port}/status`, { headers: { "x-cuetrack-agent-token": token }, signal: AbortSignal.timeout(2000) });
-    return res.ok;
-  } catch {
-    return false;
-  }
+  return (await agentState(port, token)).state === "answering";
 }
+
+/** @param {AgentState} state */
+const gone = (state) => state.state === "closed" || state.state === "other";
 
 /**
  * Localhost call with the agent token. Node's fetch sends no Origin header, which the agent requires.
@@ -79,8 +105,14 @@ export async function agentCall(base, token, method, path, body) {
     }
   }
   if (!res.ok) {
-    const message = typeof data?.error === "string" ? data.error : typeof data?.error?.message === "string" ? data.error.message : res.statusText;
-    throw new ApiError(res.status, "agent", message);
+    // The server's own refusal, passed on by the agent: { error: { code, message } }.
+    if (data?.error && typeof data.error === "object") {
+      throw new ApiError(res.status, "server", typeof data.error.message === "string" ? data.error.message : res.statusText);
+    }
+    const message = typeof data?.error === "string" ? data.error : res.statusText;
+    // The server cannot be reached and nothing usable is saved on this computer.
+    if (res.status === 503) throw new ApiError(503, "agent_offline", message);
+    throw new ApiError(res.status, "agent_refused", message);
   }
   return data;
 }
@@ -147,14 +179,15 @@ export async function startAgent(opts) {
 
 /**
  * Stops the agent that answers with this token, whether or not this window started it: `POST /shutdown`, then a
- * signal to a child of this window that does not exit. True once nothing answers with the token any more.
+ * signal to a child of this window that does not exit. True only once the port refuses connections or answers
+ * with another token: an agent that does not answer in time may be blocked, not stopped, so that is false.
  * @param {{ port: number, token: string, child?: import("node:child_process").ChildProcess | null }} agent
  * @param {number} [timeoutMs]
  */
 export async function stopAgent(agent, timeoutMs = 5000) {
   const child = agent.child ?? null;
   const exited = () => child !== null && (child.exitCode !== null || child.signalCode !== null);
-  if (agent.token && (await probeAgent(agent.port, agent.token))) {
+  if ((await agentState(agent.port, agent.token)).state === "answering") {
     try {
       await agentCall(`http://127.0.0.1:${agent.port}`, agent.token, "POST", "/shutdown");
     } catch {
@@ -162,12 +195,18 @@ export async function stopAgent(agent, timeoutMs = 5000) {
     }
   }
   const until = Date.now() + timeoutMs;
+  let signalled = false;
   while (Date.now() < until) {
-    const answering = Boolean(agent.token) && (await probeAgent(agent.port, agent.token));
-    if (!answering && (child === null || exited())) return true;
-    if (Date.now() > until - timeoutMs / 2 && child && !exited()) child.kill("SIGTERM");
+    if (gone(await agentState(agent.port, agent.token, 1000)) && (child === null || exited())) return true;
+    if (!signalled && Date.now() > until - timeoutMs / 2 && child && !exited()) {
+      child.kill("SIGTERM");
+      signalled = true;
+    }
     await new Promise((r) => setTimeout(r, 100));
   }
-  if (child && !exited()) child.kill("SIGKILL");
-  return !(agent.token && (await probeAgent(agent.port, agent.token)));
+  if (child && !exited()) {
+    child.kill("SIGKILL");
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  return gone(await agentState(agent.port, agent.token, 1000));
 }

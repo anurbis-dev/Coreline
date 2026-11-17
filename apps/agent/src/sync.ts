@@ -22,6 +22,8 @@ export interface SyncOptions {
   onUpdate?: (seq: number) => void;
   /** Called after records changed in the cache, for the localhost event stream (ADR-0014). */
   onChange?: (change: { records: CachedRecord[]; removed: Array<{ view: string; id: number }> }) => void;
+  /** Called once when the server answers 401 to the connection; sync then stops instead of retrying. */
+  onUnauthorized?: () => void;
 }
 
 type ServerRecord = { type: string; id: number; version: number; fields: Record<string, unknown> };
@@ -77,6 +79,7 @@ export class Sync {
   private connect(): void {
     const url = this.opts.server.replace(/^http/, "ws") + "/api/ws";
     const ws = new WebSocket(url, { headers: { authorization: `Bearer ${this.opts.token}` } });
+    let refused = false;
     this.ws = ws;
     ws.on("open", () => {
       this.connected = true;
@@ -89,10 +92,22 @@ export class Sync {
       });
     });
     ws.on("unexpected-response", (_req, res) => {
+      refused = true;
       this.lastError = `server refused the connection: HTTP ${res.statusCode}`;
+      res.resume();
+      if (res.statusCode === 401) {
+        // The key was revoked or replaced: retrying cannot help, and a detached agent would wait forever (ADR-0033).
+        this.stopped = true;
+        ws.terminate();
+        this.opts.onUnauthorized?.();
+        return;
+      }
+      // With this listener ws leaves the handshake open; ending it emits "close", which reconnects.
+      ws.terminate();
     });
     ws.on("error", (e) => {
-      this.lastError = e.message;
+      // Ending a refused handshake emits an error of its own; the refusal is the message worth keeping.
+      if (!refused) this.lastError = e.message;
     });
     ws.on("close", () => {
       this.connected = false;

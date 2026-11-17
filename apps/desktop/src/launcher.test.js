@@ -4,6 +4,8 @@
 import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { createServer as createHttpServer } from "node:http";
+import { createServer as createNetServer } from "node:net";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -16,14 +18,15 @@ import { createTestDb, skipWithoutDb } from "../../server/src/db/testing.ts";
 import { MetaService } from "../../server/src/meta/meta.ts";
 import { importSchema } from "../../server/src/meta/transfer.ts";
 import { RealtimeHub } from "../../server/src/realtime/hub.ts";
-import { userDataDir as agentDataDir, userIdentity } from "../../agent/src/data-dir.ts";
-import { api, ApiError, openSession, readConfig, userDataDir, whoami, writeConfig, writeSession } from "./account.js";
-import { agentCall, freePort, probeAgent, stopAgent } from "./agent-process.js";
+import { keyIdentity, ownerHash as agentOwnerHash, userDataDir as agentDataDir, userIdentity } from "../../agent/src/data-dir.ts";
+import { api, ApiError, openSession, ownerHash, readConfig, userDataDir, whoami, writeConfig, writeSession } from "./account.js";
+import { agentCall, agentState, agentVersion, freePort, probeAgent, startAgent, stopAgent } from "./agent-process.js";
 import { Launcher } from "./launcher.js";
 
-test("the window and the agent agree on the data folder of a user", () => {
+test("the window and the agent agree on the data folder and the owner of a user", () => {
   const configPath = join(tmpdir(), "x", "agent.json");
   assert.equal(userDataDir(configPath, "http://127.0.0.1:3000/", 7), agentDataDir(dirname(configPath), "http://127.0.0.1:3000", userIdentity(7)));
+  assert.equal(ownerHash("http://127.0.0.1:3000/", 7), agentOwnerHash("http://127.0.0.1:3000", userIdentity(7)));
 });
 
 /** @param {string} path */
@@ -161,6 +164,7 @@ describe("desktop launcher lifecycle", { skip: skipWithoutDb, concurrency: 1 }, 
     assert.equal(await probeAgent(ann.port, ann.token), false, "sign-out stops the agent");
     assert.equal(await exists(annData), false, "sign-out removes Ann's local copy");
     assert.equal(await exists(join(dirname(configPath), "cache.sqlite")), false);
+    assert.equal((await readConfig(configPath))?.localToken, undefined, "sign-out drops the local token");
 
     const bobIn = await launcher.signIn({ server, login: "bob", password: "bob-password-1" });
     assert.equal(bobIn.ok && bobIn.signedIn, true, JSON.stringify(bobIn));
@@ -177,7 +181,10 @@ describe("desktop launcher lifecycle", { skip: skipWithoutDb, concurrency: 1 }, 
     const again = await launcher.signIn({ server, login: "ann", password: "ann-password-1" });
     assert.equal(again.ok && again.signedIn, true, JSON.stringify(again));
     track(launcher);
-    assert.equal(await probeAgent(bob.port, bob.token), true, "the same port and token, now Ann's agent");
+    // Every session has its own local token: Bob's no longer reaches anything.
+    assert.notEqual(launcher.running?.token, bob.token);
+    assert.notEqual(ann.token, bob.token);
+    assert.equal(await probeAgent(bob.port, bob.token), false);
     await assert.rejects(() => whoami(server, bobKey), (error) => error instanceof ApiError && error.status === 401);
     assert.equal(await exists(userDataDir(configPath, server, ids.bob)), false);
     const annAgain = /** @type {import("./agent-process.js").Running} */ (launcher.running);
@@ -255,5 +262,148 @@ describe("desktop launcher lifecycle", { skip: skipWithoutDb, concurrency: 1 }, 
     assert.equal(await probeAgent(started.port, started.token), true, "the agent outlived its parent");
     assert.equal(await stopAgent(started), true, "stopped by its token, without being its parent");
     assert.equal(await probeAgent(started.port, started.token), false);
+  });
+
+  test("a blocked agent is not taken for stopped: the sign-in is refused instead of reusing it", async () => {
+    const configPath = await computer();
+    const cfg = await readConfig(configPath);
+    // Accepts connections and never answers, like an agent stopped with SIGSTOP or busy for minutes.
+    /** @type {Set<import("node:net").Socket>} */
+    const sockets = new Set();
+    const blocked = createNetServer((socket) => sockets.add(socket));
+    await new Promise((resolve) => blocked.listen(cfg?.port, "127.0.0.1", () => resolve(undefined)));
+    try {
+      await writeConfig(configPath, { ...cfg, localToken: "token-of-the-previous-session" });
+      assert.equal((await agentState(cfg?.port, "token-of-the-previous-session", 300)).state, "unresponsive");
+      assert.equal(await stopAgent({ port: cfg?.port, token: "token-of-the-previous-session" }, 1500), false);
+      const launcher = new Launcher({ configPath });
+      const result = await launcher.signIn({ server, login: "bob", password: "bob-password-1" });
+      assert.equal(result.ok, false);
+      assert.equal(!result.ok && result.code, "agent_stop");
+      assert.equal(launcher.running, null);
+      assert.equal((await readConfig(configPath))?.apiKey, undefined, "nothing was signed in");
+    } finally {
+      for (const socket of sockets) socket.destroy();
+      await new Promise((resolve) => blocked.close(() => resolve(undefined)));
+    }
+  });
+
+  test("a running agent is reused only when it reports this version and serves this server and user", async () => {
+    const configPath = await computer();
+    const launcher = new Launcher({ configPath });
+    assert.equal((await launcher.signIn({ server, login: "ann", password: "ann-password-1" })).ok, true);
+    const ann = /** @type {import("./agent-process.js").Running} */ (track(launcher));
+    const status = await agentCall(ann.base, ann.token, "GET", "/status");
+    assert.equal(status.version, agentVersion);
+    assert.equal(status.owner, ownerHash(server, ids.ann));
+    assert.equal((await launcher.serial(() => launcher.ensureAgent())).base, ann.base, "the same agent is reused");
+
+    // Bob's session in a config that still carries the token of Ann's running agent: that agent must not serve Bob.
+    const bob = await openSession(server, "bob", "bob-password-1");
+    await writeSession(configPath, bob);
+    await writeConfig(configPath, { ...(await readConfig(configPath)), localToken: ann.token });
+    launcher.session = bob;
+    const replaced = await launcher.serial(() => launcher.ensureAgent());
+    track(launcher);
+    assert.notEqual(replaced.child, ann.child, "a new agent process");
+    assert.equal((await agentCall(replaced.base, replaced.token, "GET", "/status")).owner, ownerHash(server, ids.bob));
+    assert.equal((await launcher.signOut()).ok, true);
+
+    // An agent of another version answering with the right token and owner is replaced too.
+    const other = await computer();
+    const otherLauncher = new Launcher({ configPath: other });
+    const session = await openSession(server, "ann", "ann-password-1");
+    await writeSession(other, session);
+    const cfg = await readConfig(other);
+    let stopped = false;
+    const old = createHttpServer((req, res) => {
+      if (req.url === "/shutdown") {
+        res.writeHead(202).end("{}");
+        stopped = true;
+        old.close();
+        old.closeAllConnections();
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ version: "0.0.0-older", owner: ownerHash(server, ids.ann) }));
+    });
+    await new Promise((resolve) => old.listen(cfg?.port, "127.0.0.1", () => resolve(undefined)));
+    otherLauncher.session = session;
+    const fresh = await otherLauncher.serial(() => otherLauncher.ensureAgent());
+    track(otherLauncher);
+    assert.equal(stopped, true, "the older agent was asked to stop");
+    assert.equal((await agentCall(fresh.base, fresh.token, "GET", "/status")).version, agentVersion);
+    assert.equal((await otherLauncher.signOut()).ok, true);
+  });
+
+  test("an explicit cachePath shared by two users is emptied by the agent for the second, and removed by the window", async () => {
+    const configPath = await computer();
+    const shared = join(dirname(configPath), "shared", "cache.sqlite");
+    /** @param {string} login @param {string} password */
+    const startAs = async (login, password) => {
+      await writeSession(configPath, await openSession(server, login, password));
+      await writeConfig(configPath, { ...(await readConfig(configPath)), cachePath: "shared/cache.sqlite" });
+      const started = await startAgent({ configPath });
+      agents.push(started);
+      return started;
+    };
+    // Without the window: the agent itself checks the owner recorded in the cache.
+    const ann = await startAs("ann", "ann-password-1");
+    await eventually(async () => (await agentCall(ann.base, ann.token, "GET", "/views/my_tasks").catch(() => null))?.records?.length === 1, "Ann's view");
+    await agentCall(ann.base, ann.token, "PUT", "/context", { type: "task", id: ids.annTask });
+    assert.equal(await stopAgent(ann), true);
+    const bob = await startAs("bob", "bob-password-1");
+    await assert.rejects(() => agentCall(bob.base, bob.token, "GET", `/records/task/${ids.annTask}`), (error) => error instanceof ApiError && error.status === 404);
+    assert.deepEqual(await agentCall(bob.base, bob.token, "GET", "/context"), { type: null, id: null });
+    await eventually(async () => (await agentCall(bob.base, bob.token, "GET", "/views/my_tasks").catch(() => null))?.records?.length === 1, "Bob's view");
+    assert.deepEqual((await agentCall(bob.base, bob.token, "GET", "/views/my_tasks")).records.map((/** @type {{ id: number }} */ r) => r.id), [ids.bobTask]);
+    assert.equal(await stopAgent(bob), true);
+
+    // With the window: sign-out removes the shared file.
+    const launcher = new Launcher({ configPath });
+    assert.equal((await launcher.signIn({ server, login: "bob", password: "bob-password-1" })).ok, true);
+    track(launcher);
+    assert.equal(await exists(shared), true);
+    assert.equal((await launcher.signOut()).ok, true);
+    assert.equal(await exists(shared), false);
+  });
+
+  test("offline, a stored user counts only for the key it was written with", async () => {
+    const closed = await freePort();
+    const offlineServer = `http://127.0.0.1:${closed}`;
+    const ann = await openSession(server, "ann", "ann-password-1");
+    const bob = await openSession(server, "bob", "bob-password-1");
+    /** @param {Record<string, unknown>} extra */
+    const ownerOf = async (extra) => {
+      const configPath = await computer();
+      await writeSession(configPath, ann);
+      await writeConfig(configPath, { ...(await readConfig(configPath)), server: offlineServer, ...extra });
+      const started = await startAgent({ configPath });
+      agents.push(started);
+      try {
+        return (await agentCall(started.base, started.token, "GET", "/status")).owner;
+      } finally {
+        await stopAgent(started);
+      }
+    };
+    assert.equal(await ownerOf({}), ownerHash(offlineServer, ids.ann), "the key the window stored with the user");
+    // The key was changed by hand to Bob's; user and keyHash still describe Ann's key.
+    assert.equal(await ownerOf({ apiKey: bob.apiKey }), agentOwnerHash(offlineServer, keyIdentity(bob.apiKey)));
+    assert.equal(await ownerOf({ keyHash: undefined }), agentOwnerHash(offlineServer, keyIdentity(ann.apiKey)), "no hash, no trust");
+  });
+
+  test("an agent whose key the server refuses stops instead of retrying", async () => {
+    const configPath = await computer();
+    const session = await openSession(server, "ann", "ann-password-1");
+    await writeSession(configPath, session);
+    await api(server, session.apiKey, "DELETE", `/api/auth/api-keys/${session.apiKeyId}`);
+    const cfg = await readConfig(configPath);
+    try {
+      const started = await startAgent({ configPath });
+      agents.push(started);
+    } catch (error) {
+      assert.ok(error instanceof ApiError, String(error));
+    }
+    await eventually(async () => (await agentState(cfg?.port, cfg?.localToken, 500)).state === "closed", "the agent to exit");
+    assert.match(await readFile(join(dirname(configPath), "agent.log"), "utf8"), /refused the API key \(401\)/);
   });
 });

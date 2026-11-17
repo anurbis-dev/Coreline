@@ -6,7 +6,8 @@ import { chmod, mkdir, mkdtemp, readFile, stat, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { AddressInfo } from "node:net";
-import { request } from "node:http";
+import { createServer as createHttpServer, request, type IncomingMessage, type ServerResponse } from "node:http";
+import type { Duplex } from "node:stream";
 import type { FastifyInstance } from "fastify";
 import { buildApp } from "../../server/src/app.ts";
 import { MetaService, type LoadedSchema } from "../../server/src/meta/meta.ts";
@@ -629,5 +630,121 @@ describe("agent robustness (ADR-0033)", () => {
     assert.notEqual(a, userDataDir("/home/x/.cuetrack", "http://studio.example", userIdentity(1)));
     assert.notEqual(a, userDataDir("/home/x/.cuetrack", "http://127.0.0.1:3000", keyIdentity("ctk_a")));
     assert.equal(dirname(dirname(a)), "/home/x/.cuetrack");
+  });
+});
+
+describe("agent ownership and server answers (ADR-0033)", () => {
+  /** An HTTP server answering every request with `answer`, and counting WebSocket upgrades. */
+  const fakeServer = async (answer: (req: IncomingMessage, res: ServerResponse) => void, upgrade?: (socket: Duplex) => void) => {
+    const srv = createHttpServer(answer);
+    let upgrades = 0;
+    srv.on("upgrade", (_req, socket) => {
+      upgrades++;
+      if (upgrade) upgrade(socket);
+      else socket.destroy();
+    });
+    await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", () => resolve()));
+    return { srv, base: `http://127.0.0.1:${(srv.address() as AddressInfo).port}`, upgrades: () => upgrades };
+  };
+
+  test("a cache of another owner, or with data and no owner, is emptied when claimed", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "agent-claim-"));
+    const cache = new AgentCache(join(dir, "cache.sqlite"));
+    try {
+      const fill = () => {
+        cache.putRecords([{ type: "task", id: 1, version: 1, fields: { name: "a" } }]);
+        cache.setView("my_tasks", "task", [1], 5);
+        cache.seq = 5;
+        cache.putSaved("software:1", { blender: {} });
+      };
+      fill();
+      assert.equal(cache.claim("ann"), true, "data of an unknown owner");
+      assert.equal(cache.getRecord("task", 1), null);
+      assert.equal(cache.getView("my_tasks"), null);
+      assert.equal(cache.seq, null);
+      assert.equal(cache.getSaved("software:1"), null);
+      fill();
+      assert.equal(cache.claim("ann"), false, "the same owner keeps the data");
+      assert.equal(cache.getRecord("task", 1)?.fields.name, "a");
+      assert.equal(cache.claim("bob"), true);
+      assert.equal(cache.getRecord("task", 1), null);
+      assert.equal(cache.claim("bob"), false);
+    } finally {
+      cache.close();
+    }
+  });
+
+  test("an HTML refusal from a proxy is a ServerError with its status, and only gateway errors use the saved copy", async () => {
+    let mode: "json" | "html403" | "html502" = "json";
+    const fake = await fakeServer((_req, res) => {
+      if (mode === "json") {
+        res.writeHead(200, { "content-type": "application/json" });
+        return res.end(JSON.stringify({ config: { roots: {}, keys: {}, templates: {}, software: { blender: { env: { OCIO: "/a.ocio" } } } } }));
+      }
+      res.writeHead(mode === "html403" ? 403 : 502, { "content-type": "text/html" });
+      res.end("<html><body>Forbidden by proxy</body></html>");
+    });
+    const dir = await mkdtemp(join(tmpdir(), "agent-proxy-"));
+    const cachePath = join(dir, "cache.sqlite");
+    const call = serverCaller(fake.base, "key");
+    const open = async () => {
+      const cache = new AgentCache(cachePath);
+      const sync = new Sync({ server: "http://127.0.0.1:9", token: "unused", views: [], cache });
+      const api = await startLocalApi({ cache, sync, port: 0, token: "local-test-token", call, contextPath: join(dir, "context.json"), scan: { os: "linux", fsRoot: dir, home: "/nobody" } });
+      const base = `http://127.0.0.1:${(api.server.address() as AddressInfo).port}`;
+      const get = () => fetch(`${base}/software?project=1`, { headers: { [TOKEN_HEADER]: "local-test-token" } });
+      return { cache, api, get };
+    };
+    try {
+      mode = "html403";
+      await assert.rejects(() => call("GET", "/api/anything"), (e: unknown) => e instanceof ServerError && e.status === 403);
+      mode = "json";
+      const first = await open();
+      assert.equal((await first.get()).status, 200);
+      await first.api.close();
+      first.cache.close();
+
+      mode = "html403";
+      const second = await open();
+      assert.equal((await second.get()).status, 403, "a refusal is not answered from the saved copy");
+      await second.api.close();
+      second.cache.close();
+
+      mode = "html502";
+      const third = await open();
+      const res = await third.get();
+      assert.equal(res.status, 200, "a gateway error counts as an unreachable server");
+      assert.deepEqual(((await res.json()) as any).software[0].env, { OCIO: "/a.ocio" });
+      await third.api.close();
+      third.cache.close();
+    } finally {
+      fake.srv.close();
+    }
+  });
+
+  test("sync stops on a 401 instead of retrying, and reconnects after other refusals", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "agent-401-"));
+    const refuse = (status: string) => (socket: Duplex) => socket.end(`HTTP/1.1 ${status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`);
+    const denied = await fakeServer((_req, res) => res.end(), refuse("401 Unauthorized"));
+    const busy = await fakeServer((_req, res) => res.end(), refuse("502 Bad Gateway"));
+    const cache = new AgentCache(join(dir, "cache.sqlite"));
+    let unauthorized = 0;
+    const stopsOn401 = new Sync({ server: denied.base, token: "revoked", views: [], cache, onUnauthorized: () => unauthorized++ });
+    const retries = new Sync({ server: busy.base, token: "key", views: [], cache, onUnauthorized: () => unauthorized++ });
+    try {
+      stopsOn401.start();
+      retries.start();
+      await new Promise((r) => setTimeout(r, 2000));
+      assert.equal(unauthorized, 1);
+      assert.equal(denied.upgrades(), 1, "no retry after a 401");
+      assert.match(stopsOn401.lastError ?? "", /401/);
+      assert.ok(busy.upgrades() >= 2, `reconnected after a 502 (${busy.upgrades()} attempts)`);
+    } finally {
+      await stopsOn401.stop();
+      await retries.stop();
+      cache.close();
+      denied.srv.close();
+      busy.srv.close();
+    }
   });
 });

@@ -6,11 +6,11 @@
 // config (ADR-0033), so another user's agent never serves them. Launch environment variables do not write context.json.
 
 import { randomBytes } from "node:crypto";
-import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { AgentCache } from "./cache.ts";
-import { keyIdentity, userDataDir, userIdentity } from "./data-dir.ts";
+import { keyHash, keyIdentity, ownerHash, userDataDir, userIdentity } from "./data-dir.ts";
 import { defaultViews, serverCaller, startLocalApi } from "./local-api.ts";
 import { Sync, type ViewConfig } from "./sync.ts";
 import type { AppConfig, LocalApi } from "./local-api.ts";
@@ -23,11 +23,13 @@ interface Config {
   apiKey: string;
   port?: number;
   views: ViewConfig[];
-  /** An explicit cache file; context.json is then kept next to it. */
+  /** An explicit cache file; context.json is then kept next to it. The cache records its owner and is emptied for another. */
   cachePath?: string;
   localToken?: string;
   /** Written by the desktop window: who the API key belongs to. The server's answer wins when it is reachable. */
   user?: { id?: number };
+  /** SHA-256 of `apiKey` when `user` was written. `user` counts only while it matches, so a key changed by hand is noticed. */
+  keyHash?: string;
   /** Software the agent can start with task context (ADR-0014), for example { "blender": { "path": "/usr/bin/blender" } }. */
   apps?: Record<string, AppConfig>;
 }
@@ -53,19 +55,36 @@ async function identity(): Promise<string> {
   } catch {
     // Offline: the agent still serves the cache it has for this user.
   }
-  if (Number.isInteger(config.user?.id)) return userIdentity(config.user!.id!);
+  if (Number.isInteger(config.user?.id) && config.keyHash === keyHash(config.apiKey)) return userIdentity(config.user!.id!);
   return keyIdentity(config.apiKey);
 }
 
-const dataDir = config.cachePath ? dirname(config.cachePath) : userDataDir(dirname(path), server, await identity());
-const cachePath = config.cachePath ?? join(dataDir, "cache.sqlite");
+const who = await identity();
+const owner = ownerHash(server, who);
+// A relative cachePath counts from the config folder, as the window removes it.
+const explicit = config.cachePath ? resolve(dirname(path), config.cachePath) : null;
+const dataDir = explicit ? dirname(explicit) : userDataDir(dirname(path), server, who);
+const cachePath = explicit ?? join(dataDir, "cache.sqlite");
+const contextPath = join(dataDir, "context.json");
 await mkdir(dataDir, { recursive: true, mode: 0o700 });
 const views = defaultViews(config.views);
 
 const cache = new AgentCache(cachePath);
+// Whatever the path, data of another owner is never served: the cache is emptied and the active task dropped.
+if (cache.claim(owner)) await rm(contextPath, { force: true });
 // The local API starts after the sync; changes arriving before that have no listeners yet anyway.
 let publish: LocalApi["publish"] | null = null;
-const sync = new Sync({ server, token: config.apiKey, views, cache, onChange: (c) => publish?.(c) });
+const sync = new Sync({
+  server,
+  token: config.apiKey,
+  views,
+  cache,
+  onChange: (c) => publish?.(c),
+  onUnauthorized: () => {
+    console.error("cuetrack agent: the server refused the API key (401); stopping");
+    void shutdown();
+  },
+});
 sync.start();
 const port = config.port ?? 7801;
 let api: LocalApi | null = null;
@@ -87,7 +106,8 @@ api = await startLocalApi({
   token: config.localToken,
   apps: config.apps ?? {},
   call: serverCaller(server, config.apiKey),
-  contextPath: join(dataDir, "context.json"),
+  contextPath,
+  owner,
   onShutdown: () => void shutdown(),
 });
 publish = api.publish;
