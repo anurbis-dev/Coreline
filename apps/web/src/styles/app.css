@@ -782,6 +782,24 @@ ct-topbar {
   padding: 0;
 }
 
+/* On a phone each condition stacks its inputs, with the remove button beside them. */
+@media (max-width: 40rem) {
+  .ct-filter__row {
+    grid-template-columns: 1fr auto;
+    padding-bottom: var(--ct-space-2);
+    border-bottom: 1px solid var(--ct-border);
+  }
+
+  .ct-filter__row > :not(.ct-filter__remove) {
+    grid-column: 1;
+  }
+
+  .ct-filter__row > .ct-filter__remove {
+    grid-column: 2;
+    grid-row: 1;
+  }
+}
+
 /* --- UI kit (ADR-0034) ------------------------------------------------------------------- */
 
 .ct-tool {
