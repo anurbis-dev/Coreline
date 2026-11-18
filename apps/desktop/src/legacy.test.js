@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { configDir as sharedConfigDir, envVar as sharedEnvVar } from "../../../packages/shared/src/node/rename.ts";
@@ -27,7 +27,8 @@ test("~/.cuetrack moves to ~/.coreline, as in the agent and the CLI", () => {
   assert.equal(configDir(home), join(home, ".coreline"));
   assert.equal(readFileSync(join(home, ".coreline", "agent.json"), "utf8"), '{"port":7801}');
   assert.equal(existsSync(join(home, ".coreline", "users", "abc")), true);
-  assert.equal(existsSync(join(home, ".cuetrack")), false);
+  assert.equal(lstatSync(join(home, ".cuetrack")).isSymbolicLink(), true, "the old path links to the new folder");
+  assert.equal(readFileSync(join(home, ".cuetrack", "agent.json"), "utf8"), '{"port":7801}');
 
   const fresh = mkdtempSync(join(tmpdir(), "desktop-home-"));
   assert.equal(configDir(fresh), sharedConfigDir(fresh));

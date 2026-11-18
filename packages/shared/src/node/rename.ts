@@ -1,6 +1,6 @@
 // Names from before the product was renamed to Coreline (ADR-0035), read as fallbacks for one transition period.
 
-import { cpSync, existsSync, renameSync } from "node:fs";
+import { cpSync, existsSync, renameSync, symlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -28,7 +28,8 @@ export const LEGACY_CONFIG_DIR = ".cuetrack";
  * The per-user config folder, `~/.coreline` (agent.json, cli.json, the agent's per-user data folders).
  * When it is missing and `~/.cuetrack` exists, the old folder is renamed. Across devices it is copied and the old
  * one left. If the rename fails for another reason (on Windows an older agent may still hold its cache open), the
- * old folder is used this time and the move is tried again on the next start.
+ * old folder is used this time and the move is tried again on the next start. After a rename, `~/.cuetrack` becomes a
+ * link to the new folder (a junction on Windows), so plugins from before the rename still find agent.json.
  */
 export function configDir(home: string = homedir(), rename: (from: string, to: string) => void = renameSync): string {
   const dir = join(home, CONFIG_DIR);
@@ -36,7 +37,6 @@ export function configDir(home: string = homedir(), rename: (from: string, to: s
   if (existsSync(dir) || !existsSync(legacy)) return dir;
   try {
     rename(legacy, dir);
-    return dir;
   } catch (e) {
     // Another process may have moved it at the same moment.
     if (existsSync(dir)) return dir;
@@ -46,4 +46,10 @@ export function configDir(home: string = homedir(), rename: (from: string, to: s
     }
     return legacy;
   }
+  try {
+    symlinkSync(dir, legacy, process.platform === "win32" ? "junction" : "dir");
+  } catch {
+    // Without the link, plugins from before the rename need reinstalling; the new ones read ~/.coreline.
+  }
+  return dir;
 }

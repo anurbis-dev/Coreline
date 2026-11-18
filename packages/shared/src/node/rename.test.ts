@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { configDir, envPair, envVar } from "./rename.ts";
@@ -25,10 +25,13 @@ function oldHome(): string {
   return home;
 }
 
-test("~/.cuetrack moves to ~/.coreline once, with its contents", () => {
+test("~/.cuetrack moves to ~/.coreline once, with its contents, and the old path links to the new folder", () => {
   const home = oldHome();
   assert.equal(configDir(home), join(home, ".coreline"));
-  assert.equal(existsSync(join(home, ".cuetrack")), false);
+  // Plugins from before the rename read ~/.cuetrack/agent.json: the old path is now a link (a junction on Windows).
+  assert.equal(lstatSync(join(home, ".cuetrack")).isSymbolicLink(), true);
+  assert.equal(realpathSync(join(home, ".cuetrack")), realpathSync(join(home, ".coreline")));
+  assert.equal(readFileSync(join(home, ".cuetrack", "agent.json"), "utf8"), '{"port":7801}');
   assert.equal(readFileSync(join(home, ".coreline", "agent.json"), "utf8"), '{"port":7801}');
   assert.equal(readFileSync(join(home, ".coreline", "users", "abc", "context.json"), "utf8"), '{"type":"task","id":5}');
   if (process.platform !== "win32") assert.equal(statSync(join(home, ".coreline", "agent.json")).mode & 0o777, 0o600);
@@ -62,4 +65,6 @@ test("across devices the folder is copied and the old one kept; a busy folder is
   assert.equal(configDir(busy, ebusy), join(busy, ".cuetrack"));
   assert.equal(existsSync(join(busy, ".coreline")), false);
   assert.equal(configDir(busy), join(busy, ".coreline"), "the next start moves it");
+  assert.equal(lstatSync(join(busy, ".cuetrack")).isSymbolicLink(), true);
+  assert.equal(lstatSync(join(cross, ".cuetrack")).isSymbolicLink(), false, "after a copy the old folder stays a folder");
 });

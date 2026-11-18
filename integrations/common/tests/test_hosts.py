@@ -99,6 +99,20 @@ class MayaTest(StubbedImport):
         self.assertEqual(deferred, [shelf])
         self.assertEqual(calls, [], "userSetup must not touch the UI before Maya builds it")
 
+    def test_paths_and_shelf_buttons_from_before_the_rename_still_load_coreline(self):
+        # ADR-0035: MAYA_SCRIPT_PATH may still name integrations/maya/cuetrack, and old shelf buttons import cuetrack.
+        stubs, _calls, deferred = self.stubs(modified=False)
+        sys.modules.update(stubs)
+        for name in ("coreline", "cuetrack"):
+            sys.modules.pop(name, None)
+        self.load("userSetup", "maya/cuetrack/userSetup.py", {})
+        coreline = sys.modules["coreline"]
+        self.assertTrue(coreline.__file__.endswith(os.path.join("maya", "coreline", "__init__.py")))
+        self.assertEqual(deferred, [coreline.install_shelf])
+        old = self.load("cuetrack", "maya/cuetrack/__init__.py", {})
+        self.assertIs(old.show, coreline.show)
+        self.assertIs(old.install_shelf, coreline.install_shelf)
+
 
 class HoudiniTest(StubbedImport):
     def test_dirty_check_and_open_without_a_second_prompt(self):
@@ -146,6 +160,14 @@ class PainterTest(StubbedImport):
         self.assertFalse(host.has_unsaved_changes())
         self.assertEqual(actions.templates_for(host, {"type": "task", "fields": {}}), ("asset_work", "asset_publish"))
         self.assertEqual(actions.templates_for(host, {"type": "task", "fields": {"entity": {"type": "shot", "id": 1}}}), ("shot_work", "shot_publish"))
+
+        # ADR-0035: a startup link to substance_painter/cuetrack.py made before the rename loads the same plugin.
+        sys.modules.pop("coreline", None)
+        old = self.load("cuetrack_painter_test", "substance_painter/cuetrack.py", {})
+        coreline = sys.modules["coreline"]
+        self.assertTrue(coreline.__file__.endswith(os.path.join("substance_painter", "coreline.py")))
+        self.assertIs(old.start_plugin, coreline.start_plugin)
+        self.assertIs(old.close_plugin, coreline.close_plugin)
 
 
 class _Package:

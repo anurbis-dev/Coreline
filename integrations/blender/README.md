@@ -11,6 +11,8 @@ Install:
 
 The panel, top to bottom: the active task (the one the buttons act on), the task list (name, status, due), Use, Open, Save version, Publish (optional description), a status dropdown for the active task's type, and Hand in. Open, Save version, Publish, and Hand in are disabled until there is an active task. Open refuses while the scene has unsaved changes. Save version never overwrites an existing file.
 
+Upgrading from Cuetrack (ADR-0035): the add-on installed before the rename keeps working until it is replaced. Install the `coreline` zip, then disable and remove the old Cuetrack add-on. Its preferences are not carried over: set them again.
+
 After changing `integrations/common/coreline_common`, run `npm run sync:integrations` to refresh the add-on's copy.
 
 Tests (no Blender): `python3 -m unittest discover -s integrations/common/tests` and `python3 -m unittest discover -s integrations/blender/tests` (imports the add-on from a copied folder with a stub `bpy`).

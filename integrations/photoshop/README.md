@@ -2,6 +2,8 @@
 
 The agent must be running.
 
+Upgrading from Cuetrack (ADR-0035): the plugin id is now `coreline.photoshop`. Load Plugin again from this folder's `manifest.json` and remove the old Cuetrack entry. Until then the old panel keeps working with the agent.
+
 Install:
 
 1. Photoshop → Settings → Plugins → Enable Developer Mode.
