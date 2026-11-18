@@ -426,11 +426,11 @@ export class CtGrid extends HTMLElement {
   }
 
   /**
-   * The second line under a record's name: its first long text.
+   * The second line under a record's name: its first long text the project uses (ADR-0031).
    * @param {RecordData} record
    */
   subtitle(record) {
-    const field = this.type?.fields.find((f) => f.type === "longtext" && !f.builtin);
+    const field = usedFields(this.type?.fields ?? []).find((f) => f.type === "longtext" && !f.builtin);
     const value = field ? record.fields[field.key] : null;
     return typeof value === "string" ? value : "";
   }
