@@ -191,7 +191,38 @@ export function keepUnofferedColumns(stored, columns) {
  * @param {PageConfig} config
  */
 export function saveConfig(typeKey, config) {
-  /** @type {{ columns?: unknown } | null} */
-  const stored = readStored(typeKey);
-  writePersonal(storageKey(typeKey), JSON.stringify({ ...config, columns: keepUnofferedColumns(stored?.columns, config.columns) }));
+  writePersonal(storageKey(typeKey), JSON.stringify(configToStore(readStored(typeKey), config)));
+}
+
+/**
+ * What to store for a page's settings: the page's own, plus what the stored value says about fields this page does not
+ * offer (switched off in its project, ADR-0031, or the project column): their columns, their card fields, and a
+ * grouping by them while the grouping by offered fields is unchanged here. Otherwise those choices would be lost for
+ * the pages that do offer the fields.
+ * @param {any} stored the value stored before, parsed
+ * @param {PageConfig} config the page's settings; its columns list every field it offers
+ * @returns {PageConfig}
+ */
+export function configToStore(stored, config) {
+  const offered = new Set(config.columns.map((c) => c.key));
+  const isRule = (/** @type {any} */ g) => Boolean(g) && typeof g.field === "string";
+  /** @type {GroupRule[]} */
+  const storedGroup = Array.isArray(stored?.group) ? stored.group.filter(isRule) : [];
+  const sameHere = JSON.stringify(storedGroup.filter((g) => offered.has(g.field)).map((g) => [g.field, g.dir])) === JSON.stringify(config.group.map((g) => [g.field, g.dir]));
+  /** @type {string[]} */
+  const storedCards = Array.isArray(stored?.cardFields) ? stored.cardFields.filter((/** @type {unknown} */ k) => typeof k === "string") : [];
+  /** @type {string[]} */
+  const cardFields = [...config.cardFields];
+  storedCards.forEach((k, i) => {
+    if (offered.has(k) || cardFields.includes(k)) return;
+    const before = storedCards[i - 1];
+    const at = before === undefined ? 0 : cardFields.indexOf(before) + 1;
+    cardFields.splice(at, 0, k);
+  });
+  return {
+    ...config,
+    columns: keepUnofferedColumns(stored?.columns, config.columns),
+    group: sameHere ? storedGroup.map((g) => ({ field: g.field, dir: g.dir === "desc" ? "desc" : "asc" })) : config.group,
+    cardFields,
+  };
 }

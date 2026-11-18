@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { INDEX_WIDTH, defaultConfig, keepUnofferedColumns, moveColumn, normalizeConfig, pinnedOffsets, visibleColumns } from "./page-config.js";
+import { INDEX_WIDTH, configToStore, defaultConfig, keepUnofferedColumns, moveColumn, normalizeConfig, pinnedOffsets, visibleColumns } from "./page-config.js";
 
 const field = (key, type = "text", builtin = false) => ({ key, label: key, type, builtin, required: false, filterable: false, unique: false, description: "" });
 const fields = [field("id", "number", true), field("@thumbnail", "thumbnail"), field("code"), field("status", "status"), field("description", "longtext"), field("cut_in", "number")];
@@ -57,4 +57,21 @@ test("columns a page does not offer stay stored where they were, for the pages t
   assert.deepEqual(keepUnofferedColumns([col("gone"), col("code")], [col("code")]).map((c) => c.key), ["gone", "code"]);
   assert.deepEqual(keepUnofferedColumns(null, page), page);
   assert.deepEqual(keepUnofferedColumns([null, { key: 3 }], page), page);
+});
+
+test("grouping and card fields by fields a page does not offer survive saving there", () => {
+  const col = (key) => ({ key, width: 100, pinned: false, visible: true });
+  const base = defaultConfig(fields, "code");
+  const stored = { columns: [col("code"), col("stereo")], group: [{ field: "status", dir: "asc" }, { field: "stereo", dir: "desc" }], cardFields: ["status", "stereo", "cut_in"] };
+  // Saved on a page without "stereo", grouping unchanged there: the stored grouping stays whole.
+  const same = configToStore(stored, { ...base, group: [{ field: "status", dir: "asc" }], cardFields: ["status", "cut_in"] });
+  assert.deepEqual(same.group, [{ field: "status", dir: "asc" }, { field: "stereo", dir: "desc" }]);
+  assert.deepEqual(same.cardFields, ["status", "stereo", "cut_in"]);
+  assert.ok(same.columns.some((c) => c.key === "stereo"));
+  // Grouping changed there: the page's own grouping wins.
+  const changed = configToStore(stored, { ...base, group: [{ field: "cut_in", dir: "asc" }], cardFields: [] });
+  assert.deepEqual(changed.group, [{ field: "cut_in", dir: "asc" }]);
+  assert.deepEqual(changed.cardFields, ["stereo"]);
+  // Nothing stored: the page's settings as they are.
+  assert.deepEqual(configToStore(null, base), base);
 });
