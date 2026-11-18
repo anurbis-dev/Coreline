@@ -1,25 +1,31 @@
 """Cuetrack Python Panel for Houdini.
 
-Host preferences are the four constants below. Asset templates are another
-value there, not a second code path. HTTP goes through integrations/common.
+Host preferences are the constants below. "{link}" in a template becomes the
+task's linked entity type (shot or asset), so asset tasks use the asset
+templates without a second code path. HTTP goes through integrations/common.
 """
 
 import os
 import sys
 
 # integrations/common, from this file, so Houdini's cwd does not matter.
+# Appended, and it holds only the uniquely named cuetrack_common package, so it shadows nothing.
 _COMMON = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "common"))
 if _COMMON not in sys.path:
-    sys.path.insert(0, _COMMON)
+    sys.path.append(_COMMON)
 
-import actions
-import client
+from cuetrack_common import actions  # noqa: E402
+from cuetrack_common import client  # noqa: E402
+from cuetrack_common.host import LINK_TYPES, PUBLISH_TEMPLATE, WORK_TEMPLATE  # noqa: E402
+from cuetrack_common.strings import text  # noqa: E402
 
 # Editable host preferences.
 APP_KEY = "houdini"
 EXT = "hip"
-WORK_TEMPLATE = "shot_work"
-PUBLISH_TEMPLATE = "shot_publish"
+WORK = WORK_TEMPLATE
+PUBLISH = PUBLISH_TEMPLATE
+LINKS = LINK_TYPES
+DEFAULT_LINK = "shot"
 
 # Qt.UserRole. PySide6 moved the enum; the integer did not change.
 _USER_ROLE = 256
@@ -42,12 +48,14 @@ def _enum(owner, name, group):
 
 
 class HoudiniHost(object):
-    """The four file operations. Everything else is actions.py."""
+    """The file operations. Everything else is actions.py."""
 
     app_key = APP_KEY
     ext = EXT
-    work_template = WORK_TEMPLATE
-    publish_template = PUBLISH_TEMPLATE
+    work_template = WORK
+    publish_template = PUBLISH
+    link_types = LINKS
+    default_link = DEFAULT_LINK
 
     def current_path(self):
         import hou
@@ -57,9 +65,14 @@ class HoudiniHost(object):
         path = hou.hipFile.path()
         return path or None
 
+    def has_unsaved_changes(self):
+        import hou
+        return bool(hou.hipFile.hasUnsavedChanges())
+
     def open_file(self, path):
         import hou
-        hou.hipFile.load(path)
+        # actions.open_task already refused unsaved changes, so the prompt has nothing to protect.
+        hou.hipFile.load(path, suppress_save_prompt=True)
 
     def save(self):
         import hou
@@ -82,47 +95,56 @@ def _cell(value):
 
 
 class CuetrackPanel(QtWidgets.QWidget):
-    """Task list, then Use, Open, Save version, Publish, status, Hand in."""
+    """Active task, task list, then Use, Open, Save version, Publish, status, Hand in."""
 
     def __init__(self, parent=None):
         QtWidgets.QWidget.__init__(self, parent)
         self.setObjectName("cuetrack")
-        self.setWindowTitle("Cuetrack")
+        self.setWindowTitle(text("panel.title"))
         self.client = client.AgentClient()
         self.selection = actions.Selection()
         self.host = HoudiniHost()
         self._rows = []
-        self._status_type = None
+        self._field = None
 
         layout = QtWidgets.QVBoxLayout(self)
+        self.active = QtWidgets.QLabel("")
+        self.active.setWordWrap(True)
+        layout.addWidget(self.active)
         self.tasks = QtWidgets.QTreeWidget()
-        self.tasks.setHeaderLabels(["Name", "Status", "Due"])
+        self.tasks.setHeaderLabels([text("column.name"), text("column.status"), text("column.due")])
         self.tasks.setRootIsDecorated(False)
         self.tasks.setSelectionMode(_enum(QtWidgets.QAbstractItemView, "SingleSelection", "SelectionMode"))
         self.tasks.setSelectionBehavior(_enum(QtWidgets.QAbstractItemView, "SelectRows", "SelectionBehavior"))
-        self.tasks.currentItemChanged.connect(self._on_task_changed)
         layout.addWidget(self.tasks, 1)
 
-        self._button(layout, "Use", self._use)
-        self._button(layout, "Open", self._open)
-        self._button(layout, "Save version", self._save_version)
+        self._button(layout, "button.refresh", "tip.refresh", lambda *a: self._run(self._load))
+        self._button(layout, "button.use", "tip.use", self._use)
+        # Disabled until there is an active task.
+        self._actions = [
+            self._button(layout, "button.open", "tip.open", self._open),
+            self._button(layout, "button.save_version", "tip.save_version", self._save_version),
+        ]
         self.description = QtWidgets.QLineEdit()
-        self.description.setPlaceholderText("Description")
+        self.description.setPlaceholderText(text("label.description"))
         layout.addWidget(self.description)
-        self._button(layout, "Publish", self._publish)
+        self._actions.append(self._button(layout, "button.publish", "tip.publish", self._publish))
         self.status = QtWidgets.QComboBox()
+        self.status.setToolTip(text("label.status"))
         layout.addWidget(self.status)
-        self._button(layout, "Hand in", self._hand_in)
+        self._actions.append(self.status)
+        self._actions.append(self._button(layout, "button.hand_in", "tip.hand_in", self._hand_in))
 
         self.message = QtWidgets.QLabel("")
         self.message.setWordWrap(True)
         self.message.setTextInteractionFlags(_enum(QtCore.Qt, "TextSelectableByMouse", "TextInteractionFlag"))
         layout.addWidget(self.message)
 
-        self._load()
+        self._run(self._load)
 
-    def _button(self, layout, label, slot):
-        button = QtWidgets.QPushButton(label)
+    def _button(self, layout, label, tip, slot):
+        button = QtWidgets.QPushButton(text(label))
+        button.setToolTip(text(tip))
         button.clicked.connect(slot)
         layout.addWidget(button)
         return button
@@ -176,46 +198,46 @@ class CuetrackPanel(QtWidgets.QWidget):
                 self.tasks.setCurrentItem(self.tasks.topLevelItem(index))
                 return
 
-    def _fill_statuses(self, entity_type):
-        if not entity_type:
-            return
-        if entity_type == self._status_type and self.status.count():
-            return
+    def _show_active(self):
+        """Resolve the task the actions use, show it, load its statuses, and enable the actions."""
+        result = actions.active_task(self.client, self.selection)
+        self.active.setText(str(result.get("message") or ""))
+        self._field = result.get("field")
         self.status.clear()
-        result = actions.status_choices(self.client, entity_type)
-        if not result.get("ok"):
-            self._status_type = None
-            self._show(result)
-            return
         for status in result.get("statuses") or []:
-            if not isinstance(status, dict):
+            if not isinstance(status, dict) or not status.get("key"):
                 continue
-            key = status.get("key")
-            if not key:
-                continue
-            label = status.get("label") or key
-            self.status.addItem(str(label), key)
-        self._status_type = entity_type
+            self.status.addItem(str(status.get("label") or status["key"]), status["key"])
+        enabled = result.get("task") is not None
+        for widget in self._actions:
+            widget.setEnabled(enabled)
+        if result.get("status_message"):
+            self._show({"ok": False, "message": result["status_message"]})
+        return result
 
-    def _on_task_changed(self, current, previous):
-        task = self._task_from_item(current)
-        if task and task.get("type"):
-            self._fill_statuses(task.get("type"))
-
-    def _load(self):
+    def _load(self, *args):
+        """Task list and active task, with a fresh client (the agent may have started since). Also Refresh."""
+        self.client = client.AgentClient()
         listed = self._reload_tasks()
-        self._show(listed)
-        if listed.get("ok") and self.tasks.topLevelItemCount():
-            self.tasks.setCurrentItem(self.tasks.topLevelItem(0))
+        active = self._show_active()
+        current = self.selection.task
+        if current:
+            self._select_task(current[0], current[1])
+        lines = [listed.get("message"), active.get("status_message")]
+        return dict(listed, message="\n".join(str(line) for line in lines if line))
 
     def _use(self, *args):
+        if not self._rows:
+            # Nothing listed yet (the agent was not reachable): load instead.
+            self._run(self._load)
+            return
         task = self._current_task()
         if not task or task.get("type") is None or task.get("id") is None:
-            self._show({"ok": False, "message": "Select a task"})
+            self._show({"ok": False, "message": text("task.pick_row")})
             return
         result = self._run(lambda: actions.use_task(self.client, self.selection, task["type"], task["id"]))
         if result and result.get("ok"):
-            self._fill_statuses(task["type"])
+            self._show_active()
 
     def _open(self, *args):
         self._run(lambda: actions.open_task(self.client, self.host, self.selection))
@@ -224,13 +246,12 @@ class CuetrackPanel(QtWidgets.QWidget):
         self._run(lambda: actions.save_version(self.client, self.host, self.selection))
 
     def _publish(self, *args):
-        text = self.description.text().strip()
-        description = text or None
-        self._run(lambda: actions.publish(self.client, self.host, self.selection, description))
+        note = self.description.text().strip()
+        self._run(lambda: actions.publish(self.client, self.host, self.selection, note or None))
 
     def _hand_in(self, *args):
         key = self.status.currentData()
-        result = self._run(lambda: actions.hand_in(self.client, self.selection, key))
+        result = self._run(lambda: actions.hand_in(self.client, self.selection, self._field, key))
         if not result or not result.get("ok"):
             return
         current = self.selection.task
@@ -258,7 +279,7 @@ def show():
     flag = _enum(QtCore.Qt, "Window", "WindowType")
     if parent is not None:
         widget.setParent(parent, flag)
-    widget.setWindowTitle("Cuetrack")
+    widget.setWindowTitle(text("panel.title"))
     widget.resize(420, 560)
     widget.show()
     _open_panels.append(widget)

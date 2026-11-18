@@ -1,23 +1,26 @@
-"""Cuetrack dock for Substance Painter. Widgets call integrations/common/actions.py only."""
+"""Cuetrack dock for Substance Painter. Widgets call integrations/common/cuetrack_common only."""
 
 import os
 import sys
 
-# integrations/common, from this file, so Painter does not depend on the process cwd.
+# integrations/common, from this file (through the startup symlink), so Painter does not depend on the cwd.
+# Appended, and it holds only the uniquely named cuetrack_common package, so it shadows nothing.
 _common = os.path.normpath(os.path.join(os.path.dirname(os.path.realpath(os.path.abspath(__file__))), "..", "common"))
 if _common not in sys.path:
-    sys.path.insert(0, _common)
+    sys.path.append(_common)
 
-import substance_painter.project
-import substance_painter.ui
+import substance_painter.project  # noqa: E402
+import substance_painter.ui  # noqa: E402
 
 try:
     from PySide6 import QtCore, QtWidgets
 except ImportError:
     from PySide2 import QtCore, QtWidgets
 
-from actions import Selection, hand_in, list_tasks, open_task, publish, save_version, status_choices, use_task
-from client import AgentClient
+from cuetrack_common import actions  # noqa: E402
+from cuetrack_common.client import AgentClient  # noqa: E402
+from cuetrack_common.host import LINK_TYPES, PUBLISH_TEMPLATE, WORK_TEMPLATE  # noqa: E402
+from cuetrack_common.strings import text  # noqa: E402
 
 _TYPE_ROLE = QtCore.Qt.UserRole
 _ID_ROLE = QtCore.Qt.UserRole + 1
@@ -25,12 +28,18 @@ _widgets = []
 
 
 class PainterHost:
-    """Project open/save. Method names are the Painter project API."""
+    """Project open/save. Method names are the Painter project API.
+
+    Painter work is mostly on assets, so a task with no shot or asset link uses
+    the asset templates.
+    """
 
     app_key = "substance_painter"
     ext = "spp"
-    work_template = "shot_work"
-    publish_template = "shot_publish"
+    work_template = WORK_TEMPLATE
+    publish_template = PUBLISH_TEMPLATE
+    link_types = LINK_TYPES
+    default_link = "asset"
 
     def current_path(self):
         project = substance_painter.project
@@ -38,15 +47,20 @@ class PainterHost:
             return None
         return project.file_path() or None
 
+    def has_unsaved_changes(self):
+        project = substance_painter.project
+        return bool(project.is_open() and project.needs_saving())
+
     def open_file(self, path):
-        # project.open raises ProjectError while another project is open.
+        # project.open raises ProjectError while another project is open. actions.open_task
+        # already refused a project with unsaved changes, so closing it loses nothing.
         project = substance_painter.project
         if project.is_open():
             project.close()
         project.open(path)
 
     def save(self):
-        # save() throws when the project has no file. Publish then misses
+        # save() throws when the project has no file. Publish then reports
         # "Save the scene first (Save version)" from the shared action.
         project = substance_painter.project
         if not project.is_open() or not project.file_path():
@@ -61,13 +75,16 @@ class CuetrackPanel(QtWidgets.QWidget):
     def __init__(self):
         super().__init__()
         self.setObjectName("CuetrackPanel")
-        self.setWindowTitle("Cuetrack")
+        self.setWindowTitle(text("panel.title"))
         self.client = AgentClient()
         self.host = PainterHost()
-        self.selection = Selection()
+        self.selection = actions.Selection()
+        self._field = None
 
+        self.active = QtWidgets.QLabel("")
+        self.active.setWordWrap(True)
         self.tasks = QtWidgets.QTableWidget(0, 3)
-        self.tasks.setHorizontalHeaderLabels(["Name", "Status", "Due"])
+        self.tasks.setHorizontalHeaderLabels([text("column.name"), text("column.status"), text("column.due")])
         view = QtWidgets.QAbstractItemView
         behavior = getattr(view, "SelectRows", None)
         mode = getattr(view, "SingleSelection", None)
@@ -77,21 +94,26 @@ class CuetrackPanel(QtWidgets.QWidget):
         self.tasks.setEditTriggers(triggers if triggers is not None else view.EditTrigger.NoEditTriggers)
         self.tasks.verticalHeader().setVisible(False)
         self.tasks.horizontalHeader().setStretchLastSection(True)
-        self.tasks.itemSelectionChanged.connect(self._on_row)
 
-        self.use_btn = QtWidgets.QPushButton("Use")
-        self.open_btn = QtWidgets.QPushButton("Open")
-        self.save_btn = QtWidgets.QPushButton("Save version")
+        self.refresh_btn = self._button("button.refresh", "tip.refresh")
+        self.use_btn = self._button("button.use", "tip.use")
+        self.open_btn = self._button("button.open", "tip.open")
+        self.save_btn = self._button("button.save_version", "tip.save_version")
         self.description = QtWidgets.QLineEdit()
-        self.description.setPlaceholderText("Description")
-        self.publish_btn = QtWidgets.QPushButton("Publish")
+        self.description.setPlaceholderText(text("label.description"))
+        self.publish_btn = self._button("button.publish", "tip.publish")
         self.status = QtWidgets.QComboBox()
-        self.hand_in_btn = QtWidgets.QPushButton("Hand in")
+        self.status.setToolTip(text("label.status"))
+        self.hand_in_btn = self._button("button.hand_in", "tip.hand_in")
         self.message = QtWidgets.QLabel("")
         self.message.setWordWrap(True)
+        # Disabled until there is an active task.
+        self._actions = (self.open_btn, self.save_btn, self.publish_btn, self.status, self.hand_in_btn)
 
         layout = QtWidgets.QVBoxLayout(self)
+        layout.addWidget(self.active)
         layout.addWidget(self.tasks)
+        layout.addWidget(self.refresh_btn)
         layout.addWidget(self.use_btn)
         layout.addWidget(self.open_btn)
         layout.addWidget(self.save_btn)
@@ -101,12 +123,24 @@ class CuetrackPanel(QtWidgets.QWidget):
         layout.addWidget(self.hand_in_btn)
         layout.addWidget(self.message)
 
+        self.refresh_btn.clicked.connect(self._refresh)
         self.use_btn.clicked.connect(self._on_use)
         self.open_btn.clicked.connect(self._on_open)
         self.save_btn.clicked.connect(self._on_save)
         self.publish_btn.clicked.connect(self._on_publish)
         self.hand_in_btn.clicked.connect(self._on_hand_in)
+        self._refresh()
+
+    def _refresh(self):
+        """Task list and active task again, with a fresh client (the agent may have started since)."""
+        self.client = AgentClient()
         self._load_tasks(show_message=True)
+        self._show_active()
+
+    def _button(self, label, tip):
+        button = QtWidgets.QPushButton(text(label))
+        button.setToolTip(text(tip))
+        return button
 
     def _call(self, fn):
         try:
@@ -126,7 +160,7 @@ class CuetrackPanel(QtWidgets.QWidget):
 
     def _load_tasks(self, show_message):
         try:
-            result = list_tasks(self.client)
+            result = actions.list_tasks(self.client)
         except Exception as exc:
             self.message.setText(str(exc))
             return
@@ -143,51 +177,50 @@ class CuetrackPanel(QtWidgets.QWidget):
         if show_message or not result.get("ok"):
             self.message.setText(result.get("message") or "")
 
-    def _load_statuses(self, entity_type):
-        if not entity_type:
-            return
+    def _show_active(self):
+        """Resolve the task the actions use, show it, load its statuses, and enable the actions."""
         try:
-            result = status_choices(self.client, entity_type)
+            result = actions.active_task(self.client, self.selection)
         except Exception as exc:
-            self.message.setText(str(exc))
-            return
+            result = {"task": None, "message": str(exc)}
+        self.active.setText(result.get("message") or "")
+        self._field = result.get("field")
         self.status.clear()
-        if not result.get("ok"):
-            self.message.setText(result.get("message") or "")
-            return
         for status in result.get("statuses") or []:
-            self.status.addItem(status.get("label") or status.get("key") or "", status.get("key"))
-
-    def _on_row(self):
-        picked = self._selected()
-        if picked and picked[0]:
-            self._load_statuses(picked[0])
+            if isinstance(status, dict) and status.get("key"):
+                self.status.addItem(status.get("label") or status["key"], status["key"])
+        enabled = result.get("task") is not None
+        for widget in self._actions:
+            widget.setEnabled(enabled)
+        if result.get("status_message"):
+            self.message.setText(result["status_message"])
 
     def _on_use(self):
+        if self.tasks.rowCount() == 0:
+            # Nothing listed yet (the agent was not reachable): load instead.
+            self._refresh()
+            return
         picked = self._selected()
         if not picked or picked[0] is None or picked[1] is None:
-            self.message.setText("Select a task")
+            self.message.setText(text("task.pick_row"))
             return
-        result = self._call(lambda: use_task(self.client, self.selection, picked[0], picked[1]))
+        result = self._call(lambda: actions.use_task(self.client, self.selection, picked[0], picked[1]))
         if result and result.get("ok"):
-            kept = self.message.text()
-            self._load_statuses(picked[0])
-            if self.message.text() == kept or not self.message.text():
-                self.message.setText(kept)
+            self._show_active()
 
     def _on_open(self):
-        self._call(lambda: open_task(self.client, self.host, self.selection))
+        self._call(lambda: actions.open_task(self.client, self.host, self.selection))
 
     def _on_save(self):
-        self._call(lambda: save_version(self.client, self.host, self.selection))
+        self._call(lambda: actions.save_version(self.client, self.host, self.selection))
 
     def _on_publish(self):
-        text = self.description.text().strip()
-        self._call(lambda: publish(self.client, self.host, self.selection, text or None))
+        note = self.description.text().strip()
+        self._call(lambda: actions.publish(self.client, self.host, self.selection, note or None))
 
     def _on_hand_in(self):
         key = self.status.currentData()
-        result = self._call(lambda: hand_in(self.client, self.selection, key))
+        result = self._call(lambda: actions.hand_in(self.client, self.selection, self._field, key))
         if result and result.get("ok"):
             kept = self.message.text()
             self._load_tasks(show_message=False)

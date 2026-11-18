@@ -1,16 +1,42 @@
 /**
- * Localhost agent client for UXP panels (ADR-0032). Same routes as client.py.
+ * Localhost agent client for UXP panels (ADR-0032). Same routes as cuetrack_common/client.py.
  * No npm dependency. `discoverFromEnvAndFile` does not touch disk.
  */
+
+import { text } from "./strings.js";
 
 export const TOKEN_HEADER = "X-Cuetrack-Agent-Token";
 const DEFAULT_URL = "http://127.0.0.1:7801";
 
+// Short calls read the agent's cache. File calls (work files, publish) copy or
+// create files, possibly on network storage, and get a long timeout.
+export const DEFAULT_TIMEOUT_MS = 5000;
+export const FILE_TIMEOUT_MS = 900000;
+
+/** A failed agent call. `code` and `params` are the strings.js id, when this client wrote the message. */
 export class AgentError extends Error {
-  constructor(message) {
+  constructor(message, code = null, params = {}) {
     super(message);
     this.name = "AgentError";
+    this.code = code;
+    this.params = params;
   }
+}
+
+/** The agent did not answer in time. For a file call it may still be working. */
+export class AgentTimeoutError extends AgentError {
+  constructor(message, code, params) {
+    super(message, code, params);
+    this.name = "AgentTimeoutError";
+  }
+}
+
+function agentError(code, params) {
+  return new AgentError(text(code, params), code, params);
+}
+
+function isTimeout(err) {
+  return Boolean(err) && (err.name === "TimeoutError" || err.name === "AbortError");
 }
 
 function asId(value) {
@@ -167,7 +193,8 @@ export class AgentClient {
   constructor(options = {}) {
     this.url = options.url == null ? null : String(options.url).replace(/\/+$/, "");
     this.token = options.token == null ? null : options.token;
-    this.timeout = options.timeout ?? 5000;
+    this.timeout = options.timeout ?? DEFAULT_TIMEOUT_MS;
+    this.fileTimeout = options.fileTimeout ?? FILE_TIMEOUT_MS;
     this._discover = options;
   }
 
@@ -178,26 +205,38 @@ export class AgentClient {
     if (this.token == null) this.token = found.token;
   }
 
-  async _json(method, path, body) {
+  async _json(method, path, body, { timeout, timeoutCode } = {}) {
     await this.ensure();
     const built = buildRequest({ baseUrl: this.url, token: this.token, method, path, body });
     const init = { method: built.method, headers: built.headers };
     if (built.body !== undefined) init.body = built.body;
+    const limit = timeout ?? this.timeout;
     if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
-      init.signal = AbortSignal.timeout(this.timeout);
+      init.signal = AbortSignal.timeout(limit);
     }
+    const timedOut = () => {
+      const code = timeoutCode || "error.timeout";
+      const params = { path, seconds: Math.round(limit / 1000) };
+      return new AgentTimeoutError(text(code, params), code, params);
+    };
     let response;
+    let raw;
     try {
       response = await fetch(built.url, init);
     } catch (err) {
-      const reason = err && err.message ? err.message : err;
-      throw new AgentError(`the Cuetrack agent is not reachable at ${this.url} (${reason})`);
+      if (isTimeout(err)) throw timedOut();
+      throw agentError("error.unreachable", { url: this.url, reason: err && err.message ? err.message : err });
     }
-    const text = await response.text();
+    try {
+      raw = await response.text();
+    } catch (err) {
+      if (isTimeout(err)) throw timedOut();
+      throw err;
+    }
     let payload = null;
-    if (text) {
+    if (raw) {
       try {
-        payload = JSON.parse(text);
+        payload = JSON.parse(raw);
       } catch {
         payload = null;
       }
@@ -205,7 +244,7 @@ export class AgentClient {
       payload = {};
     }
     if (!response.ok) {
-      throw new AgentError(`${method} ${path}: ${errorText(payload, text, response)}`);
+      throw agentError("error.http", { method, path, message: errorText(payload, raw, response) });
     }
     return payload;
   }
@@ -226,7 +265,7 @@ export class AgentClient {
       values: values || {},
     };
     if (latest) body.latest = true;
-    return this._json("POST", "/workfile", body);
+    return this._json("POST", "/workfile", body, { timeout: this.fileTimeout });
   }
 
   publish(entityType, recordId, template, file, values = {}, description) {
@@ -238,7 +277,8 @@ export class AgentClient {
       values: values || {},
     };
     if (description) body.description = description;
-    return this._json("POST", "/publish", body);
+    // A timeout here means the agent may still finish the copy: the message says to check first.
+    return this._json("POST", "/publish", body, { timeout: this.fileTimeout, timeoutCode: "error.timeout_publish" });
   }
 
   update(entityType, recordId, version, fields) {

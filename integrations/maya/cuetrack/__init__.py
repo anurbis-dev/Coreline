@@ -1,4 +1,4 @@
-"""Cuetrack panel for Maya. Draws the window and saves files. Actions live in integrations/common."""
+"""Cuetrack panel for Maya. Draws the window and saves files. Actions live in integrations/common/cuetrack_common."""
 
 import os
 import sys
@@ -6,34 +6,31 @@ import sys
 import maya.cmds as cmds
 
 # integrations/common, from this file's location, so Maya does not depend on the process cwd.
+# Appended, and it holds only the uniquely named cuetrack_common package, so it shadows nothing.
 _COMMON = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "common"))
 if _COMMON not in sys.path:
-    sys.path.insert(0, _COMMON)
+    sys.path.append(_COMMON)
 
-from actions import (  # noqa: E402
-    Selection,
-    hand_in,
-    list_tasks,
-    open_task,
-    publish,
-    save_version,
-    status_choices,
-    use_task,
-)
-from client import AgentClient  # noqa: E402
+from cuetrack_common import actions  # noqa: E402
+from cuetrack_common.client import AgentClient  # noqa: E402
+from cuetrack_common.host import LINK_TYPES, PUBLISH_TEMPLATE, WORK_TEMPLATE  # noqa: E402
+from cuetrack_common.strings import text  # noqa: E402
 
-# Seat preferences. Point these at asset templates if needed; there is no second code path.
+# Seat preferences. "{link}" in a template becomes the task's linked entity type (shot or asset).
 APP_KEY = "maya"
 EXT = "ma"
-WORK_TEMPLATE = "shot_work"
-PUBLISH_TEMPLATE = "shot_publish"
+WORK = WORK_TEMPLATE
+PUBLISH = PUBLISH_TEMPLATE
+LINKS = LINK_TYPES
+DEFAULT_LINK = "shot"
 
 _WINDOW = "cuetrackMayaWindow"
 _SHELF = "Cuetrack"
-_selection = Selection()
+_selection = actions.Selection()
 _tasks = []
-_statuses = []
+_active = {"task": None, "field": None, "statuses": []}
 _ui = {}
+_ACTION_BUTTONS = ("open", "save_version", "publish", "hand_in", "status")
 
 
 class MayaHost(object):
@@ -42,14 +39,20 @@ class MayaHost(object):
     def __init__(self):
         self.app_key = APP_KEY
         self.ext = EXT
-        self.work_template = WORK_TEMPLATE
-        self.publish_template = PUBLISH_TEMPLATE
+        self.work_template = WORK
+        self.publish_template = PUBLISH
+        self.link_types = LINKS
+        self.default_link = DEFAULT_LINK
 
     def current_path(self):
         scene = cmds.file(query=True, sceneName=True)
         return scene or None
 
+    def has_unsaved_changes(self):
+        return bool(cmds.file(query=True, modified=True))
+
     def open_file(self, path):
+        # actions.open_task already refused a modified scene, so force only skips Maya's prompt.
         cmds.file(path, open=True, force=True)
 
     def save(self):
@@ -121,113 +124,104 @@ def _rebuild_statuses():
     menu = _ui["status"]
     for item in cmds.optionMenu(menu, query=True, itemListLong=True) or []:
         cmds.deleteUI(item)
-    for status in _statuses:
-        label = status.get("label")
-        if not label:
-            label = status.get("key") or ""
+    for status in _active["statuses"]:
+        label = status.get("label") or status.get("key") or ""
         cmds.menuItem(parent=menu, label=str(label))
 
 
-def _load_statuses(entity_type):
-    global _statuses
+def _show_active():
+    """Resolve the task the actions use, show it, load its statuses, and enable the actions."""
     try:
-        result = status_choices(_client(), entity_type)
+        result = actions.active_task(_client(), _selection)
     except Exception as exc:
-        _statuses = []
-        _rebuild_statuses()
-        _set_message(str(exc))
-        return False
-    _statuses = list(result.get("statuses") or [])
+        result = {"task": None, "message": str(exc), "statuses": [], "field": None}
+    _active["task"] = result.get("task")
+    _active["field"] = result.get("field")
+    _active["statuses"] = [s for s in result.get("statuses") or [] if isinstance(s, dict) and s.get("key")]
+    cmds.text(_ui["active"], edit=True, label=str(result.get("message") or ""))
     _rebuild_statuses()
-    if not result.get("ok"):
-        _set_message(result.get("message"))
-        return False
-    return True
+    enabled = _active["task"] is not None
+    for name in _ACTION_BUTTONS:
+        cmds.control(_ui[name], edit=True, enable=enabled)
+    if result.get("status_message"):
+        _set_message(result.get("status_message"))
 
 
 def _status_key():
-    if not _statuses or "status" not in _ui:
+    if not _active["statuses"] or "status" not in _ui:
         return None
     if not cmds.optionMenu(_ui["status"], query=True, numberOfItems=True):
         return None
     index = cmds.optionMenu(_ui["status"], query=True, select=True)
-    if index < 1 or index > len(_statuses):
+    if index < 1 or index > len(_active["statuses"]):
         return None
-    return _statuses[index - 1].get("key")
-
-
-def _entity_type():
-    task = _selected_task()
-    if task and task.get("type"):
-        return task.get("type")
-    if _tasks and _tasks[0].get("type"):
-        return _tasks[0].get("type")
-    if _selection.task and _selection.task[0]:
-        return _selection.task[0]
-    return None
+    return _active["statuses"][index - 1].get("key")
 
 
 def _load_tasks():
     try:
-        result = list_tasks(_client())
+        result = actions.list_tasks(_client())
     except Exception as exc:
         _set_message(str(exc))
         return
     _fill_tasks(result.get("tasks") or [])
-    if not result.get("ok"):
-        _set_message(result.get("message"))
-        return
-    entity_type = _entity_type()
-    if entity_type and not _load_statuses(entity_type):
-        return
     _set_message(result.get("message"))
+    _show_active()
 
 
-def _on_pick(*_args):
-    entity_type = _entity_type()
-    if entity_type:
-        _load_statuses(entity_type)
+def _on_refresh(*_args):
+    _load_tasks()
 
 
 def _on_use(*_args):
+    if not _tasks:
+        # Nothing listed yet (the agent was not reachable): load instead.
+        _load_tasks()
+        return
     task = _selected_task()
     if not task or not task.get("type") or task.get("id") is None:
-        _set_message("No task selected")
+        _set_message(text("task.pick_row"))
         return
-    result = _call(lambda: use_task(_client(), _selection, task["type"], task["id"]))
+    result = _call(lambda: actions.use_task(_client(), _selection, task["type"], task["id"]))
     if result and result.get("ok"):
-        _load_statuses(task["type"])
+        _show_active()
 
 
 def _on_open(*_args):
-    _call(lambda: open_task(_client(), _host(), _selection))
+    _call(lambda: actions.open_task(_client(), _host(), _selection))
 
 
 def _on_save_version(*_args):
-    _call(lambda: save_version(_client(), _host(), _selection))
+    _call(lambda: actions.save_version(_client(), _host(), _selection))
 
 
 def _on_publish(*_args):
     description = cmds.textField(_ui["description"], query=True, text=True).strip()
-    _call(lambda: publish(_client(), _host(), _selection, description or None))
+    _call(lambda: actions.publish(_client(), _host(), _selection, description or None))
 
 
 def _on_hand_in(*_args):
-    _call(lambda: hand_in(_client(), _selection, _status_key()))
+    result = _call(lambda: actions.hand_in(_client(), _selection, _active["field"], _status_key()))
+    if result and result.get("ok"):
+        kept = result.get("message")
+        _load_tasks()
+        _set_message(kept)
 
 
 def _build():
-    cmds.window(_WINDOW, title="Cuetrack", widthHeight=(420, 480))
+    cmds.window(_WINDOW, title=text("panel.title"), widthHeight=(420, 520))
     cmds.columnLayout(adjustableColumn=True, columnOffset=("both", 8), rowSpacing=6)
-    cmds.text(label="Tasks")
-    _ui["tasks"] = cmds.textScrollList(numberOfRows=10, allowMultiSelection=False, selectCommand=_on_pick)
-    cmds.button(label="Use", command=_on_use)
-    cmds.button(label="Open", command=_on_open)
-    cmds.button(label="Save version", command=_on_save_version)
-    _ui["description"] = cmds.textField(annotation="Optional description for Publish")
-    cmds.button(label="Publish", command=_on_publish)
-    _ui["status"] = cmds.optionMenu()
-    cmds.button(label="Hand in", command=_on_hand_in)
+    _ui["active"] = cmds.text(label="", align="left", font="boldLabelFont")
+    cmds.text(label=text("panel.tasks"), align="left")
+    _ui["tasks"] = cmds.textScrollList(numberOfRows=10, allowMultiSelection=False)
+    cmds.button(label=text("button.refresh"), annotation=text("tip.refresh"), command=_on_refresh)
+    cmds.button(label=text("button.use"), annotation=text("tip.use"), command=_on_use)
+    _ui["open"] = cmds.button(label=text("button.open"), annotation=text("tip.open"), command=_on_open)
+    _ui["save_version"] = cmds.button(label=text("button.save_version"), annotation=text("tip.save_version"), command=_on_save_version)
+    _ui["description"] = cmds.textField(placeholderText=text("label.description"), annotation=text("label.description"))
+    _ui["publish"] = cmds.button(label=text("button.publish"), annotation=text("tip.publish"), command=_on_publish)
+    _ui["status"] = cmds.optionMenu(label=text("label.status"))
+    _ui["hand_in"] = cmds.button(label=text("button.hand_in"), annotation=text("tip.hand_in"), command=_on_hand_in)
     _ui["message"] = cmds.scrollField(editable=False, wordWrap=True, height=64, text="")
     cmds.showWindow(_WINDOW)
 
@@ -242,7 +236,7 @@ def show(*_args):
 
 
 def install_shelf():
-    """Add one shelf button that opens the panel. Safe to call on every startup."""
+    """Add one shelf button that opens the panel. Safe to call on every startup, after the UI exists."""
     try:
         if cmds.about(batch=True):
             return
@@ -262,7 +256,7 @@ def install_shelf():
         cmds.shelfButton(
             parent=_SHELF,
             label="Cuetrack",
-            annotation="Open the Cuetrack panel",
+            annotation=text("tip.shelf"),
             command="import cuetrack; cuetrack.show()",
             sourceType="python",
         )

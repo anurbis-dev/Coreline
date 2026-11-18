@@ -1,5 +1,5 @@
-Install: set HOUDINI_PACKAGE_DIR to integrations/houdini/packages, restart Houdini, then open the Cuetrack shelf tool or the Cuetrack Python Panel pane (the package adds integrations/houdini to HOUDINI_PATH and PYTHONPATH).
+Install: set HOUDINI_PACKAGE_DIR to integrations/houdini/packages, restart Houdini, then open the Cuetrack shelf tool or the Cuetrack Python Panel pane (the package adds integrations/houdini to HOUDINI_PATH and PYTHONPATH; the panel imports integrations/common/cuetrack_common from its own path).
 The agent must be running.
-Six actions, in order: Tasks (name, status, due), Use, Open, Save version, Publish (optional description), and Hand in, plus a status dropdown filled from the task type.
-App key houdini, ext hip, and templates shot_work and shot_publish are editable constants in integrations/houdini/cuetrack/__init__.py.
-Houdini is not executed in CI.
+The panel shows the active task (the one the buttons act on), then Tasks (name, status, due), Use, Open, Save version, Publish (optional description), a status dropdown for the active task's type, and Hand in. The action buttons are disabled until there is an active task. Open refuses while the hip file has unsaved changes. Save version never overwrites an existing file.
+App key houdini, ext hip, and the templates {link}_work and {link}_publish are editable constants in integrations/houdini/cuetrack/__init__.py. {link} becomes the task's linked entity type (shot or asset; DEFAULT_LINK when the task has neither).
+Houdini is not executed in CI; integrations/common/tests/test_hosts.py checks the host glue with a stub hou.

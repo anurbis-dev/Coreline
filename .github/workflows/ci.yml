@@ -75,3 +75,6 @@ jobs:
           S3_TEST_ACCESS_KEY_ID: cuetrack
           S3_TEST_SECRET_ACCESS_KEY: cuetrack-ci-secret
       - run: python3 -m unittest discover -s integrations/blender/tests
+      - run: python3 -m unittest discover -s integrations/common/tests
+      - run: node --test integrations/common/client.test.js
+      - run: npm run sync:integrations -- --check
