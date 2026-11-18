@@ -149,7 +149,7 @@ export class BatchBar {
       element = h("div", {}, boxes.map((x) => h("label", { class: "ct-check" }, x.box, x.label)));
       read = () => boxes.filter((x) => x.box.checked).map((x) => x.key);
     } else {
-      const input = fieldInput(field, null, { commit: () => {}, cancel: () => {} });
+      const input = fieldInput(field, null, { commit: () => {}, cancel: () => {}, invalid: () => {} }); // the form reports it on submit
       element = input;
       read = () => {
         const parsed = readInput(field, input);

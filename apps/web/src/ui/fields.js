@@ -234,7 +234,8 @@ export function editField(at, field, record, ctx) {
  * is not a value of the type cancels with a message.
  * @param {Field} field
  * @param {unknown} value
- * @param {{ commit: (value: unknown) => void, cancel: () => void }} on
+ * @param {{ commit: (value: unknown) => void, cancel: () => void, invalid?: () => void }} on `invalid` replaces the message
+ *   shown for text that is not a value of the type (a form says it its own way)
  * @returns {HTMLInputElement | HTMLTextAreaElement}
  */
 export function fieldInput(field, value, on) {
@@ -253,7 +254,8 @@ export function fieldInput(field, value, on) {
     else {
       // Never store what could not be read: the old value stays.
       on.cancel();
-      showError(t("field.invalid", { field: field.label }));
+      if (on.invalid) on.invalid();
+      else showError(t("field.invalid", { field: field.label }));
     }
   };
   const handlers = {
