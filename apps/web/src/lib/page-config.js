@@ -152,12 +152,44 @@ export function loadConfig(typeKey, fields, displayField, options) {
 }
 
 /**
+ * The columns to store: the page's, plus stored ones this page does not offer, each after the column it followed. A
+ * page in a project that switched a field off (ADR-0031), or a project page without the project column, then keeps
+ * the person's choice for the pages that do offer that field.
+ * @param {unknown} stored the columns stored before
+ * @param {ColumnConfig[]} columns the page's columns
+ * @returns {ColumnConfig[]}
+ */
+export function keepUnofferedColumns(stored, columns) {
+  if (!Array.isArray(stored)) return columns;
+  const offered = new Set(columns.map((c) => c.key));
+  const out = [...columns];
+  /** @type {string | null} */
+  let previous = null;
+  for (const c of stored) {
+    if (!c || typeof c.key !== "string") continue;
+    if (!offered.has(c.key) && !out.some((x) => x.key === c.key)) {
+      const at = previous === null ? 0 : out.findIndex((x) => x.key === previous) + 1;
+      out.splice(at, 0, c);
+    }
+    previous = c.key;
+  }
+  return out;
+}
+
+/**
  * @param {string} typeKey
  * @param {PageConfig} config
  */
 export function saveConfig(typeKey, config) {
   try {
-    localStorage.setItem(storageKey(typeKey), JSON.stringify(config));
+    /** @type {{ columns?: unknown } | null} */
+    let stored = null;
+    try {
+      stored = JSON.parse(localStorage.getItem(storageKey(typeKey)) ?? "null");
+    } catch {
+      stored = null;
+    }
+    localStorage.setItem(storageKey(typeKey), JSON.stringify({ ...config, columns: keepUnofferedColumns(stored?.columns, config.columns) }));
   } catch {
     // Private windows may refuse storage; the settings then last for this page only.
   }

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { INDEX_WIDTH, defaultConfig, moveColumn, normalizeConfig, pinnedOffsets, visibleColumns } from "./page-config.js";
+import { INDEX_WIDTH, defaultConfig, keepUnofferedColumns, moveColumn, normalizeConfig, pinnedOffsets, visibleColumns } from "./page-config.js";
 
 const field = (key, type = "text", builtin = false) => ({ key, label: key, type, builtin, required: false, filterable: false, unique: false, description: "" });
 const fields = [field("id", "number", true), field("@thumbnail", "thumbnail"), field("code"), field("status", "status"), field("description", "longtext"), field("cut_in", "number")];
@@ -47,4 +47,14 @@ test("moving a column takes the place of the target", () => {
   assert.deepEqual(moveColumn(cols, "a", "c").map((c) => c.key), ["b", "c", "a", "d"]);
   assert.deepEqual(moveColumn(cols, "d", "b").map((c) => c.key), ["a", "d", "b", "c"]);
   assert.equal(moveColumn(cols, "a", "gone"), cols);
+});
+
+test("columns a page does not offer stay stored where they were, for the pages that do offer them", () => {
+  const col = (key, visible = true) => ({ key, width: 100, pinned: false, visible });
+  const stored = [col("code"), col("stereo"), col("status"), col("project"), col("cut_in")];
+  const page = [col("code"), col("cut_in", false), col("status")];
+  assert.deepEqual(keepUnofferedColumns(stored, page).map((c) => [c.key, c.visible]), [["code", true], ["stereo", true], ["cut_in", false], ["status", true], ["project", true]]);
+  assert.deepEqual(keepUnofferedColumns([col("gone"), col("code")], [col("code")]).map((c) => c.key), ["gone", "code"]);
+  assert.deepEqual(keepUnofferedColumns(null, page), page);
+  assert.deepEqual(keepUnofferedColumns([null, { key: 3 }], page), page);
 });
