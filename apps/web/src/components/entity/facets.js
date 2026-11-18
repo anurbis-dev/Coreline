@@ -67,12 +67,16 @@ export function openFacets(o) {
     const choice = choicesOf(o.schema, f).find((c) => c.key === value);
     return choice?.label ?? String(value);
   };
+  /** The newest request per field: a late answer for an older filter must not overwrite newer counts. @type {Record<string, number>} */
+  const asked = {};
   const load = async (/** @type {Field} */ f) => {
+    const ticket = (asked[f.key] = (asked[f.key] ?? 0) + 1);
     // Counts leave out this field's own choice, so the other values stay visible and countable.
     const { facets = {}, ...rest } = o.state();
     const { [f.key]: _own, ...others } = facets;
     const filter = viewFilter({ ...rest, facets: others }, o.projectId, o.extra);
     const { groups } = await api("POST", "/group-counts", { type: o.type.key, field: f.key, ...(filter ? { filter } : {}) });
+    if (ticket !== asked[f.key]) return;
     options[f.key] = /** @type {{ value: unknown, count: number }[]} */ (groups).map((g) => ({ value: g.value, count: g.count, label: "" }));
     draw();
   };
@@ -85,7 +89,11 @@ export function openFacets(o) {
     for (const f of fields) {
       if (f.key === changed) continue;
       if (opened[f.key]) void load(f).catch(() => {});
-      else delete options[f.key];
+      else {
+        // Any answer still on its way is for the old filter.
+        asked[f.key] = (asked[f.key] ?? 0) + 1;
+        delete options[f.key];
+      }
     }
   };
   const toggle = (/** @type {Field} */ f, /** @type {unknown} */ value, /** @type {MouseEvent} */ e) => {
