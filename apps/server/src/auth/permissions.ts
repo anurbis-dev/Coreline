@@ -254,6 +254,8 @@ export function describeAccess(access: Access, schema: LoadedSchema, projectId: 
 export class PermissionService {
   private readonly pool: pg.Pool;
   private readonly cache = new Map<string, Access>();
+  /** Project-scoped access, kept apart so many project ids can never flush the studio-wide entries every request uses. */
+  private readonly projectCache = new Map<string, Access>();
   /** Roles whose stored rules were partly ignored, warned about once per process. */
   private readonly warned = new Set<string>();
 
@@ -276,13 +278,14 @@ export class PermissionService {
   private async compiled(user: User, schema: LoadedSchema, projectId: number | null): Promise<Access> {
     const version = Number((await this.pool.query("SELECT version FROM permissions_version")).rows[0].version);
     const key = `${user.id}:${version}:${schema.version}:${user.person?.type ?? ""}:${user.person?.id ?? ""}:${projectId ?? ""}`;
-    const hit = this.cache.get(key);
+    const cache = projectId === null ? this.cache : this.projectCache;
+    const hit = cache.get(key);
     if (hit) return hit;
     // Memberships change the permissions version too (ADR-0022), so this cache key covers them.
     const { assignments, myProjects } = await this.load(user);
     const access = compileAccess(user, schema, projectId === null ? assignments : assignmentsInProject(schema, assignments, projectId), myProjects);
-    if (this.cache.size > 5000) this.cache.clear();
-    this.cache.set(key, access);
+    if (cache.size > 5000) cache.clear();
+    cache.set(key, access);
     return access;
   }
 
