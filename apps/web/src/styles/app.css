@@ -1893,7 +1893,10 @@ ct-record-view {
   color: var(--ct-hover-text);
 }
 
+/* Pinned headers stick like their cells: the head rule above would otherwise make them relative, and their inline
+   left offset would shift them over the next column. */
 .ct-table__cell--head.ct-table__cell--pinned {
+  position: sticky;
   z-index: 4;
   color: var(--ct-pinned-header-text);
   background: var(--ct-pinned-header-bg);
