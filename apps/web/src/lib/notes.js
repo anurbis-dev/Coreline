@@ -18,16 +18,17 @@ export const NEW_STATUS = "open";
 export const DEFAULT_SHOWN = ["open", "in_progress", "done"];
 
 /**
- * The note type and its status field, or null when this schema has no notes with statuses and threads.
+ * The note type and its status field, or null when this schema has no notes with statuses and threads. Fields the
+ * project switched off (ADR-0031) count as missing: `about` and `author` are then null and not written.
  * @param {import("./schema.js").Schema} schema
  */
 export function notesOf(schema) {
   const type = entityType(schema, NOTE.type);
   if (!type || type.enabled === false) return null;
-  const field = (/** @type {string} */ key) => type.fields.find((f) => f.key === key);
+  const field = (/** @type {string} */ key) => type.fields.find((f) => f.key === key && f.enabled !== false);
   const status = field(NOTE.status);
   if (!status || !field(NOTE.body) || !field(NOTE.replyTo)) return null;
-  return { type, status, statuses: choicesOf(schema, status), about: field(NOTE.about) ?? null };
+  return { type, status, statuses: choicesOf(schema, status), about: field(NOTE.about) ?? null, author: field(NOTE.author) ?? null };
 }
 
 /**

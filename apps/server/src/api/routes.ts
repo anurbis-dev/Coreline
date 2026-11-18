@@ -196,6 +196,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
                 filterable: { type: "boolean" },
                 settings: { type: "object" },
                 description: { type: "string", maxLength: 2000 },
+                projectDefault: { type: "boolean" },
               },
             },
           },
@@ -223,6 +224,16 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
           const id = await jobs.request(type, field, (req.body as { filterable: boolean }).filterable);
           jobs.run(id).catch((e: unknown) => req.log.error(e));
           return reply.code(202).send(await describeJob(jobs, id));
+        },
+      );
+
+      // The newest job of each field of a type, so a page opened later still sees a running or failed move.
+      api.get(
+        "/schema/jobs",
+        { schema: { querystring: { type: "object", required: ["entityType"], additionalProperties: false, properties: { entityType: KEY } } } },
+        async (req) => {
+          requireAdmin(req);
+          return { jobs: (await jobs.latestFor((req.query as { entityType: string }).entityType)).map(jobView) };
         },
       );
 
@@ -442,7 +453,10 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
 }
 
 async function describeJob(jobs: FieldJobs, id: number) {
-  const j = await jobs.get(id);
+  return jobView(await jobs.get(id));
+}
+
+function jobView(j: Awaited<ReturnType<FieldJobs["get"]>>) {
   const total = Math.max(j.max_id, 1);
   return {
     id: j.id,
@@ -459,7 +473,9 @@ async function describeJob(jobs: FieldJobs, id: number) {
 /**
  * The schema as clients need it: types with their settings, fields with labels, choices, and settings, status lists
  * with labels and colors. With a project, project-scoped types say whether they are enabled there and whether that
- * is a switch set for the project or the type's default (ADR-0019).
+ * is a switch set for the project or the type's default (ADR-0019). Fields of project-scoped types carry
+ * `projectDefault` and `alwaysOn`, and with a project `enabled` and `enabledOverride` likewise (ADR-0031): switched-off
+ * fields are marked, not left out, so saved columns and filters that name them keep working.
  */
 export function describeSchema(s: LoadedSchema, project?: number) {
   return {
@@ -490,6 +506,10 @@ export function describeSchema(s: LoadedSchema, project?: number) {
         ...(f.def.targets ? { targets: f.def.targets } : {}),
         ...(f.def.values ? { values: f.def.values } : {}),
         ...(Object.keys(f.settings).length ? { settings: f.settings } : {}),
+        ...(t.projectScoped ? { projectDefault: f.projectDefault, alwaysOn: f.alwaysOn } : {}),
+        ...(project !== undefined && t.projectScoped
+          ? { enabled: s.fieldEnabledIn(project, t.key, f.def.key), enabledOverride: f.alwaysOn ? null : s.fieldSwitchIn(project, t.key, f.def.key) }
+          : {}),
       })),
     })),
     statusLists: Object.fromEntries([...s.statusLists].map(([key, l]) => [key, l])),

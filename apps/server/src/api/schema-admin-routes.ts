@@ -1,5 +1,5 @@
 // Schema editing for the admin panel (ADR-0019): change, order, retire, and restore types and fields; edit status
-// lists; switch entity types per project. Every change is a schema event; clients reload the schema.
+// lists; switch entity types and fields per project. Every change is a schema event; clients reload the schema.
 
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { LoadedSchema, MetaService } from "../meta/meta.ts";
@@ -82,6 +82,7 @@ export function registerSchemaAdminRoutes(api: FastifyInstance, ctx: Context): v
             description: TEXT,
             required: { type: "boolean" },
             unique: { type: "boolean" },
+            projectDefault: { type: "boolean" },
             settings: {
               type: "object",
               minProperties: 1,
@@ -163,6 +164,35 @@ export function registerSchemaAdminRoutes(api: FastifyInstance, ctx: Context): v
     async (req) => {
       const id = (req.params as { id: number }).id;
       await ctx.meta.setProjectEntityTypes(ctx.requireAdmin(req), id, (req.body as { types: Record<string, boolean | null> }).types);
+      return ctx.describe(await ctx.reload(), id);
+    },
+  );
+
+  // Fields per project (ADR-0031), keyed "type.field": true / false switch a field, null goes back to its default.
+  api.put(
+    "/projects/:id/fields",
+    {
+      schema: {
+        params: { type: "object", properties: { id: { type: "integer", minimum: 1 } } },
+        body: {
+          type: "object",
+          required: ["fields"],
+          additionalProperties: false,
+          properties: {
+            fields: {
+              type: "object",
+              minProperties: 1,
+              maxProperties: 1000,
+              propertyNames: { pattern: "^[a-z][a-z0-9_]{0,39}\\.[a-z][a-z0-9_]{0,39}$" },
+              additionalProperties: { type: ["boolean", "null"] },
+            },
+          },
+        },
+      },
+    },
+    async (req) => {
+      const id = (req.params as { id: number }).id;
+      await ctx.meta.setProjectFields(ctx.requireAdmin(req), id, (req.body as { fields: Record<string, boolean | null> }).fields);
       return ctx.describe(await ctx.reload(), id);
     },
   );

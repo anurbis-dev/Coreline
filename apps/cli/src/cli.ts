@@ -43,14 +43,15 @@ API keys     keys list | keys create NAME [--expires ISO] | keys revoke ID
 Schema       schema show | schema export [--out FILE] | schema import FILE [--dry-run]
              schema add-status-list KEY --label L --statuses wtg:Waiting,ip:In progress
              schema add-type KEY --label L [--plural P] [--global] [--no-thumbnail]
-             schema add-field TYPE KEY --label L --type T [--required] [--filterable] [--settings JSON] [--default VALUE]
-             schema filterable TYPE FIELD on|off [--wait]
+             schema add-field TYPE KEY --label L --type T [--required] [--filterable] [--settings JSON] [--default VALUE] [--project-default true|false]
+             schema filterable TYPE FIELD on|off [--wait] | schema jobs TYPE   (newest storage move job per field)
              schema update-type TYPE [--label L] [--plural P] [--description D] [--core|--project-default|--searchable true|false] [--display FIELD|none] [--thumbnail JSON|@file|default]
-             schema update-field TYPE FIELD [--label L] [--description D] [--required|--unique true|false] [--settings JSON]
+             schema update-field TYPE FIELD [--label L] [--description D] [--required|--unique|--project-default true|false] [--settings JSON]
                   [--default VALUE|null]   (ADR-0030: wtg, 0, true, {"today":true}, {"now":true}, {"me":true}; null removes it)
              schema retire-type|restore-type TYPE | retire-field|restore-field TYPE FIELD | retired
              schema order-fields TYPE f1,f2,... | update-status-list KEY [--label L] [--statuses JSON]
              schema project-types PROJECT_ID [--set type=true|false|default...] | schema show [--project ID]
+             schema project-fields PROJECT_ID [--set type.field=on|off|default...]   (ADR-0031; without --set: the project's fields)
 Records      query TYPE [--filter JSON] [--sort f,-g] [--limit N] [--all] [--deleted] [--columns JSON] [--tz ZONE]
              get TYPE ID | history TYPE ID [--limit N] | count TYPE [--filter JSON] | group TYPE FIELD [--filter JSON]
              create TYPE --set k=v... [--tz ZONE] | update TYPE ID --version N --set k=v... | delete TYPE ID --version N
@@ -328,15 +329,18 @@ async function schema(rest: string[], io: Io): Promise<unknown> {
         description: { type: "string" },
         required: { type: "string" },
         unique: { type: "string" },
+        "project-default": { type: "string" },
         settings: { type: "string" },
         default: { type: "string" },
       });
-      const [type, field] = need(positionals, 2, "schema update-field TYPE FIELD [--label L] [--description D] [--required|--unique true|false] [--settings JSON] [--default VALUE|null]");
+      const [type, field] = need(positionals, 2, "schema update-field TYPE FIELD [--label L] [--description D] [--required|--unique|--project-default true|false] [--settings JSON] [--default VALUE|null]");
       const body: Record<string, unknown> = {};
       if (values.label !== undefined) body.label = values.label;
       if (values.description !== undefined) body.description = values.description;
       if (values.required !== undefined) body.required = bool(values.required, "--required");
       if (values.unique !== undefined) body.unique = bool(values.unique, "--unique");
+      // Used in projects that did not switch the field (ADR-0031).
+      if (values["project-default"] !== undefined) body.projectDefault = bool(values["project-default"], "--project-default");
       if (values.settings !== undefined) body.settings = await json(values.settings, io);
       // A default value (ADR-0030), JSON or plain text like --set; null removes it.
       if (values.default !== undefined) body.settings = { ...(body.settings as object | undefined), default: jsonOrText(values.default) };
@@ -372,6 +376,38 @@ async function schema(rest: string[], io: Io): Promise<unknown> {
       }
       if (!Object.keys(types).length) return api.call("GET", `/api/schema?project=${int(project, "PROJECT_ID")}`);
       return api.call("PUT", `/api/projects/${int(project, "PROJECT_ID")}/entity-types`, { types });
+    }
+    case "project-fields": {
+      // Field switches per project (ADR-0031): on, off, or back to the field's default.
+      const { values, positionals } = parse(more, { set: { type: "string", multiple: true } });
+      const [project] = need(positionals, 1, "schema project-fields PROJECT_ID --set type.field=on|off|default...");
+      const id = int(project, "PROJECT_ID");
+      const fields: Record<string, boolean | null> = {};
+      for (const pair of values.set ?? []) {
+        const [k, v] = pair.split("=");
+        if (!k || !/^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$/.test(k) || !v) throw new CliError(EXIT.usage, `--set expects type.field=on|off|default, got "${pair}"`);
+        const state = ({ on: true, true: true, off: false, false: false, default: null } as Record<string, boolean | null>)[v];
+        if (state === undefined) throw new CliError(EXIT.usage, `--set ${k} must be on, off, or default`);
+        fields[k] = state;
+      }
+      const schema = (Object.keys(fields).length ? await api.call("PUT", `/api/projects/${id}/fields`, { fields }) : await api.call("GET", `/api/schema?project=${id}`)) as {
+        entityTypes: Array<{ key: string; projectScoped: boolean; enabled?: boolean; fields: Array<{ key: string; enabled?: boolean; enabledOverride?: boolean | null; projectDefault?: boolean; alwaysOn?: string | null }> }>;
+      };
+      // The project's fields as a short table: one row per field of a project-scoped type.
+      return {
+        project: id,
+        fields: schema.entityTypes
+          .filter((t) => t.projectScoped)
+          .flatMap((t) =>
+            t.fields.map((f) => ({
+              field: `${t.key}.${f.key}`,
+              enabled: f.enabled ?? true,
+              switch: f.alwaysOn ? "always" : f.enabledOverride === true ? "on" : f.enabledOverride === false ? "off" : "default",
+              ...(f.alwaysOn ? { alwaysOn: f.alwaysOn } : {}),
+              ...(t.enabled === false ? { typeEnabled: false } : {}),
+            })),
+          ),
+      };
     }
     case "export": {
       const { values } = parse(more, { out: { type: "string" } });
@@ -416,6 +452,7 @@ async function schema(rest: string[], io: Io): Promise<unknown> {
         filterable: { type: "boolean" },
         settings: { type: "string" },
         default: { type: "string" },
+        "project-default": { type: "string" },
       });
       const [type, key] = need(positionals, 2, "schema add-field TYPE KEY --label L --type T");
       if (!values.label || !values.type) throw new CliError(EXIT.usage, "--label and --type are required");
@@ -430,6 +467,7 @@ async function schema(rest: string[], io: Io): Promise<unknown> {
         required: values.required ?? false,
         filterable: values.filterable ?? false,
         ...(Object.keys(settings).length ? { settings } : {}),
+        ...(values["project-default"] !== undefined ? { projectDefault: bool(values["project-default"], "--project-default") } : {}),
       });
     }
     case "filterable": {
@@ -447,10 +485,14 @@ async function schema(rest: string[], io: Io): Promise<unknown> {
       if (job.state === "failed") throw new CliError(EXIT.server, "the field job failed", job);
       return job;
     }
+    case "jobs": {
+      const [type] = need(more, 1, "schema jobs TYPE");
+      return api.call("GET", `/api/schema/jobs?entityType=${enc(type)}`);
+    }
     default:
       throw new CliError(
         EXIT.usage,
-        "schema show | export | import | add-status-list | add-type | add-field | filterable | update-type | retire-type | restore-type | update-field | retire-field | restore-field | order-fields | update-status-list | retired | project-types",
+        "schema show | export | import | add-status-list | add-type | add-field | filterable | jobs | update-type | retire-type | restore-type | update-field | retire-field | restore-field | order-fields | update-status-list | retired | project-types | project-fields",
       );
   }
 }

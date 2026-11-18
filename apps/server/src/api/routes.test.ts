@@ -128,6 +128,19 @@ describe("HTTP API", { skip: skipWithoutDb }, () => {
     const notes = schema.entityTypes.find((t: { key: string }) => t.key === "shot").fields.find((f: { key: string }) => f.key === "notes");
     assert.equal(notes.filterable, true);
     assert.equal((await call("POST", "/api/schema/entity-types/shot/fields/notes/filterable", { filterable: true })).status, 400);
+
+    // The admin panel finds the newest job of each field of a type.
+    const back = await call("POST", "/api/schema/entity-types/shot/fields/notes/filterable", { filterable: false });
+    assert.equal(back.status, 202);
+    const listed = await call("GET", "/api/schema/jobs?entityType=shot");
+    assert.equal(listed.status, 200);
+    const forNotes = listed.body.jobs.filter((j: { field: string }) => j.field === "notes");
+    assert.equal(forNotes.length, 1);
+    assert.equal(forNotes[0].id, back.body.id);
+    assert.equal(forNotes[0].action, "demote");
+    assert.deepEqual((await call("GET", "/api/schema/jobs?entityType=nothing_here")).body, { jobs: [] });
+    assert.equal((await call("GET", "/api/schema/jobs")).status, 400);
+    for (let i = 0; i < 400 && (await call("GET", `/api/schema/jobs/${back.body.id}`)).body.state !== "done"; i++) await new Promise((r) => setTimeout(r, 50));
   });
 
   test("a schema change made elsewhere is picked up without a restart", async () => {
