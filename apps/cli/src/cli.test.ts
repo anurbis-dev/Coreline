@@ -21,10 +21,14 @@ import { DiskStorage, StorageRegistry } from "../../server/src/files/storage.ts"
 import { FileService } from "../../server/src/files/files.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
+import { mkdtempSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 test("coreline and its deprecated second name cuetrack run the same CLI", () => {
-  const help = (bin: string) => execFileSync(process.execPath, [fileURLToPath(new URL(`../bin/${bin}.js`, import.meta.url)), "help"], { encoding: "utf8" });
+  // A throwaway home: starting the CLI moves ~/.cuetrack, and a test must not touch the real one.
+  const home = mkdtempSync(join(tmpdir(), "cli-home-"));
+  const env = { ...process.env, HOME: home, USERPROFILE: home };
+  const help = (bin: string) => execFileSync(process.execPath, [fileURLToPath(new URL(`../bin/${bin}.js`, import.meta.url)), "help"], { encoding: "utf8", env });
   assert.equal(help("coreline"), USAGE + "\n");
   assert.equal(help("cuetrack"), USAGE + "\n");
 });

@@ -5,10 +5,9 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { chmod, readFile, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import { PathError } from "@coreline/shared";
-import { envPair, latestWorkFile, makeFolders, nextWorkFile, publishFile, TargetExistsError, type ApiCall } from "@coreline/shared/node";
+import { configDir, envPair, latestWorkFile, makeFolders, nextWorkFile, publishFile, TargetExistsError, type ApiCall } from "@coreline/shared/node";
 import type { AgentCache, CachedRecord } from "./cache.ts";
 import { currentOs } from "@coreline/shared/node";
 import type { PipelineConfig, SoftwareDef } from "@coreline/shared";
@@ -52,7 +51,9 @@ function panelMeta(doc: SchemaDocument, type: string): { key: string; fields: Pa
   return { key: entity.key, fields };
 }
 
-export const TOKEN_HEADER = "x-cuetrack-agent-token";
+export const TOKEN_HEADER = "x-coreline-agent-token";
+/** Sent by plugins installed before the rename (ADR-0035); accepted for one transition period. */
+export const LEGACY_TOKEN_HEADER = "x-cuetrack-agent-token";
 
 /** Version of this agent, from its package.json. The window reuses a running agent only of its own version. */
 export const AGENT_VERSION = (JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string }).version;
@@ -123,7 +124,7 @@ export function startLocalApi(opts: {
   call?: ApiCall;
   /** Software detection options (tests point it at a fake file tree). */
   scan?: Partial<ScanOptions>;
-  /** Active task file. The agent puts it in the signed-in user's data folder (ADR-0033). Default: ~/.cuetrack/context.json. */
+  /** Active task file. The agent puts it in the signed-in user's data folder (ADR-0033). Default: ~/.coreline/context.json. */
   contextPath?: string;
   /** Called after `POST /shutdown` has been answered. Without it the route does not exist. */
   onShutdown?: () => void;
@@ -132,7 +133,7 @@ export function startLocalApi(opts: {
 }): Promise<LocalApi> {
   const expected = Buffer.from(opts.token);
   const streams = new Set<ServerResponse>();
-  const contextPath = opts.contextPath ?? join(homedir(), ".cuetrack", "context.json");
+  const contextPath = opts.contextPath ?? join(configDir(), "context.json");
   let schemaDoc: SchemaDocument | null = null;
   let schemaGeneration = 0;
   const dropSchema = opts.sync.whenSchema(() => {
@@ -160,7 +161,7 @@ export function startLocalApi(opts: {
     if (req.headers.origin) return reply(403, { error: "browser requests are not allowed" });
     const host = (req.headers.host ?? "").replace(/:\d+$/, "");
     if (host !== "127.0.0.1" && host !== "localhost" && host !== "[::1]") return reply(403, { error: "unexpected host" });
-    const given = Buffer.from(String(req.headers[TOKEN_HEADER] ?? ""));
+    const given = Buffer.from(String(req.headers[TOKEN_HEADER] ?? req.headers[LEGACY_TOKEN_HEADER] ?? ""));
     if (given.length !== expected.length || !timingSafeEqual(given, expected)) return reply(401, { error: "missing or wrong agent token" });
 
     const path = new URL(req.url ?? "/", "http://127.0.0.1").pathname.split("/").filter(Boolean);

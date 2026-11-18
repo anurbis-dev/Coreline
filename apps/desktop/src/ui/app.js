@@ -11,7 +11,7 @@ const t = createTranslator(/** @type {Record<string, string>} */ (en));
 /** @typedef {{ ok: true, signedIn: boolean, offline: boolean, server: string, user: { id: number, login: string, name: string } | null } | { ok: false, code: string, message: string }} StateResult */
 /** @typedef {{ state: () => Promise<StateResult>, signIn: (body: { server: string, login: string, password: string }) => Promise<StateResult>, signOut: () => Promise<StateResult>, projects: () => Promise<{ ok: true, projects: Project[] } | { ok: false, code: string, message: string }>, software: (projectId: number) => Promise<{ ok: true, software: Software[] } | { ok: false, code: string, message: string }>, launch: (body: { app: string, project: number, version?: string }) => Promise<{ ok: true } | { ok: false, code: string, message: string }> }} DesktopApi */
 
-const api = /** @type {DesktopApi} */ (/** @type {any} */ (window).cuetrack);
+const api = /** @type {DesktopApi} */ (/** @type {any} */ (window).coreline);
 const root = /** @type {HTMLElement} */ (document.querySelector("#app"));
 
 /**

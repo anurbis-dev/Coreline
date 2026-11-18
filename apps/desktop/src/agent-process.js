@@ -77,7 +77,7 @@ export function listening(port, timeoutMs = 3000, connect = netConnect) {
 export async function agentState(port, token, timeoutMs = 2000, connect = netConnect) {
   if (!(await listening(port, 3000, connect))) return { state: "closed" };
   try {
-    const res = await fetch(`http://127.0.0.1:${port}/status`, { headers: { "x-cuetrack-agent-token": token }, signal: AbortSignal.timeout(timeoutMs) });
+    const res = await fetch(`http://127.0.0.1:${port}/status`, { headers: { "x-coreline-agent-token": token }, signal: AbortSignal.timeout(timeoutMs) });
     if (!res.ok) {
       await res.body?.cancel();
       return { state: "other" };
@@ -117,7 +117,7 @@ export async function agentCall(base, token, method, path, body) {
     res = await fetch(base + path, {
       method,
       headers: {
-        "x-cuetrack-agent-token": token,
+        "x-coreline-agent-token": token,
         ...(body === undefined ? {} : { "content-type": "application/json" }),
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),

@@ -1,4 +1,4 @@
-// Agent entry point. Config: $CORELINE_AGENT_CONFIG or ~/.cuetrack/agent.json
+// Agent entry point. Config: $CORELINE_AGENT_CONFIG or ~/.coreline/agent.json (moved from ~/.cuetrack, ADR-0035)
 // { "server": "https://coreline.example", "apiKey": "ctk_...", "port": 7801, "views": [{ "name": "my_tasks", "type": "task", "filter": {...} }] }
 // An empty views list subscribes to my_tasks (assignees contains me, due ascending) without rewriting the file.
 // The local token for the localhost API is generated on first start and written back to the config (mode 600).
@@ -7,9 +7,8 @@
 
 import { randomBytes } from "node:crypto";
 import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { envVar } from "@coreline/shared/node";
+import { configDir, envVar } from "@coreline/shared/node";
 import { AgentCache } from "./cache.ts";
 import { keyHash, keyIdentity, ownerHash, userDataDir, userIdentity } from "./data-dir.ts";
 import { defaultViews, serverCaller, startLocalApi } from "./local-api.ts";
@@ -35,7 +34,7 @@ interface Config {
   apps?: Record<string, AppConfig>;
 }
 
-const path = envVar(process.env, "AGENT_CONFIG") ?? join(homedir(), ".cuetrack", "agent.json");
+const path = envVar(process.env, "AGENT_CONFIG") ?? join(configDir(), "agent.json");
 const config = JSON.parse(await readFile(path, "utf8")) as Config;
 if (!config.server || !config.apiKey || !Array.isArray(config.views)) throw new Error(`${path} needs server, apiKey, and views`);
 if (!config.localToken) {

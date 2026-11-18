@@ -10,7 +10,7 @@ const uiRoot = fileURLToPath(new URL(".", import.meta.url));
 
 // A standard scheme gives the window one origin, so its modules and the CSP agree.
 // file:// would treat every file as a different origin and the page would stay blank.
-protocol.registerSchemesAsPrivileged([{ scheme: "cuetrack", privileges: { standard: true, secure: true, supportFetchAPI: true, codeCache: true } }]);
+protocol.registerSchemesAsPrivileged([{ scheme: "coreline", privileges: { standard: true, secure: true, supportFetchAPI: true, codeCache: true } }]);
 
 /** @type {Record<string, string>} */
 const uiTypes = {
@@ -21,7 +21,7 @@ const uiTypes = {
 };
 
 function serveUi() {
-  protocol.handle("cuetrack", async (request) => {
+  protocol.handle("coreline", async (request) => {
     const url = new URL(request.url);
     let relative;
     try {
@@ -63,13 +63,13 @@ function createWindow() {
   });
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   win.webContents.on("will-navigate", (event, url) => {
-    if (!url.startsWith("cuetrack://desktop/")) event.preventDefault();
+    if (!url.startsWith("coreline://desktop/")) event.preventDefault();
   });
   win.once("ready-to-show", () => win?.show());
   win.on("closed", () => {
     win = null;
   });
-  void win.loadURL("cuetrack://desktop/ui/index.html");
+  void win.loadURL("coreline://desktop/ui/index.html");
 }
 
 // One window per computer: a second copy would start and stop the same agent.

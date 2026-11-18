@@ -2,7 +2,7 @@
 
 const { contextBridge, ipcRenderer } = require("electron");
 
-contextBridge.exposeInMainWorld("cuetrack", {
+contextBridge.exposeInMainWorld("coreline", {
   state: () => ipcRenderer.invoke("state"),
   /** @param {{ server: string, login: string, password: string }} body */
   signIn: (body) => ipcRenderer.invoke("sign-in", body),
