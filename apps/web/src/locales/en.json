@@ -3,9 +3,7 @@
   "app.loading": "Loading…",
   "app.loadFailed": "Cuetrack could not reach the server. Check your connection and reload the page.",
   "app.reload": "Reload",
-  "nav.home": "Home",
   "nav.signOut": "Sign out",
-  "nav.menu": "Menu",
   "signIn.title": "Sign in",
   "signIn.subtitle": "Sign in to your studio's Cuetrack.",
   "signIn.login": "Login",
@@ -20,18 +18,8 @@
   "error.network": "The server cannot be reached. Check your connection.",
   "error.unknown": "Something went wrong. Try again.",
   "error.required": "Fill in this field.",
-  "home.welcome": "Welcome, {name}",
-  "home.projects": "My projects",
-  "home.projectCount": {
-    "one": "{count} project",
-    "other": "{count} projects"
-  },
-  "home.noProjects": "You are not a member of any project yet.",
-  "home.admin": "You are an administrator.",
   "notFound.title": "Page not found",
   "notFound.back": "Go to the start page",
-  "home.studio": "Studio data",
-  "project.data": "Data",
   "dialog.cancel": "Cancel",
   "dialog.close": "Close",
   "grid.project": "Project",
@@ -40,11 +28,6 @@
   "grid.filterCount": {
     "one": "Filter ({count})",
     "other": "Filter ({count})"
-  },
-  "grid.apply": "Apply",
-  "grid.count": {
-    "one": "{count} record",
-    "other": "{count} records"
   },
   "grid.empty": "Nothing matches.",
   "grid.live": "Live",
@@ -444,7 +427,6 @@
   "journal.unknownProject": "Project #{id}",
   "nav.main": "Main",
   "nav.close": "Close",
-  "nav.noProjects": "No projects yet",
   "notes.title": "Notes",
   "notes.new": "New note",
   "notes.create": "Post note",
