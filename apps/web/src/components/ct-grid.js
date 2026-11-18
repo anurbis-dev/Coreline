@@ -13,6 +13,7 @@ import { VIEW_MODES, loadConfig, saveConfig } from "../lib/page-config.js";
 import { usedFields } from "../lib/project-settings.js";
 import { STATE_EVENT, SCHEMA_EVENT, realtime } from "../lib/realtime.js";
 import { recordHref } from "../lib/record-paths.js";
+import { replaceAddress } from "../lib/router.js";
 import { saveField } from "../lib/save.js";
 import { entityType, loadSchema } from "../lib/schema.js";
 import { clickSelection } from "../lib/selection.js";
@@ -390,7 +391,7 @@ export class CtGrid extends HTMLElement {
   /** @param {import("../lib/grid-state.js").GridState} state */
   update(state) {
     this.state = state;
-    history.replaceState(null, "", location.pathname + writeGridState(state));
+    replaceAddress(location.pathname + writeGridState(state));
     this.subscribe();
     this.table?.drawHead();
   }

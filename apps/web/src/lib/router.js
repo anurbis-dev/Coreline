@@ -2,8 +2,16 @@
 
 /** @typedef {{ [name: string]: string }} RouteParams */
 
-/** Pages this tab has moved forward through inside the app. */
-let depth = 0;
+/**
+ * How many pages of this app lie behind a history entry, kept in the entry's state so the browser's own Back and
+ * Forward keep it right (a counter in memory would drift and send "back" out of the app).
+ * @param {unknown} state `history.state`
+ * @returns {number}
+ */
+export function depthOf(state) {
+  const d = state && typeof state === "object" ? /** @type {{ ctDepth?: unknown }} */ (state).ctDepth : undefined;
+  return typeof d === "number" && Number.isInteger(d) && d > 0 ? d : 0;
+}
 
 /**
  * Matches a path against a pattern like "/projects/:id"; returns the parameters or null.
@@ -44,12 +52,18 @@ const NAVIGATE = "ct-navigate";
  * @param {{ replace?: boolean }} [options]
  */
 export function navigate(path, options = {}) {
-  if (options.replace) history.replaceState(null, "", path);
-  else {
-    history.pushState(null, "", path);
-    depth++;
-  }
+  const depth = depthOf(history.state);
+  if (options.replace) history.replaceState({ ctDepth: depth }, "", path);
+  else history.pushState({ ctDepth: depth + 1 }, "", path);
   window.dispatchEvent(new Event(NAVIGATE));
+}
+
+/**
+ * Changes the address in place without rendering, for state a page keeps in its query string.
+ * @param {string} path path with query
+ */
+export function replaceAddress(path) {
+  history.replaceState({ ctDepth: depthOf(history.state) }, "", path);
 }
 
 /**
@@ -66,10 +80,8 @@ export function onNavigate(fn) {
  * @param {string} fallback
  */
 export function goBack(fallback) {
-  if (depth > 0) {
-    depth--;
-    history.back();
-  } else navigate(fallback, { replace: true });
+  if (depthOf(history.state) > 0) history.back();
+  else navigate(fallback, { replace: true });
 }
 
 /**
