@@ -445,7 +445,7 @@ export class CtGrid extends HTMLElement {
 
   /**
    * @param {number} id
-   * @param {MouseEvent} e
+   * @param {MouseEvent | KeyboardEvent} e
    */
   onRowClick(id, e) {
     const result = clickSelection(this.selected, this.order(), id, { ctrl: e.ctrlKey || e.metaKey, shift: e.shiftKey }, this.anchor);

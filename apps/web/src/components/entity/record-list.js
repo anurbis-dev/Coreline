@@ -9,7 +9,7 @@ const ROW = 68;
 export class RecordList {
   /**
    * @param {{ count: () => number, idAt: (i: number) => number, draw: (id: number) => Node[], isActive: (id: number) => boolean,
-   *   ready: () => boolean, drawn: (first: number, last: number) => void, onClick: (id: number, e: MouseEvent) => void }} o
+   *   ready: () => boolean, drawn: (first: number, last: number) => void, onClick: (id: number, e: MouseEvent | KeyboardEvent) => void }} o
    */
   constructor(o) {
     this.o = o;
@@ -20,7 +20,9 @@ export class RecordList {
         const out = [];
         for (let i = first; i < last; i++) {
           const id = o.idAt(i);
-          out.push(h("div", { class: `ct-record-row${o.isActive(id) ? " ct-record-row--active" : ""}`, "data-id": id, role: "row" }, o.draw(id)));
+          const active = o.isActive(id);
+          // Focusable, and Enter or Space chooses it like a click (with Ctrl and Shift for selection).
+          out.push(h("div", { class: `ct-record-row${active ? " ct-record-row--active" : ""}`, "data-id": id, role: "row", tabindex: "0", "aria-selected": String(active) }, o.draw(id)));
         }
         return out;
       },
@@ -34,6 +36,13 @@ export class RecordList {
       if (target.closest("a, button, input")) return;
       const row = /** @type {HTMLElement | null} */ (target.closest("[data-id]"));
       if (row) o.onClick(Number(row.dataset.id), /** @type {MouseEvent} */ (e));
+    });
+    this.win.rows.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter" && e.key !== " ") return;
+      const row = /** @type {HTMLElement} */ (e.target);
+      if (row.dataset.id === undefined) return;
+      e.preventDefault();
+      o.onClick(Number(row.dataset.id), e);
     });
   }
 }

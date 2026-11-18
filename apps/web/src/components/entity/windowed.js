@@ -49,7 +49,11 @@ export class Windowed {
     }
     const first = firstRow * perRow;
     const last = Math.min(count, lastRow * perRow);
+    // Rows are drawn anew: a focused row (keyboard use) gets the focus back on its new element.
+    const active = document.activeElement;
+    const focused = active instanceof HTMLElement && this.rows.contains(active) && active.dataset.id !== undefined ? active.dataset.id : null;
     render(this.rows, o.draw(first, last));
+    if (focused !== null) /** @type {HTMLElement | null} */ (this.rows.querySelector(`[data-id="${CSS.escape(focused)}"]`))?.focus({ preventScroll: true });
     o.drawn?.(first, last);
   }
 }

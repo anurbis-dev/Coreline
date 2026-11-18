@@ -132,11 +132,15 @@ export class CtInbox extends HTMLElement {
         openSheet({ content, label: type.label });
       }
     }
-    if (!item.read) {
-      item.read = true;
-      api("POST", "/notifications/read", { ids: [item.id] }).catch((e) => showError(t(errorMessageKey(e))));
-    }
+    this.markRead(item);
     this.draw();
+  }
+
+  /** @param {Item} item */
+  markRead(item) {
+    if (item.read) return;
+    item.read = true;
+    api("POST", "/notifications/read", { ids: [item.id] }).catch((e) => showError(t(errorMessageKey(e))));
   }
 
   /** @param {Item} item */
@@ -206,12 +210,24 @@ export class CtInbox extends HTMLElement {
             "li",
             {
               class: `ct-inbox__item${item.id === this.chosen ? " ct-record-row--active" : ""}${item.read ? "" : " ct-inbox__item--unread"}`,
+              // Focusable; Enter or Space opens it like a click.
+              tabindex: "0",
+              "aria-current": item.id === this.chosen ? "true" : null,
+              "data-notification": item.id,
               onclick: (e) => {
                 if (!(/** @type {Element} */ (e.target).closest("a"))) this.open(item);
               },
+              onkeydown: (e) => {
+                const key = /** @type {KeyboardEvent} */ (e);
+                if ((key.key !== "Enter" && key.key !== " ") || key.target !== key.currentTarget) return;
+                key.preventDefault();
+                this.open(item);
+                // The list is drawn anew: keep the keyboard on this notification.
+                /** @type {HTMLElement | null} */ (this.listEl.querySelector(`[data-notification="${item.id}"]`))?.focus();
+              },
             },
             h("div", { class: "ct-record-row__top" }, h("span", { class: "ct-inbox__who" }, item.actor?.name ?? item.actor?.login ?? t("record.unknownAuthor")), h("time", { class: "ct-muted ct-mono", datetime: item.at }, new Date(item.at).toLocaleString(undefined, { dateStyle: "short", timeStyle: "short" }))),
-            h("p", { class: "ct-inbox__text" }, this.describe(item), " ", h("a", { class: "ct-table__title ct-mono", href: recordHref(schema, { type: item.type, id: item.recordId }, item.project) }, item.display ?? `#${item.recordId}`)),
+            h("p", { class: "ct-inbox__text" }, this.describe(item), " ", h("a", { class: "ct-table__title ct-mono", href: recordHref(schema, { type: item.type, id: item.recordId }, item.project), onclick: () => this.markRead(item) }, item.display ?? `#${item.recordId}`)),
           ),
         ),
       this.nextBefore !== null ? h("li", { class: "ct-inbox__more" }, h("button", { type: "button", class: "ct-link-button", onclick: () => void this.loadMore() }, t("inbox.more"))) : null,
