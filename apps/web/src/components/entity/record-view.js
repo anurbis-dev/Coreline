@@ -114,6 +114,19 @@ export class CtRecordView extends HTMLElement {
 
   /** @param {RecordProps} props */
   setRecord(props) {
+    // The record already open with its project's schema, asked for again with a studio-wide one (the inbox, My Tasks):
+    // nothing to reload, so scroll and an unsent note stay. A newer project schema from the caller still reopens it.
+    const open = this.props;
+    if (
+      open &&
+      this.view &&
+      open.id === props.id &&
+      open.type.key === props.type.key &&
+      open.compact === props.compact &&
+      needsProjectSchema(props.schema, props.projectId) &&
+      open.schema.project === props.projectId
+    )
+      return;
     // A project's record is shown with that project's schema, so fields it switched off are neither shown nor
     // offered for editing (ADR-0031); callers such as the inbox only have the studio-wide one.
     if (needsProjectSchema(props.schema, props.projectId)) {
