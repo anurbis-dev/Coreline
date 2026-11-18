@@ -19,8 +19,8 @@ import { applyBatch, type WriteOp } from "../../server/src/data/write.ts";
 import { createTestDb, skipWithoutDb, type TestDb } from "../../server/src/db/testing.ts";
 import { AgentCache } from "./cache.ts";
 import { Sync } from "./sync.ts";
-import type { ApiCall } from "@cuetrack/shared/node";
-import { defaultViews, serverCaller, ServerError, startLocalApi, TOKEN_HEADER } from "./local-api.ts";
+import type { ApiCall } from "@coreline/shared/node";
+import { defaultViews, LEGACY_TOKEN_HEADER, serverCaller, ServerError, startLocalApi, TOKEN_HEADER } from "./local-api.ts";
 import { PipelineService } from "../../server/src/pipeline/pipeline.ts";
 import { keyIdentity, userDataDir, userIdentity } from "./data-dir.ts";
 
@@ -121,6 +121,14 @@ describe("agent spike", { skip: skipWithoutDb }, () => {
 
     // Local API protection.
     assert.equal((await fetch(`${base}/status`)).status, 401);
+    // Both header names carry the token: X-Coreline-Agent-Token, and the old name that plugins installed before the
+    // rename still send (ADR-0035).
+    assert.equal(TOKEN_HEADER, "x-coreline-agent-token");
+    assert.equal((await fetch(`${base}/status`, { headers: { "X-Coreline-Agent-Token": LOCAL_TOKEN } })).status, 200);
+    assert.equal((await fetch(`${base}/status`, { headers: { [LEGACY_TOKEN_HEADER]: LOCAL_TOKEN } })).status, 200);
+    assert.equal((await fetch(`${base}/status`, { headers: { "X-Cuetrack-Agent-Token": LOCAL_TOKEN } })).status, 200);
+    assert.equal((await fetch(`${base}/status`, { headers: { [LEGACY_TOKEN_HEADER]: "wrong" } })).status, 401);
+    assert.equal((await fetch(`${base}/status`, { headers: { [TOKEN_HEADER]: "wrong", [LEGACY_TOKEN_HEADER]: LOCAL_TOKEN } })).status, 401, "the new header wins");
     assert.equal((await fetch(`${base}/status`, { headers: { [TOKEN_HEADER]: LOCAL_TOKEN, origin: "https://evil.example" } })).status, 403);
     // fetch() cannot set Host; a raw request can, like a DNS-rebinding page would.
     const rebinding = await new Promise<number>((resolve, reject) => {
@@ -263,14 +271,14 @@ describe("agent spike", { skip: skipWithoutDb }, () => {
     for (const v of ["4.1.1", "4.2.3"]) {
       const exe = join(fsRoot, "opt", `blender-${v}-linux-x64`, "blender");
       await mkdir(dirname(exe), { recursive: true });
-      await writeFile(exe, `#!/bin/sh\necho "${v} $CUETRACK_PROJECT_ID $STUDIO_FLAG $1" > "${out}"\n`);
+      await writeFile(exe, `#!/bin/sh\necho "${v} $CORELINE_PROJECT_ID $CUETRACK_PROJECT_ID $STUDIO_FLAG $1" > "${out}"\n`);
       await chmod(exe, 0o755);
     }
     await new PipelineService(db.pool).saveStudio(null, {
       roots: {},
       keys: {},
       templates: {},
-      software: { blender: { versions: ["4.2"], args: ["--from-cuetrack"], env: { STUDIO_FLAG: "on" } }, nuke: { label: "Nuke" } },
+      software: { blender: { versions: ["4.2"], args: ["--from-coreline"], env: { STUDIO_FLAG: "on" } }, nuke: { label: "Nuke" } },
     }, await new MetaService(db.pool).load());
     const cache = new AgentCache(join(dir, "software.sqlite"));
     const sync = new Sync({ server, token: apiKey, views: views(), cache });
@@ -283,7 +291,7 @@ describe("agent spike", { skip: skipWithoutDb }, () => {
       assert.equal(blender.available, true);
       assert.equal(blender.configured, false);
       assert.deepEqual(blender.env, { STUDIO_FLAG: "on" });
-      assert.deepEqual(blender.args, ["--from-cuetrack"]);
+      assert.deepEqual(blender.args, ["--from-coreline"]);
       assert.deepEqual(blender.installed.map((i: { version: string; allowed: boolean }) => [i.version, i.allowed]), [["4.2.3", true], ["4.1.1", false]]);
       assert.equal(sw.software.find((x: { key: string }) => x.key === "nuke").available, false);
 
@@ -296,7 +304,7 @@ describe("agent spike", { skip: skipWithoutDb }, () => {
         line = (await readFile(out, "utf8").catch(() => "")).trim();
         if (!line) await new Promise((r) => setTimeout(r, 100));
       }
-      assert.equal(line, "4.2.3 1 on --from-cuetrack");
+      assert.equal(line, "4.2.3 1 1 on --from-coreline", "the project id under both names (ADR-0035)");
       assert.equal((await launch({ app: "blender", project: 1, version: "4.1.1" })).status, 404, "installed but not allowed in this project");
       assert.equal((await launch({ app: "maya", project: 1 })).status, 400, "not used in this project");
       assert.equal((await launch({ app: "nuke", project: 1 })).status, 404, "used but not installed");
@@ -428,10 +436,10 @@ describe("agent panel routes", () => {
     const api = await startLocalApi({ cache, sync, port: 0, token: "local-test-token", contextPath });
     const base = `http://127.0.0.1:${(api.server.address() as AddressInfo).port}`;
     const headers = { [TOKEN_HEADER]: "local-test-token" };
-    const prevType = process.env.CUETRACK_TASK_TYPE;
-    const prevId = process.env.CUETRACK_TASK_ID;
-    process.env.CUETRACK_TASK_TYPE = "task";
-    process.env.CUETRACK_TASK_ID = "5";
+    const prevType = process.env.CORELINE_TASK_TYPE;
+    const prevId = process.env.CORELINE_TASK_ID;
+    process.env.CORELINE_TASK_TYPE = "task";
+    process.env.CORELINE_TASK_ID = "5";
     try {
       const missing = await fetch(`${base}/context`, { headers });
       assert.equal(missing.status, 200);
@@ -446,10 +454,10 @@ describe("agent panel routes", () => {
       assert.deepEqual(await (await fetch(`${base}/context`, { headers })).json(), { type: "shot", id: 9 });
       assert.equal((await fetch(`${base}/context`)).status, 401);
     } finally {
-      if (prevType === undefined) delete process.env.CUETRACK_TASK_TYPE;
-      else process.env.CUETRACK_TASK_TYPE = prevType;
-      if (prevId === undefined) delete process.env.CUETRACK_TASK_ID;
-      else process.env.CUETRACK_TASK_ID = prevId;
+      if (prevType === undefined) delete process.env.CORELINE_TASK_TYPE;
+      else process.env.CORELINE_TASK_TYPE = prevType;
+      if (prevId === undefined) delete process.env.CORELINE_TASK_ID;
+      else process.env.CORELINE_TASK_ID = prevId;
       await api.close();
       cache.close();
     }
@@ -565,7 +573,7 @@ describe("agent robustness (ADR-0033)", () => {
     const dir = await mkdtemp(join(tmpdir(), "agent-offline-"));
     const out = join(dir, "started.json");
     const script = join(dir, "record.cjs");
-    await writeFile(script, `require("fs").writeFileSync(process.argv[2], JSON.stringify({ project: process.env.CUETRACK_PROJECT_ID || "", ocio: process.env.OCIO || "" }));\n`);
+    await writeFile(script, `require("fs").writeFileSync(process.argv[2], JSON.stringify({ project: process.env.CORELINE_PROJECT_ID || "", ocio: process.env.OCIO || "" }));\n`);
     const apps = { blender: { path: process.execPath, args: [script, out] } };
     const config = { config: { roots: {}, keys: {}, templates: {}, software: { blender: { label: "Blender", env: { OCIO: "/studio/config.ocio" } } } } };
     let mode: "online" | "offline" | "refused" = "online";
@@ -624,12 +632,12 @@ describe("agent robustness (ADR-0033)", () => {
   });
 
   test("each server and user has its own data folder", () => {
-    const a = userDataDir("/home/x/.cuetrack", "http://127.0.0.1:3000", userIdentity(1));
-    assert.equal(a, userDataDir("/home/x/.cuetrack", "http://127.0.0.1:3000/", userIdentity(1)), "the origin decides, not a trailing slash");
-    assert.notEqual(a, userDataDir("/home/x/.cuetrack", "http://127.0.0.1:3000", userIdentity(2)));
-    assert.notEqual(a, userDataDir("/home/x/.cuetrack", "http://studio.example", userIdentity(1)));
-    assert.notEqual(a, userDataDir("/home/x/.cuetrack", "http://127.0.0.1:3000", keyIdentity("ctk_a")));
-    assert.equal(dirname(dirname(a)), "/home/x/.cuetrack");
+    const a = userDataDir("/home/x/.coreline", "http://127.0.0.1:3000", userIdentity(1));
+    assert.equal(a, userDataDir("/home/x/.coreline", "http://127.0.0.1:3000/", userIdentity(1)), "the origin decides, not a trailing slash");
+    assert.notEqual(a, userDataDir("/home/x/.coreline", "http://127.0.0.1:3000", userIdentity(2)));
+    assert.notEqual(a, userDataDir("/home/x/.coreline", "http://studio.example", userIdentity(1)));
+    assert.notEqual(a, userDataDir("/home/x/.coreline", "http://127.0.0.1:3000", keyIdentity("ctk_a")));
+    assert.equal(dirname(dirname(a)), "/home/x/.coreline");
   });
 });
 

@@ -18,7 +18,7 @@ export interface S3Config {
   bucket: string;
   accessKeyId: string;
   secretAccessKey: string;
-  /** Prepended to every key, for sharing a bucket ("cuetrack/"). */
+  /** Prepended to every key, for sharing a bucket ("coreline/"). */
   prefix?: string;
   /** Bucket in the path (default) or in the host name (some providers require it). */
   pathStyle?: boolean;

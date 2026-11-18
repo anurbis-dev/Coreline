@@ -7,11 +7,11 @@ import { readFileSync } from "node:fs";
 import { chmod, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { PathError } from "@cuetrack/shared";
-import { latestWorkFile, makeFolders, nextWorkFile, publishFile, TargetExistsError, type ApiCall } from "@cuetrack/shared/node";
+import { PathError } from "@coreline/shared";
+import { CONFIG_DIR, envPair, latestWorkFile, makeFolders, nextWorkFile, publishFile, TargetExistsError, type ApiCall } from "@coreline/shared/node";
 import type { AgentCache, CachedRecord } from "./cache.ts";
-import { currentOs } from "@cuetrack/shared/node";
-import type { PipelineConfig, SoftwareDef } from "@cuetrack/shared";
+import { currentOs } from "@coreline/shared/node";
+import type { PipelineConfig, SoftwareDef } from "@coreline/shared";
 import { pickInstall, scanSoftware, versionAllowed, type Install, type ScanOptions } from "./software.ts";
 import type { Sync, ViewConfig } from "./sync.ts";
 
@@ -52,7 +52,9 @@ function panelMeta(doc: SchemaDocument, type: string): { key: string; fields: Pa
   return { key: entity.key, fields };
 }
 
-export const TOKEN_HEADER = "x-cuetrack-agent-token";
+export const TOKEN_HEADER = "x-coreline-agent-token";
+/** Sent by plugins installed before the rename (ADR-0035); accepted for one transition period. */
+export const LEGACY_TOKEN_HEADER = "x-cuetrack-agent-token";
 
 /** Version of this agent, from its package.json. The window reuses a running agent only of its own version. */
 export const AGENT_VERSION = (JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string }).version;
@@ -123,7 +125,7 @@ export function startLocalApi(opts: {
   call?: ApiCall;
   /** Software detection options (tests point it at a fake file tree). */
   scan?: Partial<ScanOptions>;
-  /** Active task file. The agent puts it in the signed-in user's data folder (ADR-0033). Default: ~/.cuetrack/context.json. */
+  /** Active task file. The agent puts it in the signed-in user's data folder (ADR-0033). Default: ~/.coreline/context.json. */
   contextPath?: string;
   /** Called after `POST /shutdown` has been answered. Without it the route does not exist. */
   onShutdown?: () => void;
@@ -132,7 +134,8 @@ export function startLocalApi(opts: {
 }): Promise<LocalApi> {
   const expected = Buffer.from(opts.token);
   const streams = new Set<ServerResponse>();
-  const contextPath = opts.contextPath ?? join(homedir(), ".cuetrack", "context.json");
+  // Only a path: the config folder is moved by the entry point (main.ts), not by a library call.
+  const contextPath = opts.contextPath ?? join(homedir(), CONFIG_DIR, "context.json");
   let schemaDoc: SchemaDocument | null = null;
   let schemaGeneration = 0;
   const dropSchema = opts.sync.whenSchema(() => {
@@ -160,7 +163,7 @@ export function startLocalApi(opts: {
     if (req.headers.origin) return reply(403, { error: "browser requests are not allowed" });
     const host = (req.headers.host ?? "").replace(/:\d+$/, "");
     if (host !== "127.0.0.1" && host !== "localhost" && host !== "[::1]") return reply(403, { error: "unexpected host" });
-    const given = Buffer.from(String(req.headers[TOKEN_HEADER] ?? ""));
+    const given = Buffer.from(String(req.headers[TOKEN_HEADER] ?? req.headers[LEGACY_TOKEN_HEADER] ?? ""));
     if (given.length !== expected.length || !timingSafeEqual(given, expected)) return reply(401, { error: "missing or wrong agent token" });
 
     const path = new URL(req.url ?? "/", "http://127.0.0.1").pathname.split("/").filter(Boolean);
@@ -454,14 +457,15 @@ export function startLocalApi(opts: {
         if (e instanceof ServerError) return reply(e.status, e.body);
         return reply(500, { error: (e as Error).message });
       }
-      // The child gets everything it needs to talk to the agent and to know its context.
+      // The child gets everything it needs to talk to the agent and to know its context. Each variable is set under
+      // its CUETRACK_ name too, for plugins and studio scripts from before the rename (ADR-0035).
       const env = {
         ...process.env,
         ...extraEnv,
-        CUETRACK_AGENT_URL: opts.selfUrl ?? `http://127.0.0.1:${(server.address() as { port: number }).port}`,
-        CUETRACK_AGENT_TOKEN: opts.token,
-        ...(task ? { CUETRACK_TASK_TYPE: task.type, CUETRACK_TASK_ID: String(task.id) } : {}),
-        ...(project !== null ? { CUETRACK_PROJECT_ID: String(project) } : {}),
+        ...envPair("AGENT_URL", opts.selfUrl ?? `http://127.0.0.1:${(server.address() as { port: number }).port}`),
+        ...envPair("AGENT_TOKEN", opts.token),
+        ...(task ? { ...envPair("TASK_TYPE", task.type), ...envPair("TASK_ID", String(task.id)) } : {}),
+        ...(project !== null ? envPair("PROJECT_ID", String(project)) : {}),
       };
       try {
         const child = spawn(executable, args, { env, detached: true, stdio: "ignore" });

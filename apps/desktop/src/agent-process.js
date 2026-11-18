@@ -21,6 +21,16 @@ export const agentVersion = /** @type {string} */ (JSON.parse(readFileSync(new U
  */
 
 /**
+ * The token under both header names. An agent started before the rename (ADR-0035) knows only the old one and keeps
+ * running detached, so without it the window could neither see nor stop that agent.
+ * @param {string} token
+ * @returns {Record<string, string>}
+ */
+export function tokenHeaders(token) {
+  return { "x-coreline-agent-token": token, "x-cuetrack-agent-token": token };
+}
+
+/**
  * @returns {Promise<number>}
  */
 export function freePort() {
@@ -77,7 +87,7 @@ export function listening(port, timeoutMs = 3000, connect = netConnect) {
 export async function agentState(port, token, timeoutMs = 2000, connect = netConnect) {
   if (!(await listening(port, 3000, connect))) return { state: "closed" };
   try {
-    const res = await fetch(`http://127.0.0.1:${port}/status`, { headers: { "x-cuetrack-agent-token": token }, signal: AbortSignal.timeout(timeoutMs) });
+    const res = await fetch(`http://127.0.0.1:${port}/status`, { headers: tokenHeaders(token), signal: AbortSignal.timeout(timeoutMs) });
     if (!res.ok) {
       await res.body?.cancel();
       return { state: "other" };
@@ -117,7 +127,7 @@ export async function agentCall(base, token, method, path, body) {
     res = await fetch(base + path, {
       method,
       headers: {
-        "x-cuetrack-agent-token": token,
+        ...tokenHeaders(token),
         ...(body === undefined ? {} : { "content-type": "application/json" }),
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -171,7 +181,7 @@ export async function startAgent(opts) {
   let child;
   try {
     child = spawn(opts.execPath ?? process.execPath, ["--no-warnings=ExperimentalWarning", opts.entry ?? agentEntry], {
-      env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", CUETRACK_AGENT_CONFIG: opts.configPath },
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", CORELINE_AGENT_CONFIG: opts.configPath },
       stdio: ["ignore", log, log],
       detached: true,
       windowsHide: true,

@@ -7,7 +7,7 @@ import { readPersonal, writePersonal } from "../lib/personal-storage.js";
 import { t } from "../i18n/index.js";
 import { openPopover } from "./popover.js";
 
-const RECENT_KEY = "ct-recent-colors";
+const RECENT_KEY = "coreline-recent-colors";
 
 /** @returns {string[]} */
 function loadRecent() {

@@ -53,7 +53,7 @@ describe("local sign-in (ADR-0029)", { skip: skipWithoutDb }, () => {
     assert.deepEqual((await on.inject({ method: "GET", url: "/api/auth/local", headers: { host: "localhost:3000" } })).json(), { login: "admin" });
     const res = await on.inject({ method: "POST", url: "/api/auth/local", headers: { host: "localhost:3000" }, payload: { returnToken: true } });
     assert.equal(res.statusCode, 200);
-    assert.match(String(res.headers["set-cookie"]), /cuetrack_session=cts_/);
+    assert.match(String(res.headers["set-cookie"]), /coreline_session=cts_/);
     const token = res.json().token as string;
     const me = await on.inject({ method: "GET", url: "/api/auth/me", headers: { authorization: `Bearer ${token}` } });
     assert.equal(me.json().user.login, "admin");

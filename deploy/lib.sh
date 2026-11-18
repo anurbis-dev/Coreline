@@ -1,13 +1,20 @@
 # Shared helpers for install.sh, backup.sh, restore.sh. Sourced, not executed.
-# CUETRACK_INSTANCE selects the Compose project; several instances can live on one machine.
+# CORELINE_INSTANCE (CUETRACK_INSTANCE before the rename) selects the Compose project; several instances can live on
+# one machine. The default instance keeps the project name "cuetrack": Compose names its volumes after the project
+# (cuetrack_pgdata, cuetrack_files), so another name would start an empty database next to the real one (ADR-0035).
 
 set -euo pipefail
 
 DEPLOY_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-INSTANCE="${CUETRACK_INSTANCE:-cuetrack}"
+INSTANCE="${CORELINE_INSTANCE:-${CUETRACK_INSTANCE:-cuetrack}}"
 if [ "$INSTANCE" = "cuetrack" ]; then ENV_FILE="$DEPLOY_DIR/.env"; else ENV_FILE="$DEPLOY_DIR/.env.$INSTANCE"; fi
 
-log() { printf '[cuetrack] %s\n' "$*" >&2; }
+# Env files written before the rename name the port and the bind address CUETRACK_*. sed -i keeps the file's mode.
+if [ -f "$ENV_FILE" ] && grep -Eq '^CUETRACK_(PORT|BIND)=' "$ENV_FILE"; then
+  sed -i.bak -e 's/^CUETRACK_PORT=/CORELINE_PORT=/' -e 's/^CUETRACK_BIND=/CORELINE_BIND=/' "$ENV_FILE" && rm -f "$ENV_FILE.bak"
+fi
+
+log() { printf '[coreline] %s\n' "$*" >&2; }
 die() { log "error: $*"; exit 1; }
 
 compose() {
@@ -24,7 +31,7 @@ require_installed() {
   [ -f "$ENV_FILE" ] || die "instance '$INSTANCE' is not installed (missing $ENV_FILE); run deploy/install.sh first"
 }
 
-port() { grep '^CUETRACK_PORT=' "$ENV_FILE" | cut -d= -f2; }
+port() { grep '^CORELINE_PORT=' "$ENV_FILE" | tail -1 | cut -d= -f2; }
 
 wait_healthy() {
   local url="http://127.0.0.1:$(port)/health"

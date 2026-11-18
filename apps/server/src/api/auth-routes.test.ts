@@ -6,12 +6,16 @@ import { MetaService } from "../meta/meta.ts";
 import { AuthService } from "../auth/auth.ts";
 import { PermissionService } from "../auth/permissions.ts";
 import { createTestDb, skipWithoutDb, type TestDb } from "../db/testing.ts";
-import { LoginLimiter, readCookie } from "./auth-routes.ts";
+import { LoginLimiter, readCookie, sessionCookie } from "./auth-routes.ts";
 
 test("cookie parsing", () => {
-  assert.equal(readCookie("a=1; cuetrack_session=cts_x%3D; b=2", "cuetrack_session"), "cts_x=");
+  assert.equal(readCookie("a=1; coreline_session=cts_x%3D; b=2", "coreline_session"), "cts_x=");
   assert.equal(readCookie(undefined, "x"), undefined);
   assert.equal(readCookie("x", "x"), "");
+  // The cookie name from before the rename (ADR-0035) still counts; the new one wins.
+  assert.equal(sessionCookie("cuetrack_session=cts_old"), "cts_old");
+  assert.equal(sessionCookie("cuetrack_session=cts_old; coreline_session=cts_new"), "cts_new");
+  assert.equal(sessionCookie("a=1"), undefined);
 });
 
 test("login limiter blocks after repeated failures within the window", () => {
@@ -33,7 +37,8 @@ describe("HTTP sign-in and access", { skip: skipWithoutDb }, () => {
     if (opts.token) headers.authorization = `Bearer ${opts.token}`;
     if (opts.cookie) headers.cookie = opts.cookie;
     const res = await app.inject({ method, url, headers, ...(opts.payload === undefined ? {} : { payload: opts.payload as object }) });
-    return { status: res.statusCode, body: res.json(), setCookie: res.headers["set-cookie"] as string | undefined };
+    const setCookie = res.headers["set-cookie"];
+    return { status: res.statusCode, body: res.json(), setCookie: typeof setCookie === "string" ? [setCookie] : setCookie };
   };
   const login = async (l: string, p: string) => (await req("POST", "/api/auth/login", { payload: { login: l, password: p, returnToken: true } })).body.token as string;
   let admin = "";
@@ -59,12 +64,22 @@ describe("HTTP sign-in and access", { skip: skipWithoutDb }, () => {
     const r = await req("POST", "/api/auth/login", { payload: { login: "admin", password: "admin-password" } });
     assert.equal(r.status, 200);
     assert.equal("token" in r.body, false, "the token stays out of the body for browsers");
-    assert.match(r.setCookie!, /^cuetrack_session=cts_[^;]+; Path=\/; HttpOnly; SameSite=Lax; Max-Age=\d+; Secure$/);
-    const cookie = r.setCookie!.split(";")[0]!;
+    assert.equal(r.setCookie!.length, 2);
+    assert.match(r.setCookie![0]!, /^coreline_session=cts_[^;]+; Path=\/; HttpOnly; SameSite=Lax; Max-Age=\d+; Secure$/);
+    assert.match(r.setCookie![1]!, /^cuetrack_session=; Path=\/; HttpOnly; SameSite=Lax; Max-Age=0; Secure$/, "the old cookie is cleared");
+    const cookie = r.setCookie![0]!.split(";")[0]!;
     assert.equal((await req("GET", "/api/auth/me", { cookie })).body.user.login, "admin");
     const out = await req("POST", "/api/auth/logout", { cookie });
-    assert.match(out.setCookie!, /Max-Age=0/);
+    assert.equal(out.setCookie!.every((c) => /Max-Age=0/.test(c)), true);
     assert.equal((await req("GET", "/api/auth/me", { cookie })).status, 401);
+  });
+
+  test("a session cookie from before the rename keeps the person signed in, and sign-out ends it", async () => {
+    const r = await req("POST", "/api/auth/login", { payload: { login: "admin", password: "admin-password" } });
+    const legacy = r.setCookie![0]!.split(";")[0]!.replace(/^coreline_session=/, "cuetrack_session=");
+    assert.equal((await req("GET", "/api/auth/me", { cookie: legacy })).body.user.login, "admin");
+    await req("POST", "/api/auth/logout", { cookie: legacy });
+    assert.equal((await req("GET", "/api/auth/me", { cookie: legacy })).status, 401);
   });
 
   test("wrong passwords get one generic answer, then a temporary block", async () => {

@@ -1,7 +1,7 @@
 {
   "manifestVersion": 5,
-  "id": "com.cuetrack.premiere",
-  "name": "Cuetrack",
+  "id": "com.coreline.premiere",
+  "name": "Coreline",
   "version": "1.0.0",
   "main": "index.html",
   "host": {
@@ -11,9 +11,9 @@
   "entrypoints": [
     {
       "type": "panel",
-      "id": "cuetrack.premiere",
+      "id": "coreline.premiere",
       "label": {
-        "default": "Cuetrack"
+        "default": "Coreline"
       },
       "minimumSize": {
         "width": 260,

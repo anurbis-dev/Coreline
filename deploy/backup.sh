@@ -21,7 +21,7 @@ cat > "$WORK/manifest.json" <<JSON
 { "format": 1, "created_at": "$STAMP", "instance": "$INSTANCE", "parts": ["database.dump", "files.tar.gz"] }
 JSON
 
-ARCHIVE="$OUT_DIR/cuetrack-backup-$STAMP.tar"
+ARCHIVE="$OUT_DIR/coreline-backup-$STAMP.tar"
 tar -C "$WORK" -cf "$ARCHIVE" manifest.json database.dump files.tar.gz
 log "backup written: $ARCHIVE ($(du -h "$ARCHIVE" | cut -f1))"
 echo "$ARCHIVE"

@@ -2,7 +2,7 @@
 // personal or shared, for one project or all. Changes are journaled as "_view" events.
 
 import type pg from "pg";
-import { validateFilter } from "@cuetrack/shared";
+import { validateFilter } from "@coreline/shared";
 import type { Access } from "../auth/permissions.ts";
 import { appendEvents, inTransaction, notifyEvents } from "../journal.ts";
 import type { LoadedSchema } from "../meta/meta.ts";

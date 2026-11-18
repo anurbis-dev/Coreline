@@ -7,7 +7,7 @@
 // Copy batches move storage, not data, so they write no journal events and do not bump record versions.
 
 import type pg from "pg";
-import type { FieldType } from "@cuetrack/shared";
+import type { FieldType } from "@coreline/shared";
 import { appendEvents, inTransaction, notifyEvents } from "../journal.ts";
 import { columnsFor, indexDdl, MetaError } from "./meta.ts";
 

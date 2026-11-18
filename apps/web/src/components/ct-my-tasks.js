@@ -27,7 +27,7 @@ import { createRecordView } from "./entity/record-view.js";
  */
 
 const PHONE = "(max-width: 40rem)";
-const WIDTH_KEY = "ct-my-tasks-width";
+const WIDTH_KEY = "coreline-my-tasks-width";
 
 export class CtMyTasks extends HTMLElement {
   /** @type {Schema | null} */

@@ -1,8 +1,8 @@
 """The Blender add-on works from a copied folder, the way Blender installs it. No Blender required.
 
-Blender's Install copies the `cuetrack` folder into its add-ons directory, so
-the add-on must not reach outside itself. It carries `cuetrack_common`, a copy
-of integrations/common/cuetrack_common kept in sync by `npm run sync:integrations`.
+Blender's Install copies the `coreline` folder into its add-ons directory, so
+the add-on must not reach outside itself. It carries `coreline_common`, a copy
+of integrations/common/coreline_common kept in sync by `npm run sync:integrations`.
 """
 
 import filecmp
@@ -15,10 +15,10 @@ import types
 import unittest
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
-_ADDON = os.path.normpath(os.path.join(_HERE, "..", "cuetrack"))
+_ADDON = os.path.normpath(os.path.join(_HERE, "..", "coreline"))
 _COMMON = os.path.normpath(os.path.join(_HERE, "..", "..", "common"))
-_SHARED = os.path.join(_COMMON, "cuetrack_common")
-_GENERIC = ("client", "actions", "host", "strings", "cuetrack_common")
+_SHARED = os.path.join(_COMMON, "coreline_common")
+_GENERIC = ("client", "actions", "host", "strings", "coreline_common")
 
 
 def _stub_bpy(is_dirty=False):
@@ -56,7 +56,7 @@ class CopiedAddonTest(unittest.TestCase):
         self._modules = set(sys.modules)
         self._saved_bpy = sys.modules.get("bpy")
         self.addons = tempfile.mkdtemp(prefix="blender-addons-")
-        shutil.copytree(_ADDON, os.path.join(self.addons, "cuetrack"), ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copytree(_ADDON, os.path.join(self.addons, "coreline"), ignore=shutil.ignore_patterns("__pycache__"))
         # Only the add-ons folder: nothing from the repository is importable.
         sys.path[:] = [self.addons] + [p for p in sys.path if os.path.normpath(p) not in (_COMMON, _ADDON)]
         sys.modules["bpy"] = _stub_bpy(is_dirty=True)
@@ -72,13 +72,13 @@ class CopiedAddonTest(unittest.TestCase):
         shutil.rmtree(self.addons, ignore_errors=True)
 
     def test_imports_from_the_copied_folder_only(self):
-        addon = importlib.import_module("cuetrack")
-        root = os.path.join(self.addons, "cuetrack")
-        self.assertEqual(addon.actions.__name__, "cuetrack.cuetrack_common.actions")
+        addon = importlib.import_module("coreline")
+        root = os.path.join(self.addons, "coreline")
+        self.assertEqual(addon.actions.__name__, "coreline.coreline_common.actions")
         self.assertTrue(os.path.abspath(addon.actions.__file__).startswith(root))
         self.assertTrue(os.path.abspath(sys.modules[addon.AgentClient.__module__].__file__).startswith(root))
         # One client: the error class actions catch is the one the client raises.
-        self.assertIs(addon.actions.AgentError, sys.modules["cuetrack.cuetrack_common.client"].AgentError)
+        self.assertIs(addon.actions.AgentError, sys.modules["coreline.coreline_common.client"].AgentError)
         # Nothing generic lands at the top level, and sys.path is left alone.
         for name in _GENERIC:
             self.assertNotIn(name, sys.modules)
@@ -86,7 +86,7 @@ class CopiedAddonTest(unittest.TestCase):
         self.assertNotIn(_COMMON, [os.path.normpath(p) for p in sys.path])
 
     def test_host_defaults_and_dirty_state(self):
-        addon = importlib.import_module("cuetrack")
+        addon = importlib.import_module("coreline")
         host = addon.BlenderHost()
         self.assertEqual((host.app_key, host.ext), ("blender", "blend"))
         self.assertEqual((host.work_template, host.publish_template), ("{link}_work", "{link}_publish"))
@@ -98,7 +98,7 @@ class CopiedAddonTest(unittest.TestCase):
         self.assertEqual(addon.actions.templates_for(host, asset_task), ("asset_work", "asset_publish"))
 
     def test_open_refuses_unsaved_changes_before_any_request(self):
-        addon = importlib.import_module("cuetrack")
+        addon = importlib.import_module("coreline")
         selection = addon.actions.Selection()
         selection.choose("task", 4)
 
@@ -111,18 +111,18 @@ class CopiedAddonTest(unittest.TestCase):
         self.assertEqual(result["code"], "open.unsaved")
 
     def test_operators_wait_for_an_active_task(self):
-        addon = importlib.import_module("cuetrack")
-        for cls in (addon.CUETRACK_OT_open, addon.CUETRACK_OT_save_version, addon.CUETRACK_OT_publish, addon.CUETRACK_OT_hand_in):
+        addon = importlib.import_module("coreline")
+        for cls in (addon.CORELINE_OT_open, addon.CORELINE_OT_save_version, addon.CORELINE_OT_publish, addon.CORELINE_OT_hand_in):
             self.assertFalse(cls.poll(None))
         addon._apply_active({"task": ("task", 4), "message": "Active task: Layout (task 4)", "field": "status", "statuses": [{"key": "ip", "label": "In progress"}]})
-        for cls in (addon.CUETRACK_OT_open, addon.CUETRACK_OT_save_version, addon.CUETRACK_OT_publish, addon.CUETRACK_OT_hand_in):
+        for cls in (addon.CORELINE_OT_open, addon.CORELINE_OT_save_version, addon.CORELINE_OT_publish, addon.CORELINE_OT_hand_in):
             self.assertTrue(cls.poll(None))
         self.assertEqual(addon._active["items"], [("ip", "In progress")])
         self.assertEqual(addon._status_items(None, None), [("ip", "In progress", "")])
 
 
     def test_a_listener_result_for_the_old_selection_does_not_undo_use(self):
-        addon = importlib.import_module("cuetrack")
+        addon = importlib.import_module("coreline")
 
         class Tasks(list):
             def add(self):
@@ -130,7 +130,7 @@ class CopiedAddonTest(unittest.TestCase):
                 self.append(item)
                 return item
 
-        wm = types.SimpleNamespace(cuetrack_tasks=Tasks(), cuetrack_task_index=0, cuetrack_status=addon._NO_STATUS, windows=[])
+        wm = types.SimpleNamespace(coreline_tasks=Tasks(), coreline_task_index=0, coreline_status=addon._NO_STATUS, windows=[])
         sys.modules["bpy"].context.window_manager = wm
         listed = [{"type": "task", "id": 2, "name": "Lighting"}]
 
@@ -150,7 +150,7 @@ class CopiedAddonTest(unittest.TestCase):
         addon._pull_tasks()
         addon._fill_tasks(wm, listed)
         # Meanwhile the artist presses Use on task 2.
-        operator = addon.CUETRACK_OT_use()
+        operator = addon.CORELINE_OT_use()
         operator.report = lambda *args: None
         self.assertEqual(operator.execute(types.SimpleNamespace(window_manager=wm)), {"FINISHED"})
         self.assertEqual(addon._active["task"], ("task", 2))
@@ -166,7 +166,7 @@ class CopiedAddonTest(unittest.TestCase):
 
 class BundledCopyTest(unittest.TestCase):
     def test_the_add_on_carries_the_current_shared_package(self):
-        copy = os.path.join(_ADDON, "cuetrack_common")
+        copy = os.path.join(_ADDON, "coreline_common")
         names = sorted(n for n in os.listdir(_SHARED) if n.endswith((".py", ".json")))
         copied = sorted(n for n in os.listdir(copy) if n.endswith((".py", ".json")))
         self.assertEqual(copied, names, "run npm run sync:integrations")

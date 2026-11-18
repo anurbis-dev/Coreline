@@ -1,15 +1,15 @@
 {
-  "name": "@cuetrack/cli",
+  "name": "@coreline/cli",
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "bin": { "cuetrack": "./bin/cuetrack.js" },
+  "bin": { "coreline": "./bin/coreline.js", "cuetrack": "./bin/cuetrack.js" },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
     "test": "node --test --test-timeout=300000 \"src/**/*.test.ts\""
   },
   "dependencies": {
-    "@cuetrack/shared": "*",
+    "@coreline/shared": "*",
     "ws": "^8.22.0"
   },
   "devDependencies": {

@@ -1,22 +1,22 @@
 // GitHub Codespaces / Dev Containers: Node.js 22 plus PostgreSQL 17, server started on port 3000.
 // Open in GitHub: Code -> Codespaces -> Create codespace on main.
 {
-  "name": "Cuetrack",
+  "name": "Coreline",
   "dockerComposeFile": "docker-compose.yml",
   "service": "app",
-  "workspaceFolder": "/workspaces/cuetrack",
+  "workspaceFolder": "/workspaces/coreline",
   "forwardPorts": [3000],
-  "portsAttributes": { "3000": { "label": "Cuetrack server", "onAutoForward": "notify" } },
+  "portsAttributes": { "3000": { "label": "Coreline server", "onAutoForward": "notify" } },
   // SSH lets `gh codespace ssh` and `gh codespace logs` reach the codespace (the node image has no SSH server).
   "features": { "ghcr.io/devcontainers/features/sshd:1": {} },
   // The node image runs as root without sudo; use sudo only where it exists.
-  "postCreateCommand": "git config --global --add safe.directory /workspaces/cuetrack; $(command -v sudo) apt-get update -qq && $(command -v sudo) apt-get install -y -qq ffmpeg; npm ci",
+  "postCreateCommand": "git config --global --add safe.directory /workspaces/coreline; $(command -v sudo) apt-get update -qq && $(command -v sudo) apt-get install -y -qq ffmpeg; npm ci",
   "postStartCommand": "bash .devcontainer/start.sh",
   // Optional: files in Cloudflare R2 or another S3-compatible service (docs/storage.md). Add these as Codespaces
   // secrets; without S3_BUCKET the codespace keeps files on its own disk.
   "secrets": {
     "S3_ENDPOINT": { "description": "S3 endpoint. Cloudflare R2: https://<account id>.r2.cloudflarestorage.com", "documentationUrl": "https://developers.cloudflare.com/r2/api/s3/api/" },
-    "S3_BUCKET": { "description": "Bucket name, for example cuetrack. Setting it switches the codespace to S3 storage." },
+    "S3_BUCKET": { "description": "Bucket name, for example coreline. Setting it switches the codespace to S3 storage." },
     "S3_ACCESS_KEY_ID": { "description": "Access key id of an R2 API token with Object Read & Write on the bucket.", "documentationUrl": "https://developers.cloudflare.com/r2/api/tokens/" },
     "S3_SECRET_ACCESS_KEY": { "description": "Secret access key of the same token." }
   },

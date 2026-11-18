@@ -7,7 +7,7 @@ COPY package.json package-lock.json ./
 COPY packages/shared/package.json packages/shared/
 COPY apps/server/package.json apps/server/
 COPY apps/worker/package.json apps/worker/
-RUN npm ci --omit=dev --workspace @cuetrack/server --workspace @cuetrack/worker --include-workspace-root=false && npm cache clean --force
+RUN npm ci --omit=dev --workspace @coreline/server --workspace @coreline/worker --include-workspace-root=false && npm cache clean --force
 COPY packages/shared packages/shared
 COPY apps/server apps/server
 COPY apps/worker apps/worker

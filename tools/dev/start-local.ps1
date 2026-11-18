@@ -1,14 +1,19 @@
-# Starts or stops the local Cuetrack on a Windows machine without Docker (README, "Without Docker"):
+# Starts or stops the local Coreline on a Windows machine without Docker (README, "Without Docker"):
 # PostgreSQL from %LOCALAPPDATA%\Programs\PostgreSQL-17, and the server in the background with --watch,
 # so code changes appear on reload. Safe to run again: running parts are left alone.
-# start-cuetrack.cmd and stop-cuetrack.cmd in the repository root call this script.
+# start-coreline.cmd and stop-coreline.cmd in the repository root call this script (start-cuetrack.cmd and
+# stop-cuetrack.cmd are their old names). The data folder comes from local-data.ps1.
 #   powershell -ExecutionPolicy Bypass -File tools\dev\start-local.ps1         start
 #   powershell -ExecutionPolicy Bypass -File tools\dev\start-local.ps1 -Stop   stop the server and PostgreSQL
 param([switch]$Stop)
 $ErrorActionPreference = "Stop"
 
 $repo = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
-$data = Join-Path $env:LOCALAPPDATA "Cuetrack"
+. (Join-Path $PSScriptRoot "local-data.ps1")
+$data = Get-LocalDataDir
+if (-not $Stop -and (Split-Path $data -Leaf) -eq "Cuetrack") {
+  Write-Output "note: data stays in $data (the name before Coreline); to rename it, run stop-coreline.cmd, then rename the folder to Coreline"
+}
 $pgBin = Join-Path $env:LOCALAPPDATA "Programs\PostgreSQL-17\pgsql\bin"
 $pgData = Join-Path $data "pgdata"
 $port = 3000
@@ -62,6 +67,23 @@ try {
 if (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue) {
   Write-Output "server already running: http://localhost:$port"
   return
+}
+# After a pull that changed packages (the rename to @coreline/* in ADR-0035, for one), node_modules is refreshed
+# first, or the server cannot start.
+$needsInstall = -not (Test-Path (Join-Path $repo "node_modules\@coreline\shared"))
+if (-not $needsInstall) {
+  $installed = Join-Path $repo "node_modules\.package-lock.json"
+  $needsInstall = (-not (Test-Path $installed)) -or ((Get-Item (Join-Path $repo "package-lock.json")).LastWriteTime -gt (Get-Item $installed).LastWriteTime)
+}
+if ($needsInstall) {
+  Write-Output "packages changed: running npm install"
+  Push-Location $repo
+  try {
+    & npm install --no-audit --no-fund
+    if ($LASTEXITCODE -ne 0) { throw "npm install failed" }
+  } finally {
+    Pop-Location
+  }
 }
 $log = Join-Path $data "server.log"
 Start-Process -FilePath "node" -ArgumentList "--watch", "--env-file=.env", "apps/server/src/index.ts" `

@@ -1,4 +1,4 @@
-"""Cuetrack Python Panel for Houdini.
+"""Coreline Python Panel for Houdini.
 
 Host preferences are the constants below. "{link}" in a template becomes the
 task's linked entity type (shot or asset), so asset tasks use the asset
@@ -9,15 +9,15 @@ import os
 import sys
 
 # integrations/common, from this file, so Houdini's cwd does not matter.
-# Appended, and it holds only the uniquely named cuetrack_common package, so it shadows nothing.
+# Appended, and it holds only the uniquely named coreline_common package, so it shadows nothing.
 _COMMON = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "common"))
 if _COMMON not in sys.path:
     sys.path.append(_COMMON)
 
-from cuetrack_common import actions  # noqa: E402
-from cuetrack_common import client  # noqa: E402
-from cuetrack_common.host import LINK_TYPES, PUBLISH_TEMPLATE, WORK_TEMPLATE  # noqa: E402
-from cuetrack_common.strings import text  # noqa: E402
+from coreline_common import actions  # noqa: E402
+from coreline_common import client  # noqa: E402
+from coreline_common.host import LINK_TYPES, PUBLISH_TEMPLATE, WORK_TEMPLATE  # noqa: E402
+from coreline_common.strings import text  # noqa: E402
 
 # Editable host preferences.
 APP_KEY = "houdini"
@@ -94,12 +94,12 @@ def _cell(value):
     return str(value)
 
 
-class CuetrackPanel(QtWidgets.QWidget):
+class CorelinePanel(QtWidgets.QWidget):
     """Active task, task list, then Use, Open, Save version, Publish, status, Hand in."""
 
     def __init__(self, parent=None):
         QtWidgets.QWidget.__init__(self, parent)
-        self.setObjectName("cuetrack")
+        self.setObjectName("coreline")
         self.setWindowTitle(text("panel.title"))
         self.client = client.AgentClient()
         self.selection = actions.Selection()
@@ -265,7 +265,7 @@ class CuetrackPanel(QtWidgets.QWidget):
 
 def onCreateInterface():
     """Houdini Python Panel entry. Returns the root widget."""
-    return CuetrackPanel()
+    return CorelinePanel()
 
 
 _open_panels = []

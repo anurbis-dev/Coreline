@@ -2,7 +2,7 @@
 
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type pg from "pg";
-import { CONFIG_FORMAT, type PipelineConfig, type PipelineOverride } from "@cuetrack/shared";
+import { CONFIG_FORMAT, type PipelineConfig, type PipelineOverride } from "@coreline/shared";
 import type { Access } from "../auth/permissions.ts";
 import type { LoadedSchema } from "../meta/meta.ts";
 import { PROJECT_TYPE } from "../meta/meta.ts";

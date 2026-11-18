@@ -3,17 +3,17 @@
     "load_package_once": true,
     "env": [
         {
-            "CUETRACK_HOUDINI": "$HOUDINI_PACKAGE_PATH/.."
+            "CORELINE_HOUDINI": "$HOUDINI_PACKAGE_PATH/.."
         },
         {
             "HOUDINI_PATH": {
-                "value": "$CUETRACK_HOUDINI",
+                "value": "$CORELINE_HOUDINI",
                 "method": "prepend"
             }
         },
         {
             "PYTHONPATH": {
-                "value": "$CUETRACK_HOUDINI",
+                "value": "$CORELINE_HOUDINI",
                 "method": "prepend"
             }
         }

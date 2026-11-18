@@ -51,7 +51,8 @@ services:
       <<: *storage-env
     ports:
       # With HTTPS (Caddy in front) the server listens on the machine itself only.
-      - "${CUETRACK_BIND:-0.0.0.0}:${CUETRACK_PORT:-3000}:3000"
+      # CUETRACK_* are the names before the rename (ADR-0035); deploy/lib.sh renames them in the env file.
+      - "${CORELINE_BIND:-${CUETRACK_BIND:-0.0.0.0}}:${CORELINE_PORT:-${CUETRACK_PORT:-3000}}:3000"
     volumes:
       - files:/data/files
 

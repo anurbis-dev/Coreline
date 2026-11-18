@@ -1,6 +1,6 @@
 // Where an entity type's thumbnails come from (ADR-0028): an ordered list of sources, the first with a picture wins.
 
-import { FILE_TYPES, validateFilter, type ResolvedCondition } from "@cuetrack/shared";
+import { FILE_TYPES, validateFilter, type ResolvedCondition } from "@coreline/shared";
 import type { EntityTypeMeta, LoadedSchema } from "./meta.ts";
 
 export type ThumbnailSource =

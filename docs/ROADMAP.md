@@ -49,7 +49,7 @@ A minimal agent that syncs by `seq`, keeps a local cache, and serves a record ov
 
 ## CLI (M)
 
-A `cuetrack` command-line tool that manages the whole system through the HTTP API: sign-in and API keys, schema (types, fields, status lists, filterable flag, export and import), users, groups, roles, records (query, get, create, update, delete, batch, history), and live changes as a stream. JSON in and out with stable exit codes, so scripts, the desktop agent, and AI coding agents can drive Cuetrack without a UI.
+A `coreline` command-line tool that manages the whole system through the HTTP API: sign-in and API keys, schema (types, fields, status lists, filterable flag, export and import), users, groups, roles, records (query, get, create, update, delete, batch, history), and live changes as a stream. JSON in and out with stable exit codes, so scripts, the desktop agent, and AI coding agents can drive Coreline without a UI.
 - **Done when:** every server capability that exists has a CLI command, outputs are machine-readable, and an end-to-end test builds a schema, users, and roles and reads data back with the CLI only.
 
 ## M4. Admin panel (L)

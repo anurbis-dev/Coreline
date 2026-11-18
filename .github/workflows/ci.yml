@@ -48,7 +48,7 @@ jobs:
         # Pulled and started in the background, and awaited just before the tests, so it boots while packages install.
         run: |
           mkdir -p /tmp/seaweed
-          echo '{"identities":[{"name":"cuetrack","credentials":[{"accessKey":"cuetrack","secretKey":"cuetrack-ci-secret"}],"actions":["Admin","Read","Write","List","Tagging"]}]}' > /tmp/seaweed/s3.json
+          echo '{"identities":[{"name":"coreline","credentials":[{"accessKey":"coreline","secretKey":"coreline-ci-secret"}],"actions":["Admin","Read","Write","List","Tagging"]}]}' > /tmp/seaweed/s3.json
           nohup docker run -d --name s3 -p 8333:8333 -v /tmp/seaweed:/etc/seaweed chrislusf/seaweedfs:latest server -s3 -s3.config=/etc/seaweed/s3.json > /tmp/seaweed/run.log 2>&1 &
       - name: Install ffmpeg for the media worker test
         # Most of apt's time on a runner goes to recommended packages (VA drivers and the like) and to rebuilding the
@@ -72,8 +72,8 @@ jobs:
         env:
           S3_TEST_ENDPOINT: http://localhost:8333
           S3_TEST_CREATE_BUCKET: "true"
-          S3_TEST_ACCESS_KEY_ID: cuetrack
-          S3_TEST_SECRET_ACCESS_KEY: cuetrack-ci-secret
+          S3_TEST_ACCESS_KEY_ID: coreline
+          S3_TEST_SECRET_ACCESS_KEY: coreline-ci-secret
       - run: python3 -m unittest discover -s integrations/blender/tests
       - run: python3 -m unittest discover -s integrations/common/tests
       - run: node --test integrations/common/client.test.js

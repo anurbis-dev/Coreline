@@ -136,7 +136,7 @@ export function moveColumn(columns, key, toKey) {
 }
 
 /** @param {string} typeKey */
-const storageKey = (typeKey) => `ct-page-${typeKey}`;
+const storageKey = (typeKey) => `coreline-page-${typeKey}`;
 
 /**
  * @param {string} typeKey

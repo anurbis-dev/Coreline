@@ -14,8 +14,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 export const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const COMMON = join(REPO, "integrations", "common");
-const PY_PACKAGE = join(COMMON, "cuetrack_common");
-const BLENDER_COPY = join(REPO, "integrations", "blender", "cuetrack", "cuetrack_common");
+const PY_PACKAGE = join(COMMON, "coreline_common");
+const BLENDER_COPY = join(REPO, "integrations", "blender", "coreline", "coreline_common");
 const UXP_FILES = ["client.js", "actions.js", "strings.js"];
 const UXP_HOSTS = ["photoshop", "premiere"];
 

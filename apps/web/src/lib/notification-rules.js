@@ -131,7 +131,7 @@ export function ruleWith(rule, change) {
 }
 
 /**
- * Reads a rules file, `{ "rules": { KEY: rule } }`, the format `cuetrack notifications import-rules` takes.
+ * Reads a rules file, `{ "rules": { KEY: rule } }`, the format `coreline notifications import-rules` takes.
  * Each rule is checked for shape only; the server checks it against the schema when it is saved.
  * @param {string} text
  * @returns {{ key: string, body: RuleBody }[]}

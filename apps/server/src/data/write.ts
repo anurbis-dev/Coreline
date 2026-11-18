@@ -2,7 +2,7 @@
 // validate, check expected versions, write rows, then append journal events as the last step.
 
 import type pg from "pg";
-import { FILE_TYPES, LIST_TYPES, NUMBER_TYPES, dynamicDefault, isEntityRef, isEmptyFieldValue, normalizeFieldValue, resolveFieldDefault, type EntityRef, type ResolvedFilter } from "@cuetrack/shared";
+import { FILE_TYPES, LIST_TYPES, NUMBER_TYPES, dynamicDefault, isEntityRef, isEmptyFieldValue, normalizeFieldValue, resolveFieldDefault, type EntityRef, type ResolvedFilter } from "@coreline/shared";
 import { appendEvents, notifyEvents, type NewEvent } from "../journal.ts";
 import { PROJECT_TYPE, type EntityTypeMeta, type LoadedSchema } from "../meta/meta.ts";
 import { canonical, rowToRecord, selectColumns, type StoredRecord } from "./records.ts";

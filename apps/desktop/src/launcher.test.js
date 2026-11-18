@@ -161,7 +161,7 @@ describe("desktop launcher lifecycle", { skip: skipWithoutDb, concurrency: 1 }, 
     ids.annTask = tasks.records[0].id;
     ids.bobTask = tasks.records[1].id;
     void admin;
-    dir = await mkdtemp(join(tmpdir(), "cuetrack-launcher-"));
+    dir = await mkdtemp(join(tmpdir(), "coreline-launcher-"));
   });
 
   after(async () => {
@@ -363,6 +363,44 @@ describe("desktop launcher lifecycle", { skip: skipWithoutDb, concurrency: 1 }, 
     assert.equal(stopped, true, "the older agent was asked to stop");
     assert.equal((await agentCall(fresh.base, fresh.token, "GET", "/status")).version, agentVersion);
     assert.equal((await otherLauncher.signOut()).ok, true);
+  });
+
+  test("an agent from before the rename, which knows only the old token header, is stopped and replaced", async () => {
+    const configPath = await computer();
+    const launcher = new Launcher({ configPath });
+    const session = await openSession(server, "ann", "ann-password-1");
+    await writeSession(configPath, session);
+    const cfg = await readConfig(configPath);
+    const token = "token-of-the-old-agent";
+    await writeConfig(configPath, { ...cfg, localToken: token });
+    let stopped = false;
+    // ADR-0035: the old agent reads only X-Cuetrack-Agent-Token and reported version 0.0.0.
+    const old = createHttpServer((req, res) => {
+      if (req.headers["x-cuetrack-agent-token"] !== token) return void res.writeHead(401, { "content-type": "application/json" }).end('{"error":"missing or wrong agent token"}');
+      if (req.url === "/shutdown") {
+        res.writeHead(202).end("{}");
+        stopped = true;
+        old.close();
+        old.closeAllConnections();
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ version: "0.0.0", owner: ownerHash(server, ids.ann) }));
+    });
+    await new Promise((resolve) => old.listen(cfg?.port, "127.0.0.1", () => resolve(undefined)));
+    try {
+      assert.equal((await agentState(cfg?.port, token)).state, "answering", "the window still sees the old agent");
+      launcher.session = session;
+      const fresh = await launcher.serial(() => launcher.ensureAgent());
+      track(launcher);
+      assert.equal(stopped, true, "the old agent was asked to stop with the header it knows");
+      assert.equal((await agentCall(fresh.base, fresh.token, "GET", "/status")).version, agentVersion);
+      assert.equal((await launcher.signOut()).ok, true);
+    } finally {
+      if (!stopped) {
+        old.close();
+        old.closeAllConnections();
+      }
+    }
   });
 
   test("an explicit cachePath shared by two users is emptied by the agent for the second, and removed by the window", async () => {

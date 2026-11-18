@@ -1,6 +1,6 @@
 {
-  "name": "@cuetrack/agent",
-  "version": "0.0.0",
+  "name": "@coreline/agent",
+  "version": "0.1.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -9,7 +9,7 @@
     "start": "node --no-warnings=ExperimentalWarning src/main.ts"
   },
   "dependencies": {
-    "@cuetrack/shared": "*",
+    "@coreline/shared": "*",
     "ws": "^8.22.0"
   },
   "devDependencies": {

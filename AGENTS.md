@@ -4,7 +4,7 @@ Rules for every AI coding agent (Claude Code, Grok) and every human working in t
 
 ## Project in one paragraph
 
-Cuetrack is a multi-user production tracking system (a faster, realtime, fully configurable alternative to ShotGrid). Server, database, web client, and a desktop agent that runs locally and connects integrated software such as Blender. Read `docs/ARCHITECTURE.md` and `docs/STATUS.md` before changing anything.
+Coreline is a multi-user production tracking system (a faster, realtime, fully configurable alternative to ShotGrid). Server, database, web client, and a desktop agent that runs locally and connects integrated software such as Blender. Read `docs/ARCHITECTURE.md` and `docs/STATUS.md` before changing anything.
 
 ## Working agreement
 
@@ -41,7 +41,7 @@ Cuetrack is a multi-user production tracking system (a faster, realtime, fully c
 3. Write tests with the code. Run `npm run typecheck` and `npm test` before finishing.
 4. Commit messages: Conventional Commits (`feat:`, `fix:`, `docs:`, `refactor:`, `test:`, `chore:`).
 5. Open a pull request, review its whole diff yourself in a separate pass (for example `/code-review` in Claude Code), fix what it finds, and merge once CI is green. No second agent or owner review is required.
-6. A new server capability gets a `cuetrack` CLI command in the same pull request (ADR-0012).
+6. A new server capability gets a `coreline` CLI command in the same pull request (ADR-0012).
 7. Update `docs/STATUS.md`.
 
 ## Safety

@@ -1,6 +1,7 @@
 // PostgreSQL pool with type parsers that match the API's value formats:
 // ids and numerics as numbers, dates as YYYY-MM-DD, timestamps as ISO 8601 UTC strings.
 
+import { envVar } from "@coreline/shared/node";
 import pg from "pg";
 
 let configured = false;
@@ -30,7 +31,7 @@ export function createPool(connectionString: string, max = 10): pg.Pool {
   // An idle connection can be cut by the database (restart, failover, admin). Without a listener pg rethrows the
   // error and the process dies; with one, the pool drops that connection and opens a new one when needed.
   pool.on("error", (err) => {
-    if (!process.env.CUETRACK_QUIET_POOL_ERRORS) console.error(`database connection lost: ${err.message}`);
+    if (!envVar(process.env, "QUIET_POOL_ERRORS")) console.error(`database connection lost: ${err.message}`);
   });
   return pool;
 }

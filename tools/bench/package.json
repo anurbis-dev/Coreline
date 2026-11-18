@@ -1,5 +1,5 @@
 {
-  "name": "@cuetrack/bench",
+  "name": "@coreline/bench",
   "version": "0.0.0",
   "private": true,
   "type": "module",

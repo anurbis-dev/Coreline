@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<shelfDocument>
+  <toolshelf name="coreline" label="Coreline">
+    <memberTool name="coreline_panel"/>
+  </toolshelf>
+  <tool name="coreline_panel" label="Coreline" icon="MISC_python">
+    <script scriptType="python"><![CDATA[
+import coreline
+coreline.show()
+]]></script>
+  </tool>
+</shelfDocument>

@@ -93,7 +93,7 @@ export function moveItem(list, item, by) {
 }
 
 /** @param {string} typeKey */
-const storageKey = (typeKey) => `ct-record-${typeKey}`;
+const storageKey = (typeKey) => `coreline-record-${typeKey}`;
 
 /**
  * @param {EntityType} type

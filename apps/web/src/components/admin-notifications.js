@@ -235,7 +235,7 @@ function editRule(schema, rule) {
 
 /**
  * Reads a rules file, asks before saving, saves each rule (replacing rules with the same keys, as
- * `cuetrack notifications import-rules` does), and says which were saved and which the server refused.
+ * `coreline notifications import-rules` does), and says which were saved and which the server refused.
  * @param {File} chosen
  * @returns {Promise<string | null>} the result, or null when cancelled
  */

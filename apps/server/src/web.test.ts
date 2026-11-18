@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { buildApp } from "./app.ts";
 import { DEFAULT_WEB_ROOT } from "./web.ts";
 
-const root = mkdtempSync(join(tmpdir(), "cuetrack-web-"));
+const root = mkdtempSync(join(tmpdir(), "coreline-web-"));
 writeFileSync(join(root, "index.html"), "<!doctype html><title>app</title>");
 mkdirSync(join(root, "lib"));
 writeFileSync(join(root, "lib", "a.js"), "export const a = 1;");
@@ -61,7 +61,7 @@ test("the default root is the web client in the repository", async () => {
   const page = await real.inject({ method: "GET", url: "/login" });
   assert.match(page.body, /<ct-app>/);
   const strings = await real.inject({ method: "GET", url: "/locales/en.json" });
-  assert.equal(strings.json()["app.name"], "Cuetrack");
+  assert.equal(strings.json()["app.name"], "Coreline");
 });
 
 test("serves the shared package's browser modules with their types stripped", async () => {

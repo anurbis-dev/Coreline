@@ -1,4 +1,4 @@
-// npm run migrate -w @cuetrack/server: applies pending system migrations to DATABASE_URL.
+// npm run migrate -w @coreline/server: applies pending system migrations to DATABASE_URL.
 import { createPool } from "./pool.ts";
 import { migrate } from "./migrate.ts";
 

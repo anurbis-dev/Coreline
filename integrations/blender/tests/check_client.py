@@ -9,8 +9,8 @@ import sys
 import time
 
 # The add-on's own copy of the shared client: the add-on package __init__ needs Blender's bpy.
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "cuetrack"))
-from cuetrack_common.client import AgentClient, changed_record, current_task  # noqa: E402
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "coreline"))
+from coreline_common.client import AgentClient, changed_record, current_task  # noqa: E402
 
 out = os.environ["CHECK_OUT"]
 task = current_task()
@@ -22,7 +22,7 @@ def write(kind, payload):
         f.write(json.dumps({"kind": kind, "payload": payload}) + "\n")
 
 
-write("context", {"task": task, "project": os.environ.get("CUETRACK_PROJECT_ID")})
+write("context", {"task": task, "project": os.environ.get("CORELINE_PROJECT_ID")})
 write("record", client.record(*task))
 deadline = time.time() + 20
 for event, data in client.events(timeout=20):

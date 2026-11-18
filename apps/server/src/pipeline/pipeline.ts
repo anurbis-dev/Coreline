@@ -16,7 +16,7 @@ import {
   type PathValues,
   type PipelineConfig,
   type PipelineOverride,
-} from "@cuetrack/shared";
+} from "@coreline/shared";
 import { appendEvents, inTransaction, notifyEvents } from "../journal.ts";
 import { queryRecords } from "../data/query.ts";
 import type { StoredRecord } from "../data/records.ts";

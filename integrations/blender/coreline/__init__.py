@@ -1,18 +1,18 @@
-"""Cuetrack for Blender: task list, work files, publish, and hand-in.
+"""Coreline for Blender: task list, work files, publish, and hand-in.
 
-The panel calls the shared actions in `cuetrack_common`, a copy of
-integrations/common/cuetrack_common that ships inside this add-on
+The panel calls the shared actions in `coreline_common`, a copy of
+integrations/common/coreline_common that ships inside this add-on
 (`npm run sync:integrations`), so the add-on works after Blender copies it
 into its add-ons folder. File open/save stays here. The background /events
 listener refreshes the task list and the active task.
 """
 
 bl_info = {
-    "name": "Cuetrack",
-    "author": "Cuetrack",
+    "name": "Coreline",
+    "author": "Coreline",
     "version": (0, 4, 0),
     "blender": (3, 6, 0),
-    "location": "3D Viewport > Sidebar > Cuetrack",
+    "location": "3D Viewport > Sidebar > Coreline",
     "description": "Pick a task, open its work file, save a version, publish, and hand it in",
     "category": "Pipeline",
 }
@@ -21,10 +21,10 @@ import threading
 
 import bpy
 
-from .cuetrack_common import actions
-from .cuetrack_common.client import AgentClient
-from .cuetrack_common.host import LINK_TYPES, PUBLISH_TEMPLATE, WORK_TEMPLATE
-from .cuetrack_common.strings import text
+from .coreline_common import actions
+from .coreline_common.client import AgentClient
+from .coreline_common.host import LINK_TYPES, PUBLISH_TEMPLATE, WORK_TEMPLATE
+from .coreline_common.strings import text
 
 # One task choice for this add-on session. Actions fill it (env, then GET /context) until Use.
 _selection = actions.Selection()
@@ -40,7 +40,7 @@ _stop = threading.Event()
 _generation = 0
 _apply_scheduled = False
 # Not a status key. Shown only when the active task has no statuses.
-_NO_STATUS = "__cuetrack_no_status__"
+_NO_STATUS = "__coreline_no_status__"
 _enum_items = [(_NO_STATUS, text("status.none"), "")]
 # The task Open, Save version, Publish, and Hand in act on, with its status field and choices.
 _active = {"task": None, "message": text("task.none"), "field": None, "items": [], "status_message": ""}
@@ -175,8 +175,8 @@ def _request_redraw():
 
 
 def _selected_item(wm):
-    index = wm.cuetrack_task_index
-    tasks = wm.cuetrack_tasks
+    index = wm.coreline_task_index
+    tasks = wm.coreline_tasks
     if index < 0 or index >= len(tasks):
         return None
     return tasks[index]
@@ -212,16 +212,16 @@ def _apply_active(result):
 
 def _sync_status_value():
     wm = getattr(bpy.context, "window_manager", None)
-    if wm is None or not hasattr(wm, "cuetrack_status"):
+    if wm is None or not hasattr(wm, "coreline_status"):
         return
     keys = [key for key, _label in _active["items"]]
     try:
-        current = wm.cuetrack_status
+        current = wm.coreline_status
     except (TypeError, ValueError):
         current = _NO_STATUS
     if current in keys:
         return
-    wm.cuetrack_status = keys[0] if keys else _NO_STATUS
+    wm.coreline_status = keys[0] if keys else _NO_STATUS
 
 
 def _resolve_active():
@@ -235,10 +235,10 @@ def _fill_tasks(wm, tasks):
     current = _selected_item(wm)
     if current is not None:
         previous = (current.entity_type, current.record_id)
-    wm.cuetrack_tasks.clear()
+    wm.coreline_tasks.clear()
     restore = 0
     for index, task in enumerate(tasks):
-        item = wm.cuetrack_tasks.add()
+        item = wm.coreline_tasks.add()
         item.entity_type = "" if task.get("type") is None else str(task.get("type"))
         record_id = task.get("id")
         item.record_id = record_id if isinstance(record_id, int) and not isinstance(record_id, bool) else 0
@@ -247,13 +247,13 @@ def _fill_tasks(wm, tasks):
         item.due = "" if task.get("due") is None else str(task.get("due"))
         if previous == (item.entity_type, item.record_id):
             restore = index
-    if len(wm.cuetrack_tasks):
-        wm.cuetrack_task_index = min(restore, len(wm.cuetrack_tasks) - 1)
+    if len(wm.coreline_tasks):
+        wm.coreline_task_index = min(restore, len(wm.coreline_tasks) - 1)
 
 
 def _apply_pending():
     wm = getattr(bpy.context, "window_manager", None)
-    if wm is None or not hasattr(wm, "cuetrack_tasks"):
+    if wm is None or not hasattr(wm, "coreline_tasks"):
         return False
     with _lock:
         tasks = list(_pending["tasks"])
@@ -354,7 +354,7 @@ def _has_active_task():
     return _active["task"] is not None
 
 
-class CUETRACK_Preferences(bpy.types.AddonPreferences):
+class CORELINE_Preferences(bpy.types.AddonPreferences):
     bl_idname = __name__
 
     app_key: bpy.props.StringProperty(name=text("pref.app_key"), default="blender")
@@ -369,7 +369,7 @@ class CUETRACK_Preferences(bpy.types.AddonPreferences):
             self.layout.prop(self, prop)
 
 
-class CUETRACK_PG_task(bpy.types.PropertyGroup):
+class CORELINE_PG_task(bpy.types.PropertyGroup):
     entity_type: bpy.props.StringProperty()
     record_id: bpy.props.IntProperty()
     task_name: bpy.props.StringProperty()
@@ -377,8 +377,8 @@ class CUETRACK_PG_task(bpy.types.PropertyGroup):
     due: bpy.props.StringProperty()
 
 
-class CUETRACK_UL_tasks(bpy.types.UIList):
-    bl_idname = "CUETRACK_UL_tasks"
+class CORELINE_UL_tasks(bpy.types.UIList):
+    bl_idname = "CORELINE_UL_tasks"
 
     def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index):
         row = layout.row(align=True)
@@ -387,8 +387,8 @@ class CUETRACK_UL_tasks(bpy.types.UIList):
         row.label(text=_text(item.due))
 
 
-class CUETRACK_OT_use(bpy.types.Operator):
-    bl_idname = "cuetrack.use_task"
+class CORELINE_OT_use(bpy.types.Operator):
+    bl_idname = "coreline.use_task"
     bl_label = text("button.use")
     bl_description = text("tip.use")
 
@@ -412,8 +412,8 @@ class CUETRACK_OT_use(bpy.types.Operator):
         return outcome
 
 
-class CUETRACK_OT_open(bpy.types.Operator):
-    bl_idname = "cuetrack.open_task"
+class CORELINE_OT_open(bpy.types.Operator):
+    bl_idname = "coreline.open_task"
     bl_label = text("button.open")
     bl_description = text("tip.open")
 
@@ -425,8 +425,8 @@ class CUETRACK_OT_open(bpy.types.Operator):
         return _run(self, lambda: actions.open_task(_agent(), _host, _selection))
 
 
-class CUETRACK_OT_save_version(bpy.types.Operator):
-    bl_idname = "cuetrack.save_version"
+class CORELINE_OT_save_version(bpy.types.Operator):
+    bl_idname = "coreline.save_version"
     bl_label = text("button.save_version")
     bl_description = text("tip.save_version")
 
@@ -438,8 +438,8 @@ class CUETRACK_OT_save_version(bpy.types.Operator):
         return _run(self, lambda: actions.save_version(_agent(), _host, _selection))
 
 
-class CUETRACK_OT_publish(bpy.types.Operator):
-    bl_idname = "cuetrack.publish"
+class CORELINE_OT_publish(bpy.types.Operator):
+    bl_idname = "coreline.publish"
     bl_label = text("button.publish")
     bl_description = text("tip.publish")
 
@@ -458,8 +458,8 @@ class CUETRACK_OT_publish(bpy.types.Operator):
         return _run(self, lambda: actions.publish(_agent(), _host, _selection, note))
 
 
-class CUETRACK_OT_hand_in(bpy.types.Operator):
-    bl_idname = "cuetrack.hand_in"
+class CORELINE_OT_hand_in(bpy.types.Operator):
+    bl_idname = "coreline.hand_in"
     bl_label = text("button.hand_in")
     bl_description = text("tip.hand_in")
 
@@ -468,18 +468,18 @@ class CUETRACK_OT_hand_in(bpy.types.Operator):
         return _has_active_task()
 
     def execute(self, context):
-        picked = context.window_manager.cuetrack_status
+        picked = context.window_manager.coreline_status
         allowed = {key for key, _label in _active["items"]}
         status = picked if picked in allowed else ""
         return _run(self, lambda: actions.hand_in(_agent(), _selection, _active["field"], status))
 
 
-class CUETRACK_PT_tasks(bpy.types.Panel):
+class CORELINE_PT_tasks(bpy.types.Panel):
     bl_label = text("panel.title")
-    bl_idname = "CUETRACK_PT_tasks"
+    bl_idname = "CORELINE_PT_tasks"
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
-    bl_category = "Cuetrack"
+    bl_category = "Coreline"
 
     def draw(self, context):
         layout = self.layout
@@ -495,22 +495,22 @@ class CUETRACK_PT_tasks(bpy.types.Panel):
         header.label(text=text("column.status"))
         header.label(text=text("column.due"))
         layout.template_list(
-            "CUETRACK_UL_tasks",
+            "CORELINE_UL_tasks",
             "tasks",
             wm,
-            "cuetrack_tasks",
+            "coreline_tasks",
             wm,
-            "cuetrack_task_index",
+            "coreline_task_index",
             rows=6,
         )
-        layout.operator(CUETRACK_OT_use.bl_idname, text=text("button.use"))
-        layout.operator(CUETRACK_OT_open.bl_idname, text=text("button.open"))
-        layout.operator(CUETRACK_OT_save_version.bl_idname, text=text("button.save_version"))
-        layout.operator(CUETRACK_OT_publish.bl_idname, text=text("button.publish"))
+        layout.operator(CORELINE_OT_use.bl_idname, text=text("button.use"))
+        layout.operator(CORELINE_OT_open.bl_idname, text=text("button.open"))
+        layout.operator(CORELINE_OT_save_version.bl_idname, text=text("button.save_version"))
+        layout.operator(CORELINE_OT_publish.bl_idname, text=text("button.publish"))
         row = layout.row()
         row.enabled = _has_active_task()
-        row.prop(wm, "cuetrack_status", text=text("label.status"))
-        layout.operator(CUETRACK_OT_hand_in.bl_idname, text=text("button.hand_in"))
+        row.prop(wm, "coreline_status", text=text("label.status"))
+        layout.operator(CORELINE_OT_hand_in.bl_idname, text=text("button.hand_in"))
         if _active["status_message"]:
             layout.label(text=_active["status_message"], icon="ERROR")
         if state["action_message"]:
@@ -519,15 +519,15 @@ class CUETRACK_PT_tasks(bpy.types.Panel):
 
 
 _classes = (
-    CUETRACK_Preferences,
-    CUETRACK_PG_task,
-    CUETRACK_UL_tasks,
-    CUETRACK_OT_use,
-    CUETRACK_OT_open,
-    CUETRACK_OT_save_version,
-    CUETRACK_OT_publish,
-    CUETRACK_OT_hand_in,
-    CUETRACK_PT_tasks,
+    CORELINE_Preferences,
+    CORELINE_PG_task,
+    CORELINE_UL_tasks,
+    CORELINE_OT_use,
+    CORELINE_OT_open,
+    CORELINE_OT_save_version,
+    CORELINE_OT_publish,
+    CORELINE_OT_hand_in,
+    CORELINE_PT_tasks,
 )
 
 
@@ -536,7 +536,7 @@ def _start_listener():
     _generation += 1
     generation = _generation
     _stop.clear()
-    thread = threading.Thread(target=_listen, args=(generation,), name="cuetrack-events", daemon=True)
+    thread = threading.Thread(target=_listen, args=(generation,), name="coreline-events", daemon=True)
     thread.start()
     return thread
 
@@ -544,9 +544,9 @@ def _start_listener():
 def register():
     for cls in _classes:
         bpy.utils.register_class(cls)
-    bpy.types.WindowManager.cuetrack_tasks = bpy.props.CollectionProperty(type=CUETRACK_PG_task)
-    bpy.types.WindowManager.cuetrack_task_index = bpy.props.IntProperty(name=text("panel.tasks"), default=0)
-    bpy.types.WindowManager.cuetrack_status = bpy.props.EnumProperty(name=text("label.status"), items=_status_items)
+    bpy.types.WindowManager.coreline_tasks = bpy.props.CollectionProperty(type=CORELINE_PG_task)
+    bpy.types.WindowManager.coreline_task_index = bpy.props.IntProperty(name=text("panel.tasks"), default=0)
+    bpy.types.WindowManager.coreline_status = bpy.props.EnumProperty(name=text("label.status"), items=_status_items)
     _start_listener()
 
 
@@ -555,7 +555,7 @@ def unregister():
     _generation += 1
     _stop.set()
     wm_type = bpy.types.WindowManager
-    for name in ("cuetrack_tasks", "cuetrack_task_index", "cuetrack_status"):
+    for name in ("coreline_tasks", "coreline_task_index", "coreline_status"):
         if hasattr(wm_type, name):
             delattr(wm_type, name)
     for cls in reversed(_classes):

@@ -1,7 +1,6 @@
-"""Maya startup when this folder is on MAYA_SCRIPT_PATH. Adds the Cuetrack shelf button.
+"""Maya startup for a MAYA_SCRIPT_PATH set before the rename (ADR-0035): loads the Coreline panel.
 
-userSetup.py runs before Maya builds its main window, so the shelf is added
-with executeDeferred, which runs once the UI exists (and not at all in batch mode).
+Point MAYA_SCRIPT_PATH at integrations/maya/coreline instead; this folder will be removed.
 """
 
 import os
@@ -13,6 +12,6 @@ _parent = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__
 if _parent not in sys.path:
     sys.path.insert(0, _parent)
 
-import cuetrack  # noqa: E402
+import coreline  # noqa: E402
 
-maya.utils.executeDeferred(cuetrack.install_shelf)
+maya.utils.executeDeferred(coreline.install_shelf)

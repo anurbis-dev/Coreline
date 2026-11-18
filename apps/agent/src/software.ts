@@ -5,7 +5,7 @@
 import { readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, sep } from "node:path";
-import type { Os, SoftwareDef } from "@cuetrack/shared";
+import type { Os, SoftwareDef } from "@coreline/shared";
 
 export interface CatalogEntry {
   label: string;

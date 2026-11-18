@@ -13,7 +13,7 @@ _COMMON = os.path.normpath(os.path.join(os.path.dirname(__file__), ".."))
 _INTEGRATIONS = os.path.dirname(_COMMON)
 sys.path.insert(0, _COMMON)
 
-from cuetrack_common import actions  # noqa: E402
+from coreline_common import actions  # noqa: E402
 
 
 def _module(name, **attrs):
@@ -82,7 +82,7 @@ class MayaTest(StubbedImport):
 
     def test_open_refuses_a_modified_scene_and_forces_only_after_the_check(self):
         stubs, calls, _deferred = self.stubs(modified=True)
-        maya = self.load("cuetrack_maya_test", "maya/cuetrack/__init__.py", stubs)
+        maya = self.load("coreline_maya_test", "maya/coreline/__init__.py", stubs)
         host = maya.MayaHost()
         self.assertTrue(host.has_unsaved_changes())
         result = actions.open_task(NoAgent(), host, self.selection())
@@ -93,11 +93,25 @@ class MayaTest(StubbedImport):
     def test_user_setup_defers_the_shelf_until_the_ui_exists(self):
         stubs, calls, deferred = self.stubs(modified=False)
         sys.modules.update(stubs)
-        sys.modules.pop("cuetrack", None)
-        self.load("userSetup", "maya/cuetrack/userSetup.py", {})
-        shelf = sys.modules["cuetrack"].install_shelf
+        sys.modules.pop("coreline", None)
+        self.load("userSetup", "maya/coreline/userSetup.py", {})
+        shelf = sys.modules["coreline"].install_shelf
         self.assertEqual(deferred, [shelf])
         self.assertEqual(calls, [], "userSetup must not touch the UI before Maya builds it")
+
+    def test_paths_and_shelf_buttons_from_before_the_rename_still_load_coreline(self):
+        # ADR-0035: MAYA_SCRIPT_PATH may still name integrations/maya/cuetrack, and old shelf buttons import cuetrack.
+        stubs, _calls, deferred = self.stubs(modified=False)
+        sys.modules.update(stubs)
+        for name in ("coreline", "cuetrack"):
+            sys.modules.pop(name, None)
+        self.load("userSetup", "maya/cuetrack/userSetup.py", {})
+        coreline = sys.modules["coreline"]
+        self.assertTrue(coreline.__file__.endswith(os.path.join("maya", "coreline", "__init__.py")))
+        self.assertEqual(deferred, [coreline.install_shelf])
+        old = self.load("cuetrack", "maya/cuetrack/__init__.py", {})
+        self.assertIs(old.show, coreline.show)
+        self.assertIs(old.install_shelf, coreline.install_shelf)
 
 
 class HoudiniTest(StubbedImport):
@@ -113,7 +127,7 @@ class HoudiniTest(StubbedImport):
         core, widgets = _qt_modules("hutil.Qt")
         qt = _module("hutil.Qt", QtCore=core, QtWidgets=widgets)
         stubs = {"hou": _module("hou", hipFile=hip), "hutil": _module("hutil", Qt=qt), "hutil.Qt": qt}
-        houdini = self.load("cuetrack_houdini_test", "houdini/cuetrack/__init__.py", stubs)
+        houdini = self.load("coreline_houdini_test", "houdini/coreline/__init__.py", stubs)
         host = houdini.HoudiniHost()
         self.assertEqual(actions.open_task(NoAgent(), host, self.selection())["code"], "open.unsaved")
         host.open_file("/p/b.hip")
@@ -139,13 +153,21 @@ class PainterTest(StubbedImport):
             "PySide6.QtCore": core,
             "PySide6.QtWidgets": widgets,
         }
-        painter = self.load("cuetrack_painter_test", "substance_painter/cuetrack.py", stubs)
+        painter = self.load("coreline_painter_test", "substance_painter/coreline.py", stubs)
         host = painter.PainterHost()
         self.assertEqual(actions.open_task(NoAgent(), host, self.selection())["code"], "open.unsaved")
         state["dirty"] = False
         self.assertFalse(host.has_unsaved_changes())
         self.assertEqual(actions.templates_for(host, {"type": "task", "fields": {}}), ("asset_work", "asset_publish"))
         self.assertEqual(actions.templates_for(host, {"type": "task", "fields": {"entity": {"type": "shot", "id": 1}}}), ("shot_work", "shot_publish"))
+
+        # ADR-0035: a startup link to substance_painter/cuetrack.py made before the rename loads the same plugin.
+        sys.modules.pop("coreline", None)
+        old = self.load("cuetrack_painter_test", "substance_painter/cuetrack.py", {})
+        coreline = sys.modules["coreline"]
+        self.assertTrue(coreline.__file__.endswith(os.path.join("substance_painter", "coreline.py")))
+        self.assertIs(old.start_plugin, coreline.start_plugin)
+        self.assertIs(old.close_plugin, coreline.close_plugin)
 
 
 class _Package:
@@ -179,7 +201,7 @@ class _PackageManager:
 
 class DesignerTest(StubbedImport):
     def test_save_version_saves_the_package_open_loaded(self):
-        designer = self.load("cuetrack_designer_test", "substance_designer/cuetrack.py", {})
+        designer = self.load("coreline_designer_test", "substance_designer/coreline.py", {})
         manager = _PackageManager()
         focused = manager.loadUserPackage("/p/other.sbs")
         graph = types.SimpleNamespace(getPackage=lambda: focused)

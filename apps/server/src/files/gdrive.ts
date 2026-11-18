@@ -1,7 +1,7 @@
 // Google Drive storage (ADR-0024). Files live in one folder of the studio's Drive, named by their storage key.
 // Access uses an OAuth client with a refresh token (a personal or Workspace account: service accounts have no
 // Drive storage of their own) and the drive.file scope: the app sees only the folder and files it created
-// (`cuetrack storage gdrive-auth` creates the folder). Drive has no paths, so keys are looked up by name and the
+// (`coreline storage gdrive-auth` creates the folder). Drive has no paths, so keys are looked up by name and the
 // ids are cached.
 
 import type { Readable } from "node:stream";
@@ -14,7 +14,7 @@ export interface DriveConfig {
   clientId: string;
   clientSecret: string;
   refreshToken: string;
-  /** The folder that holds Cuetrack's files (its id from the folder's URL). */
+  /** The folder that holds Coreline's files (its id from the folder's URL). */
   folderId: string;
   /** Test servers only. */
   apiBase?: string;

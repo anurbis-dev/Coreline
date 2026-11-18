@@ -1,6 +1,6 @@
 // Mapping between entity table rows and records (field values keyed by field key).
 
-import type { EntityRef } from "@cuetrack/shared";
+import type { EntityRef } from "@coreline/shared";
 import { PROJECT_TYPE, type EntityTypeMeta, type FieldMeta } from "../meta/meta.ts";
 
 export interface StoredRecord {

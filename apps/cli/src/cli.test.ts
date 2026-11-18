@@ -20,8 +20,20 @@ import { EXIT, run, UPLOAD_CHUNK, USAGE } from "./cli.ts";
 import { DiskStorage, StorageRegistry } from "../../server/src/files/storage.ts";
 import { FileService } from "../../server/src/files/files.ts";
 import { createHash, randomBytes } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
-describe("cuetrack CLI end to end", { skip: skipWithoutDb }, () => {
+test("coreline and its deprecated second name cuetrack run the same CLI", () => {
+  // A throwaway home: starting the CLI moves ~/.cuetrack, and a test must not touch the real one.
+  const home = mkdtempSync(join(tmpdir(), "cli-home-"));
+  const env = { ...process.env, HOME: home, USERPROFILE: home };
+  const help = (bin: string) => execFileSync(process.execPath, [fileURLToPath(new URL(`../bin/${bin}.js`, import.meta.url)), "help"], { encoding: "utf8", env });
+  assert.equal(help("coreline"), USAGE + "\n");
+  assert.equal(help("cuetrack"), USAGE + "\n");
+});
+
+describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
   let db: TestDb;
   let app: FastifyInstance;
   let hub: RealtimeHub;
@@ -153,8 +165,11 @@ describe("cuetrack CLI end to end", { skip: skipWithoutDb }, () => {
 
     // Scripts and agents use an API key through the environment.
     const key = await ok("ann", ["keys", "create", "blender"]);
-    const env = { CUETRACK_SERVER: server, CUETRACK_TOKEN: key.token };
+    const env = { CORELINE_SERVER: server, CORELINE_TOKEN: key.token };
     assert.equal((await ok("script", ["whoami"], { env })).via, "api_key");
+    // The names from before the rename still work while the new ones are unset (ADR-0035).
+    assert.equal((await ok("script", ["whoami"], { env: { CUETRACK_SERVER: server, CUETRACK_TOKEN: key.token } })).via, "api_key");
+    assert.equal((await cli("script", ["whoami"], { env: { CORELINE_SERVER: server, CORELINE_TOKEN: "ctk_wrong", CUETRACK_TOKEN: key.token } })).code, EXIT.auth, "the new name wins");
 
     // Admin sees everything, including the field hidden from Ann, and paging with --all.
     const all = await ok("admin", ["query", "task", "--all", "--filter", '{"field":"cost","op":"gt","value":0}']);
