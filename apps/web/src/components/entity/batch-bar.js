@@ -38,17 +38,20 @@ export class BatchBar {
     const choices = fields.filter((f) => isEditable(f) && (f.type === "status" || f.type === "enum")).slice(0, 3);
     const others = fields.filter((f) => isEditable(f) && !choices.includes(f));
     const set = (/** @type {string} */ key, /** @type {unknown} */ value) => saveBulk(type.key, [...page.selected], { [key]: value });
+    // The server refuses more than MAX_BULK records in one edit: the controls say so before anyone tries.
+    const tooMany = count > MAX_BULK;
     render(
       this.el,
       h("span", { class: "ct-batch__count ct-mono" }, count),
       h("span", { class: "ct-batch__title ct-mono" }, t("batch.title")),
-      count > MAX_BULK ? h("span", { class: "ct-batch__warning" }, t("batch.tooMany", { max: MAX_BULK })) : null,
+      tooMany ? h("span", { class: "ct-batch__warning" }, t("batch.tooMany", { max: MAX_BULK })) : null,
       choices.map((f) =>
         h(
           "select",
           {
             class: "ct-input ct-batch__select",
             "aria-label": t("batch.setField", { field: f.label }),
+            disabled: tooMany,
             onchange: (e) => {
               const select = /** @type {HTMLSelectElement} */ (e.target);
               const value = select.value;
@@ -69,6 +72,7 @@ export class BatchBar {
               type: "button",
               class: "ct-button",
               "aria-haspopup": "menu",
+              disabled: tooMany,
               onclick: (e) =>
                 void openMenu({
                   anchor: /** @type {Element} */ (e.currentTarget),
