@@ -19,7 +19,7 @@ import { applyBatch, type WriteOp } from "../../server/src/data/write.ts";
 import { createTestDb, skipWithoutDb, type TestDb } from "../../server/src/db/testing.ts";
 import { AgentCache } from "./cache.ts";
 import { Sync } from "./sync.ts";
-import type { ApiCall } from "@cuetrack/shared/node";
+import type { ApiCall } from "@coreline/shared/node";
 import { defaultViews, serverCaller, ServerError, startLocalApi, TOKEN_HEADER } from "./local-api.ts";
 import { PipelineService } from "../../server/src/pipeline/pipeline.ts";
 import { keyIdentity, userDataDir, userIdentity } from "./data-dir.ts";

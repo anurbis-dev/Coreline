@@ -1,8 +1,8 @@
 {
-  "name": "cuetrack",
+  "name": "coreline",
   "private": true,
   "version": "0.0.0",
-  "description": "Production tracking system (working name)",
+  "description": "Coreline production tracking system",
   "type": "module",
   "workspaces": [
     "apps/*",

@@ -6,8 +6,8 @@ import { dirname } from "node:path";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { WebSocket } from "ws";
-import { PathError } from "@cuetrack/shared";
-import { makeFolders, nextWorkFile, publishFile, TargetExistsError, type ApiCall } from "@cuetrack/shared/node";
+import { PathError } from "@coreline/shared";
+import { makeFolders, nextWorkFile, publishFile, TargetExistsError, type ApiCall } from "@coreline/shared/node";
 
 export const EXIT = { ok: 0, usage: 1, auth: 2, notFound: 3, conflict: 4, invalid: 5, server: 6 } as const;
 

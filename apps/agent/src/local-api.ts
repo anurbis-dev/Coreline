@@ -7,11 +7,11 @@ import { readFileSync } from "node:fs";
 import { chmod, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { PathError } from "@cuetrack/shared";
-import { latestWorkFile, makeFolders, nextWorkFile, publishFile, TargetExistsError, type ApiCall } from "@cuetrack/shared/node";
+import { PathError } from "@coreline/shared";
+import { latestWorkFile, makeFolders, nextWorkFile, publishFile, TargetExistsError, type ApiCall } from "@coreline/shared/node";
 import type { AgentCache, CachedRecord } from "./cache.ts";
-import { currentOs } from "@cuetrack/shared/node";
-import type { PipelineConfig, SoftwareDef } from "@cuetrack/shared";
+import { currentOs } from "@coreline/shared/node";
+import type { PipelineConfig, SoftwareDef } from "@coreline/shared";
 import { pickInstall, scanSoftware, versionAllowed, type Install, type ScanOptions } from "./software.ts";
 import type { Sync, ViewConfig } from "./sync.ts";
 

@@ -1,7 +1,7 @@
 // Roles, rules, and compiled per-user access (ADR-0009). Union-only: a user may do what any of their rules allows.
 
 import type pg from "pg";
-import { validateFilter, type EntityTypeDef, type ResolvedFilter } from "@cuetrack/shared";
+import { validateFilter, type EntityTypeDef, type ResolvedFilter } from "@coreline/shared";
 import { PROJECT_TYPE, type EntityTypeMeta, type FieldMeta, type LoadedSchema } from "../meta/meta.ts";
 import type { User } from "./auth.ts";
 

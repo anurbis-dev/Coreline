@@ -1,7 +1,7 @@
 // Reading records: filter (ADR-0006), sort, keyset pagination, counts and group counts.
 
 import type pg from "pg";
-import { NUMBER_TYPES, validateFilter, type FieldDef, type FieldType } from "@cuetrack/shared";
+import { NUMBER_TYPES, validateFilter, type FieldDef, type FieldType } from "@coreline/shared";
 import { compileFilter, fieldValueExpr } from "../filter/compile.ts";
 import type { EntityTypeMeta, LoadedSchema } from "../meta/meta.ts";
 import type { Access } from "../auth/permissions.ts";

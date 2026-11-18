@@ -4,7 +4,7 @@
 import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import pg from "pg";
-import { CASE_CONTEXT, CASE_RECORDS, CASE_SCHEMA, FILTER_CASES, validateFilter, type EntityRecord, type FieldDef } from "@cuetrack/shared";
+import { CASE_CONTEXT, CASE_RECORDS, CASE_SCHEMA, FILTER_CASES, validateFilter, type EntityRecord, type FieldDef } from "@coreline/shared";
 import { compileFilter, escapeLike, type FieldStorage, type StorageResolver } from "./compile.ts";
 
 test("escapeLike escapes wildcards and backslash", () => {

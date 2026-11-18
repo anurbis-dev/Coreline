@@ -5,7 +5,7 @@ import type { IncomingMessage, Server } from "node:http";
 import type { Duplex } from "node:stream";
 import pg from "pg";
 import { WebSocketServer, type WebSocket } from "ws";
-import { evaluateFilter, validateFilter, type EntityRecord, type ResolvedFilter } from "@cuetrack/shared";
+import { evaluateFilter, validateFilter, type EntityRecord, type ResolvedFilter } from "@coreline/shared";
 import type { AuthService, User } from "../auth/auth.ts";
 import type { Access, PermissionService } from "../auth/permissions.ts";
 import type { SchemaCache } from "../api/schema-cache.ts";

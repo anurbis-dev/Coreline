@@ -4,7 +4,7 @@
 // Thumbnails (ADR-0028) are a column too: the first of the type's sources that gives a picture.
 
 import type pg from "pg";
-import { CHOICE_TYPES, FILE_TYPES, NUMBER_TYPES, TEXT_TYPES, isEntityRef, validateFilter, type FieldDef, type FieldType, type ResolvedCondition } from "@cuetrack/shared";
+import { CHOICE_TYPES, FILE_TYPES, NUMBER_TYPES, TEXT_TYPES, isEntityRef, validateFilter, type FieldDef, type FieldType, type ResolvedCondition } from "@coreline/shared";
 import type { Access } from "../auth/permissions.ts";
 import type { EntityTypeMeta, LoadedSchema } from "../meta/meta.ts";
 import { thumbnailSources } from "../meta/thumbnail.ts";

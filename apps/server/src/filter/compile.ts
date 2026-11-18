@@ -5,7 +5,7 @@
 // evaluator says true and FALSE or NULL otherwise; since no NOT remains above it, NULL behaves as FALSE.
 // A negated leaf is written `(leaf) IS NOT TRUE`, which is never NULL.
 
-import { LIST_TYPES, NEGATIVE_OF, NUMBER_TYPES, isEntityRef, type EntityRef, type FieldDef, type Operator, type ResolvedCondition, type ResolvedFilter } from "@cuetrack/shared";
+import { LIST_TYPES, NEGATIVE_OF, NUMBER_TYPES, isEntityRef, type EntityRef, type FieldDef, type Operator, type ResolvedCondition, type ResolvedFilter } from "@coreline/shared";
 
 export type FieldStorage =
   | { kind: "json"; key: string }

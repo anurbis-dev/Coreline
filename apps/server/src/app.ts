@@ -1,5 +1,5 @@
 import Fastify, { type FastifyInstance } from "fastify";
-import { PROJECT_NAME } from "@cuetrack/shared";
+import { PROJECT_NAME } from "@coreline/shared";
 import { registerApi, type ApiDeps } from "./api/routes.ts";
 import { registerWeb } from "./web.ts";
 

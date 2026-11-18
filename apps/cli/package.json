@@ -1,5 +1,5 @@
 {
-  "name": "@cuetrack/cli",
+  "name": "@coreline/cli",
   "version": "0.0.0",
   "private": true,
   "type": "module",
@@ -9,7 +9,7 @@
     "test": "node --test --test-timeout=300000 \"src/**/*.test.ts\""
   },
   "dependencies": {
-    "@cuetrack/shared": "*",
+    "@coreline/shared": "*",
     "ws": "^8.22.0"
   },
   "devDependencies": {

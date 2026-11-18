@@ -3,7 +3,7 @@
 // so a publish record is only created for a file that is already in place.
 
 import type pg from "pg";
-import { matchTemplate, OSES, type PipelineConfig, type EntityRecord, type Os, type ParsedTemplate, type PathValues, type Pipeline } from "@cuetrack/shared";
+import { matchTemplate, OSES, type PipelineConfig, type EntityRecord, type Os, type ParsedTemplate, type PathValues, type Pipeline } from "@coreline/shared";
 import type { Access } from "../auth/permissions.ts";
 import { applyBatch } from "../data/write.ts";
 import { queryRecords } from "../data/query.ts";

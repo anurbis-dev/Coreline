@@ -3,7 +3,7 @@
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type pg from "pg";
-import { FIELD_TYPES } from "@cuetrack/shared";
+import { FIELD_TYPES } from "@coreline/shared";
 import { MetaError, type LoadedSchema, type MetaService } from "../meta/meta.ts";
 import { applyBatch, ConflictError, MAX_BATCH, StaleSchemaError, WriteError, type WriteOp } from "../data/write.ts";
 import { countRecords, groupCounts, MAX_LIMIT, queryRecords, QueryError, type QueryInput } from "../data/query.ts";
@@ -30,7 +30,7 @@ import { registerNotificationRoutes } from "./notification-routes.ts";
 import { NotificationError } from "../notifications/notifications.ts";
 import { ViewError } from "../data/views.ts";
 import { PipelineError, PipelineService } from "../pipeline/pipeline.ts";
-import { PathError } from "@cuetrack/shared";
+import { PathError } from "@coreline/shared";
 import { FileError, type FileService } from "../files/files.ts";
 import { thumbnailSources } from "../meta/thumbnail.ts";
 

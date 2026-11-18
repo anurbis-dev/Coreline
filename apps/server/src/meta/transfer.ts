@@ -2,7 +2,7 @@
 // Import only adds: items that already exist must match, otherwise the import stops before changing anything.
 
 import type pg from "pg";
-import { isEntityRef, type FieldType } from "@cuetrack/shared";
+import { isEntityRef, type FieldType } from "@coreline/shared";
 import { canonical } from "../data/records.ts";
 import { MetaError, PROJECT_TYPE, type MetaService } from "./meta.ts";
 import type { ThumbnailSource } from "./thumbnail.ts";
