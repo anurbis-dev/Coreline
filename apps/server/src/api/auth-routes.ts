@@ -7,7 +7,9 @@ import { MIN_PASSWORD_LENGTH } from "../auth/password.ts";
 import { SESSION_DAYS } from "../auth/auth.ts";
 import type { ApiDeps } from "./routes.ts";
 
-export const SESSION_COOKIE = "cuetrack_session";
+export const SESSION_COOKIE = "coreline_session";
+/** The cookie's name before the rename (ADR-0035): still accepted, and cleared on the next sign-in or sign-out. */
+export const LEGACY_SESSION_COOKIE = "cuetrack_session";
 const LOGIN = { type: "string", minLength: 1, maxLength: 64 } as const;
 const KEY = { type: "string", pattern: "^[a-z][a-z0-9_]{0,39}$" } as const;
 const ID = { type: "integer", minimum: 1 } as const;
@@ -49,6 +51,11 @@ export function readCookie(header: string | undefined, name: string): string | u
     if (k === name) return decodeURIComponent(v.join("="));
   }
   return undefined;
+}
+
+/** The session token from a Cookie header, under the current name or the one from before the rename. */
+export function sessionCookie(header: string | undefined): string | undefined {
+  return readCookie(header, SESSION_COOKIE) ?? readCookie(header, LEGACY_SESSION_COOKIE);
 }
 
 /**
@@ -94,8 +101,12 @@ interface Guards {
 
 export function registerAuthRoutes(api: FastifyInstance, deps: ApiDeps, guards: Guards): void {
   const limiter = new LoginLimiter();
-  const cookie = (value: string, maxAgeSeconds: number) =>
-    `${SESSION_COOKIE}=${encodeURIComponent(value)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}${deps.secureCookies ? "; Secure" : ""}`;
+  const attributes = (maxAgeSeconds: number) => `Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}${deps.secureCookies ? "; Secure" : ""}`;
+  // Every Set-Cookie also expires the cookie of the old name, so a browser keeps one session cookie.
+  const cookie = (value: string, maxAgeSeconds: number) => [
+    `${SESSION_COOKIE}=${encodeURIComponent(value)}; ${attributes(maxAgeSeconds)}`,
+    `${LEGACY_SESSION_COOKIE}=; ${attributes(0)}`,
+  ];
 
   api.post(
     "/auth/login",
@@ -143,7 +154,7 @@ export function registerAuthRoutes(api: FastifyInstance, deps: ApiDeps, guards: 
 
   api.post("/auth/logout", async (req, reply) => {
     const bearer = /^Bearer (cts_.+)$/.exec(req.headers.authorization ?? "")?.[1];
-    const token = bearer ?? readCookie(req.headers.cookie, SESSION_COOKIE);
+    const token = bearer ?? sessionCookie(req.headers.cookie);
     if (token) await deps.auth.logout(token);
     reply.header("set-cookie", cookie("", 0));
     return { ok: true };

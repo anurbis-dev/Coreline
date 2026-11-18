@@ -72,7 +72,7 @@ export async function signOut() {
 }
 
 /** Set in this tab after signing out. */
-const SIGNED_OUT = "ct-signed-out";
+const SIGNED_OUT = "coreline-signed-out";
 
 /**
  * @param {string} key

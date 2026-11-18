@@ -1,7 +1,7 @@
 // Shared schema types, filter language, protocol, and validators live here.
 // Keep this package free of Node-only APIs: it runs in browsers and the agent too.
 
-export const PROJECT_NAME = "Cuetrack";
+export const PROJECT_NAME = "Coreline";
 export * from "./schema.ts";
 export * from "./filter/index.ts";
 export { CASE_CONTEXT, CASE_SCHEMA, CASE_RECORDS, FILTER_CASES, type FilterCase } from "./filter/cases.ts";

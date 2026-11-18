@@ -1,5 +1,5 @@
 {
-  "app.title": "Cuetrack",
+  "app.title": "Coreline",
   "signIn.title": "Sign in",
   "signIn.server": "Server",
   "signIn.login": "Login",
@@ -9,7 +9,7 @@
   "error.wrongCredentials": "Wrong login or password.",
   "error.tooManyAttempts": "Too many attempts. Try again later.",
   "error.network": "Cannot reach the server.",
-  "error.agentBusy": "Cuetrack is already running on this computer. Quit that copy, then try again.",
+  "error.agentBusy": "Coreline is already running on this computer. Quit that copy, then try again.",
   "error.agent": "The local agent did not start.",
   "error.agentDown": "The local agent stopped. Try again to start it.",
   "error.agentStop": "The local agent did not stop. Try again in a moment.",
@@ -36,7 +36,7 @@
   "home.failed": "Could not start {label}.",
   "home.variables": "Project variables",
   "home.noVariables": "No project variables.",
-  "home.alsoSets": "Launch also sets CUETRACK_PROJECT_ID, and the address of the local agent.",
+  "home.alsoSets": "Launch also sets CORELINE_PROJECT_ID, and the address of the local agent.",
   "home.version": "Version",
   "home.newest": "Newest allowed",
   "home.retry": "Try again"

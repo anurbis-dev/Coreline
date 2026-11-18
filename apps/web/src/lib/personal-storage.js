@@ -1,9 +1,22 @@
 // Personal settings kept in this browser (ADR-0034): view settings, record layouts, the theme, panel widths, recent
 // colors. Their keys carry the signed-in user's id, so two accounts on a shared workstation never see each other's.
 // The browser already keeps storage per origin, so one server's settings never mix with another's.
+// Keys start with `coreline-`. Before the rename (ADR-0035) they started with `ct-`; such a value moves to its new
+// key the first time it is read, so nobody loses a theme or a layout.
+
+/** Prefix of every key this client stores. */
+export const KEY_PREFIX = "coreline-";
+const LEGACY_PREFIX = "ct-";
 
 /** The user the last session in this browser belonged to: lets the theme apply before the session is confirmed. */
-const LAST_USER = "ct-last-user";
+const LAST_USER = `${KEY_PREFIX}last-user`;
+const LEGACY_LAST_USER = `${LEGACY_PREFIX}last-user`;
+
+/**
+ * The key a base had before the rename, or null.
+ * @param {string} base
+ */
+const legacyKey = (base) => (base.startsWith(KEY_PREFIX) ? LEGACY_PREFIX + base.slice(KEY_PREFIX.length) : null);
 
 /** @typedef {Pick<Storage, "getItem" | "setItem" | "removeItem">} StorageLike */
 
@@ -19,7 +32,8 @@ function browserStorage() {
 /** @type {number | null} */
 let owner = null;
 {
-  const last = Number(safeGet(browserStorage(), LAST_USER));
+  const storage = browserStorage();
+  const last = Number(safeGet(storage, LAST_USER) ?? safeGet(storage, LEGACY_LAST_USER));
   owner = Number.isInteger(last) && last > 0 ? last : null;
 }
 
@@ -45,6 +59,7 @@ export function setStorageOwner(userId) {
     const storage = browserStorage();
     if (userId === null) storage?.removeItem(LAST_USER);
     else storage?.setItem(LAST_USER, String(userId));
+    storage?.removeItem(LEGACY_LAST_USER);
   } catch {
     // Without storage nothing is kept anyway.
   }
@@ -57,8 +72,9 @@ export function setStorageOwner(userId) {
 export const personalKey = (base, userId) => `${base}@${userId}`;
 
 /**
- * A personal value. A value stored under the bare key, from before keys carried the user, moves to the first user who
- * reads it, so it is kept once and never shared.
+ * A personal value. A value stored under the key from before the rename moves to the new key. A value stored under
+ * the bare key, from before keys carried the user, moves to the first user who reads it, so it is kept once and never
+ * shared.
  * @param {string} base
  * @param {{ storage?: StorageLike | null, userId?: number | null }} [options] for tests
  * @returns {string | null} null when nothing is stored, nobody is signed in, or storage is refused
@@ -71,11 +87,15 @@ export function readPersonal(base, options = {}) {
     const key = personalKey(base, userId);
     const own = storage.getItem(key);
     if (own !== null) return own;
-    const legacy = storage.getItem(base);
-    if (legacy === null) return null;
-    storage.setItem(key, legacy);
-    storage.removeItem(base);
-    return legacy;
+    const old = legacyKey(base);
+    for (const from of old ? [personalKey(old, userId), base, old] : [base]) {
+      const value = storage.getItem(from);
+      if (value === null) continue;
+      storage.setItem(key, value);
+      storage.removeItem(from);
+      return value;
+    }
+    return null;
   } catch {
     return null;
   }

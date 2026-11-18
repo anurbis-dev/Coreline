@@ -14,7 +14,7 @@ import { recordHistory } from "../data/history.ts";
 import { loadSettings, SETTINGS, SettingsError, updateSettings } from "../settings.ts";
 import { AuthError, type Authenticated, type AuthService } from "../auth/auth.ts";
 import { PermissionError, type Access, type PermissionService } from "../auth/permissions.ts";
-import { registerAuthRoutes, SESSION_COOKIE, readCookie } from "./auth-routes.ts";
+import { registerAuthRoutes, sessionCookie } from "./auth-routes.ts";
 import { registerFileRoutes } from "./file-routes.ts";
 import { computeColumns, MAX_COLUMN_IDS, type ColumnSpec } from "../data/columns.ts";
 import { BulkError, bulkUpdate, MAX_BULK, undoTransaction, type BulkInput } from "../data/bulk.ts";
@@ -90,7 +90,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
     async (api) => {
       api.addHook("onRequest", async (req) => {
         const bearer = /^Bearer (.+)$/.exec(req.headers.authorization ?? "")?.[1];
-        const token = bearer ?? readCookie(req.headers.cookie, SESSION_COOKIE);
+        const token = bearer ?? sessionCookie(req.headers.cookie);
         req.authenticated = token ? await deps.auth.authenticate(token) : null;
       });
       api.setErrorHandler((err, _req, reply) => sendError(reply, err));
@@ -248,7 +248,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
 
       api.get("/schema/export", async (req, reply) => {
         requireAdmin(req);
-        reply.header("content-disposition", 'attachment; filename="cuetrack-schema.json"');
+        reply.header("content-disposition", 'attachment; filename="coreline-schema.json"');
         return exportSchema(deps.pool);
       });
 

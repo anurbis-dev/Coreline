@@ -6,7 +6,7 @@ test("health reports ok when the database answers", async () => {
   const app = buildApp({ checkDatabase: async () => {}, version: "test" });
   const res = await app.inject({ method: "GET", url: "/health" });
   assert.equal(res.statusCode, 200);
-  assert.deepEqual(res.json(), { status: "ok", name: "Cuetrack", version: "test", database: "ok" });
+  assert.deepEqual(res.json(), { status: "ok", name: "Coreline", version: "test", database: "ok" });
 });
 
 test("health returns 503 when the database is unreachable", async () => {

@@ -353,7 +353,7 @@ export class FileService {
     }
     const started = Date.now();
     const key = `checks/${randomUUID()}`;
-    const data = Buffer.from(`cuetrack storage check ${new Date().toISOString()}`);
+    const data = Buffer.from(`coreline storage check ${new Date().toISOString()}`);
     try {
       await storage.put(key, Readable.from([data]), data.length);
       if ((await storage.stat(key))?.size !== data.length) throw new Error("the written object has the wrong size");
@@ -363,7 +363,7 @@ export class FileService {
       const part = await storage.read(key, { start: 0, end: 7 });
       const head: Buffer[] = [];
       for await (const c of part) head.push(c as Buffer);
-      if (Buffer.concat(head).toString() !== "cuetrack") throw new Error("range reads do not work");
+      if (Buffer.concat(head).toString() !== "coreline") throw new Error("range reads do not work");
     } catch (e) {
       throw new FileError(502, `storage "${name}" check failed: ${(e as Error).message}`);
     } finally {

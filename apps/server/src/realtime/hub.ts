@@ -9,7 +9,7 @@ import { evaluateFilter, validateFilter, type EntityRecord, type ResolvedFilter 
 import type { AuthService, User } from "../auth/auth.ts";
 import type { Access, PermissionService } from "../auth/permissions.ts";
 import type { SchemaCache } from "../api/schema-cache.ts";
-import { readCookie, SESSION_COOKIE } from "../api/auth-routes.ts";
+import { sessionCookie } from "../api/auth-routes.ts";
 import { columnDependencies, type ColumnSpec } from "../data/columns.ts";
 import { queryIds, QueryError, type SortKey } from "../data/query.ts";
 import { rowToRecord, selectColumns, type StoredRecord } from "../data/records.ts";
@@ -119,7 +119,7 @@ export class RealtimeHub {
 
   private async upgrade(req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
     const bearer = /^Bearer (.+)$/.exec(req.headers.authorization ?? "")?.[1];
-    const cookie = readCookie(req.headers.cookie, SESSION_COOKIE);
+    const cookie = sessionCookie(req.headers.cookie);
     // A cookie travels with cross-site requests too: accept it only from pages of the same host.
     if (!bearer && cookie && req.headers.origin && new URL(req.headers.origin).host !== req.headers.host) {
       socket.end("HTTP/1.1 403 Forbidden\r\n\r\n");

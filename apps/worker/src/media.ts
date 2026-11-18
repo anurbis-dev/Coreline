@@ -158,7 +158,7 @@ export async function processFile(pool: pg.Pool, storages: StorageRegistry, file
   const f = (await pool.query("SELECT * FROM files WHERE id = $1", [fileId])).rows[0];
   if (!f) return;
   const storage = storages.get(f.storage);
-  const dir = await mkdtemp(join(tmpdir(), "cuetrack-media-"));
+  const dir = await mkdtemp(join(tmpdir(), "coreline-media-"));
   try {
     // ffmpeg reads local files directly; other storages are copied to a temp file first.
     let input = storage.localPath?.(f.key);

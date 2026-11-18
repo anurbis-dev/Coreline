@@ -27,7 +27,7 @@ test("S3 adapter against a real S3-compatible server", { skip: live ? false : "s
   }
 
   const s = new S3Storage({ ...c, prefix: "live/", multipartThreshold: 6 * 1024 ** 2, partSize: 5 * 1024 ** 2 });
-  const small = Buffer.from("hello from cuetrack");
+  const small = Buffer.from("hello from coreline");
   await s.put("checks/small", Readable.from([small]), small.length);
   assert.deepEqual(await s.stat("checks/small"), { size: small.length });
   assert.equal(await text(await s.read("checks/small", { start: 6, end: 9 })), "from");

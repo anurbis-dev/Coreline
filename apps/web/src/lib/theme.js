@@ -68,7 +68,7 @@ export const PRESETS = {
   },
 };
 
-const STORAGE_KEY = "ct-theme";
+const STORAGE_KEY = "coreline-theme";
 
 /** @typedef {{ active: string, colors: ThemeColors, custom: Record<string, { name: string, colors: ThemeColors }> }} ThemeState */
 
