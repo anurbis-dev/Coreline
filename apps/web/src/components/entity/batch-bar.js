@@ -4,6 +4,7 @@
 import { t } from "../../i18n/index.js";
 import { h, render } from "../../lib/dom.js";
 import { openForm } from "../../lib/form.js";
+import { usedFields } from "../../lib/project-settings.js";
 import { saveBulk } from "../../lib/save.js";
 import { choicesOf } from "../../lib/schema.js";
 import { fieldInput, isEditable, openLinkPicker, readInput } from "../../ui/fields.js";
@@ -32,8 +33,10 @@ export class BatchBar {
     }
     const schema = page.schema;
     const type = page.type;
-    const choices = type.fields.filter((f) => isEditable(f) && (f.type === "status" || f.type === "enum")).slice(0, 3);
-    const others = type.fields.filter((f) => isEditable(f) && !choices.includes(f));
+    // Fields this project switched off are not offered (ADR-0031); the server would refuse them.
+    const fields = usedFields(type.fields);
+    const choices = fields.filter((f) => isEditable(f) && (f.type === "status" || f.type === "enum")).slice(0, 3);
+    const others = fields.filter((f) => isEditable(f) && !choices.includes(f));
     const set = (/** @type {string} */ key, /** @type {unknown} */ value) => saveBulk(type.key, [...page.selected], { [key]: value });
     render(
       this.el,

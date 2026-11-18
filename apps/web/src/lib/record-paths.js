@@ -18,7 +18,7 @@ export function recordHref(schema, ref, projectId = null) {
 
 /**
  * Link fields of other types that point at this type, each giving a tab on the record page. The built-in project
- * link is left out: a project's records have the project bar.
+ * link is left out: a project's records have the project bar. So are links the project switched off (ADR-0031).
  * @param {Schema} schema
  * @param {string} typeKey
  * @returns {{ type: EntityType, field: Field }[]}
@@ -29,7 +29,7 @@ export function linkingFields(schema, typeKey) {
   for (const type of schema.entityTypes) {
     if (type.enabled === false) continue;
     for (const field of type.fields) {
-      if (field.builtin || (field.type !== "entity" && field.type !== "multi_entity")) continue;
+      if (field.builtin || field.enabled === false || (field.type !== "entity" && field.type !== "multi_entity")) continue;
       if ((field.targets ?? []).includes(typeKey)) out.push({ type, field });
     }
   }

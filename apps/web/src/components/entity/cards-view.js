@@ -2,6 +2,7 @@
 
 import { t } from "../../i18n/index.js";
 import { h, render } from "../../lib/dom.js";
+import { usedFields } from "../../lib/project-settings.js";
 import { THUMBNAIL_KEY } from "../../lib/thumbnails.js";
 import { fieldText, fieldView } from "../../ui/fields.js";
 import { Windowed } from "./windowed.js";
@@ -60,7 +61,7 @@ export class CardsView {
     const type = page.type;
     if (!type || !page.config) return;
     const config = page.config;
-    const options = type.fields.filter((f) => !f.builtin && f.key !== type.displayField && !["longtext", "file", "image"].includes(f.type));
+    const options = usedFields(type.fields).filter((f) => !f.builtin && f.key !== type.displayField && !["longtext", "file", "image"].includes(f.type));
     render(
       this.chooser,
       h("span", { class: "ct-cards__chooser-label ct-mono" }, t("grid.cardFields")),

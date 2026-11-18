@@ -582,8 +582,8 @@ export class CtGrid extends HTMLElement {
     const type = /** @type {EntityType} */ (this.type);
     if (!record) return [h("span", { class: "ct-table__placeholder" })];
     const display = type.displayField ? type.fields.find((f) => f.key === type.displayField) : undefined;
-    const status = type.fields.find((f) => f.type === "status");
-    const link = type.fields.find((f) => f.type === "entity" && !f.builtin && record.fields[f.key]);
+    const status = usedFields(type.fields).find((f) => f.type === "status");
+    const link = usedFields(type.fields).find((f) => f.type === "entity" && !f.builtin && record.fields[f.key]);
     return [
       h(
         "div",

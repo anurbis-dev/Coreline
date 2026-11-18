@@ -9,6 +9,7 @@ import { NAMES_EVENT, links } from "../../lib/links.js";
 import { CHANGE_EVENT, LiveView } from "../../lib/live-view.js";
 import { NEW_STATUS, NOTE, notesOf } from "../../lib/notes.js";
 import { pipelineOf } from "../../lib/pipeline.js";
+import { usedFields } from "../../lib/project-settings.js";
 import { realtime } from "../../lib/realtime.js";
 import { TAB_ACTIVITY, TAB_FIELDS, headerCandidates, linkTab, loadLayouts, moveItem, saveLayouts } from "../../lib/record-layout.js";
 import { linkFilter, linkingFields, recordHref } from "../../lib/record-paths.js";
@@ -440,14 +441,14 @@ export class CtRecordView extends HTMLElement {
     return h(
       "span",
       { class: "ct-record__statuses" },
-      type.fields.filter((f) => f.type === "status").map((f) => fieldView(f, record, /** @type {import("../../ui/fields.js").FieldContext} */ (this.ctx))),
+      usedFields(type.fields).filter((f) => f.type === "status").map((f) => fieldView(f, record, /** @type {import("../../ui/fields.js").FieldContext} */ (this.ctx))),
     );
   }
 
   /** @param {RecordData} record */
   drawDescription(record) {
     const { type } = /** @type {RecordProps} */ (this.props);
-    const field = type.fields.find((f) => f.type === "longtext" && !f.builtin);
+    const field = usedFields(type.fields).find((f) => f.type === "longtext" && !f.builtin);
     const value = field ? record.fields[field.key] : null;
     return typeof value === "string" && value ? h("p", { class: "ct-record__description" }, value) : null;
   }
@@ -464,7 +465,8 @@ export class CtRecordView extends HTMLElement {
       { class: "ct-record__strip", "data-pan": "" },
       keys.map((key) => {
         const field = type.fields.find((f) => f.key === key);
-        if (!field) return null;
+        // A field the project switched off (ADR-0031) stays in the layout for the projects that use it.
+        if (!field || field.enabled === false) return null;
         return h("div", { class: "ct-record__strip-item" }, h("dt", { class: "ct-mono" }, field.label), this.valueCell(field, record, ctx, "dd"));
       }),
     );
@@ -498,7 +500,7 @@ export class CtRecordView extends HTMLElement {
   drawFields(record, compact) {
     const { type } = /** @type {RecordProps} */ (this.props);
     const ctx = /** @type {import("../../ui/fields.js").FieldContext} */ (this.ctx);
-    const fields = type.fields.filter((f) => f.key !== type.displayField && !(compact && (f.builtin || f.type === "status" || f.type === "longtext")) && !(f.key === "project" && this.props?.projectId !== null));
+    const fields = usedFields(type.fields).filter((f) => f.key !== type.displayField && !(compact && (f.builtin || f.type === "status" || f.type === "longtext")) && !(f.key === "project" && this.props?.projectId !== null));
     return h(
       "dl",
       { class: "ct-record__fields" },
@@ -694,7 +696,7 @@ export class CtRecordView extends HTMLElement {
     const type = link.type;
     const ctx = /** @type {import("../../ui/fields.js").FieldContext} */ (this.ctx);
     const display = type.displayField ? type.fields.find((f) => f.key === type.displayField) : undefined;
-    const columns = type.fields.filter((f) => !f.builtin && f.key !== type.displayField && f.key !== link.field.key && !["longtext", "file", "image"].includes(f.type)).slice(0, 5);
+    const columns = usedFields(type.fields).filter((f) => !f.builtin && f.key !== type.displayField && f.key !== link.field.key && !["longtext", "file", "image"].includes(f.type)).slice(0, 5);
     const saveCtx = {
       ...ctx,
       save: (/** @type {RecordData} */ record, /** @type {Field} */ field, /** @type {unknown} */ value) =>
@@ -792,7 +794,7 @@ export class CtRecordView extends HTMLElement {
         "div",
         { class: "ct-record__editor-group" },
         h("span", { class: "ct-record__editor-label ct-mono" }, t("record.headerFields")),
-        headerCandidates(props.type).map((f) => {
+        usedFields(headerCandidates(props.type)).map((f) => {
           const on = layout.headerFields.includes(f.key);
           return h(
             "span",

@@ -7,7 +7,7 @@ const schema = {
     { key: "project", projectScoped: false, fields: [] },
     { key: "shot", projectScoped: true, fields: [{ key: "project", type: "entity", builtin: true, targets: ["project"] }] },
     { key: "task", projectScoped: true, fields: [{ key: "entity", type: "entity", builtin: false, targets: ["shot", "asset"] }, { key: "name", type: "text", builtin: false }] },
-    { key: "version", projectScoped: true, fields: [{ key: "shots", type: "multi_entity", builtin: false, targets: ["shot"] }] },
+    { key: "version", projectScoped: true, fields: [{ key: "shots", type: "multi_entity", builtin: false, targets: ["shot"] }, { key: "stereo_pair", type: "entity", builtin: false, enabled: false, targets: ["shot"] }] },
     { key: "off", projectScoped: true, enabled: false, fields: [{ key: "shot", type: "entity", builtin: false, targets: ["shot"] }] },
   ],
 };
@@ -18,7 +18,7 @@ test("a project-scoped record opens inside the project when one is known", () =>
   assert.equal(recordHref(schema, { type: "project", id: 2 }, 2), "/data/project/2");
 });
 
-test("types linking to a type come from the schema; built-in links and switched-off types do not count", () => {
+test("types linking to a type come from the schema; built-in links, switched-off types and switched-off fields do not count", () => {
   assert.deepEqual(linkingFields(schema, "shot").map((x) => `${x.type.key}.${x.field.key}`), ["task.entity", "version.shots"]);
   assert.deepEqual(linkingFields(schema, "project"), []);
 });

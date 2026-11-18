@@ -7,6 +7,7 @@ import { api } from "../../lib/api.js";
 import { h, render } from "../../lib/dom.js";
 import { countConditions, viewFilter } from "../../lib/grid-state.js";
 import { NAMES_EVENT, links } from "../../lib/links.js";
+import { usedFields } from "../../lib/project-settings.js";
 import { choicesOf } from "../../lib/schema.js";
 import { accordion, checkItem } from "../../ui/controls.js";
 import { icon } from "../../ui/icons.js";
@@ -30,7 +31,7 @@ const PAGE = 6;
  */
 export function facetFields(type) {
   const rank = (/** @type {Field} */ f) => (f.type === "status" ? 0 : f.type === "enum" ? 1 : 2);
-  return type.fields
+  return usedFields(type.fields)
     .filter((f) => FACET_TYPES.has(f.type) && !f.builtin)
     .sort((a, b) => rank(a) - rank(b))
     .slice(0, MAX_FACETS);
