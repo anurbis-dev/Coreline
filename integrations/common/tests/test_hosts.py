@@ -1,0 +1,204 @@
+"""Host glue with stub DCC modules. The DCCs themselves are not run in CI (ADR-0032).
+
+Run: python -m unittest discover -s integrations/common/tests
+"""
+
+import importlib.util
+import os
+import sys
+import types
+import unittest
+
+_COMMON = os.path.normpath(os.path.join(os.path.dirname(__file__), ".."))
+_INTEGRATIONS = os.path.dirname(_COMMON)
+sys.path.insert(0, _COMMON)
+
+from cuetrack_common import actions  # noqa: E402
+
+
+def _module(name, **attrs):
+    mod = types.ModuleType(name)
+    for key, value in attrs.items():
+        setattr(mod, key, value)
+    return mod
+
+
+def _qt_modules(prefix):
+    core = _module(prefix + ".QtCore", Qt=types.SimpleNamespace(UserRole=256))
+    widgets = _module(prefix + ".QtWidgets", QWidget=object)
+    return core, widgets
+
+
+class NoAgent:
+    """Any agent call fails the test: these checks must happen before a request."""
+
+    def __getattr__(self, name):
+        raise AssertionError("the agent was called: %s" % name)
+
+
+class StubbedImport(unittest.TestCase):
+    def setUp(self):
+        self._modules = dict(sys.modules)
+        self._path = list(sys.path)
+
+    def tearDown(self):
+        for name in list(sys.modules):
+            if name not in self._modules:
+                del sys.modules[name]
+        sys.modules.update(self._modules)
+        sys.path[:] = self._path
+
+    def load(self, name, relative_path, stubs):
+        sys.modules.update(stubs)
+        spec = importlib.util.spec_from_file_location(name, os.path.join(_INTEGRATIONS, relative_path))
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+        return module
+
+    def selection(self):
+        picked = actions.Selection()
+        picked.choose("task", 4)
+        return picked
+
+
+class MayaTest(StubbedImport):
+    def stubs(self, modified):
+        calls = []
+
+        def file(*args, **kwargs):
+            calls.append((args, kwargs))
+            if kwargs.get("query") and kwargs.get("modified"):
+                return modified
+            if kwargs.get("query") and kwargs.get("sceneName"):
+                return "/p/scene.ma"
+            return None
+
+        cmds = _module("maya.cmds", file=file, about=lambda **kwargs: calls.append(("about", kwargs)) or False)
+        deferred = []
+        utils = _module("maya.utils", executeDeferred=deferred.append)
+        maya = _module("maya", cmds=cmds, utils=utils)
+        return {"maya": maya, "maya.cmds": cmds, "maya.utils": utils}, calls, deferred
+
+    def test_open_refuses_a_modified_scene_and_forces_only_after_the_check(self):
+        stubs, calls, _deferred = self.stubs(modified=True)
+        maya = self.load("cuetrack_maya_test", "maya/cuetrack/__init__.py", stubs)
+        host = maya.MayaHost()
+        self.assertTrue(host.has_unsaved_changes())
+        result = actions.open_task(NoAgent(), host, self.selection())
+        self.assertEqual(result["code"], "open.unsaved")
+        self.assertFalse(any(kwargs.get("open") for _args, kwargs in calls if isinstance(kwargs, dict)))
+        self.assertEqual(actions.templates_for(host, {"type": "task", "fields": {"entity": {"type": "asset", "id": 1}}}), ("asset_work", "asset_publish"))
+
+    def test_user_setup_defers_the_shelf_until_the_ui_exists(self):
+        stubs, calls, deferred = self.stubs(modified=False)
+        sys.modules.update(stubs)
+        sys.modules.pop("cuetrack", None)
+        self.load("userSetup", "maya/cuetrack/userSetup.py", {})
+        shelf = sys.modules["cuetrack"].install_shelf
+        self.assertEqual(deferred, [shelf])
+        self.assertEqual(calls, [], "userSetup must not touch the UI before Maya builds it")
+
+
+class HoudiniTest(StubbedImport):
+    def test_dirty_check_and_open_without_a_second_prompt(self):
+        loads = []
+        hip = types.SimpleNamespace(
+            hasUnsavedChanges=lambda: True,
+            load=lambda path, **kwargs: loads.append((path, kwargs)),
+            isNewFile=lambda: False,
+            path=lambda: "/p/a.hip",
+            save=lambda **kwargs: None,
+        )
+        core, widgets = _qt_modules("hutil.Qt")
+        qt = _module("hutil.Qt", QtCore=core, QtWidgets=widgets)
+        stubs = {"hou": _module("hou", hipFile=hip), "hutil": _module("hutil", Qt=qt), "hutil.Qt": qt}
+        houdini = self.load("cuetrack_houdini_test", "houdini/cuetrack/__init__.py", stubs)
+        host = houdini.HoudiniHost()
+        self.assertEqual(actions.open_task(NoAgent(), host, self.selection())["code"], "open.unsaved")
+        host.open_file("/p/b.hip")
+        self.assertEqual(loads, [("/p/b.hip", {"suppress_save_prompt": True})])
+
+
+class PainterTest(StubbedImport):
+    def test_dirty_check_and_asset_default(self):
+        state = {"open": True, "dirty": True}
+        project = _module(
+            "substance_painter.project",
+            is_open=lambda: state["open"],
+            needs_saving=lambda: state["dirty"],
+            file_path=lambda: "/p/a.spp",
+        )
+        ui = _module("substance_painter.ui")
+        core, widgets = _qt_modules("PySide6")
+        stubs = {
+            "substance_painter": _module("substance_painter", project=project, ui=ui),
+            "substance_painter.project": project,
+            "substance_painter.ui": ui,
+            "PySide6": _module("PySide6", QtCore=core, QtWidgets=widgets),
+            "PySide6.QtCore": core,
+            "PySide6.QtWidgets": widgets,
+        }
+        painter = self.load("cuetrack_painter_test", "substance_painter/cuetrack.py", stubs)
+        host = painter.PainterHost()
+        self.assertEqual(actions.open_task(NoAgent(), host, self.selection())["code"], "open.unsaved")
+        state["dirty"] = False
+        self.assertFalse(host.has_unsaved_changes())
+        self.assertEqual(actions.templates_for(host, {"type": "task", "fields": {}}), ("asset_work", "asset_publish"))
+        self.assertEqual(actions.templates_for(host, {"type": "task", "fields": {"entity": {"type": "shot", "id": 1}}}), ("shot_work", "shot_publish"))
+
+
+class _Package:
+    def __init__(self, path):
+        self.path = path
+
+    def getFilePath(self):
+        return self.path
+
+
+class _PackageManager:
+    def __init__(self):
+        self.packages = []
+        self.saved = []
+
+    def loadUserPackage(self, path, updatePackages=True):
+        package = _Package(path)
+        self.packages.append(package)
+        return package
+
+    def getUserPackages(self):
+        return list(self.packages)
+
+    def savePackage(self, package):
+        self.saved.append(("save", package.path))
+
+    def savePackageAs(self, package, path):
+        self.saved.append(("save_as", package.path, path))
+        package.path = path
+
+
+class DesignerTest(StubbedImport):
+    def test_save_version_saves_the_package_open_loaded(self):
+        designer = self.load("cuetrack_designer_test", "substance_designer/cuetrack.py", {})
+        manager = _PackageManager()
+        focused = manager.loadUserPackage("/p/other.sbs")
+        graph = types.SimpleNamespace(getPackage=lambda: focused)
+        app = types.SimpleNamespace(
+            getPackageMgr=lambda: manager,
+            getQtForPythonUIMgr=lambda: types.SimpleNamespace(getCurrentGraph=lambda: graph),
+        )
+        host = designer.DesignerHost()
+        host._application = lambda: app
+        self.assertEqual(host.current_path(), "/p/other.sbs")
+        self.assertFalse(host.has_unsaved_changes())
+        host.open_file("/p/asset_v002.sbs")
+        self.assertEqual(host.current_path(), "/p/asset_v002.sbs")
+        host.save_as("/p/asset_v003.sbs")
+        self.assertEqual(manager.saved, [("save_as", "/p/asset_v002.sbs", "/p/asset_v003.sbs")])
+        self.assertEqual(host.current_path(), "/p/asset_v003.sbs")
+        host.save()
+        self.assertEqual(manager.saved[-1], ("save", "/p/asset_v003.sbs"))
+        # The artist closed that package: the current graph's package is the file again.
+        manager.packages = [focused]
+        self.assertEqual(host.current_path(), "/p/other.sbs")
+        self.assertEqual(actions.templates_for(host, {}), ("asset_work", "asset_publish"))

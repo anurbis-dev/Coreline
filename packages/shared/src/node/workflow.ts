@@ -27,18 +27,38 @@ export async function makeFolders(call: ApiCall, target: RecordTarget, os: Os = 
   return createFolders(folders);
 }
 
+async function resolveWork(call: ApiCall, target: RecordTarget & { template: string; values?: PathValues }): Promise<{ pipeline: Pipeline; values: PathValues }> {
+  const r = await call("POST", "/api/paths/resolve", { type: target.type, id: target.id, ...projectBody(target), values: target.values ?? {}, templates: [target.template], includeConfig: true });
+  return { pipeline: new Pipeline(r.config as PipelineConfig), values: r.values as PathValues };
+}
+
 /** The path for the next version of a work file (its folder is created). */
 export async function nextWorkFile(
   call: ApiCall,
   target: RecordTarget & { template: string; values?: PathValues },
   os: Os = currentOs(),
 ): Promise<{ path: string; version: number; template: string }> {
-  const r = await call("POST", "/api/paths/resolve", { type: target.type, id: target.id, ...projectBody(target), values: target.values ?? {}, templates: [target.template], includeConfig: true });
-  const pipeline = new Pipeline(r.config as PipelineConfig);
-  const version = await nextVersionOnDisk(pipeline, target.template, r.values, os);
-  const path = pipeline.absolute(target.template, { ...r.values, version }, os);
+  const { pipeline, values } = await resolveWork(call, target);
+  const version = await nextVersionOnDisk(pipeline, target.template, values, os);
+  const path = pipeline.absolute(target.template, { ...values, version }, os);
   await mkdir(dirname(path), { recursive: true });
   return { path, version, template: target.template };
+}
+
+/**
+ * The highest work-file version already on disk, using the same template rules as `nextWorkFile`.
+ * `{ exists: false }` when the next version would be 1. Does not create folders.
+ */
+export async function latestWorkFile(
+  call: ApiCall,
+  target: RecordTarget & { template: string; values?: PathValues },
+  os: Os = currentOs(),
+): Promise<{ path: string; version: number; exists: true } | { exists: false }> {
+  const { pipeline, values } = await resolveWork(call, target);
+  const next = await nextVersionOnDisk(pipeline, target.template, values, os);
+  if (next <= 1) return { exists: false };
+  const version = next - 1;
+  return { path: pipeline.absolute(target.template, { ...values, version }, os), version, exists: true };
 }
 
 export interface PublishResult {

@@ -1,9 +1,16 @@
 # Cuetrack for Blender
 
-Shows the current task from the Cuetrack desktop agent in the 3D Viewport sidebar (tab "Cuetrack") and updates it live when someone changes the task elsewhere. See ADR-0014.
+Viewport sidebar, category Cuetrack. The agent must be running.
 
-Install: zip the `cuetrack` folder, then in Blender open Edit → Preferences → Add-ons → Install and pick the zip, and enable "Cuetrack".
+Install:
+1. Zip the `cuetrack` folder (the one that contains `__init__.py` and `cuetrack_common/`). The add-on is self-contained: `cuetrack_common` is its copy of `integrations/common/cuetrack_common`.
+2. In Blender open Edit → Preferences → Add-ons → Install and pick the zip.
+3. Enable Cuetrack.
+4. Open a 3D Viewport, press N, and choose the Cuetrack tab.
+5. Leave the add-on enabled. App key, extension, work template, publish template, linked entity types, and the default linked type are add-on preferences (defaults `blender`, `blend`, `{link}_work`, `{link}_publish`, `shot,asset`, `shot`). `{link}` becomes the type the task is linked to, so an asset task uses `asset_work` and a shot task `shot_work`.
 
-Start Blender from the agent so it knows the task: add Blender to the agent config (`"apps": { "blender": { "path": "/path/to/blender" } }`) and call `POST /launch { "app": "blender", "task": { "type": "task", "id": 123 } }` on the agent (the web client and CLI will offer this as a button and a command).
+The panel, top to bottom: the active task (the one the buttons act on), the task list (name, status, due), Use, Open, Save version, Publish (optional description), a status dropdown for the active task's type, and Hand in. Open, Save version, Publish, and Hand in are disabled until there is an active task. Open refuses while the scene has unsaved changes. Save version never overwrites an existing file.
 
-Tests (no Blender needed): `python3 -m unittest discover -s integrations/blender/tests`.
+After changing `integrations/common/cuetrack_common`, run `npm run sync:integrations` to refresh the add-on's copy.
+
+Tests (no Blender): `python3 -m unittest discover -s integrations/common/tests` and `python3 -m unittest discover -s integrations/blender/tests` (imports the add-on from a copied folder with a stub `bpy`).

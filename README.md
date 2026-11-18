@@ -21,6 +21,7 @@ apps/server     API, WebSocket gateway, permissions, migrations
 apps/worker     background jobs (later: media transcoding)
 apps/web        web client
 apps/agent      desktop agent (local mini-server)
+apps/desktop    artist window: sign in, projects, launch software (ADR-0033)
 apps/cli        cuetrack command-line tool (manages everything through the API)
 integrations/   plugins for integrated software (Blender add-on)
 packages/shared schema types, filter language, protocol, validators

@@ -1,0 +1,5 @@
+Put integrations/maya/cuetrack on MAYA_SCRIPT_PATH so Maya runs userSetup.py, which adds a Cuetrack shelf button once the Maya UI exists (executeDeferred). Or add integrations/maya to PYTHONPATH and run: import cuetrack; cuetrack.show(). Leave the folder in the repo: the panel imports integrations/common/cuetrack_common from its own path.
+The agent must be running.
+The window shows the active task (the one the buttons act on), then Tasks (name, status, due), Use, Open, Save version, Publish (optional description), a status dropdown for the active task's type, and Hand in. The action buttons are disabled until there is an active task. Open refuses while the scene has unsaved changes. Save version never overwrites an existing file.
+Edit APP_KEY, EXT, WORK, PUBLISH, LINKS, and DEFAULT_LINK at the top of integrations/maya/cuetrack/__init__.py for this seat. "{link}" in WORK and PUBLISH becomes the task's linked entity type, so asset tasks use asset_work and asset_publish without another code path.
+There is no Maya-binary test in CI; integrations/common/tests/test_hosts.py checks the host glue with a stub maya.cmds.

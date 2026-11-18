@@ -1,0 +1,22 @@
+# Cuetrack for Photoshop
+
+The agent must be running.
+
+Install:
+
+1. Photoshop → Settings → Plugins → Enable Developer Mode.
+2. Plugins → Development → Load Plugin… and select this folder's `manifest.json`.
+3. Open Plugins → Cuetrack.
+4. The panel finds the agent through `~/.cuetrack/agent.json` (`port`, `localToken`), which it reads with the manifest's `localFileSystem: fullAccess`. UXP has no process environment, so `CUETRACK_AGENT_URL`, `CUETRACK_AGENT_TOKEN`, and `CUETRACK_TASK_*` are not used here. If the file cannot be read, the panel says so: start the agent (it writes the file) and reopen the panel.
+
+The panel shows the active task (the one the buttons act on), then the task list (name, status, due), Use, Open, Save version, Publish (optional description), a status dropdown for the active task's type, and Hand in. The action buttons are disabled until there is an active task. The line under the buttons is the action message. Use stores the task for this machine, and the panel otherwise reads GET /context.
+
+Open, save, and save-as call the Photoshop UXP DOM: `app.open`, `document.save`, and `document.saveAs`. The manifest sets API version 2 so that DOM is present. `saveAs` is the format object, so a `.psd` is `document.saveAs.psd`. DOM calls run inside `executeAsModal`, which Photoshop requires around document changes. No CEP or ExtendScript. Opening adds a document, so Open has nothing unsaved to protect. Save version never overwrites an existing file. Publish sends the extension of the open file, so a `.tif` is published as `.tif`.
+
+Templates are `{link}_work` and `{link}_publish`: the task's linked entity type (shot or asset) replaces `{link}`, and a task linked to neither uses `shot`.
+
+Network access is limited to `http://127.0.0.1` and `http://localhost`, where the agent listens.
+
+`client.js`, `actions.js`, and `strings.js` are copies of `integrations/common`. UXP can only import files inside the plugin folder. After changing the shared files, run `npm run sync:integrations`.
+
+Tests: `node --test integrations/common/client.test.js`

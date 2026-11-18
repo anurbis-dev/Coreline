@@ -10,7 +10,7 @@
       "version": { "type": "int", "pad": 3 },
       "name": { "type": "str", "pattern": "^[A-Za-z0-9]+$", "default": "main" },
       "ext": { "type": "str", "pattern": "^[a-z0-9]+$" },
-      "app": { "type": "str", "choices": ["blender", "nuke", "houdini", "maya", "krita", "photoshop"] },
+      "app": { "type": "str", "choices": ["blender", "nuke", "houdini", "maya", "krita", "photoshop", "substance_painter", "substance_designer", "premiere"] },
       "frame": { "type": "frame", "pad": 4 },
       "aov": { "type": "str", "pattern": "^[A-Za-z0-9_]+$" }
     },

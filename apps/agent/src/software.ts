@@ -75,6 +75,15 @@ export const CATALOG: Record<string, CatalogEntry> = {
     },
     version: /photoshop (\d{4})/i,
   },
+  premiere: {
+    label: "Premiere Pro",
+    icon: "premiere",
+    paths: {
+      windows: ["{programFiles}\\Adobe\\Adobe Premiere Pro *\\Adobe Premiere Pro.exe"],
+      mac: ["/Applications/Adobe Premiere Pro */Adobe Premiere Pro *.app/Contents/MacOS/Adobe Premiere Pro *"],
+    },
+    version: /premiere pro (\d+(?:\.\d+)*)/i,
+  },
   after_effects: {
     label: "After Effects",
     icon: "after_effects",
@@ -91,6 +100,15 @@ export const CATALOG: Record<string, CatalogEntry> = {
       windows: ["{programFiles}\\Adobe\\Adobe Substance 3D Painter\\Adobe Substance 3D Painter.exe"],
       mac: ["/Applications/Adobe Substance 3D Painter.app/Contents/MacOS/Adobe Substance 3D Painter"],
     },
+  },
+  substance_designer: {
+    label: "Substance 3D Designer",
+    icon: "substance_designer",
+    paths: {
+      windows: ["{programFiles}\\Adobe\\Adobe Substance 3D Designer*\\Adobe Substance 3D Designer.exe"],
+      mac: ["/Applications/Adobe Substance 3D Designer*.app/Contents/MacOS/Adobe Substance 3D Designer*"],
+    },
+    version: /substance 3d designer (\d+(?:\.\d+)*)/i,
   },
   unreal: {
     label: "Unreal Editor",
