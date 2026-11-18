@@ -45,10 +45,11 @@ test("a refusal that takes 2.5 s, as on Windows loopback, counts as nothing list
   const port = await freePort();
   assert.equal(await listening(port, 3000, slowRefusal), false);
   assert.deepEqual(await agentState(port, "token", 500, slowRefusal), { state: "closed" });
+  connects = 0;
   const started = Date.now();
   assert.equal(await stopAgent({ port, token: "token", connect: slowRefusal }, 1000), true, "stopped, not agent_stop");
   assert.ok(Date.now() - started >= 2500);
-  assert.ok(connects >= 3);
+  assert.equal(connects, 1, "nothing listened at the first check, so there is no second one");
   // A handshake that completes in time is "listening"; the HTTP answer is judged separately.
   const accepting = () => {
     const socket = Object.assign(new EventEmitter(), { destroy() {} });
@@ -468,5 +469,13 @@ describe("desktop launcher lifecycle", { skip: skipWithoutDb, concurrency: 1 }, 
     const software = await launcher.software(ids.moon);
     assert.equal(!software.ok && software.code, "agent_owner");
     assert.equal(await launcher.serial(() => launcher.stopAny()), true);
+
+    // The server answers again: the offline owner and the remembered foreign one are dropped.
+    launcher.session = { .../** @type {import("./launcher.js").Session} */ (launcher.session), server };
+    const projects = await launcher.projects();
+    assert.equal(projects.ok, true, JSON.stringify(projects));
+    assert.equal(launcher.session?.owner, undefined);
+    assert.equal(launcher.foreignOwner, null);
+    assert.equal(launcher.session?.user.id, ids.ann);
   });
 });

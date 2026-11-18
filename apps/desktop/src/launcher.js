@@ -140,9 +140,10 @@ export class Launcher {
    * Starts the agent, or uses the one answering with this config's token, but only when it reports this window's
    * agent version and serves this session's server and user (ADR-0033); any other is stopped and replaced. Every
    * use checks that it still answers, so an agent that stopped is started again. Call inside `serial`.
+   * @param {{ stopped?: boolean }} [opts] `stopped`: the caller just stopped any agent, so the port is not checked again.
    * @returns {Promise<Running>}
    */
-  async ensureAgent() {
+  async ensureAgent(opts = {}) {
     const session = this.session;
     if (!session) throw notSignedIn();
     const path = this.opts.configPath;
@@ -154,7 +155,8 @@ export class Launcher {
     }
     const port = /** @type {number} */ (cfg.port);
     const token = typeof cfg.localToken === "string" ? cfg.localToken : "";
-    const found = token ? await agentState(port, token) : { state: /** @type {const} */ ("other") };
+    /** @type {import("./agent-process.js").AgentState} */
+    const found = token && !opts.stopped ? await agentState(port, token) : { state: "closed" };
     const owner = Launcher.ownerOf(session);
     if (found.state === "answering") {
       if (found.status?.version === agentVersion && found.status?.owner === owner) {
@@ -183,7 +185,9 @@ export class Launcher {
     // A fresh agent decides its owner itself (the server's answer, the stored user, or the key). If that is not the
     // session's, restarting cannot change it: report it instead of replacing the agent on every use.
     const fresh = await agentState(port, this.running.token);
-    const reported = fresh.state === "answering" ? fresh.status?.owner : undefined;
+    // It exited between ready and this check (for example a 401 for its key): that is a stopped agent.
+    if (fresh.state !== "answering") throw new ApiError(0, "agent_down", "the local agent stopped right after it started");
+    const reported = fresh.status?.owner;
     if (reported !== owner) {
       this.foreignOwner = typeof reported === "string" ? reported : null;
       throw foreign();
@@ -232,7 +236,7 @@ export class Launcher {
         this.offline = false;
         this.foreignOwner = null;
         try {
-          await this.ensureAgent();
+          await this.ensureAgent({ stopped: true });
         } catch {
           // Signed in all the same. The software list starts the agent again and shows why it could not.
         }
@@ -275,6 +279,18 @@ export class Launcher {
     try {
       const projects = await myProjects(session.server, session.apiKey);
       this.offline = false;
+      if (session.owner !== undefined || this.foreignOwner !== null) {
+        // Online again after an offline start: the agent now takes the server's answer, so the window does too.
+        let user = session.user;
+        try {
+          const me = await whoami(session.server, session.apiKey);
+          user = { id: me.user.id, login: me.user.login, name: me.user.name };
+        } catch {
+          // The projects answered; the stored user stays.
+        }
+        if (this.session === session) this.session = { server: session.server, apiKey: session.apiKey, apiKeyId: session.apiKeyId, user };
+        this.foreignOwner = null;
+      }
       return { ok: /** @type {const} */ (true), projects };
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) {

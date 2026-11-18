@@ -220,7 +220,10 @@ export async function stopAgent(agent, timeoutMs = 5000) {
   const exited = () => child !== null && (child.exitCode !== null || child.signalCode !== null);
   /** @param {number} [ms] */
   const state = (ms) => agentState(agent.port, agent.token, ms, agent.connect);
-  if ((await state()).state === "answering") {
+  const first = await state();
+  // Nothing there and no child of this window left: done, without a second check (about 2 s each on Windows).
+  if (gone(first) && (child === null || exited())) return true;
+  if (first.state === "answering") {
     try {
       await agentCall(`http://127.0.0.1:${agent.port}`, agent.token, "POST", "/shutdown");
     } catch {
