@@ -82,6 +82,12 @@ export class FieldJobs {
     return r.rows[0];
   }
 
+  /** The newest job of each field of a type, whatever its state: what the admin panel shows next to the fields. */
+  async latestFor(entityType: string): Promise<Array<JobRow & { error: string | null }>> {
+    const r = await this.pool.query("SELECT DISTINCT ON (field_key) * FROM field_jobs WHERE entity_type = $1 ORDER BY field_key, id DESC", [entityType]);
+    return r.rows;
+  }
+
   /**
    * Runs a job to the end. Safe to call again after a crash: it resumes from the recorded state.
    * An advisory lock keeps two servers from running the same job; the loser returns at once.

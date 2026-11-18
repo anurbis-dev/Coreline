@@ -3,15 +3,59 @@
 import { spawn } from "node:child_process";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { timingSafeEqual } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { chmod, readFile, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { PathError } from "@cuetrack/shared";
-import { makeFolders, nextWorkFile, publishFile, TargetExistsError, type ApiCall } from "@cuetrack/shared/node";
+import { latestWorkFile, makeFolders, nextWorkFile, publishFile, TargetExistsError, type ApiCall } from "@cuetrack/shared/node";
 import type { AgentCache, CachedRecord } from "./cache.ts";
 import { currentOs } from "@cuetrack/shared/node";
 import type { PipelineConfig, SoftwareDef } from "@cuetrack/shared";
 import { pickInstall, scanSoftware, versionAllowed, type Install, type ScanOptions } from "./software.ts";
-import type { Sync } from "./sync.ts";
+import type { Sync, ViewConfig } from "./sync.ts";
+
+/** Tasks assigned to the signed-in user, soonest due date first. Used when the config's views list is empty. */
+export function defaultViews(views: ViewConfig[]): ViewConfig[] {
+  if (views.length > 0) return views;
+  return [{ name: "my_tasks", type: "task", filter: { field: "assignees", op: "contains", value: { me: true } }, sort: [{ field: "due", dir: "asc" }] }];
+}
+
+interface SchemaDocument {
+  entityTypes?: Array<{
+    key: string;
+    fields?: Array<{ key: string; label: string; type: string; settings?: { statusList?: string } }>;
+  }>;
+  statusLists?: Record<string, { statuses?: Array<{ key: string; label: string; color?: string; hidden?: boolean }> }>;
+}
+
+interface PanelField {
+  key: string;
+  label: string;
+  type: string;
+  statuses?: Array<{ key: string; label: string; color: string }>;
+}
+
+/** What a panel needs from GET /api/schema: field key, label, type, and non-hidden statuses. */
+function panelMeta(doc: SchemaDocument, type: string): { key: string; fields: PanelField[] } | null {
+  const entity = doc.entityTypes?.find((t) => t.key === type);
+  if (!entity) return null;
+  const fields = (entity.fields ?? []).map((f) => {
+    const field: PanelField = { key: f.key, label: f.label, type: f.type };
+    if (f.type === "status") {
+      const listKey = f.settings?.statusList;
+      const statuses = (typeof listKey === "string" ? doc.statusLists?.[listKey]?.statuses : undefined) ?? [];
+      field.statuses = statuses.filter((s) => s.hidden !== true).map((s) => ({ key: s.key, label: s.label, color: s.color ?? "" }));
+    }
+    return field;
+  });
+  return { key: entity.key, fields };
+}
 
 export const TOKEN_HEADER = "x-cuetrack-agent-token";
+
+/** Version of this agent, from its package.json. The window reuses a running agent only of its own version. */
+export const AGENT_VERSION = (JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string }).version;
 
 export interface AppConfig {
   /** Executable to start, for example the path to blender. */
@@ -30,6 +74,13 @@ export class ServerError extends Error {
   }
 }
 
+/** The server could not be reached and nothing usable is saved on this computer. */
+export class Unreachable extends ServerError {
+  constructor(body: unknown) {
+    super(503, body);
+  }
+}
+
 /** Calls the server with the agent's API key. */
 export function serverCaller(server: string, apiKey: string): ApiCall {
   return async (method, path, body) => {
@@ -39,9 +90,17 @@ export function serverCaller(server: string, apiKey: string): ApiCall {
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
     const text = await res.text();
-    const data = text ? JSON.parse(text) : null;
-    if (!res.ok) throw new ServerError(res.status, data);
-    return data;
+    if (!res.ok) {
+      // A proxy may answer with HTML: the status still counts, the body only when it is JSON.
+      let body: unknown = null;
+      try {
+        body = text ? JSON.parse(text) : null;
+      } catch {
+        body = { error: { code: "http", message: `HTTP ${res.status}` } };
+      }
+      throw new ServerError(res.status, body);
+    }
+    return text ? JSON.parse(text) : null;
   };
 }
 
@@ -64,15 +123,39 @@ export function startLocalApi(opts: {
   call?: ApiCall;
   /** Software detection options (tests point it at a fake file tree). */
   scan?: Partial<ScanOptions>;
+  /** Active task file. The agent puts it in the signed-in user's data folder (ADR-0033). Default: ~/.cuetrack/context.json. */
+  contextPath?: string;
+  /** Called after `POST /shutdown` has been answered. Without it the route does not exist. */
+  onShutdown?: () => void;
+  /** Hash of the server and user whose data this agent serves (data-dir.ts), reported by GET /status. */
+  owner?: string;
 }): Promise<LocalApi> {
   const expected = Buffer.from(opts.token);
   const streams = new Set<ServerResponse>();
+  const contextPath = opts.contextPath ?? join(homedir(), ".cuetrack", "context.json");
+  let schemaDoc: SchemaDocument | null = null;
+  let schemaGeneration = 0;
+  const dropSchema = opts.sync.whenSchema(() => {
+    schemaDoc = null;
+    schemaGeneration++;
+  });
 
   const server = createServer((req, res) => {
     const reply = (status: number, body: unknown) => {
       res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
       res.end(JSON.stringify(body));
     };
+    try {
+      route(req, res, reply);
+    } catch (e) {
+      // A malformed escape such as /meta/%E0%A4%A is the caller's mistake; nothing here may stop the process.
+      if (res.headersSent) return void res.end();
+      if (e instanceof URIError) return reply(400, { error: "malformed path" });
+      reply(500, { error: (e as Error).message });
+    }
+  });
+
+  function route(req: IncomingMessage, res: ServerResponse, reply: (status: number, body: unknown) => void): void {
     // Web pages may call localhost too: refuse anything a browser sends, and names other than loopback (DNS rebinding).
     if (req.headers.origin) return reply(403, { error: "browser requests are not allowed" });
     const host = (req.headers.host ?? "").replace(/:\d+$/, "");
@@ -81,6 +164,11 @@ export function startLocalApi(opts: {
     if (given.length !== expected.length || !timingSafeEqual(given, expected)) return reply(401, { error: "missing or wrong agent token" });
 
     const path = new URL(req.url ?? "/", "http://127.0.0.1").pathname.split("/").filter(Boolean);
+    if (req.method === "POST" && path[0] === "shutdown" && path.length === 1 && opts.onShutdown) {
+      // The window stops the agent on sign-out or a user switch, also one it did not start (ADR-0033).
+      res.once("finish", () => setImmediate(() => opts.onShutdown?.()));
+      return reply(202, { stopping: true });
+    }
     if (req.method === "POST" && path[0] === "launch" && path.length === 1) return launch(req, reply);
     if (req.method === "GET" && path[0] === "software" && path.length === 1) {
       const q = new URL(req.url ?? "/", "http://127.0.0.1").searchParams;
@@ -89,11 +177,26 @@ export function startLocalApi(opts: {
         (e) => (e instanceof ServerError ? reply(e.status, e.body) : reply(500, { error: (e as Error).message })),
       );
     }
+    if (req.method === "POST" && path[0] === "update" && path.length === 1) return update(req, reply);
     if (req.method === "POST" && path.length === 1 && (path[0] === "folders" || path[0] === "workfile" || path[0] === "publish")) return onDisk(path[0], req, reply);
+    if (req.method === "GET" && path[0] === "meta" && path.length === 2) {
+      return void meta(decodeURIComponent(path[1]!)).then(
+        (r) => reply(r.status, r.body),
+        (e) => (e instanceof ServerError ? reply(e.status, e.body) : reply(500, { error: (e as Error).message })),
+      );
+    }
+    if ((req.method === "GET" || req.method === "PUT") && path[0] === "context" && path.length === 1) return contextRoute(req, reply);
     if (req.method !== "GET") return reply(405, { error: "method not allowed" });
 
     if (path[0] === "status" && path.length === 1) {
-      return reply(200, { connected: opts.sync.connected, seq: opts.cache.seq, lastError: opts.sync.lastError, apps: Object.keys(opts.apps ?? {}) });
+      return reply(200, {
+        connected: opts.sync.connected,
+        seq: opts.cache.seq,
+        lastError: opts.sync.lastError,
+        apps: Object.keys(opts.apps ?? {}),
+        version: AGENT_VERSION,
+        owner: opts.owner ?? null,
+      });
     }
     if (path[0] === "records" && path.length === 3) {
       const record = opts.cache.getRecord(decodeURIComponent(path[1]!), Number(path[2]));
@@ -113,7 +216,7 @@ export function startLocalApi(opts: {
       return;
     }
     return reply(404, { error: "not found" });
-  });
+  }
 
   /** Folders, work files, and publishes on this machine, with paths from the server's pipeline configuration. */
   function onDisk(action: string, req: IncomingMessage, reply: (status: number, body: unknown) => void): void {
@@ -121,7 +224,7 @@ export function startLocalApi(opts: {
     req.on("data", (d) => (raw = (raw + d).slice(0, 65_536)));
     req.on("end", async () => {
       if (!opts.call) return reply(503, { error: "the agent has no server connection configured" });
-      let b: { type?: unknown; id?: unknown; project?: unknown; template?: unknown; values?: unknown; file?: unknown; description?: unknown };
+      let b: { type?: unknown; id?: unknown; project?: unknown; template?: unknown; values?: unknown; file?: unknown; description?: unknown; latest?: unknown };
       try {
         b = JSON.parse(raw || "{}");
       } catch {
@@ -133,7 +236,11 @@ export function startLocalApi(opts: {
       try {
         if (action === "folders") return reply(200, { folders: await makeFolders(opts.call, target) });
         if (typeof b.template !== "string") return reply(400, { error: "template is required" });
-        if (action === "workfile") return reply(200, await nextWorkFile(opts.call, { ...target, template: b.template, values }));
+        if (action === "workfile") {
+          const work = { ...target, template: b.template, values };
+          if (b.latest === true) return reply(200, await latestWorkFile(opts.call, work));
+          return reply(200, await nextWorkFile(opts.call, work));
+        }
         if (typeof b.file !== "string") return reply(400, { error: "file is required" });
         return reply(201, await publishFile(opts.call, { ...target, template: b.template, source: b.file, values, ...(typeof b.description === "string" ? { description: b.description } : {}) }));
       } catch (e) {
@@ -145,19 +252,111 @@ export function startLocalApi(opts: {
     });
   }
 
+  function acceptJson(req: IncomingMessage, limit: number, reply: (status: number, body: unknown) => void, run: (body: Record<string, unknown>) => Promise<void>): void {
+    let raw = "";
+    req.on("data", (d) => (raw = (raw + d).slice(0, limit)));
+    req.on("end", () => {
+      let body: Record<string, unknown>;
+      try {
+        const parsed = JSON.parse(raw || "{}") as unknown;
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return reply(400, { error: "body must be JSON" });
+        body = parsed as Record<string, unknown>;
+      } catch {
+        return reply(400, { error: "body must be JSON" });
+      }
+      run(body).catch((e: unknown) => (e instanceof ServerError ? reply(e.status, e.body) : reply(500, { error: (e as Error).message })));
+    });
+  }
+
+  /**
+   * One record update. The cache is not written here: sync applies the server's change when it arrives.
+   * A 409 is the server's body, including `error.current`.
+   */
+  function update(req: IncomingMessage, reply: (status: number, body: unknown) => void): void {
+    acceptJson(req, 65_536, reply, async (b) => {
+      if (!opts.call) return reply(503, { error: "the agent has no server connection configured" });
+      if (typeof b.type !== "string" || !Number.isInteger(b.id) || !Number.isInteger(b.version) || !b.fields || typeof b.fields !== "object" || Array.isArray(b.fields))
+        return reply(400, { error: "type, id, version, and fields are required" });
+      const data = (await opts.call("POST", "/api/batch", { ops: [{ op: "update", type: b.type, id: b.id, version: b.version, fields: b.fields }] })) as { records?: unknown[] };
+      const record = data.records?.[0];
+      if (!record) return reply(500, { error: "the server returned no record" });
+      reply(200, record);
+    });
+  }
+
+  /** Panel fields for one entity type, from the permission-filtered schema, cached until a schema event. */
+  async function meta(type: string): Promise<{ status: number; body: unknown }> {
+    if (!opts.call) return { status: 503, body: { error: "the agent has no server connection configured" } };
+    let doc = schemaDoc;
+    if (!doc) {
+      const generation = schemaGeneration;
+      const fetched = (await opts.call("GET", "/api/schema")) as SchemaDocument;
+      // A schema event during this fetch dropped the cache. Do not put the pre-event body back.
+      if (schemaGeneration === generation) schemaDoc = fetched;
+      doc = fetched;
+    }
+    const panel = panelMeta(doc, type);
+    if (!panel) return { status: 404, body: { error: "unknown type" } };
+    return { status: 200, body: panel };
+  }
+
+  /** Active task for this machine. Environment variables are not read and do not overwrite the file. */
+  function contextRoute(req: IncomingMessage, reply: (status: number, body: unknown) => void): void {
+    if (req.method === "GET") {
+      readContext()
+        .then((body) => reply(200, body))
+        .catch((e: unknown) => reply(500, { error: (e as Error).message }));
+      return;
+    }
+    acceptJson(req, 10_000, reply, async (b) => {
+      if (typeof b.type !== "string" || b.type === "" || !Number.isInteger(b.id)) return reply(400, { error: "type and id are required" });
+      const saved = { type: b.type, id: b.id as number };
+      await writeFile(contextPath, JSON.stringify(saved, null, 2), { mode: 0o600 });
+      await chmod(contextPath, 0o600);
+      reply(200, saved);
+    });
+  }
+
+  async function readContext(): Promise<{ type: string | null; id: number | null }> {
+    let raw: string;
+    try {
+      raw = await readFile(contextPath, "utf8");
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") return { type: null, id: null };
+      throw e;
+    }
+    const data = JSON.parse(raw) as { type?: unknown; id?: unknown };
+    if (typeof data.type === "string" && Number.isInteger(data.id)) return { type: data.type, id: data.id as number };
+    return { type: null, id: null };
+  }
+
   // --- Software (ADR-0018) ------------------------------------------------------------------------
 
   let scanned: { at: number; installs: Install[]; projects: Set<number> } | null = null;
   const projectSoftware = new Map<number, { at: number; software: Record<string, SoftwareDef> }>();
 
-  /** The software a project uses, from its pipeline configuration (cached for a minute). */
+  /**
+   * The software a project uses, from its pipeline configuration (cached for a minute). The last answer is saved in
+   * the cache, so programs still start with the project's variables while the server cannot be reached (ADR-0033).
+   * A refusal from the server is passed on; only a failed connection falls back to the saved copy.
+   */
   async function softwareOf(project: number): Promise<Record<string, SoftwareDef>> {
     const hit = projectSoftware.get(project);
     if (hit && Date.now() - hit.at < 60_000) return hit.software;
     if (!opts.call) throw new ServerError(503, { error: "the agent has no server connection configured" });
-    const e = (await opts.call("GET", `/api/pipeline/projects/${project}/effective`)) as { config: PipelineConfig };
+    let e: { config: PipelineConfig };
+    try {
+      e = (await opts.call("GET", `/api/pipeline/projects/${project}/effective`)) as { config: PipelineConfig };
+    } catch (error) {
+      // A gateway error from a proxy in front of the server means the server is down, like a failed connection.
+      if (error instanceof ServerError && ![502, 503, 504].includes(error.status)) throw error;
+      const saved = opts.cache.getSaved<Record<string, SoftwareDef>>(`software:${project}`);
+      if (saved) return saved;
+      throw new Unreachable({ error: `cannot reach the server, and no software configuration of project ${project} is saved on this computer` });
+    }
     const software = e.config.software ?? {};
     projectSoftware.set(project, { at: Date.now(), software });
+    opts.cache.putSaved(`software:${project}`, software);
     return software;
   }
 
@@ -181,13 +380,18 @@ export function startLocalApi(opts: {
       project,
       software: Object.entries(used).map(([key, def]) => {
         const mine = all.filter((i) => i.key === key);
+        const configured = Boolean(opts.apps?.[key]);
         return {
           key,
           label: def.label ?? mine[0]?.label ?? key,
           icon: def.icon ?? mine[0]?.icon ?? key,
           versions: def.versions ?? [],
+          args: def.args ?? [],
+          env: def.env ?? {},
           installed: mine.map((i) => ({ version: i.version, path: i.path, allowed: versionAllowed(i.version, def.versions) })),
-          available: mine.some((i) => versionAllowed(i.version, def.versions)),
+          // A path set in the agent config can start even when the catalog found nothing.
+          configured,
+          available: configured || mine.some((i) => versionAllowed(i.version, def.versions)),
         };
       }),
     };
@@ -220,11 +424,23 @@ export function startLocalApi(opts: {
       let version: string | null = null;
       const configured = opts.apps?.[body.app];
       try {
+        // Project variables (software.env) apply even when the executable path comes from the agent config.
+        // No server call is configured in some tests; those launches keep working without project variables.
+        // A program set in the agent config also starts when the server is unreachable and nothing is saved yet,
+        // as it did before projects had software: without project variables.
+        let def: SoftwareDef | undefined;
+        if (project !== null && opts.call) {
+          try {
+            def = (await softwareOf(project))[body.app];
+          } catch (error) {
+            if (!configured || !(error instanceof Unreachable)) throw error;
+          }
+        }
+        extraEnv = def?.env ?? {};
         if (configured) {
           executable = configured.path;
-          args = configured.args ?? [];
+          args = configured.args ?? def?.args ?? [];
         } else {
-          const def = project !== null ? (await softwareOf(project))[body.app] : undefined;
           if (project !== null && !def) return reply(400, { error: `${body.app} is not used in project ${project}` });
           let install = pickInstall(await installs(def?.paths !== undefined && !scanned?.projects.has(project!)), body.app, def, body.version);
           // A program installed since the last scan is found on a fresh one.
@@ -233,7 +449,6 @@ export function startLocalApi(opts: {
           executable = install.path;
           version = install.version;
           args = def?.args ?? [];
-          extraEnv = def?.env ?? {};
         }
       } catch (e) {
         if (e instanceof ServerError) return reply(e.status, e.body);
@@ -277,6 +492,7 @@ export function startLocalApi(opts: {
         close: () =>
           new Promise<void>((done) => {
             clearInterval(ping);
+            dropSchema();
             for (const s of streams) s.end();
             server.close(() => done());
           }),

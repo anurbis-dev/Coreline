@@ -2,7 +2,7 @@
 // validate, check expected versions, write rows, then append journal events as the last step.
 
 import type pg from "pg";
-import { FILE_TYPES, LIST_TYPES, NUMBER_TYPES, isEntityRef, isEmptyFieldValue, normalizeFieldValue, type EntityRef, type ResolvedFilter } from "@cuetrack/shared";
+import { FILE_TYPES, LIST_TYPES, NUMBER_TYPES, dynamicDefault, isEntityRef, isEmptyFieldValue, normalizeFieldValue, resolveFieldDefault, type EntityRef, type ResolvedFilter } from "@cuetrack/shared";
 import { appendEvents, notifyEvents, type NewEvent } from "../journal.ts";
 import { PROJECT_TYPE, type EntityTypeMeta, type LoadedSchema } from "../meta/meta.ts";
 import { canonical, rowToRecord, selectColumns, type StoredRecord } from "./records.ts";
@@ -59,11 +59,20 @@ export class ConflictError extends Error {
 /** The schema changed after it was loaded; reload and retry. */
 export class StaleSchemaError extends Error {}
 
+/** What dynamic defaults of new records resolve against (ADR-0030); one moment for the whole batch. */
+interface BatchContext {
+  now: number;
+  timeZone: string;
+  /** The writer's linked production record ("me"), looked up once when a default needs it. */
+  me(): Promise<EntityRef | null>;
+}
+
 /**
  * With an Access (ADR-0009) every operation is checked: the operation must be allowed for the type, each written
  * field must be editable, the record must match the user's row condition before (update, delete, restore) and
  * after (create, update) the change, and returned records only carry fields the user may see. A record the user
- * may not see is reported as not found.
+ * may not see is reported as not found. New records get the defaults of fields they do not name (ADR-0030),
+ * whether or not the user may edit those fields; `timeZone` is where a "today" default counts the date (UTC).
  */
 export async function applyBatch(
   pool: pg.Pool,
@@ -71,12 +80,32 @@ export async function applyBatch(
   actorId: number | null,
   ops: readonly WriteOp[],
   access?: Access,
-  options: { maxOps?: number } = {},
+  options: { maxOps?: number; timeZone?: string } = {},
 ): Promise<WriteResult> {
   if (ops.length === 0) return { seq: null, records: [] };
   const maxOps = options.maxOps ?? MAX_BATCH;
   if (ops.length > maxOps) throw new WriteError(maxOps, `a batch holds at most ${maxOps} operations`);
+  const timeZone = options.timeZone ?? "UTC";
+  try {
+    new Intl.DateTimeFormat("en", { timeZone });
+  } catch {
+    throw new WriteError(0, `unknown time zone "${timeZone}"`);
+  }
   const client = await pool.connect();
+  let me: Promise<EntityRef | null> | undefined;
+  const batch: BatchContext = {
+    now: Date.now(),
+    timeZone,
+    me: () =>
+      (me ??= access
+        ? Promise.resolve(access.user.person)
+        : actorId === null
+          ? Promise.resolve(null)
+          : client.query("SELECT person_type, person_id FROM users WHERE id = $1", [actorId]).then((r) => {
+              const u = r.rows[0];
+              return u?.person_type ? { type: u.person_type as string, id: Number(u.person_id) } : null;
+            })),
+  };
   let current = 0;
   try {
     await client.query("BEGIN");
@@ -92,7 +121,7 @@ export async function applyBatch(
       const type = schema.types.get(op.type);
       if (!type) throw new WriteError(index, `unknown entity type "${op.type}"`);
       if (!access) {
-        const result = await applyOne(client, schema, type, actorId, op, index, refs);
+        const result = await applyOne(client, schema, type, actorId, op, index, refs, batch);
         if (result.event) events.push(result.event);
         records.push(result.record);
         continue;
@@ -116,7 +145,7 @@ export async function applyBatch(
       }
       let result: Awaited<ReturnType<typeof applyOne>>;
       try {
-        result = await applyOne(client, schema, type, actorId, op, index, refs, access.admin);
+        result = await applyOne(client, schema, type, actorId, op, index, refs, batch, access.admin);
       } catch (e) {
         if (e instanceof ConflictError && e.current) throw new ConflictError(index, strip(e.current, view));
         throw e;
@@ -182,15 +211,17 @@ async function applyOne(
   op: WriteOp,
   index: number,
   refs: Map<string, EntityRef>,
+  batch: BatchContext,
   admin = true,
 ): Promise<{ record: StoredRecord; event: NewEvent | null }> {
   const table = `"${type.table}"`;
   const cols = selectColumns(type);
 
   if (op.op === "create") {
-    const values = await prepareFields(c, schema, type, op.fields, index, refs, "create", { id: actorId, admin }, {});
+    // The project first: it decides which fields the record may have and which defaults apply (ADR-0031).
     const projectId = await projectOf(c, type, op.fields, index, refs, true);
     if (projectId !== null && !schema.enabledIn(projectId, type.key)) throw new WriteError(index, `"${type.key}" is not enabled in project ${projectId}`);
+    const values = await prepareFields(c, schema, type, op.fields, index, refs, "create", { id: actorId, admin }, {}, projectId, batch);
     await checkUnique(c, schema, type, values, projectId, null, index);
     const { names, params } = toColumns(type, values);
     const allNames = ["project_id", "created_by", "updated_by", "data", ...names];
@@ -227,8 +258,14 @@ async function applyOne(
   }
 
   if (before.deleted) throw new WriteError(index, "record is deleted; restore it first");
+  // Fields are checked against the project the record is in after this change (ADR-0031), computed ones included:
+  // a computed change on an empty value writes nothing, but is refused all the same.
+  const projectId = "project" in op.fields ? await projectOf(c, type, op.fields, index, refs, false) : before.projectId;
+  for (const key of Object.keys(op.compute ?? {})) {
+    if (projectId !== null && type.fields.has(key) && !schema.fieldEnabledIn(projectId, type.key, key)) throw new WriteError(index, `not used in project ${projectId}`, key);
+  }
   const input = op.compute ? { ...op.fields, ...computeFields(type, before.fields, op.fields, op.compute, index) } : op.fields;
-  const values = await prepareFields(c, schema, type, input, index, refs, "update", { id: actorId, admin }, before.fields);
+  const values = await prepareFields(c, schema, type, input, index, refs, "update", { id: actorId, admin }, before.fields, projectId);
   const changed: Record<string, unknown> = {};
   const changes: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(values)) {
@@ -236,9 +273,7 @@ async function applyOne(
     changed[key] = value;
     changes[key] = [before.fields[key] ?? null, value];
   }
-  let projectId = before.projectId;
   if ("project" in op.fields) {
-    projectId = await projectOf(c, type, op.fields, index, refs, false);
     if (projectId !== null && projectId !== before.projectId && !schema.enabledIn(projectId, type.key)) throw new WriteError(index, `"${type.key}" is not enabled in project ${projectId}`);
     if (projectId !== before.projectId) changes.project = [{ type: PROJECT_TYPE, id: before.projectId }, { type: PROJECT_TYPE, id: projectId }];
   }
@@ -312,7 +347,10 @@ async function checkUnique(c: pg.ClientBase, schema: LoadedSchema, type: EntityT
   }
 }
 
-/** Validates and normalizes field values; resolves batch refs; checks required fields and link targets. */
+/**
+ * Validates and normalizes field values; resolves batch refs; checks required fields and link targets. Fields that
+ * are switched off in the record's project are refused and get no default (ADR-0031).
+ */
 async function prepareFields(
   c: pg.ClientBase,
   schema: LoadedSchema,
@@ -323,7 +361,10 @@ async function prepareFields(
   mode: "create" | "update",
   actor: { id: number | null; admin: boolean },
   current: Record<string, unknown>,
+  projectId: number | null,
+  batch?: BatchContext,
 ): Promise<Record<string, unknown>> {
+  const used = (key: string) => projectId === null || schema.fieldEnabledIn(projectId, type.key, key);
   const out: Record<string, unknown> = {};
   const links = new Map<string, Set<number>>();
   for (const [key, raw] of Object.entries(input)) {
@@ -331,6 +372,7 @@ async function prepareFields(
     const f = type.fields.get(key);
     if (!f) throw new WriteError(index, `unknown field on "${type.key}"`, key);
     if (f.builtin) throw new WriteError(index, "built-in fields cannot be written", key);
+    if (!used(key)) throw new WriteError(index, `not used in project ${projectId}`, key);
     const resolved = resolveRefs(raw, refs, index, key);
     const r = normalizeFieldValue(f.def, resolved);
     if (!r.ok) throw new WriteError(index, r.message, key);
@@ -340,8 +382,18 @@ async function prepareFields(
     for (const item of list) if (isEntityRef(item)) links.set(item.type, (links.get(item.type) ?? new Set()).add(item.id));
   }
   if (mode === "create") {
+    // Fields the operation does not name get their default (ADR-0030); an explicit null was kept above.
     for (const f of type.fields.values()) {
-      if (f.builtin || f.def.key in out) continue;
+      if (f.builtin || f.def.key in out || !used(f.def.key)) continue;
+      const stored = f.settings.default;
+      if (stored !== undefined && batch) {
+        const context = { now: batch.now, timeZone: batch.timeZone, me: dynamicDefault(stored) === "me" ? await batch.me() : null };
+        const value = await liveLinks(c, schema, resolveFieldDefault(f.def, stored, context));
+        if (value !== undefined) {
+          out[f.def.key] = value;
+          continue;
+        }
+      }
       const r = normalizeFieldValue(f.def, undefined);
       if (f.required) throw new WriteError(index, "a value is required", f.def.key);
       if (r.ok && !isEmptyFieldValue(r.value)) out[f.def.key] = r.value;
@@ -357,6 +409,22 @@ async function prepareFields(
     }
   }
   return out;
+}
+
+/**
+ * A default's value with links to deleted records dropped, so a default whose record was deleted gives no value
+ * instead of failing every create (ADR-0030). Undefined when nothing is left.
+ */
+async function liveLinks(c: pg.ClientBase, schema: LoadedSchema, value: unknown): Promise<unknown> {
+  const refs = (Array.isArray(value) ? value : [value]).filter(isEntityRef);
+  if (refs.length === 0) return value;
+  const live: EntityRef[] = [];
+  for (const ref of refs) {
+    const t = schema.types.get(ref.type);
+    if (t && (await c.query(`SELECT 1 FROM "${t.table}" WHERE id = $1 AND deleted_at IS NULL`, [ref.id])).rowCount) live.push(ref);
+  }
+  if (live.length === 0) return undefined;
+  return Array.isArray(value) ? live : live[0];
 }
 
 /**

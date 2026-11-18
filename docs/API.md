@@ -21,6 +21,8 @@ Administrators only: `GET/POST /api/admin/users`, `PATCH /api/admin/users/:id` (
 
 A rule: `{ "entityType": "task", "ops": ["view", "edit"], "where": { "field": "assignees", "op": "contains", "value": { "me": true } }, "fields": { "view": ["name", "status"], "edit": ["status"] } }`. `entityType` may be `"*"`. A role assigned with `projectId` applies only inside that project.
 
+`GET /api/admin/users/:id/access?project=ID` (administrators) answers "why can X see this?": the user's compiled access as `{ user: { id, login, name }, admin, project, types: [{ key, ops: { view, create, edit, delete }, fields: { view, edit } }] }`. Each op is `"all"`, `"filtered"` (a row condition applies) or `"none"`; `fields.view` and `fields.edit` are `"all"` or lists of field keys; only types the user may see are listed, and an administrator gets `"all"` everywhere. With `project`, rows are counted inside that project: a project role without a condition is `"all"` there, and roles for other projects do not count. The CLI has it as `cuetrack users access LOGIN|ID [--project ID]`.
+
 ## Data
 
 | Method and path | Body | Returns |
@@ -28,12 +30,13 @@ A rule: `{ "entityType": "task", "ops": ["view", "edit"], "where": { "field": "a
 | `GET /api/schema` | | `{ version, entityTypes: [{ key, label, labelPlural, projectScoped, fields: [...] }] }` |
 | `POST /api/schema/status-lists` | `{ key, label, statuses: [{ key, label, color? }] }` | schema |
 | `POST /api/schema/entity-types` | `{ key, label, labelPlural?, projectScoped? }` | schema |
-| `POST /api/schema/entity-types/:type/fields` | `{ key, label, type, required?, filterable?, settings? }` | schema |
+| `POST /api/schema/entity-types/:type/fields` | `{ key, label, type, required?, filterable?, settings?, description?, projectDefault? }` | schema |
 | `POST /api/schema/entity-types/:type/fields/:field/filterable` | `{ filterable }` | 202, job `{ id, state, progress, error }`; data moves in the background (ADR-0008) |
+| `GET /api/schema/jobs?entityType=TYPE` | | `{ jobs }`: the newest job of each field of the type, any state |
 | `GET /api/schema/jobs/:id` | | job |
 | `GET /api/schema/export` | | schema document (`format: "cuetrack-schema"`) as a file |
 | `POST /api/schema/import` | `{ document, dryRun? }` | `{ plan: { statusLists, entityTypes, fields, conflicts }, applied }`; only adds, any conflict blocks it |
-| `POST /api/batch` | `{ ops: [...] }`, see below | `{ seq: { first, last } \| null, records }` |
+| `POST /api/batch` | `{ ops: [...], timeZone? }`, see below; `timeZone` (IANA) is where a `{ "today": true }` default counts the date (default UTC) | `{ seq: { first, last } \| null, records }` |
 | `POST /api/query` | `{ type, filter?, sort?, limit?, cursor?, includeDeleted?, timeZone?, columns? }` | `{ records, nextCursor }`; `timeZone` (IANA) is where relative dates in the filter count days; with `columns` (ADR-0020) each record has `columns: { key: value }` |
 | `POST /api/columns` | `{ type, ids, columns, timeZone? }` | `{ values: { id: { key: value } } }` for up to 1,000 rows |
 | `POST /api/count` | `{ type, filter? }` | `{ count }` |
@@ -57,7 +60,7 @@ Filters: see ADR-0006. Sorting: `[{ "field": "due", "dir": "desc" }]`; ascending
 
 ## Schema management (ADR-0019)
 
-`GET /api/schema?project=ID` returns types with `description`, `core`, `projectDefault`, `searchable`, `displayField`, `thumbnail` (sources as set, or null) and `thumbnailSources` (the sources in use, ADR-0028) (and `enabled` for project-scoped types when a project is given), fields with `label`, `description`, `required`, `unique`, `targets`, `values`, `settings` (choice labels, colors, hidden flags, decimals, currency, fps), and `statusLists` with labels, colors, and hidden flags.
+`GET /api/schema?project=ID` returns types with `description`, `core`, `projectDefault`, `searchable`, `displayField`, `thumbnail` (sources as set, or null) and `thumbnailSources` (the sources in use, ADR-0028) (and, for project-scoped types when a project is given, `enabled` and `enabledOverride`: the switch set for that project, `null` when it follows the type's default), fields with `label`, `description`, `required`, `unique`, `targets`, `values`, `settings` (choice labels, colors, hidden flags, decimals, currency, fps, `default`), and `statusLists` with labels, colors, and hidden flags.
 
 Administrators only:
 
@@ -65,14 +68,19 @@ Administrators only:
 |---|---|---|
 | `PATCH /api/schema/entity-types/:type` | `{ label?, labelPlural?, description?, core?, projectDefault?, searchable?, displayField?, thumbnail? }` | edits a type; `thumbnail` is a list of sources or null (ADR-0028) |
 | `POST /api/schema/entity-types/:type/retire` / `restore` | | hides a type (data kept) / brings it back; base types cannot be retired |
-| `PATCH /api/schema/entity-types/:type/fields/:field` | `{ label?, description?, required?, unique?, settings?: { values?, targets?, decimals?, currency?, fps? } }` | edits a field; choices are a full ordered list (add, relabel, recolor, hide; never remove); targets can only be added; `unique` is refused while duplicates exist |
+| `PATCH /api/schema/entity-types/:type/fields/:field` | `{ label?, description?, required?, unique?, projectDefault?, settings?: { values?, targets?, decimals?, currency?, fps?, default? } }` | edits a field; choices are a full ordered list (add, relabel, recolor, hide; never remove); targets can only be added; `unique` is refused while duplicates exist; `default: null` removes the default; `projectDefault` only on project-scoped types (ADR-0031) |
 | `POST /api/schema/entity-types/:type/fields/:field/retire` / `restore` | | hides a field (data kept) / brings it back |
 | `PUT /api/schema/entity-types/:type/field-order` | `{ fields: [...] }` | puts these fields first, in this order |
 | `PATCH /api/schema/status-lists/:key` | `{ label?, statuses? }` | statuses as a full ordered list, same rules as choices |
 | `GET /api/schema/retired` | | retired types and fields |
 | `PUT /api/projects/:id/entity-types` | `{ types: { key: true \| false \| null } }` | switches project-scoped types in a project (`null`: back to the type's default); base types stay on |
+| `PUT /api/projects/:id/fields` | `{ fields: { "type.field": true \| false \| null } }` | switches fields of project-scoped types in a project (`null`: back to the field's `projectDefault`); always-used fields cannot be switched off (ADR-0031); answers with the schema for that project |
 
 Field types: `text`, `longtext`, `url`, `email`, `color`, `number` (`decimals`), `percent`, `duration`, `currency` (`currency`, `decimals`), `timecode` (`fps`, value in frames), `checkbox`, `date`, `datetime`, `enum`, `multi_enum`, `status`, `entity`, `multi_entity`, `tags`, `file`, `image`.
+
+Per-project fields (ADR-0031): fields of project-scoped types carry `projectDefault` (used in projects without a switch) and `alwaysOn` (`builtin`, `required`, `display`, `thumbnail`, `publish`, or null when the field can be switched); with `?project=ID` also `enabled` and `enabledOverride`. Switched-off fields are marked, not left out. In a project where a field is off, a create or update that names it (an explicit `null` and `compute` included) is refused with `field "x": not used in project P`, its default is not applied, and publishing leaves it out; stored values stay readable, filterable, and sortable. Undo reports such a field as a conflict. CLI: `cuetrack schema project-fields PROJECT_ID [--set type.field=on|off|default...]`, `schema update-field ... --project-default true|false`, `schema add-field ... --project-default false`.
+
+Default values (ADR-0030): `settings.default` on any field but `file` and `image`, set when the field is added or with `PATCH` (`null` removes it). A literal value is checked and normalized like a written value (choices and statuses must be visible, linked records must exist); `{ "today": true }` (date), `{ "now": true }` (datetime), and `{ "me": true }` (entity and multi_entity: the creating user's linked record) are resolved on create. New records get the default of every field the create operation does not name (an explicit `null` stays empty), before the required check, the row condition check, and the journal event, and whether or not the user may edit that field. Unique fields take no default; a choice or status that is a default cannot be hidden. Schema export leaves out defaults that name records by id. CLI: `cuetrack schema update-field TYPE FIELD --default VALUE|null`, `schema add-field ... --default VALUE`, `create ... --tz ZONE`.
 
 ## Bulk edits and undo (ADR-0017)
 
@@ -139,9 +147,21 @@ Renditions made by the media worker: video — `web` (H.264 MP4 with fast start,
 
 `resolve` collects the record's context (the nearest record of each type through single links, as the reader may see them), builds every template, and reports `missing` tokens for those it cannot build: missing entity tokens mean the template does not fit this record, missing free keys (`version`, `name`) mean the caller has to give them in `values`. `parse` reads a full path from any operating system (or a root-relative one) back into template values and finds the records they name; `find: "task"` also returns the tasks linked to those records.
 
-The desktop agent's localhost API (header `X-Cuetrack-Agent-Token`) does the file work on the artist's machine with these routes: `POST /folders { type, id }` creates the folder templates that fit the record; `POST /workfile { type, id, template, values }` returns `{ path, version }` for the next work file version found on disk; `POST /publish { type, id, template, file, values?, description? }` copies a file or a `name.####.ext` sequence into the next publish version (never overwriting) and records it. The CLI has the same as `cuetrack folders`, `workfile`, and `publish`.
+The desktop agent's localhost API (header `X-Cuetrack-Agent-Token`) does the file work on the artist's machine. A plugin running as the same operating-system user discovers it by reading `~/.cuetrack/agent.json` (`port`, `localToken`) when `CUETRACK_AGENT_URL` and `CUETRACK_AGENT_TOKEN` are absent, then calls `http://127.0.0.1:<port>` with that `localToken`. That is the same token as today: there is no second auth scheme, and requests that carry an `Origin` header or a `Host` other than loopback are still refused.
 
-The agent also lists and starts software (ADR-0018): `GET /software` (every detected install) and `GET /software?project=ID` (each program the project uses, with installed versions marked allowed or not, and whether one is available); `POST /launch { app, project? | task?, version? }` starts the newest allowed version (or the one asked for) with the project or task context in its environment. The software a project uses is the `software` section of its pipeline configuration.
+`POST /folders { type, id }` creates the folder templates that fit the record. `POST /workfile { type, id, template, values }` returns `{ path, version, template }` for the next work file version found on disk (its folder is created). `POST /workfile` with `latest: true` returns `{ path, version, exists: true }` for the highest version already on disk, or `{ exists: false }` when that next version would be 1; it does not create folders. `POST /publish { type, id, template, file, values?, description? }` copies a file or a `name.####.ext` sequence into the next publish version (never overwriting) and records it. The CLI has the same file work as `cuetrack folders`, `workfile`, and `publish` (the `latest` flag is the agent route, not a CLI command).
+
+`POST /update { type, id, version, fields }` proxies one `POST /api/batch` update and returns that record. A 409 is passed through with the server's body, including `error.current`. The route does not write the agent's cache; sync applies the change.
+
+`GET /meta/:type` is the panel's view of `GET /api/schema` (already filtered by the agent's API key): `{ key, fields: [{ key, label, type, statuses? }] }`. `statuses` (`{ key, label, color }`) is present only on `status` fields, and hidden statuses are omitted. The schema response is cached in memory and dropped when sync receives a `schema` event. An unknown type is 404. This is not schema editing.
+
+`GET /context` reads `context.json` in the signed-in user's data folder next to the agent config (`users/<hash of server and user>/`, ADR-0033; next to `cachePath` when the config names one): `{ type, id }` as last written, or `{ type: null, id: null }` when the file is missing. `PUT /context { type, id }` writes that file with mode 600 and returns `{ type, id }`. The agent does not read `CUETRACK_TASK_TYPE` or `CUETRACK_TASK_ID` and does not overwrite the file from them. A plugin uses those variables only as the initial selection when the file is missing.
+
+If `views` in the agent config is an empty array, the agent subscribes to one view and does not rewrite the file: name `my_tasks`, type `task`, filter `{ "field": "assignees", "op": "contains", "value": { "me": true } }`, sort `due` ascending. A non-empty `views` is left as written.
+
+The agent also lists and starts software (ADR-0018): `GET /software` (every detected install) and `GET /software?project=ID` (each program the project uses, with `args`, `env`, installed versions marked allowed or not, `configured` when the agent config names a path, and `available`). `POST /launch { app, project? | task?, version? }` starts the newest allowed version (or the one asked for). The child receives that program's `env` (the project variables), plus `CUETRACK_PROJECT_ID` and, for a task, `CUETRACK_TASK_TYPE` and `CUETRACK_TASK_ID`. A path set under `apps` in the agent config still wins; the project's `env` is applied anyway. The software a project uses is the `software` section of its pipeline configuration. The agent saves the last answer per project; while the server cannot be reached both routes use it, and a program from `apps` starts without project variables when nothing is saved (503 for the others). The desktop window (ADR-0033) is this list and this launch.
+
+`POST /shutdown` (agent started by `apps/agent/src/main.ts`) answers 202 `{ stopping: true }` and then stops the agent; the desktop window uses it on sign-out and before a sign-in (ADR-0033). `GET /status` is `{ connected, seq, lastError, apps, version, owner }`: `version` is the agent's package version and `owner` the hash of the server and user whose data it serves; the window reuses an agent only when both match. A path with a malformed escape is 400. The agent exits when the server refuses its API key with 401.
 
 Columns (ADR-0020): `{ "path": "sequence.episode.code", "key"? }` reads a field up single links; `{ "summary": { "type": "task", "via": "entity", "op": "count" | "count_distinct" | "sum" | "avg" | "min" | "max" | "breakdown" | "list" | "latest", "field"?, "filter"?, "sort"? }, "key"? }` summarizes the records that link to each row (a pivot is `latest` with a filter, for example `step.code is anim`). Every record involved goes through the reader's permissions.
 
@@ -158,6 +178,9 @@ Thumbnails (ADR-0028): `{ "thumbnail": true, "key"? }` (key `@thumbnail`) gives 
 | `DELETE /api/views/:id` | | 204; owner or admin |
 | `GET /api/search?q=&project=&types=&limit=` | | `{ results: [{ type, label, records: [{ id, display, project }] }] }`: every word in the display field, over searchable types the reader may see |
 | `GET /api/activity?project=&type=&id=&before=&limit=` | | `{ events: [{ seq, tx, at, op, type, id, display, project, actor, changes }], nextBefore }`, newest first, as the reader may see them |
+| `GET /api/journal?before=&limit=&actor=&type=&id=&project=&op=&from=&to=` | (admin) | `{ events: [{ seq, tx, at, actor: { id, login, name } \| null, entityType, entityId, op, projectId, changes }], next }`, newest first |
+
+The journal audit view (`cuetrack journal`) is for administrators only in this version, so it shows every event and its `changes` exactly as stored, including retired types and fields and the system events: `_schema` (op `schema`, id = schema version), `_settings`, `_pipeline` (id = project, 0 for the studio), `_member` (id = project), `_view` (id = saved view), `_follow` (id = user). `actor` is a user id (null on events written by the server itself, such as field jobs); `id` needs `type`; `op` is one of `create`, `update`, `delete`, `restore`, `schema`; `from` (inclusive) and `to` (exclusive) are ISO timestamps on the event time. Newest first means by `seq`; with `from` or `to`, by event time and then `seq` (the time is the transaction's start, so the two orders can differ by the length of a transaction). `limit` defaults to 100, at most 500. `next` is an opaque cursor string, null on the last page: pass it as `before` for the next page. It is a `seq` on unfiltered-by-time pages and `<time>|<seq>` on time-filtered ones; `before` also accepts a plain `seq` (events before it). Impossible times and numbers beyond 2^53 are rejected with 400. Undo a transaction with `POST /api/undo { tx }`.
 
 ## Projects and members (ADR-0022)
 
@@ -167,7 +190,7 @@ Thumbnails (ADR-0028): `{ "thumbnail": true, "key"? }` (key `@thumbnail`) gives 
 | `GET /api/projects/:id/members` | | `{ members: [{ user: { id, login, name, active }, roles, addedAt }] }`; 404 when the project is not visible |
 | `PUT /api/projects/:id/members/:userId` | `{ roles? }` | `{ members }`; admin; adds the member, `roles` replaces their roles in this project |
 | `DELETE /api/projects/:id/members/:userId` | | 204; admin; also removes their roles in this project |
-| `POST /api/projects/:id/copy-settings` | `{ from, members? }` | `{ pipeline, entityTypes, members }`; admin; copies the pipeline override, entity type switches, and optionally members with roles |
+| `POST /api/projects/:id/copy-settings` | `{ from, members? }` | `{ pipeline, entityTypes, fields, members }`; admin; copies the pipeline override, entity type and field switches, and optionally members with roles |
 
 Filters and role rules accept `{ "myProjects": true }` as the value of `in` / `not_in` on a project link field or on the project type's `id`.
 

@@ -2,11 +2,12 @@
 
 import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { chmod, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { AddressInfo } from "node:net";
-import { request } from "node:http";
+import { createServer as createHttpServer, request, type IncomingMessage, type ServerResponse } from "node:http";
+import type { Duplex } from "node:stream";
 import type { FastifyInstance } from "fastify";
 import { buildApp } from "../../server/src/app.ts";
 import { MetaService, type LoadedSchema } from "../../server/src/meta/meta.ts";
@@ -18,8 +19,10 @@ import { applyBatch, type WriteOp } from "../../server/src/data/write.ts";
 import { createTestDb, skipWithoutDb, type TestDb } from "../../server/src/db/testing.ts";
 import { AgentCache } from "./cache.ts";
 import { Sync } from "./sync.ts";
-import { serverCaller, startLocalApi, TOKEN_HEADER } from "./local-api.ts";
+import type { ApiCall } from "@cuetrack/shared/node";
+import { defaultViews, serverCaller, ServerError, startLocalApi, TOKEN_HEADER } from "./local-api.ts";
 import { PipelineService } from "../../server/src/pipeline/pipeline.ts";
+import { keyIdentity, userDataDir, userIdentity } from "./data-dir.ts";
 
 describe("agent spike", { skip: skipWithoutDb }, () => {
   let db: TestDb;
@@ -232,9 +235,13 @@ describe("agent spike", { skip: skipWithoutDb }, () => {
       const folders = await post("folders", { type: "task", id });
       assert.equal(folders.status, 200, JSON.stringify(folders.body));
       assert.deepEqual(folders.body.folders, [join(root, "tasks", String(id))]);
+      const none = await post("workfile", { type: "task", id, template: "task_work", values: { ext: "blend" }, latest: true });
+      assert.deepEqual(none.body, { exists: false });
       const wf = await post("workfile", { type: "task", id, template: "task_work", values: { ext: "blend" } });
       assert.equal(wf.body.path, join(root, "tasks", String(id), "work", `t${id}_v001.blend`));
       await writeFile(wf.body.path, "scene");
+      const latest = await post("workfile", { type: "task", id, template: "task_work", values: { ext: "blend" }, latest: true });
+      assert.deepEqual(latest.body, { path: wf.body.path, version: 1, exists: true });
       const pub = await post("publish", { type: "task", id, template: "task_pub", file: wf.body.path });
       assert.equal(pub.status, 201, JSON.stringify(pub.body));
       assert.equal(pub.body.record.fields.version_number, 1);
@@ -274,6 +281,9 @@ describe("agent spike", { skip: skipWithoutDb }, () => {
       const sw = (await (await fetch(`${base}/software?project=1`, { headers })).json()) as any;
       const blender = sw.software.find((x: { key: string }) => x.key === "blender");
       assert.equal(blender.available, true);
+      assert.equal(blender.configured, false);
+      assert.deepEqual(blender.env, { STUDIO_FLAG: "on" });
+      assert.deepEqual(blender.args, ["--from-cuetrack"]);
       assert.deepEqual(blender.installed.map((i: { version: string; allowed: boolean }) => [i.version, i.allowed]), [["4.2.3", true], ["4.1.1", false]]);
       assert.equal(sw.software.find((x: { key: string }) => x.key === "nuke").available, false);
 
@@ -293,6 +303,448 @@ describe("agent spike", { skip: skipWithoutDb }, () => {
     } finally {
       await api.close();
       cache.close();
+    }
+  });
+
+  test("serves panel fields from the schema and drops them when the schema changes", async () => {
+    const waiters: Array<(s: number) => void> = [];
+    const cache = new AgentCache(join(dir, "meta.sqlite"));
+    const sync = new Sync({ server, token: apiKey, views: views(), cache, onUpdate: (s) => waiters.forEach((w) => w(s)) });
+    const head = Number((await db.pool.query("SELECT seq FROM journal_counter")).rows[0].seq);
+    const ready = reached(head, waiters);
+    sync.start();
+    await ready;
+    let schemaGets = 0;
+    const call: ApiCall = async (method, path, body) => {
+      if (method === "GET" && path.startsWith("/api/schema")) schemaGets++;
+      return serverCaller(server, apiKey)(method, path, body);
+    };
+    const api = await startLocalApi({ cache, sync, port: 0, token: LOCAL_TOKEN, call, contextPath: join(dir, "meta-context.json") });
+    const base = `http://127.0.0.1:${(api.server.address() as AddressInfo).port}`;
+    const headers = { [TOKEN_HEADER]: LOCAL_TOKEN };
+    const get = async (path: string) => {
+      const r = await fetch(`${base}${path}`, { headers });
+      return { status: r.status, body: (await r.json()) as any };
+    };
+    try {
+      const first = await get("/meta/task");
+      assert.equal(first.status, 200, JSON.stringify(first.body));
+      assert.equal(first.body.fields.some((f: { key: string }) => f.key === "status"), false);
+      assert.equal(schemaGets, 1);
+      const again = await get("/meta/task");
+      assert.equal(again.status, 200);
+      assert.equal(schemaGets, 1, "the schema stays in memory");
+      assert.equal((await get("/meta/no_such_type")).status, 404);
+      assert.equal(schemaGets, 1);
+
+      const meta = new MetaService(db.pool);
+      await meta.createStatusList(null, {
+        key: "task_status",
+        label: "Task status",
+        statuses: [
+          { key: "ip", label: "In progress", color: "#3399ff" },
+          { key: "old", label: "Retired", color: "#111111", hidden: true },
+        ],
+      });
+      await meta.createField(null, "task", { key: "status", label: "Status", type: "status", settings: { statusList: "task_status" } });
+      let panel: { fields: Array<{ key: string; label: string; type: string; statuses?: Array<{ key: string; label: string; color: string }> }> } | null = null;
+      for (let i = 0; i < 50; i++) {
+        const res = await get("/meta/task");
+        const status = res.body.fields?.find((f: { key: string }) => f.key === "status");
+        if (status && schemaGets > 1) {
+          panel = res.body;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      assert.ok(panel, "the schema cache was not dropped after the schema event");
+      const status = panel!.fields.find((f) => f.key === "status")!;
+      assert.deepEqual(status, { key: "status", label: "Status", type: "status", statuses: [{ key: "ip", label: "In progress", color: "#3399ff" }] });
+      const name = panel!.fields.find((f) => f.key === "name")!;
+      assert.deepEqual(name, { key: "name", label: "Name", type: "text" });
+    } finally {
+      await api.close();
+      await sync.stop();
+      cache.close();
+    }
+  });
+});
+
+describe("agent panel routes", () => {
+  test("an empty views list subscribes to my tasks and a non-empty list is kept", () => {
+    const custom = [{ name: "all", type: "shot" }];
+    assert.equal(defaultViews(custom), custom);
+    assert.deepEqual(defaultViews([]), [
+      { name: "my_tasks", type: "task", filter: { field: "assignees", op: "contains", value: { me: true } }, sort: [{ field: "due", dir: "asc" }] },
+    ]);
+  });
+
+  test("update proxies one batch update, passes 409 through, and does not write the cache", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "agent-update-"));
+    const cache = new AgentCache(join(dir, "cache.sqlite"));
+    cache.putRecords([{ type: "task", id: 7, version: 1, fields: { name: "old", status: "wtg" } }]);
+    const sync = new Sync({ server: "http://127.0.0.1:9", token: "unused", views: [], cache });
+    const seen: unknown[] = [];
+    let conflict = false;
+    const call: ApiCall = async (method, path, body) => {
+      seen.push({ method, path, body });
+      if (conflict) {
+        throw new ServerError(409, {
+          error: { code: "conflict", message: "record changed (now version 4)", index: 0, current: { type: "task", id: 7, version: 4, fields: { status: "ip" } } },
+        });
+      }
+      return { seq: { first: 1, last: 1 }, records: [{ type: "task", id: 7, version: 2, fields: { name: "old", status: "fin" } }] };
+    };
+    const api = await startLocalApi({ cache, sync, port: 0, token: "local-test-token", call, contextPath: join(dir, "context.json") });
+    const base = `http://127.0.0.1:${(api.server.address() as AddressInfo).port}`;
+    const post = (body: unknown) => fetch(`${base}/update`, { method: "POST", headers: { [TOKEN_HEADER]: "local-test-token" }, body: JSON.stringify(body) });
+    try {
+      const ok = await post({ type: "task", id: 7, version: 1, fields: { status: "fin" } });
+      assert.equal(ok.status, 200);
+      assert.deepEqual(await ok.json(), { type: "task", id: 7, version: 2, fields: { name: "old", status: "fin" } });
+      assert.deepEqual(seen, [{ method: "POST", path: "/api/batch", body: { ops: [{ op: "update", type: "task", id: 7, version: 1, fields: { status: "fin" } }] } }]);
+      assert.equal(cache.getRecord("task", 7)!.version, 1, "the route does not write the cache");
+      assert.equal(cache.getRecord("task", 7)!.fields.status, "wtg");
+
+      conflict = true;
+      const stale = await post({ type: "task", id: 7, version: 1, fields: { status: "rev" } });
+      assert.equal(stale.status, 409);
+      const body = (await stale.json()) as { error: { current: { version: number; fields: { status: string } } } };
+      assert.equal(body.error.current.version, 4);
+      assert.equal(body.error.current.fields.status, "ip");
+      assert.equal(cache.getRecord("task", 7)!.version, 1);
+      assert.equal((await post({ type: "task", id: 7, fields: {} })).status, 400);
+    } finally {
+      await api.close();
+      cache.close();
+    }
+  });
+
+  test("the context file is the active task and environment variables do not write it", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "agent-context-"));
+    const contextPath = join(dir, "context.json");
+    const cache = new AgentCache(join(dir, "cache.sqlite"));
+    const sync = new Sync({ server: "http://127.0.0.1:9", token: "unused", views: [], cache });
+    const api = await startLocalApi({ cache, sync, port: 0, token: "local-test-token", contextPath });
+    const base = `http://127.0.0.1:${(api.server.address() as AddressInfo).port}`;
+    const headers = { [TOKEN_HEADER]: "local-test-token" };
+    const prevType = process.env.CUETRACK_TASK_TYPE;
+    const prevId = process.env.CUETRACK_TASK_ID;
+    process.env.CUETRACK_TASK_TYPE = "task";
+    process.env.CUETRACK_TASK_ID = "5";
+    try {
+      const missing = await fetch(`${base}/context`, { headers });
+      assert.equal(missing.status, 200);
+      assert.deepEqual(await missing.json(), { type: null, id: null });
+      await assert.rejects(stat(contextPath), { code: "ENOENT" });
+
+      const saved = await fetch(`${base}/context`, { method: "PUT", headers, body: JSON.stringify({ type: "shot", id: 9 }) });
+      assert.equal(saved.status, 200);
+      assert.deepEqual(await saved.json(), { type: "shot", id: 9 });
+      assert.deepEqual(JSON.parse(await readFile(contextPath, "utf8")), { type: "shot", id: 9 });
+      if (process.platform !== "win32") assert.equal((await stat(contextPath)).mode & 0o777, 0o600);
+      assert.deepEqual(await (await fetch(`${base}/context`, { headers })).json(), { type: "shot", id: 9 });
+      assert.equal((await fetch(`${base}/context`)).status, 401);
+    } finally {
+      if (prevType === undefined) delete process.env.CUETRACK_TASK_TYPE;
+      else process.env.CUETRACK_TASK_TYPE = prevType;
+      if (prevId === undefined) delete process.env.CUETRACK_TASK_ID;
+      else process.env.CUETRACK_TASK_ID = prevId;
+      await api.close();
+      cache.close();
+    }
+  });
+
+  test("a schema event during the schema fetch is not cached", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "agent-meta-"));
+    const cache = new AgentCache(join(dir, "cache.sqlite"));
+    let onSchema: (() => void) | null = null;
+    const sync = {
+      connected: false,
+      lastError: null,
+      whenSchema(listener: () => void) {
+        onSchema = listener;
+        return () => {
+          onSchema = null;
+        };
+      },
+    } as unknown as Sync;
+    const stale = { entityTypes: [{ key: "task", fields: [{ key: "name", label: "Name", type: "text" }] }] };
+    const fresh = {
+      entityTypes: [{
+        key: "task",
+        fields: [
+          { key: "name", label: "Name", type: "text" },
+          { key: "status", label: "Status", type: "status", settings: { statusList: "task_status" } },
+        ],
+      }],
+      statusLists: { task_status: { statuses: [{ key: "ip", label: "In progress", color: "#3399ff" }, { key: "old", label: "Retired", color: "#111111", hidden: true }] } },
+    };
+    let schemaGets = 0;
+    const call: ApiCall = async () => {
+      schemaGets++;
+      if (schemaGets === 1) {
+        onSchema?.();
+        return stale;
+      }
+      return fresh;
+    };
+    const api = await startLocalApi({ cache, sync, port: 0, token: "local-test-token", call, contextPath: join(dir, "context.json") });
+    const base = `http://127.0.0.1:${(api.server.address() as AddressInfo).port}`;
+    const get = async () => {
+      const r = await fetch(`${base}/meta/task`, { headers: { [TOKEN_HEADER]: "local-test-token" } });
+      return { status: r.status, body: (await r.json()) as { fields: Array<{ key: string }> } };
+    };
+    try {
+      const first = await get();
+      assert.equal(first.status, 200);
+      assert.equal(first.body.fields.some((f) => f.key === "status"), false);
+      assert.equal(schemaGets, 1);
+      const second = await get();
+      assert.equal(schemaGets, 2, "the pre-event schema was cached");
+      assert.equal(second.body.fields.some((f) => f.key === "status"), true);
+      const third = await get();
+      assert.equal(schemaGets, 2, "a fetch that finished after the event is cached");
+      assert.equal(third.body.fields.some((f) => f.key === "status"), true);
+    } finally {
+      await api.close();
+      cache.close();
+    }
+  });
+});
+
+describe("agent robustness (ADR-0033)", () => {
+  /** A local API over a fresh cache, with a sync that never connects. */
+  const local = async (dir: string, extra: Partial<Parameters<typeof startLocalApi>[0]> = {}, cache = new AgentCache(join(dir, "cache.sqlite"))) => {
+    const sync = new Sync({ server: "http://127.0.0.1:9", token: "unused", views: [], cache });
+    const api = await startLocalApi({ cache, sync, port: 0, token: "local-test-token", contextPath: join(dir, "context.json"), ...extra });
+    const base = `http://127.0.0.1:${(api.server.address() as AddressInfo).port}`;
+    const headers = { [TOKEN_HEADER]: "local-test-token" };
+    return { api, cache, base, headers };
+  };
+
+  test("a malformed escape in the path is a 400 and the agent keeps answering", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "agent-uri-"));
+    const call: ApiCall = async () => ({ entityTypes: [] });
+    const { api, cache, base, headers } = await local(dir, { call });
+    try {
+      for (const path of ["/meta/%E0%A4%A", "/records/%E0%A4%A/1", "/views/%E0%A4%A"]) {
+        const res = await fetch(`${base}${path}`, { headers });
+        assert.equal(res.status, 400, path);
+        assert.deepEqual(await res.json(), { error: "malformed path" });
+      }
+      assert.equal((await fetch(`${base}/status`, { headers })).status, 200);
+    } finally {
+      await api.close();
+      cache.close();
+    }
+  });
+
+  test("POST /shutdown answers first, then stops; without a handler the route does not exist", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "agent-shutdown-"));
+    let stopped = 0;
+    const withHandler = await local(dir, { onShutdown: () => stopped++ });
+    const without = await local(dir, {}, new AgentCache(join(dir, "other.sqlite")));
+    try {
+      const res = await fetch(`${withHandler.base}/shutdown`, { method: "POST", headers: withHandler.headers });
+      assert.equal(res.status, 202);
+      assert.deepEqual(await res.json(), { stopping: true });
+      for (let i = 0; i < 20 && !stopped; i++) await new Promise((r) => setTimeout(r, 25));
+      assert.equal(stopped, 1);
+      assert.equal((await fetch(`${withHandler.base}/shutdown`, { method: "POST" })).status, 401, "the token is required");
+      assert.notEqual((await fetch(`${without.base}/shutdown`, { method: "POST", headers: without.headers })).status, 202);
+    } finally {
+      await withHandler.api.close();
+      await without.api.close();
+      withHandler.cache.close();
+      without.cache.close();
+    }
+  });
+
+  test("the last software configuration of a project is saved, so configured programs start offline with its variables", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "agent-offline-"));
+    const out = join(dir, "started.json");
+    const script = join(dir, "record.cjs");
+    await writeFile(script, `require("fs").writeFileSync(process.argv[2], JSON.stringify({ project: process.env.CUETRACK_PROJECT_ID || "", ocio: process.env.OCIO || "" }));\n`);
+    const apps = { blender: { path: process.execPath, args: [script, out] } };
+    const config = { config: { roots: {}, keys: {}, templates: {}, software: { blender: { label: "Blender", env: { OCIO: "/studio/config.ocio" } } } } };
+    let mode: "online" | "offline" | "refused" = "online";
+    const call: ApiCall = async (_method, path) => {
+      if (mode === "offline") throw new TypeError("fetch failed");
+      if (mode === "refused") throw new ServerError(404, { error: { code: "not_found", message: "no such project" } });
+      assert.match(path, /^\/api\/pipeline\/projects\/1\/effective$/);
+      return config;
+    };
+    const started = async () => {
+      for (let i = 0; i < 50; i++) {
+        const body = await readFile(out, "utf8").catch(() => "");
+        if (body) return JSON.parse(body) as { project: string; ocio: string };
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      throw new Error("the program did not start");
+    };
+    const cachePath = join(dir, "cache.sqlite");
+    const first = await local(dir, { call, apps, scan: { os: "linux", fsRoot: dir, home: "/nobody" } }, new AgentCache(cachePath));
+    const sw = (await (await fetch(`${first.base}/software?project=1`, { headers: first.headers })).json()) as any;
+    assert.deepEqual(sw.software[0].env, { OCIO: "/studio/config.ocio" });
+    await first.api.close();
+    first.cache.close();
+
+    // A restarted agent with no server: the saved copy is used.
+    mode = "offline";
+    const second = await local(dir, { call, apps, scan: { os: "linux", fsRoot: dir, home: "/nobody" } }, new AgentCache(cachePath));
+    const launch = (body: unknown) => fetch(`${second.base}/launch`, { method: "POST", headers: second.headers, body: JSON.stringify(body) });
+    try {
+      const offline = (await (await fetch(`${second.base}/software?project=1`, { headers: second.headers })).json()) as any;
+      assert.deepEqual(offline.software[0].env, { OCIO: "/studio/config.ocio" });
+      assert.equal((await launch({ app: "blender", project: 1 })).status, 202);
+      assert.deepEqual(await started(), { project: "1", ocio: "/studio/config.ocio" });
+
+      // Nothing saved for project 2: a program from the agent config still starts, without project variables.
+      await writeFile(out, "");
+      assert.equal((await fetch(`${second.base}/software?project=2`, { headers: second.headers })).status, 503);
+      assert.equal((await launch({ app: "blender", project: 2 })).status, 202);
+      assert.deepEqual(await started(), { project: "2", ocio: "" });
+      assert.equal((await launch({ app: "maya", project: 2 })).status, 503, "a program found on disk needs the project's configuration");
+    } finally {
+      await second.api.close();
+      second.cache.close();
+    }
+
+    // A refusal from the server is not answered from the saved copy.
+    mode = "refused";
+    const third = await local(dir, { call, apps, scan: { os: "linux", fsRoot: dir, home: "/nobody" } }, new AgentCache(cachePath));
+    try {
+      assert.equal((await fetch(`${third.base}/software?project=1`, { headers: third.headers })).status, 404);
+      assert.equal((await fetch(`${third.base}/launch`, { method: "POST", headers: third.headers, body: JSON.stringify({ app: "blender", project: 1 }) })).status, 404);
+    } finally {
+      await third.api.close();
+      third.cache.close();
+    }
+  });
+
+  test("each server and user has its own data folder", () => {
+    const a = userDataDir("/home/x/.cuetrack", "http://127.0.0.1:3000", userIdentity(1));
+    assert.equal(a, userDataDir("/home/x/.cuetrack", "http://127.0.0.1:3000/", userIdentity(1)), "the origin decides, not a trailing slash");
+    assert.notEqual(a, userDataDir("/home/x/.cuetrack", "http://127.0.0.1:3000", userIdentity(2)));
+    assert.notEqual(a, userDataDir("/home/x/.cuetrack", "http://studio.example", userIdentity(1)));
+    assert.notEqual(a, userDataDir("/home/x/.cuetrack", "http://127.0.0.1:3000", keyIdentity("ctk_a")));
+    assert.equal(dirname(dirname(a)), "/home/x/.cuetrack");
+  });
+});
+
+describe("agent ownership and server answers (ADR-0033)", () => {
+  /** An HTTP server answering every request with `answer`, and counting WebSocket upgrades. */
+  const fakeServer = async (answer: (req: IncomingMessage, res: ServerResponse) => void, upgrade?: (socket: Duplex) => void) => {
+    const srv = createHttpServer(answer);
+    let upgrades = 0;
+    srv.on("upgrade", (_req, socket) => {
+      upgrades++;
+      if (upgrade) upgrade(socket);
+      else socket.destroy();
+    });
+    await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", () => resolve()));
+    return { srv, base: `http://127.0.0.1:${(srv.address() as AddressInfo).port}`, upgrades: () => upgrades };
+  };
+
+  test("a cache of another owner, or with data and no owner, is emptied when claimed", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "agent-claim-"));
+    const cache = new AgentCache(join(dir, "cache.sqlite"));
+    try {
+      const fill = () => {
+        cache.putRecords([{ type: "task", id: 1, version: 1, fields: { name: "a" } }]);
+        cache.setView("my_tasks", "task", [1], 5);
+        cache.seq = 5;
+        cache.putSaved("software:1", { blender: {} });
+      };
+      fill();
+      assert.equal(cache.claim("ann"), true, "data of an unknown owner");
+      assert.equal(cache.getRecord("task", 1), null);
+      assert.equal(cache.getView("my_tasks"), null);
+      assert.equal(cache.seq, null);
+      assert.equal(cache.getSaved("software:1"), null);
+      fill();
+      assert.equal(cache.claim("ann"), false, "the same owner keeps the data");
+      assert.equal(cache.getRecord("task", 1)?.fields.name, "a");
+      assert.equal(cache.claim("bob"), true);
+      assert.equal(cache.getRecord("task", 1), null);
+      assert.equal(cache.claim("bob"), false);
+    } finally {
+      cache.close();
+    }
+  });
+
+  test("an HTML refusal from a proxy is a ServerError with its status, and only gateway errors use the saved copy", async () => {
+    let mode: "json" | "html403" | "html502" = "json";
+    const fake = await fakeServer((_req, res) => {
+      if (mode === "json") {
+        res.writeHead(200, { "content-type": "application/json" });
+        return res.end(JSON.stringify({ config: { roots: {}, keys: {}, templates: {}, software: { blender: { env: { OCIO: "/a.ocio" } } } } }));
+      }
+      res.writeHead(mode === "html403" ? 403 : 502, { "content-type": "text/html" });
+      res.end("<html><body>Forbidden by proxy</body></html>");
+    });
+    const dir = await mkdtemp(join(tmpdir(), "agent-proxy-"));
+    const cachePath = join(dir, "cache.sqlite");
+    const call = serverCaller(fake.base, "key");
+    const open = async () => {
+      const cache = new AgentCache(cachePath);
+      const sync = new Sync({ server: "http://127.0.0.1:9", token: "unused", views: [], cache });
+      const api = await startLocalApi({ cache, sync, port: 0, token: "local-test-token", call, contextPath: join(dir, "context.json"), scan: { os: "linux", fsRoot: dir, home: "/nobody" } });
+      const base = `http://127.0.0.1:${(api.server.address() as AddressInfo).port}`;
+      const get = () => fetch(`${base}/software?project=1`, { headers: { [TOKEN_HEADER]: "local-test-token" } });
+      return { cache, api, get };
+    };
+    try {
+      mode = "html403";
+      await assert.rejects(() => call("GET", "/api/anything"), (e: unknown) => e instanceof ServerError && e.status === 403);
+      mode = "json";
+      const first = await open();
+      assert.equal((await first.get()).status, 200);
+      await first.api.close();
+      first.cache.close();
+
+      mode = "html403";
+      const second = await open();
+      assert.equal((await second.get()).status, 403, "a refusal is not answered from the saved copy");
+      await second.api.close();
+      second.cache.close();
+
+      mode = "html502";
+      const third = await open();
+      const res = await third.get();
+      assert.equal(res.status, 200, "a gateway error counts as an unreachable server");
+      assert.deepEqual(((await res.json()) as any).software[0].env, { OCIO: "/a.ocio" });
+      await third.api.close();
+      third.cache.close();
+    } finally {
+      fake.srv.close();
+    }
+  });
+
+  test("sync stops on a 401 instead of retrying, and reconnects after other refusals", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "agent-401-"));
+    const refuse = (status: string) => (socket: Duplex) => socket.end(`HTTP/1.1 ${status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`);
+    const denied = await fakeServer((_req, res) => res.end(), refuse("401 Unauthorized"));
+    const busy = await fakeServer((_req, res) => res.end(), refuse("502 Bad Gateway"));
+    const cache = new AgentCache(join(dir, "cache.sqlite"));
+    let unauthorized = 0;
+    const stopsOn401 = new Sync({ server: denied.base, token: "revoked", views: [], cache, onUnauthorized: () => unauthorized++ });
+    const retries = new Sync({ server: busy.base, token: "key", views: [], cache, onUnauthorized: () => unauthorized++ });
+    try {
+      stopsOn401.start();
+      retries.start();
+      await new Promise((r) => setTimeout(r, 2000));
+      assert.equal(unauthorized, 1);
+      assert.equal(denied.upgrades(), 1, "no retry after a 401");
+      assert.match(stopsOn401.lastError ?? "", /401/);
+      assert.ok(busy.upgrades() >= 2, `reconnected after a 502 (${busy.upgrades()} attempts)`);
+    } finally {
+      await stopsOn401.stop();
+      await retries.stop();
+      cache.close();
+      denied.srv.close();
+      busy.srv.close();
     }
   });
 });

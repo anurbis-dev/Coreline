@@ -1,24 +1,34 @@
-// The admin panel (M4): /admin/:section, and /admin/types/:type for a type's fields. Administrators only;
-// the server refuses these calls for anyone else, the page just says so first.
+// The admin panel (M4): /admin/:section, /admin/types/:type for a type's fields, /admin/projects/:project for a
+// project's settings; /admin/journal keeps its filter in the query string. Administrators only; the server refuses
+// these calls for anyone else, the page just says so first.
 
 import { t } from "../i18n/index.js";
 import { h, render } from "../lib/dom.js";
 import { errorText } from "../lib/form.js";
 import { currentUser } from "../lib/session.js";
 import { renderGroups, renderRoles, renderUsers } from "./admin-access.js";
+import { renderJournal } from "./admin-journal.js";
+import { renderProjectSettings, renderProjects } from "./admin-projects.js";
+import { renderNotificationRules } from "./admin-notifications.js";
 import { renderFields, renderStatusLists, renderTypes } from "./admin-schema.js";
+import { renderSettings, renderStorage } from "./admin-server.js";
 
 /** @type {{ key: string, label: string, draw: (el: HTMLElement) => Promise<void> }[]} */
 export const ADMIN_SECTIONS = [
   { key: "types", label: "admin.types", draw: renderTypes },
   { key: "status-lists", label: "admin.statusLists", draw: renderStatusLists },
+  { key: "projects", label: "admin.projects", draw: renderProjects },
   { key: "users", label: "admin.users", draw: renderUsers },
   { key: "groups", label: "admin.groups", draw: renderGroups },
   { key: "roles", label: "admin.roles", draw: renderRoles },
+  { key: "journal", label: "admin.journal", draw: renderJournal },
+  { key: "notifications", label: "admin.notifications", draw: renderNotificationRules },
+  { key: "storage", label: "admin.storage", draw: renderStorage },
+  { key: "settings", label: "admin.settings", draw: renderSettings },
 ];
 
 export class CtAdmin extends HTMLElement {
-  /** @type {{ section?: string, type?: string }} */
+  /** @type {{ section?: string, type?: string, project?: string }} */
   params = {};
 
   connectedCallback() {
@@ -27,7 +37,7 @@ export class CtAdmin extends HTMLElement {
       render(this, h("h1", { class: "ct-page-title", tabindex: "-1" }, t("admin.title")), h("p", {}, t("admin.adminsOnly")));
       return;
     }
-    const current = this.params.type ? "types" : (this.params.section ?? "types");
+    const current = this.params.type ? "types" : this.params.project ? "projects" : (this.params.section ?? "types");
     const section = ADMIN_SECTIONS.find((s) => s.key === current);
     const body = h("div", { class: "ct-admin__body" }, h("p", { class: "ct-muted" }, t("app.loading")));
     render(
@@ -44,7 +54,7 @@ export class CtAdmin extends HTMLElement {
       render(body, h("p", {}, t("notFound.title")));
       return;
     }
-    const draw = this.params.type ? renderFields(body, this.params.type) : section.draw(body);
+    const draw = this.params.type ? renderFields(body, this.params.type) : this.params.project ? renderProjectSettings(body, Number(this.params.project)) : section.draw(body);
     draw.catch((e) => render(body, h("p", { class: "ct-form__error", role: "alert" }, errorText(e))));
   }
 }

@@ -43,16 +43,18 @@ API keys     keys list | keys create NAME [--expires ISO] | keys revoke ID
 Schema       schema show | schema export [--out FILE] | schema import FILE [--dry-run]
              schema add-status-list KEY --label L --statuses wtg:Waiting,ip:In progress
              schema add-type KEY --label L [--plural P] [--global] [--no-thumbnail]
-             schema add-field TYPE KEY --label L --type T [--required] [--filterable] [--settings JSON]
-             schema filterable TYPE FIELD on|off [--wait]
+             schema add-field TYPE KEY --label L --type T [--required] [--filterable] [--settings JSON] [--default VALUE] [--project-default true|false]
+             schema filterable TYPE FIELD on|off [--wait] | schema jobs TYPE   (newest storage move job per field)
              schema update-type TYPE [--label L] [--plural P] [--description D] [--core|--project-default|--searchable true|false] [--display FIELD|none] [--thumbnail JSON|@file|default]
-             schema update-field TYPE FIELD [--label L] [--description D] [--required|--unique true|false] [--settings JSON]
+             schema update-field TYPE FIELD [--label L] [--description D] [--required|--unique|--project-default true|false] [--settings JSON]
+                  [--default VALUE|null]   (ADR-0030: wtg, 0, true, {"today":true}, {"now":true}, {"me":true}; null removes it)
              schema retire-type|restore-type TYPE | retire-field|restore-field TYPE FIELD | retired
              schema order-fields TYPE f1,f2,... | update-status-list KEY [--label L] [--statuses JSON]
              schema project-types PROJECT_ID [--set type=true|false|default...] | schema show [--project ID]
+             schema project-fields PROJECT_ID [--set type.field=on|off|default...]   (ADR-0031; without --set: the project's fields)
 Records      query TYPE [--filter JSON] [--sort f,-g] [--limit N] [--all] [--deleted] [--columns JSON] [--tz ZONE]
              get TYPE ID | history TYPE ID [--limit N] | count TYPE [--filter JSON] | group TYPE FIELD [--filter JSON]
-             create TYPE --set k=v... | update TYPE ID --version N --set k=v... | delete TYPE ID --version N
+             create TYPE --set k=v... [--tz ZONE] | update TYPE ID --version N --set k=v... | delete TYPE ID --version N
              restore TYPE ID --version N | batch FILE|-
 Bulk         bulk TYPE (--ids 1,2,3 | --filter JSON) [--set k=v...] [--add field=N...] [--append field=JSON...]
                   [--remove field=JSON...] [--expect COUNT]      (one transaction; prints its tx for undo)
@@ -74,11 +76,15 @@ Views        views list TYPE [--project ID] | views show ID | views delete ID
              views update ID [--name N] [--shared true|false] [--project ID|none] [--definition JSON] [--version N]
 Search       search TEXT [--project ID] [--types a,b] [--limit N]
 Activity     activity [--project ID] [--type T --id N] [--before SEQ] [--limit N]
+Journal      journal [--actor LOGIN|ID] [--type T [--id N]] [--project ID] [--op OP] [--from ISO] [--to ISO]
+                     [--limit N] [--before CURSOR]   (admin; every event as stored, newest first; T may be _schema,
+                     _settings...; CURSOR is the "next" of the previous page)
 Files        upload FILE [--attach TYPE:ID:FIELD --version N] [--wait]   (resumable, 8 MB chunks)
              files show ID | files limits
 Live         watch TYPE [--filter JSON] [--sort f,-g]       (JSON lines until Ctrl+C)
 Admin        users list | users add LOGIN --name N [--email E] [--password-stdin] [--admin] [--person type:id]
              users update ID [--name N] [--active true|false] [--admin true|false] [--password-stdin] [--person type:id|none]
+             users access LOGIN|ID [--project ID]      (what the user may see and change, per type and field)
              groups list | groups add KEY --name N | groups member KEY USER_ID [--remove]
              roles list | roles set KEY --name N --rules JSON|@FILE
              roles assign KEY (--user ID | --group KEY) [--project ID] [--remove]
@@ -219,6 +225,8 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
       if (values.type) params.set("type", values.type);
       return (await client(io)).call("GET", `/api/activity?${params}`);
     }
+    case "journal":
+      return journal(rest, io);
     case "undo": {
       const { values, positionals } = parse(rest, { partial: { type: "boolean" } });
       const [tx] = need(positionals, 1, "undo TX [--partial]");
@@ -321,15 +329,21 @@ async function schema(rest: string[], io: Io): Promise<unknown> {
         description: { type: "string" },
         required: { type: "string" },
         unique: { type: "string" },
+        "project-default": { type: "string" },
         settings: { type: "string" },
+        default: { type: "string" },
       });
-      const [type, field] = need(positionals, 2, "schema update-field TYPE FIELD [--label L] [--description D] [--required|--unique true|false] [--settings JSON]");
+      const [type, field] = need(positionals, 2, "schema update-field TYPE FIELD [--label L] [--description D] [--required|--unique|--project-default true|false] [--settings JSON] [--default VALUE|null]");
       const body: Record<string, unknown> = {};
       if (values.label !== undefined) body.label = values.label;
       if (values.description !== undefined) body.description = values.description;
       if (values.required !== undefined) body.required = bool(values.required, "--required");
       if (values.unique !== undefined) body.unique = bool(values.unique, "--unique");
+      // Used in projects that did not switch the field (ADR-0031).
+      if (values["project-default"] !== undefined) body.projectDefault = bool(values["project-default"], "--project-default");
       if (values.settings !== undefined) body.settings = await json(values.settings, io);
+      // A default value (ADR-0030), JSON or plain text like --set; null removes it.
+      if (values.default !== undefined) body.settings = { ...(body.settings as object | undefined), default: jsonOrText(values.default) };
       return api.call("PATCH", `/api/schema/entity-types/${type}/fields/${field}`, body);
     }
     case "retire-field":
@@ -362,6 +376,38 @@ async function schema(rest: string[], io: Io): Promise<unknown> {
       }
       if (!Object.keys(types).length) return api.call("GET", `/api/schema?project=${int(project, "PROJECT_ID")}`);
       return api.call("PUT", `/api/projects/${int(project, "PROJECT_ID")}/entity-types`, { types });
+    }
+    case "project-fields": {
+      // Field switches per project (ADR-0031): on, off, or back to the field's default.
+      const { values, positionals } = parse(more, { set: { type: "string", multiple: true } });
+      const [project] = need(positionals, 1, "schema project-fields PROJECT_ID --set type.field=on|off|default...");
+      const id = int(project, "PROJECT_ID");
+      const fields: Record<string, boolean | null> = {};
+      for (const pair of values.set ?? []) {
+        const [k, v] = pair.split("=");
+        if (!k || !/^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$/.test(k) || !v) throw new CliError(EXIT.usage, `--set expects type.field=on|off|default, got "${pair}"`);
+        const state = ({ on: true, true: true, off: false, false: false, default: null } as Record<string, boolean | null>)[v];
+        if (state === undefined) throw new CliError(EXIT.usage, `--set ${k} must be on, off, or default`);
+        fields[k] = state;
+      }
+      const schema = (Object.keys(fields).length ? await api.call("PUT", `/api/projects/${id}/fields`, { fields }) : await api.call("GET", `/api/schema?project=${id}`)) as {
+        entityTypes: Array<{ key: string; projectScoped: boolean; enabled?: boolean; fields: Array<{ key: string; enabled?: boolean; enabledOverride?: boolean | null; projectDefault?: boolean; alwaysOn?: string | null }> }>;
+      };
+      // The project's fields as a short table: one row per field of a project-scoped type.
+      return {
+        project: id,
+        fields: schema.entityTypes
+          .filter((t) => t.projectScoped)
+          .flatMap((t) =>
+            t.fields.map((f) => ({
+              field: `${t.key}.${f.key}`,
+              enabled: f.enabled ?? true,
+              switch: f.alwaysOn ? "always" : f.enabledOverride === true ? "on" : f.enabledOverride === false ? "off" : "default",
+              ...(f.alwaysOn ? { alwaysOn: f.alwaysOn } : {}),
+              ...(t.enabled === false ? { typeEnabled: false } : {}),
+            })),
+          ),
+      };
     }
     case "export": {
       const { values } = parse(more, { out: { type: "string" } });
@@ -405,16 +451,23 @@ async function schema(rest: string[], io: Io): Promise<unknown> {
         required: { type: "boolean" },
         filterable: { type: "boolean" },
         settings: { type: "string" },
+        default: { type: "string" },
+        "project-default": { type: "string" },
       });
       const [type, key] = need(positionals, 2, "schema add-field TYPE KEY --label L --type T");
       if (!values.label || !values.type) throw new CliError(EXIT.usage, "--label and --type are required");
+      const settings = {
+        ...(values.settings ? ((await json(values.settings, io)) as object) : {}),
+        ...(values.default !== undefined ? { default: jsonOrText(values.default) } : {}),
+      };
       return api.call("POST", `/api/schema/entity-types/${enc(type)}/fields`, {
         key,
         label: values.label,
         type: values.type,
         required: values.required ?? false,
         filterable: values.filterable ?? false,
-        ...(values.settings ? { settings: await json(values.settings, io) } : {}),
+        ...(Object.keys(settings).length ? { settings } : {}),
+        ...(values["project-default"] !== undefined ? { projectDefault: bool(values["project-default"], "--project-default") } : {}),
       });
     }
     case "filterable": {
@@ -432,10 +485,14 @@ async function schema(rest: string[], io: Io): Promise<unknown> {
       if (job.state === "failed") throw new CliError(EXIT.server, "the field job failed", job);
       return job;
     }
+    case "jobs": {
+      const [type] = need(more, 1, "schema jobs TYPE");
+      return api.call("GET", `/api/schema/jobs?entityType=${enc(type)}`);
+    }
     default:
       throw new CliError(
         EXIT.usage,
-        "schema show | export | import | add-status-list | add-type | add-field | filterable | update-type | retire-type | restore-type | update-field | retire-field | restore-field | order-fields | update-status-list | retired | project-types",
+        "schema show | export | import | add-status-list | add-type | add-field | filterable | jobs | update-type | retire-type | restore-type | update-field | retire-field | restore-field | order-fields | update-status-list | retired | project-types | project-fields",
       );
   }
 }
@@ -872,7 +929,7 @@ async function settings(rest: string[], io: Io): Promise<unknown> {
 }
 
 async function writeOne(op: "create" | "update" | "delete" | "restore", rest: string[], io: Io): Promise<unknown> {
-  const { values, positionals } = parse(rest, { set: { type: "string", multiple: true }, version: { type: "string" } });
+  const { values, positionals } = parse(rest, { set: { type: "string", multiple: true }, version: { type: "string" }, tz: { type: "string" } });
   const fields: Record<string, unknown> = {};
   for (const pair of values.set ?? []) {
     const i = pair.indexOf("=");
@@ -882,7 +939,8 @@ async function writeOne(op: "create" | "update" | "delete" | "restore", rest: st
   const api = await client(io);
   if (op === "create") {
     const [type] = need(positionals, 1, "create TYPE --set k=v...");
-    return api.call("POST", "/api/batch", { ops: [{ op, type, fields }] });
+    // --tz: where a "today" default counts the date (ADR-0030); the server uses UTC without it.
+    return api.call("POST", "/api/batch", { ops: [{ op, type, fields }], ...(values.tz ? { timeZone: values.tz } : {}) });
   }
   const [type, id] = need(positionals, 2, `${op} TYPE ID --version N`);
   if (!values.version) throw new CliError(EXIT.usage, "--version is required (the record version you expect, from get or query)");
@@ -982,6 +1040,28 @@ function guessMime(path: string): string {
   return known[ext] ?? "application/octet-stream";
 }
 
+async function journal(rest: string[], io: Io): Promise<unknown> {
+  const s = { type: "string" } as const;
+  const { values, positionals } = parse(rest, { actor: s, type: s, id: s, project: s, op: s, from: s, to: s, limit: s, before: s });
+  need(positionals, 0, "journal [--actor LOGIN|ID] [--type T [--id N]] [--project ID] [--op OP] [--from ISO] [--to ISO] [--limit N] [--before CURSOR]");
+  if (values.id && !values.type) throw new CliError(EXIT.usage, "--id needs --type");
+  const api = await client(io);
+  const params = new URLSearchParams();
+  if (values.actor) params.set("actor", String(await actorId(api, values.actor)));
+  for (const k of ["id", "project", "limit"] as const) if (values[k]) params.set(k, String(int(values[k]!, `--${k}`)));
+  for (const k of ["type", "op", "from", "to", "before"] as const) if (values[k]) params.set(k, values[k]!);
+  return api.call("GET", `/api/journal${params.size ? `?${params}` : ""}`);
+}
+
+/** A user by login, or by id when no login matches: logins may be digits only, so the login wins. */
+async function actorId(api: Api, loginOrId: string): Promise<number> {
+  const { users } = (await api.call("GET", "/api/admin/users")) as { users: { id: number; login: string }[] };
+  const byLogin = users.find((u) => u.login === loginOrId.trim().toLowerCase());
+  if (byLogin) return byLogin.id;
+  if (/^\d+$/.test(loginOrId.trim())) return int(loginOrId.trim(), "--actor");
+  throw new CliError(EXIT.notFound, `no user with login "${loginOrId}"`);
+}
+
 async function users(rest: string[], io: Io): Promise<unknown> {
   const [sub, ...more] = rest;
   const api = await client(io);
@@ -1018,7 +1098,20 @@ async function users(rest: string[], io: Io): Promise<unknown> {
       ...(values["password-stdin"] ? { password: (await io.readStdin()).replace(/\r?\n$/, "") } : {}),
     });
   }
-  throw new CliError(EXIT.usage, "users list | add LOGIN --name N | update ID");
+  if (sub === "access") {
+    const { values, positionals } = parse(more, { project: { type: "string" } });
+    const [who] = need(positionals, 1, "users access LOGIN|ID [--project ID]");
+    let id: number;
+    if (/^\d+$/.test(who)) id = Number(who);
+    else {
+      const { users } = (await api.call("GET", "/api/admin/users")) as { users: Array<{ id: number; login: string }> };
+      const found = users.find((u) => u.login.toLowerCase() === who.toLowerCase());
+      if (!found) throw new CliError(EXIT.notFound, `no user with login "${who}"`);
+      id = found.id;
+    }
+    return api.call("GET", `/api/admin/users/${id}/access${values.project ? `?project=${int(values.project, "--project")}` : ""}`);
+  }
+  throw new CliError(EXIT.usage, "users list | add LOGIN --name N | update ID | access LOGIN|ID");
 }
 
 async function groups(rest: string[], io: Io): Promise<unknown> {

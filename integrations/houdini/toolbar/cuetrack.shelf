@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<shelfDocument>
+  <toolshelf name="cuetrack" label="Cuetrack">
+    <memberTool name="cuetrack_panel"/>
+  </toolshelf>
+  <tool name="cuetrack_panel" label="Cuetrack" icon="MISC_python">
+    <script scriptType="python"><![CDATA[
+import cuetrack
+cuetrack.show()
+]]></script>
+  </tool>
+</shelfDocument>

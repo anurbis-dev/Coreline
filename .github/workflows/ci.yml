@@ -45,21 +45,29 @@ jobs:
           node-version: 22
       - name: Start an S3-compatible server for the storage adapter test (ADR-0024)
         # SeaweedFS with an identity, so requests with a wrong signature are refused as on R2 or AWS.
-        # Started in the background first and awaited just before the tests, so it boots while packages install.
+        # Pulled and started in the background, and awaited just before the tests, so it boots while packages install.
         run: |
           mkdir -p /tmp/seaweed
           echo '{"identities":[{"name":"cuetrack","credentials":[{"accessKey":"cuetrack","secretKey":"cuetrack-ci-secret"}],"actions":["Admin","Read","Write","List","Tagging"]}]}' > /tmp/seaweed/s3.json
           nohup docker run -d --name s3 -p 8333:8333 -v /tmp/seaweed:/etc/seaweed chrislusf/seaweedfs:latest server -s3 -s3.config=/etc/seaweed/s3.json > /tmp/seaweed/run.log 2>&1 &
-      # ffmpeg and its packages are cached between runs instead of installed from the archive every time.
-      - uses: awalsh128/cache-apt-pkgs-action@v1.6.3
-        with:
-          packages: ffmpeg
-          version: 1
+      - name: Install ffmpeg for the media worker test
+        # Most of apt's time on a runner goes to recommended packages (VA drivers and the like) and to rebuilding the
+        # man page index, so both are skipped. A plain install, not a cache of package files: restoring cached files
+        # skips the packages' install scripts and left ffmpeg unable to load its libraries.
+        run: |
+          sudo rm -f /var/lib/man-db/auto-update
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends ffmpeg
+          ffmpeg -hide_banner -version | sed -n 1p
       - run: npm ci
       - name: Wait for the S3-compatible server
         run: |
-          for i in $(seq 90); do curl -s -o /dev/null http://localhost:8333/ && break; sleep 1; done
-          curl -s -o /dev/null -w "S3 server answers: HTTP %{http_code}\n" http://localhost:8333/ || (cat /tmp/seaweed/run.log; exit 1)
+          for i in $(seq 120); do curl -s -o /dev/null http://localhost:8333/ && break; sleep 1; done
+          if ! curl -s -o /dev/null -w "S3 server answers: HTTP %{http_code}\n" http://localhost:8333/; then
+            echo "--- docker run"; cat /tmp/seaweed/run.log
+            echo "--- container log"; docker logs s3 || true
+            exit 1
+          fi
       - run: npm test
         env:
           S3_TEST_ENDPOINT: http://localhost:8333
@@ -67,3 +75,6 @@ jobs:
           S3_TEST_ACCESS_KEY_ID: cuetrack
           S3_TEST_SECRET_ACCESS_KEY: cuetrack-ci-secret
       - run: python3 -m unittest discover -s integrations/blender/tests
+      - run: python3 -m unittest discover -s integrations/common/tests
+      - run: node --test integrations/common/client.test.js
+      - run: npm run sync:integrations -- --check

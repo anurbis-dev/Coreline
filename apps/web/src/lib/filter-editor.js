@@ -107,6 +107,7 @@ export function parseInput(input, text) {
     case "link": {
       const m = /^([a-z0-9_]+):(\d+)$/.exec(s);
       if (s === "me") return { me: true };
+      if (s === MY_PROJECTS) return { myProjects: true };
       return m ? { type: m[1], id: Number(m[2]) } : null;
     }
     default:
@@ -127,10 +128,30 @@ export function formatInput(input, value) {
     return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}T${pad(at.getHours())}:${pad(at.getMinutes())}`;
   }
   if (input === "link" && typeof value === "object") {
-    const v = /** @type {{ me?: boolean, type?: string, id?: number }} */ (value);
-    return v.me ? "me" : `${v.type}:${v.id}`;
+    const v = /** @type {{ me?: boolean, myProjects?: boolean, type?: string, id?: number }} */ (value);
+    return v.me ? "me" : v.myProjects ? MY_PROJECTS : `${v.type}:${v.id}`;
   }
   return String(value);
+}
+
+/** The input text that stands for `{ "myProjects": true }` (ADR-0022): the list of the reader's projects. */
+export const MY_PROJECTS = "myProjects";
+
+/**
+ * Whether a value is `{ "myProjects": true }`: a whole list value on its own, offered for `in` / `not_in` on
+ * project links and on a project's id.
+ * @param {unknown} value
+ */
+export function isMyProjects(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value) && /** @type {{ myProjects?: unknown }} */ (value).myProjects === true && Object.keys(value).length === 1;
+}
+
+/**
+ * Whether an operator takes `{ "myProjects": true }`: only `in` and `not_in` (the shared validator refuses others).
+ * @param {string} op
+ */
+export function takesMyProjects(op) {
+  return op === "in" || op === "not_in";
 }
 
 /**
@@ -147,8 +168,9 @@ export function isComplete(c, fieldType) {
     case "calendar":
       return typeof c.value === "object" && c.value !== null;
     case "types":
-    case "list":
       return Array.isArray(c.value) && c.value.length > 0;
+    case "list":
+      return (Array.isArray(c.value) && c.value.length > 0) || (isMyProjects(c.value) && takesMyProjects(c.op));
     case "range":
       return Array.isArray(c.value) && c.value.length === 2 && c.value.every((v) => v !== null && v !== undefined);
     default:

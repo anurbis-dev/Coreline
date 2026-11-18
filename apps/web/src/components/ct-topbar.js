@@ -4,7 +4,6 @@
 import { t } from "../i18n/index.js";
 import { api } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
-import { errorText, openForm } from "../lib/form.js";
 import { NAMES_EVENT, links } from "../lib/links.js";
 import { CHANGE_EVENT, LiveView } from "../lib/live-view.js";
 import { notesOf } from "../lib/notes.js";
@@ -12,12 +11,11 @@ import { myTasksFilter, tasksOf } from "../lib/pipeline.js";
 import { SCHEMA_EVENT, UNREAD_EVENT, realtime } from "../lib/realtime.js";
 import { recordHref } from "../lib/record-paths.js";
 import { navigate } from "../lib/router.js";
-import { forgetSchema, loadSchema } from "../lib/schema.js";
+import { loadSchema } from "../lib/schema.js";
 import { currentUser, onSessionChange, signOut } from "../lib/session.js";
 import { iconButton } from "../ui/controls.js";
 import { icon } from "../ui/icons.js";
 import { openMenu, openPopover } from "../ui/popover.js";
-import { showError } from "../ui/toast.js";
 
 /** @type {Promise<{ id: number, display: string }[]> | null} */
 let projects = null;
@@ -29,6 +27,15 @@ function loadProjects() {
     projects.catch(() => (projects = null));
   }
   return projects;
+}
+
+/** The top bars on the page, so a membership change can redraw their project count. @type {Set<CtTopbar>} */
+const topbars = new Set();
+
+/** Loads "my projects" again and redraws their count, after this client changed a project's members. */
+export function refreshProjects() {
+  projects = null;
+  for (const bar of topbars) void bar.drawProjectCount();
 }
 
 /** The project a path is inside, if any. @param {string} path */
@@ -94,6 +101,7 @@ export class CtTopbar extends HTMLElement {
   };
 
   connectedCallback() {
+    topbars.add(this);
     render(this, this.global, this.project);
     realtime.addEventListener(UNREAD_EVENT, this.onUnread);
     links.addEventListener(NAMES_EVENT, this.onNames);
@@ -104,6 +112,7 @@ export class CtTopbar extends HTMLElement {
   }
 
   disconnectedCallback() {
+    topbars.delete(this);
     realtime.removeEventListener(UNREAD_EVENT, this.onUnread);
     links.removeEventListener(NAMES_EVENT, this.onNames);
     realtime.removeEventListener(SCHEMA_EVENT, this.onSchema);
@@ -115,8 +124,7 @@ export class CtTopbar extends HTMLElement {
     this.drawGlobal();
     try {
       const [mine, schema] = await Promise.all([loadProjects(), loadSchema()]);
-      this.projectsBadge.textContent = String(mine.length);
-      this.projectsBadge.hidden = mine.length === 0;
+      this.showProjectCount(mine.length);
       if (tasksOf(schema) && currentUser()?.person) {
         // A live view of ids only: the count stays right without fetching any record.
         const view = new LiveView(async () => []);
@@ -129,6 +137,20 @@ export class CtTopbar extends HTMLElement {
       // Without data the bar keeps its fixed links; pages show their own errors.
     }
     void this.update();
+  }
+
+  /** @param {number} count */
+  showProjectCount(count) {
+    this.projectsBadge.textContent = String(count);
+    this.projectsBadge.hidden = count === 0;
+  }
+
+  async drawProjectCount() {
+    try {
+      this.showProjectCount((await loadProjects()).length);
+    } catch {
+      // The count is a convenience; the old one stays.
+    }
   }
 
   drawCounts() {
@@ -287,46 +309,10 @@ export class CtTopbar extends HTMLElement {
           h("a", { class: "ct-bar__project-name ct-mono", href: `/data/project/${projectId}`, title: t("nav.projectDetails") }, links.name({ type: "project", id: projectId }) ?? t("grid.project")),
           types.map((x) => (notes && x.key === notes.type.key ? tab(`/projects/${projectId}/notes`, x.labelPlural) : tab(`/projects/${projectId}/${x.key}`, x.labelPlural))),
         ),
-        currentUser()?.isAdmin ? iconButton({ icon: "settings", label: t("nav.projectSettings"), onclick: () => void this.openProjectSettings(projectId) }) : null,
+        currentUser()?.isAdmin ? iconButton({ icon: "settings", label: t("nav.projectSettings"), onclick: () => navigate(`/admin/projects/${projectId}`) }) : null,
       );
     } catch {
       this.project.hidden = true;
-    }
-  }
-
-  /**
-   * Which entity types this project uses (ADR-0019). Base types are always on.
-   * @param {number} projectId
-   */
-  async openProjectSettings(projectId) {
-    try {
-      const schema = await loadSchema(projectId);
-      const types = schema.entityTypes.filter((x) => x.projectScoped);
-      const switchable = types.filter((x) => !x.core);
-      const saved = await openForm({
-        title: t("project.settings"),
-        fields: [
-          {
-            key: "types",
-            label: t("project.activeTypes"),
-            type: "checks",
-            value: switchable.filter((x) => x.enabled !== false).map((x) => x.key),
-            options: switchable.map((x) => ({ value: x.key, label: x.labelPlural })),
-          },
-        ],
-        submit: async (v) => {
-          /** @type {Record<string, boolean>} */
-          const body = {};
-          for (const x of switchable) body[x.key] = v.types.includes(x.key);
-          await api("PUT", `/projects/${projectId}/entity-types`, { types: body });
-        },
-      });
-      if (saved) {
-        forgetSchema();
-        await this.drawProject();
-      }
-    } catch (e) {
-      showError(errorText(e));
     }
   }
 

@@ -10,6 +10,7 @@ import { nextSort, readGridState, viewFilter, writeGridState } from "../lib/grid
 import { NAMES_EVENT, links } from "../lib/links.js";
 import { CHANGE_EVENT, LiveView } from "../lib/live-view.js";
 import { VIEW_MODES, loadConfig, saveConfig } from "../lib/page-config.js";
+import { usedFields } from "../lib/project-settings.js";
 import { STATE_EVENT, SCHEMA_EVENT, realtime } from "../lib/realtime.js";
 import { recordHref } from "../lib/record-paths.js";
 import { saveField } from "../lib/save.js";
@@ -220,12 +221,13 @@ export class CtGrid extends HTMLElement {
   }
 
   /**
-   * The fields a column can show: the thumbnail when the type has sources, then the type's fields.
+   * The fields a column can show: the thumbnail when the type has sources, then the type's fields. In a project,
+   * fields it switched off are left out (ADR-0031); a saved column choice that names them just skips them.
    * @returns {Field[]}
    */
   columnFields() {
     const type = /** @type {EntityType} */ (this.type);
-    const fields = type.fields.filter((f) => !(f.key === "project" && this.projectId !== null));
+    const fields = usedFields(type.fields).filter((f) => !(f.key === "project" && this.projectId !== null));
     if (!type.thumbnailSources?.length) return fields;
     /** @type {Field} */
     const thumbnail = { key: THUMBNAIL_KEY, label: t("grid.thumbnail"), type: "thumbnail", required: false, filterable: false, unique: false, builtin: false, description: "" };

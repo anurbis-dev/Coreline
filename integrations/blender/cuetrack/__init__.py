@@ -1,233 +1,562 @@
-"""Cuetrack for Blender: shows the current task from the desktop agent and follows its changes live."""
+"""Cuetrack for Blender: task list, work files, publish, and hand-in.
+
+The panel calls the shared actions in `cuetrack_common`, a copy of
+integrations/common/cuetrack_common that ships inside this add-on
+(`npm run sync:integrations`), so the add-on works after Blender copies it
+into its add-ons folder. File open/save stays here. The background /events
+listener refreshes the task list and the active task.
+"""
 
 bl_info = {
     "name": "Cuetrack",
     "author": "Cuetrack",
-    "version": (0, 2, 0),
+    "version": (0, 4, 0),
     "blender": (3, 6, 0),
     "location": "3D Viewport > Sidebar > Cuetrack",
-    "description": "Task context from the Cuetrack desktop agent, updated in real time; folders, work files, and publishing",
+    "description": "Pick a task, open its work file, save a version, publish, and hand it in",
     "category": "Pipeline",
 }
 
 import threading
-import time
 
 import bpy
 
-from .client import AgentClient, AgentError, changed_record, current_task
+from .cuetrack_common import actions
+from .cuetrack_common.client import AgentClient
+from .cuetrack_common.host import LINK_TYPES, PUBLISH_TEMPLATE, WORK_TEMPLATE
+from .cuetrack_common.strings import text
 
-# Shared between the listener thread and the UI; the UI reads it on redraw.
-_state = {"record": None, "error": None, "connected": False}
+# One task choice for this add-on session. Actions fill it (env, then GET /context) until Use.
+_selection = actions.Selection()
+# The listener thread and the operators both resolve _selection.
+_selection_lock = threading.Lock()
+# Bumped by Use under _selection_lock. An active-task result computed for an
+# older selection is dropped instead of overwriting the one Use just showed.
+_selection_generation = 0
+
 _lock = threading.Lock()
+_pull_lock = threading.Lock()
 _stop = threading.Event()
-_thread = None
+_generation = 0
+_apply_scheduled = False
+# Not a status key. Shown only when the active task has no statuses.
+_NO_STATUS = "__cuetrack_no_status__"
+_enum_items = [(_NO_STATUS, text("status.none"), "")]
+# The task Open, Save version, Publish, and Hand in act on, with its status field and choices.
+_active = {"task": None, "message": text("task.none"), "field": None, "items": [], "status_message": ""}
+_pending = {
+    "tasks": [],
+    "active": None,
+    "active_generation": 0,
+    "list_ok": True,
+    "list_message": "",
+    "connection_error": "",
+    "action_ok": True,
+    "action_message": "",
+}
 
-# Field keys shown first; any other visible fields follow.
-_PRIMARY = ("name", "code", "status", "entity", "due", "assignees")
+
+def _agent():
+    return AgentClient()
 
 
-def _load():
-    task = current_task()
-    if not task:
-        with _lock:
-            _state.update(record=None, error="Blender was not started from Cuetrack (no task in the environment)")
+def _preferences():
+    addon = bpy.context.preferences.addons.get(__name__)
+    return addon.preferences if addon else None
+
+
+def _pref(name, default):
+    prefs = _preferences()
+    value = getattr(prefs, name, None) if prefs else None
+    return value if value else default
+
+
+class BlenderHost:
+    """Open and save the current .blend. Template values are the add-on preferences."""
+
+    @property
+    def app_key(self):
+        return _pref("app_key", "blender")
+
+    @property
+    def ext(self):
+        return _pref("ext", "blend")
+
+    @property
+    def work_template(self):
+        return _pref("work_template", WORK_TEMPLATE)
+
+    @property
+    def publish_template(self):
+        return _pref("publish_template", PUBLISH_TEMPLATE)
+
+    @property
+    def link_types(self):
+        value = _pref("link_types", ",".join(LINK_TYPES))
+        return tuple(part.strip() for part in value.split(",") if part.strip())
+
+    @property
+    def default_link(self):
+        return _pref("default_link", LINK_TYPES[0])
+
+    def current_path(self):
+        path = bpy.data.filepath
+        return path if path else None
+
+    def has_unsaved_changes(self):
+        return bool(bpy.data.is_dirty)
+
+    def open_file(self, path):
+        bpy.ops.wm.open_mainfile(filepath=path)
+
+    def save(self):
+        # save_mainfile needs a path. An unsaved scene stays empty so publish can say so.
+        if not bpy.data.filepath:
+            return
+        bpy.ops.wm.save_mainfile()
+
+    def save_as(self, path):
+        # check_existing would open a dialog and return before the file exists.
+        # actions.save_version already refused an existing path.
+        bpy.ops.wm.save_as_mainfile(filepath=path, check_existing=False)
+
+
+_host = BlenderHost()
+
+
+def _text(value):
+    if value is None or value == "":
+        return "-"
+    return str(value)
+
+
+def _remember(ok, message):
+    with _lock:
+        _pending["action_ok"] = bool(ok)
+        _pending["action_message"] = message or ""
+
+
+def _ui_state():
+    with _lock:
+        return {
+            "list_ok": _pending["list_ok"],
+            "list_message": _pending["list_message"],
+            "connection_error": _pending["connection_error"],
+            "action_ok": _pending["action_ok"],
+            "action_message": _pending["action_message"],
+        }
+
+
+def _redraw():
+    wm = getattr(bpy.context, "window_manager", None)
+    if wm is None:
         return
+    for window in wm.windows:
+        screen = window.screen
+        if screen is None:
+            continue
+        for area in screen.areas:
+            if area.type == "VIEW_3D":
+                area.tag_redraw()
+
+
+def _request_redraw():
+    """Main-thread redraw. A dead event stream must not rebuild the list."""
+
+    def draw():
+        if not _stop.is_set():
+            _redraw()
+        return None
+
     try:
-        rec = AgentClient().record(*task)
-        with _lock:
-            _state.update(record=rec, error=None)
-    except AgentError as e:
-        with _lock:
-            _state.update(error=str(e))
+        bpy.app.timers.register(draw, first_interval=0)
+    except Exception:
+        return
 
 
-def _listen():
-    """Follows the agent's event stream; reconnects after errors."""
-    task = current_task()
-    while not _stop.is_set():
-        try:
-            for event, data in AgentClient().events(timeout=60):
-                if _stop.is_set():
-                    return
-                with _lock:
-                    _state["connected"] = True
-                if event == "change" and task:
-                    rec = changed_record(data, *task)
-                    if rec:
-                        with _lock:
-                            _state.update(record=rec, error=None)
-                        _request_redraw()
-        except Exception as e:  # network errors, agent restarts
+def _selected_item(wm):
+    index = wm.cuetrack_task_index
+    tasks = wm.cuetrack_tasks
+    if index < 0 or index >= len(tasks):
+        return None
+    return tasks[index]
+
+
+def _status_items(self, context):
+    global _enum_items
+    items = [(key, label, "") for key, label in _active["items"]]
+    _enum_items = items or [(_NO_STATUS, text("status.none"), "")]
+    return _enum_items
+
+
+def _apply_active(result):
+    """Main thread. Store what actions.active_task returned and keep the status dropdown valid."""
+    items = []
+    seen = set()
+    for status in result.get("statuses") or []:
+        if not isinstance(status, dict):
+            continue
+        key = status.get("key")
+        if not isinstance(key, str) or key == "" or key in seen:
+            continue
+        seen.add(key)
+        label = status.get("label")
+        items.append((key, label if isinstance(label, str) and label else key))
+    _active["task"] = result.get("task")
+    _active["message"] = str(result.get("message") or "")
+    _active["field"] = result.get("field")
+    _active["items"] = items
+    _active["status_message"] = str(result.get("status_message") or "")
+    _sync_status_value()
+
+
+def _sync_status_value():
+    wm = getattr(bpy.context, "window_manager", None)
+    if wm is None or not hasattr(wm, "cuetrack_status"):
+        return
+    keys = [key for key, _label in _active["items"]]
+    try:
+        current = wm.cuetrack_status
+    except (TypeError, ValueError):
+        current = _NO_STATUS
+    if current in keys:
+        return
+    wm.cuetrack_status = keys[0] if keys else _NO_STATUS
+
+
+def _resolve_active():
+    """(selection generation, actions.active_task result) for the current selection."""
+    with _selection_lock:
+        return _selection_generation, actions.active_task(_agent(), _selection)
+
+
+def _fill_tasks(wm, tasks):
+    previous = None
+    current = _selected_item(wm)
+    if current is not None:
+        previous = (current.entity_type, current.record_id)
+    wm.cuetrack_tasks.clear()
+    restore = 0
+    for index, task in enumerate(tasks):
+        item = wm.cuetrack_tasks.add()
+        item.entity_type = "" if task.get("type") is None else str(task.get("type"))
+        record_id = task.get("id")
+        item.record_id = record_id if isinstance(record_id, int) and not isinstance(record_id, bool) else 0
+        item.task_name = "" if task.get("name") is None else str(task.get("name"))
+        item.status = "" if task.get("status") is None else str(task.get("status"))
+        item.due = "" if task.get("due") is None else str(task.get("due"))
+        if previous == (item.entity_type, item.record_id):
+            restore = index
+    if len(wm.cuetrack_tasks):
+        wm.cuetrack_task_index = min(restore, len(wm.cuetrack_tasks) - 1)
+
+
+def _apply_pending():
+    wm = getattr(bpy.context, "window_manager", None)
+    if wm is None or not hasattr(wm, "cuetrack_tasks"):
+        return False
+    with _lock:
+        tasks = list(_pending["tasks"])
+        active = _pending["active"]
+        generation = _pending["active_generation"]
+        _pending["active"] = None
+    _fill_tasks(wm, tasks)
+    if active is not None and generation == _selection_generation:
+        _apply_active(active)
+    _redraw()
+    return True
+
+
+def _request_apply():
+    global _apply_scheduled
+    with _lock:
+        if _apply_scheduled:
+            return
+        _apply_scheduled = True
+
+    def apply():
+        global _apply_scheduled
+        if _stop.is_set():
             with _lock:
-                _state.update(connected=False, error=str(e))
+                _apply_scheduled = False
+            return None
+        try:
+            ready = _apply_pending()
+        except Exception as exc:
+            _remember(False, str(exc))
+            _redraw()
+            ready = True
+        if not ready:
+            return 0.2
+        with _lock:
+            _apply_scheduled = False
+        return None
+
+    try:
+        bpy.app.timers.register(apply, first_interval=0)
+    except Exception:
+        with _lock:
+            _apply_scheduled = False
+
+
+def _pull_tasks():
+    with _pull_lock:
+        result = actions.list_tasks(_agent())
+        generation, active = _resolve_active()
+    with _lock:
+        _pending["tasks"] = list(result.get("tasks") or [])
+        _pending["active"] = active
+        _pending["active_generation"] = generation
+        _pending["list_ok"] = bool(result.get("ok"))
+        _pending["list_message"] = "" if result.get("ok") else str(result.get("message") or "")
+        if result.get("ok"):
+            _pending["connection_error"] = ""
+    _request_apply()
+
+
+def _listen(generation):
+    """Follow GET /events. A browser status change arrives as a change event."""
+    while not _stop.is_set() and generation == _generation:
+        try:
+            for event, _data in _agent().events(timeout=60):
+                if _stop.is_set() or generation != _generation:
+                    return
+                if event == "hello" or event == "change":
+                    _pull_tasks()
+        except Exception as exc:
+            if _stop.is_set() or generation != _generation:
+                return
+            with _lock:
+                _pending["connection_error"] = str(exc)
             _request_redraw()
             _stop.wait(3)
 
 
-def _request_redraw():
-    # UI changes must happen on Blender's main thread.
-    def redraw():
-        for window in bpy.context.window_manager.windows:
-            for area in window.screen.areas:
-                if area.type == "VIEW_3D":
-                    area.tag_redraw()
-        return None
-
-    bpy.app.timers.register(redraw, first_interval=0)
-
-
-def _format(value):
-    if value is None:
-        return "-"
-    if isinstance(value, dict) and "type" in value and "id" in value:
-        return "%s %s" % (value["type"], value["id"])
-    if isinstance(value, list):
-        return ", ".join(_format(v) for v in value) or "-"
-    return str(value)
+def _run(op, fn):
+    try:
+        result = fn()
+    except Exception as exc:
+        message = str(exc)
+        _remember(False, message)
+        op.report({"ERROR"}, message)
+        _redraw()
+        return {"CANCELLED"}
+    ok = bool(result.get("ok"))
+    message = str(result.get("message") or "")
+    _remember(ok, message)
+    if message:
+        op.report({"INFO"} if ok else {"ERROR"}, message)
+    _redraw()
+    return {"FINISHED"} if ok else {"CANCELLED"}
 
 
-class CUETRACK_OT_refresh(bpy.types.Operator):
-    bl_idname = "cuetrack.refresh"
-    bl_label = "Refresh"
-    bl_description = "Read the task again from the Cuetrack agent"
-
-    def execute(self, context):
-        _load()
-        return {"FINISHED"}
+def _has_active_task():
+    return _active["task"] is not None
 
 
 class CUETRACK_Preferences(bpy.types.AddonPreferences):
     bl_idname = __name__
 
-    # Template keys from the studio's pipeline configuration (ADR-0016).
-    work_template: bpy.props.StringProperty(name="Work file template", default="shot_work")
-    publish_template: bpy.props.StringProperty(name="Publish template", default="shot_publish")
-    app: bpy.props.StringProperty(name="App key", default="blender")
+    app_key: bpy.props.StringProperty(name=text("pref.app_key"), default="blender")
+    ext: bpy.props.StringProperty(name=text("pref.ext"), default="blend")
+    work_template: bpy.props.StringProperty(name=text("pref.work_template"), default=WORK_TEMPLATE)
+    publish_template: bpy.props.StringProperty(name=text("pref.publish_template"), default=PUBLISH_TEMPLATE)
+    link_types: bpy.props.StringProperty(name=text("pref.link_types"), default=",".join(LINK_TYPES))
+    default_link: bpy.props.StringProperty(name=text("pref.default_link"), default=LINK_TYPES[0])
 
     def draw(self, context):
-        for prop in ("work_template", "publish_template", "app"):
+        for prop in ("app_key", "ext", "work_template", "publish_template", "link_types", "default_link"):
             self.layout.prop(self, prop)
 
 
-def _prefs(context):
-    return context.preferences.addons[__name__].preferences
+class CUETRACK_PG_task(bpy.types.PropertyGroup):
+    entity_type: bpy.props.StringProperty()
+    record_id: bpy.props.IntProperty()
+    task_name: bpy.props.StringProperty()
+    status: bpy.props.StringProperty()
+    due: bpy.props.StringProperty()
 
 
-def _task_or_report(op):
-    task = current_task()
-    if not task:
-        op.report({"ERROR"}, "Blender was not started from Cuetrack (no task in the environment)")
-    return task
+class CUETRACK_UL_tasks(bpy.types.UIList):
+    bl_idname = "CUETRACK_UL_tasks"
+
+    def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index):
+        row = layout.row(align=True)
+        row.label(text=_text(item.task_name))
+        row.label(text=_text(item.status))
+        row.label(text=_text(item.due))
 
 
-class CUETRACK_OT_folders(bpy.types.Operator):
-    bl_idname = "cuetrack.folders"
-    bl_label = "Create Folders"
-    bl_description = "Create the task's folders from the studio's folder templates"
+class CUETRACK_OT_use(bpy.types.Operator):
+    bl_idname = "cuetrack.use_task"
+    bl_label = text("button.use")
+    bl_description = text("tip.use")
 
     def execute(self, context):
-        task = _task_or_report(self)
-        if not task:
+        global _selection_generation
+        item = _selected_item(context.window_manager)
+        if item is None or not item.entity_type or not item.record_id:
+            message = text("task.pick_row")
+            self.report({"ERROR"}, message)
+            _remember(False, message)
             return {"CANCELLED"}
-        try:
-            made = AgentClient().folders(*task)
-        except AgentError as e:
-            self.report({"ERROR"}, str(e))
-            return {"CANCELLED"}
-        self.report({"INFO"}, "%d folders ready" % len(made))
-        return {"FINISHED"}
+        with _selection_lock:
+            outcome = _run(self, lambda: actions.use_task(_agent(), _selection, item.entity_type, item.record_id))
+            if outcome == {"FINISHED"}:
+                _selection_generation += 1
+        if outcome == {"FINISHED"}:
+            generation, active = _resolve_active()
+            if generation == _selection_generation:
+                _apply_active(active)
+            _redraw()
+        return outcome
+
+
+class CUETRACK_OT_open(bpy.types.Operator):
+    bl_idname = "cuetrack.open_task"
+    bl_label = text("button.open")
+    bl_description = text("tip.open")
+
+    @classmethod
+    def poll(cls, context):
+        return _has_active_task()
+
+    def execute(self, context):
+        return _run(self, lambda: actions.open_task(_agent(), _host, _selection))
 
 
 class CUETRACK_OT_save_version(bpy.types.Operator):
     bl_idname = "cuetrack.save_version"
-    bl_label = "Save New Version"
-    bl_description = "Save this scene as the next work file version, named by the studio template"
+    bl_label = text("button.save_version")
+    bl_description = text("tip.save_version")
+
+    @classmethod
+    def poll(cls, context):
+        return _has_active_task()
 
     def execute(self, context):
-        task = _task_or_report(self)
-        if not task:
-            return {"CANCELLED"}
-        prefs = _prefs(context)
-        try:
-            target = AgentClient().workfile(task[0], task[1], prefs.work_template, {"app": prefs.app, "ext": "blend"})
-        except AgentError as e:
-            self.report({"ERROR"}, str(e))
-            return {"CANCELLED"}
-        bpy.ops.wm.save_as_mainfile(filepath=target["path"])
-        self.report({"INFO"}, "Saved version %d: %s" % (target["version"], target["path"]))
-        return {"FINISHED"}
+        return _run(self, lambda: actions.save_version(_agent(), _host, _selection))
 
 
 class CUETRACK_OT_publish(bpy.types.Operator):
     bl_idname = "cuetrack.publish"
-    bl_label = "Publish"
-    bl_description = "Save, then copy this scene into the next publish version and record it in Cuetrack"
+    bl_label = text("button.publish")
+    bl_description = text("tip.publish")
 
-    description: bpy.props.StringProperty(name="Description")
+    description: bpy.props.StringProperty(name=text("label.description"), default="")
+
+    @classmethod
+    def poll(cls, context):
+        return _has_active_task()
 
     def invoke(self, context, event):
+        self.description = ""
         return context.window_manager.invoke_props_dialog(self)
 
     def execute(self, context):
-        task = _task_or_report(self)
-        if not task:
-            return {"CANCELLED"}
-        if not bpy.data.filepath:
-            self.report({"ERROR"}, "Save the scene first (Save New Version)")
-            return {"CANCELLED"}
-        bpy.ops.wm.save_mainfile()
-        prefs = _prefs(context)
-        try:
-            result = AgentClient().publish(task[0], task[1], prefs.publish_template, bpy.data.filepath, {"app": prefs.app, "ext": "blend"}, self.description)
-        except AgentError as e:
-            self.report({"ERROR"}, str(e))
-            return {"CANCELLED"}
-        self.report({"INFO"}, "Published version %d" % result["plan"]["version"])
-        return {"FINISHED"}
+        note = self.description.strip() or None
+        return _run(self, lambda: actions.publish(_agent(), _host, _selection, note))
 
 
-class CUETRACK_PT_task(bpy.types.Panel):
-    bl_label = "Cuetrack Task"
+class CUETRACK_OT_hand_in(bpy.types.Operator):
+    bl_idname = "cuetrack.hand_in"
+    bl_label = text("button.hand_in")
+    bl_description = text("tip.hand_in")
+
+    @classmethod
+    def poll(cls, context):
+        return _has_active_task()
+
+    def execute(self, context):
+        picked = context.window_manager.cuetrack_status
+        allowed = {key for key, _label in _active["items"]}
+        status = picked if picked in allowed else ""
+        return _run(self, lambda: actions.hand_in(_agent(), _selection, _active["field"], status))
+
+
+class CUETRACK_PT_tasks(bpy.types.Panel):
+    bl_label = text("panel.title")
+    bl_idname = "CUETRACK_PT_tasks"
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
     bl_category = "Cuetrack"
 
     def draw(self, context):
         layout = self.layout
-        with _lock:
-            rec, error = _state["record"], _state["error"]
-        if error:
-            layout.label(text=error, icon="ERROR")
-        if rec:
-            fields = rec.get("fields", {})
-            keys = [k for k in _PRIMARY if k in fields] + sorted(k for k in fields if k not in _PRIMARY and k not in ("id", "created_at", "updated_at"))
-            col = layout.column(align=True)
-            for key in keys:
-                row = col.row()
-                row.label(text=key.replace("_", " ").capitalize())
-                row.label(text=_format(fields[key]))
-        layout.operator(CUETRACK_OT_refresh.bl_idname, icon="FILE_REFRESH")
-        col = layout.column(align=True)
-        col.operator(CUETRACK_OT_folders.bl_idname, icon="NEWFOLDER")
-        col.operator(CUETRACK_OT_save_version.bl_idname, icon="FILE_TICK")
-        col.operator(CUETRACK_OT_publish.bl_idname, icon="EXPORT")
+        wm = context.window_manager
+        state = _ui_state()
+        if state["connection_error"]:
+            layout.label(text=state["connection_error"], icon="ERROR")
+        if not state["list_ok"] and state["list_message"]:
+            layout.label(text=state["list_message"], icon="ERROR")
+        layout.label(text=_active["message"], icon="CHECKMARK" if _has_active_task() else "INFO")
+        header = layout.row(align=True)
+        header.label(text=text("column.name"))
+        header.label(text=text("column.status"))
+        header.label(text=text("column.due"))
+        layout.template_list(
+            "CUETRACK_UL_tasks",
+            "tasks",
+            wm,
+            "cuetrack_tasks",
+            wm,
+            "cuetrack_task_index",
+            rows=6,
+        )
+        layout.operator(CUETRACK_OT_use.bl_idname, text=text("button.use"))
+        layout.operator(CUETRACK_OT_open.bl_idname, text=text("button.open"))
+        layout.operator(CUETRACK_OT_save_version.bl_idname, text=text("button.save_version"))
+        layout.operator(CUETRACK_OT_publish.bl_idname, text=text("button.publish"))
+        row = layout.row()
+        row.enabled = _has_active_task()
+        row.prop(wm, "cuetrack_status", text=text("label.status"))
+        layout.operator(CUETRACK_OT_hand_in.bl_idname, text=text("button.hand_in"))
+        if _active["status_message"]:
+            layout.label(text=_active["status_message"], icon="ERROR")
+        if state["action_message"]:
+            icon = "INFO" if state["action_ok"] else "ERROR"
+            layout.label(text=state["action_message"], icon=icon)
 
 
-_classes = (CUETRACK_Preferences, CUETRACK_OT_refresh, CUETRACK_OT_folders, CUETRACK_OT_save_version, CUETRACK_OT_publish, CUETRACK_PT_task)
+_classes = (
+    CUETRACK_Preferences,
+    CUETRACK_PG_task,
+    CUETRACK_UL_tasks,
+    CUETRACK_OT_use,
+    CUETRACK_OT_open,
+    CUETRACK_OT_save_version,
+    CUETRACK_OT_publish,
+    CUETRACK_OT_hand_in,
+    CUETRACK_PT_tasks,
+)
+
+
+def _start_listener():
+    global _generation
+    _generation += 1
+    generation = _generation
+    _stop.clear()
+    thread = threading.Thread(target=_listen, args=(generation,), name="cuetrack-events", daemon=True)
+    thread.start()
+    return thread
 
 
 def register():
-    global _thread
     for cls in _classes:
         bpy.utils.register_class(cls)
-    _load()
-    _stop.clear()
-    _thread = threading.Thread(target=_listen, name="cuetrack-events", daemon=True)
-    _thread.start()
+    bpy.types.WindowManager.cuetrack_tasks = bpy.props.CollectionProperty(type=CUETRACK_PG_task)
+    bpy.types.WindowManager.cuetrack_task_index = bpy.props.IntProperty(name=text("panel.tasks"), default=0)
+    bpy.types.WindowManager.cuetrack_status = bpy.props.EnumProperty(name=text("label.status"), items=_status_items)
+    _start_listener()
 
 
 def unregister():
+    global _generation
+    _generation += 1
     _stop.set()
+    wm_type = bpy.types.WindowManager
+    for name in ("cuetrack_tasks", "cuetrack_task_index", "cuetrack_status"):
+        if hasattr(wm_type, name):
+            delattr(wm_type, name)
     for cls in reversed(_classes):
         bpy.utils.unregister_class(cls)

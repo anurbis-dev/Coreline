@@ -8,9 +8,9 @@ import os
 import sys
 import time
 
-# The client module directly: the package __init__ needs Blender's bpy.
+# The add-on's own copy of the shared client: the add-on package __init__ needs Blender's bpy.
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "cuetrack"))
-from client import AgentClient, changed_record, current_task  # noqa: E402
+from cuetrack_common.client import AgentClient, changed_record, current_task  # noqa: E402
 
 out = os.environ["CHECK_OUT"]
 task = current_task()

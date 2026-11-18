@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <style>
+    body { margin: 8px; font: 12px sans-serif; }
+    select, button, input { display: block; width: 100%; margin: 4px 0; box-sizing: border-box; }
+    #tasks { height: 140px; }
+    #active { font-weight: bold; margin-bottom: 4px; }
+    #message { white-space: pre-wrap; margin-top: 8px; }
+  </style>
+</head>
+<body>
+  <div id="active"></div>
+  <select id="tasks" size="8" data-i18n-title="panel.tasks"></select>
+  <button id="refresh" type="button" data-i18n="button.refresh" data-i18n-title="tip.refresh"></button>
+  <button id="use" type="button" data-i18n="button.use"></button>
+  <button id="open" type="button" data-i18n="button.open"></button>
+  <button id="save" type="button" data-i18n="button.save_version"></button>
+  <input id="description" type="text" data-i18n-placeholder="label.description">
+  <button id="publish" type="button" data-i18n="button.publish"></button>
+  <select id="status" data-i18n-title="label.status"></select>
+  <button id="handin" type="button" data-i18n="button.hand_in"></button>
+  <div id="message"></div>
+  <script type="module" src="index.js"></script>
+</body>
+</html>

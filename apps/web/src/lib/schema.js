@@ -8,9 +8,11 @@ import { onSessionChange } from "./session.js";
  * @typedef {{ key: string, label?: string, color?: string, hidden?: boolean }} Choice
  * @typedef {{ key: string, label: string, type: string, required: boolean, filterable: boolean, unique: boolean,
  *   builtin: boolean, description: string, targets?: string[], values?: string[],
- *   settings?: { values?: Choice[], statusList?: string, decimals?: number, currency?: string, fps?: number, targets?: string[] } }} Field
+ *   projectDefault?: boolean, alwaysOn?: string | null, enabled?: boolean, enabledOverride?: boolean | null,
+ *   settings?: { values?: Choice[], statusList?: string, decimals?: number, currency?: string, fps?: number, targets?: string[], default?: unknown } }} Field
  * @typedef {{ key: string, label: string, labelPlural: string, projectScoped: boolean, description: string,
  *   core: boolean, projectDefault: boolean, searchable: boolean, displayField: string | null, enabled?: boolean,
+ *   enabledOverride?: boolean | null,
  *   thumbnail?: import("./thumbnails.js").ThumbnailSource[] | null, thumbnailSources?: import("./thumbnails.js").ThumbnailSource[],
  *   fields: Field[] }} EntityType
  * @typedef {{ label: string, statuses: Choice[] }} StatusList
