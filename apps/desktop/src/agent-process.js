@@ -3,7 +3,7 @@
 
 import { spawn } from "node:child_process";
 import { closeSync, openSync, readFileSync } from "node:fs";
-import { createServer } from "node:net";
+import { connect as netConnect, createServer } from "node:net";
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -35,16 +35,47 @@ export function freePort() {
   });
 }
 
+/** @typedef {(options: { port: number, host: string }) => import("node:events").EventEmitter & { destroy(): void }} Connect */
+
 /**
- * What listens on the port: `answering` with this token (and its status), `closed` (connection refused, nothing
- * listens), `other` (a listener that refuses this token), or `unresponsive` (no answer in time, such as a blocked
- * agent). Only `closed` and `other` mean that no agent with this token runs there.
+ * Whether something completes a TCP handshake on the loopback port. A refusal or no handshake within the time is
+ * false. Windows reports a refusal on loopback only after about 2 s of retries, so the wait is longer than that.
+ * The kernel completes the handshake for a blocked process too (SIGSTOP, a busy event loop), so such an agent
+ * still counts as listening.
+ * @param {number} port
+ * @param {number} [timeoutMs]
+ * @param {Connect} [connect]
+ * @returns {Promise<boolean>}
+ */
+export function listening(port, timeoutMs = 3000, connect = netConnect) {
+  return new Promise((resolve) => {
+    const socket = connect({ port, host: "127.0.0.1" });
+    /** @param {boolean} value */
+    const done = (value) => {
+      clearTimeout(timer);
+      socket.removeAllListeners();
+      socket.on("error", () => {});
+      socket.destroy();
+      resolve(value);
+    };
+    const timer = setTimeout(() => done(false), timeoutMs);
+    socket.once("connect", () => done(true));
+    socket.once("error", () => done(false));
+  });
+}
+
+/**
+ * What listens on the port: `answering` with this token (and its status), `closed` (nothing completes a connection),
+ * `other` (a listener that refuses this token), or `unresponsive` (a connection opens but no HTTP answer comes in
+ * time, such as a blocked agent). Only `closed` and `other` mean that no agent with this token runs there.
  * @param {number} port
  * @param {string} token
- * @param {number} [timeoutMs]
+ * @param {number} [timeoutMs] for the HTTP answer once connected
+ * @param {Connect} [connect] the TCP connect, replaced in tests
  * @returns {Promise<AgentState>}
  */
-export async function agentState(port, token, timeoutMs = 2000) {
+export async function agentState(port, token, timeoutMs = 2000, connect = netConnect) {
+  if (!(await listening(port, 3000, connect))) return { state: "closed" };
   try {
     const res = await fetch(`http://127.0.0.1:${port}/status`, { headers: { "x-cuetrack-agent-token": token }, signal: AbortSignal.timeout(timeoutMs) });
     if (!res.ok) {
@@ -181,13 +212,15 @@ export async function startAgent(opts) {
  * Stops the agent that answers with this token, whether or not this window started it: `POST /shutdown`, then a
  * signal to a child of this window that does not exit. True only once the port refuses connections or answers
  * with another token: an agent that does not answer in time may be blocked, not stopped, so that is false.
- * @param {{ port: number, token: string, child?: import("node:child_process").ChildProcess | null }} agent
+ * @param {{ port: number, token: string, child?: import("node:child_process").ChildProcess | null, connect?: Connect }} agent
  * @param {number} [timeoutMs]
  */
 export async function stopAgent(agent, timeoutMs = 5000) {
   const child = agent.child ?? null;
   const exited = () => child !== null && (child.exitCode !== null || child.signalCode !== null);
-  if ((await agentState(agent.port, agent.token)).state === "answering") {
+  /** @param {number} [ms] */
+  const state = (ms) => agentState(agent.port, agent.token, ms, agent.connect);
+  if ((await state()).state === "answering") {
     try {
       await agentCall(`http://127.0.0.1:${agent.port}`, agent.token, "POST", "/shutdown");
     } catch {
@@ -197,7 +230,7 @@ export async function stopAgent(agent, timeoutMs = 5000) {
   const until = Date.now() + timeoutMs;
   let signalled = false;
   while (Date.now() < until) {
-    if (gone(await agentState(agent.port, agent.token, 1000)) && (child === null || exited())) return true;
+    if (gone(await state(1000)) && (child === null || exited())) return true;
     if (!signalled && Date.now() > until - timeoutMs / 2 && child && !exited()) {
       child.kill("SIGTERM");
       signalled = true;
@@ -208,5 +241,5 @@ export async function stopAgent(agent, timeoutMs = 5000) {
     child.kill("SIGKILL");
     await new Promise((r) => setTimeout(r, 500));
   }
-  return gone(await agentState(agent.port, agent.token, 1000));
+  return gone(await state(1000));
 }

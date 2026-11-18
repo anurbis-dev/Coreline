@@ -42,6 +42,7 @@ function errorText(code, detail) {
   if (code === "agent_busy") return t("error.agentBusy");
   if (code === "agent_down") return t("error.agentDown");
   if (code === "agent_stop") return t("error.agentStop");
+  if (code === "agent_owner") return t("error.agentOwner");
   if (code === "agent_offline") return t("error.agentOffline");
   if (code === "server") return detail ? `${t("error.server")} ${detail}` : t("error.server");
   if (code === "agent_refused") return detail ? `${t("error.agentRefused")} ${detail}` : t("error.agentRefused");

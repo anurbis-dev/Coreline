@@ -5,6 +5,8 @@ import {
   ApiError,
   forgetLocalData,
   forgetSession,
+  keyHash,
+  keyOwnerHash,
   myProjects,
   openSession,
   ownerHash,
@@ -22,7 +24,8 @@ export const DEFAULT_PORT = 7801;
 
 /**
  * @typedef {{ id: number, login: string, name: string }} User
- * @typedef {{ server: string, apiKey: string, apiKeyId: number | null, user: User }} Session
+ * @typedef {{ server: string, apiKey: string, apiKeyId: number | null, user: User, owner?: string }} Session
+ *   `owner`: the owner hash the agent reports when it is not the user's (offline, with a stored user it cannot trust).
  * @typedef {import("./agent-process.js").Running} Running
  * @typedef {{ ok: false, code: string, message: string }} Failure
  */
@@ -37,6 +40,7 @@ export function failure(error) {
 }
 
 const notSignedIn = () => new ApiError(401, "unauthorized", "not signed in");
+const foreign = () => new ApiError(0, "agent_owner", "the local agent serves another account than this window");
 
 /**
  * @param {any} user
@@ -62,6 +66,18 @@ export class Launcher {
     /** Sign-in, sign-out, and agent starts run one at a time, so two of them never start or stop the agent together. */
     /** @type {Promise<unknown>} */
     this.queue = Promise.resolve();
+    /** Owner reported by an agent this window just started that did not match; not restarted again for it. */
+    /** @type {string | null} */
+    this.foreignOwner = null;
+  }
+
+  /**
+   * The owner hash the agent must report for this session (data-dir.ts): the user's, or the key's when the stored
+   * user is not trusted.
+   * @param {Session} session
+   */
+  static ownerOf(session) {
+    return session.owner ?? ownerHash(session.server, session.user.id);
   }
 
   /**
@@ -89,6 +105,9 @@ export class Launcher {
       const user = storedUser(cfg?.user);
       if (!cfg || typeof cfg.server !== "string" || typeof cfg.apiKey !== "string" || !user) return;
       let current = user;
+      /** @type {string | undefined} */
+      let owner;
+      this.foreignOwner = null;
       try {
         const me = await whoami(cfg.server, cfg.apiKey);
         current = { id: me.user.id, login: me.user.login, name: me.user.name };
@@ -100,8 +119,17 @@ export class Launcher {
           return;
         }
         this.offline = true;
+        // Offline the agent trusts the stored user only for the key it was written with; the window does the same,
+        // or it would keep replacing an agent that serves the key's own folder.
+        if (cfg.keyHash !== keyHash(cfg.apiKey)) owner = keyOwnerHash(cfg.server, cfg.apiKey);
       }
-      this.session = { server: cfg.server, apiKey: cfg.apiKey, apiKeyId: Number.isInteger(cfg.apiKeyId) ? cfg.apiKeyId : null, user: current };
+      this.session = {
+        server: cfg.server,
+        apiKey: cfg.apiKey,
+        apiKeyId: Number.isInteger(cfg.apiKeyId) ? cfg.apiKeyId : null,
+        user: current,
+        ...(owner ? { owner } : {}),
+      };
       void this.serial(() => this.ensureAgent()).catch(() => {
         // Shown when a project's software is opened, which tries again.
       });
@@ -127,13 +155,16 @@ export class Launcher {
     const port = /** @type {number} */ (cfg.port);
     const token = typeof cfg.localToken === "string" ? cfg.localToken : "";
     const found = token ? await agentState(port, token) : { state: /** @type {const} */ ("other") };
+    const owner = Launcher.ownerOf(session);
     if (found.state === "answering") {
-      const owner = ownerHash(session.server, session.user.id);
       if (found.status?.version === agentVersion && found.status?.owner === owner) {
         if (!this.running || this.running.port !== port || this.running.token !== token) {
           this.running = { child: null, port, token, base: `http://127.0.0.1:${port}` };
         }
         return this.running;
+      }
+      if (found.status?.version === agentVersion && this.foreignOwner !== null && found.status?.owner === this.foreignOwner) {
+        throw foreign();
       }
       // Another version, or data of another server or user: never reused.
       if (!(await stopAgent({ port, token, child: this.running?.child ?? null }))) {
@@ -149,6 +180,15 @@ export class Launcher {
       ...(this.opts.execPath ? { execPath: this.opts.execPath } : {}),
       ...(this.opts.startTimeoutMs ? { timeoutMs: this.opts.startTimeoutMs } : {}),
     });
+    // A fresh agent decides its owner itself (the server's answer, the stored user, or the key). If that is not the
+    // session's, restarting cannot change it: report it instead of replacing the agent on every use.
+    const fresh = await agentState(port, this.running.token);
+    const reported = fresh.state === "answering" ? fresh.status?.owner : undefined;
+    if (reported !== owner) {
+      this.foreignOwner = typeof reported === "string" ? reported : null;
+      throw foreign();
+    }
+    this.foreignOwner = null;
     return this.running;
   }
 
@@ -190,6 +230,7 @@ export class Launcher {
         await writeSession(path, opened);
         this.session = opened;
         this.offline = false;
+        this.foreignOwner = null;
         try {
           await this.ensureAgent();
         } catch {
@@ -219,6 +260,7 @@ export class Launcher {
         await removeSharedData(path);
         this.session = null;
         this.offline = false;
+        this.foreignOwner = null;
         return this.state();
       } catch (error) {
         this.session = null;

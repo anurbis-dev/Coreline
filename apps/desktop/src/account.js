@@ -187,8 +187,25 @@ export async function writeConfig(path, config) {
  * @param {number} userId
  */
 export function ownerHash(server, userId) {
+  return identityHash(server, `user:${userId}`);
+}
+
+/**
+ * The owner an agent reports when it cannot trust the stored user: the API key itself (data-dir.ts `keyIdentity`).
+ * @param {string} server
+ * @param {string} apiKey
+ */
+export function keyOwnerHash(server, apiKey) {
+  return identityHash(server, `key:${keyHash(apiKey)}`);
+}
+
+/**
+ * @param {string} server
+ * @param {string} identity
+ */
+function identityHash(server, identity) {
   const origin = new URL(server).origin;
-  return createHash("sha256").update(`${origin}\nuser:${userId}`).digest("hex").slice(0, 24);
+  return createHash("sha256").update(`${origin}\n${identity}`).digest("hex").slice(0, 24);
 }
 
 /**

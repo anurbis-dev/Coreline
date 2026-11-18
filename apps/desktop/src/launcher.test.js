@@ -4,6 +4,7 @@
 import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { createServer as createHttpServer } from "node:http";
 import { createServer as createNetServer } from "node:net";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
@@ -19,8 +20,8 @@ import { MetaService } from "../../server/src/meta/meta.ts";
 import { importSchema } from "../../server/src/meta/transfer.ts";
 import { RealtimeHub } from "../../server/src/realtime/hub.ts";
 import { keyIdentity, ownerHash as agentOwnerHash, userDataDir as agentDataDir, userIdentity } from "../../agent/src/data-dir.ts";
-import { api, ApiError, openSession, ownerHash, readConfig, userDataDir, whoami, writeConfig, writeSession } from "./account.js";
-import { agentCall, agentState, agentVersion, freePort, probeAgent, startAgent, stopAgent } from "./agent-process.js";
+import { api, ApiError, keyOwnerHash, openSession, ownerHash, readConfig, userDataDir, whoami, writeConfig, writeSession } from "./account.js";
+import { agentCall, agentState, agentVersion, freePort, listening, probeAgent, startAgent, stopAgent } from "./agent-process.js";
 import { Launcher } from "./launcher.js";
 
 test("the window and the agent agree on the data folder and the owner of a user", () => {
@@ -31,6 +32,34 @@ test("the window and the agent agree on the data folder and the owner of a user"
 
 /** @param {string} path */
 const exists = (path) => stat(path).then(() => true, () => false);
+
+test("a refusal that takes 2.5 s, as on Windows loopback, counts as nothing listening", async () => {
+  // Windows retries the SYN for about 2 s before ECONNREFUSED; a shorter check would call that "unresponsive".
+  let connects = 0;
+  const slowRefusal = () => {
+    connects++;
+    const socket = Object.assign(new EventEmitter(), { destroy() {} });
+    setTimeout(() => socket.emit("error", Object.assign(new Error("connect ECONNREFUSED 127.0.0.1"), { code: "ECONNREFUSED" })), 2500);
+    return socket;
+  };
+  const port = await freePort();
+  assert.equal(await listening(port, 3000, slowRefusal), false);
+  assert.deepEqual(await agentState(port, "token", 500, slowRefusal), { state: "closed" });
+  const started = Date.now();
+  assert.equal(await stopAgent({ port, token: "token", connect: slowRefusal }, 1000), true, "stopped, not agent_stop");
+  assert.ok(Date.now() - started >= 2500);
+  assert.ok(connects >= 3);
+  // A handshake that completes in time is "listening"; the HTTP answer is judged separately.
+  const accepting = () => {
+    const socket = Object.assign(new EventEmitter(), { destroy() {} });
+    setTimeout(() => socket.emit("connect"), 50);
+    return socket;
+  };
+  assert.equal(await listening(port, 3000, accepting), true);
+  // No handshake at all within the time is also nothing listening.
+  const silent = () => Object.assign(new EventEmitter(), { destroy() {} });
+  assert.equal(await listening(port, 200, silent), false);
+});
 
 /**
  * @template T
@@ -405,5 +434,39 @@ describe("desktop launcher lifecycle", { skip: skipWithoutDb, concurrency: 1 }, 
     }
     await eventually(async () => (await agentState(cfg?.port, cfg?.localToken, 500)).state === "closed", "the agent to exit");
     assert.match(await readFile(join(dirname(configPath), "agent.log"), "utf8"), /refused the API key \(401\)/);
+  });
+
+  test("offline, the window expects the owner the agent will report, and a fresh agent of another owner is not restarted again", async () => {
+    const configPath = await computer();
+    const closed = await freePort();
+    const offlineServer = `http://127.0.0.1:${closed}`;
+    const ann = await openSession(server, "ann", "ann-password-1");
+    await writeSession(configPath, ann);
+    // A key hash that does not match: the agent will not trust the stored user and serves the key's own folder.
+    await writeConfig(configPath, { ...(await readConfig(configPath)), server: offlineServer, keyHash: "0".repeat(64) });
+    const launcher = new Launcher({ configPath });
+    await launcher.boot();
+    assert.equal(launcher.state().signedIn, true);
+    assert.equal(launcher.state().offline, true);
+    await launcher.queue;
+    const first = /** @type {import("./agent-process.js").Running} */ (track(launcher));
+    assert.ok(first, "the agent started");
+    assert.equal((await agentCall(first.base, first.token, "GET", "/status")).owner, keyOwnerHash(offlineServer, ann.apiKey));
+    const again = await launcher.serial(() => launcher.ensureAgent());
+    assert.equal(again, first, "reused, not replaced on every use");
+    assert.equal(await probeAgent(first.port, first.token), true);
+
+    // The window expects an owner no agent can report: one restart, then an error, and no more restarts.
+    launcher.session = { .../** @type {import("./launcher.js").Session} */ (launcher.session), owner: "f".repeat(24) };
+    await assert.rejects(() => launcher.serial(() => launcher.ensureAgent()), (error) => error instanceof ApiError && error.code === "agent_owner");
+    const replaced = /** @type {import("./agent-process.js").Running} */ (launcher.running);
+    track(launcher);
+    assert.notEqual(replaced.child, first.child, "restarted once");
+    await assert.rejects(() => launcher.serial(() => launcher.ensureAgent()), (error) => error instanceof ApiError && error.code === "agent_owner");
+    assert.equal(launcher.running, replaced, "not restarted again");
+    assert.equal(await probeAgent(replaced.port, replaced.token), true);
+    const software = await launcher.software(ids.moon);
+    assert.equal(!software.ok && software.code, "agent_owner");
+    assert.equal(await launcher.serial(() => launcher.stopAny()), true);
   });
 });
