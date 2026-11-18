@@ -1,4 +1,4 @@
-// How a record page is laid out for a type (ADR-0030): named views, each a list of header fields and tabs, kept per type
+// How a record page is laid out for a type (ADR-0034): named views, each a list of header fields and tabs, kept per type
 // in this browser. Shared layouts are metadata and need server storage (see the ADR's consequences). Pure apart from load and save.
 
 /**

@@ -1,6 +1,6 @@
 /* One stylesheet for the whole client (ADR-0025). A redesign changes the tokens first. */
 
-/* Color tokens (ADR-0030). These are the default theme; lib/theme.js overrides them on <html> with the person's theme. */
+/* Color tokens (ADR-0034). These are the default theme; lib/theme.js overrides them on <html> with the person's theme. */
 :root {
   --ct-bg-primary: #090a0f;
   --ct-bg-secondary: #0d0f15;
@@ -782,7 +782,7 @@ ct-topbar {
   padding: 0;
 }
 
-/* --- UI kit (ADR-0030) ------------------------------------------------------------------- */
+/* --- UI kit (ADR-0034) ------------------------------------------------------------------- */
 
 .ct-tool {
   display: inline-flex;

@@ -1,4 +1,4 @@
-// The top of every page (ADR-0030): the global bar (inbox, my tasks, projects, people, studio data, search, the user's
+// The top of every page (ADR-0034): the global bar (inbox, my tasks, projects, people, studio data, search, the user's
 // menu) and, inside a project, the project bar with the project's entity types from the schema.
 
 import { t } from "../i18n/index.js";

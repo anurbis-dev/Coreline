@@ -1,4 +1,4 @@
-// Small reusable controls of the UI constructor (ADR-0030). Each returns an element and draws with the color tokens.
+// Small reusable controls of the UI constructor (ADR-0034). Each returns an element and draws with the color tokens.
 
 import { h } from "../lib/dom.js";
 import { icon } from "./icons.js";

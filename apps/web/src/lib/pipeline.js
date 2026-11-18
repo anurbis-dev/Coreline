@@ -1,4 +1,4 @@
-// My Tasks and the pipeline chips work on the starter schema's `task` type and these fields (ADR-0030). They are the
+// My Tasks and the pipeline chips work on the starter schema's `task` type and these fields (ADR-0034). They are the
 // only such keys the client names; a studio that removes them still has the generic grid for tasks.
 
 import { choicesOf, entityType } from "./schema.js";

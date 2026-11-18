@@ -1,4 +1,4 @@
-// Floating panels and menus (ADR-0030). They live in the browser's top layer (the `popover` attribute), so they are
+// Floating panels and menus (ADR-0034). They live in the browser's top layer (the `popover` attribute), so they are
 // drawn above everything, dialogs included. A tap outside or Escape closes them; a menu also closes when the mouse
 // leaves it and its submenus by more than a small distance, after it has been inside once.
 

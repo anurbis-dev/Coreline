@@ -1,4 +1,4 @@
-// Color tokens and themes (ADR-0030). A theme is a set of colors written to CSS custom properties on <html>; every
+// Color tokens and themes (ADR-0034). A theme is a set of colors written to CSS custom properties on <html>; every
 // component draws with the properties, so a theme change needs no redraw. Per person, in this browser.
 
 import { isHex, luminance } from "./color.js";

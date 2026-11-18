@@ -1,4 +1,4 @@
-// The Filter button (ADR-0030): quick lists of values with counts, compiled to the one filter language, and the full
+// The Filter button (ADR-0034): quick lists of values with counts, compiled to the one filter language, and the full
 // filter builder behind them. Holding Ctrl collects several choices and applies them when Ctrl is released, so a big
 // view is not filtered again after every tick.
 

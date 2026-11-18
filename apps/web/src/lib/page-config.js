@@ -1,4 +1,4 @@
-// How one person sees an entity type's page (ADR-0030): view mode, columns (order, width, pin, shown), column formats,
+// How one person sees an entity type's page (ADR-0034): view mode, columns (order, width, pin, shown), column formats,
 // grouping, card fields, panel widths. Kept per type in this browser. Pure apart from load and save, so it is tested
 // without a browser. A saved value is always reconciled with the schema: gone fields drop out, new ones appear hidden.
 

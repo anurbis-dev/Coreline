@@ -1,4 +1,4 @@
-# ADR-0030: The UI constructor, from the owner's prototype to the live system
+# ADR-0034: The UI constructor, from the owner's prototype to the live system
 
 - Status: accepted
 - Date: 2026-11-05

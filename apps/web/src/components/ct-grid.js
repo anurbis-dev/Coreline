@@ -1,4 +1,4 @@
-// The page of an entity type, on a realtime view (ADR-0026, ADR-0030): /projects/:project/:type, /data/:type, and the
+// The page of an entity type, on a realtime view (ADR-0026, ADR-0034): /projects/:project/:type, /data/:type, and the
 // projects directory. It holds the state; the table, cards, list, inspector and bars are parts in components/entity.
 
 import { t } from "../i18n/index.js";

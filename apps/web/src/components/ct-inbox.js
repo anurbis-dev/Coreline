@@ -1,4 +1,4 @@
-// The inbox (ADR-0023, ADR-0030): notifications as a list, the chosen record beside them. Opening one marks it read. The
+// The inbox (ADR-0023, ADR-0034): notifications as a list, the chosen record beside them. Opening one marks it read. The
 // list follows the unread count from the socket: when it changes, the newest page is merged in by id.
 
 import { t } from "../i18n/index.js";

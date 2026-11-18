@@ -1,4 +1,4 @@
-// The field registry (ADR-0030): how each schema field type is shown and edited. The table, cards, inspector, record
+// The field registry (ADR-0034): how each schema field type is shown and edited. The table, cards, inspector, record
 // page and bulk edit all go through here, so a new field type needs one entry in this file.
 
 import { t } from "../i18n/index.js";

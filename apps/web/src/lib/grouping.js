@@ -1,4 +1,4 @@
-// Nested grouping of a view's rows (ADR-0030). It needs every record's values, so the page loads the view first and
+// Nested grouping of a view's rows (ADR-0034). It needs every record's values, so the page loads the view first and
 // only offers it up to GROUP_LIMIT records. Rows inside a group keep the server's order.
 
 /** The most records a page groups. */

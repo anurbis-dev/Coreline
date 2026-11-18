@@ -1,4 +1,4 @@
-// The theme studio (ADR-0030): built-in and personal presets, and every color token with a picker. Changes apply at once
+// The theme studio (ADR-0034): built-in and personal presets, and every color token with a picker. Changes apply at once
 // and stay in this browser. Escape goes back to the page the person came from.
 
 import { t } from "../i18n/index.js";

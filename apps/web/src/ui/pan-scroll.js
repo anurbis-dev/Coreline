@@ -1,4 +1,4 @@
-// Panning (ADR-0030): the middle button drags any scrollable area, the left button drags areas marked `data-pan` (grid,
+// Panning (ADR-0034): the middle button drags any scrollable area, the left button drags areas marked `data-pan` (grid,
 // tab bars). Touch screens and Shift+wheel scroll by themselves. A drag that moved does not count as a click.
 
 const NO_PAN = "input, textarea, select, button, a, [contenteditable], [data-no-pan], .ct-pop, dialog";
