@@ -419,6 +419,8 @@ export class CtRecordView extends HTMLElement {
 
   /** @param {string} key */
   tabBadge(key) {
+    // The open linked tab has a live view: its size is the count, kept for when another tab is chosen.
+    if (key === this.tab && this.linked?.ready) this.counts[key] = this.linked.ids.length;
     const count = key === TAB_ACTIVITY ? (this.notes?.ids.length ?? 0) + this.events.length : this.counts[key];
     return count === undefined ? null : h("span", { class: "ct-record__tab-count ct-mono" }, count);
   }
