@@ -634,8 +634,6 @@
   "nav.project": "Project",
   "nav.projectDetails": "Open the project's details",
   "nav.projectSettings": "Project settings",
-  "project.settings": "Project settings",
-  "project.activeTypes": "Entity types in this project",
   "project.noTypes": "This project has no entity types switched on.",
   "undo.action": "Undo",
   "undo.fieldChanged": "Changed {field}",
