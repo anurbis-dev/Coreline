@@ -171,7 +171,7 @@ export async function startAgent(opts) {
   let child;
   try {
     child = spawn(opts.execPath ?? process.execPath, ["--no-warnings=ExperimentalWarning", opts.entry ?? agentEntry], {
-      env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", CUETRACK_AGENT_CONFIG: opts.configPath },
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", CORELINE_AGENT_CONFIG: opts.configPath },
       stdio: ["ignore", log, log],
       detached: true,
       windowsHide: true,

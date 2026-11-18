@@ -1,5 +1,5 @@
-// Agent entry point. Config: $CUETRACK_AGENT_CONFIG or ~/.cuetrack/agent.json
-// { "server": "https://cuetrack.example", "apiKey": "ctk_...", "port": 7801, "views": [{ "name": "my_tasks", "type": "task", "filter": {...} }] }
+// Agent entry point. Config: $CORELINE_AGENT_CONFIG or ~/.cuetrack/agent.json
+// { "server": "https://coreline.example", "apiKey": "ctk_...", "port": 7801, "views": [{ "name": "my_tasks", "type": "task", "filter": {...} }] }
 // An empty views list subscribes to my_tasks (assignees contains me, due ascending) without rewriting the file.
 // The local token for the localhost API is generated on first start and written back to the config (mode 600).
 // The cache and the active task (context.json, GET/PUT /context) live in a folder per server and user next to the
@@ -9,6 +9,7 @@ import { randomBytes } from "node:crypto";
 import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { envVar } from "@coreline/shared/node";
 import { AgentCache } from "./cache.ts";
 import { keyHash, keyIdentity, ownerHash, userDataDir, userIdentity } from "./data-dir.ts";
 import { defaultViews, serverCaller, startLocalApi } from "./local-api.ts";
@@ -34,7 +35,7 @@ interface Config {
   apps?: Record<string, AppConfig>;
 }
 
-const path = process.env.CUETRACK_AGENT_CONFIG ?? join(homedir(), ".cuetrack", "agent.json");
+const path = envVar(process.env, "AGENT_CONFIG") ?? join(homedir(), ".cuetrack", "agent.json");
 const config = JSON.parse(await readFile(path, "utf8")) as Config;
 if (!config.server || !config.apiKey || !Array.isArray(config.views)) throw new Error(`${path} needs server, apiKey, and views`);
 if (!config.localToken) {
@@ -81,7 +82,7 @@ const sync = new Sync({
   cache,
   onChange: (c) => publish?.(c),
   onUnauthorized: () => {
-    console.error("cuetrack agent: the server refused the API key (401); stopping");
+    console.error("coreline agent: the server refused the API key (401); stopping");
     void shutdown();
   },
 });
@@ -111,7 +112,7 @@ api = await startLocalApi({
   onShutdown: () => void shutdown(),
 });
 publish = api.publish;
-console.log(`cuetrack agent: http://127.0.0.1:${port} (token in ${path}), cache ${cachePath}`);
+console.log(`coreline agent: http://127.0.0.1:${port} (token in ${path}), cache ${cachePath}`);
 
 process.on("SIGTERM", () => void shutdown());
 process.on("SIGINT", () => void shutdown());

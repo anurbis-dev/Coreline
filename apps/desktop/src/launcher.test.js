@@ -161,7 +161,7 @@ describe("desktop launcher lifecycle", { skip: skipWithoutDb, concurrency: 1 }, 
     ids.annTask = tasks.records[0].id;
     ids.bobTask = tasks.records[1].id;
     void admin;
-    dir = await mkdtemp(join(tmpdir(), "cuetrack-launcher-"));
+    dir = await mkdtemp(join(tmpdir(), "coreline-launcher-"));
   });
 
   after(async () => {

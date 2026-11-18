@@ -1,3 +1,4 @@
+import { envVar } from "@coreline/shared/node";
 import { buildApp } from "./app.ts";
 import { createPool } from "./db/pool.ts";
 import { migrate } from "./db/migrate.ts";
@@ -61,7 +62,7 @@ const app = buildApp({
   checkDatabase: async () => {
     await pool.query("SELECT 1");
   },
-  version: process.env.CUETRACK_VERSION ?? "dev",
+  version: envVar(process.env, "VERSION") ?? "dev",
   api: { pool, meta, auth, perms, secureCookies, files, ...(localSignIn ? { localSignIn } : {}) },
   trustProxy: process.env.TRUST_PROXY === "true",
   webRoot: process.env.WEB_ROOT ?? DEFAULT_WEB_ROOT,

@@ -1,4 +1,4 @@
-// `cuetrack` command-line interface (ADR-0012). A client of the HTTP API only: JSON out, stable exit codes.
+// `coreline` command-line interface (ADR-0012). A client of the HTTP API only: JSON out, stable exit codes.
 
 import { parseArgs } from "node:util";
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
@@ -7,7 +7,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { WebSocket } from "ws";
 import { PathError } from "@coreline/shared";
-import { makeFolders, nextWorkFile, publishFile, TargetExistsError, type ApiCall } from "@coreline/shared/node";
+import { envVar, makeFolders, nextWorkFile, publishFile, TargetExistsError, type ApiCall } from "@coreline/shared/node";
 
 export const EXIT = { ok: 0, usage: 1, auth: 2, notFound: 3, conflict: 4, invalid: 5, server: 6 } as const;
 
@@ -36,7 +36,7 @@ class CliError extends Error {
   }
 }
 
-export const USAGE = `cuetrack <command> [options]   (all output is JSON; add --pretty for indentation)
+export const USAGE = `coreline <command> [options]   (all output is JSON; add --pretty for indentation)
 
 Session      login --server URL --login NAME [--password-stdin] | login --server URL --local | logout | whoami
 API keys     keys list | keys create NAME [--expires ISO] | keys revoke ID
@@ -100,7 +100,7 @@ Paths        paths TYPE ID [--set key=value...] [--template KEY...] [--project I
 Settings     settings show | settings set KEY=VALUE... | settings reset KEY...
 
 JSON values may be given inline, as @FILE, or as - for stdin. --set takes JSON values; text that is not JSON is taken as text.
-Credentials: ~/.cuetrack/cli.json after login, or CUETRACK_SERVER and CUETRACK_TOKEN (an API key).
+Credentials: ~/.coreline/cli.json after login, or CORELINE_SERVER and CORELINE_TOKEN (an API key).
 Exit codes: 0 ok, 1 usage, 2 not signed in or not allowed, 3 not found, 4 version conflict, 5 invalid input, 6 server or network.`;
 
 export async function run(argv: string[], io: Io): Promise<number> {
@@ -245,7 +245,7 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
     case "roles":
       return roles(rest, io);
     default:
-      throw new CliError(EXIT.usage, `unknown command "${command}"; run "cuetrack help"`);
+      throw new CliError(EXIT.usage, `unknown command "${command}"; run "coreline help"`);
   }
 }
 
@@ -254,7 +254,7 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
 async function login(rest: string[], io: Io): Promise<unknown> {
   const { values } = parse(rest, { server: { type: "string" }, login: { type: "string" }, "password-stdin": { type: "boolean" }, local: { type: "boolean" } });
   const config = await loadConfig(io);
-  const server = (values.server ?? io.env.CUETRACK_SERVER ?? config.server)?.replace(/\/$/, "");
+  const server = (values.server ?? envVar(io.env, "SERVER") ?? config.server)?.replace(/\/$/, "");
   if (server && values.local) {
     // Without a password, on the server's own machine when it allows it (ADR-0029).
     const res = (await new Api(server, null).call("POST", "/api/auth/local", { returnToken: true })) as { token: string; user: unknown; expiresAt: string };
@@ -262,8 +262,8 @@ async function login(rest: string[], io: Io): Promise<unknown> {
     return { user: res.user, expiresAt: res.expiresAt, server };
   }
   if (!server || !values.login) throw new CliError(EXIT.usage, "login needs --server URL and --login NAME");
-  const password = values["password-stdin"] ? (await io.readStdin()).replace(/\r?\n$/, "") : io.env.CUETRACK_PASSWORD;
-  if (!password) throw new CliError(EXIT.usage, "give the password on stdin with --password-stdin (or CUETRACK_PASSWORD)");
+  const password = values["password-stdin"] ? (await io.readStdin()).replace(/\r?\n$/, "") : envVar(io.env, "PASSWORD");
+  if (!password) throw new CliError(EXIT.usage, "give the password on stdin with --password-stdin (or CORELINE_PASSWORD)");
   const api = new Api(server, null);
   const res = (await api.call("POST", "/api/auth/login", { login: values.login, password, returnToken: true })) as { token: string; user: unknown; expiresAt: string };
   await saveConfig(io, { server, token: res.token });
@@ -607,7 +607,7 @@ async function storage(rest: string[], io: Io): Promise<unknown> {
       authUrl: values["auth-url"] ?? "https://accounts.google.com/o/oauth2/v2/auth",
       tokenUrl: values["token-url"] ?? "https://oauth2.googleapis.com/token",
       apiBase: values["api-base"] ?? "https://www.googleapis.com",
-      folderName: values["folder-name"] ?? "Cuetrack files",
+      folderName: values["folder-name"] ?? "Coreline files",
     });
   }
   const api = await client(io);
@@ -647,7 +647,7 @@ async function googleRefreshToken(
     const code = u.searchParams.get("code");
     const error = u.searchParams.get("error");
     if (!code && !error) return void res.writeHead(404).end();
-    res.writeHead(200, { "content-type": "text/plain; charset=utf-8" }).end(code ? "Cuetrack: done, you can close this tab." : `Cuetrack: ${error}`);
+    res.writeHead(200, { "content-type": "text/plain; charset=utf-8" }).end(code ? "Coreline: done, you can close this tab." : `Coreline: ${error}`);
     finish(code ? { code } : { error: error ?? "unknown" });
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
@@ -1198,9 +1198,9 @@ class Api {
 
 async function credentials(io: Io): Promise<{ server: string; token: string }> {
   const config = await loadConfig(io);
-  const server = (io.env.CUETRACK_SERVER ?? config.server)?.replace(/\/$/, "");
-  const token = io.env.CUETRACK_TOKEN ?? config.token;
-  if (!server || !token) throw new CliError(EXIT.auth, 'not signed in: run "cuetrack login" or set CUETRACK_SERVER and CUETRACK_TOKEN');
+  const server = (envVar(io.env, "SERVER") ?? config.server)?.replace(/\/$/, "");
+  const token = envVar(io.env, "TOKEN") ?? config.token;
+  if (!server || !token) throw new CliError(EXIT.auth, 'not signed in: run "coreline login" or set CORELINE_SERVER and CORELINE_TOKEN');
   return { server, token };
 }
 
@@ -1237,7 +1237,7 @@ function parse<T extends OptionSpec>(args: string[], options: T) {
 
 /** Checks the number of positional arguments; the tuple type lets callers destructure up to three. */
 function need(positionals: string[], count: number, usage: string): [string, string, string] {
-  if (positionals.length !== count) throw new CliError(EXIT.usage, `usage: cuetrack ${usage}`);
+  if (positionals.length !== count) throw new CliError(EXIT.usage, `usage: coreline ${usage}`);
   return positionals as [string, string, string];
 }
 

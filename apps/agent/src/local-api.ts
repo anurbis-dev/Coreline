@@ -8,7 +8,7 @@ import { chmod, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { PathError } from "@coreline/shared";
-import { latestWorkFile, makeFolders, nextWorkFile, publishFile, TargetExistsError, type ApiCall } from "@coreline/shared/node";
+import { envPair, latestWorkFile, makeFolders, nextWorkFile, publishFile, TargetExistsError, type ApiCall } from "@coreline/shared/node";
 import type { AgentCache, CachedRecord } from "./cache.ts";
 import { currentOs } from "@coreline/shared/node";
 import type { PipelineConfig, SoftwareDef } from "@coreline/shared";
@@ -454,14 +454,15 @@ export function startLocalApi(opts: {
         if (e instanceof ServerError) return reply(e.status, e.body);
         return reply(500, { error: (e as Error).message });
       }
-      // The child gets everything it needs to talk to the agent and to know its context.
+      // The child gets everything it needs to talk to the agent and to know its context. Each variable is set under
+      // its CUETRACK_ name too, for plugins and studio scripts from before the rename (ADR-0035).
       const env = {
         ...process.env,
         ...extraEnv,
-        CUETRACK_AGENT_URL: opts.selfUrl ?? `http://127.0.0.1:${(server.address() as { port: number }).port}`,
-        CUETRACK_AGENT_TOKEN: opts.token,
-        ...(task ? { CUETRACK_TASK_TYPE: task.type, CUETRACK_TASK_ID: String(task.id) } : {}),
-        ...(project !== null ? { CUETRACK_PROJECT_ID: String(project) } : {}),
+        ...envPair("AGENT_URL", opts.selfUrl ?? `http://127.0.0.1:${(server.address() as { port: number }).port}`),
+        ...envPair("AGENT_TOKEN", opts.token),
+        ...(task ? { ...envPair("TASK_TYPE", task.type), ...envPair("TASK_ID", String(task.id)) } : {}),
+        ...(project !== null ? envPair("PROJECT_ID", String(project)) : {}),
       };
       try {
         const child = spawn(executable, args, { env, detached: true, stdio: "ignore" });

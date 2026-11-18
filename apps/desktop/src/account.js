@@ -5,6 +5,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { envVar } from "./legacy.js";
 
 /** Name of the API key the window creates. Reused for the same user so sign-in does not pile up keys. */
 export const DESKTOP_KEY_NAME = "desktop";
@@ -14,7 +15,7 @@ export const DESKTOP_KEY_NAME = "desktop";
  * @returns {string}
  */
 export function defaultConfigPath(configPath) {
-  return configPath ?? process.env.CUETRACK_AGENT_CONFIG ?? join(homedir(), ".cuetrack", "agent.json");
+  return configPath ?? envVar(process.env, "AGENT_CONFIG") ?? join(homedir(), ".cuetrack", "agent.json");
 }
 
 export class ApiError extends Error {

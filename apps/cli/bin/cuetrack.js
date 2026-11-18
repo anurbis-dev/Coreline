@@ -1,3 +1,3 @@
 #!/usr/bin/env node
-// Entry for the `cuetrack` command. The CLI is TypeScript run directly by Node.js 22.18+ (ADR-0004).
+// Deprecated second name of the `coreline` command, kept for one transition period (ADR-0035). Same CLI, same output.
 import "../src/main.ts";

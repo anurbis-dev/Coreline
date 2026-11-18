@@ -72,9 +72,9 @@ describe("desktop launcher", { skip: skipWithoutDb, concurrency: 1 }, () => {
       roots: {},
       keys: {},
       templates: {},
-      software: { blender: { label: "Blender", env: { STUDIO_FLAG: "on", OCIO: "C:\\studio\\config.ocio" }, args: ["--from-cuetrack"] } },
+      software: { blender: { label: "Blender", env: { STUDIO_FLAG: "on", OCIO: "C:\\studio\\config.ocio" }, args: ["--from-coreline"] } },
     }, await meta.load());
-    dir = await mkdtemp(join(tmpdir(), "cuetrack-desktop-"));
+    dir = await mkdtemp(join(tmpdir(), "coreline-desktop-"));
   });
 
   after(async () => {
@@ -115,7 +115,7 @@ describe("desktop launcher", { skip: skipWithoutDb, concurrency: 1 }, () => {
     const session = await openSession(server, "ann", "ann-password-1", await readConfig(join(dir, "agent.json")));
     const out = join(dir, "started.json");
     const script = join(dir, "record.cjs");
-    await writeFile(script, `const fs = require("fs"); fs.writeFileSync(process.argv[2], JSON.stringify({ project: process.env.CUETRACK_PROJECT_ID || "", flag: process.env.STUDIO_FLAG || "", ocio: process.env.OCIO || "", agent: process.env.CUETRACK_AGENT_URL ? "1" : "0" }));\n`);
+    await writeFile(script, `const fs = require("fs"); fs.writeFileSync(process.argv[2], JSON.stringify({ project: process.env.CORELINE_PROJECT_ID || "", flag: process.env.STUDIO_FLAG || "", ocio: process.env.OCIO || "", agent: process.env.CORELINE_AGENT_URL ? "1" : "0" }));\n`);
     const port = await freePort();
     await writeSession(configPath, session);
     const cfg = await readConfig(configPath);
