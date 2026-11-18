@@ -53,6 +53,8 @@ Kept, with the reason:
 
 ## Consequences
 
+- When the transition support is removed later, the `~/.cuetrack` compatibility link must be unlinked, never deleted recursively: on Windows PowerShell 5.1 `Remove-Item -Recurse` on a junction deletes the contents of `~/.coreline`.
+
 - One name in code, commands and the product; `git grep -i cuetrack` shows only fallbacks, wrappers, kept identifiers and history.
 - The fallbacks are deprecated. After one transition period (when the owner's PC and every studio have run the new version and reinstalled the plugins), a later change removes the `cuetrack` bin, the `CUETRACK_*` fallbacks, the old header, the legacy cookie, the old storage keys, the `*-cuetrack.cmd` wrappers, the second token header the clients send, the `~/.cuetrack` link and the Maya and Painter shims.
 - Tests cover the environment fallback, the config folder move and the link left at the old path, both agent token headers (and a window replacing an agent that knows only the old one), the Maya and Painter shims, and the browser storage move.
