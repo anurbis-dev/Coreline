@@ -1,6 +1,7 @@
 // The signed-in user, shared by the shell and the pages.
 
 import { ApiError, api } from "./api.js";
+import { setStorageOwner } from "./personal-storage.js";
 
 /**
  * @typedef {{ id: number, login: string, name: string, email: string | null, isAdmin: boolean,
@@ -30,6 +31,8 @@ export function onSessionChange(fn) {
 function setUser(user) {
   const changed = (current?.id ?? null) !== (user?.id ?? null);
   current = user;
+  // Personal settings follow the user before anything reloads them.
+  setStorageOwner(user?.id ?? null);
   if (changed) for (const fn of resets) fn();
 }
 

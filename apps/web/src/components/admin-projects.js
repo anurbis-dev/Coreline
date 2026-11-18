@@ -8,7 +8,7 @@ import { confirmAction, errorText, openForm } from "../lib/form.js";
 import { effectiveEnabled, fieldEffectiveEnabled, fieldSwitchState, fieldsPatch, nonMembers, sameRoles, switchState, switchableFields, typesPatch } from "../lib/project-settings.js";
 import { forgetSchema, loadSchema } from "../lib/schema.js";
 import { button, reload } from "./admin-schema.js";
-import { refreshProjects } from "./ct-nav.js";
+import { refreshProjects } from "./ct-topbar.js";
 
 /**
  * @typedef {{ id: number, name: string }} Project
@@ -303,7 +303,7 @@ async function renderMembers(el, id) {
   ]);
   const redraw = () => {
     reload(el, () => renderMembers(el, id));
-    // "My projects" in the navigation may include or lose this project for the administrator.
+    // "My projects" in the top bar may include or lose this project for the administrator.
     refreshProjects();
   };
   const roleName = (/** @type {string} */ key) => roles.find((r) => r.key === key)?.name ?? key;

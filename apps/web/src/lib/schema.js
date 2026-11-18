@@ -8,7 +8,7 @@ import { onSessionChange } from "./session.js";
  * @typedef {{ key: string, label?: string, color?: string, hidden?: boolean }} Choice
  * @typedef {{ key: string, label: string, type: string, required: boolean, filterable: boolean, unique: boolean,
  *   builtin: boolean, description: string, targets?: string[], values?: string[],
- *   projectDefault?: boolean, alwaysOn?: string | null, enabled?: boolean, enabledOverride?: boolean | null,
+ *   projectDefault?: boolean, alwaysOn?: string | null, enabled?: boolean, enabledOverride?: boolean | null, editable?: boolean,
  *   settings?: { values?: Choice[], statusList?: string, decimals?: number, currency?: string, fps?: number, targets?: string[], default?: unknown } }} Field
  * @typedef {{ key: string, label: string, labelPlural: string, projectScoped: boolean, description: string,
  *   core: boolean, projectDefault: boolean, searchable: boolean, displayField: string | null, enabled?: boolean,
@@ -16,7 +16,8 @@ import { onSessionChange } from "./session.js";
  *   thumbnail?: import("./thumbnails.js").ThumbnailSource[] | null, thumbnailSources?: import("./thumbnails.js").ThumbnailSource[],
  *   fields: Field[] }} EntityType
  * @typedef {{ label: string, statuses: Choice[] }} StatusList
- * @typedef {{ version: number, entityTypes: EntityType[], statusLists: Record<string, StatusList> }} Schema
+ * @typedef {{ version: number, project?: number, entityTypes: EntityType[], statusLists: Record<string, StatusList> }} Schema
+ *   `project`: the project the schema was loaded for (its types and fields carry `enabled` for it)
  */
 
 /** @type {Map<string, Promise<Schema>>} keyed by project id ("" for none) */

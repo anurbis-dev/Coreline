@@ -1,43 +1,60 @@
-// The grid of records of any entity type on a realtime view (ADR-0026): /projects/:project/:type and /data/:type.
-// Rows are drawn only around the viewport; below 40rem the same list is drawn as cards.
-// The thumbnail is a column of its own (ADR-0028), read with the records and refreshed when the server says so.
+// The page of an entity type, on a realtime view (ADR-0026, ADR-0034): /projects/:project/:type, /data/:type, and the
+// projects directory. It holds the state; the table, cards, list, inspector and bars are parts in components/entity.
 
 import { t } from "../i18n/index.js";
-import { ApiError, api, errorMessageKey } from "../lib/api.js";
+import { api, errorMessageKey } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
-import { formatValue } from "../lib/format.js";
-import { countConditions, nextSort, readGridState, viewFilter, writeGridState } from "../lib/grid-state.js";
+import { GROUP_LIMIT, groupRows } from "../lib/grouping.js";
+import { fieldLabelForGroup } from "../lib/group-label.js";
+import { nextSort, readGridState, viewFilter, writeGridState } from "../lib/grid-state.js";
 import { NAMES_EVENT, links } from "../lib/links.js";
 import { CHANGE_EVENT, LiveView } from "../lib/live-view.js";
-import { STATE_EVENT, realtime } from "../lib/realtime.js";
+import { VIEW_MODES, loadConfig, saveConfig } from "../lib/page-config.js";
 import { usedFields } from "../lib/project-settings.js";
-import { choicesOf, entityType, loadSchema } from "../lib/schema.js";
-import { THUMBNAIL_COLUMN, THUMBNAIL_KEY, uploadField, uploadFile, waitForProcessing } from "../lib/thumbnails.js";
-import { editFilter } from "./ct-filter-dialog.js";
+import { STATE_EVENT, SCHEMA_EVENT, realtime } from "../lib/realtime.js";
+import { recordHref } from "../lib/record-paths.js";
+import { replaceAddress } from "../lib/router.js";
+import { saveField } from "../lib/save.js";
+import { entityType, loadSchema } from "../lib/schema.js";
+import { clickSelection } from "../lib/selection.js";
+import { currentUser } from "../lib/session.js";
+import { THUMBNAIL_COLUMN, THUMBNAIL_KEY } from "../lib/thumbnails.js";
+import { iconButton } from "../ui/controls.js";
+import { fieldText, fieldView } from "../ui/fields.js";
+import { icon } from "../ui/icons.js";
+import { openMenu } from "../ui/popover.js";
+import { openSheet } from "../ui/sheet.js";
+import { splitResizer } from "../ui/split.js";
+import { showError } from "../ui/toast.js";
+import { addField, editField as editFieldForm, typeLabel } from "./admin-schema.js";
+import { BatchBar } from "./entity/batch-bar.js";
+import { CardsView } from "./entity/cards-view.js";
+import { activeFilterCount, openFacets } from "./entity/facets.js";
+import { RecordList } from "./entity/record-list.js";
+import { createRecordView } from "./entity/record-view.js";
+import { editFormat, editRules } from "./entity/rules-dialog.js";
+import { TableView } from "./entity/table-view.js";
+import { Thumbnails } from "./entity/thumbnail.js";
 
 /**
  * @typedef {import("../lib/schema.js").Schema} Schema
  * @typedef {import("../lib/schema.js").EntityType} EntityType
  * @typedef {import("../lib/schema.js").Field} Field
  * @typedef {import("../lib/live-view.js").RecordData} RecordData
+ * @typedef {import("../lib/page-config.js").PageConfig} PageConfig
+ * @typedef {import("../lib/grouping.js").Row} Row
+ * @typedef {import("./entity/record-view.js").CtRecordView} CtRecordView
  */
 
-const ROW_HEIGHT = 40;
-const CARD_HEIGHT = 128;
-/** Rows drawn above and below the viewport. */
-const MARGIN = 10;
 const PHONE = "(max-width: 40rem)";
-
-/** Column widths by field type, in rem. @type {Record<string, number>} */
-const WIDTHS = { thumbnail: 5, checkbox: 4, number: 6, percent: 6, duration: 6, currency: 7, timecode: 8, date: 8, datetime: 11, status: 9, enum: 8, color: 6, longtext: 18, multi_entity: 12, tags: 10, multi_enum: 10, file: 4, image: 4 };
-const EDITABLE = new Set(["status", "enum"]);
-const HIDDEN_BY_DEFAULT = new Set(["longtext", "file", "image"]);
+const MODE_ICONS = { table: "table", cards: "cards", list: "list" };
+const MODE_LABELS = { table: "grid.viewTable", cards: "grid.viewCards", list: "grid.viewList" };
 
 export class CtGrid extends HTMLElement {
   /** @type {{ project?: string, type?: string }} */
   params = {};
-  /** @type {Schema | null} */
-  schema = null;
+  /** @type {Schema} */
+  schema = /** @type {any} */ (null);
   /** @type {EntityType | null} */
   type = null;
   /** @type {number | null} */
@@ -47,47 +64,90 @@ export class CtGrid extends HTMLElement {
   /** @type {(() => void) | null} */
   unsubscribe = null;
   state = readGridState(location.search);
-  /** @type {Field[]} */
-  columns = [];
-  cards = false;
+  /** @type {PageConfig | null} */
+  config = null;
+  /** @type {Set<number>} */
+  selected = new Set();
+  /** @type {number | null} */
+  anchor = null;
+  /** The record shown in the inspector or the list's right pane. @type {number | null} */
+  inspected = null;
   /** While a cell editor is open, redraws wait so the editor is not replaced. */
   editing = false;
   frame = 0;
+  /** Group rows when grouping is on and every record has arrived. @type {Row[] | null} */
+  groups = null;
   /** @type {ReturnType<typeof setTimeout> | undefined} */
   searchTimer = undefined;
-  phone = matchMedia(PHONE);
-  /** Records whose thumbnail is being uploaded. @type {Set<number>} */
-  uploading = new Set();
-  /** Thumbnail images by record and URL, kept across draws so they are not decoded again. @type {Map<string, HTMLImageElement>} */
-  images = new Map();
   /** @type {ReturnType<typeof setInterval> | undefined} */
   thumbnailTimer = undefined;
+  phone = matchMedia(PHONE);
 
-  scroller = h("div", { class: "ct-grid__scroller" });
-  headRow = h("div", { class: "ct-grid__row ct-grid__row--head", role: "row" });
-  spacer = h("div", { class: "ct-grid__spacer" });
-  rowsBox = h("div", { class: "ct-grid__rows", role: "rowgroup" });
-  countEl = h("span", { class: "ct-grid__count ct-muted", "aria-live": "polite" });
-  liveEl = h("span", { class: "ct-grid__live", role: "status" });
-  messageEl = h("p", { class: "ct-grid__message", role: "alert" });
-  /** @type {HTMLAnchorElement | null} */
-  crumb = null;
-  filterButton = h("button", { type: "button", class: "ct-button", onclick: () => void this.openFilter() });
+  thumbs = new Thumbnails({
+    type: () => this.type,
+    redraw: () => this.scheduleDraw(),
+    setField: async (id, field, value) => {
+      const record = this.view?.records.get(id);
+      return record ? this.save(record, field, value) : false;
+    },
+    refresh: async (id) => {
+      await this.view?.refreshColumns([id]);
+    },
+  });
+
+  /** @type {import("../ui/fields.js").FieldContext} */
+  fieldCtx = /** @type {any} */ (null);
+
+  body = h("div", { class: "ct-page__body" });
+  toolbarLeft = h("div", { class: "ct-toolbar__left" });
+  toolbarRight = h("div", { class: "ct-toolbar__right" });
+  /** The toolbar's buttons, redrawn apart from the search box, which must keep its focus while the person types. */
+  toolbarTools = h("div", { class: "ct-toolbar__tools" });
+  footer = h("div", { class: "ct-page__footer ct-mono" });
+  noticeEl = h("p", { class: "ct-page__notice", role: "status" });
+  searchInput = h("input", {
+    class: "ct-input ct-toolbar__search",
+    type: "search",
+    oninput: () => {
+      clearTimeout(this.searchTimer);
+      this.searchTimer = setTimeout(() => this.update({ ...this.state, q: this.searchInput.value }), 300);
+    },
+  });
+  batch = new BatchBar(this);
+  /** @type {TableView | null} */
+  table = null;
+  /** @type {CardsView | null} */
+  cards = null;
+  /** @type {RecordList | null} */
+  list = null;
+  /** @type {CtRecordView | null} */
+  detail = null;
+  /** @type {{ close: () => void } | null} */
+  sheet = null;
 
   onChange = () => this.scheduleDraw();
-  onLive = () => this.drawLive();
-  onLayout = () => {
-    this.cards = this.phone.matches;
-    this.drawHead();
-    this.scheduleDraw();
+  onLive = () => this.drawFooter();
+  onLayout = () => this.buildBody();
+  onSchema = () => {
+    loadSchema(this.projectId).then(
+      (schema) => this.adoptSchema(schema),
+      () => {},
+    );
+  };
+  onKey = (/** @type {KeyboardEvent} */ e) => {
+    // Escape clears a selection; anything open on top has already taken the key.
+    if (e.key === "Escape" && this.selected.size > 1 && !document.querySelector("dialog[open]")) {
+      this.selected = new Set();
+      this.selectionChanged();
+    }
   };
 
   connectedCallback() {
     this.projectId = this.params.project ? Number(this.params.project) : null;
-    render(this, h("p", { class: "ct-muted" }, t("app.loading")));
+    render(this, h("p", { class: "ct-page__loading ct-muted" }, t("app.loading")));
     loadSchema(this.projectId).then(
       (schema) => this.start(schema),
-      (e) => render(this, h("p", { class: "ct-grid__message", role: "alert" }, t(errorMessageKey(e)))),
+      (e) => render(this, h("p", { class: "ct-form__error", role: "alert" }, t(errorMessageKey(e)))),
     );
   }
 
@@ -99,7 +159,10 @@ export class CtGrid extends HTMLElement {
     clearInterval(this.thumbnailTimer);
     links.removeEventListener(NAMES_EVENT, this.onChange);
     realtime.removeEventListener(STATE_EVENT, this.onLive);
+    realtime.removeEventListener(SCHEMA_EVENT, this.onSchema);
     this.phone.removeEventListener("change", this.onLayout);
+    window.removeEventListener("keydown", this.onKey);
+    this.sheet?.close();
   }
 
   /** @param {Schema} schema */
@@ -111,55 +174,51 @@ export class CtGrid extends HTMLElement {
       render(this, h("h1", { class: "ct-page-title", tabindex: "-1" }, t("notFound.title")), h("p", {}, h("a", { href: "/" }, t("notFound.back"))));
       return;
     }
+    this.adoptSchema(schema);
+    document.title = `${type.labelPlural} · ${t("app.name")}`;
+    this.searchInput.value = this.state.q;
+    this.searchInput.placeholder = t("grid.searchIn", { type: type.labelPlural });
+    this.searchInput.setAttribute("aria-label", this.searchInput.placeholder);
+    render(this.toolbarRight, this.searchInput, this.toolbarTools);
+    render(this, h("div", { class: "ct-toolbar" }, this.toolbarLeft, this.toolbarRight), this.noticeEl, this.body, this.footer, this.batch.el);
+    links.addEventListener(NAMES_EVENT, this.onChange);
+    realtime.addEventListener(STATE_EVENT, this.onLive);
+    realtime.addEventListener(SCHEMA_EVENT, this.onSchema);
+    this.phone.addEventListener("change", this.onLayout);
+    window.addEventListener("keydown", this.onKey);
+    this.buildBody();
+    this.subscribe();
+  }
+
+  /**
+   * Takes a schema, first or changed: columns follow it.
+   * @param {Schema} schema
+   */
+  adoptSchema(schema) {
+    const type = entityType(schema, this.params.type ?? "");
+    if (!type) return;
+    const firstTime = !this.type;
     this.schema = schema;
     this.type = type;
     links.setTypes(schema.entityTypes);
-    this.columns = this.chooseColumns();
-    this.cards = this.phone.matches;
-    document.title = `${type.labelPlural} · ${t("app.name")}`;
-
-    const search = h("input", {
-      class: "ct-input ct-grid__search",
-      type: "search",
-      placeholder: t("grid.search"),
-      "aria-label": t("grid.search"),
-      value: this.state.q,
-      oninput: (e) => {
-        const q = /** @type {HTMLInputElement} */ (e.target).value;
-        clearTimeout(this.searchTimer);
-        this.searchTimer = setTimeout(() => this.update({ ...this.state, q }), 300);
+    this.fieldCtx = {
+      schema,
+      projectId: this.projectId,
+      save: (record, field, value) => this.save(record, field, value),
+      editStart: () => {
+        this.editing = true;
+        cancelAnimationFrame(this.frame);
       },
-    });
-    const projectName = (this.crumb = this.projectId === null ? null : h("a", { class: "ct-grid__crumb", href: `/projects/${this.projectId}` }, links.name({ type: "project", id: this.projectId }) ?? t("grid.project")));
-    render(
-      this,
-      h(
-        "div",
-        { class: "ct-grid__head" },
-        h("div", { class: "ct-grid__titles" }, projectName, h("h1", { class: "ct-page-title", tabindex: "-1" }, type.labelPlural)),
-        h("div", { class: "ct-grid__meta" }, this.countEl, this.liveEl),
-      ),
-      h(
-        "div",
-        { class: "ct-grid__toolbar" },
-        search,
-        this.filterButton,
-        h("button", { type: "button", class: "ct-button", onclick: () => this.openColumns() }, t("grid.columns")),
-      ),
-      this.messageEl,
-      this.scroller,
-    );
-    this.scroller.setAttribute("role", "grid");
-    this.scroller.setAttribute("aria-label", type.labelPlural);
-    render(this.scroller, this.headRow, this.spacer);
-    render(this.spacer, this.rowsBox);
-    this.scroller.addEventListener("scroll", this.onChange, { passive: true });
-    links.addEventListener(NAMES_EVENT, this.onChange);
-    realtime.addEventListener(STATE_EVENT, this.onLive);
-    this.phone.addEventListener("change", this.onLayout);
-    this.drawLive();
-    this.drawHead();
-    this.subscribe();
+      editEnd: () => {
+        this.editing = false;
+        this.scheduleDraw();
+      },
+    };
+    const before = this.hasThumbnail();
+    this.config = loadConfig(type.key, this.columnFields(), type.displayField, { phone: this.phone.matches });
+    if (firstTime) return;
+    this.buildBody();
+    if (before !== this.hasThumbnail()) this.subscribe();
   }
 
   /**
@@ -176,30 +235,113 @@ export class CtGrid extends HTMLElement {
     return [thumbnail, ...fields];
   }
 
-  /** Whether the thumbnail column is shown. */
-  hasThumbnail() {
-    return this.columns.some((f) => f.key === THUMBNAIL_KEY);
+  /** @param {string} key */
+  fieldOf(key) {
+    if (key === THUMBNAIL_KEY) return this.columnFields().find((f) => f.key === key);
+    return this.type?.fields.find((f) => f.key === key);
   }
 
-  /** The columns: saved per type in this browser, else the thumbnail and every field that fits a grid, display field first. */
-  chooseColumns() {
-    const type = /** @type {EntityType} */ (this.type);
-    const usable = this.columnFields();
-    let saved = null;
-    try {
-      saved = JSON.parse(localStorage.getItem(`ct.columns.${type.key}`) ?? "null");
-    } catch {
-      saved = null;
-    }
-    if (Array.isArray(saved)) {
-      const chosen = saved.map((k) => usable.find((f) => f.key === k)).filter((f) => f !== undefined);
-      if (chosen.length) return chosen;
-    }
-    const display = usable.find((f) => f.key === type.displayField);
-    const thumbnail = usable.find((f) => f.key === THUMBNAIL_KEY);
-    const rest = usable.filter((f) => f !== display && f !== thumbnail && !f.builtin && !HIDDEN_BY_DEFAULT.has(f.type));
-    return [thumbnail, display, ...rest].filter((f) => f !== undefined);
+  /** Whether thumbnails are shown, so the view has to fetch them. */
+  hasThumbnail() {
+    const config = this.config;
+    if (!config) return false;
+    if (config.viewMode === "cards") return Boolean(this.type?.thumbnailSources?.length);
+    return config.columns.some((c) => c.key === THUMBNAIL_KEY && c.visible);
   }
+
+  // --- Rows ------------------------------------------------------------------------------------
+
+  rowCount() {
+    return this.groups ? this.groups.length : (this.view?.ids.length ?? 0);
+  }
+
+  /**
+   * @param {number} i
+   * @returns {Row}
+   */
+  rowAt(i) {
+    return this.groups ? /** @type {Row} */ (this.groups[i]) : { kind: "record", id: /** @type {number} */ (this.view?.ids[i]), index: i };
+  }
+
+  flatCount() {
+    return this.view?.ids.length ?? 0;
+  }
+
+  /** @param {number} i */
+  flatIdAt(i) {
+    return /** @type {number} */ (this.view?.ids[i]);
+  }
+
+  /**
+   * The rows just drawn: load their records, or all of them while grouping.
+   * @param {number} first
+   * @param {number} last
+   */
+  rowsDrawn(first, last) {
+    const view = this.view;
+    if (!view) return;
+    const fail = (/** @type {unknown} */ e) => showError(t(errorMessageKey(e)));
+    if (this.wantsGroups() && view.ids.length <= GROUP_LIMIT) {
+      void view.ensure(0, view.ids.length).catch(fail);
+      return;
+    }
+    // Prefetch one page beyond what is drawn so scrolling rarely shows placeholders.
+    void view.ensure(first, last + 100).catch(fail);
+  }
+
+  wantsGroups() {
+    return (this.config?.group.length ?? 0) > 0 && this.config?.viewMode === "table";
+  }
+
+  /** Rebuilds the group rows from the records held, when grouping is on. */
+  computeGroups() {
+    this.groups = null;
+    const view = this.view;
+    const config = this.config;
+    if (!view || !config || !this.wantsGroups() || !view.ready) {
+      this.noticeEl.textContent = "";
+      return;
+    }
+    if (view.ids.length > GROUP_LIMIT) {
+      this.noticeEl.textContent = t("grid.tooManyToGroup", { max: GROUP_LIMIT });
+      return;
+    }
+    if (view.ids.some((id) => !view.records.has(id))) {
+      this.noticeEl.textContent = t("grid.groupLoading");
+      void view.ensure(0, view.ids.length).catch(() => {});
+      return;
+    }
+    this.noticeEl.textContent = "";
+    this.groups = groupRows(
+      view.ids,
+      config.group,
+      (id, key) => {
+        const field = this.fieldOf(key);
+        const value = view.records.get(id)?.fields[key];
+        return field ? fieldLabelForGroup(value, fieldText(this.schema, field, value), t("filter.noValue")) : { key: "", label: "" };
+      },
+      config.collapsed,
+    );
+  }
+
+  /**
+   * Opens or closes a group; with Shift, all groups on the page.
+   * @param {import("../lib/grouping.js").GroupRow} row
+   * @param {boolean} all
+   */
+  toggleGroup(row, all) {
+    const config = this.config;
+    if (!config) return;
+    if (all) {
+      if (row.collapsed) config.collapsed = {};
+      else for (const g of this.groups ?? []) if (g.kind === "group") config.collapsed[g.path] = true;
+    } else if (row.collapsed) delete config.collapsed[row.path];
+    else config.collapsed[row.path] = true;
+    this.saveConfig();
+    this.scheduleDraw();
+  }
+
+  // --- View ------------------------------------------------------------------------------------
 
   /** (Re)subscribes the view for the current filter and sort. */
   subscribe() {
@@ -218,11 +360,14 @@ export class CtGrid extends HTMLElement {
     );
     view.addEventListener(CHANGE_EVENT, this.onChange);
     this.view = view;
-    this.images.clear();
+    this.thumbs.clear();
+    this.selected = new Set();
+    this.batch.draw();
     // Signed picture URLs last five hours or more; fetching them hourly keeps an open grid's pictures working.
     clearInterval(this.thumbnailTimer);
     if (columns.length) this.thumbnailTimer = setInterval(() => view.markColumnsStale([...view.columns.keys()]), 3600_000);
-    this.scroller.scrollTop = 0;
+    const scroller = this.scrollerEl();
+    if (scroller) scroller.scrollTop = 0;
     const filter = viewFilter(this.state, this.projectId);
     this.unsubscribe = realtime.subscribe(
       {
@@ -235,128 +380,344 @@ export class CtGrid extends HTMLElement {
       },
       (msg) => view.apply(msg),
     );
-    const n = countConditions(this.state.filter);
-    this.filterButton.textContent = n ? t("grid.filterCount", { count: n }) : t("grid.filter");
-    this.filterButton.classList.toggle("ct-button--active", n > 0);
+    this.drawToolbar();
     this.scheduleDraw();
+  }
+
+  scrollerEl() {
+    return this.table?.el ?? this.cards?.win.scroller ?? this.list?.el ?? null;
   }
 
   /** @param {import("../lib/grid-state.js").GridState} state */
   update(state) {
     this.state = state;
-    history.replaceState(null, "", location.pathname + writeGridState(state));
+    replaceAddress(location.pathname + writeGridState(state));
     this.subscribe();
-    this.drawHead();
+    this.table?.drawHead();
   }
 
-  async openFilter() {
-    if (!this.schema || !this.type) return;
-    const filter = await editFilter({ schema: this.schema, type: this.type, filter: this.state.filter });
-    if (filter !== undefined) this.update({ ...this.state, filter });
+  saveConfig() {
+    if (this.type && this.config) saveConfig(this.type.key, this.config);
   }
 
-  openColumns() {
-    const type = /** @type {EntityType} */ (this.type);
-    const chosen = new Set(this.columns.map((f) => f.key));
-    const fields = this.columnFields();
-    const dialog = h(
-      "dialog",
-      { class: "ct-dialog", "aria-labelledby": "ct-columns-title" },
-      h(
-        "form",
-        { method: "dialog", class: "ct-dialog__form" },
-        h("h2", { class: "ct-dialog__title", id: "ct-columns-title" }, t("grid.columns")),
-        h(
-          "div",
-          { class: "ct-dialog__body ct-grid__column-list" },
-          fields.map((f) =>
-            h(
-              "label",
-              { class: "ct-check" },
-              h("input", {
-                type: "checkbox",
-                checked: chosen.has(f.key),
-                onchange: (e) => {
-                  if (/** @type {HTMLInputElement} */ (e.target).checked) chosen.add(f.key);
-                  else chosen.delete(f.key);
-                },
-              }),
-              f.label,
-            ),
-          ),
-        ),
-        h(
-          "div",
-          { class: "ct-dialog__actions" },
-          h("span", { class: "ct-dialog__spacer" }),
-          h("button", { type: "button", class: "ct-button", onclick: () => dialog.close() }, t("dialog.cancel")),
-          h(
-            "button",
-            {
-              type: "submit",
-              class: "ct-button ct-button--primary",
-              onclick: () => {
-                const keys = fields.filter((f) => chosen.has(f.key)).map((f) => f.key);
-                try {
-                  localStorage.setItem(`ct.columns.${type.key}`, JSON.stringify(keys));
-                } catch {
-                  // Private windows may refuse storage; the choice then lasts for this page only.
-                }
-                const thumbnail = this.hasThumbnail();
-                this.columns = keys.length ? fields.filter((f) => chosen.has(f.key)) : this.chooseColumns();
-                this.drawHead();
-                // Thumbnails are fetched with the records, so showing or hiding them subscribes again.
-                if (thumbnail !== this.hasThumbnail()) this.subscribe();
-                else this.scheduleDraw();
-              },
+  /** @param {string} key */
+  sortBy(key) {
+    this.update({ ...this.state, sort: nextSort(this.state.sort, key) });
+  }
+
+  /**
+   * @param {RecordData} record
+   * @param {Field} field
+   * @param {unknown} value
+   */
+  save(record, field, value) {
+    this.editing = false;
+    return saveField(record, field, value, (saved) => {
+      this.view?.put(saved);
+      this.scheduleDraw();
+    });
+  }
+
+  /** @param {RecordData} record */
+  titleHref(record) {
+    // The projects directory: a project's name goes into the project.
+    if (record.type === "project") return `/projects/${record.id}`;
+    return recordHref(this.schema, { type: record.type, id: record.id }, this.projectId ?? record.projectId);
+  }
+
+  /**
+   * The second line under a record's name: its first long text the project uses (ADR-0031).
+   * @param {RecordData} record
+   */
+  subtitle(record) {
+    const field = usedFields(this.type?.fields ?? []).find((f) => f.type === "longtext" && !f.builtin);
+    const value = field ? record.fields[field.key] : null;
+    return typeof value === "string" ? value : "";
+  }
+
+  // --- Selection -------------------------------------------------------------------------------
+
+  /** The rows in display order, for Shift ranges. */
+  order() {
+    if (!this.groups) return this.view?.ids ?? [];
+    return this.groups.flatMap((r) => (r.kind === "record" ? [r.id] : []));
+  }
+
+  /**
+   * @param {number} id
+   * @param {MouseEvent | KeyboardEvent} e
+   */
+  onRowClick(id, e) {
+    const result = clickSelection(this.selected, this.order(), id, { ctrl: e.ctrlKey || e.metaKey, shift: e.shiftKey }, this.anchor);
+    this.selected = result.selected;
+    this.anchor = result.anchor;
+    this.inspect(id);
+    if (this.phone.matches && !e.ctrlKey && !e.shiftKey) this.openInSheet(id);
+    this.selectionChanged();
+  }
+
+  /** @param {number} id */
+  inspect(id) {
+    if (this.inspected === id) return;
+    this.inspected = id;
+    this.drawDetail();
+  }
+
+  selectionChanged() {
+    this.batch.draw();
+    this.drawFooter();
+    this.scheduleDraw();
+  }
+
+  /**
+   * On a phone a record opens over the page; pull its handle down to return.
+   * @param {number} id
+   */
+  openInSheet(id) {
+    const type = this.type;
+    if (!type) return;
+    const content = createRecordView();
+    content.setRecord({ schema: this.schema, type, id, projectId: this.projectId });
+    this.sheet?.close();
+    this.sheet = openSheet({ content, label: type.label, onClose: () => (this.sheet = null) });
+  }
+
+  // --- Drawing ---------------------------------------------------------------------------------
+
+  /** Builds the parts for the current view mode. */
+  buildBody() {
+    const config = this.config;
+    if (!config) return;
+    this.table = null;
+    this.cards = null;
+    this.list = null;
+    this.detail = null;
+    const parts = [];
+    if (config.viewMode === "table") {
+      this.table = new TableView(this);
+      this.table.drawHead();
+      parts.push(this.table.el);
+    } else if (config.viewMode === "cards") {
+      this.cards = new CardsView(this);
+      this.cards.drawHead();
+      parts.push(this.cards.el);
+    } else {
+      this.list = new RecordList({
+        count: () => this.flatCount(),
+        idAt: (i) => this.flatIdAt(i),
+        isActive: (id) => this.inspected === id,
+        ready: () => Boolean(this.view?.ready),
+        drawn: (first, last) => this.rowsDrawn(first, last),
+        draw: (id) => this.drawListRow(id),
+        onClick: (id, e) => this.onRowClick(id, e),
+      });
+      const pane = h("div", { class: "ct-page__list-pane" }, this.list.el);
+      pane.style.width = this.phone.matches ? "100%" : `${config.listWidth}px`;
+      parts.push(pane);
+      if (!this.phone.matches) {
+        parts.push(
+          splitResizer({
+            label: t("grid.resizePanel"),
+            get: () => config.listWidth,
+            set: (w) => {
+              config.listWidth = w;
+              pane.style.width = `${w}px`;
             },
-            t("grid.apply"),
-          ),
-        ),
-      ),
-    );
-    dialog.addEventListener("close", () => dialog.remove());
-    document.body.append(dialog);
-    dialog.showModal();
+            done: () => this.saveConfig(),
+            min: 240,
+            max: 600,
+          }),
+        );
+      }
+    }
+    if (!this.phone.matches && (config.viewMode === "list" || config.inspector)) parts.push(...this.buildDetailPane(config));
+    render(this.body, parts);
+    this.drawToolbar();
+    this.drawFooter();
+    this.drawDetail();
+    this.scheduleDraw();
   }
 
-  drawLive() {
-    const state = realtime.state;
-    this.liveEl.textContent = t(state === "live" ? "grid.live" : state === "connecting" ? "grid.connecting" : "grid.offline");
-    this.liveEl.dataset.state = state;
+  /**
+   * The right pane: the inspector, or the list's detail.
+   * @param {PageConfig} config
+   */
+  buildDetailPane(config) {
+    const inList = config.viewMode === "list";
+    const detail = createRecordView();
+    detail.classList.add(inList ? "ct-page__detail" : "ct-page__inspector");
+    this.detail = detail;
+    if (inList) return [detail];
+    detail.style.width = `${config.inspectorWidth}px`;
+    return [
+      splitResizer({
+        label: t("grid.resizePanel"),
+        invert: true,
+        get: () => config.inspectorWidth,
+        set: (w) => {
+          config.inspectorWidth = w;
+          detail.style.width = `${w}px`;
+        },
+        done: () => this.saveConfig(),
+        min: 260,
+        max: 680,
+      }),
+      detail,
+    ];
   }
 
-  drawHead() {
-    const template = this.columns.map((f) => `${f.key === this.type?.displayField ? 14 : WIDTHS[f.type] ?? 10}rem`).join(" ");
-    this.scroller.style.setProperty("--ct-grid-columns", template);
-    this.scroller.classList.toggle("ct-grid__scroller--cards", this.cards);
-    if (this.cards) {
-      this.headRow.hidden = true;
+  drawDetail() {
+    const type = this.type;
+    if (!this.detail || !type) return;
+    const id = this.inspected ?? this.view?.ids[0] ?? null;
+    if (id === null) {
+      this.detail.clear();
       return;
     }
-    this.headRow.hidden = false;
-    const sort = this.state.sort[0];
+    this.detail.setRecord({ schema: this.schema, type, id, projectId: this.projectId, compact: this.config?.viewMode !== "list" });
+  }
+
+  /** @param {number} id */
+  drawListRow(id) {
+    const record = this.view?.records.get(id);
+    const type = /** @type {EntityType} */ (this.type);
+    if (!record) return [h("span", { class: "ct-table__placeholder" })];
+    const display = type.displayField ? type.fields.find((f) => f.key === type.displayField) : undefined;
+    const status = usedFields(type.fields).find((f) => f.type === "status");
+    const link = usedFields(type.fields).find((f) => f.type === "entity" && !f.builtin && record.fields[f.key]);
+    return [
+      h(
+        "div",
+        { class: "ct-record-row__top" },
+        h("span", { class: "ct-table__title ct-mono" }, display ? fieldText(this.schema, display, record.fields[display.key]) || `#${id}` : `#${id}`),
+        status && record.fields[status.key] ? fieldView(status, record, this.fieldCtx) : null,
+      ),
+      // The description, or the first link when there is none: something that tells rows apart.
+      h("p", { class: "ct-record-row__text" }, this.subtitle(record) || (link ? fieldText(this.schema, link, record.fields[link.key]) : "")),
+    ];
+  }
+
+  drawToolbar() {
+    const type = this.type;
+    const config = this.config;
+    if (!type || !config) return;
+    const sortN = this.state.sort.length;
     render(
-      this.headRow,
-      this.columns.map((f) => {
-        if (f.key === THUMBNAIL_KEY) return h("div", { class: "ct-grid__cell", role: "columnheader" }, h("span", { class: "ct-visually-hidden" }, f.label));
-        const dir = sort?.field === f.key ? sort.dir : null;
-        return h(
-          "div",
-          { class: "ct-grid__cell", role: "columnheader", "aria-sort": dir === "asc" ? "ascending" : dir === "desc" ? "descending" : null },
-          h(
-            "button",
-            {
-              type: "button",
-              class: "ct-grid__sort",
-              title: f.description || null,
-              onclick: () => this.update({ ...this.state, sort: nextSort(this.state.sort, f.key) }),
-            },
-            f.label,
-            dir ? h("span", { "aria-hidden": "true" }, dir === "asc" ? " ↑" : " ↓") : null,
-          ),
-        );
+      this.toolbarLeft,
+      iconButton({
+        icon: MODE_ICONS[config.viewMode],
+        label: t("grid.viewMode"),
+        haspopup: true,
+        class: "ct-tool--accent",
+        onclick: (e) =>
+          void openMenu({
+            anchor: /** @type {Element} */ (e.currentTarget),
+            items: VIEW_MODES.map((mode) => ({
+              label: t(MODE_LABELS[mode]),
+              icon: MODE_ICONS[mode],
+              active: mode === config.viewMode,
+              onSelect: () => this.setViewMode(mode),
+            })),
+          }),
       }),
+      h("h1", { class: "ct-toolbar__title ct-mono", tabindex: "-1" }, type.labelPlural),
+      h("span", { class: "ct-count ct-mono" }, this.view?.ready ? this.view.ids.length : "…"),
+      config.group.length
+        ? h(
+            "button",
+            { type: "button", class: "ct-badge-button ct-badge-button--group ct-mono", title: t("grid.clearGroup"), onclick: () => this.setGroup([]) },
+            icon("layers", { size: 12 }),
+            t("grid.grouped", { fields: config.group.map((g) => this.fieldOf(g.field)?.label ?? g.field).join(" > ") }),
+            icon("x", { size: 11 }),
+          )
+        : null,
+      sortN > 1
+        ? h(
+            "button",
+            { type: "button", class: "ct-badge-button ct-badge-button--sort ct-mono", title: t("grid.clearSort"), onclick: () => this.update({ ...this.state, sort: [] }) },
+            icon("sort", { size: 12 }),
+            t("grid.sorted", { count: sortN }),
+            icon("x", { size: 11 }),
+          )
+        : null,
+    );
+    const filters = activeFilterCount(this.state);
+    render(
+      this.toolbarTools,
+      iconButton({
+        icon: "filter",
+        label: t("grid.filter"),
+        text: filters ? t("grid.filterCount", { count: filters }) : t("grid.filter"),
+        active: filters > 0,
+        haspopup: true,
+        class: "ct-tool--text",
+        onclick: (e) =>
+          openFacets({
+            anchor: /** @type {HTMLElement} */ (e.currentTarget),
+            schema: this.schema,
+            type,
+            projectId: this.projectId,
+            state: () => this.state,
+            update: (state) => this.update(state),
+          }),
+      }),
+      iconButton({
+        icon: "columns",
+        label: t("grid.fields"),
+        haspopup: true,
+        onclick: (e) =>
+          void openMenu({
+            anchor: /** @type {Element} */ (e.currentTarget),
+            align: "end",
+            items: this.fieldItems(),
+          }),
+      }),
+      !this.phone.matches && config.viewMode !== "list"
+        ? iconButton({
+            icon: config.inspector ? "panel-close" : "panel-open",
+            label: t("grid.inspector"),
+            active: config.inspector,
+            onclick: () => {
+              config.inspector = !config.inspector;
+              this.saveConfig();
+              this.buildBody();
+            },
+          })
+        : null,
+    );
+  }
+
+  /** @param {import("../lib/page-config.js").ViewMode} mode */
+  setViewMode(mode) {
+    const config = this.config;
+    if (!config) return;
+    const before = this.hasThumbnail();
+    config.viewMode = mode;
+    this.saveConfig();
+    this.buildBody();
+    if (before !== this.hasThumbnail()) this.subscribe();
+  }
+
+  /** @param {{ field: string, dir: "asc" | "desc" }[]} group */
+  setGroup(group) {
+    const config = this.config;
+    if (!config) return;
+    config.group = group;
+    config.collapsed = {};
+    this.saveConfig();
+    this.drawToolbar();
+    this.scheduleDraw();
+  }
+
+  drawFooter() {
+    const view = this.view;
+    const state = realtime.state;
+    render(
+      this.footer,
+      h("span", {}, t("grid.records"), " ", h("strong", {}, view?.ready ? view.ids.length : "…")),
+      h("span", {}, t("grid.selected"), " ", h("strong", { class: "ct-page__footer-accent" }, this.selected.size)),
+      h("span", { class: "ct-page__live", "data-state": state, role: "status" }, t(state === "live" ? "grid.live" : state === "connecting" ? "grid.connecting" : "grid.offline")),
+      view?.error ? h("span", { class: "ct-page__footer-error", role: "alert" }, t("grid.viewError")) : null,
     );
   }
 
@@ -370,241 +731,139 @@ export class CtGrid extends HTMLElement {
     if (!view || !this.type || this.editing) return;
     // The server's message is English and for diagnosis; the person sees a translated one.
     if (view.error) console.warn(`view refused: ${view.error}`);
-    this.messageEl.textContent = view.error ? t("grid.viewError") : this.messageEl.dataset.saveError ?? "";
-    if (this.crumb && this.projectId !== null) this.crumb.textContent = links.name({ type: "project", id: this.projectId }) ?? t("grid.project");
-    this.countEl.textContent = view.ready ? t("grid.count", { count: view.ids.length }) : t("app.loading");
-    const height = this.cards ? CARD_HEIGHT : ROW_HEIGHT;
-    const head = this.cards ? 0 : this.headRow.offsetHeight;
-    const top = Math.max(0, this.scroller.scrollTop - head);
-    const first = Math.max(0, Math.floor(top / height) - MARGIN);
-    const last = Math.min(view.ids.length, Math.ceil((top + this.scroller.clientHeight) / height) + MARGIN);
-    this.spacer.style.height = `${view.ids.length * height}px`;
-    this.rowsBox.style.transform = `translateY(${first * height}px)`;
-    if (view.ready && view.ids.length === 0) {
-      render(this.rowsBox, h("p", { class: "ct-grid__empty ct-muted" }, t("grid.empty")));
-      return;
-    }
-    const rows = [];
-    for (let i = first; i < last; i++) {
-      const id = /** @type {number} */ (view.ids[i]);
-      const record = view.records.get(id);
-      rows.push(this.cards ? this.drawCard(id, record, i) : this.drawRow(id, record, i));
-    }
-    render(this.rowsBox, rows);
-    // Prefetch one page beyond what is drawn so scrolling rarely shows placeholders.
-    void view.ensure(first, last + 100).catch((e) => (this.messageEl.textContent = t(errorMessageKey(e))));
+    // Records that left the view leave the selection, so a bulk edit never counts them.
+    const selectedBefore = this.selected.size;
+    for (const id of this.selected) if (view.ready && !view.has(id)) this.selected.delete(id);
+    if (this.selected.size !== selectedBefore) this.batch.draw();
+    this.computeGroups();
+    this.table?.drawHead();
+    this.table?.win.draw();
+    this.cards?.win.draw();
+    this.list?.win.draw();
+    const count = this.toolbarLeft.querySelector(".ct-count");
+    if (count) count.textContent = view.ready ? String(view.ids.length) : "…";
+    this.drawFooter();
+    if (this.detail && this.inspected === null && view.ids.length) this.drawDetail();
   }
 
-  /**
-   * @param {number} id
-   * @param {RecordData | undefined} record
-   * @param {number} index
-   */
-  drawRow(id, record, index) {
-    return h(
-      "div",
-      { class: "ct-grid__row", role: "row", "aria-rowindex": index + 2, "data-id": id },
-      this.columns.map((f) => h("div", { class: `ct-grid__cell ct-grid__cell--${f.type}`, role: "gridcell" }, record ? this.drawValue(f, record) : h("span", { class: "ct-grid__placeholder" }))),
-    );
-  }
+  // --- Column menu -----------------------------------------------------------------------------
 
   /**
-   * @param {number} id
-   * @param {RecordData | undefined} record
-   * @param {number} index
+   * The fields as a check list, plus adding one for administrators.
+   * @returns {import("../ui/popover.js").MenuItem[]}
    */
-  drawCard(id, record, index) {
+  fieldItems() {
+    const config = /** @type {PageConfig} */ (this.config);
     const type = /** @type {EntityType} */ (this.type);
-    if (!record) return h("div", { class: "ct-grid__card", role: "row", "aria-rowindex": index + 1 }, h("span", { class: "ct-grid__placeholder" }));
-    const fields = this.columns.filter((f) => f.key !== THUMBNAIL_KEY);
-    const title = fields.find((f) => f.key === type.displayField) ?? fields[0];
-    const statuses = fields.filter((f) => f !== title && f.type === "status");
-    const others = fields.filter((f) => f !== title && f.type !== "status").slice(0, 3);
-    const body = h(
-      "div",
-      { class: "ct-grid__card-body" },
-      h("div", { class: "ct-grid__card-top", role: "gridcell" }, h("span", { class: "ct-grid__card-title" }, title ? this.text(title, record) || `#${id}` : `#${id}`), statuses.map((f) => this.drawValue(f, record))),
-      h(
-        "dl",
-        { class: "ct-grid__card-fields", role: "gridcell" },
-        others.map((f) => h("div", { class: "ct-grid__card-field" }, h("dt", {}, f.label), h("dd", {}, this.text(f, record) || "—"))),
-      ),
-    );
-    const thumbnail = this.hasThumbnail();
-    return h(
-      "div",
-      { class: thumbnail ? "ct-grid__card ct-grid__card--thumbnail" : "ct-grid__card", role: "row", "aria-rowindex": index + 1, "data-id": id },
-      thumbnail ? h("div", { class: "ct-grid__card-thumbnail", role: "gridcell" }, this.drawThumbnail(record)) : null,
-      body,
-    );
+    return [
+      ...(currentUser()?.isAdmin
+        ? [
+            {
+              label: t("grid.addField"),
+              icon: "plus",
+              onSelect: () => void addField(this.schema, type),
+            },
+            { separator: true },
+          ]
+        : []),
+      { heading: t("grid.toggleColumns") },
+      ...config.columns.map((c) => {
+        const field = this.fieldOf(c.key);
+        return {
+          label: field?.label ?? c.key,
+          hint: !field || field.type === "thumbnail" ? "" : typeLabel(field.type),
+          mono: true,
+          checked: c.visible,
+          keepOpen: true,
+          onSelect: () => {
+            const before = this.hasThumbnail();
+            c.visible = !c.visible;
+            this.saveConfig();
+            this.table?.drawHead();
+            if (before !== this.hasThumbnail()) this.subscribe();
+            else this.scheduleDraw();
+          },
+        };
+      }),
+    ];
   }
 
   /**
-   * @param {Field} field
-   * @param {RecordData} record
+   * The menu on a column header.
+   * @param {string} key
+   * @param {{ x: number, y: number }} point
    */
-  text(field, record) {
-    const schema = /** @type {Schema} */ (this.schema);
-    return formatValue(field, record.fields[field.key], {
-      choices: EDITABLE.has(field.type) || field.type === "multi_enum" ? choicesOf(schema, field) : undefined,
-      linkName: (ref) => links.name(ref),
-    });
-  }
-
-  /**
-   * @param {Field} field
-   * @param {RecordData} record
-   * @returns {Node | string}
-   */
-  drawValue(field, record) {
-    if (field.key === THUMBNAIL_KEY) return this.drawThumbnail(record);
-    const value = record.fields[field.key];
-    if (EDITABLE.has(field.type)) {
-      const choice = choicesOf(/** @type {Schema} */ (this.schema), field).find((c) => c.key === value);
-      const chip = h(
-        "button",
-        { type: "button", class: "ct-chip", title: t("grid.change", { field: field.label }), onclick: () => this.editChoice(field, record, chip) },
-        h("span", { class: "ct-chip__dot", "aria-hidden": "true" }),
-        value ? choice?.label ?? String(value) : "—",
-      );
-      if (choice?.color) chip.style.setProperty("--ct-chip-color", choice.color);
-      return chip;
-    }
-    if (field.type === "color" && typeof value === "string") {
-      const swatch = h("span", { class: "ct-swatch", "aria-hidden": "true" });
-      swatch.style.background = value;
-      return h("span", {}, swatch, value);
-    }
-    if (field.type === "url" && typeof value === "string" && /^https?:\/\//i.test(value)) {
-      return h("a", { href: value, target: "_blank", rel: "noopener noreferrer" }, value);
-    }
-    return this.text(field, record);
-  }
-
-  /**
-   * The record's picture; a button that uploads a new one when the type has a field for it.
-   * @param {RecordData} record
-   * @returns {Node}
-   */
-  drawThumbnail(record) {
-    /** @type {import("../lib/thumbnails.js").Thumbnail | null | undefined} */
-    const pic = this.view?.columns.get(record.id)?.[THUMBNAIL_KEY];
-    const busy = this.uploading.has(record.id);
-    const content = busy
-      ? h("span", { class: "ct-thumbnail__busy" }, t("grid.uploading"))
-      : pic
-        ? this.image(record.id, pic.url)
-        : h("span", { class: "ct-thumbnail__empty", "aria-hidden": "true" });
-    const field = uploadField(/** @type {EntityType} */ (this.type));
-    if (!field || busy) return h("span", { class: "ct-thumbnail" }, content);
-    const label = t(pic ? "grid.replaceThumbnail" : "grid.addThumbnail");
-    return h("button", { type: "button", class: "ct-thumbnail ct-thumbnail--button", title: label, "aria-label": label, onclick: () => this.pickThumbnail(record.id, field) }, content);
-  }
-
-  /**
-   * The same image element for a record and URL on every draw.
-   * @param {number} id
-   * @param {string} url
-   */
-  image(id, url) {
-    const key = `${id} ${url}`;
-    let img = this.images.get(key);
-    if (!img) {
-      for (const k of this.images.keys()) if (k.startsWith(`${id} `)) this.images.delete(k);
-      img = /** @type {HTMLImageElement} */ (h("img", { class: "ct-thumbnail__img", src: url, alt: "", decoding: "async" }));
-      this.images.set(key, img);
-    }
-    return img;
-  }
-
-  /**
-   * Uploads a picture into the record's thumbnail field, then shows it once the media worker has made its preview.
-   * @param {number} id
-   * @param {Field} field
-   */
-  pickThumbnail(id, field) {
-    const input = h("input", { type: "file", accept: "image/*", hidden: true });
-    input.addEventListener("cancel", () => input.remove());
-    input.addEventListener("change", async () => {
-      const file = input.files?.[0];
-      input.remove();
-      if (!file) return;
-      this.uploading.add(id);
-      this.scheduleDraw();
-      try {
-        const fileId = await uploadFile(file);
-        const record = this.view?.records.get(id);
-        if (!record || !(await this.save(record, field.key, { id: fileId }))) return;
-        this.uploading.delete(id);
-        this.scheduleDraw();
-        await waitForProcessing(fileId);
-        await this.view?.refreshColumns([id]);
-      } catch (e) {
-        this.messageEl.dataset.saveError = e instanceof ApiError && e.status === 413 ? t("grid.tooLarge") : t(errorMessageKey(e));
-      } finally {
-        this.uploading.delete(id);
-        this.scheduleDraw();
-      }
-    });
-    document.body.append(input);
-    input.click();
-  }
-
-  /**
-   * Swaps a status or choice chip for a select; a change is saved with the record's version.
-   * @param {Field} field
-   * @param {RecordData} record
-   * @param {HTMLElement} chip
-   */
-  editChoice(field, record, chip) {
-    const choices = choicesOf(/** @type {Schema} */ (this.schema), field).filter((c) => !c.hidden || c.key === record.fields[field.key]);
-    const finish = () => {
-      if (!this.editing) return;
-      this.editing = false;
-      this.scheduleDraw();
-    };
-    const select = h(
-      "select",
-      {
-        class: "ct-input ct-grid__editor",
-        "aria-label": field.label,
-        onchange: () => {
-          this.editing = false;
-          void this.save(record, field.key, select.value || null);
+  openColumnMenu(key, point) {
+    const config = this.config;
+    const type = this.type;
+    const field = this.fieldOf(key);
+    const col = config?.columns.find((c) => c.key === key);
+    if (!config || !type || !field || !col) return;
+    const sortable = this.columnFields().filter((f) => f.type !== "thumbnail" && !["multi_entity", "tags", "multi_enum", "file", "image"].includes(f.type));
+    const groupable = this.columnFields().filter((f) => f.type !== "thumbnail" && !["longtext", "file", "image"].includes(f.type));
+    const admin = currentUser()?.isAdmin;
+    openMenu({
+      point,
+      items: [
+        { heading: `${field.label}${field.type === "thumbnail" ? "" : ` (${typeLabel(field.type)})`}` },
+        { label: t("grid.fields"), icon: "columns", hint: `${config.columns.filter((c) => c.visible).length}/${config.columns.length}`, submenu: () => this.fieldItems() },
+        {
+          label: t("grid.togglePin"),
+          icon: "pin",
+          hint: col.pinned ? t("grid.pinned") : t("grid.free"),
+          onSelect: () => {
+            col.pinned = !col.pinned;
+            this.saveConfig();
+            this.table?.drawHead();
+            this.scheduleDraw();
+          },
         },
-        onblur: finish,
-        onkeydown: (e) => {
-          if (/** @type {KeyboardEvent} */ (e).key === "Escape") finish();
+        ...(admin && !field.builtin && field.type !== "thumbnail" ? [{ label: t("grid.configureField"), icon: "sliders", onSelect: () => void editFieldForm(this.schema, type, field) }] : []),
+        {
+          label: t("grid.advancedSort"),
+          icon: "sort",
+          onSelect: () =>
+            editRules({
+              title: t("grid.advancedSort"),
+              addLabel: t("rules.addSort"),
+              clearLabel: t("rules.reset"),
+              fields: sortable,
+              rules: this.state.sort,
+              onChange: (sort) => this.update({ ...this.state, sort }),
+            }),
         },
-      },
-      field.required ? null : h("option", { value: "" }, "—"),
-      choices.map((c) => h("option", { value: c.key, selected: c.key === record.fields[field.key] }, c.label ?? c.key)),
-    );
-    // Deltas keep arriving while the select is open; they are drawn once it closes.
-    this.editing = true;
-    cancelAnimationFrame(this.frame);
-    chip.replaceWith(select);
-    select.focus();
-  }
-
-  /**
-   * @param {RecordData} record
-   * @param {string} field
-   * @param {unknown} value
-   * @returns {Promise<boolean>} whether the change was saved; a failure is shown in the message line
-   */
-  async save(record, field, value) {
-    let saved = false;
-    const type = /** @type {EntityType} */ (this.type);
-    try {
-      const { records } = await api("POST", "/batch", { ops: [{ op: "update", type: type.key, id: record.id, version: record.version, fields: { [field]: value } }] });
-      if (records?.[0]) this.view?.put(records[0]);
-      delete this.messageEl.dataset.saveError;
-      saved = true;
-    } catch (e) {
-      this.messageEl.dataset.saveError = e instanceof ApiError && e.status === 409 ? t("grid.conflict") : e instanceof ApiError && e.status === 403 ? t("grid.forbidden") : t(errorMessageKey(e));
-    }
-    this.scheduleDraw();
-    return saved;
+        {
+          label: t("grid.advancedGroup"),
+          icon: "layers",
+          onSelect: () =>
+            editRules({
+              title: t("grid.advancedGroup"),
+              addLabel: t("rules.addGroup"),
+              clearLabel: t("rules.clearGroups"),
+              empty: t("rules.noGroups"),
+              levels: true,
+              fields: groupable,
+              rules: config.group,
+              onChange: (group) => this.setGroup(group),
+            }),
+        },
+        {
+          label: t("grid.fieldFormat"),
+          icon: "palette",
+          onSelect: () =>
+            editFormat({
+              title: t("format.title", { field: field.label }),
+              format: config.formats[key] ?? {},
+              onChange: (format) => {
+                if (format) config.formats[key] = format;
+                else delete config.formats[key];
+                this.saveConfig();
+                this.scheduleDraw();
+              },
+            }),
+        },
+      ],
+    });
   }
 }
+

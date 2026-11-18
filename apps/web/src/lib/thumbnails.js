@@ -19,7 +19,7 @@ export const THUMBNAIL_COLUMN = { thumbnail: true };
 const FILE_TYPES = new Set(["file", "image"]);
 
 /**
- * The type's own field a picture is uploaded into: its first own-field source, when the reader sees that field.
+ * The type's own field a picture is uploaded into: its first own-field source, when the reader sees and may change it.
  * @param {EntityType} type
  * @returns {Field | null}
  */
@@ -27,7 +27,8 @@ export function uploadField(type) {
   for (const s of type.thumbnailSources ?? []) {
     if (!("field" in s)) continue;
     const f = type.fields.find((x) => x.key === s.field);
-    if (f && FILE_TYPES.has(f.type)) return f;
+    // Only when the reader may write it (rule 3) and the project uses it (ADR-0031).
+    if (f && FILE_TYPES.has(f.type)) return f.editable === false || f.enabled === false ? null : f;
   }
   return null;
 }

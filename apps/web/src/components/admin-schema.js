@@ -46,7 +46,7 @@ const TYPE_LABELS = {
 };
 
 /** @param {string} type */
-const typeLabel = (type) => t(TYPE_LABELS[type] ?? type);
+export const typeLabel = (type) => t(TYPE_LABELS[type] ?? type);
 
 /**
  * Draws a section again after a change; a failure shows in place of the stale list.
@@ -740,7 +740,7 @@ function settingsFrom(fieldType, v) {
  * @param {Schema} schema
  * @param {EntityType} type
  */
-async function addField(schema, type) {
+export async function addField(schema, type) {
   let fieldType = "";
   const picked = await openForm({
     title: t("admin.addField"),
@@ -785,7 +785,7 @@ async function addField(schema, type) {
  * @param {EntityType} type
  * @param {Field} field
  */
-function editField(schema, type, field) {
+export function editField(schema, type, field) {
   /** @type {import("../lib/form.js").FormField[]} */
   const extra = [];
   /** @type {() => import("../lib/schema.js").Choice[]} */

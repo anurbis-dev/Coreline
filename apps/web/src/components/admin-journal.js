@@ -8,6 +8,7 @@ import { confirmAction, errorText, openForm } from "../lib/form.js";
 import { formatDateTime } from "../lib/format.js";
 import { changeRows, conflictParts, eventLink, journalPath, OPS, readFilter, shorten, startsTx, SYSTEM_TYPES, typeLabel, undoable, writeFilter } from "../lib/journal.js";
 import { NAMES_EVENT, links } from "../lib/links.js";
+import { replaceAddress } from "../lib/router.js";
 import { entityType, loadSchema } from "../lib/schema.js";
 import { loadProjects } from "./admin-projects.js";
 import { button } from "./admin-schema.js";
@@ -90,7 +91,7 @@ export async function renderJournal(el) {
   const change = (patch) => {
     filter = { ...filter, ...patch };
     if (!filter.type) filter.id = "";
-    history.replaceState(null, "", location.pathname + writeFilter(filter));
+    replaceAddress(location.pathname + writeFilter(filter));
     drawFilters();
     refresh();
   };

@@ -1,0 +1,420 @@
+// The table of an entity page: windowed rows, a sticky header, pinned columns, resizing and reordering by dragging the
+// header, row selection (click, Ctrl, Shift, dragging along the row numbers, Ctrl+drag marquee), nested group rows.
+
+import { t } from "../../i18n/index.js";
+import { h, render } from "../../lib/dom.js";
+import { marqueeSelection } from "../../lib/selection.js";
+import { MIN_COLUMN_WIDTH, INDEX_WIDTH, moveColumn, pinnedOffsets, visibleColumns } from "../../lib/page-config.js";
+import { THUMBNAIL_KEY } from "../../lib/thumbnails.js";
+import { editField, fieldText, fieldView, isEditable } from "../../ui/fields.js";
+import { icon } from "../../ui/icons.js";
+import { Windowed } from "./windowed.js";
+
+/**
+ * @typedef {import("../ct-grid.js").CtGrid} Page
+ * @typedef {import("../../lib/schema.js").Field} Field
+ * @typedef {import("../../lib/live-view.js").RecordData} RecordData
+ * @typedef {import("../../lib/page-config.js").ColumnConfig} ColumnConfig
+ */
+
+const ROW_TALL = 54;
+const ROW_SHORT = 32;
+const NUMERIC = new Set(["number", "percent", "currency", "duration", "timecode"]);
+const NOT_SORTABLE = new Set(["multi_entity", "tags", "multi_enum", "file", "image", "thumbnail"]);
+const LONG_PRESS = 500;
+
+export class TableView {
+  head = h("div", { class: "ct-table__head", role: "row" });
+  /** @type {ColumnConfig[]} */
+  drawn = [];
+  /** @type {Map<string, number>} */
+  offsets = new Map();
+  dragging = false;
+
+  /** @param {Page} page */
+  constructor(page) {
+    this.page = page;
+    this.win = new Windowed({
+      count: () => page.rowCount(),
+      height: () => this.rowHeight(),
+      draw: (first, last) => this.drawRows(first, last),
+      empty: () => (page.view?.ready ? h("p", { class: "ct-table__empty ct-muted" }, t("grid.empty")) : null),
+      drawn: (first, last) => page.rowsDrawn(first, last),
+      paused: () => page.editing,
+    });
+    this.win.headHeight = () => this.head.offsetHeight;
+    this.win.scroller.classList.add("ct-table");
+    this.win.scroller.setAttribute("role", "grid");
+    this.win.scroller.setAttribute("data-pan", "");
+    this.win.scroller.prepend(this.head);
+    this.el = this.win.scroller;
+    const rows = this.win.rows;
+    rows.addEventListener("click", (e) => this.onClick(e));
+    rows.addEventListener("dblclick", (e) => this.onDoubleClick(e));
+    rows.addEventListener("pointerdown", (e) => this.onRowsPointerDown(e));
+  }
+
+  rowHeight() {
+    return this.drawn.some((c) => c.key === THUMBNAIL_KEY) ? ROW_TALL : ROW_SHORT;
+  }
+
+  /** Redraws the header and the column layout. */
+  drawHead() {
+    const { page } = this;
+    const config = page.config;
+    if (!config) return;
+    this.drawn = visibleColumns(config);
+    this.offsets = pinnedOffsets(this.drawn);
+    const widths = this.drawn.map((c) => c.width);
+    const total = widths.reduce((a, b) => a + b, INDEX_WIDTH);
+    this.el.style.setProperty("--ct-table-columns", [INDEX_WIDTH, ...widths].map((w) => `${w}px`).join(" "));
+    this.el.style.setProperty("--ct-table-width", `${total}px`);
+    this.el.style.setProperty("--ct-table-row", `${this.rowHeight()}px`);
+    const sort = page.state.sort;
+    render(
+      this.head,
+      h("div", { class: "ct-table__cell ct-table__cell--head ct-table__cell--index ct-table__cell--pinned", role: "columnheader", "data-no-pan": "" }, "#"),
+      this.drawn.map((col, i) => {
+        const field = page.fieldOf(col.key);
+        if (!field) return null;
+        const left = this.offsets.get(col.key);
+        const rule = sort.find((s) => s.field === col.key);
+        const last = col.pinned && !this.drawn[i + 1]?.pinned;
+        const cell = h(
+          "div",
+          {
+            class: `ct-table__cell ct-table__cell--head${col.pinned ? " ct-table__cell--pinned" : ""}${last ? " ct-table__cell--pin-end" : ""}`,
+            role: "columnheader",
+            title: field.description || field.label,
+            "aria-sort": rule ? (rule.dir === "asc" ? "ascending" : "descending") : null,
+            "data-col": col.key,
+            "data-no-pan": "",
+            tabindex: "0",
+            onkeydown: (e) => {
+              const key = /** @type {KeyboardEvent} */ (e).key;
+              if (key === "Enter" && !NOT_SORTABLE.has(field.type)) page.sortBy(col.key);
+              if (key === "ContextMenu") {
+                e.preventDefault();
+                const r = cell.getBoundingClientRect();
+                page.openColumnMenu(col.key, { x: r.left, y: r.bottom });
+              }
+            },
+            oncontextmenu: (e) => {
+              e.preventDefault();
+              const m = /** @type {MouseEvent} */ (e);
+              page.openColumnMenu(col.key, { x: m.clientX, y: m.clientY });
+            },
+          },
+          h("span", { class: "ct-table__label" }, field.type === "thumbnail" ? h("span", { class: "ct-visually-hidden" }, field.label) : field.label),
+          rule ? icon("chevron-down", { class: rule.dir === "asc" ? "ct-table__sort ct-table__sort--asc" : "ct-table__sort", size: 12 }) : null,
+          h("span", { class: "ct-table__resizer", "data-resize": col.key, "aria-hidden": "true" }),
+        );
+        if (left !== undefined) cell.style.left = `${left}px`;
+        cell.addEventListener("pointerdown", (e) => this.onHeadPointerDown(e, col.key, field));
+        return cell;
+      }),
+    );
+  }
+
+  /** @param {number} first @param {number} last */
+  drawRows(first, last) {
+    const rows = [];
+    for (let i = first; i < last; i++) rows.push(this.drawRow(i));
+    return rows;
+  }
+
+  /** @param {number} i */
+  drawRow(i) {
+    const { page } = this;
+    const row = page.rowAt(i);
+    if (row.kind === "group") return this.drawGroup(row);
+    const record = page.view?.records.get(row.id);
+    const selected = page.selected.has(row.id);
+    const inspected = page.inspected === row.id;
+    return h(
+      "div",
+      { class: `ct-table__row${selected ? " ct-table__row--selected" : ""}${inspected ? " ct-table__row--inspected" : ""}`, role: "row", "aria-rowindex": i + 2, "aria-selected": String(selected), "data-id": row.id, "data-index": row.index },
+      h("div", { class: "ct-table__cell ct-table__cell--index ct-table__cell--pinned ct-mono", role: "rowheader", title: t("grid.selectRow"), "data-no-pan": "" }, selected ? "✓" : row.index + 1),
+      this.drawn.map((col, c) => {
+        const field = page.fieldOf(col.key);
+        if (!field) return null;
+        const left = this.offsets.get(col.key);
+        const format = page.config?.formats[col.key];
+        const last = col.pinned && !this.drawn[c + 1]?.pinned;
+        const cell = h(
+          "div",
+          {
+            class: `ct-table__cell${col.pinned ? " ct-table__cell--pinned" : ""}${last ? " ct-table__cell--pin-end" : ""}${NUMERIC.has(field.type) ? " ct-table__cell--number" : ""}${format?.wrap ? " ct-table__cell--wrap" : ""}`,
+            role: "gridcell",
+            "data-field": col.key,
+          },
+          record ? this.drawValue(field, record) : h("span", { class: "ct-table__placeholder" }),
+        );
+        if (left !== undefined) cell.style.left = `${left}px`;
+        if (format?.bg) cell.style.backgroundColor = format.bg;
+        if (format?.text) cell.style.color = format.text;
+        return cell;
+      }),
+    );
+  }
+
+  /**
+   * @param {Field} field
+   * @param {RecordData} record
+   * @returns {Node | string}
+   */
+  drawValue(field, record) {
+    const { page } = this;
+    if (field.key === THUMBNAIL_KEY) return page.thumbs.draw(record.id, page.view?.columns.get(record.id)?.[THUMBNAIL_KEY]);
+    if (field.key === page.type?.displayField) {
+      const subtitle = this.rowHeight() === ROW_TALL ? page.subtitle(record) : "";
+      return h("div", { class: "ct-table__title-box" }, h("a", { class: "ct-table__title ct-mono", href: page.titleHref(record) }, fieldText(page.schema, field, record.fields[field.key]) || `#${record.id}`), subtitle ? h("div", { class: "ct-table__subtitle" }, subtitle) : null);
+    }
+    return fieldView(field, record, page.fieldCtx);
+  }
+
+  /** @param {import("../../lib/grouping.js").GroupRow} row */
+  drawGroup(row) {
+    const { page } = this;
+    const box = h(
+      "div",
+      { class: "ct-table__group-box ct-mono" },
+      icon("chevron-down", { class: row.collapsed ? "ct-accordion__arrow ct-accordion__arrow--closed" : "ct-accordion__arrow" }),
+      h("span", { class: "ct-table__group-field" }, `${page.fieldOf(row.field)?.label ?? row.field}:`),
+      h("span", { class: "ct-table__group-value" }, row.label),
+      h("span", { class: "ct-table__group-count" }, `(${row.count})`),
+    );
+    box.style.paddingLeft = `${12 + row.depth * 18}px`;
+    return h(
+      "div",
+      {
+        class: "ct-table__group",
+        role: "row",
+        title: t("grid.groupHint"),
+        "aria-expanded": String(!row.collapsed),
+        "data-no-pan": "",
+        tabindex: "0",
+        onclick: (e) => page.toggleGroup(row, /** @type {MouseEvent} */ (e).shiftKey),
+        onkeydown: (e) => {
+          const k = /** @type {KeyboardEvent} */ (e);
+          if (k.key === "Enter") page.toggleGroup(row, k.shiftKey);
+        },
+      },
+      box,
+    );
+  }
+
+  /** @param {Event} e */
+  onClick(e) {
+    const target = /** @type {Element} */ (e.target);
+    if (target.closest("a, button, input, textarea, select")) return;
+    const row = target.closest("[data-id]");
+    if (!row) return;
+    const id = Number(/** @type {HTMLElement} */ (row).dataset.id);
+    const m = /** @type {MouseEvent} */ (e);
+    if (target.closest(".ct-table__cell--index")) return;
+    this.page.onRowClick(id, m);
+  }
+
+  /** @param {Event} e */
+  onDoubleClick(e) {
+    const target = /** @type {HTMLElement} */ (e.target);
+    if (target.closest("a, button, input, textarea, select")) return;
+    const cell = /** @type {HTMLElement | null} */ (target.closest("[data-field]"));
+    const row = /** @type {HTMLElement | null} */ (target.closest("[data-id]"));
+    if (!cell || !row) return;
+    const field = this.page.fieldOf(cell.dataset.field ?? "");
+    const record = this.page.view?.records.get(Number(row.dataset.id));
+    if (!field || !record || !isEditable(field) || field.key === THUMBNAIL_KEY) return;
+    editField(cell, field, record, this.page.fieldCtx);
+  }
+
+  /** @param {PointerEvent} e */
+  onRowsPointerDown(e) {
+    const target = /** @type {HTMLElement} */ (e.target);
+    const indexCell = target.closest(".ct-table__cell--index");
+    if (indexCell) {
+      this.dragSelect(e, /** @type {HTMLElement} */ (indexCell));
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && e.button === 0 && !target.closest("a, button, input, textarea, select")) this.marquee(e);
+  }
+
+  /**
+   * Tapping a row number toggles the row; dragging along the numbers selects every row passed.
+   * @param {PointerEvent} e
+   * @param {HTMLElement} cell
+   */
+  dragSelect(e, cell) {
+    const row = /** @type {HTMLElement | null} */ (cell.closest("[data-id]"));
+    if (!row) return;
+    e.preventDefault();
+    const { page } = this;
+    const start = Number(row.dataset.id);
+    const adding = !page.selected.has(start);
+    const apply = (/** @type {number} */ id) => {
+      if (adding) page.selected.add(id);
+      else page.selected.delete(id);
+    };
+    apply(start);
+    page.inspect(start);
+    page.selectionChanged();
+    let last = start;
+    const move = (/** @type {PointerEvent} */ ev) => {
+      const over = /** @type {HTMLElement | null} */ (document.elementFromPoint(ev.clientX, ev.clientY)?.closest("[data-id]") ?? null);
+      const id = Number(over?.dataset.id);
+      if (!over || !id || id === last) return;
+      last = id;
+      apply(id);
+      page.selectionChanged();
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
+  }
+
+  /**
+   * Ctrl+drag draws a box; the rows it crosses toggle (with Shift too, they are only added).
+   * @param {PointerEvent} e
+   */
+  marquee(e) {
+    e.preventDefault();
+    const box = h("div", { class: `ct-marquee${e.shiftKey ? " ct-marquee--add" : ""}` });
+    document.body.append(box);
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const additive = e.shiftKey;
+    const startTop = this.el.scrollTop;
+    let moved = false;
+    const paint = (/** @type {PointerEvent} */ ev) => {
+      if (Math.hypot(ev.clientX - startX, ev.clientY - startY) > 4) moved = true;
+      box.style.left = `${Math.min(startX, ev.clientX)}px`;
+      box.style.top = `${Math.min(startY, ev.clientY)}px`;
+      box.style.width = `${Math.abs(ev.clientX - startX)}px`;
+      box.style.height = `${Math.abs(ev.clientY - startY)}px`;
+    };
+    const up = (/** @type {PointerEvent} */ ev) => {
+      window.removeEventListener("pointermove", paint);
+      window.removeEventListener("pointerup", up);
+      box.remove();
+      if (!moved) return;
+      const top = this.win.spacer.getBoundingClientRect().top;
+      const height = this.rowHeight();
+      const y1 = Math.min(startY - (this.el.scrollTop - startTop), ev.clientY) - top;
+      const y2 = Math.max(startY - (this.el.scrollTop - startTop), ev.clientY) - top;
+      const ids = [];
+      for (let i = Math.max(0, Math.floor(y1 / height)); i <= Math.min(this.page.rowCount() - 1, Math.floor(y2 / height)); i++) {
+        const row = this.page.rowAt(i);
+        if (row.kind === "record") ids.push(row.id);
+      }
+      this.page.selected = marqueeSelection(this.page.selected, ids, additive);
+      this.page.selectionChanged();
+    };
+    window.addEventListener("pointermove", paint);
+    window.addEventListener("pointerup", up);
+  }
+
+  /**
+   * A press on a header: resizes from the edge; elsewhere a click sorts, a drag reorders, a long press opens the menu.
+   * @param {PointerEvent} e
+   * @param {string} key
+   * @param {Field} field
+   */
+  onHeadPointerDown(e, key, field) {
+    if (e.button !== 0) return;
+    const target = /** @type {HTMLElement} */ (e.target);
+    if (target.dataset.resize) {
+      this.resize(e, key);
+      return;
+    }
+    const { page } = this;
+    const startX = e.clientX;
+    let moved = false;
+    let menu = false;
+    const timer = e.pointerType === "touch" ? setTimeout(() => {
+      menu = true;
+      page.openColumnMenu(key, { x: startX, y: e.clientY });
+    }, LONG_PRESS) : undefined;
+    const move = (/** @type {PointerEvent} */ ev) => {
+      if (e.pointerType === "touch") {
+        // On a touch screen a moving finger scrolls; reordering is in the column menu's field list.
+        if (Math.abs(ev.clientX - startX) > 6) {
+          clearTimeout(timer);
+          moved = true;
+        }
+        return;
+      }
+      if (!moved && Math.abs(ev.clientX - startX) > 5) {
+        moved = true;
+        document.documentElement.classList.add("ct-dragging-column");
+      }
+      if (!moved || !page.config) return;
+      const over = /** @type {HTMLElement | null} */ (document.elementFromPoint(ev.clientX, ev.clientY)?.closest("[data-col]") ?? null);
+      const toKey = over?.dataset.col;
+      if (!toKey || toKey === key) return;
+      const config = page.config;
+      const target = config.columns.find((c) => c.key === toKey);
+      const moving = config.columns.find((c) => c.key === key);
+      if (!target || !moving) return;
+      moving.pinned = target.pinned;
+      config.columns = moveColumn(config.columns, key, toKey);
+      this.drawHead();
+      page.scheduleDraw();
+    };
+    const up = () => {
+      clearTimeout(timer);
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+      document.documentElement.classList.remove("ct-dragging-column");
+      if (moved) {
+        if (e.pointerType !== "touch") page.saveConfig();
+        return;
+      }
+      if (!menu && !NOT_SORTABLE.has(field.type)) page.sortBy(key);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
+  }
+
+  /**
+   * @param {PointerEvent} e
+   * @param {string} key
+   */
+  resize(e, key) {
+    e.preventDefault();
+    e.stopPropagation();
+    const { page } = this;
+    const col = page.config?.columns.find((c) => c.key === key);
+    if (!col) return;
+    const startX = e.clientX;
+    const start = col.width;
+    const move = (/** @type {PointerEvent} */ ev) => {
+      col.width = Math.max(MIN_COLUMN_WIDTH, start + ev.clientX - startX);
+      const widths = this.drawn.map((c) => c.width);
+      this.el.style.setProperty("--ct-table-columns", [INDEX_WIDTH, ...widths].map((w) => `${w}px`).join(" "));
+      this.el.style.setProperty("--ct-table-width", `${widths.reduce((a, b) => a + b, INDEX_WIDTH)}px`);
+      this.offsets = pinnedOffsets(this.drawn);
+      if (col.pinned) {
+        for (const c of this.drawn) {
+          const left = this.offsets.get(c.key);
+          if (left === undefined) continue;
+          for (const cell of this.el.querySelectorAll(`[data-col="${c.key}"], [data-field="${c.key}"]`)) /** @type {HTMLElement} */ (cell).style.left = `${left}px`;
+        }
+      }
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      page.saveConfig();
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  }
+}
