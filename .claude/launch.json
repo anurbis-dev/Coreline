@@ -2,7 +2,7 @@
   "version": "0.0.1",
   "configurations": [
     {
-      "name": "cuetrack-server",
+      "name": "coreline-server",
       "runtimeExecutable": "node",
       "runtimeArgs": ["--watch", "--env-file=.env", "apps/server/src/index.ts"],
       "port": 3000

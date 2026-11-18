@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Starts the server in the background each time the codespace starts. Log: /tmp/cuetrack-server.log
+# Starts the server in the background each time the codespace starts. Log: /tmp/coreline-server.log
 # On the first start it creates the administrator; the password is saved in .devcontainer/admin-password.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -26,17 +26,17 @@ fi
 STORAGE_INFO="${STORAGE:-disk}"
 if [ "$STORAGE_INFO" = s3 ]; then STORAGE_INFO="s3 (bucket $S3_BUCKET, prefix '${S3_PREFIX:-}')"; fi
 # setsid: Codespaces ends the whole process group when this lifecycle command exits, which nohup does not survive.
-setsid nohup node apps/server/src/index.ts > /tmp/cuetrack-server.log 2>&1 < /dev/null &
+setsid nohup node apps/server/src/index.ts > /tmp/coreline-server.log 2>&1 < /dev/null &
 # The media worker needs ffmpeg; the codespace installs it on creation.
-if command -v ffmpeg >/dev/null; then setsid nohup node apps/worker/src/main.ts > /tmp/cuetrack-worker.log 2>&1 < /dev/null & fi
+if command -v ffmpeg >/dev/null; then setsid nohup node apps/worker/src/main.ts > /tmp/coreline-worker.log 2>&1 < /dev/null & fi
 for _ in $(seq 1 30); do
   if curl -fs -o /dev/null "http://127.0.0.1:${PORT:-3000}/health"; then break; fi
   sleep 1
 done
 if ! curl -fs -o /dev/null "http://127.0.0.1:${PORT:-3000}/health"; then
-  echo "Cuetrack server did not start; last lines of /tmp/cuetrack-server.log:" >&2
-  tail -20 /tmp/cuetrack-server.log >&2
+  echo "Coreline server did not start; last lines of /tmp/coreline-server.log:" >&2
+  tail -20 /tmp/coreline-server.log >&2
   exit 1
 fi
-echo "Cuetrack server running on port ${PORT:-3000} (log: /tmp/cuetrack-server.log). Sign in as admin, password in $PASSWORD_FILE"
+echo "Coreline server running on port ${PORT:-3000} (log: /tmp/coreline-server.log). Sign in as admin, password in $PASSWORD_FILE"
 echo "File storage: $STORAGE_INFO"

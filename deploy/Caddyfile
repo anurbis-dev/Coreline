@@ -1,4 +1,4 @@
-# HTTPS in front of Cuetrack (deploy/install.sh --domain). Caddy gets and renews the certificate from Let's Encrypt.
+# HTTPS in front of Coreline (deploy/install.sh --domain). Caddy gets and renews the certificate from Let's Encrypt.
 {$DOMAIN} {
 	encode zstd gzip
 	header Strict-Transport-Security "max-age=31536000"

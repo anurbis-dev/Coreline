@@ -1,4 +1,4 @@
-# Cuetrack
+# Coreline
 
 > Working name. Renaming later is a project-wide search and replace.
 
@@ -22,7 +22,7 @@ apps/worker     background jobs (later: media transcoding)
 apps/web        web client
 apps/agent      desktop agent (local mini-server)
 apps/desktop    artist window: sign in, projects, launch software (ADR-0033)
-apps/cli        cuetrack command-line tool (manages everything through the API)
+apps/cli        coreline command-line tool (manages everything through the API)
 integrations/   plugins for integrated software (Blender add-on)
 packages/shared schema types, filter language, protocol, validators
 deploy/         Docker Compose and install scripts
@@ -42,9 +42,9 @@ npm run typecheck
 npm test
 ```
 
-Without Docker (the owner's Windows machine): PostgreSQL 17 binaries in `%LOCALAPPDATA%\Programs\PostgreSQL-17`, data in `%LOCALAPPDATA%\Cuetrack\pgdata` (builtin `C.UTF-8` locale, trust auth on localhost, no Windows service). Start it with `pg_ctl -D %LOCALAPPDATA%\Cuetrack\pgdata -l %LOCALAPPDATA%\Cuetrack\postgres.log -w start`, set `DATABASE_URL=postgres://cuetrack@localhost:5432/cuetrack` in `.env`, and run the server with `node --env-file=.env apps/server/src/index.ts` (`.claude/launch.json` has it as `cuetrack-server`). Tests: `DATABASE_URL=postgres://cuetrack@localhost:5432/postgres npm test`. The local administrator's password is in `deploy/data/admin-password`.
+Without Docker (the owner's Windows machine): PostgreSQL 17 binaries in `%LOCALAPPDATA%\Programs\PostgreSQL-17`, data in `%LOCALAPPDATA%\Coreline\pgdata` (`%LOCALAPPDATA%\Cuetrack` on a machine set up before the rename: the scripts below keep using that folder until it is renamed with everything stopped, `tools/dev/local-data.ps1`; builtin `C.UTF-8` locale, trust auth on localhost, no Windows service). Start it with `pg_ctl -D %LOCALAPPDATA%\Coreline\pgdata -l %LOCALAPPDATA%\Coreline\postgres.log -w start`, set `DATABASE_URL=postgres://cuetrack@localhost:5432/cuetrack` in `.env` (the database and its user keep the name from before the rename, ADR-0035), and run the server with `node --env-file=.env apps/server/src/index.ts` (`.claude/launch.json` has it as `coreline-server`). Tests: `DATABASE_URL=postgres://cuetrack@localhost:5432/postgres npm test`. The local administrator's password is in `deploy/data/admin-password`.
 
-Double-click `start-cuetrack.cmd` in the repository root to start both in the background (PostgreSQL if needed, then the server with `--watch` so changes appear on reload; logs in `%LOCALAPPDATA%\Cuetrack\server.log`) and open http://localhost:3000; `stop-cuetrack.cmd` stops the server and PostgreSQL. Both call `tools\dev\start-local.ps1` (`-Stop` to stop).
+Double-click `start-coreline.cmd` in the repository root to start both in the background (PostgreSQL if needed, then the server with `--watch` so changes appear on reload; logs in `%LOCALAPPDATA%\Coreline\server.log`) and open http://localhost:3000; `stop-coreline.cmd` stops the server and PostgreSQL (`start-cuetrack.cmd` and `stop-cuetrack.cmd` are their old names and call them). Both call `tools\dev\start-local.ps1` (`-Stop` to stop).
 
 ## Try it in GitHub Codespaces
 
@@ -58,7 +58,7 @@ In the repository on GitHub: **Code -> Codespaces -> Create codespace on main**.
 - [docs/STATUS.md](docs/STATUS.md)
 - [docs/decisions/](docs/decisions/): architecture decision records
 - [deploy/README.md](deploy/README.md): install on a server, backup, restore, move
-- [apps/cli/README.md](apps/cli/README.md): the `cuetrack` command-line tool
+- [apps/cli/README.md](apps/cli/README.md): the `coreline` command-line tool
 
 ## License
 

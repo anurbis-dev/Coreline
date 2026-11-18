@@ -4,12 +4,12 @@ services:
     image: node:22-bookworm
     command: sleep infinity
     volumes:
-      - ..:/workspaces/cuetrack:cached
+      - ..:/workspaces/coreline:cached
     environment:
       DATABASE_URL: postgres://cuetrack:cuetrack_dev@db:5432/cuetrack
       PORT: "3000"
       SESSION_SECRET: codespace-development-secret-only
-      FILES_ROOT: /workspaces/cuetrack/deploy/data/files
+      FILES_ROOT: /workspaces/coreline/deploy/data/files
     depends_on:
       db:
         condition: service_healthy

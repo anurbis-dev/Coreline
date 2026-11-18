@@ -1,14 +1,19 @@
-# Starts or stops the local Cuetrack on a Windows machine without Docker (README, "Without Docker"):
+# Starts or stops the local Coreline on a Windows machine without Docker (README, "Without Docker"):
 # PostgreSQL from %LOCALAPPDATA%\Programs\PostgreSQL-17, and the server in the background with --watch,
 # so code changes appear on reload. Safe to run again: running parts are left alone.
-# start-cuetrack.cmd and stop-cuetrack.cmd in the repository root call this script.
+# start-coreline.cmd and stop-coreline.cmd in the repository root call this script (start-cuetrack.cmd and
+# stop-cuetrack.cmd are their old names). The data folder comes from local-data.ps1.
 #   powershell -ExecutionPolicy Bypass -File tools\dev\start-local.ps1         start
 #   powershell -ExecutionPolicy Bypass -File tools\dev\start-local.ps1 -Stop   stop the server and PostgreSQL
 param([switch]$Stop)
 $ErrorActionPreference = "Stop"
 
 $repo = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
-$data = Join-Path $env:LOCALAPPDATA "Cuetrack"
+. (Join-Path $PSScriptRoot "local-data.ps1")
+$data = Get-LocalDataDir
+if (-not $Stop -and (Split-Path $data -Leaf) -eq "Cuetrack") {
+  Write-Output "note: data stays in $data (the name before Coreline); to rename it, run stop-coreline.cmd, then rename the folder to Coreline"
+}
 $pgBin = Join-Path $env:LOCALAPPDATA "Programs\PostgreSQL-17\pgsql\bin"
 $pgData = Join-Path $data "pgdata"
 $port = 3000

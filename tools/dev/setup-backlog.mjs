@@ -1,9 +1,9 @@
-// Sets up the Cuetrack backlog in a local Cuetrack (docs/backlog.md, ADR-0027). Safe to run again.
+// Sets up the Coreline backlog in a local Coreline (docs/backlog.md, ADR-0027). Safe to run again.
 //   node tools/dev/setup-backlog.mjs [--server http://localhost:3000] [--owner "Full Name"]
 // Signs in as `admin` with CORELINE_ADMIN_PASSWORD, or deploy/data/admin-password (the password set at install),
 // and makes sure that:
 // - the starter schema is imported (note statuses and threads come with it);
-// - a project "Cuetrack" exists, with the admin and the `claude` user as members;
+// - a project "Cuetrack" (BACKLOG_PROJECT) exists, with the admin and the `claude` user as members;
 // - the owner has a person record linked to `admin`, and `claude` one named "Claude";
 // - `claude` (not an administrator) holds the role `backlog_agent`: notes in that project, read people;
 // - `claude` has an API key in deploy/data/claude-api-key (git-ignored), used by agent sessions.
@@ -20,6 +20,9 @@ const { values } = parseArgs({ options: { server: { type: "string", default: "ht
 const server = values.server.replace(/\/$/, "");
 const keyFile = `${repo}deploy/data/claude-api-key`;
 const done = [];
+// The backlog project keeps the name it has on the owner's server: it is a record, not the product name (ADR-0035).
+// A new name here would make a second, empty project next to the real backlog.
+const BACKLOG_PROJECT = "Cuetrack";
 
 /**
  * @param {string} token
@@ -67,7 +70,7 @@ async function ensureRecord(type, field, value, fields) {
   return records[0];
 }
 
-const project = await ensureRecord("project", "name", "Cuetrack", { name: "Cuetrack", code: "CT", status: "active" });
+const project = await ensureRecord("project", "name", BACKLOG_PROJECT, { name: BACKLOG_PROJECT, code: "CT", status: "active" });
 const users = (await call(admin, "GET", "/admin/users")).users;
 const adminUser = users.find((u) => u.login === "admin");
 
@@ -77,7 +80,7 @@ if (!adminUser.person) {
   done.push({ linked: `admin → person ${owner.id}` });
 }
 
-const claudePerson = await ensureRecord("person", "name", "Claude", { name: "Claude", email: "claude@cuetrack.local" });
+const claudePerson = await ensureRecord("person", "name", "Claude", { name: "Claude", email: "claude@coreline.local" });
 let claude = users.find((u) => u.login === "claude");
 // A random password nobody needs: the agent uses its API key; an administrator can reset it.
 const password = randomBytes(24).toString("base64url");
@@ -124,4 +127,4 @@ if (!keyWorks) {
   done.push({ apiKey: "deploy/data/claude-api-key" });
 }
 
-console.log(JSON.stringify({ project: { id: project.id, name: "Cuetrack" }, claude: { userId: claude.id, person: claudePerson.id }, done }, null, 2));
+console.log(JSON.stringify({ project: { id: project.id, name: BACKLOG_PROJECT }, claude: { userId: claude.id, person: claudePerson.id }, done }, null, 2));

@@ -4,8 +4,8 @@
 # Usage: tools/e2e/install-move-restore.sh   (needs Docker; takes a few minutes on first build)
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-A=cuetrack-e2e-a
-B=cuetrack-e2e-b
+A=coreline-e2e-a
+B=coreline-e2e-b
 OUT="$(mktemp -d)"
 
 cleanup() {
@@ -22,20 +22,20 @@ c() { local i="$1"; shift; docker compose -p "$i" -f "$ROOT/deploy/docker-compos
 check() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: expected '$3', got '$2'"; exit 1; fi; }
 
 echo "== install A"
-INSTALL_LOG="$(CUETRACK_INSTANCE=$A "$ROOT/deploy/install.sh" --port 3101 | tee /dev/stderr)"
+INSTALL_LOG="$(CORELINE_INSTANCE=$A "$ROOT/deploy/install.sh" --port 3101 | tee /dev/stderr)"
 ADMIN_PASSWORD="$(echo "$INSTALL_LOG" | sed -n 's/.*password: \([^ ]*\)$/\1/p')"
 c $A exec -T postgres psql -U cuetrack -d cuetrack -q -c "CREATE TABLE e2e (id int, note text); INSERT INTO e2e SELECT i, 'row ' || i FROM generate_series(1, 1000) i"
 c $A exec -T server sh -c 'mkdir -p /data/files/shots && echo "plate v001" > /data/files/shots/sh010.txt'
 
 echo "== backup A"
-ARCHIVE="$(CUETRACK_INSTANCE=$A "$ROOT/deploy/backup.sh" "$OUT")"
+ARCHIVE="$(CORELINE_INSTANCE=$A "$ROOT/deploy/backup.sh" "$OUT")"
 
 echo "== install B and restore"
-CUETRACK_INSTANCE=$B "$ROOT/deploy/install.sh" --port 3102
-CUETRACK_INSTANCE=$B "$ROOT/deploy/restore.sh" "$ARCHIVE" --yes
+CORELINE_INSTANCE=$B "$ROOT/deploy/install.sh" --port 3102
+CORELINE_INSTANCE=$B "$ROOT/deploy/restore.sh" "$ARCHIVE" --yes
 
 echo "== update B in place (re-run install)"
-CUETRACK_INSTANCE=$B "$ROOT/deploy/install.sh"
+CORELINE_INSTANCE=$B "$ROOT/deploy/install.sh"
 
 echo "== verify B"
 check "rows restored" "$(c $B exec -T postgres psql -U cuetrack -d cuetrack -tAc 'SELECT count(*) FROM e2e')" "1000"

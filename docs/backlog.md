@@ -1,6 +1,6 @@
 # Working the backlog
 
-The owner keeps the Cuetrack backlog in Cuetrack itself (ADR-0027): each item is a note in the project "Cuetrack" on the local server (http://localhost:3000). A session works through the open notes, replies on each, and marks it done. The owner checks and sets it to closed, or back to open with a reply saying what is still wrong.
+The owner keeps the Coreline backlog in Coreline itself (ADR-0027): each item is a note in the project "Cuetrack" on the local server (http://localhost:3000). The project kept its name from before the product was renamed (ADR-0035): it is a record on that server, so the commands below look it up by that name. A session works through the open notes, replies on each, and marks it done. The owner checks and sets it to closed, or back to open with a reply saying what is still wrong.
 
 ## Statuses
 
@@ -15,7 +15,7 @@ Only notes without `reply_to` are items; replies are the thread. Read the whole 
 
 ## Setup (once per machine)
 
-The local server must run (`start-cuetrack.cmd`, ask the owner if `http://localhost:3000/health` does not answer). Then:
+The local server must run (`start-coreline.cmd`, or its old name `start-cuetrack.cmd`; ask the owner if `http://localhost:3000/health` does not answer). Then:
 
 ```bash
 node tools/dev/setup-backlog.mjs --owner "Owner Name"
@@ -26,10 +26,10 @@ It is safe to run again. It creates the project, the `claude` user (not an admin
 Every command below runs as `claude` with:
 
 ```bash
-export CUETRACK_SERVER=http://localhost:3000 CUETRACK_TOKEN=$(cat deploy/data/claude-api-key)
-P=$(node apps/cli/bin/cuetrack.js query project --filter '{"field":"name","op":"is","value":"Cuetrack"}' | node -e 'process.stdout.write(String(JSON.parse(require("fs").readFileSync(0)).records[0].id))')
-ME=$(node apps/cli/bin/cuetrack.js whoami | node -e 'process.stdout.write(String(JSON.parse(require("fs").readFileSync(0)).user.person.id))')
-ct() { node apps/cli/bin/cuetrack.js "$@"; }
+export CORELINE_SERVER=http://localhost:3000 CORELINE_TOKEN=$(cat deploy/data/claude-api-key)
+P=$(node apps/cli/bin/coreline.js query project --filter '{"field":"name","op":"is","value":"Cuetrack"}' | node -e 'process.stdout.write(String(JSON.parse(require("fs").readFileSync(0)).records[0].id))')
+ME=$(node apps/cli/bin/coreline.js whoami | node -e 'process.stdout.write(String(JSON.parse(require("fs").readFileSync(0)).user.person.id))')
+ct() { node apps/cli/bin/coreline.js "$@"; }
 ```
 
 ## The loop
@@ -55,5 +55,5 @@ Never set `closed`, never delete notes, never edit the owner's notes other than 
 
 ## Safety
 
-- The local database holds the owner's real notes. `start-cuetrack.cmd` dumps it on every start (`tools/dev/backup-local.ps1`, `%LOCALAPPDATA%\Cuetrack\backups`). Before anything risky on that database (a migration, a schema change), run the backup script by hand.
-- Tests never use the local `cuetrack` database: run them with `DATABASE_URL=postgres://cuetrack@localhost:5432/postgres`, they create and drop their own databases.
+- The local database holds the owner's real notes. `start-coreline.cmd` dumps it on every start (`tools/dev/backup-local.ps1`, into `backups` in `%LOCALAPPDATA%\Coreline`, or in `%LOCALAPPDATA%\Cuetrack` while the data is still in the folder of the old name). Before anything risky on that database (a migration, a schema change), run the backup script by hand.
+- Tests never use the local `cuetrack` database (the database keeps its name, ADR-0035): run them with `DATABASE_URL=postgres://cuetrack@localhost:5432/postgres`, they create and drop their own databases.
