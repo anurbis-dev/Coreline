@@ -8,7 +8,7 @@ import unittest
 sys.path.insert(0, os.path.normpath(os.path.join(os.path.dirname(__file__), "..")))
 sys.path.append(os.path.dirname(__file__))
 
-from cuetrack_common.actions import (  # noqa: E402
+from coreline_common.actions import (  # noqa: E402
     Selection,
     active_task,
     hand_in,
@@ -21,10 +21,10 @@ from cuetrack_common.actions import (  # noqa: E402
     templates_for,
     use_task,
 )
-from cuetrack_common.host import Host  # noqa: E402
+from coreline_common.host import Host  # noqa: E402
 from support import FakeAgent  # noqa: E402
 
-_ENV = ("CUETRACK_AGENT_URL", "CUETRACK_AGENT_TOKEN", "CUETRACK_TASK_TYPE", "CUETRACK_TASK_ID")
+_ENV = ("CORELINE_AGENT_URL", "CORELINE_AGENT_TOKEN", "CORELINE_TASK_TYPE", "CORELINE_TASK_ID", "CUETRACK_AGENT_URL", "CUETRACK_AGENT_TOKEN", "CUETRACK_TASK_TYPE", "CUETRACK_TASK_ID")
 
 
 def _never_exists(path):
@@ -134,8 +134,8 @@ class ActionsTest(unittest.TestCase):
         self.assertEqual(result["tasks"], [])
 
     def test_use_task_puts_context_and_later_actions_ignore_env(self):
-        os.environ["CUETRACK_TASK_TYPE"] = "task"
-        os.environ["CUETRACK_TASK_ID"] = "1"
+        os.environ["CORELINE_TASK_TYPE"] = "task"
+        os.environ["CORELINE_TASK_ID"] = "1"
         agent = self._agent(lambda method, path, body: (200, {"path": "/p/chosen_v003.hip", "version": 3, "template": body["template"]}))
         client = agent.client()
         used = use_task(client, self.selection, "task", 99)
@@ -288,14 +288,14 @@ class ActionsTest(unittest.TestCase):
         self.assertEqual(agent.seen, [])
 
     def test_actions_do_not_name_fixed_status_keys(self):
-        path = os.path.join(os.path.dirname(__file__), "..", "cuetrack_common", "actions.py")
+        path = os.path.join(os.path.dirname(__file__), "..", "coreline_common", "actions.py")
         with open(path, encoding="utf-8") as fh:
             source = fh.read()
         self.assertNotIn('"rev"', source)
         self.assertNotIn("'rev'", source)
         self.assertNotIn('"fin"', source)
         self.assertNotIn("'fin'", source)
-        self.assertNotIn("CUETRACK_", source)
+        self.assertNotIn("CORELINE_", source)
         self.assertNotIn("os.environ", source)
 
     def test_status_choices_keeps_the_meta_list_and_prefers_the_status_field(self):
@@ -397,8 +397,8 @@ class ActionsTest(unittest.TestCase):
         self.assertIsNone(link_type({"fields": {"a": {"type": "shot", "id": "x"}}}, ("shot",)))
 
     def test_initial_selection_reads_env_once_then_keeps_the_choice(self):
-        os.environ["CUETRACK_TASK_TYPE"] = "task"
-        os.environ["CUETRACK_TASK_ID"] = "1"
+        os.environ["CORELINE_TASK_TYPE"] = "task"
+        os.environ["CORELINE_TASK_ID"] = "1"
         def respond(method, path, body):
             if path == "/context":
                 return 500, {"error": "context was read after the environment selection"}
@@ -407,7 +407,7 @@ class ActionsTest(unittest.TestCase):
         client = agent.client()
         first = save_version(client, self.host, self.selection, exists=_never_exists)
         self.assertEqual(first["path"], "/p/v001.hip")
-        os.environ["CUETRACK_TASK_ID"] = "2"
+        os.environ["CORELINE_TASK_ID"] = "2"
         second = save_version(client, self.host, self.selection, exists=_never_exists)
         self.assertEqual(second["path"], "/p/v001.hip")
         self.assertEqual([call[3]["id"] for call in agent.seen if call[1] == "/workfile"], [1, 1])

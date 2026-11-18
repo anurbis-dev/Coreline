@@ -1,10 +1,10 @@
-"""Cuetrack dock for Substance Painter. Widgets call integrations/common/cuetrack_common only."""
+"""Coreline dock for Substance Painter. Widgets call integrations/common/coreline_common only."""
 
 import os
 import sys
 
 # integrations/common, from this file (through the startup symlink), so Painter does not depend on the cwd.
-# Appended, and it holds only the uniquely named cuetrack_common package, so it shadows nothing.
+# Appended, and it holds only the uniquely named coreline_common package, so it shadows nothing.
 _common = os.path.normpath(os.path.join(os.path.dirname(os.path.realpath(os.path.abspath(__file__))), "..", "common"))
 if _common not in sys.path:
     sys.path.append(_common)
@@ -17,10 +17,10 @@ try:
 except ImportError:
     from PySide2 import QtCore, QtWidgets
 
-from cuetrack_common import actions  # noqa: E402
-from cuetrack_common.client import AgentClient  # noqa: E402
-from cuetrack_common.host import LINK_TYPES, PUBLISH_TEMPLATE, WORK_TEMPLATE  # noqa: E402
-from cuetrack_common.strings import text  # noqa: E402
+from coreline_common import actions  # noqa: E402
+from coreline_common.client import AgentClient  # noqa: E402
+from coreline_common.host import LINK_TYPES, PUBLISH_TEMPLATE, WORK_TEMPLATE  # noqa: E402
+from coreline_common.strings import text  # noqa: E402
 
 _TYPE_ROLE = QtCore.Qt.UserRole
 _ID_ROLE = QtCore.Qt.UserRole + 1
@@ -71,10 +71,10 @@ class PainterHost:
         substance_painter.project.save_as(path)
 
 
-class CuetrackPanel(QtWidgets.QWidget):
+class CorelinePanel(QtWidgets.QWidget):
     def __init__(self):
         super().__init__()
-        self.setObjectName("CuetrackPanel")
+        self.setObjectName("CorelinePanel")
         self.setWindowTitle(text("panel.title"))
         self.client = AgentClient()
         self.host = PainterHost()
@@ -228,7 +228,7 @@ class CuetrackPanel(QtWidgets.QWidget):
 
 
 def start_plugin():
-    panel = CuetrackPanel()
+    panel = CorelinePanel()
     substance_painter.ui.add_dock_widget(panel)
     _widgets.append(panel)
 

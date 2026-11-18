@@ -1,18 +1,18 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <pythonPanelDocument>
-  <interface name="cuetrack" label="Cuetrack" icon="MISC_python" showNetworkNavigationBar="false" help_url="">
+  <interface name="coreline" label="Coreline" icon="MISC_python" showNetworkNavigationBar="false" help_url="">
     <script><![CDATA[
 import os
 import sys
 
-_root = os.environ.get("CUETRACK_HOUDINI")
+_root = os.environ.get("CORELINE_HOUDINI")
 if _root and _root not in sys.path:
     sys.path.insert(0, _root)
 
-import cuetrack
+import coreline
 
 def onCreateInterface():
-    return cuetrack.onCreateInterface()
+    return coreline.onCreateInterface()
 ]]></script>
     <includeInPaneTabMenu menu_position="0" create_separator="false"/>
     <help><![CDATA[Tasks, Use, Open, Save version, Publish, and Hand in.]]></help>

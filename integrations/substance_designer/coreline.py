@@ -1,4 +1,4 @@
-"""Cuetrack dock for Substance Designer.
+"""Coreline dock for Substance Designer.
 
 File operations go through the sd package API only:
 SDPackageMgr.loadUserPackage, getUserPackages, savePackage, and savePackageAs,
@@ -12,15 +12,15 @@ import os
 import sys
 
 # integrations/common, next to this host, so Designer does not depend on cwd.
-# Appended, and it holds only the uniquely named cuetrack_common package, so it shadows nothing.
+# Appended, and it holds only the uniquely named coreline_common package, so it shadows nothing.
 _COMMON = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "common"))
 if _COMMON not in sys.path:
     sys.path.append(_COMMON)
 
-from cuetrack_common import actions  # noqa: E402
-from cuetrack_common.client import AgentClient  # noqa: E402
-from cuetrack_common.host import LINK_TYPES, PUBLISH_TEMPLATE, WORK_TEMPLATE  # noqa: E402
-from cuetrack_common.strings import text  # noqa: E402
+from coreline_common import actions  # noqa: E402
+from coreline_common.client import AgentClient  # noqa: E402
+from coreline_common.host import LINK_TYPES, PUBLISH_TEMPLATE, WORK_TEMPLATE  # noqa: E402
+from coreline_common.strings import text  # noqa: E402
 
 _selection = actions.Selection()
 _panel = None
@@ -279,7 +279,7 @@ def initializeSDPlugin():
     global _panel
     import sd
     ui = sd.getContext().getSDApplication().getQtForPythonUIMgr()
-    dock = ui.newDockWidget(identifier="cuetrack.substance_designer", title=text("panel.title"))
+    dock = ui.newDockWidget(identifier="coreline.substance_designer", title=text("panel.title"))
     _panel = _Panel(dock)
 
 

@@ -1,11 +1,11 @@
 /**
  * The integrations' i18n layer for UXP panels (ADR-0032). English is the primary language.
- * The same table as integrations/common/cuetrack_common/strings.json; client.test.js checks they match.
+ * The same table as integrations/common/coreline_common/strings.json; client.test.js checks they match.
  * Placeholders are `{name}`. A missing id renders as the id itself, so a typo is visible.
  */
 
 export const STRINGS = Object.freeze({
-  "panel.title": "Cuetrack",
+  "panel.title": "Coreline",
   "panel.tasks": "Tasks",
   "column.name": "Name",
   "column.status": "Status",
@@ -22,7 +22,7 @@ export const STRINGS = Object.freeze({
   "tip.publish": "Save this file, then publish it",
   "tip.hand_in": "Set the active task's status to the one picked in the dropdown",
   "tip.refresh": "Reload the task list and the active task from the agent",
-  "tip.shelf": "Open the Cuetrack panel",
+  "tip.shelf": "Open the Coreline panel",
   "label.description": "Description (optional)",
   "label.status": "Status",
   "label.active_task": "Active task: {task}",
@@ -52,11 +52,11 @@ export const STRINGS = Object.freeze({
   "hand_in.no_version": "The task record has no version",
   "hand_in.no_field": "No status field on this type",
   "hand_in.done": "Status updated",
-  "error.unreachable": "The Cuetrack agent is not reachable at {url} ({reason})",
+  "error.unreachable": "The Coreline agent is not reachable at {url} ({reason})",
   "error.http": "{method} {path}: {message}",
-  "error.timeout": "The agent did not answer {path} within {seconds} s. It may still be working: check Cuetrack before you try again.",
-  "error.timeout_publish": "Publishing is taking longer than {seconds} s. The agent may still finish it: check the task's published files in Cuetrack before you publish again.",
-  "error.agent_file": "Cannot read ~/.cuetrack/agent.json. Start the Cuetrack agent, then reopen this panel.",
+  "error.timeout": "The agent did not answer {path} within {seconds} s. It may still be working: check Coreline before you try again.",
+  "error.timeout_publish": "Publishing is taking longer than {seconds} s. The agent may still finish it: check the task's published files in Coreline before you publish again.",
+  "error.agent_file": "Cannot read ~/.coreline/agent.json. Start the Coreline agent, then reopen this panel.",
   "error.api_missing": "{what} is not available in this version of {app}",
   "error.nothing_open": "Nothing is open in {app}",
   "error.open_failed": "{app} did not open the file",

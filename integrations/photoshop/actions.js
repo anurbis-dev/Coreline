@@ -1,6 +1,6 @@
 /**
  * The six panel actions shared by UXP hosts. No host imports.
- * Same behaviour, codes, and messages as integrations/common/cuetrack_common/actions.py.
+ * Same behaviour, codes, and messages as integrations/common/coreline_common/actions.py.
  * Status keys and the status field come from the schema, never from this file.
  *
  * Each function returns { ok, code, params, message, path }. `code` and `params`

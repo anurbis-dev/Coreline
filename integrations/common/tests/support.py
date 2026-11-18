@@ -4,7 +4,7 @@ import json
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-from cuetrack_common.client import AgentClient
+from coreline_common.client import AgentClient
 
 
 class FakeAgent:
@@ -34,7 +34,7 @@ class FakeAgent:
         length = int(req.headers.get("Content-Length", "0") or "0")
         raw = req.rfile.read(length) if length else b""
         body = json.loads(raw.decode("utf-8")) if raw else None
-        self.seen.append((req.command, req.path, req.headers.get("X-Cuetrack-Agent-Token"), body))
+        self.seen.append((req.command, req.path, req.headers.get("X-Coreline-Agent-Token"), body))
         status, payload = self.responder(req.command, req.path, body)
         data = json.dumps(payload).encode("utf-8")
         try:

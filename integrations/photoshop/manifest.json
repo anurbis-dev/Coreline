@@ -1,7 +1,7 @@
 {
   "manifestVersion": 5,
-  "id": "cuetrack.photoshop",
-  "name": "Cuetrack",
+  "id": "coreline.photoshop",
+  "name": "Coreline",
   "version": "1.0.0",
   "main": "index.html",
   "host": [
@@ -16,9 +16,9 @@
   "entrypoints": [
     {
       "type": "panel",
-      "id": "cuetrack.panel",
+      "id": "coreline.panel",
       "label": {
-        "default": "Cuetrack"
+        "default": "Coreline"
       },
       "minimumSize": { "width": 240, "height": 320 },
       "maximumSize": { "width": 800, "height": 2000 },

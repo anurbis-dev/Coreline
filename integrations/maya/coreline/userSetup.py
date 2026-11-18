@@ -1,4 +1,4 @@
-"""Maya startup when this folder is on MAYA_SCRIPT_PATH. Adds the Cuetrack shelf button.
+"""Maya startup when this folder is on MAYA_SCRIPT_PATH. Adds the Coreline shelf button.
 
 userSetup.py runs before Maya builds its main window, so the shelf is added
 with executeDeferred, which runs once the UI exists (and not at all in batch mode).
@@ -13,6 +13,6 @@ _parent = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__
 if _parent not in sys.path:
     sys.path.insert(0, _parent)
 
-import cuetrack  # noqa: E402
+import coreline  # noqa: E402
 
-maya.utils.executeDeferred(cuetrack.install_shelf)
+maya.utils.executeDeferred(coreline.install_shelf)

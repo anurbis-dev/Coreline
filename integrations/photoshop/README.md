@@ -1,4 +1,4 @@
-# Cuetrack for Photoshop
+# Coreline for Photoshop
 
 The agent must be running.
 
@@ -6,8 +6,8 @@ Install:
 
 1. Photoshop → Settings → Plugins → Enable Developer Mode.
 2. Plugins → Development → Load Plugin… and select this folder's `manifest.json`.
-3. Open Plugins → Cuetrack.
-4. The panel finds the agent through `~/.cuetrack/agent.json` (`port`, `localToken`), which it reads with the manifest's `localFileSystem: fullAccess`. UXP has no process environment, so `CUETRACK_AGENT_URL`, `CUETRACK_AGENT_TOKEN`, and `CUETRACK_TASK_*` are not used here. If the file cannot be read, the panel says so: start the agent (it writes the file) and reopen the panel.
+3. Open Plugins → Coreline.
+4. The panel finds the agent through `~/.coreline/agent.json` (`port`, `localToken`), which it reads with the manifest's `localFileSystem: fullAccess`. UXP has no process environment, so `CORELINE_AGENT_URL`, `CORELINE_AGENT_TOKEN`, and `CORELINE_TASK_*` are not used here. If the file cannot be read, the panel says so: start the agent (it writes the file) and reopen the panel.
 
 The panel shows the active task (the one the buttons act on), then the task list (name, status, due), Use, Open, Save version, Publish (optional description), a status dropdown for the active task's type, and Hand in. The action buttons are disabled until there is an active task. The line under the buttons is the action message. Use stores the task for this machine, and the panel otherwise reads GET /context.
 

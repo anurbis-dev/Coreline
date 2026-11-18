@@ -1,4 +1,4 @@
-"""Cuetrack panel for Maya. Draws the window and saves files. Actions live in integrations/common/cuetrack_common."""
+"""Coreline panel for Maya. Draws the window and saves files. Actions live in integrations/common/coreline_common."""
 
 import os
 import sys
@@ -6,15 +6,15 @@ import sys
 import maya.cmds as cmds
 
 # integrations/common, from this file's location, so Maya does not depend on the process cwd.
-# Appended, and it holds only the uniquely named cuetrack_common package, so it shadows nothing.
+# Appended, and it holds only the uniquely named coreline_common package, so it shadows nothing.
 _COMMON = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "common"))
 if _COMMON not in sys.path:
     sys.path.append(_COMMON)
 
-from cuetrack_common import actions  # noqa: E402
-from cuetrack_common.client import AgentClient  # noqa: E402
-from cuetrack_common.host import LINK_TYPES, PUBLISH_TEMPLATE, WORK_TEMPLATE  # noqa: E402
-from cuetrack_common.strings import text  # noqa: E402
+from coreline_common import actions  # noqa: E402
+from coreline_common.client import AgentClient  # noqa: E402
+from coreline_common.host import LINK_TYPES, PUBLISH_TEMPLATE, WORK_TEMPLATE  # noqa: E402
+from coreline_common.strings import text  # noqa: E402
 
 # Seat preferences. "{link}" in a template becomes the task's linked entity type (shot or asset).
 APP_KEY = "maya"
@@ -24,8 +24,8 @@ PUBLISH = PUBLISH_TEMPLATE
 LINKS = LINK_TYPES
 DEFAULT_LINK = "shot"
 
-_WINDOW = "cuetrackMayaWindow"
-_SHELF = "Cuetrack"
+_WINDOW = "corelineMayaWindow"
+_SHELF = "Coreline"
 _selection = actions.Selection()
 _tasks = []
 _active = {"task": None, "field": None, "statuses": []}
@@ -227,7 +227,7 @@ def _build():
 
 
 def show(*_args):
-    """Open the Cuetrack window and list tasks."""
+    """Open the Coreline window and list tasks."""
     if cmds.window(_WINDOW, exists=True):
         cmds.showWindow(_WINDOW)
     else:
@@ -251,13 +251,13 @@ def install_shelf():
                     label = cmds.shelfButton(child, query=True, label=True)
                 except RuntimeError:
                     continue
-                if label == "Cuetrack":
+                if label == "Coreline":
                     return
         cmds.shelfButton(
             parent=_SHELF,
-            label="Cuetrack",
+            label="Coreline",
             annotation=text("tip.shelf"),
-            command="import cuetrack; cuetrack.show()",
+            command="import coreline; coreline.show()",
             sourceType="python",
         )
     except RuntimeError:

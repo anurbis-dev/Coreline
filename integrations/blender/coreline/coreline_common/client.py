@@ -1,4 +1,4 @@
-"""Client for the Cuetrack desktop agent's localhost API (ADR-0011, ADR-0014, ADR-0032).
+"""Client for the Coreline desktop agent's localhost API (ADR-0011, ADR-0014, ADR-0032).
 
 Pure standard library and no DCC imports. This module owns `discover` and
 `context_task` (the initial task selection). Panel actions live in `actions.py`
@@ -14,7 +14,7 @@ import urllib.request
 
 from .strings import text
 
-TOKEN_HEADER = "X-Cuetrack-Agent-Token"
+TOKEN_HEADER = "X-Coreline-Agent-Token"
 _DEFAULT_URL = "http://127.0.0.1:7801"
 
 # Short calls read the agent's cache. File calls (folders, work files, publish)
@@ -40,8 +40,21 @@ class AgentTimeout(AgentError):
     """The agent did not answer in time. For a file call it may still be working."""
 
 
+def env_var(name):
+    """`CORELINE_<name>`, or the deprecated `CUETRACK_<name>` when the new one is unset (ADR-0035).
+
+    Programs started by an agent from before the rename have only the old names.
+    """
+    new = "CORELINE_" + name
+    return os.environ[new] if new in os.environ else os.environ.get("CUETRACK_" + name)
+
+
 def _default_config_path():
-    return os.path.join(os.path.expanduser("~"), ".cuetrack", "agent.json")
+    """~/.coreline/agent.json, or ~/.cuetrack/agent.json written by an agent from before the rename (ADR-0035)."""
+    home = os.path.expanduser("~")
+    path = os.path.join(home, ".coreline", "agent.json")
+    legacy = os.path.join(home, ".cuetrack", "agent.json")
+    return legacy if not os.path.exists(path) and os.path.exists(legacy) else path
 
 
 def _read_agent_file(config_path):
@@ -63,15 +76,15 @@ def _read_agent_file(config_path):
 def discover(config_path=None):
     """URL and token for the localhost agent.
 
-    `CUETRACK_AGENT_URL` and `CUETRACK_AGENT_TOKEN` win when set. When one of
-    them is absent, the missing value comes from `~/.cuetrack/agent.json`
-    (`port`, `localToken`), the same local token the agent already writes.
+    `CORELINE_AGENT_URL` and `CORELINE_AGENT_TOKEN` (or their old CUETRACK_
+    names) win when set. When one of them is absent, the missing value comes
+    from `~/.coreline/agent.json` (`port`, `localToken`), the same local token
+    the agent already writes.
     Returns {"url", "token"}. Does not open a connection.
     """
-    env_url = os.environ.get("CUETRACK_AGENT_URL") or None
-    token_set = "CUETRACK_AGENT_TOKEN" in os.environ
+    env_url = env_var("AGENT_URL") or None
     url = env_url.rstrip("/") if env_url else None
-    token = os.environ.get("CUETRACK_AGENT_TOKEN") if token_set else None
+    token = env_var("AGENT_TOKEN")
     if url is None or token is None:
         file_url, file_token = _read_agent_file(config_path)
         if url is None:
@@ -226,13 +239,13 @@ class AgentClient:
 def context_task(client):
     """Initial task for this process: (type, id), or None.
 
-    Both `CUETRACK_TASK_TYPE` and `CUETRACK_TASK_ID` win when they are set.
+    Both `CORELINE_TASK_TYPE` and `CORELINE_TASK_ID` win when they are set.
     Only if either is absent does this call GET /context. It never writes the
     context file. `actions.Selection` calls this once, before the artist picks
     a task; later actions use that choice and do not read the environment again.
     """
-    entity_type = os.environ.get("CUETRACK_TASK_TYPE")
-    record_id = os.environ.get("CUETRACK_TASK_ID")
+    entity_type = env_var("TASK_TYPE")
+    record_id = env_var("TASK_ID")
     if entity_type and record_id:
         return (entity_type, int(record_id))
     data = client.context()
@@ -246,7 +259,7 @@ def current_task():
 
     Environment only. Prefer `context_task` when a saved choice should count.
     """
-    t, i = os.environ.get("CUETRACK_TASK_TYPE"), os.environ.get("CUETRACK_TASK_ID")
+    t, i = env_var("TASK_TYPE"), env_var("TASK_ID")
     return (t, int(i)) if t and i else None
 
 

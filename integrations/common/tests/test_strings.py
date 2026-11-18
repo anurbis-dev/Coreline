@@ -9,17 +9,17 @@ _COMMON = os.path.normpath(os.path.join(os.path.dirname(__file__), ".."))
 _INTEGRATIONS = os.path.dirname(_COMMON)
 sys.path.insert(0, _COMMON)
 
-from cuetrack_common.strings import STRINGS, text  # noqa: E402
+from coreline_common.strings import STRINGS, text  # noqa: E402
 
 # Every Python file that shows text to an artist.
 _SOURCES = [
-    "common/cuetrack_common/actions.py",
-    "common/cuetrack_common/client.py",
-    "blender/cuetrack/__init__.py",
-    "maya/cuetrack/__init__.py",
-    "houdini/cuetrack/__init__.py",
-    "substance_painter/cuetrack.py",
-    "substance_designer/cuetrack.py",
+    "common/coreline_common/actions.py",
+    "common/coreline_common/client.py",
+    "blender/coreline/__init__.py",
+    "maya/coreline/__init__.py",
+    "houdini/coreline/__init__.py",
+    "substance_painter/coreline.py",
+    "substance_designer/coreline.py",
 ]
 _PATTERNS = [
     re.compile(r'\btext\(\s*"([^"]+)"'),

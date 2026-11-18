@@ -1,12 +1,26 @@
 /**
- * Localhost agent client for UXP panels (ADR-0032). Same routes as cuetrack_common/client.py.
+ * Localhost agent client for UXP panels (ADR-0032). Same routes as coreline_common/client.py.
  * No npm dependency. `discoverFromEnvAndFile` does not touch disk.
  */
 
 import { text } from "./strings.js";
 
-export const TOKEN_HEADER = "X-Cuetrack-Agent-Token";
+export const TOKEN_HEADER = "X-Coreline-Agent-Token";
 const DEFAULT_URL = "http://127.0.0.1:7801";
+// The agent's config folder, then the one from before the rename (ADR-0035), for an agent not updated yet.
+const AGENT_DIRS = [".coreline", ".cuetrack"];
+
+/**
+ * `CORELINE_<name>`, or the deprecated `CUETRACK_<name>` when the new one is unset (ADR-0035). Strings only.
+ * Programs started by an older agent have only the old names.
+ */
+export function envVar(env, name) {
+  const source = env && typeof env === "object" ? env : {};
+  for (const key of [`CORELINE_${name}`, `CUETRACK_${name}`]) {
+    if (Object.prototype.hasOwnProperty.call(source, key) && typeof source[key] === "string") return source[key];
+  }
+  return undefined;
+}
 
 // Short calls read the agent's cache. File calls (work files, publish) copy or
 // create files, possibly on network storage, and get a long timeout.
@@ -86,10 +100,9 @@ function parseAgentFile(fileText) {
  */
 export function discoverFromEnvAndFile({ env, fileText } = {}) {
   const source = env && typeof env === "object" ? env : {};
-  const rawUrl = source.CUETRACK_AGENT_URL;
-  let url = typeof rawUrl === "string" && rawUrl ? rawUrl.replace(/\/+$/, "") : null;
-  const tokenSet = Object.prototype.hasOwnProperty.call(source, "CUETRACK_AGENT_TOKEN");
-  let token = tokenSet && typeof source.CUETRACK_AGENT_TOKEN === "string" ? source.CUETRACK_AGENT_TOKEN : null;
+  const rawUrl = envVar(source, "AGENT_URL");
+  let url = rawUrl ? rawUrl.replace(/\/+$/, "") : null;
+  let token = envVar(source, "AGENT_TOKEN") ?? null;
   if (url === null || token === null) {
     const file = parseAgentFile(fileText);
     if (url === null) url = file.url;
@@ -104,15 +117,11 @@ function readProcessEnv() {
 }
 
 function needsAgentFile(env) {
-  const rawUrl = env.CUETRACK_AGENT_URL;
-  const hasUrl = typeof rawUrl === "string" && rawUrl.length > 0;
-  const hasToken = Object.prototype.hasOwnProperty.call(env, "CUETRACK_AGENT_TOKEN")
-    && typeof env.CUETRACK_AGENT_TOKEN === "string";
-  return !hasUrl || !hasToken;
+  return !envVar(env, "AGENT_URL") || envVar(env, "AGENT_TOKEN") === undefined;
 }
 
-function fileUrlFor(home) {
-  const slash = `${home}/.cuetrack/agent.json`.replace(/\\/g, "/");
+function fileUrlFor(home, dir) {
+  const slash = `${home}/${dir}/agent.json`.replace(/\\/g, "/");
   if (/^[A-Za-z]:\//.test(slash)) return `file:/${slash}`;
   if (slash.startsWith("/")) return `file:${slash}`;
   return slash;
@@ -130,14 +139,15 @@ async function readAgentFileUxp() {
     return null;
   }
   if (!fs || typeof fs.getEntryWithUrl !== "function" || typeof home !== "string" || !home) return null;
-  const native = `${home.replace(/[\\/]+$/, "")}${home.includes("\\") ? "\\" : "/"}.cuetrack${home.includes("\\") ? "\\" : "/"}agent.json`;
-  const urls = [native, fileUrlFor(home)];
+  const sep = home.includes("\\") ? "\\" : "/";
+  const base = home.replace(/[\\/]+$/, "");
+  const urls = AGENT_DIRS.flatMap((dir) => [`${base}${sep}${dir}${sep}agent.json`, fileUrlFor(home, dir)]);
   for (const url of urls) {
     try {
       const entry = await fs.getEntryWithUrl(url);
       return await entry.read();
     } catch {
-      // Try the next shape. A sandbox denial fails both and the caller falls back.
+      // Try the next shape, then the old folder. A sandbox denial fails all and the caller falls back.
     }
   }
   return null;
@@ -150,7 +160,11 @@ function readAgentFileNode() {
     const fs = proc.getBuiltinModule("fs");
     const os = proc.getBuiltinModule("os");
     const path = proc.getBuiltinModule("path");
-    return fs.readFileSync(path.join(os.homedir(), ".cuetrack", "agent.json"), "utf8");
+    for (const dir of AGENT_DIRS) {
+      const file = path.join(os.homedir(), dir, "agent.json");
+      if (fs.existsSync(file)) return fs.readFileSync(file, "utf8");
+    }
+    return null;
   } catch {
     return null;
   }
@@ -163,8 +177,8 @@ async function readAgentFileText() {
 }
 
 /**
- * `CUETRACK_AGENT_URL` and `CUETRACK_AGENT_TOKEN` win. Otherwise reads
- * `~/.cuetrack/agent.json` when the host allows it (UXP `fullAccess`, or Node).
+ * `CORELINE_AGENT_URL` and `CORELINE_AGENT_TOKEN` (or their old CUETRACK_ names) win. Otherwise reads
+ * `~/.coreline/agent.json`, else `~/.cuetrack/agent.json`, when the host allows it (UXP `fullAccess`, or Node).
  * Pass `{ env, fileText }` to skip the real home directory. Does not connect.
  */
 export async function discover(options = {}) {
@@ -306,8 +320,8 @@ export class AgentClient {
 /** Initial task: both env vars, else GET /context. Never writes the context file. */
 export async function contextTask(client, env) {
   const source = env ?? readProcessEnv();
-  const entityType = source.CUETRACK_TASK_TYPE;
-  const recordId = source.CUETRACK_TASK_ID;
+  const entityType = envVar(source, "TASK_TYPE");
+  const recordId = envVar(source, "TASK_ID");
   if (entityType && recordId) return [entityType, asId(recordId)];
   const data = await client.context();
   if (data && typeof data === "object" && data.type && data.id != null) {

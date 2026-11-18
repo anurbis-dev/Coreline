@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { relative } from "node:path";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, relative } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -26,13 +27,15 @@ import {
   buildRequest,
   DEFAULT_TIMEOUT_MS,
   discover,
+  contextTask,
   discoverFromEnvAndFile,
+  envVar,
   FILE_TIMEOUT_MS,
   TOKEN_HEADER,
 } from "./client.js";
 import { STRINGS, text } from "./strings.js";
 
-const ENV_KEYS = ["CUETRACK_AGENT_URL", "CUETRACK_AGENT_TOKEN", "CUETRACK_TASK_TYPE", "CUETRACK_TASK_ID"];
+const ENV_KEYS = ["AGENT_URL", "AGENT_TOKEN", "TASK_TYPE", "TASK_ID"].flatMap((name) => [`CORELINE_${name}`, `CUETRACK_${name}`]);
 let savedEnv = {};
 let savedFetch;
 
@@ -129,7 +132,7 @@ describe("discoverFromEnvAndFile", () => {
     const fileText = JSON.stringify({ port: 7811, localToken: "file-token" });
     assert.deepEqual(
       discoverFromEnvAndFile({
-        env: { CUETRACK_AGENT_URL: "http://127.0.0.1:9/", CUETRACK_AGENT_TOKEN: "env-token" },
+        env: { CORELINE_AGENT_URL: "http://127.0.0.1:9/", CORELINE_AGENT_TOKEN: "env-token" },
         fileText,
       }),
       { url: "http://127.0.0.1:9", token: "env-token" },
@@ -139,19 +142,54 @@ describe("discoverFromEnvAndFile", () => {
       token: "file-token",
     });
     assert.deepEqual(
-      discoverFromEnvAndFile({ env: { CUETRACK_AGENT_URL: "http://127.0.0.1:9" }, fileText }),
+      discoverFromEnvAndFile({ env: { CORELINE_AGENT_URL: "http://127.0.0.1:9" }, fileText }),
       { url: "http://127.0.0.1:9", token: "file-token" },
     );
     assert.deepEqual(
-      discoverFromEnvAndFile({ env: { CUETRACK_AGENT_TOKEN: "env-token" }, fileText }),
+      discoverFromEnvAndFile({ env: { CORELINE_AGENT_TOKEN: "env-token" }, fileText }),
       { url: "http://127.0.0.1:7811", token: "env-token" },
     );
+  });
+
+  it("reads the CUETRACK_ names from before the rename while the new ones are unset", async () => {
+    assert.equal(TOKEN_HEADER, "X-Coreline-Agent-Token");
+    assert.equal(envVar({ CORELINE_TASK_ID: "2", CUETRACK_TASK_ID: "1" }, "TASK_ID"), "2");
+    assert.equal(envVar({ CUETRACK_TASK_ID: "1" }, "TASK_ID"), "1");
+    assert.equal(envVar({ CUETRACK_TASK_ID: 1 }, "TASK_ID"), undefined, "strings only");
+    assert.deepEqual(
+      discoverFromEnvAndFile({ env: { CUETRACK_AGENT_URL: "http://127.0.0.1:9/", CUETRACK_AGENT_TOKEN: "old-token" }, fileText: null }),
+      { url: "http://127.0.0.1:9", token: "old-token" },
+    );
+    const offline = { context: async () => assert.fail("the environment names the task") };
+    assert.deepEqual(await contextTask(offline, { CUETRACK_TASK_TYPE: "task", CUETRACK_TASK_ID: "7" }), ["task", 7]);
+    let read = 0;
+    const found = await discover({ env: { CUETRACK_AGENT_URL: "http://127.0.0.1:9", CUETRACK_AGENT_TOKEN: "t" }, readFileText: async () => (read++, null) });
+    assert.deepEqual([found, read], [{ url: "http://127.0.0.1:9", token: "t" }, 0], "old names count as set: the file is not read");
+  });
+
+  it("reads ~/.coreline/agent.json, else the one an agent from before the rename wrote in ~/.cuetrack", async () => {
+    const home = mkdtempSync(join(tmpdir(), "uxp-home-"));
+    const saved = [process.env.HOME, process.env.USERPROFILE];
+    process.env.HOME = process.env.USERPROFILE = home;
+    try {
+      mkdirSync(join(home, ".cuetrack"));
+      writeFileSync(join(home, ".cuetrack", "agent.json"), JSON.stringify({ port: 7812, localToken: "old-folder" }));
+      assert.deepEqual(await discover({ env: {} }), { url: "http://127.0.0.1:7812", token: "old-folder" });
+      mkdirSync(join(home, ".coreline"));
+      writeFileSync(join(home, ".coreline", "agent.json"), JSON.stringify({ port: 7813, localToken: "new-folder" }));
+      assert.deepEqual(await discover({ env: {} }), { url: "http://127.0.0.1:7813", token: "new-folder" });
+    } finally {
+      for (const [key, value] of [["HOME", saved[0]], ["USERPROFILE", saved[1]]]) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
   });
 
   it("keeps an empty env token, defaults a missing port, and rejects a bad file", () => {
     const fileText = JSON.stringify({ port: 7811, localToken: "file-token" });
     assert.deepEqual(
-      discoverFromEnvAndFile({ env: { CUETRACK_AGENT_TOKEN: "" }, fileText }),
+      discoverFromEnvAndFile({ env: { CORELINE_AGENT_TOKEN: "" }, fileText }),
       { url: "http://127.0.0.1:7811", token: "" },
     );
     assert.deepEqual(
@@ -287,15 +325,15 @@ describe("integration copies", () => {
     for (const host of ["photoshop", "premiere"]) {
       for (const file of ["client.js", "actions.js", "strings.js"]) assert.ok(names.includes(`integrations/${host}/${file}`));
     }
-    assert.ok(names.includes("integrations/blender/cuetrack/cuetrack_common/actions.py"));
-    assert.ok(names.includes("integrations/blender/cuetrack/cuetrack_common/strings.json"));
+    assert.ok(names.includes("integrations/blender/coreline/coreline_common/actions.py"));
+    assert.ok(names.includes("integrations/blender/coreline/coreline_common/strings.json"));
     assert.deepEqual(stale(), [], "run npm run sync:integrations");
   });
 });
 
 describe("strings", () => {
-  it("strings.js is the same table as cuetrack_common/strings.json", () => {
-    const table = JSON.parse(readFileSync(new URL("./cuetrack_common/strings.json", import.meta.url), "utf8"));
+  it("strings.js is the same table as coreline_common/strings.json", () => {
+    const table = JSON.parse(readFileSync(new URL("./coreline_common/strings.json", import.meta.url), "utf8"));
     assert.deepEqual({ ...STRINGS }, table);
     assert.equal(text("save.done", { version: 3, path: "/p/a.psd" }), "Saved version 3: /p/a.psd");
     assert.equal(text("open.done"), "Opened {path}");
