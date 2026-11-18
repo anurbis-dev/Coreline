@@ -643,6 +643,7 @@
   },
   "grid.searchIn": "Search {type}…",
   "grid.clearValue": "Clear the value",
+  "field.invalid": "{field}: that is not a valid value. Nothing was changed.",
   "grid.selectRow": "Select this row; drag along the numbers to select more",
   "grid.groupHint": "Click to open or close; Shift+click for all groups",
   "grid.tooManyToGroup": "Grouping works up to {max} records. Filter the list to group it.",

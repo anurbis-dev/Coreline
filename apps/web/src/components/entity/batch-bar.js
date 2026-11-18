@@ -3,7 +3,7 @@
 
 import { t } from "../../i18n/index.js";
 import { h, render } from "../../lib/dom.js";
-import { openForm } from "../../lib/form.js";
+import { FormError, openForm } from "../../lib/form.js";
 import { usedFields } from "../../lib/project-settings.js";
 import { saveBulk } from "../../lib/save.js";
 import { choicesOf } from "../../lib/schema.js";
@@ -147,7 +147,12 @@ export class BatchBar {
     } else {
       const input = fieldInput(field, null, { commit: () => {}, cancel: () => {} });
       element = input;
-      read = () => readInput(field, input.value);
+      read = () => {
+        const parsed = readInput(field, input);
+        // Text that is not a value of the type must not clear the field on every chosen record.
+        if (!parsed.ok) throw new FormError(t("field.invalid", { field: field.label }));
+        return parsed.value;
+      };
     }
     await openForm({
       title: t("batch.setField", { field: field.label }),

@@ -4,6 +4,7 @@
 import { t } from "../i18n/index.js";
 import { api } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
+import { parseFieldText } from "../lib/field-input.js";
 import { formatValue } from "../lib/format.js";
 import { links } from "../lib/links.js";
 import { recordHref } from "../lib/record-paths.js";
@@ -11,6 +12,7 @@ import { choicesOf } from "../lib/schema.js";
 import { chip } from "./controls.js";
 import { icon } from "./icons.js";
 import { openMenu, openPopover } from "./popover.js";
+import { showError } from "./toast.js";
 
 /**
  * @typedef {import("../lib/schema.js").Field} Field
@@ -224,7 +226,8 @@ export function editField(at, field, record, ctx) {
 
 /**
  * An input for a typed value. Enter commits, Escape cancels, leaving the input commits. Text left as it was counts as
- * cancelled, so opening a field cannot change it (a datetime shown to the minute would lose its seconds).
+ * cancelled, so opening a field cannot change it (a datetime shown to the minute would lose its seconds); text that
+ * is not a value of the type cancels with a message.
  * @param {Field} field
  * @param {unknown} value
  * @param {{ commit: (value: unknown) => void, cancel: () => void }} on
@@ -235,8 +238,19 @@ export function fieldInput(field, value, on) {
   const finish = (/** @type {boolean} */ save) => {
     if (done) return;
     done = true;
-    if (save && input.value !== initial) on.commit(readInput(field, input.value));
-    else on.cancel();
+    // An emptied number input and one holding text it cannot parse both report "", so compare validity too.
+    const changed = input.value !== initial || (input instanceof HTMLInputElement && input.validity.badInput);
+    if (!save || !changed) {
+      on.cancel();
+      return;
+    }
+    const parsed = readInput(field, input);
+    if (parsed.ok) on.commit(parsed.value);
+    else {
+      // Never store what could not be read: the old value stays.
+      on.cancel();
+      showError(t("field.invalid", { field: field.label }));
+    }
   };
   const handlers = {
     onblur: () => finish(true),
@@ -310,35 +324,13 @@ function writeInput(field, value) {
 }
 
 /**
+ * What an input holds, as a value of the field's type (see lib/field-input.js).
  * @param {Field} field
- * @param {string} text
- * @returns {unknown} the value to store; empty is null
+ * @param {HTMLInputElement | HTMLTextAreaElement} input
+ * @returns {import("../lib/field-input.js").ParsedInput}
  */
-export function readInput(field, text) {
-  const trimmed = text.trim();
-  if (field.type === "tags") {
-    return trimmed
-      .split(",")
-      .map((x) => x.trim())
-      .filter(Boolean);
-  }
-  if (trimmed === "") return null;
-  switch (field.type) {
-    case "number":
-    case "percent":
-    case "duration":
-    case "currency":
-    case "timecode": {
-      const n = Number(trimmed);
-      return Number.isFinite(n) ? n : null;
-    }
-    case "datetime": {
-      const d = new Date(trimmed);
-      return Number.isNaN(d.getTime()) ? null : d.toISOString();
-    }
-    default:
-      return text;
-  }
+export function readInput(field, input) {
+  return parseFieldText(field.type, input.value, { badInput: input instanceof HTMLInputElement && input.validity.badInput });
 }
 
 /**
