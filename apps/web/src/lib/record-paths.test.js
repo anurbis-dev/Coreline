@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { linkFilter, linkingFields, recordHref } from "./record-paths.js";
+import { linkFilter, linkingFields, needsProjectSchema, recordHref } from "./record-paths.js";
 
 const schema = {
   entityTypes: [
@@ -27,4 +27,12 @@ test("the link filter fits the field's operators", () => {
   const ref = { type: "shot", id: 5 };
   assert.deepEqual(linkFilter({ key: "entity", type: "entity" }, ref), { field: "entity", op: "is", value: ref });
   assert.deepEqual(linkFilter({ key: "shots", type: "multi_entity" }, ref), { field: "shots", op: "contains", value: ref });
+});
+
+test("a project's record needs the schema of its project", () => {
+  assert.equal(needsProjectSchema({ entityTypes: [] }, 2), true, "the studio-wide schema");
+  assert.equal(needsProjectSchema({ project: 3, entityTypes: [] }, 2), true, "another project's");
+  assert.equal(needsProjectSchema({ project: 2, entityTypes: [] }, 2), false);
+  assert.equal(needsProjectSchema({ entityTypes: [] }, null), false, "a studio-wide record");
+  assert.equal(needsProjectSchema({ entityTypes: [] }, undefined), false);
 });

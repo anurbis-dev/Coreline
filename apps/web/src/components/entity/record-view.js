@@ -12,8 +12,9 @@ import { pipelineOf } from "../../lib/pipeline.js";
 import { usedFields } from "../../lib/project-settings.js";
 import { realtime } from "../../lib/realtime.js";
 import { TAB_ACTIVITY, TAB_FIELDS, headerCandidates, linkTab, loadLayouts, moveItem, saveLayouts } from "../../lib/record-layout.js";
-import { linkFilter, linkingFields, recordHref } from "../../lib/record-paths.js";
+import { linkFilter, linkingFields, needsProjectSchema, recordHref } from "../../lib/record-paths.js";
 import { saveField } from "../../lib/save.js";
+import { entityType, loadSchema } from "../../lib/schema.js";
 import { currentUser } from "../../lib/session.js";
 import { THUMBNAIL_COLUMN, THUMBNAIL_KEY } from "../../lib/thumbnails.js";
 import { checkItem, chip, iconButton } from "../../ui/controls.js";
@@ -82,7 +83,8 @@ export class CtRecordView extends HTMLElement {
 
   connectedCallback() {
     links.addEventListener(NAMES_EVENT, this.onChange);
-    if (this.props && !this.view) this.open();
+    // A project schema still loading opens the record itself (setRecord).
+    if (this.props && !this.view && !needsProjectSchema(this.props.schema, this.props.projectId)) this.open();
   }
 
   disconnectedCallback() {
@@ -112,7 +114,26 @@ export class CtRecordView extends HTMLElement {
 
   /** @param {RecordProps} props */
   setRecord(props) {
-    const same = this.props && this.props.id === props.id && this.props.type.key === props.type.key && this.props.compact === props.compact;
+    // A project's record is shown with that project's schema, so fields it switched off are neither shown nor
+    // offered for editing (ADR-0031); callers such as the inbox only have the studio-wide one.
+    if (needsProjectSchema(props.schema, props.projectId)) {
+      const projectId = /** @type {number} */ (props.projectId);
+      this.closeSubs();
+      if (this.isConnected) render(this, h("p", { class: "ct-muted" }, t("app.loading")));
+      this.props = props;
+      // Without it (or without the type in it) the studio-wide schema still shows the record; the server refuses what
+      // the project does not use.
+      const fallback = () => {
+        if (this.props === props) this.setRecord({ ...props, schema: { ...props.schema, project: projectId } });
+      };
+      loadSchema(projectId).then((schema) => {
+        const type = entityType(schema, props.type.key);
+        if (!type) fallback();
+        else if (this.props === props) this.setRecord({ ...props, schema, type });
+      }, fallback);
+      return;
+    }
+    const same = this.props && this.props.id === props.id && this.props.type.key === props.type.key && this.props.compact === props.compact && this.props.schema === props.schema;
     this.props = props;
     if (same && this.view) return;
     this.closeSubs();
@@ -661,7 +682,9 @@ export class CtRecordView extends HTMLElement {
     const props = /** @type {RecordProps} */ (this.props);
     const body = this.composer.value.trim();
     const project = this.projectOf(record);
-    if (!body || project === null) return;
+    // Fields the project switched off (ADR-0031) are not written: without "about" a note cannot hang here at all.
+    const notes = notesOf(props.schema);
+    if (!body || project === null || !notes?.about) return;
     const user = currentUser();
     try {
       await api("POST", "/batch", {
@@ -675,10 +698,12 @@ export class CtRecordView extends HTMLElement {
               [NOTE.body]: body,
               [NOTE.about]: { type: props.type.key, id: props.id },
               [NOTE.status]: NEW_STATUS,
-              ...(user?.person ? { [NOTE.author]: user.person } : {}),
+              ...(notes.author && user?.person ? { [NOTE.author]: user.person } : {}),
             },
           },
         ],
+        // Where a "today" default counts the date (ADR-0030).
+        timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       });
       this.composer.value = "";
     } catch (e) {

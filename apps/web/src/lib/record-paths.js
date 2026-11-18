@@ -37,6 +37,16 @@ export function linkingFields(schema, typeKey) {
 }
 
 /**
+ * Whether a record of a project is shown with a schema loaded for another project or none (the inbox and My Tasks
+ * load the studio-wide one): its fields would ignore what that project switched off (ADR-0031).
+ * @param {Schema} schema
+ * @param {number | null | undefined} projectId the record's project
+ */
+export function needsProjectSchema(schema, projectId) {
+  return typeof projectId === "number" && schema.project !== projectId;
+}
+
+/**
  * The filter for records that link to a record through a field.
  * @param {Field} field
  * @param {{ type: string, id: number }} ref
