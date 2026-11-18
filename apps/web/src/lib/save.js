@@ -2,7 +2,7 @@
 // the caller's error handler; the realtime view brings the current value either way.
 
 import { t } from "../i18n/index.js";
-import { showError, showUndo } from "../ui/toast.js";
+import { showError, showMessage, showUndo } from "../ui/toast.js";
 import { ApiError, api } from "./api.js";
 
 /**
@@ -64,7 +64,9 @@ export async function saveField(record, field, value, onSaved) {
 export async function saveBulk(type, ids, set) {
   try {
     const { tx, changed } = await api("POST", "/bulk/update", { type, ids, set, expectedCount: ids.length });
-    showUndo(t("undo.bulkChanged", { count: changed }), () => api("POST", "/undo", { tx }));
+    // Nothing changed (every record already had the value): there is no transaction to undo.
+    if (tx === null || tx === undefined || !changed) showMessage(t("undo.nothingChanged"));
+    else showUndo(t("undo.bulkChanged", { count: changed }), () => api("POST", "/undo", { tx }));
     return true;
   } catch (e) {
     showError(saveErrorText(e));

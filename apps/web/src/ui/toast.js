@@ -69,6 +69,19 @@ export function showError(e) {
   timer = setTimeout(hideToast, 8000);
 }
 
+/**
+ * Shows a short notice for a few seconds.
+ * @param {string} text
+ */
+export function showMessage(text) {
+  const el = ensureBox();
+  clearTimeout(timer);
+  render(el, h("span", { class: "ct-toast__text" }, text), h("button", { type: "button", class: "ct-toast__close", title: t("nav.close"), "aria-label": t("nav.close"), onclick: hideToast }, icon("x")));
+  el.classList.remove("ct-toast--error");
+  el.hidden = false;
+  timer = setTimeout(hideToast, 4000);
+}
+
 // An error about a page that is gone would only confuse; an undo offer stays, as the prototype asks.
 onNavigate(() => {
   if (box?.classList.contains("ct-toast--error")) hideToast();

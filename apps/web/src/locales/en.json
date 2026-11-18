@@ -637,6 +637,7 @@
   "project.noTypes": "This project has no entity types switched on.",
   "undo.action": "Undo",
   "undo.fieldChanged": "Changed {field}",
+  "undo.nothingChanged": "Nothing changed: the records already had this value.",
   "undo.bulkChanged": {
     "one": "Changed {count} record",
     "other": "Changed {count} records"
