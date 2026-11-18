@@ -151,6 +151,23 @@ describe("HTTP sign-in and access", { skip: skipWithoutDb }, () => {
     // Without the edit operation no field is editable, whatever the field list says.
     assert.equal((await role([{ entityType: "task", ops: ["view"], fields: { edit: ["name"] } }])).status, 200);
     assert.deepEqual(await editable(nia), { id: false, created_at: false, updated_at: false, project: false, thumbnail: false, name: false, cost: false });
+
+    // An editor in project B only: inside project A nothing is editable, inside B the role's fields are.
+    const projects = await req("POST", "/api/batch", { token: admin, payload: { ops: [{ op: "create", type: "project", fields: { name: "A" } }, { op: "create", type: "project", fields: { name: "B" } }] } });
+    const [pa, pb] = projects.body.records.map((r: { id: number }) => r.id);
+    const ola = await req("POST", "/api/admin/users", { token: admin, payload: { login: "ola", name: "Ola", password: "ola-password-1" } });
+    const olaToken = await login("ola", "ola-password-1");
+    assert.equal((await req("PUT", "/api/admin/roles/b_editor", { token: admin, payload: { name: "B editor", rules: [{ entityType: "task", ops: ["view", "edit"], fields: { edit: ["cost"] } }] } })).status, 200);
+    assert.equal((await req("POST", "/api/admin/roles/b_editor/assignments", { token: admin, payload: { userId: ola.body.user.id, projectId: pb } })).status, 200);
+    const inProject = async (project: number) =>
+      Object.fromEntries(
+        (await req("GET", `/api/schema?project=${project}`, { token: olaToken })).body.entityTypes
+          .find((x: { key: string }) => x.key === "task")
+          .fields.filter((f: { builtin: boolean }) => !f.builtin)
+          .map((f: { key: string; editable: boolean }) => [f.key, f.editable]),
+      );
+    assert.deepEqual(await inProject(pa), { thumbnail: false, name: false, cost: false });
+    assert.deepEqual(await inProject(pb), { thumbnail: false, name: false, cost: true });
   });
 
   test("a role stored in an old shape still works over HTTP, access report included", async (t) => {

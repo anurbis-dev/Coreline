@@ -101,7 +101,10 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
 
       api.get("/schema", { schema: { querystring: { type: "object", properties: { project: { type: "integer", minimum: 1 } } } } }, async (req) => {
         const access = await accessOf(req);
-        return describeSchema(access.schema, (req.query as { project?: number }).project, access);
+        const project = (req.query as { project?: number }).project;
+        // Inside a project, what may be edited there: a role held only in another project does not count.
+        const editing = project === undefined ? access : await deps.perms.accessInProject(signedIn(req).user, await schemas.get(), project);
+        return describeSchema(access.schema, project, editing);
       });
       registerViewRoutes(api, { pool: deps.pool, accessOf, schema: () => schemas.get() });
       registerSearchRoutes(api, { pool: deps.pool, accessOf });

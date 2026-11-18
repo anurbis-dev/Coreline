@@ -262,13 +262,25 @@ export class PermissionService {
   }
 
   async accessFor(user: User, schema: LoadedSchema): Promise<Access> {
+    return this.compiled(user, schema, null);
+  }
+
+  /**
+   * What a user may do inside one project: their studio-wide roles plus that project's roles, without other projects'
+   * roles. Used where an answer is about one project, such as which fields a project's screens may offer to edit.
+   */
+  async accessInProject(user: User, schema: LoadedSchema, projectId: number): Promise<Access> {
+    return this.compiled(user, schema, projectId);
+  }
+
+  private async compiled(user: User, schema: LoadedSchema, projectId: number | null): Promise<Access> {
     const version = Number((await this.pool.query("SELECT version FROM permissions_version")).rows[0].version);
-    const key = `${user.id}:${version}:${schema.version}:${user.person?.type ?? ""}:${user.person?.id ?? ""}`;
+    const key = `${user.id}:${version}:${schema.version}:${user.person?.type ?? ""}:${user.person?.id ?? ""}:${projectId ?? ""}`;
     const hit = this.cache.get(key);
     if (hit) return hit;
     // Memberships change the permissions version too (ADR-0022), so this cache key covers them.
     const { assignments, myProjects } = await this.load(user);
-    const access = compileAccess(user, schema, assignments, myProjects);
+    const access = compileAccess(user, schema, projectId === null ? assignments : assignmentsInProject(schema, assignments, projectId), myProjects);
     if (this.cache.size > 5000) this.cache.clear();
     this.cache.set(key, access);
     return access;
