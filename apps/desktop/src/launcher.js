@@ -281,15 +281,18 @@ export class Launcher {
       this.offline = false;
       if (session.owner !== undefined || this.foreignOwner !== null) {
         // Online again after an offline start: the agent now takes the server's answer, so the window does too.
-        let user = session.user;
+        /** @type {Session["user"] | null} */
+        let user = null;
         try {
           const me = await whoami(session.server, session.apiKey);
           user = { id: me.user.id, login: me.user.login, name: me.user.name };
         } catch {
-          // The projects answered; the stored user stays.
+          // Without the server's answer the offline owner stays in force; the next projects() tries again.
         }
-        if (this.session === session) this.session = { server: session.server, apiKey: session.apiKey, apiKeyId: session.apiKeyId, user };
-        this.foreignOwner = null;
+        if (user && this.session === session) {
+          this.session = { server: session.server, apiKey: session.apiKey, apiKeyId: session.apiKeyId, user };
+          this.foreignOwner = null;
+        }
       }
       return { ok: /** @type {const} */ (true), projects };
     } catch (error) {
