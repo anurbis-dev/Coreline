@@ -1,5 +1,7 @@
 // How a record page is laid out for a type (ADR-0034): named views, each a list of header fields and tabs, kept per type
-// in this browser. Shared layouts are metadata and need server storage (see the ADR's consequences). Pure apart from load and save.
+// and person in this browser. Shared layouts are metadata and need server storage (see the ADR's consequences). Pure apart from load and save.
+
+import { readPersonal, writePersonal } from "./personal-storage.js";
 
 /**
  * @typedef {import("./schema.js").Field} Field
@@ -100,7 +102,7 @@ const storageKey = (typeKey) => `ct-record-${typeKey}`;
 export function loadLayouts(type, linkTabs) {
   let saved = null;
   try {
-    saved = JSON.parse(localStorage.getItem(storageKey(type.key)) ?? "null");
+    saved = JSON.parse(readPersonal(storageKey(type.key)) ?? "null");
   } catch {
     saved = null;
   }
@@ -112,9 +114,5 @@ export function loadLayouts(type, linkTabs) {
  * @param {RecordLayouts} layouts
  */
 export function saveLayouts(typeKey, layouts) {
-  try {
-    localStorage.setItem(storageKey(typeKey), JSON.stringify(layouts));
-  } catch {
-    // Private windows may refuse storage; the layout then lasts for this page only.
-  }
+  writePersonal(storageKey(typeKey), JSON.stringify(layouts));
 }

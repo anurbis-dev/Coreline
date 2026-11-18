@@ -2,6 +2,7 @@
 // component draws with the properties, so a theme change needs no redraw. Per person, in this browser.
 
 import { isHex, luminance } from "./color.js";
+import { readPersonal, writePersonal } from "./personal-storage.js";
 
 /** Token groups as the theme studio shows them. @type {{ label: string, tokens: { key: string, label: string, hint: string }[] }[]} */
 export const TOKEN_GROUPS = [
@@ -133,7 +134,7 @@ export function parseState(text) {
 /** @returns {ThemeState} */
 export function loadTheme() {
   try {
-    return parseState(localStorage.getItem(STORAGE_KEY));
+    return parseState(readPersonal(STORAGE_KEY));
   } catch {
     return parseState(null);
   }
@@ -144,11 +145,7 @@ export function loadTheme() {
  * @param {ThemeState} state
  */
 export function saveTheme(state) {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-  } catch {
-    // Private windows may refuse storage; the theme then lasts for this page only.
-  }
+  writePersonal(STORAGE_KEY, JSON.stringify(state));
   applyColors(state.colors);
 }
 

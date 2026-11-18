@@ -1,6 +1,9 @@
 // How one person sees an entity type's page (ADR-0034): view mode, columns (order, width, pin, shown), column formats,
-// grouping, card fields, panel widths. Kept per type in this browser. Pure apart from load and save, so it is tested
-// without a browser. A saved value is always reconciled with the schema: gone fields drop out, new ones appear hidden.
+// grouping, card fields, panel widths. Kept per type and person in this browser (lib/personal-storage.js). Pure apart
+// from load and save, so it is tested without a browser. A saved value is always reconciled with the schema: gone
+// fields drop out, new ones appear hidden.
+
+import { readPersonal, writePersonal } from "./personal-storage.js";
 
 /**
  * @typedef {import("./schema.js").Field} Field
@@ -142,13 +145,20 @@ const storageKey = (typeKey) => `ct-page-${typeKey}`;
  * @param {{ phone?: boolean }} [options]
  */
 export function loadConfig(typeKey, fields, displayField, options) {
-  let saved = null;
+  return normalizeConfig(readStored(typeKey), fields, displayField, options);
+}
+
+/**
+ * The stored value for a type, as parsed JSON, or null.
+ * @param {string} typeKey
+ * @returns {any}
+ */
+function readStored(typeKey) {
   try {
-    saved = JSON.parse(localStorage.getItem(storageKey(typeKey)) ?? "null");
+    return JSON.parse(readPersonal(storageKey(typeKey)) ?? "null");
   } catch {
-    saved = null;
+    return null;
   }
-  return normalizeConfig(saved, fields, displayField, options);
 }
 
 /**
@@ -181,16 +191,7 @@ export function keepUnofferedColumns(stored, columns) {
  * @param {PageConfig} config
  */
 export function saveConfig(typeKey, config) {
-  try {
-    /** @type {{ columns?: unknown } | null} */
-    let stored = null;
-    try {
-      stored = JSON.parse(localStorage.getItem(storageKey(typeKey)) ?? "null");
-    } catch {
-      stored = null;
-    }
-    localStorage.setItem(storageKey(typeKey), JSON.stringify({ ...config, columns: keepUnofferedColumns(stored?.columns, config.columns) }));
-  } catch {
-    // Private windows may refuse storage; the settings then last for this page only.
-  }
+  /** @type {{ columns?: unknown } | null} */
+  const stored = readStored(typeKey);
+  writePersonal(storageKey(typeKey), JSON.stringify({ ...config, columns: keepUnofferedColumns(stored?.columns, config.columns) }));
 }

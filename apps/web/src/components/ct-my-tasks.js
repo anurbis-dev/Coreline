@@ -9,6 +9,7 @@ import { CHANGE_EVENT, LiveView } from "../lib/live-view.js";
 import { myTasksFilter, tasksOf } from "../lib/pipeline.js";
 import { realtime } from "../lib/realtime.js";
 import { recordHref } from "../lib/record-paths.js";
+import { readPersonal, writePersonal } from "../lib/personal-storage.js";
 import { loadSchema } from "../lib/schema.js";
 import { currentUser } from "../lib/session.js";
 import { chip, iconButton } from "../ui/controls.js";
@@ -90,11 +91,7 @@ export class CtMyTasks extends HTMLElement {
     });
     this.list = list;
     let width = 340;
-    try {
-      width = Number(localStorage.getItem(WIDTH_KEY)) || width;
-    } catch {
-      // Without storage the default width is fine.
-    }
+    width = Number(readPersonal(WIDTH_KEY)) || width;
     const pane = h("div", { class: "ct-split-list__pane" }, this.head, list.el);
     pane.style.width = this.phone.matches ? "100%" : `${width}px`;
     if (this.phone.matches) render(this, h("div", { class: "ct-split-list" }, pane));
@@ -115,13 +112,7 @@ export class CtMyTasks extends HTMLElement {
               width = w;
               pane.style.width = `${w}px`;
             },
-            done: () => {
-              try {
-                localStorage.setItem(WIDTH_KEY, String(width));
-              } catch {
-                // Without storage the width lasts for this page only.
-              }
-            },
+            done: () => writePersonal(WIDTH_KEY, String(width)),
             min: 260,
             max: 620,
           }),

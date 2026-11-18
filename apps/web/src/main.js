@@ -1,6 +1,7 @@
 // Entry point: applies the person's theme, loads translations, then defines the elements; <ct-app> in index.html starts the app.
 
 import { initI18n } from "./i18n/index.js";
+import { onSessionChange } from "./lib/session.js";
 import { applyColors, loadTheme } from "./lib/theme.js";
 import { installPanScroll } from "./ui/pan-scroll.js";
 import { CtAdmin } from "./components/ct-admin.js";
@@ -18,7 +19,9 @@ import { CtSignIn } from "./components/ct-sign-in.js";
 import { CtThemeStudio } from "./components/ct-theme-studio.js";
 import { CtTopbar } from "./components/ct-topbar.js";
 
+// The theme of the last user in this browser at once, then the signed-in user's (each person has their own).
 applyColors(loadTheme().colors);
+onSessionChange(() => applyColors(loadTheme().colors));
 installPanScroll();
 await initI18n();
 customElements.define("ct-sign-in", CtSignIn);

@@ -3,6 +3,7 @@
 
 import { hexToHsv, hsvToHex, isHex } from "../lib/color.js";
 import { h } from "../lib/dom.js";
+import { readPersonal, writePersonal } from "../lib/personal-storage.js";
 import { t } from "../i18n/index.js";
 import { openPopover } from "./popover.js";
 
@@ -11,7 +12,7 @@ const RECENT_KEY = "ct-recent-colors";
 /** @returns {string[]} */
 function loadRecent() {
   try {
-    const list = JSON.parse(localStorage.getItem(RECENT_KEY) ?? "null");
+    const list = JSON.parse(readPersonal(RECENT_KEY) ?? "null");
     if (Array.isArray(list)) return list.filter(isHex).slice(0, 5);
   } catch {
     // Storage may be refused or damaged; the defaults below are fine.
@@ -24,11 +25,7 @@ function rememberRecent(hex) {
   if (!isHex(hex)) return;
   const norm = hex.toLowerCase();
   const list = [norm, ...loadRecent().filter((c) => c !== norm)].slice(0, 5);
-  try {
-    localStorage.setItem(RECENT_KEY, JSON.stringify(list));
-  } catch {
-    // Without storage the recent list is just not kept.
-  }
+  writePersonal(RECENT_KEY, JSON.stringify(list));
 }
 
 /**
