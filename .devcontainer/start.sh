@@ -3,6 +3,11 @@
 # On the first start it creates the administrator; the password is saved in .devcontainer/admin-password.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# After a pull that changed packages (the rename to @coreline/* in ADR-0035, for one), refresh node_modules first:
+# the server and the admin helper below import them.
+if [ ! -d node_modules/@coreline/shared ] || [ package-lock.json -nt node_modules/.package-lock.json ]; then
+  npm install --no-audit --no-fund
+fi
 # Codespaces secrets are not in the environment of a Compose-based container; Codespaces writes them to this file.
 # Only the storage variables are taken, as data (the file is never executed), and variables already set win.
 SECRETS_FILE=/workspaces/.codespaces/shared/.env

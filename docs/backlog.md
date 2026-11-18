@@ -21,7 +21,7 @@ The local server must run (`start-coreline.cmd`, or its old name `start-cuetrack
 node tools/dev/setup-backlog.mjs --owner "Owner Name"
 ```
 
-It is safe to run again. It creates the project, the `claude` user (not an administrator, may only work with notes of that project), and its API key in `deploy/data/claude-api-key` (git-ignored, never commit or print it).
+It is safe to run again. After pulling the rename to Coreline (ADR-0035), run `npm install` once if a command says a `@coreline/` package is missing (`start-coreline.cmd` does this by itself). It creates the project, the `claude` user (not an administrator, may only work with notes of that project), and its API key in `deploy/data/claude-api-key` (git-ignored, never commit or print it).
 
 Every command below runs as `claude` with:
 

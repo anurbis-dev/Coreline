@@ -68,6 +68,23 @@ if (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyCon
   Write-Output "server already running: http://localhost:$port"
   return
 }
+# After a pull that changed packages (the rename to @coreline/* in ADR-0035, for one), node_modules is refreshed
+# first, or the server cannot start.
+$needsInstall = -not (Test-Path (Join-Path $repo "node_modules\@coreline\shared"))
+if (-not $needsInstall) {
+  $installed = Join-Path $repo "node_modules\.package-lock.json"
+  $needsInstall = (-not (Test-Path $installed)) -or ((Get-Item (Join-Path $repo "package-lock.json")).LastWriteTime -gt (Get-Item $installed).LastWriteTime)
+}
+if ($needsInstall) {
+  Write-Output "packages changed: running npm install"
+  Push-Location $repo
+  try {
+    & npm install --no-audit --no-fund
+    if ($LASTEXITCODE -ne 0) { throw "npm install failed" }
+  } finally {
+    Pop-Location
+  }
+}
 $log = Join-Path $data "server.log"
 Start-Process -FilePath "node" -ArgumentList "--watch", "--env-file=.env", "apps/server/src/index.ts" `
   -WorkingDirectory $repo -WindowStyle Hidden -RedirectStandardOutput $log -RedirectStandardError (Join-Path $data "server-error.log")
