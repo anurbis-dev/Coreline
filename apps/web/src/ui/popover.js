@@ -1,6 +1,7 @@
 // Floating panels and menus (ADR-0034). They live in the browser's top layer (the `popover` attribute), so they are
 // drawn above everything, dialogs included. A tap outside or Escape closes them; a menu also closes when the mouse
-// leaves it and its submenus by more than a small distance, after it has been inside once.
+// leaves it and its submenus by more than a small distance, after it has been inside once. Opening moves the focus
+// into the panel; closing gives it back to where it was, so the keyboard never loses its place.
 
 import { h, render } from "../lib/dom.js";
 import { icon } from "./icons.js";
@@ -72,6 +73,19 @@ function listen(on) {
   window[method]("resize", closeAllPopovers);
 }
 
+const FOCUSABLE = 'input:not([type="hidden"]):not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled]), [href], [tabindex]:not([tabindex="-1"])';
+
+/**
+ * Where the focus goes back to when a panel closes: the anchor when it can take focus, else what had it.
+ * @param {Element | undefined} anchor
+ * @returns {HTMLElement | null}
+ */
+function focusReturn(anchor) {
+  if (anchor instanceof HTMLElement && anchor.matches(FOCUSABLE)) return anchor;
+  const active = document.activeElement;
+  return active instanceof HTMLElement && active !== document.body ? active : null;
+}
+
 /** Closes every open panel, for example on navigation. */
 export function closeAllPopovers() {
   for (const p of [...stack].reverse()) p.close();
@@ -80,11 +94,13 @@ export function closeAllPopovers() {
 /**
  * Shows a floating panel next to an element or at a point.
  * @param {{ anchor?: Element, point?: { x: number, y: number }, content: Node | Node[], className?: string,
- *   side?: "bottom" | "right", align?: "start" | "end", proximity?: number, parent?: PopoverHandle, onClose?: () => void }} options
+ *   side?: "bottom" | "right", align?: "start" | "end", proximity?: number, parent?: PopoverHandle, onClose?: () => void,
+ *   focus?: boolean }} options `focus: false` leaves the focus where it is (search results under a box being typed in,
+ *   a submenu opened by hovering)
  * @returns {PopoverHandle | null} null when the tap that closed this panel just now is the one opening it
  */
 export function openPopover(options) {
-  const { anchor, point, content, className, side = "bottom", align = "start", proximity = 0, parent, onClose } = options;
+  const { anchor, point, content, className, side = "bottom", align = "start", proximity = 0, parent, onClose, focus = true } = options;
   if (anchor && closingPress && anchor.contains(closingPress) && performance.now() - closedAt < 400) {
     closingPress = null;
     return null;
@@ -93,6 +109,7 @@ export function openPopover(options) {
   el.append(...(Array.isArray(content) ? content : [content]));
   // Everything outside a modal dialog is inert, so inside one the panel belongs to the dialog.
   (anchor?.closest("dialog[open]") ?? document.querySelector("dialog[open]") ?? document.body).append(el);
+  const returnTo = focusReturn(anchor);
   el.showPopover();
   place(el, { anchor, point, side, align });
   /** @type {Entry} */
@@ -108,14 +125,23 @@ export function openPopover(options) {
       entry.closed = true;
       // Submenus go first.
       for (const p of [...stack].reverse()) if (p.parent === entry) p.close();
+      const hadFocus = el.contains(document.activeElement);
       stack.splice(stack.indexOf(entry), 1);
       el.remove();
       if (!stack.length) listen(false);
       onClose?.();
+      if (!returnTo) return;
+      if (hadFocus) returnTo.focus({ preventScroll: true });
+      // A tap outside lands after this: give the focus back only when it did not go to something else.
+      setTimeout(() => {
+        const active = document.activeElement;
+        if (returnTo.isConnected && (!active || active === document.body)) returnTo.focus({ preventScroll: true });
+      });
     },
   };
   if (!stack.length) listen(true);
   stack.push(entry);
+  if (focus && !el.contains(document.activeElement)) /** @type {HTMLElement | null} */ (el.querySelector(FOCUSABLE))?.focus({ preventScroll: true });
   return entry;
 }
 
@@ -168,14 +194,14 @@ export function menuList(items, owner) {
       if (item.separator) return h("div", { class: "ct-menu__separator", role: "separator" });
       if (item.heading !== undefined) return h("div", { class: "ct-menu__heading" }, item.heading);
       if (item.element) return item.element;
-      const openSub = (/** @type {HTMLElement} */ row) => {
+      const openSub = (/** @type {HTMLElement} */ row, /** @type {boolean} */ focus) => {
         closeSub();
         const made = /** @type {() => MenuItem[] | HTMLElement} */ (item.submenu)();
         /** @type {PopoverHandle | null} */
         let handle = null;
         const content = Array.isArray(made) ? menuList(made, () => handle) : made;
         const parent = owner();
-        handle = openPopover({ anchor: row, side: "right", content, ...(parent ? { parent } : {}), className: "ct-pop--menu" });
+        handle = openPopover({ anchor: row, side: "right", content, ...(parent ? { parent } : {}), className: "ct-pop--menu", focus });
         sub = handle;
       };
       const row = h(
@@ -188,12 +214,12 @@ export function menuList(items, owner) {
           "aria-haspopup": item.submenu ? "menu" : null,
           disabled: item.disabled,
           onmouseenter: () => {
-            if (item.submenu) openSub(row);
+            if (item.submenu) openSub(row, false);
             else closeSub();
           },
           onclick: () => {
             if (item.submenu) {
-              openSub(row);
+              openSub(row, true);
               return;
             }
             if (item.checked !== undefined && item.keepOpen) {

@@ -131,6 +131,28 @@ describe("HTTP sign-in and access", { skip: skipWithoutDb }, () => {
     assert.equal((await req("GET", "/api/admin/users/999999/access", { token: admin })).status, 404);
   });
 
+  test("the schema says which fields the reader may change", async () => {
+    const editable = async (token: string) =>
+      Object.fromEntries(
+        (await req("GET", "/api/schema", { token })).body.entityTypes
+          .find((x: { key: string }) => x.key === "task")
+          .fields.map((f: { key: string; editable: boolean }) => [f.key, f.editable]),
+      );
+    // Administrators may change every field but the built-in ones.
+    assert.deepEqual(await editable(admin), { id: false, created_at: false, updated_at: false, project: false, thumbnail: true, name: true, cost: true });
+
+    const u = await req("POST", "/api/admin/users", { token: admin, payload: { login: "nia", name: "Nia", password: "nia-password-1" } });
+    assert.equal(u.status, 201, JSON.stringify(u.body));
+    const nia = await login("nia", "nia-password-1");
+    const role = (rules: unknown) => req("PUT", "/api/admin/roles/namer", { token: admin, payload: { name: "Namer", rules } });
+    assert.equal((await role([{ entityType: "task", ops: ["view", "edit"], fields: { edit: ["name"] } }])).status, 200);
+    assert.equal((await req("POST", "/api/admin/roles/namer/assignments", { token: admin, payload: { userId: u.body.user.id } })).status, 200);
+    assert.deepEqual(await editable(nia), { id: false, created_at: false, updated_at: false, project: false, thumbnail: false, name: true, cost: false });
+    // Without the edit operation no field is editable, whatever the field list says.
+    assert.equal((await role([{ entityType: "task", ops: ["view"], fields: { edit: ["name"] } }])).status, 200);
+    assert.deepEqual(await editable(nia), { id: false, created_at: false, updated_at: false, project: false, thumbnail: false, name: false, cost: false });
+  });
+
   test("a role stored in an old shape still works over HTTP, access report included", async (t) => {
     t.mock.method(console, "warn", () => {});
     await db.pool.query("INSERT INTO roles (key, name, rules) VALUES ('old_viewer', 'Old viewer', $1)", [

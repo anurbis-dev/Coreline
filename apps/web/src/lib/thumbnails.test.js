@@ -36,6 +36,8 @@ test("pictures are uploaded into the first own-field source the reader sees", ()
   assert.equal(uploadField(type("x", [field("media", "file")], [{ path: "entity.thumbnail" }, { field: "media" }]))?.key, "media");
   assert.equal(uploadField(type("x", [field("code", "text")], [{ field: "hidden" }])), null);
   assert.equal(uploadField(task), null, "no sources, no upload");
+  assert.equal(uploadField(type("x", [{ ...field("media", "file"), editable: false }], [{ field: "media" }])), null, "the role may not change it");
+  assert.equal(uploadField(type("x", [{ ...field("media", "file"), enabled: false }], [{ field: "media" }])), null, "the project switched it off");
 });
 
 test("source lists compare in order, ignoring a latest source's filter", () => {

@@ -27,9 +27,13 @@ const NOT_EDITABLE_TYPES = new Set(["file", "image"]);
 /** Types drawn in the data's own monospaced style, like the prototype's technical columns. */
 const MONO_TYPES = new Set(["number", "percent", "duration", "currency", "timecode", "date", "datetime", "color"]);
 
-/** @param {Field} field */
+/**
+ * Whether the reader gets an editor for the field: not built-in, a type edited in place, and allowed by their role
+ * (`editable` from the server, rule 3; absent in schemas from before it, where the server still refuses the write).
+ * @param {Field} field
+ */
 export function isEditable(field) {
-  return !field.builtin && !NOT_EDITABLE_TYPES.has(field.type);
+  return !field.builtin && !NOT_EDITABLE_TYPES.has(field.type) && field.editable !== false;
 }
 
 /**

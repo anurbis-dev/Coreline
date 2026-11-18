@@ -99,9 +99,10 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
       registerFileRoutes(api, { files: deps.files, signedIn, accessOf, schema: () => schemas.get(), pool: deps.pool, requireAdmin });
       registerPipelineRoutes(api, { pool: deps.pool, pipeline: deps.pipeline ?? new PipelineService(deps.pool), accessOf, requireAdmin, schema: () => schemas.get() });
 
-      api.get("/schema", { schema: { querystring: { type: "object", properties: { project: { type: "integer", minimum: 1 } } } } }, async (req) =>
-        describeSchema((await accessOf(req)).schema, (req.query as { project?: number }).project),
-      );
+      api.get("/schema", { schema: { querystring: { type: "object", properties: { project: { type: "integer", minimum: 1 } } } } }, async (req) => {
+        const access = await accessOf(req);
+        return describeSchema(access.schema, (req.query as { project?: number }).project, access);
+      });
       registerViewRoutes(api, { pool: deps.pool, accessOf, schema: () => schemas.get() });
       registerSearchRoutes(api, { pool: deps.pool, accessOf });
       registerJournalRoutes(api, { pool: deps.pool, requireAdmin });
@@ -477,7 +478,13 @@ function jobView(j: Awaited<ReturnType<FieldJobs["get"]>>) {
  * `projectDefault` and `alwaysOn`, and with a project `enabled` and `enabledOverride` likewise (ADR-0031): switched-off
  * fields are marked, not left out, so saved columns and filters that name them keep working.
  */
-export function describeSchema(s: LoadedSchema, project?: number) {
+/**
+ * The schema as a client gets it. With the reader's access, each field also says whether the reader may change it on
+ * existing records (`editable`), so clients do not offer editors the server would refuse (rule 3).
+ */
+export function describeSchema(s: LoadedSchema, project?: number, access?: Access) {
+  const editable = (type: string, field: { builtin: boolean; def: { key: string } }) =>
+    !field.builtin && access !== undefined && access.rows(type, "edit") !== "deny" && access.canEditField(type, field.def.key);
   return {
     version: s.version,
     ...(project !== undefined ? { project } : {}),
@@ -507,6 +514,7 @@ export function describeSchema(s: LoadedSchema, project?: number) {
         ...(f.def.values ? { values: f.def.values } : {}),
         ...(Object.keys(f.settings).length ? { settings: f.settings } : {}),
         ...(t.projectScoped ? { projectDefault: f.projectDefault, alwaysOn: f.alwaysOn } : {}),
+        ...(access ? { editable: editable(t.key, f) } : {}),
         ...(project !== undefined && t.projectScoped
           ? { enabled: s.fieldEnabledIn(project, t.key, f.def.key), enabledOverride: f.alwaysOn ? null : s.fieldSwitchIn(project, t.key, f.def.key) }
           : {}),

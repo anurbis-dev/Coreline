@@ -363,7 +363,7 @@ export class CtTopbar extends HTMLElement {
         }
       }
       if (!rows.length) rows.push(h("p", { class: "ct-picker-list__empty ct-muted" }, t("grid.empty")));
-      this.results = openPopover({ anchor: box, className: "ct-pop--search", content: h("div", { class: "ct-menu" }, rows), onClose: () => (this.results = null) });
+      this.results = openPopover({ anchor: box, className: "ct-pop--search", content: h("div", { class: "ct-menu" }, rows), onClose: () => (this.results = null), focus: false });
     } catch {
       // Search is a convenience; a failure just shows no results.
     }
