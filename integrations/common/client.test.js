@@ -31,6 +31,7 @@ import {
   discoverFromEnvAndFile,
   envVar,
   FILE_TIMEOUT_MS,
+  LEGACY_TOKEN_HEADER,
   TOKEN_HEADER,
 } from "./client.js";
 import { STRINGS, text } from "./strings.js";
@@ -111,6 +112,7 @@ describe("buildRequest", () => {
       method: "POST",
       headers: {
         [TOKEN_HEADER]: "tok",
+        [LEGACY_TOKEN_HEADER]: "tok",
         "Content-Type": "application/json",
       },
       body: JSON.stringify({ type: "task", id: 7, latest: true }),
@@ -153,6 +155,7 @@ describe("discoverFromEnvAndFile", () => {
 
   it("reads the CUETRACK_ names from before the rename while the new ones are unset", async () => {
     assert.equal(TOKEN_HEADER, "X-Coreline-Agent-Token");
+    assert.equal(LEGACY_TOKEN_HEADER, "X-Cuetrack-Agent-Token", "sent too, for an agent from before the rename");
     assert.equal(envVar({ CORELINE_TASK_ID: "2", CUETRACK_TASK_ID: "1" }, "TASK_ID"), "2");
     assert.equal(envVar({ CUETRACK_TASK_ID: "1" }, "TASK_ID"), "1");
     assert.equal(envVar({ CUETRACK_TASK_ID: 1 }, "TASK_ID"), undefined, "strings only");

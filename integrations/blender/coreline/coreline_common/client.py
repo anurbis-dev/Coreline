@@ -15,6 +15,8 @@ import urllib.request
 from .strings import text
 
 TOKEN_HEADER = "X-Coreline-Agent-Token"
+# Sent too, with the same token, while agents from before the rename (ADR-0035) may still run: they read only this one.
+LEGACY_TOKEN_HEADER = "X-Cuetrack-Agent-Token"
 _DEFAULT_URL = "http://127.0.0.1:7801"
 
 # Short calls read the agent's cache. File calls (folders, work files, publish)
@@ -119,7 +121,7 @@ class AgentClient:
 
     def _open(self, path, timeout=None, method="GET", body=None, timeout_code=None):
         data = None if body is None else json.dumps(body).encode("utf-8")
-        req = urllib.request.Request(self.url + path, data=data, method=method, headers={TOKEN_HEADER: self.token, "Content-Type": "application/json"})
+        req = urllib.request.Request(self.url + path, data=data, method=method, headers={TOKEN_HEADER: self.token, LEGACY_TOKEN_HEADER: self.token, "Content-Type": "application/json"})
         timeout = timeout or self.timeout
         try:
             return _OPENER.open(req, timeout=timeout)

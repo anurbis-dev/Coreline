@@ -6,6 +6,8 @@
 import { text } from "./strings.js";
 
 export const TOKEN_HEADER = "X-Coreline-Agent-Token";
+// Sent too, with the same token, while agents from before the rename (ADR-0035) may still run: they read only this one.
+export const LEGACY_TOKEN_HEADER = "X-Cuetrack-Agent-Token";
 const DEFAULT_URL = "http://127.0.0.1:7801";
 // The agent's config folder, then the one from before the rename (ADR-0035), for an agent not updated yet.
 const AGENT_DIRS = [".coreline", ".cuetrack"];
@@ -73,6 +75,7 @@ export function buildRequest({ baseUrl, token, method, path, body }) {
     method,
     headers: {
       [TOKEN_HEADER]: token == null ? "" : String(token),
+      [LEGACY_TOKEN_HEADER]: token == null ? "" : String(token),
       "Content-Type": "application/json",
     },
     body: hasBody ? JSON.stringify(body) : undefined,

@@ -135,6 +135,8 @@ class ClientTest(IsolatedEnv):
         self.addCleanup(agent.close)
         self.assertEqual(context_task(agent.client()), ("shot", 5))
         self.assertEqual([(call[0], call[1]) for call in agent.seen], [("GET", "/context")])
+        # Both header names carry the token, so an agent from before the rename (ADR-0035) accepts it too.
+        self.assertEqual((agent.seen[0][2], agent.legacy_tokens[0]), ("tok", "tok"))
 
     def test_context_task_one_env_var_is_not_enough(self):
         os.environ["CORELINE_TASK_TYPE"] = "task"

@@ -11,6 +11,8 @@ class FakeAgent:
     def __init__(self, responder):
         self.responder = responder
         self.seen = []
+        # X-Cuetrack-Agent-Token of each request: clients send it too, for an agent from before the rename.
+        self.legacy_tokens = []
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -35,6 +37,7 @@ class FakeAgent:
         raw = req.rfile.read(length) if length else b""
         body = json.loads(raw.decode("utf-8")) if raw else None
         self.seen.append((req.command, req.path, req.headers.get("X-Coreline-Agent-Token"), body))
+        self.legacy_tokens.append(req.headers.get("X-Cuetrack-Agent-Token"))
         status, payload = self.responder(req.command, req.path, body)
         data = json.dumps(payload).encode("utf-8")
         try:
