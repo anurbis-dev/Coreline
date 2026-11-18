@@ -4,6 +4,7 @@
 import { t } from "../../i18n/index.js";
 import { ApiError, errorMessageKey } from "../../lib/api.js";
 import { h } from "../../lib/dom.js";
+import { LruMap } from "../../lib/lru.js";
 import { uploadField, uploadFile, waitForProcessing } from "../../lib/thumbnails.js";
 import { showError } from "../../ui/toast.js";
 
@@ -12,10 +13,13 @@ import { showError } from "../../ui/toast.js";
  * @typedef {import("../../lib/schema.js").Field} Field
  */
 
+/** Decoded pictures kept: a few screens of rows. Scrolling through 100,000 records must not keep them all. */
+const MAX_IMAGES = 400;
+
 /** Keeps decoded pictures and upload state across redraws. */
 export class Thumbnails {
-  /** @type {Map<string, HTMLImageElement>} by record and URL */
-  images = new Map();
+  /** @type {LruMap<string, HTMLImageElement>} by record and URL, the most recently drawn kept */
+  images = new LruMap(MAX_IMAGES);
   /** @type {Set<number>} */
   uploading = new Set();
 
