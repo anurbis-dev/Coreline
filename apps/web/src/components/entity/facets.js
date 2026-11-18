@@ -76,6 +76,18 @@ export function openFacets(o) {
     options[f.key] = /** @type {{ value: unknown, count: number }[]} */ (groups).map((g) => ({ value: g.value, count: g.count, label: "" }));
     draw();
   };
+  /**
+   * After the filter changed: counts of the other fields depend on it. Open sections load again, closed ones when
+   * opened. The changed field's own counts leave out its own choice, so they stay.
+   * @param {string | null} changed
+   */
+  const refresh = (changed) => {
+    for (const f of fields) {
+      if (f.key === changed) continue;
+      if (opened[f.key]) void load(f).catch(() => {});
+      else delete options[f.key];
+    }
+  };
   const toggle = (/** @type {Field} */ f, /** @type {unknown} */ value, /** @type {MouseEvent} */ e) => {
     const chosen = current()[f.key] ?? [];
     const key = JSON.stringify(value);
@@ -89,6 +101,7 @@ export function openFacets(o) {
     }
     staged = null;
     o.update({ ...o.state(), facets });
+    refresh(f.key);
     draw();
   };
   const applyStaged = (/** @type {KeyboardEvent} */ e) => {
@@ -96,6 +109,7 @@ export function openFacets(o) {
       const facets = staged;
       staged = null;
       o.update({ ...o.state(), facets });
+      refresh(null);
       draw();
     }
   };
@@ -119,6 +133,7 @@ export function openFacets(o) {
                   staged = null;
                   const { facets: _facets, ...rest } = o.state();
                   o.update({ ...rest, filter: null });
+                  refresh(null);
                   draw();
                 },
               },
