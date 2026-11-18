@@ -5,7 +5,7 @@
 // key the first time it is read, so nobody loses a theme or a layout.
 
 /** Prefix of every key this client stores. */
-export const KEY_PREFIX = "coreline-";
+const KEY_PREFIX = "coreline-";
 const LEGACY_PREFIX = "ct-";
 
 /** The user the last session in this browser belonged to: lets the theme apply before the session is confirmed. */

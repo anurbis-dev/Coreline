@@ -5,9 +5,10 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { chmod, readFile, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { PathError } from "@coreline/shared";
-import { configDir, envPair, latestWorkFile, makeFolders, nextWorkFile, publishFile, TargetExistsError, type ApiCall } from "@coreline/shared/node";
+import { CONFIG_DIR, envPair, latestWorkFile, makeFolders, nextWorkFile, publishFile, TargetExistsError, type ApiCall } from "@coreline/shared/node";
 import type { AgentCache, CachedRecord } from "./cache.ts";
 import { currentOs } from "@coreline/shared/node";
 import type { PipelineConfig, SoftwareDef } from "@coreline/shared";
@@ -133,7 +134,8 @@ export function startLocalApi(opts: {
 }): Promise<LocalApi> {
   const expected = Buffer.from(opts.token);
   const streams = new Set<ServerResponse>();
-  const contextPath = opts.contextPath ?? join(configDir(), "context.json");
+  // Only a path: the config folder is moved by the entry point (main.ts), not by a library call.
+  const contextPath = opts.contextPath ?? join(homedir(), CONFIG_DIR, "context.json");
   let schemaDoc: SchemaDocument | null = null;
   let schemaGeneration = 0;
   const dropSchema = opts.sync.whenSchema(() => {
