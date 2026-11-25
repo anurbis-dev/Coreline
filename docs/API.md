@@ -130,6 +130,21 @@ Server settings (ADR-0015, administrators only): `GET /api/settings` returns `{ 
 
 Renditions made by the media worker: video — `web` (H.264 MP4 with fast start, up to 1920 px), `poster` (JPEG), `scrub` (JPEG sprite; `renditions.scrub` has `frames`, `columns`, `rows`, `tileWidth`, `tileHeight`, `interval`: for hover scrubbing show frame `floor(x / width * frames)`); image — `web` (WebP up to 2048 px), `thumb` (WebP up to 480 px).
 
+## Review (ADR-0037)
+
+A review is Sight's FORMAT.md v1 rows (notes, drawings, the file's review state) on one `file` or `image` field of a record. Reading it needs the record and the field visible to you; writing also needs edit rights on the record and the field. What you cannot see answers 404, what you may only read answers 403 on writes. Stamps are integer milliseconds; row and shot ids are 16 hex characters (stored lower-cased).
+
+| Method and path | Body | Returns |
+|---|---|---|
+| `GET /api/review/:type/:id/:field` | | `{ target, file, rows, deleted, shots, seq }`: `file` as `GET /api/records/:type/:id/files/:field` (or `null`), live `rows`, tombstones `deleted: [{ id, deleted_at }]`, `shots: { <shot id>: { file, url, mime, width, height } }` with signed URLs, and the journal `seq` of this snapshot |
+| `POST /api/review/:type/:id/:field/merge` | `{ rows, deleted }` (another copy: Sight, a `.srev`, the phone app) | `{ changed, stats, seq }`: the rows the merge changed (tombstones carry `deleted_at`), `stats: { added, updated, deleted, unchanged }`, the event's `seq` or `null` when nothing changed. Authors are kept as given; ids that are not 16 hex characters are re-derived once, as Sight's import does |
+| `POST /api/review/:type/:id/:field/rows` | `{ rows, deleted }` (the web client's write queue) | as `merge`, with the signed-in user as the author of new notes, replies, status events and review states; other ids are refused |
+| `PUT /api/review/:type/:id/:field/rows/:rowId` | one row, with the client's own `created_at` / `updated_at` (a note: `data.edited_at`) | `{ row, changed, seq }`: the row **merged** with the stored copy, never replaced, so replies written at once all stay and a stale copy loses |
+| `DELETE /api/review/:type/:id/:field/rows/:rowId?deletedAt=` | | `{ row, changed, seq }`: a tombstone (default stamp: now) that deletes only when it is later than the row's content |
+| `PUT /api/review/:type/:id/:field/shots/:shotId` | `{ file }`: your own upload (`POST /api/uploads`) | 201 `{ created: true, seq }`, 200 when already linked to that file, 409 when the shot id is another picture |
+
+Limits: 10,000 rows per write, 1 MiB per row's `data` and 16 MiB in all; bodies up to 16 MiB (`merge`, `rows`) and 2 MiB (one row). Every change is one journal event `_review` (entity id: the review's id, `changes: { target, rows: { <id>: [before, after] }, shots? }`). Files used as shots keep their originals when `media.originals` is `delete`.
+
 ## Pipeline configuration and paths (ADR-0016)
 
 | Method and path | Body | Returns |

@@ -16,6 +16,8 @@ import { AuthError, type Authenticated, type AuthService } from "../auth/auth.ts
 import { PermissionError, type Access, type PermissionService } from "../auth/permissions.ts";
 import { registerAuthRoutes, sessionCookie } from "./auth-routes.ts";
 import { registerFileRoutes } from "./file-routes.ts";
+import { registerReviewRoutes } from "./review-routes.ts";
+import { ReviewError } from "../review/review.ts";
 import { computeColumns, MAX_COLUMN_IDS, type ColumnSpec } from "../data/columns.ts";
 import { BulkError, bulkUpdate, MAX_BULK, undoTransaction, type BulkInput } from "../data/bulk.ts";
 import { registerPipelineRoutes } from "./pipeline-routes.ts";
@@ -97,6 +99,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
 
       registerAuthRoutes(api, deps, { signedIn, requireAdmin, schema: () => schemas.get() });
       registerFileRoutes(api, { files: deps.files, signedIn, accessOf, schema: () => schemas.get(), pool: deps.pool, requireAdmin });
+      registerReviewRoutes(api, { pool: deps.pool, files: deps.files, signedIn, accessOf, schema: () => schemas.get() });
       registerPipelineRoutes(api, { pool: deps.pool, pipeline: deps.pipeline ?? new PipelineService(deps.pool), accessOf, requireAdmin, schema: () => schemas.get() });
 
       api.get("/schema", { schema: { querystring: { type: "object", properties: { project: { type: "integer", minimum: 1 } } } } }, async (req) => {
@@ -534,6 +537,10 @@ function sendError(reply: FastifyReply, err: unknown): FastifyReply {
   if (err instanceof FileError) {
     const code = { 400: "invalid", 403: "forbidden", 404: "not_found", 409: "conflict", 413: "too_large", 415: "invalid", 429: "limit_exceeded", 503: "unavailable" }[err.status] ?? "invalid";
     return reply.code(err.status).send({ error: { code, message: err.message, ...(err.details ? { details: err.details } : {}) } });
+  }
+  if (err instanceof ReviewError) {
+    const code = { 400: "invalid", 403: "forbidden", 404: "not_found", 409: "conflict", 503: "unavailable" }[err.status] ?? "invalid";
+    return reply.code(err.status).send({ error: { code, message: err.message } });
   }
   if (err instanceof MemberError || err instanceof NotificationError) {
     const code = { 400: "invalid", 404: "not_found" }[err.status] ?? "invalid";

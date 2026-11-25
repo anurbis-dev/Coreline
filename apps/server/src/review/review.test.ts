@@ -1,0 +1,320 @@
+import { after, before, describe, test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { FastifyInstance } from "fastify";
+import { buildApp } from "../app.ts";
+import { MetaService } from "../meta/meta.ts";
+import { AuthService } from "../auth/auth.ts";
+import { adminAccess, PermissionService } from "../auth/permissions.ts";
+import { DiskStorage, StorageRegistry } from "../files/storage.ts";
+import { deleteDueOriginals, FileService } from "../files/files.ts";
+import { createTestDb, skipWithoutDb, type TestDb } from "../db/testing.ts";
+import { RC, ROW_COLUMNS, type ReviewRow } from "./core.ts";
+import { loadRows, mergeReview, rederiveIds, reviewIdOf } from "./review.ts";
+
+interface Case {
+  name: string;
+  now: number;
+  local: Array<Record<string, unknown>>;
+  incoming: unknown[];
+  deleted: unknown[];
+  shot_map: Record<string, string>;
+}
+const CASES: Case[] = JSON.parse(readFileSync(new URL("./fixtures/merge_cases.json", import.meta.url), "utf8"));
+
+const T0 = 1_790_000_000_000;
+const hex = (n: number) => n.toString(16).padStart(16, "0");
+const note = (id: string, over: Record<string, unknown> = {}, data: Record<string, unknown> = {}) => ({
+  id,
+  kind: "note",
+  shape_kind: null,
+  x: null,
+  y: null,
+  w: null,
+  h: null,
+  rotation: 0,
+  z_index: 0,
+  color: null,
+  locked: 0,
+  created_at: T0,
+  updated_at: T0,
+  ...over,
+  data: { text: "Too dark", author: "Ann", created: T0, status: "open", ctx: null, shots: [], ...data },
+});
+/** A row as stored: every column, deleted_at included. */
+const full = (r: Record<string, unknown>): ReviewRow => Object.fromEntries(ROW_COLUMNS.map((k) => [k, r[k] ?? null])) as unknown as ReviewRow;
+
+describe("review layer: storage, merge and API (ADR-0037)", { skip: skipWithoutDb }, () => {
+  let db: TestDb;
+  let app: FastifyInstance;
+  let meta: MetaService;
+  let auth: AuthService;
+  let files: FileService;
+  let storages: StorageRegistry;
+  const tokens: Record<string, string> = {};
+  const ids: Record<string, number> = {};
+
+  const call = async (who: string, method: "GET" | "POST" | "PUT" | "DELETE", url: string, json?: unknown) => {
+    const res = await app.inject({ method, url, headers: { authorization: `Bearer ${tokens[who]}` }, ...(json !== undefined ? { payload: json as object } : {}) });
+    return { status: res.statusCode, body: res.json() as Record<string, any> };
+  };
+  const schema = async () => meta.load();
+  const admin = async () => adminAccess((await auth.authenticate(tokens.admin!))!.user, await schema());
+  const create = async (fields: Record<string, unknown>) => {
+    const r = await call("admin", "POST", "/api/batch", { ops: [{ op: "create", type: "version", fields: { project: { type: "project", id: ids.project }, ...fields } }] });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    return r.body.records[0].id as number;
+  };
+
+  before(async () => {
+    db = await createTestDb();
+    meta = new MetaService(db.pool);
+    await meta.ensureBuiltins();
+    await meta.createEntityType(null, { key: "version", label: "Version", projectScoped: true });
+    await meta.createField(null, "version", { key: "code", label: "Code", type: "text" });
+    await meta.createField(null, "version", { key: "media", label: "Media", type: "file" });
+    auth = new AuthService(db.pool);
+    const perms = new PermissionService(db.pool);
+    for (const [login, name] of [["admin", "Admin"], ["ann", "Ann"], ["bob", "Bob"], ["vera", "Vera"], ["blind", "Blind"], ["rowcond", "Rowcond"]] as const) {
+      await auth.createUser({ login, name, password: `${login}-password-1`, isAdmin: login === "admin" });
+    }
+    await perms.saveRole("editor", "Editor", [{ entityType: "*", ops: ["view", "create", "edit"] }]);
+    await perms.saveRole("viewer", "Viewer", [{ entityType: "*", ops: ["view"] }]);
+    // Edits versions, but never sees their media field.
+    await perms.saveRole("blind", "Blind", [{ entityType: "*", ops: ["view", "edit"], fields: { view: ["code"], edit: ["code"] } }]);
+    // Sees and edits only versions whose code is "open".
+    await perms.saveRole("rowcond", "Row condition", [
+      { entityType: "project", ops: ["view"] },
+      { entityType: "version", ops: ["view", "edit"], where: { field: "code", op: "is", value: "open" } },
+    ]);
+    const users = new Map((await db.pool.query("SELECT id, login FROM users")).rows.map((r) => [r.login as string, Number(r.id)]));
+    await perms.assignRole("editor", { userId: users.get("ann")! });
+    await perms.assignRole("editor", { userId: users.get("bob")! });
+    await perms.assignRole("viewer", { userId: users.get("vera")! });
+    await perms.assignRole("blind", { userId: users.get("blind")! });
+    await perms.assignRole("rowcond", { userId: users.get("rowcond")! });
+    const storage = new DiskStorage(await mkdtemp(join(tmpdir(), "review-files-")));
+    storages = new StorageRegistry([storage]);
+    files = new FileService(db.pool, storages, "test-secret-long-enough", null);
+    app = buildApp({ checkDatabase: async () => {}, version: "test", api: { pool: db.pool, meta, auth, perms, secureCookies: false, files } });
+    for (const login of users.keys()) tokens[login] = (await auth.login(login, `${login}-password-1`))!.token;
+    const p = await call("admin", "POST", "/api/batch", { ops: [{ op: "create", type: "project", fields: { name: "P" } }] });
+    ids.project = p.body.records[0].id;
+    ids.open = await create({ code: "open" });
+    ids.closed = await create({ code: "closed" });
+  });
+  after(async () => {
+    await app.close();
+    await db.drop();
+  });
+
+  test("Sight's merge cases give the same rows and stats through the server as in memory", async () => {
+    const access = await admin();
+    for (const c of CASES) {
+      const id = await create({ code: c.name });
+      const target = { type: "version", id, field: "media" };
+      // Coreline stores ids lower-cased (as mergeRows makes them); the in-memory merge starts from the same rows.
+      const local = c.local.map((r) => full({ ...r, id: String(r.id).toLowerCase() }));
+      if (local.length) {
+        const review = (await db.pool.query("INSERT INTO reviews (record_type, record_id, field) VALUES ('version', $1, 'media') RETURNING id", [id])).rows[0].id;
+        for (const r of local) {
+          await db.pool.query(
+            `INSERT INTO review_rows (review_id, ${ROW_COLUMNS.join(", ")}, seq) VALUES ($1, ${ROW_COLUMNS.map((_, i) => `$${i + 2}`).join(", ")}, 0)`,
+            [review, ...ROW_COLUMNS.map((k) => (k === "data" ? JSON.stringify(r.data) : r[k]))],
+          );
+        }
+      }
+      const want = RC.mergeRows(local, c.incoming, { deleted: c.deleted, now: c.now, shotMap: c.shot_map });
+      const got = await mergeReview(db.pool, await schema(), access, target, { rows: c.incoming, deleted: c.deleted, now: c.now, shotMap: c.shot_map });
+      assert.deepEqual(got.stats, want.stats, `${c.name}: stats`);
+      const stored = new Map((await loadRows(db.pool, (await reviewIdOf(db.pool, target))!)).map((r) => [r.id, r]));
+      assert.deepEqual([...stored.keys()].sort(), want.rows.map((r) => r.id).sort(), `${c.name}: ids`);
+      for (const w of want.rows) assert.ok(RC.same(stored.get(w.id), full(w as unknown as Record<string, unknown>)), `${c.name}: row ${w.id}`);
+      // Only what the merge changed is written and journaled.
+      const changedIds = want.rows.filter((w) => !local.some((l) => RC.same(l, full(w as unknown as Record<string, unknown>)))).map((w) => w.id);
+      assert.deepEqual(got.changed.map((r) => r.id).sort(), changedIds.sort(), `${c.name}: changed rows`);
+    }
+  });
+
+  test("reading needs the record and its file field; writing needs edit rights on both", async () => {
+    const url = (id: number, field = "media") => `/api/review/version/${id}/${field}`;
+    const row = note(hex(1));
+    assert.equal((await call("ann", "PUT", `${url(ids.open!)}/rows/${hex(1)}`, row)).status, 200);
+    // A viewer reads but may not write.
+    assert.equal((await call("vera", "GET", url(ids.open!))).status, 200);
+    assert.equal((await call("vera", "PUT", `${url(ids.open!)}/rows/${hex(2)}`, note(hex(2)))).status, 403);
+    assert.equal((await call("vera", "POST", `${url(ids.open!)}/merge`, { rows: [note(hex(2))] })).status, 403);
+    // A user who cannot see the field sees no review anywhere: GET, writes, merge, shots.
+    for (const [m, u, b] of [
+      ["GET", url(ids.open!), undefined],
+      ["PUT", `${url(ids.open!)}/rows/${hex(1)}`, row],
+      ["DELETE", `${url(ids.open!)}/rows/${hex(1)}`, undefined],
+      ["POST", `${url(ids.open!)}/merge`, { rows: [row] }],
+      ["POST", `${url(ids.open!)}/rows`, { rows: [row] }],
+      ["PUT", `${url(ids.open!)}/shots/${hex(9)}`, { file: 1 }],
+    ] as const) {
+      const r = await call("blind", m, u, b);
+      assert.equal(r.status, 404, `${m} ${u}`);
+      assert.ok(!JSON.stringify(r.body).includes("Too dark"));
+    }
+    // A record outside the row condition does not exist for the user; one inside is theirs to review.
+    assert.equal((await call("rowcond", "GET", url(ids.closed!))).status, 404);
+    assert.equal((await call("rowcond", "PUT", `${url(ids.closed!)}/rows/${hex(3)}`, note(hex(3)))).status, 404);
+    assert.equal((await call("rowcond", "GET", url(ids.open!))).body.rows.length, 1);
+    // Not a file field, unknown records, and deleted records.
+    assert.equal((await call("ann", "GET", url(ids.open!, "code"))).status, 404);
+    assert.equal((await call("ann", "GET", url(999_999))).status, 404);
+    const gone = await create({ code: "gone" });
+    await call("ann", "PUT", `${url(gone)}/rows/${hex(4)}`, note(hex(4)));
+    const del = await call("admin", "POST", "/api/batch", { ops: [{ op: "delete", type: "version", id: gone, version: 1 }] });
+    assert.equal(del.status, 200, JSON.stringify(del.body));
+    assert.equal((await call("ann", "GET", url(gone))).status, 404);
+  });
+
+  test("a put is merged: two reviewers replying at once keep both replies, with their own names", async () => {
+    const id = await create({ code: "replies" });
+    const url = `/api/review/version/${id}/media/rows/${hex(10)}`;
+    // The client claims another author: the server writes the signed-in user.
+    const first = await call("ann", "PUT", url, note(hex(10), {}, { author: "Mallory" }));
+    assert.equal(first.status, 200);
+    assert.equal(first.body.row.data.author, "Ann");
+    // Both started from the same copy; each adds a reply (and Bob claims the note as his).
+    const base = first.body.row;
+    const reply = (rid: number, text: string, author: string) => ({ id: hex(rid), text, author, created: T0 + rid });
+    const [a, b] = await Promise.all([
+      call("ann", "PUT", url, { ...base, updated_at: T0 + 20, data: { ...base.data, replies: [reply(21, "from Ann", "x")] } }),
+      call("bob", "PUT", url, { ...base, updated_at: T0 + 22, data: { ...base.data, author: "Bob", replies: [reply(22, "from Bob", "x")] } }),
+    ]);
+    assert.equal(a.status, 200);
+    assert.equal(b.status, 200);
+    const stored = (await call("vera", "GET", `/api/review/version/${id}/media`)).body.rows[0];
+    assert.deepEqual(stored.data.replies.map((r: { text: string; author: string }) => [r.text, r.author]), [["from Ann", "Ann"], ["from Bob", "Bob"]]);
+    assert.equal(stored.data.author, "Ann", "the note keeps its author");
+    // Bob edits Ann's reply text later: it keeps Ann's name.
+    const edited = await call("bob", "PUT", url, { ...base, data: { ...base.data, replies: [{ ...reply(21, "from Ann, fixed", "Bob"), edited: T0 + 50 }] } });
+    assert.deepEqual(edited.body.row.data.replies.map((r: { text: string; author: string }) => [r.text, r.author]), [["from Ann, fixed", "Ann"], ["from Bob", "Bob"]]);
+  });
+
+  test("a stale outbox entry loses to newer content, and a tombstone only deletes what is older", async () => {
+    const id = await create({ code: "stale" });
+    const url = `/api/review/version/${id}/media/rows/${hex(30)}`;
+    await call("ann", "PUT", url, note(hex(30), {}, { text: "new text", edited_at: T0 + 100 }));
+    const stale = await call("bob", "PUT", url, note(hex(30), { updated_at: T0 + 200 }, { text: "old text", edited_at: T0 + 50 }));
+    assert.equal(stale.body.row.data.text, "new text");
+    assert.equal(stale.body.changed, false);
+    // A delete older than the content is ignored; a later one deletes.
+    assert.equal((await call("ann", "DELETE", `${url}?deletedAt=${T0 + 90}`)).body.changed, false);
+    const del = await call("ann", "DELETE", `${url}?deletedAt=${T0 + 300}`);
+    assert.equal(del.body.row.deleted_at, T0 + 300);
+    const read = (await call("ann", "GET", `/api/review/version/${id}/media`)).body;
+    assert.deepEqual(read.rows, []);
+    assert.deepEqual(read.deleted, [{ id: hex(30), deleted_at: T0 + 300 }]);
+    // The replayed old copy does not bring it back; content edited after the delete does (an undo stamped now).
+    assert.equal((await call("bob", "PUT", url, note(hex(30), {}, { text: "old text", edited_at: T0 + 50 }))).body.row.deleted_at, T0 + 300);
+    assert.equal((await call("bob", "PUT", url, note(hex(30), {}, { text: "undone", edited_at: T0 + 400 }))).body.row.deleted_at, null);
+  });
+
+  test("merge keeps the authors given and re-derives ids that are not hex once", async () => {
+    const id = await create({ code: "merge" });
+    const t = { type: "version", id, field: "media" };
+    const pkg = {
+      rows: [
+        { ...note("note-1", {}, { author: "Sight reviewer" }) },
+        { id: "stroke-1", kind: "stroke", shape_kind: "brush", created_at: T0, updated_at: T0, data: { note: "note-1", pts: [0, 0, 0.5, 5, 5, 0.5] } },
+      ],
+      deleted: [],
+    };
+    const r = await call("ann", "POST", `/api/review/version/${id}/media/merge`, pkg);
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.equal(r.body.stats.added, 2);
+    const derived = rederiveIds(t, pkg.rows, []).rows as Array<{ id: string; data: { note?: string } }>;
+    assert.match(derived[0]!.id, /^[0-9a-f]{16}$/);
+    assert.equal(derived[1]!.data.note, derived[0]!.id);
+    const stored = (await call("ann", "GET", `/api/review/version/${id}/media`)).body.rows as Array<{ id: string; data: Record<string, unknown> }>;
+    assert.deepEqual(stored.map((x) => x.id).sort(), derived.map((x) => x.id).sort());
+    assert.equal(stored.find((x) => x.data.text)!.data.author, "Sight reviewer");
+    // The same package again changes nothing (same derived ids, nothing newer).
+    const again = await call("ann", "POST", `/api/review/version/${id}/merge`.replace("/merge", "/media/merge"), pkg);
+    assert.deepEqual(again.body.stats, { added: 0, updated: 0, deleted: 0, unchanged: 2 });
+    assert.equal(again.body.seq, null);
+    // Coreline's own write routes refuse such ids.
+    assert.equal((await call("ann", "POST", `/api/review/version/${id}/media/rows`, pkg)).status, 400);
+  });
+
+  test("every changing write is one journal event with both copies; a write that changes nothing writes none", async () => {
+    const id = await create({ code: "journal" });
+    const count = async () => Number((await db.pool.query("SELECT count(*) AS n FROM events WHERE entity_type = '_review'")).rows[0].n);
+    const n0 = await count();
+    const put = await call("ann", "PUT", `/api/review/version/${id}/media/rows/${hex(40)}`, note(hex(40)));
+    assert.equal(await count(), n0 + 1);
+    const e = (await db.pool.query("SELECT entity_id, op, project_id, actor_id, changes FROM events WHERE seq = $1", [put.body.seq])).rows[0];
+    const review = await reviewIdOf(db.pool, { type: "version", id, field: "media" });
+    assert.equal(Number(e.entity_id), review);
+    assert.equal(e.op, "update");
+    assert.equal(Number(e.project_id), ids.project);
+    assert.deepEqual(e.changes.target, { type: "version", id, field: "media" });
+    assert.equal(e.changes.rows[hex(40)][0], null);
+    assert.equal(e.changes.rows[hex(40)][1].data.text, "Too dark");
+    // The row carries the event's seq, for realtime catch-up.
+    assert.equal(Number((await db.pool.query("SELECT seq FROM review_rows WHERE id = $1 AND review_id = $2", [hex(40), review])).rows[0].seq), put.body.seq);
+    await call("ann", "PUT", `/api/review/version/${id}/media/rows/${hex(40)}`, put.body.row);
+    assert.equal(await count(), n0 + 1);
+    // Review events stay out of the activity feed and the record's history.
+    const activity = await call("ann", "GET", `/api/activity?project=${ids.project}`);
+    assert.ok(!JSON.stringify(activity.body).includes("_review"));
+    const history = await call("ann", "GET", `/api/records/version/${id}/history`);
+    assert.ok(!JSON.stringify(history.body).includes("Too dark"));
+  });
+
+  test("rows are validated before they are stored", async () => {
+    const id = await create({ code: "invalid" });
+    const url = `/api/review/version/${id}/media/rows`;
+    const bad = async (row: unknown) => (await call("ann", "POST", url, { rows: [row] })).status;
+    assert.equal(await bad({ ...note(hex(50)), x: "1e999" }), 400);
+    assert.equal(await bad({ ...note(hex(50)), z_index: 2 ** 40 }), 400);
+    assert.equal(await bad({ ...note(hex(50)), created_at: 2 ** 60 }), 400);
+    assert.equal(await bad({ ...note(hex(50)), data: { text: "a\u0000b" } }), 400);
+    assert.equal(await bad({ ...note(hex(50)), data: "text" }), 400);
+    assert.equal(await bad({ ...note(hex(50)), data: { text: "x".repeat(1024 * 1024 + 1) } }), 400);
+    assert.equal((await call("ann", "PUT", `${url}/${hex(51)}`, note(hex(52)))).status, 400, "the body's id differs from the URL's");
+    assert.equal((await call("ann", "PUT", `${url}/not-hex`, note(hex(52)))).status, 400);
+    assert.equal((await call("ann", "GET", `/api/review/version/${id}/media`)).body.rows.length, 0);
+    // An upper-case id is the same row as its lower-case form.
+    await call("ann", "PUT", `${url}/00000000000000AB`, note("00000000000000AB"));
+    assert.equal((await call("ann", "PUT", `${url}/00000000000000ab`, note("00000000000000ab"))).body.changed, false);
+  });
+
+  test("shots: the uploader's file under a shot id, signed URLs in the review, never re-pointed, original kept", async () => {
+    const id = await create({ code: "shots" });
+    const upload = async (who: string, bytes: Buffer) => {
+      const u = await app.inject({ method: "POST", url: "/api/uploads", headers: { authorization: `Bearer ${tokens[who]}` }, payload: { name: "shot.png", size: bytes.length, mime: "image/png" } });
+      const uid = u.json().id as string;
+      await app.inject({ method: "PUT", url: `/api/uploads/${uid}`, headers: { authorization: `Bearer ${tokens[who]}`, "content-type": "application/octet-stream", "content-range": `bytes 0-${bytes.length - 1}/${bytes.length}` }, payload: bytes });
+      return (await app.inject({ method: "POST", url: `/api/uploads/${uid}/complete`, headers: { authorization: `Bearer ${tokens[who]}` }, payload: {} })).json().id as number;
+    };
+    const mine = await upload("ann", Buffer.from("png-bytes-1"));
+    const other = await upload("ann", Buffer.from("png-bytes-2"));
+    const url = `/api/review/version/${id}/media/shots/${hex(60)}`;
+    assert.equal((await call("bob", "PUT", url, { file: mine })).status, 403, "someone else's upload");
+    assert.equal((await call("ann", "PUT", url, { file: mine })).status, 201);
+    assert.equal((await call("ann", "PUT", url, { file: mine })).status, 200);
+    assert.equal((await call("ann", "PUT", url, { file: other })).status, 409);
+    const read = (await call("vera", "GET", `/api/review/version/${id}/media`)).body;
+    assert.match(read.shots[hex(60)].url, /^\/api\/media\/\d+\/original\?exp=\d+&sig=/);
+    const bytes = await app.inject({ method: "GET", url: read.shots[hex(60)].url });
+    assert.equal(bytes.body, "png-bytes-1");
+    // "Delete originals" leaves shots alone.
+    await db.pool.query(
+      "INSERT INTO settings (key, value) VALUES ('media.originals', '\"delete\"'), ('media.deleteOriginalsAfterHours', '0') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+    );
+    await db.pool.query("UPDATE files SET kind = 'image', processed_at = now() - interval '1 day' WHERE id = ANY($1::bigint[])", [[mine, other]]);
+    for (const f of [mine, other]) await db.pool.query("INSERT INTO renditions (file_id, kind, key, mime, size) VALUES ($1, 'web', $2, 'image/webp', 1)", [f, `web-${f}`]);
+    await deleteDueOriginals(db.pool, storages);
+    const kept = (await db.pool.query("SELECT id, original_deleted_at FROM files WHERE id = ANY($1::bigint[]) ORDER BY id", [[mine, other]])).rows;
+    assert.equal(kept.find((r) => Number(r.id) === mine).original_deleted_at, null);
+    assert.notEqual(kept.find((r) => Number(r.id) === other).original_deleted_at, null);
+  });
+});
