@@ -1,0 +1,144 @@
+# ADR-0037: Review layer (Sight's review format inside Coreline)
+
+- Status: accepted
+- Date: 2026-11-25
+
+## Context
+
+The owner wants Sight's desktop review built into Coreline: a player with notes, drawings, threads, note states and a file's review state. Sight stays an optional external reviewer of Coreline. The plan is `docs/PLAN-coreline.md` in the Sight repository (https://github.com/anurbis-dev/sight-media-viewer); this ADR covers its stage R1, the server side. The review screen is R2.
+
+Sight's review data is specified in its `docs/FORMAT.md` (version 1):
+
+- **Rows.** A row is one object: a note, a drawing (`stroke`, `shape`, `text`, `pin`, `image`, `grade`) or the file's review state (`status`). Each row has the columns `id`, `kind`, `shape_kind`, `x`, `y`, `w`, `h`, `rotation`, `z_index`, `color`, `locked`, `data`, `created_at` and `updated_at`.
+- **Inside `data`.** A note's thread (replies and status events), its state, captions and picture ids live in `data`.
+- **Packages.** A `.srev` package is the rows plus tombstones (`deleted`), the media's identity and the pictures ("shots") as data URLs.
+- **Merge.** The merge rules (FORMAT.md "Merge rules") are implemented twice in Sight and tested for parity: `Library.import_annotations` in Python, and `mergeRows` in `app/static/review-core.js`, a plain script with no imports.
+
+What Coreline has:
+
+- The data core with permissions down to fields (ADR-0009).
+- The journal with realtime views of entity records (ADR-0007, ADR-0010).
+- Files with signed URLs for a file field (ADR-0013).
+- A `note` entity (ADR-0036).
+
+Review rows are not entity records. One review holds hundreds of rows, written by several reviewers at once, often offline, and merged by stamps rather than by record versions.
+
+Constraints: AGENTS.md rules 1 to 9, and the plan's decisions 2 to 4:
+
+- the rows are stored as they are;
+- the server merges with Sight's own `mergeRows`;
+- Sight is the source of the shared code, and Coreline vendors it unchanged.
+
+## Options considered
+
+1. **Map review rows onto Coreline `note` records** (and a new entity type for drawings). It reuses the data core, but it is a second annotation model: every client, `.srev` and Sight would need a translation both ways, and the merge rules (stamps, reply unions, tombstones) do not fit record versions with 409 conflicts. Mirroring notes into `note` records stays possible later (plan R5) as a derived copy.
+2. **Store FORMAT.md rows as they are, in a table of their own, and merge with a Coreline port of the rules.** One contract, but a third implementation of the merge to keep in parity with two others.
+3. **Store FORMAT.md rows as they are and merge with Sight's `review-core.js` itself, vendored unchanged.** One contract and one merge. The cost is loading a plain script into an ES-module server and keeping the copy in step.
+
+## Decision
+
+Option 3.
+
+### Storage
+
+- **Table `review_rows`.** Every FORMAT.md row column, plus `deleted_at` (a tombstone is a row with `deleted_at` set, as in Sight's table). The key is `(record_type, record_id, field, id)`: a review belongs to one file field of one record.
+  - **Ids are stored as they come.** `mergeRows` lower-cases hex ids; the server never re-derives an id. Two records cannot collide under this key. A re-derived id would come back to Sight as a new row, a duplicate note.
+  - **Column types.** Stamps are integer milliseconds (`bigint`). `x` / `y` / `w` / `h` / `rotation` are `double precision`. `z_index` is an `integer`, `locked` is 0 / 1, `data` is `jsonb`.
+  - **`data` is stored whole.** Fields the server does not know (ShotGrid links, compare, captions, future fields) are kept, because FORMAT.md says readers keep unknown fields.
+- **Table `review_shots`.** It maps a shot id of the review to a Coreline file: `(record_type, record_id, field, shot_id) → file_id`.
+  - Shots are ordinary files, uploaded through the resumable uploads (ADR-0013) and stored behind the storage adapters (rule 9). A `.srev` import does that upload itself.
+  - A shot id is never re-pointed: the same id is the same picture (FORMAT.md "Ids").
+  - On import, a hex id is kept; a non-hex id becomes the first 16 hex digits of the picture's SHA-1, as Sight's `review.put_shot` does. The rows are remapped through `mergeRows`' `shotMap`.
+- **A review may sit on any `file` or `image` field** of any entity type (the plan's open question for R1, answered as proposed). It is keyed by record and field. A review does not need the field to hold a file yet.
+
+### Merge: Sight's `mergeRows`, vendored
+
+- **Vendored files.** Sight's `app/static/review-core.js` is copied byte for byte into `apps/web/src/vendor/sight/`. The web client loads it from there in R2; the server image already ships `apps/web/src`. Sight's merge cases, `tests/fixtures/merge_cases.json`, are copied into `apps/server/src/review/fixtures/`.
+- **`VERSION`.** `apps/web/src/vendor/sight/VERSION` records the Sight commit, and the SHA-256 of each copied file.
+- **Sync script.** `npm run sync:sight -- --from <Sight checkout> --commit <sha>` copies the files and rewrites `VERSION`. It reads the files with `git show`, so the checkout's working tree does not matter.
+- **Check.** `npm run sync:sight -- --check` fails when a copy differs from the hash in `VERSION`. A server test runs it, so CI fails on an edited copy. Vendored files are never edited here; a fix goes to Sight, then the pin moves. `.gitattributes` turns off line-ending conversion for them, so the hashes hold on Windows checkouts too.
+- **Loading.** Coreline is ESM, so the script's `module.exports` line is dead code here. The server imports the script for its effect and reads `globalThis.SightReviewCore` (`apps/server/src/review/core.ts`).
+- **Types.** `review-core.d.ts` beside the script is Coreline's own file, not a copy. TypeScript reads it instead of the script, so neither the server nor the web client (R2) type-checks Sight's code. The web `tsconfig` also excludes `src/vendor/**` from `checkJs`.
+- **Diffing.** `mergeRows(local, incoming, { deleted, now })` returns `{ rows, stats }`. The server compares each result row with the stored one by every column (`same`), and writes, journals and sends only the rows that changed.
+- **Tests.** The merge cases run through the vendored script in memory, and through the server's merge with the rows stored in PostgreSQL. Sight's parity test already proves the script equals the Python reference on the same cases, so Coreline compares the server's result with the script's.
+- **One lock per review.** A merge reads all rows of one review, merges, and writes the changed rows in one transaction, under a transaction-scoped advisory lock on `(record_type, record_id, field)`. Two reviewers writing at once are merged one after the other, so neither loses the other's reply.
+
+### API (docs/API.md, "Review")
+
+All routes are under `/api/review/:type/:id/:field`:
+
+| Route | What it does |
+|-------|--------------|
+| `GET` | Live rows, tombstones, shots with signed URLs (`/api/media/...`, as for file fields), and the journal `seq` to subscribe from. |
+| `POST …/merge` | Rows and tombstones from another copy of the review (Sight, a `.srev`, the phone app). Runs `mergeRows`; answers the changed rows and the merge stats. |
+| `POST …/rows` | The same merge for the web client's write queue (R2), with the authors stamped (below). |
+| `PUT …/rows/:rowId` | One row, **merged, not replaced**. Replies, status events and captions live inside `note.data`. A replace would lose one of two replies written at once, and a replayed offline outbox would overwrite newer content. The client sends its own `created_at` / `updated_at` (and a note's `data.edited_at`), so a stale copy loses the merge. Answers the merged row. |
+| `DELETE …/rows/:rowId?deletedAt=` | A tombstone through the same merge (default stamp: now). It deletes only when it is later than the row's content stamp. |
+| `PUT …/shots/:shotId` | Links an uploaded file (the caller's own upload, as for file fields) as a shot. |
+| `GET …/export`, `POST …/import` | A `.srev` package (below). |
+
+Limits: 10,000 rows per merge, 1 MiB per row's `data`, 64 MiB per import.
+
+Every row is validated before it is stored. Its id is 1 to 64 characters of `[0-9A-Za-z_-]`. Stamps are safe integers. Numbers are finite, and `z_index` fits an integer column.
+
+### Author
+
+The plan's rule: a row's author is the signed-in user, not a typed name.
+
+- **Row routes stamp the author.** The routes Coreline's own clients write through (`PUT …/rows/:rowId` and `POST …/rows`) stamp it with the user's display name:
+  - a new note's `data.author`;
+  - a new reply's and a new status event's `author`;
+  - a review-state row's `data.author`, and the `author` of its new history entries.
+- **Existing authors are kept from the stored copy**, so nobody can rename the author of something already there.
+- **`merge` and `import` keep the authors given.** Sight's and the phone app's reviewers are free-text names, and a `.srev` is somebody else's review. The journal still records which user sent it.
+
+Who may edit or change the state of somebody else's note is the plan's open question for R2. In R1, anyone who may write the review may edit any of its rows.
+
+### Permissions (rule 3)
+
+- **Reading** a review needs two things: the user sees the record (its view row condition; a deleted record is not seen), and the field is a `file` or `image` field in their view of the schema. This is the check `GET /api/records/:type/:id/files/:field` makes.
+- **Writing** also needs the row condition for `edit` and edit permission on that field.
+- **What the user does not see answers 404**, as for records. A review the user may read but not write answers 403.
+- **The review of a field a user cannot see never reaches them.** The review routes and the realtime subscription check the field. Activity, notifications and record history skip `_`-prefixed journal types. The journal view is for administrators only.
+
+### Journal (rule 2)
+
+- **One event per write that changes something**, in the same transaction: `entity_type` `_review`, `entity_id` the record id, `op` `update`, `project_id` the record's project.
+- **`changes` holds the review and both copies of every changed row**: `{ target: { type, field }, rows: { <rowId>: [before | null, after] }, shots?: { <shotId>: [null, fileId] } }`. The copies are full FORMAT.md rows with `deleted_at`, so the audit and a later undo have both copies.
+- **A write that changes nothing writes no event.** Bulk undo already refuses `_` events.
+- **Volume.** The editor sends one row per finished stroke and debounces updates by 300 ms (plan, "Journal volume"), so an event is a request, not a pointer move. A stroke row is a few kilobytes; an event holds two copies.
+
+### Realtime (rule 5)
+
+A review is not a view of records, so it gets its own subscription, carried by the same WebSocket:
+
+| Message | Direction | Meaning |
+|---------|-----------|---------|
+| `{ t: "review_sub", sub, type, id, field, since? }` | client → server | Subscribe to one review. Checked like `GET`. |
+| `{ t: "review", sub, seq, rows, deleted, shots }` | server → client | The whole review. Sent without `since`, or when `since` is more than 10,000 events back. |
+| `{ t: "review_delta", sub, seq, rows, shots }` | server → client | Only the rows changed after `since`, and then every change: the changed rows by id, tombstones with `deleted_at`, and new shots with signed URLs. |
+| `{ t: "unsub", sub }` | client → server | Ends the subscription, as for views. |
+
+- The pump reads `_review` events with the rest of the journal, in seq order.
+- **Visibility.** Before sending, it checks again that the subscriber still sees the record. A change to the record itself also triggers that check. A schema or permission change ends review subscriptions the same way it ends views (`reload`).
+- **Losing access** sends `{ t: "reload", sub, reason }` and drops the subscription.
+
+### `.srev` and the CLI (ADR-0012)
+
+- **Export** writes a FORMAT.md package:
+  - the live rows, without `deleted_at`;
+  - the tombstones;
+  - the shots as data URLs;
+  - `app` `"Coreline <version>"`, and `author` the user's name;
+  - `asset` with `id` `coreline:<host>:<file id>`, and the original's `name` / `size`, so Sight's name-and-size match finds a local copy; also `kind`, `width`, `height`, `duration` from the file. With no file in the field, the asset has only an `id` of `coreline:<host>:<type>:<id>:<field>`.
+- **Import** takes a package for the record and field it is sent to: there is no asset matching, since the caller names the target. It checks `format` and `version`; a newer version is refused, "made by a newer Sight". It stores the shots, then merges like `POST …/merge`. A bundle (`sight-review-bundle`) is refused with a message to import its clips one by one.
+- **CLI.** `coreline review export <type> <id> <field> [--out file]` and `coreline review import <type> <id> <field> <file.srev>`.
+
+## Consequences
+
+- Sight, its HTML page, its phone app and Coreline read and write one format, and merge by one implementation. A merge rule changes in Sight, with its parity test; Coreline moves the pin and re-runs the same cases.
+- **Moving the pin is a deliberate step.** When review-core.js changes in Sight, Coreline keeps the old copy until someone re-syncs. `--check` only proves the copy is unedited, not that it is current.
+- The server depends on a browser-oriented script. Its drawing code touches `document` only when called, never on load. A Sight change that touches the DOM on load would break the server import; the test that loads it would catch that.
+- Review rows are outside the filter language and saved views. Queries over notes (open notes per Version, notes per person) wait for the `note` mirror (plan R5) or a review summary.
+- The R2 review screen, Sight's Coreline adapter (plan R4) and the phone app use this API.
+- To measure in R2, with real use: journal growth per review, and the time of a merge on a review with thousands of rows (a merge reads the whole review).
