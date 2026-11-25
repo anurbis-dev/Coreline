@@ -24,18 +24,18 @@ The template is also how running servers get new starter fields, so every additi
 
 ## Decision
 
-Option 2. Added to the template (all optional unless noted, appended at the end of each type):
+Option 2. Whether a field is filterable is permanent through the template: changing it later is an import conflict, so each choice below is deliberate. Added to the template (all optional unless noted, appended at the end of each type):
 
 - **New status list** `playlist_status`: open, in_progress ("In review"), closed. Its own list, so editing note statuses never changes playlists.
 - **New type `playlist`** (project-scoped, on in new projects, searchable): `thumbnail`, `code` (required, the display field), `status` (default `open`), `date` (datetime), `versions` (multi_entity of versions), `owner` (default `{ me }`), `description`, `tags`. Thumbnail source: its own `thumbnail` field.
-- **New type `time_log`** (project-scoped, **off in new projects**, not searchable): `task` (required), `person` (required, default `{ me }`), `date` (required, default `{ today }`), `duration` (required, seconds), `description` (single-line text, the display field). Logged time per task is a summary column (ADR-0020: `time_log` via `task`, sum of `duration`), not a field.
+- **New type `time_log`** (project-scoped, **off in new projects**, not searchable): `task` (required), `person` (required, default `{ me }`), `date` (required, default `{ today }`), `duration` (required, seconds), `description` (single-line text, the display field; it is optional, so a log without one shows no name). Logged time per task is a summary column (ADR-0020: `time_log` via `task`, sum of `duration`), not a field.
 - **shot**: `head_in`, `tail_out` (number, like `cut_in` / `cut_out`), `cut_order` (whole number).
 - **sequence**: `status` (shot_status, default `wtg`), `tags`.
 - **asset**: `parents` (multi_entity of assets; sub-assets are the reverse, a record-page tab).
 - **task**: `upstream_tasks` ("Depends on", multi_entity of tasks), `reviewers` (multi_entity of people), `tags`.
-- **version**: `first_frame`, `last_frame` (whole numbers), `fps` (3 decimals, overrides the file's rate), `version_number` (whole number, the same key as on published_file), `tags`.
+- **version**: `first_frame`, `last_frame` (whole numbers, both filterable like `shot.cut_in` / `cut_out`), `fps` (3 decimals, overrides the file's rate, not filterable), `version_number` (whole number; the same key as on published_file, but published_file's has no `decimals` setting, and the two are separate fields), `tags`.
 - **note**: `playlist` (link to playlist; a separate field because `about` cannot gain targets), `cc` (multi_entity of people), `note_type` (enum internal / client, **no default**, because replies are notes too).
-- **published_file**: `review_version` (link to the Version reviewed; `version` is a reserved key). No publish field (`PUBLISH_FIELDS`) is touched, and publishing does not fill it yet.
+- **published_file**: `review_version` ("Review version", a link to the Version reviewed; `version` is a reserved key, and the label differs from `version_number`'s "Version"). No publish field (`PUBLISH_FIELDS`) is touched, and publishing does not fill it yet.
 - **project**: `fps` (3 decimals; global type, so no `projectDefault`).
 
 **Playlists are an ordered `multi_entity` of versions, not a connection entity.** A multi_entity keeps list order and drops duplicates (up to 1,000 links), which is all a playlist order needs, and the version page gets a "Playlists" tab from the reverse link. Per-item data (ShotGrid's "reason for review"), locking, client shares and viewed / unviewed state are left out; a connection type can be added later if per-item fields are needed.
@@ -48,9 +48,12 @@ Option 2. Added to the template (all optional unless noted, appended at the end 
 
 ## Consequences
 
-- A fresh server gets playlists in every project; time logs are switched on per project.
+- A fresh server gets playlists in every project; time logs are switched on per project. On an upgraded server `playlist` is a new type with `projectDefault` true, so it appears in every existing project too, the backlog project included; time logs stay off.
+- `note.playlist` is separate from `note.about`, so the screens that write and list notes by `about` do not cover playlists: a playlist page has no notes composer or activity of its own, only a linked Notes tab through `note.playlist`. This is a known gap for the review stage.
+- `note.cc` notifies nobody yet: `templates/notification-rules.json` has no rule for it. Adding a `link_added` rule is a follow-up.
+- `time_log` records without a description show no name in link chips and pickers.
 - Every new sequence now carries `status` (`wtg`) in its create journal changes.
 - Self-links add record-page tabs labelled by the type: a task page gets a "Tasks" tab listing downstream tasks, and an asset page an "Assets" tab listing sub-assets. Labelling these from the field is a possible follow-up.
 - A ShotGrid migration multiplies `duration` (minutes) by 60, since Coreline durations are seconds.
-- `template.test.ts` checks that a server on the previous template takes the additions with no conflicts and ends with the same schema as a fresh one.
-- **Upgrading a live server:** run `coreline schema import templates/production-schema.json --dry-run` first. Keys an admin already created by hand with other settings (likely `sequence.status`, `task.tags`, `version.tags`) are conflicts and block the whole import; rename or align them first. A **retired** type or field with one of the new keys passes the plan (export skips retired items) but fails half-way through the import, because the duplicate checks include retired rows, and import is not one transaction; restore or rename such items before importing. Defaults on fields that already exist are not changed by re-import; new fields are added.
+- `template.test.ts` imports a frozen copy of the pre-ADR-0036 template (`apps/server/src/meta/fixtures/production-schema-0035.json`), then the current template, and checks that there are no conflicts, that exactly these additions are planned, and that the result has the same types, settings and field order as a fresh import. A later template edit that conflicts with servers set up from the old template fails this test.
+- **Upgrading a live server:** run `coreline schema import templates/production-schema.json --dry-run` first. Keys an admin already created by hand with other settings (likely `sequence.status`, `task.tags`, `version.tags`) are conflicts and block the whole import; rename or align them first. A **retired** type or field with one of the new keys passes the plan (export skips retired items) but fails half-way through the import, because the duplicate checks include retired rows, and import is not one transaction; restore or rename such items before importing. Defaults on fields that already exist are not changed by re-import; new fields are added. `tools/dev/setup-backlog.mjs` imports the template without a dry run, so the next backlog setup applies these additions on the owner's server; dry-run the CLI import there first.

@@ -1019,7 +1019,7 @@
           "label": "Last frame",
           "type": "number",
           "required": false,
-          "filterable": false,
+          "filterable": true,
           "settings": {
             "decimals": 0
           }
@@ -1423,7 +1423,7 @@
         },
         {
           "key": "review_version",
-          "label": "Version",
+          "label": "Review version",
           "type": "entity",
           "required": false,
           "filterable": true,
