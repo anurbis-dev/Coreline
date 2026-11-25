@@ -16,7 +16,8 @@
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "npm test --workspaces --if-present",
     "lint": "npm run lint --workspaces --if-present",
-    "sync:integrations": "node tools/dev/sync-integrations.mjs"
+    "sync:integrations": "node tools/dev/sync-integrations.mjs",
+    "sync:sight": "node tools/dev/sync-sight.mjs"
   },
   "devDependencies": {
     "typescript": "^5.6.0"

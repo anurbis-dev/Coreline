@@ -1,0 +1,5 @@
+# Files copied from Sight (https://github.com/anurbis-dev/sight-media-viewer), never edited here (ADR-0037).
+# Update: npm run sync:sight -- --from <Sight checkout> --commit <sha>. Check: npm run sync:sight -- --check.
+commit 97e8e32759c423be7624ebd4de27547014d0c219
+file app/static/review-core.js apps/web/src/vendor/sight/review-core.js sha256 4e3d9e17012235c2449d18170a14506f76e6f8482dc59f1730d4be2266f23ca4
+file tests/fixtures/merge_cases.json apps/server/src/review/fixtures/merge_cases.json sha256 b44b138f2f2d7c13b40f4df2061efd10a330e9ad9e14642f8028f4d4a248d33d
