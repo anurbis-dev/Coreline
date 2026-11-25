@@ -8,6 +8,7 @@ import type { SightReviewCoreApi } from "../../../web/src/vendor/sight/review-co
 export type { MergeStats, ReviewRow, ReviewTombstone } from "../../../web/src/vendor/sight/review-core.js";
 
 export const RC: SightReviewCoreApi = globalThis.SightReviewCore;
+if (typeof RC?.mergeRows !== "function") throw new Error("review-core.js did not define globalThis.SightReviewCore");
 
 /** The columns of a FORMAT.md v1 row, plus `deleted_at` (a tombstone), in the order the format lists them. */
 export const ROW_COLUMNS = ["id", "kind", "shape_kind", "x", "y", "w", "h", "rotation", "z_index", "color", "locked", "data", "created_at", "updated_at", "deleted_at"] as const;

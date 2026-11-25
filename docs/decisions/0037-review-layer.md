@@ -41,15 +41,22 @@ Option 3.
 
 ### Storage
 
-- **Table `review_rows`.** Every FORMAT.md row column, plus `deleted_at` (a tombstone is a row with `deleted_at` set, as in Sight's table). The key is `(record_type, record_id, field, id)`: a review belongs to one file field of one record.
-  - **Ids are stored as they come.** `mergeRows` lower-cases hex ids; the server never re-derives an id. Two records cannot collide under this key. A re-derived id would come back to Sight as a new row, a duplicate note.
+- **Table `reviews`.** One row per review: `id` (bigint), and `(record_type, record_id, field)`, unique. A review belongs to one file field of one record. It is created on the first write. Its `id` is the journal's `entity_id` for review events, the row the merge locks, and the short key of the two tables below.
+- **Table `review_rows`.** Every FORMAT.md row column, plus `deleted_at` (a tombstone is a row with `deleted_at` set, as in Sight's table), plus `seq`. The key is `(review_id, id)`, which is the plan's `(record_type, record_id, field, id)` through `reviews`.
+  - **Ids are 16 lower-case hex characters**, as FORMAT.md "Ids" requires. Every client of the format makes them that way. `mergeRows` lower-cases them, and the server stores the result and never changes it afterwards. A re-derived id would come back to Sight as a new row, a duplicate note.
+  - **Other ids are re-derived once.** Sight's own import re-derives an id that is not hex, so the routes of Coreline's own clients refuse such ids. `merge` and `import` re-derive them once, the way Sight does: `sha1("anno-import:coreline:<type>:<id>:<field>:<row id>")[:16]`, with `data.note` and the tombstones remapped. The same package imported twice gives the same ids.
+  - **`seq`** is the journal seq of the write that last changed the row (indexed with the review). Realtime deltas and catch-up read `WHERE seq > since` per review, without reading the journal's copies.
   - **Column types.** Stamps are integer milliseconds (`bigint`). `x` / `y` / `w` / `h` / `rotation` are `double precision`. `z_index` is an `integer`, `locked` is 0 / 1, `data` is `jsonb`.
   - **`data` is stored whole.** Fields the server does not know (ShotGrid links, compare, captions, future fields) are kept, because FORMAT.md says readers keep unknown fields.
-- **Table `review_shots`.** It maps a shot id of the review to a Coreline file: `(record_type, record_id, field, shot_id) → file_id`.
+- **Table `review_shots`.** It maps a shot id of the review to a Coreline file: `(review_id, shot_id) → file_id`.
   - Shots are ordinary files, uploaded through the resumable uploads (ADR-0013) and stored behind the storage adapters (rule 9). A `.srev` import does that upload itself.
   - A shot id is never re-pointed: the same id is the same picture (FORMAT.md "Ids").
   - On import, a hex id is kept; a non-hex id becomes the first 16 hex digits of the picture's SHA-1, as Sight's `review.put_shot` does. The rows are remapped through `mergeRows`' `shotMap`.
+  - **A shot keeps its original.** An export must write the JPEG / PNG bytes (FORMAT.md "Shots"), and the media worker's `web` rendition is WebP. So `media.originals = delete` (ADR-0015) skips files that a review uses as a shot.
 - **A review may sit on any `file` or `image` field** of any entity type (the plan's open question for R1, answered as proposed). It is keyed by record and field. A review does not need the field to hold a file yet.
+- **Lifecycle.** A review follows its record and its field, and is never deleted:
+  - A deleted record hides its review (records are deleted softly), and a restore brings it back.
+  - A retired field hides it too (ADR-0019), until the field is restored. Coreline deletes no field or record for good today; a purge, when it comes, must delete reviews too.
 
 ### Merge: Sight's `mergeRows`, vendored
 
@@ -61,7 +68,7 @@ Option 3.
 - **Types.** `review-core.d.ts` beside the script is Coreline's own file, not a copy. TypeScript reads it instead of the script, so neither the server nor the web client (R2) type-checks Sight's code. The web `tsconfig` also excludes `src/vendor/**` from `checkJs`.
 - **Diffing.** `mergeRows(local, incoming, { deleted, now })` returns `{ rows, stats }`. The server compares each result row with the stored one by every column (`same`), and writes, journals and sends only the rows that changed.
 - **Tests.** The merge cases run through the vendored script in memory, and through the server's merge with the rows stored in PostgreSQL. Sight's parity test already proves the script equals the Python reference on the same cases, so Coreline compares the server's result with the script's.
-- **One lock per review.** A merge reads all rows of one review, merges, and writes the changed rows in one transaction, under a transaction-scoped advisory lock on `(record_type, record_id, field)`. Two reviewers writing at once are merged one after the other, so neither loses the other's reply.
+- **One lock per review.** A write locks its `reviews` row (`SELECT … FOR UPDATE`). It reads the stored copies of the rows it names, merges, and writes the changed rows, all in one transaction. Two reviewers writing at once are merged one after the other, so neither loses the other's reply. `mergeRows` only changes the rows its input names, so a write does not read the whole review.
 
 ### API (docs/API.md, "Review")
 
@@ -77,9 +84,13 @@ All routes are under `/api/review/:type/:id/:field`:
 | `PUT …/shots/:shotId` | Links an uploaded file (the caller's own upload, as for file fields) as a shot. |
 | `GET …/export`, `POST …/import` | A `.srev` package (below). |
 
-Limits: 10,000 rows per merge, 1 MiB per row's `data`, 64 MiB per import.
+Limits:
 
-Every row is validated before it is stored. Its id is 1 to 64 characters of `[0-9A-Za-z_-]`. Stamps are safe integers. Numbers are finite, and `z_index` fits an integer column.
+- 10,000 rows per write;
+- 1 MiB per row's `data`, and 16 MiB of rows per write, so a journal event (two copies of each row) stays far below `jsonb`'s limit;
+- request bodies of 16 MiB for `merge` and `rows`, 2 MiB for a single row, and 64 MiB for an import (the shots travel there as data URLs).
+
+Every row is validated before it is stored. Its id is 16 hex characters (re-derived first by `merge` and `import`, above). Stamps are safe integers. Numbers are finite, and `z_index` fits an integer column.
 
 ### Author
 
@@ -90,7 +101,9 @@ The plan's rule: a row's author is the signed-in user, not a typed name.
   - a new reply's and a new status event's `author`;
   - a review-state row's `data.author`, and the `author` of its new history entries.
 - **Existing authors are kept from the stored copy**, so nobody can rename the author of something already there.
-- **`merge` and `import` keep the authors given.** Sight's and the phone app's reviewers are free-text names, and a `.srev` is somebody else's review. The journal still records which user sent it.
+- **The stamping happens before the merge**, on the incoming copies, so the merge decides on what is stored.
+- **`merge` and `import` keep the authors given.** Sight's and the phone app's reviewers are free-text names, and a `.srev` is somebody else's review. So any writer can put any name there through these two routes. That is accepted because the journal records which signed-in user sent each write; the name in a row is what the review shows, not proof of who wrote it.
+- **No user id in the rows.** A user id beside the name would survive a rename. But it is a new field of the format, and new fields are added in Sight's FORMAT.md first (its "Rules for changing the format"). The journal's actor serves until then. Mirroring notes into `note` records (plan R5) will need it, so it is proposed to Sight then.
 
 Who may edit or change the state of somebody else's note is the plan's open question for R2. In R1, anyone who may write the review may edit any of its rows.
 
@@ -99,12 +112,17 @@ Who may edit or change the state of somebody else's note is the plan's open ques
 - **Reading** a review needs two things: the user sees the record (its view row condition; a deleted record is not seen), and the field is a `file` or `image` field in their view of the schema. This is the check `GET /api/records/:type/:id/files/:field` makes.
 - **Writing** also needs the row condition for `edit` and edit permission on that field.
 - **What the user does not see answers 404**, as for records. A review the user may read but not write answers 403.
-- **The review of a field a user cannot see never reaches them.** The review routes and the realtime subscription check the field. Activity, notifications and record history skip `_`-prefixed journal types. The journal view is for administrators only.
+- **The review of a field a user cannot see never reaches them.**
+  - The review routes and the realtime subscription check the field.
+  - Activity and notifications skip `_`-prefixed journal types.
+  - A record's history reads only events of its own entity type, so `_review` events never show there.
+  - The journal view is for administrators only.
 
 ### Journal (rule 2)
 
-- **One event per write that changes something**, in the same transaction: `entity_type` `_review`, `entity_id` the record id, `op` `update`, `project_id` the record's project.
-- **`changes` holds the review and both copies of every changed row**: `{ target: { type, field }, rows: { <rowId>: [before | null, after] }, shots?: { <shotId>: [null, fileId] } }`. The copies are full FORMAT.md rows with `deleted_at`, so the audit and a later undo have both copies.
+- **One event per write that changes something**, in the same transaction: `entity_type` `_review`, `entity_id` the review id, `op` `update`, `project_id` the record's project.
+- **`changes` holds the review and both copies of every changed row**: `{ target: { type, id, field }, rows: { <rowId>: [before | null, after] }, shots?: { <shotId>: [null, fileId] } }`. The copies are full FORMAT.md rows with `deleted_at`, so the audit and a later undo have both copies.
+- **Order.** The rows are written first, then the event (`appendEvents`), then the rows' `seq` is set to the event's seq. The counter lock `appendEvents` takes is held until commit, so the extra update keeps commit order equal to seq order; it is a small update by primary key.
 - **A write that changes nothing writes no event.** Bulk undo already refuses `_` events.
 - **Volume.** The editor sends one row per finished stroke and debounces updates by 300 ms (plan, "Journal volume"), so an event is a request, not a pointer move. A stroke row is a few kilobytes; an event holds two copies.
 
@@ -115,11 +133,13 @@ A review is not a view of records, so it gets its own subscription, carried by t
 | Message | Direction | Meaning |
 |---------|-----------|---------|
 | `{ t: "review_sub", sub, type, id, field, since? }` | client → server | Subscribe to one review. Checked like `GET`. |
-| `{ t: "review", sub, seq, rows, deleted, shots }` | server → client | The whole review. Sent without `since`, or when `since` is more than 10,000 events back. |
-| `{ t: "review_delta", sub, seq, rows, shots }` | server → client | Only the rows changed after `since`, and then every change: the changed rows by id, tombstones with `deleted_at`, and new shots with signed URLs. |
+| `{ t: "review", sub, seq, rows, deleted, shots }` | server → client | The whole review, sent without `since`. The rows and `seq` come from one snapshot. |
+| `{ t: "review_delta", sub, seq, rows, shots }` | server → client | Sent with `since` for the rows changed after it, then for every change: the changed rows by id (tombstones with `deleted_at`) and new shots with signed URLs. |
 | `{ t: "unsub", sub }` | client → server | Ends the subscription, as for views. |
 
-- The pump reads `_review` events with the rest of the journal, in seq order.
+- **Catch-up.** It reads `review_rows WHERE seq > since`, so its cost is bounded by the review, not by the journal: there is no "too many changes" answer for a review. `GET` returns its `seq` from the same snapshot as its rows.
+- **Pump.** It reads `_review` events with the rest of the journal, in seq order, and sends each subscriber the rows of its review whose `seq` is in the batch.
+- **Size.** A whole review is one message, as `GET` is one response. A review of thousands of strokes is a few megabytes; paging both waits until real reviews need it.
 - **Visibility.** Before sending, it checks again that the subscriber still sees the record. A change to the record itself also triggers that check. A schema or permission change ends review subscriptions the same way it ends views (`reload`).
 - **Losing access** sends `{ t: "reload", sub, reason }` and drops the subscription.
 
@@ -132,7 +152,7 @@ A review is not a view of records, so it gets its own subscription, carried by t
   - `app` `"Coreline <version>"`, and `author` the user's name;
   - `asset` with `id` `coreline:<host>:<file id>`, and the original's `name` / `size`, so Sight's name-and-size match finds a local copy; also `kind`, `width`, `height`, `duration` from the file. With no file in the field, the asset has only an `id` of `coreline:<host>:<type>:<id>:<field>`.
 - **Import** takes a package for the record and field it is sent to: there is no asset matching, since the caller names the target. It checks `format` and `version`; a newer version is refused, "made by a newer Sight". It stores the shots, then merges like `POST …/merge`. A bundle (`sight-review-bundle`) is refused with a message to import its clips one by one.
-- **CLI.** `coreline review export <type> <id> <field> [--out file]` and `coreline review import <type> <id> <field> <file.srev>`.
+- **CLI.** `coreline review get <type> <id> <field>` (the rows as JSON), `coreline review export <type> <id> <field> [--out file]` and `coreline review import <type> <id> <field> <file.srev>`. An import covers what a merge from the command line would do.
 
 ## Consequences
 

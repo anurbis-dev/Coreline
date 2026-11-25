@@ -1,12 +1,12 @@
 // Sight's merge cases (fixtures/merge_cases.json, copied from the Sight commit in apps/web/src/vendor/sight/VERSION)
 // through the vendored mergeRows. Sight's own parity test proves the script equals Sight's Python reference on these
-// cases; this checks that it loads and behaves the same as an ES module here. The server path (storage, diff) runs
-// the same cases in review.test.ts.
+// cases; this checks that it loads and behaves the same as an ES module here.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { RC, type ReviewRow } from "./core.ts";
 
 interface Case {
@@ -26,7 +26,9 @@ const merge = (name: string) => {
 };
 
 test("the vendored files are exactly the pinned Sight commit's", () => {
-  execFileSync(process.execPath, [new URL("../../../../tools/dev/sync-sight.mjs", import.meta.url).pathname, "--check"], { stdio: "pipe" });
+  const out = execFileSync(process.execPath, [fileURLToPath(new URL("../../../../tools/dev/sync-sight.mjs", import.meta.url)), "--check"], { encoding: "utf8" });
+  // The script printed its verdict, so it really ran its check (and did not skip its command-line entry point).
+  assert.match(out, /^Sight files match [0-9a-f]{40}$/m);
 });
 
 test("review-core.js loads as an ES module import and exposes the merge", () => {

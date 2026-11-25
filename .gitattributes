@@ -1,5 +1,5 @@
 *.cmd text eol=crlf
 *.ps1 text eol=crlf
 # Byte-exact copies from Sight (ADR-0037): their SHA-256 is checked, so no line-ending conversion on checkout.
-apps/web/src/vendor/sight/* -text
+apps/web/src/vendor/sight/*.js -text
 apps/server/src/review/fixtures/merge_cases.json -text
