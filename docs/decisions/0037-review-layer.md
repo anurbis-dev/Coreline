@@ -137,8 +137,8 @@ A review is not a view of records, so it gets its own subscription, carried by t
 | `{ t: "review_delta", sub, seq, rows, shots }` | server → client | Sent with `since` for the rows changed after it, then for every change: the changed rows by id (tombstones with `deleted_at`) and new shots with signed URLs. |
 | `{ t: "unsub", sub }` | client → server | Ends the subscription, as for views. |
 
-- **Catch-up.** It reads `review_rows WHERE seq > since`, so its cost is bounded by the review, not by the journal: there is no "too many changes" answer for a review. `GET` returns its `seq` from the same snapshot as its rows.
-- **Pump.** It reads `_review` events with the rest of the journal, in seq order, and sends each subscriber the rows of its review whose `seq` is in the batch.
+- **Catch-up.** It reads `review_rows WHERE seq > since`, so its cost is bounded by the review, not by the journal: there is no "too many changes" answer for a review. `GET` returns its `seq` from the same snapshot as its rows. A `since` beyond the journal's counter (a restored database, another server) gets the whole review.
+- **Pump.** It reads `_review` events with the rest of the journal, in seq order, and sends each subscriber the rows of its review whose `seq` is in the batch. The access check, the rows and the message are computed once per batch and review, and shared by its subscribers; a change of the record, or of a type the reader's row condition goes through, runs the access check alone. Review deltas of a batch go out before its `delta` / `seq` message.
 - **Size.** A whole review is one message, as `GET` is one response. A review of thousands of strokes is a few megabytes; paging both waits until real reviews need it.
 - **Visibility.** Before sending, it checks again that the subscriber still sees the record. A change to the record itself also triggers that check. A schema or permission change ends review subscriptions the same way it ends views (`reload`).
 - **Losing access** sends `{ t: "reload", sub, reason }` and drops the subscription.

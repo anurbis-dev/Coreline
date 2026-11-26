@@ -77,6 +77,7 @@ describe("review realtime (ADR-0037)", { skip: skipWithoutDb }, () => {
   const tokens: Record<string, string> = {};
   const ids: Record<string, number> = {};
   const clients: Client[] = [];
+  let perms: PermissionService;
 
   const call = async (who: string, method: "GET" | "POST" | "PUT" | "DELETE", url: string, json?: unknown) => {
     const res = await app.inject({ method, url, headers: { authorization: `Bearer ${tokens[who]}` }, ...(json !== undefined ? { payload: json as object } : {}) });
@@ -104,8 +105,8 @@ describe("review realtime (ADR-0037)", { skip: skipWithoutDb }, () => {
     await meta.createField(null, "version", { key: "media", label: "Media", type: "file" });
     await meta.createField(null, "version", { key: "extra", label: "Extra", type: "file" });
     const auth = new AuthService(db.pool);
-    const perms = new PermissionService(db.pool);
-    for (const login of ["admin", "ann", "vera", "blind", "rowcond"]) await auth.createUser({ login, name: login[0]!.toUpperCase() + login.slice(1), password: `${login}-password-1`, isAdmin: login === "admin" });
+    perms = new PermissionService(db.pool);
+    for (const login of ["admin", "ann", "vera", "blind", "rowcond", "linked", "later"]) await auth.createUser({ login, name: login[0]!.toUpperCase() + login.slice(1), password: `${login}-password-1`, isAdmin: login === "admin" });
     await perms.saveRole("editor", "Editor", [{ entityType: "*", ops: ["view", "create", "edit"] }]);
     await perms.saveRole("viewer", "Viewer", [{ entityType: "*", ops: ["view"] }]);
     await perms.saveRole("blind", "Blind", [{ entityType: "*", ops: ["view"], fields: { view: ["code"] } }]);
@@ -113,11 +114,19 @@ describe("review realtime (ADR-0037)", { skip: skipWithoutDb }, () => {
       { entityType: "project", ops: ["view"] },
       { entityType: "version", ops: ["view"], where: { field: "code", op: "is", value: "open" } },
     ]);
+    // Sees versions of the project named "P" only: a condition through a link.
+    await perms.saveRole("linked", "Linked", [
+      { entityType: "project", ops: ["view"] },
+      { entityType: "version", ops: ["view"], where: { field: "project.name", op: "is", value: "P" } },
+    ]);
+    await perms.saveRole("later", "Later", [{ entityType: "*", ops: ["view"] }]);
     const users = new Map((await db.pool.query("SELECT id, login FROM users")).rows.map((r) => [r.login as string, Number(r.id)]));
     await perms.assignRole("editor", { userId: users.get("ann")! });
     await perms.assignRole("viewer", { userId: users.get("vera")! });
     await perms.assignRole("blind", { userId: users.get("blind")! });
     await perms.assignRole("rowcond", { userId: users.get("rowcond")! });
+    await perms.assignRole("linked", { userId: users.get("linked")! });
+    await perms.assignRole("later", { userId: users.get("later")! });
     const files = new FileService(db.pool, new StorageRegistry([new DiskStorage(await mkdtemp(join(tmpdir(), "review-rt-")))]), "test-secret-long-enough", null);
     app = buildApp({ checkDatabase: async () => {}, version: "test", api: { pool: db.pool, meta, auth, perms, secureCookies: false, files } });
     await app.listen({ host: "127.0.0.1", port: 0 });
@@ -221,5 +230,79 @@ describe("review realtime (ADR-0037)", { skip: skipWithoutDb }, () => {
     await new Promise((r) => setTimeout(r, 150));
     await rc.settle();
     assert.ok(!JSON.stringify(rc.inbox).includes("secret"));
+  });
+  test("several subscribers on one review all get the delta; a shot alone is a delta too", async () => {
+    const id = await create("shared");
+    const subs = await Promise.all(["vera", "ann", "vera"].map((who) => connect(who)));
+    subs.forEach((c, i) => c.send({ t: "review_sub", sub: `s${i}`, type: "version", id, field: "media" }));
+    await Promise.all(subs.map((c, i) => c.next((m) => m.t === "review" && m.sub === `s${i}`)));
+    await call("ann", "PUT", rowUrl(id, hex(10)), note(hex(10)));
+    const got = await Promise.all(subs.map((c, i) => c.next((m) => m.t === "review_delta" && m.sub === `s${i}`)));
+    for (const d of got) assert.deepEqual(d.rows.map((r: { id: string }) => r.id), [hex(10)]);
+    // A picture linked as a shot, with no row change.
+    const bytes = Buffer.from("png-shot");
+    const h = { authorization: `Bearer ${tokens.ann}` };
+    const up = (await app.inject({ method: "POST", url: "/api/uploads", headers: h, payload: { name: "s.png", size: bytes.length, mime: "image/png" } })).json().id as string;
+    await app.inject({ method: "PUT", url: `/api/uploads/${up}`, headers: { ...h, "content-type": "application/octet-stream", "content-range": `bytes 0-${bytes.length - 1}/${bytes.length}` }, payload: bytes });
+    const file = (await app.inject({ method: "POST", url: `/api/uploads/${up}/complete`, headers: h, payload: {} })).json().id as number;
+    assert.equal((await call("ann", "PUT", `/api/review/version/${id}/media/shots/${hex(11)}`, { file })).status, 201);
+    const shot = await subs[0]!.next((m) => m.t === "review_delta" && m.sub === "s0");
+    assert.deepEqual(shot.rows, []);
+    assert.match(shot.shots[hex(11)].url, /^\/api\/media\/\d+\/original\?/);
+  });
+
+  test("a deleted record, a renamed linked record and a permission change each end the subscription", async () => {
+    const id = await create("lifecycle");
+    await call("ann", "PUT", rowUrl(id, hex(12)), note(hex(12)));
+    const vera = await connect("vera");
+    vera.send({ t: "review_sub", sub: "d", type: "version", id, field: "media" });
+    await vera.next((m) => m.t === "review" && m.sub === "d");
+    const cur = await call("admin", "GET", `/api/records/version/${id}`);
+    const del = await call("admin", "POST", "/api/batch", { ops: [{ op: "delete", type: "version", id, version: cur.body.version }] });
+    assert.equal(del.status, 200, JSON.stringify(del.body));
+    assert.equal((await vera.next((m) => m.sub === "d")).t, "reload");
+
+    // The condition goes through the project: renaming the project ends it, with no write to the review.
+    const id2 = await create("linked");
+    const linked = await connect("linked");
+    linked.send({ t: "review_sub", sub: "l", type: "version", id: id2, field: "media" });
+    const first = await linked.next((m) => m.sub === "l");
+    assert.equal(first.t, "review", JSON.stringify(first));
+    const p = await call("admin", "GET", `/api/records/project/${ids.project}`);
+    const renamed = await call("admin", "POST", "/api/batch", { ops: [{ op: "update", type: "project", id: ids.project, version: p.body.version, fields: { name: "Q" } }] });
+    assert.equal(renamed.status, 200, JSON.stringify(renamed.body));
+    const gone = await linked.next((m) => m.sub === "l");
+    assert.equal(gone.t, "reload");
+    const p2 = await call("admin", "GET", `/api/records/project/${ids.project}`);
+    await call("admin", "POST", "/api/batch", { ops: [{ op: "update", type: "project", id: ids.project, version: p2.body.version, fields: { name: "P" } }] });
+
+    const later = await connect("later");
+    later.send({ t: "review_sub", sub: "p", type: "version", id: id2, field: "media" });
+    await later.next((m) => m.t === "review" && m.sub === "p");
+    await perms.saveRole("later", "Later", [{ entityType: "*", ops: ["view"], fields: { view: ["code"] } }]);
+    // The permissions check runs with the next batch of events (as for views).
+    await create("wake the hub");
+    assert.equal((await later.next((m) => m.sub === "p")).t, "reload");
+  });
+
+  test("a since this journal never reached gets the whole review; names are shared with views", async () => {
+    const id = await create("future");
+    await call("ann", "PUT", rowUrl(id, hex(13)), note(hex(13)));
+    const c = await connect("vera");
+    c.send({ t: "review_sub", sub: "f", type: "version", id, field: "media", since: 1e12 });
+    const whole = await c.next((m) => m.sub === "f");
+    assert.equal(whole.t, "review");
+    assert.deepEqual(whole.rows.map((r: { id: string }) => r.id), [hex(13)]);
+    // unsub ends it; the same name as a view replaces it.
+    c.send({ t: "unsub", sub: "f" });
+    await call("ann", "PUT", rowUrl(id, hex(14)), note(hex(14)));
+    c.send({ t: "review_sub", sub: "g", type: "version", id, field: "media" });
+    await c.next((m) => m.t === "review" && m.sub === "g");
+    c.send({ t: "sub", sub: "g", type: "version" });
+    await c.next((m) => m.t === "view" && m.sub === "g");
+    await call("ann", "PUT", rowUrl(id, hex(15)), note(hex(15)));
+    await new Promise((r) => setTimeout(r, 150));
+    await c.settle();
+    assert.ok(!c.inbox.some((m) => m.t === "review_delta"));
   });
 });
