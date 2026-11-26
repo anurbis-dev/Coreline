@@ -79,6 +79,8 @@ Activity     activity [--project ID] [--type T --id N] [--before SEQ] [--limit N
 Journal      journal [--actor LOGIN|ID] [--type T [--id N]] [--project ID] [--op OP] [--from ISO] [--to ISO]
                      [--limit N] [--before CURSOR]   (admin; every event as stored, newest first; T may be _schema,
                      _settings...; CURSOR is the "next" of the previous page)
+Review       review get TYPE ID FIELD | review export TYPE ID FIELD [--out FILE] | review import TYPE ID FIELD FILE|-
+                                                       (a file field's review, ADR-0037; FILE is a Sight .srev package)
 Files        upload FILE [--attach TYPE:ID:FIELD --version N] [--wait]   (resumable, 8 MB chunks)
              files show ID | files limits
 Live         watch TYPE [--filter JSON] [--sort f,-g]       (JSON lines until Ctrl+C)
@@ -180,6 +182,8 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
       return watch(rest, io, print);
     case "upload":
       return upload(rest, io);
+    case "review":
+      return review(rest, io);
     case "files": {
       const [sub, id] = rest;
       if (sub === "limits") return (await client(io)).call("GET", "/api/uploads/limits");
@@ -983,6 +987,36 @@ async function watch(rest: string[], io: Io, print: (v: unknown) => void): Promi
 export const UPLOAD_CHUNK = 8 * 1024 * 1024;
 
 /** Chunked upload (ADR-0013): asks the server where to resume, so a rerun after a failure continues. */
+/** A file field's review (ADR-0037): its rows, or a .srev package out and in. */
+async function review(rest: string[], io: Io): Promise<unknown> {
+  const { values, positionals } = parse(rest, { out: { type: "string" } });
+  const [sub, type, id, field, file] = positionals;
+  const usage = "usage: coreline review get TYPE ID FIELD | review export TYPE ID FIELD [--out FILE] | review import TYPE ID FIELD FILE|-";
+  const key = /^[a-z][a-z0-9_]{0,39}$/;
+  if (!sub || !type || !id || !field || !key.test(type) || !key.test(field) || positionals.length !== (sub === "import" ? 5 : 4)) throw new CliError(EXIT.usage, usage);
+  const path = `/api/review/${type}/${int(id, "ID")}/${field}`;
+  const api = await client(io);
+  if (sub === "get") return api.call("GET", path);
+  if (sub === "export") {
+    const pkg = (await api.call("GET", `${path}/export`)) as { annotations: unknown[]; deleted: unknown[]; shots: Record<string, unknown> };
+    if (!values.out) return pkg;
+    await writeFile(values.out, JSON.stringify(pkg));
+    return { written: values.out, rows: pkg.annotations.length, deleted: pkg.deleted.length, shots: Object.keys(pkg.shots).length };
+  }
+  if (sub === "import") {
+    let text = file === "-" ? await io.readStdin() : await readFile(file!, "utf8");
+    if (text.charCodeAt(0) === 0xfeff) text = text.slice(1); // FORMAT.md: a BOM is accepted
+    let pkg: unknown;
+    try {
+      pkg = JSON.parse(text);
+    } catch {
+      throw new CliError(EXIT.invalid, "not a Sight review file (not JSON)");
+    }
+    return api.call("POST", `${path}/import`, pkg);
+  }
+  throw new CliError(EXIT.usage, usage);
+}
+
 async function upload(rest: string[], io: Io): Promise<unknown> {
   const { values, positionals } = parse(rest, { attach: { type: "string" }, version: { type: "string" }, wait: { type: "boolean" }, mime: { type: "string" } });
   const [path] = need(positionals, 1, "upload FILE");

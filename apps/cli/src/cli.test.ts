@@ -21,7 +21,7 @@ import { DiskStorage, StorageRegistry } from "../../server/src/files/storage.ts"
 import { FileService } from "../../server/src/files/files.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { createReadStream, mkdtempSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 test("coreline and its deprecated second name cuetrack run the same CLI", () => {
@@ -191,6 +191,23 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     assert.equal(file.mime, "video/quicktime");
     assert.equal((await ok("admin", ["files", "show", String(file.id)])).name, "plate.mov");
     assert.equal((await ok("admin", ["get", "task", String(target.id)])).fields.movie.id, file.id);
+  });
+
+  test("review get, export and import (ADR-0037)", async () => {
+    const [a, b] = (await ok("admin", ["query", "task", "--limit", "2"])).records;
+    const note = { id: "a1b2c3d4e5f60718", kind: "note", created_at: 1, updated_at: 1, data: { text: "Too dark", author: "Ann", created: 1, status: "open", ctx: null, shots: [] } };
+    const pkg = { format: "sight-review", version: 1, app: "Sight", author: "Ann", asset: { id: "x", name: "a.png" }, annotations: [note], deleted: [] };
+    const file = join(dir, "in.srev");
+    await writeFile(file, "\ufeff" + JSON.stringify(pkg));
+    const imp = await ok("admin", ["review", "import", "task", String(a.id), "movie", file]);
+    assert.deepEqual(imp.stats, { added: 1, updated: 0, deleted: 0, unchanged: 0 });
+    assert.equal((await ok("admin", ["review", "get", "task", String(a.id), "movie"])).rows[0].data.text, "Too dark");
+    const out = join(dir, "out.srev");
+    assert.deepEqual(await ok("admin", ["review", "export", "task", String(a.id), "movie", "--out", out]), { written: out, rows: 1, deleted: 0, shots: 0 });
+    assert.equal((await ok("admin", ["review", "import", "task", String(b.id), "movie", "-"], { stdin: await text(createReadStream(out)) })).stats.added, 1);
+    assert.equal((await cli("admin", ["review", "get", "task", String(a.id), "name"])).code, EXIT.notFound);
+    assert.equal((await cli("admin", ["review", "export", "task", String(a.id)])).code, EXIT.usage);
+    assert.equal((await cli("admin", ["review", "import", "task", String(a.id), "movie", "-"], { stdin: "not json" })).code, EXIT.invalid);
   });
 
   test("settings and upload limits", async () => {
