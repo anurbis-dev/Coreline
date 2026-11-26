@@ -46,7 +46,7 @@ await mediaQueue.start();
 const files = new FileService(pool, storages, sessionSecret, mediaQueue);
 setInterval(() => void files.purgeExpiredUploads().catch(() => {}), 3600_000).unref();
 const schemas = new SchemaCache(pool, meta);
-const hub = new RealtimeHub({ pool, databaseUrl, schemas, auth, perms });
+const hub = new RealtimeHub({ pool, databaseUrl, schemas, auth, perms, files });
 // Notifications (ADR-0023): follows the journal; safe to run in every server process.
 const notifier = new Notifier({ pool, databaseUrl, schemas, perms });
 
