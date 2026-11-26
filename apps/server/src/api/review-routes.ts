@@ -6,6 +6,7 @@ import type { Authenticated } from "../auth/auth.ts";
 import type { Access } from "../auth/permissions.ts";
 import type { FileService } from "../files/files.ts";
 import type { LoadedSchema } from "../meta/meta.ts";
+import { exportReview, importReview } from "../review/srev.ts";
 import { ID_PATTERN, mergeReview, linkShot, readReview, ReviewError, rowKey, MAX_ROWS, type Target } from "../review/review.ts";
 
 interface Context {
@@ -14,6 +15,8 @@ interface Context {
   signedIn(req: FastifyRequest): Authenticated;
   accessOf(req: FastifyRequest): Promise<Access>;
   schema(): Promise<LoadedSchema>;
+  /** The server's version, written as the `app` of exported packages. */
+  version: string;
 }
 
 const MiB = 1024 * 1024;
@@ -95,6 +98,23 @@ export function registerReviewRoutes(api: FastifyInstance, ctx: Context): void {
       return { row: r.merged[0] ?? null, changed: r.changed.length > 0, seq: r.seq };
     },
   );
+
+  // A .srev package (Sight's FORMAT.md): the review's rows, tombstones, media identity and pictures.
+  api.get(`${base}/export`, { schema: { params: PARAMS } }, async (req, reply) => {
+    const t = target(req);
+    const pkg = await exportReview(ctx.pool, await ctx.schema(), await ctx.accessOf(req), ctx.files, t, {
+      app: `Coreline ${ctx.version}`,
+      author: authorName(ctx.signedIn(req)),
+    });
+    reply.header("content-disposition", `attachment; filename="${t.type}-${t.id}-${t.field}.srev"`);
+    return pkg;
+  });
+
+  // Imports a package into this review: pictures stored as shots, rows merged with the authors given.
+  api.post(`${base}/import`, { bodyLimit: 64 * MiB, schema: { params: PARAMS, body: { type: "object" } } }, async (req) => {
+    const r = await importReview(ctx.pool, await ctx.schema(), await ctx.accessOf(req), ctx.files, target(req), req.body);
+    return { changed: r.changed, stats: r.stats, seq: r.seq, shotsAdded: r.shotsAdded, shotsSkipped: r.shotsSkipped };
+  });
 
   // A picture for notes and reference images: an uploaded file (POST /api/uploads) linked under its shot id.
   api.put(

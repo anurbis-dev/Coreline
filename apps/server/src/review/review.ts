@@ -351,14 +351,30 @@ function normalize(r: ReviewRow): ReviewRow {
  * Merges rows and tombstones into a review in one transaction, under a lock on the review: Sight's mergeRows decides,
  * the server stores and journals only the rows that changed.
  */
-export async function mergeReview(pool: pg.Pool, schema: LoadedSchema, access: Access, target: Target, input: MergeInput): Promise<MergeResult> {
-  // What mergeRows skips (rows without an id, tombstones without an id or a stamp) is dropped the same way first.
+/**
+ * Rows and tombstones as a write stores them, checked: what mergeRows skips is dropped the same way, ids re-derived
+ * when asked, shapes checked; and each row, merged on its own, must be storable. Throws a 400 for what a write would
+ * refuse, so an import can check its rows before it stores any picture.
+ */
+export function prepareInput(
+  target: Target,
+  input: Pick<MergeInput, "rows" | "deleted" | "rederive" | "shotMap">,
+  opts: { dryMerge?: boolean } = {},
+): { rows: unknown[]; deleted: unknown[] } {
   const given = {
     rows: input.rows.filter((r) => isObj(r) && truthy(r.id)),
     deleted: input.deleted.filter((d) => isObj(d) && truthy(d.id) && RC.stamp(d.deleted_at) !== 0),
   };
-  const { rows: inRows, deleted: inDeleted } = input.rederive ? rederiveIds(target, given.rows, given.deleted) : given;
-  checkInput(inRows, inDeleted);
+  const out = input.rederive ? rederiveIds(target, given.rows, given.deleted) : given;
+  checkInput(out.rows, out.deleted);
+  // The merge coerces values (numbers from strings and the like); a row merged into nothing shows what it becomes. Only
+  // an import needs this ahead of the write (the write itself checks what the merge changed).
+  if (opts.dryMerge) for (const r of RC.mergeRows([], out.rows, { now: 0, ...(input.shotMap ? { shotMap: input.shotMap } : {}) }).rows) checkRow(normalize(r));
+  return out;
+}
+
+export async function mergeReview(pool: pg.Pool, schema: LoadedSchema, access: Access, target: Target, input: MergeInput): Promise<MergeResult> {
+  const { rows: inRows, deleted: inDeleted } = prepareInput(target, input);
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
