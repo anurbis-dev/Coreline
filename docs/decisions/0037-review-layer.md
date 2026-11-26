@@ -156,7 +156,7 @@ A review is not a view of records, so it gets its own subscription, carried by t
   - It checks the package as Sight's `_check_package` does: `format`, `version` (a newer one is refused, "made by a newer Sight"), `annotations` and `asset`. A bundle (`sight-review-bundle`) is refused with a message to import its clips one by one.
   - **Everything is checked before anything is stored**: access, the package, and every row as the merge would store it. A refused import stores no picture.
   - Pictures are told JPEG or PNG by their bytes, as Sight does; anything else is skipped. At most 500 per package.
-  - One import of a review stores its pictures at a time, so two imports of one package store each picture once. The advisory lock is taken by polling (`pg_try_advisory_lock`), so waiting imports hold no database connection and cannot starve the one storing; after 30 s a waiting import answers 503. The rows are then merged like `POST …/merge`.
+  - One import of a review stores its pictures at a time, so two imports of one package store each picture once. The lock is a lease row (`review_shot_leases`, migration 0016), not a session lock: neither the holder nor a waiting import keeps a database connection while it works or waits, so imports into any number of reviews cannot take the pool. A waiting import tries again after a pause and answers 503 after 30 s; a lease left by a crash expires after 10 minutes. The rows are then merged like `POST …/merge`.
 - **CLI.** `coreline review get <type> <id> <field>` (the rows as JSON), `coreline review export <type> <id> <field> [--out file]` and `coreline review import <type> <id> <field> <file.srev>`. An import covers what a merge from the command line would do.
 
 ## Consequences

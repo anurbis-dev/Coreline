@@ -1,7 +1,7 @@
 // `.srev` packages (Sight's FORMAT.md "Package") for a review (ADR-0037): export with the pictures as data URLs, and
 // import into the record and field it is sent to, through the same merge as POST .../merge.
 
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
 import type pg from "pg";
 import type { Access } from "../auth/permissions.ts";
@@ -18,37 +18,34 @@ export const MAX_SHOT_BYTES = 32 * 1024 * 1024;
 export const MAX_SHOTS = 500;
 /** Largest export: what an import (the 64 MiB body limit) can take back. */
 export const MAX_EXPORT_BYTES = 64 * 1024 * 1024;
-/** Advisory lock namespace for storing a review's pictures one import at a time ("rsht"). */
-const SHOT_LOCK = 0x72736874;
 /** How long an import waits for another import of the same review to store its pictures. */
-const SHOT_LOCK_WAIT_MS = 30_000;
+const SHOT_LEASE_WAIT_MS = 30_000;
+/** A lease left by a crashed import expires after this; an import of 500 pictures finishes well within it. */
+const SHOT_LEASE_SECONDS = 600;
 
 /**
- * Runs `fn` holding a session advisory lock. Waiting imports do not hold a pool connection: they try, give the
- * connection back, and try again, so the holder always finds connections for its own queries.
+ * Runs `fn` holding the review's picture lease (a row in review_shot_leases). Nothing holds a database connection
+ * while it waits or works: a waiter tries, and tries again after a pause (503 after 30 s). An expired lease is taken over.
  */
-async function withShotLock<T>(pool: pg.Pool, key: string, fn: () => Promise<T>): Promise<T> {
-  const deadline = Date.now() + SHOT_LOCK_WAIT_MS;
+async function withShotLease<T>(pool: pg.Pool, key: string, fn: () => Promise<T>): Promise<T> {
+  const holder = randomUUID();
+  const deadline = Date.now() + SHOT_LEASE_WAIT_MS;
   for (let wait = 20; ; wait = Math.min(wait * 2, 200)) {
-    const c = await pool.connect();
-    let got = false;
-    try {
-      got = (await c.query("SELECT pg_try_advisory_lock($1, hashtext($2)) AS ok", [SHOT_LOCK, key])).rows[0].ok === true;
-    } catch (e) {
-      c.release();
-      throw e;
-    }
-    if (got) {
-      try {
-        return await fn();
-      } finally {
-        await c.query("SELECT pg_advisory_unlock($1, hashtext($2))", [SHOT_LOCK, key]).catch(() => {});
-        c.release();
-      }
-    }
-    c.release();
+    const got = await pool.query(
+      `INSERT INTO review_shot_leases (review_key, holder, expires_at) VALUES ($1, $2, now() + make_interval(secs => $3))
+       ON CONFLICT (review_key) DO UPDATE SET holder = EXCLUDED.holder, expires_at = EXCLUDED.expires_at
+       WHERE review_shot_leases.expires_at < now()
+       RETURNING holder`,
+      [key, holder, SHOT_LEASE_SECONDS],
+    );
+    if (got.rowCount) break;
     if (Date.now() > deadline) throw new ReviewError(503, "another import of this review is still storing its pictures; try again");
     await new Promise((r) => setTimeout(r, wait));
+  }
+  try {
+    return await fn();
+  } finally {
+    await pool.query("DELETE FROM review_shot_leases WHERE review_key = $1 AND holder = $2", [key, holder]).catch(() => {});
   }
 }
 
@@ -88,7 +85,7 @@ export function usedShots(rows: readonly ReviewRow[]): Set<string> {
   return out;
 }
 
-/** This server's stable id (migration 0016). */
+/** This server's stable id (migration 0016, `server_identity`). */
 export async function serverId(db: pg.Pool | pg.ClientBase): Promise<string> {
   return String((await db.query("SELECT id FROM server_identity")).rows[0].id);
 }
@@ -220,7 +217,7 @@ export async function importReview(
   if (pictures.length) {
     if (!files) throw new ReviewError(503, "file storage is not configured on this server");
     // One import of a review stores its pictures at a time, so two imports of one package store each picture once.
-    shotsAdded = await withShotLock(pool, `${target.type}:${target.id}:${target.field}`, async () => {
+    shotsAdded = await withShotLease(pool, `${target.type}:${target.id}:${target.field}`, async () => {
       let added = 0;
       const reviewId = await reviewIdOf(pool, target);
       const known = reviewId === null ? new Map<string, number>() : await loadShots(pool, reviewId, pictures.map((x) => x.id));

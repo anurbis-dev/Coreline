@@ -245,6 +245,13 @@ describe(".srev import and export (ADR-0037)", { skip: skipWithoutDb }, () => {
     assert.equal(res.reduce((n, x) => n + x.body.shotsAdded, 0), 2);
   });
 
+  test("imports into more reviews at once than the pool has connections all finish", async () => {
+    const records = await Promise.all(Array.from({ length: 12 }, (_, i) => create(`parallel-${i}`)));
+    const res = await Promise.all(records.map((id) => call("ann", "POST", `/api/review/version/${id}/media/import`, sightPackage())));
+    assert.deepEqual(res.map((x) => x.status), Array(12).fill(200));
+    assert.equal(Number((await db.pool.query("SELECT count(*) AS n FROM review_shot_leases")).rows[0].n), 0, "leases are given back");
+  });
+
   test("upload limits answer as for any upload", async () => {
     const id = await create("limits");
     await db.pool.query("INSERT INTO settings (key, value) VALUES ('uploads.dailyBytesPerUser', '1') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value");
