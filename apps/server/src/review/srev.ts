@@ -116,7 +116,8 @@ export async function importReview(
   const pictures: Array<{ id: string; bytes: Buffer; mime: string }> = [];
   for (const [sid, url] of Object.entries(shotsIn as Record<string, unknown>)) {
     const m = typeof url === "string" ? DATA_URL.exec(url) : null;
-    if (!m) continue; // Sight skips what it cannot decode too.
+    // Sight skips what it cannot decode too; FORMAT.md pictures are JPEG or PNG.
+    if (!m || !["image/jpeg", "image/png"].includes(m[1]!.toLowerCase())) continue;
     const bytes = Buffer.from(m[3]!, "base64");
     if (bytes.length === 0) continue;
     if (bytes.length > MAX_SHOT_BYTES) throw new ReviewError(400, `picture ${sid} is larger than ${MAX_SHOT_BYTES} bytes`);
@@ -131,7 +132,7 @@ export async function importReview(
     const known = reviewId === null ? new Map<string, number>() : await loadShots(pool, reviewId, pictures.map((x) => x.id));
     for (const pic of pictures) {
       if (known.has(pic.id)) continue;
-      const ext = pic.mime === "image/png" ? "png" : pic.mime === "image/jpeg" ? "jpg" : (pic.mime.split("/")[1] ?? "img");
+      const ext = pic.mime === "image/png" ? "png" : "jpg";
       try {
         const up = await files.createUpload(access.user, { name: `shot-${pic.id}.${ext}`, size: pic.bytes.length, mime: pic.mime });
         await files.appendChunk(access.user.id, up.id, { start: 0, end: pic.bytes.length - 1, total: pic.bytes.length }, Readable.from([pic.bytes]));
