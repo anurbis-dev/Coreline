@@ -20,6 +20,37 @@ export const MAX_SHOTS = 500;
 export const MAX_EXPORT_BYTES = 64 * 1024 * 1024;
 /** Advisory lock namespace for storing a review's pictures one import at a time ("rsht"). */
 const SHOT_LOCK = 0x72736874;
+/** How long an import waits for another import of the same review to store its pictures. */
+const SHOT_LOCK_WAIT_MS = 30_000;
+
+/**
+ * Runs `fn` holding a session advisory lock. Waiting imports do not hold a pool connection: they try, give the
+ * connection back, and try again, so the holder always finds connections for its own queries.
+ */
+async function withShotLock<T>(pool: pg.Pool, key: string, fn: () => Promise<T>): Promise<T> {
+  const deadline = Date.now() + SHOT_LOCK_WAIT_MS;
+  for (let wait = 20; ; wait = Math.min(wait * 2, 200)) {
+    const c = await pool.connect();
+    let got = false;
+    try {
+      got = (await c.query("SELECT pg_try_advisory_lock($1, hashtext($2)) AS ok", [SHOT_LOCK, key])).rows[0].ok === true;
+    } catch (e) {
+      c.release();
+      throw e;
+    }
+    if (got) {
+      try {
+        return await fn();
+      } finally {
+        await c.query("SELECT pg_advisory_unlock($1, hashtext($2))", [SHOT_LOCK, key]).catch(() => {});
+        c.release();
+      }
+    }
+    c.release();
+    if (Date.now() > deadline) throw new ReviewError(503, "another import of this review is still storing its pictures; try again");
+    await new Promise((r) => setTimeout(r, wait));
+  }
+}
 
 export interface ExportOptions {
   /** Written as `app`, e.g. "Coreline 0.1.0". */
@@ -183,15 +214,14 @@ export async function importReview(
     pictures.push({ id, bytes, mime });
   }
   const input = { rows: pkg.annotations, deleted, rederive: true, shotMap };
-  prepareInput(target, input);
+  prepareInput(target, input, { dryMerge: true });
 
   let shotsAdded = 0;
   if (pictures.length) {
     if (!files) throw new ReviewError(503, "file storage is not configured on this server");
     // One import of a review stores its pictures at a time, so two imports of one package store each picture once.
-    const lock = await pool.connect();
-    try {
-      await lock.query("SELECT pg_advisory_lock($1, hashtext($2))", [SHOT_LOCK, `${target.type}:${target.id}:${target.field}`]);
+    shotsAdded = await withShotLock(pool, `${target.type}:${target.id}:${target.field}`, async () => {
+      let added = 0;
       const reviewId = await reviewIdOf(pool, target);
       const known = reviewId === null ? new Map<string, number>() : await loadShots(pool, reviewId, pictures.map((x) => x.id));
       for (const pic of pictures) {
@@ -200,14 +230,18 @@ export async function importReview(
         const up = await files.createUpload(access.user, { name: `shot-${pic.id}.${pic.mime === "image/png" ? "png" : "jpg"}`, size: pic.bytes.length, mime: pic.mime });
         await files.appendChunk(access.user.id, up.id, { start: 0, end: pic.bytes.length - 1, total: pic.bytes.length }, Readable.from([pic.bytes]));
         const f = await files.completeUpload(access.user.id, up.id);
-        const r = await linkShot(pool, schema, access, target, pic.id, f.id);
+        try {
+          const r = await linkShot(pool, schema, access, target, pic.id, f.id);
+          if (r.created) added++;
+        } catch (e) {
+          // A client linked this shot id meanwhile (PUT .../shots/:id): it is that picture now; this upload stays
+          // unused, as an upload never attached to a record does.
+          if (!(e instanceof ReviewError && e.status === 409)) throw e;
+        }
         known.set(pic.id, f.id);
-        if (r.created) shotsAdded++;
       }
-    } finally {
-      await lock.query("SELECT pg_advisory_unlock($1, hashtext($2))", [SHOT_LOCK, `${target.type}:${target.id}:${target.field}`]).catch(() => {});
-      lock.release();
-    }
+      return added;
+    });
   }
   const merged = await mergeReview(pool, schema, access, target, input);
   return { stats: merged.stats, changed: merged.changed, seq: merged.seq, shotsAdded, shotsSkipped };

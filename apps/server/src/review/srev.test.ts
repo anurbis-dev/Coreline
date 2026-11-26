@@ -235,11 +235,12 @@ describe(".srev import and export (ADR-0037)", { skip: skipWithoutDb }, () => {
     assert.equal(exp.asset.size, PNG.length);
   });
 
-  test("two imports of one package at once store each picture once", async () => {
+  test("many imports of one package at once store each picture once, and never lock up the pool", async () => {
     const id = await create("concurrent");
     const files = await fileCount();
-    const res = await Promise.all(Array.from({ length: 4 }, () => call("ann", "POST", `/api/review/version/${id}/media/import`, sightPackage())));
-    assert.deepEqual(res.map((x) => x.status), [200, 200, 200, 200]);
+    // More imports than the test pool has connections (8): waiting ones must not starve the one storing pictures.
+    const res = await Promise.all(Array.from({ length: 12 }, () => call("ann", "POST", `/api/review/version/${id}/media/import`, sightPackage())));
+    assert.deepEqual(res.map((x) => x.status), Array(12).fill(200));
     assert.equal(await fileCount(), files + 2);
     assert.equal(res.reduce((n, x) => n + x.body.shotsAdded, 0), 2);
   });

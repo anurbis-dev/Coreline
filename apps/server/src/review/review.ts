@@ -356,15 +356,20 @@ function normalize(r: ReviewRow): ReviewRow {
  * when asked, shapes checked; and each row, merged on its own, must be storable. Throws a 400 for what a write would
  * refuse, so an import can check its rows before it stores any picture.
  */
-export function prepareInput(target: Target, input: Pick<MergeInput, "rows" | "deleted" | "rederive" | "shotMap">): { rows: unknown[]; deleted: unknown[] } {
+export function prepareInput(
+  target: Target,
+  input: Pick<MergeInput, "rows" | "deleted" | "rederive" | "shotMap">,
+  opts: { dryMerge?: boolean } = {},
+): { rows: unknown[]; deleted: unknown[] } {
   const given = {
     rows: input.rows.filter((r) => isObj(r) && truthy(r.id)),
     deleted: input.deleted.filter((d) => isObj(d) && truthy(d.id) && RC.stamp(d.deleted_at) !== 0),
   };
   const out = input.rederive ? rederiveIds(target, given.rows, given.deleted) : given;
   checkInput(out.rows, out.deleted);
-  // The merge coerces values (numbers from strings and the like); a row merged into nothing shows what it becomes.
-  for (const r of RC.mergeRows([], out.rows, { now: 0, ...(input.shotMap ? { shotMap: input.shotMap } : {}) }).rows) checkRow(normalize(r));
+  // The merge coerces values (numbers from strings and the like); a row merged into nothing shows what it becomes. Only
+  // an import needs this ahead of the write (the write itself checks what the merge changed).
+  if (opts.dryMerge) for (const r of RC.mergeRows([], out.rows, { now: 0, ...(input.shotMap ? { shotMap: input.shotMap } : {}) }).rows) checkRow(normalize(r));
   return out;
 }
 
