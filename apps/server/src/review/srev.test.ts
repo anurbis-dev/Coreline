@@ -78,6 +78,13 @@ describe(".srev import and export (ADR-0037)", { skip: skipWithoutDb }, () => {
     return r.body.records[0].id as number;
   };
   const fileCount = async () => Number((await db.pool.query("SELECT count(*) AS n FROM files")).rows[0].n);
+  const linkCount = async () => Number((await db.pool.query("SELECT count(*) AS n FROM review_shots")).rows[0].n);
+  const upload = async (who: string, name: string, bytes: Buffer, mime: string) => {
+    const h = { authorization: `Bearer ${tokens[who]}` };
+    const id = (await app.inject({ method: "POST", url: "/api/uploads", headers: h, payload: { name, size: bytes.length, mime } })).json().id as string;
+    await app.inject({ method: "PUT", url: `/api/uploads/${id}`, headers: { ...h, "content-type": "application/octet-stream", "content-range": `bytes 0-${bytes.length - 1}/${bytes.length}` }, payload: bytes });
+    return (await app.inject({ method: "POST", url: `/api/uploads/${id}/complete`, headers: h, payload: {} })).json().id as number;
+  };
 
   before(async () => {
     db = await createTestDb();
@@ -88,12 +95,14 @@ describe(".srev import and export (ADR-0037)", { skip: skipWithoutDb }, () => {
     await meta.createField(null, "version", { key: "media", label: "Media", type: "file" });
     const auth = new AuthService(db.pool);
     const perms = new PermissionService(db.pool);
-    for (const login of ["admin", "ann", "vera"]) await auth.createUser({ login, name: login === "ann" ? "Ann Lee" : login, password: `${login}-password-1`, isAdmin: login === "admin" });
+    for (const login of ["admin", "ann", "vera", "blind"]) await auth.createUser({ login, name: login === "ann" ? "Ann Lee" : login, password: `${login}-password-1`, isAdmin: login === "admin" });
     await perms.saveRole("editor", "Editor", [{ entityType: "*", ops: ["view", "create", "edit"] }]);
     await perms.saveRole("viewer", "Viewer", [{ entityType: "*", ops: ["view"] }]);
     const users = new Map((await db.pool.query("SELECT id, login FROM users")).rows.map((r) => [r.login as string, Number(r.id)]));
     await perms.assignRole("editor", { userId: users.get("ann")! });
     await perms.assignRole("viewer", { userId: users.get("vera")! });
+    await perms.saveRole("blind", "Blind", [{ entityType: "*", ops: ["view", "edit"], fields: { view: ["code"], edit: ["code"] } }]);
+    await perms.assignRole("blind", { userId: users.get("blind")! });
     const files = new FileService(db.pool, new StorageRegistry([new DiskStorage(await mkdtemp(join(tmpdir(), "srev-")))]), "test-secret-long-enough", null);
     app = buildApp({ checkDatabase: async () => {}, version: "9.9.9", api: { pool: db.pool, meta, auth, perms, secureCookies: false, files } });
     for (const login of users.keys()) tokens[login] = (await auth.login(login, `${login}-password-1`))!.token;
@@ -127,7 +136,9 @@ describe(".srev import and export (ADR-0037)", { skip: skipWithoutDb }, () => {
     assert.equal(pkg.version, 1);
     assert.equal(pkg.app, "Coreline 9.9.9");
     assert.equal(pkg.author, "vera");
-    assert.equal(pkg.asset.id, `coreline:localhost:version:${id}:media`, "no file in the field: the review names the asset");
+    const server = (await db.pool.query("SELECT id FROM server_identity")).rows[0].id;
+    assert.match(server, /^[0-9a-f]{16}$/);
+    assert.equal(pkg.asset.id, `coreline:${server}:version:${id}:media`, "no file in the field: the review names the asset");
     assert.deepEqual(pkg.annotations.map((r: { id: string }) => r.id).sort(), ["5566778899aabbcc", "a1b2c3d4e5f60718"]);
     assert.ok(pkg.annotations.every((r: Record<string, unknown>) => !("deleted_at" in r)));
     assert.equal(pkg.shots["0123456789abcdef"], dataUrl("image/jpeg", JPG));
@@ -159,5 +170,89 @@ describe(".srev import and export (ADR-0037)", { skip: skipWithoutDb }, () => {
     assert.equal((await call("ann", "POST", url, { format: "other" })).status, 400);
     assert.equal((await call("ann", "POST", url, { ...sightPackage(), annotations: "x" })).status, 400);
     assert.equal((await call("vera", "GET", `/api/review/version/${id}/media`)).body.rows.length, 0);
+  });
+  test("a refused import stores nothing; a user who cannot see the field cannot import or export", async () => {
+    const id = await create("refused-rows");
+    const before = [await fileCount(), await linkCount()];
+    const bad = { ...sightPackage(), annotations: [...sightPackage().annotations, { id: { bad: 1 }, kind: "note", data: {} }] };
+    assert.equal((await call("ann", "POST", `/api/review/version/${id}/media/import`, bad)).status, 400);
+    const nan = { ...sightPackage(), annotations: [{ ...sightPackage().annotations[1]!, x: "1e999" }] };
+    assert.equal((await call("ann", "POST", `/api/review/version/${id}/media/import`, nan)).status, 400);
+    assert.deepEqual([await fileCount(), await linkCount()], before);
+    assert.equal((await call("blind", "POST", `/api/review/version/${id}/media/import`, sightPackage())).status, 404);
+    assert.equal((await call("blind", "GET", `/api/review/version/${id}/media/export`)).status, 404);
+    assert.deepEqual([await fileCount(), await linkCount()], before);
+  });
+
+  test("pictures are told by their bytes; ids in replies and reference images are remapped", async () => {
+    const id = await create("pictures");
+    const wrapped = JPG.toString("base64").replace(/(.{4})/g, "$1\r\n ");
+    const pkg = {
+      ...sightPackage(),
+      annotations: [
+        { ...sightPackage().annotations[0]!, data: { ...sightPackage().annotations[0]!.data, shots: ["ABCDEF0123456789"], replies: [{ id: "0f1e2d3c4b5a6978", text: "see", author: "Bob", created: T0 + 90, shots: ["reply-pic"] }] } },
+        { id: "1111111111111111", kind: "image", created_at: T0, updated_at: T0, data: { shot: "ref-pic", x: 0, y: 0, w: 10, h: 10 } },
+      ],
+      deleted: [],
+      shots: {
+        ABCDEF0123456789: `data:image/jpeg;base64,${wrapped}`, // upper-case hex, base64 with line breaks
+        "reply-pic": dataUrl("image/webp", PNG), // the bytes decide: a PNG
+        "ref-pic": dataUrl("image/jpg", JPG),
+        "not-a-picture": dataUrl("image/png", Buffer.from("hello not png")),
+        empty: "data:image/png;base64,",
+      },
+    };
+    const r = await call("ann", "POST", `/api/review/version/${id}/media/import`, pkg);
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.equal(r.body.shotsAdded, 3);
+    assert.equal(r.body.shotsSkipped, 2);
+    const read = (await call("ann", "GET", `/api/review/version/${id}/media`)).body;
+    const n = read.rows.find((x: { kind: string }) => x.kind === "note");
+    const img = read.rows.find((x: { kind: string }) => x.kind === "image");
+    const sha = (b: Buffer) => createHash("sha1").update(b).digest("hex").slice(0, 16);
+    assert.deepEqual(n.data.shots, ["abcdef0123456789"]);
+    assert.deepEqual(n.data.replies[0].shots, [sha(PNG)]);
+    assert.equal(img.data.shot, sha(JPG));
+    assert.equal(read.shots[sha(PNG)].mime, "image/png");
+    const exp = (await call("ann", "GET", `/api/review/version/${id}/media/export`)).body;
+    assert.equal(exp.shots.abcdef0123456789, dataUrl("image/jpeg", JPG));
+  });
+
+  test("an export carries only the pictures of live rows, and names the field's file", async () => {
+    const file = await upload("ann", "plate_v003.png", PNG, "image/png");
+    const r = await call("admin", "POST", "/api/batch", { ops: [{ op: "create", type: "version", fields: { project: { type: "project", id: ids.project }, code: "with file", media: { id: file } } }] });
+    const id = r.body.records[0].id as number;
+    await call("ann", "POST", `/api/review/version/${id}/media/import`, sightPackage());
+    // Delete the note that holds both pictures.
+    assert.equal((await app.inject({ method: "DELETE", url: `/api/review/version/${id}/media/rows/a1b2c3d4e5f60718?deletedAt=${T0 + 10_000}`, headers: { authorization: `Bearer ${tokens.ann}` } })).statusCode, 200);
+    const exp = (await call("vera", "GET", `/api/review/version/${id}/media/export`)).body;
+    assert.deepEqual(exp.shots, {});
+    assert.deepEqual(exp.annotations.map((x: { id: string }) => x.id), ["5566778899aabbcc"]);
+    const server = (await db.pool.query("SELECT id FROM server_identity")).rows[0].id;
+    assert.equal(exp.asset.id, `coreline:${server}:${file}`);
+    assert.equal(exp.asset.name, "plate_v003.png");
+    assert.equal(exp.asset.ext, ".png");
+    assert.equal(exp.asset.size, PNG.length);
+  });
+
+  test("two imports of one package at once store each picture once", async () => {
+    const id = await create("concurrent");
+    const files = await fileCount();
+    const res = await Promise.all(Array.from({ length: 4 }, () => call("ann", "POST", `/api/review/version/${id}/media/import`, sightPackage())));
+    assert.deepEqual(res.map((x) => x.status), [200, 200, 200, 200]);
+    assert.equal(await fileCount(), files + 2);
+    assert.equal(res.reduce((n, x) => n + x.body.shotsAdded, 0), 2);
+  });
+
+  test("upload limits answer as for any upload", async () => {
+    const id = await create("limits");
+    await db.pool.query("INSERT INTO settings (key, value) VALUES ('uploads.dailyBytesPerUser', '1') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value");
+    try {
+      const r = await call("ann", "POST", `/api/review/version/${id}/media/import`, sightPackage());
+      assert.equal(r.status, 429);
+      assert.equal(r.body.error.code, "limit_exceeded");
+    } finally {
+      await db.pool.query("DELETE FROM settings WHERE key = 'uploads.dailyBytesPerUser'");
+    }
   });
 });

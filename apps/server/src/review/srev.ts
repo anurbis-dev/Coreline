@@ -5,31 +5,67 @@ import { createHash } from "node:crypto";
 import { Readable } from "node:stream";
 import type pg from "pg";
 import type { Access } from "../auth/permissions.ts";
-import { FileError, type FileService } from "../files/files.ts";
+import type { FileService } from "../files/files.ts";
 import type { LoadedSchema } from "../meta/meta.ts";
 import { RC, type MergeStats, type ReviewRow } from "./core.ts";
-import { linkShot, loadShots, mergeReview, readReview, resolveTarget, reviewIdOf, ReviewError, type Target } from "./review.ts";
+import { linkShot, loadShots, mergeReview, prepareInput, readReview, resolveTarget, reviewIdOf, ReviewError, type Target } from "./review.ts";
 
 const HEX_ID = /^[0-9a-f]{16}$/;
-const DATA_URL = /^data:(image\/[a-z0-9.+-]+)(;[^,]*)?;base64,(.*)$/is;
+const DATA_URL = /^data:image\/[a-z0-9.+-]*(;[^,]*)?;base64,(.*)$/is;
 /** Largest picture in a package. */
 export const MAX_SHOT_BYTES = 32 * 1024 * 1024;
+/** Most pictures in one package; each is a file, a link and a journal event. */
+export const MAX_SHOTS = 500;
+/** Largest export: what an import (the 64 MiB body limit) can take back. */
+export const MAX_EXPORT_BYTES = 64 * 1024 * 1024;
+/** Advisory lock namespace for storing a review's pictures one import at a time ("rsht"). */
+const SHOT_LOCK = 0x72736874;
 
 export interface ExportOptions {
-  /** The server's host name, for the asset id `coreline:<host>:<file id>`. */
-  host: string;
   /** Written as `app`, e.g. "Coreline 0.1.0". */
   app: string;
   /** The sender's name. */
   author: string;
 }
 
+const isObj = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
 const extOf = (name: string) => {
   const m = /(\.[^./\\]+)$/.exec(name);
   return m ? m[1]!.toLowerCase() : "";
 };
 
-/** A review as a FORMAT.md v1 package: live rows, tombstones, the media's identity and the pictures as data URLs. */
+/** The picture type by its bytes, as Sight decides it (FORMAT.md "Shots": JPEG or PNG); null for anything else. */
+export function pictureType(b: Buffer): "image/jpeg" | "image/png" | null {
+  if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return "image/jpeg";
+  if (b.length >= 8 && b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return "image/png";
+  return null;
+}
+
+/** Shot ids the live rows use: notes' and replies' pictures (not deleted replies'), reference images. */
+export function usedShots(rows: readonly ReviewRow[]): Set<string> {
+  const out = new Set<string>();
+  const add = (v: unknown) => {
+    if (typeof v === "string" && v) out.add(v);
+  };
+  for (const r of rows) {
+    if (r.deleted_at != null) continue;
+    const d = r.data;
+    if (Array.isArray(d.shots)) d.shots.forEach(add);
+    add(d.shot);
+    if (Array.isArray(d.replies)) for (const x of d.replies) if (isObj(x) && !x.deleted && Array.isArray(x.shots)) x.shots.forEach(add);
+  }
+  return out;
+}
+
+/** This server's stable id (migration 0016). */
+export async function serverId(db: pg.Pool | pg.ClientBase): Promise<string> {
+  return String((await db.query("SELECT id FROM server_identity")).rows[0].id);
+}
+
+/**
+ * A review as a FORMAT.md v1 package: live rows, tombstones, the media's identity, and the pictures the live rows use
+ * as data URLs (as Sight's build_package). A picture whose bytes cannot be read is left out, as Sight does.
+ */
 export async function exportReview(
   pool: pg.Pool,
   schema: LoadedSchema,
@@ -39,10 +75,11 @@ export async function exportReview(
   opts: ExportOptions,
 ): Promise<Record<string, unknown>> {
   const review = await readReview(pool, schema, access, files, target);
+  const server = await serverId(pool);
   const file = review.file as { id: number; name: string; size: number; kind: string | null; width: number | null; height: number | null; duration: number | null } | null;
   const asset = file
     ? {
-        id: `coreline:${opts.host}:${file.id}`,
+        id: `coreline:${server}:${file.id}`,
         name: file.name,
         path: file.name,
         ext: extOf(file.name),
@@ -53,15 +90,28 @@ export async function exportReview(
         height: file.height,
         duration: file.duration,
       }
-    : { id: `coreline:${opts.host}:${target.type}:${target.id}:${target.field}`, name: null, path: null, ext: null, kind: null, size: null, mtime: null, width: null, height: null, duration: null };
+    : { id: `coreline:${server}:${target.type}:${target.id}:${target.field}`, name: null, path: null, ext: null, kind: null, size: null, mtime: null, width: null, height: null, duration: null };
   const shots: Record<string, string> = {};
+  let total = Buffer.byteLength(JSON.stringify(review.rows));
   if (files) {
+    const used = usedShots(review.rows);
     for (const [shot, view] of Object.entries(review.shots)) {
-      const where = await files.locate(view.file, "original");
-      if (!where) continue;
-      const chunks: Buffer[] = [];
-      for await (const c of await files.storage(where.storage).read(where.key)) chunks.push(c as Buffer);
-      shots[shot] = `data:${where.mime};base64,${Buffer.concat(chunks).toString("base64")}`;
+      if (!used.has(shot)) continue;
+      let bytes: Buffer;
+      try {
+        const where = await files.locate(view.file, "original");
+        if (!where) continue;
+        const chunks: Buffer[] = [];
+        for await (const c of await files.storage(where.storage).read(where.key)) chunks.push(c as Buffer);
+        bytes = Buffer.concat(chunks);
+      } catch {
+        continue; // missing bytes or a storage no longer configured
+      }
+      const mime = pictureType(bytes);
+      if (!mime) continue;
+      total += Math.ceil(bytes.length / 3) * 4;
+      if (total > MAX_EXPORT_BYTES) throw new ReviewError(413, `the review with its pictures is larger than ${MAX_EXPORT_BYTES} bytes, which an import cannot take back`);
+      shots[shot] = `data:${mime};base64,${bytes.toString("base64")}`;
     }
   }
   return {
@@ -83,12 +133,15 @@ export interface ImportResult {
   seq: number | null;
   /** Pictures stored by this import (already known ones are not stored again). */
   shotsAdded: number;
+  /** Pictures left out: not decodable, or not JPEG / PNG. */
+  shotsSkipped: number;
 }
 
 /**
- * Imports a package into the review it is sent to. Pictures are uploaded as the importing user and linked as shots
- * first (hex ids kept, others derived from the bytes, as Sight's review.put_shot does), then the rows are merged with
- * the authors given. A bundle is refused: its clips name other files.
+ * Imports a package into the review it is sent to. Everything is checked first (access, the package, every row), so a
+ * refused import stores nothing. Then pictures are uploaded as the importing user and linked as shots, one import of a
+ * review at a time (hex ids kept, others derived from the bytes, as Sight's review.put_shot), and the rows are merged
+ * with the authors given. A bundle is refused: its clips name other files.
  */
 export async function importReview(
   pool: pg.Pool,
@@ -98,56 +151,64 @@ export async function importReview(
   target: Target,
   pkg: unknown,
 ): Promise<ImportResult> {
-  if (!pkg || typeof pkg !== "object" || Array.isArray(pkg)) throw new ReviewError(400, "not a Sight review file");
-  const p = pkg as Record<string, unknown>;
-  if (p.format === "sight-review-bundle") throw new ReviewError(400, "this is a review bundle of several clips; import each clip's package into its own record");
-  if (p.format !== RC.FORMAT) throw new ReviewError(400, "not a Sight review file");
-  if (typeof p.version !== "number" || p.version > RC.FORMAT_VERSION) throw new ReviewError(400, "this review file was made by a newer Sight");
-  if (!p.asset || typeof p.asset !== "object") throw new ReviewError(400, "the review file has no asset");
-  if (!Array.isArray(p.annotations)) throw new ReviewError(400, "the review file has no annotations list");
-  const deleted = p.deleted === undefined || p.deleted === null ? [] : p.deleted;
-  if (!Array.isArray(deleted)) throw new ReviewError(400, "deleted must be a list");
-  const shotsIn = p.shots === undefined || p.shots === null ? {} : p.shots;
-  if (typeof shotsIn !== "object" || Array.isArray(shotsIn)) throw new ReviewError(400, "shots must be an object");
+  // The package checks of Sight's review._check_package, with its messages.
+  if (isObj(pkg) && pkg.format === "sight-review-bundle") throw new ReviewError(400, "this is a review bundle of several clips; import each clip's package into its own record");
+  if (!isObj(pkg) || pkg.format !== RC.FORMAT) throw new ReviewError(400, "not a Sight review file");
+  const version = pkg.version === undefined || pkg.version === null || pkg.version === false || pkg.version === "" || pkg.version === 0 ? 0 : Number(pkg.version);
+  if (!Number.isInteger(version)) throw new ReviewError(400, "review file is incomplete");
+  if (version > RC.FORMAT_VERSION) throw new ReviewError(400, "this review file was made by a newer Sight");
+  if (!Array.isArray(pkg.annotations) || !isObj(pkg.asset)) throw new ReviewError(400, "review file is incomplete");
+  const deleted = Array.isArray(pkg.deleted) ? pkg.deleted : [];
+  const shotsIn = isObj(pkg.shots) ? pkg.shots : {};
 
-  // Refuse before storing any picture when the user may not write the review.
+  // Refuse before storing any picture when the user may not write the review or a row would be refused.
   await resolveTarget(pool, schema, access, target, "write");
   const shotMap: Record<string, string> = {};
-  const pictures: Array<{ id: string; bytes: Buffer; mime: string }> = [];
-  for (const [sid, url] of Object.entries(shotsIn as Record<string, unknown>)) {
+  const pictures: Array<{ id: string; bytes: Buffer; mime: "image/jpeg" | "image/png" }> = [];
+  let shotsSkipped = 0;
+  const entries = Object.entries(shotsIn);
+  if (entries.length > MAX_SHOTS) throw new ReviewError(400, `a review file holds at most ${MAX_SHOTS} pictures`);
+  for (const [sid, url] of entries) {
     const m = typeof url === "string" ? DATA_URL.exec(url) : null;
-    // Sight skips what it cannot decode too; FORMAT.md pictures are JPEG or PNG.
-    if (!m || !["image/jpeg", "image/png"].includes(m[1]!.toLowerCase())) continue;
-    const bytes = Buffer.from(m[3]!, "base64");
-    if (bytes.length === 0) continue;
-    if (bytes.length > MAX_SHOT_BYTES) throw new ReviewError(400, `picture ${sid} is larger than ${MAX_SHOT_BYTES} bytes`);
+    if (m && (m[2]!.length * 3) / 4 > MAX_SHOT_BYTES + 3) throw new ReviewError(413, `picture ${sid} is larger than ${MAX_SHOT_BYTES} bytes`);
+    const bytes = m ? Buffer.from(m[2]!, "base64") : Buffer.alloc(0);
+    // Sight skips what it cannot decode; FORMAT.md pictures are JPEG or PNG, told by their bytes.
+    const mime = pictureType(bytes);
+    if (!mime) {
+      shotsSkipped++;
+      continue;
+    }
     const id = HEX_ID.test(sid.toLowerCase()) ? sid.toLowerCase() : createHash("sha1").update(bytes).digest("hex").slice(0, 16);
     if (id !== sid) shotMap[sid] = id;
-    pictures.push({ id, bytes, mime: m[1]!.toLowerCase() });
+    pictures.push({ id, bytes, mime });
   }
+  const input = { rows: pkg.annotations, deleted, rederive: true, shotMap };
+  prepareInput(target, input);
+
   let shotsAdded = 0;
   if (pictures.length) {
     if (!files) throw new ReviewError(503, "file storage is not configured on this server");
-    const reviewId = await reviewIdOf(pool, target);
-    const known = reviewId === null ? new Map<string, number>() : await loadShots(pool, reviewId, pictures.map((x) => x.id));
-    for (const pic of pictures) {
-      if (known.has(pic.id)) continue;
-      const ext = pic.mime === "image/png" ? "png" : "jpg";
-      try {
-        const up = await files.createUpload(access.user, { name: `shot-${pic.id}.${ext}`, size: pic.bytes.length, mime: pic.mime });
+    // One import of a review stores its pictures at a time, so two imports of one package store each picture once.
+    const lock = await pool.connect();
+    try {
+      await lock.query("SELECT pg_advisory_lock($1, hashtext($2))", [SHOT_LOCK, `${target.type}:${target.id}:${target.field}`]);
+      const reviewId = await reviewIdOf(pool, target);
+      const known = reviewId === null ? new Map<string, number>() : await loadShots(pool, reviewId, pictures.map((x) => x.id));
+      for (const pic of pictures) {
+        if (known.has(pic.id)) continue;
+        // Upload limits answer as for any upload (413, 429 with details): FileError goes through as it is.
+        const up = await files.createUpload(access.user, { name: `shot-${pic.id}.${pic.mime === "image/png" ? "png" : "jpg"}`, size: pic.bytes.length, mime: pic.mime });
         await files.appendChunk(access.user.id, up.id, { start: 0, end: pic.bytes.length - 1, total: pic.bytes.length }, Readable.from([pic.bytes]));
         const f = await files.completeUpload(access.user.id, up.id);
         const r = await linkShot(pool, schema, access, target, pic.id, f.id);
         known.set(pic.id, f.id);
         if (r.created) shotsAdded++;
-      } catch (e) {
-        if (e instanceof FileError) throw new ReviewError(e.status === 429 || e.status === 413 ? 400 : e.status, `picture ${pic.id}: ${e.message}`);
-        // Another import linked the same picture meanwhile: it is the same picture (same id).
-        if (e instanceof ReviewError && e.status === 409) continue;
-        throw e;
       }
+    } finally {
+      await lock.query("SELECT pg_advisory_unlock($1, hashtext($2))", [SHOT_LOCK, `${target.type}:${target.id}:${target.field}`]).catch(() => {});
+      lock.release();
     }
   }
-  const merged = await mergeReview(pool, schema, access, target, { rows: p.annotations, deleted, rederive: true, shotMap });
-  return { stats: merged.stats, changed: merged.changed, seq: merged.seq, shotsAdded };
+  const merged = await mergeReview(pool, schema, access, target, input);
+  return { stats: merged.stats, changed: merged.changed, seq: merged.seq, shotsAdded, shotsSkipped };
 }

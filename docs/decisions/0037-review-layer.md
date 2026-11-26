@@ -148,10 +148,15 @@ A review is not a view of records, so it gets its own subscription, carried by t
 - **Export** writes a FORMAT.md package:
   - the live rows, without `deleted_at`;
   - the tombstones;
-  - the shots as data URLs;
+  - the pictures the live rows use (notes, replies that are not deleted, reference images) as data URLs, as Sight's `build_package` does; a picture whose bytes cannot be read is left out. An export above 64 MiB is refused, because an import could not take it back;
   - `app` `"Coreline <version>"`, and `author` the user's name;
-  - `asset` with `id` `coreline:<host>:<file id>`, and the original's `name` / `size`, so Sight's name-and-size match finds a local copy; also `kind`, `width`, `height`, `duration` from the file. With no file in the field, the asset has only an `id` of `coreline:<host>:<type>:<id>:<field>`.
-- **Import** takes a package for the record and field it is sent to: there is no asset matching, since the caller names the target. It checks `format` and `version`; a newer version is refused, "made by a newer Sight". It stores the shots, then merges like `POST …/merge`. A bundle (`sight-review-bundle`) is refused with a message to import its clips one by one.
+  - `asset` with `id` `coreline:<server id>:<file id>`, and the original's `name` / `size`, so Sight's name-and-size match finds a local copy; also `kind`, `width`, `height`, `duration` from the file. With no file in the field, the asset's `id` is `coreline:<server id>:<type>:<id>:<field>` and its other keys are null.
+  - **Server id, not host.** The plan wrote `<host>`. A host name differs by how the server is reached (IP, LAN name, domain) and comes from the client's `Host` header, so the id would change and could be forged. Instead, each server has a random id made once by migration 0016 (`server_identity`).
+- **Import** takes a package for the record and field it is sent to: there is no asset matching, since the caller names the target.
+  - It checks the package as Sight's `_check_package` does: `format`, `version` (a newer one is refused, "made by a newer Sight"), `annotations` and `asset`. A bundle (`sight-review-bundle`) is refused with a message to import its clips one by one.
+  - **Everything is checked before anything is stored**: access, the package, and every row as the merge would store it. A refused import stores no picture.
+  - Pictures are told JPEG or PNG by their bytes, as Sight does; anything else is skipped. At most 500 per package.
+  - One import of a review stores its pictures at a time (an advisory lock), so two imports of one package store each picture once. The rows are then merged like `POST …/merge`.
 - **CLI.** `coreline review get <type> <id> <field>` (the rows as JSON), `coreline review export <type> <id> <field> [--out file]` and `coreline review import <type> <id> <field> <file.srev>`. An import covers what a merge from the command line would do.
 
 ## Consequences

@@ -103,7 +103,6 @@ export function registerReviewRoutes(api: FastifyInstance, ctx: Context): void {
   api.get(`${base}/export`, { schema: { params: PARAMS } }, async (req, reply) => {
     const t = target(req);
     const pkg = await exportReview(ctx.pool, await ctx.schema(), await ctx.accessOf(req), ctx.files, t, {
-      host: req.hostname,
       app: `Coreline ${ctx.version}`,
       author: authorName(ctx.signedIn(req)),
     });
@@ -114,7 +113,7 @@ export function registerReviewRoutes(api: FastifyInstance, ctx: Context): void {
   // Imports a package into this review: pictures stored as shots, rows merged with the authors given.
   api.post(`${base}/import`, { bodyLimit: 64 * MiB, schema: { params: PARAMS, body: { type: "object" } } }, async (req) => {
     const r = await importReview(ctx.pool, await ctx.schema(), await ctx.accessOf(req), ctx.files, target(req), req.body);
-    return { stats: r.stats, changed: r.changed.length, shotsAdded: r.shotsAdded, seq: r.seq };
+    return { changed: r.changed, stats: r.stats, seq: r.seq, shotsAdded: r.shotsAdded, shotsSkipped: r.shotsSkipped };
   });
 
   // A picture for notes and reference images: an uploaded file (POST /api/uploads) linked under its shot id.

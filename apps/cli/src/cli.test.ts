@@ -205,7 +205,15 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     const out = join(dir, "out.srev");
     assert.deepEqual(await ok("admin", ["review", "export", "task", String(a.id), "movie", "--out", out]), { written: out, rows: 1, deleted: 0, shots: 0 });
     assert.equal((await ok("admin", ["review", "import", "task", String(b.id), "movie", "-"], { stdin: await text(createReadStream(out)) })).stats.added, 1);
+    const written = JSON.parse(await text(createReadStream(out)));
+    const api = await ok("admin", ["review", "export", "task", String(a.id), "movie"]);
+    assert.deepEqual({ ...written, exported_at: 0 }, { ...api, exported_at: 0 });
+    assert.equal((await ok("admin", ["review", "import", "task", String(b.id), "movie", "-"], { stdin: "\ufeff" + JSON.stringify(pkg) })).stats.unchanged, 1);
     assert.equal((await cli("admin", ["review", "get", "task", String(a.id), "name"])).code, EXIT.notFound);
+    assert.equal((await cli("admin", ["review", "get", "task", "0x1F", "movie"])).code, EXIT.usage);
+    assert.equal((await cli("admin", ["review", "get", "task", String(a.id), "movie", "--out", out])).code, EXIT.usage);
+    assert.equal((await cli("nobody", ["review", "frob", "task", "1", "movie"])).code, EXIT.usage, "usage before signing in");
+    assert.equal((await cli("admin", ["review", "import", "task", String(a.id), "movie", join(dir, "missing.srev")])).code, EXIT.notFound);
     assert.equal((await cli("admin", ["review", "export", "task", String(a.id)])).code, EXIT.usage);
     assert.equal((await cli("admin", ["review", "import", "task", String(a.id), "movie", "-"], { stdin: "not json" })).code, EXIT.invalid);
   });

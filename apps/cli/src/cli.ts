@@ -986,25 +986,23 @@ async function watch(rest: string[], io: Io, print: (v: unknown) => void): Promi
 
 export const UPLOAD_CHUNK = 8 * 1024 * 1024;
 
-/** Chunked upload (ADR-0013): asks the server where to resume, so a rerun after a failure continues. */
 /** A file field's review (ADR-0037): its rows, or a .srev package out and in. */
 async function review(rest: string[], io: Io): Promise<unknown> {
   const { values, positionals } = parse(rest, { out: { type: "string" } });
   const [sub, type, id, field, file] = positionals;
   const usage = "usage: coreline review get TYPE ID FIELD | review export TYPE ID FIELD [--out FILE] | review import TYPE ID FIELD FILE|-";
   const key = /^[a-z][a-z0-9_]{0,39}$/;
-  if (!sub || !type || !id || !field || !key.test(type) || !key.test(field) || positionals.length !== (sub === "import" ? 5 : 4)) throw new CliError(EXIT.usage, usage);
-  const path = `/api/review/${type}/${int(id, "ID")}/${field}`;
-  const api = await client(io);
-  if (sub === "get") return api.call("GET", path);
-  if (sub === "export") {
-    const pkg = (await api.call("GET", `${path}/export`)) as { annotations: unknown[]; deleted: unknown[]; shots: Record<string, unknown> };
-    if (!values.out) return pkg;
-    await writeFile(values.out, JSON.stringify(pkg));
-    return { written: values.out, rows: pkg.annotations.length, deleted: pkg.deleted.length, shots: Object.keys(pkg.shots).length };
-  }
+  const count = { get: 4, export: 4, import: 5 }[sub ?? ""];
+  if (!count || positionals.length !== count || !key.test(type!) || !key.test(field!) || !/^[1-9]\d*$/.test(id!)) throw new CliError(EXIT.usage, usage);
+  if (values.out !== undefined && sub !== "export") throw new CliError(EXIT.usage, "--out is for review export");
+  const path = `/api/review/${type}/${id}/${field}`;
   if (sub === "import") {
-    let text = file === "-" ? await io.readStdin() : await readFile(file!, "utf8");
+    let text: string;
+    try {
+      text = file === "-" ? await io.readStdin() : await readFile(file!, "utf8");
+    } catch (e) {
+      throw new CliError(EXIT.notFound, `cannot read ${file}: ${(e as Error).message}`);
+    }
     if (text.charCodeAt(0) === 0xfeff) text = text.slice(1); // FORMAT.md: a BOM is accepted
     let pkg: unknown;
     try {
@@ -1012,11 +1010,17 @@ async function review(rest: string[], io: Io): Promise<unknown> {
     } catch {
       throw new CliError(EXIT.invalid, "not a Sight review file (not JSON)");
     }
-    return api.call("POST", `${path}/import`, pkg);
+    return (await client(io)).call("POST", `${path}/import`, pkg);
   }
-  throw new CliError(EXIT.usage, usage);
+  const api = await client(io);
+  if (sub === "get") return api.call("GET", path);
+  const pkg = (await api.call("GET", `${path}/export`)) as { annotations: unknown[]; deleted: unknown[]; shots: Record<string, unknown> };
+  if (!values.out) return pkg;
+  await writeFile(values.out, JSON.stringify(pkg));
+  return { written: values.out, rows: pkg.annotations.length, deleted: pkg.deleted.length, shots: Object.keys(pkg.shots).length };
 }
 
+/** Chunked upload (ADR-0013): asks the server where to resume, so a rerun after a failure continues. */
 async function upload(rest: string[], io: Io): Promise<unknown> {
   const { values, positionals } = parse(rest, { attach: { type: "string" }, version: { type: "string" }, wait: { type: "boolean" }, mime: { type: "string" } });
   const [path] = need(positionals, 1, "upload FILE");
