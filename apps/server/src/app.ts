@@ -28,7 +28,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     }
   });
 
-  if (deps.api) registerApi(app, deps.api);
+  if (deps.api) registerApi(app, { ...deps.api, version: deps.version });
   if (deps.webRoot) registerWeb(app, deps.webRoot);
   return app;
 }

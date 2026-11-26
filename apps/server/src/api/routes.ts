@@ -49,6 +49,8 @@ export interface ApiDeps {
   localSignIn?: string;
   /** Path templates (ADR-0016); one is created when not given. */
   pipeline?: PipelineService;
+  /** The server's version (set by buildApp). */
+  version?: string;
 }
 
 declare module "fastify" {
@@ -99,7 +101,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
 
       registerAuthRoutes(api, deps, { signedIn, requireAdmin, schema: () => schemas.get() });
       registerFileRoutes(api, { files: deps.files, signedIn, accessOf, schema: () => schemas.get(), pool: deps.pool, requireAdmin });
-      registerReviewRoutes(api, { pool: deps.pool, files: deps.files, signedIn, accessOf, schema: () => schemas.get() });
+      registerReviewRoutes(api, { pool: deps.pool, files: deps.files, signedIn, accessOf, schema: () => schemas.get(), version: deps.version ?? "dev" });
       registerPipelineRoutes(api, { pool: deps.pool, pipeline: deps.pipeline ?? new PipelineService(deps.pool), accessOf, requireAdmin, schema: () => schemas.get() });
 
       api.get("/schema", { schema: { querystring: { type: "object", properties: { project: { type: "integer", minimum: 1 } } } } }, async (req) => {
