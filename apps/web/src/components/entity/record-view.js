@@ -7,7 +7,7 @@ import { h, render } from "../../lib/dom.js";
 import { errorText } from "../../lib/form.js";
 import { NAMES_EVENT, links } from "../../lib/links.js";
 import { CHANGE_EVENT, LiveView } from "../../lib/live-view.js";
-import { NEW_STATUS, NOTE, notesOf } from "../../lib/notes.js";
+import { NEW_STATUS, NOTE, noteAnchor, notesOf } from "../../lib/notes.js";
 import { pipelineOf } from "../../lib/pipeline.js";
 import { usedFields } from "../../lib/project-settings.js";
 import { realtime } from "../../lib/realtime.js";
@@ -192,8 +192,9 @@ export class CtRecordView extends HTMLElement {
       this.subs.push(watched.stop);
     }
     const notes = notesOf(schema);
-    if (notes?.about && (notes.about.targets ?? []).includes(type.key) && !props.compact) {
-      const watched = this.watch(notes.type.key, { field: notes.about.key, op: "is", value: { type: type.key, id } });
+    const anchor = notes && noteAnchor(notes, type.key);
+    if (notes && anchor && !props.compact) {
+      const watched = this.watch(notes.type.key, { field: anchor.key, op: "is", value: { type: type.key, id } });
       this.notes = watched.view;
       this.subs.push(watched.stop);
     }
@@ -615,7 +616,7 @@ export class CtRecordView extends HTMLElement {
       items.push({ at: String(event.at), node: this.activityItem(event.actor?.name ?? t("record.unknownAuthor"), String(event.at), this.describeEvent(event, schema)) });
     }
     items.sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
-    const canPost = notesInfo?.about && (notesInfo.about.targets ?? []).includes(props.type.key) && this.projectOf(record) !== null;
+    const canPost = !!notesInfo && !!noteAnchor(notesInfo, props.type.key) && this.projectOf(record) !== null;
     this.composer.placeholder = t("record.postNote", { name: this.titleOf(record) });
     this.composer.setAttribute("aria-label", this.composer.placeholder);
     return h(
@@ -695,9 +696,10 @@ export class CtRecordView extends HTMLElement {
     const props = /** @type {RecordProps} */ (this.props);
     const body = this.composer.value.trim();
     const project = this.projectOf(record);
-    // Fields the project switched off (ADR-0031) are not written: without "about" a note cannot hang here at all.
+    // Fields the project switched off (ADR-0031) are not written: without its anchor field a note cannot hang here.
     const notes = notesOf(props.schema);
-    if (!body || project === null || !notes?.about) return;
+    const anchor = notes && noteAnchor(notes, props.type.key);
+    if (!body || project === null || !notes || !anchor) return;
     const user = currentUser();
     try {
       await api("POST", "/batch", {
@@ -709,7 +711,7 @@ export class CtRecordView extends HTMLElement {
               project: { type: "project", id: project },
               [NOTE.subject]: body.split("\n")[0]?.slice(0, 80),
               [NOTE.body]: body,
-              [NOTE.about]: { type: props.type.key, id: props.id },
+              [anchor.key]: { type: props.type.key, id: props.id },
               [NOTE.status]: NEW_STATUS,
               ...(notes.author && user?.person ? { [NOTE.author]: user.person } : {}),
             },

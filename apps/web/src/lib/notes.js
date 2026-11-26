@@ -32,6 +32,22 @@ export function notesOf(schema) {
 }
 
 /**
+ * The note field that hangs notes on records of a type, for that type's record page: `about` when it can point at
+ * the type, otherwise the one other single link of the note type that can (for example `note.playlist`, a separate
+ * field because `about` cannot gain targets, ADR-0036). The author and reply links never count. Null when no such
+ * field, or more than one, exists: the page then shows notes only in its generic linked tabs.
+ * @param {NonNullable<ReturnType<typeof notesOf>>} notes
+ * @param {string} typeKey
+ */
+export function noteAnchor(notes, typeKey) {
+  if ((notes.about?.targets ?? []).includes(typeKey)) return notes.about;
+  const others = notes.type.fields.filter(
+    (f) => f.enabled !== false && f.type === "entity" && ![NOTE.about, NOTE.author, NOTE.replyTo, "project"].includes(f.key) && (f.targets ?? []).includes(typeKey),
+  );
+  return others.length === 1 ? (others[0] ?? null) : null;
+}
+
+/**
  * The view filter of a project's topics (notes that are not replies) with the given statuses. A note without a
  * status (made in the grid, or before statuses existed) counts as open.
  * @param {number} projectId
