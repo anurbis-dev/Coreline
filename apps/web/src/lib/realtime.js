@@ -10,6 +10,7 @@ import { onSessionChange } from "./session.js";
  * @typedef {{ t: "view", seq: number, ids: number[] } | { t: "delta", seq: number, changes: Change[] }
  *   | { t: "columns_stale", types?: string[], ids?: number[] } | { t: "reload" } | { t: "error", message: string }} ViewMessage
  * @typedef {"connecting" | "live" | "offline"} ConnectionState
+ * @typedef {{ type: string, id: number, field: string }} ReviewTarget
  */
 
 /** The close code the server uses when the session behind a socket ended. */
@@ -29,6 +30,9 @@ class Realtime extends EventTarget {
   state = "offline";
   /** @type {Map<string, { spec: ViewSpec, handler: (msg: ViewMessage) => void, seq: number | null }>} */
   subs = new Map();
+  /** Review subscriptions (ADR-0037): rows of one review by id. */
+  /** @type {Map<string, { target: ReviewTarget, handler: (msg: any) => void, seq: number | null }>} */
+  reviews = new Map();
   next = 1;
   retry = 0;
   /** @type {ReturnType<typeof setTimeout> | undefined} */
@@ -56,6 +60,32 @@ class Realtime extends EventTarget {
     };
   }
 
+  /**
+   * Subscribes to one review (ADR-0037): `review` (the whole review, without `since`) and `review_delta` messages go
+   * to `handler`, and `reload` / `error` notices. With `since` (the `seq` of a GET) only later changes are sent.
+   * Returns the function that ends the subscription.
+   * @param {ReviewTarget} target
+   * @param {number | null} since
+   * @param {(msg: any) => void} handler
+   */
+  subscribeReview(target, since, handler) {
+    const sub = `r${this.next++}`;
+    this.reviews.set(sub, { target, handler, seq: since });
+    if (this.state === "live") this.sendReviewSub(sub);
+    else this.connect();
+    return () => {
+      this.reviews.delete(sub);
+      if (this.state === "live") this.send({ t: "unsub", sub });
+    };
+  }
+
+  /** @param {string} sub */
+  sendReviewSub(sub) {
+    const entry = this.reviews.get(sub);
+    if (!entry) return;
+    this.send({ t: "review_sub", sub, ...entry.target, ...(entry.seq !== null ? { since: entry.seq } : {}) });
+  }
+
   connect() {
     if (this.ws) return;
     clearTimeout(this.timer);
@@ -78,13 +108,14 @@ class Realtime extends EventTarget {
         const res = await fetch("/api/auth/me", { credentials: "same-origin" }).catch(() => null);
         if (res?.status === 401) {
           this.subs.clear();
+          this.reviews.clear();
           window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
           return;
         }
       }
       if (this.ws) return;
       // Reconnect only while something is subscribed: 1 s, 2 s, 4 s ... up to 30 s.
-      if (this.subs.size === 0 && !this.keepOpen) return;
+      if (this.subs.size === 0 && this.reviews.size === 0 && !this.keepOpen) return;
       const delay = Math.min(30_000, 1000 * 2 ** this.retry++);
       this.timer = setTimeout(() => this.connect(), delay);
     };
@@ -101,7 +132,16 @@ class Realtime extends EventTarget {
         clearInterval(this.pinger);
         this.pinger = setInterval(() => this.send({ t: "ping" }), 25_000);
         for (const sub of this.subs.keys()) this.sendSub(sub);
+        for (const sub of this.reviews.keys()) this.sendReviewSub(sub);
         return;
+      case "review":
+      case "review_delta": {
+        const entry = this.reviews.get(msg.sub);
+        if (!entry) return;
+        entry.seq = msg.seq;
+        entry.handler(msg);
+        return;
+      }
       case "view": {
         const entry = this.subs.get(msg.sub);
         if (!entry) return;
@@ -128,6 +168,14 @@ class Realtime extends EventTarget {
         for (const entry of this.subs.values()) if (entry.seq !== null) entry.seq = msg.seq;
         return;
       case "reload": {
+        const review = this.reviews.get(msg.sub);
+        if (review) {
+          // The server dropped it (access or schema changed): subscribe again from where it was; a review that is no
+          // longer visible answers with an error.
+          review.handler({ t: "reload" });
+          this.sendReviewSub(msg.sub);
+          return;
+        }
         const entry = this.subs.get(msg.sub);
         if (!entry) return;
         entry.seq = null;
@@ -147,7 +195,7 @@ class Realtime extends EventTarget {
         this.setUnread(msg.unread);
         return;
       case "error": {
-        const entry = msg.sub ? this.subs.get(msg.sub) : undefined;
+        const entry = msg.sub ? (this.subs.get(msg.sub) ?? this.reviews.get(msg.sub)) : undefined;
         if (entry) entry.handler({ t: "error", message: String(msg.message) });
         return;
       }
@@ -181,6 +229,7 @@ class Realtime extends EventTarget {
   /** Closes the connection, for example after signing out. */
   close() {
     this.subs.clear();
+    this.reviews.clear();
     this.keepOpen = false;
     clearTimeout(this.timer);
     const ws = this.ws;

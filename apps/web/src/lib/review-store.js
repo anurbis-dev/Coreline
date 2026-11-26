@@ -1,0 +1,518 @@
+// Coreline's store for Sight's annotator (ADR-0037, ADR-0038): the `host.store` contract of Sight's
+// docs/ARCHITECTURE.md "Annotator store", over the review API (docs/API.md "Review").
+//
+// The annotator keeps a write queue of its own (in localStorage, replayed after a reload) and calls `writeRow` for
+// each entry. Its rows carry `target_asset_id`, the annotator's id of the open file. Here that id names a review:
+// `<type>/<id>/<field>` (`reviewAssetId`). Rows go to the server as FORMAT.md rows, without that column.
+//
+// - A create is a PUT of the full row: the server merges it with the stored copy (an upsert, never a replace).
+// - A patch or a batch item carries only the changed columns, but the server merges full rows. So the store keeps the
+//   last copy of every row it has seen (the review's GET, live deltas, write answers) and sends that copy with the
+//   changed columns laid over it. A row that is gone or deleted on the server is skipped, never revived.
+// - A delete is a tombstone stamped with the queue entry's time.
+// - The server stamps the author of new notes, replies, state events and review states (`mergesOnServer`).
+//
+// Signed URLs (media and shots) expire: the store re-reads the review shortly before, and on demand (`refresh`).
+
+/** @typedef {{ type: string, id: number, field: string }} ReviewTarget */
+/** @typedef {Record<string, any> & { id: string }} Row */
+/** @typedef {{ file: number, url: string, mime?: string, width?: number | null, height?: number | null }} Shot */
+/**
+ * @typedef {{ target: ReviewTarget, file: any, rows: Map<string, Row>, shots: Map<string, Shot>, seq: number | null,
+ *   expiresAt: number, timer: ReturnType<typeof setTimeout> | undefined, loading: Promise<void> | null }} Review
+ */
+/**
+ * @typedef {{ t: "review", seq: number, rows: Row[], deleted: { id: string, deleted_at: number }[], shots?: Record<string, Shot> }
+ *   | { t: "review_delta", seq: number, rows: Row[], shots?: Record<string, Shot> } | { t: "reload" } | { t: "error", message: string }} ReviewMessage
+ */
+/** @typedef {(target: ReviewTarget, since: number | null, handler: (msg: ReviewMessage) => void) => () => void} SubscribeReview */
+/** @typedef {{ ok: boolean, status: number }} WriteResult */
+
+/** The FORMAT.md columns the server stores (apps/server/src/review/core.ts ROW_COLUMNS, without deleted_at). */
+export const ROW_COLUMNS = ["id", "kind", "shape_kind", "x", "y", "w", "h", "rotation", "z_index", "color", "locked", "data", "created_at", "updated_at"];
+/** The columns a patch may change (Sight's annotate.js obFields). */
+const PATCH_COLUMNS = ["data", "z_index", "color", "x", "y", "w", "h", "shape_kind", "updated_at"];
+const HEX16 = /^[0-9a-f]{16}$/;
+const KEY = /^[a-z][a-z0-9_]{0,39}$/;
+/** Re-read a review this long before its signed URLs expire. */
+const REFRESH_BEFORE_MS = 10 * 60_000;
+/** The key in this browser that remembers which review a row with a write on the way belongs to. */
+const TARGETS_KEY = "coreline-review-targets";
+
+/**
+ * The annotator's asset id for a review.
+ * @param {ReviewTarget} t
+ */
+export const reviewAssetId = (t) => `${t.type}/${t.id}/${t.field}`;
+
+/**
+ * The review an asset id names, or null.
+ * @param {unknown} aid
+ * @returns {ReviewTarget | null}
+ */
+export function parseAssetId(aid) {
+  const parts = String(aid ?? "").split("/");
+  if (parts.length !== 3) return null;
+  const [type = "", idText = "", field = ""] = parts;
+  const id = Number(idText);
+  if (!KEY.test(type) || !KEY.test(field) || !Number.isSafeInteger(id) || id < 1 || String(id) !== idText) return null;
+  return { type, id, field };
+}
+
+/** @param {ReviewTarget} t */
+const basePath = (t) => `/api/review/${encodeURIComponent(t.type)}/${t.id}/${encodeURIComponent(t.field)}`;
+
+/**
+ * A FORMAT.md row for the server: the stored columns only (no `scope`, `target_asset_id`, `deleted_at`).
+ * @param {Record<string, any>} r
+ * @returns {Row}
+ */
+export function toServerRow(r) {
+  /** @type {Record<string, any>} */
+  const out = {};
+  for (const c of ROW_COLUMNS) if (r[c] !== undefined) out[c] = r[c];
+  return /** @type {Row} */ (out);
+}
+
+/** 16 random hex characters, a FORMAT.md id. */
+function newId() {
+  const b = new Uint8Array(8);
+  crypto.getRandomValues(b);
+  return [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * Sight's shot id for a picture: the first 16 hex digits of the bytes' SHA-1 (review.put_shot), so the same picture
+ * is the same shot everywhere.
+ * @param {Blob} blob
+ */
+export async function shotIdOf(blob) {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-1", await blob.arrayBuffer()));
+  return [...digest.slice(0, 8)].map((x) => x.toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * Creates the page's one store (the annotator takes one store per page).
+ * @param {{
+ *   userId: number,
+ *   fetch?: typeof fetch,
+ *   subscribe?: SubscribeReview,
+ *   upload?: (file: File) => Promise<number>,
+ *   storage?: Storage | null,
+ *   now?: () => number,
+ * }} options
+ */
+export function createCorelineStore(options) {
+  const doFetch = options.fetch ?? ((input, init) => globalThis.fetch(input, init));
+  const now = options.now ?? Date.now;
+  const storage = options.storage === undefined ? safeLocalStorage() : options.storage;
+  /** @type {Map<string, Review>} */
+  const reviews = new Map();
+  /** Object URLs of shots put from this page, shown before the server's signed URL arrives. */
+  /** @type {Map<string, string>} */
+  const localShots = new Map();
+  /** The review the annotator loaded last: new shots are linked to it. */
+  let current = /** @type {string | null} */ (null);
+  /** @type {Set<(aid: string) => void>} */
+  const urlWatchers = new Set();
+
+  // Which review a row belongs to, for writes replayed after a reload (the annotator's patch / delete carry only the
+  // row id). Kept per user while the write is on the way.
+  const targetsKey = `${TARGETS_KEY}@${options.userId}`;
+  /** @param {string} id @param {string | null} aid */
+  const rememberTarget = (id, aid) => {
+    if (!storage) return;
+    try {
+      const all = readTargetsAt(targetsKey);
+      if (aid) all[id] = aid;
+      else delete all[id];
+      if (Object.keys(all).length) storage.setItem(targetsKey, JSON.stringify(all));
+      else storage.removeItem(targetsKey);
+    } catch {
+      // Without storage a replayed write of an unknown row is refused (the badge shows it).
+    }
+  };
+  /** @param {string} key */
+  const readTargetsAt = (key) => {
+    try {
+      const v = JSON.parse(storage?.getItem(key) ?? "{}");
+      return v && typeof v === "object" && !Array.isArray(v) ? /** @type {Record<string, string>} */ (v) : {};
+    } catch {
+      return {};
+    }
+  };
+
+  /** @param {string} id */
+  const targetOfRow = (id) => {
+    for (const [aid, r] of reviews) if (r.rows.has(id)) return aid;
+    return readTargetsAt(targetsKey)[id] ?? null;
+  };
+
+  /** @param {string} aid */
+  const reviewOf = (aid) => {
+    let r = reviews.get(aid);
+    if (!r) {
+      const target = parseAssetId(aid);
+      if (!target) throw new Error(`not a review: ${aid}`);
+      r = { target, file: null, rows: new Map(), shots: new Map(), seq: null, expiresAt: 0, timer: undefined, loading: null };
+      reviews.set(aid, r);
+    }
+    return r;
+  };
+
+  /**
+   * Takes rows the server sent (live and tombstones) into the cache; an older copy never replaces a newer one.
+   * @param {Review} r
+   * @param {Row[]} rows
+   */
+  const keepRows = (r, rows) => {
+    for (const row of rows) {
+      if (!row || typeof row.id !== "string") continue;
+      const id = row.id.toLowerCase();
+      const old = r.rows.get(id);
+      if (old && stamp(old) > stamp(row)) continue;
+      r.rows.set(id, { ...row, id });
+    }
+  };
+  /** @param {Row} row */
+  const stamp = (row) => Math.max(Number(row.updated_at) || 0, Number(row.deleted_at) || 0);
+
+  /**
+   * @param {Review} r
+   * @param {Record<string, Shot> | undefined} shots
+   */
+  const keepShots = (r, shots) => {
+    for (const [id, s] of Object.entries(shots ?? {})) if (s && typeof s.url === "string") r.shots.set(id.toLowerCase(), s);
+  };
+
+  /** The live rows of a review as the annotator reads them (ms stamps, `target_asset_id`). @param {string} aid */
+  const liveRows = (aid) => {
+    const r = reviews.get(aid);
+    if (!r) return [];
+    return [...r.rows.values()].filter((x) => x.deleted_at == null).map(({ deleted_at: _d, ...x }) => ({ ...x, scope: "asset", target_asset_id: aid }));
+  };
+
+  /** Re-reads the review before its signed URLs expire. @param {string} aid @param {Review} r */
+  const scheduleRefresh = (aid, r) => {
+    clearTimeout(r.timer);
+    if (!r.expiresAt) return;
+    const ms = Math.max(30_000, r.expiresAt - REFRESH_BEFORE_MS - now());
+    r.timer = setTimeout(() => void refresh(aid).catch(() => {}), ms);
+  };
+
+  /**
+   * GETs a review into the cache.
+   * @param {string} aid
+   */
+  async function fetchReview(aid) {
+    const r = reviewOf(aid);
+    const res = await doFetch(basePath(r.target), { credentials: "same-origin", headers: { accept: "application/json" } });
+    if (!res.ok) throw Object.assign(new Error(`review ${aid}: ${res.status}`), { status: res.status });
+    const body = await res.json();
+    keepRows(r, body.rows ?? []);
+    // A tombstone in the GET wins over a live copy cached earlier only when it is newer (keepRows compares).
+    keepRows(r, (body.deleted ?? []).map((/** @type {{ id: string, deleted_at: number }} */ d) => ({ id: d.id, deleted_at: d.deleted_at, updated_at: d.deleted_at })));
+    keepShots(r, body.shots);
+    r.file = body.file ?? null;
+    r.seq = typeof body.seq === "number" ? body.seq : r.seq;
+    const exp = Date.parse(r.file?.expiresAt ?? "");
+    r.expiresAt = Number.isFinite(exp) ? exp : 0;
+    scheduleRefresh(aid, r);
+    for (const fn of urlWatchers) fn(aid);
+  }
+
+  /**
+   * Re-reads a review: new signed URLs (after a 403 or near their expiry) and the rows as the server has them.
+   * @param {string} aid
+   */
+  function refresh(aid) {
+    const r = reviewOf(aid);
+    if (!r.loading) r.loading = fetchReview(aid).finally(() => (r.loading = null));
+    return r.loading;
+  }
+
+  /**
+   * One request of a write; updates the cache from the answer.
+   * @param {string} aid
+   * @param {string} path below the review's base path
+   * @param {RequestInit} init
+   * @param {{ signal?: AbortSignal, keepalive?: boolean }} [extra]
+   * @returns {Promise<WriteResult>}
+   */
+  function send(aid, path, init, extra) {
+    const r = reviewOf(aid);
+    const res = doFetch(basePath(r.target) + path, { credentials: "same-origin", ...init, ...(extra ?? {}) });
+    return res.then(async (resp) => {
+      if (resp.ok) {
+        const body = await resp.json().catch(() => null);
+        if (body?.row) keepRows(r, [body.row]);
+        if (Array.isArray(body?.changed)) keepRows(r, body.changed);
+      }
+      return { ok: resp.ok, status: resp.status };
+    });
+  }
+
+  const JSON_HDR = { "content-type": "application/json", accept: "application/json" };
+
+  /**
+   * The annotator's row writes (the queue's transport). Synchronous up to the first request, so a write on page hide
+   * (`keepalive`) goes out before the page is gone.
+   * @param {{ op: "create" | "patch" | "delete", id: string, body?: any, at?: number | null } | { op: "batch", items: any[] }} req
+   * @param {{ signal?: AbortSignal, keepalive?: boolean }} [extra]
+   * @returns {Promise<WriteResult>}
+   */
+  function writeRow(req, extra) {
+    try {
+      if (req.op === "batch") return writeBatch(req.items, extra);
+      const id = String(req.id).toLowerCase();
+      if (!HEX16.test(id)) return Promise.resolve({ ok: false, status: 400 });
+      if (req.op === "create") {
+        const aid = String(req.body?.target_asset_id ?? "") || targetOfRow(id);
+        if (!aid || !parseAssetId(aid)) return Promise.resolve({ ok: false, status: 404 });
+        const row = toServerRow({ ...req.body, id });
+        return track(id, aid, send(aid, `/rows/${id}`, { method: "PUT", headers: JSON_HDR, body: JSON.stringify(row) }, extra));
+      }
+      const aid = targetOfRow(id);
+      // A row of no review this browser knows: nothing to write it to.
+      if (!aid) return Promise.resolve({ ok: false, status: 404 });
+      if (req.op === "delete") {
+        const at = Number(req.at) || now();
+        return track(id, aid, send(aid, `/rows/${id}?deletedAt=${Math.trunc(at)}`, { method: "DELETE", headers: { accept: "application/json" } }, extra));
+      }
+      if (req.op === "patch") return writePatches(aid, [{ ...req.body, id }], extra);
+      return Promise.resolve({ ok: false, status: 400 });
+    } catch (e) {
+      return Promise.reject(e);
+    }
+  }
+
+  /**
+   * Remembers the row's review while the write is on the way.
+   * @param {string} id
+   * @param {string} aid
+   * @param {Promise<WriteResult>} p
+   */
+  function track(id, aid, p) {
+    rememberTarget(id, aid);
+    return p.then((res) => {
+      // Landed, or refused for good: the queue drops the entry, so the row's target is no longer needed.
+      if (res.ok || (res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429)) rememberTarget(id, null);
+      return res;
+    });
+  }
+
+  /**
+   * Patches of rows in one review: each the stored copy with the changed columns laid over it, sent as one merge.
+   * @param {string} aid
+   * @param {any[]} items `{ id, ...changed columns }`
+   * @param {{ signal?: AbortSignal, keepalive?: boolean }} [extra]
+   * @returns {Promise<WriteResult>}
+   */
+  function writePatches(aid, items, extra) {
+    const r = reviewOf(aid);
+    const missing = items.some((it) => !r.rows.has(it.id));
+    // After a reload the queue may replay a patch before the review was read: read it first (not on page hide).
+    if (missing && r.seq === null && !extra?.keepalive) {
+      return refresh(aid).then(
+        () => writePatches(aid, items, extra),
+        (/** @type {any} */ e) => ({ ok: false, status: Number(e?.status) || 503 }),
+      );
+    }
+    /** @type {Row[]} */
+    const rows = [];
+    for (const it of items) {
+      const stored = r.rows.get(it.id);
+      // Gone or deleted on the server: skipped, never revived (the store contract).
+      if (!stored || stored.deleted_at != null) continue;
+      /** @type {Record<string, any>} */
+      const row = { ...stored };
+      for (const c of PATCH_COLUMNS) if (it[c] !== undefined) row[c] = it[c];
+      rows.push(toServerRow(row));
+    }
+    if (!rows.length) return Promise.resolve({ ok: true, status: 200 });
+    const ids = rows.map((x) => x.id);
+    for (const id of ids) rememberTarget(id, aid);
+    return send(aid, "/rows", { method: "POST", headers: JSON_HDR, body: JSON.stringify({ rows, deleted: [] }) }, extra).then((res) => {
+      if (res.ok || (res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429)) for (const id of ids) rememberTarget(id, null);
+      return res;
+    });
+  }
+
+  /**
+   * A batch of patches, which may span reviews (one merge per review).
+   * @param {any[]} items
+   * @param {{ signal?: AbortSignal, keepalive?: boolean }} [extra]
+   * @returns {Promise<WriteResult>}
+   */
+  function writeBatch(items, extra) {
+    /** @type {Map<string, any[]>} */
+    const byReview = new Map();
+    for (const it of items ?? []) {
+      const id = String(it?.id ?? "").toLowerCase();
+      if (!HEX16.test(id)) return Promise.resolve({ ok: false, status: 400 });
+      const aid = targetOfRow(id);
+      if (!aid) return Promise.resolve({ ok: false, status: 404 });
+      if (!byReview.has(aid)) byReview.set(aid, []);
+      byReview.get(aid)?.push({ ...it, id });
+    }
+    const sends = [...byReview].map(([aid, list]) => writePatches(aid, list, extra));
+    // The worst answer stands for the batch: the queue then retries its items one by one.
+    return Promise.all(sends).then((all) => all.find((x) => !x.ok) ?? { ok: true, status: 200 });
+  }
+
+  /**
+   * Sets the file's review state: the review's status row (FORMAT.md), its history extended. The server stamps the
+   * author.
+   * @param {string} aid
+   * @param {string} state "review" | "changes" | "approved", or "" to clear
+   * @param {string} author
+   */
+  async function setReviewState(aid, state, author) {
+    const r = reviewOf(aid);
+    if (r.seq === null) await refresh(aid);
+    const current = [...r.rows.values()].filter((x) => x.kind === "status" && x.deleted_at == null).sort((a, b) => (Number(b.updated_at) || 0) - (Number(a.updated_at) || 0))[0];
+    const at = now();
+    const history = Array.isArray(current?.data?.history) ? [...current.data.history] : current?.data?.state ? [{ state: current.data.state, author: current.data.author ?? "", at: current.data.at ?? current.updated_at }] : [];
+    history.push({ state, author, at });
+    const row = {
+      id: current?.id ?? newId(),
+      kind: "status",
+      shape_kind: null,
+      z_index: 0,
+      data: { ...(current?.data ?? {}), state, author, at, history },
+      created_at: current?.created_at ?? at,
+      updated_at: at,
+    };
+    const res = await doFetch(`${basePath(r.target)}/rows/${row.id}`, { method: "PUT", credentials: "same-origin", headers: JSON_HDR, body: JSON.stringify(row) });
+    if (!res.ok) throw Object.assign(new Error(`review state: ${res.status}`), { status: res.status });
+    const body = await res.json();
+    if (body?.row) keepRows(r, [body.row]);
+    return { history: Array.isArray(body?.row?.data?.history) ? body.row.data.history : history };
+  }
+
+  /** @param {string} id */
+  const shotUrl = (id) => {
+    const sid = String(id).toLowerCase();
+    const local = localShots.get(sid);
+    if (local) return local;
+    for (const r of reviews.values()) {
+      const s = r.shots.get(sid);
+      if (s) return s.url;
+    }
+    return "";
+  };
+
+  /**
+   * Stores a picture as a shot of the open review: uploaded, then linked under its content id.
+   * @param {Blob} blob
+   * @param {string} type
+   */
+  async function putShot(blob, type) {
+    if (!current) throw new Error("no review is open");
+    if (!options.upload) throw new Error("uploads are not available");
+    const r = reviewOf(current);
+    const id = await shotIdOf(blob);
+    const ext = type === "image/jpeg" ? "jpg" : "png";
+    const file = new File([blob], `shot-${id}.${ext}`, { type });
+    const fileId = await options.upload(file);
+    const res = await doFetch(`${basePath(r.target)}/shots/${id}`, { method: "PUT", credentials: "same-origin", headers: JSON_HDR, body: JSON.stringify({ file: fileId }) });
+    if (!res.ok) throw Object.assign(new Error(`shot ${id}: ${res.status}`), { status: res.status });
+    if (!localShots.has(id) && typeof URL.createObjectURL === "function") localShots.set(id, URL.createObjectURL(blob));
+    return { id };
+  }
+
+  /** The playable picture of the file: the browser rendition of a video or an image, else the original. @param {string} aid */
+  const mediaUrl = (aid, /** @type {{ copy?: boolean } | undefined} */ opts) => {
+    const r = reviews.get(aid);
+    const urls = r?.file?.urls ?? {};
+    const url = String(urls.web ?? urls.original ?? "");
+    if (!url) return "";
+    // Near expiry: new URLs are fetched in the background; this one still works for a while.
+    if (r && r.expiresAt && r.expiresAt - now() < REFRESH_BEFORE_MS) void refresh(aid).catch(() => {});
+    return opts?.copy ? `${url}${url.includes("?") ? "&" : "?"}copy=${now()}` : url;
+  };
+
+  return {
+    kind: "coreline",
+    mergesOnServer: true,
+    // Per user: one user's queued writes are never replayed under another's session. The browser keeps storage per
+    // origin, so one server's queue never mixes with another's. The parts hold no ":" (the annotator's rule).
+    queue: { prefix: `coreline-annot-outbox:u${options.userId}:` },
+
+    /** @param {"asset" | "board"} scope @param {string} aid */
+    async loadRows(scope, aid) {
+      if (scope !== "asset") return [];
+      current = aid;
+      await refresh(aid);
+      return liveRows(aid);
+    },
+    writeRow,
+    setReviewState,
+    /** @param {{ id: string }} asset */
+    fps: async (asset) => Number(reviews.get(asset?.id)?.file?.fps) || 0,
+    mediaUrl,
+    putShot,
+    shotUrl,
+    /** @param {string} id */
+    shotSrc: (id) => (HEX16.test(String(id).toLowerCase()) ? shotUrl(id) : ""),
+    /** @param {string} id */
+    async shotBlob(id) {
+      let res = await doFetch(shotUrl(id));
+      if (res.status === 403 && current) {
+        // An expired signed URL: new ones, then once more.
+        await refresh(current);
+        res = await doFetch(shotUrl(id));
+      }
+      if (!res.ok) throw new Error(`shot ${id}: ${res.status}`);
+      return res.blob();
+    },
+
+    // Coreline additions (not part of Sight's contract).
+
+    /** The file in the review's field (`GET /api/records/.../files/:field`), or null. @param {string} aid */
+    file: (aid) => reviews.get(aid)?.file ?? null,
+    refresh,
+    /** Called with the asset id whenever a review's signed URLs were re-read. @param {(aid: string) => void} fn */
+    onUrls(fn) {
+      urlWatchers.add(fn);
+      return () => urlWatchers.delete(fn);
+    },
+    /**
+     * Live updates of a review: rows changed elsewhere go to `apply` (the annotator's `applyRows`) by id. Starts from
+     * the position of the last read, so nothing is sent twice. Returns the function that ends the subscription.
+     * @param {string} aid
+     * @param {(rows: any[]) => unknown} apply
+     * @param {(msg: ReviewMessage) => void} [onOther] reload and error notices
+     */
+    watch(aid, apply, onOther) {
+      if (!options.subscribe) return () => {};
+      const r = reviewOf(aid);
+      return options.subscribe(r.target, r.seq, (msg) => {
+        if (msg.t === "review" || msg.t === "review_delta") {
+          const tomb = msg.t === "review" ? (msg.deleted ?? []).map((d) => ({ id: d.id, deleted_at: d.deleted_at, updated_at: d.deleted_at })) : [];
+          const rows = [...(msg.rows ?? []), ...tomb];
+          keepRows(r, rows);
+          keepShots(r, msg.shots);
+          r.seq = msg.seq;
+          if (rows.length) apply(rows.map((x) => ({ ...x, id: String(x.id).toLowerCase(), scope: "asset", target_asset_id: aid })));
+        } else onOther?.(msg);
+      });
+    },
+    /** Stops the timers of every review (the screen closed). */
+    close() {
+      for (const r of reviews.values()) clearTimeout(r.timer);
+      for (const url of localShots.values()) URL.revokeObjectURL?.(url);
+      localShots.clear();
+      reviews.clear();
+      current = null;
+    },
+  };
+}
+
+function safeLocalStorage() {
+  try {
+    return globalThis.localStorage ?? null;
+  } catch {
+    return null;
+  }
+}

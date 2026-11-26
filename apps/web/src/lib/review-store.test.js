@@ -1,0 +1,308 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createCorelineStore, parseAssetId, reviewAssetId, shotIdOf, toServerRow } from "./review-store.js";
+
+const AID = "version/7/media";
+const BASE = "/api/review/version/7/media";
+
+/** A localStorage stand-in. */
+function memoryStorage() {
+  /** @type {Map<string, string>} */
+  const m = new Map();
+  return /** @type {Storage} */ (/** @type {unknown} */ ({
+    getItem: (/** @type {string} */ k) => m.get(k) ?? null,
+    setItem: (/** @type {string} */ k, /** @type {string} */ v) => void m.set(k, String(v)),
+    removeItem: (/** @type {string} */ k) => void m.delete(k),
+    get length() {
+      return m.size;
+    },
+    key: (/** @type {number} */ i) => [...m.keys()][i] ?? null,
+    clear: () => m.clear(),
+    _m: m,
+  }));
+}
+
+/**
+ * A fake server: answers by method and path, records every request.
+ * @param {Record<string, (init: any, url: string) => { status?: number, body?: any }>} routes `"GET /path"` → answer
+ */
+function fakeFetch(routes) {
+  /** @type {{ method: string, url: string, body: any, init: any }[]} */
+  const calls = [];
+  /** @type {any} */
+  const f = async (/** @type {string} */ url, /** @type {any} */ init = {}) => {
+    const method = init.method ?? "GET";
+    const path = url.split("?")[0];
+    calls.push({ method, url, body: init.body ? JSON.parse(init.body) : undefined, init });
+    const route = routes[`${method} ${path}`] ?? routes[`${method} *`];
+    const ans = route ? route(init, url) : { status: 404 };
+    const status = ans.status ?? 200;
+    return { ok: status >= 200 && status < 300, status, json: async () => ans.body ?? null, blob: async () => new Blob(["x"]) };
+  };
+  f.calls = calls;
+  return f;
+}
+
+const note = (/** @type {string} */ id, /** @type {any} */ extra = {}) => ({
+  id,
+  kind: "note",
+  shape_kind: null,
+  x: null,
+  y: null,
+  w: null,
+  h: null,
+  rotation: 0,
+  z_index: 0,
+  color: null,
+  locked: 0,
+  data: { text: "hi", author: "Ann" },
+  created_at: 100,
+  updated_at: 200,
+  ...extra,
+});
+
+const reviewAnswer = (/** @type {any} */ over = {}) => ({
+  body: {
+    target: { type: "version", id: 7, field: "media" },
+    file: { id: 3, fps: 24, urls: { web: "/api/media/3/web?exp=1&sig=a", original: "/api/media/3/original?exp=1&sig=b" }, expiresAt: new Date(Date.now() + 6 * 3600e3).toISOString() },
+    rows: [note("aaaaaaaaaaaaaaaa")],
+    deleted: [{ id: "bbbbbbbbbbbbbbbb", deleted_at: 300 }],
+    shots: { cccccccccccccccc: { file: 9, url: "/api/media/9/original?sig=s" } },
+    seq: 41,
+    ...over,
+  },
+});
+
+test("asset ids name a review and nothing else", () => {
+  assert.equal(reviewAssetId({ type: "version", id: 7, field: "media" }), AID);
+  assert.deepEqual(parseAssetId(AID), { type: "version", id: 7, field: "media" });
+  for (const bad of ["version/7", "version/07/media", "Version/7/media", "version/0/media", "a/1/b/c", "", null]) assert.equal(parseAssetId(bad), null, String(bad));
+});
+
+test("server rows keep only the stored columns", () => {
+  const row = toServerRow({ ...note("aaaaaaaaaaaaaaaa"), scope: "asset", target_asset_id: AID, deleted_at: 5 });
+  assert.equal("scope" in row, false);
+  assert.equal("target_asset_id" in row, false);
+  assert.equal("deleted_at" in row, false);
+  assert.equal(row.kind, "note");
+});
+
+test("loadRows reads the review: live rows with the asset id, file fps and media URL, shots", async () => {
+  const fetch = fakeFetch({ [`GET ${BASE}`]: () => reviewAnswer() });
+  const store = createCorelineStore({ userId: 1, fetch, storage: memoryStorage() });
+  const rows = await store.loadRows("asset", AID);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].id, "aaaaaaaaaaaaaaaa");
+  assert.equal(rows[0].target_asset_id, AID);
+  assert.equal("deleted_at" in rows[0], false);
+  assert.equal(await store.fps({ id: AID }), 24);
+  assert.equal(store.mediaUrl(AID), "/api/media/3/web?exp=1&sig=a");
+  assert.match(store.mediaUrl(AID, { copy: true }), /&copy=\d+$/);
+  assert.equal(store.shotUrl("cccccccccccccccc"), "/api/media/9/original?sig=s");
+  assert.equal(store.shotSrc("not a shot"), "");
+  assert.deepEqual(await store.loadRows("board", "1"), []);
+  store.close();
+});
+
+test("the contract's flags: merges on the server, a per-user queue prefix without stray colons", () => {
+  const store = createCorelineStore({ userId: 12, fetch: fakeFetch({}), storage: memoryStorage() });
+  assert.equal(store.mergesOnServer, true);
+  assert.equal(store.queue.prefix, "coreline-annot-outbox:u12:");
+  assert.equal(store.queue.prefix.slice(0, -1).split(":").length, 2);
+});
+
+test("a create is a PUT of the full row, without the annotator's own columns", async () => {
+  const fetch = fakeFetch({ [`PUT ${BASE}/rows/dddddddddddddddd`]: (init) => ({ body: { row: { ...JSON.parse(init.body), data: { author: "Me" } }, changed: true, seq: 50 } }) });
+  const store = createCorelineStore({ userId: 1, fetch, storage: memoryStorage() });
+  const body = { ...note("dddddddddddddddd"), scope: "asset", target_asset_id: AID };
+  const res = await store.writeRow({ op: "create", id: "dddddddddddddddd", body }, {});
+  assert.deepEqual(res, { ok: true, status: 200 });
+  const call = fetch.calls[0];
+  assert.equal(call.method, "PUT");
+  assert.equal(call.body.target_asset_id, undefined);
+  assert.equal(call.body.scope, undefined);
+  assert.equal(call.body.kind, "note");
+  store.close();
+});
+
+test("a patch merges the changed columns into the stored copy and posts full rows", async () => {
+  const fetch = fakeFetch({
+    [`GET ${BASE}`]: () => reviewAnswer(),
+    [`POST ${BASE}/rows`]: (init) => ({ body: { changed: JSON.parse(init.body).rows, stats: {}, seq: 51 } }),
+  });
+  const store = createCorelineStore({ userId: 1, fetch, storage: memoryStorage() });
+  await store.loadRows("asset", AID);
+  const res = await store.writeRow({ op: "patch", id: "aaaaaaaaaaaaaaaa", body: { data: { text: "edited" }, z_index: 3, updated_at: 900 } });
+  assert.equal(res.ok, true);
+  const sent = fetch.calls.find((c) => c.method === "POST")?.body;
+  assert.equal(sent.rows.length, 1);
+  assert.equal(sent.rows[0].kind, "note");
+  assert.equal(sent.rows[0].created_at, 100);
+  assert.equal(sent.rows[0].z_index, 3);
+  assert.equal(sent.rows[0].updated_at, 900);
+  assert.deepEqual(sent.rows[0].data, { text: "edited" });
+  store.close();
+});
+
+test("a patch of a row deleted on the server is skipped, never revived", async () => {
+  const fetch = fakeFetch({ [`GET ${BASE}`]: () => reviewAnswer() });
+  const store = createCorelineStore({ userId: 1, fetch, storage: memoryStorage() });
+  await store.loadRows("asset", AID);
+  // bbbb… is a tombstone in the GET; it is known to this review, so the patch is "landed" without a request.
+  const res = await store.writeRow({ op: "batch", items: [{ id: "bbbbbbbbbbbbbbbb", data: {}, updated_at: 1000 }] });
+  assert.deepEqual(res, { ok: true, status: 200 });
+  assert.equal(fetch.calls.filter((c) => c.method === "POST").length, 0);
+  store.close();
+});
+
+test("a delete sends the tombstone stamped with the entry's time", async () => {
+  const fetch = fakeFetch({ [`GET ${BASE}`]: () => reviewAnswer(), [`DELETE ${BASE}/rows/aaaaaaaaaaaaaaaa`]: () => ({ body: { row: { id: "aaaaaaaaaaaaaaaa", deleted_at: 777, updated_at: 200 }, changed: true, seq: 52 } }) });
+  const store = createCorelineStore({ userId: 1, fetch, storage: memoryStorage() });
+  await store.loadRows("asset", AID);
+  const res = await store.writeRow({ op: "delete", id: "aaaaaaaaaaaaaaaa", at: 777 });
+  assert.equal(res.ok, true);
+  assert.match(fetch.calls.at(-1)?.url ?? "", /\?deletedAt=777$/);
+  // The server's copy read later is older than the tombstone: the row stays deleted.
+  assert.deepEqual(await store.loadRows("asset", AID), []);
+  store.close();
+});
+
+test("a write replayed after a reload finds its review: remembered while on the way, read before the patch", async () => {
+  const storage = memoryStorage();
+  let fail = true;
+  const fetch = fakeFetch({
+    [`GET ${BASE}`]: () => reviewAnswer(),
+    [`POST ${BASE}/rows`]: () => (fail ? { status: 503 } : { body: { changed: [], stats: {}, seq: 53 } }),
+  });
+  const first = createCorelineStore({ userId: 1, fetch, storage });
+  await first.loadRows("asset", AID);
+  const r1 = await first.writeRow({ op: "patch", id: "aaaaaaaaaaaaaaaa", body: { data: { text: "x" }, updated_at: 900 } });
+  assert.equal(r1.ok, false);
+  first.close();
+  // A new page: nothing cached; the remembered target leads the replayed patch to the review.
+  fail = false;
+  const second = createCorelineStore({ userId: 1, fetch, storage });
+  const r2 = await second.writeRow({ op: "patch", id: "aaaaaaaaaaaaaaaa", body: { data: { text: "x" }, updated_at: 900 } });
+  assert.equal(r2.ok, true);
+  assert.equal(fetch.calls.filter((c) => c.method === "GET").length, 2);
+  // Landed: forgotten.
+  assert.equal(storage.getItem("coreline-review-targets@1"), null);
+  // Another user's page does not know the row: refused for good (404), so the queue drops it.
+  const other = createCorelineStore({ userId: 2, fetch, storage });
+  assert.equal((await other.writeRow({ op: "delete", id: "eeeeeeeeeeeeeeee", at: 1 })).status, 404);
+  second.close();
+  other.close();
+});
+
+test("a keepalive write starts its request synchronously", () => {
+  const fetch = fakeFetch({ [`PUT ${BASE}/rows/dddddddddddddddd`]: () => ({ body: { row: null } }) });
+  const store = createCorelineStore({ userId: 1, fetch, storage: memoryStorage() });
+  void store.writeRow({ op: "create", id: "dddddddddddddddd", body: { ...note("dddddddddddddddd"), target_asset_id: AID } }, { keepalive: true });
+  assert.equal(fetch.calls.length, 1);
+  assert.equal(fetch.calls[0].init.keepalive, true);
+  store.close();
+});
+
+test("the review state is the status row: kept id, history extended", async () => {
+  const status = { ...note("ffffffffffffffff"), kind: "status", data: { state: "review", author: "Ann", at: 150, history: [{ state: "review", author: "Ann", at: 150 }] }, updated_at: 150 };
+  const fetch = fakeFetch({
+    [`GET ${BASE}`]: () => reviewAnswer({ rows: [status] }),
+    [`PUT ${BASE}/rows/ffffffffffffffff`]: (init) => ({ body: { row: JSON.parse(init.body), changed: true, seq: 60 } }),
+  });
+  const store = createCorelineStore({ userId: 1, fetch, storage: memoryStorage(), now: () => 5000 });
+  await store.loadRows("asset", AID);
+  const res = await store.setReviewState(AID, "approved", "Me");
+  const sent = fetch.calls.at(-1)?.body;
+  assert.equal(sent.kind, "status");
+  assert.equal(sent.created_at, 100);
+  assert.equal(sent.updated_at, 5000);
+  assert.equal(sent.data.state, "approved");
+  assert.deepEqual(res.history.map((/** @type {any} */ h) => h.state), ["review", "approved"]);
+  store.close();
+});
+
+test("a refused review state throws", async () => {
+  const fetch = fakeFetch({ [`GET ${BASE}`]: () => reviewAnswer(), [`PUT *`]: () => ({ status: 403 }) });
+  const store = createCorelineStore({ userId: 1, fetch, storage: memoryStorage() });
+  await store.loadRows("asset", AID);
+  await assert.rejects(store.setReviewState(AID, "changes", "Me"));
+  store.close();
+});
+
+test("live messages update the cache and reach applyRows with the asset id", async () => {
+  /** @type {any} */
+  let handler = null;
+  /** @type {any} */
+  let since = undefined;
+  const fetch = fakeFetch({ [`GET ${BASE}`]: () => reviewAnswer() });
+  const store = createCorelineStore({
+    userId: 1,
+    fetch,
+    storage: memoryStorage(),
+    subscribe: (_t, s, h) => {
+      since = s;
+      handler = h;
+      return () => {};
+    },
+  });
+  await store.loadRows("asset", AID);
+  /** @type {any[][]} */
+  const applied = [];
+  store.watch(AID, (rows) => applied.push(rows));
+  assert.equal(since, 41);
+  handler({ t: "review_delta", seq: 42, rows: [{ ...note("AAAAAAAAAAAAAAAA"), updated_at: 999, deleted_at: 999 }], shots: { "1111111111111111": { file: 2, url: "/s" } } });
+  assert.equal(applied[0][0].id, "aaaaaaaaaaaaaaaa");
+  assert.equal(applied[0][0].target_asset_id, AID);
+  assert.equal(store.shotUrl("1111111111111111"), "/s");
+  assert.deepEqual(await store.loadRows("asset", AID), []);
+  // A whole review (after a reload): tombstones come as rows with deleted_at.
+  handler({ t: "review", seq: 43, rows: [], deleted: [{ id: "aaaaaaaaaaaaaaaa", deleted_at: 999 }] });
+  assert.equal(applied[1][0].deleted_at, 999);
+  store.close();
+});
+
+test("an older copy never replaces a newer one in the cache", async () => {
+  /** @type {any} */
+  let handler = null;
+  const fetch = fakeFetch({ [`GET ${BASE}`]: () => reviewAnswer({ rows: [note("aaaaaaaaaaaaaaaa", { updated_at: 500, data: { text: "new" } })] }) });
+  const store = createCorelineStore({ userId: 1, fetch, storage: memoryStorage(), subscribe: (_t, _s, h) => ((handler = h), () => {}) });
+  await store.loadRows("asset", AID);
+  store.watch(AID, () => {});
+  handler({ t: "review_delta", seq: 42, rows: [note("aaaaaaaaaaaaaaaa", { updated_at: 300, data: { text: "old" } })] });
+  fetch.calls.length = 0;
+  await store.writeRow({ op: "patch", id: "aaaaaaaaaaaaaaaa", body: { z_index: 1, updated_at: 600 } });
+  assert.deepEqual(fetch.calls[0]?.body.rows[0].data, { text: "new" });
+  store.close();
+});
+
+test("putShot uploads the picture and links it under its content id", async () => {
+  const fetch = fakeFetch({ [`GET ${BASE}`]: () => reviewAnswer(), [`PUT *`]: () => ({ status: 201, body: { created: true, seq: 70 } }) });
+  /** @type {File[]} */
+  const uploaded = [];
+  const store = createCorelineStore({ userId: 1, fetch, storage: memoryStorage(), upload: async (f) => (uploaded.push(f), 99) });
+  await store.loadRows("asset", AID);
+  const blob = new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" });
+  const { id } = await store.putShot(blob, "image/png");
+  assert.equal(id, await shotIdOf(blob));
+  assert.match(id, /^[0-9a-f]{16}$/);
+  assert.equal(uploaded[0].type, "image/png");
+  const link = fetch.calls.at(-1);
+  assert.equal(link?.url, `${BASE}/shots/${id}`);
+  assert.deepEqual(link?.body, { file: 99 });
+  assert.notEqual(store.shotUrl(id), "");
+  store.close();
+});
+
+test("an expired shot URL is re-read once", async () => {
+  let reads = 0;
+  const fetch = fakeFetch({
+    [`GET ${BASE}`]: () => (reads++, reviewAnswer({ shots: { cccccccccccccccc: { file: 9, url: `/api/media/9/original?n=${reads}` } } })),
+    "GET /api/media/9/original": (_i, url) => (url.endsWith("n=1") ? { status: 403 } : { status: 200 }),
+  });
+  const store = createCorelineStore({ userId: 1, fetch, storage: memoryStorage() });
+  await store.loadRows("asset", AID);
+  const blob = await store.shotBlob("cccccccccccccccc");
+  assert.ok(blob instanceof Blob);
+  assert.equal(reads, 2);
+  store.close();
+});

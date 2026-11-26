@@ -90,7 +90,7 @@ Review layer, stage R1 of Sight's `docs/PLAN-coreline.md` (ADR-0037; the plan bu
 
 ## Next steps
 
-Review layer (ADR-0037, Sight's `docs/PLAN-coreline.md`): R1 (server: storage, merge, API, realtime, `.srev`, CLI) is done. Next is R2, the review screen, once Sight's R0 makes annotate.js and the viewers embeddable: vendor them with `npm run sync:sight -- --from <Sight checkout> --commit <sha>` (add them to `FILES` in `tools/dev/sync-sight.mjs`), host them with the R1 API as the store. Open from R1, for R2: who may change a note's state; the web write queue uses `PUT …/rows/:rowId` and `POST …/rows`; a review subscription's `since` is the `seq` of its own `review` / `review_delta` messages.
+Review layer (ADR-0037, Sight's `docs/PLAN-coreline.md`): R1 (server) is done. R2, the review screen (ADR-0038), in progress, one PR per step: (1) vendoring annotate.js and the viewer modules (#71, done from the orchestrating session); (2) the Coreline store for Sight's `host.store` contract, `apps/web/src/lib/review-store.js`, plus `realtime.subscribeReview` (this PR); (3) the screen (route, Web Component, image viewer first; video waits for Sight R0b-2, which moves the transport into `viewers/video.js`; never copy code from Sight's index.html); (4) tests, docs. Not in R2: 3D (R2b), shots / pictures upload UI and `.srev` UI (R3). Open question for the owner: who may change a note's state (default for now: anyone who may write the review, as R1). annotate.js's own strings are Sight's English text (a label hook is to be proposed in Sight).
 
 Frontend, in a fresh session:
 
