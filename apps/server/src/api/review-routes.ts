@@ -24,6 +24,8 @@ const PARAMS = { type: "object", properties: TARGET } as const;
 const ROWS_BODY = {
   type: "object",
   additionalProperties: false,
+  // A .srev package ({ annotations, ... }) goes to .../import; without this its keys would be dropped silently.
+  anyOf: [{ required: ["rows"] }, { required: ["deleted"] }],
   properties: {
     rows: { type: "array", maxItems: MAX_ROWS, items: { type: "object" } },
     deleted: { type: "array", maxItems: MAX_ROWS, items: { type: "object" } },

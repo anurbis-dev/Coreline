@@ -155,8 +155,13 @@ export async function reviewIdOf(db: pg.ClientBase | pg.Pool, t: Target): Promis
 
 /** Creates the review on its first write and locks it for the transaction: writes to one review run one at a time. */
 async function lockReview(c: pg.ClientBase, t: Target): Promise<number> {
-  await c.query("INSERT INTO reviews (record_type, record_id, field) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING", [t.type, t.id, t.field]);
-  const r = await c.query("SELECT id FROM reviews WHERE record_type = $1 AND record_id = $2 AND field = $3 FOR UPDATE", [t.type, t.id, t.field]);
+  const find = () => c.query("SELECT id FROM reviews WHERE record_type = $1 AND record_id = $2 AND field = $3 FOR UPDATE", [t.type, t.id, t.field]);
+  let r = await find();
+  if (!r.rowCount) {
+    // Two first writes at once: the second waits on the unique index, then finds the first one's row.
+    await c.query("INSERT INTO reviews (record_type, record_id, field) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING", [t.type, t.id, t.field]);
+    r = await find();
+  }
   return Number(r.rows[0].id);
 }
 
@@ -273,6 +278,8 @@ export interface MergeResult {
   seq: number | null;
 }
 
+/** Python's truthiness, as mergeRows uses it to skip rows (`pyTrue`). */
+const truthy = (v: unknown) => (Array.isArray(v) ? v.length > 0 : isObj(v) ? Object.keys(v).length > 0 : !!v);
 const isHexId = (v: unknown): v is string => typeof v === "string" && HEX_ID.test(v.toLowerCase());
 
 /** Checks the shape of rows and tombstones before they reach the merge. */
@@ -284,7 +291,7 @@ function checkInput(rows: readonly unknown[], deleted: readonly unknown[]): void
     if (!isHexId(r.id)) throw new ReviewError(400, `row ${i}: id must be 16 hex characters`);
     if (r.data !== undefined && r.data !== null && !isObj(r.data)) throw new ReviewError(400, `row ${r.id}: data must be an object`);
     if (r.kind !== undefined && r.kind !== null && typeof r.kind !== "string") throw new ReviewError(400, `row ${r.id}: kind must be a string`);
-    const size = JSON.stringify(r.data ?? {}).length;
+    const size = bytes(r.data);
     if (size > MAX_ROW_DATA) throw new ReviewError(400, `row ${r.id}: data is larger than ${MAX_ROW_DATA} bytes`);
     total += size;
   });
@@ -297,13 +304,24 @@ function checkInput(rows: readonly unknown[], deleted: readonly unknown[]): void
 
 const isStamp = (v: unknown) => Number.isSafeInteger(v);
 const optNum = (v: unknown) => v === null || (typeof v === "number" && Number.isFinite(v));
-const optText = (v: unknown, max: number) => v === null || (typeof v === "string" && v.length <= max);
+/** Text PostgreSQL can store: no NUL character (text and jsonb refuse it) and no lone surrogate (jsonb refuses it). */
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const storable = (v: string) => !v.includes("\0") && !LONE_SURROGATE.test(v);
+const optText = (v: unknown, max: number) => v === null || (typeof v === "string" && v.length <= max && storable(v));
+/** Whether every string in a JSON value, keys included, is storable. */
+function storableJson(v: unknown): boolean {
+  if (typeof v === "string") return storable(v);
+  if (Array.isArray(v)) return v.every(storableJson);
+  if (isObj(v)) return Object.entries(v).every(([k, x]) => storable(k) && storableJson(x));
+  return true;
+}
+const bytes = (v: unknown) => Buffer.byteLength(JSON.stringify(v ?? {}));
 
 /** Checks a merged row against what the table holds and what clients can read back. */
 function checkRow(r: ReviewRow): void {
   const bad = (what: string) => new ReviewError(400, `row ${r.id}: ${what}`);
   if (!HEX_ID.test(r.id)) throw bad("invalid id");
-  if (typeof r.kind !== "string" || r.kind.length === 0 || r.kind.length > 64) throw bad("kind must be 1 to 64 characters");
+  if (typeof r.kind !== "string" || r.kind.length === 0 || r.kind.length > 64 || !storable(r.kind)) throw bad("kind must be 1 to 64 characters");
   if (!optText(r.shape_kind, 64)) throw bad("shape_kind must be a short string or null");
   if (!optText(r.color, 64)) throw bad("color must be a short string or null");
   for (const k of ["x", "y", "w", "h"] as const) if (!optNum(r[k])) throw bad(`${k} must be a finite number or null`);
@@ -311,10 +329,8 @@ function checkRow(r: ReviewRow): void {
   if (!Number.isInteger(r.z_index) || Math.abs(r.z_index) >= INT32) throw bad("z_index must be an integer below 2^31");
   if (r.locked !== 0 && r.locked !== 1) throw bad("locked must be 0 or 1");
   if (!isStamp(r.created_at) || !isStamp(r.updated_at) || !(r.deleted_at == null || isStamp(r.deleted_at))) throw bad("stamps must be integer milliseconds");
-  const json = JSON.stringify(r.data);
-  if (json.length > MAX_ROW_DATA) throw bad(`data is larger than ${MAX_ROW_DATA} bytes`);
-  // PostgreSQL's jsonb cannot hold the NUL character.
-  if (json.includes("\\u0000")) throw bad("data must not contain the NUL character");
+  if (bytes(r.data) > MAX_ROW_DATA) throw bad(`data is larger than ${MAX_ROW_DATA} bytes`);
+  if (!storableJson(r.data)) throw bad("text must not contain the NUL character or unpaired surrogates");
 }
 
 /** A row with exactly the stored columns (mergeRows keeps whatever extra keys a local row had). */
@@ -331,8 +347,8 @@ function normalize(r: ReviewRow): ReviewRow {
 export async function mergeReview(pool: pg.Pool, schema: LoadedSchema, access: Access, target: Target, input: MergeInput): Promise<MergeResult> {
   // What mergeRows skips (rows without an id, tombstones without an id or a stamp) is dropped the same way first.
   const given = {
-    rows: input.rows.filter((r) => !(isObj(r) && (r.id === undefined || r.id === null || r.id === ""))),
-    deleted: input.deleted.filter((d) => !(isObj(d) && (d.id === undefined || d.id === null || d.id === "" || RC.stamp(d.deleted_at) === 0))),
+    rows: input.rows.filter((r) => isObj(r) && truthy(r.id)),
+    deleted: input.deleted.filter((d) => isObj(d) && truthy(d.id) && RC.stamp(d.deleted_at) !== 0),
   };
   const { rows: inRows, deleted: inDeleted } = input.rederive ? rederiveIds(target, given.rows, given.deleted) : given;
   checkInput(inRows, inDeleted);
@@ -391,57 +407,64 @@ async function upsertRows(c: pg.ClientBase, reviewId: number, rows: ReviewRow[])
 
 // --- Authors -------------------------------------------------------------------------------------
 
+type AuthorOf = { has: boolean; value: unknown };
 const historyKey = (at: unknown, state: unknown) => `${RC.stamp(at)}\u0000${state == null ? "" : String(state)}`;
-
-function withAuthor<T extends Record<string, unknown>>(x: T, from: { has: boolean; value: unknown }): T {
-  const out: Record<string, unknown> = { ...x };
-  if (from.has) out.author = from.value;
-  else delete out.author;
-  return out as T;
+const own = (o: Record<string, unknown>): AuthorOf => ({ has: Object.prototype.hasOwnProperty.call(o, "author"), value: o.author });
+const NOBODY: AuthorOf = { has: false, value: undefined };
+function setAuthor(o: Record<string, unknown>, src: AuthorOf): void {
+  if (src.has) o.author = src.value;
+  else delete o.author;
 }
-const own = (o: Record<string, unknown> | undefined) => (o ? { has: Object.prototype.hasOwnProperty.call(o, "author"), value: o.author } : { has: false, value: undefined });
+const withAuthor = (x: Record<string, unknown>, src: AuthorOf) => {
+  const out = { ...x };
+  setAuthor(out, src);
+  return out;
+};
+
+/** A status row's stored changes by time and state; a row from Sight 0.17 has no history, only its state. */
+function stateChanges(r: ReviewRow): Map<string, AuthorOf> {
+  const m = new Map<string, AuthorOf>();
+  const history = Array.isArray(r.data.history) ? r.data.history.filter(isObj) : [];
+  for (const h of history) if (!m.has(historyKey(h.at, h.state))) m.set(historyKey(h.at, h.state), own(h));
+  if (!history.length) m.set(historyKey(r.data.at, r.data.state), own(r.data));
+  return m;
+}
 
 /**
  * Sets the signed-in user as the author of what is new in incoming rows, and keeps the stored author of what is
- * already there (ADR-0037): a note's author, replies and status events in its thread, a review state and its history.
- * `local` holds the stored copies of the incoming rows and every status row of the review.
+ * already there (ADR-0037), whatever kind the incoming copy claims: a note's author, the replies and status events of
+ * its thread, a review state and its history. Other new rows name nobody. `local` holds the stored copies of the
+ * incoming rows and every status row of the review.
  */
 export function stampAuthors(local: readonly ReviewRow[], incoming: readonly unknown[], name: string): unknown[] {
-  const me = { has: true, value: name };
+  const me: AuthorOf = { has: true, value: name };
   const stored = new Map(local.map((r) => [r.id, r]));
-  // Review-state changes already stored, by time and state: rows from Sight 0.17 have no history, only their state.
-  const known = new Map<string, { has: boolean; value: unknown }>();
-  for (const r of local) {
-    if (r.kind !== "status") continue;
-    const history = Array.isArray(r.data.history) ? r.data.history.filter(isObj) : [];
-    for (const h of history) if (!known.has(historyKey(h.at, h.state))) known.set(historyKey(h.at, h.state), own(h));
-    if (!history.length && r.data.at) known.set(historyKey(r.data.at, r.data.state), own(r.data));
-  }
+  // A new review-state row carries the history of the ones it retires, so every status row's changes count.
+  const anyState = new Map<string, AuthorOf>();
+  for (const r of local) if (r.kind === "status") for (const [k, v] of stateChanges(r)) if (!anyState.has(k)) anyState.set(k, v);
   return incoming.map((raw) => {
     const r = raw as Record<string, unknown>;
-    if (!isObj(r.data)) return r;
     const kind = typeof r.kind === "string" && r.kind ? r.kind : "shape";
     const old = stored.get(rowKey(r.id as string));
-    const data: Record<string, unknown> = { ...r.data };
-    if (kind === "note") {
-      Object.assign(data, withAuthor({}, old ? own(old.data) : me));
-      if (!(old ? own(old.data) : me).has) delete data.author;
-      if (Array.isArray(data.replies)) {
-        const oldReplies = new Map((Array.isArray(old?.data.replies) ? old.data.replies : []).filter(isObj).map((x) => [String(x.id), x]));
-        data.replies = data.replies.map((x: unknown) => {
-          if (!isObj(x) || !x.id) return x;
-          const prev = oldReplies.get(String(x.id));
-          if (prev) return withAuthor(x, own(prev));
-          // A tombstone of a reply this server never had names nobody.
-          return x.deleted ? x : withAuthor(x, me);
-        });
-      }
-    } else if (kind === "status") {
-      Object.assign(data, withAuthor({}, known.get(historyKey(data.at, data.state)) ?? me));
-      if (!(known.get(historyKey(data.at, data.state)) ?? me).has) delete data.author;
+    const data: Record<string, unknown> = isObj(r.data) ? { ...r.data } : {};
+    if (kind === "status") {
+      // The row's own stored changes first, then the review's.
+      const known = old?.kind === "status" ? new Map([...anyState, ...stateChanges(old)]) : anyState;
+      setAuthor(data, known.get(historyKey(data.at, data.state)) ?? me);
       if (Array.isArray(data.history)) data.history = data.history.map((h: unknown) => (isObj(h) ? withAuthor(h, known.get(historyKey(h.at, h.state)) ?? me) : h));
     } else {
-      return r;
+      setAuthor(data, old ? own(old.data) : kind === "note" ? me : NOBODY);
+    }
+    if (Array.isArray(data.replies)) {
+      const oldReplies = new Map((old && Array.isArray(old.data.replies) ? old.data.replies : []).filter(isObj).map((x) => [String(x.id), x]));
+      data.replies = data.replies.map((x: unknown) => {
+        if (!isObj(x) || !x.id) return x;
+        const prev = oldReplies.get(String(x.id));
+        if (prev) return withAuthor(x, own(prev));
+        // A tombstone of a reply this server never had keeps only what a tombstone holds (FORMAT.md "Reply").
+        if (x.deleted) return { id: x.id, created: x.created, deleted: x.deleted };
+        return withAuthor(x, me);
+      });
     }
     return { ...r, data };
   });
@@ -469,8 +492,8 @@ export async function linkShot(
     const t = await resolveTarget(client, schema, access, target, "write");
     const reviewId = await lockReview(client, t);
     // FOR SHARE: "delete originals" (ADR-0015) cannot mark this file while the link is being made.
-    const f = (await client.query("SELECT uploaded_by, original_deleted_at FROM files WHERE id = $1 FOR SHARE", [fileId])).rows[0] as
-      | { uploaded_by: string | null; original_deleted_at: Date | null }
+    const f = (await client.query("SELECT uploaded_by, original_deleted_at, mime, status FROM files WHERE id = $1 FOR SHARE", [fileId])).rows[0] as
+      | { uploaded_by: string | null; original_deleted_at: Date | null; mime: string; status: string }
       | undefined;
     if (!f) throw new ReviewError(400, `file ${fileId} does not exist`);
     if (!access.admin && Number(f.uploaded_by) !== access.user.id) throw new ReviewError(403, `file ${fileId} was uploaded by someone else`);
@@ -481,6 +504,9 @@ export async function linkShot(
       return { created: false, seq: null };
     }
     if (f.original_deleted_at) throw new ReviewError(400, `file ${fileId} no longer has its original`);
+    // FORMAT.md "Shots": pictures are JPEG or PNG.
+    if (f.mime !== "image/jpeg" && f.mime !== "image/png") throw new ReviewError(400, `a shot is a JPEG or PNG picture; file ${fileId} is ${f.mime}`);
+    if (f.status === "failed") throw new ReviewError(400, `file ${fileId} could not be processed`);
     await client.query("INSERT INTO review_shots (review_id, shot_id, file_id, created_by, seq) VALUES ($1, $2, $3, $4, 0)", [reviewId, shot, fileId, access.user.id]);
     const { last } = await appendEvents(client, access.user.id, [
       { entityType: REVIEW_EVENT, entityId: reviewId, op: "update", projectId: t.projectId, changes: { target: { type: t.type, id: t.id, field: t.field }, shots: { [shot]: [null, fileId] } } },

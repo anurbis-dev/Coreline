@@ -78,7 +78,7 @@ describe("review layer: storage, merge and API (ADR-0037)", { skip: skipWithoutD
     await meta.createField(null, "version", { key: "media", label: "Media", type: "file" });
     auth = new AuthService(db.pool);
     const perms = new PermissionService(db.pool);
-    for (const [login, name] of [["admin", "Admin"], ["ann", "Ann"], ["bob", "Bob"], ["vera", "Vera"], ["blind", "Blind"], ["rowcond", "Rowcond"]] as const) {
+    for (const [login, name] of [["admin", "Admin"], ["ann", "Ann"], ["bob", "Bob"], ["vera", "Vera"], ["blind", "Blind"], ["rowcond", "Rowcond"], ["editopen", "Editopen"], ["readonly", "Readonly"], ["proj", "Proj"]] as const) {
       await auth.createUser({ login, name, password: `${login}-password-1`, isAdmin: login === "admin" });
     }
     await perms.saveRole("editor", "Editor", [{ entityType: "*", ops: ["view", "create", "edit"] }]);
@@ -90,7 +90,16 @@ describe("review layer: storage, merge and API (ADR-0037)", { skip: skipWithoutD
       { entityType: "project", ops: ["view"] },
       { entityType: "version", ops: ["view", "edit"], where: { field: "code", op: "is", value: "open" } },
     ]);
+    // Sees every version, edits only those whose code is "open".
+    await perms.saveRole("editopen", "Edit open", [
+      { entityType: "*", ops: ["view"] },
+      { entityType: "version", ops: ["edit"], where: { field: "code", op: "is", value: "open" } },
+    ]);
+    // Edits versions, but the media field is read-only for them.
+    await perms.saveRole("readonly", "Media read-only", [{ entityType: "*", ops: ["view", "edit"], fields: { edit: ["code"] } }]);
     const users = new Map((await db.pool.query("SELECT id, login FROM users")).rows.map((r) => [r.login as string, Number(r.id)]));
+    await perms.assignRole("editopen", { userId: users.get("editopen")! });
+    await perms.assignRole("readonly", { userId: users.get("readonly")! });
     await perms.assignRole("editor", { userId: users.get("ann")! });
     await perms.assignRole("editor", { userId: users.get("bob")! });
     await perms.assignRole("viewer", { userId: users.get("vera")! });
@@ -105,6 +114,8 @@ describe("review layer: storage, merge and API (ADR-0037)", { skip: skipWithoutD
     ids.project = p.body.records[0].id;
     ids.open = await create({ code: "open" });
     ids.closed = await create({ code: "closed" });
+    // An editor in this project only (ADR-0022).
+    await perms.assignRole("editor", { userId: users.get("proj")! }, ids.project);
   });
   after(async () => {
     await app.close();
@@ -172,6 +183,63 @@ describe("review layer: storage, merge and API (ADR-0037)", { skip: skipWithoutD
     const del = await call("admin", "POST", "/api/batch", { ops: [{ op: "delete", type: "version", id: gone, version: 1 }] });
     assert.equal(del.status, 200, JSON.stringify(del.body));
     assert.equal((await call("ann", "GET", url(gone))).status, 404);
+    // A reader gets 403 on every write route.
+    for (const [m, u, b] of [
+      ["DELETE", `${url(ids.open!)}/rows/${hex(1)}`, undefined],
+      ["POST", `${url(ids.open!)}/rows`, { rows: [note(hex(2))] }],
+      ["PUT", `${url(ids.open!)}/shots/${hex(9)}`, { file: 1 }],
+    ] as const) assert.equal((await call("vera", m, u, b)).status, 403, `${m} ${u}`);
+    // The edit row condition: reads both, writes only the open one.
+    assert.equal((await call("editopen", "PUT", `${url(ids.open!)}/rows/${hex(5)}`, note(hex(5)))).status, 200);
+    assert.equal((await call("editopen", "PUT", `${url(ids.closed!)}/rows/${hex(5)}`, note(hex(5)))).status, 403);
+    assert.equal((await call("editopen", "GET", url(ids.closed!))).status, 200);
+    // The field visible but not editable: no writes.
+    assert.equal((await call("readonly", "GET", url(ids.open!))).status, 200);
+    for (const [m, u, b] of [
+      ["PUT", `${url(ids.open!)}/rows/${hex(6)}`, note(hex(6))],
+      ["DELETE", `${url(ids.open!)}/rows/${hex(1)}`, undefined],
+      ["POST", `${url(ids.open!)}/rows`, { rows: [note(hex(6))] }],
+    ] as const) assert.equal((await call("readonly", m, u, b)).status, 403, `${m} ${u}`);
+    // A role held in the record's project counts.
+    assert.equal((await call("proj", "PUT", `${url(ids.open!)}/rows/${hex(7)}`, note(hex(7)))).status, 200);
+    assert.equal((await call("proj", "GET", url(ids.open!))).status, 200);
+  });
+
+  test("the first writes to a new review at once all land", async () => {
+    const id = await create({ code: "race" });
+    const res = await Promise.all(Array.from({ length: 8 }, (_, i) => call(i % 2 ? "ann" : "bob", "PUT", `/api/review/version/${id}/media/rows/${hex(100 + i)}`, note(hex(100 + i)))));
+    assert.deepEqual(res.map((r) => r.status), Array(8).fill(200));
+    assert.equal((await call("ann", "GET", `/api/review/version/${id}/media`)).body.rows.length, 8);
+    assert.equal(Number((await db.pool.query("SELECT count(*) AS n FROM reviews WHERE record_id = $1", [id])).rows[0].n), 1);
+  });
+
+  test("authors cannot be forged on the row routes, whatever kind a copy claims", async () => {
+    const id = await create({ code: "forge" });
+    const rows = `/api/review/version/${id}/media/rows`;
+    await call("ann", "PUT", `${rows}/${hex(70)}`, note(hex(70)));
+    // Bob turns Ann's note into a shape claiming another author, then back into a note: still Ann's.
+    await call("bob", "PUT", `${rows}/${hex(70)}`, { ...note(hex(70), { kind: "shape", updated_at: T0 + 10 }, { author: "Boss", edited_at: T0 + 10 }) });
+    const back = await call("bob", "PUT", `${rows}/${hex(70)}`, note(hex(70), { updated_at: T0 + 20 }, { author: "Boss", edited_at: T0 + 20 }));
+    assert.equal(back.body.row.data.author, "Ann");
+    // A new drawing names nobody; a shape made first and turned into a note later still names nobody.
+    const shape = await call("bob", "PUT", `${rows}/${hex(71)}`, { id: hex(71), kind: "shape", shape_kind: "rect", created_at: T0, updated_at: T0, data: { author: "Boss", x: 0, y: 0, w: 1, h: 1 } });
+    assert.ok(!("author" in shape.body.row.data));
+    const turned = await call("bob", "PUT", `${rows}/${hex(71)}`, note(hex(71), { updated_at: T0 + 5 }, { author: "Boss", edited_at: T0 + 5 }));
+    assert.ok(!("author" in turned.body.row.data));
+    // A new reply's tombstone keeps only what a tombstone holds.
+    const tomb = await call("bob", "PUT", `${rows}/${hex(70)}`, note(hex(70), {}, { replies: [{ id: hex(72), text: "forged", author: "Boss", created: T0 + 1, deleted: T0 + 2 }] }));
+    assert.deepEqual(tomb.body.row.data.replies, [{ id: hex(72), created: T0 + 1, deleted: T0 + 2 }]);
+    // A review state from Sight 0.17 (no `at`, no history) keeps its author when someone sends it again.
+    const st = (over: Record<string, unknown> = {}) => ({ id: hex(73), kind: "status", created_at: T0, updated_at: T0, ...over, data: { state: "approved", author: "x" } });
+    assert.equal((await call("ann", "PUT", `${rows}/${hex(73)}`, st())).body.row.data.author, "Ann");
+    assert.equal((await call("bob", "PUT", `${rows}/${hex(73)}`, st({ updated_at: T0 + 9 }))).body.row.data.author, "Ann");
+    // A new state change is the sender's, and the earlier history entry stays Ann's.
+    const changed = await call("bob", "PUT", `${rows}/${hex(73)}`, {
+      ...st({ updated_at: T0 + 30 }),
+      data: { state: "changes", author: "Boss", at: T0 + 30, history: [{ state: "approved", author: "Boss", at: 0 }, { state: "changes", author: "Boss", at: T0 + 30 }] },
+    });
+    assert.equal(changed.body.row.data.author, "Bob");
+    assert.deepEqual(changed.body.row.data.history.map((h: { author: string }) => h.author), ["Ann", "Bob"]);
   });
 
   test("a put is merged: two reviewers replying at once keep both replies, with their own names", async () => {
@@ -278,10 +346,24 @@ describe("review layer: storage, merge and API (ADR-0037)", { skip: skipWithoutD
     assert.equal(await bad({ ...note(hex(50)), created_at: 2 ** 60 }), 400);
     assert.equal(await bad({ ...note(hex(50)), data: { text: "a\u0000b" } }), 400);
     assert.equal(await bad({ ...note(hex(50)), data: "text" }), 400);
+    // Text PostgreSQL cannot store answers 400, in data (values and keys) and in the text columns.
+    assert.equal(await bad({ ...note(hex(50)), data: { text: "a\ud800b" } }), 400);
+    assert.equal(await bad({ ...note(hex(50)), data: { ["k\udc00"]: 1 } }), 400);
+    assert.equal(await bad({ ...note(hex(50)), color: "a\u0000" }), 400);
+    assert.equal(await bad({ ...note(hex(50)), color: "a\udc00" }), 400);
+    assert.equal(await bad({ ...note(hex(50)), kind: "no\u0000te" }), 400);
+    assert.equal(await bad({ ...note(hex(50)), shape_kind: "\u0000" }), 400);
+    // A backslash-u in text is just text; a paired surrogate (an emoji) is fine.
+    assert.equal((await call("ann", "PUT", `${url}/${hex(53)}`, note(hex(53), {}, { text: "C:\\u0000 😀" }))).status, 200);
+    // Packages go to import: a body with neither rows nor deleted is refused, not emptied.
+    assert.equal((await call("ann", "POST", `/api/review/version/${id}/media/merge`, { annotations: [note(hex(54))] })).status, 400);
+    // Rows mergeRows skips (a falsy id) are skipped by merge too, not re-derived.
+    const skipped = await call("ann", "POST", `/api/review/version/${id}/media/merge`, { rows: [{ ...note(hex(54)), id: 0 }] });
+    assert.deepEqual(skipped.body.stats, { added: 0, updated: 0, deleted: 0, unchanged: 0 });
     assert.equal(await bad({ ...note(hex(50)), data: { text: "x".repeat(1024 * 1024 + 1) } }), 400);
     assert.equal((await call("ann", "PUT", `${url}/${hex(51)}`, note(hex(52)))).status, 400, "the body's id differs from the URL's");
     assert.equal((await call("ann", "PUT", `${url}/not-hex`, note(hex(52)))).status, 400);
-    assert.equal((await call("ann", "GET", `/api/review/version/${id}/media`)).body.rows.length, 0);
+    assert.equal((await call("ann", "GET", `/api/review/version/${id}/media`)).body.rows.length, 1);
     // An upper-case id is the same row as its lower-case form.
     await call("ann", "PUT", `${url}/00000000000000AB`, note("00000000000000AB"));
     assert.equal((await call("ann", "PUT", `${url}/00000000000000ab`, note("00000000000000ab"))).body.changed, false);
@@ -316,5 +398,35 @@ describe("review layer: storage, merge and API (ADR-0037)", { skip: skipWithoutD
     const kept = (await db.pool.query("SELECT id, original_deleted_at FROM files WHERE id = ANY($1::bigint[]) ORDER BY id", [[mine, other]])).rows;
     assert.equal(kept.find((r) => Number(r.id) === mine).original_deleted_at, null);
     assert.notEqual(kept.find((r) => Number(r.id) === other).original_deleted_at, null);
+    // A pdf is not a shot.
+    const pdf = await upload("ann", Buffer.from("%PDF-1.4"));
+    await db.pool.query("UPDATE files SET mime = 'application/pdf' WHERE id = $1", [pdf]);
+    assert.equal((await call("ann", "PUT", `/api/review/version/${id}/media/shots/${hex(61)}`, { file: pdf })).status, 400);
+  });
+
+  test("a shot linked while \"delete originals\" runs keeps its original", async () => {
+    const id = await create({ code: "shot-race" });
+    const bytes = Buffer.from("png-race");
+    const u = await app.inject({ method: "POST", url: "/api/uploads", headers: { authorization: `Bearer ${tokens.ann}` }, payload: { name: "s.png", size: bytes.length, mime: "image/png" } });
+    const uid = u.json().id as string;
+    await app.inject({ method: "PUT", url: `/api/uploads/${uid}`, headers: { authorization: `Bearer ${tokens.ann}`, "content-type": "application/octet-stream", "content-range": `bytes 0-${bytes.length - 1}/${bytes.length}` }, payload: bytes });
+    const file = (await app.inject({ method: "POST", url: `/api/uploads/${uid}/complete`, headers: { authorization: `Bearer ${tokens.ann}` }, payload: {} })).json().id as number;
+    await db.pool.query(
+      "INSERT INTO settings (key, value) VALUES ('media.originals', '\"delete\"'), ('media.deleteOriginalsAfterHours', '0') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+    );
+    await db.pool.query("UPDATE files SET kind = 'image', processed_at = now() - interval '1 day' WHERE id = $1", [file]);
+    await db.pool.query("INSERT INTO renditions (file_id, kind, key, mime, size) VALUES ($1, 'web', $2, 'image/webp', 1)", [file, `web-${file}`]);
+    // A linking transaction holds the file row (as linkShot does) while the delete pass starts; then it commits.
+    const link = await db.pool.connect();
+    await link.query("BEGIN");
+    await link.query("SELECT 1 FROM files WHERE id = $1 FOR SHARE", [file]);
+    const review = (await db.pool.query("INSERT INTO reviews (record_type, record_id, field) VALUES ('version', $1, 'media') RETURNING id", [id])).rows[0].id;
+    await link.query("INSERT INTO review_shots (review_id, shot_id, file_id, seq) VALUES ($1, $2, $3, 0)", [review, hex(62), file]);
+    const pass = deleteDueOriginals(db.pool, storages);
+    await new Promise((r) => setTimeout(r, 200));
+    await link.query("COMMIT");
+    link.release();
+    await pass;
+    assert.equal((await db.pool.query("SELECT original_deleted_at FROM files WHERE id = $1", [file])).rows[0].original_deleted_at, null);
   });
 });
