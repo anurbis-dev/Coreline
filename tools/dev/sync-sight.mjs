@@ -22,6 +22,20 @@ export const VERSION_FILE = "apps/web/src/vendor/sight/VERSION";
 /** [path in Sight, path in Coreline]. Add a pair here and run the sync to vendor another file. */
 export const FILES = [
   ["app/static/review-core.js", "apps/web/src/vendor/sight/review-core.js"],
+  // The annotator and the 2D viewers (PLAN-coreline R2), with every module they import, in Sight's own layout so
+  // their relative imports resolve unchanged.
+  ...[
+    "annotate.js",
+    "caption-plate.js",
+    "cursors.js",
+    "key-help.js",
+    "keys.js",
+    "viewer-input.js",
+    "viewers/image.js",
+    "viewers/video.js",
+    "viewers/view2d.js",
+    "viewers/viewer.js",
+  ].map((f) => [`app/static/${f}`, `apps/web/src/vendor/sight/${f}`]),
   ["tests/fixtures/merge_cases.json", "apps/server/src/review/fixtures/merge_cases.json"],
 ];
 
