@@ -108,6 +108,11 @@ Connect to `/api/ws` with the session cookie (same host only) or `Authorization:
 | client | `{ t: "unsub", sub }`, `{ t: "ping" }` | `ping` gets `{ t: "pong", seq }` |
 | server | `{ t: "columns_stale", sub, types?, ids? }` | after a delta: linked columns may have changed (records of `types`, or the view's rows `ids`); refresh visible rows with `/api/columns` |
 | server | `{ t: "error", sub?, message }` | for example an invalid filter or a hidden field |
+| client | `{ t: "review_sub", sub, type, id, field, since? }` | subscribe one review (ADR-0037, "Review" below); checked like `GET /api/review/...` |
+| server | `{ t: "review", sub, seq, rows, deleted, shots }` | the whole review at `seq` (without `since`) |
+| server | `{ t: "review_delta", sub, seq, rows, shots }` | rows changed after `since` or after the last message, by id (tombstones carry `deleted_at`), and new shots with signed URLs |
+
+A review subscription ends with `reload` when the record leaves the user's view (also through a linked record its row condition names), or when permissions or the schema change. Its `since` is the `seq` of the last `review` or `review_delta` the client applied (review deltas of a batch come before that batch's `delta` / `seq`); it has no limit, since rows carry the seq of their last change, and a `since` beyond the server's journal gets the whole review. Shot URLs expire like other signed URLs: on a 403, read the review again with `GET`.
 
 After re-subscribing with `since`, the client gets the new id list and upserts for the records in the view that changed after `since`; ids missing from the new list are gone.
 
