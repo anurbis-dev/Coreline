@@ -103,7 +103,7 @@ describe("notifications", { skip: skipWithoutDb }, () => {
     ])
       assert.equal((await call("admin", "PUT", "/api/notification-rules/bad", bad)).status, 400, JSON.stringify(bad));
     const listed = await call("ann", "GET", "/api/notification-rules");
-    assert.deepEqual([listed.body.rules.length, listed.body.muted], [5, []]);
+    assert.deepEqual([listed.body.rules.length, listed.body.muted], [6, []]);
   });
 
   test("assignment, status changes, notes and mentions reach the right people, never the actor", async () => {
@@ -129,6 +129,16 @@ describe("notifications", { skip: skipWithoutDb }, () => {
     ]);
     assert.deepEqual(await inbox("ann"), ["note_to:hi"]);
     assert.deepEqual(await inbox("bob"), ["note_mention:hi"]);
+    await readAll("ann");
+    await readAll("bob");
+
+    // Cc (ADR-0036): people copied are told like addressees; someone both addressed and copied gets one notification.
+    await write("admin", [
+      { op: "create", type: "note", fields: { project: { type: "project", id: ids.p }, subject: "cc", body: "fyi", to: [{ type: "person", id: ids.annP }], cc: [{ type: "person", id: ids.annP }, { type: "person", id: ids.bobP }] } },
+    ]);
+    assert.deepEqual(await inbox("bob"), ["note_cc:cc"]);
+    const [both] = await inbox("ann");
+    assert.ok(both === "note_to+note_cc:cc" || both === "note_cc+note_to:cc", both);
     await readAll("ann");
     await readAll("bob");
   });
@@ -191,6 +201,6 @@ describe("notifications", { skip: skipWithoutDb }, () => {
     await updateTask("bob", ids.anim!, { status: "ip" });
     assert.deepEqual(await inbox("ann"), ["task_status:anim"], "nothing new");
     const journal = await db.pool.query("SELECT count(*)::int AS n FROM events WHERE entity_type = '_notification_rule'");
-    assert.equal(journal.rows[0].n, 7, "5 created, 1 changed, 1 deleted");
+    assert.equal(journal.rows[0].n, 8, "6 created, 1 changed, 1 deleted");
   });
 });

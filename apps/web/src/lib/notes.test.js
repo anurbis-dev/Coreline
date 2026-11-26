@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { DEFAULT_SHOWN, NEW_STATUS, NOTE, notesOf, replyOps, topicsFilter } from "./notes.js";
+import { DEFAULT_SHOWN, NEW_STATUS, NOTE, noteAnchor, notesOf, replyOps, topicsFilter } from "./notes.js";
 
 const template = JSON.parse(readFileSync(new URL("../../../../templates/production-schema.json", import.meta.url), "utf8"));
 
@@ -56,4 +56,29 @@ test("a reply is created with the topic's status change in one batch", () => {
   assert.deepEqual(ops[1], { op: "update", type: "note", id: 9, version: 4, fields: { status: "open" } });
   assert.equal(replyOps({ projectId: 3, topic, body: "ok", author: null, status: "done" }).length, 1);
   assert.equal("author" in replyOps({ projectId: 3, topic, body: "ok", author: null }).at(0).fields, false);
+});
+
+test("a record page hangs notes on `about`, or on the one other note link to its type (note.playlist)", () => {
+  const fields = (/** @type {Record<string, string[]>} */ links, /** @type {Record<string, boolean>} */ enabled = {}) =>
+    /** @type {any} */ ({
+      version: 1,
+      statusLists: { note_status: { label: "Note status", statuses: [{ key: "open" }] } },
+      entityTypes: [
+        {
+          key: NOTE.type,
+          enabled: true,
+          fields: [
+            ...["subject", "body", "status"].map((key) => ({ key, type: key === "status" ? "status" : "text", settings: { statusList: "note_status" } })),
+            ...Object.entries(links).map(([key, targets]) => ({ key, type: key === "cc" ? "multi_entity" : "entity", targets, enabled: enabled[key] ?? true })),
+          ],
+        },
+      ],
+    });
+  const starter = { about: ["shot", "version"], author: ["person"], reply_to: ["note"], playlist: ["playlist"], cc: ["person"] };
+  const notes = /** @type {any} */ (notesOf(fields(starter)));
+  assert.deepEqual(["shot", "version", "playlist", "person", "note", "project"].map((k) => noteAnchor(notes, k)?.key ?? null), ["about", "about", "playlist", null, null, null]);
+  const off = /** @type {any} */ (notesOf(fields(starter, { playlist: false })));
+  assert.equal(noteAnchor(off, "playlist"), null, "a field the project switched off does not count");
+  const two = /** @type {any} */ (notesOf(fields({ ...starter, other: ["playlist"] })));
+  assert.equal(noteAnchor(two, "playlist"), null, "two candidates: no guess, only the linked tabs");
 });
