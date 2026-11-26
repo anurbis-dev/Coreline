@@ -221,6 +221,10 @@ describe("review layer: storage, merge and API (ADR-0037)", { skip: skipWithoutD
     await call("bob", "PUT", `${rows}/${hex(70)}`, { ...note(hex(70), { kind: "shape", updated_at: T0 + 10 }, { author: "Boss", edited_at: T0 + 10 }) });
     const back = await call("bob", "PUT", `${rows}/${hex(70)}`, note(hex(70), { updated_at: T0 + 20 }, { author: "Boss", edited_at: T0 + 20 }));
     assert.equal(back.body.row.data.author, "Ann");
+    // The same through a review-state copy: note → status → note keeps Ann.
+    await call("bob", "PUT", `${rows}/${hex(70)}`, { ...note(hex(70), { kind: "status", updated_at: T0 + 25 }), data: { state: "approved", at: T0 + 25, author: "Boss" } });
+    const again = await call("bob", "PUT", `${rows}/${hex(70)}`, note(hex(70), { updated_at: T0 + 26 }, { author: "Boss", edited_at: T0 + 26 }));
+    assert.equal(again.body.row.data.author, "Ann");
     // A new drawing names nobody; a shape made first and turned into a note later still names nobody.
     const shape = await call("bob", "PUT", `${rows}/${hex(71)}`, { id: hex(71), kind: "shape", shape_kind: "rect", created_at: T0, updated_at: T0, data: { author: "Boss", x: 0, y: 0, w: 1, h: 1 } });
     assert.ok(!("author" in shape.body.row.data));

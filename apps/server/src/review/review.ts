@@ -450,7 +450,8 @@ export function stampAuthors(local: readonly ReviewRow[], incoming: readonly unk
     if (kind === "status") {
       // The row's own stored changes first, then the review's.
       const known = old?.kind === "status" ? new Map([...anyState, ...stateChanges(old)]) : anyState;
-      setAuthor(data, known.get(historyKey(data.at, data.state)) ?? me);
+      // A stored row of another kind keeps its author, as below.
+      setAuthor(data, old && old.kind !== "status" ? own(old.data) : (known.get(historyKey(data.at, data.state)) ?? me));
       if (Array.isArray(data.history)) data.history = data.history.map((h: unknown) => (isObj(h) ? withAuthor(h, known.get(historyKey(h.at, h.state)) ?? me) : h));
     } else {
       setAuthor(data, old ? own(old.data) : kind === "note" ? me : NOBODY);
