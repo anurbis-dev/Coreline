@@ -147,6 +147,12 @@ function fromDb(r: Record<string, unknown>): ReviewRow {
   };
 }
 
+/** Journal seqs after `since`, up to `until` (default: no limit). */
+export interface SeqRange {
+  since: number;
+  until?: number;
+}
+
 /** The review's id, or null before its first write. */
 export async function reviewIdOf(db: pg.ClientBase | pg.Pool, t: Target): Promise<number | null> {
   const r = await db.query("SELECT id FROM reviews WHERE record_type = $1 AND record_id = $2 AND field = $3", [t.type, t.id, t.field]);
@@ -169,15 +175,15 @@ async function lockReview(c: pg.ClientBase, t: Target): Promise<number> {
  * Rows of a review, tombstones included: all of them, those with the given ids (and every status row), or those
  * changed after a journal seq.
  */
-export async function loadRows(db: pg.ClientBase | pg.Pool, reviewId: number, only?: { ids: string[]; statusRows: boolean } | { since: number }): Promise<ReviewRow[]> {
+export async function loadRows(db: pg.ClientBase | pg.Pool, reviewId: number, only?: { ids: string[]; statusRows: boolean } | SeqRange): Promise<ReviewRow[]> {
   const params: unknown[] = [reviewId];
   let extra = "";
   if (only && "ids" in only) {
     params.push(only.ids);
     extra = ` AND (id = ANY($2::text[])${only.statusRows ? " OR kind = 'status'" : ""})`;
   } else if (only) {
-    params.push(only.since);
-    extra = " AND seq > $2";
+    params.push(only.since, only.until ?? Number.MAX_SAFE_INTEGER);
+    extra = " AND seq > $2 AND seq <= $3";
   }
   const r = await db.query(`SELECT ${SELECT} FROM review_rows WHERE review_id = $1${extra} ORDER BY z_index, created_at, id`, params);
   return r.rows.map(fromDb);
@@ -197,10 +203,11 @@ export function splitRows(rows: readonly ReviewRow[]): { rows: ReviewRow[]; dele
   return { rows: live, deleted };
 }
 
-/** Shot ids → file ids of a review: all of them, some, or those added after a journal seq. */
-export async function loadShots(db: pg.ClientBase | pg.Pool, reviewId: number, only?: string[] | { since: number }): Promise<Map<string, number>> {
-  const extra = Array.isArray(only) ? " AND shot_id = ANY($2::text[])" : only ? " AND seq > $2" : "";
-  const r = await db.query(`SELECT shot_id, file_id FROM review_shots WHERE review_id = $1${extra} ORDER BY shot_id`, only ? [reviewId, Array.isArray(only) ? only : only.since] : [reviewId]);
+/** Shot ids → file ids of a review: all of them, some, or those added in a range of journal seqs. */
+export async function loadShots(db: pg.ClientBase | pg.Pool, reviewId: number, only?: string[] | SeqRange): Promise<Map<string, number>> {
+  const extra = Array.isArray(only) ? " AND shot_id = ANY($2::text[])" : only ? " AND seq > $2 AND seq <= $3" : "";
+  const params = !only ? [reviewId] : Array.isArray(only) ? [reviewId, only] : [reviewId, only.since, only.until ?? Number.MAX_SAFE_INTEGER];
+  const r = await db.query(`SELECT shot_id, file_id FROM review_shots WHERE review_id = $1${extra} ORDER BY shot_id`, params);
   return new Map(r.rows.map((x) => [x.shot_id as string, Number(x.file_id)]));
 }
 

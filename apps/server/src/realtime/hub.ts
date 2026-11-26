@@ -15,6 +15,8 @@ import { queryIds, QueryError, type SortKey } from "../data/query.ts";
 import { rowToRecord, selectColumns, type StoredRecord } from "../data/records.ts";
 import type { EntityTypeMeta, LoadedSchema } from "../meta/meta.ts";
 import { unreadCount } from "../notifications/notifications.ts";
+import type { FileService } from "../files/files.ts";
+import { loadRows, loadShots, resolveTarget, reviewIdOf, ReviewError, REVIEW_EVENT, shotViews, splitRows, type SeqRange, type Target } from "../review/review.ts";
 
 export const MAX_CATCH_UP_EVENTS = 10_000;
 export const MAX_SUBS_PER_CONNECTION = 50;
@@ -40,6 +42,16 @@ interface Subscription {
   fromSeq: number;
 }
 
+/** A subscription to one review (ADR-0037): rows are sent by id as they change. */
+interface ReviewSub {
+  sub: string;
+  target: Target;
+  /** Null until the review's first write. */
+  reviewId: number | null;
+  /** Changes up to this seq have been sent. */
+  fromSeq: number;
+}
+
 interface Connection {
   ws: WebSocket;
   /** Kept to re-check the session: sign-out, expiry, or deactivation closes the socket. */
@@ -47,7 +59,10 @@ interface Connection {
   user: User;
   access: Access;
   subs: Map<string, Subscription>;
+  reviews: Map<string, ReviewSub>;
 }
+
+type BatchEvent = { seq: number; entity_type: string; entity_id: number; op: string; target?: { type: string; id: number; field: string } | null };
 
 type Change = { sub: string; op: "upsert"; id: number; record: StoredRecord } | { sub: string; op: "remove"; id: number };
 
@@ -57,6 +72,8 @@ export interface HubDeps {
   schemas: SchemaCache;
   auth: AuthService;
   perms: PermissionService;
+  /** Signed URLs for review shots; without it shots are sent without URLs. */
+  files?: FileService;
 }
 
 export class RealtimeHub {
@@ -111,7 +128,7 @@ export class RealtimeHub {
   /** Number of open connections and subscriptions, for monitoring and tests. */
   stats(): { connections: number; subscriptions: number; lastSeq: number } {
     let subscriptions = 0;
-    for (const c of this.conns) subscriptions += c.subs.size;
+    for (const c of this.conns) subscriptions += c.subs.size + c.reviews.size;
     return { connections: this.conns.size, subscriptions, lastSeq: this.lastSeq };
   }
 
@@ -135,7 +152,7 @@ export class RealtimeHub {
     const access = await this.deps.perms.accessFor(authenticated.user, schema);
     const unread = await unreadCount(this.deps.pool, authenticated.user.id);
     this.wss.handleUpgrade(req, socket, head, (ws) => {
-      const conn: Connection = { ws, token, user: authenticated.user, access, subs: new Map() };
+      const conn: Connection = { ws, token, user: authenticated.user, access, subs: new Map(), reviews: new Map() };
       this.conns.add(conn);
       ws.on("close", () => this.conns.delete(conn));
       ws.on("message", (data) => {
@@ -146,7 +163,7 @@ export class RealtimeHub {
   }
 
   private async onMessage(conn: Connection, raw: string): Promise<void> {
-    let msg: { t?: string; sub?: unknown; type?: unknown; filter?: unknown; sort?: unknown; since?: unknown; timeZone?: unknown; columns?: unknown };
+    let msg: { t?: string; sub?: unknown; type?: unknown; id?: unknown; field?: unknown; filter?: unknown; sort?: unknown; since?: unknown; timeZone?: unknown; columns?: unknown };
     try {
       msg = JSON.parse(raw);
     } catch {
@@ -159,13 +176,30 @@ export class RealtimeHub {
     }
     if (msg.t === "unsub") {
       conn.subs.delete(msg.sub);
+      conn.reviews.delete(msg.sub);
       return;
     }
-    if (msg.t !== "sub") return send(conn, { t: "error", sub: msg.sub, message: `unknown message type "${String(msg.t)}"` });
-    if (!conn.subs.has(msg.sub) && conn.subs.size >= MAX_SUBS_PER_CONNECTION) {
+    if (msg.t !== "sub" && msg.t !== "review_sub") return send(conn, { t: "error", sub: msg.sub, message: `unknown message type "${String(msg.t)}"` });
+    if (!conn.subs.has(msg.sub) && !conn.reviews.has(msg.sub) && conn.subs.size + conn.reviews.size >= MAX_SUBS_PER_CONNECTION) {
       return send(conn, { t: "error", sub: msg.sub, message: `at most ${MAX_SUBS_PER_CONNECTION} subscriptions per connection` });
     }
     const since = typeof msg.since === "number" && Number.isInteger(msg.since) ? msg.since : null;
+    if (msg.t === "review_sub") {
+      const key = /^[a-z][a-z0-9_]{0,39}$/;
+      if (typeof msg.type !== "string" || !key.test(msg.type) || typeof msg.field !== "string" || !key.test(msg.field) || !Number.isSafeInteger(msg.id) || (msg.id as number) < 1) {
+        return send(conn, { t: "error", sub: msg.sub, message: "review_sub needs type, id and field" });
+      }
+      // One name, one subscription: a view of that name ends.
+      conn.subs.delete(msg.sub);
+      try {
+        await this.subscribeReview(conn, msg.sub, { type: msg.type, id: msg.id as number, field: msg.field }, since);
+      } catch (e) {
+        if (e instanceof ReviewError || e instanceof QueryError) return send(conn, { t: "error", sub: msg.sub, message: e.message });
+        throw e;
+      }
+      return;
+    }
+    conn.reviews.delete(msg.sub);
     try {
       await this.subscribe(conn, msg.sub, String(msg.type), msg.filter, msg.sort as SortKey[] | undefined, since, typeof msg.timeZone === "string" ? msg.timeZone : undefined, msg.columns);
     } catch (e) {
@@ -244,6 +278,67 @@ export class RealtimeHub {
     }
   }
 
+  /**
+   * Starts a review subscription (ADR-0037): the whole review, or with `since` the rows changed after it. Rows carry
+   * the seq of their last write, so catch-up reads the review, not the journal.
+   */
+  private async subscribeReview(conn: Connection, subId: string, target: Target, since: number | null): Promise<void> {
+    const schema = await this.deps.schemas.get();
+    const client = await this.deps.pool.connect();
+    let seq: number;
+    let reviewId: number | null;
+    let rows: Awaited<ReturnType<typeof loadRows>> = [];
+    let shots = new Map<string, number>();
+    try {
+      await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+      seq = Number((await client.query("SELECT seq FROM journal_counter")).rows[0].seq);
+      await resolveTarget(client, schema, conn.access, target, "read");
+      reviewId = await reviewIdOf(client, target);
+      if (reviewId !== null) {
+        const range: SeqRange | undefined = since !== null ? { since } : undefined;
+        rows = await loadRows(client, reviewId, range);
+        shots = await loadShots(client, reviewId, range);
+      }
+      await client.query("COMMIT");
+    } catch (e) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw e;
+    } finally {
+      client.release();
+    }
+    const sub: ReviewSub = { sub: subId, target, reviewId, fromSeq: seq };
+    conn.reviews.set(subId, sub);
+    if (since === null) send(conn, { t: "review", sub: subId, seq, ...splitRows(rows), shots: await shotViews(this.deps.files, shots) });
+    else send(conn, { t: "review_delta", sub: subId, seq, rows, shots: await shotViews(this.deps.files, shots) });
+    // Writes the pump already sent to others after the snapshot.
+    if (this.lastSeq > seq) await this.sendReviewChanges(conn, sub, this.lastSeq);
+  }
+
+  /** Sends a review subscription the rows and shots changed after its position, up to `until`. */
+  private async sendReviewChanges(conn: Connection, sub: ReviewSub, until: number): Promise<void> {
+    if (sub.reviewId === null) sub.reviewId = await reviewIdOf(this.deps.pool, sub.target);
+    if (sub.reviewId !== null && until > sub.fromSeq) {
+      const range = { since: sub.fromSeq, until };
+      const rows = await loadRows(this.deps.pool, sub.reviewId, range);
+      const shots = await loadShots(this.deps.pool, sub.reviewId, range);
+      if (rows.length || shots.size) send(conn, { t: "review_delta", sub: sub.sub, seq: until, rows, shots: await shotViews(this.deps.files, shots) });
+    }
+    sub.fromSeq = Math.max(sub.fromSeq, until);
+  }
+
+  /** Whether the connection still may read the review; when not, the subscription ends with a reload notice. */
+  private async reviewStillVisible(conn: Connection, sub: ReviewSub, schema: LoadedSchema): Promise<boolean> {
+    try {
+      await resolveTarget(this.deps.pool, schema, conn.access, sub.target, "read");
+      return true;
+    } catch (e) {
+      if (!(e instanceof ReviewError || e instanceof QueryError)) throw e;
+      conn.reviews.delete(sub.sub);
+      send(conn, { t: "reload", sub: sub.sub, reason: "no access to this review" });
+      return false;
+    }
+  }
+
   // --- Event pump ------------------------------------------------------------------------------
 
   private schedulePump(): void {
@@ -259,14 +354,19 @@ export class RealtimeHub {
 
   private async pump(): Promise<void> {
     for (;;) {
-      const r = await this.deps.pool.query("SELECT seq, entity_type, entity_id, op FROM events WHERE seq > $1 ORDER BY seq LIMIT $2", [this.lastSeq, BATCH]);
+      const r = await this.deps.pool.query(
+        // A review event names its review by id; its target says which record it belongs to (ADR-0037).
+        `SELECT seq, entity_type, entity_id, op, CASE WHEN entity_type = '${REVIEW_EVENT}' THEN changes->'target' END AS target
+           FROM events WHERE seq > $1 ORDER BY seq LIMIT $2`,
+        [this.lastSeq, BATCH],
+      );
       if (r.rowCount === 0) return;
-      await this.processBatch(r.rows as Array<{ seq: number; entity_type: string; entity_id: number; op: string }>);
+      await this.processBatch(r.rows as BatchEvent[]);
       if (r.rowCount! < BATCH) return;
     }
   }
 
-  private async processBatch(events: Array<{ seq: number; entity_type: string; entity_id: number; op: string }>): Promise<void> {
+  private async processBatch(events: BatchEvent[]): Promise<void> {
     const lastSeq = events[events.length - 1]!.seq;
     const schemaChanged = events.some((e) => e.op === "schema");
     const permVersion = await this.permissionsVersion();
@@ -279,8 +379,9 @@ export class RealtimeHub {
       for (const conn of this.conns) {
         conn.access = await this.deps.perms.accessFor(conn.user, schema);
         if (schemaChanged) send(conn, { t: "schema", version: schema.version });
-        for (const sub of conn.subs.keys()) send(conn, { t: "reload", sub, reason: schemaChanged ? "schema changed" : "permissions changed" });
+        for (const sub of [...conn.subs.keys(), ...conn.reviews.keys()]) send(conn, { t: "reload", sub, reason: schemaChanged ? "schema changed" : "permissions changed" });
         conn.subs.clear();
+        conn.reviews.clear();
       }
       this.lastSeq = lastSeq;
       return;
@@ -318,8 +419,34 @@ export class RealtimeHub {
       send(conn, changes.length ? { t: "delta", seq: lastSeq, changes } : { t: "seq", seq: lastSeq });
       // After the delta, so a client refreshing columns already holds the new rows.
       for (const m of stale) send(conn, m as Parameters<typeof send>[1]);
+      await this.reviewBatch(conn, events, schema, lastSeq);
     }
     this.lastSeq = lastSeq;
+  }
+
+  /**
+   * Review subscriptions of one connection after a batch: a write to the review, or a change of its record (which can
+   * take the record out of the reader's view), re-checks access, then sends the changed rows.
+   */
+  private async reviewBatch(conn: Connection, events: BatchEvent[], schema: LoadedSchema, lastSeq: number): Promise<void> {
+    for (const sub of [...conn.reviews.values()]) {
+      const t = sub.target;
+      const touched = events.some(
+        (e) =>
+          e.seq > sub.fromSeq &&
+          (e.entity_type === REVIEW_EVENT
+            ? sub.reviewId !== null
+              ? Number(e.entity_id) === sub.reviewId
+              : e.target?.type === t.type && e.target.id === t.id && e.target.field === t.field
+            : e.entity_type === t.type && Number(e.entity_id) === t.id),
+      );
+      if (!touched) {
+        sub.fromSeq = Math.max(sub.fromSeq, lastSeq);
+        continue;
+      }
+      if (!(await this.reviewStillVisible(conn, sub, schema))) continue;
+      await this.sendReviewChanges(conn, sub, lastSeq);
+    }
   }
 
   /** Membership decided with the shared evaluator: the same result the SQL compiler gives (shared cases). */
