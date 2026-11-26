@@ -421,7 +421,7 @@ async function* limitStream(body: Readable, limit: number): AsyncGenerator<Buffe
 
 /**
  * In "delete" mode, removes stored originals of processed videos and images whose web version exists
- * and whose delay has passed (ADR-0015). Other files are never touched. Returns how many were deleted.
+ * and whose delay has passed (ADR-0015), except review shots (ADR-0037). Other files are never touched. Returns how many were deleted.
  */
 export async function deleteDueOriginals(pool: pg.Pool, storages: StorageRegistry, limit = 500): Promise<number> {
   const s = await loadSettings(pool);
@@ -431,14 +431,34 @@ export async function deleteDueOriginals(pool: pg.Pool, storages: StorageRegistr
      WHERE f.status = 'ready' AND f.original_deleted_at IS NULL AND f.kind IN ('video', 'image')
        AND f.processed_at <= now() - make_interval(hours => $1)
        AND EXISTS (SELECT 1 FROM renditions r WHERE r.file_id = f.id AND r.kind = 'web')
+       -- a review's shot keeps its original: an export writes the JPEG / PNG bytes (ADR-0037)
+       AND NOT EXISTS (SELECT 1 FROM review_shots s WHERE s.file_id = f.id)
      ORDER BY f.processed_at LIMIT $2`,
     [s["media.deleteOriginalsAfterHours"], limit],
   );
   let n = 0;
   for (const f of due.rows) {
-    // Mark first: a crash between the two steps leaves a stray file on disk, never a link to a missing one.
-    const marked = await pool.query("UPDATE files SET original_deleted_at = now(), updated_at = now() WHERE id = $1 AND original_deleted_at IS NULL", [f.id]);
-    if (!marked.rowCount) continue;
+    // Mark first: a crash between the two steps leaves a stray file on disk, never a link to a missing one. The file row
+    // is locked before the shot check, in its own statement, so a review linking the file as a shot meanwhile (which
+    // holds the row FOR SHARE until it commits) is seen: a single UPDATE would re-check only the file row (ADR-0037).
+    const c = await pool.connect();
+    let marked = false;
+    try {
+      await c.query("BEGIN");
+      const row = await c.query("SELECT 1 FROM files WHERE id = $1 AND original_deleted_at IS NULL FOR UPDATE", [f.id]);
+      const shot = row.rowCount ? await c.query("SELECT 1 FROM review_shots WHERE file_id = $1 LIMIT 1", [f.id]) : null;
+      if (row.rowCount && !shot?.rowCount) {
+        await c.query("UPDATE files SET original_deleted_at = now(), updated_at = now() WHERE id = $1", [f.id]);
+        marked = true;
+      }
+      await c.query("COMMIT");
+    } catch (e) {
+      await c.query("ROLLBACK").catch(() => {});
+      throw e;
+    } finally {
+      c.release();
+    }
+    if (!marked) continue;
     await storages.get(f.storage).remove(f.key);
     n++;
   }
