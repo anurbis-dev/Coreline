@@ -794,5 +794,19 @@
   "theme.rowHoverHint": "Table row hover highlight",
   "theme.rowSelected": "Row selected fill",
   "theme.rowSelectedHint": "Multi-selected table rows",
-  "record.post": "Post"
+  "record.post": "Post",
+  "review.open": "Review",
+  "review.openTitle": "Open the review of {field}",
+  "review.back": "Back",
+  "review.draw": "Draw on the picture",
+  "review.drawShort": "Draw",
+  "review.notes": "Show or hide the notes",
+  "review.notesShort": "Notes",
+  "review.hideDrawings": "Hide or show the drawings",
+  "review.notFound": "This review does not exist or you cannot see it.",
+  "review.loadFailed": "The review could not be loaded. Check the connection and reload.",
+  "review.noFile": "There is no file in this field yet.",
+  "review.videoLater": "Video review is not available yet.",
+  "review.unsupported": "This file cannot be reviewed.",
+  "review.lost": "You can no longer see this review."
 }

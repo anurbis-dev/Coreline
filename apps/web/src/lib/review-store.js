@@ -24,7 +24,7 @@ import { UNAUTHORIZED_EVENT } from "./api.js";
 /** @typedef {Record<string, any> & { id: string }} Row */
 /** @typedef {{ file: number, url: string, mime?: string, width?: number | null, height?: number | null }} Shot */
 /**
- * @typedef {{ target: ReviewTarget, file: any, rows: Map<string, Row>, rowSeq: Map<string, number>, shots: Map<string, Shot>, seq: number | null,
+ * @typedef {{ target: ReviewTarget, file: any, rows: Map<string, Row>, rowSeq: Map<string, number>, shots: Map<string, Shot>, seq: number | null, fetchedAt: number, shown: boolean,
  *   expiresAt: number, timer: ReturnType<typeof setTimeout> | undefined, loading: Promise<void> | null }} Review
  */
 /**
@@ -40,6 +40,8 @@ export const ROW_COLUMNS = ["id", "kind", "shape_kind", "x", "y", "w", "h", "rot
 const PATCH_COLUMNS = ["data", "z_index", "color", "x", "y", "w", "h", "shape_kind", "updated_at"];
 const HEX16 = /^[0-9a-f]{16}$/;
 const KEY = /^[a-z][a-z0-9_]{0,39}$/;
+/** A review read this recently is not read again when the annotator loads it. */
+const FRESH_MS = 5000;
 /** Re-read a review this long before its signed URLs expire. */
 const REFRESH_BEFORE_MS = 10 * 60_000;
 /** The key in this browser that remembers which review a row with a write on the way belongs to. */
@@ -80,6 +82,16 @@ export function toServerRow(r) {
   const out = {};
   for (const c of ROW_COLUMNS) if (r[c] !== undefined) out[c] = r[c];
   return /** @type {Row} */ (out);
+}
+
+/**
+ * What a file is for the viewers: the media worker's kind, else its MIME type (a file the worker has not processed).
+ * @param {{ kind?: string | null, mime?: string | null }} file
+ */
+export function mediaKind(file) {
+  if (file.kind === "image" || file.kind === "video") return file.kind;
+  const mime = String(file.mime ?? "");
+  return mime.startsWith("image/") ? "image" : mime.startsWith("video/") ? "video" : null;
 }
 
 /** 16 random hex characters, a FORMAT.md id. */
@@ -165,7 +177,7 @@ export function createCorelineStore(options) {
     if (!r) {
       const target = parseAssetId(aid);
       if (!target) throw new Error(`not a review: ${aid}`);
-      r = { target, file: null, rows: new Map(), rowSeq: new Map(), shots: new Map(), seq: null, expiresAt: 0, timer: undefined, loading: null };
+      r = { target, file: null, rows: new Map(), rowSeq: new Map(), shots: new Map(), seq: null, fetchedAt: 0, shown: false, expiresAt: 0, timer: undefined, loading: null };
       reviews.set(aid, r);
     }
     return r;
@@ -228,7 +240,8 @@ export function createCorelineStore(options) {
   /** Re-reads the review before its signed URLs expire. @param {string} aid @param {Review} r */
   const scheduleRefresh = (aid, r) => {
     clearTimeout(r.timer);
-    if (!r.expiresAt) return;
+    // Only while a screen shows it (loadRows until release).
+    if (!r.expiresAt || !r.shown) return;
     const ms = Math.max(30_000, r.expiresAt - REFRESH_BEFORE_MS - now());
     r.timer = setTimeout(() => void refresh(aid).catch(() => {}), ms);
     /** @type {any} */ (r.timer)?.unref?.();
@@ -249,6 +262,7 @@ export function createCorelineStore(options) {
     keepShots(r, body.shots);
     r.file = body.file ?? null;
     r.seq = typeof body.seq === "number" ? body.seq : r.seq;
+    r.fetchedAt = now();
     const exp = Date.parse(r.file?.expiresAt ?? "");
     r.expiresAt = Number.isFinite(exp) ? exp : 0;
     scheduleRefresh(aid, r);
@@ -458,8 +472,12 @@ export function createCorelineStore(options) {
     return { id };
   }
 
-  /** The playable picture of the file: the browser rendition of a video or an image, else the original. @param {string} aid */
-  const mediaUrl = (aid, /** @type {{ copy?: boolean } | undefined} */ opts) => {
+  /**
+   * The playable picture of the file: the browser rendition of a video or an image, else the original.
+   * @param {string} aid
+   * @param {{ copy?: boolean }} [opts]
+   */
+  const mediaUrl = (aid, opts) => {
     const r = reviews.get(aid);
     const urls = r?.file?.urls ?? {};
     const url = String(urls.web ?? urls.original ?? "");
@@ -480,7 +498,11 @@ export function createCorelineStore(options) {
     async loadRows(scope, aid) {
       if (scope !== "asset") return [];
       current = aid;
-      await refresh(aid);
+      // Read just now (the screen reads the file first): no second request. Live deltas keep it current.
+      const r = reviewOf(aid);
+      r.shown = true;
+      if (r.loading) await r.loading;
+      else if (!r.fetchedAt || now() - r.fetchedAt > FRESH_MS) await refresh(aid);
       return liveRows(aid);
     },
     writeRow,
@@ -533,6 +555,18 @@ export function createCorelineStore(options) {
           if (rows.length) apply(rows.map((x) => ({ ...x, id: String(x.id).toLowerCase(), scope: "asset", target_asset_id: aid })));
         } else onOther?.(msg);
       });
+    },
+    /**
+     * The screen showing a review closed: its signed URLs are no longer re-read before they expire.
+     * @param {string} aid
+     */
+    release(aid) {
+      const r = reviews.get(aid);
+      if (r) {
+        r.shown = false;
+        clearTimeout(r.timer);
+        r.timer = undefined;
+      }
     },
     /** Stops the timers of every review (the screen closed). */
     close() {

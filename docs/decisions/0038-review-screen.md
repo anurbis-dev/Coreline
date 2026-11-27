@@ -57,6 +57,22 @@ Option 2. The store is `apps/web/src/lib/review-store.js`.
 - **Live updates.** `store.watch(aid, applyRows)` subscribes with `review_sub` from the GET's `seq`. Each `review` or `review_delta` message updates the cache and goes to the annotator's `applyRows` by id. A whole `review` message (after a reload) passes its tombstones as rows with `deleted_at`.
   - On the socket, a review subscription keeps its own position: the `seq` of its last `review` or `review_delta`. A `reload` notice subscribes again from there.
 - **Settings.** `host.getSetting` / `putSetting` go to Coreline's personal storage (ADR-0034, per user in this browser).
+- **The screen** is `ct-review` at `/review/:type/:id/:field`.
+  - **Entry point.** A record's file and image fields link to it ("Review").
+  - **Lifetime.** The store, the annotator and the frame element are made once per page. The annotator's write queue takes the first store for the life of the page, and each annotator adds page listeners of its own. The annotator also adds a window listener per frame element. So the screen mounts the one annotator into the one frame and unmounts it on leave, and the store stops re-reading a review's signed URLs once no screen shows it (`release`). A lost subscription closes the screen before it shows the notice, so nothing on it can still write. If another user signs in in the same tab, the page reloads.
+  - **Layout.** The frame (`.light`) holds Coreline's bar and the viewer stage. On a wide screen, the annotator puts its notes panel on the right. Below 720 px of the frame's own width (`narrowAt`, Sight R0d), it puts the panel under the player.
+  - **Bar buttons.** Draw, Notes and the eye use the ids the annotator wires (`#annoBtn`, `#notesBtn`, `#drawEyeBtn`).
+  - **Keys.** They go to the annotator's `onKey` while the screen is open.
+  - **Theme.** Sight's `--an-*` tokens map onto Coreline's theme in `app.css`. Sight's own page resets buttons, so a zero-specificity rule does the same inside the frame.
+- **Viewer.** The image viewer is `viewers/image.js`. It shows the `web` rendition scaled into the native size (`docSize`), so drawings are in the original's pixels (FORMAT.md).
+  - **File kind.** A file the media worker has not processed yet has no kind, so its MIME type decides (`mediaKind`).
+  - **Expired URL.** A load error re-reads the review once and sets the new URL.
+  - **Video** shows a "not available yet" notice. Sight R0b-2 moves the transport into `viewers/video.js`, and the video viewer comes once the pin moves past it. Nothing is copied from Sight's `index.html`.
+- **Types.** `annotate.d.ts`, `viewers/image.d.ts` and `viewers/viewer.d.ts` sit beside the vendored scripts. They are Coreline's own files, like `review-core.d.ts`, so `checkJs` never reads Sight's code.
+- **Content Security Policy.** `style-src` allows `'unsafe-inline'`.
+  - The annotator injects its stylesheet and writes style attributes in its markup, and the vendored files cannot change.
+  - Hashes would change with every pin move and would not cover attributes.
+  - Scripts stay `'self'` only.
 - **Left out for now** (optional members, hidden by the annotator): `versions`, `previews`, `trackers`, `dictation`, `convertForPlayback`, `exportReview`, `importReview`. `.srev` in the UI is R3.
 
 ## Consequences
