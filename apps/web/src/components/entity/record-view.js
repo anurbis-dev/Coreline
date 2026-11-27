@@ -520,6 +520,13 @@ export class CtRecordView extends HTMLElement {
     const editable = isEditable(field);
     const shown = fieldView(field, record, ctx);
     const cell = h(tag, { class: `ct-record__value${editable ? " ct-record__value--editable" : ""}`, title: editable ? t("grid.change", { field: field.label }) : null }, shown || (editable ? h("span", { class: "ct-muted" }, "—") : ""));
+    // A file or image field opens its review (ADR-0038).
+    if ((field.type === "file" || field.type === "image") && record.fields[field.key] != null) {
+      cell.append(
+        " ",
+        h("a", { class: "ct-record__review", href: `/review/${encodeURIComponent(record.type)}/${record.id}/${encodeURIComponent(field.key)}`, title: t("review.openTitle", { field: field.label }) }, t("review.open")),
+      );
+    }
     if (editable) {
       cell.addEventListener("click", (e) => {
         if (/** @type {Element} */ (e.target).closest("a, button, input, textarea")) return;

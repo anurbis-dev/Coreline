@@ -26,10 +26,12 @@ const TYPES: Record<string, string> = {
 };
 
 // Same origin only for code and connections; images and media may also come from presigned storage URLs.
+// Styles allow inline: Sight's vendored annotator injects its stylesheet and sets style attributes in its markup
+// (ADR-0038). Scripts stay same-origin only.
 const CSP = [
   "default-src 'self'",
   "script-src 'self'",
-  "style-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob: https:",
   "media-src 'self' blob: https:",
   "connect-src 'self'",

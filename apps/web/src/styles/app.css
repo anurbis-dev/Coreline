@@ -3642,3 +3642,160 @@ ct-note {
   width: auto;
   flex: 1 1 12rem;
 }
+
+/* Review screen (ADR-0038): Sight's annotator and viewer. Its styles read --an-* tokens first, mapped here onto
+   Coreline's theme. The annotator moves the notes panel under the player below its breakpoint (.an-narrow). */
+ct-review {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+}
+
+.ct-review__light {
+  --an-bg: var(--ct-bg);
+  --an-fg: var(--ct-text);
+  --an-muted: var(--ct-muted);
+  --an-subtle: var(--ct-text-muted);
+  --an-border: var(--ct-border-secondary);
+  --an-border-strong: var(--ct-border-secondary);
+  --an-accent: var(--ct-accent-highlight);
+  --an-surface: var(--ct-bg-elevated);
+  --an-surface-2: var(--ct-hover-bg);
+  --an-surface-3: var(--ct-bg-secondary);
+  --an-ok: #4ade80;
+  --an-font: var(--ct-font);
+  --an-canvas-bg: #050507;
+  --an-bar-h: var(--ct-touch);
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--an-canvas-bg);
+  color: var(--ct-text);
+  font-family: var(--ct-font);
+}
+
+.ct-review__bar {
+  position: relative;
+  z-index: 14;
+  display: flex;
+  align-items: center;
+  gap: var(--ct-space-1);
+  min-height: var(--ct-touch);
+  padding: 0 var(--ct-space-2);
+  background: var(--ct-bg-header);
+  border-bottom: 1px solid var(--ct-border);
+}
+
+.ct-review__title {
+  overflow: hidden;
+  margin: 0;
+  font-size: var(--ct-text-sm);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ct-review__spacer {
+  flex: 1;
+}
+
+.ct-review__tool {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--ct-space-1);
+  min-width: var(--ct-touch);
+  min-height: var(--ct-touch);
+  padding: 0 var(--ct-space-2);
+  border: 0;
+  border-radius: var(--ct-radius);
+  background: none;
+  color: var(--ct-muted);
+  font: inherit;
+  font-size: var(--ct-text-sm);
+  cursor: pointer;
+}
+
+.ct-review__tool:hover {
+  background: var(--ct-hover-bg);
+  color: var(--ct-hover-text);
+}
+
+.ct-review__tool[hidden] {
+  display: none;
+}
+
+/* The note count beside the label, not over it (Sight's badge is a corner dot on an icon button). */
+.ct-review__bar .ct-review__tool .an-badge {
+  position: static;
+}
+
+.ct-review__stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+.ct-review__stage .view {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  touch-action: none;
+}
+
+.ct-review__stage .view-media,
+.ct-review__stage .view-ph {
+  position: absolute;
+  top: 0;
+  left: 0;
+  max-width: none;
+  transform-origin: 0 0;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+.ct-review__stage .view-media.loading {
+  opacity: 0;
+}
+
+/* The zoom readout of the viewer, quiet in a corner. */
+.ct-review__stage .view-hud {
+  position: absolute;
+  bottom: var(--ct-space-2);
+  left: var(--ct-space-2);
+  z-index: 2;
+  padding: 0 var(--ct-space-1);
+  border-radius: var(--ct-radius);
+  background: rgb(0 0 0 / 0.5);
+  color: var(--ct-text-muted);
+  font-size: var(--ct-text-xs);
+  pointer-events: none;
+}
+
+.ct-review__stage .view-hud:empty {
+  display: none;
+}
+
+/* Sight's controls expect plain buttons (its page resets them); zero specificity, so its own classes win. */
+:where(.ct-review__light) button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.ct-review__message {
+  padding: var(--ct-space-6);
+  text-align: center;
+}
+
+.ct-record__review {
+  font-size: var(--ct-text-sm);
+  color: var(--ct-accent-highlight);
+}

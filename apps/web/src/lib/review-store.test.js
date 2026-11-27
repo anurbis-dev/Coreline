@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createCorelineStore, parseAssetId, reviewAssetId, shotIdOf, toServerRow } from "./review-store.js";
+import { createCorelineStore, mediaKind, parseAssetId, reviewAssetId, shotIdOf, toServerRow } from "./review-store.js";
 
 const AID = "version/7/media";
 const BASE = "/api/review/version/7/media";
@@ -348,5 +348,21 @@ test("an expired shot URL is re-read once", async () => {
   const blob = await store.shotBlob("cccccccccccccccc");
   assert.ok(blob instanceof Blob);
   assert.equal(reads, 2);
+  store.close();
+});
+
+test("a file's kind for the viewers: the worker's kind, else its MIME type", () => {
+  assert.equal(mediaKind({ kind: "video", mime: "application/octet-stream" }), "video");
+  assert.equal(mediaKind({ kind: null, mime: "image/png" }), "image");
+  assert.equal(mediaKind({ mime: "video/mp4" }), "video");
+  assert.equal(mediaKind({ kind: "other", mime: "application/pdf" }), null);
+});
+
+test("the annotator's load right after the screen's read sends no second request", async () => {
+  const fetch = fakeFetch({ [`GET ${BASE}`]: () => reviewAnswer() });
+  const store = createCorelineStore({ userId: 1, fetch, storage: memoryStorage() });
+  await store.refresh(AID);
+  await store.loadRows("asset", AID);
+  assert.equal(fetch.calls.length, 1);
   store.close();
 });

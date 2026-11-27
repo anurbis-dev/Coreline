@@ -21,7 +21,7 @@ test("serves index.html with a content security policy at / and at client paths"
     const res = await app.inject({ method: "GET", url });
     assert.equal(res.statusCode, 200, url);
     assert.match(res.headers["content-type"] as string, /^text\/html/);
-    assert.match(res.headers["content-security-policy"] as string, /script-src 'self'/);
+    assert.match(res.headers["content-security-policy"] as string, /script-src 'self';/);
     assert.equal(res.headers["cache-control"], "no-cache");
     assert.equal(res.body, "<!doctype html><title>app</title>");
   }
