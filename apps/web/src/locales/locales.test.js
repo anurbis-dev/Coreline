@@ -13,7 +13,8 @@ const en = JSON.parse(readFileSync(join(src, "locales", "en.json"), "utf8"));
 function sources(dir) {
   return readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
     const path = join(dir, e.name);
-    if (e.isDirectory()) return sources(path);
+    // Vendored Sight files (ADR-0037) carry Sight's own strings, not Coreline's translation keys.
+    if (e.isDirectory()) return path === join(src, "vendor") ? [] : sources(path);
     return e.name.endsWith(".js") && !e.name.endsWith(".test.js") ? [path] : [];
   });
 }
