@@ -12,13 +12,19 @@
 // - A delete is a tombstone stamped with the queue entry's time.
 // - The server stamps the author of new notes, replies, state events and review states (`mergesOnServer`).
 //
+// The cache orders the server's copies by journal seq (a GET's snapshot, a delta, a write's answer), not by stamps:
+// a note's `updated_at` can be later than its tombstone's `deleted_at` (a reply merged at server time), so stamps
+// would keep a deleted note alive here.
+//
 // Signed URLs (media and shots) expire: the store re-reads the review shortly before, and on demand (`refresh`).
+
+import { UNAUTHORIZED_EVENT } from "./api.js";
 
 /** @typedef {{ type: string, id: number, field: string }} ReviewTarget */
 /** @typedef {Record<string, any> & { id: string }} Row */
 /** @typedef {{ file: number, url: string, mime?: string, width?: number | null, height?: number | null }} Shot */
 /**
- * @typedef {{ target: ReviewTarget, file: any, rows: Map<string, Row>, shots: Map<string, Shot>, seq: number | null,
+ * @typedef {{ target: ReviewTarget, file: any, rows: Map<string, Row>, rowSeq: Map<string, number>, shots: Map<string, Shot>, seq: number | null,
  *   expiresAt: number, timer: ReturnType<typeof setTimeout> | undefined, loading: Promise<void> | null }} Review
  */
 /**
@@ -38,6 +44,8 @@ const KEY = /^[a-z][a-z0-9_]{0,39}$/;
 const REFRESH_BEFORE_MS = 10 * 60_000;
 /** The key in this browser that remembers which review a row with a write on the way belongs to. */
 const TARGETS_KEY = "coreline-review-targets";
+/** At most this many remembered row targets per user (the oldest go first). */
+const MAX_TARGETS = 5000;
 
 /**
  * The annotator's asset id for a review.
@@ -117,15 +125,18 @@ export function createCorelineStore(options) {
   const urlWatchers = new Set();
 
   // Which review a row belongs to, for writes replayed after a reload (the annotator's patch / delete carry only the
-  // row id). Kept per user while the write is on the way.
+  // row id). Kept per user from a row's first write until its delete lands, at most MAX_TARGETS rows.
   const targetsKey = `${TARGETS_KEY}@${options.userId}`;
   /** @param {string} id @param {string | null} aid */
   const rememberTarget = (id, aid) => {
     if (!storage) return;
     try {
       const all = readTargetsAt(targetsKey);
+      if (aid && all[id] === aid) return;
+      delete all[id];
       if (aid) all[id] = aid;
-      else delete all[id];
+      const keys = Object.keys(all);
+      for (let i = 0; i < keys.length - MAX_TARGETS; i++) delete all[/** @type {string} */ (keys[i])];
       if (Object.keys(all).length) storage.setItem(targetsKey, JSON.stringify(all));
       else storage.removeItem(targetsKey);
     } catch {
@@ -154,28 +165,50 @@ export function createCorelineStore(options) {
     if (!r) {
       const target = parseAssetId(aid);
       if (!target) throw new Error(`not a review: ${aid}`);
-      r = { target, file: null, rows: new Map(), shots: new Map(), seq: null, expiresAt: 0, timer: undefined, loading: null };
+      r = { target, file: null, rows: new Map(), rowSeq: new Map(), shots: new Map(), seq: null, expiresAt: 0, timer: undefined, loading: null };
       reviews.set(aid, r);
     }
     return r;
   };
 
   /**
-   * Takes rows the server sent (live and tombstones) into the cache; an older copy never replaces a newer one.
+   * Takes rows the server sent (live and tombstones) into the cache. `seq` is the journal position the copies are
+   * from; a copy from an earlier position never replaces one from a later. Without a position (a write that changed
+   * nothing) a copy only fills a gap.
    * @param {Review} r
    * @param {Row[]} rows
+   * @param {number | null} seq
    */
-  const keepRows = (r, rows) => {
+  const keepRows = (r, rows, seq) => {
     for (const row of rows) {
       if (!row || typeof row.id !== "string") continue;
       const id = row.id.toLowerCase();
-      const old = r.rows.get(id);
-      if (old && stamp(old) > stamp(row)) continue;
+      if (r.rows.has(id) && (seq === null || seq < (r.rowSeq.get(id) ?? -1))) continue;
       r.rows.set(id, { ...row, id });
+      if (seq !== null) r.rowSeq.set(id, seq);
     }
   };
-  /** @param {Row} row */
-  const stamp = (row) => Math.max(Number(row.updated_at) || 0, Number(row.deleted_at) || 0);
+  /** @param {unknown} v */
+  const seqOf = (v) => (typeof v === "number" && Number.isSafeInteger(v) ? v : null);
+  /** @param {{ id: string, deleted_at: number }[] | undefined} deleted tombstones as rows */
+  const tombRows = (deleted) => (deleted ?? []).map((d) => ({ id: d.id, deleted_at: d.deleted_at, updated_at: d.deleted_at }));
+
+  /**
+   * A status as the queue reads it. A 401 (the session ended) is retried after signing in again, not refused for
+   * good: the queue drops every 4xx other than 408 / 429.
+   * @param {number} status
+   */
+  const answer = (status) => {
+    if (status === 401) {
+      try {
+        globalThis.dispatchEvent?.(new Event(UNAUTHORIZED_EVENT));
+      } catch {
+        // No window (tests).
+      }
+      return { ok: false, status: 503 };
+    }
+    return { ok: status >= 200 && status < 300, status };
+  };
 
   /**
    * @param {Review} r
@@ -198,6 +231,7 @@ export function createCorelineStore(options) {
     if (!r.expiresAt) return;
     const ms = Math.max(30_000, r.expiresAt - REFRESH_BEFORE_MS - now());
     r.timer = setTimeout(() => void refresh(aid).catch(() => {}), ms);
+    /** @type {any} */ (r.timer)?.unref?.();
   };
 
   /**
@@ -207,11 +241,11 @@ export function createCorelineStore(options) {
   async function fetchReview(aid) {
     const r = reviewOf(aid);
     const res = await doFetch(basePath(r.target), { credentials: "same-origin", headers: { accept: "application/json" } });
-    if (!res.ok) throw Object.assign(new Error(`review ${aid}: ${res.status}`), { status: res.status });
+    if (!res.ok) throw Object.assign(new Error(`review ${aid}: ${res.status}`), { status: answer(res.status).status });
     const body = await res.json();
-    keepRows(r, body.rows ?? []);
-    // A tombstone in the GET wins over a live copy cached earlier only when it is newer (keepRows compares).
-    keepRows(r, (body.deleted ?? []).map((/** @type {{ id: string, deleted_at: number }} */ d) => ({ id: d.id, deleted_at: d.deleted_at, updated_at: d.deleted_at })));
+    const seq = seqOf(body.seq) ?? -1;
+    keepRows(r, body.rows ?? [], seq);
+    keepRows(r, tombRows(body.deleted), seq);
     keepShots(r, body.shots);
     r.file = body.file ?? null;
     r.seq = typeof body.seq === "number" ? body.seq : r.seq;
@@ -245,10 +279,11 @@ export function createCorelineStore(options) {
     return res.then(async (resp) => {
       if (resp.ok) {
         const body = await resp.json().catch(() => null);
-        if (body?.row) keepRows(r, [body.row]);
-        if (Array.isArray(body?.changed)) keepRows(r, body.changed);
+        const seq = seqOf(body?.seq);
+        if (body?.row) keepRows(r, [body.row], seq);
+        if (Array.isArray(body?.changed)) keepRows(r, body.changed, seq);
       }
-      return { ok: resp.ok, status: resp.status };
+      return answer(resp.status);
     });
   }
 
@@ -277,7 +312,7 @@ export function createCorelineStore(options) {
       if (!aid) return Promise.resolve({ ok: false, status: 404 });
       if (req.op === "delete") {
         const at = Number(req.at) || now();
-        return track(id, aid, send(aid, `/rows/${id}?deletedAt=${Math.trunc(at)}`, { method: "DELETE", headers: { accept: "application/json" } }, extra));
+        return track(id, aid, send(aid, `/rows/${id}?deletedAt=${Math.trunc(at)}`, { method: "DELETE", headers: { accept: "application/json" } }, extra), true);
       }
       if (req.op === "patch") return writePatches(aid, [{ ...req.body, id }], extra);
       return Promise.resolve({ ok: false, status: 400 });
@@ -287,16 +322,17 @@ export function createCorelineStore(options) {
   }
 
   /**
-   * Remembers the row's review while the write is on the way.
+   * Remembers the row's review for later writes (also ones replayed after a reload); a landed delete forgets it.
    * @param {string} id
    * @param {string} aid
    * @param {Promise<WriteResult>} p
+   * @param {boolean} [isDelete]
    */
-  function track(id, aid, p) {
+  function track(id, aid, p, isDelete) {
     rememberTarget(id, aid);
+    if (!isDelete) return p;
     return p.then((res) => {
-      // Landed, or refused for good: the queue drops the entry, so the row's target is no longer needed.
-      if (res.ok || (res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429)) rememberTarget(id, null);
+      if (res.ok) rememberTarget(id, null);
       return res;
     });
   }
@@ -311,8 +347,10 @@ export function createCorelineStore(options) {
   function writePatches(aid, items, extra) {
     const r = reviewOf(aid);
     const missing = items.some((it) => !r.rows.has(it.id));
-    // After a reload the queue may replay a patch before the review was read: read it first (not on page hide).
-    if (missing && r.seq === null && !extra?.keepalive) {
+    // After a reload the queue may replay a patch before the review was read: read it first. Not on page hide (no
+    // time for a read): the entry stays stored for the next start.
+    if (missing && r.seq === null && extra?.keepalive) return Promise.resolve({ ok: false, status: 503 });
+    if (missing && r.seq === null) {
       return refresh(aid).then(
         () => writePatches(aid, items, extra),
         (/** @type {any} */ e) => ({ ok: false, status: Number(e?.status) || 503 }),
@@ -330,12 +368,8 @@ export function createCorelineStore(options) {
       rows.push(toServerRow(row));
     }
     if (!rows.length) return Promise.resolve({ ok: true, status: 200 });
-    const ids = rows.map((x) => x.id);
-    for (const id of ids) rememberTarget(id, aid);
-    return send(aid, "/rows", { method: "POST", headers: JSON_HDR, body: JSON.stringify({ rows, deleted: [] }) }, extra).then((res) => {
-      if (res.ok || (res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429)) for (const id of ids) rememberTarget(id, null);
-      return res;
-    });
+    for (const row of rows) rememberTarget(row.id, aid);
+    return send(aid, "/rows", { method: "POST", headers: JSON_HDR, body: JSON.stringify({ rows, deleted: [] }) }, extra);
   }
 
   /**
@@ -384,9 +418,9 @@ export function createCorelineStore(options) {
       updated_at: at,
     };
     const res = await doFetch(`${basePath(r.target)}/rows/${row.id}`, { method: "PUT", credentials: "same-origin", headers: JSON_HDR, body: JSON.stringify(row) });
-    if (!res.ok) throw Object.assign(new Error(`review state: ${res.status}`), { status: res.status });
+    if (!res.ok) throw Object.assign(new Error(`review state: ${res.status}`), { status: answer(res.status).status });
     const body = await res.json();
-    if (body?.row) keepRows(r, [body.row]);
+    if (body?.row) keepRows(r, [body.row], seqOf(body.seq));
     return { history: Array.isArray(body?.row?.data?.history) ? body.row.data.history : history };
   }
 
@@ -412,11 +446,14 @@ export function createCorelineStore(options) {
     if (!options.upload) throw new Error("uploads are not available");
     const r = reviewOf(current);
     const id = await shotIdOf(blob);
+    // The same picture is the same shot: already linked (or put from this page), nothing to upload.
+    if (r.shots.has(id) || localShots.has(id)) return { id };
     const ext = type === "image/jpeg" ? "jpg" : "png";
     const file = new File([blob], `shot-${id}.${ext}`, { type });
     const fileId = await options.upload(file);
     const res = await doFetch(`${basePath(r.target)}/shots/${id}`, { method: "PUT", credentials: "same-origin", headers: JSON_HDR, body: JSON.stringify({ file: fileId }) });
-    if (!res.ok) throw Object.assign(new Error(`shot ${id}: ${res.status}`), { status: res.status });
+    // 409: the id is linked to another file. Shot ids come from the bytes, so that file holds the same picture.
+    if (!res.ok && res.status !== 409) throw Object.assign(new Error(`shot ${id}: ${res.status}`), { status: answer(res.status).status });
     if (!localShots.has(id) && typeof URL.createObjectURL === "function") localShots.set(id, URL.createObjectURL(blob));
     return { id };
   }
@@ -489,9 +526,8 @@ export function createCorelineStore(options) {
       const r = reviewOf(aid);
       return options.subscribe(r.target, r.seq, (msg) => {
         if (msg.t === "review" || msg.t === "review_delta") {
-          const tomb = msg.t === "review" ? (msg.deleted ?? []).map((d) => ({ id: d.id, deleted_at: d.deleted_at, updated_at: d.deleted_at })) : [];
-          const rows = [...(msg.rows ?? []), ...tomb];
-          keepRows(r, rows);
+          const rows = [...(msg.rows ?? []), ...(msg.t === "review" ? tombRows(msg.deleted) : [])];
+          keepRows(r, rows, msg.seq);
           keepShots(r, msg.shots);
           r.seq = msg.seq;
           if (rows.length) apply(rows.map((x) => ({ ...x, id: String(x.id).toLowerCase(), scope: "asset", target_asset_id: aid })));

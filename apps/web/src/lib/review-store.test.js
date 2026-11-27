@@ -185,8 +185,8 @@ test("a write replayed after a reload finds its review: remembered while on the 
   const r2 = await second.writeRow({ op: "patch", id: "aaaaaaaaaaaaaaaa", body: { data: { text: "x" }, updated_at: 900 } });
   assert.equal(r2.ok, true);
   assert.equal(fetch.calls.filter((c) => c.method === "GET").length, 2);
-  // Landed: forgotten.
-  assert.equal(storage.getItem("coreline-review-targets@1"), null);
+  // Still remembered for later writes of the row; a landed delete forgets it.
+  assert.match(storage.getItem("coreline-review-targets@1") ?? "", /aaaaaaaaaaaaaaaa/);
   // Another user's page does not know the row: refused for good (404), so the queue drops it.
   const other = createCorelineStore({ userId: 2, fetch, storage });
   assert.equal((await other.writeRow({ op: "delete", id: "eeeeeeeeeeeeeeee", at: 1 })).status, 404);
@@ -261,17 +261,61 @@ test("live messages update the cache and reach applyRows with the asset id", asy
   store.close();
 });
 
-test("an older copy never replaces a newer one in the cache", async () => {
+test("the cache orders copies by journal seq: a tombstone wins over a note with a later updated_at", async () => {
   /** @type {any} */
   let handler = null;
-  const fetch = fakeFetch({ [`GET ${BASE}`]: () => reviewAnswer({ rows: [note("aaaaaaaaaaaaaaaa", { updated_at: 500, data: { text: "new" } })] }) });
+  let gets = 0;
+  const fetch = fakeFetch({
+    [`GET ${BASE}`]: () => (gets++ === 0 ? reviewAnswer({ rows: [note("aaaaaaaaaaaaaaaa", { updated_at: 1000 })], seq: 41 }) : reviewAnswer({ rows: [note("aaaaaaaaaaaaaaaa", { updated_at: 1000 })], deleted: [], seq: 40 })),
+  });
   const store = createCorelineStore({ userId: 1, fetch, storage: memoryStorage(), subscribe: (_t, _s, h) => ((handler = h), () => {}) });
   await store.loadRows("asset", AID);
   store.watch(AID, () => {});
-  handler({ t: "review_delta", seq: 42, rows: [note("aaaaaaaaaaaaaaaa", { updated_at: 300, data: { text: "old" } })] });
+  // A reply merged at server time 1000, then deleted with this browser's earlier clock (800): the tombstone stands.
+  handler({ t: "review_delta", seq: 42, rows: [{ ...note("aaaaaaaaaaaaaaaa", { updated_at: 800 }), deleted_at: 800 }] });
+  // A GET answered from an earlier snapshot (seq 40) does not bring the note back.
+  assert.deepEqual(await store.loadRows("asset", AID), []);
+  // And a patch of it is skipped, never revived.
   fetch.calls.length = 0;
-  await store.writeRow({ op: "patch", id: "aaaaaaaaaaaaaaaa", body: { z_index: 1, updated_at: 600 } });
-  assert.deepEqual(fetch.calls[0]?.body.rows[0].data, { text: "new" });
+  assert.deepEqual(await store.writeRow({ op: "patch", id: "aaaaaaaaaaaaaaaa", body: { z_index: 1, updated_at: 2000 } }), { ok: true, status: 200 });
+  assert.equal(fetch.calls.length, 0);
+  store.close();
+});
+
+test("a patch on page hide for a review not read yet stays queued", async () => {
+  const storage = memoryStorage();
+  storage.setItem("coreline-review-targets@1", JSON.stringify({ aaaaaaaaaaaaaaaa: AID }));
+  const fetch = fakeFetch({});
+  const store = createCorelineStore({ userId: 1, fetch, storage });
+  const res = await store.writeRow({ op: "patch", id: "aaaaaaaaaaaaaaaa", body: { z_index: 1, updated_at: 5 } }, { keepalive: true });
+  assert.equal(res.ok, false);
+  assert.equal(res.status, 503);
+  assert.equal(fetch.calls.length, 0);
+  store.close();
+});
+
+test("a 401 is retried, not refused for good", async () => {
+  const fetch = fakeFetch({ [`PUT *`]: () => ({ status: 401 }) });
+  const store = createCorelineStore({ userId: 1, fetch, storage: memoryStorage() });
+  const res = await store.writeRow({ op: "create", id: "dddddddddddddddd", body: { ...note("dddddddddddddddd"), target_asset_id: AID } });
+  assert.deepEqual(res, { ok: false, status: 503 });
+  store.close();
+});
+
+test("the same picture twice is one shot: no second upload, a 409 is the same picture", async () => {
+  let link = 201;
+  const fetch = fakeFetch({ [`GET ${BASE}`]: () => reviewAnswer(), [`PUT *`]: () => ({ status: link, body: {} }) });
+  let uploads = 0;
+  const store = createCorelineStore({ userId: 1, fetch, storage: memoryStorage(), upload: async () => (uploads++, 99) });
+  await store.loadRows("asset", AID);
+  const blob = new Blob([new Uint8Array([4, 5, 6])], { type: "image/png" });
+  const a = await store.putShot(blob, "image/png");
+  const b = await store.putShot(blob, "image/png");
+  assert.equal(a.id, b.id);
+  assert.equal(uploads, 1);
+  link = 409;
+  const other = await store.putShot(new Blob([new Uint8Array([7])], { type: "image/png" }), "image/png");
+  assert.match(other.id, /^[0-9a-f]{16}$/);
   store.close();
 });
 

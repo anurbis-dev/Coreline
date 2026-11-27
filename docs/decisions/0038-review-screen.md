@@ -39,14 +39,17 @@ Option 2. The store is `apps/web/src/lib/review-store.js`.
   | delete | `DELETE …/rows/:rowId?deletedAt=<the queue entry's time>` |
 
   `mergesOnServer: true`. The server stamps the authors (ADR-0037), so `host.author()` is only what the annotator shows before the echo arrives.
-- **Replayed writes.** A patch or delete names only the row id. While a write is on the way, the store remembers the row's review in localStorage (`coreline-review-targets@<user>`) and forgets it once the write lands or is refused for good.
-  - A queue entry replayed after a reload therefore finds its review. The store reads that review before it patches.
+- **The cache orders copies by journal seq**, not by stamps. Each copy comes from a GET snapshot, a delta or a write's answer. A note's `updated_at` can be later than its tombstone's `deleted_at`, because a reply is merged at server time and the delete carries this browser's clock. Stamps would therefore keep a deleted note alive in the cache.
+- **Session ended.** A 401 answer fires Coreline's sign-in event and goes to the queue as a retryable 503. The queue drops other 4xx answers for good, and a session that ends must not cost queued edits.
+- **Replayed writes.** A patch or delete names only the row id. The store remembers the row's review in localStorage (`coreline-review-targets@<user>`) from the row's first write until its delete lands, at most 5,000 rows per user.
+  - A queue entry replayed after a reload therefore finds its review. The store reads that review before it patches. On page hide there is no time for that read, so the store answers 503 and the entry stays stored.
   - A row no review in this browser knows answers 404, which the queue treats as refused for good. Its badge shows it.
 - **Queue prefix.** It is `coreline-annot-outbox:u<user id>:`. The plan's `coreline:<host>:<user>` would break the annotator's rule that no part of the prefix holds ":". The host is not needed either, because the browser keeps storage per origin. The user part keeps one user's queued writes from being replayed under another user's session on a shared workstation.
 - **Review state.** It is the review's status row (FORMAT.md). The store keeps its id, extends its `history`, and PUTs it. The answer's merged history is what the annotator shows.
 - **Shots.**
   - A picture is uploaded through the resumable uploads, then linked with `PUT …/shots/:shotId`.
   - Its id is the first 16 hex digits of the bytes' SHA-1, as Sight's `review.put_shot` makes it. The same picture is therefore the same shot everywhere.
+  - The same picture is put once: a known id is not uploaded again. A 409 (the id is linked to another file) means the same bytes.
   - Until the live delta brings the signed URL, the picture shows from an object URL.
 - **Signed URLs.**
   - The media and shot URLs come from the review's GET. The store reads the review again 10 minutes before the URLs expire, and on demand (`refresh`, after a 403).
@@ -59,5 +62,5 @@ Option 2. The store is `apps/web/src/lib/review-store.js`.
 ## Consequences
 
 - The review API stays as R1 made it. The client cache is bounded by the reviews opened in the tab.
-- A stale cache can lose a patch: the row was deleted elsewhere, and no delta arrived yet. That matches the contract's rule that a patch of a gone row is skipped.
+- **A stale cache can revive a row.** Say another user deleted the row, and no delta has arrived yet, for example while the socket is down and HTTP still works. A patch then sends the full row with a newer stamp, and the merge brings the row back. A server-side "only if live" flag on `POST …/rows` would close this gap. It is left until real use shows the gap matters.
 - **User-facing strings inside `annotate.js` are Sight's English text.** The vendored file cannot be edited, so Coreline's i18n (rule 7) covers only the screen around it. A label hook is to be proposed in Sight before a second UI language ships.
