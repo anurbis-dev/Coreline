@@ -29,7 +29,9 @@ const TURNS_KEY = "coreline-review-turns";
  * The page's one store and annotator: the annotator's write queue is one per page and takes the first store, and an
  * annotator adds page listeners of its own, so both live as long as the page and are mounted per screen. Bound to
  * the user who made them; another user in the same tab reloads the page first (onSessionChange below).
- * @type {{ userId: number, store: ReturnType<typeof createCorelineStore>, annot: any } | null}
+ * `light` is the one frame element the annotator mounts into: it adds a window listener per frame element, so a new
+ * element per visit would leak one each time.
+ * @type {{ userId: number, store: ReturnType<typeof createCorelineStore>, annot: any, light: HTMLElement } | null}
  */
 let shared = null;
 
@@ -45,7 +47,7 @@ function sharedFor(user) {
     author: () => currentUser()?.name || currentUser()?.login || "",
     narrowAt: NARROW_AT,
   });
-  shared = { userId: user.id, store, annot };
+  shared = { userId: user.id, store, annot, light: h("div", { class: "light ct-review__light" }) };
   return shared;
 }
 
@@ -100,7 +102,7 @@ export class CtReview extends HTMLElement {
     if (!user || !type || !Number.isSafeInteger(id) || id < 1 || !field) return this.showMessage(t("review.notFound"));
     const target = { type, id, field };
     const aid = reviewAssetId(target);
-    const { store, annot } = sharedFor(user);
+    const { store, annot, light } = sharedFor(user);
     render(this, h("p", { class: "ct-muted ct-review__message" }, t("app.loading")));
 
     /** @type {any} */
@@ -130,7 +132,8 @@ export class CtReview extends HTMLElement {
     const eyeBtn = h("button", { type: "button", id: "drawEyeBtn", class: "ct-review__tool an-btn", hidden: true, "aria-label": t("review.hideDrawings") });
     const bar = h("div", { class: "light-bar ct-review__bar" }, back, h("h1", { class: "ct-review__title", title }, title), h("span", { class: "ct-review__spacer" }), eyeBtn, drawBtn, notesBtn);
     const stage = h("div", { class: "ct-review__stage" });
-    const light = h("div", { class: "light ct-review__light" }, bar, stage);
+    // The frame's old content (a previous screen's bar, stage, and the annotator's panel) goes with it.
+    render(light, bar, stage);
     render(this, light);
 
     const kind = file ? viewerFor({ kind: mediaKind(file) }) : null;
@@ -184,9 +187,14 @@ export class CtReview extends HTMLElement {
 
     // Live: rows changed elsewhere go to the annotator by id (rule 5).
     const unwatch = store.watch(aid, (rows) => annot.applyRows(rows), (msg) => {
-      if (msg.t === "error" && token === this.token) this.showInStage(stage, t("review.lost"));
+      if (msg.t !== "error" || token !== this.token) return;
+      // No longer visible: nothing on screen may still write to it.
+      this.close();
+      this.showMessage(t("review.lost"));
     });
     this.cleanups.push(unwatch);
+    // The store stops re-reading this review's signed URLs once the screen is gone.
+    this.cleanups.push(() => store.release(aid));
 
     // Keys: the annotator's (draw, tools, undo, the notes panel), while this screen is open.
     const onKey = (/** @type {KeyboardEvent} */ e) => {

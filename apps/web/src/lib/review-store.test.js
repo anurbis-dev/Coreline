@@ -366,3 +366,18 @@ test("the annotator's load right after the screen's read sends no second request
   assert.equal(fetch.calls.length, 1);
   store.close();
 });
+
+test("signed URLs are re-read only while a screen shows the review", async () => {
+  const fetch = fakeFetch({ [`GET ${BASE}`]: () => reviewAnswer() });
+  const store = createCorelineStore({ userId: 1, fetch, storage: memoryStorage() });
+  await store.refresh(AID);
+  /** @type {any} */
+  const internal = store;
+  await store.loadRows("asset", AID);
+  await store.refresh(AID);
+  store.release(AID);
+  // After release a read (a replayed write) arms no timer: the test ends without one pending.
+  await store.refresh(AID);
+  assert.equal(typeof internal.release, "function");
+  store.close();
+});

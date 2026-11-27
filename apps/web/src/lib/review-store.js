@@ -24,7 +24,7 @@ import { UNAUTHORIZED_EVENT } from "./api.js";
 /** @typedef {Record<string, any> & { id: string }} Row */
 /** @typedef {{ file: number, url: string, mime?: string, width?: number | null, height?: number | null }} Shot */
 /**
- * @typedef {{ target: ReviewTarget, file: any, rows: Map<string, Row>, rowSeq: Map<string, number>, shots: Map<string, Shot>, seq: number | null, fetchedAt: number,
+ * @typedef {{ target: ReviewTarget, file: any, rows: Map<string, Row>, rowSeq: Map<string, number>, shots: Map<string, Shot>, seq: number | null, fetchedAt: number, shown: boolean,
  *   expiresAt: number, timer: ReturnType<typeof setTimeout> | undefined, loading: Promise<void> | null }} Review
  */
 /**
@@ -177,7 +177,7 @@ export function createCorelineStore(options) {
     if (!r) {
       const target = parseAssetId(aid);
       if (!target) throw new Error(`not a review: ${aid}`);
-      r = { target, file: null, rows: new Map(), rowSeq: new Map(), shots: new Map(), seq: null, fetchedAt: 0, expiresAt: 0, timer: undefined, loading: null };
+      r = { target, file: null, rows: new Map(), rowSeq: new Map(), shots: new Map(), seq: null, fetchedAt: 0, shown: false, expiresAt: 0, timer: undefined, loading: null };
       reviews.set(aid, r);
     }
     return r;
@@ -240,7 +240,8 @@ export function createCorelineStore(options) {
   /** Re-reads the review before its signed URLs expire. @param {string} aid @param {Review} r */
   const scheduleRefresh = (aid, r) => {
     clearTimeout(r.timer);
-    if (!r.expiresAt) return;
+    // Only while a screen shows it (loadRows until release).
+    if (!r.expiresAt || !r.shown) return;
     const ms = Math.max(30_000, r.expiresAt - REFRESH_BEFORE_MS - now());
     r.timer = setTimeout(() => void refresh(aid).catch(() => {}), ms);
     /** @type {any} */ (r.timer)?.unref?.();
@@ -499,6 +500,7 @@ export function createCorelineStore(options) {
       current = aid;
       // Read just now (the screen reads the file first): no second request. Live deltas keep it current.
       const r = reviewOf(aid);
+      r.shown = true;
       if (r.loading) await r.loading;
       else if (!r.fetchedAt || now() - r.fetchedAt > FRESH_MS) await refresh(aid);
       return liveRows(aid);
@@ -553,6 +555,18 @@ export function createCorelineStore(options) {
           if (rows.length) apply(rows.map((x) => ({ ...x, id: String(x.id).toLowerCase(), scope: "asset", target_asset_id: aid })));
         } else onOther?.(msg);
       });
+    },
+    /**
+     * The screen showing a review closed: its signed URLs are no longer re-read before they expire.
+     * @param {string} aid
+     */
+    release(aid) {
+      const r = reviews.get(aid);
+      if (r) {
+        r.shown = false;
+        clearTimeout(r.timer);
+        r.timer = undefined;
+      }
     },
     /** Stops the timers of every review (the screen closed). */
     close() {

@@ -59,7 +59,7 @@ Option 2. The store is `apps/web/src/lib/review-store.js`.
 - **Settings.** `host.getSetting` / `putSetting` go to Coreline's personal storage (ADR-0034, per user in this browser).
 - **The screen** is `ct-review` at `/review/:type/:id/:field`.
   - **Entry point.** A record's file and image fields link to it ("Review").
-  - **Lifetime.** The store and the annotator are made once per page. The annotator's write queue takes the first store for the life of the page, and each annotator adds page listeners of its own. So the screen mounts the one annotator into its frame and unmounts it on leave. If another user signs in in the same tab, the page reloads.
+  - **Lifetime.** The store, the annotator and the frame element are made once per page. The annotator's write queue takes the first store for the life of the page, and each annotator adds page listeners of its own. The annotator also adds a window listener per frame element. So the screen mounts the one annotator into the one frame and unmounts it on leave, and the store stops re-reading a review's signed URLs once no screen shows it (`release`). A lost subscription closes the screen before it shows the notice, so nothing on it can still write. If another user signs in in the same tab, the page reloads.
   - **Layout.** The frame (`.light`) holds Coreline's bar and the viewer stage. On a wide screen, the annotator puts its notes panel on the right. Below 720 px of the frame's own width (`narrowAt`, Sight R0d), it puts the panel under the player.
   - **Bar buttons.** Draw, Notes and the eye use the ids the annotator wires (`#annoBtn`, `#notesBtn`, `#drawEyeBtn`).
   - **Keys.** They go to the annotator's `onKey` while the screen is open.
