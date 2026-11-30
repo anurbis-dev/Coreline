@@ -12,8 +12,11 @@
 //   sound()    the player's sound settings { vol, muted, scrub } (scrub: sound while scrubbing), read live
 //   muted()    the sound is off (muted, or the volume near 0)
 //   flash(s)   a short message ("Caching sound for scrubbing…")
+import { viewerT } from "./viewer.js";
+
 export function createScrubAudio(host){
   const lt = () => host.ctl();
+  const T = viewerT(host);   // UI strings (labels.js)
   const store = host.store;
   const sa = {
     ctx: null, gain: null, voice: null, voiceG: null,
@@ -124,7 +127,7 @@ export function createScrubAudio(host){
       try {
         st = await store.video.scrubAudio.start(aid).then((r) => r.json());
       } catch { return null; }
-      if (st.state === "working" && !sa.told){ sa.told = true; host.flash("Caching sound for scrubbing…"); }
+      if (st.state === "working" && !sa.told){ sa.told = true; host.flash(T("vbar.scrubCaching")); }
     }
     let lost = 0;
     while (st.state === "working" || st.state === "none"){
