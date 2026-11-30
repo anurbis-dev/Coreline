@@ -5,7 +5,7 @@ import { DEFAULT_LANGUAGE, createTranslator, pickLanguage } from "./i18n.js";
 /** @typedef {import("./i18n.js").Messages} Messages */
 /** @typedef {import("./i18n.js").Params} Params */
 
-/** @type {(key: string, params?: Params) => string} */
+/** @type {((key: string, params?: Params) => string) & { optional?: (key: string, params?: Params) => string | null }} */
 let translate = (key) => key;
 
 /**
@@ -33,4 +33,13 @@ export async function initI18n() {
  */
 export function t(key, params) {
   return translate(key, params);
+}
+
+/**
+ * A translation when the catalog has the key, else null: for texts with a default of their own (Sight's labels).
+ * @param {string} key
+ * @param {Params} [params]
+ */
+export function tOptional(key, params) {
+  return translate.optional?.(key, params) ?? null;
 }

@@ -806,7 +806,6 @@
   "review.notFound": "This review does not exist or you cannot see it.",
   "review.loadFailed": "The review could not be loaded. Check the connection and reload.",
   "review.noFile": "There is no file in this field yet.",
-  "review.videoLater": "Video review is not available yet.",
   "review.unsupported": "This file cannot be reviewed.",
   "review.lost": "You can no longer see this review.",
   "admin.reviewCaps": "Review (file and image fields)",
@@ -815,5 +814,7 @@
   "admin.reviewCap.noteState": "Change note state",
   "admin.reviewCap.reviewState": "Approve or request changes",
   "admin.reviewCapsHint": "Seeing notes needs View; the others need Edit on the field and See notes.",
-  "admin.ruleProblem.badReview": "Rule {n}: review must list some of view, write, noteState, reviewState."
+  "admin.ruleProblem.badReview": "Rule {n}: review must list some of view, write, noteState, reviewState.",
+  "review.play": "Play",
+  "review.pause": "Pause"
 }
