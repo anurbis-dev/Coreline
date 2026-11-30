@@ -703,6 +703,20 @@ export function createAnnotator(host){
   });
   // The author of notes, replies, state events and the review state (Sight: the typed reviewer name).
   const reviewer = () => host.author?.() || "";
+  // Permissions (docs/ARCHITECTURE.md "Annotator store" → "Permissions"): host.can(cap) → boolean, asked at call time.
+  // "write": draw, notes, replies, edit / delete, reference images, picture texts, import, carry-over, tracker sync;
+  // "noteState": a note's state; "reviewState": the file's review state. No hook, or any answer but false = allowed
+  // (Sight passes none); a throw = refused. The host calls refreshCaps() when its answers change.
+  let canWarned = false;  // (a throwing hook is reported once: can() runs on every repaint)
+  function can(cap){
+    if (!host.can) return true;
+    try { return host.can(cap) !== false; } catch (e){ if (!canWarned){ canWarned = true; console.warn(e); } return false; }
+  }
+  function allowed(cap){
+    if (can(cap)) return true;
+    toast(TH("msg.notAllowed"));
+    return false;
+  }
 
   // ---- toast ---------------------------------------------------------------------------------
   let toastTimer = 0;
@@ -926,7 +940,7 @@ export function createAnnotator(host){
     if (!el) return;
     const list = S.versions, i = list.findIndex((x) => x.id === S.asset?.id);
     if (list.length < 2 || i < 0){ el.hidden = true; el.innerHTML = ""; return; }
-    const cand = carryCandidates();
+    const cand = can("write") ? carryCandidates() : [];
     el.hidden = false;
     el.innerHTML = `<div class="an-vrow"><span>${TH("ver.of", { n: `<b>${i + 1}</b>`, total: list.length })}</span>
         <button type="button" class="an-ib sm" data-ver="-1" title="${TH("ver.prev")}"${i ? "" : " disabled"}>‹</button>
@@ -940,6 +954,7 @@ export function createAnnotator(host){
   // at the original), scaled when the two versions differ in size. Video times and 3D views are
   // kept as they are.
   function carryOver(){
+    if (!allowed("write")) return;
     const p = S.prevOpen, notes = carryCandidates();
     if (!p || !notes.length) return;
     const g = geom();
@@ -972,7 +987,7 @@ export function createAnnotator(host){
     renderVersions();
   }
   async function setStatus(state){
-    if (!S.asset) return;
+    if (!S.asset || !allowed("reviewState")) return;
     const a = S.asset, was = S.status, wasAt = S.statusAt;
     S.status = state;
     paintStatus();
@@ -994,7 +1009,8 @@ export function createAnnotator(host){
   // The review state's history ({state, author, at} per change, see Library.set_review_status):
   // the latest change under the switch, the whole list on click.
   function paintStatus(){
-    S.ui?.querySelectorAll("[data-rs]").forEach((b) => b.classList.toggle("on", b.dataset.rs === S.status));
+    const rs = can("reviewState");
+    S.ui?.querySelectorAll("[data-rs]").forEach((b) => { b.classList.toggle("on", b.dataset.rs === S.status); b.disabled = !rs; });
     const el = S.ui?.querySelector(".an-rsh");
     if (!el) return;
     const h = S.statusHist || [];
@@ -1010,22 +1026,25 @@ export function createAnnotator(host){
   // Runs `mutate` and records one undo step for the objects in `ids` (new objects created inside
   // mutate must be listed too). `merge`: a key — consecutive commits with the same key within
   // 700 ms fold into one step (slider drags, nudges).
-  function commit(ids, mutate, merge){
+  function commit(ids, mutate, merge, cap = "write"){
+    // Refused: nothing changes (the callers restore a live preview before they commit), the screen is repainted.
+    if (!allowed(cap)){ afterChange(); return false; }
     const before = new Map(ids.map((id) => [id, snap(S.items.get(id))]));
     mutate();
     const after = new Map(ids.map((id) => [id, snap(S.items.get(id))]));
     const last = S.undo[S.undo.length - 1];
     const now = performance.now();
-    if (merge && last && last.merge === merge && now - last.at < 700 && ids.every((id) => last.after.has(id))){
+    if (merge && last && last.merge === merge && last.cap === cap && now - last.at < 700 && ids.every((id) => last.after.has(id))){
       for (const [id, v] of after) last.after.set(id, v);
       last.at = now;
     } else {
-      S.undo.push({ before, after, merge, at: now });
+      S.undo.push({ before, after, merge, at: now, cap });
       if (S.undo.length > 200) S.undo.shift();
     }
     S.redo.length = 0;
     for (const id of ids) persist(id, before.get(id), after.get(id));
     afterChange();
+    return true;
   }
   function persist(id, before, after){
     if (!after){ S.items.delete(id); S.sel.delete(id); serverDelete(id); return; }
@@ -1074,8 +1093,10 @@ export function createAnnotator(host){
     if (out.length || d.replies) d.replies = out.sort((a, b) => (Number(a.created) || 0) - (Number(b.created) || 0));
   }
   function undo(){
-    const e = S.undo.pop();
+    const e = S.undo[S.undo.length - 1];
     if (!e){ toast(TH("msg.noUndo")); return; }
+    if (!allowed(e.cap || "write")) return;  // (an undo writes the rows back)
+    S.undo.pop();
     applyStates(e.before);
     // Undoing "add note": its screenshots and words go back to the composer, its drawings wait for the next note.
     if (e.added) composerBack(e.added, true);
@@ -1083,8 +1104,10 @@ export function createAnnotator(host){
     afterChange();
   }
   function redo(){
-    const e = S.redo.pop();
+    const e = S.redo[S.redo.length - 1];
     if (!e){ toast(TH("msg.noRedo")); return; }
+    if (!allowed(e.cap || "write")) return;
+    S.redo.pop();
     applyStates(e.after);
     if (e.added){
       composerBack(e.added, false);
@@ -1891,6 +1914,7 @@ export function createAnnotator(host){
   // Adds pictures to the frame / view on screen as reference images, centred on `at` (doc units; null = the
   // middle of the view), each one fitted into a third of the view. srcs: [{src: File | URL, alpha}].
   async function addRefs(srcs, at){
+    if (!allowed("write")) return;
     if (!srcs.length || !refsAllowed() || !surfaceEl()) return;
     if (!S.on && !toggle(true)) return;
     finishEdit();
@@ -1912,7 +1936,7 @@ export function createAnnotator(host){
     }
     for (const it of its) it.data.ctx = ctx && typeof ctx === "object" ? structuredClone(ctx) : ctx;
     if (S.pinFocus){ S.pinFocus = null; renderPanel(); }
-    commit(its.map((it) => it.id), () => { for (const it of its) S.items.set(it.id, it); });
+    if (!commit(its.map((it) => it.id), () => { for (const it of its) S.items.set(it.id, it); })) return;
     setTool("select");
     S.sel = new Set(its.map((it) => it.id));
     renderSel(); renderProps();
@@ -1954,7 +1978,7 @@ export function createAnnotator(host){
     }
     if (!S.on){
       if (ids.length && host.dropForCompare){ e.preventDefault(); if (!hasDir) e.stopPropagation(); host.dropForCompare(ids); return; }
-      if (files.length){ e.preventDefault(); if (!hasDir) e.stopPropagation(); toast(TH("ref.turnOn")); }
+      if (files.length){ e.preventDefault(); if (!hasDir) e.stopPropagation(); toast(TH(can("write") ? "ref.turnOn" : "msg.notAllowed")); }
       return;
     }
     const srcs = files.length ? files.map((f) => ({ src: f, alpha: refAlpha(f.type || f.name) })) : ids.length ? host.pictureSources?.(ids) || [] : [];
@@ -2434,6 +2458,7 @@ export function createAnnotator(host){
         renderSel();
         return;
       }
+      if (!allowed("write")){ revertDrag(D); return; }
       const ids = D.ids;
       const after = new Map(ids.map((id) => [id, snap(S.items.get(id))]));
       S.undo.push({ before: D.src, after, at: performance.now() });
@@ -2510,7 +2535,7 @@ export function createAnnotator(host){
       const st = S.styles[G.tool];
       if (cancel){ st[G.key] = G.s0; if (G.o0 !== undefined) st.opacity = G.o0; }
       else saveStyles();
-    } else if (cancel || !D.moved){
+    } else if (cancel || !D.moved || !allowed("write")){
       for (const [id, src] of D.src) if (src && S.items.has(id)){ S.items.set(id, structuredClone(src)); renderItem(S.items.get(id)); }
     } else {
       const ids = D.ids.filter((id) => S.items.has(id));
@@ -2542,6 +2567,11 @@ export function createAnnotator(host){
     return h + `<text class="an-regionlbl" x="${r2(cx)}" y="${r2(cy + r + 16)}" text-anchor="middle">${esc(label)}</text>`;
   }
 
+  // A move / handle / crop drag that may not be saved: the drawings as they were.
+  function revertDrag(D){
+    for (const [id, src] of D.src) if (src) S.items.set(id, structuredClone(src));
+    renderAll(); renderSel(); renderProps();
+  }
   // A second finger came down (the board's pinch / pan, canvas.js): the stroke / shape / move the first finger began
   // is dropped (an eraser pass keeps what it erased), so a pinch never leaves a mark.
   function abortGesture(){
@@ -2562,6 +2592,12 @@ export function createAnnotator(host){
   const snapAngle = RC.snapHV;
   function finishEraser(D){
     if (!D?.before?.size) return;
+    // Items were already changed live: refused, they come back as they were.
+    if (!allowed("write")){
+      for (const [id, b] of D.before){ if (b) S.items.set(id, structuredClone(b)); else S.items.delete(id); }
+      afterChange();
+      return;
+    }
     const after = new Map([...D.before.keys()].map((id) => [id, snap(S.items.get(id))]));
     // Items were already changed live; record the step and persist.
     S.undo.push({ before: D.before, after, at: performance.now() });
@@ -2781,7 +2817,7 @@ export function createAnnotator(host){
     S.layer?.els.get(it.id)?.removeAttribute("opacity"); // hidden under the editor while it was open
     it.data.text = E.ta.value.replace(/\s+$/, "");
     if (!it.data.text){
-      if (!E.isNew) commit([it.id], () => S.items.delete(it.id));
+      if (!E.isNew){ S.items.set(it.id, structuredClone(E.before)); commit([it.id], () => S.items.delete(it.id)); }
       else S.items.delete(it.id);
       afterChange();
       return;
@@ -2914,7 +2950,7 @@ export function createAnnotator(host){
       n.data.note = null; n.data.reply = null; n.data.created = Date.now(); n.data.ctx = ctxNow(false, true) || n.data.ctx;
       return n;
     });
-    commit(fresh.map((n) => n.id), () => { for (const n of fresh) S.items.set(n.id, n); });
+    if (!commit(fresh.map((n) => n.id), () => { for (const n of fresh) S.items.set(n.id, n); })) return true;
     if (inPlace){
       // Alt+drag: the originals stay put, the copies are the ones being dragged.
       S.sel = new Set(fresh.map((n) => n.id));
@@ -2951,8 +2987,9 @@ export function createAnnotator(host){
       n.data.note = null; n.data.reply = null; n.data.ctx = ctxNow(false, true); n.data.created = Date.now();
       return n;
     });
-    S.clip = fresh.map(snap);
-    commit(fresh.map((n) => n.id), () => { for (const n of fresh) S.items.set(n.id, n); });
+    const clip = fresh.map(snap);
+    if (!commit(fresh.map((n) => n.id), () => { for (const n of fresh) S.items.set(n.id, n); })) return true;
+    S.clip = clip;
     S.sel = new Set(fresh.map((n) => n.id));
     afterChange();
     return true;
@@ -3586,6 +3623,7 @@ export function createAnnotator(host){
       if (!menu.hidden){ paintXbg(); menu.querySelector(".an-mbg").hidden = isBoard() || S.kind === "model3d" || !store.exportReview; }  // (2D pictures only)
       // A sequence: the same exports for every clip of it that has notes (the host walks the clips).
       if (!menu.hidden) menu.querySelector(".an-mseq").hidden = !(host.seqClips?.() > 1) || isBoard() || !store.exportReview;
+      if (!menu.hidden) menu.querySelectorAll("[data-ex=import]").forEach((x) => { x.hidden = isBoard() || !can("write"); });
     };
     // Export backdrop past the frame: Auto, or a colour (the swatch also switches to Colour when one is picked).
     const xbgc = menu.querySelector(".an-xbgc");
@@ -3747,7 +3785,7 @@ export function createAnnotator(host){
   function paintTrkBtns(board){
     const box = S.ui?.querySelector(".an-trks");
     if (!box) return;
-    const list = board ? [] : trkConnected();
+    const list = board || !can("write") ? [] : trkConnected();
     const sig = list.map((t) => t.key).join(" ");
     if (box.dataset.sig !== sig){
       box.dataset.sig = sig;
@@ -3863,7 +3901,7 @@ export function createAnnotator(host){
     return out;
   }
   async function trkSync(key){
-    if (!S.asset || trkState.busy || exportBusy()) return;
+    if (!S.asset || trkState.busy || exportBusy() || !allowed("write")) return;
     const a = S.asset, aid = a.id, A = trkAdapter(key);
     trkState.busy = key; trkState.msg = ""; trkPaint();
     const say = (m) => { if (trkState.key === key) trkState.msg = m; };
@@ -3917,6 +3955,8 @@ export function createAnnotator(host){
     filt.innerHTML = [["all", "filter.all"], ["open", "filter.open"], ["progress", "filter.progress"], ["done", "filter.done"]].map(([k, l]) =>
       `<button type="button" data-filt="${k}" class="${S.filter === k ? "on" : ""}">${TH(l)}<i class="an-fc ${k}${tally[k] ? "" : " zero"}">${tally[k]}</i></button>`).join("");
     const notes = S.filter === "all" ? all : all.filter((n) => stOf(n) === S.filter);
+    // Without "write" the panel is read-only (no edit / reply / delete); without "noteState" the state switches are off.
+    const W = can("write"), NS = can("noteState") ? "" : " disabled";
     const list = el.querySelector(".an-list");
     const scroll = list.scrollTop;
     list.innerHTML = !all.length ? "" : !notes.length ? `<div class="an-hint"><p>${TH(S.filter === "done" ? "notes.noneDone" : S.filter === "progress" ? "notes.noneProgress" : "notes.noneOpen")}</p></div>` : notes.map((n) => {
@@ -3926,11 +3966,11 @@ export function createAnnotator(host){
       const ctx = ctxLabel(noteCtx(n));
       return `<div class="an-note${done ? " done" : prog ? " prog" : ""}${S.pinFocus === n.id ? " on" : ""}" data-id="${n.id}">
         <div class="an-nh"><span class="an-nn">${i + 1}</span>${ctx ? `<button type="button" class="an-nctx" data-go="${n.id}" title="${TH("note.goTo")}">${S.kind === "model3d" ? ICON.view : ""}${esc(ctx)}</button>` : ""}<span class="an-nwho">${esc(d.author || "")}${d.author ? " · " : ""}${esc(fmtDate(d.created))}</span>
-          <button type="button" class="an-ib sm an-nedb" data-edit="${n.id}" title="${TH("note.edit.title")}">${ICON.pencil}</button>
-          <button type="button" class="an-ib sm" data-reply="${n.id}" title="${TH("note.reply.title")}">${ICON.reply}</button>
-          <button type="button" class="an-ib sm${prog ? " on" : ""}" data-prog="${n.id}" title="${TH(prog ? "note.unprog.title" : "note.prog.title")}">${ICON.prog}</button>
-          <button type="button" class="an-ib sm${done ? " on" : ""}" data-done="${n.id}" title="${TH(done ? "note.reopen.title" : "note.resolve.title")}">${ICON.check}</button>
-          <button type="button" class="an-ib sm" data-del="${n.id}" title="${TH("note.del.title")}">${ICON.trash}</button></div>
+          ${W ? `<button type="button" class="an-ib sm an-nedb" data-edit="${n.id}" title="${TH("note.edit.title")}">${ICON.pencil}</button>
+          <button type="button" class="an-ib sm" data-reply="${n.id}" title="${TH("note.reply.title")}">${ICON.reply}</button>` : ""}
+          <button type="button" class="an-ib sm${prog ? " on" : ""}" data-prog="${n.id}" title="${TH(prog ? "note.unprog.title" : "note.prog.title")}"${NS}>${ICON.prog}</button>
+          <button type="button" class="an-ib sm${done ? " on" : ""}" data-done="${n.id}" title="${TH(done ? "note.reopen.title" : "note.resolve.title")}"${NS}>${ICON.check}</button>
+          ${W ? `<button type="button" class="an-ib sm" data-del="${n.id}" title="${TH("note.del.title")}">${ICON.trash}</button>` : ""}</div>
         <div class="an-nt" title="${TH("note.text.title")}">${esc(d.text || "") || `<i class="an-empty">${TH("note.empty")}</i>`}</div>
         ${picGrid(notePreview(n) + shots)}
         ${captionsHtml(n)}
@@ -4385,7 +4425,7 @@ export function createAnnotator(host){
     if (!list.length) return "";
     return `<div class="an-replies">${list.map((r) => r.event ? `<div class="an-rep an-rev ${r.event === "done" ? "done" : r.event === "progress" ? "prog" : ""}" data-rid="${esc(r.id)}">
       <span>${eventIcon(r)} ${TH(r.author ? "event.lineBy" : "event.line", { event: esc(eventLabel(r)), author: esc(r.author || ""), date: esc(fmtDate(r.created)) })}</span></div>` : `<div class="an-rep" data-rid="${esc(r.id)}">
-      <div class="an-rh"><span>${esc(r.author || "")}${r.author ? " · " : ""}${esc(fmtDate(r.created))}${r.edited ? TH("reply.edited") : ""}</span>${rdrawChip(n, r)}<button type="button" class="an-ib sm" data-rdel="${esc(r.id)}" title="${TH("reply.del.title")}">${ICON.close}</button></div>
+      <div class="an-rh"><span>${esc(r.author || "")}${r.author ? " · " : ""}${esc(fmtDate(r.created))}${r.edited ? TH("reply.edited") : ""}</span>${rdrawChip(n, r)}${can("write") ? `<button type="button" class="an-ib sm" data-rdel="${esc(r.id)}" title="${TH("reply.del.title")}">${ICON.close}</button>` : ""}</div>
       ${r.text ? `<div class="an-rt" title="${TH("reply.text.title")}">${esc(r.text)}</div>` : ""}
       ${picGrid(replyPreview(n, r) + (r.shots || []).map((sid) => `<img src="${esc(store.shotUrl(sid))}" data-rshot="${esc(store.shotUrl(sid))}" alt="" loading="lazy">`).join(""))}</div>`).join("")}</div>`;
   }
@@ -4417,6 +4457,7 @@ export function createAnnotator(host){
     ta.addEventListener("blur", () => end(true));
   }
   function startReply(id){
+    if (!can("write")) return;
     const card = S.ui?.querySelector(`.an-note[data-id="${id}"]`);
     if (!card || card.querySelector(".an-redit")) return;
     replyEditor(card, null, "", (text) => {
@@ -4427,6 +4468,7 @@ export function createAnnotator(host){
     });
   }
   function editReply(id, rid, el){
+    if (!can("write")) return;
     const r = (S.items.get(id)?.data.replies || []).find((x) => x.id === rid);
     if (!r) return;
     replyEditor(el.closest(".an-note"), el, r.text || "", (text) => {
@@ -4517,6 +4559,7 @@ export function createAnnotator(host){
       return;
     }
     if (t.dataset.cmp){ const n = S.items.get(t.dataset.cmp); if (n?.data.compare) host.openCompareSession?.(n.data.compare, n); return; }
+    if ((t.dataset.reply || t.dataset.edit || t.dataset.rdel || t.dataset.del) && !allowed("write")) return;
     if (t.dataset.reply){ startReply(t.dataset.reply); return; }
     if (t.dataset.edit){ editNote(t.dataset.edit); return; }
     if (t.dataset.rdel){ deleteReply(t.closest(".an-note").dataset.id, t.dataset.rdel); return; }
@@ -4547,7 +4590,7 @@ export function createAnnotator(host){
         d.status = d.status === want ? "open" : want;
         d.status_at = Date.now();
         d.replies = [...(d.replies || []), statusEvent(d.status)];
-      });
+      }, null, "noteState");
       return;
     }
     if (t.dataset.del){
@@ -4560,6 +4603,7 @@ export function createAnnotator(host){
     }
     if (t.dataset.shot){
       if (e.altKey){
+        if (!allowed("write")) return;
         const card = t.closest(".an-note"), id = card.dataset.id, sid = t.dataset.shot;
         commit([id], () => { const d = S.items.get(id).data; d.shots = (d.shots || []).filter((x) => x !== sid); d.edited_at = Date.now(); });
         return;
@@ -4591,6 +4635,7 @@ export function createAnnotator(host){
     if (card && !(e.detail > 1 && S.pinFocus === card.dataset.id)) goNote(card.dataset.id);
   }
   function onListDblClick(e){
+    if (!can("write")) return;  // read-only: a double-click only selects the word
     const cp = e.target.closest?.(".an-cap");
     if (cp){ editCaption(cp); return; }
     const rt = e.target.closest?.(".an-rt");
@@ -4602,7 +4647,7 @@ export function createAnnotator(host){
   // is looked up afresh — a click before it may have rebuilt the list, leaving the clicked node detached.
   function editNote(id){
     const it = S.items.get(id);
-    if (!it) return;
+    if (!it || !can("write")) return;
     if (S.pinFocus !== id) goNote(id);
     const nt = S.ui?.querySelector(`.an-note[data-id="${id}"] .an-nt`);
     if (!nt) return;
@@ -4632,6 +4677,7 @@ export function createAnnotator(host){
   }
   // A picture's text in a note card, edited in place (Enter saves, Esc cancels, an empty text removes it).
   function editCaption(row){
+    if (!can("write")) return;
     const id = row.closest(".an-note")?.dataset.id, n = id && S.items.get(id);
     if (!n) return;
     const pic = picOfKey(row.dataset.cap), was = RC.captionOf(n.data, pic, sameFrame);
@@ -4722,7 +4768,7 @@ export function createAnnotator(host){
       const k = (n.data.shots || []).indexOf(from.shot);
       plate.set({ key: n.id + "|" + RC.picKey(pic), num: numOfNote(n.id), cls: noteCls(n), label: k >= 0 && (n.data.shots || []).length > 1 ? T("pic.attachedN", { n: k + 1 }) : T("pic.attached"),
         theme: n.data.text || "", text: RC.captionOf(n.data, pic), placeholder: T("pic.noText"),
-        onSave: (v) => { setCaptionFor(n.id, pic, v); paint(); } });
+        onSave: can("write") ? (v) => { setCaptionFor(n.id, pic, v); paint(); } : undefined });
     };
     paint();
   }
@@ -4848,6 +4894,7 @@ export function createAnnotator(host){
   }
 
   async function addNote(){
+    if (!allowed("write")) return;
     const inp = S.ui?.querySelector(".an-input"), cin = S.ui?.querySelector(".an-cin");
     const text = (inp?.value || "").trim(), capText = (cin?.value || "").trim();
     // Something of this note must be here: words, a screenshot, or a drawing on screen / just made. Old sketches on
@@ -4880,7 +4927,8 @@ export function createAnnotator(host){
     const caps = capText ? RC.withCaption(note.data, picOfCtx(ctx), capText, sameFrame) : null;
     if (caps) note.data.captions = caps;
     const linked = pendingDrawings();
-    commit([note.id, ...linked.map((it) => it.id)], () => {
+    // (refused — the rights changed while the pictures uploaded: the words and pictures stay in the composer)
+    if (!commit([note.id, ...linked.map((it) => it.id)], () => {
       S.items.set(note.id, note);
       for (const it of linked){
         it.data.note = note.id;
@@ -4892,7 +4940,7 @@ export function createAnnotator(host){
           if (ctx.explode != null) it.data.ctx.explode = ctx.explode;
         }
       }
-    });
+    })) return;
     // Marks the step, so undoing it puts the screenshots and the words back into the composer.
     const step = S.undo[S.undo.length - 1];
     if (step) step.added = { text, cap: capText, shots: note.data.shots.slice() };
@@ -5313,6 +5361,7 @@ export function createAnnotator(host){
     return r;
   }
   async function screenshot(region){
+    if (!allowed("write")) return;
     if (!S.on) toggle(true);
     if (!surfaceEl()){ toast(TH("shot.nothing")); return; }
     if (region){
@@ -5597,7 +5646,7 @@ export function createAnnotator(host){
     catch { toast(TH("msg.noClipboard")); }
   }
   async function importFile(file){
-    if (!store.importReview) return;
+    if (!store.importReview || !allowed("write")) return;
     let r;
     await flush();
     const body = await file.arrayBuffer();
@@ -5705,6 +5754,7 @@ export function createAnnotator(host){
   function toggle(force){
     const want = force ?? !S.on;
     if (want && !supported()){ toast(TH("msg.unsupported")); return false; }
+    if (want && !S.on && !allowed("write")) return false;
     if (want === S.on) return true;
     S.on = want;
     if (want){ S.tool = "brush"; S.crop = null; }
@@ -5757,7 +5807,7 @@ export function createAnnotator(host){
     const b = S.light?.querySelector("#annoBtn");
     if (!b) return;
     b.classList.toggle("on", S.on);
-    b.hidden = !supported();
+    b.hidden = !supported() || !can("write");
     const n = [...S.items.values()].filter((it) => it.kind === "note").length;
     const badge = b.querySelector(".an-badge");
     if (badge){ badge.textContent = n || ""; badge.hidden = !n; }
@@ -6007,6 +6057,26 @@ export function createAnnotator(host){
     resetPF();
     host.onModeChange?.(false);
   }
+  // The host's answers to can() changed (a role edited live): leave drawing without "write" (a drag in progress is
+  // undone, an open editor is refused), repaint every control that depends on a capability.
+  function refreshCaps(){
+    if (!can("write")){
+      // An editor open in the panel (a note, a reply, a picture text) ends first, refused; repainting the panel under
+      // it would blur it mid-render.
+      const ae = document.activeElement;
+      if (ae && S.ui?.contains(ae) && ae.matches?.("textarea, input")) ae.blur();
+      if (S.drag) abortGesture();
+      if (S.on) toggle(false);
+      if (S.shotView) closeShotView();  // (its text plate was editable)
+    }
+    paintBadge();
+    paintPlate();
+    syncPanel();
+    paintStatus();
+    renderVersions();  // (the carry-over button)
+    const menu = S.ui?.querySelector(".an-menu:not(.an-trk)");
+    if (menu) menu.querySelectorAll("[data-ex=import]").forEach((x) => { x.hidden = isBoard() || !can("write"); });
+  }
   function setAsset(a){
     flushPrefs(); // a colour or stamp change in the last moment still has to be stored before the next file
     // The plates first (an open edit saves into the old asset's notes), then the flush.
@@ -6036,6 +6106,7 @@ export function createAnnotator(host){
     S.fps = 25; S.fpsKnown = false;
     S.lastSig = "";
     if (!supported() && S.on) toggle(false);
+    if (S.on && !can("write")) toggle(false);  // (rights may differ per file)
     paintBadge();
     paintBar();
     renderProps();
@@ -6119,11 +6190,13 @@ export function createAnnotator(host){
     startTick();
   }
   // A viewer module (app/static/viewers/viewer.js): its surface, media and geometry. The 2D kinds go through
-  // bind2d (the board and compare still hand it their own view objects); 3D keeps bind3d until R0c.
+  // bind2d (the board and compare still hand it their own view objects); the 3D viewer (viewers/model3d.js) carries
+  // bind3d's hooks itself (aid, host = its surface, capture, getCam / setCam, …).
   function bind(viewer){
     if (!viewer) return;
     if (viewer.kind === "image" || viewer.kind === "video")
       bind2d({ wrap: viewer.surface, media: viewer.media, isVid: viewer.kind === "video", geom: viewer.geom, unturn: viewer.unturn });
+    else if (viewer.kind === "model3d") bind3d(viewer);
   }
   // The viewer's view moved. A board keeps its drawings on show with the mode off, so its layer follows too.
   function viewChanged(){
@@ -6174,6 +6247,8 @@ export function createAnnotator(host){
       noteIds: [...S.items.values()].filter((it) => it.kind === "note").map((it) => it.id),
     }),
     isOn: () => S.on, resetPrefs,
+    // Permissions (host.can): re-read them after the host's answers changed; can(cap) as the annotator sees it.
+    refreshCaps, can,
     // The eye's state, shared with the lightbox guides (guides.js hides with it); setHidden(false) shows both again.
     hidden: () => !!S.hidden,
     setHidden: (v) => { if (!!v !== !!S.hidden && S.asset) toggleHidden(); },
@@ -6429,6 +6504,7 @@ function injectStyles(){
 .an-redit { margin-top: 6px; min-height: 30px; }
 .an-compose { border-top: 1px solid var(--an-border, var(--border)); padding: 8px 10px 10px; display: flex; flex-direction: column; gap: 6px; }
 .an-panel.an-read .an-compose { display: none; }
+.an-panel button:disabled { opacity: .4; cursor: default; }
 .an-pend { display: flex; gap: 4px; flex-wrap: wrap; }
 .an-pend[hidden] { display: none; }
 .an-pshot { position: relative; }

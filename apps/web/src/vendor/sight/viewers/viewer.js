@@ -3,7 +3,7 @@
 // into a stage element, and hands the viewer it gets back to the annotator (annotate.js bind(viewer)).
 //
 // A mounted viewer is a plain object:
-//   kind        "image" | "video" (R0c adds "model3d")
+//   kind        "image" | "video" | "model3d"
 //   asset       the asset it shows ({ id, kind, width, height, … })
 //   surface     the element drawings go over (annotate.js puts its layer and its listeners on it)
 //   media       the <img> / <video> that shows the picture
@@ -20,13 +20,18 @@
 //   transport   video only: { seek(t), begin(), end() } (a scrub: begin, seek…, end); null for a picture
 //   destroy()   drop its window listeners (the stage's content is replaced by the next mount)
 //
+// The 3D viewer (viewers/model3d.js, createModel3d(host).mountModel3d(stage, asset)) mounts { kind, asset, surface,
+// destroy } at once and loads the model asynchronously; once it is up it hands annotate.js bind() an object with
+// kind "model3d", surface, and bind3d's hooks: aid, host (= surface), capture(explode), getCam / setCam (its place:
+// FORMAT.md 3D ctx cam), getHidden / setHidden, annotating(on), pickMesh, and the animation pose hooks.
+//
 // mount(stage, asset, src, opts, host): opts.embedded (a picture that is not the frame's own asset: no claim on the
 // frame, no annotator), opts.adopt (a video element that takes the new element's place: a sequence's preloaded clip),
 // opts.docSize. host: the frame's hooks (see view2d.js).
 
 import { makeLabels } from "../labels.js";
 
-export const VIEWER_KINDS = ["image", "video"];
+export const VIEWER_KINDS = ["image", "video", "model3d"];
 
 // A viewer's UI strings (R0e, labels.js): the frame's host.t(key, vars) when it gives one (read at call time), else
 // Sight's English. Sight's lightbox passes none.
@@ -41,5 +46,6 @@ export function viewerFor(a){
   if (!a) return null;
   if (a.kind === "video") return "video";
   if (a.kind === "image" || a.ext === ".psd") return "image";
+  if (a.kind === "model3d") return "model3d";
   return null;
 }
