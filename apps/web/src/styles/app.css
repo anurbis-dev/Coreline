@@ -3799,3 +3799,174 @@ ct-review {
   font-size: var(--ct-text-sm);
   color: var(--ct-accent-highlight);
 }
+
+/* The video bar under the player (Sight's video-bar.js paints and wires it; the layout is Coreline's). */
+.ct-vbar {
+  position: relative;
+  z-index: 14;
+  display: flex;
+  align-items: center;
+  gap: var(--ct-space-2);
+  min-height: var(--ct-touch);
+  padding: 0 var(--ct-space-2);
+  background: var(--ct-bg-header);
+  border-top: 1px solid var(--ct-border);
+  font-size: var(--ct-text-xs);
+  color: var(--ct-muted);
+}
+
+.ct-vbar__btn {
+  display: inline-grid;
+  place-items: center;
+  min-width: var(--ct-touch);
+  min-height: var(--ct-touch);
+  color: var(--ct-text);
+}
+
+.ct-vbar__btn svg {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.ct-vbar__btn.on,
+.ct-vbar__btn.scrub {
+  color: var(--ct-accent-highlight);
+}
+
+.ct-vbar__time {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.ct-vbar__track {
+  position: relative;
+  flex: 1;
+  height: var(--ct-touch);
+  cursor: pointer;
+  touch-action: none;
+}
+
+.ct-vbar__track::before {
+  position: absolute;
+  top: 50%;
+  right: 0;
+  left: 0;
+  height: 4px;
+  margin-top: -2px;
+  border-radius: 2px;
+  background: var(--ct-border-secondary);
+  content: "";
+}
+
+.ct-vbar .vcaches i {
+  position: absolute;
+  top: 50%;
+  height: 4px;
+  margin-top: -2px;
+  background: #4ade8066;
+}
+
+.ct-vbar .vplay {
+  position: absolute;
+  top: 20%;
+  bottom: 20%;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--ct-accent-highlight);
+  pointer-events: none;
+}
+
+.ct-vbar__snd {
+  position: relative;
+}
+
+.ct-vbar .vpop {
+  position: absolute;
+  bottom: 100%;
+  left: 50%;
+  width: 28px;
+  height: 96px;
+  margin-left: -14px;
+  border-radius: var(--ct-radius);
+  background: var(--ct-bg-elevated);
+}
+
+.ct-vbar .vpop[hidden] {
+  display: none;
+}
+
+.ct-vbar .vpop i {
+  position: absolute;
+  right: 10px;
+  bottom: 20px;
+  left: 10px;
+  max-height: 70px;
+  background: var(--ct-accent-highlight);
+}
+
+.ct-vbar .vpop b {
+  position: absolute;
+  right: 0;
+  bottom: 2px;
+  left: 0;
+  font-weight: 400;
+  text-align: center;
+}
+
+.ct-vbar .vtime-in {
+  width: 6rem;
+  font: inherit;
+  color: var(--ct-text);
+  background: var(--ct-bg);
+  border: 1px solid var(--ct-accent);
+  border-radius: var(--ct-radius);
+}
+
+.ct-vbar__mem[hidden] {
+  display: none;
+}
+
+/* The video's own position menu (video-bar.js vposMenu). */
+.ct-review__light .vctx {
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+  min-width: 12rem;
+  padding: var(--ct-space-1);
+  border: 1px solid var(--ct-border-secondary);
+  border-radius: var(--ct-radius);
+  background: var(--ct-menu-bg);
+  box-shadow: var(--ct-shadow);
+}
+
+.ct-review__light .vctx button {
+  padding: var(--ct-space-2);
+  text-align: left;
+}
+
+.ct-review__light .vctx button.on {
+  color: var(--ct-accent-highlight);
+}
+
+.ct-review__light .vctx .sub {
+  padding: var(--ct-space-1) var(--ct-space-2);
+  color: var(--ct-text-muted);
+}
+
+.ct-review__light .vctx .sep {
+  height: 1px;
+  margin: var(--ct-space-1) 0;
+  background: var(--ct-border);
+}
+
+@media (max-width: 30rem) {
+  .ct-vbar [data-dur] {
+    display: none;
+  }
+}
