@@ -12,7 +12,8 @@
 // host (the frame; Sight's lightbox in index.html), every member read at call time:
 //   store            the store (sight-store.js): mediaUrl(aid) (the model file, a companion texture), and `model`:
 //                    resUrl(aid, url) (a URL a loader asks for → the sibling resource), nameUrl(aid, name),
-//                    glbUrl(aid) (the optional GLB conversion of a .usdz), companions(aid), turns(aid) /
+//                    glbUrl(aid) (the optional GLB conversion of a .usdz; null: none, the file is read here with
+//                    three's USDLoader and no request is made), companions(aid), turns(aid) /
 //                    setTurns(aid, n), cam(aid, slot) / setCam(aid, slot, cam)
 //   annot            the lightbox annotator (bind, isOn, explodeChanged)
 //   ctl()            the frame's state object (Sight: `light`, null once closed): rotated, explodeSlider, id
@@ -166,10 +167,13 @@ async function cloneModel(obj){
 // A splat .ply's header carries per-splat opacity + spherical-harmonic/scale/rotation properties
 // that a mesh PLY never has — sniff just the header (a Range request) instead of guessing from
 // the extension alone, since .ply is shared between the two file families.
+// true / false from the header; null when the header could not be read (a non-ok answer, a network error), so the
+// caller does not remember that as "not a splat".
 const PLY_SNIFF_BYTES = 8192;
 async function sniffPlyIsSplat(url){
   try {
     const res = await fetch(url, { headers: { Range: `bytes=0-${PLY_SNIFF_BYTES - 1}` } });
+    if (!res.ok || !res.body) return null;
     // Read only the first PLY_SNIFF_BYTES off the stream and stop — a mesh PLY can be small, but
     // a splat PLY is routinely hundreds of MB, and not every static file server honors Range
     // (in which case res.body still starts with the same header bytes; reading .arrayBuffer()
@@ -189,7 +193,7 @@ async function sniffPlyIsSplat(url){
     for (const c of chunks){ buf.set(c, off); off += c.length; }
     return plyHeaderIsSplat(new TextDecoder("ascii").decode(buf));
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -548,9 +552,12 @@ export function createModel3d(host){
       // .glb, which GLTFLoader renders like any glTF. It does not when usd-core is missing, the file does not
       // convert, or the stage is animated (the conversion keeps no animation; HTTP 409) — then the file is read
       // here with three's USDLoader, as the phone app reads it (loadUsd). Its error wins only when both fail.
+      // A store with no conversion answers glbUrl null: straight to USDLoader, no request, its own error.
+      const glbUrl = store().model.glbUrl?.(aid) ?? null;
+      if (glbUrl == null) return await loadUsd(THREE, url, aid, onProgress);
       let why = null;
       try {
-        const data = await fetchBufferWithProgress(store().model.glbUrl(aid), onProgress);
+        const data = await fetchBufferWithProgress(glbUrl, onProgress);
         const loader = await gltfLoaderWithDecoders();
         const g = await loader.parseAsync(data, "");
         g.scene.animations = g.animations || [];
@@ -643,13 +650,23 @@ export function createModel3d(host){
     return obj ? await cloneModel(obj) : null;
   }
 
-  const _plySplatCache = new Map(); // asset id -> Promise<boolean>, sniffed at most once per session
+  // asset id -> Promise<boolean>: a header that was read is sniffed at most once per session. A failed read (a non-ok
+  // answer, a network error) counts as "not a splat" for that call only and is dropped, so a later call sniffs again
+  // (with the store's URL of then); calls while one is in flight share it.
+  const _plySplatCache = new Map();
   async function isSplatAsset(aid, ext){
     const low = (ext || "").toLowerCase();
     if (SPLAT_EXT.has(low)) return true;
     if (low !== ".ply") return false;
-    if (!_plySplatCache.has(aid)) _plySplatCache.set(aid, sniffPlyIsSplat(store().mediaUrl(aid)));
-    return await _plySplatCache.get(aid);
+    let p = _plySplatCache.get(aid);
+    if (!p){
+      p = sniffPlyIsSplat(store().mediaUrl(aid)).then((r) => {
+        if (r === null && _plySplatCache.get(aid) === p) _plySplatCache.delete(aid);
+        return r === true;
+      });
+      _plySplatCache.set(aid, p);
+    }
+    return await p;
   }
 
   // Manual "which way is up" for formats that don't say (STL/OBJ/FBX from Z-up tools lie on their
@@ -698,7 +715,11 @@ export function createModel3d(host){
       frameBox(box, label){
         const sphere = box.getBoundingSphere(new THREE.Sphere());
         const r = Math.max(sphere.radius, 1e-4);
-        const dist = r / Math.sin(camera.fov * Math.PI / 360) * 1.1;
+        // (by the narrower of the two fields of view: a portrait frame's horizontal one; landscape / square: the
+        //  vertical, the old expression verbatim so the numbers stay the same)
+        const half = camera.aspect > 0 && camera.aspect < 1
+          ? Math.atan(Math.tan(camera.fov * Math.PI / 360) * camera.aspect) : camera.fov * Math.PI / 360;
+        const dist = r / Math.sin(half) * 1.1;
         const dir = camera.position.clone().sub(controls.target);
         if (dir.lengthSq() < 1e-12) dir.set(0.7, 0.45, 0.7);
         view(sphere.center.clone().addScaledVector(dir.normalize(), dist), sphere.center);
@@ -872,6 +893,9 @@ export function createModel3d(host){
         camera.aspect = cw / ch;
         camera.updateProjectionMatrix();
       };
+      // The frame's aspect for a (re)framing: the size synced first; undefined while the frame is collapsed (a side
+      // under 16 px: the camera's aspect is a clamp then, and a home pushed back by it would stay after a resize).
+      const frameAspect = () => { syncSize(); return el.clientWidth >= 16 && el.clientHeight >= 16 ? camera.aspect : undefined; };
       el.insertBefore(renderer.domElement, loadingEl);
       renderer.domElement.addEventListener("contextmenu", (e) => e.preventDefault());
 
@@ -932,7 +956,7 @@ export function createModel3d(host){
         // manual quarter turns about X (as a mesh: turnSplat, getModelTurns), framed from the turned bounds.
         const place = (n) => {
           turnSplat(THREE, m, n);
-          const box = splatBox(THREE, m), home = splatHome(THREE, box);
+          const box = splatBox(THREE, m), home = splatHome(THREE, box, frameAspect());
           controls.target.copy(home.t);
           camera.position.copy(home.p);
           camera.near = home.near; camera.far = home.far; camera.updateProjectionMatrix();
@@ -1286,7 +1310,8 @@ export function createModel3d(host){
       const basePose = { q: obj.quaternion.clone(), p: obj.position.clone() };
       const applyTurns = (n) => applyModelTurns(THREE, obj, basePose, n);
       applyTurns(getModelTurns(aid));
-      frameObject3d(THREE, obj, scene, camera, controls.target);
+      // (the frame's aspect: a portrait frame is framed from further back so the model fits across)
+      frameObject3d(THREE, obj, scene, camera, controls.target, frameAspect());
       // Floor / grid / shadow frustum all depend on the model's bounds, so a turn re-runs this.
       const fitRig = () => {
         // The floor sits under the assembled model: measure with explode undone, then put it back.
@@ -1322,7 +1347,7 @@ export function createModel3d(host){
           setModelTurns(aid, n);
           L.rotated = aid;
           applyTurns(n);
-          camRig.setHome(frameObject3d(THREE, obj, scene, camera, controls.target));
+          camRig.setHome(frameObject3d(THREE, obj, scene, camera, controls.target, frameAspect()));
           fitRig();
         };
         camRig = makeCameraRig(THREE, camera, controls, aid, { get: () => getModelTurns(aid), set: turnTo });
