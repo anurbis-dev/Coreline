@@ -167,12 +167,12 @@ Moving the pin by hand became routine work. Now:
 - **Imports follow.** `sync-sight.mjs` copies the modules a copied script imports by a relative path, at the same place under `apps/web/src/vendor/sight/`. So a new module in Sight comes along without editing `FILES`. VERSION records the whole set.
 - **`--check` checks imports too.** It also fails when a vendored script imports a module that is not vendored, or when a vendored script is not in VERSION.
 - **A test loads the copy.** `apps/web/src/vendor-sight.test.js` loads every vendored module and checks that each name Coreline imports from them is still exported.
-- **A workflow moves the pin.** `.github/workflows/sync-sight.yml` runs every three hours, on demand, and on a `sight-updated` repository_dispatch from Sight:
+- **A workflow moves the pin.** `.github/workflows/sync-sight.yml` runs when Sight's master changes (a `sight-updated` repository_dispatch sent by Sight's `notify-coreline.yml`, which needs the secret `CORELINE_DISPATCH_TOKEN` in Sight) or on demand; there is no schedule:
   - It syncs to Sight's master.
   - When anything changed, it force-pushes the one bot branch `bot/sync-sight`, rebuilt on main, and opens a pull request for it or reuses the open one.
   - It runs `ci.yml` on that branch, called as a reusable workflow with read-only permissions, because a pull request opened with the workflow token starts no workflows.
   - It squash-merges the tested commit when CI is green.
-  - A red CI leaves the pull request open, and the next run tries again on a fresh main.
+  - A red CI leaves the pull request open, and the next Sight change or a manual run tries again on a fresh main.
 - **Repository settings.**
   - "Allow GitHub Actions to create and approve pull requests" must be on.
   - If main gets branch protection with required status checks, it must let this workflow merge. The reusable CI's check runs attach to the workflow run's commit, not to the pull request's head.
