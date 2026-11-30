@@ -277,6 +277,8 @@ export interface MergeInput {
   author?: string;
   /** Re-derive ids that are not 16 hex chars, as Sight's import does (merge and import); otherwise they are refused. */
   rederive?: boolean;
+  /** Check everything (access, rows, capabilities) and store nothing: an import asks before it stores pictures. */
+  dryRun?: boolean;
   /** Shot id renames, old → new (a .srev import that re-derived shot ids). */
   shotMap?: Readonly<Record<string, string>>;
   /** The merge clock; tests only. */
@@ -400,6 +402,10 @@ export async function mergeReview(pool: pg.Pool, schema: LoadedSchema, access: A
     changed.forEach(checkRow);
     requireCaps(t, changed, before);
     const merged = named.map((id) => after.get(id)).filter((r): r is ReviewRow => r !== undefined);
+    if (input.dryRun) {
+      await client.query("ROLLBACK");
+      return { changed, merged, stats: res.stats, seq: null };
+    }
     if (changed.length === 0) {
       await client.query("COMMIT");
       return { changed, merged, stats: res.stats, seq: null };
@@ -426,7 +432,9 @@ export async function mergeReview(pool: pg.Pool, schema: LoadedSchema, access: A
 
 /** A note's state: `status` / `status_at`, and the state events in its thread (replies with `event`). */
 const NOTE_STATE_KEYS = new Set(["status", "status_at"]);
-const isEvent = (x: unknown) => isObj(x) && typeof x.event === "string" && x.event !== "";
+const isEvent = (x: unknown): x is Record<string, unknown> => isObj(x) && typeof x.event === "string" && x.event !== "";
+/** What a state event is; any other key of an event reply (text, pictures) is content. */
+const EVENT_KEYS = new Set(["id", "event", "author", "created", "edited", "deleted"]);
 
 /** The note's data without its state, and its state alone, for telling content changes from state changes. */
 function splitNote(data: Record<string, unknown>): { content: Record<string, unknown>; state: Record<string, unknown> } {
@@ -436,7 +444,12 @@ function splitNote(data: Record<string, unknown>): { content: Record<string, unk
     if (NOTE_STATE_KEYS.has(k)) state[k] = v;
     else if (k === "replies" && Array.isArray(v)) {
       content.replies = v.filter((x) => !isEvent(x));
-      state.events = v.filter(isEvent);
+      const events = v.filter(isEvent);
+      state.events = events.map((x) => Object.fromEntries(Object.entries(x).filter(([key]) => EVENT_KEYS.has(key))));
+      // Text or pictures carried by an event are content, never a state change.
+      content.eventExtras = events
+        .map((x) => ({ id: x.id, extra: Object.fromEntries(Object.entries(x).filter(([key]) => !EVENT_KEYS.has(key))) }))
+        .filter((x) => Object.keys(x.extra).length > 0);
     } else content[k] = v;
   }
   return { content, state };
@@ -448,7 +461,12 @@ function splitNote(data: Record<string, unknown>): { content: Record<string, unk
  * needs `write`.
  */
 export function capsNeeded(old: ReviewRow | undefined, row: ReviewRow): Set<ReviewCap> {
-  if (row.kind === "status" || old?.kind === "status") return new Set(["reviewState"]);
+  // A review state row that stays one (or a new one) needs only reviewState; turning any row into a state row, or
+  // a state row into anything else, also replaces content: write as well.
+  if (row.kind === "status" || old?.kind === "status") {
+    const stays = row.kind === "status" && (!old || old.kind === "status") && (!old || (old.deleted_at == null) === (row.deleted_at == null));
+    return new Set<ReviewCap>(stays ? ["reviewState"] : ["reviewState", "write"]);
+  }
   if (!old || (old.deleted_at == null) !== (row.deleted_at == null) || old.kind !== "note" || row.kind !== "note") return new Set(["write"]);
   const need = new Set<ReviewCap>();
   const a = splitNote(old.data), b = splitNote(row.data);

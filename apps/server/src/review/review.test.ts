@@ -78,7 +78,7 @@ describe("review layer: storage, merge and API (ADR-0037)", { skip: skipWithoutD
     await meta.createField(null, "version", { key: "media", label: "Media", type: "file" });
     auth = new AuthService(db.pool);
     const perms = new PermissionService(db.pool);
-    for (const [login, name] of [["admin", "Admin"], ["ann", "Ann"], ["bob", "Bob"], ["vera", "Vera"], ["blind", "Blind"], ["rowcond", "Rowcond"], ["editopen", "Editopen"], ["readonly", "Readonly"], ["proj", "Proj"], ["artist", "Artist"], ["lead", "Lead"], ["client", "Client"]] as const) {
+    for (const [login, name] of [["admin", "Admin"], ["ann", "Ann"], ["bob", "Bob"], ["vera", "Vera"], ["blind", "Blind"], ["rowcond", "Rowcond"], ["editopen", "Editopen"], ["readonly", "Readonly"], ["proj", "Proj"], ["artist", "Artist"], ["lead", "Lead"], ["client", "Client"], ["stater", "Stater"], ["split", "Split"]] as const) {
       await auth.createUser({ login, name, password: `${login}-password-1`, isAdmin: login === "admin" });
     }
     await perms.saveRole("editor", "Editor", [{ entityType: "*", ops: ["view", "create", "edit"] }]);
@@ -103,6 +103,14 @@ describe("review layer: storage, merge and API (ADR-0037)", { skip: skipWithoutD
     await perms.saveRole("lead", "Lead", [{ entityType: "*", ops: ["view", "edit"], review: ["view", "reviewState"] }]);
     // Sees the file, not its review.
     await perms.saveRole("client", "Client", [{ entityType: "*", ops: ["view"], review: [] }]);
+    // Changes note states, nothing else.
+    await perms.saveRole("stater", "Stater", [{ entityType: "*", ops: ["view", "edit"], review: ["view", "noteState"] }]);
+    // Two rules without review lists combine as record rights do: media is editable through the first rule (open
+    // versions only), every row is editable through the second (code only); together, every review is writable.
+    await perms.saveRole("split", "Split", [
+      { entityType: "version", ops: ["view", "edit"], where: { field: "code", op: "is", value: "open" } },
+      { entityType: "*", ops: ["view", "edit"], fields: { edit: ["code"] } },
+    ]);
     const users = new Map((await db.pool.query("SELECT id, login FROM users")).rows.map((r) => [r.login as string, Number(r.id)]));
     await perms.assignRole("editopen", { userId: users.get("editopen")! });
     await perms.assignRole("readonly", { userId: users.get("readonly")! });
@@ -111,7 +119,7 @@ describe("review layer: storage, merge and API (ADR-0037)", { skip: skipWithoutD
     await perms.assignRole("viewer", { userId: users.get("vera")! });
     await perms.assignRole("blind", { userId: users.get("blind")! });
     await perms.assignRole("rowcond", { userId: users.get("rowcond")! });
-    for (const login of ["artist", "lead", "client"]) await perms.assignRole(login, { userId: users.get(login)! });
+    for (const login of ["artist", "lead", "client", "stater", "split"]) await perms.assignRole(login, { userId: users.get(login)! });
     const storage = new DiskStorage(await mkdtemp(join(tmpdir(), "review-files-")));
     storages = new StorageRegistry([storage]);
     files = new FileService(db.pool, storages, "test-secret-long-enough", null);
@@ -250,6 +258,21 @@ describe("review layer: storage, merge and API (ADR-0037)", { skip: skipWithoutD
     const withReply = (reply: Record<string, unknown>) => ({ ...before, data: { ...before.data, replies: [reply] } });
     assert.equal((await call("lead", "PUT", `${base}/rows/${n}`, withReply({ id: "r1", text: "ok", created: T0 + 8 }))).status, 403);
     assert.equal((await call("artist", "PUT", `${base}/rows/${n}`, withReply({ id: "r2", event: "progress", created: T0 + 9 }))).status, 200);
+    // Text or pictures carried by a state event are content: noteState alone is not enough.
+    const now = (await call("ann", "GET", base)).body.rows.find((r: { id: string }) => r.id === n);
+    const event = (extra: Record<string, unknown>) => ({ ...now, data: { ...now.data, replies: [...now.data.replies, { id: "r3", event: "done", created: T0 + 10, ...extra }] } });
+    const smuggled = await call("stater", "PUT", `${base}/rows/${n}`, event({ text: "hidden words" }));
+    assert.equal(smuggled.status, 403);
+    assert.match(smuggled.body.error.message, /"write"/);
+    assert.equal((await call("stater", "PUT", `${base}/rows/${n}`, event({}))).status, 200);
+    // reviewState alone cannot turn a state row into a note, nor a note into a state row.
+    const asNote = await call("lead", "PUT", `${base}/rows/${st}`, note(st, { updated_at: T0 + 20 }, { text: "planted", created: T0 + 20, edited_at: T0 + 20 }));
+    assert.equal(asNote.status, 403);
+    assert.match(asNote.body.error.message, /"write"/);
+    assert.equal((await call("lead", "PUT", `${base}/rows/${n}`, { ...state(T0 + 99_000, "approved"), id: n })).status, 403);
+
+    // Rules without review lists keep today's meaning, combined across rules.
+    assert.deepEqual((await call("split", "GET", `/api/review/version/${ids.closed}/media`)).body.caps, ["view", "write", "noteState", "reviewState"]);
   });
 
   test("the first writes to a new review at once all land", async () => {

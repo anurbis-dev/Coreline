@@ -50,7 +50,13 @@ interface TypeGrant {
   rows: Record<Op, Array<ResolvedFilter | null>>;
   view: Set<string> | "all";
   edit: Set<string> | "all";
+  /** Rules with a review list: each grants its own capabilities, under its own condition and field list. */
   review: Array<{ cap: ReviewCap; condition: ResolvedFilter | null; fields: Set<string> | "all" }>;
+  /**
+   * Rules without one keep today's meaning (ADR-0039): their conditions and field lists combine across rules, as
+   * record view and edit rights do.
+   */
+  legacy: { viewRows: Array<ResolvedFilter | null>; view: Set<string> | "all"; editRows: Array<ResolvedFilter | null>; edit: Set<string> | "all" };
 }
 
 export function adminAccess(user: User, schema: LoadedSchema, myProjects: readonly number[] = []): Access {
@@ -125,7 +131,13 @@ export function compileAccess(
   const grantFor = (type: string): TypeGrant => {
     let g = grants.get(type);
     if (!g) {
-      g = { rows: { view: [], create: [], edit: [], delete: [] }, view: new Set(), edit: new Set(), review: [] };
+      g = {
+        rows: { view: [], create: [], edit: [], delete: [] },
+        view: new Set(),
+        edit: new Set(),
+        review: [],
+        legacy: { viewRows: [], view: new Set(), editRows: [], edit: new Set() },
+      };
       grants.set(type, g);
     }
     return g;
@@ -154,11 +166,22 @@ export function compileAccess(
         for (const op of rule.ops) g.rows[op].push(condition);
         if (rule.ops.includes("view")) g.view = union(g.view, rule.fields?.view);
         if (rule.ops.includes("edit") || rule.ops.includes("create")) g.edit = union(g.edit, rule.fields?.edit);
-        // Review capabilities (ADR-0039): what the ops imply, narrowed by the rule's own list.
-        const caps = new Set<ReviewCap>(rule.review ?? REVIEW_CAPS);
-        const listed = (l: string[] | undefined) => (l === undefined ? ("all" as const) : new Set(l));
-        if (rule.ops.includes("view") && caps.has("view")) g.review.push({ cap: "view", condition, fields: listed(rule.fields?.view) });
-        if (rule.ops.includes("edit")) for (const cap of WRITE_CAPS) if (caps.has(cap)) g.review.push({ cap, condition, fields: listed(rule.fields?.edit) });
+        // Review capabilities (ADR-0039). Without a list, a rule counts as before: viewing the field views its review,
+        // editing it writes everything, combined across rules like record rights.
+        if (rule.review === undefined) {
+          if (rule.ops.includes("view")) {
+            g.legacy.viewRows.push(condition);
+            g.legacy.view = union(g.legacy.view, rule.fields?.view);
+          }
+          if (rule.ops.includes("edit")) g.legacy.editRows.push(condition);
+          if (rule.ops.includes("edit") || rule.ops.includes("create")) g.legacy.edit = union(g.legacy.edit, rule.fields?.edit);
+        } else {
+          // With a list: what the ops imply, narrowed by the list, under this rule's own condition and fields.
+          const caps = new Set<ReviewCap>(rule.review);
+          const listed = (l: string[] | undefined) => (l === undefined ? ("all" as const) : new Set(l));
+          if (rule.ops.includes("view") && caps.has("view")) g.review.push({ cap: "view", condition, fields: listed(rule.fields?.view) });
+          if (rule.ops.includes("edit")) for (const cap of WRITE_CAPS) if (caps.has(cap)) g.review.push({ cap, condition, fields: listed(rule.fields?.edit) });
+        }
       }
     }
   }
@@ -200,7 +223,10 @@ export function compileAccess(
       if (!g || !f) return "deny";
       // The field must also be editable for a write-side capability, as for any field change.
       if (cap !== "view" && !(g.edit === "all" || g.edit.has(field)) ) return "deny";
-      const list = g.review.filter((x) => x.cap === cap && (x.fields === "all" || x.fields.has(field))).map((x) => x.condition);
+      const has = (set: Set<string> | "all") => set === "all" || set.has(field);
+      const list = g.review.filter((x) => x.cap === cap && has(x.fields)).map((x) => x.condition);
+      const legacy = g.legacy;
+      if (cap === "view" ? has(legacy.view) : has(legacy.edit)) list.push(...(cap === "view" ? legacy.viewRows : legacy.editRows));
       if (list.length === 0) return "deny";
       if (list.some((c) => c === null)) return null;
       return { kind: "or", children: list as ResolvedFilter[] };

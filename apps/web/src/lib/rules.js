@@ -10,7 +10,7 @@
  *   "all" is the server's meaning of a missing list: every field, now and later, on every type the rule covers
  * @typedef {{ entityType: string, ops: Op[], where: unknown, fields: FieldLists | null, review: ReviewCap[] | null }} RuleModel
  *   `where` undefined = any row; `fields` null = no `fields` key at all (the same as both lists "all")
- * @typedef {{ index: number, code: "noType" | "noOps" | "badFields" | "nullWhere" | "notList" | "notRule" }} RuleProblem
+ * @typedef {{ index: number, code: "noType" | "noOps" | "badFields" | "badReview" | "nullWhere" | "notList" | "notRule" }} RuleProblem
  */
 
 /** @type {readonly Op[]} */
@@ -116,6 +116,8 @@ export function checkRules(value) {
     const f = rule.fields;
     if (f !== undefined && (typeof f !== "object" || f === null || Array.isArray(f) || [f.view, f.edit].some((l) => l !== undefined && !(Array.isArray(l) && l.every((k) => typeof k === "string")))))
       throw new RuleError("badFields", i);
+    const review = /** @type {unknown} */ (rule.review);
+    if (review !== undefined && !(Array.isArray(review) && review.every((c) => REVIEW_CAPS.includes(c)))) throw new RuleError("badReview", i);
     return /** @type {Rule} */ (rule);
   });
 }

@@ -42,7 +42,8 @@ Option 2.
 ### Rule shape
 
 - A rule may carry `review: [...]`, a subset of the four capabilities. It applies to every `file` or `image` field the rule covers.
-- If `review` is left out, the rule grants every capability its ops imply. This is today's behaviour, so existing roles keep their meaning.
+- If `review` is left out, the rule grants every capability its ops imply. Such rules also combine across rules exactly as record rights do (the review is readable where the field is visible on a visible record, and writable where the record matches some edit rule and some edit or create rule lists the field). This is today's behaviour, so existing roles keep their meaning.
+- A rule with a `review` list grants its capabilities only under its own row condition and its own field list.
 - An empty list grants no review capability. Example: a client role sees the file, but not its review.
 - A capability is granted only where the rule's ops imply it. `review: ["write"]` on a view-only rule grants nothing more. Capabilities never widen record or field access.
 
@@ -59,14 +60,16 @@ Option 2.
 
   | Change | Needs |
   |---|---|
-  | a `status` row | `reviewState` |
-  | a note's `status` / `status_at`, or a reply with `event` (a state event) added or changed | `noteState` |
+  | a `status` row that stays one, or a new one | `reviewState` |
+  | a row turned into a `status` row, or a `status` row turned into anything else | `reviewState` and `write` |
+  | a note's `status` / `status_at`, or a reply with `event` (a state event) added or changed, on its state keys only (`id`, `event`, `author`, `created`, `edited`, `deleted`) | `noteState` |
   | anything else: a new or deleted row, a drawing, a note's text, captions or pictures, a plain reply | `write` |
 
   - A row can need two capabilities, for example a note whose text and state both change.
   - If the write needs a capability the user lacks, the whole write is refused with 403. The answer names the capability, the rows are not stored, and no event is written. Partial writes would leave the client's queue and the server disagreeing about what landed.
   - The web queue drops a 403 for good and shows its badge, which is the right outcome for a refused change.
 - **Shots** (`PUT …/shots/:shotId`) need `write`.
+- **Import** runs the merge first as a dry run (everything checked, nothing stored) and needs `write` for pictures, so a refused import stores no picture and writes no event.
 - **CLI** (`coreline review …`) goes through the same routes.
 
 ### What clients see
