@@ -19,6 +19,7 @@ import { createTestDb, skipWithoutDb, type TestDb } from "../../server/src/db/te
 import { EXIT, run, UPLOAD_CHUNK, USAGE } from "./cli.ts";
 import { DiskStorage, StorageRegistry } from "../../server/src/files/storage.ts";
 import { FileService } from "../../server/src/files/files.ts";
+import { makeZip } from "../../server/src/files/zip-testing.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { createReadStream, mkdtempSync } from "node:fs";
@@ -191,6 +192,12 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     assert.equal(file.mime, "video/quicktime");
     assert.equal((await ok("admin", ["files", "show", String(file.id)])).name, "plate.mov");
     assert.equal((await ok("admin", ["get", "task", String(target.id)])).fields.movie.id, file.id);
+    assert.equal((await cli("admin", ["files", "members", String(file.id)])).code, EXIT.invalid, "not an archive");
+    // A model archive's members (ADR-0040).
+    const zipPath = join(dir, "car.zip");
+    await writeFile(zipPath, makeZip([{ name: "car/car.gltf", data: "{}" }, { name: "car/tex.png", data: "png", deflate: true }]));
+    const zip = await ok("admin", ["upload", zipPath]);
+    assert.deepEqual((await ok("admin", ["files", "members", String(zip.id)])).members, [{ path: "car/car.gltf", size: 2 }, { path: "car/tex.png", size: 3 }]);
   });
 
   test("review get, export and import (ADR-0037)", async () => {

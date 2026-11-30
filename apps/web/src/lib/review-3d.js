@@ -99,6 +99,101 @@ export function createModelPrefs(io) {
   };
 }
 
+/** The lower-case extension of a file name or path (".gltf"), or "". @param {string} name */
+function extOf(name) {
+  const m = /\.[a-z0-9]+$/i.exec(String(name ?? ""));
+  return m ? m[0].toLowerCase() : "";
+}
+
+/** The file name at the end of a URL or path, decoded. @param {string} url */
+function baseName(url) {
+  const path = String(url).split(/[?#]/)[0] ?? "";
+  const last = path.slice(Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1);
+  try {
+    return decodeURIComponent(last);
+  } catch {
+    return last;
+  }
+}
+
+/** @param {string} url */
+function sameOrigin(url) {
+  try {
+    return new URL(url, location.href).origin === location.origin;
+  } catch {
+    return false;
+  }
+}
+
+/** Model formats in an archive, in the order the main model is chosen by (a scene before a single mesh). */
+export const ARCHIVE_MODEL_EXT = [".glb", ".gltf", ".fbx", ".usdz", ".usd", ".usdc", ".usda", ".obj", ".stl", ".ply", ".splat", ".spz", ".ksplat", ".sog"];
+
+/**
+ * The model an archive opens with: the best format, then the shallowest path, then the one named like the archive,
+ * then by name. Null when the archive holds no model.
+ * @param {{ path: string }[]} members
+ * @param {string} archiveName
+ */
+export function pickMainModel(members, archiveName) {
+  const want = String(archiveName).replace(/\.zip$/i, "").toLowerCase();
+  const stem = (/** @type {string} */ p) => p.slice(p.lastIndexOf("/") + 1).replace(/\.[^.]+$/, "").toLowerCase();
+  const ranked = members
+    .map((m) => ({ path: m.path, rank: ARCHIVE_MODEL_EXT.indexOf(extOf(m.path)) }))
+    .filter((m) => m.rank >= 0 && !/(^|\/)(__MACOSX|\.)/.test(m.path))
+    .sort(
+      (a, b) =>
+        a.rank - b.rank ||
+        a.path.split("/").length - b.path.split("/").length ||
+        Number(stem(b.path) === want) - Number(stem(a.path) === want) ||
+        (a.path < b.path ? -1 : 1),
+    );
+  return ranked[0]?.path ?? null;
+}
+
+/**
+ * The .mtl of an OBJ in an archive: the one with the OBJ's name, else the only one. @param {{ path: string }[]} members
+ * @param {string} obj
+ */
+export function pickMtl(members, obj) {
+  const mtls = members.filter((m) => extOf(m.path) === ".mtl").map((m) => m.path);
+  const same = obj.replace(/\.obj$/i, ".mtl").toLowerCase();
+  return mtls.find((p) => p.toLowerCase() === same) ?? (mtls.length === 1 ? mtls[0] : null) ?? null;
+}
+
+/**
+ * The texture maps an .mtl names, as Sight's companion slots (the first of each kind; options such as `-bm 1` skipped).
+ * @param {string} text
+ * @returns {{ slot: string, file: string }[]}
+ */
+export function mtlTextures(text) {
+  /** @type {Record<string, string>} */
+  const SLOTS = { map_kd: "map", norm: "normalMap", map_bump: "bumpMap", bump: "bumpMap", map_d: "alphaMap", map_ke: "emissiveMap" };
+  /** @type {Map<string, string>} */
+  const out = new Map();
+  for (const line of text.split(/\r?\n/)) {
+    const m = /^\s*(\w+)\s+(.+?)\s*$/.exec(line);
+    const slot = m && SLOTS[/** @type {string} */ (m[1]).toLowerCase()];
+    if (!m || !slot || out.has(slot)) continue;
+    // Options come first (`-bm 0.5`, `-s 1 1 1`); the file name is what is left after them.
+    const words = /** @type {string} */ (m[2]).split(/\s+/);
+    let i = 0;
+    while (i < words.length - 1 && /^-[a-z]/i.test(/** @type {string} */ (words[i]))) {
+      const opt = /** @type {string} */ (words[i++]).toLowerCase();
+      // One word after -blendu / -clamp / -imfchan / -type / -bm …; up to three numbers after -o / -s / -t.
+      const max = opt === "-o" || opt === "-s" || opt === "-t" ? 3 : opt === "-mm" ? 2 : 1;
+      for (let n = 0; n < max && i < words.length - 1; n++) {
+        if (max > 1 && n > 0 && !/^-?[\d.]+$/.test(/** @type {string} */ (words[i]))) break;
+        i++;
+      }
+    }
+    const file = words.slice(i).join(" ");
+    // An absolute path from the artist's machine is asked for by its file name (the server finds it anywhere).
+    const rel = file.replace(/\\/g, "/");
+    if (rel) out.set(slot, /^([a-z]:)?\//i.test(rel) ? rel.slice(rel.lastIndexOf("/") + 1) : rel);
+  }
+  return [...out].map(([slot, file]) => ({ slot, file }));
+}
+
 /**
  * A URL under /api/media/ without a signature: a sibling file a loader derived from the model's URL. @param {string} url
  */
@@ -168,22 +263,68 @@ export function createReview3d(deps) {
   /** @type {string | undefined} The one empty blob behind `glbUrl` and missing siblings, kept for the page's life. */
   let noFile;
   const empty = () => (noFile ??= URL.createObjectURL(new Blob([])));
+  /** @type {Map<string, { main: string, members: { path: string, size: number }[] }>} Reviews whose file is a model archive. */
+  const archives = new Map();
+  /** The signed base of a review's archive members (`/api/media/<id>/zip/<exp>/<sig>/`), current. @param {string} aid */
+  const zipBase = (aid) => {
+    deps.store.mediaUrl(aid); // near expiry, this reads the review's URLs again in the background
+    return String(deps.store.file(aid)?.urls?.zip ?? "");
+  };
+  /** @param {string} aid @param {string} path */
+  const memberUrl = (aid, path) =>
+    zipBase(aid) +
+    String(path)
+      .split(/[\\/]/)
+      .filter((p) => p && p !== "." && p !== "..") // never above the archive's signed base
+      .map(encodeURIComponent)
+      .join("/");
+  /** @param {string} aid @param {string} url */
+  const inArchive = (aid, url) => {
+    const base = zipBase(aid);
+    try {
+      return !!base && new URL(url, location.href).pathname.startsWith(new URL(base, location.href).pathname);
+    } catch {
+      return false;
+    }
+  };
 
   const host = {
     store: {
-      mediaUrl: (/** @type {string} */ aid) => deps.store.mediaUrl(aid),
+      // A review's model, or (`<aid>#zip:<path>`) a member of its archive: a companion texture.
+      mediaUrl: (/** @type {string} */ id) => {
+        const at = id.indexOf("#zip:");
+        if (at >= 0) return memberUrl(id.slice(0, at), id.slice(at + 5));
+        const main = archives.get(id)?.main;
+        return main ? memberUrl(id, main) : deps.store.mediaUrl(id);
+      },
       model: {
-        // Sibling files (a .gltf's buffers, an OBJ's MTL, FBX textures) wait on a product decision (ADR-0040): the
-        // loaders ask for them beside the model's URL and get a 404.
-        // The model's own signed URL passes; a sibling the loader made from it (`/api/media/<id>/tex.png`, no
-        // signature) gets the empty blob, so it fails at once instead of a 400 and the FBX texture wait.
-        resUrl: (/** @type {string} */ _aid, /** @type {string} */ url) => (isUnsignedMedia(url) ? empty() : url),
-        nameUrl: () => "data:,",
-        // No server conversion of a .usdz: the viewer reads it with three's USDLoader.
-        // An empty blob: not a GLB, so the viewer goes on to USDLoader at once, with no request and no CSP refusal
-        // (connect-src has no data:). Should USDLoader fail too, the viewer reports the GLB parse error.
+        // Sibling files (ADR-0040): in an archive, a URL the loader made relative to the model's member URL keeps the
+        // signature (it is in the path) and the server finds the member by path or file name. A URL outside the
+        // archive (a root-relative or another folder's path) is asked for by its file name. A single file has no
+        // siblings: a URL the loader made from its media URL (`/api/media/<id>/tex.png`, no signature) gets the
+        // empty blob, so it fails at once instead of a 400 and the FBX texture wait.
+        resUrl: (/** @type {string} */ aid, /** @type {string} */ url) => {
+          // The page's own bytes (a GLB's embedded textures, a .gltf's data: buffers) pass as they are.
+          if (/^(blob|data):/i.test(url)) return url;
+          if (archives.has(aid)) return inArchive(aid, url) ? url : sameOrigin(url) ? memberUrl(aid, baseName(url)) : url;
+          return isUnsignedMedia(url) ? empty() : url;
+        },
+        // A USD layer's textures, asked for by name.
+        nameUrl: (/** @type {string} */ aid, /** @type {string} */ name) => (archives.has(aid) ? memberUrl(aid, name) : "data:,"),
+        // No server conversion of a .usdz: an empty blob is not a GLB, so the viewer goes on to USDLoader at once,
+        // with no request. Should USDLoader fail too, the viewer reports the GLB parse error.
         glbUrl: () => empty(),
-        companions: async () => [],
+        // An OBJ in an archive: the textures its .mtl names (OBJLoader reads no .mtl itself).
+        companions: async (/** @type {string} */ aid) => {
+          const a = archives.get(aid);
+          if (!a || extOf(a.main) !== ".obj") return [];
+          const mtl = pickMtl(a.members, a.main);
+          if (!mtl) return [];
+          const res = await fetch(memberUrl(aid, mtl));
+          if (!res.ok) return [];
+          const dir = mtl.includes("/") ? mtl.slice(0, mtl.lastIndexOf("/") + 1) : "";
+          return mtlTextures(await res.text()).map((m) => ({ slot: m.slot, id: `${aid}#zip:${dir}${m.file}` }));
+        },
         turns: (/** @type {string} */ aid) => prefs.turns(fileKey(aid)),
         setTurns: (/** @type {string} */ aid, /** @type {number} */ n) => prefs.setTurns(fileKey(aid), n),
         cam: (/** @type {string} */ aid, /** @type {number} */ slot) => prefs.cam(fileKey(aid), slot),
@@ -374,6 +515,15 @@ export function createReview3d(deps) {
           }
         },
       };
+    },
+    /**
+     * Marks a review's file as a model archive (ADR-0040): its model is the member `main`. Null: a single file.
+     * @param {string} aid
+     * @param {{ main: string, members: { path: string, size: number }[] } | null} archive
+     */
+    setArchive(aid, archive) {
+      if (archive) archives.set(aid, archive);
+      else archives.delete(aid);
     },
     /** A fresh viewer for the next mount: the old one's caches (parsed models, splat sniffs) are dropped. */
     renew() {

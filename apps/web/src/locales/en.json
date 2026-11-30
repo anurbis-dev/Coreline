@@ -827,5 +827,6 @@
   "review.m3d.turn": "Turn the model 90° (Shift+7)",
   "review.m3d.frame": "Frame the model (F)",
   "review.m3d.explode": "Explode parts",
-  "review.m3d.animTime": "Animation time"
+  "review.m3d.animTime": "Animation time",
+  "review.noModelInArchive": "This archive holds no 3D model to review."
 }
