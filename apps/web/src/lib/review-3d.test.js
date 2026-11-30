@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { DEFAULT_V3D, MAX_MODELS, cacheLimitBytes, createModelPrefs, createReview3d, makeInspector, parseV3d } from "./review-3d.js";
+import { MODEL_EXT_LOADERS } from "../vendor/sight/viewers/model3d.js";
+import { MODEL3D_EXT } from "./review-store.js";
+import { isUnsignedMedia, DEFAULT_V3D, MAX_MODELS, cacheLimitBytes, createModelPrefs, createReview3d, makeInspector, parseV3d } from "./review-3d.js";
 
 test("the 3D look: stored values over Sight's defaults, wrong types and unknown keys dropped", () => {
   assert.deepEqual(parseV3d(null), { ...DEFAULT_V3D });
@@ -93,4 +95,16 @@ test("the frame's hooks: store ties, the model cache key, the inspector, and cle
 test("the parsed-model budget stays between 64 and 512 MB", () => {
   const n = cacheLimitBytes();
   assert.ok(n >= 64 * 1024 * 1024 && n <= 512 * 1024 * 1024);
+});
+
+test("every extension the review screen opens in 3D is one Sight's viewer loads", () => {
+  for (const ext of MODEL3D_EXT) assert.ok(MODEL_EXT_LOADERS.has(ext), ext);
+});
+
+test("a sibling a loader derives from the model's signed URL is told apart from the model itself", () => {
+  assert.equal(isUnsignedMedia("http://h/api/media/7/original?exp=1&sig=abc"), false);
+  assert.equal(isUnsignedMedia("http://h/api/media/7/tex.png"), true);
+  assert.equal(isUnsignedMedia("http://h/api/media/7/textures/a.jpg?x=1"), true);
+  assert.equal(isUnsignedMedia("blob:http://h/1234"), false);
+  assert.equal(isUnsignedMedia("https://bucket.example.com/key?X-Amz-Signature=1"), false);
 });

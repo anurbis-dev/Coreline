@@ -60,18 +60,22 @@ Option 2, with an import map.
   - meshoptimizer: MIT
   - the Draco decoder: Apache-2.0
 
-### The viewer on the review screen (next steps of R2b)
+### The viewer on the review screen
 
 - **Hooks.** `createModel3d(host)` gets its frame hooks from `ct-review`, like the video bar (ADR-0038). Its server ties go through the store's `model` namespace:
   - `resUrl` and `nameUrl`: sibling files. See the open question below.
-  - `glbUrl`: a server conversion of a `.usdz`. Coreline has none, so the request fails and the viewer reads the file with three's USDLoader, as Sight does without usd-core.
+  - `glbUrl`: a server conversion of a `.usdz`. Coreline has none. The hook answers an empty blob, so the viewer goes straight on to three's USDLoader, as Sight does without usd-core. There is no request and no CSP refusal.
+  - `nameUrl`: `data:,`, an empty image, until sibling files have a home.
   - `companions`: none.
   - `turns` and `cam`: per user, in personal storage (ADR-0034), like a picture's turn.
-- **Model URL.** The model loads from the record's signed file URL (`GET /api/records/:type/:id/files/:field`, through the review's own read). It is read again on a 403 or before it expires, as for pictures and video.
-- **Order of formats.**
+- **Model URL.** The model loads from the record's signed file URL (`GET /api/records/:type/:id/files/:field`, through the review's own read). It is read again before it expires. When a load fails, a one-byte Range request asks whether the link is refused (403, expired). If so, the URLs are read again and the model loads once more. Any other failure (a broken or unsupported file) stays as the viewer reports it.
+- **Formats** (`MODEL3D_EXT` in `review-store.js`; a test checks that each one is in Sight's `MODEL_EXT_LOADERS`).
   1. GLB first.
   2. Then the single-file formats that Sight's `loadModel` reads in the browser: STL, PLY, OBJ and FBX without external textures, USD / USDA / USDC, USDZ through USDLoader, and splats (`.splat`, `.spz`, `.ksplat`, `.sog`, and a splat `.ply`).
-- **Renditions.** Coreline's media worker makes no 3D renditions. The viewer shows the file's thumbnail as its loading backdrop when one exists, and otherwise a plain background.
+  3. `.gltf` is left out: it usually names sibling files. Even a self-contained one carries `data:` buffers, which `connect-src` refuses.
+
+  Checked in Chromium with OBJ, STL, PLY, USDA, USDZ, a `.splat` and GLB, plain and textured. FBX and binary USDC go through the same loaders but were not tried with real files.
+- **Renditions.** Coreline's media worker makes no 3D renditions, and this stage adds no poster. The viewer shows the file's thumbnail as its loading backdrop when one exists, and otherwise a plain background. A 3D poster (a still rendered in the browser, or by the agent's Blender) is possible later.
 - **Permissions.** The per-role review capabilities (ADR-0039) apply through `host.can`, as for 2D.
 
 ### Open

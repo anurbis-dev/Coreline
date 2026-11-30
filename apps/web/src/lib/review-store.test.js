@@ -360,6 +360,11 @@ test("a file's kind for the viewers: the worker's kind, else its MIME type", () 
   assert.equal(mediaKind({ kind: "other", mime: "model/gltf-binary", name: "Hero.GLB" }), "model3d");
   assert.equal(mediaKind({ kind: null, mime: "application/octet-stream", name: "a.glb" }), "model3d");
   assert.equal(mediaKind({ kind: "other", mime: "application/octet-stream", name: "glb" }), null);
+  for (const name of ["a.stl", "a.PLY", "a.obj", "a.fbx", "a.usd", "a.usda", "a.usdc", "a.usdz", "a.splat", "a.spz", "a.ksplat", "a.sog"]) {
+    assert.equal(mediaKind({ kind: "other", mime: "application/octet-stream", name }), "model3d", name);
+  }
+  // A .gltf usually names sibling files (buffers, textures): not until those have a home (ADR-0040).
+  assert.equal(mediaKind({ kind: "other", mime: "model/gltf+json", name: "a.gltf" }), null);
 });
 
 test("the annotator's load right after the screen's read sends no second request", async () => {
