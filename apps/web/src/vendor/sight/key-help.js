@@ -3,7 +3,8 @@
 // the library browser (index.html). Shown with a full-screen backdrop that keeps the pointer, wheel and touch from
 // whatever is underneath; the keyboard is the caller's to route (onKeyHelpKey below for the shared one).
 //
-//   buildKeyHelp({ title, groups, foot, onClose }) -> element   the overlay (caller appends / removes it)
+//   buildKeyHelp({ title, groups, foot, onClose, wide, closeTitle, closeLabel }) -> element   the overlay (caller appends /
+//                                                               removes it; closeTitle / closeLabel: the ✕ button's texts)
 //   showKeyHelp(opts) / closeKeyHelp() / keyHelpOpen()          the app-wide one, fixed over the whole window
 //   onKeyHelpKey(e)                                             its modal key handling (Esc / ? close, the rest is swallowed)
 //   keyName("Ctrl+Shift+KeyZ") -> "Ctrl+Shift+Z"                how a combo reads to a person
@@ -47,12 +48,12 @@ function ensureStyle(){
   document.head.appendChild(st);
 }
 
-export function buildKeyHelp({ title, groups, foot, onClose, wide }){
+export function buildKeyHelp({ title, groups, foot, onClose, wide, closeTitle = "Close (Esc)", closeLabel = "Close" }){
   ensureStyle();
   const el = document.createElement("div");
   el.className = "kh" + (wide ? " kh-wide" : "");
   el.innerHTML = `<div class="kh-card" role="dialog" aria-label="${esc(title)}">
-    <div class="kh-hh"><b>${esc(title)}</b><button type="button" class="kh-x" data-act="hclose" title="Close (Esc)" aria-label="Close">${CLOSE_ICON}</button></div>
+    <div class="kh-hh"><b>${esc(title)}</b><button type="button" class="kh-x" data-act="hclose" title="${esc(closeTitle)}" aria-label="${esc(closeLabel)}">${CLOSE_ICON}</button></div>
     <div class="kh-body">${groups.filter((g) => g.rows.length).map((g) => `<section><h4>${esc(g.group)}</h4>${g.rows.map(([keys, label]) => `<div class="kh-row"><span class="kh-k">${keys.map((k) => `<kbd>${esc(k)}</kbd>`).join("")}</span><span>${esc(label)}</span></div>`).join("")}</section>`).join("")}</div>
     ${foot ? `<p class="kh-foot">${esc(foot)}</p>` : ""}</div>`;
   // A full-screen backdrop: nothing underneath sees the pointer, wheel or touch while this is open.

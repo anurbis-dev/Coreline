@@ -33,6 +33,8 @@ import { setCursor } from "./cursors.js";
 // mobile app (review-core.js, a plain script that sets globalThis.SightReviewCore; docs/FORMAT.md).
 import "./review-core.js";
 import { createPlate } from "./caption-plate.js";
+// UI strings (R0e): every user-facing text by key, the host's i18n through host.t (labels.js).
+import { makeLabels, defaultT } from "./labels.js";
 const RC = globalThis.SightReviewCore;
 const { STROKE_TOOLS, FONTS, uid, clamp, r2, hyp, typeOf, esc, fontStack, textLayout,
   primsOf, primSvg, boundsOf, hitTest, transformItem, validItem } = RC;
@@ -81,20 +83,20 @@ const ICON = {
 
 // [id, combo, label, icon]
 const TOOLS = [
-  ["select", "KeyV", "Select / move", ICON.select],
-  ["brush", "KeyB", "Brush — pen pressure", ICON.brush],
-  ["pencil", "KeyP", "Pencil", ICON.pencil],
-  ["marker", "KeyM", "Highlighter", ICON.marker],
-  ["lasso", "KeyL", "Lasso — a closed stroke filled with a pattern", ICON.lasso],
-  ["eraser", "KeyE", "Eraser — or hold Ctrl with any tool", ICON.eraser],
-  ["grade", "KeyG", "Colour correction — hue, saturation, brightness / contrast inside an area drawn with a lasso or a brush; click inside an area to pick it", ICON.grade],
+  ["select", "KeyV", "tool.select", ICON.select],
+  ["brush", "KeyB", "tool.brush", ICON.brush],
+  ["pencil", "KeyP", "tool.pencil", ICON.pencil],
+  ["marker", "KeyM", "tool.marker", ICON.marker],
+  ["lasso", "KeyL", "tool.lasso", ICON.lasso],
+  ["eraser", "KeyE", "tool.eraser", ICON.eraser],
+  ["grade", "KeyG", "tool.grade", ICON.grade],
   null,
-  ["arrow", "KeyW", "Arrow — a line with Start / End heads set to none · Shift keeps it horizontal / vertical", ICON.arrow],
-  ["arrows", "Shift+KeyW", "Stroke arrows — arrows along a freehand stroke", ICON.arrows],
-  ["rect", "KeyR", "Shape — rectangle or ellipse (O) · Shift square / circle", ICON.rect],
-  ["text", "KeyT", "Text", ICON.text],
-  ["pin", "KeyN", "Number pin — click for a numbered circle, drag for a line to it; type the number, Enter", ICON.pin],
-  ["image", "Shift+KeyI", "Reference image — click to pick pictures, drop them on the frame, or drag them from the library (Tab)", ICON.image],
+  ["arrow", "KeyW", "tool.arrow", ICON.arrow],
+  ["arrows", "Shift+KeyW", "tool.arrows", ICON.arrows],
+  ["rect", "KeyR", "tool.rect", ICON.rect],
+  ["text", "KeyT", "tool.text", ICON.text],
+  ["pin", "KeyN", "tool.pin", ICON.pin],
+  ["image", "Shift+KeyI", "tool.image", ICON.image],
 ];
 // The frame stamp (a device preference, not review data): where / how the frame label sits over the video and on
 // report pictures. `size` is a percentage of the picture's width; the defaults are the look the label always had.
@@ -103,9 +105,9 @@ const STAMP_POS = ["tl", "t", "tr", "l", null, "r", "bl", "b", "br"];
 const STAMP_ARROW = { tl: "↖", t: "↑", tr: "↗", l: "←", r: "→", bl: "↙", b: "↓", br: "↘" };
 const SWATCHES = ["#ff3b30", "#ff9500", "#ffd60a", "#34c759", "#32ade6", "#3478f6", "#af52de", "#ffffff", "#111111"];
 const HEADS = [["none", "—"], ["triangle", "▶"], ["open", "›"], ["diamond", "◆"], ["dot", "●"], ["bar", "|"]];
-const BODIES = [["straight", "Straight"], ["curve", "Curve"], ["elbow", "Elbow"]];
-const DASHES = [["solid", "Solid"], ["dashed", "Dashed"], ["dotted", "Dotted"]];
-const HOLDS = [[0, "1 frame"], [0.5, "0.5 s"], [1, "1 s"], [2, "2 s"], [-1, "Whole clip"]];
+const BODIES = [["straight", "opt.body.straight"], ["curve", "opt.body.curve"], ["elbow", "opt.body.elbow"]];
+const DASHES = [["solid", "opt.dash.solid"], ["dashed", "opt.dash.dashed"], ["dotted", "opt.dash.dotted"]];
+const HOLDS = [[0, "opt.hold.frame"], [0.5, "opt.hold.half"], [1, "opt.hold.1s"], [2, "opt.hold.2s"], [-1, "opt.hold.clip"]];
 
 // Sizes in tool styles are screen pixels at the moment of drawing (what you see is what you get);
 // they are converted to doc units when an object is created.
@@ -135,7 +137,8 @@ const GRADE_KEYS = new Set(["hue", "sat", "bright", "contrast", "feather"]);
 const LEN_KEYS = new Set(["size", "width", "radius", "outline", "border", "gap", "step", "len", "hatchWidth", "feather"]);
 // Fill patterns of a lasso (review-core PATTERNS, its names and icons — the same set as the drawing canvas's);
 // "random" (the tool only) picks one per stroke.
-const PATTERN_OPTS = RC.PATTERNS.map((id) => [id, RC.PATTERN_LABELS[id], ico(RC.patternIcon(id))]);
+// (names: labels.js "pattern.<id>", the same texts as RC.PATTERN_LABELS)
+const PATTERN_OPTS = RC.PATTERNS.map((id) => [id, "pattern." + id, ico(RC.patternIcon(id))]);
 const RANDOM_PATTERNS = RC.PATTERNS.filter((id) => id !== "none" && id !== "solid");
 const hatched = (g) => !["none", "solid"].includes(g("pattern"));
 
@@ -143,69 +146,69 @@ const hatched = (g) => !["none", "solid"].includes(g("pattern"));
 //   t: color | num | toggle | select | seg   create: only while drawing (hidden for a selection)
 //   edit: only for a selection   when(get): shown while true (get(key) reads the tool's / selection's value)
 const P = {
-  color: { k: "color", t: "color", label: "Colour" },
-  size: { k: "size", t: "num", label: "Size", min: 0.5, max: 400, exp: true, unit: "px" },
-  opacity: { k: "opacity", t: "num", label: "Opacity", min: 0.05, max: 1, pct: true },
-  pressure: { k: "pressure", t: "toggle", label: "Pressure", title: "Pen pressure changes the width" },
-  smooth: { k: "smooth", t: "num", label: "Smooth", min: 0, max: 1, pct: true, create: true },
-  width: { k: "width", t: "num", label: "Width", min: 0.5, max: 200, exp: true, unit: "px" },
-  dash: { k: "dash", t: "select", label: "Dash", options: DASHES },
-  head0: { k: "head0", t: "select", label: "Start", options: HEADS },
-  head1: { k: "head1", t: "select", label: "End", options: HEADS },
-  body: { k: "body", t: "select", label: "Shape", options: BODIES },
-  headSize: { k: "headSize", t: "num", label: "Head", min: 0.3, max: 4, exp: true, unit: "×" },
-  shape: { k: "shape", t: "seg", label: "Shape", options: [["rect", "▭"], ["ellipse", "◯"]], create: true },
-  fillOn: { k: "fillOn", t: "toggle", label: "Fill" },
-  fill: { k: "fill", t: "color", label: "Fill colour" },
-  fillOpacity: { k: "fillOpacity", t: "num", label: "Fill α", min: 0, max: 1, pct: true },
-  radius: { k: "radius", t: "num", label: "Radius", min: 0, max: 400, exp: false, unit: "px" },
-  font: { k: "font", t: "select", label: "Font", options: FONTS.map(([id, n]) => [id, n]) },
-  tsize: { k: "size", t: "num", label: "Size", min: 4, max: 600, exp: true, unit: "px" },
-  bold: { k: "bold", t: "toggle", label: "B", title: "Bold", cls: "b" },
-  italic: { k: "italic", t: "toggle", label: "I", title: "Italic", cls: "i" },
-  underline: { k: "underline", t: "toggle", label: "U", title: "Underline", cls: "u" },
-  align: { k: "align", t: "seg", label: "Align", options: [["left", "⇤"], ["center", "↔"], ["right", "⇥"]] },
-  bgOn: { k: "bgOn", t: "toggle", label: "Box", title: "Background box" },
-  bg: { k: "bg", t: "color", label: "Box colour" },
-  bgOpacity: { k: "bgOpacity", t: "num", label: "Box α", min: 0, max: 1, pct: true },
-  outline: { k: "outline", t: "num", label: "Outline", min: 0, max: 40, exp: false, unit: "px" },
-  outlineColor: { k: "outlineColor", t: "color", label: "Outline colour" },
-  psize: { k: "size", t: "num", label: "Size", min: 10, max: 200, exp: true, unit: "px" },
-  esize: { k: "size", t: "num", label: "Size", min: 2, max: 400, exp: true, unit: "px" },
-  emode: { k: "mode", t: "seg", label: "Erase", options: [["object", "Object"], ["partial", "Partial"]] },
-  border: { k: "border", t: "num", label: "Frame", min: 0, max: 200, exp: false, unit: "px" },
-  borderColor: { k: "borderColor", t: "color", label: "Frame colour" },
-  shadow: { k: "shadow", t: "num", label: "Shadow", min: 0, max: 1, pct: true },
+  color: { k: "color", t: "color", label: "prop.color" },
+  size: { k: "size", t: "num", label: "prop.size", min: 0.5, max: 400, exp: true, unit: "px" },
+  opacity: { k: "opacity", t: "num", label: "prop.opacity", min: 0.05, max: 1, pct: true },
+  pressure: { k: "pressure", t: "toggle", label: "prop.pressure", title: "prop.pressure.title" },
+  smooth: { k: "smooth", t: "num", label: "prop.smooth", min: 0, max: 1, pct: true, create: true },
+  width: { k: "width", t: "num", label: "prop.width", min: 0.5, max: 200, exp: true, unit: "px" },
+  dash: { k: "dash", t: "select", label: "prop.dash", options: DASHES },
+  head0: { k: "head0", t: "select", label: "prop.head0", options: HEADS },
+  head1: { k: "head1", t: "select", label: "prop.head1", options: HEADS },
+  body: { k: "body", t: "select", label: "prop.body", options: BODIES },
+  headSize: { k: "headSize", t: "num", label: "prop.headSize", min: 0.3, max: 4, exp: true, unit: "×" },
+  shape: { k: "shape", t: "seg", label: "prop.shape", options: [["rect", "▭"], ["ellipse", "◯"]], create: true },
+  fillOn: { k: "fillOn", t: "toggle", label: "prop.fillOn" },
+  fill: { k: "fill", t: "color", label: "prop.fill" },
+  fillOpacity: { k: "fillOpacity", t: "num", label: "prop.fillOpacity", min: 0, max: 1, pct: true },
+  radius: { k: "radius", t: "num", label: "prop.radius", min: 0, max: 400, exp: false, unit: "px" },
+  font: { k: "font", t: "select", label: "prop.font", options: FONTS.map(([id]) => [id, "font." + id]) },
+  tsize: { k: "size", t: "num", label: "prop.size", min: 4, max: 600, exp: true, unit: "px" },
+  bold: { k: "bold", t: "toggle", label: "prop.bold", title: "prop.bold.title", cls: "b" },
+  italic: { k: "italic", t: "toggle", label: "prop.italic", title: "prop.italic.title", cls: "i" },
+  underline: { k: "underline", t: "toggle", label: "prop.underline", title: "prop.underline.title", cls: "u" },
+  align: { k: "align", t: "seg", label: "prop.align", options: [["left", "⇤"], ["center", "↔"], ["right", "⇥"]] },
+  bgOn: { k: "bgOn", t: "toggle", label: "prop.bgOn", title: "prop.bgOn.title" },
+  bg: { k: "bg", t: "color", label: "prop.bg" },
+  bgOpacity: { k: "bgOpacity", t: "num", label: "prop.bgOpacity", min: 0, max: 1, pct: true },
+  outline: { k: "outline", t: "num", label: "prop.outline", min: 0, max: 40, exp: false, unit: "px" },
+  outlineColor: { k: "outlineColor", t: "color", label: "prop.outlineColor" },
+  psize: { k: "size", t: "num", label: "prop.size", min: 10, max: 200, exp: true, unit: "px" },
+  esize: { k: "size", t: "num", label: "prop.size", min: 2, max: 400, exp: true, unit: "px" },
+  emode: { k: "mode", t: "seg", label: "prop.erase", options: [["object", "opt.erase.object"], ["partial", "opt.erase.partial"]] },
+  border: { k: "border", t: "num", label: "prop.border", min: 0, max: 200, exp: false, unit: "px" },
+  borderColor: { k: "borderColor", t: "color", label: "prop.borderColor" },
+  shadow: { k: "shadow", t: "num", label: "prop.shadow", min: 0, max: 1, pct: true },
   // Lasso (a closed brush stroke): its fill, an icon row (the tool also offers Random; a drawn one keeps the real
   // pattern), the pattern's colour / opacity / spacing and the hatch lines' width (the dots' size); 0 = Auto.
-  pattern: { k: "pattern", t: "seg", label: "Fill", options: [...PATTERN_OPTS, ["random", RC.PATTERN_LABELS.random, ico(RC.patternIcon("random"))]], create: true },
-  ipattern: { k: "pattern", t: "seg", label: "Fill", options: PATTERN_OPTS, edit: true },
-  bfill: { k: "fill", t: "color", label: "Fill colour", when: (g) => g("pattern") !== "none" },
-  bfillOpacity: { k: "fillOpacity", t: "num", label: "Fill α", min: 0, max: 1, pct: true, when: (g) => g("pattern") !== "none" },
-  gap: { k: "gap", t: "num", label: "Spacing", title: "Pattern density: the distance between lines / dots", min: 2, max: 200, exp: true, unit: "px", when: hatched },
+  pattern: { k: "pattern", t: "seg", label: "prop.pattern", options: [...PATTERN_OPTS, ["random", "pattern.random", ico(RC.patternIcon("random"))]], create: true },
+  ipattern: { k: "pattern", t: "seg", label: "prop.pattern", options: PATTERN_OPTS, edit: true },
+  bfill: { k: "fill", t: "color", label: "prop.fill", when: (g) => g("pattern") !== "none" },
+  bfillOpacity: { k: "fillOpacity", t: "num", label: "prop.fillOpacity", min: 0, max: 1, pct: true, when: (g) => g("pattern") !== "none" },
+  gap: { k: "gap", t: "num", label: "prop.gap", title: "prop.gap.title", min: 2, max: 200, exp: true, unit: "px", when: hatched },
   // (auto: 0 means Auto — RC.hatchMetrics' width, which a drag / scroll from Auto starts at.)
-  hatchWidth: { k: "hatchWidth", t: "num", label: "Lines", title: "Hatch line thickness (for dots: their size) — Auto follows the spacing; type 0 or right-click for Auto", min: 0.1, max: 100, exp: true, unit: "px", when: hatched, auto: true },
+  hatchWidth: { k: "hatchWidth", t: "num", label: "prop.hatchWidth", title: "prop.hatchWidth.title", min: 0.1, max: 100, exp: true, unit: "px", when: hatched, auto: true },
   // Stroke arrows: arrows along a freehand stroke, turned to its normal.
-  ahead: { k: "head1", t: "select", label: "Tip", options: HEADS },
-  step: { k: "step", t: "num", label: "Every", title: "Distance between the arrows along the stroke", min: 4, max: 1000, exp: true, unit: "px" },
-  alen: { k: "len", t: "num", label: "Length", title: "Length of each arrow", min: 2, max: 600, exp: true, unit: "px" },
-  adir: { k: "dir", t: "cycle", label: "Direction", options: [
-    ["out", "Away from the stroke", ico(`<path d="M3 20h18"/><path d="M12 16V4M8 8l4-4 4 4"/>`)],
-    ["in", "Toward the stroke", ico(`<path d="M3 20h18"/><path d="M12 4v12M8 12l4 4 4-4"/>`)]] },
+  ahead: { k: "head1", t: "select", label: "prop.tip", options: HEADS },
+  step: { k: "step", t: "num", label: "prop.step", title: "prop.step.title", min: 4, max: 1000, exp: true, unit: "px" },
+  alen: { k: "len", t: "num", label: "prop.len", title: "prop.len.title", min: 2, max: 600, exp: true, unit: "px" },
+  adir: { k: "dir", t: "cycle", label: "prop.dir", options: [
+    ["out", "opt.dir.out", ico(`<path d="M3 20h18"/><path d="M12 16V4M8 8l4-4 4 4"/>`)],
+    ["in", "opt.dir.in", ico(`<path d="M3 20h18"/><path d="M12 4v12M8 12l4 4 4-4"/>`)]] },
   // Sides are relative to the direction the stroke was drawn in (the icons draw it left → right).
-  aside: { k: "side", t: "cycle", label: "Side", options: [
-    ["left", "Left of the stroke", ico(`<path d="M3 16h17M17 13l3 3-3 3"/><path d="M8 12V5M14 12V5"/>`)],
-    ["right", "Right of the stroke", ico(`<path d="M3 8h17M17 5l3 3-3 3"/><path d="M8 12v7M14 12v7"/>`)],
-    ["both", "Both sides", ico(`<path d="M3 12h17M17 9l3 3-3 3"/><path d="M8 9V3M14 9V3M8 15v6M14 15v6"/>`)]] },
+  aside: { k: "side", t: "cycle", label: "prop.side", options: [
+    ["left", "opt.side.left", ico(`<path d="M3 16h17M17 13l3 3-3 3"/><path d="M8 12V5M14 12V5"/>`)],
+    ["right", "opt.side.right", ico(`<path d="M3 8h17M17 5l3 3-3 3"/><path d="M8 12v7M14 12v7"/>`)],
+    ["both", "opt.side.both", ico(`<path d="M3 12h17M17 9l3 3-3 3"/><path d="M8 9V3M14 9V3M8 15v6M14 15v6"/>`)]] },
   // Colour correction (grade): how the area is drawn (the tool only), the brush's width, the soft edge, the correction.
-  gmode: { k: "mode", t: "seg", label: "Area", options: [["lasso", "Lasso — draw round the area", ICON.gLasso], ["brush", "Brush — paint the area", ICON.gBrush]], create: true },
-  gsize: { k: "size", t: "num", label: "Size", min: 2, max: 800, exp: true, unit: "px", when: (g) => g("mode") === "brush" },
-  feather: { k: "feather", t: "num", label: "Soft", title: "Soft edge — how far the correction fades out at the area's edge", min: 0, max: 300, exp: false, unit: "px" },
-  hue: { k: "hue", t: "num", label: "Hue", title: "Hue shift (right-click: 0)", min: -180, max: 180, int: true, signed: true, unit: "°" },
-  sat: { k: "sat", t: "num", label: "Sat", title: "Saturation (right-click: 0)", min: -100, max: 100, int: true, signed: true },
-  bright: { k: "bright", t: "num", label: "Bright", title: "Brightness (right-click: 0)", min: -100, max: 100, int: true, signed: true },
-  contrast: { k: "contrast", t: "num", label: "Contrast", title: "Contrast (right-click: 0)", min: -100, max: 100, int: true, signed: true },
-  guide: { k: "guide", t: "toggle", label: "Guide", title: "Guide — draw the stroke itself under the arrows", ico: ico(`<path d="M3 15c3-6 6 6 9 0s6-6 9 0"/>`) },
+  gmode: { k: "mode", t: "seg", label: "prop.area", options: [["lasso", "opt.area.lasso", ICON.gLasso], ["brush", "opt.area.brush", ICON.gBrush]], create: true },
+  gsize: { k: "size", t: "num", label: "prop.size", min: 2, max: 800, exp: true, unit: "px", when: (g) => g("mode") === "brush" },
+  feather: { k: "feather", t: "num", label: "prop.feather", title: "prop.feather.title", min: 0, max: 300, exp: false, unit: "px" },
+  hue: { k: "hue", t: "num", label: "prop.hue", title: "prop.hue.title", min: -180, max: 180, int: true, signed: true, unit: "°" },
+  sat: { k: "sat", t: "num", label: "prop.sat", title: "prop.sat.title", min: -100, max: 100, int: true, signed: true },
+  bright: { k: "bright", t: "num", label: "prop.bright", title: "prop.bright.title", min: -100, max: 100, int: true, signed: true },
+  contrast: { k: "contrast", t: "num", label: "prop.contrast", title: "prop.contrast.title", min: -100, max: 100, int: true, signed: true },
+  guide: { k: "guide", t: "toggle", label: "prop.guide", title: "prop.guide.title", ico: ico(`<path d="M3 15c3-6 6 6 9 0s6-6 9 0"/>`) },
 };
 const ARROWS_PROPS = [P.color, P.width, P.opacity, P.ahead, P.headSize, P.step, P.alen, P.adir, P.aside, P.guide, { ...P.dash, when: (g) => g("guide") !== false }];
 const PROPS = {
@@ -524,11 +527,13 @@ function obBeacon(){
   }
 }
 function obRefusedNote(){
-  OB.note = "⚠ The server refused an annotation change (see the log)";
+  OB.note = OBT()("queue.refused");
   clearTimeout(OB.noteTimer);
   OB.noteTimer = setTimeout(() => { OB.note = ""; obPaint(); }, 8000);
 }
 // A failing or refused save is shown until it goes through: a fixed badge (tap / click = retry now), on every screen.
+// The queue's labels: the first annotator's (obStart), Sight's English before that.
+const OBT = () => OB.t || defaultT;
 function obPaint(){
   const show = (OB.fails && OB.map.size) || OB.note;
   if (!show && !OB.badge) return;
@@ -536,19 +541,20 @@ function obPaint(){
     const b = document.createElement("button");
     b.type = "button";
     b.className = "an-outbox";
-    b.title = "Sight could not save these annotation changes yet. They are kept and retried; click to retry now.";
+    b.title = OBT()("queue.badgeTitle");
     b.addEventListener("click", () => { OB.note = ""; OB.fails = 0; obPaint(); obKick(0); });
     document.body.appendChild(b);
     OB.badge = b;
   }
   const n = OB.map.size;
   OB.badge.hidden = !show;
-  OB.badge.textContent = OB.fails && n ? `⚠ ${n} unsaved annotation change${n === 1 ? "" : "s"} — retrying` : OB.note;
+  OB.badge.textContent = OB.fails && n ? OBT()("queue.unsaved", { count: n }) : OB.note;
 }
 // Starts the page's one queue on the first store (createAnnotator): its keys, the page listeners, adopting the writes
 // left over by closed windows of the same store. A later annotator must bring the same queue (one per page).
 // The prefix ends with ":" and its parts hold no ":" of their own (a host encodes them, e.g. encodeURIComponent).
-function obStart(store){
+function obStart(store, t){
+  if (!OB.t && t) OB.t = t;
   if (OB.store){
     if (store !== OB.store) throw new Error("createAnnotator: one write queue per page, so one store per page (pass the same store object)");
     return;
@@ -596,7 +602,11 @@ export function createAnnotator(host){
   // Every server call goes through the store (docs/ARCHITECTURE.md "Annotator store"; Sight's: sight-store.js).
   const store = host.store;
   if (!store) throw new Error("createAnnotator: host.store is required");
-  obStart(store);
+  // UI strings: T plain text, TH html (labels.js); host.t is read at call time (a host may switch languages).
+  const { t: T, th: TH, has: hasLabel } = makeLabels((key, vars) => host.t?.(key, vars));
+  // An option's name: a label key, or a glyph shown as it is (arrow heads, alignment).
+  const optName = (n) => (hasLabel(n) ? T(n) : n);
+  obStart(store, T);
   injectStyles();
   // The notes panel's on / off is remembered per host; on a board it starts closed (the view is often narrow).
   const panelKey = host.board ? "sight.annotate.panel.board" : "sight.annotate.panel";
@@ -765,7 +775,7 @@ export function createAnnotator(host){
     if (trkState.aid && trkState.aid !== a.id){ const pop = S.ui?.querySelector(".an-trk"); if (pop) pop.hidden = true; }
     let rows = [];
     try { rows = await store.loadRows(isBoard() ? "board" : "asset", a.id); }
-    catch (e){ console.warn(e); if (S.asset?.id === a.id) toast("Could not load the notes of this file"); }
+    catch (e){ console.warn(e); if (S.asset?.id === a.id) toast(TH("msg.loadFailed")); }
     if (S.loading !== token || S.asset?.id !== a.id) return;
     S.loading = null;
     rows = obOverlay(rows, a.id);  // writes still queued for this file count (re-opened before they landed)
@@ -918,10 +928,10 @@ export function createAnnotator(host){
     if (list.length < 2 || i < 0){ el.hidden = true; el.innerHTML = ""; return; }
     const cand = carryCandidates();
     el.hidden = false;
-    el.innerHTML = `<div class="an-vrow"><span>Version <b>${i + 1}</b> of ${list.length}</span>
-        <button type="button" class="an-ib sm" data-ver="-1" title="Previous version"${i ? "" : " disabled"}>‹</button>
-        <button type="button" class="an-ib sm" data-ver="1" title="Next version"${i < list.length - 1 ? "" : " disabled"}>›</button></div>
-      ${cand.length ? `<div class="an-vrow carry"><span><b>${esc(S.prevOpen.asset.name)}</b> has ${cand.length} open note${cand.length > 1 ? "s" : ""}</span><button type="button" class="an-ib" data-act="carry" title="Copy them (with their drawings) onto this version">Copy here</button></div>` : ""}`;
+    el.innerHTML = `<div class="an-vrow"><span>${TH("ver.of", { n: `<b>${i + 1}</b>`, total: list.length })}</span>
+        <button type="button" class="an-ib sm" data-ver="-1" title="${TH("ver.prev")}"${i ? "" : " disabled"}>‹</button>
+        <button type="button" class="an-ib sm" data-ver="1" title="${TH("ver.next")}"${i < list.length - 1 ? "" : " disabled"}>›</button></div>
+      ${cand.length ? `<div class="an-vrow carry"><span>${TH("ver.carryHas", { name: `<b>${esc(S.prevOpen.asset.name)}</b>`, count: cand.length })}</span><button type="button" class="an-ib" data-act="carry" title="${TH("ver.carry.title")}">${TH("ver.carry")}</button></div>` : ""}`;
     el.querySelectorAll("[data-ver]").forEach((b) => { b.onclick = () => { const t = list[i + Number(b.dataset.ver)]; if (t) host.openAsset?.(t.id); }; });
     const cb = el.querySelector("[data-act=carry]");
     if (cb) cb.onclick = () => carryOver();
@@ -958,7 +968,7 @@ export function createAnnotator(host){
       made.push(it);
     }
     commit(made.map((it) => it.id), () => { for (const it of made) S.items.set(it.id, it); });
-    toast(`Copied ${notes.length} open note${notes.length > 1 ? "s" : ""} from <b>${esc(p.asset.name)}</b>`, 3000);
+    toast(TH("ver.carried", { count: notes.length, name: `<b>${esc(p.asset.name)}</b>` }), 3000);
     renderVersions();
   }
   async function setStatus(state){
@@ -975,11 +985,12 @@ export function createAnnotator(host){
     } catch (e){
       console.warn(e);
       if (S.asset?.id === a.id){ S.status = was; S.statusAt = wasAt; paintStatus(); }
-      toast("Could not save the review state");
+      toast(TH("msg.stateFailed"));
     } finally { S.statusBusy--; }
   }
-  const STATE_LABEL = { review: "Needs review", changes: "Changes requested", approved: "Approved" };
-  const histLine = (h) => `${STATE_LABEL[h.state] || "Cleared"}${h.author ? " by " + h.author : ""} · ${fmtDate(h.at)}`;
+  const STATE_LABEL = { review: "state.review", changes: "state.changes", approved: "state.approved" };
+  const stateName = (s) => (STATE_LABEL[s] ? T(STATE_LABEL[s]) : "");
+  const histLine = (h) => T(h.author ? "state.histBy" : "state.hist", { state: stateName(h.state) || T("state.cleared"), author: h.author || "", date: fmtDate(h.at) });
   // The review state's history ({state, author, at} per change, see Library.set_review_status):
   // the latest change under the switch, the whole list on click.
   function paintStatus(){
@@ -991,7 +1002,7 @@ export function createAnnotator(host){
     if (!h.length) return;
     const list = S.histOpen ? [...h].reverse() : [h[h.length - 1]];
     el.innerHTML = list.map((x) => `<div>${esc(histLine(x))}</div>`).join("")
-      + (h.length > 1 ? `<button type="button" class="an-rsh-more">${S.histOpen ? "Less" : `History (${h.length})`}</button>` : "");
+      + (h.length > 1 ? `<button type="button" class="an-rsh-more">${S.histOpen ? TH("state.less") : TH("state.history", { count: h.length })}</button>` : "");
     el.querySelector(".an-rsh-more")?.addEventListener("click", () => { S.histOpen = !S.histOpen; paintStatus(); });
   }
   // ---- undo ----------------------------------------------------------------------------------
@@ -1064,7 +1075,7 @@ export function createAnnotator(host){
   }
   function undo(){
     const e = S.undo.pop();
-    if (!e){ toast("Nothing to undo"); return; }
+    if (!e){ toast(TH("msg.noUndo")); return; }
     applyStates(e.before);
     // Undoing "add note": its screenshots and words go back to the composer, its drawings wait for the next note.
     if (e.added) composerBack(e.added, true);
@@ -1073,7 +1084,7 @@ export function createAnnotator(host){
   }
   function redo(){
     const e = S.redo.pop();
-    if (!e){ toast("Nothing to redo"); return; }
+    if (!e){ toast(TH("msg.noRedo")); return; }
     applyStates(e.after);
     if (e.added){
       composerBack(e.added, false);
@@ -1441,8 +1452,8 @@ export function createAnnotator(host){
   }
   function ctxLabel(c){
     if (!c) return "";
-    if (c.t != null) return fmtTime(c.t, S.fps) + "  ·  f " + Math.round(c.t * S.fps);
-    if (c.vk) return "View " + (viewNumber(c.vk) || "");
+    if (c.t != null) return T("ctx.frame", { time: fmtTime(c.t, S.fps), frame: Math.round(c.t * S.fps) });
+    if (c.vk) return T("ctx.view", { n: viewNumber(c.vk) || "" });
     return "";
   }
   function viewNumber(vk){ return [...S.views.keys()].indexOf(vk) + 1; }
@@ -1779,7 +1790,7 @@ export function createAnnotator(host){
     if (sel.length !== 1 || typeOf(sel[0]) !== "image") return false;
     if (S.tool !== "select") setTool("select");
     S.crop = sel[0].id;
-    toast("Crop: drag an edge or corner · drag inside to move the picture · Enter or Esc when done", 2600);
+    toast(TH("msg.cropHint"), 2600);
     renderSel(); renderProps();
     if (S.hover) updateCursor(...S.hover);
     return true;
@@ -1886,11 +1897,11 @@ export function createAnnotator(host){
     if (S.kind === "video"){ const v = video(); if (v) vidPause(v); }  // they belong to the frame they were dropped on
     if (S.b3) S.b3.pauseAnim?.();
     const aid = S.asset?.id, ctx = ctxNow(false, true);  // the frame / view they were dropped on, whatever happens meanwhile
-    toast(srcs.length > 1 ? `Adding ${srcs.length} pictures…` : "Adding the picture…", 8000);
+    toast(srcs.length > 1 ? TH("ref.adding", { count: srcs.length }) : TH("ref.addingOne"), 8000);
     const made = [];
     for (const x of srcs){ try { made.push(await storeRef(x.src, x.alpha)); } catch (e){ console.warn(e); } }
     if (S.asset?.id !== aid || !surfaceEl() || !S.on) return;   // another file / the mode left meanwhile
-    if (!made.length){ toast("Could not read the picture"); return; }
+    if (!made.length){ toast(TH("ref.unreadable")); return; }
     const g = geom(), vw = g.w / g.s, vh = g.h / g.s;
     let [cx, cy] = at || [(g.w / 2 - g.ox) / g.s, (g.h / 2 - g.oy) / g.s];
     const st = styleDoc("image"), its = [];
@@ -1905,7 +1916,7 @@ export function createAnnotator(host){
     setTool("select");
     S.sel = new Set(its.map((it) => it.id));
     renderSel(); renderProps();
-    toast(made.length < srcs.length ? `Added ${made.length} of ${srcs.length} — the rest could not be read` : made.length > 1 ? `${made.length} pictures added` : "Picture added", 1600);
+    toast(made.length < srcs.length ? TH("ref.addedSome", { count: made.length, total: srcs.length }) : made.length > 1 ? TH("ref.added", { count: made.length }) : TH("ref.addedOne"), 1600);
   }
   function pickRefs(at){
     if (!refsAllowed()) return;
@@ -1917,7 +1928,7 @@ export function createAnnotator(host){
   // The pictures selected in the library (the grid beside the lightbox: Tab) — the touch way to bring them in.
   function addSelectedRefs(){
     const list = host.selectedPictures?.() || [];
-    if (!list.length){ toast(host.toggleLibrary ? "Select pictures in the library first (Tab shows it)" : "Nothing selected"); return; }
+    if (!list.length){ toast(TH(host.toggleLibrary ? "ref.selectFirst" : "ref.nothingSelected")); return; }
     addRefs(list, null);
   }
   // A drag over the surface that may carry pictures: files from outside, or library files (the grid's drag).
@@ -1943,7 +1954,7 @@ export function createAnnotator(host){
     }
     if (!S.on){
       if (ids.length && host.dropForCompare){ e.preventDefault(); if (!hasDir) e.stopPropagation(); host.dropForCompare(ids); return; }
-      if (files.length){ e.preventDefault(); if (!hasDir) e.stopPropagation(); toast("Turn annotating on (A) to drop reference pictures"); }
+      if (files.length){ e.preventDefault(); if (!hasDir) e.stopPropagation(); toast(TH("ref.turnOn")); }
       return;
     }
     const srcs = files.length ? files.map((f) => ({ src: f, alpha: refAlpha(f.type || f.name) })) : ids.length ? host.pictureSources?.(ids) || [] : [];
@@ -2809,7 +2820,7 @@ export function createAnnotator(host){
     inp.autocomplete = "off";
     inp.value = isNew ? "" : it.data.label || "";
     inp.placeholder = isNew ? String(it.data.label || nextPinNumber(it.id)) : String(it.data.label || numOf(it) || "");
-    inp.setAttribute("aria-label", "Pin number");
+    inp.setAttribute("aria-label", T("pin.number"));
     (S.b2 && S.layer ? S.layer.root : el).appendChild(inp);
     inp.style.pointerEvents = "auto";
     S.pinEdit = { it, inp, isNew, before: isNew ? null : snap(it) };
@@ -2863,12 +2874,12 @@ export function createAnnotator(host){
   // Removes every drawing on screen now, in one undo step: while a new note is being made that is
   // its drawings, with a note picked that note's, else all on this frame / picture / view.
   function clearShown(){
-    if (S.hidden){ toast("Drawings are hidden (Shift+H)"); return; }
+    if (S.hidden){ toast(TH("msg.drawingsHidden")); return; }
     finishEdit();
     const ids = shownDrawings().map((it) => it.id);
-    if (!ids.length){ toast("No drawings on screen"); return; }
+    if (!ids.length){ toast(TH("msg.noDrawings")); return; }
     commit(ids, () => { for (const id of ids) S.items.delete(id); });
-    toast(`Cleared ${ids.length} drawing${ids.length > 1 ? "s" : ""} · Ctrl+Z brings ${ids.length > 1 ? "them" : "it"} back`, 2600);
+    toast(TH("msg.cleared", { count: ids.length }), 2600);
   }
   // Ctrl+click on the bin (or a long press on it, for touch; Ctrl+Delete): removes every drawing of this file
   // that is not attached to a note, on every frame of a video / every view of a model, in one undo step. A note's
@@ -2877,12 +2888,12 @@ export function createAnnotator(host){
   // screen: there it is the plain clear of what is on screen.
   function clearLoose(){
     if (isBoard()) return clearShown();
-    if (S.hidden){ toast("Drawings are hidden (Shift+H)"); return; }
+    if (S.hidden){ toast(TH("msg.drawingsHidden")); return; }
     finishEdit();
     const ids = [...S.items.values()].filter((it) => isDrawing(it) && !it.data.note && typeOf(it) !== "image").map((it) => it.id);
-    if (!ids.length){ toast("No drawings outside notes"); return; }
+    if (!ids.length){ toast(TH("msg.noLoose")); return; }
     commit(ids, () => { for (const id of ids) S.items.delete(id); });
-    toast(`Deleted ${ids.length} drawing${ids.length > 1 ? "s" : ""} not in a note · Ctrl+Z brings ${ids.length > 1 ? "them" : "it"} back`, 2600);
+    toast(TH("msg.deletedLoose", { count: ids.length }), 2600);
   }
   function deleteSelection(){
     const ids = [...S.sel].filter((id) => S.items.has(id));
@@ -2915,7 +2926,7 @@ export function createAnnotator(host){
     const src = [...S.sel].map((id) => S.items.get(id)).filter(Boolean).sort((a, b) => (a.z || 0) - (b.z || 0));
     if (!src.length) return false;
     S.clip = src.map(snap); S.clipCut = false;
-    toast(`Copied ${src.length}`);
+    toast(TH("msg.copiedN", { count: src.length }));
     return true;
   }
   // Ctrl+X: copy, then delete (one undo step). Ctrl+V pastes what was cut in its own place first,
@@ -2925,7 +2936,7 @@ export function createAnnotator(host){
     if (!src.length) return false;
     S.clip = src.map(snap); S.clipCut = true;
     deleteSelection();
-    toast(`Cut ${src.length} · Ctrl+V pastes`);
+    toast(TH("msg.cutN", { count: src.length }));
     return true;
   }
   function paste(){
@@ -2978,15 +2989,15 @@ export function createAnnotator(host){
     bar.hidden = true;
     bar.innerHTML = `
       <div class="an-bar">
-        ${TOOLS.map((t) => t ? `<button type="button" class="an-tool" data-tool="${t[0]}" title="${esc(t[2])} (${t[1].replace("Key", "")})${DEFAULT_STYLES[t[0]] ? " · right-click or long-press: reset this tool" : ""}">${t[3]}</button>` : `<span class="an-sep"></span>`).join("")}
+        ${TOOLS.map((t) => t ? `<button type="button" class="an-tool" data-tool="${t[0]}" title="${TH(DEFAULT_STYLES[t[0]] ? "bar.toolResettable" : "bar.tool", { tool: esc(T(t[2])), key: esc(t[1].replace("Key", "")) })}">${t[3]}</button>` : `<span class="an-sep"></span>`).join("")}
         <span class="an-sep"></span>
-        <button type="button" class="an-tool" data-act="undo" title="Undo (Ctrl+Z)">${ICON.undo}</button>
-        <button type="button" class="an-tool" data-act="redo" title="Redo (Ctrl+Shift+Z)">${ICON.redo}</button>
-        <button type="button" class="an-tool" data-act="clear" title="Clear the drawings on screen (Shift+Delete) · Ctrl+click or long press: delete every drawing not in a note, on all frames (Ctrl+Delete)">${ICON.trash}</button>
+        <button type="button" class="an-tool" data-act="undo" title="${TH("bar.undo")}">${ICON.undo}</button>
+        <button type="button" class="an-tool" data-act="redo" title="${TH("bar.redo")}">${ICON.redo}</button>
+        <button type="button" class="an-tool" data-act="clear" title="${TH("bar.clear")}">${ICON.trash}</button>
         <span class="an-sep"></span>
-        <button type="button" class="an-tool" data-act="stamp" title="Frame stamp on the video (Shift+F) — drag it to a corner or a side">${ICON.stamp}</button><button type="button" class="an-tool an-chev" data-act="stampset" title="Frame stamp settings">▾</button>
-        <button type="button" class="an-tool" data-act="panel" title="Review notes panel (C)">${ICON.panel}</button>
-        <button type="button" class="an-tool" data-act="help" title="Keyboard shortcuts (?)">${ICON.help}</button>
+        <button type="button" class="an-tool" data-act="stamp" title="${TH("bar.stamp")}">${ICON.stamp}</button><button type="button" class="an-tool an-chev" data-act="stampset" title="${TH("bar.stampSettings")}">▾</button>
+        <button type="button" class="an-tool" data-act="panel" title="${TH("bar.panel")}">${ICON.panel}</button>
+        <button type="button" class="an-tool" data-act="help" title="${TH("bar.help")}">${ICON.help}</button>
       </div>
       <div class="an-props"></div>`;
     bar.addEventListener("pointerdown", (e) => e.stopPropagation());
@@ -3086,7 +3097,7 @@ export function createAnnotator(host){
     S.tool = "brush";
     if (S.on) setTool("brush");
     else pokeStyles();
-    if (!quiet) toast("Annotation toolbar reset to defaults");
+    if (!quiet) toast(TH("msg.barReset"));
   }
   // Right-click on one tool's icon: only that tool's settings. The shape tool is `rect` (ellipse is its
   // kind); the old ellipse slot is reset with it so a selected ellipse does not keep a stale default.
@@ -3104,8 +3115,8 @@ export function createAnnotator(host){
     clearTimeout(styleTimer); styleTimer = 0;
     writeJSON("sight.annotate.styles", S.styles);
     pokeStyles();
-    const name = (TOOLS.find((t) => t && t[0] === id)?.[2] || id).split(" — ")[0].split(" · ")[0];
-    toast(name + " reset to defaults");
+    const name = hasLabel("toolName." + id) ? T("toolName." + id) : id;
+    toast(TH("msg.toolReset", { name: esc(name) }));
   }
   function setTool(t){
     if (t === "ellipse"){ setShape("ellipse"); return; }
@@ -3170,70 +3181,70 @@ export function createAnnotator(host){
     list = list.filter((p) => !p.when || p.when((key) => propValue(tg, { k: key })));
     if (!tg.items && tg.type === "rect" && S.styles.rect.shape === "ellipse") list = list.filter((p) => p.k !== "radius");
     let html = "";
-    if (tg.items) html += `<span class="an-pl">${tg.items.length > 1 ? tg.items.length + " selected" : (tg.type === "grade" ? "colour" : tg.type || "")}</span>`;
+    if (tg.items) html += `<span class="an-pl">${tg.items.length > 1 ? TH("props.selected", { count: tg.items.length }) : tg.type ? (hasLabel("type." + tg.type) ? TH("type." + tg.type) : esc(tg.type)) : ""}</span>`;
     for (const p of list){
       const v = propValue(tg, p);
       if (p.t === "color"){
-        html += `<label class="an-pc" title="${esc(p.label)}"><input type="color" data-k="${p.k}" value="${esc(v || "#000000")}"></label>`;
+        html += `<label class="an-pc" title="${TH(p.label)}"><input type="color" data-k="${p.k}" value="${esc(v || "#000000")}"></label>`;
         if (p.k === "color") html += `<span class="an-sw">${SWATCHES.map((c) => `<i data-sw="${c}" style="background:${c}" title="${c}"></i>`).join("")}</span>`;
       } else if (p.t === "num"){
-        html += `<span class="an-num" data-k="${p.k}" data-p="${list.indexOf(p)}" title="Drag, scroll or click to type"><b>${esc(p.label)}</b><em>${fmtNum(p, v)}</em></span>`;
+        html += `<span class="an-num" data-k="${p.k}" data-p="${list.indexOf(p)}" title="${TH("props.numTitle")}"><b>${TH(p.label)}</b><em>${esc(fmtNum(p, v))}</em></span>`;
       } else if (p.t === "toggle"){
-        html += `<button type="button" class="an-tg${p.cls ? " " + p.cls : ""}${v ? " on" : ""}" data-k="${p.k}" title="${esc(p.title || p.label)}">${p.ico || esc(p.label)}</button>`;
+        html += `<button type="button" class="an-tg${p.cls ? " " + p.cls : ""}${v ? " on" : ""}" data-k="${p.k}" title="${TH(p.title || p.label)}">${p.ico || TH(p.label)}</button>`;
       } else if (p.t === "cycle"){
         // One button for a few choices: it shows the current one's icon, a click / tap moves to the next.
         const i = Math.max(0, p.options.findIndex(([id]) => id === v)), nx = p.options[(i + 1) % p.options.length];
-        if (p.fixed) html += `<button type="button" class="an-tg${i ? " on" : ""}" data-k="${p.k}" data-cyc title="${esc(p.options[1][1])} (${i ? "on" : "off"})">${p.options[1][2]}</button>`;
-        else html += `<button type="button" class="an-tg" data-k="${p.k}" data-cyc title="${esc(p.label)}: ${esc(p.options[i][1])} — click for ${esc(nx[1].toLowerCase())}">${p.options[i][2]}</button>`;
+        if (p.fixed) html += `<button type="button" class="an-tg${i ? " on" : ""}" data-k="${p.k}" data-cyc title="${TH(i ? "props.cycleOn" : "props.cycleOff", { name: esc(optName(p.options[1][1])) })}">${p.options[1][2]}</button>`;
+        else html += `<button type="button" class="an-tg" data-k="${p.k}" data-cyc title="${TH("props.cycle", { label: esc(T(p.label)), value: esc(optName(p.options[i][1])), next: esc(optName(nx[1]).toLowerCase()) })}">${p.options[i][2]}</button>`;
       } else if (p.t === "select"){
-        html += `<label class="an-psel" title="${esc(p.label)}"><span>${esc(p.label)}</span><select data-k="${p.k}">${p.options.map(([id, n]) => `<option value="${id}"${id === v ? " selected" : ""}>${esc(n)}</option>`).join("")}</select></label>`;
+        html += `<label class="an-psel" title="${TH(p.label)}"><span>${TH(p.label)}</span><select data-k="${p.k}">${p.options.map(([id, n]) => `<option value="${id}"${id === v ? " selected" : ""}>${esc(optName(n))}</option>`).join("")}</select></label>`;
       } else if (p.t === "seg"){
         // Options with an icon ([id, name, icon]: the lasso's patterns) show it, the name as the tooltip.
         const icons = p.options.some((o) => o[2]);
-        html += `<span class="an-seg${icons ? " ico" : ""}" role="group" title="${esc(p.label)}" aria-label="${esc(p.label)}">${p.options.map(([id, n, ic]) => `<button type="button" data-k="${p.k}" data-v="${id}" class="${id === v ? "on" : ""}"${ic ? ` title="${esc(n)}" aria-label="${esc(n)}"` : ""} aria-pressed="${id === v}">${ic || esc(n)}</button>`).join("")}</span>`;
+        html += `<span class="an-seg${icons ? " ico" : ""}" role="group" title="${TH(p.label)}" aria-label="${TH(p.label)}">${p.options.map(([id, n, ic]) => `<button type="button" data-k="${p.k}" data-v="${id}" class="${id === v ? "on" : ""}"${ic ? ` title="${esc(optName(n))}" aria-label="${esc(optName(n))}"` : ""} aria-pressed="${id === v}">${ic || esc(optName(n))}</button>`).join("")}</span>`;
       }
     }
     if (S.kind === "video" && !tg.items && S.tool !== "select" && S.tool !== "eraser"){
-      html += `<label class="an-psel" title="How long new drawings stay on screen"><span>Hold</span><select data-hold>${HOLDS.map(([v, n]) => `<option value="${v}"${v === S.hold ? " selected" : ""}>${n}</option>`).join("")}</select></label>`;
+      html += `<label class="an-psel" title="${TH("props.holdNew")}"><span>${TH("props.hold")}</span><select data-hold>${HOLDS.map(([v, n]) => `<option value="${v}"${v === S.hold ? " selected" : ""}>${TH(n)}</option>`).join("")}</select></label>`;
     }
     if (tg.items && tg.items.some((it) => editable(it) && S.kind === "video" && it.data.ctx?.t != null)){
       const h = tg.items.find((it) => editable(it) && it.data.ctx?.t != null).data.ctx?.hold ?? 0;
-      html += `<label class="an-psel" title="How long the selection stays on screen"><span>Hold</span><select data-shold>${HOLDS.map(([v, n]) => `<option value="${v}"${v === h ? " selected" : ""}>${n}</option>`).join("")}</select></label>`;
+      html += `<label class="an-psel" title="${TH("props.holdSel")}"><span>${TH("props.hold")}</span><select data-shold>${HOLDS.map(([v, n]) => `<option value="${v}"${v === h ? " selected" : ""}>${TH(n)}</option>`).join("")}</select></label>`;
     }
     // Reference images: where pictures come from (the tool), crop (one selected picture).
     if (!tg.items && S.tool === "image" && refsAllowed()){
-      html += `<span class="an-sep"></span><button type="button" class="an-tg" data-cmd="refdisk" title="Pick pictures on this computer — or click the frame where they should go">From disk…</button>`;
-      if (host.toggleLibrary) html += `<button type="button" class="an-tg" data-cmd="reflib" title="Show the library beside the player and drag pictures from it onto the frame (Tab)">Library</button><button type="button" class="an-tg" data-cmd="refsel" title="Add the pictures selected in the library">Add selected</button>`;
+      html += `<span class="an-sep"></span><button type="button" class="an-tg" data-cmd="refdisk" title="${TH("props.refDisk.title")}">${TH("props.refDisk")}</button>`;
+      if (host.toggleLibrary) html += `<button type="button" class="an-tg" data-cmd="reflib" title="${TH("props.refLib.title")}">${TH("props.refLib")}</button><button type="button" class="an-tg" data-cmd="refsel" title="${TH("props.refSel.title")}">${TH("props.refSel")}</button>`;
     }
     if (tg.type === "grade"){
       // + / −: what a drag that starts inside an area does (touch has no Shift / Ctrl; on: every drag until turned off).
       // Only with this tool in hand (the select tool has no use for them).
-      if (S.tool === "grade") html += `<button type="button" class="an-tg${S.gradeOp === "add" ? " on" : ""}" data-cmd="gadd" title="Add to an area — a drag that starts inside an area adds to it (or hold Shift)">${ICON.gAdd}</button><button type="button" class="an-tg${S.gradeOp === "sub" ? " on" : ""}" data-cmd="gsub" title="Cut from an area — a drag that starts inside an area cuts it out of it, outside it erases (or hold Ctrl)">${ICON.gSub}</button>`;
-      html += `<button type="button" class="an-tg" data-cmd="greset" title="Reset hue, saturation, brightness and contrast to 0">Reset</button><button type="button" class="an-tg${S.gradeLines ? " on" : ""}" data-cmd="glines" title="Show the areas' dashed outlines while drawing (off: judge the correction without them)">${ICON.gLines}</button>`;
+      if (S.tool === "grade") html += `<button type="button" class="an-tg${S.gradeOp === "add" ? " on" : ""}" data-cmd="gadd" title="${TH("props.gradeAdd.title")}">${ICON.gAdd}</button><button type="button" class="an-tg${S.gradeOp === "sub" ? " on" : ""}" data-cmd="gsub" title="${TH("props.gradeSub.title")}">${ICON.gSub}</button>`;
+      html += `<button type="button" class="an-tg" data-cmd="greset" title="${TH("props.gradeReset.title")}">${TH("props.gradeReset")}</button><button type="button" class="an-tg${S.gradeLines ? " on" : ""}" data-cmd="glines" title="${TH("props.gradeLines.title")}">${ICON.gLines}</button>`;
     }
     // One pin: its number (touch has no double-click; a double-click on the pin does the same).
     if (tg.items && tg.type === "pin" && tg.items.length === 1 && editable(tg.items[0])){
-      html += `<span class="an-sep"></span><button type="button" class="an-tg" data-cmd="pinnum" title="Change the pin's number or text (double-click the pin)">Number…</button>`;
+      html += `<span class="an-sep"></span><button type="button" class="an-tg" data-cmd="pinnum" title="${TH("props.pinNumber.title")}">${TH("props.pinNumber")}</button>`;
     }
     if (tg.items && tg.type === "image" && tg.items.length === 1 && editable(tg.items[0])){
-      html += `<span class="an-sep"></span><button type="button" class="an-tg${cropItem() ? " on" : ""}" data-cmd="crop" title="Crop — drag the edges, drag inside to move the picture (double-click the picture; Enter / Esc to finish)">Crop</button>`;
-      if (tg.items[0].data.crop) html += `<button type="button" class="an-tg" data-cmd="uncrop" title="Show the whole picture again">Reset crop</button>`;
+      html += `<span class="an-sep"></span><button type="button" class="an-tg${cropItem() ? " on" : ""}" data-cmd="crop" title="${TH("props.crop.title")}">${TH("props.crop")}</button>`;
+      if (tg.items[0].data.crop) html += `<button type="button" class="an-tg" data-cmd="uncrop" title="${TH("props.uncrop.title")}">${TH("props.uncrop")}</button>`;
     }
     if (tg.items){
-      html += `<span class="an-sep"></span><button type="button" class="an-tg" data-cmd="front" title="Bring to front (Ctrl+])">Front</button><button type="button" class="an-tg" data-cmd="back" title="Send to back (Ctrl+[)">Back</button><button type="button" class="an-tg" data-cmd="del" title="Delete (Del)">${ICON.trash}</button>`;
+      html += `<span class="an-sep"></span><button type="button" class="an-tg" data-cmd="front" title="${TH("props.front.title")}">${TH("props.front")}</button><button type="button" class="an-tg" data-cmd="back" title="${TH("props.back.title")}">${TH("props.back")}</button><button type="button" class="an-tg" data-cmd="del" title="${TH("props.delete.title")}">${ICON.trash}</button>`;
     }
     // 3D: plain empty-space drags orbit, so touch (no Ctrl) gets a switch that makes them draw a marquee.
     if (S.kind === "model3d" && S.tool === "select"){
-      html += `<span class="an-sep"></span><button type="button" class="an-tg${S.box3d ? " on" : ""}" data-cmd="box3d" title="Box select: dragging empty space draws a selection box instead of orbiting (or hold Ctrl and drag)">Box</button>`;
-      if (!tg.items) html += `<span class="an-pl">${S.box3d ? "Drag to box-select · Ctrl+drag toggles" : "Click a drawing to select · drag empty space to orbit · Ctrl+drag to box-select"}</span>`;
+      html += `<span class="an-sep"></span><button type="button" class="an-tg${S.box3d ? " on" : ""}" data-cmd="box3d" title="${TH("props.box3d.title")}">${TH("props.box3d")}</button>`;
+      if (!tg.items) html += `<span class="an-pl">${TH(S.box3d ? "props.hint3dBox" : "props.hint3d")}</span>`;
     }
-    if (!html) html = `<span class="an-pl">${S.tool === "select" ? "Click or drag to select · Ctrl toggles · Shift adds · Alt+drag duplicates" : ""}</span>`;
+    if (!html) html = `<span class="an-pl">${S.tool === "select" ? TH("props.hintSelect") : ""}</span>`;
     el.innerHTML = html;
     el.hidden = !html;
     bindProps(el, tg, list);
   }
   function fmtNum(p, v){
-    if (p.auto && !(v > 0)) return "Auto";
+    if (p.auto && !(v > 0)) return T("props.auto");
     if (v == null || Number.isNaN(v)) return p.int ? "0" + (p.unit || "") : "—";
     if (p.int) return (p.signed && v > 0 ? "+" : "") + Math.round(v) + (p.unit || "");
     if (p.pct) return Math.round(v * 100) + "%";
@@ -3466,7 +3477,7 @@ export function createAnnotator(host){
   function bindPanelEdge(el, hostEl){
     const h = document.createElement("div");
     h.className = "an-edge";
-    h.title = "Drag to resize the panel (double-click: default width)";
+    h.title = T("panel.resize.title");
     el.append(h);
     applyPanelW(hostEl);
     if (!hostEl.isConnected || !hostEl._anPwWired){ hostEl._anPwWired = true; window.addEventListener("resize", () => { if (hostEl.isConnected) applyPanelW(hostEl); }); }  // (a saved width is re-fitted to a smaller window; one listener per host)
@@ -3515,36 +3526,36 @@ export function createAnnotator(host){
     el.hidden = true;
     el.innerHTML = `
       <div class="an-ph">
-        <b>Review</b>
-        <button type="button" class="an-ib an-user" data-userbtn data-act="user" title="Reviewer name and tracker logins"></button>
+        <b>${TH("panel.title")}</b>
+        <button type="button" class="an-ib an-user" data-userbtn data-act="user" title="${TH("panel.user.title")}"></button>
         <span class="an-trks"></span>
-        <button type="button" class="an-ib" data-act="export" title="Export / import">Export ▾</button>
-        <button type="button" class="an-ib" data-act="close" title="Hide panel (C)">${ICON.close}</button>
+        <button type="button" class="an-ib" data-act="export" title="${TH("panel.export.title")}">${TH("panel.export")}</button>
+        <button type="button" class="an-ib" data-act="close" title="${TH("panel.close.title")}">${ICON.close}</button>
       </div>
       <div class="an-menu" hidden>
-        <button type="button" data-ex="pdf">PDF report…</button>
-        <button type="button" data-ex="html" title="One file that opens in any browser — the reviewer can reply, resolve and add notes, then send back a .srev">Web page for reviewers (.html)…</button>
-        <button type="button" data-ex="pkg">Review file (.srev)…</button>
-        <button type="button" data-ex="zip" title="A folder per note: its pictures (named by file and frame) and a text file with the note's text and its pictures' texts">Notes as ZIP (pictures + text)…</button>
-        <button type="button" data-ex="text">Copy notes as text</button>
+        <button type="button" data-ex="pdf">${TH("ex.pdf")}</button>
+        <button type="button" data-ex="html" title="${TH("ex.html.title")}">${TH("ex.html")}</button>
+        <button type="button" data-ex="pkg">${TH("ex.pkg")}</button>
+        <button type="button" data-ex="zip" title="${TH("ex.zip.title")}">${TH("ex.zip")}</button>
+        <button type="button" data-ex="text">${TH("ex.text")}</button>
         <div class="an-mseq" hidden>
-          <hr><div class="an-mlbl">Every clip in the sequence with notes</div>
-          <button type="button" data-exall="pdf" title="One PDF: a section per clip">PDF report, all clips…</button>
-          <button type="button" data-exall="zip" title="One ZIP: a folder per clip, then a folder per note">Notes as ZIP, all clips…</button>
-          <button type="button" data-exall="html" title="A web page per clip">Web pages, all clips…</button>
-          <button type="button" data-exall="pkg" title="One review file holding every clip with notes, or whose notes were deleted since (needs Sight 0.75 or later to open)">Review file (.srev), all clips…</button>
+          <hr><div class="an-mlbl">${TH("ex.all")}</div>
+          <button type="button" data-exall="pdf" title="${TH("ex.allPdf.title")}">${TH("ex.allPdf")}</button>
+          <button type="button" data-exall="zip" title="${TH("ex.allZip.title")}">${TH("ex.allZip")}</button>
+          <button type="button" data-exall="html" title="${TH("ex.allHtml.title")}">${TH("ex.allHtml")}</button>
+          <button type="button" data-exall="pkg" title="${TH("ex.allPkg.title")}">${TH("ex.allPkg")}</button>
         </div>
         <hr>
-        <button type="button" data-ex="import">Import review file…</button>
-        <div class="an-mbg"><hr><div class="an-mlbl" title="When drawings reach past the frame, exported pictures widen to them; this fills the added margin">Backdrop past the frame</div>
-          <div class="an-mbgrow"><span class="an-seg"><button type="button" data-xbg="auto" title="The colour of the frame's edge">Auto</button><button type="button" data-xbg="color" title="A colour of your choice">Colour</button></span><input type="color" class="an-xbgc" title="Backdrop colour"></div></div>
+        <button type="button" data-ex="import">${TH("ex.import")}</button>
+        <div class="an-mbg"><hr><div class="an-mlbl" title="${TH("ex.bg.title")}">${TH("ex.bg")}</div>
+          <div class="an-mbgrow"><span class="an-seg"><button type="button" data-xbg="auto" title="${TH("ex.bgAuto.title")}">${TH("ex.bgAuto")}</button><button type="button" data-xbg="color" title="${TH("ex.bgColor.title")}">${TH("ex.bgColor")}</button></span><input type="color" class="an-xbgc" title="${TH("ex.bgPick.title")}"></div></div>
       </div>
       <div class="an-menu an-trk" hidden></div>
-      <div class="an-rs"><span>State</span><div class="an-seg">
-        <button type="button" data-rs="" title="No review state">—</button>
-        <button type="button" data-rs="review" title="Waiting for review">Needs review</button>
-        <button type="button" data-rs="changes" title="Changes requested">Changes</button>
-        <button type="button" data-rs="approved" title="Approved">Approved</button></div></div>
+      <div class="an-rs"><span>${TH("rs.label")}</span><div class="an-seg">
+        <button type="button" data-rs="" title="${TH("rs.none.title")}">—</button>
+        <button type="button" data-rs="review" title="${TH("rs.review.title")}">${TH("rs.review")}</button>
+        <button type="button" data-rs="changes" title="${TH("rs.changes.title")}">${TH("rs.changes")}</button>
+        <button type="button" data-rs="approved" title="${TH("rs.approved")}">${TH("rs.approved")}</button></div></div>
       <div class="an-rsh" hidden></div>
       <div class="an-vers" hidden></div>
       <div class="an-filt an-seg"></div>
@@ -3552,14 +3563,14 @@ export function createAnnotator(host){
       <div class="an-compose">
         <div class="an-pend"></div>
         <div class="an-views" hidden></div>
-        <textarea class="an-input" data-dict rows="2" placeholder="Add a note…  Enter adds · Shift+Enter new line"></textarea>
-        <textarea class="an-input an-cin" data-dict rows="1" placeholder="Text for this picture (optional)"></textarea>
+        <textarea class="an-input" data-dict rows="2" placeholder="${TH("compose.placeholder")}"></textarea>
+        <textarea class="an-input an-cin" data-dict rows="1" placeholder="${TH("compose.capPicture")}"></textarea>
         <div class="an-crow">
-          <button type="button" class="an-ib" data-act="shot" title="Screenshot (S)">${ICON.shot}</button>
-          <button type="button" class="an-ib" data-act="region" title="Screenshot of an area (Shift+S)">${ICON.region}</button>
+          <button type="button" class="an-ib" data-act="shot" title="${TH("compose.shot.title")}">${ICON.shot}</button>
+          <button type="button" class="an-ib" data-act="region" title="${TH("compose.region.title")}">${ICON.region}</button>
           <button type="button" class="an-ib" data-act="dict"></button>
           <span class="an-ctx"></span>
-          <button type="button" class="btn an-add" data-act="add">Add</button>
+          <button type="button" class="btn an-add" data-act="add">${TH("compose.add")}</button>
         </div>
       </div>
       <input type="file" class="an-file" accept=".srev,.sightreview,application/json" hidden>`;
@@ -3741,7 +3752,7 @@ export function createAnnotator(host){
     if (box.dataset.sig !== sig){
       box.dataset.sig = sig;
       box.innerHTML = list.map((t) => { const A = TRK().adapterOf(t);
-        return `<button type="button" class="an-ib" data-act="trk" data-tracker="${esc(t.key)}" data-kind="${esc(t.kind)}" title="${esc(A.name)}${t.host ? " · " + esc(t.host) : ""}: link this file to a ${esc(A.media.one)} and sync the notes both ways">${esc(A.short)}${TRK().siteLabel(t, list) ? " · " + esc(TRK().siteLabel(t, list)) : ""} ▾</button>`; }).join("");
+        return `<button type="button" class="an-ib" data-act="trk" data-tracker="${esc(t.key)}" data-kind="${esc(t.kind)}" title="${TH(t.host ? "trk.btnHost" : "trk.btn", { tracker: esc(A.name), host: esc(t.host || ""), media: esc(A.media.one) })}">${esc(A.short)}${TRK().siteLabel(t, list) ? " · " + esc(TRK().siteLabel(t, list)) : ""} ▾</button>`; }).join("");
       box.querySelectorAll("[data-act=trk]").forEach((b) => { b.onclick = () => openTrk(b.dataset.tracker, b); });
     }
     if (!list.some((t) => t.key === trkState.key)){ const pop = S.ui.querySelector(".an-trk"); if (pop) pop.hidden = true; }
@@ -3771,24 +3782,24 @@ export function createAnnotator(host){
     catch (e){ if (trkState.key === key) box.innerHTML = `<div class="an-mlbl">${esc(e.message)}</div>`; return; }
     if (S.asset?.id !== aid || trkState.key !== key) return;
     const msg = trkState.msg ? `<div class="an-trkmsg">${trkState.msg}</div>` : "";
-    if (!st.configured){ box.innerHTML = `<div class="an-mlbl">${esc(A.name)} is not connected — Settings → Trackers.</div>`; return; }
+    if (!st.configured){ box.innerHTML = `<div class="an-mlbl">${TH("trk.notConnected", { tracker: esc(A.name) })}</div>`; return; }
     const L = cur.link, busy = trkState.busy === key;
     if (L && !trkState.picking){
-      const last = cur.state?.last ? fmtDate(cur.state.last) : "never";
-      box.innerHTML = `<div class="an-mlbl">Linked to <b>${esc(A.linkLabel(L))}</b>${A.linkProject(L) ? " · " + esc(A.linkProject(L)) : ""}<br>Last sync: ${esc(last)}</div>
-        <button type="button" data-trk="sync" ${trkState.busy ? "disabled" : ""}>${busy ? `<span class="ld">Syncing…</span>` : "Sync now"}</button>
-        <button type="button" data-trk="pick">Link to another ${esc(A.media.one)}…</button>
-        <button type="button" data-trk="unlink">Unlink</button>${msg}`;
+      const last = cur.state?.last ? fmtDate(cur.state.last) : T("trk.never");
+      box.innerHTML = `<div class="an-mlbl">${TH("trk.linkedTo", { name: `<b>${esc(A.linkLabel(L))}</b>` })}${A.linkProject(L) ? " · " + esc(A.linkProject(L)) : ""}<br>${TH("trk.lastSync", { date: esc(last) })}</div>
+        <button type="button" data-trk="sync" ${trkState.busy ? "disabled" : ""}>${busy ? `<span class="ld">${TH("trk.syncing")}</span>` : TH("trk.sync")}</button>
+        <button type="button" data-trk="pick">${TH("trk.relink", { media: esc(A.media.one) })}</button>
+        <button type="button" data-trk="unlink">${TH("trk.unlink")}</button>${msg}`;
     } else {
       // Pick: the media entity the notes already name (sent from another machine / the phone), or project + search.
       const known = A.linkedIdOf(S.items ? [...S.items.values()] : [], A.siteHost(st.site));
       const stem = (S.asset.name || "").replace(/\.[^.]+$/, "");
-      box.innerHTML = `<div class="an-mlbl">Link <b>${esc(S.asset.name)}</b> to a ${esc(A.name)} ${esc(A.media.one)}</div>
-        ${known ? `<button type="button" data-trk="known">${esc(A.media.one)} #${esc(known)} (from the notes)</button>` : ""}
-        <select class="an-trkproj"><option value="">Loading projects…</option></select>
-        <input class="an-trkq" type="search" placeholder="${esc(A.media.one)} name contains…" value="${esc(stem)}" spellcheck="false">
+      box.innerHTML = `<div class="an-mlbl">${TH("trk.linkFile", { name: `<b>${esc(S.asset.name)}</b>`, tracker: esc(A.name), media: esc(A.media.one) })}</div>
+        ${known ? `<button type="button" data-trk="known">${TH("trk.known", { media: esc(A.media.one), id: esc(known) })}</button>` : ""}
+        <select class="an-trkproj"><option value="">${TH("trk.loadingProjects")}</option></select>
+        <input class="an-trkq" type="search" placeholder="${TH("trk.search", { media: esc(A.media.one) })}" value="${esc(stem)}" spellcheck="false">
         <div class="an-trklist"></div>
-        ${L ? `<button type="button" data-trk="back">Cancel</button>` : ""}${msg}`;
+        ${L ? `<button type="button" data-trk="back">${TH("trk.cancel")}</button>` : ""}${msg}`;
       const sel = box.querySelector(".an-trkproj"), q = box.querySelector(".an-trkq"), list = box.querySelector(".an-trklist");
       q.addEventListener("keydown", (e) => { e.stopPropagation(); if (hotkey(e, "Enter")) find(); });
       let timer = 0;
@@ -3796,13 +3807,13 @@ export function createAnnotator(host){
       sel.onchange = () => { try { host.putSetting(trkStoreName(A, key, "project"), sel.value); } catch {} find(); };
       async function find(){
         if (!sel.value){ list.innerHTML = ""; return; }
-        list.innerHTML = `<div class="an-mlbl"><span class="ld">Searching…</span></div>`;
+        list.innerHTML = `<div class="an-mlbl"><span class="ld">${TH("trk.searching")}</span></div>`;
         try {
           const { client } = await trkClient(key);
           let vs = await A.findMedia(client, sel.value, q.value.trim());
           if (!vs.length && q.value.trim()){ const short = q.value.trim().replace(/[_. -]*v\d+$/i, ""); if (short !== q.value.trim()) vs = await A.findMedia(client, sel.value, short); }
           list.innerHTML = vs.length ? vs.map((v) => `<button type="button" data-rec="${esc(A.recordId(v))}">${esc(A.recordName(v))}${A.recordSub(v) ? ` <small>${esc(A.recordSub(v))}</small>` : ""}</button>`).join("")
-            : `<div class="an-mlbl">No ${esc(A.media.one)} found</div>`;
+            : `<div class="an-mlbl">${TH("trk.noneFound", { media: esc(A.media.one) })}</div>`;
           list.querySelectorAll("[data-rec]").forEach((b) => { b.onclick = () => trkLink(key, b.dataset.rec); });
         } catch (e){ list.innerHTML = `<div class="an-mlbl">${esc(e.message)}</div>`; }
       }
@@ -3812,7 +3823,7 @@ export function createAnnotator(host){
         const ps = trkState.projects || (trkState.projects = await A.projects(client));
         if (S.asset?.id !== aid || trkState.key !== key) return;
         let want = ""; try { want = trkStored(A, key, "project") || ""; } catch {}
-        sel.innerHTML = `<option value="">Project…</option>` + ps.map((p) => `<option value="${esc(p.id)}">${esc(p.name || "#" + p.id)}</option>`).join("");
+        sel.innerHTML = `<option value="">${TH("trk.project")}</option>` + ps.map((p) => `<option value="${esc(p.id)}">${esc(p.name || "#" + p.id)}</option>`).join("");
         if (ps.some((p) => String(p.id) === want)){ sel.value = want; find(); }
       } catch (e){ sel.innerHTML = `<option value="">${esc(e.message)}</option>`; }
     }
@@ -3832,7 +3843,7 @@ export function createAnnotator(host){
       const { client, A } = await trkClient(key);
       const link = await A.loadLink(client, id);
       await trkApi(key, `link/${encodeURIComponent(S.asset.id)}`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ link }) });
-      if (trkState.key === key){ trkState.picking = false; trkState.msg = `Linked to <b>${esc(A.linkLabel(link))}</b> — Sync now to exchange notes`; }
+      if (trkState.key === key){ trkState.picking = false; trkState.msg = TH("trk.linked", { name: `<b>${esc(A.linkLabel(link))}</b>` }); }
     } catch (e){ if (trkState.key === key) trkState.msg = esc(e.message); }
     trkPaint();
   }
@@ -3860,7 +3871,7 @@ export function createAnnotator(host){
       await flush();
       const { st, client } = await trkClient(key);
       const cur = await trkApi(key, `link/${encodeURIComponent(aid)}`);
-      if (!cur.link) throw new Error(`Not linked to a ${A.media.one}`);
+      if (!cur.link) throw new Error(T("trk.notLinked", { media: A.media.one }));
       const asset = { id: a.id, name: a.name, path: a.path, ext: a.ext, kind: a.kind, size: a.size, mtime: a.mtime, width: a.width, height: a.height, duration: a.duration };
       const res = await A.sync({
         client, link: cur.link, asset, fps: S.fps, state: cur.state, settings: st,
@@ -3871,17 +3882,17 @@ export function createAnnotator(host){
       });
       await trkApi(key, `link/${encodeURIComponent(aid)}`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ state: res.state }) });
       const p = res.pulled, q = res.pushed, from = A.name;
-      const parts = [p.added && `${p.added} new from ${from}`, p.updated && `${p.updated} updated from ${from}`, q.notes && `${q.notes} sent`,
-        q.updated && `${q.updated} updated on ${from}`, q.replies && `${q.replies} repl${q.replies === 1 ? "y" : "ies"} sent`, q.pictures && `${q.pictures} picture${q.pictures === 1 ? "" : "s"} uploaded`].filter(Boolean);
-      if (res.skipped) parts.push(`${res.skipped} note${res.skipped === 1 ? " is" : "s are"} linked to another ${A.media.one} (not sent)`);
-      say((parts.map(esc).join(" · ") || "Up to date") + (res.errors.length ? `<br><span class="an-trkerr">${res.errors.map(esc).join("<br>")}</span>` : ""));
-      toast(res.errors.length ? `${esc(A.name)} sync: ${res.errors.length} problem${res.errors.length === 1 ? "" : "s"} — see ${esc(A.short)} ▾` : `${esc(A.name)}: ${esc(parts.join(" · ") || "up to date")}`, 4000);
+      const parts = [p.added && T("trk.pulledNew", { count: p.added, tracker: from }), p.updated && T("trk.pulledUpd", { count: p.updated, tracker: from }), q.notes && T("trk.sent", { count: q.notes }),
+        q.updated && T("trk.pushedUpd", { count: q.updated, tracker: from }), q.replies && T("trk.repliesSent", { count: q.replies }), q.pictures && T("trk.picsSent", { count: q.pictures })].filter(Boolean);
+      if (res.skipped) parts.push(T("trk.skipped", { count: res.skipped, media: A.media.one }));
+      say((parts.map(esc).join(" · ") || TH("trk.upToDate")) + (res.errors.length ? `<br><span class="an-trkerr">${res.errors.map(esc).join("<br>")}</span>` : ""));
+      toast(res.errors.length ? TH("trk.problems", { tracker: esc(A.name), count: res.errors.length, short: esc(A.short) }) : TH("trk.done", { tracker: esc(A.name), parts: esc(parts.join(" · ") || T("trk.upToDateLc")) }), 4000);
       if (S.asset?.id === aid){ S.undo = []; S.redo = []; obForget(aid); await load(S.asset); }
       host.onReviewChanged?.(aid);
     } catch (e){
       console.warn(e);
-      say(`<span class="an-trkerr">${esc(e.message || "Sync failed")}</span>`);
-      toast(`${esc(A.name)} sync failed`, 3000);
+      say(`<span class="an-trkerr">${esc(e.message || T("trk.syncFailed"))}</span>`);
+      toast(TH("trk.failed", { tracker: esc(A.name) }), 3000);
     } finally {
       trkState.busy = ""; trkPaint();
     }
@@ -3903,33 +3914,33 @@ export function createAnnotator(host){
     if (!(S.filter in tally)) S.filter = "all";
     const filt = el.querySelector(".an-filt");
     filt.hidden = !all.length;
-    filt.innerHTML = [["all", "All"], ["open", "Open"], ["progress", "In progress"], ["done", "Resolved"]].map(([k, l]) =>
-      `<button type="button" data-filt="${k}" class="${S.filter === k ? "on" : ""}">${l}<i class="an-fc ${k}${tally[k] ? "" : " zero"}">${tally[k]}</i></button>`).join("");
+    filt.innerHTML = [["all", "filter.all"], ["open", "filter.open"], ["progress", "filter.progress"], ["done", "filter.done"]].map(([k, l]) =>
+      `<button type="button" data-filt="${k}" class="${S.filter === k ? "on" : ""}">${TH(l)}<i class="an-fc ${k}${tally[k] ? "" : " zero"}">${tally[k]}</i></button>`).join("");
     const notes = S.filter === "all" ? all : all.filter((n) => stOf(n) === S.filter);
     const list = el.querySelector(".an-list");
     const scroll = list.scrollTop;
-    list.innerHTML = !all.length ? "" : !notes.length ? `<div class="an-hint"><p>No ${S.filter === "done" ? "resolved" : S.filter === "progress" ? "in-progress" : "open"} notes.</p></div>` : notes.map((n) => {
+    list.innerHTML = !all.length ? "" : !notes.length ? `<div class="an-hint"><p>${TH(S.filter === "done" ? "notes.noneDone" : S.filter === "progress" ? "notes.noneProgress" : "notes.noneOpen")}</p></div>` : notes.map((n) => {
       const i = num.get(n.id) - 1;
       const d = n.data, done = d.status === "done", prog = d.status === "progress";
-      const shots = (d.shots || []).map((sid) => { const ct = RC.captionOf(d, { shot: sid }); return `<span class="an-shotw${ct ? " an-hascap" : ""}" data-src="${store.shotUrl(sid)}" data-shot="${sid}" title="${ct ? esc(ct) : "Screenshot — click to enlarge"}"><img src="${store.shotUrl(sid)}" alt="" loading="lazy"></span>`; }).join("");
+      const shots = (d.shots || []).map((sid) => { const ct = RC.captionOf(d, { shot: sid }); return `<span class="an-shotw${ct ? " an-hascap" : ""}" data-src="${store.shotUrl(sid)}" data-shot="${sid}" title="${ct ? esc(ct) : TH("note.shot.title")}"><img src="${store.shotUrl(sid)}" alt="" loading="lazy"></span>`; }).join("");
       const ctx = ctxLabel(noteCtx(n));
       return `<div class="an-note${done ? " done" : prog ? " prog" : ""}${S.pinFocus === n.id ? " on" : ""}" data-id="${n.id}">
-        <div class="an-nh"><span class="an-nn">${i + 1}</span>${ctx ? `<button type="button" class="an-nctx" data-go="${n.id}" title="Go to">${S.kind === "model3d" ? ICON.view : ""}${esc(ctx)}</button>` : ""}<span class="an-nwho">${esc(d.author || "")}${d.author ? " · " : ""}${esc(fmtDate(d.created))}</span>
-          <button type="button" class="an-ib sm an-nedb" data-edit="${n.id}" title="Edit the text (or double-click it)">${ICON.pencil}</button>
-          <button type="button" class="an-ib sm" data-reply="${n.id}" title="Reply">${ICON.reply}</button>
-          <button type="button" class="an-ib sm${prog ? " on" : ""}" data-prog="${n.id}" title="${prog ? "Not in progress" : "In progress — someone is working on it"}">${ICON.prog}</button>
-          <button type="button" class="an-ib sm${done ? " on" : ""}" data-done="${n.id}" title="${done ? "Reopen" : "Resolve"}">${ICON.check}</button>
-          <button type="button" class="an-ib sm" data-del="${n.id}" title="Delete note and its drawings">${ICON.trash}</button></div>
-        <div class="an-nt" title="Double-click to edit">${esc(d.text || "") || '<i class="an-empty">No text</i>'}</div>
+        <div class="an-nh"><span class="an-nn">${i + 1}</span>${ctx ? `<button type="button" class="an-nctx" data-go="${n.id}" title="${TH("note.goTo")}">${S.kind === "model3d" ? ICON.view : ""}${esc(ctx)}</button>` : ""}<span class="an-nwho">${esc(d.author || "")}${d.author ? " · " : ""}${esc(fmtDate(d.created))}</span>
+          <button type="button" class="an-ib sm an-nedb" data-edit="${n.id}" title="${TH("note.edit.title")}">${ICON.pencil}</button>
+          <button type="button" class="an-ib sm" data-reply="${n.id}" title="${TH("note.reply.title")}">${ICON.reply}</button>
+          <button type="button" class="an-ib sm${prog ? " on" : ""}" data-prog="${n.id}" title="${TH(prog ? "note.unprog.title" : "note.prog.title")}">${ICON.prog}</button>
+          <button type="button" class="an-ib sm${done ? " on" : ""}" data-done="${n.id}" title="${TH(done ? "note.reopen.title" : "note.resolve.title")}">${ICON.check}</button>
+          <button type="button" class="an-ib sm" data-del="${n.id}" title="${TH("note.del.title")}">${ICON.trash}</button></div>
+        <div class="an-nt" title="${TH("note.text.title")}">${esc(d.text || "") || `<i class="an-empty">${TH("note.empty")}</i>`}</div>
         ${picGrid(notePreview(n) + shots)}
         ${captionsHtml(n)}
-        ${d.from ? `<div class="an-nmeta">from ${esc(d.from.name || "previous version")}</div>` : ""}
-        ${Array.isArray(d.compare?.ids) && d.compare.ids.length > 1 && host.openCompareSession ? `<div class="an-nmeta"><button type="button" class="an-cmpb" data-cmp="${n.id}" title="Open the comparison this note was written in">⧉ Compare · ${d.compare.ids.length} files</button></div>` : ""}
+        ${d.from ? `<div class="an-nmeta">${TH("note.from", { name: esc(d.from.name || T("note.prevVersion")) })}</div>` : ""}
+        ${Array.isArray(d.compare?.ids) && d.compare.ids.length > 1 && host.openCompareSession ? `<div class="an-nmeta"><button type="button" class="an-cmpb" data-cmp="${n.id}" title="${TH("note.compare.title")}">${TH("note.compare", { count: d.compare.ids.length })}</button></div>` : ""}
         ${repliesHtml(n)}
       </div>`;
     }).join("");
-    if (!all.length && isBoard()) list.innerHTML = `<div class="an-hint"><p>No notes yet.</p><p>Draw anywhere on the board, then type a note below — the drawings are attached to it. Click a note to bring its drawings into view.</p><p>Press <b>?</b> (or the <b>?</b> button in the toolbar) for all shortcuts.</p></div>`;
-    else if (!all.length) list.innerHTML = `<div class="an-hint"><p>No notes yet.</p><p>Draw on the ${S.kind === "model3d" ? "view" : S.kind === "video" ? "frame" : "picture"}, then type a note below — the drawings are attached to it.${S.kind === "video" ? " Notes are pinned to the current frame and show as markers on the timeline." : S.kind === "model3d" ? " The camera, shading and lights are saved with the note." : ""}</p><p>Press <b>?</b> (or the <b>?</b> button in the toolbar) for all shortcuts.</p></div>`;
+    if (!all.length && isBoard()) list.innerHTML = `<div class="an-hint"><p>${TH("notes.none")}</p><p>${TH("notes.hintBoard")}</p><p>${TH("notes.hintKeys", { key: "<b>?</b>" })}</p></div>`;
+    else if (!all.length) list.innerHTML = `<div class="an-hint"><p>${TH("notes.none")}</p><p>${TH(S.kind === "model3d" ? "notes.hint3d" : S.kind === "video" ? "notes.hintVideo" : "notes.hintPicture")}</p><p>${TH("notes.hintKeys", { key: "<b>?</b>" })}</p></div>`;
     list.scrollTop = scroll;
     renderViews();
     renderPending();
@@ -4004,7 +4015,7 @@ export function createAnnotator(host){
     const vw = g.w * 1000 / g.h;
     const img = url ? `<img src="${url}"${npAttr(url)} alt="">` : "";
     const ct = RC.captionOf(n.data, { vk });
-    return `<div class="an-nprev${cls}${ct ? " an-hascap" : ""}"${goVk ? ` data-vk="${goVk}"` : ""} style="aspect-ratio:${g.w} / ${g.h}" title="${ct ? esc(ct) : goVk ? "Go to this view" : "Show this note's drawings"}">${img}<svg viewBox="${-vw / 2} -500 ${vw} 1000" preserveAspectRatio="xMidYMid slice">${RC.svgMarkup(list, numOf)}</svg></div>`;
+    return `<div class="an-nprev${cls}${ct ? " an-hascap" : ""}"${goVk ? ` data-vk="${goVk}"` : ""} style="aspect-ratio:${g.w} / ${g.h}" title="${ct ? esc(ct) : TH(goVk ? "prev.goView" : "prev.show")}">${img}<svg viewBox="${-vw / 2} -500 ${vw} 1000" preserveAspectRatio="xMidYMid slice">${RC.svgMarkup(list, numOf)}</svg></div>`;
   }
   function notePreview(n){
     // A comparison note's picture is the screenshot of the comparison. The selected file's frame would show one layer.
@@ -4033,7 +4044,7 @@ export function createAnnotator(host){
       const p = Math.max(20, 0.08 * Math.max(b[2] - b[0], b[3] - b[1]));
       r = { x: b[0] - p, y: b[1] - p, w: b[2] - b[0] + 2 * p, h: b[3] - b[1] + 2 * p };
     }
-    return `<div class="an-nprev an-bprev" data-bv="${esc(n.id)}" style="aspect-ratio:${r2(r.w)} / ${r2(r.h)}" title="Go to where this note was written"><svg viewBox="${r2(r.x)} ${r2(r.y)} ${r2(r.w)} ${r2(r.h)}" preserveAspectRatio="xMidYMid meet">${RC.svgMarkup(own, numOf)}</svg></div>`;
+    return `<div class="an-nprev an-bprev" data-bv="${esc(n.id)}" style="aspect-ratio:${r2(r.w)} / ${r2(r.h)}" title="${TH("prev.goBoard")}"><svg viewBox="${r2(r.x)} ${r2(r.y)} ${r2(r.w)} ${r2(r.h)}" preserveAspectRatio="xMidYMid meet">${RC.svgMarkup(own, numOf)}</svg></div>`;
   }
   const picGrid = (html) => html ? `<div class="an-pics">${html}</div>` : "";
   const THUMB_PER_PX = 2.5;  // thumbnail px per px of right-drag (it was 0.9: the whole range took 300 px)
@@ -4087,7 +4098,7 @@ export function createAnnotator(host){
     // A note's own picture with a text of its own gets a mark (a reply's picture: list = its drawings, at = null).
     const tt = S.kind === "video" ? at ?? n.data.ctx?.t : null;
     const ct = list.some((it) => it.data.reply) ? "" : RC.captionOf(n.data, tt != null ? { t: tt } : {}, sameFrame);
-    return `<div class="an-nprev${cls}${ct ? " an-hascap" : ""}"${pt} style="aspect-ratio:${g.nw} / ${g.nh}" title="${ct ? esc(ct) : pt ? "Go to this frame" : "Show this note's drawings"}">${img}<svg viewBox="0 0 ${g.nw} ${g.nh}" preserveAspectRatio="xMidYMid slice">${RC.svgMarkup(list, numOf)}</svg></div>`;
+    return `<div class="an-nprev${cls}${ct ? " an-hascap" : ""}"${pt} style="aspect-ratio:${g.nw} / ${g.nh}" title="${ct ? esc(ct) : TH(pt ? "prev.goFrame" : "prev.show")}">${img}<svg viewBox="0 0 ${g.nw} ${g.nh}" preserveAspectRatio="xMidYMid slice">${RC.svgMarkup(list, numOf)}</svg></div>`;
   }
   // A still picture's previews: one copy of the open picture, scaled down (short side STILL_SIDE, long side at most
   // STILL_MAX), shared by every card. Before, each card's <img> was the full file, so a large picture (6 MB, 8K) was
@@ -4359,23 +4370,23 @@ export function createAnnotator(host){
   // shows who changed the state and when. These entries merge like replies (by id) and are never
   // edited or deleted. Replies may carry pictures (`shots: [id]`, review_shots like a note's).
   const statusEvent = (state) => ({ id: uid(), event: state, author: reviewer(), created: Date.now() });
-  const EVENT = { done: ["✓", "Resolved"], progress: ["▸", "In progress"], open: ["↺", "Reopened"] };
-  const eventLabel = (r) => (EVENT[r.event] || EVENT.open)[1];
+  const EVENT = { done: ["✓", "event.done"], progress: ["▸", "event.progress"], open: ["↺", "event.open"] };
+  const eventLabel = (r) => T((EVENT[r.event] || EVENT.open)[1]);
   const eventIcon = (r) => (EVENT[r.event] || EVENT.open)[0];
   // Eye + count for a reply that carries drawings: shows / hides them on the picture.
   function rdrawChip(n, r){
     const c = replyDrawings(n.id, r.id).length;
     if (!c) return "";
     const off = S.hiddenReplies.has(r.id);
-    return `<button type="button" class="an-rdraw${off ? " off" : ""}" data-rdraw="${esc(r.id)}" title="${off ? "Show" : "Hide"} this reply's drawing${c > 1 ? "s" : ""}">${off ? ICON.eyeOff : ICON.eye}${c}</button>`;
+    return `<button type="button" class="an-rdraw${off ? " off" : ""}" data-rdraw="${esc(r.id)}" title="${TH(off ? "reply.showDrawings" : "reply.hideDrawings", { count: c })}">${off ? ICON.eyeOff : ICON.eye}${c}</button>`;
   }
   function repliesHtml(n){
     const list = liveReplies(n);
     if (!list.length) return "";
     return `<div class="an-replies">${list.map((r) => r.event ? `<div class="an-rep an-rev ${r.event === "done" ? "done" : r.event === "progress" ? "prog" : ""}" data-rid="${esc(r.id)}">
-      <span>${eventIcon(r)} ${eventLabel(r)}${r.author ? " by " + esc(r.author) : ""} · ${esc(fmtDate(r.created))}</span></div>` : `<div class="an-rep" data-rid="${esc(r.id)}">
-      <div class="an-rh"><span>${esc(r.author || "")}${r.author ? " · " : ""}${esc(fmtDate(r.created))}${r.edited ? " · edited" : ""}</span>${rdrawChip(n, r)}<button type="button" class="an-ib sm" data-rdel="${esc(r.id)}" title="Delete reply">${ICON.close}</button></div>
-      ${r.text ? `<div class="an-rt" title="Double-click to edit">${esc(r.text)}</div>` : ""}
+      <span>${eventIcon(r)} ${TH(r.author ? "event.lineBy" : "event.line", { event: esc(eventLabel(r)), author: esc(r.author || ""), date: esc(fmtDate(r.created)) })}</span></div>` : `<div class="an-rep" data-rid="${esc(r.id)}">
+      <div class="an-rh"><span>${esc(r.author || "")}${r.author ? " · " : ""}${esc(fmtDate(r.created))}${r.edited ? TH("reply.edited") : ""}</span>${rdrawChip(n, r)}<button type="button" class="an-ib sm" data-rdel="${esc(r.id)}" title="${TH("reply.del.title")}">${ICON.close}</button></div>
+      ${r.text ? `<div class="an-rt" title="${TH("reply.text.title")}">${esc(r.text)}</div>` : ""}
       ${picGrid(replyPreview(n, r) + (r.shots || []).map((sid) => `<img src="${esc(store.shotUrl(sid))}" data-rshot="${esc(store.shotUrl(sid))}" alt="" loading="lazy">`).join(""))}</div>`).join("")}</div>`;
   }
   // Inline editor under a note card (new reply) or in place of a reply's text (edit).
@@ -4383,7 +4394,7 @@ export function createAnnotator(host){
     const ta = document.createElement("textarea");
     ta.className = "an-input an-redit";
     ta.rows = 1;
-    ta.placeholder = "Reply…  Enter sends · Esc cancels";
+    ta.placeholder = T("reply.placeholder");
     ta.value = initial;
     if (anchor) anchor.replaceWith(ta); else card.appendChild(ta);
     ta.style.height = Math.min(160, ta.scrollHeight + 2) + "px";
@@ -4443,14 +4454,14 @@ export function createAnnotator(host){
     const el = S.ui;
     if (!el) return;
     const pend = el.querySelector(".an-pend");
-    pend.innerHTML = S.pending.map((p, i) => `<span class="an-pshot"><img src="${p.url}" data-src="${p.url}" alt=""><button type="button" data-rm="${i}" title="Remove">×</button></span>`).join("");
+    pend.innerHTML = S.pending.map((p, i) => `<span class="an-pshot"><img src="${p.url}" data-src="${p.url}" alt=""><button type="button" data-rm="${i}" title="${TH("compose.remove.title")}">×</button></span>`).join("");
     pend.hidden = !S.pending.length;
     const n = pendingDrawings().length;
     const c = ctxLabel(ctxNow(false));
     const away = pendingDrawings().filter((it) => !ctxShown(it)).length;
     const cin = el.querySelector(".an-cin");
-    if (cin) cin.placeholder = `Text for this ${S.kind === "video" ? "frame" : S.kind === "model3d" ? "view" : "picture"} (optional)`;
-    el.querySelector(".an-ctx").textContent = [c, n ? `+${n} drawing${n > 1 ? "s" : ""}${away ? ` (${away} on other ${S.kind === "model3d" ? "views" : "frames"})` : ""}` : ""].filter(Boolean).join("  ·  ");
+    if (cin) cin.placeholder = T(S.kind === "video" ? "compose.capFrame" : S.kind === "model3d" ? "compose.capView" : "compose.capPicture");
+    el.querySelector(".an-ctx").textContent = [c, n ? T("compose.drawings", { count: n }) + (away ? T(S.kind === "model3d" ? "compose.awayViews" : "compose.awayFrames", { count: away }) : "") : ""].filter(Boolean).join("  ·  ");
     renderViews();
   }
   // 3D view numbers: only while a note is being made, right above its field — the views the future note will
@@ -4468,8 +4479,8 @@ export function createAnnotator(host){
       const here = ctxNow(false)?.vk || null;
       if (here && !vks.includes(here)) vks.push(here);
       vks.sort((a, b) => viewNumber(a) - viewNumber(b));
-      html = vks.map((vk) => { const v = S.views.get(vk); return `<button type="button" class="an-vchip${vk === here ? " on" : ""}" data-vk="${vk}" title="Restore this camera${v.v3d ? ", shading and lights" : ""}${v.hidden?.length ? ", hidden meshes" : ""}">${viewNumber(vk)}</button>`; }).join("")
-        + (here ? "" : `<span class="an-vchip new" title="The camera on screen is no view yet: adding the note makes it view ${S.views.size + 1}">${S.views.size + 1}</span>`);
+      html = vks.map((vk) => { const v = S.views.get(vk); return `<button type="button" class="an-vchip${vk === here ? " on" : ""}" data-vk="${vk}" title="${TH(v.v3d ? (v.hidden?.length ? "views.restoreAllHidden" : "views.restoreAll") : v.hidden?.length ? "views.restoreHidden" : "views.restore")}">${viewNumber(vk)}</button>`; }).join("")
+        + (here ? "" : `<span class="an-vchip new" title="${TH("views.new.title", { n: S.views.size + 1 })}">${S.views.size + 1}</span>`);
     }
     // The chips' markup is kept on the element (a new panel starts empty), rebuilt only on a change: a chip
     // under the pointer stays clickable.
@@ -4477,7 +4488,7 @@ export function createAnnotator(host){
     el.hidden = false;
     if (html === el.dataset.sig) return;
     el.dataset.sig = html;
-    el.innerHTML = `<span>Views of this note</span>` + html;
+    el.innerHTML = `<span>${TH("views.label")}</span>` + html;
     el.querySelectorAll("[data-vk]").forEach((b) => {
       b.onmousedown = (e) => e.preventDefault();  // the note's field keeps the focus (and the compose mode)
       b.onclick = () => goView(b.dataset.vk);
@@ -4627,7 +4638,7 @@ export function createAnnotator(host){
     const ta = document.createElement("textarea");
     ta.className = "an-input an-nedit";
     ta.value = was;
-    ta.placeholder = picLabel(n, pic) + " — text (empty removes it)";
+    ta.placeholder = T("pic.edit", { name: picLabel(n, pic) });
     row.replaceWith(ta);
     ta.style.height = Math.min(160, ta.scrollHeight + 4) + "px";
     ta.focus();
@@ -4703,14 +4714,14 @@ export function createAnnotator(host){
     ov.addEventListener("pointerdown", (e) => e.stopPropagation());
     S.light?.appendChild(ov);
     if (!from?.note) return;
-    plate = createPlate(ov, { storeKey: "sight.annotate.plate" });
+    plate = createPlate(ov, { storeKey: "sight.annotate.plate", t: T });
     const pic = { shot: from.shot };
     const paint = () => {
       const n = S.items.get(from.note);
       if (!n || n.kind !== "note" || !ov.isConnected){ plate.set(null); return; }
       const k = (n.data.shots || []).indexOf(from.shot);
-      plate.set({ key: n.id + "|" + RC.picKey(pic), num: numOfNote(n.id), cls: noteCls(n), label: "Attached picture" + (k >= 0 && (n.data.shots || []).length > 1 ? " " + (k + 1) : ""),
-        theme: n.data.text || "", text: RC.captionOf(n.data, pic), placeholder: "No text for this picture yet",
+      plate.set({ key: n.id + "|" + RC.picKey(pic), num: numOfNote(n.id), cls: noteCls(n), label: k >= 0 && (n.data.shots || []).length > 1 ? T("pic.attachedN", { n: k + 1 }) : T("pic.attached"),
+        theme: n.data.text || "", text: RC.captionOf(n.data, pic), placeholder: T("pic.noText"),
         onSave: (v) => { setCaptionFor(n.id, pic, v); paint(); } });
     };
     paint();
@@ -4746,10 +4757,10 @@ export function createAnnotator(host){
     return {};
   }
   function picLabel(n, pic){
-    if (pic.shot != null){ const sh = n.data.shots || [], k = sh.indexOf(pic.shot); return "Attached picture" + (k >= 0 && sh.length > 1 ? " " + (k + 1) : ""); }
-    if (pic.vk) return "View " + (viewNumber(pic.vk) || "?");
+    if (pic.shot != null){ const sh = n.data.shots || [], k = sh.indexOf(pic.shot); return k >= 0 && sh.length > 1 ? T("pic.attachedN", { n: k + 1 }) : T("pic.attached"); }
+    if (pic.vk) return T("ctx.view", { n: viewNumber(pic.vk) || "?" });
     if (pic.t != null) return fmtTime(pic.t, S.fps);
-    return S.kind === "video" ? "Frame" : S.kind === "model3d" ? "View" : "Picture";
+    return T(S.kind === "video" ? "pic.frame" : S.kind === "model3d" ? "pic.view" : "pic.picture");
   }
   // Under a note's pictures: each picture's own text with which picture it is (frames in time order,
   // views in view order, attached pictures in their order). Double-click edits one.
@@ -4761,13 +4772,13 @@ export function createAnnotator(host){
     const list = Object.entries(caps).filter(([, v]) => typeof v === "string" && v.trim()).map(([k, v]) => ({ k, v, p: picOfKey(k) }))
       .sort((a, b) => { const x = rank(a.p), y = rank(b.p); return x[0] - y[0] || x[1] - y[1]; });
     if (!list.length) return "";
-    return `<div class="an-caps">${list.map((c) => `<div class="an-cap" data-cap="${esc(c.k)}" title="Double-click to edit"><b>${esc(picLabel(n, c.p))}</b><span>${esc(c.v)}</span></div>`).join("")}</div>`;
+    return `<div class="an-caps">${list.map((c) => `<div class="an-cap" data-cap="${esc(c.k)}" title="${TH("pic.cap.title")}"><b>${esc(picLabel(n, c.p))}</b><span>${esc(c.v)}</span></div>`).join("")}</div>`;
   }
   // The picture of picked note n that is on screen, or null: the image itself; a video frame the note
   // is on (a frame it drew on, a frame with a text; a text-only note: the frame it was written on); a
   // 3D view of it.
   function platePic(n){
-    if (S.kind === "image" || S.kind === "psd") return { pic: {}, label: "Picture" };
+    if (S.kind === "image" || S.kind === "psd") return { pic: {}, label: T("pic.picture") };
     const own = [...S.items.values()].filter((it) => isDrawing(it) && it.data.note === n.id && !it.data.reply);
     const keys = Object.keys(n.data.captions || {}).map(picOfKey);
     if (S.kind === "video"){
@@ -4780,7 +4791,7 @@ export function createAnnotator(host){
       const vk = S.curVk;
       if (!vk) return null;
       const vks = [n.data.ctx?.vk, ...own.map((it) => it.data.ctx?.vk || n.data.ctx?.vk), ...keys.map((p) => p.vk)];
-      return vks.includes(vk) ? { pic: { vk }, label: "View " + (viewNumber(vk) || "") } : null;
+      return vks.includes(vk) ? { pic: { vk }, label: T("ctx.view", { n: viewNumber(vk) || "" }) } : null;
     }
     return null;
   }
@@ -4789,7 +4800,7 @@ export function createAnnotator(host){
     if (!el) return null;
     if (S.plate && S.plate.el.parentNode === el) return S.plate;
     S.plate?.destroy();
-    S.plate = createPlate(el, { storeKey: "sight.annotate.plate" });
+    S.plate = createPlate(el, { storeKey: "sight.annotate.plate", t: T });
     return S.plate;
   }
   // The plate over the picture. While annotating, only the picked note's (its text and the picture's own).
@@ -4804,7 +4815,7 @@ export function createAnnotator(host){
       if (!P) return;
       const id = n.id, pic = cur.pic;
       P.set({ key: id + "|" + RC.picKey(pic), num: numOfNote(id), cls: noteCls(n), label: cur.label,
-        theme: n.data.text || "", text: RC.captionOf(n.data, pic, sameFrame), placeholder: "No text for this picture yet",
+        theme: n.data.text || "", text: RC.captionOf(n.data, pic, sameFrame), placeholder: T("pic.noText"),
         onSave: (v) => setCaptionFor(id, pic, v) });
       return;
     }
@@ -4842,7 +4853,7 @@ export function createAnnotator(host){
     // Something of this note must be here: words, a screenshot, or a drawing on screen / just made. Old sketches on
     // other frames alone do not make an empty note (they go into the next real one).
     const fresh = (it) => ctxShown(it) || (it.data.created || 0) >= S.composeSince || S.adopt.has(it.id);
-    if (!text && !capText && !S.pending.length && !pendingDrawings().some(fresh)){ toast("Type a note, draw, or take a screenshot first"); return; }
+    if (!text && !capText && !S.pending.length && !pendingDrawings().some(fresh)){ toast(TH("msg.emptyNote")); return; }
     // Compare: the picture is the comparison as shown. The frame and the file are read when that
     // picture is taken — the upload can take a while, and the playhead or the selected layer may move.
     const assetId = S.asset?.id || null;
@@ -4850,16 +4861,16 @@ export function createAnnotator(host){
     if (host.captureView && surfaceEl()){
       try {
         const res = await composeView();
-        if (!S.asset || S.asset.id !== assetId){ toast("The layer changed — add the note again"); return; }
+        if (!S.asset || S.asset.id !== assetId){ toast(TH("msg.layerChanged")); return; }
         ctx = ctxNow(true, true);
         if (res?.cv){
           const r = await uploadCanvas(res.cv);
-          if (!S.asset || S.asset.id !== assetId){ toast("The layer changed — add the note again"); return; }
+          if (!S.asset || S.asset.id !== assetId){ toast(TH("msg.layerChanged")); return; }
           S.pending.unshift({ id: r.id, url: r.url });
         }
       } catch (e){ console.warn(e); }
     }
-    if (!S.asset || S.asset.id !== assetId){ toast("The layer changed — add the note again"); return; }
+    if (!S.asset || S.asset.id !== assetId){ toast(TH("msg.layerChanged")); return; }
     if (!ctx) ctx = ctxNow(true, true);
     const note = { id: uid(), kind: "note", sub: null, z: 0, data: { text, author: reviewer(), created: Date.now(), status: "open", ctx, shots: S.pending.map((p) => p.id) } };
     // The host's context for the note (the version compare: the comparison it was written in, FORMAT.md `compare`).
@@ -4925,7 +4936,7 @@ export function createAnnotator(host){
     marks().forEach((m) => {
       const n = m.note, t = m.t;
       html += n ? `<i class="an-mk note${n.data.status === "done" ? " done" : n.data.status === "progress" ? " prog" : ""}" data-t="${t}" data-note="${n.id}" style="left:${(t / dur * 100).toFixed(3)}%" title="${esc(m.num + ". " + (n.data.text || "").slice(0, 80))}"></i>`
-        : `<i class="an-mk" data-t="${t}" style="left:${(t / dur * 100).toFixed(3)}%" title="Drawing at ${fmtTime(t, S.fps)}"></i>`;
+        : `<i class="an-mk" data-t="${t}" style="left:${(t / dur * 100).toFixed(3)}%" title="${TH("mark.drawing", { time: esc(fmtTime(t, S.fps)) })}"></i>`;
     });
     box.innerHTML = html;
     host.marksChanged?.(); // a sequence of clips (index.html) shows this clip's marks on its own bar too
@@ -4969,7 +4980,7 @@ export function createAnnotator(host){
     const ts = markerTimes(), cur = v.currentTime, eps = frameDur() * 0.5;
     const t = dir > 0 ? ts.find((x) => x > cur + eps) : [...ts].reverse().find((x) => x < cur - eps);
     // A sequence of clips: the nearest marker in the clips after / before this one.
-    if (t == null){ if (!host.seqMarker?.(dir)) toast(dir > 0 ? "No later marker" : "No earlier marker"); else v.pause(); return true; }
+    if (t == null){ if (!host.seqMarker?.(dir)) toast(TH(dir > 0 ? "msg.noLaterMark" : "msg.noEarlierMark")); else v.pause(); return true; }
     vidPause(v);
     vidSeek(v, landAt(t));
     return true;
@@ -5063,26 +5074,26 @@ export function createAnnotator(host){
     if (S.kind !== "video" || !S.on) return false;  // Video-group rows also run outside annotation mode: let the key fall through there
     setStampOn(S.asset?.id, !stampOn());
     paintBar(); paintStamp(true); paintStampPop();
-    toast(stampOn() ? "Frame stamp on" : "Frame stamp off");
+    toast(TH(stampOn() ? "stamp.on" : "stamp.off"));
     return true;
   }
   let stampPop = null;
   function buildStampPop(lightEl, bar){
     stampPop?.remove();
-    const seg = (k, opts) => `<span class="an-seg">${opts.map(([id, n]) => `<button type="button" data-sk="${k}" data-sv="${id}">${n}</button>`).join("")}</span>`;
+    const seg = (k, opts) => `<span class="an-seg">${opts.map(([id, n]) => `<button type="button" data-sk="${k}" data-sv="${id}">${TH(n)}</button>`).join("")}</span>`;
     const pop = document.createElement("div");
     pop.className = "an-stampop";
     pop.hidden = true;
     pop.innerHTML = `
-      <div class="an-spr"><b>Frame stamp</b><button type="button" class="an-ib" data-sx="close" title="Close">${ICON.close}</button></div>
-      <div class="an-spr"><span>Show</span>${seg("mode", [["both", "Frame + time"], ["frame", "Frame"], ["time", "Time"]])}</div>
-      <div class="an-spr"><span>Size</span><input type="range" data-sr="size" min="1" max="8" step="0.1"><em data-se="size"></em></div>
-      <div class="an-spr"><span>Text</span><label class="an-pc"><input type="color" data-sc="color"></label>
-        <span>Backdrop</span><label class="an-pc"><input type="color" data-sc="bg"></label></div>
-      <div class="an-spr"><span>Opacity</span><input type="range" data-sr="bgOp" min="0" max="1" step="0.05"><em data-se="bgOp"></em></div>
-      <div class="an-spr"><span>Font</span>${seg("font", [["normal", "Normal"], ["bold", "Bold"], ["mono", "Mono"]])}</div>
-      <div class="an-spr"><span>Position</span><span class="an-spos">${STAMP_POS.map((p) => p ? `<button type="button" data-sk="pos" data-sv="${p}" title="${p}">${STAMP_ARROW[p]}</button>` : `<i></i>`).join("")}</span>
-        <button type="button" class="an-ib" data-sx="reset" title="Back to the default look">Reset</button></div>`;
+      <div class="an-spr"><b>${TH("stamp.title")}</b><button type="button" class="an-ib" data-sx="close" title="${TH("stamp.close")}">${ICON.close}</button></div>
+      <div class="an-spr"><span>${TH("stamp.show")}</span>${seg("mode", [["both", "stamp.mode.both"], ["frame", "stamp.mode.frame"], ["time", "stamp.mode.time"]])}</div>
+      <div class="an-spr"><span>${TH("stamp.size")}</span><input type="range" data-sr="size" min="1" max="8" step="0.1"><em data-se="size"></em></div>
+      <div class="an-spr"><span>${TH("stamp.text")}</span><label class="an-pc"><input type="color" data-sc="color"></label>
+        <span>${TH("stamp.backdrop")}</span><label class="an-pc"><input type="color" data-sc="bg"></label></div>
+      <div class="an-spr"><span>${TH("stamp.opacity")}</span><input type="range" data-sr="bgOp" min="0" max="1" step="0.05"><em data-se="bgOp"></em></div>
+      <div class="an-spr"><span>${TH("stamp.font")}</span>${seg("font", [["normal", "stamp.font.normal"], ["bold", "stamp.font.bold"], ["mono", "stamp.font.mono"]])}</div>
+      <div class="an-spr"><span>${TH("stamp.position")}</span><span class="an-spos">${STAMP_POS.map((p) => p ? `<button type="button" data-sk="pos" data-sv="${p}" title="${TH("stamp.pos." + p)}">${STAMP_ARROW[p]}</button>` : `<i></i>`).join("")}</span>
+        <button type="button" class="an-ib" data-sx="reset" title="${TH("stamp.reset.title")}">${TH("stamp.reset")}</button></div>`;
     pop.addEventListener("pointerdown", (e) => e.stopPropagation());
     // Sliders / colour inputs keep their own keys; Escape still reaches onKey so it can close the popover.
     pop.addEventListener("keydown", (e) => { if (/^(INPUT|SELECT)$/.test(e.target.tagName) && !hotkey(e, "Escape")) e.stopPropagation(); });
@@ -5303,12 +5314,12 @@ export function createAnnotator(host){
   }
   async function screenshot(region){
     if (!S.on) toggle(true);
-    if (!surfaceEl()){ toast("Nothing to capture"); return; }
+    if (!surfaceEl()){ toast(TH("shot.nothing")); return; }
     if (region){
       finishEdit();
       S.region = { rect: null };
       S.light.classList.add("an-regioning");
-      toast("Drag over the area to capture · Esc cancels", 2600);
+      toast(TH("shot.dragArea"), 2600);
       if (S.hover) updateCursor(...S.hover);
       renderSel();
       return;
@@ -5323,7 +5334,7 @@ export function createAnnotator(host){
     if (!R?.rect) return;
     const [a, b, c, d] = R.rect;
     const rect = [Math.min(a, c), Math.min(b, d), Math.abs(c - a), Math.abs(d - b)];
-    if (rect[2] < 6 || rect[3] < 6){ toast("Area too small"); return; }
+    if (rect[2] < 6 || rect[3] < 6){ toast(TH("shot.small")); return; }
     await capture(rect);
   }
   function cancelRegion(){
@@ -5353,10 +5364,10 @@ export function createAnnotator(host){
       if (fl){ void fl.offsetWidth; fl.classList.add("go"); }
       if (S.on && !panelShown()) togglePanel(true);
       renderPending();
-      toast("Screenshot added to the note");
+      toast(TH("shot.added"));
     } catch (e){
       console.warn(e);
-      toast("Screenshot failed");
+      toast(TH("shot.failed"));
     }
   }
 
@@ -5414,7 +5425,7 @@ export function createAnnotator(host){
   // One export at a time: two would seek the same video under each other (and a sequence export switches clips).
   function exportBusy(){
     if (!S.gathering && !host.exportBusy?.()) return false;
-    toast("An export is already running", 2500);
+    toast(TH("ex.busy"), 2500);
     return true;
   }
   async function gatherReport1(forPage, everyNote){
@@ -5451,7 +5462,7 @@ export function createAnnotator(host){
         const picOf = (cv, title, p, ctx, file) => { const text = RC.captionOf(d, p, sameFrame); return { cv, caption: [title, text].filter(Boolean).join(" — "), title, text, file: RC.picFileName(file || title), ctx, pic: p }; };
         if (S.b2 && !S.b2.isVid){
           // One note on a picture: its frame would just repeat the cover.
-          if (!forPage && (everyNote || notes.length > 1) && [...S.items.values()].some(own)){ const cv0 = composeNative(own, 1600); if (cv0) pics.push(picOf(cv0, a.name, ownPic, null, `${a.name} · Note ${i + 1}`)); }
+          if (!forPage && (everyNote || notes.length > 1) && [...S.items.values()].some(own)){ const cv0 = composeNative(own, 1600); if (cv0) pics.push(picOf(cv0, a.name, ownPic, null, T("report.notePic", { name: a.name, n: i + 1 }))); }
         } else if (v && c?.t != null){
           const fb = !(d.shots || []).length;
           for (const t of RC.noteTimes(d, mine.filter((it) => !it.data.reply).map((it) => it.data.ctx?.t), sameFrame, fb)){
@@ -5489,7 +5500,7 @@ export function createAnnotator(host){
         const shotCaptions = {}, shotFiles = {};
         (d.shots || []).forEach((sid, k) => {
           const t = RC.captionOf(d, { shot: sid }); if (t) shotCaptions[sid] = t;
-          shotFiles[sid] = RC.picFileName(`${a.name} · Note ${i + 1} · Picture ${k + 1}`);
+          shotFiles[sid] = RC.picFileName(T("report.noteShot", { name: a.name, n: i + 1, k: k + 1 }));
         });
         out.push({ id: n.id, num: i + 1, ctx: ctxLabel(frameCtx || noteCtx(n)), author: d.author || "", date: fmtDate(d.created), text: d.text || "", status: d.status, frame, size, frameCtx,
           frameCaption: cap, frameTitle: own1?.title || "", frameText: own1?.text || "", frameFile: own1?.file || "",
@@ -5508,12 +5519,12 @@ export function createAnnotator(host){
     }
     const g = geom(), nw = g?.nw || a.width, nh = g?.nh || a.height;
     const dims = nw && nh ? `${nw} × ${nh}` : "";
-    const stateLabel = STATE_LABEL[S.status] || "";
+    const stateLabel = stateName(S.status);
     return {
       asset_id: a.id,
-      title: `Review — ${a.name}`,
+      title: T("report.title", { name: a.name }),
       subtitle: a.path || "",
-      meta: [["Type", (a.ext || "").replace(".", "").toUpperCase()], ["Size", dims], ["Duration", a.duration ? fmtTime(a.duration, S.fps) : ""], ["State", stateLabel], ["Reviewer", reviewer()], ["Notes", String(notes.length)], ["Open", String(notes.filter((n) => n.data.status !== "done").length)], ["In progress", String(notes.filter((n) => n.data.status === "progress").length || "")], ["Exported", fmtDate(Date.now())]],
+      meta: [[T("report.type"), (a.ext || "").replace(".", "").toUpperCase()], [T("report.size"), dims], [T("report.duration"), a.duration ? fmtTime(a.duration, S.fps) : ""], [T("report.state"), stateLabel], [T("report.reviewer"), reviewer()], [T("report.notes"), String(notes.length)], [T("report.open"), String(notes.filter((n) => n.data.status !== "done").length)], [T("report.progress"), String(notes.filter((n) => n.data.status === "progress").length || "")], [T("report.exported"), fmtDate(Date.now())]],
       cover, coverSize, notes: out,
       media: { kind: S.b3 ? "model3d" : S.b2?.isVid ? "video" : S.b2 ? "image" : null, w: nw || null, h: nh || null, fps: S.fps },
       footer: `Sight ${host.appVersion?.() || ""}`.trim(), reveal: true, author: reviewer(),
@@ -5522,40 +5533,40 @@ export function createAnnotator(host){
   async function exportPdf(){
     if (!S.asset || exportBusy()) return;
     await flush();
-    toast(`<span class="ld">Building PDF…</span>`, 60000);
+    toast(`<span class="ld">${TH("ex.buildingPdf")}</span>`, 60000);
     try {
       const payload = await gatherReport(false);
       const r = await store.exportReview("pdf", payload);
-      toast(`Saved <b>${esc(r.name)}</b> · ${r.pages} page${r.pages > 1 ? "s" : ""}`, 4000);
+      toast(TH("ex.savedPdf", { name: `<b>${esc(r.name)}</b>`, count: r.pages }), 4000);
     } catch (e){
       console.warn(e);
-      toast("PDF export failed", 3000);
+      toast(TH("ex.pdfFailed"), 3000);
     }
   }
   async function exportHtml(){
     if (!S.asset || exportBusy()) return;
     await flush();
-    toast(`<span class="ld">Building the web page…</span>`, 60000);
+    toast(`<span class="ld">${TH("ex.buildingHtml")}</span>`, 60000);
     try {
       const payload = await gatherReport(true);
       const r = await store.exportReview("html", payload);
-      toast(`Saved <b>${esc(r.name)}</b> — opens in any browser; replies come back as a .srev file`, 5000);
+      toast(TH("ex.savedHtml", { name: `<b>${esc(r.name)}</b>` }), 5000);
     } catch (e){
       console.warn(e);
-      toast("Export failed", 3000);
+      toast(TH("ex.failed"), 3000);
     }
   }
   async function exportZip(){
     if (!S.asset || exportBusy()) return;
     await flush();
-    toast(`<span class="ld">Building the ZIP…</span>`, 60000);
+    toast(`<span class="ld">${TH("ex.buildingZip")}</span>`, 60000);
     try {
       const payload = await gatherReport(false, true);
       const r = await store.exportReview("zip", payload);
-      toast(`Saved <b>${esc(r.name)}</b> · ${r.notes} note${r.notes === 1 ? "" : "s"}, ${r.pictures} picture${r.pictures === 1 ? "" : "s"}`, 4000);
+      toast(TH("ex.savedZip", { name: `<b>${esc(r.name)}</b>`, notes: esc(T("count.notes", { count: r.notes })), pictures: esc(T("count.pictures", { count: r.pictures })) }), 4000);
     } catch (e){
       console.warn(e);
-      toast("ZIP export failed", 3000);
+      toast(TH("ex.zipFailed"), 3000);
     }
   }
   async function exportPackage(){
@@ -5563,27 +5574,27 @@ export function createAnnotator(host){
     await flush();
     try {
       const r = await store.exportReview("package", { asset_id: S.asset.id, author: reviewer(), reveal: true });
-      toast(`Saved <b>${esc(r.name)}</b> — send it; Sight opens it on the same file`, 4500);
+      toast(TH("ex.savedPkg", { name: `<b>${esc(r.name)}</b>` }), 4500);
     } catch (e){
       console.warn(e);
-      toast("Export failed", 3000);
+      toast(TH("ex.failed"), 3000);
     }
   }
   async function copyText(){
     const a = S.asset, notes = notesSorted();
-    const lines = [`Review — ${a.name}`, a.path || "", ""];
+    const lines = [T("report.title", { name: a.name }), a.path || "", ""];
     notes.forEach((n, i) => {
       const d = n.data, c = ctxLabel(d.ctx);
-      lines.push(`${i + 1}.${c ? " [" + c + "]" : ""} ${d.text || "(no text)"}${d.status === "done" ? "  ✓ resolved" : d.status === "progress" ? "  ▸ in progress" : ""}`);
+      lines.push(`${i + 1}.${c ? " [" + c + "]" : ""} ${d.text || T("text.noText")}${d.status === "done" ? T("text.resolved") : d.status === "progress" ? T("text.progress") : ""}`);
       const by = [d.author, fmtDate(d.created)].filter(Boolean).join(", ");
       if (by) lines.push("   — " + by);
       for (const r of liveReplies(n)){
-        lines.push(r.event ? `   ${eventIcon(r)} ${eventLabel(r)}${r.author ? " by " + r.author : ""}, ${fmtDate(r.created)}`
-          : `   ↳ ${r.author ? r.author + ": " : ""}${r.text || ""}${r.shots?.length ? ` [${r.shots.length} picture${r.shots.length > 1 ? "s" : ""}]` : ""}`);
+        lines.push(r.event ? `   ${eventIcon(r)} ${T(r.author ? "text.eventBy" : "text.event", { event: eventLabel(r), author: r.author || "", date: fmtDate(r.created) })}`
+          : `   ↳ ${r.author ? r.author + ": " : ""}${r.text || ""}${r.shots?.length ? T("text.replyPics", { count: r.shots.length }) : ""}`);
       }
     });
-    try { await navigator.clipboard.writeText(lines.join("\n")); toast(`Copied ${notes.length} note${notes.length === 1 ? "" : "s"}`); }
-    catch { toast("Clipboard not available"); }
+    try { await navigator.clipboard.writeText(lines.join("\n")); toast(TH("msg.copiedNotes", { count: notes.length })); }
+    catch { toast(TH("msg.noClipboard")); }
   }
   async function importFile(file){
     if (!store.importReview) return;
@@ -5594,12 +5605,12 @@ export function createAnnotator(host){
       try {
         const res = await store.importReview(body, restore ? { restore: true, before } : null);
         const r = await res.json().catch(() => ({}));
-        if (res.status === 404){ toast(`The media is not in your library: <b>${esc(r.missing || "?")}</b> — add its folder and import again`, 5000); return null; }
-        if (!res.ok){ toast(esc(r.detail || "Import failed"), 3500); return null; }
+        if (res.status === 404){ toast(TH("imp.missing", { name: `<b>${esc(r.missing || "?")}</b>` }), 5000); return null; }
+        if (!res.ok){ toast(esc(r.detail || T("imp.failed")), 3500); return null; }
         return r;
       } catch (e){
         console.warn(e);
-        toast("Import failed", 3000);
+        toast(TH("imp.failed"), 3000);
         return null;
       }
     };
@@ -5614,7 +5625,7 @@ export function createAnnotator(host){
       // Only rows deleted up to pass 1 (its `at`): one deleted here while the bar was up stays deleted.
       await flush();
       const again = await post(true, r.at);  // (pass 1 is committed either way)
-      if (!again){ toast("The review merged, but restoring the deleted notes / drawings failed", 5000); return; }
+      if (!again){ toast(TH("imp.restoreFailed"), 5000); return; }
       await importedResult(again, true);
     });
   }
@@ -5622,9 +5633,9 @@ export function createAnnotator(host){
   // pass (?restore=1), which only revives rows deleted here — the file is already open from the first one.
   async function importedResult(r, restored){
     if (r.bundle){ await importedBundle(r, restored); return; }
-    const parts = [["new", r.added], ["updated", r.updated], ["deleted", r.deleted]].filter(([, n]) => n).map(([w, n]) => `${n} ${w}`);
-    toast(restored ? `Restored from the review file: ${parts.join(" · ") || "nothing"}`
-      : parts.length ? `Merged review${r.author ? " from <b>" + esc(r.author) + "</b>" : ""}: ${parts.join(" · ")}` : "Already up to date — nothing new in this review file", 3500);
+    const parts = [["imp.new", r.added], ["imp.updated", r.updated], ["imp.deleted", r.deleted]].filter(([, n]) => n).map(([w, n]) => esc(T(w, { count: n })));
+    toast(restored ? TH("imp.restored", { parts: parts.join(" · ") || esc(T("imp.nothing")) })
+      : parts.length ? TH(r.author ? "imp.mergedBy" : "imp.merged", { author: `<b>${esc(r.author || "")}</b>`, parts: parts.join(" · ") }) : TH("imp.upToDate"), 3500);
     await host.openAsset?.(r.asset_id, { keep: restored });
     if (S.asset?.id === r.asset_id){
       // The rows changed underneath the undo history; it would restore pre-merge states.
@@ -5644,8 +5655,8 @@ export function createAnnotator(host){
     // (it lives on <body>: under the host's top bar, whose height Sight keeps in the host's --bar-h)
     const bh = S.light ? ((cs) => cs.getPropertyValue("--an-bar-h").trim() || cs.getPropertyValue("--bar-h").trim())(getComputedStyle(S.light)) : "";
     if (bh) el.style.top = `calc(${bh} + 9px)`;
-    el.innerHTML = `<span>This review file holds ${n} note${n === 1 ? "" : "s"} / drawing${n === 1 ? "" : "s"} deleted in this library.</span>
-      <button type="button" class="an-offer-go">Restore</button><button type="button" class="an-offer-x" title="Keep them deleted" aria-label="Keep them deleted">${ICON.close}</button>`;
+    el.innerHTML = `<span>${TH("imp.offer", { count: n })}</span>
+      <button type="button" class="an-offer-go">${TH("imp.offerRestore")}</button><button type="button" class="an-offer-x" title="${TH("imp.offerKeep")}" aria-label="${TH("imp.offerKeep")}">${ICON.close}</button>`;
     let timer = 0;
     el._close = () => { clearTimeout(timer); el.remove(); if (offerEl === el) offerEl = null; };
     for (const t of ["pointerdown", "mousedown", "dblclick", "contextmenu", "wheel", "keydown"]) el.addEventListener(t, (e) => e.stopPropagation());
@@ -5665,18 +5676,17 @@ export function createAnnotator(host){
   async function importedBundle(r, restored = false){
     const res = Array.isArray(r.results) ? r.results : [];
     const ok = res.filter((x) => x.ok), changed = ok.filter((x) => x.added || x.updated || x.deleted);
-    const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
     const names = (xs) => xs.map((x) => esc(x.name || "?")).join(", ");
     const missing = res.filter((x) => !x.ok && x.missing != null), bad = res.filter((x) => !x.ok && x.error);
     const dup = res.filter((x) => !x.ok && x.duplicate != null);
     const parts = [];
-    if (changed.length) parts.push(`${plural(changed.length, "clip")} updated`);
-    if (ok.length > changed.length) parts.push(`${ok.length - changed.length} already up to date`);
-    if (missing.length) parts.push(`${missing.length} not in your library: <b>${names(missing)}</b>`);
-    if (bad.length) parts.push(`${bad.length} damaged${bad.some((x) => x.name) ? ": " + names(bad.filter((x) => x.name)) : ""}`);
-    if (dup.length) parts.push(dup.map((x) => `${esc(x.name || "?")}: same file as clip ${x.duplicate + 1}`).join(" · "));
-    const head = `${restored ? "Restored from the review" : "Review"} of ${plural(res.length, "clip")}${r.author ? " from <b>" + esc(r.author) + "</b>" : ""}`;
-    toast(`${head}: ${parts.join(" · ") || "nothing imported"}`, missing.length || bad.length || dup.length ? 7000 : 4000);
+    if (changed.length) parts.push(TH("bundle.updated", { count: changed.length }));
+    if (ok.length > changed.length) parts.push(TH("bundle.upToDate", { count: ok.length - changed.length }));
+    if (missing.length) parts.push(TH("bundle.missing", { count: missing.length, names: `<b>${names(missing)}</b>` }));
+    if (bad.length) parts.push(bad.some((x) => x.name) ? TH("bundle.damagedNames", { count: bad.length, names: names(bad.filter((x) => x.name)) }) : TH("bundle.damaged", { count: bad.length }));
+    if (dup.length) parts.push(dup.map((x) => TH("bundle.dup", { name: esc(x.name || "?"), n: x.duplicate + 1 })).join(" · "));
+    const head = TH((restored ? "bundle.restored" : "bundle.review") + (r.author ? "By" : ""), { count: res.length, author: `<b>${esc(r.author || "")}</b>` });
+    toast(TH("bundle.toast", { head, parts: parts.join(" · ") || esc(T("bundle.nothing")) }), missing.length || bad.length || dup.length ? 7000 : 4000);
     if (changed.length === 1){
       const aid = changed[0].asset_id;
       await host.openAsset?.(aid, { keep: restored });
@@ -5694,7 +5704,7 @@ export function createAnnotator(host){
   const supported = () => S.kind === "image" || S.kind === "video" || S.kind === "psd" || S.kind === "model3d" || S.kind === "board";
   function toggle(force){
     const want = force ?? !S.on;
-    if (want && !supported()){ toast("Annotations work on images, video and 3D models"); return false; }
+    if (want && !supported()){ toast(TH("msg.unsupported")); return false; }
     if (want === S.on) return true;
     S.on = want;
     if (want){ S.tool = "brush"; S.crop = null; }
@@ -5726,8 +5736,8 @@ export function createAnnotator(host){
   const eyeSubject = () => hasDrawings() || !!host.stackHasDrawings?.() || (!isBoard() && !!host.hasGuides?.());
   function toggleHidden(){
     S.hidden = !S.hidden; paintBar(); paintBadge(); paintVisibility(); renderSel(); if (followOff()) startTick();
-    const what = hasDrawings() || !host.hasGuides?.() ? (host.hasGuides?.() ? "Drawings and guides" : "Drawings") : "Guides";
-    toast(`${what} ${S.hidden ? "hidden" : "shown"}`);
+    const what = hasDrawings() || !host.hasGuides?.() ? (host.hasGuides?.() ? "both" : "drawings") : "guides";
+    toast(TH(`eye.${what}.${S.hidden ? "hidden" : "shown"}`));
     host.onHiddenChange?.(S.hidden);
   }
   // The notes button (index.html #notesBtn in the lightbox bar, #boardNotesBtn in the top bar for a board — host.notesBtn):
@@ -5766,8 +5776,8 @@ export function createAnnotator(host){
     eye.innerHTML = S.hidden ? ICON.eyeOff : onion ? ICON.onion : ICON.eye;
     eye.classList.toggle("off", !!S.hidden);
     eye.classList.toggle("onion", onion);
-    eye.title = (S.hidden ? "Show" : "Hide") + (host.hasGuides?.() && !isBoard() ? (hasDrawings() ? " the drawings and guides" : " the guides") : " the drawings") + " (Shift+H)"
-      + (vid ? ` · right-click / long-press: onion skin ${onion ? "off" : "on"} (drawings fade between annotated frames)` : "");
+    eye.title = T(`eye.${S.hidden ? "show" : "hide"}.${host.hasGuides?.() && !isBoard() ? (hasDrawings() ? "both" : "guides") : "drawings"}`)
+      + (vid ? T(onion ? "eye.onionOff" : "eye.onionOn") : "");
     eye.setAttribute("aria-pressed", S.hidden ? "true" : "false");
     if (eye.dataset.wired) return;
     eye.dataset.wired = "1";
@@ -5788,7 +5798,7 @@ export function createAnnotator(host){
     if (S.onion && S.hidden){ S.hidden = false; paintBar(); host.onHiddenChange?.(false); }   // asking for the ghosts means showing the drawings
     paintBadge(); paintVisibility(); renderSel();
     if (followOff()) startTick();   // a playing video's drawings follow again (the tick stopped while they were hidden)
-    toast(S.onion ? "Onion skin on — drawings fade between annotated frames" : "Onion skin off");
+    toast(TH(S.onion ? "onion.on" : "onion.off"));
   }
   async function loadFps(){
     const a = S.asset;
@@ -5804,39 +5814,39 @@ export function createAnnotator(host){
   // ("?") is rendered from the same rows (rows with the same label + group are shown as one line, so aliases
   // like Ctrl+Y / Ctrl+Shift+Z cannot drift from what actually fires). A row without a label is not listed.
   function keyTable(){
-    const G = { tool: "Drawing tools", edit: "Editing", notes: "Notes and panels", nav: "Moving the selection", video: "Video", d3: "3D models", gen: "General" };
+    const G = { tool: T("help.group.tool"), edit: T("help.group.edit"), notes: T("help.group.notes"), nav: T("help.group.nav"), video: T("help.group.video"), d3: T("help.group.d3"), gen: T("help.group.gen") };
     const rows = [
-      ["Shift+Slash", (e) => e.repeat || toggleHelp(), "Show / hide this list", G.gen],
-      ["Escape", () => { if (endCrop()) return; if (S.sel.size){ S.sel.clear(); renderSel(); renderProps(); return; } if (S.pinFocus){ S.pinFocus = null; paintVisibility(); renderPanel(); return; } toggle(false); }, "Deselect / clear pin focus, then leave annotation mode", G.gen],
-      ["KeyA", () => toggle(false), "Leave annotation mode (in a 3D view: Shift+A)", G.gen], ["Shift+KeyA", (e) => e.repeat || toggle(false), "Leave annotation mode (in a 3D view: Shift+A)", G.gen],
-      ["Ctrl+KeyZ", () => undo(), "Undo", G.edit], ["Ctrl+Shift+KeyZ", () => redo(), "Redo", G.edit], ["Ctrl+KeyY", () => redo(), "Redo", G.edit],
-      ["Delete", () => deleteSelection(), "Delete the selection", G.edit], ["Backspace", () => deleteSelection(), "Delete the selection", G.edit], ["KeyX", () => deleteSelection(), "Delete the selection", G.edit],
-      ["Shift+Delete", (e) => e.repeat || clearShown(), "Clear the drawings on screen", G.edit],
-      ["Ctrl+Delete", (e) => e.repeat || clearLoose(), "Delete every drawing not in a note, on all frames (Ctrl+click / long press on the bin)", G.edit],
-      ["Ctrl+KeyC", () => copySelection(), "Copy", G.edit], ["Ctrl+KeyX", () => cutSelection(), "Cut", G.edit], ["Ctrl+KeyV", () => paste(), "Paste", G.edit], ["Ctrl+KeyD", () => duplicateSelection(), "Duplicate", G.edit],
-      ["Ctrl+KeyA", () => selectAll(), "Select all drawings on screen", G.edit],
-      ["Ctrl+BracketRight", () => reorder(1), "Bring forward", G.edit], ["Ctrl+BracketLeft", () => reorder(-1), "Send backward", G.edit],
-      ["BracketLeft", () => resizeTool(1 / 1.2), "Smaller brush / stroke / text", G.tool], ["BracketRight", () => resizeTool(1.2), "Larger brush / stroke / text", G.tool],
-      ...TOOLS.filter(Boolean).map(([id, combo, label]) => [combo, () => (id === "rect" ? setShape("rect") : setTool(id)), id === "rect" ? "Rectangle" : label, G.tool]),
-      ["KeyO", () => setShape("ellipse"), "Ellipse", G.tool],
-      ["KeyS", () => { screenshot(false); }, "Screenshot of the view into the note", G.notes], ["Shift+KeyS", () => { screenshot(true); }, "Screenshot of an area", G.notes],
-      ["KeyC", () => togglePanel(), "Show / hide the notes panel", G.notes], ["Shift+KeyH", () => toggleHidden(), "Hide / show the drawings", G.notes],
-      ["Enter", () => { if (!endCrop()) focusComposer(); }, "Write a note (Enter adds it, Shift+Enter is a new line); finish cropping", G.notes],
-      ["Alt+KeyM", () => dictateNote(), "Dictate into the note / reply / picture text (again: stop; right-click the mic: language)", G.notes],
-      ["ArrowLeft", () => nudge(-1, 0), "Nudge the selection 1 px", G.nav], ["ArrowRight", () => nudge(1, 0), "Nudge the selection 1 px", G.nav], ["ArrowUp", () => nudge(0, -1), "Nudge the selection 1 px", G.nav], ["ArrowDown", () => nudge(0, 1), "Nudge the selection 1 px", G.nav],
-      ["Shift+ArrowLeft", () => nudge(-10, 0), "Nudge the selection 10 px", G.nav], ["Shift+ArrowRight", () => nudge(10, 0), "Nudge the selection 10 px", G.nav], ["Shift+ArrowUp", () => nudge(0, -10), "Nudge the selection 10 px", G.nav], ["Shift+ArrowDown", () => nudge(0, 10), "Nudge the selection 10 px", G.nav],
-      ["Comma", () => stepFrame(-1), "Previous frame (also outside annotation mode)", G.video], ["Period", () => stepFrame(1), "Next frame (also outside annotation mode)", G.video],
-      ["Shift+KeyF", () => toggleStamp(), "Frame stamp on the video (drag it to a corner / side; settings: the ▾ next to its icon)", G.video],
-      ["Shift+Comma", () => jumpMarker(-1), "Previous annotated frame (a mark on the timeline; also outside annotation mode)", G.video], ["Shift+Period", () => jumpMarker(1), "Next annotated frame (a mark on the timeline; also outside annotation mode)", G.video],
-      ["Ctrl+ArrowLeft", () => jumpMarker(-1), "Previous annotated frame (a mark on the timeline; also outside annotation mode)", G.video], ["Ctrl+ArrowRight", () => jumpMarker(1), "Next annotated frame (a mark on the timeline; also outside annotation mode)", G.video],
+      ["Shift+Slash", (e) => e.repeat || toggleHelp(), T("help.toggle"), G.gen],
+      ["Escape", () => { if (endCrop()) return; if (S.sel.size){ S.sel.clear(); renderSel(); renderProps(); return; } if (S.pinFocus){ S.pinFocus = null; paintVisibility(); renderPanel(); return; } toggle(false); }, T("help.escape"), G.gen],
+      ["KeyA", () => toggle(false), T("help.leave"), G.gen], ["Shift+KeyA", (e) => e.repeat || toggle(false), T("help.leave"), G.gen],
+      ["Ctrl+KeyZ", () => undo(), T("help.undo"), G.edit], ["Ctrl+Shift+KeyZ", () => redo(), T("help.redo"), G.edit], ["Ctrl+KeyY", () => redo(), T("help.redo"), G.edit],
+      ["Delete", () => deleteSelection(), T("help.delete"), G.edit], ["Backspace", () => deleteSelection(), T("help.delete"), G.edit], ["KeyX", () => deleteSelection(), T("help.delete"), G.edit],
+      ["Shift+Delete", (e) => e.repeat || clearShown(), T("help.clear"), G.edit],
+      ["Ctrl+Delete", (e) => e.repeat || clearLoose(), T("help.clearLoose"), G.edit],
+      ["Ctrl+KeyC", () => copySelection(), T("help.copy"), G.edit], ["Ctrl+KeyX", () => cutSelection(), T("help.cut"), G.edit], ["Ctrl+KeyV", () => paste(), T("help.paste"), G.edit], ["Ctrl+KeyD", () => duplicateSelection(), T("help.duplicate"), G.edit],
+      ["Ctrl+KeyA", () => selectAll(), T("help.selectAll"), G.edit],
+      ["Ctrl+BracketRight", () => reorder(1), T("help.forward"), G.edit], ["Ctrl+BracketLeft", () => reorder(-1), T("help.backward"), G.edit],
+      ["BracketLeft", () => resizeTool(1 / 1.2), T("help.smaller"), G.tool], ["BracketRight", () => resizeTool(1.2), T("help.larger"), G.tool],
+      ...TOOLS.filter(Boolean).map(([id, combo, label]) => [combo, () => (id === "rect" ? setShape("rect") : setTool(id)), id === "rect" ? T("help.rect") : T(label), G.tool]),
+      ["KeyO", () => setShape("ellipse"), T("help.ellipse"), G.tool],
+      ["KeyS", () => { screenshot(false); }, T("help.shot"), G.notes], ["Shift+KeyS", () => { screenshot(true); }, T("help.region"), G.notes],
+      ["KeyC", () => togglePanel(), T("help.panel"), G.notes], ["Shift+KeyH", () => toggleHidden(), T("help.hide"), G.notes],
+      ["Enter", () => { if (!endCrop()) focusComposer(); }, T("help.write"), G.notes],
+      ["Alt+KeyM", () => dictateNote(), T("help.dictate"), G.notes],
+      ["ArrowLeft", () => nudge(-1, 0), T("help.nudge1"), G.nav], ["ArrowRight", () => nudge(1, 0), T("help.nudge1"), G.nav], ["ArrowUp", () => nudge(0, -1), T("help.nudge1"), G.nav], ["ArrowDown", () => nudge(0, 1), T("help.nudge1"), G.nav],
+      ["Shift+ArrowLeft", () => nudge(-10, 0), T("help.nudge10"), G.nav], ["Shift+ArrowRight", () => nudge(10, 0), T("help.nudge10"), G.nav], ["Shift+ArrowUp", () => nudge(0, -10), T("help.nudge10"), G.nav], ["Shift+ArrowDown", () => nudge(0, 10), T("help.nudge10"), G.nav],
+      ["Comma", () => stepFrame(-1), T("help.prevFrame"), G.video], ["Period", () => stepFrame(1), T("help.nextFrame"), G.video],
+      ["Shift+KeyF", () => toggleStamp(), T("help.stamp"), G.video],
+      ["Shift+Comma", () => jumpMarker(-1), T("help.prevMark"), G.video], ["Shift+Period", () => jumpMarker(1), T("help.nextMark"), G.video],
+      ["Ctrl+ArrowLeft", () => jumpMarker(-1), T("help.prevMark"), G.video], ["Ctrl+ArrowRight", () => jumpMarker(1), T("help.nextMark"), G.video],
       // 3D: D would still fly the camera (W/A/S are taken above) and move it off the drawings.
-      ["KeyD", () => S.kind === "model3d", S.kind === "model3d" ? "Reserved: does not fly the camera while annotating (W / A / S are tools)" : null, G.d3],
+      ["KeyD", () => S.kind === "model3d", S.kind === "model3d" ? T("help.reservedD") : null, G.d3],
     ];
     // A board: A / S / video and 3D keys are not annotation keys there — A frames the whole board (canvas.js),
     // Shift+A leaves the mode (and enters it, from the canvas).
     if (!isBoard()) return rows;
     const off = new Set(["KeyA", "KeyS", "Shift+KeyS", "Comma", "Period", "Shift+Comma", "Shift+Period", "Ctrl+ArrowLeft", "Ctrl+ArrowRight", "Shift+KeyF", "KeyD"]);
-    return rows.filter((r) => !off.has(r[0])).map((r) => (r[0] === "Shift+KeyA" ? [r[0], r[1], "Enter / leave annotation mode", r[3]] : r));
+    return rows.filter((r) => !off.has(r[0])).map((r) => (r[0] === "Shift+KeyA" ? [r[0], r[1], T("help.toggleMode"), r[3]] : r));
   }
   // What a combo looks like to a person: KeyV -> V, Ctrl+Shift+KeyZ -> Ctrl+Shift+Z, BracketLeft -> [.
   // (keyName: key-help.js — KeyV -> V, Ctrl+Shift+KeyZ -> Ctrl+Shift+Z, BracketLeft -> [)
@@ -5852,10 +5862,10 @@ export function createAnnotator(host){
     }
     // Mouse / touch things that are not hotkeys (static: they live in the pointer code, not in the table).
     const extra = {
-      "Drawing tools": [[["Ctrl (held)"], "Eraser with any tool"], [["Shift+click"], "Straight line from the last point of this tool (brush, pencil, marker, lasso, stroke arrows, line, arrow, eraser)"], [["Shift (held)"], "While dragging: stroke, line, arrow or pin line horizontal or vertical; rectangle square, ellipse circle"]],
-      "General": [[["Alt + drag"], isBoard() ? "Pan the board while a drawing tool is active (middle-drag and the wheel pan too, right-drag / Ctrl+wheel zoom)" : "Hand the drag to the viewer (pan / zoom, orbit in 3D) while a drawing tool is active"],
-        [["Ctrl + right-drag"], "Sideways: the tool's size (right = bigger), up / down: its opacity (up = more solid); with the select tool, the selection's (touch: press and hold, then drag, in the phone app / review page)"]],
-      ...(S.kind !== "model3d" ? {} : { "3D models": [[["Shift+A"], "Enter / leave annotation mode (A flies the camera in a 3D view)"], [["Alt+1–9"], "Save the camera view (1–9 recall it)"]] }),
+      [T("help.group.tool")]: [[[T("help.key.ctrlHeld")], T("help.eraser")], [[T("help.key.shiftClick")], T("help.straight")], [[T("help.key.shiftHeld")], T("help.constrain")]],
+      [T("help.group.gen")]: [[[T("help.key.altDrag")], isBoard() ? T("help.altBoard") : T("help.altViewer")],
+        [[T("help.key.ctrlRight")], T("help.sizeDrag")]],
+      ...(S.kind !== "model3d" ? {} : { [T("help.group.d3")]: [[["Shift+A"], T("help.toggleMode3d")], [["Alt+1–9"], T("help.saveCam")]] }),
     };
     for (const [group, rows] of Object.entries(extra)){
       if (!groups.has(group)) groups.set(group, new Map());
@@ -5867,8 +5877,8 @@ export function createAnnotator(host){
   function openHelp(){
     if (help || !S.light) return;
     document.activeElement?.blur?.();
-    const el = buildKeyHelp({ title: "Annotation shortcuts", groups: helpGroups(), onClose: closeHelp,
-      foot: "On a touch screen every tool, undo and the notes panel have a button in the toolbar (screenshots: the buttons by the note field)." });
+    const el = buildKeyHelp({ title: T("help.title"), groups: helpGroups(), onClose: closeHelp,
+      foot: T("help.foot"), closeTitle: T("help.close.title"), closeLabel: T("help.close") });
     S.light.appendChild(el);
     help = el;
     el.querySelector("[data-act=hclose]").focus({ preventScroll: true });
@@ -5903,7 +5913,7 @@ export function createAnnotator(host){
       // The eye works while just watching too (drawings are shown on playback).
       if (shownOff() && !isBoard() && eyeSubject() && hotkey(e, "Shift+KeyH")){ e.preventDefault(); if (!e.repeat) toggleHidden(); return true; }
       // Frame stepping works in any video, annotating or not.
-      if (S.kind === "video") return runHotkeys(e, keyTable().filter((r) => r[3] === "Video"));
+      if (S.kind === "video") return runHotkeys(e, keyTable().filter((r) => r[3] === T("help.group.video")));
       return false;
     }
     if (typing) return false;
@@ -5924,8 +5934,8 @@ export function createAnnotator(host){
     } else if (el.classList.contains("an-cap")) text = el.querySelector("span")?.textContent;
     else text = el.textContent;
     if (!text || !String(text).trim()) return false;
-    navigator.clipboard?.writeText(String(text)).then(() => toast("Copied"), () => toast("Clipboard not available"))
-      ?? toast("Clipboard not available");
+    navigator.clipboard?.writeText(String(text)).then(() => toast(TH("msg.copied")), () => toast(TH("msg.noClipboard")))
+      ?? toast(TH("msg.noClipboard"));
     return true;
   }
   function resizeTool(f){
