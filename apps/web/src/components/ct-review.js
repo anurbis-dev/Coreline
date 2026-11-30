@@ -273,7 +273,7 @@ export class CtReview extends HTMLElement {
     const onKey = (/** @type {KeyboardEvent} */ e) => {
       if (e.defaultPrevented) return;
       if (annot.onKey(e)) return;
-      if (r3d && !isTyping(e.target) && r3d.onKey(e)) return;
+      if (r3d && !isTextEntry(e.target) && r3d.onKey(e)) return;
       // Space plays / pauses a video (outside a text field).
       if (isVideo && e.code === "Space" && !isTyping(e.target) && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
@@ -467,6 +467,17 @@ export class CtReview extends HTMLElement {
 function isTyping(target) {
   const el = target instanceof HTMLElement ? target : null;
   return !!el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT|BUTTON)$/.test(el.tagName));
+}
+
+/**
+ * Whether a key types into a field. The 3D keys still work on a focused button, slider or checkbox (the toolbar's),
+ * as model3d.js's own fly check has it. @param {EventTarget | null} target
+ */
+function isTextEntry(target) {
+  const el = target instanceof HTMLElement ? target : null;
+  if (!el) return false;
+  if (el.isContentEditable || el.tagName === "TEXTAREA" || el.tagName === "SELECT") return true;
+  return el instanceof HTMLInputElement && !["checkbox", "radio", "range", "color", "button"].includes(el.type);
 }
 
 // Another user signed in in this tab: the page's queue and annotator belong to the previous one.

@@ -123,10 +123,14 @@ export function makeInspector(aid, meshes, THREE) {
   };
 }
 
-/** The RAM budget of parsed models: a quarter of the device's memory where the browser says, 512 MB at most. */
+/**
+ * The RAM budget of parsed models, kept for the page's life: an eighth of the device's memory where the browser says
+ * (64–512 MB), else 128 MB (Safari and iOS never say, and a phone tab that holds too much is killed).
+ */
 export function cacheLimitBytes() {
-  const gb = Number(/** @type {any} */ (globalThis.navigator)?.deviceMemory) || 4;
-  return Math.min(512, Math.max(64, (gb * 1024) / 4)) * 1024 * 1024;
+  const gb = Number(/** @type {any} */ (globalThis.navigator)?.deviceMemory);
+  const mb = gb > 0 ? Math.min(512, Math.max(64, (gb * 1024) / 8)) : 128;
+  return mb * 1024 * 1024;
 }
 
 /**
@@ -242,10 +246,15 @@ export function createReview3d(deps) {
     /** @type {ReturnType<typeof setTimeout> | undefined} */
     let noteTimer;
     const el = h("div", { class: "ct-v3dbars" }, note, anim, tools);
+    /** @param {HTMLElement} b @param {boolean} on */
+    const state = (b, on) => {
+      b.classList.toggle("on", on);
+      b.setAttribute("aria-pressed", String(on));
+    };
     const paint = () => {
-      for (const b of base) b.classList.toggle("on", b.dataset.base === v3d.shadeBase);
-      wire.classList.toggle("on", !!v3d.wireOn);
-      xray.classList.toggle("on", !!v3d.xrayOn);
+      for (const b of base) state(b, b.dataset.base === v3d.shadeBase);
+      state(wire, !!v3d.wireOn);
+      state(xray, !!v3d.xrayOn);
       if (document.activeElement !== explode) explode.value = String(v3d.explode);
     };
     paint();
@@ -347,32 +356,45 @@ export function createReview3d(deps) {
     },
     /**
      * The 3D keys (Sight's lightbox): W A S D Q E fly, F frames the model, 1–9 go to a saved view, Alt+1–9 save one,
-     * Shift+1–4 shading, Shift+5 wireframe, Shift+6 x-ray, Shift+7 turn. True when the key was taken.
+     * Shift+1–4 shading, Shift+5 wireframe, Shift+6 x-ray, Shift+7 turn, Shift+A enters annotation mode (A flies, as
+     * the annotator's key help says). While annotating, the camera keys are held back: the drawings are on this view.
+     * True when the key was taken.
      * @param {KeyboardEvent} e
      */
     onKey(e) {
       if (!ctl || e.ctrlKey || e.metaKey) return false;
+      const annotating = !!deps.annot.isOn?.();
+      if (e.code === "KeyA" && e.shiftKey && !e.altKey && !annotating) {
+        e.preventDefault();
+        if (!e.repeat) deps.annot.toggle?.();
+        return true;
+      }
       const digit = /^Digit([1-9])$/.exec(e.code);
-      if (host.v3dCam) {
+      if (host.v3dCam && !annotating) {
         // The annotator's tools are W / A / S / D / E while it is on; Q is not, so it is held back here too.
-        if (CAM_MOVE_KEYS.has(e.code) && !e.altKey && !deps.annot.isOn?.()) {
+        if (CAM_MOVE_KEYS.has(e.code) && !e.altKey) {
           e.preventDefault();
           camKeys.add(e.code);
           return true;
         }
         if (e.code === "KeyF" && !e.altKey && !e.shiftKey) {
           e.preventDefault();
-          frameAll();
+          if (!e.repeat) frameAll();
           return true;
         }
         if (digit && !e.shiftKey) {
           e.preventDefault();
+          if (e.repeat) return true;
           if (e.altKey) host.v3dCam.save(Number(digit[1]));
           else host.v3dCam.recall(Number(digit[1]));
           return true;
         }
       }
       if (digit && e.shiftKey && !e.altKey) {
+        if (e.repeat && Number(digit[1]) <= 7) {
+          e.preventDefault();
+          return true;
+        }
         const n = Number(digit[1]);
         if (n <= 4) setBase(/** @type {string} */ (SHADE_BASES[n - 1]));
         else if (n === 5) toggle("wireOn");
