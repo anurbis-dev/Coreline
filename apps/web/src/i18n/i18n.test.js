@@ -37,3 +37,13 @@ test("picks the first preferred language that has a file", () => {
   assert.equal(pickLanguage(["ja"], ["en"]), "en");
   assert.equal(pickLanguage([], ["en"]), "en");
 });
+
+test("optional lookups give null for unknown keys and report nothing", async () => {
+  const { createTranslator } = await import("./i18n.js");
+  const missing = [];
+  const t = createTranslator("en", { "sight.a": "A {n}", "sight.p": { one: "one", other: "{count} many" } }, {}, (k) => missing.push(k));
+  assert.equal(t.optional("sight.a", { n: 1 }), "A 1");
+  assert.equal(t.optional("sight.p", { count: 3 }), "3 many");
+  assert.equal(t.optional("sight.none"), null);
+  assert.deepEqual(missing, []);
+});

@@ -3,7 +3,7 @@
 // the annotator's breakpoint (Sight R0d, `narrowAt`) the panel goes under the player.
 // /review/:type/:id/:field
 
-import { t } from "../i18n/index.js";
+import { t, tOptional } from "../i18n/index.js";
 import { api } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
 import { readPersonal, writePersonal } from "../lib/personal-storage.js";
@@ -22,6 +22,14 @@ import { viewerFor } from "../vendor/sight/viewers/viewer.js";
 
 /** Below this width of the screen's own frame the notes panel goes under the player. */
 export const NARROW_AT = 720;
+/**
+ * Sight's strings through Coreline's i18n (rule 7, ADR-0038): `sight.<key>` in a catalog, else Sight's own English
+ * (labels.js). Undefined tells Sight to use its default.
+ * @param {string} key
+ * @param {Record<string, unknown>} [vars]
+ */
+export const sightT = (key, vars) => tOptional(`sight.${key}`, /** @type {any} */ (vars)) ?? undefined;
+
 /** Personal settings of the annotator are stored under this prefix (ADR-0034). */
 const SETTING_PREFIX = "coreline-sight:";
 /** The view's turn / mirror per file, one personal value. */
@@ -48,6 +56,7 @@ function sharedFor(user) {
     // What the annotator shows before the server's copy arrives; the server stamps the signed-in user (ADR-0037).
     author: () => currentUser()?.name || currentUser()?.login || "",
     narrowAt: NARROW_AT,
+    t: sightT,
   });
   shared = { userId: user.id, store, annot, light: h("div", { class: "light ct-review__light" }) };
   return shared;
@@ -175,6 +184,7 @@ export class CtReview extends HTMLElement {
       },
       rotHeld: () => false,
       takeRotTool: () => null,
+      t: sightT,
       ...(isVideo ? this.videoHooks(annot, store, asset) : {}),
     };
     const docSize = asset.width > 0 && asset.height > 0 ? { w: asset.width, h: asset.height } : undefined;
@@ -218,6 +228,7 @@ export class CtReview extends HTMLElement {
       const typing = !!target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT|BUTTON)$/.test(target.tagName));
       if (isVideo && e.code === "Space" && !typing && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
+        if (e.repeat) return;
         const v = /** @type {HTMLVideoElement} */ (media);
         if (v.paused) void v.play().catch(() => {});
         else v.pause();
@@ -256,8 +267,10 @@ export class CtReview extends HTMLElement {
       snapPx: () => 10,
     };
     const fmtTime = (/** @type {number} */ s) => {
-      const m = Math.floor(s / 60), r = s - m * 60;
-      return `${m}:${r.toFixed(1).padStart(4, "0")}`;
+      // Tenths first, so 59.96 s reads 1:00.0, not 0:60.0.
+      const tenths = Math.round(Math.max(0, s) * 10);
+      const m = Math.floor(tenths / 600);
+      return `${m}:${((tenths - m * 600) / 10).toFixed(1).padStart(4, "0")}`;
     };
     this.vbar = createVideoBar({
       ctl: () => (this.mounted ? this.ctl : null),
@@ -273,6 +286,7 @@ export class CtReview extends HTMLElement {
         m.style.top = `${Math.max(4, y)}px`;
       },
       uiK: () => 1,
+      t: sightT,
       seqDurs: () => [],
       seqLocate: () => ({ k: 0, t: 0 }),
       seqGo: () => {},
