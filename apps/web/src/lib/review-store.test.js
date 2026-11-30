@@ -356,6 +356,10 @@ test("a file's kind for the viewers: the worker's kind, else its MIME type", () 
   assert.equal(mediaKind({ kind: null, mime: "image/png" }), "image");
   assert.equal(mediaKind({ mime: "video/mp4" }), "video");
   assert.equal(mediaKind({ kind: "other", mime: "application/pdf" }), null);
+  // 3D by extension (ADR-0040), whatever the worker or the browser called it.
+  assert.equal(mediaKind({ kind: "other", mime: "model/gltf-binary", name: "Hero.GLB" }), "model3d");
+  assert.equal(mediaKind({ kind: null, mime: "application/octet-stream", name: "a.glb" }), "model3d");
+  assert.equal(mediaKind({ kind: "other", mime: "application/octet-stream", name: "glb" }), null);
 });
 
 test("the annotator's load right after the screen's read sends no second request", async () => {

@@ -44,7 +44,8 @@ export function contentSecurityPolicy(hashes: string[] = [], connect: string[] =
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob: https:",
     "media-src 'self' blob: https:",
-    ["connect-src 'self'", ...connect].join(" "),
+    // blob: is the page's own objects: GLTFLoader fetches a GLB's embedded textures from blob: URLs.
+    ["connect-src 'self' blob:", ...connect].join(" "),
     "worker-src 'self' blob:",
     "object-src 'none'",
     "base-uri 'self'",

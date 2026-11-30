@@ -816,5 +816,16 @@
   "admin.reviewCapsHint": "Seeing notes needs View; the others need Edit on the field and See notes.",
   "admin.ruleProblem.badReview": "Rule {n}: review must list some of view, write, noteState, reviewState.",
   "review.play": "Play",
-  "review.pause": "Pause"
+  "review.pause": "Pause",
+  "review.m3d.tools": "3D view",
+  "review.m3d.solid": "Solid (Shift+1)",
+  "review.m3d.vertex": "Vertex colors (Shift+2)",
+  "review.m3d.textured": "Textured (Shift+3)",
+  "review.m3d.normal": "Normals (Shift+4)",
+  "review.m3d.wire": "Wireframe (Shift+5)",
+  "review.m3d.xray": "X-ray (Shift+6)",
+  "review.m3d.turn": "Turn the model 90° (Shift+7)",
+  "review.m3d.frame": "Frame the model (F)",
+  "review.m3d.explode": "Explode parts",
+  "review.m3d.animTime": "Animation time"
 }

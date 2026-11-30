@@ -84,10 +84,10 @@ test("the page's inline import map is allowed by its hash, and nothing else inli
 
 test("connect-src lists the object storages' origins and nothing wider (ADR-0040)", async () => {
   const csp = (await app.inject({ method: "GET", url: "/" })).headers["content-security-policy"] as string;
-  assert.match(csp, /connect-src 'self';/);
+  assert.match(csp, /connect-src 'self' blob:;/);
   const withS3 = buildApp({ checkDatabase: async () => {}, version: "test", webRoot: root, webConnectSources: ["https://bucket.r2.example.com"] });
   const csp2 = (await withS3.inject({ method: "GET", url: "/" })).headers["content-security-policy"] as string;
-  assert.match(csp2, /connect-src 'self' https:\/\/bucket\.r2\.example\.com;/);
+  assert.match(csp2, /connect-src 'self' blob: https:\/\/bucket\.r2\.example\.com;/);
   assert.throws(() => buildApp({ checkDatabase: async () => {}, version: "test", webRoot: root, webConnectSources: ["https:"] }), /not an origin/);
 });
 

@@ -84,11 +84,22 @@ export function toServerRow(r) {
   return /** @type {Row} */ (out);
 }
 
+/** File extensions the review screen opens in the 3D viewer (ADR-0040). */
+export const MODEL3D_EXT = new Set([".glb"]);
+
+/** The lower-case extension of a file name (".glb"), or "". @param {unknown} name */
+export function extOf(name) {
+  const m = /\.[a-z0-9]+$/i.exec(String(name ?? ""));
+  return m ? m[0].toLowerCase() : "";
+}
+
 /**
- * What a file is for the viewers: the media worker's kind, else its MIME type (a file the worker has not processed).
- * @param {{ kind?: string | null, mime?: string | null }} file
+ * What a file is for the viewers: a 3D model by its extension (the media worker makes nothing of models), else the
+ * media worker's kind, else its MIME type (a file the worker has not processed).
+ * @param {{ kind?: string | null, mime?: string | null, name?: string | null }} file
  */
 export function mediaKind(file) {
+  if (MODEL3D_EXT.has(extOf(file.name))) return "model3d";
   if (file.kind === "image" || file.kind === "video") return file.kind;
   const mime = String(file.mime ?? "");
   return mime.startsWith("image/") ? "image" : mime.startsWith("video/") ? "video" : null;
