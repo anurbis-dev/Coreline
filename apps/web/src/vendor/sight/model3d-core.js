@@ -19,15 +19,26 @@ export function meshOrder(obj){
 }
 
 // The opening framing: target on the box centre, the camera up and to the side.
-export function frameObject3d(THREE, obj, scene, camera, target){
+// `aspect` (optional, the frame's width / height): a narrow (portrait) frame moves the camera back along the same
+// line (portraitPush) so the model fits across too; omitted or ≥ 1, the framing is exactly as it always was.
+export function frameObject3d(THREE, obj, scene, camera, target, aspect){
   scene.add(obj);
   const box = new THREE.Box3().setFromObject(obj);
   const size = box.getSize(new THREE.Vector3()).length() || 1;
   const center = box.getCenter(new THREE.Vector3());
+  const k = portraitPush(aspect);
   target.copy(center);
-  camera.position.copy(center).add(new THREE.Vector3(size*0.7, size*0.45, size*0.7));
-  camera.near = size/100; camera.far = size*20; camera.updateProjectionMatrix();
+  camera.position.copy(center).add(new THREE.Vector3(size*0.7*k, size*0.45*k, size*0.7*k));
+  camera.near = size/100; camera.far = size*20*k; camera.updateProjectionMatrix();
   return size;
+}
+// How much further back the opening framing goes in a frame `aspect` wide per 1 high. The framing is made for the
+// vertical field of view; in a narrow frame the horizontal one is the smaller (tan(h/2) = aspect · tan(v/2)), so
+// the distance grows by 1 / aspect and the model fills the width as it fills the height of a square frame. 1 for a
+// landscape / square frame or an unknown aspect; at most 5 (aspect clamped at 0.2).
+export function portraitPush(aspect){
+  const a = Number(aspect);
+  return a > 0 && a < 1 ? 1 / Math.max(a, 0.2) : 1;
 }
 
 // ---- Exploded view ------------------------------------------------------------------------------
@@ -288,10 +299,10 @@ export function turnSplat(THREE, mesh, n){
   applyTurns(THREE, mesh, { q: new THREE.Quaternion().fromArray(SPLAT_QUATERNION), p: new THREE.Vector3() }, (n | 0) & 3);
 }
 // The opening camera of a splat (both viewers): from its bounds (Box3), off the corner, as the lightbox
-// frames one. {p, t, near, far}.
-export function splatHome(THREE, box){
-  const size = box.getSize(new THREE.Vector3()).length() || 1, c = box.getCenter(new THREE.Vector3());
-  return { p: c.clone().add(new THREE.Vector3(size * 0.7, size * 0.45, size * 0.7)), t: c, near: size / 100, far: size * 20, size };
+// frames one. {p, t, near, far}. `aspect` (optional): a narrow frame moves it back, as frameObject3d.
+export function splatHome(THREE, box, aspect){
+  const size = box.getSize(new THREE.Vector3()).length() || 1, c = box.getCenter(new THREE.Vector3()), k = portraitPush(aspect);
+  return { p: c.clone().add(new THREE.Vector3(size * 0.7 * k, size * 0.45 * k, size * 0.7 * k)), t: c, near: size / 100, far: size * 20 * k, size };
 }
 // Level of detail for big splats (Spark's LoD tree): the phone app's budget of splats drawn per frame (Spark's
 // own default for Android is 1e6, too much for a mid-range Mali GPU); the lightbox uses Spark's per-device default.

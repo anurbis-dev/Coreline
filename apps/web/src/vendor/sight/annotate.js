@@ -1182,11 +1182,16 @@ export function createAnnotator(host){
   };
   // The frame t falls in. A stored time ((n + 0.01)·fd to 3 dp) can round a hair below n·fd at
   // 23.976 / 29.97 / 60 fps, so one is recognised and kept on its frame; others are floored (same
-  // rule as mobile/js/model.js frameIndex).
+  // rule as mobile/js/model.js frameIndex). A frame's bare start n·fd rounded to 3 dp (a caption key
+  // "t:1.783" of a note pulled from ShotGrid before 0.149.1 at 107/60 = 1.78333) also counts as frame n.
   function frameIndex(t){
     const fd = frameDur(), k = Math.round(t / fd - 0.01);
     // Only a time with exactly 3 decimals can be a stored one (a player's own time never is).
-    if (Math.abs(t * 1000 - Math.round(t * 1000)) < 1e-6 && Math.abs(t - Math.round((k + 0.01) * fd * 1000) / 1000) < 6e-4) return Math.max(0, k);
+    if (Math.abs(t * 1000 - Math.round(t * 1000)) < 1e-6){
+      if (Math.abs(t - Math.round((k + 0.01) * fd * 1000) / 1000) < 6e-4) return Math.max(0, k);
+      const b = Math.round(t / fd);
+      if (t < b * fd && b * fd - t < 5e-4 + 1e-9) return Math.max(0, b);   // (3-dp rounding moves at most 0.5 ms)
+    }
     return Math.floor(t / fd + 1e-6);
   }
   // Two stored times on the same frame (one may predate the known frame rate).
@@ -3569,6 +3574,7 @@ export function createAnnotator(host){
         <button type="button" class="an-ib" data-act="export" title="${TH("panel.export.title")}">${TH("panel.export")}</button>
         <button type="button" class="an-ib" data-act="close" title="${TH("panel.close.title")}">${ICON.close}</button>
       </div>
+      <div class="an-lock" hidden></div>
       <div class="an-menu" hidden>
         <button type="button" data-ex="pdf">${TH("ex.pdf")}</button>
         <button type="button" data-ex="html" title="${TH("ex.html.title")}">${TH("ex.html")}</button>
@@ -3728,10 +3734,40 @@ export function createAnnotator(host){
     syncPanel();
   }
   const readable = () => host.readPanel !== false;
+  // A tracker check in flight for a file, or its outcome still to settle (setLock, from index.html openTrkItem): per
+  // file id; while that file is open the drawing mode stays off and the panel is covered. `actions` make the banner
+  // a question, and the panel opens to ask it (it can be closed; C / the notes button bring it back).
+  const LOCKS = new Map();
+  const lockOf = () => (S.asset ? LOCKS.get(S.asset.id) : null) || null;
+  const locked = () => !!lockOf();
   const panelShown = () => !!S.ui && supported() && (readable() ? S.readOn : S.on && S.panelOn);
+  function setLock(aid, text, actions){
+    if (text) LOCKS.set(aid, { text, actions: actions || null });
+    else LOCKS.delete(aid);
+    if (locked()){
+      if (S.on) toggle(false);
+      S.ui?.querySelectorAll(".an-menu").forEach((m) => { m.hidden = true; });
+      if (actions?.length && readable() && aid === S.asset?.id) S.readOn = true;   // (not stored: the reader's own choice stays)
+    }
+    syncPanel();
+  }
+  function paintLock(){
+    const el = S.ui?.querySelector(".an-lock");
+    if (!el) return;
+    const L = lockOf(), acts = L?.actions || [];
+    S.ui.classList.toggle("an-locked", !!L);
+    // The CSS only stops the mouse; inert also takes the covered parts out of the keyboard's reach (Tab + Space).
+    for (const c of [...S.ui.children].filter((c) => !c.classList.contains("an-ph") && !c.classList.contains("an-lock"))
+      .concat([...S.ui.querySelectorAll(".an-ph > button:not([data-act=close]), .an-trks")])) c.inert = !!L;
+    el.hidden = !L;
+    el.innerHTML = !L ? "" : `<p>${esc(L.text)}</p>` + (acts.length ? `<div class="an-lock-acts">${acts.map((a, i) =>
+      `<button type="button" class="an-ib" data-lockact="${i}">${esc(a.label)}</button>`).join("")}</div>` : "");
+    el.querySelectorAll("[data-lockact]").forEach((b) => b.addEventListener("click", (e) => { e.stopPropagation(); acts[+b.dataset.lockact]?.run(); }));
+  }
   function syncPanel(){
     const show = panelShown();
     if (S.ui){ S.ui.hidden = !show; S.ui.classList.toggle("an-read", !S.on); }
+    paintLock();
     paintBadge();
     S.light?.classList.toggle("an-panel-on", show);
     if (show && S.light){
@@ -5754,6 +5790,7 @@ export function createAnnotator(host){
   function toggle(force){
     const want = force ?? !S.on;
     if (want && !supported()){ toast(TH("msg.unsupported")); return false; }
+    if (want && locked()){ toast(esc(lockOf().text)); return false; }
     if (want && !S.on && !allowed("write")) return false;
     if (want === S.on) return true;
     S.on = want;
@@ -6105,7 +6142,7 @@ export function createAnnotator(host){
     looseSig = null;
     S.fps = 25; S.fpsKnown = false;
     S.lastSig = "";
-    if (!supported() && S.on) toggle(false);
+    if (S.on && (!supported() || locked())) toggle(false);   // (a file still locked by a tracker check: no drawing)
     if (S.on && !can("write")) toggle(false);  // (rights may differ per file)
     paintBadge();
     paintBar();
@@ -6247,6 +6284,8 @@ export function createAnnotator(host){
       noteIds: [...S.items.values()].filter((it) => it.kind === "note").map((it) => it.id),
     }),
     isOn: () => S.on, resetPrefs,
+    // lock(assetId, text, [{label, run}]) covers the notes panel of that file and keeps drawing off; lock(assetId) lifts it.
+    lock: setLock,
     // Permissions (host.can): re-read them after the host's answers changed; can(cap) as the annotator sees it.
     refreshCaps, can,
     // The eye's state, shared with the lightbox guides (guides.js hides with it); setHidden(false) shows both again.
@@ -6504,6 +6543,12 @@ function injectStyles(){
 .an-redit { margin-top: 6px; min-height: 30px; }
 .an-compose { border-top: 1px solid var(--an-border, var(--border)); padding: 8px 10px 10px; display: flex; flex-direction: column; gap: 6px; }
 .an-panel.an-read .an-compose { display: none; }
+.an-lock { padding: 10px 12px; border-bottom: 1px solid var(--an-border, var(--border)); background: var(--an-surface2, rgba(127,127,127,.12)); line-height: 1.4; }
+.an-lock[hidden] { display: none; }
+.an-lock p { margin: 0; }
+.an-lock-acts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.an-lock-acts .an-ib { padding: 0 10px; color: var(--an-fg, var(--fg)); border: 1px solid var(--an-border, var(--border)); }
+.an-panel.an-locked > :not(.an-ph):not(.an-lock), .an-panel.an-locked .an-ph > button:not([data-act=close]), .an-panel.an-locked .an-trks { pointer-events: none; opacity: .45; }
 .an-panel button:disabled { opacity: .4; cursor: default; }
 .an-pend { display: flex; gap: 4px; flex-wrap: wrap; }
 .an-pend[hidden] { display: none; }
