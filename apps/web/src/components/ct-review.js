@@ -41,7 +41,8 @@ const TURNS_KEY = "coreline-review-turns";
  * the user who made them; another user in the same tab reloads the page first (onSessionChange below).
  * `light` is the one frame element the annotator mounts into: it adds a window listener per frame element, so a new
  * element per visit would leak one each time.
- * @type {{ userId: number, store: ReturnType<typeof createCorelineStore>, annot: any, light: HTMLElement } | null}
+ * `aid` is the review open on screen (for `host.can`).
+ * @type {{ userId: number, store: ReturnType<typeof createCorelineStore>, annot: any, light: HTMLElement, aid: string | null } | null}
  */
 let shared = null;
 
@@ -55,10 +56,12 @@ function sharedFor(user) {
     putSetting: (/** @type {string} */ key, /** @type {string} */ value) => writePersonal(SETTING_PREFIX + key, value),
     // What the annotator shows before the server's copy arrives; the server stamps the signed-in user (ADR-0037).
     author: () => currentUser()?.name || currentUser()?.login || "",
+    // The review capabilities of the open review (ADR-0039; Sight R0f): the annotator hides what is not allowed.
+    can: (/** @type {string} */ cap) => (shared?.aid ? store.can(shared.aid, cap) : true),
     narrowAt: NARROW_AT,
     t: sightT,
   });
-  shared = { userId: user.id, store, annot, light: h("div", { class: "light ct-review__light" }) };
+  shared = { userId: user.id, store, annot, light: h("div", { class: "light ct-review__light" }), aid: null };
   return shared;
 }
 
@@ -168,7 +171,14 @@ export class CtReview extends HTMLElement {
       annot.unmount();
       this.mounted = false;
     });
+    // The review's capabilities (read with it above) before the annotator builds its controls for this file.
+    const sh = /** @type {NonNullable<typeof shared>} */ (shared);
+    sh.aid = aid;
+    this.cleanups.push(() => {
+      if (sh.aid === aid) sh.aid = null;
+    });
     annot.setAsset(asset);
+    annot.refreshCaps?.();
 
     const vhost = {
       ctl: () => (this.mounted ? this.ctl : null),
@@ -210,7 +220,19 @@ export class CtReview extends HTMLElement {
 
     // Live: rows changed elsewhere go to the annotator by id (rule 5).
     const unwatch = store.watch(aid, (rows) => annot.applyRows(rows), (msg) => {
-      if (msg.t !== "error" || token !== this.token) return;
+      if (token !== this.token) return;
+      // Permissions or the schema changed: read the review's capabilities again.
+      if (msg.t === "reload") {
+        const reread = (/** @type {number} */ tries) =>
+          store.refresh(aid, { fresh: true }).then(
+            () => token === this.token && annot.refreshCaps?.(),
+            // A failed read (network, 5xx) is tried again, so the capabilities do not stay as they were.
+            () => tries > 0 && token === this.token && setTimeout(() => void reread(tries - 1), 2000),
+          );
+        void reread(3);
+        return;
+      }
+      if (msg.t !== "error") return;
       // No longer visible: nothing on screen may still write to it.
       this.close();
       this.showMessage(t("review.lost"));

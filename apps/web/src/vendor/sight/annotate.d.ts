@@ -12,6 +12,9 @@ export interface SightAnnotator {
   onKey(e: KeyboardEvent): boolean;
   applyRows(rows: unknown[]): string[];
   isOn(): boolean;
+  /** Re-reads host.can (Sight R0f); absent before that pin. */
+  refreshCaps?(): void;
+  can?(cap: string): boolean;
   [member: string]: unknown;
 }
 
