@@ -55,7 +55,7 @@ Option 2, with an import map.
 - **Node test.** `vendor-sight.test.js` still loads every vendored module in Node. It registers a resolve hook (`module.registerHooks`) that maps bare names through `index.html`'s import map, as the browser does. So a static bare import in a future Sight file also loads in the test. The DRACO worker script is a classic script, not a module, so it is the one file the test does not import.
 - **Licenses.** `apps/web/src/vendor/THIRD-PARTY-NOTICES.txt` holds the license texts and ships with the web client in the Docker image. All allow closed-source commercial use:
   - three.js r185: MIT
-  - Spark (World Labs): MIT
+  - Spark (World Labs): MIT. Its version is not recorded in Sight, and the vendored file has no header. Sight will add notices for its vendor folder.
   - fflate: MIT
   - meshoptimizer: MIT
   - the Draco decoder: Apache-2.0
