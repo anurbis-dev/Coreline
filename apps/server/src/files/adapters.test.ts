@@ -110,6 +110,9 @@ test("storages come from the environment; the disk is always there", async () =>
   assert.deepEqual([disk.defaultName, disk.names()], ["disk", ["disk"]]);
   const s3 = storagesFromEnv({ FILES_ROOT: "/tmp/x", STORAGE: "s3", S3_ENDPOINT: "https://acc.r2.cloudflarestorage.com", S3_BUCKET: "b", S3_ACCESS_KEY_ID: "k", S3_SECRET_ACCESS_KEY: "s" });
   assert.deepEqual([s3.defaultName, s3.names(), s3.staging.name], ["s3", ["disk", "s3"], "disk"]);
+  // The page's CSP lets the browser fetch from the bucket's own host , not wider (ADR-0040).
+  assert.deepEqual(disk.directOrigins(), []);
+  assert.deepEqual(s3.directOrigins(), ["https://acc.r2.cloudflarestorage.com"]);
   assert.throws(() => storagesFromEnv({ STORAGE: "gdrive" }), /GDRIVE_FOLDER_ID/);
   assert.throws(() => storagesFromEnv({ STORAGE: "s3", S3_BUCKET: "b", S3_ENDPOINT: "ftp://x", S3_ACCESS_KEY_ID: "k", S3_SECRET_ACCESS_KEY: "s" }), /https/);
 });

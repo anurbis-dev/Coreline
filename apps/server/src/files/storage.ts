@@ -24,6 +24,8 @@ export interface StorageAdapter {
    * passing through the server. Range requests work on it.
    */
   signedUrl?(key: string, expiresInSeconds: number, options: { mime: string; filename: string }): string;
+  /** The origin (`https://host`) that signedUrl links point at, for the web page's CSP `connect-src` (ADR-0040). */
+  directOrigin?(): string;
 }
 
 export class StorageError extends Error {
@@ -125,5 +127,10 @@ export class StorageRegistry {
 
   get default(): StorageAdapter {
     return this.get(this.defaultName);
+  }
+
+  /** The origins every storage's direct links point at (object storages), for the web page's CSP. */
+  directOrigins(): string[] {
+    return [...new Set([...this.adapters.values()].flatMap((a) => (a.directOrigin ? [a.directOrigin()] : [])))];
   }
 }

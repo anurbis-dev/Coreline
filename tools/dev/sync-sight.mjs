@@ -21,9 +21,10 @@ export const VERSION_FILE = "apps/web/src/vendor/sight/VERSION";
 const VENDOR_DIR = "apps/web/src/vendor/sight";
 
 /**
- * [path in Sight, path in Coreline]: the files asked for. The sync also copies every module a copied script imports
- * by a relative path (`./x.js`, `../x.js`), at the same place under the vendor folder, so a new import in Sight is
- * picked up without editing this list; VERSION records the whole set.
+ * [path in Sight, path in Coreline]: the files asked for. The sync also copies every module a copied script imports,
+ * by a relative path (`./x.js`, `../x.js`) or a bare name in IMPORT_MAP (`three/addons/x.js`), at the same place
+ * under the vendor folder, so a new import in Sight is picked up without editing this list; VERSION records the
+ * whole set.
  */
 export const FILES = [
   ["app/static/review-core.js", "apps/web/src/vendor/sight/review-core.js"],
@@ -39,6 +40,7 @@ export const FILES = [
     "video-cache-bar.js",
     "viewer-input.js",
     "viewers/image.js",
+    "viewers/model3d.js",
     "viewers/scrub-audio.js",
     "viewers/video-bar.js",
     "viewers/video-cache.js",
@@ -46,8 +48,31 @@ export const FILES = [
     "viewers/view2d.js",
     "viewers/viewer.js",
   ].map((f) => [`app/static/${f}`, `apps/web/src/vendor/sight/${f}`]),
+  // The 3D viewer's runtime files that no import names: the DRACO decoder, which DRACOLoader fetches from its folder
+  // (model3d.js dracoPath) and runs in a worker. The WebAssembly build only; every browser Coreline supports has it.
+  ...["jsm/libs/draco/gltf/draco_decoder.wasm", "jsm/libs/draco/gltf/draco_wasm_wrapper.js"].map((f) => [`app/static/vendor/${f}`, `apps/web/src/vendor/sight/vendor/${f}`]),
   ["tests/fixtures/merge_cases.json", "apps/server/src/review/fixtures/merge_cases.json"],
 ];
+
+/**
+ * Bare module names in Sight's scripts and where they live under app/static/ (Sight's import map: three.js, its
+ * addons and Spark, vendored by Sight in app/static/vendor/). The sync follows these imports like relative ones;
+ * Coreline's index.html maps the same names to the same files under /vendor/sight/ (ADR-0040, checked by
+ * apps/web/src/vendor-sight.test.js). A key ending in "/" maps a prefix, as an import map does.
+ */
+export const IMPORT_MAP = {
+  three: "vendor/three.module.js",
+  "three/addons/": "vendor/jsm/",
+  "@sparkjsdev/spark": "vendor/spark.module.js",
+};
+
+/** The file under app/static/ a bare name resolves to through IMPORT_MAP, or null when the map does not name it. */
+export function resolveBare(spec) {
+  if (Object.hasOwn(IMPORT_MAP, spec) && !spec.endsWith("/")) return IMPORT_MAP[spec];
+  let best = null;
+  for (const key of Object.keys(IMPORT_MAP)) if (key.endsWith("/") && spec.startsWith(key) && (!best || key.length > best.length)) best = key;
+  return best ? IMPORT_MAP[best] + spec.slice(best.length) : null;
+}
 
 const HEADER = [
   "# Files copied from Sight (https://github.com/anurbis-dev/sight-media-viewer), never edited here (ADR-0037).",
@@ -70,25 +95,40 @@ export function readVersion() {
 }
 
 /**
- * Relative module paths a script imports or re-exports: `import … from "./x"`, `import "./x"`, `import("./x")`,
- * `export … from "./x"`. A `?query` or `#hash` is dropped. Comments are not parsed: an import named in a comment is
- * copied too, and fails the sync if that file does not exist; a missed import fails apps/web/src/vendor-sight.test.js,
- * which loads every module.
+ * Every module name a script imports or re-exports, relative or bare (`./x.js`, `three/addons/x.js`; not URLs):
+ * `import … from "x"`, `import "x"`, `import("x")`, `export … from "x"`. A `?query` or `#hash` is dropped. Lines
+ * that are comments (starting with `//`, `/*` or a JSDoc `*`) are skipped, so a documented example such as three's
+ * `@three_import` lines is not followed; a trailing comment on a code line is not parsed. A missed import fails
+ * apps/web/src/vendor-sight.test.js, which loads every module.
  */
-export function relativeImports(text) {
+export function moduleNames(text) {
+  text = text.replace(/^[ \t]*(?:\/\/|\/\*|\*).*$/gm, "");
   const out = new Set();
-  const re = /(?<![.\w$])(?:import\s*(?:[^'"`()]*?\bfrom\s*)?|import\s*\(\s*|export\s*(?:\*(?:\s*as\s+[\w$]+)?|\{[^}]*\})\s*from\s*)(['"`])(\.{1,2}\/[^'"`$]+)\1/g;
-  for (const m of text.matchAll(re)) out.add(m[2].replace(/[?#].*$/, ""));
+  const re = /(?<![.\w$])(?:import\s*(?:[^'"`()]*?\bfrom\s*)?|import\s*\(\s*|export\s*(?:\*(?:\s*as\s+[\w$]+)?|\{[^}]*\})\s*from\s*)(['"`])((?:\.{1,2}\/|[@a-z])[^'"`$]*)\1/g;
+  for (const m of text.matchAll(re)) if (!/^[a-z][a-z0-9+.-]*:/i.test(m[2])) out.add(m[2].replace(/[?#].*$/, ""));
   return [...out];
 }
 
-/** Vendored scripts on disk (Coreline's own `*.d.ts` beside them are not Sight's). */
-function vendoredScripts(dir = VENDOR_DIR) {
+/**
+ * The vendored files a script's imports name, as paths in Coreline (`to`) and in Sight (`src`): relative ones beside
+ * it, bare ones through IMPORT_MAP. A bare name the map does not know is an error: Coreline could not load it.
+ */
+export function importedFiles(text, to, src) {
+  return moduleNames(text).map((spec) => {
+    if (/^\.{1,2}\//.test(spec)) return { spec, to: posix.join(posix.dirname(to), spec), src: src && posix.join(posix.dirname(src), spec) };
+    const file = resolveBare(spec);
+    if (!file) throw new Error(`${src ?? to} imports "${spec}", which IMPORT_MAP in tools/dev/sync-sight.mjs does not map`);
+    return { spec, to: posix.join(VENDOR_DIR, file), src: posix.join("app/static", file) };
+  });
+}
+
+/** Vendored files on disk: everything under the vendor folder but Coreline's own `*.d.ts` beside them. */
+function vendoredFiles(dir = VENDOR_DIR) {
   if (!existsSync(join(REPO, dir))) return [];
   return readdirSync(join(REPO, dir), { withFileTypes: true }).flatMap((e) => {
     const rel = posix.join(dir, e.name);
-    if (e.isDirectory()) return vendoredScripts(rel);
-    return e.name.endsWith(".js") ? [rel] : [];
+    if (e.isDirectory()) return vendoredFiles(rel);
+    return e.name.endsWith(".d.ts") || e.name === "VERSION" ? [] : [rel];
   });
 }
 
@@ -111,12 +151,15 @@ export function check() {
     const bytes = readFileSync(join(REPO, f.to));
     if (sha256(bytes) !== f.sha256) problems.push(`${f.to}: differs from Sight ${v.commit} (vendored files are never edited; run the sync)`);
     if (!f.to.endsWith(".js")) continue;
-    for (const spec of relativeImports(bytes.toString("utf8"))) {
-      const target = posix.join(posix.dirname(f.to), spec);
-      if (!recorded.has(target)) problems.push(`${f.to}: imports ${spec}, which is not vendored (run the sync)`);
+    let deps = [];
+    try {
+      deps = importedFiles(bytes.toString("utf8"), f.to, f.from);
+    } catch (e) {
+      problems.push(`${f.to}: ${e.message}`);
     }
+    for (const d of deps) if (!recorded.has(d.to)) problems.push(`${f.to}: imports ${d.spec}, which is not vendored (run the sync)`);
   }
-  for (const file of vendoredScripts()) if (!recorded.has(file)) problems.push(`${file}: not recorded in ${VERSION_FILE} (left over from an older sync? run the sync)`);
+  for (const file of vendoredFiles()) if (!recorded.has(file)) problems.push(`${file}: not recorded in ${VERSION_FILE} (left over from an older sync? run the sync)`);
   return problems;
 }
 
@@ -133,10 +176,8 @@ export function sync(from, commit) {
     const bytes = git("show", `${full}:${src}`);
     copied.push([src, to, bytes]);
     if (!to.endsWith(".js")) continue;
-    for (const spec of relativeImports(bytes.toString("utf8"))) {
-      const dep = posix.join(posix.dirname(to), spec);
+    for (const { spec, to: dep, src: depSrc } of importedFiles(bytes.toString("utf8"), to, src)) {
       if (pairs.has(dep)) continue;
-      const depSrc = posix.join(posix.dirname(src), spec);
       if (!dep.startsWith(VENDOR_DIR + "/") || !depSrc.startsWith("app/static/")) throw new Error(`${src} imports ${spec}, outside the folders Coreline vendors`);
       pairs.set(dep, depSrc);
       queue.push(dep);
@@ -144,7 +185,7 @@ export function sync(from, commit) {
   }
   copied.sort((a, b) => (a[1] < b[1] ? -1 : 1));
   const keep = new Set(copied.map(([, to]) => to));
-  for (const file of vendoredScripts()) if (!keep.has(file)) rmSync(join(REPO, file));
+  for (const file of vendoredFiles()) if (!keep.has(file)) rmSync(join(REPO, file));
   const lines = [...HEADER, `commit ${full}`];
   for (const [src, to, bytes] of copied) {
     mkdirSync(dirname(join(REPO, to)), { recursive: true });

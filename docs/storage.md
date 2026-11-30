@@ -33,6 +33,14 @@ coreline storage move --to s3    # move files stored earlier on the disk
 
 Video and images are then delivered from R2 directly (short-lived signed links), not through the server.
 
+3D models on the review screen are read by the browser with `fetch`, so the bucket needs a CORS rule (ADR-0040). Video and images do not need it. In R2: **bucket → Settings → CORS policy**:
+
+```json
+[{ "AllowedOrigins": ["https://coreline.example.com"], "AllowedMethods": ["GET", "HEAD"], "AllowedHeaders": ["Range"], "ExposeHeaders": ["Content-Length", "Content-Range"], "MaxAgeSeconds": 3600 }]
+```
+
+Use your server's address as the origin. Other S3 services take the same rule.
+
 ### In GitHub Codespaces
 
 A codespace has no `.env`; it reads the same variables from Codespaces secrets.

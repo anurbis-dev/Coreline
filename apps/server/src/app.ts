@@ -13,6 +13,8 @@ export interface AppDeps {
   trustProxy?: boolean;
   /** Folder with the web client (ADR-0025); omitted in tests that do not serve it. */
   webRoot?: string;
+  /** Origins the web page may fetch from besides its own: object storages' direct links (ADR-0040). */
+  webConnectSources?: string[];
 }
 
 export function buildApp(deps: AppDeps): FastifyInstance {
@@ -29,6 +31,6 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   });
 
   if (deps.api) registerApi(app, { ...deps.api, version: deps.version });
-  if (deps.webRoot) registerWeb(app, deps.webRoot);
+  if (deps.webRoot) registerWeb(app, deps.webRoot, deps.webConnectSources ?? []);
   return app;
 }

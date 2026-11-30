@@ -1,5 +1,6 @@
 // Serves the web client (apps/web/src) as it is, with no build step (ADR-0025).
 
+import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { stripTypeScriptTypes } from "node:module";
@@ -22,35 +23,72 @@ const TYPES: Record<string, string> = {
   ".png": "image/png",
   ".webp": "image/webp",
   ".woff2": "font/woff2",
+  ".wasm": "application/wasm",
   ".ico": "image/x-icon",
 };
 
-// Same origin only for code and connections; images and media may also come from presigned storage URLs.
-// Styles allow inline: Sight's vendored annotator injects its stylesheet and sets style attributes in its markup
-// (ADR-0038). Scripts stay same-origin only.
-const CSP = [
-  "default-src 'self'",
-  "script-src 'self'",
-  "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data: blob: https:",
-  "media-src 'self' blob: https:",
-  "connect-src 'self'",
-  "object-src 'none'",
-  "base-uri 'self'",
-  "form-action 'self'",
-  "frame-ancestors 'none'",
-].join("; ");
+/**
+ * Same origin only for code; images and media may also come from presigned storage URLs. The 3D viewer's loaders
+ * fetch model files, which an object storage serves from its own host: `connect` lists those origins (ADR-0040).
+ * Styles allow inline: Sight's vendored annotator injects its stylesheet and sets style attributes in its markup
+ * (ADR-0038). Scripts are same-origin files, plus the page's inline import map, allowed by its hash (ADR-0040).
+ * The 3D viewer (ADR-0040) compiles WebAssembly (the DRACO decoder, Spark), so `'wasm-unsafe-eval'`, which allows
+ * WebAssembly only, not eval; Spark and the DRACO decoder run their workers from blob: URLs.
+ * @param hashes the `'sha256-…'` sources of the page's inline import maps
+ * @param connect origins the page may fetch from besides its own
+ */
+export function contentSecurityPolicy(hashes: string[] = [], connect: string[] = []): string {
+  return [
+    "default-src 'self'",
+    ["script-src 'self' 'wasm-unsafe-eval'", ...hashes].join(" "),
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob: https:",
+    "media-src 'self' blob: https:",
+    ["connect-src 'self'", ...connect].join(" "),
+    "worker-src 'self' blob:",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+  ].join("; ");
+}
+
+/**
+ * The CSP hash sources of a page's inline import maps (`<script type="importmap">…</script>`), in order. Line ends
+ * are normalized first, as the browser's HTML parser does before it hashes.
+ */
+export function importMapHashes(html: string): string[] {
+  return [...html.matchAll(/<script type="importmap">([\s\S]*?)<\/script>/g)].map(
+    (m) => `'sha256-${createHash("sha256").update((m[1] ?? "").replace(/\r\n?/g, "\n"), "utf8").digest("base64")}'`,
+  );
+}
+
+/** A file's weak validator, from its size and modification time. */
+const etagOf = (info: { size: number; mtimeMs: number }) => `W/"${info.size.toString(36)}-${Math.floor(info.mtimeMs).toString(36)}"`;
 
 /**
  * Every GET outside /api and /health: a file under `root` when one exists, otherwise index.html,
  * so client paths like /login load the app. Test files and dotfiles are never served.
  */
-export function registerWeb(app: FastifyInstance, root: string): void {
+export function registerWeb(app: FastifyInstance, root: string, connect: string[] = []): void {
+  for (const o of connect) if (!/^https?:\/\/[a-z0-9.-]+(:\d+)?$/i.test(o)) throw new Error(`not an origin for the CSP: ${o}`);
   const base = resolve(root);
+
+  // A page's CSP, read again only when the page changed (its etag).
+  const policies = new Map<string, { etag: string; csp: string }>();
+  const policyFor = async (file: string, etag: string) => {
+    const entry = policies.get(file);
+    if (entry?.etag === etag) return entry.csp;
+    const csp = contentSecurityPolicy(importMapHashes(await readFile(file, "utf8")), connect);
+    // Kept only when the page did not change while it was read; otherwise the next request reads it again.
+    const now = await stat(file).catch(() => null);
+    if (now && etagOf(now) === etag) policies.set(file, { etag, csp });
+    return csp;
+  };
 
   const send = async (reply: FastifyReply, file: string, ifNoneMatch: string | undefined) => {
     const info = await stat(file);
-    const etag = `W/"${info.size.toString(36)}-${Math.floor(info.mtimeMs).toString(36)}"`;
+    const etag = etagOf(info);
     const type = TYPES[extname(file)] ?? "application/octet-stream";
     reply
       .header("content-type", type)
@@ -58,7 +96,7 @@ export function registerWeb(app: FastifyInstance, root: string): void {
       .header("cache-control", "no-cache")
       .header("x-content-type-options", "nosniff")
       .header("referrer-policy", "same-origin");
-    if (type.startsWith("text/html")) reply.header("content-security-policy", CSP);
+    if (type.startsWith("text/html")) reply.header("content-security-policy", await policyFor(file, etag));
     const matches = ifNoneMatch?.split(",").some((tag) => tag.trim() === etag || tag.trim() === "*");
     if (matches) return reply.code(304).send();
     return reply.header("content-length", info.size).send(createReadStream(file));
