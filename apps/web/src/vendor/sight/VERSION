@@ -1,13 +1,14 @@
 # Files copied from Sight (https://github.com/anurbis-dev/sight-media-viewer), never edited here (ADR-0037).
 # Update: npm run sync:sight -- --from <Sight checkout> --commit <sha>. Check: npm run sync:sight -- --check.
 commit 812522a0d09910189cf181dbcfcbad17d20e00f4
-file app/static/review-core.js apps/web/src/vendor/sight/review-core.js sha256 4e3d9e17012235c2449d18170a14506f76e6f8482dc59f1730d4be2266f23ca4
+file tests/fixtures/merge_cases.json apps/server/src/review/fixtures/merge_cases.json sha256 b44b138f2f2d7c13b40f4df2061efd10a330e9ad9e14642f8028f4d4a248d33d
 file app/static/annotate.js apps/web/src/vendor/sight/annotate.js sha256 74e3572f955d2bce2dc62bd325973f2300f3ac9592b48d3ff7d1a074cd812e0e
 file app/static/caption-plate.js apps/web/src/vendor/sight/caption-plate.js sha256 f62490ac4336e9f844419ada606cfbedfed0228ec3fde0fed66b3a9876da6527
 file app/static/cursors.js apps/web/src/vendor/sight/cursors.js sha256 4caefa20b1a33beb10e4417722130803ab8c1c67bb971a4badaa8c82abb829b0
 file app/static/key-help.js apps/web/src/vendor/sight/key-help.js sha256 9622821967c45a4cae4f0b34923b2739589a2384870b1ce747ea4b93f25fe084
 file app/static/keys.js apps/web/src/vendor/sight/keys.js sha256 81af86c1f2aaa84955774600d249bdc012911120081c8e184b6b708d69ade160
 file app/static/labels.js apps/web/src/vendor/sight/labels.js sha256 aed262c297e3f7d2b5c54a819d55714bba93194aa90e29fc319bbfdaac94aee4
+file app/static/review-core.js apps/web/src/vendor/sight/review-core.js sha256 4e3d9e17012235c2449d18170a14506f76e6f8482dc59f1730d4be2266f23ca4
 file app/static/video-cache-bar.js apps/web/src/vendor/sight/video-cache-bar.js sha256 f4507c04edade37a6fceabc3915e8d50ef2bea3675f6740aa3e42eb127135844
 file app/static/viewer-input.js apps/web/src/vendor/sight/viewer-input.js sha256 ab2a22b3076a31fde92d24961dfc67776043091905df91cc5d29c9a69c00a0ba
 file app/static/viewers/image.js apps/web/src/vendor/sight/viewers/image.js sha256 76ab9bcf2f6154f05777a2a001f7df2294c3fd5cce1a2488fbcfa3e9dc674b88
@@ -17,4 +18,3 @@ file app/static/viewers/video-cache.js apps/web/src/vendor/sight/viewers/video-c
 file app/static/viewers/video.js apps/web/src/vendor/sight/viewers/video.js sha256 61be8101847fc8102ce2efdbd048093fe5080e52da54d055fa023104805e826e
 file app/static/viewers/view2d.js apps/web/src/vendor/sight/viewers/view2d.js sha256 dd99e53f52492a1dafccd74f7f6505b768ba8ba0e5e835626d64f8d30f291834
 file app/static/viewers/viewer.js apps/web/src/vendor/sight/viewers/viewer.js sha256 88a7776098ba32155dce4c0205db229b9a225bf6307765b36990fd68705322e6
-file tests/fixtures/merge_cases.json apps/server/src/review/fixtures/merge_cases.json sha256 b44b138f2f2d7c13b40f4df2061efd10a330e9ad9e14642f8028f4d4a248d33d

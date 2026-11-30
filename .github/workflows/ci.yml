@@ -4,6 +4,12 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Called by sync-sight.yml for its own branches: a pull request opened with the workflow token starts no workflows.
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        required: true
 
 jobs:
   # Types are checked in their own job, next to the tests rather than before them.
@@ -12,6 +18,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -40,6 +48,8 @@ jobs:
       DATABASE_URL: postgres://cuetrack:cuetrack_ci@localhost:5432/cuetrack
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
