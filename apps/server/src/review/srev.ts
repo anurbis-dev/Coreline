@@ -212,6 +212,11 @@ export async function importReview(
   }
   const input = { rows: pkg.annotations, deleted, rederive: true, shotMap };
   prepareInput(target, input, { dryMerge: true });
+  // The rows as the merge would store them, against the stored review: a capability missing for any row (ADR-0039)
+  // is refused here, before a picture is stored or a shot linked.
+  await mergeReview(pool, schema, access, target, { ...input, dryRun: true });
+  const { caps } = await resolveTarget(pool, schema, access, target, "write");
+  if (pictures.length && !caps.includes("write")) throw new ReviewError(403, `you may not add pictures to the review of ${target.type} ${target.id} (needs "write")`);
 
   let shotsAdded = 0;
   if (pictures.length) {

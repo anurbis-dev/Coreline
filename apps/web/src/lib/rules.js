@@ -3,17 +3,37 @@
 
 /**
  * @typedef {"view" | "create" | "edit" | "delete"} Op
- * @typedef {{ entityType: string, ops: Op[], where?: unknown, fields?: { view?: string[], edit?: string[] } }} Rule
+ * @typedef {"view" | "write" | "noteState" | "reviewState"} ReviewCap
+ * @typedef {{ entityType: string, ops: Op[], where?: unknown, fields?: { view?: string[], edit?: string[] }, review?: ReviewCap[] }} Rule
  *   the shape the server's checkRules accepts (docs/API.md, "Accounts")
  * @typedef {{ view: string[] | "all", edit: string[] | "all" }} FieldLists
  *   "all" is the server's meaning of a missing list: every field, now and later, on every type the rule covers
- * @typedef {{ entityType: string, ops: Op[], where: unknown, fields: FieldLists | null }} RuleModel
+ * @typedef {{ entityType: string, ops: Op[], where: unknown, fields: FieldLists | null, review: ReviewCap[] | null }} RuleModel
  *   `where` undefined = any row; `fields` null = no `fields` key at all (the same as both lists "all")
- * @typedef {{ index: number, code: "noType" | "noOps" | "badFields" | "nullWhere" | "notList" | "notRule" }} RuleProblem
+ * @typedef {{ index: number, code: "noType" | "noOps" | "badFields" | "badReview" | "nullWhere" | "notList" | "notRule" }} RuleProblem
  */
 
 /** @type {readonly Op[]} */
 export const OPS = ["view", "create", "edit", "delete"];
+
+/**
+ * Review capabilities a rule may grant on file and image fields (ADR-0039); a rule without a list grants every one
+ * its operations imply.
+ * @type {ReviewCap[]}
+ */
+export const REVIEW_CAPS = ["view", "write", "noteState", "reviewState"];
+
+/**
+ * A rule's review list after one capability is switched: null again (no list) when every capability is on.
+ * @param {ReviewCap[] | null} review
+ * @param {ReviewCap} cap
+ * @param {boolean} on
+ * @returns {ReviewCap[] | null}
+ */
+export function setReviewCap(review, cap, on) {
+  const now = REVIEW_CAPS.filter((c) => (c === cap ? on : (review ?? REVIEW_CAPS).includes(c)));
+  return now.length === REVIEW_CAPS.length ? null : now;
+}
 
 /** Every type: a rule for `*` has no fields to choose from. */
 export const ALL_TYPES = "*";
@@ -96,6 +116,8 @@ export function checkRules(value) {
     const f = rule.fields;
     if (f !== undefined && (typeof f !== "object" || f === null || Array.isArray(f) || [f.view, f.edit].some((l) => l !== undefined && !(Array.isArray(l) && l.every((k) => typeof k === "string")))))
       throw new RuleError("badFields", i);
+    const review = /** @type {unknown} */ (rule.review);
+    if (review !== undefined && !(Array.isArray(review) && review.every((c) => REVIEW_CAPS.includes(c)))) throw new RuleError("badReview", i);
     return /** @type {Rule} */ (rule);
   });
 }
@@ -127,7 +149,7 @@ export function toModel(rule) {
   const f = rule.fields;
   /** @type {FieldLists | null} */
   const fields = f ? { view: f.view ? [...f.view] : "all", edit: f.edit ? [...f.edit] : "all" } : null;
-  return { entityType: rule.entityType, ops, where: rule.where, fields };
+  return { entityType: rule.entityType, ops, where: rule.where, fields, review: Array.isArray(rule.review) ? REVIEW_CAPS.filter((c) => rule.review?.includes(c)) : null };
 }
 
 /**
@@ -147,6 +169,7 @@ export function fromModel(model) {
     if (model.fields.edit !== "all") fields.edit = [...model.fields.edit];
     rule.fields = fields;
   }
+  if (model.review) rule.review = REVIEW_CAPS.filter((c) => model.review?.includes(c));
   return rule;
 }
 
@@ -167,7 +190,7 @@ export function validateModels(models) {
 
 /** A fresh rule: every type, view only, any row, all fields. @returns {RuleModel} */
 export function newModel() {
-  return { entityType: ALL_TYPES, ops: ["view"], where: undefined, fields: null };
+  return { entityType: ALL_TYPES, ops: ["view"], where: undefined, fields: null, review: null };
 }
 
 /**

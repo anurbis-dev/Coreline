@@ -5,7 +5,7 @@ import { t } from "../i18n/index.js";
 import { api } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
 import { errorText, FormError, openForm } from "../lib/form.js";
-import { ALL_TYPES, fromModel, newModel, OPS, parseRules, RuleError, setEvery, setFieldFlag, summarizeRule, toModel, usesOps, validateModels } from "../lib/rules.js";
+import { ALL_TYPES, fromModel, newModel, OPS, parseRules, REVIEW_CAPS, RuleError, setEvery, setFieldFlag, setReviewCap, summarizeRule, toModel, usesOps, validateModels } from "../lib/rules.js";
 import { entityType, loadSchema } from "../lib/schema.js";
 import { currentUser } from "../lib/session.js";
 import { button, reload } from "./admin-schema.js";
@@ -534,6 +534,30 @@ function ruleBuilder(schema, initial) {
           ),
         ),
       ),
+      // Review capabilities on file and image fields (ADR-0039), for a type that has such fields.
+      any || ownFields(m.entityType).some((f) => f.type === "file" || f.type === "image")
+        ? h(
+            "fieldset",
+            { class: "ct-form__checks" },
+            h("legend", { class: "ct-label" }, t("admin.reviewCaps")),
+            REVIEW_CAPS.map((cap) =>
+              h(
+                "label",
+                { class: "ct-check" },
+                h("input", {
+                  type: "checkbox",
+                  checked: (m.review ?? REVIEW_CAPS).includes(cap),
+                  onchange: (e) => {
+                    m.review = setReviewCap(m.review, cap, /** @type {HTMLInputElement} */ (e.target).checked);
+                    changed();
+                  },
+                }),
+                t(`admin.reviewCap.${cap}`),
+              ),
+            ),
+            h("p", { class: "ct-form__hint ct-muted" }, t("admin.reviewCapsHint")),
+          )
+        : null,
       h(
         "div",
         { class: "ct-form__field" },

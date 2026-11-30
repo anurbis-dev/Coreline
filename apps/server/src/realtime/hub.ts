@@ -325,9 +325,9 @@ export class RealtimeHub {
       client.release();
     }
     const shotMsg = await shotViews(this.deps.files, shots);
-    const rule = conn.access.rows(target.type, "view");
+    // The record's view condition and the review's (ADR-0039): a change through either re-checks the subscription.
     const dependsOn = new Set<string>();
-    if (rule && rule !== "deny") collectPathTypes(rule, dependsOn);
+    for (const rule of [conn.access.rows(target.type, "view"), conn.access.reviewRows(target.type, target.field, "view")]) if (rule && rule !== "deny") collectPathTypes(rule, dependsOn);
     // The message is complete before the subscription starts, so no delta can come without the rows under it.
     const sub: ReviewSub = { sub: subId, target, reviewId, fromSeq: seq, dependsOn };
     conn.reviews.set(subId, sub);
