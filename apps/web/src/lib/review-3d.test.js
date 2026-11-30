@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { MODEL_EXT_LOADERS } from "../vendor/sight/viewers/model3d.js";
 import { MODEL3D_EXT } from "./review-store.js";
-import { isUnsignedMedia, DEFAULT_V3D, MAX_MODELS, cacheLimitBytes, createModelPrefs, createReview3d, makeInspector, parseV3d } from "./review-3d.js";
+import { ARCHIVE_MODEL_EXT, isUnsignedMedia, mtlTextures, pickMainModel, pickMtl, DEFAULT_V3D, MAX_MODELS, cacheLimitBytes, createModelPrefs, createReview3d, makeInspector, parseV3d } from "./review-3d.js";
 
 test("the 3D look: stored values over Sight's defaults, wrong types and unknown keys dropped", () => {
   assert.deepEqual(parseV3d(null), { ...DEFAULT_V3D });
@@ -98,7 +98,9 @@ test("the parsed-model budget stays between 64 and 512 MB", () => {
 });
 
 test("every extension the review screen opens in 3D is one Sight's viewer loads", () => {
-  for (const ext of MODEL3D_EXT) assert.ok(MODEL_EXT_LOADERS.has(ext), ext);
+  // .zip is an archive of them (its main model is one of these; ADR-0040).
+  for (const ext of MODEL3D_EXT) if (ext !== ".zip") assert.ok(MODEL_EXT_LOADERS.has(ext), ext);
+  for (const ext of ARCHIVE_MODEL_EXT) assert.ok(MODEL_EXT_LOADERS.has(ext), ext);
 });
 
 test("a sibling a loader derives from the model's signed URL is told apart from the model itself", () => {
@@ -107,4 +109,26 @@ test("a sibling a loader derives from the model's signed URL is told apart from 
   assert.equal(isUnsignedMedia("http://h/api/media/7/textures/a.jpg?x=1"), true);
   assert.equal(isUnsignedMedia("blob:http://h/1234"), false);
   assert.equal(isUnsignedMedia("https://bucket.example.com/key?X-Amz-Signature=1"), false);
+});
+
+test("an archive opens with its main model: the best format, the shallowest, the one named like the archive", () => {
+  const m = (/** @type {string[]} */ ...paths) => paths.map((path) => ({ path, size: 1 }));
+  assert.equal(pickMainModel(m("car/textures/a.png", "car/car.obj", "car/car.mtl", "car/car.fbx"), "car.zip"), "car/car.fbx");
+  assert.equal(pickMainModel(m("lod/car.gltf", "car.gltf", "other.gltf"), "car.zip"), "car.gltf");
+  assert.equal(pickMainModel(m("a.gltf", "car.gltf"), "Car.zip"), "car.gltf");
+  assert.equal(pickMainModel(m("__MACOSX/car.glb", "x/car.obj"), "car.zip"), "x/car.obj");
+  assert.equal(pickMainModel(m("readme.txt", "a.png"), "car.zip"), null);
+});
+
+test("an OBJ's .mtl and the textures it names", () => {
+  const m = (/** @type {string[]} */ ...paths) => paths.map((path) => ({ path, size: 1 }));
+  assert.equal(pickMtl(m("a/car.obj", "a/CAR.mtl", "b/other.mtl"), "a/car.obj"), "a/CAR.mtl");
+  assert.equal(pickMtl(m("a/car.obj", "b/any.mtl"), "a/car.obj"), "b/any.mtl");
+  assert.equal(pickMtl(m("a/car.obj", "b/one.mtl", "b/two.mtl"), "a/car.obj"), null);
+  const mtl = ["newmtl paint", "Kd 1 1 1", "map_Kd -s 1 1 1 tex\\paint color.png", "map_Bump -bm 0.5 C:\\work\\bump.png", "bump other.png", "map_d alpha.png"].join("\r\n");
+  assert.deepEqual(mtlTextures(mtl), [
+    { slot: "map", file: "tex/paint color.png" },
+    { slot: "bumpMap", file: "bump.png" },
+    { slot: "alphaMap", file: "alpha.png" },
+  ]);
 });

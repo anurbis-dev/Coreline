@@ -360,7 +360,7 @@ test("a file's kind for the viewers: the worker's kind, else its MIME type", () 
   assert.equal(mediaKind({ kind: "other", mime: "model/gltf-binary", name: "Hero.GLB" }), "model3d");
   assert.equal(mediaKind({ kind: null, mime: "application/octet-stream", name: "a.glb" }), "model3d");
   assert.equal(mediaKind({ kind: "other", mime: "application/octet-stream", name: "glb" }), null);
-  for (const name of ["a.stl", "a.PLY", "a.obj", "a.fbx", "a.usd", "a.usda", "a.usdc", "a.usdz", "a.splat", "a.spz", "a.ksplat", "a.sog"]) {
+  for (const name of ["car.zip", "a.stl", "a.PLY", "a.obj", "a.fbx", "a.usd", "a.usda", "a.usdc", "a.usdz", "a.splat", "a.spz", "a.ksplat", "a.sog"]) {
     assert.equal(mediaKind({ kind: "other", mime: "application/octet-stream", name }), "model3d", name);
   }
   // A self-contained .gltf (data: buffers and images) opens; sibling files are a later step (ADR-0040).

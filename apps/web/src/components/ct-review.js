@@ -9,7 +9,7 @@ import { h, render } from "../lib/dom.js";
 import { readPersonal, writePersonal } from "../lib/personal-storage.js";
 import { realtime } from "../lib/realtime.js";
 import { recordHref } from "../lib/record-paths.js";
-import { createReview3d } from "../lib/review-3d.js";
+import { createReview3d, pickMainModel } from "../lib/review-3d.js";
 import { createCorelineStore, extOf, mediaKind, reviewAssetId } from "../lib/review-store.js";
 import { entityType, loadSchema } from "../lib/schema.js";
 import { currentUser, onSessionChange } from "../lib/session.js";
@@ -178,6 +178,21 @@ export class CtReview extends HTMLElement {
     if (is3d) {
       try {
         r3d = await this.review3d(annot, store);
+        // A model archive (ADR-0040): its member list picks the model it opens with.
+        const zip = String(file.urls?.zip ?? "");
+        if (asset.ext === ".zip" && zip) {
+          const res = await fetch(zip, { credentials: "same-origin" });
+          if (!res.ok) throw new Error(`archive ${res.status}`);
+          const members = /** @type {{ path: string, size: number }[]} */ ((await res.json()).members ?? []);
+          const main = pickMainModel(members, asset.name);
+          if (token !== this.token) return;
+          if (!main) {
+            for (const b of [drawBtn, notesBtn]) b.hidden = true;
+            return this.showInStage(stage, t("review.noModelInArchive"));
+          }
+          r3d.setArchive(aid, { main, members });
+          asset.ext = extOf(main);
+        } else r3d.setArchive(aid, null);
       } catch (e) {
         console.warn(e);
         if (token === this.token) this.showInStage(stage, t("review.loadFailed"));

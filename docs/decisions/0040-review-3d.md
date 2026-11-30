@@ -78,14 +78,46 @@ Option 2, with an import map.
 - **Renditions.** Coreline's media worker makes no 3D renditions, and this stage adds no poster. The viewer shows the file's thumbnail as its loading backdrop when one exists, and otherwise a plain background. A 3D poster (a still rendered in the browser, or by the agent's Blender) is possible later.
 - **Permissions.** The per-role review capabilities (ADR-0039) apply through `host.can`, as for 2D.
 
+## Amendment (2026-11-30): model archives
+
+The owner asked for textures with .gltf, FBX and OBJ: "they often carry textures with them". A file field holds one file, so a model with its textures and buffers is uploaded as one `.zip`.
+
+- **Embedded textures need no archive.** A GLB's textures, an FBX's embedded media and a self-contained `.gltf` (data: buffers and images) load from the one file. `connect-src` allows `blob:` and `data:` (see above).
+- **The server reads the archive in place** (`apps/server/src/files/zip.ts`). It range-reads the central directory and the asked member's bytes from the storage. Nothing is unpacked to disk and nothing is executed. Member names are only keys into the directory.
+  - Supported: stored and deflated members, and ZIP64.
+  - Refused: encrypted members and other compression methods (415).
+  - Directories, paths that climb out (`..`) and absolute paths (`C:/…`, `/…` normalized away) are left out of the index, so a zip-slip path never names anything.
+  - At most 20,000 entries and a 64 MB directory. A member may unpack to at most 2 GiB (413). A deflated member that unpacks past its declared size is cut off (a zip bomb cannot outgrow the directory).
+  - The last 64 directories read are kept in memory, keyed by file and stored key.
+- **Members by signed URL, with the signature in the path.**
+  - URL: `GET /api/media/:id/zip/:exp/:sig/<member path>`, signed for the kind `zip`. A file describes it as `urls.zip` when its name or type is a zip and its original is kept.
+  - Because the signature is in the path, a URL a loader resolves relative to the model (`textures/a.png` next to `scene.gltf`) is still signed. No URL rewriting is needed.
+  - Rights are those of the signed URL, as for other media: only someone who may read the file field gets it.
+  - The empty path lists the members.
+- **Finding a member** works as Sight's model-res does: the exact path, else the same path in any letter case, else the only member with that file name anywhere. A model that names its textures by another folder or by a path from the artist's machine still finds them. An ambiguous file name finds nothing.
+- **Served safely.**
+  - Pictures (`png`, `jpg`, `webp`, `gif`, `avif`, `ktx2`) and glTF are served by their type. Everything else (HTML, SVG, scripts, text) is served as `application/octet-stream` and `attachment`.
+  - Every member response carries `nosniff` and `Content-Security-Policy: sandbox; default-src 'none'`, so a member can never run as a page on Coreline's origin.
+- **The review screen.**
+  - A `.zip` in a file field opens in the 3D viewer. The screen reads the member list and opens the main model, chosen by format (GLB, glTF, FBX, USD, OBJ, STL, PLY, splats), then the shallowest path, then the one named like the archive, then by name. `__MACOSX` and dot folders are skipped.
+  - An archive with no model says so.
+  - The store's `model` hooks answer from the archive:
+    - `resUrl`: a URL inside the archive passes; another same-origin URL is asked for by its file name.
+    - `nameUrl` (USD textures by name): the member of that name.
+    - `companions` (an OBJ, whose loader reads no `.mtl`): the textures its `.mtl` names (`map_Kd`, `norm`, `map_Bump` / `bump`, `map_d`, `map_Ke`), from the `.mtl` with the OBJ's name, else the only one.
+  - When there are several models, the screen does not ask the user for now. A picker is possible later.
+- **CLI**: `coreline files members ID`.
+- **Media worker**: no thumbnail for an archive yet.
+- Checked in Chromium:
+  - a `.gltf` + `.bin` + texture with the texture's folder and letter case differing;
+  - an OBJ + MTL whose `map_Kd` is a Windows path;
+  - an FBX naming its texture by an absolute Windows path;
+  - an archive with no model.
+
 ### Open
 
-- **Sibling files**, for a `.gltf` with external buffers, and for OBJ + MTL or FBX with textures. A file field holds one file. Possible answers:
-  - a folder or archive upload, with `resUrl` answering from inside it;
-  - a "companions" file-list field;
-  - a server lookup beside the original on disk, as Sight's `/api/model-res` does.
-
-  This is a product decision for the owner. Until then, such a file shows without its textures, or fails to load and the viewer says so.
+- Several models in one archive: a picker on the review screen, if the automatic choice is not enough in practice.
+- A thumbnail for 3D files and archives (the agent's Blender or a browser render).
 
 ## Consequences
 

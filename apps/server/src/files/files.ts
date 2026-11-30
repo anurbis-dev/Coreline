@@ -2,7 +2,9 @@
 
 import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { Readable } from "node:stream";
+import { buffer } from "node:stream/consumers";
 import type pg from "pg";
+import { findMember, isZip, memberType, openMember, readZipIndex, type ZipMember } from "./zip.ts";
 import type { StorageRegistry } from "./storage.ts";
 import { loadSettings } from "../settings.ts";
 
@@ -13,6 +15,8 @@ export const URL_SECONDS = 6 * 3600;
 const PICTURE_KINDS = ["thumb", "poster", "web", "original"];
 const BROWSER_IMAGES: ReadonlySet<string> = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
 const MAX_ORIGINAL_PICTURE = 10 * 1024 ** 2;
+/** Archive directories kept in memory (ADR-0040): the last ones read, by file and stored key. */
+const ZIP_INDEX_CACHE = 64;
 
 export class FileError extends Error {
   readonly status: number;
@@ -87,6 +91,7 @@ export class FileService {
   private readonly storages: StorageRegistry;
   private readonly secret: Buffer;
   private readonly queue: MediaQueue | null;
+  private readonly zipIndexes = new Map<string, Promise<ZipMember[]>>();
 
   constructor(pool: pg.Pool, storages: StorageRegistry, secret: string, queue: MediaQueue | null) {
     if (secret.length < 16) throw new Error("the media URL secret must be at least 16 characters");
@@ -270,7 +275,12 @@ export class FileService {
       error: f.error,
       skipped: f.skipped,
       originalDeleted: f.original_deleted_at !== null,
-      urls: { ...(f.original_deleted_at ? {} : { original: url("original") }), ...Object.fromEntries(renditions.map((r) => [r.kind, url(r.kind)])) },
+      urls: {
+        ...(f.original_deleted_at ? {} : { original: url("original") }),
+        ...Object.fromEntries(renditions.map((r) => [r.kind, url(r.kind)])),
+        // An archive's members (ADR-0040): the signature is in the path, so a member's relative URLs keep it.
+        ...(!f.original_deleted_at && isZip(f) ? { zip: `${baseUrl}/api/media/${f.id}/zip/${exp}/${this.sign(f.id, "zip", exp)}/` } : {}),
+      },
       renditions: Object.fromEntries(renditions.map((r) => [r.kind, { mime: r.mime, size: Number(r.size), width: r.width, height: r.height, ...r.extra }])),
       expiresAt: new Date(exp * 1000).toISOString(),
     };
@@ -325,6 +335,47 @@ export class FileService {
     if (kind === "original") return f.original_deleted_at ? null : { storage: f.storage, key: f.key, mime: f.mime, size: Number(f.size), name: f.name };
     const r = (await this.pool.query("SELECT * FROM renditions WHERE file_id = $1 AND kind = $2", [fileId, kind])).rows[0] as RenditionRow | undefined;
     return r ? { storage: f.storage, key: r.key, mime: r.mime, size: Number(r.size), name: `${f.name}.${kind}` } : null;
+  }
+
+  /** The members of a zip file's original (ADR-0040), or null when the file is not an archive. */
+  async zipIndex(fileId: number): Promise<ZipMember[] | null> {
+    const at = await this.zipSource(fileId);
+    return at ? this.indexOf(at) : null;
+  }
+
+  /** One member of a zip file, unpacked, found as findMember does; null when the file or the member is not there. */
+  async zipMember(fileId: number, path: string): Promise<{ stream: Readable; path: string; size: number; mime: string } | null> {
+    const at = await this.zipSource(fileId);
+    if (!at) return null;
+    const m = findMember(await this.indexOf(at), path);
+    if (!m) return null;
+    const stream = await openMember(at.read, (start, end) => at.storage.read(at.key, { start, end }), m);
+    return { stream, path: m.path, size: m.size, mime: memberType(m.path) };
+  }
+
+  private async zipSource(fileId: number) {
+    const f = await this.get(fileId);
+    if (!f || f.original_deleted_at || !isZip(f)) return null;
+    const storage = this.storages.get(f.storage);
+    const read = async (start: number, end: number) => buffer(await storage.read(f.key, { start, end }));
+    return { id: f.id, key: f.key, size: Number(f.size), storage, read };
+  }
+
+  private indexOf(at: { id: number; key: string; size: number; read: (start: number, end: number) => Promise<Buffer> }) {
+    const cacheKey = `${at.id}:${at.key}`;
+    let index = this.zipIndexes.get(cacheKey);
+    if (index) this.zipIndexes.delete(cacheKey);
+    else {
+      index = readZipIndex(at.read, at.size);
+      // A failed read is not kept: the next request tries again.
+      index.catch(() => this.zipIndexes.get(cacheKey) === index && this.zipIndexes.delete(cacheKey));
+    }
+    this.zipIndexes.set(cacheKey, index);
+    for (const k of this.zipIndexes.keys()) {
+      if (this.zipIndexes.size <= ZIP_INDEX_CACHE) break;
+      this.zipIndexes.delete(k);
+    }
+    return index;
   }
 
   storage(name: string) {

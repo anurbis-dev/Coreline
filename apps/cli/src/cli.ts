@@ -82,7 +82,7 @@ Journal      journal [--actor LOGIN|ID] [--type T [--id N]] [--project ID] [--op
 Review       review get TYPE ID FIELD | review export TYPE ID FIELD [--out FILE] | review import TYPE ID FIELD FILE|-
                                                        (a file field's review, ADR-0037; FILE is a Sight .srev package)
 Files        upload FILE [--attach TYPE:ID:FIELD --version N] [--wait]   (resumable, 8 MB chunks)
-             files show ID | files limits
+             files show ID | files limits | files members ID   (a .zip's members; ADR-0040)
 Live         watch TYPE [--filter JSON] [--sort f,-g]       (JSON lines until Ctrl+C)
 Admin        users list | users add LOGIN --name N [--email E] [--password-stdin] [--admin] [--person type:id]
              users update ID [--name N] [--active true|false] [--admin true|false] [--password-stdin] [--person type:id|none]
@@ -187,8 +187,12 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
     case "files": {
       const [sub, id] = rest;
       if (sub === "limits") return (await client(io)).call("GET", "/api/uploads/limits");
-      if (sub !== "show" || !id) throw new CliError(EXIT.usage, "files show ID | files limits");
-      return (await client(io)).call("GET", `/api/files/${int(id, "ID")}`);
+      if ((sub !== "show" && sub !== "members") || !id) throw new CliError(EXIT.usage, "files show ID | files limits | files members ID");
+      const api = await client(io);
+      const file = (await api.call("GET", `/api/files/${int(id, "ID")}`)) as { urls?: { zip?: string } };
+      if (sub === "show") return file;
+      if (!file.urls?.zip) throw new CliError(EXIT.invalid, `file ${id} is not a zip archive`);
+      return api.call("GET", file.urls.zip);
     }
     case "settings":
       return settings(rest, io);

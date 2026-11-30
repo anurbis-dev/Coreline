@@ -11,6 +11,7 @@ import { AuthService } from "../auth/auth.ts";
 import { PermissionService } from "../auth/permissions.ts";
 import { DiskStorage, StorageRegistry } from "../files/storage.ts";
 import { FileService } from "../files/files.ts";
+import { makeZip } from "../files/zip-testing.ts";
 import { createTestDb, skipWithoutDb, type TestDb } from "../db/testing.ts";
 
 describe("uploads and media delivery", { skip: skipWithoutDb }, () => {
@@ -159,5 +160,46 @@ describe("uploads and media delivery", { skip: skipWithoutDb }, () => {
     assert.equal((await call("admin", "GET", "/api/uploads/limits")).body.remainingToday, null);
     assert.equal((await call("admin", "POST", "/api/uploads", { json: { name: "e.mov", size: 1_000_001 } })).status, 413);
     await call("admin", "PATCH", "/api/settings", { json: { "uploads.maxFileSize": null, "uploads.dailyBytesPerUser": null, "uploads.maxActivePerUser": null } });
+  });
+
+  test("a zip's members by a signed URL in the path: listed, found by name, never served as a page (ADR-0040)", async () => {
+    const tex = Buffer.alloc(3000, 9);
+    const zip = makeZip([
+      { name: "car/car.gltf", data: '{"asset":{"version":"2.0"}}', deflate: true },
+      { name: "car/Tex/Paint.PNG", data: tex, deflate: true },
+      { name: "readme.html", data: "<script>alert(1)</script>" },
+    ]);
+    const up = await call("ann", "POST", "/api/uploads", { json: { name: "car.zip", size: zip.length, mime: "application/zip" } });
+    await call("ann", "PUT", `/api/uploads/${up.body.id}`, { body: zip, headers: { "content-range": `bytes 0-${zip.length - 1}/${zip.length}` } });
+    const done = await call("ann", "POST", `/api/uploads/${up.body.id}/complete`, { json: {} });
+    const base = String(done.body.urls.zip);
+    assert.match(base, /^\/api\/media\/\d+\/zip\/\d+\/[\w-]+\/$/);
+    // No session needed, as for other media; the signature is the key.
+    const list = await call(null, "GET", base);
+    assert.equal(list.status, 200);
+    assert.deepEqual(list.body.members, [{ path: "car/car.gltf", size: 27 }, { path: "car/Tex/Paint.PNG", size: 3000 }, { path: "readme.html", size: 25 }]);
+    const gltf = await call(null, "GET", `${base}car/car.gltf`);
+    assert.equal(gltf.headers["content-type"], "model/gltf+json");
+    assert.equal(String(gltf.raw), '{"asset":{"version":"2.0"}}');
+    // A texture named relative to the model, in another letter case or folder, is still found.
+    for (const name of ["car/Tex/Paint.PNG", "car/tex/paint.png", "car/textures/Paint.png"]) {
+      const r = await call(null, "GET", base + name.split("/").map(encodeURIComponent).join("/"));
+      assert.equal(r.status, 200, name);
+      assert.equal(r.headers["content-type"], "image/png");
+      assert.deepEqual(r.raw, tex);
+    }
+    const page = await call(null, "GET", `${base}readme.html`);
+    assert.equal(page.headers["content-type"], "application/octet-stream");
+    assert.match(String(page.headers["content-security-policy"]), /sandbox/);
+    assert.match(String(page.headers["content-disposition"]), /^attachment/);
+    assert.equal((await call(null, "GET", `${base}missing.png`)).status, 404);
+    assert.equal((await call(null, "GET", `${base}..%2F..%2Fetc%2Fpasswd`)).status, 404);
+    // A wrong or expired signature, or another file's: 403 (the review screen re-reads its URLs on a 403).
+    const [, id, exp, sig] = /\/api\/media\/(\d+)\/zip\/(\d+)\/([\w-]+)\//.exec(base)!;
+    assert.equal((await call(null, "GET", `/api/media/${id}/zip/${exp}/${sig}x/car/car.gltf`)).status, 403);
+    assert.equal((await call(null, "GET", `/api/media/${id}/zip/${Number(exp) - 1}/${sig}/car/car.gltf`)).status, 403);
+    assert.equal((await call(null, "GET", `/api/media/${Number(id) + 1}/zip/${exp}/${sig}/car/car.gltf`)).status, 403);
+    // A file that is not an archive has no zip URL.
+    assert.equal(fileId > 0 ? (await call("ann", "GET", `/api/files/${fileId}`)).body.urls.zip : undefined, undefined);
   });
 });

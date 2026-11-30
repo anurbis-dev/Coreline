@@ -5,6 +5,7 @@ import type { Readable } from "node:stream";
 import type { Authenticated } from "../auth/auth.ts";
 import type { Access } from "../auth/permissions.ts";
 import { FileError, MAX_CHUNK, type FileService } from "../files/files.ts";
+import { ZipError } from "../files/zip.ts";
 import { queryRecords } from "../data/query.ts";
 import type { LoadedSchema } from "../meta/meta.ts";
 
@@ -136,6 +137,44 @@ export function registerFileRoutes(api: FastifyInstance, ctx: Context): void {
       ctx.requireAdmin(req);
       const b = req.body as { to: string; from?: string; limit?: number };
       return files().moveFiles(b.to, { ...(b.from ? { from: b.from } : {}), ...(b.limit ? { limit: b.limit } : {}) });
+    },
+  );
+
+  // A zip file's members by signed URL (ADR-0040): a model with its textures and buffers in one archive. The signature
+  // is in the path, so URLs a loader makes relative to a member keep it. An empty member path lists the members.
+  // Members are served as bytes or pictures, never as a page: no HTML type, a sandbox CSP, and no sniffing.
+  api.get(
+    "/media/:id/zip/:exp/:sig/*",
+    { schema: { params: { type: "object", properties: { id: { type: "integer", minimum: 1 }, exp: { type: "integer" }, sig: { type: "string", maxLength: 100 } } } } },
+    async (req, reply) => {
+      const { id, exp, sig, "*": rest } = req.params as { id: number; exp: number; sig: string; "*": string };
+      if (!files().verify(id, "zip", exp, sig)) return reply.code(403).send({ error: { code: "forbidden", message: "link expired or invalid" } });
+      reply.header("x-content-type-options", "nosniff").header("content-security-policy", "sandbox; default-src 'none'");
+      try {
+        if (!rest) {
+          const index = await files().zipIndex(id);
+          if (!index) return reply.code(404).send({ error: { code: "not_found", message: "no such archive" } });
+          reply.header("cache-control", "private, max-age=3600");
+          return { members: index.map((m) => ({ path: m.path, size: m.size })) };
+        }
+        let path: string;
+        try {
+          path = decodeURIComponent(rest);
+        } catch {
+          return reply.code(400).send({ error: { code: "invalid", message: "bad member path" } });
+        }
+        const m = await files().zipMember(id, path);
+        if (!m) return reply.code(404).send({ error: { code: "not_found", message: `no member "${path}" in the archive` } });
+        reply
+          .header("content-type", m.mime)
+          .header("content-length", String(m.size))
+          .header("cache-control", "private, max-age=3600")
+          .header("content-disposition", `${m.mime.startsWith("image/") || m.mime.startsWith("model/") ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(m.path.slice(m.path.lastIndexOf("/") + 1))}`);
+        return reply.send(m.stream);
+      } catch (e) {
+        if (e instanceof ZipError) return reply.code(e.status).send({ error: { code: e.status === 413 ? "too_large" : "unsupported", message: e.message } });
+        throw e;
+      }
     },
   );
 
