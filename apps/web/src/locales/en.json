@@ -808,5 +808,11 @@
   "review.noFile": "There is no file in this field yet.",
   "review.videoLater": "Video review is not available yet.",
   "review.unsupported": "This file cannot be reviewed.",
-  "review.lost": "You can no longer see this review."
+  "review.lost": "You can no longer see this review.",
+  "admin.reviewCaps": "Review (file and image fields)",
+  "admin.reviewCap.view": "See notes",
+  "admin.reviewCap.write": "Write notes and drawings",
+  "admin.reviewCap.noteState": "Change note state",
+  "admin.reviewCap.reviewState": "Approve or request changes",
+  "admin.reviewCapsHint": "Seeing notes needs View; the others need Edit on the field."
 }

@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 import type pg from "pg";
 import { FILE_TYPES } from "@coreline/shared";
-import type { Access } from "../auth/permissions.ts";
+import { REVIEW_CAPS, type Access, type ReviewCap } from "../auth/permissions.ts";
 import type { FileService } from "../files/files.ts";
 import { compileFilter } from "../filter/compile.ts";
 import { appendEvents, notifyEvents } from "../journal.ts";
@@ -43,6 +43,8 @@ export interface ResolvedTarget extends Target {
   projectId: number | null;
   /** The file the field holds now, if any. */
   fileId: number | null;
+  /** What the user may do with this review (ADR-0039). */
+  caps: ReviewCap[];
 }
 
 export interface ShotView {
@@ -106,14 +108,17 @@ export async function resolveTarget(db: pg.ClientBase | pg.Pool, schema: LoadedS
   const res = await queryRecords(db, schema, { type: t.type, filter: { field: "id", op: "is", value: t.id }, limit: 1 }, access);
   const record = res.records[0];
   if (!record) throw new ReviewError(404, `${t.type} ${t.id} does not exist`);
-  if (mode === "write") {
-    const edit = access.rows(t.type, "edit");
-    if (edit === "deny" || !access.canEditField(t.type, t.field) || (edit && !(await matches(db, schema, t, edit)))) {
-      throw new ReviewError(403, `you may not change the review of ${t.type} ${t.id}`);
-    }
+  // The review capabilities that hold on this record (ADR-0039).
+  const caps: ReviewCap[] = [];
+  for (const cap of REVIEW_CAPS) {
+    const cond = access.reviewRows(t.type, t.field, cap);
+    if (cond !== "deny" && (cond === null || (await matches(db, schema, t, cond)))) caps.push(cap);
   }
+  // A review the user may not view is hidden like anything else they cannot see.
+  if (!caps.includes("view")) throw new ReviewError(404, `no review on ${t.type} ${t.id} ${t.field}`);
+  if (mode === "write" && caps.length === 1) throw new ReviewError(403, `you may not change the review of ${t.type} ${t.id}`);
   const value = record.fields[t.field] as { id?: unknown } | null | undefined;
-  return { ...t, projectId: record.projectId, fileId: typeof value?.id === "number" ? value.id : null };
+  return { ...t, projectId: record.projectId, fileId: typeof value?.id === "number" ? value.id : null, caps };
 }
 
 async function matches(db: pg.ClientBase | pg.Pool, schema: LoadedSchema, t: Target, cond: Exclude<ReturnType<Access["rows"]>, null | "deny">): Promise<boolean> {
@@ -231,6 +236,8 @@ export interface ReviewView {
   shots: Record<string, ShotView>;
   /** Journal position of this snapshot: subscribe with `since` = seq to get every later change. */
   seq: number;
+  /** What the user may do with this review (ADR-0039). */
+  caps: ReviewCap[];
 }
 
 /** Reads a review as the user may see it. `access` checks come first; one snapshot holds rows and seq. */
@@ -258,7 +265,7 @@ export async function readReview(pool: pg.Pool, schema: LoadedSchema, access: Ac
     c.release();
   }
   const file = t.fileId !== null && files ? await files.describe(t.fileId) : null;
-  return { target: { type: t.type, id: t.id, field: t.field }, file, ...splitRows(rows), shots: await shotViews(files, shots), seq };
+  return { target: { type: t.type, id: t.id, field: t.field }, file, ...splitRows(rows), shots: await shotViews(files, shots), seq, caps: t.caps };
 }
 
 // --- Writing -------------------------------------------------------------------------------------
@@ -391,6 +398,7 @@ export async function mergeReview(pool: pg.Pool, schema: LoadedSchema, access: A
       return !old || !RC.same(old, r);
     });
     changed.forEach(checkRow);
+    requireCaps(t, changed, before);
     const merged = named.map((id) => after.get(id)).filter((r): r is ReviewRow => r !== undefined);
     if (changed.length === 0) {
       await client.query("COMMIT");
@@ -412,6 +420,51 @@ export async function mergeReview(pool: pg.Pool, schema: LoadedSchema, access: A
   } finally {
     client.release();
   }
+}
+
+// --- Capabilities (ADR-0039) ---------------------------------------------------------------------
+
+/** A note's state: `status` / `status_at`, and the state events in its thread (replies with `event`). */
+const NOTE_STATE_KEYS = new Set(["status", "status_at"]);
+const isEvent = (x: unknown) => isObj(x) && typeof x.event === "string" && x.event !== "";
+
+/** The note's data without its state, and its state alone, for telling content changes from state changes. */
+function splitNote(data: Record<string, unknown>): { content: Record<string, unknown>; state: Record<string, unknown> } {
+  const content: Record<string, unknown> = {};
+  const state: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(data)) {
+    if (NOTE_STATE_KEYS.has(k)) state[k] = v;
+    else if (k === "replies" && Array.isArray(v)) {
+      content.replies = v.filter((x) => !isEvent(x));
+      state.events = v.filter(isEvent);
+    } else content[k] = v;
+  }
+  return { content, state };
+}
+
+/**
+ * The capabilities a change of one row needs: the review state row needs `reviewState`; a note's state and state
+ * events need `noteState`; anything else (a new, deleted or revived row, a drawing, a note's text, a plain reply)
+ * needs `write`.
+ */
+export function capsNeeded(old: ReviewRow | undefined, row: ReviewRow): Set<ReviewCap> {
+  if (row.kind === "status" || old?.kind === "status") return new Set(["reviewState"]);
+  if (!old || (old.deleted_at == null) !== (row.deleted_at == null) || old.kind !== "note" || row.kind !== "note") return new Set(["write"]);
+  const need = new Set<ReviewCap>();
+  const a = splitNote(old.data), b = splitNote(row.data);
+  const columns = (r: ReviewRow) => ROW_COLUMNS.filter((c) => c !== "data" && c !== "updated_at").map((c) => r[c]);
+  if (!RC.same(a.content, b.content) || !RC.same(columns(old), columns(row))) need.add("write");
+  if (!RC.same(a.state, b.state)) need.add("noteState");
+  // Only the stamp moved: count it as a content change.
+  if (need.size === 0) need.add("write");
+  return need;
+}
+
+/** Refuses the whole write when it needs a capability the user lacks (ADR-0039). */
+function requireCaps(t: ResolvedTarget, changed: readonly ReviewRow[], before: ReadonlyMap<string, ReviewRow>): void {
+  const missing = new Set<ReviewCap>();
+  for (const row of changed) for (const cap of capsNeeded(before.get(row.id), row)) if (!t.caps.includes(cap)) missing.add(cap);
+  if (missing.size) throw new ReviewError(403, `you may not make this change to the review of ${t.type} ${t.id} (needs ${[...missing].map((c) => `"${c}"`).join(", ")})`);
 }
 
 async function upsertRows(c: pg.ClientBase, reviewId: number, rows: ReviewRow[]): Promise<void> {
@@ -514,6 +567,7 @@ export async function linkShot(
   try {
     await client.query("BEGIN");
     const t = await resolveTarget(client, schema, access, target, "write");
+    if (!t.caps.includes("write")) throw new ReviewError(403, `you may not add pictures to the review of ${t.type} ${t.id} (needs "write")`);
     const reviewId = await lockReview(client, t);
     // FOR SHARE: "delete originals" (ADR-0015) cannot mark this file while the link is being made.
     const f = (await client.query("SELECT uploaded_by, original_deleted_at, mime, status FROM files WHERE id = $1 FOR SHARE", [fileId])).rows[0] as
