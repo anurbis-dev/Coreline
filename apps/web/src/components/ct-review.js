@@ -314,7 +314,8 @@ export class CtReview extends HTMLElement {
 
   /**
    * Mounts Sight's 3D viewer. It loads the model from the signed URL and binds the annotator once the model is up.
-   * A failed load (an expired URL among the causes) reads the review's URLs again and loads once more.
+   * A failed load whose URL the server now refuses (403: expired) reads the review's URLs again and loads once more;
+   * any other failure (a broken or unsupported file) stays as the viewer says it.
    * @param {ReturnType<typeof createReview3d>} r3d
    * @param {HTMLElement} stage
    * @param {HTMLElement} frame
@@ -332,12 +333,19 @@ export class CtReview extends HTMLElement {
         if (retried || !m.viewer.surface.querySelector(":scope > .ph")) return;
         retried = true;
         obs.disconnect();
-        void sh.store.refresh(asset.id, { fresh: true }).then(() => {
-          if (token !== this.token) return;
-          m.unmount();
-          m = r3d.mount(stage, frame, asset);
-          this.viewer = m.viewer;
-        }, () => {});
+        void fetch(sh.store.mediaUrl(asset.id), { headers: { Range: "bytes=0-0" } })
+          .then((res) => {
+            void res.body?.cancel().catch(() => {});
+            if (res.status !== 403) throw new Error("not an expired link");
+            return sh.store.refresh(asset.id, { fresh: true });
+          })
+          .then(() => {
+            if (token !== this.token) return;
+            m.unmount();
+            m = r3d.mount(stage, frame, asset);
+            this.viewer = m.viewer;
+          })
+          .catch(() => {});
       });
       obs.observe(m.viewer.surface, { childList: true });
       return obs;

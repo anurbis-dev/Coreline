@@ -153,6 +153,8 @@ export function createReview3d(deps) {
   /** @type {ReturnType<typeof toolbar> | null} */
   let bar = null;
   const camKeys = new Set();
+  /** @type {string | undefined} The one empty blob behind `glbUrl`, kept for the page's life. */
+  let noGlb;
 
   const host = {
     store: {
@@ -163,7 +165,9 @@ export function createReview3d(deps) {
         resUrl: (/** @type {string} */ _aid, /** @type {string} */ url) => url,
         nameUrl: () => "data:,",
         // No server conversion of a .usdz: the viewer reads it with three's USDLoader.
-        glbUrl: () => "data:,",
+        // An empty blob: not a GLB, so the viewer goes on to USDLoader at once, with no request and no CSP refusal
+        // (connect-src has no data:). Should USDLoader fail too, the viewer reports the GLB parse error.
+        glbUrl: () => (noGlb ??= URL.createObjectURL(new Blob([]))),
         companions: async () => [],
         turns: (/** @type {string} */ aid) => prefs.turns(fileKey(aid)),
         setTurns: (/** @type {string} */ aid, /** @type {number} */ n) => prefs.setTurns(fileKey(aid), n),
