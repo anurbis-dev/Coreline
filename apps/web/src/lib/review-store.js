@@ -24,7 +24,7 @@ import { UNAUTHORIZED_EVENT } from "./api.js";
 /** @typedef {Record<string, any> & { id: string }} Row */
 /** @typedef {{ file: number, url: string, mime?: string, width?: number | null, height?: number | null }} Shot */
 /**
- * @typedef {{ target: ReviewTarget, file: any, rows: Map<string, Row>, rowSeq: Map<string, number>, shots: Map<string, Shot>, seq: number | null, fetchedAt: number, shown: boolean,
+ * @typedef {{ target: ReviewTarget, file: any, rows: Map<string, Row>, rowSeq: Map<string, number>, shots: Map<string, Shot>, seq: number | null, fetchedAt: number, shown: boolean, caps: string[] | null,
  *   expiresAt: number, timer: ReturnType<typeof setTimeout> | undefined, loading: Promise<void> | null }} Review
  */
 /**
@@ -177,7 +177,7 @@ export function createCorelineStore(options) {
     if (!r) {
       const target = parseAssetId(aid);
       if (!target) throw new Error(`not a review: ${aid}`);
-      r = { target, file: null, rows: new Map(), rowSeq: new Map(), shots: new Map(), seq: null, fetchedAt: 0, shown: false, expiresAt: 0, timer: undefined, loading: null };
+      r = { target, file: null, rows: new Map(), rowSeq: new Map(), shots: new Map(), seq: null, fetchedAt: 0, shown: false, caps: null, expiresAt: 0, timer: undefined, loading: null };
       reviews.set(aid, r);
     }
     return r;
@@ -261,6 +261,8 @@ export function createCorelineStore(options) {
     keepRows(r, tombRows(body.deleted), seq);
     keepShots(r, body.shots);
     r.file = body.file ?? null;
+    // What the user may do with it (ADR-0039); null until read.
+    r.caps = Array.isArray(body.caps) ? body.caps.map(String) : null;
     r.seq = typeof body.seq === "number" ? body.seq : r.seq;
     r.fetchedAt = now();
     const exp = Date.parse(r.file?.expiresAt ?? "");
@@ -273,10 +275,16 @@ export function createCorelineStore(options) {
    * Re-reads a review: new signed URLs (after a 403 or near their expiry) and the rows as the server has them.
    * @param {string} aid
    */
-  function refresh(aid) {
+  function refresh(aid, /** @type {{ fresh?: boolean }} */ opts = {}) {
     const r = reviewOf(aid);
-    if (!r.loading) r.loading = fetchReview(aid).finally(() => (r.loading = null));
-    return r.loading;
+    if (r.loading && !opts.fresh) return r.loading;
+    // fresh: a read started after this call (permissions changed: a read on the way may predate the change).
+    const p = (r.loading ?? Promise.resolve()).catch(() => {}).then(() => fetchReview(aid));
+    const mine = p.finally(() => {
+      if (r.loading === mine) r.loading = null;
+    });
+    r.loading = mine;
+    return mine;
   }
 
   /**
@@ -530,6 +538,16 @@ export function createCorelineStore(options) {
 
     /** The file in the review's field (`GET /api/records/.../files/:field`), or null. @param {string} aid */
     file: (aid) => reviews.get(aid)?.file ?? null,
+    /**
+     * Whether the user may do `cap` with the review (ADR-0039): the server's `caps` from its last read; true until
+     * the review was read (the server refuses what is not allowed anyway).
+     * @param {string} aid
+     * @param {string} cap
+     */
+    can(aid, cap) {
+      const caps = reviews.get(aid)?.caps;
+      return caps ? caps.includes(cap) : true;
+    },
     refresh,
     /** Called with the asset id whenever a review's signed URLs were re-read. @param {(aid: string) => void} fn */
     onUrls(fn) {

@@ -55,5 +55,13 @@ export function createTranslator(language, messages, fallback = {}, onMissing = 
     }
     return message.replace(/\{(\w+)\}/g, (whole, name) => (name in params ? String(params[name]) : whole));
   }
+  /**
+   * The message when this language or the fallback has the key, else null (nothing reported): for strings that have
+   * a default of their own elsewhere (Sight's labels, ADR-0038).
+   * @param {string} key
+   * @param {Params} [params]
+   * @returns {string | null}
+   */
+  t.optional = (key, params = {}) => (key in messages || key in fallback ? t(key, params) : null);
   return t;
 }

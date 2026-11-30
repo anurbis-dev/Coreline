@@ -75,7 +75,7 @@ Option 2.
 ### What clients see
 
 - `GET /api/review/...` adds `caps`: the capabilities the user has on this review, for example `["view", "write"]`.
-- The web screen will hide the controls the user lacks once Sight's annotator takes `host.can(capability)` (Sight R0e). Until then, a refused change shows the annotator's "refused" badge.
+- The web screen passes `host.can(capability)` to the annotator (Sight R0f): the `caps` of the review's last read, so the annotator hides what the user may not do. A realtime `reload` (permissions or schema changed) re-reads the review and calls `refreshCaps()`. The server stays the authority: a refused change still shows the annotator's "refused" badge.
 
 ### Admin
 

@@ -3,7 +3,7 @@
 // the annotator's breakpoint (Sight R0d, `narrowAt`) the panel goes under the player.
 // /review/:type/:id/:field
 
-import { t } from "../i18n/index.js";
+import { t, tOptional } from "../i18n/index.js";
 import { api } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
 import { readPersonal, writePersonal } from "../lib/personal-storage.js";
@@ -16,10 +16,20 @@ import { uploadFile } from "../lib/thumbnails.js";
 import { goBack } from "../lib/router.js";
 import { createAnnotator } from "../vendor/sight/annotate.js";
 import { mountImage } from "../vendor/sight/viewers/image.js";
+import { createVideoBar } from "../vendor/sight/viewers/video-bar.js";
+import { mountVideo } from "../vendor/sight/viewers/video.js";
 import { viewerFor } from "../vendor/sight/viewers/viewer.js";
 
 /** Below this width of the screen's own frame the notes panel goes under the player. */
 export const NARROW_AT = 720;
+/**
+ * Sight's strings through Coreline's i18n (rule 7, ADR-0038): `sight.<key>` in a catalog, else Sight's own English
+ * (labels.js). Undefined tells Sight to use its default.
+ * @param {string} key
+ * @param {Record<string, unknown>} [vars]
+ */
+export const sightT = (key, vars) => tOptional(`sight.${key}`, /** @type {any} */ (vars)) ?? undefined;
+
 /** Personal settings of the annotator are stored under this prefix (ADR-0034). */
 const SETTING_PREFIX = "coreline-sight:";
 /** The view's turn / mirror per file, one personal value. */
@@ -31,7 +41,8 @@ const TURNS_KEY = "coreline-review-turns";
  * the user who made them; another user in the same tab reloads the page first (onSessionChange below).
  * `light` is the one frame element the annotator mounts into: it adds a window listener per frame element, so a new
  * element per visit would leak one each time.
- * @type {{ userId: number, store: ReturnType<typeof createCorelineStore>, annot: any, light: HTMLElement } | null}
+ * `aid` is the review open on screen (for `host.can`).
+ * @type {{ userId: number, store: ReturnType<typeof createCorelineStore>, annot: any, light: HTMLElement, aid: string | null } | null}
  */
 let shared = null;
 
@@ -45,9 +56,12 @@ function sharedFor(user) {
     putSetting: (/** @type {string} */ key, /** @type {string} */ value) => writePersonal(SETTING_PREFIX + key, value),
     // What the annotator shows before the server's copy arrives; the server stamps the signed-in user (ADR-0037).
     author: () => currentUser()?.name || currentUser()?.login || "",
+    // The review capabilities of the open review (ADR-0039; Sight R0f): the annotator hides what is not allowed.
+    can: (/** @type {string} */ cap) => (shared?.aid ? store.can(shared.aid, cap) : true),
     narrowAt: NARROW_AT,
+    t: sightT,
   });
-  shared = { userId: user.id, store, annot, light: h("div", { class: "light ct-review__light" }) };
+  shared = { userId: user.id, store, annot, light: h("div", { class: "light ct-review__light" }), aid: null };
   return shared;
 }
 
@@ -68,6 +82,8 @@ export class CtReview extends HTMLElement {
   cleanups = [];
   /** @type {any} */
   viewer = null;
+  /** @type {any} The video bar's functions (video-bar.js), for a video. */
+  vbar = null;
   /** The frame's state object the viewer writes its controls into (view2d.js `host.ctl()`). */
   ctl = /** @type {Record<string, any>} */ ({});
   mounted = false;
@@ -137,21 +153,32 @@ export class CtReview extends HTMLElement {
     render(this, light);
 
     const kind = file ? viewerFor({ kind: mediaKind(file) }) : null;
-    if (kind !== "image") {
+    if (!file || !kind) {
       for (const b of [drawBtn, notesBtn]) b.hidden = true;
-      return this.showInStage(stage, !file ? t("review.noFile") : kind === "video" ? t("review.videoLater") : t("review.unsupported"));
+      return this.showInStage(stage, !file ? t("review.noFile") : t("review.unsupported"));
     }
+    const isVideo = kind === "video";
 
-    const asset = { id: aid, kind: "image", name: String(file.name ?? ""), width: Number(file.width) || 0, height: Number(file.height) || 0 };
+    const asset = { id: aid, kind, name: String(file.name ?? ""), width: Number(file.width) || 0, height: Number(file.height) || 0, duration: Number(file.duration) || 0 };
+    // A video's bar under the player: the frame's DOM that Sight's video bar paints and wires (video-bar.js).
+    const vbarEl = isVideo ? this.videoBarElement() : null;
+    if (vbarEl) light.append(vbarEl);
     // The frame's state: the viewer finds the frame's buttons under `el` and writes its controls here.
-    this.ctl = { el: light };
+    this.ctl = { el: light, bar: vbarEl, asset };
     annot.mount(light);
     this.mounted = true;
     this.cleanups.push(() => {
       annot.unmount();
       this.mounted = false;
     });
+    // The review's capabilities (read with it above) before the annotator builds its controls for this file.
+    const sh = /** @type {NonNullable<typeof shared>} */ (shared);
+    sh.aid = aid;
+    this.cleanups.push(() => {
+      if (sh.aid === aid) sh.aid = null;
+    });
     annot.setAsset(asset);
+    annot.refreshCaps?.();
 
     const vhost = {
       ctl: () => (this.mounted ? this.ctl : null),
@@ -167,27 +194,45 @@ export class CtReview extends HTMLElement {
       },
       rotHeld: () => false,
       takeRotTool: () => null,
+      t: sightT,
+      ...(isVideo ? this.videoHooks(annot, store, asset) : {}),
     };
     const docSize = asset.width > 0 && asset.height > 0 ? { w: asset.width, h: asset.height } : undefined;
-    this.viewer = mountImage(stage, asset, store.mediaUrl(aid), docSize ? { docSize } : {}, vhost);
+    this.viewer = (isVideo ? mountVideo : mountImage)(stage, asset, store.mediaUrl(aid), docSize ? { docSize } : {}, vhost);
     this.cleanups.push(() => this.viewer?.destroy?.());
+    const media = /** @type {HTMLImageElement | HTMLVideoElement} */ (this.viewer.media);
+    if (isVideo && vbarEl) this.wireVideoBar(vbarEl, /** @type {HTMLVideoElement} */ (media));
 
-    // An expired signed URL: new URLs, then the picture again (once per load error).
-    const media = /** @type {HTMLImageElement} */ (this.viewer.media);
+    // An expired signed URL: new URLs, then the picture again (once per load error), a video where it was.
     let retried = false;
     const onError = () => {
       if (retried) return;
       retried = true;
+      const at = media instanceof HTMLVideoElement ? media.currentTime : 0;
       void store.refresh(aid).then(() => {
-        if (token === this.token) media.src = store.mediaUrl(aid);
+        if (token !== this.token) return;
+        media.src = store.mediaUrl(aid);
+        if (media instanceof HTMLVideoElement && at) media.currentTime = at;
       }, () => {});
     };
     media.addEventListener("error", onError);
-    media.addEventListener("load", () => (retried = false));
+    media.addEventListener(isVideo ? "loadeddata" : "load", () => (retried = false));
 
     // Live: rows changed elsewhere go to the annotator by id (rule 5).
     const unwatch = store.watch(aid, (rows) => annot.applyRows(rows), (msg) => {
-      if (msg.t !== "error" || token !== this.token) return;
+      if (token !== this.token) return;
+      // Permissions or the schema changed: read the review's capabilities again.
+      if (msg.t === "reload") {
+        const reread = (/** @type {number} */ tries) =>
+          store.refresh(aid, { fresh: true }).then(
+            () => token === this.token && annot.refreshCaps?.(),
+            // A failed read (network, 5xx) is tried again, so the capabilities do not stay as they were.
+            () => tries > 0 && token === this.token && setTimeout(() => void reread(tries - 1), 2000),
+          );
+        void reread(3);
+        return;
+      }
+      if (msg.t !== "error") return;
       // No longer visible: nothing on screen may still write to it.
       this.close();
       this.showMessage(t("review.lost"));
@@ -199,10 +244,120 @@ export class CtReview extends HTMLElement {
     // Keys: the annotator's (draw, tools, undo, the notes panel), while this screen is open.
     const onKey = (/** @type {KeyboardEvent} */ e) => {
       if (e.defaultPrevented) return;
-      annot.onKey(e);
+      if (annot.onKey(e)) return;
+      // Space plays / pauses a video (outside a text field).
+      const target = /** @type {HTMLElement | null} */ (e.target instanceof HTMLElement ? e.target : null);
+      const typing = !!target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT|BUTTON)$/.test(target.tagName));
+      if (isVideo && e.code === "Space" && !typing && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        if (e.repeat) return;
+        const v = /** @type {HTMLVideoElement} */ (media);
+        if (v.paused) void v.play().catch(() => {});
+        else v.pause();
+      }
     };
     document.addEventListener("keydown", onKey);
     this.cleanups.push(() => document.removeEventListener("keydown", onKey));
+  }
+
+  /** The video bar's DOM (video-bar.js reads it by these classes and data attributes). */
+  videoBarElement() {
+    return h(
+      "div",
+      { class: "vbar ct-vbar" },
+      h("button", { type: "button", class: "ct-vbar__btn ct-vbar__play", "data-play": "", title: t("review.play"), "aria-label": t("review.play") }, "▶"),
+      h("span", { class: "ct-vbar__time", "data-cur": "", tabindex: "0" }),
+      h("div", { class: "vtrack ct-vbar__track" }, h("div", { class: "vcaches" }), h("div", { class: "vplay" })),
+      h("span", { class: "ct-vbar__time ct-vbar__dur", "data-dur": "" }),
+      h("span", { class: "ct-vbar__snd" }, h("button", { type: "button", class: "ct-vbar__btn", "data-snd": "" }), h("div", { class: "vpop", hidden: true }, h("i"), h("b"))),
+      h("button", { type: "button", class: "ct-vbar__btn", "data-loop": "" }),
+      h("span", { class: "ct-vbar__mem", "data-mem": "", hidden: true }),
+    );
+  }
+
+  /**
+   * The video module's frame hooks (viewers/video.js, video-bar.js). Coreline has no server-side RAM window, scrub
+   * copy or scrub sound yet: the player streams the signed `web` rendition, and those hooks do nothing.
+   * @param {any} annot
+   * @param {ReturnType<typeof createCorelineStore>} store
+   * @param {{ id: string }} asset
+   */
+  videoHooks(annot, store, asset) {
+    const snap = {
+      scrubSnapped: (/** @type {PointerEvent} */ e) => e.ctrlKey || e.metaKey,
+      scrubSnap: (/** @type {number} */ t, /** @type {number} */ tol) => annot.snapTime?.(t, tol) ?? t,
+      snapPx: () => 10,
+    };
+    const fmtTime = (/** @type {number} */ s) => {
+      // Tenths first, so 59.96 s reads 1:00.0, not 0:60.0.
+      const tenths = Math.round(Math.max(0, s) * 10);
+      const m = Math.floor(tenths / 600);
+      return `${m}:${((tenths - m * 600) / 10).toFixed(1).padStart(4, "0")}`;
+    };
+    this.vbar = createVideoBar({
+      ctl: () => (this.mounted ? this.ctl : null),
+      // The bar reads the frame rate from the store; scrub sound (store.video) is not offered by Coreline's store.
+      store,
+      annot,
+      curAsset: () => asset,
+      flash: (/** @type {string} */ s) => annot.toast?.(s),
+      fmtTime,
+      placeMenu: (/** @type {HTMLElement} */ m, /** @type {number} */ x, /** @type {number} */ y) => {
+        m.style.position = "fixed";
+        m.style.left = `${Math.max(4, Math.min(x, innerWidth - m.offsetWidth - 4))}px`;
+        m.style.top = `${Math.max(4, y)}px`;
+      },
+      uiK: () => 1,
+      t: sightT,
+      seqDurs: () => [],
+      seqLocate: () => ({ k: 0, t: 0 }),
+      seqGo: () => {},
+      paintSeqBar: () => {},
+      ...snap,
+    });
+    const vbar = this.vbar;
+    const none = () => {};
+    return {
+      paintVBar: () => vbar.paintVBar(),
+      vApplySnd: (/** @type {HTMLVideoElement} */ el) => vbar.vApplySnd(el),
+      vApplyLoop: (/** @type {HTMLVideoElement} */ el) => vbar.vApplyLoop(el),
+      bindVBar: (/** @type {any[]} */ ...a) => /** @type {any} */ (vbar.bindVBar)(...a),
+      // Streaming starts here (Sight's video-cache.js sets the source and opens the RAM window): the signed URL.
+      startVideoCache: (/** @type {HTMLVideoElement} */ el, /** @type {{ id: string }} */ a, /** @type {boolean} */ keep) => {
+        if (!keep) el.src = store.mediaUrl(a.id);
+      },
+      pushVideoFocus: none,
+      scrubPrepare: none,
+      scrubHear: none,
+      scrubSilence: none,
+      seqOnReady: none,
+      seqKeepStill: none,
+      seqAdvance: none,
+      seqScrubBegin: none,
+      convertForPlayback: async () => ({ ok: false }),
+      scrubUrl: () => "",
+      ...snap,
+    };
+  }
+
+  /**
+   * The bar's own controls: sound, loop and the position field (video-bar.js), and the play button.
+   * @param {HTMLElement} bar
+   * @param {HTMLVideoElement} video
+   */
+  wireVideoBar(bar, video) {
+    this.vbar?.bindVBarUi(bar);
+    const play = /** @type {HTMLButtonElement} */ (bar.querySelector("[data-play]"));
+    const paint = () => {
+      const label = t(video.paused ? "review.play" : "review.pause");
+      play.textContent = video.paused ? "▶" : "❚❚";
+      play.title = label;
+      play.setAttribute("aria-label", label);
+    };
+    play.addEventListener("click", () => (video.paused ? void video.play().catch(() => {}) : video.pause()));
+    for (const ev of ["play", "pause", "ended"]) video.addEventListener(ev, paint);
+    paint();
+    this.cleanups.push(() => this.vbar?.vMenuClose());
   }
 
   /** @param {string} text */
