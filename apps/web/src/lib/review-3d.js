@@ -100,6 +100,18 @@ export function createModelPrefs(io) {
 }
 
 /**
+ * A URL under /api/media/ without a signature: a sibling file a loader derived from the model's URL. @param {string} url
+ */
+export function isUnsignedMedia(url) {
+  try {
+    const u = new URL(url, globalThis.location?.href ?? "http://localhost/");
+    return u.pathname.startsWith("/api/media/") && !u.searchParams.has("sig");
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Coreline's model inspector: the meshes in the order a view's hidden list counts them (model3d-core.js meshOrder,
  * the order of Sight's inspector), so a view made in Sight hides the same meshes here. No selection or panels yet.
  * `modelBox()` is the world box of the visible meshes as they are now (explode, turns), for F.
@@ -153,8 +165,9 @@ export function createReview3d(deps) {
   /** @type {ReturnType<typeof toolbar> | null} */
   let bar = null;
   const camKeys = new Set();
-  /** @type {string | undefined} The one empty blob behind `glbUrl`, kept for the page's life. */
-  let noGlb;
+  /** @type {string | undefined} The one empty blob behind `glbUrl` and missing siblings, kept for the page's life. */
+  let noFile;
+  const empty = () => (noFile ??= URL.createObjectURL(new Blob([])));
 
   const host = {
     store: {
@@ -162,12 +175,14 @@ export function createReview3d(deps) {
       model: {
         // Sibling files (a .gltf's buffers, an OBJ's MTL, FBX textures) wait on a product decision (ADR-0040): the
         // loaders ask for them beside the model's URL and get a 404.
-        resUrl: (/** @type {string} */ _aid, /** @type {string} */ url) => url,
+        // The model's own signed URL passes; a sibling the loader made from it (`/api/media/<id>/tex.png`, no
+        // signature) gets the empty blob, so it fails at once instead of a 400 and the FBX texture wait.
+        resUrl: (/** @type {string} */ _aid, /** @type {string} */ url) => (isUnsignedMedia(url) ? empty() : url),
         nameUrl: () => "data:,",
         // No server conversion of a .usdz: the viewer reads it with three's USDLoader.
         // An empty blob: not a GLB, so the viewer goes on to USDLoader at once, with no request and no CSP refusal
         // (connect-src has no data:). Should USDLoader fail too, the viewer reports the GLB parse error.
-        glbUrl: () => (noGlb ??= URL.createObjectURL(new Blob([]))),
+        glbUrl: () => empty(),
         companions: async () => [],
         turns: (/** @type {string} */ aid) => prefs.turns(fileKey(aid)),
         setTurns: (/** @type {string} */ aid, /** @type {number} */ n) => prefs.setTurns(fileKey(aid), n),
@@ -220,7 +235,9 @@ export function createReview3d(deps) {
     /** @type {any} */ onV3DEnvFile: null,
     t: deps.t,
   };
-  const viewer = deps.createModel3d(host);
+  // `let`: a retry after an expired link starts a fresh viewer, whose per-file memory (a .ply's splat sniff, read
+  // from the refused link) is not the failed one's.
+  let viewer = deps.createModel3d(host);
 
   /** The toolbar over the bottom of the stage (Sight's .v3d-shade and its animation row). */
   function toolbar() {
@@ -357,6 +374,10 @@ export function createReview3d(deps) {
           }
         },
       };
+    },
+    /** A fresh viewer for the next mount: the old one's caches (parsed models, splat sniffs) are dropped. */
+    renew() {
+      viewer = deps.createModel3d(host);
     },
     /**
      * The 3D keys (Sight's lightbox): W A S D Q E fly, F frames the model, 1–9 go to a saved view, Alt+1–9 save one,

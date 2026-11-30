@@ -342,6 +342,7 @@ export class CtReview extends HTMLElement {
           .then(() => {
             if (token !== this.token) return;
             m.unmount();
+            r3d.renew();
             m = r3d.mount(stage, frame, asset);
             this.viewer = m.viewer;
           })
