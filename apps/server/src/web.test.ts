@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp } from "./app.ts";
@@ -21,7 +22,7 @@ test("serves index.html with a content security policy at / and at client paths"
     const res = await app.inject({ method: "GET", url });
     assert.equal(res.statusCode, 200, url);
     assert.match(res.headers["content-type"] as string, /^text\/html/);
-    assert.match(res.headers["content-security-policy"] as string, /script-src 'self';/);
+    assert.match(res.headers["content-security-policy"] as string, /script-src 'self' 'wasm-unsafe-eval';/);
     assert.equal(res.headers["cache-control"], "no-cache");
     assert.equal(res.body, "<!doctype html><title>app</title>");
   }
@@ -62,6 +63,34 @@ test("the default root is the web client in the repository", async () => {
   assert.match(page.body, /<ct-app>/);
   const strings = await real.inject({ method: "GET", url: "/locales/en.json" });
   assert.equal(strings.json()["app.name"], "Coreline");
+});
+
+test("the page's inline import map is allowed by its hash, and nothing else inline (ADR-0040)", async () => {
+  const real = buildApp({ checkDatabase: async () => {}, version: "test", webRoot: DEFAULT_WEB_ROOT });
+  const page = await real.inject({ method: "GET", url: "/" });
+  const map = /<script type="importmap">([\s\S]*?)<\/script>/.exec(page.body)?.[1];
+  assert.ok(map, "index.html has an import map");
+  const hash = createHash("sha256").update(map, "utf8").digest("base64");
+  const csp = page.headers["content-security-policy"] as string;
+  assert.ok(csp.includes(`script-src 'self' 'wasm-unsafe-eval' 'sha256-${hash}';`), csp);
+  assert.doesNotMatch(csp, /script-src[^;]*'unsafe-(inline|eval)'/);
+  assert.match(csp, /worker-src 'self' blob:/);
+  // The DRACO decoder is served as WebAssembly.
+  const wasm = await real.inject({ method: "GET", url: "/vendor/sight/vendor/jsm/libs/draco/gltf/draco_decoder.wasm" });
+  assert.equal(wasm.statusCode, 200);
+  assert.equal(wasm.headers["content-type"], "application/wasm");
+  assert.ok(readFileSync(join(DEFAULT_WEB_ROOT, "index.html"), "utf8").includes(map));
+});
+
+test("a page with no import map gets no hash, and a changed page a new one", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "coreline-web-map-"));
+  writeFileSync(join(dir, "index.html"), "<!doctype html><title>x</title>");
+  const local = buildApp({ checkDatabase: async () => {}, version: "test", webRoot: dir });
+  const before = (await local.inject({ method: "GET", url: "/" })).headers["content-security-policy"] as string;
+  assert.doesNotMatch(before, /sha256-/);
+  writeFileSync(join(dir, "index.html"), '<!doctype html><script type="importmap">{"imports":{}}</script>');
+  const after = (await local.inject({ method: "GET", url: "/" })).headers["content-security-policy"] as string;
+  assert.ok(after.includes(`'sha256-${createHash("sha256").update('{"imports":{}}').digest("base64")}'`), after);
 });
 
 test("serves the shared package's browser modules with their types stripped", async () => {

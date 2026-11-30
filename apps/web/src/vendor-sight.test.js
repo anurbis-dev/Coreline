@@ -1,14 +1,45 @@
 // Coreline imports Sight's vendored modules (ADR-0037); the copy moves automatically (.github/workflows/sync-sight.yml).
 // This test loads every vendored script and checks that each name Coreline imports from it is still exported, so a
 // Sight change that renames or drops one fails CI instead of breaking the review screen at runtime.
+// Bare names (three.js, its addons, Spark: ADR-0040) resolve here through the import map in index.html, as in the
+// browser, so the map is tested too: a name it does not map, or maps to a missing file, fails the load.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { registerHooks } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const src = dirname(fileURLToPath(import.meta.url));
 const vendor = join(src, "vendor", "sight");
+
+/** index.html's import map: bare name (or prefix ending in "/") → a path under apps/web/src. */
+function importMap() {
+  const html = readFileSync(join(src, "index.html"), "utf8");
+  const maps = [...html.matchAll(/<script type="importmap">([\s\S]*?)<\/script>/g)];
+  assert.equal(maps.length, 1, "index.html has one import map");
+  return /** @type {Record<string, string>} */ (JSON.parse(/** @type {string} */ (maps[0]?.[1])).imports);
+}
+
+/** @param {string} spec @param {Record<string, string>} map @returns {string | null} a URL path, as the browser resolves it */
+function resolveMapped(spec, map) {
+  if (Object.hasOwn(map, spec) && !spec.endsWith("/")) return /** @type {string} */ (map[spec]);
+  const key = Object.keys(map)
+    .filter((k) => k.endsWith("/") && spec.startsWith(k))
+    .sort((a, b) => b.length - a.length)[0];
+  return key ? map[key] + spec.slice(key.length) : null;
+}
+
+const map = importMap();
+registerHooks({
+  resolve(spec, context, next) {
+    const path = /^[@a-z]/i.test(spec) && !spec.startsWith("node:") ? resolveMapped(spec, map) : null;
+    return path ? next(pathToFileURL(join(src, path)).href, context) : next(spec, context);
+  },
+});
+
+/** Vendored files that are not modules: the DRACO decoder's classic worker script, run by DRACOLoader. */
+const NOT_MODULES = new Set([join(vendor, "vendor", "jsm", "libs", "draco", "gltf", "draco_wasm_wrapper.js")]);
 
 /** @param {string} dir @returns {string[]} */
 function files(dir) {
@@ -29,7 +60,22 @@ function vendored(dir) {
 }
 
 test("every vendored Sight module loads", async () => {
-  for (const file of vendored(vendor)) await import(pathToFileURL(file).href);
+  for (const file of vendored(vendor)) if (!NOT_MODULES.has(file)) await import(pathToFileURL(file).href);
+});
+
+test("the import map maps every bare name Sight's viewers import, dynamic imports too, to a vendored file", async () => {
+  const { IMPORT_MAP, moduleNames } = await import(pathToFileURL(resolve(src, "../../../tools/dev/sync-sight.mjs")).href);
+  // The same names and files as Sight's own map, under /vendor/sight/.
+  assert.deepEqual(map, Object.fromEntries(Object.entries(IMPORT_MAP).map(([k, v]) => [k, `/vendor/sight/${v}`])));
+  for (const file of vendored(vendor)) {
+    if (NOT_MODULES.has(file)) continue;
+    for (const spec of moduleNames(readFileSync(file, "utf8"))) {
+      if (spec.startsWith(".")) continue;
+      const path = resolveMapped(spec, map);
+      assert.ok(path, `${relative(src, file)} imports "${spec}", which index.html's import map does not map`);
+      assert.ok(existsSync(join(src, path)), `"${spec}" maps to ${path}, which is not vendored`);
+    }
+  }
 });
 
 test("every name Coreline imports from Sight's modules is exported", async () => {

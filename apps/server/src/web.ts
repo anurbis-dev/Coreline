@@ -1,5 +1,6 @@
 // Serves the web client (apps/web/src) as it is, with no build step (ADR-0025).
 
+import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { stripTypeScriptTypes } from "node:module";
@@ -22,24 +23,41 @@ const TYPES: Record<string, string> = {
   ".png": "image/png",
   ".webp": "image/webp",
   ".woff2": "font/woff2",
+  ".wasm": "application/wasm",
   ".ico": "image/x-icon",
 };
 
-// Same origin only for code and connections; images and media may also come from presigned storage URLs.
-// Styles allow inline: Sight's vendored annotator injects its stylesheet and sets style attributes in its markup
-// (ADR-0038). Scripts stay same-origin only.
-const CSP = [
-  "default-src 'self'",
-  "script-src 'self'",
-  "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data: blob: https:",
-  "media-src 'self' blob: https:",
-  "connect-src 'self'",
-  "object-src 'none'",
-  "base-uri 'self'",
-  "form-action 'self'",
-  "frame-ancestors 'none'",
-].join("; ");
+/**
+ * Same origin only for code; images, media and the 3D viewer's model files may also come from presigned storage URLs
+ * (an object storage redirects there; the 3D loaders fetch them, hence `connect-src https:`).
+ * Styles allow inline: Sight's vendored annotator injects its stylesheet and sets style attributes in its markup
+ * (ADR-0038). Scripts are same-origin files, plus the page's inline import map, allowed by its hash (ADR-0040).
+ * The 3D viewer (ADR-0040) compiles WebAssembly (the DRACO decoder, Spark), so `'wasm-unsafe-eval'`, which allows
+ * WebAssembly only, not eval; Spark and the DRACO decoder run their workers from blob: URLs.
+ * @param hashes the `'sha256-…'` sources of the page's inline import maps
+ */
+export function contentSecurityPolicy(hashes: string[] = []): string {
+  return [
+    "default-src 'self'",
+    ["script-src 'self' 'wasm-unsafe-eval'", ...hashes].join(" "),
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob: https:",
+    "media-src 'self' blob: https:",
+    "connect-src 'self' https:",
+    "worker-src 'self' blob:",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+  ].join("; ");
+}
+
+/** The CSP hash sources of a page's inline import maps (`<script type="importmap">…</script>`), in order. */
+export function importMapHashes(html: string): string[] {
+  return [...html.matchAll(/<script type="importmap">([\s\S]*?)<\/script>/g)].map(
+    (m) => `'sha256-${createHash("sha256").update(m[1] ?? "", "utf8").digest("base64")}'`,
+  );
+}
 
 /**
  * Every GET outside /api and /health: a file under `root` when one exists, otherwise index.html,
@@ -47,6 +65,17 @@ const CSP = [
  */
 export function registerWeb(app: FastifyInstance, root: string): void {
   const base = resolve(root);
+
+  // A page's CSP, read again only when the page changed (its etag).
+  const policies = new Map<string, { etag: string; csp: string }>();
+  const policyFor = async (file: string, etag: string) => {
+    let entry = policies.get(file);
+    if (entry?.etag !== etag) {
+      entry = { etag, csp: contentSecurityPolicy(importMapHashes(await readFile(file, "utf8"))) };
+      policies.set(file, entry);
+    }
+    return entry.csp;
+  };
 
   const send = async (reply: FastifyReply, file: string, ifNoneMatch: string | undefined) => {
     const info = await stat(file);
@@ -58,7 +87,7 @@ export function registerWeb(app: FastifyInstance, root: string): void {
       .header("cache-control", "no-cache")
       .header("x-content-type-options", "nosniff")
       .header("referrer-policy", "same-origin");
-    if (type.startsWith("text/html")) reply.header("content-security-policy", CSP);
+    if (type.startsWith("text/html")) reply.header("content-security-policy", await policyFor(file, etag));
     const matches = ifNoneMatch?.split(",").some((tag) => tag.trim() === etag || tag.trim() === "*");
     if (matches) return reply.code(304).send();
     return reply.header("content-length", info.size).send(createReadStream(file));
