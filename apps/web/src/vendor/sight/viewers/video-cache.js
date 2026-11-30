@@ -18,6 +18,7 @@
 //   cacheGen()     the generation of the windows' owner (bumped when compare takes them / hands them back)
 //   paintVBar()    repaint the video bar
 import { cacheBarHtml } from "../video-cache-bar.js";
+import { viewerT } from "./viewer.js";
 
 export function paintCacheBars(el, snap){
   if (!el) return;
@@ -29,6 +30,7 @@ export function paintCacheBars(el, snap){
 
 export function createVideoCache(host){
   const lt = () => host.ctl();
+  const T = viewerT(host);   // UI strings (labels.js)
   const store = host.store;
   const paintVBar = () => host.paintVBar();
   function applyCacheSnap(snap){
@@ -121,12 +123,12 @@ export function createVideoCache(host){
       const hud = el.parentElement?.querySelector(".view-hud");
       // (the loading mark only while converting: show("") and the error take it off)
       const show = (text, busy) => { if (hud){ hud.textContent = text; hud.classList.toggle("ld", !!busy); } };
-      show("Converting for playback…", true);
-      const res = await store.convertForPlayback(a.id, (p) => show(`Converting for playback… ${Math.round(p * 100)}%`, true),
+      show(T("vcache.converting"), true);
+      const res = await store.convertForPlayback(a.id, (p) => show(T("vcache.convertingPct", { pct: Math.round(p * 100) }), true),
         () => !!lt() && lt().video === el);
       if (!lt() || lt().video !== el) return;
       // A sequence jump waiting to land on this clip never will: let frame / marker keys move on again.
-      if (!res.ok){ show(`Cannot play this file: ${res.error}`); if (lt().seq) lt().seq.pendT = lt().seq.pendPlay = null; return; }
+      if (!res.ok){ show(T("vcache.cannotPlay", { error: res.error })); if (lt().seq) lt().seq.pendT = lt().seq.pendPlay = null; return; }
       show("");
       el.src = store.mediaUrl(a.id, { copy: true });
       pushVideoFocus(el, a, 0);

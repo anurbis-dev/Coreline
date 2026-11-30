@@ -21,12 +21,14 @@
 //   scrubSnapped(e), scrubSnap(t, tol), snapPx()                    Ctrl-scrub snap to an annotated frame
 import { paintCacheBars } from "./video-cache.js";
 import { createScrubAudio } from "./scrub-audio.js";
+import { viewerT, escHtml } from "./viewer.js";
 
 export function createVideoBar(host){
   const lt = () => host.ctl();
+  const T = viewerT(host);   // UI strings (labels.js): the host's t, else English
   // (sound while scrubbing: it reads the sound settings below live)
   const { scrubPrepare, scrubHear, scrubSilence, scrubAudioStop, saApplyVol } = createScrubAudio({
-    ctl: host.ctl, store: host.store, flash: (s) => host.flash(s), sound: () => vsnd, muted: () => vIsMuted(),
+    ctl: host.ctl, store: host.store, flash: (s) => host.flash(s), t: (k, v) => host.t?.(k, v), sound: () => vsnd, muted: () => vIsMuted(),
   });
   const VICO = {
     snd: '<path d="M4 9.5h3l5-4v13l-5-4H4z"/><path d="M15.5 9.2a4 4 0 0 1 0 5.6"/><path d="M18.4 6.6a7.6 7.6 0 0 1 0 10.8"/>',
@@ -55,7 +57,7 @@ export function createVideoBar(host){
     play.style.left = (dur > 0 ? (cur / dur) * 100 : 0) + "%";
     paintCacheBars(lt().bar.querySelector(".vcaches"), lt().snap);
     const snap = lt().snap;
-    lt().bar.querySelector("[data-mem]").textContent = snap ? `RAM ${Math.round(snap.bytes / 1048576)} / ${snap.mb} MB` : "";
+    lt().bar.querySelector("[data-mem]").textContent = snap ? T("vbar.ram", { used: Math.round(snap.bytes / 1048576), total: snap.mb }) : "";
     if (lt().seq) host.paintSeqBar(false);
   }
   // Volume / mute onto a video the lightbox shows (a sequence's adopted clip takes the old clip's state).
@@ -80,7 +82,7 @@ export function createVideoBar(host){
       b.dataset.st = st;
       b.innerHTML = vico(off ? "sndoff" : "snd");
       b.classList.toggle("scrub", vsnd.scrub);
-      b.title = `Sound ${off ? "off" : pct + " %"} — click: ${off ? "unmute" : "mute"} · drag up / down: volume · right-click / long press: sound while scrubbing (now ${vsnd.scrub ? "on" : "off"})`;
+      b.title = T("vbar.sound", { level: off ? T("vbar.off") : T("vbar.pct", { n: pct }), action: T(off ? "vbar.unmute" : "vbar.mute"), scrub: T(vsnd.scrub ? "vbar.on" : "vbar.off") });
       b.setAttribute("aria-label", b.title);
     }
     pop.querySelector("i").style.height = pct + "%";
@@ -104,7 +106,7 @@ export function createVideoBar(host){
   function vToggleScrubSnd(){
     vsnd.scrub = !vsnd.scrub;
     vsave("sight.vsnd", vsnd); vSndPaint(false);
-    host.flash(vsnd.scrub ? "Sound while scrubbing: on" : "Sound while scrubbing: off");
+    host.flash(T(vsnd.scrub ? "vbar.scrubOn" : "vbar.scrubOff"));
     if (vsnd.scrub && lt()?.asset?.kind === "video") scrubPrepare(lt().asset.id, lt().scrubT ?? lt().video?.currentTime ?? 0);
     else scrubAudioStop();
   }
@@ -116,14 +118,14 @@ export function createVideoBar(host){
     const k = vloop.on ? "loop" : "once";
     if (b.dataset.ico !== k){
       b.dataset.ico = k; b.innerHTML = vico(k); b.classList.toggle("on", vloop.on);
-      b.title = vloop.on ? "Loop: replays from the start (click: play once and stop)" : "Play once and stop (click: loop)";
+      b.title = T(vloop.on ? "vbar.loop.title" : "vbar.once.title");
       b.setAttribute("aria-label", b.title);
     }
   }
   function vToggleLoop(){
     vloop.on = !vloop.on; vsave("sight.vloop", vloop);
     vLoopPaint();
-    host.flash(vloop.on ? "Loop: replays from the start" : "Once: stops at the end");
+    host.flash(T(vloop.on ? "vbar.loopOn" : "vbar.loopOff"));
   }
   // A press-and-drag / tap / right-click control on a small element. o: begin(), move(dy), tap(), ctx(x, y)
   // (a mouse's right click, or a touch's long press), wheel(dir). It keeps the pointer to itself (the stage under it does not see it).
@@ -245,9 +247,9 @@ export function createVideoBar(host){
     const p = vPos(lt().scrubT != null ? lt().scrubT : el.currentTime, el.duration);
     const inp = document.createElement("input");
     inp.className = "vtime-in"; inp.type = "text"; inp.spellcheck = false; inp.autocomplete = "off";
-    inp.setAttribute("aria-label", "Jump to frame");
+    inp.setAttribute("aria-label", T("vbar.jump"));
     inp.value = vpos.disp === "time" ? host.fmtTime(p.t) : String(p.f);
-    inp.title = "Enter: jump · Esc: cancel — a frame number, or a time such as 1:05 or 12s";
+    inp.title = T("vbar.jump.title");
     let done = false;
     // A press anywhere else ends the edit (a press on the track / stage never moves the focus: it is prevented).
     const away = (e) => { if (e.target !== inp) close(); };
@@ -277,13 +279,13 @@ export function createVideoBar(host){
     vMenuClose();
     const m = document.createElement("div");
     m.className = "ctx vctx";
-    const mk = (grp, val, label, cur, dis) => `<button type="button" data-g="${grp}" data-v="${val}"${cur ? ' class="on"' : ""}${dis ? " disabled" : ""}>${label}</button>`;
+    const mk = (grp, val, label, cur, dis) => `<button type="button" data-g="${grp}" data-v="${val}"${cur ? ' class="on"' : ""}${dis ? " disabled" : ""}>${escHtml(T(label))}</button>`;
     const seqOk = vSeqOn();
-    m.innerHTML = `<div class="sub">Show</div>` +
-      mk("disp", "frame", "Frame", vpos.disp === "frame") + mk("disp", "time", "Time", vpos.disp === "time") + mk("disp", "both", "Frame + time", vpos.disp === "both") +
-      `<div class="sep"></div><div class="sub">Counted from</div>` +
-      mk("base", "local", "This clip (local)", vpos.base !== "global" || !seqOk) +
-      mk("base", "global", seqOk ? "The whole sequence (global)" : "The whole sequence (needs a sequence of 2+ clips)", vpos.base === "global" && seqOk, !seqOk);
+    m.innerHTML = `<div class="sub">${escHtml(T("vpos.show"))}</div>` +
+      mk("disp", "frame", "vpos.frame", vpos.disp === "frame") + mk("disp", "time", "vpos.time", vpos.disp === "time") + mk("disp", "both", "vpos.both", vpos.disp === "both") +
+      `<div class="sep"></div><div class="sub">${escHtml(T("vpos.from"))}</div>` +
+      mk("base", "local", "vpos.local", vpos.base !== "global" || !seqOk) +
+      mk("base", "global", seqOk ? "vpos.global" : "vpos.globalOff", vpos.base === "global" && seqOk, !seqOk);
     m.onclick = (e) => {
       const b = e.target.closest("button[data-g]");
       if (!b || b.disabled) return;

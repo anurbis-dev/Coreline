@@ -14,9 +14,11 @@
 //   video hooks: see viewers/video.js
 import { attachViewerInput } from "../viewer-input.js";
 import { setCursor } from "../cursors.js";
+import { viewerT } from "./viewer.js";
 
 export function mount2d(stage, a, src, opts, host, makeVideo){
   const L = () => host.ctl();
+  const T = viewerT(host);   // UI strings (labels.js): the frame's host.t, else English
   const annot = host.annot;
   // Guides follow this picture only. The embedded UV pane must not replace the lightbox geom.
   if (L() && !opts.embedded) L().guideGeom = null;
@@ -125,7 +127,7 @@ export function mount2d(stage, a, src, opts, host, makeVideo){
     // a small source past its native pixels, so ordinary photos keep smooth upscaling.
     if (!isVid) el.classList.toggle("pixelated", vs.scale > 1.001 && vs.nat.w > 0 && (vs.nat.w <= 768 || vs.nat.h <= 768));
     const f = fitS();
-    hud.textContent = Math.abs(vs.scale - f) < 0.012 ? "Frame" : Math.abs(vs.scale - 1) < 0.012 ? "100%" : Math.round(vs.scale * 100) + "%";
+    hud.textContent = Math.abs(vs.scale - f) < 0.012 ? T("view.fit") : T("view.pct", { n: Math.abs(vs.scale - 1) < 0.012 ? 100 : Math.round(vs.scale * 100) });
     if (!opts.embedded) annot.viewChanged();
     // Guides (guides.js) stick to this picture: same geom the drawings use, including turnCss.
     if (L() && !opts.embedded){ L().guideGeom = geom; L().onGuideView?.(); }

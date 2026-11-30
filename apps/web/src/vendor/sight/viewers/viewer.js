@@ -24,7 +24,16 @@
 // frame, no annotator), opts.adopt (a video element that takes the new element's place: a sequence's preloaded clip),
 // opts.docSize. host: the frame's hooks (see view2d.js).
 
+import { makeLabels } from "../labels.js";
+
 export const VIEWER_KINDS = ["image", "video"];
+
+// A viewer's UI strings (R0e, labels.js): the frame's host.t(key, vars) when it gives one (read at call time), else
+// Sight's English. Sight's lightbox passes none.
+export const viewerT = (host) => makeLabels((key, vars) => host?.t?.(key, vars)).t;
+
+// Escapes a text for HTML (a label put into markup).
+export const escHtml = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 // The viewer module for an asset, or null when no viewer module shows it (the frame draws it itself).
 // A PSD shows its composite as a picture.

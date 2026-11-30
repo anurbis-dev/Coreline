@@ -27,7 +27,8 @@
 //     double click / double tap on the grip puts the default size back.
 //   - Side, folded state and size are a per-device convenience (localStorage, `storeKey`).
 //
-// createPlate(parent, {storeKey}) → {el, set(c), destroy(), editing()}. `parent` must be positioned;
+// createPlate(parent, {storeKey, t}) → {el, set(c), destroy(), editing()}. `parent` must be positioned; `t(key)` gives
+// its texts (labels.js keys "plate.*"; the annotator passes its own, so a host's host.t reaches them too);
 // the plate fills it (pointer-transparent except the plate / icon). c = null hides it, else
 // {key, num, cls, label, theme, text, placeholder, onEdit() | onSave(text)}: num / cls — the note's
 // number and state class (open / progress / done), label — which picture ("0:01.05", "View 2"),
@@ -36,6 +37,10 @@
 // cancels). `key` names the picture: a set() with the same content does nothing.
 
 import { hotkey } from "./keys.js";
+// Its texts: English defaults; the annotator passes opts.t (labels.js "plate.*", the same texts). No import of
+// labels.js here: the review page and the phone app inline this file as a plain script (review.py plate_js).
+const PLATE_TEXT = { "plate.edit": "Text for this picture", "plate.resize": "Drag to resize (double-click: default size)", "plate.show": "Show the text" };
+const plateEsc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 const SIDES = ["b", "t", "l", "r"];
 const ICON_TEXT = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 11h16M4 16h10"/></svg>`;
@@ -146,12 +151,13 @@ const sigOf = (c) => c ? [c.key, c.num, c.cls, c.label, c.theme, c.text, c.place
 
 export function createPlate(parent, opts = {}){
   injectStyles();
+  const tx = (k) => (opts.t ? opts.t(k) : PLATE_TEXT[k]);
   const storeKey = opts.storeKey || "sight.captionPlate";
   const st = readState(storeKey);
   const root = document.createElement("div");
   root.className = "scp";
   root.hidden = true;
-  root.innerHTML = `<div class="scp-plate"><div class="scp-head"><span class="scp-num"></span><span class="scp-lab"></span><button type="button" class="scp-edit" title="Text for this picture" aria-label="Text for this picture">${ICON_EDIT}</button></div><div class="scp-body"></div><span class="scp-grip" title="Drag to resize (double-click: default size)"></span></div><button type="button" class="scp-icon" title="Show the text" aria-label="Show the text">${ICON_TEXT}<i></i></button>`;
+  root.innerHTML = `<div class="scp-plate"><div class="scp-head"><span class="scp-num"></span><span class="scp-lab"></span><button type="button" class="scp-edit" title="${plateEsc(tx("plate.edit"))}" aria-label="${plateEsc(tx("plate.edit"))}">${ICON_EDIT}</button></div><div class="scp-body"></div><span class="scp-grip" title="${plateEsc(tx("plate.resize"))}"></span></div><button type="button" class="scp-icon" title="${plateEsc(tx("plate.show"))}" aria-label="${plateEsc(tx("plate.show"))}">${ICON_TEXT}<i></i></button>`;
   const plate = root.querySelector(".scp-plate"), icon = root.querySelector(".scp-icon");
   const num = root.querySelector(".scp-num"), lab = root.querySelector(".scp-lab"), edit = root.querySelector(".scp-edit");
   const body = root.querySelector(".scp-body"), grip = root.querySelector(".scp-grip"), badge = icon.querySelector("i");
@@ -225,7 +231,7 @@ export function createPlate(parent, opts = {}){
     const ta = document.createElement("textarea");
     ta.className = "scp-ta";
     ta.value = c.text || "";
-    ta.placeholder = c.placeholder || "Text for this picture";
+    ta.placeholder = c.placeholder || tx("plate.edit");
     ta.rows = 3;
     body.textContent = "";
     body.appendChild(ta);

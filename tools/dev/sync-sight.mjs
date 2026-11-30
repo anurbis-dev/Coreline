@@ -30,6 +30,7 @@ export const FILES = [
     "cursors.js",
     "key-help.js",
     "keys.js",
+    "labels.js",
     "video-cache-bar.js",
     "viewer-input.js",
     "viewers/image.js",
