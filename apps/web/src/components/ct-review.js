@@ -9,7 +9,8 @@ import { h, render } from "../lib/dom.js";
 import { readPersonal, writePersonal } from "../lib/personal-storage.js";
 import { realtime } from "../lib/realtime.js";
 import { recordHref } from "../lib/record-paths.js";
-import { createCorelineStore, mediaKind, reviewAssetId } from "../lib/review-store.js";
+import { createReview3d } from "../lib/review-3d.js";
+import { createCorelineStore, extOf, mediaKind, reviewAssetId } from "../lib/review-store.js";
 import { entityType, loadSchema } from "../lib/schema.js";
 import { currentUser, onSessionChange } from "../lib/session.js";
 import { uploadFile } from "../lib/thumbnails.js";
@@ -42,7 +43,9 @@ const TURNS_KEY = "coreline-review-turns";
  * `light` is the one frame element the annotator mounts into: it adds a window listener per frame element, so a new
  * element per visit would leak one each time.
  * `aid` is the review open on screen (for `host.can`).
- * @type {{ userId: number, store: ReturnType<typeof createCorelineStore>, annot: any, light: HTMLElement, aid: string | null } | null}
+ * `r3d` is the 3D frame (lib/review-3d.js), made the first time a model opens: Sight's 3D viewer keeps its model
+ * cache in it, and three.js loads only then.
+ * @type {{ userId: number, store: ReturnType<typeof createCorelineStore>, annot: any, light: HTMLElement, aid: string | null, r3d?: ReturnType<typeof createReview3d> } | null}
  */
 let shared = null;
 
@@ -158,8 +161,30 @@ export class CtReview extends HTMLElement {
       return this.showInStage(stage, !file ? t("review.noFile") : t("review.unsupported"));
     }
     const isVideo = kind === "video";
+    const is3d = kind === "model3d";
 
-    const asset = { id: aid, kind, name: String(file.name ?? ""), width: Number(file.width) || 0, height: Number(file.height) || 0, duration: Number(file.duration) || 0 };
+    const asset = {
+      id: aid,
+      kind,
+      name: String(file.name ?? ""),
+      ext: extOf(file.name),
+      width: Number(file.width) || 0,
+      height: Number(file.height) || 0,
+      duration: Number(file.duration) || 0,
+    };
+    // The 3D viewer's modules load with the first model (three.js itself when the model loads).
+    /** @type {ReturnType<typeof createReview3d> | null} */
+    let r3d = null;
+    if (is3d) {
+      try {
+        r3d = await this.review3d(annot, store);
+      } catch (e) {
+        console.warn(e);
+        if (token === this.token) this.showInStage(stage, t("review.loadFailed"));
+        return;
+      }
+      if (token !== this.token) return;
+    }
     // A video's bar under the player: the frame's DOM that Sight's video bar paints and wires (video-bar.js).
     const vbarEl = isVideo ? this.videoBarElement() : null;
     if (vbarEl) light.append(vbarEl);
@@ -197,26 +222,29 @@ export class CtReview extends HTMLElement {
       t: sightT,
       ...(isVideo ? this.videoHooks(annot, store, asset) : {}),
     };
-    const docSize = asset.width > 0 && asset.height > 0 ? { w: asset.width, h: asset.height } : undefined;
-    this.viewer = (isVideo ? mountVideo : mountImage)(stage, asset, store.mediaUrl(aid), docSize ? { docSize } : {}, vhost);
-    this.cleanups.push(() => this.viewer?.destroy?.());
-    const media = /** @type {HTMLImageElement | HTMLVideoElement} */ (this.viewer.media);
-    if (isVideo && vbarEl) this.wireVideoBar(vbarEl, /** @type {HTMLVideoElement} */ (media));
+    if (r3d) this.mount3d(r3d, stage, light, asset, token);
+    else {
+      const docSize = asset.width > 0 && asset.height > 0 ? { w: asset.width, h: asset.height } : undefined;
+      this.viewer = (isVideo ? mountVideo : mountImage)(stage, asset, store.mediaUrl(aid), docSize ? { docSize } : {}, vhost);
+      this.cleanups.push(() => this.viewer?.destroy?.());
+      const media = /** @type {HTMLImageElement | HTMLVideoElement} */ (this.viewer.media);
+      if (isVideo && vbarEl) this.wireVideoBar(vbarEl, /** @type {HTMLVideoElement} */ (media));
 
-    // An expired signed URL: new URLs, then the picture again (once per load error), a video where it was.
-    let retried = false;
-    const onError = () => {
-      if (retried) return;
-      retried = true;
-      const at = media instanceof HTMLVideoElement ? media.currentTime : 0;
-      void store.refresh(aid).then(() => {
-        if (token !== this.token) return;
-        media.src = store.mediaUrl(aid);
-        if (media instanceof HTMLVideoElement && at) media.currentTime = at;
-      }, () => {});
-    };
-    media.addEventListener("error", onError);
-    media.addEventListener(isVideo ? "loadeddata" : "load", () => (retried = false));
+      // An expired signed URL: new URLs, then the picture again (once per load error), a video where it was.
+      let retried = false;
+      const onError = () => {
+        if (retried) return;
+        retried = true;
+        const at = media instanceof HTMLVideoElement ? media.currentTime : 0;
+        void store.refresh(aid).then(() => {
+          if (token !== this.token) return;
+          media.src = store.mediaUrl(aid);
+          if (media instanceof HTMLVideoElement && at) media.currentTime = at;
+        }, () => {});
+      };
+      media.addEventListener("error", onError);
+      media.addEventListener(isVideo ? "loadeddata" : "load", () => (retried = false));
+    }
 
     // Live: rows changed elsewhere go to the annotator by id (rule 5).
     const unwatch = store.watch(aid, (rows) => annot.applyRows(rows), (msg) => {
@@ -245,19 +273,80 @@ export class CtReview extends HTMLElement {
     const onKey = (/** @type {KeyboardEvent} */ e) => {
       if (e.defaultPrevented) return;
       if (annot.onKey(e)) return;
+      if (r3d && !isTyping(e.target) && r3d.onKey(e)) return;
       // Space plays / pauses a video (outside a text field).
-      const target = /** @type {HTMLElement | null} */ (e.target instanceof HTMLElement ? e.target : null);
-      const typing = !!target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT|BUTTON)$/.test(target.tagName));
-      if (isVideo && e.code === "Space" && !typing && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (isVideo && e.code === "Space" && !isTyping(e.target) && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
         if (e.repeat) return;
-        const v = /** @type {HTMLVideoElement} */ (media);
+        const v = /** @type {HTMLVideoElement} */ (this.viewer?.media);
         if (v.paused) void v.play().catch(() => {});
         else v.pause();
       }
     };
     document.addEventListener("keydown", onKey);
     this.cleanups.push(() => document.removeEventListener("keydown", onKey));
+    if (r3d) {
+      // The fly keys are held while down; losing the window loses their keyups.
+      const onKeyUp = (/** @type {KeyboardEvent} */ e) => r3d.onKeyUp(e);
+      const onBlur = () => r3d.releaseKeys();
+      document.addEventListener("keyup", onKeyUp);
+      window.addEventListener("blur", onBlur);
+      this.cleanups.push(() => {
+        document.removeEventListener("keyup", onKeyUp);
+        window.removeEventListener("blur", onBlur);
+        r3d.releaseKeys();
+      });
+    }
+  }
+
+  /**
+   * The page's 3D frame, made with the first model (ADR-0040).
+   * @param {any} annot
+   * @param {ReturnType<typeof createCorelineStore>} store
+   */
+  async review3d(annot, store) {
+    const sh = /** @type {NonNullable<typeof shared>} */ (shared);
+    if (sh.r3d) return sh.r3d;
+    const [{ createModel3d }, { meshOrder }] = await Promise.all([import("../vendor/sight/viewers/model3d.js"), import("../vendor/sight/model3d-core.js")]);
+    sh.r3d ??= createReview3d({ store, annot, t: sightT, createModel3d, meshOrder });
+    return sh.r3d;
+  }
+
+  /**
+   * Mounts Sight's 3D viewer. It loads the model from the signed URL and binds the annotator once the model is up.
+   * A failed load (an expired URL among the causes) reads the review's URLs again and loads once more.
+   * @param {ReturnType<typeof createReview3d>} r3d
+   * @param {HTMLElement} stage
+   * @param {HTMLElement} frame
+   * @param {{ id: string, kind: string, name: string, ext: string }} asset
+   * @param {number} token
+   */
+  mount3d(r3d, stage, frame, asset, token) {
+    const sh = /** @type {NonNullable<typeof shared>} */ (shared);
+    let m = r3d.mount(stage, frame, asset);
+    this.viewer = m.viewer;
+    let retried = false;
+    // model3d.js shows a failure as `.ph` in its element (boot3d's catch); nothing else tells the frame.
+    const watch = () => {
+      const obs = new MutationObserver(() => {
+        if (retried || !m.viewer.surface.querySelector(":scope > .ph")) return;
+        retried = true;
+        obs.disconnect();
+        void sh.store.refresh(asset.id, { fresh: true }).then(() => {
+          if (token !== this.token) return;
+          m.unmount();
+          m = r3d.mount(stage, frame, asset);
+          this.viewer = m.viewer;
+        }, () => {});
+      });
+      obs.observe(m.viewer.surface, { childList: true });
+      return obs;
+    };
+    const obs = watch();
+    this.cleanups.push(() => {
+      obs.disconnect();
+      m.unmount();
+    });
   }
 
   /** The video bar's DOM (video-bar.js reads it by these classes and data attributes). */
@@ -372,6 +461,12 @@ export class CtReview extends HTMLElement {
   showInStage(stage, text) {
     render(stage, h("p", { class: "ct-muted ct-review__message", role: "status" }, text));
   }
+}
+
+/** Whether a key goes to a text field (or a button) rather than the screen. @param {EventTarget | null} target */
+function isTyping(target) {
+  const el = target instanceof HTMLElement ? target : null;
+  return !!el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT|BUTTON)$/.test(el.tagName));
 }
 
 // Another user signed in in this tab: the page's queue and annotator belong to the previous one.

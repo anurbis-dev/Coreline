@@ -1,0 +1,396 @@
+// The 3D frame of the review screen (ADR-0040, R2b of Sight's docs/PLAN-coreline.md): the hooks Sight's 3D viewer
+// (vendor/sight/viewers/model3d.js, createModel3d(host)) reads from its frame, the store's `model` namespace, the
+// shading / turn / explode toolbar and the 3D keys. Sight's lightbox keeps these in its index.html; this is
+// Coreline's version of that frame, kept small: no settings panel, UV pane or full mesh inspector.
+
+import { t } from "../i18n/index.js";
+import { h } from "./dom.js";
+import { readPersonal, writePersonal } from "./personal-storage.js";
+
+/**
+ * The 3D look on this device (Sight's DEFAULT_V3D): lights, floor, shading, explode, camera. Personal, never a view's.
+ * A view keeps only its camera, hidden meshes, explode and pose (FORMAT.md 3D ctx).
+ */
+export const DEFAULT_V3D = Object.freeze({
+  bg: "#0a0a0b",
+  l1on: true, l1i: 1.0, l1az: -50, l1el: 55, l1color: "#ffffff", l1size: 4,
+  l2on: true, l2i: 0.4, l2az: 130, l2el: 25, l2color: "#ffffff", l2size: 12,
+  l3on: false, l3i: 0.5, l3az: 20, l3el: -30, l3color: "#ffffff", l3size: 8,
+  ambient: 0.35,
+  anchor: "world",
+  lightYaw: 0,
+  floor: false, grid: false, shadowOnly: false, shadowStrength: 0.6,
+  env: false, envStrength: 1, envPreset: "studio",
+  shadeBase: "textured",
+  wireOn: false, xrayOn: false,
+  explode: 0,
+  solidColor: "#b7bdc7", solidMetal: 0.05, solidRough: 0.85,
+  camFov: 50,
+  camSpeed: 1,
+  splatR: 1, splatG: 1, splatB: 1, splatOpacity: 1,
+});
+
+const V3D_KEY = "coreline-review-v3d";
+const MODELS_KEY = "coreline-review-3d";
+/** Turns and saved views are kept for this many files, the most recently changed. */
+export const MAX_MODELS = 300;
+const SHADE_BASES = ["solid", "vertex", "textured", "normal"];
+const CAM_MOVE_KEYS = new Set(["KeyW", "KeyA", "KeyS", "KeyD", "KeyQ", "KeyE"]);
+
+/**
+ * The 3D look stored for this user, over the defaults; a stored value of the wrong type is dropped.
+ * @param {string | null} text
+ * @returns {Record<string, any>}
+ */
+export function parseV3d(text) {
+  /** @type {Record<string, any>} */
+  const out = { ...DEFAULT_V3D };
+  try {
+    const v = JSON.parse(text ?? "{}");
+    if (v && typeof v === "object" && !Array.isArray(v)) {
+      for (const [k, def] of Object.entries(DEFAULT_V3D)) if (typeof v[k] === typeof def) out[k] = v[k];
+    }
+  } catch {}
+  if (!SHADE_BASES.includes(out.shadeBase)) out.shadeBase = DEFAULT_V3D.shadeBase;
+  out.explode = Math.min(1, Math.max(0, Number(out.explode) || 0));
+  return out;
+}
+
+/**
+ * Turns and saved camera views per model file, as Sight's store keeps them (sight.v3dRot, sight.v3dCams): one personal
+ * value, `{ [file key]: { turns, cams: { [slot]: cam } } }`, at most MAX_MODELS files.
+ * @param {{ read: () => string | null, write: (text: string) => void }} io
+ */
+export function createModelPrefs(io) {
+  /** @returns {Record<string, { turns?: number, cams?: Record<string, any> }>} */
+  const all = () => {
+    try {
+      const v = JSON.parse(io.read() ?? "{}");
+      return v && typeof v === "object" && !Array.isArray(v) ? v : {};
+    } catch {
+      return {};
+    }
+  };
+  /** @param {string} key @param {(e: { turns?: number, cams?: Record<string, any> }) => void} change */
+  const update = (key, change) => {
+    const v = all();
+    const e = v[key] ?? {};
+    delete v[key];
+    change(e);
+    if (e.turns || (e.cams && Object.keys(e.cams).length)) v[key] = e; // last: the most recently changed
+    const keys = Object.keys(v);
+    for (const k of keys.slice(0, Math.max(0, keys.length - MAX_MODELS))) delete v[k];
+    io.write(JSON.stringify(v));
+  };
+  return {
+    /** @param {string} key */
+    turns: (key) => (Number(all()[key]?.turns) || 0) & 3,
+    /** @param {string} key @param {number} n */
+    setTurns: (key, n) => update(key, (e) => void (e.turns = (Number(n) || 0) & 3)),
+    /** @param {string} key @param {string | number} slot */
+    cam: (key, slot) => all()[key]?.cams?.[String(slot)] ?? null,
+    /** @param {string} key @param {string | number} slot @param {any} cam */
+    setCam: (key, slot, cam) =>
+      update(key, (e) => {
+        e.cams = { ...(e.cams ?? {}) };
+        if (cam) e.cams[String(slot)] = cam;
+        else delete e.cams[String(slot)];
+      }),
+  };
+}
+
+/**
+ * Coreline's model inspector: the meshes in the order a view's hidden list counts them (model3d-core.js meshOrder,
+ * the order of Sight's inspector), so a view made in Sight hides the same meshes here. No selection or panels yet.
+ * `modelBox()` is the world box of the visible meshes as they are now (explode, turns), for F.
+ * @param {string} aid
+ * @param {any[]} meshes
+ * @param {{ Box3: new () => any }} THREE
+ */
+export function makeInspector(aid, meshes, THREE) {
+  const list = meshes.map((c) => ({ c }));
+  return {
+    aid,
+    meshes: list,
+    sel: null,
+    summary: null,
+    modelBox() {
+      const box = new THREE.Box3();
+      for (const m of list) if (m.c.visible) box.expandByObject(m.c);
+      return box.isEmpty() ? null : box;
+    },
+    dispose() {},
+  };
+}
+
+/** The RAM budget of parsed models: a quarter of the device's memory where the browser says, 512 MB at most. */
+export function cacheLimitBytes() {
+  const gb = Number(/** @type {any} */ (globalThis.navigator)?.deviceMemory) || 4;
+  return Math.min(512, Math.max(64, (gb * 1024) / 4)) * 1024 * 1024;
+}
+
+/**
+ * The page's one 3D frame: the host Sight's createModel3d reads, the toolbar under it and the 3D keys.
+ * @param {{
+ *   store: { mediaUrl: (aid: string) => string, file: (aid: string) => any },
+ *   annot: any,
+ *   t: (key: string, vars?: Record<string, unknown>) => string | undefined,
+ *   createModel3d: (host: any) => any,
+ *   meshOrder: (obj: any) => any[],
+ * }} deps
+ */
+export function createReview3d(deps) {
+  let v3d = parseV3d(readPersonal(V3D_KEY));
+  const prefs = createModelPrefs({ read: () => readPersonal(MODELS_KEY), write: (text) => writePersonal(MODELS_KEY, text) });
+  /** The file a turn or view belongs to: a new file in the field starts fresh. @param {string} aid */
+  const fileKey = (aid) => `${aid}@${deps.store.file(aid)?.id ?? ""}`;
+  /** @type {Record<string, any> | null} The open screen's frame state (Sight's `light`): id, el, explodeSlider, … */
+  let ctl = null;
+  /** @type {ReturnType<typeof toolbar> | null} */
+  let bar = null;
+  const camKeys = new Set();
+
+  const host = {
+    store: {
+      mediaUrl: (/** @type {string} */ aid) => deps.store.mediaUrl(aid),
+      model: {
+        // Sibling files (a .gltf's buffers, an OBJ's MTL, FBX textures) wait on a product decision (ADR-0040): the
+        // loaders ask for them beside the model's URL and get a 404.
+        resUrl: (/** @type {string} */ _aid, /** @type {string} */ url) => url,
+        nameUrl: () => "data:,",
+        // No server conversion of a .usdz: the viewer reads it with three's USDLoader.
+        glbUrl: () => "data:,",
+        companions: async () => [],
+        turns: (/** @type {string} */ aid) => prefs.turns(fileKey(aid)),
+        setTurns: (/** @type {string} */ aid, /** @type {number} */ n) => prefs.setTurns(fileKey(aid), n),
+        cam: (/** @type {string} */ aid, /** @type {number} */ slot) => prefs.cam(fileKey(aid), slot),
+        setCam: (/** @type {string} */ aid, /** @type {number} */ slot, /** @type {any} */ cam) => prefs.setCam(fileKey(aid), slot, cam),
+      },
+    },
+    annot: deps.annot,
+    ctl: () => ctl,
+    v3d: () => v3d,
+    saveV3D: () => {
+      writePersonal(V3D_KEY, JSON.stringify(v3d));
+      bar?.paint();
+    },
+    theme: () => ({}),
+    uiK: () => 1,
+    camKeys,
+    // The model cache's key: the file, so a new file in the field is loaded again.
+    assetById: (/** @type {string} */ aid) => ({ mtime: String(deps.store.file(aid)?.id ?? "") }),
+    cacheLimitBytes,
+    thumbSrc: (/** @type {{ id: string }} */ a) => String(deps.store.file(a.id)?.urls?.thumb ?? ""),
+    toast: (/** @type {string} */ text) => bar?.toast(text),
+    showShade: (/** @type {boolean} */ splat) => bar?.show(splat),
+    showExplode: (/** @type {boolean} */ has) => bar?.showExplode(has),
+    setSceneInfo: () => {},
+    paintAnimBar: () => bar?.paintAnim(),
+    renderLightInfo: () => {},
+    syncUvPane: () => {},
+    setInspectSel: () => {},
+    makeInspector: (/** @type {any} */ THREE, /** @type {any} */ _r, /** @type {any} */ _s, /** @type {any} */ obj, /** @type {any} */ _m, /** @type {string} */ aid) =>
+      makeInspector(aid, deps.meshOrder(obj), THREE),
+    clearLight3d: () => {
+      host.onV3DEnvPresetChange = null;
+      host.onV3DEnvFile = null;
+      host.onV3DRotate = null;
+      host.v3dCam?.halt();
+      host.v3dCam = null;
+      camKeys.clear();
+      host.v3dInspect?.dispose();
+      host.v3dInspect = null;
+      host.v3dAnim?.a.dispose();
+      host.v3dAnim = null;
+      bar?.paintAnim();
+    },
+    /** @type {any} */ v3dCam: null,
+    /** @type {any} */ v3dInspect: null,
+    /** @type {any} */ v3dAnim: null,
+    /** @type {null | (() => void)} */ onV3DRotate: null,
+    /** @type {any} */ onV3DEnvPresetChange: null,
+    /** @type {any} */ onV3DEnvFile: null,
+    t: deps.t,
+  };
+  const viewer = deps.createModel3d(host);
+
+  /** The toolbar over the bottom of the stage (Sight's .v3d-shade and its animation row). */
+  function toolbar() {
+    const base = SHADE_BASES.map((b) => btn(`review.m3d.${b}`, { "data-base": b }, { solid: "●", vertex: "◍", textured: "▦", normal: "◈" }[b] ?? "", () => setBase(b)));
+    const wire = btn("review.m3d.wire", { "data-toggle": "wireOn" }, "▤", () => toggle("wireOn"));
+    const xray = btn("review.m3d.xray", { "data-toggle": "xrayOn" }, "◌", () => toggle("xrayOn"));
+    const turn = btn("review.m3d.turn", {}, "↻", () => host.onV3DRotate?.());
+    const frame = btn("review.m3d.frame", {}, "⤢", () => frameAll());
+    const explode = /** @type {HTMLInputElement} */ (
+      h("input", { type: "range", class: "ct-v3dbar__range", min: "0", max: "1", step: "0.01", title: t("review.m3d.explode"), "aria-label": t("review.m3d.explode") })
+    );
+    explode.addEventListener("input", () => setExplode(Number(explode.value)));
+    const sep = () => h("span", { class: "ct-v3dbar__sep" });
+    const explodeSep = sep();
+    const shade = h("div", { class: "ct-v3dbar__group", "data-mesh": "" }, ...base, sep(), wire, xray, sep());
+    const tools = h("div", { class: "ct-v3dbar", role: "toolbar", "aria-label": t("review.m3d.tools"), hidden: true }, shade, turn, frame, explodeSep, explode);
+    const play = btn("review.play", {}, "▶", () => host.v3dAnim?.a.toggle());
+    const time = /** @type {HTMLInputElement} */ (
+      h("input", { type: "range", class: "ct-v3dbar__range ct-v3dbar__time", min: "0", max: "1", step: "0.001", title: t("review.m3d.animTime"), "aria-label": t("review.m3d.animTime") })
+    );
+    time.addEventListener("input", () => {
+      const a = host.v3dAnim?.a;
+      if (a) a.seek(Number(time.value) * a.duration);
+    });
+    const anim = h("div", { class: "ct-v3dbar ct-v3dbar--anim", hidden: true }, play, time);
+    const note = h("div", { class: "ct-v3dtoast", role: "status", "aria-live": "polite" });
+    /** @type {ReturnType<typeof setTimeout> | undefined} */
+    let noteTimer;
+    const el = h("div", { class: "ct-v3dbars" }, note, anim, tools);
+    const paint = () => {
+      for (const b of base) b.classList.toggle("on", b.dataset.base === v3d.shadeBase);
+      wire.classList.toggle("on", !!v3d.wireOn);
+      xray.classList.toggle("on", !!v3d.xrayOn);
+      if (document.activeElement !== explode) explode.value = String(v3d.explode);
+    };
+    paint();
+    return {
+      el,
+      paint,
+      /** @param {boolean} splat */
+      show(splat) {
+        tools.hidden = false;
+        shade.hidden = splat;
+        if (splat) explode.hidden = explodeSep.hidden = true;
+      },
+      /** @param {boolean} has */
+      showExplode(has) {
+        explode.hidden = explodeSep.hidden = !has;
+      },
+      paintAnim() {
+        const a = host.v3dAnim?.a;
+        anim.hidden = !a;
+        if (!a) return;
+        const label = t(a.playing ? "review.pause" : "review.play");
+        play.textContent = a.playing ? "❚❚" : "▶";
+        play.title = label;
+        play.setAttribute("aria-label", label);
+        if (document.activeElement !== time) time.value = String(a.duration ? a.time / a.duration : 0);
+      },
+      explodeSlider: { set: (/** @type {number} */ v) => void (explode.value = String(v)) },
+      /** A short message over the model (Sight's .v3d-toast): a saved view, the explode amount. @param {string} text */
+      toast(text) {
+        note.textContent = text;
+        note.classList.add("on");
+        clearTimeout(noteTimer);
+        noteTimer = setTimeout(() => note.classList.remove("on"), 1600);
+      },
+    };
+  }
+
+  /**
+   * @param {string} key
+   * @param {Record<string, string>} attrs
+   * @param {string} icon
+   * @param {() => void} onclick
+   */
+  function btn(key, attrs, icon, onclick) {
+    return h("button", { type: "button", class: "ct-v3dbar__btn", title: t(key), "aria-label": t(key), ...attrs, onclick }, icon);
+  }
+
+  /** @param {string} b */
+  function setBase(b) {
+    v3d.shadeBase = b;
+    host.saveV3D();
+  }
+  /** @param {"wireOn" | "xrayOn"} k */
+  function toggle(k) {
+    v3d[k] = !v3d[k];
+    host.saveV3D();
+  }
+  /** @param {number} v */
+  function setExplode(v) {
+    v3d.explode = Math.min(1, Math.max(0, v));
+    host.saveV3D();
+    deps.annot.explodeChanged?.(v3d.explode);
+  }
+  /** F: the model as it is now (explode, hidden meshes), keeping the viewing direction, as Sight's F does. */
+  function frameAll() {
+    if (!host.v3dCam) return;
+    const ins = host.v3dInspect && ctl && host.v3dInspect.aid === ctl.id ? host.v3dInspect : null;
+    const box = ins?.modelBox();
+    if (box) host.v3dCam.frameBox(box, t("review.m3d.frame"));
+    else host.v3dCam.frame();
+  }
+
+  return {
+    host,
+    /**
+     * Mounts the viewer for a review into `stage`, with the toolbar over it; returns its viewer and an unmount.
+     * @param {HTMLElement} stage
+     * @param {HTMLElement} frame the screen's frame (Sight's `.light`), where the annotator lives
+     * @param {{ id: string, kind: string, name: string, ext: string }} asset
+     */
+    mount(stage, frame, asset) {
+      v3d = parseV3d(readPersonal(V3D_KEY));
+      bar = toolbar();
+      ctl = { id: asset.id, el: frame, asset, explodeSlider: bar.explodeSlider };
+      const mounted = viewer.mountModel3d(stage, asset);
+      stage.append(bar.el);
+      return {
+        viewer: mounted,
+        unmount: () => {
+          try {
+            mounted.destroy();
+          } finally {
+            bar?.el.remove();
+            bar = null;
+            ctl = null;
+          }
+        },
+      };
+    },
+    /**
+     * The 3D keys (Sight's lightbox): W A S D Q E fly, F frames the model, 1–9 go to a saved view, Alt+1–9 save one,
+     * Shift+1–4 shading, Shift+5 wireframe, Shift+6 x-ray, Shift+7 turn. True when the key was taken.
+     * @param {KeyboardEvent} e
+     */
+    onKey(e) {
+      if (!ctl || e.ctrlKey || e.metaKey) return false;
+      const digit = /^Digit([1-9])$/.exec(e.code);
+      if (host.v3dCam) {
+        // The annotator's tools are W / A / S / D / E while it is on; Q is not, so it is held back here too.
+        if (CAM_MOVE_KEYS.has(e.code) && !e.altKey && !deps.annot.isOn?.()) {
+          e.preventDefault();
+          camKeys.add(e.code);
+          return true;
+        }
+        if (e.code === "KeyF" && !e.altKey && !e.shiftKey) {
+          e.preventDefault();
+          frameAll();
+          return true;
+        }
+        if (digit && !e.shiftKey) {
+          e.preventDefault();
+          if (e.altKey) host.v3dCam.save(Number(digit[1]));
+          else host.v3dCam.recall(Number(digit[1]));
+          return true;
+        }
+      }
+      if (digit && e.shiftKey && !e.altKey) {
+        const n = Number(digit[1]);
+        if (n <= 4) setBase(/** @type {string} */ (SHADE_BASES[n - 1]));
+        else if (n === 5) toggle("wireOn");
+        else if (n === 6) toggle("xrayOn");
+        else if (n === 7) host.onV3DRotate?.();
+        else return false;
+        e.preventDefault();
+        return true;
+      }
+      return false;
+    },
+    /** @param {KeyboardEvent} e */
+    onKeyUp(e) {
+      camKeys.delete(e.code);
+    },
+    /** Every fly key up (the window lost focus: no keyup would arrive). */
+    releaseKeys() {
+      camKeys.clear();
+    },
+  };
+}

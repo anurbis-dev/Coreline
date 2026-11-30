@@ -3965,6 +3965,199 @@ ct-review {
   background: var(--ct-border);
 }
 
+/* The 3D viewer (ADR-0040): Sight's model3d.js puts its canvas and loading plate in .view3d; Coreline's toolbar
+   floats over the bottom of the stage, as Sight's Shade bar does. */
+.ct-review__stage .view3d {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  touch-action: none;
+}
+
+.ct-review__stage .view3d canvas {
+  display: block;
+}
+
+.ct-review__stage .view3d .ph {
+  display: grid;
+  height: 100%;
+  place-items: center;
+  color: var(--ct-text-muted);
+  font-size: var(--ct-text-sm);
+}
+
+.ct-review__stage .model-loading {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: contain;
+  transition: opacity 0.2s ease;
+}
+
+.ct-review__stage .model-loading.done {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.ct-review__stage .model-loading .plate {
+  width: min(320px, 70%);
+  padding: var(--ct-space-3) var(--ct-space-4);
+  border: 1px solid var(--ct-border);
+  border-radius: var(--ct-radius);
+  background: rgb(10 10 11 / 0.6);
+  color: var(--ct-text);
+  font-size: var(--ct-text-sm);
+  text-align: center;
+}
+
+.ct-review__stage .model-loading .mprog {
+  height: 5px;
+  margin-top: var(--ct-space-2);
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--ct-bg-secondary);
+}
+
+.ct-review__stage .model-loading .mprog i {
+  display: block;
+  width: 0;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--ct-text);
+}
+
+.ct-review__stage .model-loading .mprog.indeterminate i {
+  width: 30%;
+  animation: ct-mprog 1.1s ease-in-out infinite;
+}
+
+@keyframes ct-mprog {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(340%);
+  }
+}
+
+.ct-v3dbars {
+  position: absolute;
+  bottom: var(--ct-space-3);
+  left: 50%;
+  z-index: 10;
+  display: flex;
+  max-width: calc(100% - 2 * var(--ct-space-2));
+  flex-direction: column;
+  align-items: center;
+  gap: var(--ct-space-1);
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.ct-v3dbar {
+  display: flex;
+  max-width: 100%;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  overflow-x: auto;
+  border: 1px solid var(--ct-border);
+  border-radius: var(--ct-radius);
+  background: rgb(10 10 11 / 0.6);
+  backdrop-filter: blur(8px);
+  pointer-events: auto;
+  scrollbar-width: none;
+}
+
+.ct-v3dbar[hidden],
+.ct-v3dbar__group[hidden],
+.ct-v3dbar__sep[hidden],
+.ct-v3dbar__range[hidden] {
+  display: none;
+}
+
+.ct-v3dbar__group {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.ct-v3dbar__btn {
+  display: grid;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  border-radius: var(--ct-radius);
+  color: var(--ct-muted);
+  font-size: 15px;
+}
+
+.ct-v3dbar__btn:hover {
+  background: var(--ct-hover-bg);
+  color: var(--ct-text);
+}
+
+.ct-v3dbar__btn.on {
+  background: var(--ct-hover-bg);
+  color: var(--ct-accent-highlight);
+}
+
+.ct-v3dbar__sep {
+  flex: none;
+  width: 1px;
+  align-self: stretch;
+  margin: 2px;
+  background: var(--ct-border);
+}
+
+.ct-v3dbar__range {
+  flex: none;
+  width: 96px;
+  accent-color: var(--ct-accent-highlight);
+}
+
+.ct-v3dbar__time {
+  width: 220px;
+}
+
+.ct-v3dtoast {
+  padding: var(--ct-space-1) var(--ct-space-3);
+  border: 1px solid var(--ct-border);
+  border-radius: 999px;
+  background: rgb(10 10 11 / 0.75);
+  color: var(--ct-text);
+  font-size: var(--ct-text-xs);
+  opacity: 0;
+  transition: opacity 0.16s ease;
+}
+
+.ct-v3dtoast.on {
+  opacity: 1;
+}
+
+/* Touch: buttons a finger can hit; the bar scrolls sideways when the screen is narrower than it. */
+@media (pointer: coarse) {
+  .ct-v3dbar__btn {
+    width: var(--ct-touch);
+    height: var(--ct-touch);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ct-review__stage .model-loading,
+  .ct-v3dtoast {
+    transition: none;
+  }
+
+  .ct-review__stage .model-loading .mprog.indeterminate i {
+    animation: none;
+  }
+}
+
 @media (max-width: 30rem) {
   .ct-vbar [data-dur] {
     display: none;
