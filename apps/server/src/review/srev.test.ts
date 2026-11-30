@@ -95,7 +95,7 @@ describe(".srev import and export (ADR-0037)", { skip: skipWithoutDb }, () => {
     await meta.createField(null, "version", { key: "media", label: "Media", type: "file" });
     const auth = new AuthService(db.pool);
     const perms = new PermissionService(db.pool);
-    for (const login of ["admin", "ann", "vera", "blind"]) await auth.createUser({ login, name: login === "ann" ? "Ann Lee" : login, password: `${login}-password-1`, isAdmin: login === "admin" });
+    for (const login of ["admin", "ann", "vera", "blind", "artist", "stater"]) await auth.createUser({ login, name: login === "ann" ? "Ann Lee" : login, password: `${login}-password-1`, isAdmin: login === "admin" });
     await perms.saveRole("editor", "Editor", [{ entityType: "*", ops: ["view", "create", "edit"] }]);
     await perms.saveRole("viewer", "Viewer", [{ entityType: "*", ops: ["view"] }]);
     const users = new Map((await db.pool.query("SELECT id, login FROM users")).rows.map((r) => [r.login as string, Number(r.id)]));
@@ -103,6 +103,11 @@ describe(".srev import and export (ADR-0037)", { skip: skipWithoutDb }, () => {
     await perms.assignRole("viewer", { userId: users.get("vera")! });
     await perms.saveRole("blind", "Blind", [{ entityType: "*", ops: ["view", "edit"], fields: { view: ["code"], edit: ["code"] } }]);
     await perms.assignRole("blind", { userId: users.get("blind")! });
+    // Review capabilities (ADR-0039): no review state; only note states.
+    await perms.saveRole("artist", "Artist", [{ entityType: "*", ops: ["view", "create", "edit"], review: ["view", "write", "noteState"] }]);
+    await perms.saveRole("stater", "Stater", [{ entityType: "*", ops: ["view", "edit"], review: ["view", "noteState"] }]);
+    await perms.assignRole("artist", { userId: users.get("artist")! });
+    await perms.assignRole("stater", { userId: users.get("stater")! });
     const files = new FileService(db.pool, new StorageRegistry([new DiskStorage(await mkdtemp(join(tmpdir(), "srev-")))]), "test-secret-long-enough", null);
     app = buildApp({ checkDatabase: async () => {}, version: "9.9.9", api: { pool: db.pool, meta, auth, perms, secureCookies: false, files } });
     for (const login of users.keys()) tokens[login] = (await auth.login(login, `${login}-password-1`))!.token;
@@ -111,6 +116,27 @@ describe(".srev import and export (ADR-0037)", { skip: skipWithoutDb }, () => {
   after(async () => {
     await app.close();
     await db.drop();
+  });
+
+  test("an import a capability refuses stores no picture and writes no event (ADR-0039)", async () => {
+    const id = await create("caps");
+    const base = `/api/review/version/${id}/media`;
+    const pkg = sightPackage();
+    const status = { ...pkg.annotations[0], id: "57a7e57a7e57a7e5", kind: "status", data: { state: "approved", at: T0, history: [{ state: "approved", at: T0 }] } };
+    const events = async () => Number((await db.pool.query("SELECT count(*) FROM events WHERE entity_type = '_review'")).rows[0].count);
+    const uploads = async () => Number((await db.pool.query("SELECT count(*) FROM files")).rows[0].count);
+    const [e0, u0] = [await events(), await uploads()];
+    // The artist may not set the review state: the package with a state row is refused before any picture.
+    const a = await call("artist", "POST", `${base}/import`, { ...pkg, annotations: [...pkg.annotations, status] });
+    assert.equal(a.status, 403);
+    assert.match(a.body.error.message, /"reviewState"/);
+    // Note states only: no pictures, no notes.
+    assert.equal((await call("stater", "POST", `${base}/import`, pkg)).status, 403);
+    assert.deepEqual([await events(), await uploads()], [e0, u0]);
+    const got = await call("ann", "GET", base);
+    assert.deepEqual([got.body.rows.length, Object.keys(got.body.shots).length], [0, 0]);
+    // Without the state row the artist's import lands.
+    assert.equal((await call("artist", "POST", `${base}/import`, pkg)).status, 200);
   });
 
   test("a Sight package imports with its pictures, and exports back as the same review", async () => {

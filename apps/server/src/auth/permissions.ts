@@ -8,6 +8,12 @@ import type { User } from "./auth.ts";
 export const OPS = ["view", "create", "edit", "delete"] as const;
 export type Op = (typeof OPS)[number];
 
+/** What a role may do with the review of a file or image field (ADR-0039). */
+export const REVIEW_CAPS = ["view", "write", "noteState", "reviewState"] as const;
+export type ReviewCap = (typeof REVIEW_CAPS)[number];
+/** The capabilities an edit rule grants. */
+const WRITE_CAPS: readonly ReviewCap[] = ["write", "noteState", "reviewState"];
+
 export interface RoleRule {
   /** Entity type key, or "*" for every type. */
   entityType: string;
@@ -16,6 +22,11 @@ export interface RoleRule {
   where?: unknown;
   /** Narrows visible and editable fields; omitted means all fields. */
   fields?: { view?: string[]; edit?: string[] };
+  /**
+   * Review capabilities this rule grants on the file and image fields it covers (ADR-0039); omitted means every
+   * capability its ops imply (`view` from view, the others from edit).
+   */
+  review?: ReviewCap[];
 }
 
 export class PermissionError extends Error {}
@@ -29,6 +40,8 @@ export interface Access {
   /** Row condition for an operation: null = every row, "deny" = no rows. */
   rows(entityType: string, op: Op): ResolvedFilter | null | "deny";
   canEditField(entityType: string, field: string): boolean;
+  /** Row condition under which the user has a review capability on a field (ADR-0039): null = every row. */
+  reviewRows(entityType: string, field: string, cap: ReviewCap): ResolvedFilter | null | "deny";
   /** Projects the user is a member of (ADR-0022): `{ "myProjects": true }` in filters. */
   myProjects: readonly number[];
 }
@@ -37,10 +50,17 @@ interface TypeGrant {
   rows: Record<Op, Array<ResolvedFilter | null>>;
   view: Set<string> | "all";
   edit: Set<string> | "all";
+  /** Rules with a review list: each grants its own capabilities, under its own condition and field list. */
+  review: Array<{ cap: ReviewCap; condition: ResolvedFilter | null; fields: Set<string> | "all" }>;
+  /**
+   * Rules without one keep today's meaning (ADR-0039): their conditions and field lists combine across rules, as
+   * record view and edit rights do.
+   */
+  legacy: { viewRows: Array<ResolvedFilter | null>; view: Set<string> | "all"; editRows: Array<ResolvedFilter | null>; edit: Set<string> | "all" };
 }
 
 export function adminAccess(user: User, schema: LoadedSchema, myProjects: readonly number[] = []): Access {
-  return { user, admin: true, schema, rows: () => null, canEditField: () => true, myProjects };
+  return { user, admin: true, schema, rows: () => null, canEditField: () => true, reviewRows: () => null, myProjects };
 }
 
 /** Checks rules before they are saved: anything malformed is refused with a message naming the rule. */
@@ -57,6 +77,8 @@ export function checkRules(rules: unknown): RoleRule[] {
     const f = rule.fields;
     if (f !== undefined && (typeof f !== "object" || f === null || Array.isArray(f) || [f.view, f.edit].some((l) => l !== undefined && !(Array.isArray(l) && l.every((k) => typeof k === "string")))))
       throw new PermissionError(`rule ${i}: fields.view and fields.edit must be lists of field keys`);
+    if (rule.review !== undefined && !validReview(rule.review))
+      throw new PermissionError(`rule ${i}: review must list some of ${REVIEW_CAPS.join(", ")}`);
     return rule as RoleRule;
   });
 }
@@ -78,6 +100,7 @@ export function readStoredRules(rules: unknown): { rules: RoleRule[]; problems: 
     if (!Array.isArray(rule.ops) || rule.ops.length === 0 || !rule.ops.every((o) => (OPS as readonly string[]).includes(o)))
       return void problems.push(`rule ${i} has invalid ops`);
     if ("where" in rule && rule.where === null) return void problems.push(`rule ${i} has where: null and grants nothing`);
+    if (rule.review !== undefined && !validReview(rule.review)) return void problems.push(`rule ${i} has an invalid review list`);
     const f = rule.fields as unknown;
     if (f === undefined || typeof f !== "object" || f === null || Array.isArray(f)) {
       if (f !== undefined) problems.push(`rule ${i} has fields that are not an object: all fields`);
@@ -92,6 +115,10 @@ export function readStoredRules(rules: unknown): { rules: RoleRule[]; problems: 
   return { rules: out, problems };
 }
 
+function validReview(v: unknown): v is ReviewCap[] {
+  return Array.isArray(v) && v.every((c) => (REVIEW_CAPS as readonly string[]).includes(c));
+}
+
 /** Compiles a user's rules against a schema. Rules naming unknown types or with invalid conditions grant nothing. */
 export function compileAccess(
   user: User,
@@ -104,7 +131,13 @@ export function compileAccess(
   const grantFor = (type: string): TypeGrant => {
     let g = grants.get(type);
     if (!g) {
-      g = { rows: { view: [], create: [], edit: [], delete: [] }, view: new Set(), edit: new Set() };
+      g = {
+        rows: { view: [], create: [], edit: [], delete: [] },
+        view: new Set(),
+        edit: new Set(),
+        review: [],
+        legacy: { viewRows: [], view: new Set(), editRows: [], edit: new Set() },
+      };
       grants.set(type, g);
     }
     return g;
@@ -133,6 +166,22 @@ export function compileAccess(
         for (const op of rule.ops) g.rows[op].push(condition);
         if (rule.ops.includes("view")) g.view = union(g.view, rule.fields?.view);
         if (rule.ops.includes("edit") || rule.ops.includes("create")) g.edit = union(g.edit, rule.fields?.edit);
+        // Review capabilities (ADR-0039). Without a list, a rule counts as before: viewing the field views its review,
+        // editing it writes everything, combined across rules like record rights.
+        if (rule.review === undefined) {
+          if (rule.ops.includes("view")) {
+            g.legacy.viewRows.push(condition);
+            g.legacy.view = union(g.legacy.view, rule.fields?.view);
+          }
+          if (rule.ops.includes("edit")) g.legacy.editRows.push(condition);
+          if (rule.ops.includes("edit") || rule.ops.includes("create")) g.legacy.edit = union(g.legacy.edit, rule.fields?.edit);
+        } else {
+          // With a list: what the ops imply, narrowed by the list, under this rule's own condition and fields.
+          const caps = new Set<ReviewCap>(rule.review);
+          const listed = (l: string[] | undefined) => (l === undefined ? ("all" as const) : new Set(l));
+          if (rule.ops.includes("view") && caps.has("view")) g.review.push({ cap: "view", condition, fields: listed(rule.fields?.view) });
+          if (rule.ops.includes("edit")) for (const cap of WRITE_CAPS) if (caps.has(cap)) g.review.push({ cap, condition, fields: listed(rule.fields?.edit) });
+        }
       }
     }
   }
@@ -168,6 +217,20 @@ export function compileAccess(
     schema: { ...schema, types, schema: restricted },
     myProjects,
     rows,
+    reviewRows: (entityType, field, cap) => {
+      const g = grants.get(entityType);
+      const f = types.get(entityType)?.fields.get(field);
+      if (!g || !f) return "deny";
+      // The field must also be editable for a write-side capability, as for any field change.
+      if (cap !== "view" && !(g.edit === "all" || g.edit.has(field)) ) return "deny";
+      const has = (set: Set<string> | "all") => set === "all" || set.has(field);
+      const list = g.review.filter((x) => x.cap === cap && has(x.fields)).map((x) => x.condition);
+      const legacy = g.legacy;
+      if (cap === "view" ? has(legacy.view) : has(legacy.edit)) list.push(...(cap === "view" ? legacy.viewRows : legacy.editRows));
+      if (list.length === 0) return "deny";
+      if (list.some((c) => c === null)) return null;
+      return { kind: "or", children: list as ResolvedFilter[] };
+    },
     canEditField: (entityType, field) => {
       const g = grants.get(entityType);
       const f = types.get(entityType)?.fields.get(field);

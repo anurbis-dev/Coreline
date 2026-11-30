@@ -128,3 +128,18 @@ test("a rule's summary counts what it grants", () => {
   assert.deepEqual(summarizeRule({ entityType: "shot", ops: ["view"], fields: { edit: ["code"] } }).fields, { view: "all", edit: 1 });
   assert.deepEqual(summarizeRule({ entityType: "shot", ops: ["view"], fields: { view: ["code", "name"] } }).fields, { view: 2, edit: "all" });
 });
+
+test("review capabilities round-trip and collapse to no list when all are on (ADR-0039)", async () => {
+  const { setReviewCap } = await import("./rules.js");
+  const rule = { entityType: "version", ops: /** @type {any} */ (["view", "edit"]), review: /** @type {any} */ (["write", "view"]) };
+  const m = toModel(rule);
+  assert.deepEqual(m.review, ["view", "write"]);
+  assert.deepEqual(fromModel(m), { entityType: "version", ops: ["view", "edit"], review: ["view", "write"] });
+  assert.equal(toModel({ entityType: "version", ops: ["view"] }).review, null);
+  assert.equal("review" in fromModel(toModel({ entityType: "version", ops: ["view"] })), false);
+  let r = setReviewCap(null, "reviewState", false);
+  assert.deepEqual(r, ["view", "write", "noteState"]);
+  r = setReviewCap(r, "reviewState", true);
+  assert.equal(r, null);
+  assert.deepEqual(setReviewCap([], "view", true), ["view"]);
+});

@@ -78,7 +78,7 @@ describe("review layer: storage, merge and API (ADR-0037)", { skip: skipWithoutD
     await meta.createField(null, "version", { key: "media", label: "Media", type: "file" });
     auth = new AuthService(db.pool);
     const perms = new PermissionService(db.pool);
-    for (const [login, name] of [["admin", "Admin"], ["ann", "Ann"], ["bob", "Bob"], ["vera", "Vera"], ["blind", "Blind"], ["rowcond", "Rowcond"], ["editopen", "Editopen"], ["readonly", "Readonly"], ["proj", "Proj"]] as const) {
+    for (const [login, name] of [["admin", "Admin"], ["ann", "Ann"], ["bob", "Bob"], ["vera", "Vera"], ["blind", "Blind"], ["rowcond", "Rowcond"], ["editopen", "Editopen"], ["readonly", "Readonly"], ["proj", "Proj"], ["artist", "Artist"], ["lead", "Lead"], ["client", "Client"], ["stater", "Stater"], ["split", "Split"]] as const) {
       await auth.createUser({ login, name, password: `${login}-password-1`, isAdmin: login === "admin" });
     }
     await perms.saveRole("editor", "Editor", [{ entityType: "*", ops: ["view", "create", "edit"] }]);
@@ -97,6 +97,20 @@ describe("review layer: storage, merge and API (ADR-0037)", { skip: skipWithoutD
     ]);
     // Edits versions, but the media field is read-only for them.
     await perms.saveRole("readonly", "Media read-only", [{ entityType: "*", ops: ["view", "edit"], fields: { edit: ["code"] } }]);
+    // Review capabilities (ADR-0039): writes notes and changes their state, never approves.
+    await perms.saveRole("artist", "Artist", [{ entityType: "*", ops: ["view", "edit"], review: ["view", "write", "noteState"] }]);
+    // Approves and reads, but writes no notes.
+    await perms.saveRole("lead", "Lead", [{ entityType: "*", ops: ["view", "edit"], review: ["view", "reviewState"] }]);
+    // Sees the file, not its review.
+    await perms.saveRole("client", "Client", [{ entityType: "*", ops: ["view"], review: [] }]);
+    // Changes note states, nothing else.
+    await perms.saveRole("stater", "Stater", [{ entityType: "*", ops: ["view", "edit"], review: ["view", "noteState"] }]);
+    // Two rules without review lists combine as record rights do: media is editable through the first rule (open
+    // versions only), every row is editable through the second (code only); together, every review is writable.
+    await perms.saveRole("split", "Split", [
+      { entityType: "version", ops: ["view", "edit"], where: { field: "code", op: "is", value: "open" } },
+      { entityType: "*", ops: ["view", "edit"], fields: { edit: ["code"] } },
+    ]);
     const users = new Map((await db.pool.query("SELECT id, login FROM users")).rows.map((r) => [r.login as string, Number(r.id)]));
     await perms.assignRole("editopen", { userId: users.get("editopen")! });
     await perms.assignRole("readonly", { userId: users.get("readonly")! });
@@ -105,6 +119,7 @@ describe("review layer: storage, merge and API (ADR-0037)", { skip: skipWithoutD
     await perms.assignRole("viewer", { userId: users.get("vera")! });
     await perms.assignRole("blind", { userId: users.get("blind")! });
     await perms.assignRole("rowcond", { userId: users.get("rowcond")! });
+    for (const login of ["artist", "lead", "client", "stater", "split"]) await perms.assignRole(login, { userId: users.get(login)! });
     const storage = new DiskStorage(await mkdtemp(join(tmpdir(), "review-files-")));
     storages = new StorageRegistry([storage]);
     files = new FileService(db.pool, storages, "test-secret-long-enough", null);
@@ -203,6 +218,61 @@ describe("review layer: storage, merge and API (ADR-0037)", { skip: skipWithoutD
     // A role held in the record's project counts.
     assert.equal((await call("proj", "PUT", `${url(ids.open!)}/rows/${hex(7)}`, note(hex(7)))).status, 200);
     assert.equal((await call("proj", "GET", url(ids.open!))).status, 200);
+  });
+
+  test("review capabilities per role: notes, note state and the review state are separate (ADR-0039)", async () => {
+    const base = `/api/review/version/${ids.open}/media`;
+    const n = hex(0xca91);
+    // Every capability for an editor (no review list), only some for the others.
+    assert.deepEqual((await call("ann", "GET", base)).body.caps, ["view", "write", "noteState", "reviewState"]);
+    assert.deepEqual((await call("artist", "GET", base)).body.caps, ["view", "write", "noteState"]);
+    assert.deepEqual((await call("lead", "GET", base)).body.caps, ["view", "reviewState"]);
+    assert.deepEqual((await call("vera", "GET", base)).body.caps, ["view"]);
+    // The client sees the record and its file, but not the review.
+    assert.equal((await call("client", "GET", base)).status, 404);
+    assert.equal((await call("client", "GET", `/api/records/version/${ids.open}`)).status, 200);
+
+    // The artist writes a note, then changes its state.
+    assert.equal((await call("artist", "PUT", `${base}/rows/${n}`, note(n, { updated_at: T0 + 1 }))).status, 200);
+    const resolved = note(n, { updated_at: T0 + 2 }, { status: "done", status_at: T0 + 2 });
+    assert.equal((await call("artist", "PUT", `${base}/rows/${n}`, resolved)).status, 200);
+    // The lead may not write notes, nor change a note's state, nor delete one: refused whole, nothing stored.
+    const before = (await call("ann", "GET", base)).body.rows.find((r: { id: string }) => r.id === n);
+    const edited = await call("lead", "PUT", `${base}/rows/${n}`, note(n, { updated_at: T0 + 3 }, { text: "Too bright", edited_at: T0 + 3 }));
+    assert.equal(edited.status, 403);
+    assert.match(edited.body.error.message, /"write"/);
+    const reopened = await call("lead", "PUT", `${base}/rows/${n}`, { ...before, data: { ...before.data, status: "open", status_at: T0 + 4 } });
+    assert.equal(reopened.status, 403);
+    assert.match(reopened.body.error.message, /"noteState"/);
+    assert.equal((await call("lead", "DELETE", `${base}/rows/${n}?deletedAt=${T0 + 5}`)).status, 403);
+    assert.deepEqual((await call("ann", "GET", base)).body.rows.find((r: { id: string }) => r.id === n), before);
+
+    // The review state: the lead may set it, the artist may not.
+    const st = hex(0x57a7);
+    const state = (at: number, value: string) => ({ ...note(st, { kind: "status", updated_at: at }), data: { state: value, at, history: [{ state: value, at }] } });
+    assert.equal((await call("artist", "PUT", `${base}/rows/${st}`, state(T0 + 6, "approved"))).status, 403);
+    assert.equal((await call("lead", "PUT", `${base}/rows/${st}`, state(T0 + 7, "approved"))).status, 200);
+    // A viewer may write nothing at all.
+    assert.equal((await call("vera", "PUT", `${base}/rows/${hex(0xbeef)}`, note(hex(0xbeef)))).status, 403);
+    // A reply that is a state event needs noteState; a plain reply needs write.
+    const withReply = (reply: Record<string, unknown>) => ({ ...before, data: { ...before.data, replies: [reply] } });
+    assert.equal((await call("lead", "PUT", `${base}/rows/${n}`, withReply({ id: "r1", text: "ok", created: T0 + 8 }))).status, 403);
+    assert.equal((await call("artist", "PUT", `${base}/rows/${n}`, withReply({ id: "r2", event: "progress", created: T0 + 9 }))).status, 200);
+    // Text or pictures carried by a state event are content: noteState alone is not enough.
+    const now = (await call("ann", "GET", base)).body.rows.find((r: { id: string }) => r.id === n);
+    const event = (extra: Record<string, unknown>) => ({ ...now, data: { ...now.data, replies: [...now.data.replies, { id: "r3", event: "done", created: T0 + 10, ...extra }] } });
+    const smuggled = await call("stater", "PUT", `${base}/rows/${n}`, event({ text: "hidden words" }));
+    assert.equal(smuggled.status, 403);
+    assert.match(smuggled.body.error.message, /"write"/);
+    assert.equal((await call("stater", "PUT", `${base}/rows/${n}`, event({}))).status, 200);
+    // reviewState alone cannot turn a state row into a note, nor a note into a state row.
+    const asNote = await call("lead", "PUT", `${base}/rows/${st}`, note(st, { updated_at: T0 + 20 }, { text: "planted", created: T0 + 20, edited_at: T0 + 20 }));
+    assert.equal(asNote.status, 403);
+    assert.match(asNote.body.error.message, /"write"/);
+    assert.equal((await call("lead", "PUT", `${base}/rows/${n}`, { ...state(T0 + 99_000, "approved"), id: n })).status, 403);
+
+    // Rules without review lists keep today's meaning, combined across rules.
+    assert.deepEqual((await call("split", "GET", `/api/review/version/${ids.closed}/media`)).body.caps, ["view", "write", "noteState", "reviewState"]);
   });
 
   test("the first writes to a new review at once all land", async () => {
