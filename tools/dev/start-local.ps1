@@ -64,6 +64,31 @@ try {
   Write-Warning "database backup failed: $_"
 }
 
+# Bring the checkout up to date with GitHub, so the local server runs the newest main (including Sight's review code,
+# which reaches main through sync-sight.yml). Only on a clean main and only as a fast-forward: local work, another
+# branch or a diverged main are left alone with a note. Set CORELINE_NO_PULL=1 to skip. After the database backup
+# above, so a pull that brings migrations starts from a fresh dump. A running server (node --watch) picks the new code up.
+function Update-Checkout {
+  if ($env:CORELINE_NO_PULL -eq "1") { return }
+  if (-not (Get-Command git -ErrorAction SilentlyContinue)) { Write-Output "note: git not found, skipping the update"; return }
+  Push-Location $repo
+  try {
+    $branch = (& git rev-parse --abbrev-ref HEAD)
+    if ($branch -ne "main") { Write-Output "note: on branch '$branch', not updating from GitHub"; return }
+    if (& git status --porcelain --untracked-files=no) { Write-Output "note: uncommitted changes, not updating from GitHub"; return }
+    $before = (& git rev-parse HEAD)
+    # No stderr redirection: under $ErrorActionPreference = "Stop", Windows PowerShell 5.1 turns redirected native
+    # stderr into a terminating error.
+    & git pull --ff-only --quiet
+    if ($LASTEXITCODE -ne 0) { Write-Warning "git pull --ff-only failed (offline, or main diverged); starting the current code"; return }
+    $after = (& git rev-parse HEAD)
+    if ($before -ne $after) { Write-Output "updated from GitHub: $($before.Substring(0,7)) -> $($after.Substring(0,7))" }
+  } finally {
+    Pop-Location
+  }
+}
+try { Update-Checkout } catch { Write-Warning "update from GitHub skipped: $_" }
+
 if (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue) {
   Write-Output "server already running: http://localhost:$port"
   return
