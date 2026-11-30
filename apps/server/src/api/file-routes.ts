@@ -157,12 +157,8 @@ export function registerFileRoutes(api: FastifyInstance, ctx: Context): void {
           reply.header("cache-control", "private, max-age=3600");
           return { members: index.map((m) => ({ path: m.path, size: m.size })) };
         }
-        let path: string;
-        try {
-          path = decodeURIComponent(rest);
-        } catch {
-          return reply.code(400).send({ error: { code: "invalid", message: "bad member path" } });
-        }
+        // The router has decoded the path already: a member named "100%.png" is asked for as "100%25.png".
+        const path = rest;
         const m = await files().zipMember(id, path);
         if (!m) return reply.code(404).send({ error: { code: "not_found", message: `no member "${path}" in the archive` } });
         reply
@@ -172,7 +168,7 @@ export function registerFileRoutes(api: FastifyInstance, ctx: Context): void {
           .header("content-disposition", `${m.mime.startsWith("image/") || m.mime.startsWith("model/") ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(m.path.slice(m.path.lastIndexOf("/") + 1))}`);
         return reply.send(m.stream);
       } catch (e) {
-        if (e instanceof ZipError) return reply.code(e.status).send({ error: { code: e.status === 413 ? "too_large" : "unsupported", message: e.message } });
+        if (e instanceof ZipError) return reply.code(e.status).send({ error: { code: e.status === 413 ? "too_large" : e.status === 502 ? "storage" : "unsupported", message: e.message } });
         throw e;
       }
     },

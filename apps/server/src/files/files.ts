@@ -4,7 +4,7 @@ import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto
 import { Readable } from "node:stream";
 import { buffer } from "node:stream/consumers";
 import type pg from "pg";
-import { findMember, isZip, memberType, openMember, readZipIndex, type ZipMember } from "./zip.ts";
+import { findMember, isZip, memberType, openMember, readZipIndex, ZipError, type ZipMember } from "./zip.ts";
 import type { StorageRegistry } from "./storage.ts";
 import { loadSettings } from "../settings.ts";
 
@@ -349,7 +349,7 @@ export class FileService {
     if (!at) return null;
     const m = findMember(await this.indexOf(at), path);
     if (!m) return null;
-    const stream = await openMember(at.read, (start, end) => at.storage.read(at.key, { start, end }), m);
+    const stream = await openMember(at.read, (start, end) => at.storage.read(at.key, { start, end }), m, at.size);
     return { stream, path: m.path, size: m.size, mime: memberType(m.path) };
   }
 
@@ -357,7 +357,11 @@ export class FileService {
     const f = await this.get(fileId);
     if (!f || f.original_deleted_at || !isZip(f)) return null;
     const storage = this.storages.get(f.storage);
-    const read = async (start: number, end: number) => buffer(await storage.read(f.key, { start, end }));
+    const read = async (start: number, end: number) => {
+      const b = await buffer(await storage.read(f.key, { start, end }));
+      if (b.length !== end - start + 1) throw new ZipError(502, "the storage answered another byte range than asked");
+      return b;
+    };
     return { id: f.id, key: f.key, size: Number(f.size), storage, read };
   }
 

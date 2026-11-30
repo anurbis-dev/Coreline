@@ -6,7 +6,7 @@
 
 import type { Readable } from "node:stream";
 import { json } from "node:stream/consumers";
-import { drain, expectStatus, request } from "./http.ts";
+import { drain, expectStatus, rangeBody, request } from "./http.ts";
 import { checkKey, StorageError, type StorageAdapter } from "./storage.ts";
 
 export interface DriveConfig {
@@ -133,7 +133,7 @@ export class DriveStorage implements StorageAdapter {
     const res = await this.call("GET", `/drive/v3/files/${id}`, { query: { alt: "media", supportsAllDrives: "true" }, headers: range ? { range: `bytes=${range.start}-${range.end}` } : {} });
     if (res.status === 404) this.ids.delete(key);
     await expectStatus(res, range ? [206, 200] : [200], `Google Drive read ${key}`);
-    return res.body;
+    return rangeBody(res, range);
   }
 
   async stat(key: string): Promise<{ size: number } | null> {

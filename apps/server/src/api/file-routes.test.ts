@@ -168,6 +168,7 @@ describe("uploads and media delivery", { skip: skipWithoutDb }, () => {
       { name: "car/car.gltf", data: '{"asset":{"version":"2.0"}}', deflate: true },
       { name: "car/Tex/Paint.PNG", data: tex, deflate: true },
       { name: "readme.html", data: "<script>alert(1)</script>" },
+      { name: "100% a#b.png", data: "pct" },
     ]);
     const up = await call("ann", "POST", "/api/uploads", { json: { name: "car.zip", size: zip.length, mime: "application/zip" } });
     await call("ann", "PUT", `/api/uploads/${up.body.id}`, { body: zip, headers: { "content-range": `bytes 0-${zip.length - 1}/${zip.length}` } });
@@ -177,7 +178,14 @@ describe("uploads and media delivery", { skip: skipWithoutDb }, () => {
     // No session needed, as for other media; the signature is the key.
     const list = await call(null, "GET", base);
     assert.equal(list.status, 200);
-    assert.deepEqual(list.body.members, [{ path: "car/car.gltf", size: 27 }, { path: "car/Tex/Paint.PNG", size: 3000 }, { path: "readme.html", size: 25 }]);
+    assert.deepEqual(list.body.members, [
+      { path: "car/car.gltf", size: 27 },
+      { path: "car/Tex/Paint.PNG", size: 3000 },
+      { path: "readme.html", size: 25 },
+      { path: "100% a#b.png", size: 3 },
+    ]);
+    // A name with %, a space and #: encoded once by the client, decoded once by the router.
+    assert.equal(String((await call(null, "GET", base + encodeURIComponent("100% a#b.png"))).raw), "pct");
     const gltf = await call(null, "GET", `${base}car/car.gltf`);
     assert.equal(gltf.headers["content-type"], "model/gltf+json");
     assert.equal(String(gltf.raw), '{"asset":{"version":"2.0"}}');

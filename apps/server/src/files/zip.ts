@@ -10,7 +10,13 @@ import { createInflateRaw } from "node:zlib";
 /** At most this many entries in an archive's directory. */
 export const MAX_ENTRIES = 20_000;
 /** A member larger than this, unpacked, is refused (and an inflate that grows past its declared size is cut). */
-export const MAX_MEMBER_BYTES = 2 * 1024 ** 3;
+export const MAX_MEMBER_BYTES = 512 * 1024 ** 2;
+/** A deflated member may unpack to at most this many times its packed size (above 1 MiB): a bomb is refused. */
+export const MAX_RATIO = 1000;
+/** The central directory may be at most this large: 20,000 entries with names of reasonable length. */
+export const MAX_DIRECTORY_BYTES = 8 * 1024 ** 2;
+/** Entries with a longer name are left out (no real model path is this long). */
+export const MAX_NAME_BYTES = 1024;
 
 export class ZipError extends Error {
   readonly status: number;
@@ -55,14 +61,16 @@ export async function readZipIndex(read: ReadRange, size: number): Promise<ZipMe
   // ZIP64: a locator just before the record points at the ZIP64 end record with the real values.
   if (eocd >= 20 && tail.readUInt32LE(eocd - 20) === 0x07064b50) {
     const at = Number(tail.readBigUInt64LE(eocd - 20 + 8));
+    if (!(at >= 0 && at + 56 <= size)) throw new ZipError(415, "broken ZIP64 directory");
     const rec = await read(at, at + 55);
-    if (rec.readUInt32LE(0) !== 0x06064b50) throw new ZipError(415, "broken ZIP64 directory");
+    if (rec.length < 56 || rec.readUInt32LE(0) !== 0x06064b50) throw new ZipError(415, "broken ZIP64 directory");
     count = Number(rec.readBigUInt64LE(32));
     dirSize = Number(rec.readBigUInt64LE(40));
     dirOffset = Number(rec.readBigUInt64LE(48));
   }
   if (count > MAX_ENTRIES) throw new ZipError(415, `the archive has more than ${MAX_ENTRIES} entries`);
-  if (dirOffset + dirSize > size || dirSize > 64 * 1024 ** 2) throw new ZipError(415, "broken zip directory");
+  if (dirSize > MAX_DIRECTORY_BYTES) throw new ZipError(415, "the archive's directory is too large");
+  if (dirOffset + dirSize > size) throw new ZipError(415, "broken zip directory");
   const dir = dirSize ? await read(dirOffset, dirOffset + dirSize - 1) : Buffer.alloc(0);
   const out: ZipMember[] = [];
   const seen = new Set<string>();
@@ -100,7 +108,8 @@ export async function readZipIndex(read: ReadRange, size: number): Promise<ZipMe
     }
     p += 46 + nameLen + extraLen + commentLen;
     const path = normalizeMemberPath(name);
-    if (!path || flags & 0x1 || seen.has(path) || ![usize, compressedSize, localOffset].every(Number.isFinite)) continue;
+    const sane = [usize, compressedSize, localOffset].every(Number.isFinite) && localOffset + 30 + compressedSize <= size;
+    if (!path || nameLen > MAX_NAME_BYTES || flags & 0x1 || seen.has(path) || !sane) continue;
     seen.add(path);
     out.push({ path, size: usize, compressedSize, method, localOffset });
   }
@@ -139,27 +148,43 @@ export function findMember(members: ZipMember[], asked: string): ZipMember | nul
  * A member's bytes as a stream, unpacked. `open(start, end)` streams that byte range of the archive. A deflated
  * member that unpacks to more than its declared size fails (a zip bomb cannot run past what the directory says).
  */
-export async function openMember(read: ReadRange, open: (start: number, end: number) => Promise<Readable>, m: ZipMember): Promise<Readable> {
+export async function openMember(
+  read: ReadRange,
+  open: (start: number, end: number) => Promise<Readable>,
+  m: ZipMember,
+  archiveSize: number,
+): Promise<Readable> {
   if (m.method !== 0 && m.method !== 8) throw new ZipError(415, `member "${m.path}" uses an unsupported compression`);
   if (m.size > MAX_MEMBER_BYTES) throw new ZipError(413, `member "${m.path}" is too large`);
+  if (m.method === 0 && m.size !== m.compressedSize) throw new ZipError(415, `member "${m.path}" has inconsistent sizes`);
+  if (m.method === 8 && m.size > 1024 ** 2 && m.size > m.compressedSize * MAX_RATIO) throw new ZipError(415, `member "${m.path}" unpacks too far`);
+  if (m.localOffset + 30 > archiveSize) throw new ZipError(415, "broken zip member");
   const header = await read(m.localOffset, m.localOffset + 29);
-  if (header.readUInt32LE(0) !== 0x04034b50) throw new ZipError(415, "broken zip member");
+  if (header.length < 30 || header.readUInt32LE(0) !== 0x04034b50) throw new ZipError(415, "broken zip member");
   const start = m.localOffset + 30 + header.readUInt16LE(26) + header.readUInt16LE(28);
-  if (m.compressedSize === 0) return Readable.from([]);
+  if (start + m.compressedSize > archiveSize) throw new ZipError(415, "broken zip member");
+  if (m.compressedSize === 0) {
+    if (m.size !== 0) throw new ZipError(415, "broken zip member");
+    return Readable.from([]);
+  }
   const raw = await open(start, start + m.compressedSize - 1);
-  if (m.method === 0) return raw;
+  // Exactly the declared size comes out, or the stream fails: the response's Content-Length is that size.
   let total = 0;
-  const cap = new Transform({
+  const exact = new Transform({
     transform(chunk: Buffer, _enc, done) {
       total += chunk.length;
       if (total > m.size) done(new ZipError(415, `member "${m.path}" unpacks past its declared size`));
       else done(null, chunk);
     },
+    flush(done) {
+      done(total === m.size ? null : new ZipError(415, `member "${m.path}" is shorter than declared`));
+    },
   });
+  raw.on("error", (e) => exact.destroy(e));
+  if (m.method === 0) return raw.pipe(exact);
   const inflate = createInflateRaw();
-  raw.on("error", (e) => cap.destroy(e));
-  inflate.on("error", (e) => cap.destroy(e));
-  return raw.pipe(inflate).pipe(cap);
+  inflate.on("error", (e) => exact.destroy(e));
+  return raw.pipe(inflate).pipe(exact);
 }
 
 /** Content types for members a viewer loads; anything else is served as bytes to download, never rendered. */

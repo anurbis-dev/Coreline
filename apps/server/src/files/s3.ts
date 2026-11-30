@@ -5,7 +5,7 @@
 import { createHash, createHmac } from "node:crypto";
 import { Readable } from "node:stream";
 import { text } from "node:stream/consumers";
-import { drain, expectStatus, request } from "./http.ts";
+import { drain, expectStatus, rangeBody, request } from "./http.ts";
 import { checkKey, StorageError, type StorageAdapter } from "./storage.ts";
 
 export interface S3Config {
@@ -202,7 +202,7 @@ export class S3Storage implements StorageAdapter {
   async read(key: string, range?: { start: number; end: number }): Promise<Readable> {
     const res = await this.send("GET", this.url(key), range ? { range: `bytes=${range.start}-${range.end}` } : {});
     await expectStatus(res, range ? [206, 200] : [200], `S3 GET ${key}`);
-    return res.body;
+    return rangeBody(res, range);
   }
 
   async stat(key: string): Promise<{ size: number } | null> {

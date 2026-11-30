@@ -8,6 +8,7 @@ import { DriveStorage } from "./gdrive.ts";
 import { storagesFromEnv } from "./storage-config.ts";
 import type { StorageAdapter } from "./storage.ts";
 import { fakeDrive, fakeS3, type FakeServer } from "./fake-storage-servers.ts";
+import { rangeBody, type HttpResponse } from "./http.ts";
 
 const KEYS = { bucket: "media", accessKeyId: "AKIDTEST", secretAccessKey: "secret/key+test", region: "auto" };
 
@@ -115,4 +116,16 @@ test("storages come from the environment; the disk is always there", async () =>
   assert.deepEqual(s3.directOrigins(), ["https://acc.r2.cloudflarestorage.com"]);
   assert.throws(() => storagesFromEnv({ STORAGE: "gdrive" }), /GDRIVE_FOLDER_ID/);
   assert.throws(() => storagesFromEnv({ STORAGE: "s3", S3_BUCKET: "b", S3_ENDPOINT: "ftp://x", S3_ACCESS_KEY_ID: "k", S3_SECRET_ACCESS_KEY: "s" }), /https/);
+});
+
+test("a ranged read that the server answered with the whole object is cut to the range (ADR-0040)", async () => {
+  const whole = Buffer.from("0123456789abcdefghij");
+  const res = (status: number, chunks: Buffer[]) => ({ status, headers: {}, body: Readable.from(chunks) }) as unknown as HttpResponse;
+  const parts = [whole.subarray(0, 3), whole.subarray(3, 11), whole.subarray(11)];
+  assert.equal(await text(rangeBody(res(200, parts), { start: 5, end: 12 })), "56789abc");
+  assert.equal(await text(rangeBody(res(200, parts), { start: 0, end: 19 })), whole.toString());
+  // A real 206 passes as it is.
+  assert.equal(await text(rangeBody(res(206, [Buffer.from("xy")]), { start: 5, end: 6 })), "xy");
+  // Fewer bytes than the range: an error, not a short answer.
+  await assert.rejects(text(rangeBody(res(200, [whole.subarray(0, 8)]), { start: 5, end: 12 })), /fewer bytes/);
 });

@@ -87,7 +87,10 @@ The owner asked for textures with .gltf, FBX and OBJ: "they often carry textures
   - Supported: stored and deflated members, and ZIP64.
   - Refused: encrypted members and other compression methods (415).
   - Directories, paths that climb out (`..`) and absolute paths (`C:/…`, `/…` normalized away) are left out of the index, so a zip-slip path never names anything.
-  - At most 20,000 entries and a 64 MB directory. A member may unpack to at most 2 GiB (413). A deflated member that unpacks past its declared size is cut off (a zip bomb cannot outgrow the directory).
+  - Limits: at most 20,000 entries, an 8 MiB directory, and 1 KiB names (longer ones are left out). A member may unpack to at most 512 MiB (413), and a deflated member above 1 MiB to at most 1,000 times its packed size (415).
+  - A member unpacks to exactly its declared size or the stream fails, so a zip bomb cannot outgrow the directory and a response is never shorter than its `Content-Length`.
+  - An entry that points past the end of the archive is left out, and a stored member's two sizes must agree.
+  - **Range reads.** The S3 and Google Drive adapters cut a ranged read down to the range when the service answers 200 with the whole object (`rangeBody`), so a reader never gets wrong bytes or the whole object in memory.
   - The last 64 directories read are kept in memory, keyed by file and stored key.
 - **Members by signed URL, with the signature in the path.**
   - URL: `GET /api/media/:id/zip/:exp/:sig/<member path>`, signed for the kind `zip`. A file describes it as `urls.zip` when its name or type is a zip and its original is kept.

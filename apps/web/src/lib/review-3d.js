@@ -177,9 +177,14 @@ export function mtlTextures(text) {
     // Options come first (`-bm 0.5`, `-s 1 1 1`); the file name is what is left after them.
     const words = /** @type {string} */ (m[2]).split(/\s+/);
     let i = 0;
-    while (i < words.length && /^-/.test(/** @type {string} */ (words[i]))) {
-      i++;
-      while (i < words.length && /^-?[\d.]+$/.test(/** @type {string} */ (words[i])) && i < words.length - 1) i++;
+    while (i < words.length - 1 && /^-[a-z]/i.test(/** @type {string} */ (words[i]))) {
+      const opt = /** @type {string} */ (words[i++]).toLowerCase();
+      // One word after -blendu / -clamp / -imfchan / -type / -bm …; up to three numbers after -o / -s / -t.
+      const max = opt === "-o" || opt === "-s" || opt === "-t" ? 3 : opt === "-mm" ? 2 : 1;
+      for (let n = 0; n < max && i < words.length - 1; n++) {
+        if (max > 1 && n > 0 && !/^-?[\d.]+$/.test(/** @type {string} */ (words[i]))) break;
+        i++;
+      }
     }
     const file = words.slice(i).join(" ");
     // An absolute path from the artist's machine is asked for by its file name (the server finds it anywhere).
@@ -266,7 +271,13 @@ export function createReview3d(deps) {
     return String(deps.store.file(aid)?.urls?.zip ?? "");
   };
   /** @param {string} aid @param {string} path */
-  const memberUrl = (aid, path) => zipBase(aid) + String(path).split(/[\\/]/).filter(Boolean).map(encodeURIComponent).join("/");
+  const memberUrl = (aid, path) =>
+    zipBase(aid) +
+    String(path)
+      .split(/[\\/]/)
+      .filter((p) => p && p !== "." && p !== "..") // never above the archive's signed base
+      .map(encodeURIComponent)
+      .join("/");
   /** @param {string} aid @param {string} url */
   const inArchive = (aid, url) => {
     const base = zipBase(aid);
@@ -293,6 +304,8 @@ export function createReview3d(deps) {
         // siblings: a URL the loader made from its media URL (`/api/media/<id>/tex.png`, no signature) gets the
         // empty blob, so it fails at once instead of a 400 and the FBX texture wait.
         resUrl: (/** @type {string} */ aid, /** @type {string} */ url) => {
+          // The page's own bytes (a GLB's embedded textures, a .gltf's data: buffers) pass as they are.
+          if (/^(blob|data):/i.test(url)) return url;
           if (archives.has(aid)) return inArchive(aid, url) ? url : sameOrigin(url) ? memberUrl(aid, baseName(url)) : url;
           return isUnsignedMedia(url) ? empty() : url;
         },

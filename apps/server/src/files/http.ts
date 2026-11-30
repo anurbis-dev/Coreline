@@ -3,7 +3,7 @@
 
 import http from "node:http";
 import https from "node:https";
-import type { Readable } from "node:stream";
+import { Transform, type Readable } from "node:stream";
 import { text } from "node:stream/consumers";
 import { StorageError } from "./storage.ts";
 
@@ -51,4 +51,39 @@ export async function drain(res: HttpResponse): Promise<void> {
     if (res.body.readableEnded) resolve();
     else res.body.once("end", resolve).once("error", () => resolve()).once("close", resolve);
   });
+}
+
+/**
+ * The body of a ranged GET as exactly bytes [start, end]: a server that ignored Range (200, the whole object) is cut
+ * down here, so a caller never reads the wrong bytes or the whole object into memory (ADR-0040).
+ */
+export function rangeBody(res: HttpResponse, range: { start: number; end: number } | undefined): Readable {
+  if (!range || res.status === 206) return res.body;
+  let skip = range.start;
+  let left = range.end - range.start + 1;
+  const cut = new Transform({
+    transform(chunk: Buffer, _enc, done) {
+      if (left <= 0) return done();
+      let c = chunk;
+      if (skip > 0) {
+        const n = Math.min(skip, c.length);
+        skip -= n;
+        c = c.subarray(n);
+      }
+      if (c.length > left) c = c.subarray(0, left);
+      left -= c.length;
+      done(null, c.length ? c : undefined);
+      // Got the range: stop downloading the rest of the object.
+      if (left <= 0) {
+        res.body.unpipe(cut);
+        res.body.destroy();
+        cut.end();
+      }
+    },
+    flush(done) {
+      done(left > 0 ? new StorageError("the storage answered fewer bytes than the range asked for", 502) : null);
+    },
+  });
+  res.body.on("error", (e) => cut.destroy(e));
+  return res.body.pipe(cut);
 }

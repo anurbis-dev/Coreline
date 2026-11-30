@@ -125,10 +125,31 @@ test("an OBJ's .mtl and the textures it names", () => {
   assert.equal(pickMtl(m("a/car.obj", "a/CAR.mtl", "b/other.mtl"), "a/car.obj"), "a/CAR.mtl");
   assert.equal(pickMtl(m("a/car.obj", "b/any.mtl"), "a/car.obj"), "b/any.mtl");
   assert.equal(pickMtl(m("a/car.obj", "b/one.mtl", "b/two.mtl"), "a/car.obj"), null);
+  assert.deepEqual(mtlTextures("map_Kd -clamp on -imfchan r -o 0 0 a.png\nnorm -bm 1 n.png"), [
+    { slot: "map", file: "a.png" },
+    { slot: "normalMap", file: "n.png" },
+  ]);
   const mtl = ["newmtl paint", "Kd 1 1 1", "map_Kd -s 1 1 1 tex\\paint color.png", "map_Bump -bm 0.5 C:\\work\\bump.png", "bump other.png", "map_d alpha.png"].join("\r\n");
   assert.deepEqual(mtlTextures(mtl), [
     { slot: "map", file: "tex/paint color.png" },
     { slot: "bumpMap", file: "bump.png" },
     { slot: "alphaMap", file: "alpha.png" },
   ]);
+});
+
+test("in an archive, the page's own blob: and data: URLs pass unchanged (a GLB's embedded textures)", () => {
+  const r3d = createReview3d({
+    store: { mediaUrl: () => "", file: () => ({ id: 1, urls: { zip: "/api/media/1/zip/9/s/" } }) },
+    annot: {},
+    t: () => undefined,
+    createModel3d: () => ({}),
+    meshOrder: () => [],
+  });
+  r3d.setArchive("r/1/f", { main: "car.glb", members: [{ path: "car.glb", size: 1 }] });
+  const model = r3d.host.store.model;
+  assert.equal(model.resUrl("r/1/f", "blob:http://h/0b1c"), "blob:http://h/0b1c");
+  assert.equal(model.resUrl("r/1/f", "data:image/png;base64,AA=="), "data:image/png;base64,AA==");
+  assert.equal(r3d.host.store.mediaUrl("r/1/f"), "/api/media/1/zip/9/s/car.glb");
+  assert.equal(r3d.host.store.mediaUrl("r/1/f#zip:a/../../x/b c.png"), "/api/media/1/zip/9/s/a/x/b%20c.png");
+  assert.equal(model.nameUrl("r/1/f", "Tex.png"), "/api/media/1/zip/9/s/Tex.png");
 });
