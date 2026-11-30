@@ -86,9 +86,10 @@ export function toServerRow(r) {
 
 /**
  * File extensions the review screen opens in the 3D viewer (ADR-0040): the single-file formats Sight's loadModel
- * reads in the browser, and Gaussian splats (a .ply is told apart by its header). A .gltf waits for sibling files.
+ * reads in the browser, and Gaussian splats (a .ply is told apart by its header). A .gltf opens when it is
+ * self-contained (data: buffers and images); one that names sibling files shows without them for now.
  */
-export const MODEL3D_EXT = new Set([".glb", ".stl", ".ply", ".obj", ".fbx", ".usd", ".usda", ".usdc", ".usdz", ".splat", ".spz", ".ksplat", ".sog"]);
+export const MODEL3D_EXT = new Set([".glb", ".gltf", ".stl", ".ply", ".obj", ".fbx", ".usd", ".usda", ".usdc", ".usdz", ".splat", ".spz", ".ksplat", ".sog"]);
 
 /** The lower-case extension of a file name (".glb"), or "". @param {unknown} name */
 export function extOf(name) {
