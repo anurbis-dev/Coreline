@@ -66,6 +66,7 @@ const app = buildApp({
   api: { pool, meta, auth, perms, secureCookies, files, ...(localSignIn ? { localSignIn } : {}) },
   trustProxy: process.env.TRUST_PROXY === "true",
   webRoot: process.env.WEB_ROOT ?? DEFAULT_WEB_ROOT,
+  webConnectSources: storages.directOrigins(),
 });
 
 const shutdown = async () => {

@@ -219,6 +219,10 @@ export class S3Storage implements StorageAdapter {
     await drain(res);
   }
 
+  directOrigin(): string {
+    return this.url("x").origin;
+  }
+
   signedUrl(key: string, expiresInSeconds: number, options: { mime: string; filename: string }): string {
     const url = this.url(key, {
       "response-content-type": options.mime,

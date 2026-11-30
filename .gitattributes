@@ -1,6 +1,7 @@
 *.cmd text eol=crlf
 *.ps1 text eol=crlf
 # Byte-exact copies from Sight (ADR-0037): their SHA-256 is checked, so no line-ending conversion on checkout.
-apps/web/src/vendor/sight/*.js -text
-apps/web/src/vendor/sight/viewers/*.js -text
+# Everything under vendor/sight is Sight's (Coreline's own *.d.ts beside it are plain text either way), including
+# three.js, Spark and the DRACO decoder in vendor/sight/vendor (ADR-0040).
+apps/web/src/vendor/sight/** -text
 apps/server/src/review/fixtures/merge_cases.json -text

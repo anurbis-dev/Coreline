@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp } from "./app.ts";
-import { DEFAULT_WEB_ROOT } from "./web.ts";
+import { DEFAULT_WEB_ROOT, importMapHashes } from "./web.ts";
 
 const root = mkdtempSync(join(tmpdir(), "coreline-web-"));
 writeFileSync(join(root, "index.html"), "<!doctype html><title>app</title>");
@@ -80,6 +80,21 @@ test("the page's inline import map is allowed by its hash, and nothing else inli
   assert.equal(wasm.statusCode, 200);
   assert.equal(wasm.headers["content-type"], "application/wasm");
   assert.ok(readFileSync(join(DEFAULT_WEB_ROOT, "index.html"), "utf8").includes(map));
+});
+
+test("connect-src lists the object storages' origins and nothing wider (ADR-0040)", async () => {
+  const csp = (await app.inject({ method: "GET", url: "/" })).headers["content-security-policy"] as string;
+  assert.match(csp, /connect-src 'self';/);
+  const withS3 = buildApp({ checkDatabase: async () => {}, version: "test", webRoot: root, webConnectSources: ["https://bucket.r2.example.com"] });
+  const csp2 = (await withS3.inject({ method: "GET", url: "/" })).headers["content-security-policy"] as string;
+  assert.match(csp2, /connect-src 'self' https:\/\/bucket\.r2\.example\.com;/);
+  assert.throws(() => buildApp({ checkDatabase: async () => {}, version: "test", webRoot: root, webConnectSources: ["https:"] }), /not an origin/);
+});
+
+test("an import map's hash is taken over LF line ends, as the browser hashes it", () => {
+  const lf = importMapHashes('<script type="importmap">{\n"imports":{}\n}</script>');
+  assert.deepEqual(importMapHashes('<script type="importmap">{\r\n"imports":{}\r\n}</script>'), lf);
+  assert.deepEqual(lf, [`'sha256-${createHash("sha256").update('{\n"imports":{}\n}').digest("base64")}'`]);
 });
 
 test("a page with no import map gets no hash, and a changed page a new one", async () => {

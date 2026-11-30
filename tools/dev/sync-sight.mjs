@@ -96,11 +96,13 @@ export function readVersion() {
 
 /**
  * Every module name a script imports or re-exports, relative or bare (`./x.js`, `three/addons/x.js`; not URLs):
- * `import … from "x"`, `import "x"`, `import("x")`, `export … from "x"`. A `?query` or `#hash` is dropped. Comments
- * are not parsed: an import named in a comment is copied too, and fails the sync if that file does not exist; a
- * missed import fails apps/web/src/vendor-sight.test.js, which loads every module.
+ * `import … from "x"`, `import "x"`, `import("x")`, `export … from "x"`. A `?query` or `#hash` is dropped. Lines
+ * that are comments (starting with `//`, `/*` or a JSDoc `*`) are skipped, so a documented example such as three's
+ * `@three_import` lines is not followed; a trailing comment on a code line is not parsed. A missed import fails
+ * apps/web/src/vendor-sight.test.js, which loads every module.
  */
 export function moduleNames(text) {
+  text = text.replace(/^[ \t]*(?:\/\/|\/\*|\*).*$/gm, "");
   const out = new Set();
   const re = /(?<![.\w$])(?:import\s*(?:[^'"`()]*?\bfrom\s*)?|import\s*\(\s*|export\s*(?:\*(?:\s*as\s+[\w$]+)?|\{[^}]*\})\s*from\s*)(['"`])((?:\.{1,2}\/|[@a-z])[^'"`$]*)\1/g;
   for (const m of text.matchAll(re)) if (!/^[a-z][a-z0-9+.-]*:/i.test(m[2])) out.add(m[2].replace(/[?#].*$/, ""));
@@ -120,13 +122,13 @@ export function importedFiles(text, to, src) {
   });
 }
 
-/** Vendored scripts on disk (Coreline's own `*.d.ts` beside them are not Sight's). */
-function vendoredScripts(dir = VENDOR_DIR) {
+/** Vendored files on disk: everything under the vendor folder but Coreline's own `*.d.ts` beside them. */
+function vendoredFiles(dir = VENDOR_DIR) {
   if (!existsSync(join(REPO, dir))) return [];
   return readdirSync(join(REPO, dir), { withFileTypes: true }).flatMap((e) => {
     const rel = posix.join(dir, e.name);
-    if (e.isDirectory()) return vendoredScripts(rel);
-    return e.name.endsWith(".js") ? [rel] : [];
+    if (e.isDirectory()) return vendoredFiles(rel);
+    return e.name.endsWith(".d.ts") || e.name === "VERSION" ? [] : [rel];
   });
 }
 
@@ -157,7 +159,7 @@ export function check() {
     }
     for (const d of deps) if (!recorded.has(d.to)) problems.push(`${f.to}: imports ${d.spec}, which is not vendored (run the sync)`);
   }
-  for (const file of vendoredScripts()) if (!recorded.has(file)) problems.push(`${file}: not recorded in ${VERSION_FILE} (left over from an older sync? run the sync)`);
+  for (const file of vendoredFiles()) if (!recorded.has(file)) problems.push(`${file}: not recorded in ${VERSION_FILE} (left over from an older sync? run the sync)`);
   return problems;
 }
 
@@ -183,7 +185,7 @@ export function sync(from, commit) {
   }
   copied.sort((a, b) => (a[1] < b[1] ? -1 : 1));
   const keep = new Set(copied.map(([, to]) => to));
-  for (const file of vendoredScripts()) if (!keep.has(file)) rmSync(join(REPO, file));
+  for (const file of vendoredFiles()) if (!keep.has(file)) rmSync(join(REPO, file));
   const lines = [...HEADER, `commit ${full}`];
   for (const [src, to, bytes] of copied) {
     mkdirSync(dirname(join(REPO, to)), { recursive: true });
