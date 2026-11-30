@@ -1,0 +1,107 @@
+name: Sync Sight
+
+# Keeps the vendored copy of Sight's review code (ADR-0037, apps/web/src/vendor/sight/) at Sight's newest master.
+# Every three hours, on demand, or when Sight sends a `sight-updated` repository_dispatch, it runs the sync on main.
+# When the copy changed, it (re)writes the one bot branch `bot/sync-sight` on top of main (force-pushed: only this
+# workflow writes it), opens a pull request for it or reuses the open one, runs the whole CI on that branch, and
+# squash-merges it when CI is green. A red CI leaves the pull request open; the next run tries again on a fresh main.
+# Sight is public, so reading it needs no token. The workflow token opens and merges the pull request ("Allow GitHub
+# Actions to create and approve pull requests" must be on in the repository's Actions settings).
+on:
+  schedule:
+    - cron: "17 */3 * * *"
+  workflow_dispatch:
+  repository_dispatch:
+    types: [sight-updated]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-sight
+  cancel-in-progress: false
+
+env:
+  BRANCH: bot/sync-sight
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    # A manual run from another branch would use that branch's workflow files.
+    if: github.ref == 'refs/heads/main' || github.event_name != 'workflow_dispatch'
+    outputs:
+      pr: ${{ steps.push.outputs.pr }}
+      head: ${{ steps.push.outputs.head }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/checkout@v4
+        with:
+          repository: anurbis-dev/sight-media-viewer
+          ref: master
+          path: .sight
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Copy Sight's files at its master
+        run: node tools/dev/sync-sight.mjs --from .sight --commit HEAD
+      - name: Push the bot branch and open (or reuse) its pull request
+        id: push
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          rm -rf .sight
+          if [ -z "$(git status --porcelain)" ]; then echo "Sight's files are unchanged"; exit 0; fi
+          sha=$(sed -n 's/^commit //p' apps/web/src/vendor/sight/VERSION)
+          title="chore(review): move the Sight pin to ${sha:0:7}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$BRANCH"
+          git add -A apps/web/src/vendor/sight apps/server/src/review/fixtures
+          git commit -q -m "$title" -m "Automatic sync of Sight's review code (ADR-0037, .github/workflows/sync-sight.yml)."
+          git push -f origin "$BRANCH"
+          body="Automatic sync of Sight's review code to [${sha:0:7}](https://github.com/anurbis-dev/sight-media-viewer/commit/${sha}) (ADR-0037). CI runs in the Sync Sight workflow; the pull request is merged when it is green."
+          pr=$(gh api "repos/${GITHUB_REPOSITORY}/pulls?state=open&head=${GITHUB_REPOSITORY_OWNER}:${BRANCH}" --jq '.[0].number // empty')
+          if [ -n "$pr" ]; then
+            gh api -X PATCH "repos/${GITHUB_REPOSITORY}/pulls/${pr}" -f title="$title" -f body="$body" >/dev/null
+          else
+            pr=$(gh api "repos/${GITHUB_REPOSITORY}/pulls" -f title="$title" -f head="$BRANCH" -f base=main -f body="$body" --jq .number)
+          fi
+          echo "pr=$pr" >> "$GITHUB_OUTPUT"
+          echo "head=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  ci:
+    needs: sync
+    if: needs.sync.outputs.pr != ''
+    # Read-only: the tests run Sight's code.
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.sync.outputs.head }}
+
+  merge:
+    needs: [sync, ci]
+    if: needs.sync.outputs.pr != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Squash-merge the tested commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ needs.sync.outputs.pr }}
+          HEAD_SHA: ${{ needs.sync.outputs.head }}
+        run: |
+          # sha= refuses the merge when the branch moved after the commit CI tested.
+          gh api -X PUT "repos/${GITHUB_REPOSITORY}/pulls/${PR}/merge" -f merge_method=squash -f sha="$HEAD_SHA" >/dev/null
+          gh api -X DELETE "repos/${GITHUB_REPOSITORY}/git/refs/heads/${BRANCH}" || true

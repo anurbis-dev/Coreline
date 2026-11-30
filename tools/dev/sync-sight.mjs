@@ -12,14 +12,19 @@
 
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 export const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 export const VERSION_FILE = "apps/web/src/vendor/sight/VERSION";
+const VENDOR_DIR = "apps/web/src/vendor/sight";
 
-/** [path in Sight, path in Coreline]. Add a pair here and run the sync to vendor another file. */
+/**
+ * [path in Sight, path in Coreline]: the files asked for. The sync also copies every module a copied script imports
+ * by a relative path (`./x.js`, `../x.js`), at the same place under the vendor folder, so a new import in Sight is
+ * picked up without editing this list; VERSION records the whole set.
+ */
 export const FILES = [
   ["app/static/review-core.js", "apps/web/src/vendor/sight/review-core.js"],
   // The annotator and the 2D viewers (PLAN-coreline R2), with every module they import, in Sight's own layout so
@@ -64,6 +69,29 @@ export function readVersion() {
   return { commit, files };
 }
 
+/**
+ * Relative module paths a script imports or re-exports: `import … from "./x"`, `import "./x"`, `import("./x")`,
+ * `export … from "./x"`. A `?query` or `#hash` is dropped. Comments are not parsed: an import named in a comment is
+ * copied too, and fails the sync if that file does not exist; a missed import fails apps/web/src/vendor-sight.test.js,
+ * which loads every module.
+ */
+export function relativeImports(text) {
+  const out = new Set();
+  const re = /(?<![.\w$])(?:import\s*(?:[^'"`()]*?\bfrom\s*)?|import\s*\(\s*|export\s*(?:\*(?:\s*as\s+[\w$]+)?|\{[^}]*\})\s*from\s*)(['"`])(\.{1,2}\/[^'"`$]+)\1/g;
+  for (const m of text.matchAll(re)) out.add(m[2].replace(/[?#].*$/, ""));
+  return [...out];
+}
+
+/** Vendored scripts on disk (Coreline's own `*.d.ts` beside them are not Sight's). */
+function vendoredScripts(dir = VENDOR_DIR) {
+  if (!existsSync(join(REPO, dir))) return [];
+  return readdirSync(join(REPO, dir), { withFileTypes: true }).flatMap((e) => {
+    const rel = posix.join(dir, e.name);
+    if (e.isDirectory()) return vendoredScripts(rel);
+    return e.name.endsWith(".js") ? [rel] : [];
+  });
+}
+
 /** Problems with the copies, as messages; empty when every copy is exactly what VERSION records. */
 export function check() {
   const problems = [];
@@ -73,24 +101,52 @@ export function check() {
   const recorded = new Map(v.files.map((f) => [f.to, f]));
   for (const [from, to] of FILES) {
     const r = recorded.get(to);
-    if (!r || r.from !== from) {
-      problems.push(`${to}: not recorded in ${VERSION_FILE} (run the sync)`);
+    if (!r || r.from !== from) problems.push(`${to}: not recorded in ${VERSION_FILE} (run the sync)`);
+  }
+  for (const f of v.files) {
+    if (!existsSync(join(REPO, f.to))) {
+      problems.push(`${f.to}: missing`);
       continue;
     }
-    if (!existsSync(join(REPO, to))) problems.push(`${to}: missing`);
-    else if (sha256(readFileSync(join(REPO, to))) !== r.sha256) problems.push(`${to}: differs from Sight ${v.commit} (vendored files are never edited; run the sync)`);
+    const bytes = readFileSync(join(REPO, f.to));
+    if (sha256(bytes) !== f.sha256) problems.push(`${f.to}: differs from Sight ${v.commit} (vendored files are never edited; run the sync)`);
+    if (!f.to.endsWith(".js")) continue;
+    for (const spec of relativeImports(bytes.toString("utf8"))) {
+      const target = posix.join(posix.dirname(f.to), spec);
+      if (!recorded.has(target)) problems.push(`${f.to}: imports ${spec}, which is not vendored (run the sync)`);
+    }
   }
-  for (const f of v.files) if (!FILES.some(([, to]) => to === f.to)) problems.push(`${f.to}: recorded in ${VERSION_FILE} but no longer synced`);
+  for (const file of vendoredScripts()) if (!recorded.has(file)) problems.push(`${file}: not recorded in ${VERSION_FILE} (left over from an older sync? run the sync)`);
   return problems;
 }
 
-/** Copies every file at `commit` from a Sight checkout and rewrites VERSION. Returns the full commit hash. */
+/** Copies every file at `commit` from a Sight checkout, with the modules they import, and rewrites VERSION. Returns the full commit hash. */
 export function sync(from, commit) {
   const git = (...args) => execFileSync("git", ["-C", from, ...args], { maxBuffer: 256 * 1024 ** 2 });
   const full = git("rev-parse", "--verify", `${commit}^{commit}`).toString().trim();
-  const lines = [...HEADER, `commit ${full}`];
-  for (const [src, to] of FILES) {
+  const pairs = new Map(FILES.map(([src, to]) => [to, src]));
+  const queue = [...pairs.keys()];
+  const copied = [];
+  while (queue.length) {
+    const to = queue.shift();
+    const src = pairs.get(to);
     const bytes = git("show", `${full}:${src}`);
+    copied.push([src, to, bytes]);
+    if (!to.endsWith(".js")) continue;
+    for (const spec of relativeImports(bytes.toString("utf8"))) {
+      const dep = posix.join(posix.dirname(to), spec);
+      if (pairs.has(dep)) continue;
+      const depSrc = posix.join(posix.dirname(src), spec);
+      if (!dep.startsWith(VENDOR_DIR + "/") || !depSrc.startsWith("app/static/")) throw new Error(`${src} imports ${spec}, outside the folders Coreline vendors`);
+      pairs.set(dep, depSrc);
+      queue.push(dep);
+    }
+  }
+  copied.sort((a, b) => (a[1] < b[1] ? -1 : 1));
+  const keep = new Set(copied.map(([, to]) => to));
+  for (const file of vendoredScripts()) if (!keep.has(file)) rmSync(join(REPO, file));
+  const lines = [...HEADER, `commit ${full}`];
+  for (const [src, to, bytes] of copied) {
     mkdirSync(dirname(join(REPO, to)), { recursive: true });
     writeFileSync(join(REPO, to), bytes);
     lines.push(`file ${src} ${to} sha256 ${sha256(bytes)}`);

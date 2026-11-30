@@ -159,6 +159,25 @@ A review is not a view of records, so it gets its own subscription, carried by t
   - One import of a review stores its pictures at a time, so two imports of one package store each picture once. The lock is a lease row (`review_shot_leases`, migration 0016), not a session lock: neither the holder nor a waiting import keeps a database connection while it works or waits, so imports into any number of reviews cannot take the pool. A waiting import tries again after a pause and answers 503 after 30 s; a lease left by a crash expires after 10 minutes. The rows are then merged like `POST …/merge`.
 - **CLI.** `coreline review get <type> <id> <field>` (the rows as JSON), `coreline review export <type> <id> <field> [--out file]` and `coreline review import <type> <id> <field> <file.srev>`. An import covers what a merge from the command line would do.
 
+
+## Amendment (2026-11-30): automatic sync
+
+Moving the pin by hand became routine work. Now:
+
+- **Imports follow.** `sync-sight.mjs` copies the modules a copied script imports by a relative path, at the same place under `apps/web/src/vendor/sight/`. So a new module in Sight comes along without editing `FILES`. VERSION records the whole set.
+- **`--check` checks imports too.** It also fails when a vendored script imports a module that is not vendored, or when a vendored script is not in VERSION.
+- **A test loads the copy.** `apps/web/src/vendor-sight.test.js` loads every vendored module and checks that each name Coreline imports from them is still exported.
+- **A workflow moves the pin.** `.github/workflows/sync-sight.yml` runs every three hours, on demand, and on a `sight-updated` repository_dispatch from Sight:
+  - It syncs to Sight's master.
+  - When anything changed, it force-pushes the one bot branch `bot/sync-sight`, rebuilt on main, and opens a pull request for it or reuses the open one.
+  - It runs `ci.yml` on that branch, called as a reusable workflow with read-only permissions, because a pull request opened with the workflow token starts no workflows.
+  - It squash-merges the tested commit when CI is green.
+  - A red CI leaves the pull request open, and the next run tries again on a fresh main.
+- **Repository settings.**
+  - "Allow GitHub Actions to create and approve pull requests" must be on.
+  - If main gets branch protection with required status checks, it must let this workflow merge. The reusable CI's check runs attach to the workflow run's commit, not to the pull request's head.
+- **Still pinned.** The pin still moves only through a green CI, so a Sight change that breaks Coreline stays out of main. A shared package that both apps depend on, instead of a copy, is planned in Sight's docs/PLAN-coreline.md for when the shared part's boundary settles.
+
 ## Consequences
 
 - Sight, its HTML page, its phone app and Coreline read and write one format, and merge by one implementation. A merge rule changes in Sight, with its parity test; Coreline moves the pin and re-runs the same cases.
