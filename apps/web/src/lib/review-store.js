@@ -275,10 +275,16 @@ export function createCorelineStore(options) {
    * Re-reads a review: new signed URLs (after a 403 or near their expiry) and the rows as the server has them.
    * @param {string} aid
    */
-  function refresh(aid) {
+  function refresh(aid, /** @type {{ fresh?: boolean }} */ opts = {}) {
     const r = reviewOf(aid);
-    if (!r.loading) r.loading = fetchReview(aid).finally(() => (r.loading = null));
-    return r.loading;
+    if (r.loading && !opts.fresh) return r.loading;
+    // fresh: a read started after this call (permissions changed: a read on the way may predate the change).
+    const p = (r.loading ?? Promise.resolve()).catch(() => {}).then(() => fetchReview(aid));
+    const mine = p.finally(() => {
+      if (r.loading === mine) r.loading = null;
+    });
+    r.loading = mine;
+    return mine;
   }
 
   /**

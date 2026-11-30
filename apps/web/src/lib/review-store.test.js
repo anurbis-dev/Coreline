@@ -392,3 +392,15 @@ test("can() follows the server's caps once the review is read (ADR-0039)", async
   assert.equal(store.can(AID, "reviewState"), false);
   store.close();
 });
+
+test("a fresh refresh reads again after a read already on the way", async () => {
+  let n = 0;
+  const fetch = fakeFetch({ [`GET ${BASE}`]: () => reviewAnswer({ caps: n++ === 0 ? ["view", "write"] : ["view"] }) });
+  const store = createCorelineStore({ userId: 1, fetch, storage: memoryStorage() });
+  const first = store.refresh(AID);
+  const again = store.refresh(AID, { fresh: true });
+  await Promise.all([first, again]);
+  assert.equal(n, 2);
+  assert.equal(store.can(AID, "write"), false);
+  store.close();
+});

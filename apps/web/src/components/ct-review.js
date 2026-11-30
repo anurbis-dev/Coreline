@@ -223,7 +223,13 @@ export class CtReview extends HTMLElement {
       if (token !== this.token) return;
       // Permissions or the schema changed: read the review's capabilities again.
       if (msg.t === "reload") {
-        void store.refresh(aid).then(() => token === this.token && annot.refreshCaps?.(), () => {});
+        const reread = (/** @type {number} */ tries) =>
+          store.refresh(aid, { fresh: true }).then(
+            () => token === this.token && annot.refreshCaps?.(),
+            // A failed read (network, 5xx) is tried again, so the capabilities do not stay as they were.
+            () => tries > 0 && token === this.token && setTimeout(() => void reread(tries - 1), 2000),
+          );
+        void reread(3);
         return;
       }
       if (msg.t !== "error") return;
