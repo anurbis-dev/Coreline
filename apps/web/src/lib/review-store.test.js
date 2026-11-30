@@ -381,3 +381,14 @@ test("signed URLs are re-read only while a screen shows the review", async () =>
   assert.equal(typeof internal.release, "function");
   store.close();
 });
+
+test("can() follows the server's caps once the review is read (ADR-0039)", async () => {
+  const fetch = fakeFetch({ [`GET ${BASE}`]: () => reviewAnswer({ caps: ["view", "noteState"] }) });
+  const store = createCorelineStore({ userId: 1, fetch, storage: memoryStorage() });
+  assert.equal(store.can(AID, "write"), true);
+  await store.refresh(AID);
+  assert.equal(store.can(AID, "noteState"), true);
+  assert.equal(store.can(AID, "write"), false);
+  assert.equal(store.can(AID, "reviewState"), false);
+  store.close();
+});
