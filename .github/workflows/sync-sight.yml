@@ -1,15 +1,14 @@
 name: Sync Sight
 
 # Keeps the vendored copy of Sight's review code (ADR-0037, apps/web/src/vendor/sight/) at Sight's newest master.
-# Every three hours, on demand, or when Sight sends a `sight-updated` repository_dispatch, it runs the sync on main.
+# When Sight's master changes (Sight's notify-coreline.yml sends a `sight-updated` repository_dispatch) or on
+# demand, it runs the sync on main. There is no schedule: the owner wants syncs only when Sight's master moves.
 # When the copy changed, it (re)writes the one bot branch `bot/sync-sight` on top of main (force-pushed: only this
 # workflow writes it), opens a pull request for it or reuses the open one, runs the whole CI on that branch, and
-# squash-merges it when CI is green. A red CI leaves the pull request open; the next run tries again on a fresh main.
+# squash-merges it when CI is green. A red CI leaves the pull request open; the next Sight change (or a manual run) tries again on a fresh main.
 # Sight is public, so reading it needs no token. The workflow token opens and merges the pull request ("Allow GitHub
 # Actions to create and approve pull requests" must be on in the repository's Actions settings).
 on:
-  schedule:
-    - cron: "17 */3 * * *"
   workflow_dispatch:
   repository_dispatch:
     types: [sight-updated]
