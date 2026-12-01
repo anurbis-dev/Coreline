@@ -4,7 +4,7 @@
 //
 // The gesture contract: a click (no move ≥ 4 px) is reported after 250 ms unless a second click comes
 // (a double-click is the viewer's own); a left drag scrubs (a video) or pans (pictures only); a right drag
-// zooms anchored at the press; a middle drag pans; the wheel zooms about the cursor; Shift held slows every
+// zooms anchored at the press and a middle drag pans (swapped with the theme's zoomButton "middle": dragButtons); the wheel zooms about the cursor; Shift held slows every
 // drag (scrub ×0.1, zoom / pan ×0.2) and may change mid-drag without a jump; two fingers pinch-zoom and pan
 // by their middle. A mode's own drags (a split, an Alt turn) are claimed before any of that.
 
@@ -17,14 +17,20 @@ export const ZOOM_WHEEL = 0.0016;  // wheel zoom per delta unit (× zoomSpeed)
 export const FINE = 0.2;           // Shift: zoom / pan
 export const FINE_SCRUB = 0.1;     // Shift: scrub
 
-// Right-drag zoom factor for a pointer move of (dx, dy) px; t = {zoomAxis, zoomSpeed, zoomInvert}.
+// The mouse buttons of the zoom and pan drags: t.zoomButton "right" (default: right zooms, middle pans) or
+// "middle" (middle zooms, right pans). Returns { zoom, pan } as PointerEvent.button numbers (1 middle, 2 right).
+export function dragButtons(t = {}){
+  return t.zoomButton === "middle" ? { zoom: 1, pan: 2 } : { zoom: 2, pan: 1 };
+}
+// Zoom-drag factor for a pointer move of (dx, dy) px; t = {zoomSpeed, zoomInvert}. Any direction counts:
+// right and up zoom in, left and down zoom out (a diagonal adds both).
 export function zoomFactorDrag(dx, dy, t = {}, fine = false){
-  const raw = t.zoomAxis === "x" ? dx : -dy;
+  const raw = dx - dy;
   return Math.exp((t.zoomInvert ? -raw : raw) * ZOOM_DRAG * (t.zoomSpeed ?? 1) * (fine ? FINE : 1));
 }
 // The wheel's vertical delta (with Shift held most browsers turn the wheel sideways).
 export const wheelDelta = (e) => e.deltaY || (e.shiftKey ? e.deltaX : 0);
-// Wheel zoom factor for a delta (zoomAxis is not a wheel setting).
+// Wheel zoom factor for a delta.
 export function zoomFactorWheel(dy, t = {}, fine = false){
   return Math.exp((t.zoomInvert ? dy : -dy) * ZOOM_WHEEL * (t.zoomSpeed ?? 1) * (fine ? FINE : 1));
 }
@@ -70,7 +76,7 @@ export function pinchTracker(){
 //   scrubWidth() → px         default el.clientWidth
 //   pan(dx, dy, down)         CSS px since the last call (Shift-fine applied); down: the press event
 //   zoom(factor, x, y, down)  relative to the current view, about client point (x, y)
-//   zoomSettings() → {zoomAxis, zoomSpeed, zoomInvert}
+//   zoomSettings() → {zoomButton, zoomSpeed, zoomInvert}
 //   wheel: false              leave the wheel to the viewer
 //   onDrag(kind)              "pan" | "zoom" | "scrub" | "pinch" | null — the running gesture
 //   cursor: false             leave el's cursor alone (default: the running gesture's cursor goes on el through
@@ -144,8 +150,9 @@ export function attachViewerInput(el, o = {}){
     if (c && typeof c === "object"){ e.preventDefault(); dropClick(); start("claim", e, { h: c }); if (c.cursor) cur(c.cursor); return; }
     let kind = c === "pan" || c === "zoom" ? c : null;
     if (!kind){
-      if (e.button === 1) kind = "pan";
-      else if (e.button === 2) kind = o.zoom ? "zoom" : null;
+      const b = dragButtons(zs());
+      if (e.button === b.pan) kind = "pan";
+      else if (e.button === b.zoom) kind = o.zoom ? "zoom" : null;
       else if (e.button === 0) kind = "press";
     }
     if (!kind || (kind === "pan" && !o.pan) || (kind === "zoom" && !o.zoom)) return;

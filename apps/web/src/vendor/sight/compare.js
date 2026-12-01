@@ -56,7 +56,7 @@
 // (relative imports: Coreline vendors this file and its imports under /vendor/sight/, R5)
 import { hotkey, runHotkeys } from "./keys.js";
 import { cacheBarHtml } from "./video-cache-bar.js";
-import { attachViewerInput, FINE_SCRUB } from "./viewer-input.js";
+import { attachViewerInput, dragButtons, FINE_SCRUB } from "./viewer-input.js";
 import { setCursor } from "./cursors.js";
 import { makeLabels } from "./labels.js";
 import "./review-core.js";
@@ -2184,6 +2184,8 @@ export function createCompare(host){
   function helpGroups(){
     const vid = !!C && vids().length > 0;
     const k = (key) => T("compare.help.key." + key), h = (key) => T("compare.help." + key);
+    const midZoom = dragButtons(host.getZoomSettings?.() || {}).zoom === 1; // (the host's Zoom button setting)
+    const zd = midZoom ? "middleDrag" : "rightDrag", pd = midZoom ? "rightDrag" : "middleDrag";
     return [
       { group: h("group.layout"), rows: [
         ...LAYOUTS.map(([, n, combo]) => [[combo.replace("Digit", "")], T(n)]),
@@ -2204,8 +2206,8 @@ export function createCompare(host){
         [[T("compare.add")], h("add")],
       ] },
       { group: h("group.view"), rows: [
-        [[k("wheel"), k("rightDrag")], h("zoom")],
-        [vid ? [k("middleDrag"), k("altDrag")] : [k("drag"), k("middleDrag")], h("pan")],
+        [[k("wheel"), k(zd)], h("zoom")],
+        [vid ? [k(pd), k("altDrag")] : [k("drag"), k(pd)], h("pan")],
         [[k("doubleClick"), "F"], h("fit")],
         [["0"], h("actual")],
         [["Shift+M"], h("mirror")],

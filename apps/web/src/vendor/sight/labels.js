@@ -580,7 +580,7 @@ export const LABELS = Object.freeze({
   "help.key.shiftHeld": "Shift (held)",
   "help.constrain": "While dragging: stroke, line, arrow or pin line horizontal or vertical; rectangle square, ellipse circle",
   "help.key.altDrag": "Alt + drag",
-  "help.altBoard": "Pan the board while a drawing tool is active (middle-drag and the wheel pan too, right-drag / Ctrl+wheel zoom)",
+  "help.altBoard": "Pan the board while a drawing tool is active (the wheel and the middle / right drags pan and zoom too — Settings → Zoom → Zoom button picks which zooms; Ctrl+wheel zooms)",
   "help.altViewer": "Hand the drag to the viewer (pan / zoom, orbit in 3D) while a drawing tool is active",
   "help.key.ctrlRight": "Ctrl + right-drag",
   "help.sizeDrag": "Sideways: the tool's size (right = bigger), up / down: its opacity (up = more solid); with the select tool, the selection's (touch: press and hold, then drag, in the phone app / review page)",

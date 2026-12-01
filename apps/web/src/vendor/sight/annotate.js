@@ -28,7 +28,8 @@
 // Imports are relative, so the module works from any URL prefix.
 import { hotkey, runHotkeys } from "./keys.js";
 import { buildKeyHelp, helpKey, keyName } from "./key-help.js";
-import { setCursor } from "./cursors.js";
+import { setCursor, zoomCursor } from "./cursors.js";
+import { dragButtons, zoomFactorDrag } from "./viewer-input.js";
 // Primitives, rendering, hit tests and the merge rules are shared with the HTML page and the
 // mobile app (review-core.js, a plain script that sets globalThis.SightReviewCore; docs/FORMAT.md).
 import "./review-core.js";
@@ -4116,8 +4117,8 @@ export function createAnnotator(host){
   }
   // A note's / reply's pictures (its frames with the drawings, attached pictures): one grid of equal
   // squares, each cut to fill (as the phone app shows them), as many to a row as fit at the size
-  // set by a right-drag up / down on the list — the library grid's thumbnail zoom (2.5 px per px, up =
-  // bigger), kept with the settings ("sight.annotate.thumb").
+  // set by the zoom drag on the list — the library grid's thumbnail zoom (host.zoomSettings(): the Zoom button,
+  // any direction, Speed, Invert; without it the right button), kept with the settings ("sight.annotate.thumb").
   // A board note's picture: the board rectangle it was written at (ctx.bv; an older note: its drawings' bounds)
   // with its drawings in it, vector, over the board's colour. A click flies the camera there (flyToNote).
   function boardPreview(n){
@@ -4133,7 +4134,6 @@ export function createAnnotator(host){
     return `<div class="an-nprev an-bprev" data-bv="${esc(n.id)}" style="aspect-ratio:${r2(r.w)} / ${r2(r.h)}" title="${TH("prev.goBoard")}"><svg viewBox="${r2(r.x)} ${r2(r.y)} ${r2(r.w)} ${r2(r.h)}" preserveAspectRatio="xMidYMid meet">${RC.svgMarkup(own, numOf)}</svg></div>`;
   }
   const picGrid = (html) => html ? `<div class="an-pics">${html}</div>` : "";
-  const THUMB_PER_PX = 2.5;  // thumbnail px per px of right-drag (it was 0.9: the whole range took 300 px)
   const THUMB = [40, 320, 62];  // min, max, default (px): four to a row in the panel
   const clampThumb = (n) => Math.round(Math.min(THUMB[1], Math.max(THUMB[0], Number(n) || THUMB[2])));
   let noteThumb = clampThumb(readJSON("sight.annotate.thumb", THUMB[2])), thumbSave = 0;
@@ -4141,21 +4141,38 @@ export function createAnnotator(host){
     const apply = () => panel.style.setProperty("--an-thumb", noteThumb + "px");
     apply();
     let drag = null;
+    const zs = () => host.zoomSettings?.() || {};
+    const BIT = { 1: 4, 2: 2 }; // PointerEvent.button → its bit in .buttons
+    // Capture phase: with the zoom on the middle button this press is ours, not the panel's middle-drag scroll
+    // (host.panScroll, bound earlier on the list); _panScroll tells that one to leave it.
     list.addEventListener("pointerdown", (e) => {
-      if (e.button !== 2 || e.pointerType !== "mouse") return;
+      if (e.pointerType !== "mouse") return;
+      const b = dragButtons(zs());
+      const zoom = e.button === b.zoom, pan = e.button === b.pan && b.pan === 2; // (a middle pan is the panel's scroll)
+      if (!zoom && !pan) return;
+      e._panScroll = true;
       e.preventDefault();
-      drag = { id: e.pointerId, y: e.clientY, size: noteThumb };
+      drag = { id: e.pointerId, bit: BIT[e.button], zoom, x: e.clientX, y: e.clientY, size: noteThumb, fine: e.shiftKey, st: list.scrollTop, moved: false };
       try { list.setPointerCapture(e.pointerId); } catch {}
-    });
+    }, true);
     list.addEventListener("pointermove", (e) => {
       if (!drag || e.pointerId !== drag.id) return;
-      if (!(e.buttons & 2)){ drag = null; return; }  // let go outside the window
-      const n = clampThumb(drag.size + (drag.y - e.clientY) * THUMB_PER_PX);
+      if (!(e.buttons & drag.bit)){ end(e); return; }  // let go outside the window
+      const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+      if (!drag.moved && Math.hypot(dx, dy) < 3) return;
+      drag.moved = true;
+      if (!drag.zoom){ list.scrollTop = drag.st - dy; setCursor(list, "gesture", "pan"); return; }
+      // The viewers' zoom drag (Shift slower, rebased without a jump), as a factor on the size at the press.
+      const f = zoomFactorDrag(dx, dy, zs(), drag.fine);
+      if (f !== 1) setCursor(list, "gesture", zoomCursor(f));
+      const n = clampThumb(drag.size * f);
+      // (Shift changed, or the size hit its limit: rebase here — no dead zone to drag back through past the limit)
+      if (e.shiftKey !== drag.fine || Math.abs(n - drag.size * f) > 0.5) Object.assign(drag, { fine: e.shiftKey, x: e.clientX, y: e.clientY, size: n });
       if (n === noteThumb) return;
       noteThumb = n; apply();
       clearTimeout(thumbSave); thumbSave = setTimeout(() => writeJSON("sight.annotate.thumb", noteThumb), 300);
     });
-    const end = (e) => { if (drag && e.pointerId === drag.id) drag = null; };
+    const end = (e) => { if (drag && e.pointerId === drag.id){ drag = null; setCursor(list, "gesture", null); } };
     list.addEventListener("pointerup", end); list.addEventListener("pointercancel", end);
   }
   // A reply's drawings (made on the HTML page or the phone) on the note's picture, under the reply.

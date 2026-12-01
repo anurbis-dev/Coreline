@@ -32,7 +32,7 @@
 import { frameObject3d, buildExplodeRig, applyExplode, applyTurns as applyModelTurns, buildEnvTexture,
   dropDeadTextures, stlMesh, plyMesh, plyHeaderIsSplat, parseUsd, SPLAT_EXT as SPLAT_EXT_LIST, SPLAT_FILE_TYPE_BY_EXT, turnSplat, splatHome, splatCountHint, splatLodFor, splatSource, splatBox, tintGrid, FBX_TEXTURE_WAIT_MS, ENV_PRESETS, applyBaseMaterial, applyXray,
   setWireOverlay, createAnimator } from "../model3d-core.js";
-import { FINE, pinchTracker, wheelDelta, zoomFactorDrag, zoomFactorWheel } from "../viewer-input.js";
+import { FINE, dragButtons, pinchTracker, wheelDelta, zoomFactorDrag, zoomFactorWheel } from "../viewer-input.js";
 import { setCursor, zoomCursor } from "../cursors.js";
 import { viewerT, escHtml as esc } from "./viewer.js";
 
@@ -914,9 +914,8 @@ export function createModel3d(host){
       }
       if (splat){
         const controls = new OrbitControls(camera, renderer.domElement); controls.enableDamping = true;
-        controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.DOLLY };
         controls.zoomToCursor = true;
-        bind3dZoom(renderer.domElement, controls);
+        bind3dZoom(renderer.domElement, controls, THREE);
         let live = true, mesh = null, spark = null, camRig = null;
         const loop = () => {
           if (!live) return;
@@ -1052,21 +1051,35 @@ export function createModel3d(host){
             URL.revokeObjectURL(url);
           }
         };
-        // Shift+right-click-drag rotates all lights + the environment map around the vertical axis.
-        // Registered before OrbitControls binds its own pointerdown below, so on the shared
+        // Shift+right-click-drag rotates all lights + the environment map around the vertical axis (across) or
+        // raises / lowers all lights (up / down, whichever axis the drag starts along: lightPitch, added to each light's elevation; the environment
+        // map only turns, a tilted horizon would look wrong). Registered before OrbitControls binds its own
+        // pointerdown below, so on the shared
         // canvas element this handler runs first and can stopImmediatePropagation() to keep
         // OrbitControls from also starting a dolly drag for the same gesture.
         renderer.domElement.addEventListener("pointerdown", (e) => {
           if (e.button !== 2 || !e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
           e.preventDefault();
           e.stopImmediatePropagation();
-          lightDrag = { x: e.clientX, yaw0: V().lightYaw };
+          lightDrag = { x: e.clientX, y: e.clientY, yaw0: V().lightYaw, pitch0: V().lightPitch ?? 0, axis: null };
           renderer.domElement.setPointerCapture(e.pointerId);
           setCursor(renderer.domElement, "gesture", "rotate");
         });
         renderer.domElement.addEventListener("pointermove", (e) => {
           if (!lightDrag) return;
-          let yaw = (lightDrag.yaw0 + (e.clientX - lightDrag.x) * 0.5) % 360;
+          // The drag keeps the axis it starts along (past 6 px), so a turn does not tilt the lights by its wobble
+          // and a raise does not turn them; a new press for the other axis.
+          const ddx = e.clientX - lightDrag.x, ddy = e.clientY - lightDrag.y;
+          if (!lightDrag.axis){
+            if (Math.hypot(ddx, ddy) < 6) return;
+            lightDrag.axis = Math.abs(ddx) >= Math.abs(ddy) ? "x" : "y";
+          }
+          if (lightDrag.axis === "y"){
+            V().lightPitch = Math.min(90, Math.max(-90, lightDrag.pitch0 - ddy * 0.5));
+            host.saveV3D();
+            return;
+          }
+          let yaw = (lightDrag.yaw0 + ddx * 0.5) % 360;
           if (yaw > 180) yaw -= 360; else if (yaw < -180) yaw += 360;
           V().lightYaw = yaw;
           host.saveV3D();
@@ -1107,11 +1120,11 @@ export function createModel3d(host){
       renderer.domElement.addEventListener("pointercancel", endExplodeDrag);
 
       const controls = new OrbitControls(camera, renderer.domElement); controls.enableDamping = true;
-      // Match the pan/zoom convention every other viewer here uses (middle-drag pan, right-drag
-      // + wheel zoom) — left stays orbit/rotate since 2D viewers have no equivalent for that.
-      controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.DOLLY };
+      // Match the pan/zoom convention every other viewer here uses (middle-drag pan, right-drag + wheel zoom,
+      // or swapped by the theme's zoomButton: bind3dZoom sets the buttons) — left stays orbit/rotate since 2D
+      // viewers have no equivalent for that.
       controls.zoomToCursor = true; // zoom toward the pointer, not the orbit target
-      bind3dZoom(renderer.domElement, controls);
+      bind3dZoom(renderer.domElement, controls, THREE);
       // Click picking (a left click that didn't move — a drag is an orbit / pan): Ctrl+click selects
       // the mesh under the cursor (same selection as the info panel's Meshes list, Ctrl+click it
       // again to deselect); a click on empty space clears whatever is selected (mesh, material or
@@ -1192,7 +1205,8 @@ export function createModel3d(host){
           if (!on) continue;
           l.intensity = v["l" + n + "i"];
           l.color.set(v["l" + n + "color"]);
-          const az = (v["l" + n + "az"] + v.lightYaw) * D2R, el2 = v["l" + n + "el"] * D2R;
+          const az = (v["l" + n + "az"] + v.lightYaw) * D2R;
+          const el2 = Math.min(90, Math.max(-90, v["l" + n + "el"] + (v.lightPitch ?? 0))) * D2R; // (Raise all: clamped at the poles)
           const dir = rigDir.set(Math.cos(el2) * Math.sin(az), Math.sin(el2), Math.cos(el2) * Math.cos(az));
           if (v.anchor === "camera") dir.applyQuaternion(camera.quaternion);
           // A directional light only has a direction — anchoring it on the model (not the orbit
@@ -1394,17 +1408,27 @@ export function createModel3d(host){
   }
 
   // The lightbox 3D viewer hands its camera and a synchronous frame grab to the annotator.
-  // Zoom in the 3D viewer follows the viewer-wide zoom settings (Speed, Drag axis, Invert) like the 2D viewers.
+  // Zoom in the 3D viewer follows the viewer-wide zoom settings (Speed, Zoom button, Invert) like the 2D viewers.
   // OrbitControls' own wheel / right-drag / pinch dolly is switched off (enableZoom); the wheel and a plain
   // right-drag call dollyOut with the same factor the 2D viewers compute (exp of the same delta), so one setting
   // changes every zoom. A two-finger pinch is handled here too (speed only: its direction is the finger gap).
+  // The theme's zoomButton "middle" swaps the buttons: the middle drag zooms here and OrbitControls pans with the
+  // right one. Its mouseButtons are set from the theme on every press, in the capture phase (OrbitControls'
+  // own pointerdown is bound earlier, at its construction, so a bubble listener here would come too late).
   // The Ctrl / Shift right-drags are taken by their own handlers, which are bound before this one and stop the
-  // event; any other right-drag (Alt included) zooms here, as OrbitControls' right-drag did.
+  // event; any other right-drag (Alt included) zooms here, as OrbitControls' right-drag did (zoomButton "right").
   // Zoom toward the pointer for the splat viewer (controls.zoomToCursor), as OrbitControls did.
   // Cursors (cursors.js) for every 3D drag of both viewers: OrbitControls' own (left = rotate; middle, or a modified
   // left = pan) from its start / end events, and the right-drag zoom here (zoom-in / zoom-out by direction).
-  function bind3dZoom(el, controls){
+  function bind3dZoom(el, controls, THREE){
     controls.enableZoom = false;
+    const zoomBtn = () => dragButtons(host.theme()).zoom;
+    const syncButtons = () => {
+      const mid = zoomBtn() === 1; // (DOLLY with enableZoom off: OrbitControls leaves that button to us)
+      controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: mid ? THREE.MOUSE.DOLLY : THREE.MOUSE.PAN, RIGHT: mid ? THREE.MOUSE.PAN : THREE.MOUSE.DOLLY };
+    };
+    syncButtons();
+    el.addEventListener("pointerdown", (e) => { if (e.pointerType !== "touch") syncButtons(); }, true);
     const ORBIT_CUR = { 0: "rotate", 2: "pan" }; // OrbitControls' _STATE: ROTATE 0, PAN 2 (touch states: no cursor)
     controls.addEventListener("start", () => setCursor(el, "gesture", ORBIT_CUR[controls.state] || null));
     controls.addEventListener("end", () => { if (!rdrag) setCursor(el, "gesture", null); });
@@ -1421,7 +1445,7 @@ export function createModel3d(host){
     }, { passive: false });
     el.addEventListener("pointerdown", (e) => {
       if (e.pointerType === "touch"){ touches.down(e); return; }
-      if (e.button !== 2) return;
+      if (e.button !== zoomBtn()) return;
       e.preventDefault();
       rdrag = { id: e.pointerId, x: e.clientX, y: e.clientY, zf: 1 };
       el.setPointerCapture(e.pointerId);
