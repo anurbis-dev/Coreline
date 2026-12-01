@@ -1,6 +1,6 @@
 # ADR-0009: Users, authentication, and permissions
 
-- Status: accepted
+- Status: accepted; the `is_admin` flag is replaced by the built-in Administrator role (ADR-0044)
 - Date: 2026-10-27
 
 ## Context

@@ -75,7 +75,9 @@ const users = (await call(admin, "GET", "/admin/users")).users;
 const adminUser = users.find((u) => u.login === "admin");
 
 if (!adminUser.person) {
-  const owner = await ensureRecord("person", "name", values.owner, { name: values.owner, department: "prod" });
+  // Departments are records since ADR-0044; a fresh server seeds "Production" with code "prod".
+  const production = await findOne("department", "code", "prod");
+  const owner = await ensureRecord("person", "name", values.owner, { name: values.owner, ...(production ? { department: { type: "department", id: production.id } } : {}) });
   await call(admin, "PATCH", `/admin/users/${adminUser.id}`, { person: { type: "person", id: owner.id } });
   done.push({ linked: `admin → person ${owner.id}` });
 }

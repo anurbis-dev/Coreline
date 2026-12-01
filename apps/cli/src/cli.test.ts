@@ -4,7 +4,7 @@ import { after, before, describe, test } from "node:test";
 import { createServer } from "node:http";
 import { text } from "node:stream/consumers";
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
@@ -139,7 +139,13 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     await ok("admin", ["groups", "member", "artists", String(user.user.id)]);
     assert.deepEqual((await ok("admin", ["groups", "list"])).groups, [{ key: "artists", name: "Artists", members: [user.user.id] }]);
     await ok("admin", ["roles", "assign", "artist", "--group", "artists"]);
-    assert.equal((await ok("admin", ["roles", "list"])).assignments[0].group, "artists");
+    assert.equal((await ok("admin", ["roles", "list"])).assignments.find((a: { role: string }) => a.role === "artist").group, "artists");
+    // The starter roles file (ADR-0044) imports as is; importing it again just saves the same roles.
+    // Imported under other keys, so the test's own "artist" role stays as set above.
+    const starter = JSON.parse(await readFile(new URL("../../../templates/roles.json", import.meta.url), "utf8"));
+    starter.roles = Object.fromEntries(Object.entries(starter.roles).map(([key, role]) => [`starter_${key}`, role]));
+    assert.deepEqual((await ok("admin", ["roles", "import", "-"], { stdin: JSON.stringify(starter) })).saved, ["starter_producer", "starter_lead", "starter_artist"]);
+    assert.equal((await cli("admin", ["roles", "import", "-"], { stdin: JSON.stringify({ roles: {} }) })).code, EXIT.usage);
     const access = await ok("admin", ["users", "access", "Ann"]);
     assert.equal(access.user.login, "ann");
     assert.deepEqual(access.types.map((t: { key: string }) => t.key), ["task"]);

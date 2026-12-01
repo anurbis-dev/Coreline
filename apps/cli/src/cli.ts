@@ -96,6 +96,7 @@ Admin        users list | users add LOGIN --name N [--email E] [--password-stdin
              groups list | groups add KEY --name N | groups member KEY USER_ID [--remove]
              roles list | roles set KEY --name N --rules JSON|@FILE
              roles assign KEY (--user ID | --group KEY) [--project ID] [--remove]
+             roles import FILE|-                       (templates/roles.json: { "format": "coreline-roles", "roles": { KEY: { name, rules } } })
 Pipeline     pipeline show [--project ID] [--effective] | pipeline history
              pipeline set FILE|- [--project ID] [--expect-version N]   (studio document, or {"override": ...} for a project)
              pipeline pin --project ID [--version N|latest]   (keep a project on a studio version; latest unpins)
@@ -1279,7 +1280,19 @@ async function roles(rest: string[], io: Io): Promise<unknown> {
       remove: values.remove ?? false,
     });
   }
-  throw new CliError(EXIT.usage, "roles list | set KEY | assign KEY");
+  if (sub === "import") {
+    // Creates or replaces each role in the file; the built-in Administrator cannot be in it (ADR-0044).
+    const [file] = need(more, 1, "roles import FILE");
+    const doc = (await json(file === "-" ? "-" : `@${file}`, io)) as { format?: string; roles?: Record<string, { name?: string; rules?: unknown }> };
+    if (doc.format !== "coreline-roles" || !doc.roles || typeof doc.roles !== "object") throw new CliError(EXIT.usage, 'the file needs { "format": "coreline-roles", "roles": { KEY: { name, rules } } }');
+    const saved: string[] = [];
+    for (const [key, role] of Object.entries(doc.roles)) {
+      await api.call("PUT", `/api/admin/roles/${enc(key)}`, { name: role.name, rules: role.rules });
+      saved.push(key);
+    }
+    return { saved };
+  }
+  throw new CliError(EXIT.usage, "roles list | set KEY | assign KEY | import FILE");
 }
 
 // --- HTTP ----------------------------------------------------------------------------------------

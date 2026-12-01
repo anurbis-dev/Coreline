@@ -4,7 +4,7 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { Authenticated } from "../auth/auth.ts";
 import type { LoadedSchema } from "../meta/meta.ts";
 import { MIN_PASSWORD_LENGTH } from "../auth/password.ts";
-import { SESSION_DAYS } from "../auth/auth.ts";
+import { ADMIN_ROLE, SESSION_DAYS, USER_COLUMNS } from "../auth/auth.ts";
 import type { ApiDeps } from "./routes.ts";
 
 export const SESSION_COOKIE = "coreline_session";
@@ -196,7 +196,7 @@ export function registerAuthRoutes(api: FastifyInstance, deps: ApiDeps, guards: 
 
   api.get("/admin/users", async (req) => {
     guards.requireAdmin(req);
-    const r = await deps.pool.query("SELECT id, login, name, email, is_admin, active, person_type, person_id FROM users ORDER BY login");
+    const r = await deps.pool.query(`SELECT ${USER_COLUMNS} FROM users u ORDER BY u.login`);
     return {
       users: r.rows.map((u) => ({
         id: u.id,
@@ -262,16 +262,23 @@ export function registerAuthRoutes(api: FastifyInstance, deps: ApiDeps, guards: 
       }
       const user = await deps.auth.getUser(id);
       if (!user) return reply.code(404).send({ error: { code: "not_found", message: `user ${id} does not exist` } });
-      await deps.pool.query(
-        `UPDATE users SET name = coalesce($2, name), active = coalesce($3, active), is_admin = coalesce($4, is_admin),
-           person_type = CASE WHEN $5 THEN $6 ELSE person_type END, person_id = CASE WHEN $5 THEN $7 ELSE person_id END, updated_at = now()
-         WHERE id = $1`,
-        [id, b.name ?? null, b.active ?? null, b.isAdmin ?? null, "person" in b, b.person?.type ?? null, b.person?.id ?? null],
-      );
+      // isAdmin is a shortcut for the user's own studio-wide assignment of the built-in Administrator role (ADR-0044);
+      // an administrator through a group stays one. Deactivating or demoting the last administrator is refused.
+      await deps.perms.keepingAnAdmin(async (c) => {
+        await c.query(
+          `UPDATE users SET name = coalesce($2, name), active = coalesce($3, active),
+             person_type = CASE WHEN $4 THEN $5 ELSE person_type END, person_id = CASE WHEN $4 THEN $6 ELSE person_id END, updated_at = now()
+           WHERE id = $1`,
+          [id, b.name ?? null, b.active ?? null, "person" in b, b.person?.type ?? null, b.person?.id ?? null],
+        );
+        if (b.isAdmin === true) {
+          await c.query("INSERT INTO role_assignments (role_id, user_id) SELECT id, $1 FROM roles WHERE key = $2 ON CONFLICT DO NOTHING", [id, ADMIN_ROLE]);
+        } else if (b.isAdmin === false) {
+          await c.query("DELETE FROM role_assignments WHERE user_id = $1 AND project_id IS NULL AND role_id = (SELECT id FROM roles WHERE key = $2)", [id, ADMIN_ROLE]);
+        }
+      });
       if (b.password) await deps.auth.setPassword(id, b.password);
       if (b.active === false) await deps.pool.query("DELETE FROM sessions WHERE user_id = $1", [id]);
-      // Admin flag and person link change what the user may see.
-      await deps.pool.query("UPDATE permissions_version SET version = version + 1");
       return { user: await deps.auth.getUser(id) };
     },
   );
@@ -335,7 +342,7 @@ export function registerAuthRoutes(api: FastifyInstance, deps: ApiDeps, guards: 
 
   api.get("/admin/roles", async (req) => {
     guards.requireAdmin(req);
-    const roles = await deps.pool.query("SELECT key, name, rules FROM roles ORDER BY key");
+    const roles = await deps.pool.query("SELECT key, name, rules, builtin FROM roles ORDER BY builtin DESC, key");
     const assignments = await deps.pool.query(
       `SELECT r.key AS role, ra.user_id, g.key AS group_key, ra.project_id FROM role_assignments ra
        JOIN roles r ON r.id = ra.role_id LEFT JOIN groups g ON g.id = ra.group_id ORDER BY r.key, ra.id`,

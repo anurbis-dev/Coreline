@@ -1,8 +1,8 @@
 # Starts or stops the local Coreline on a Windows machine without Docker (README, "Without Docker"):
 # PostgreSQL from %LOCALAPPDATA%\Programs\PostgreSQL-17, and the server in the background with --watch,
 # so code changes appear on reload. Safe to run again: running parts are left alone.
-# start-coreline.cmd and stop-coreline.cmd in the repository root call this script (start-cuetrack.cmd and
-# stop-cuetrack.cmd are their old names). The data folder comes from local-data.ps1.
+# start-coreline.cmd and stop-coreline.cmd in the repository root call this script.
+# The data folder comes from local-data.ps1. On the first start it creates the database and the administrator.
 #   powershell -ExecutionPolicy Bypass -File tools\dev\start-local.ps1         start
 #   powershell -ExecutionPolicy Bypass -File tools\dev\start-local.ps1 -Stop   stop the server and PostgreSQL
 param([switch]$Stop)
@@ -48,6 +48,25 @@ if ($Stop) {
   return
 }
 
+if (-not (Test-Path (Join-Path $pgBin "pg_ctl.exe"))) {
+  throw "PostgreSQL 17 not found in $pgBin; unpack the PostgreSQL 17 Windows binaries (zip) there, see README, 'Without Docker'"
+}
+
+# First start on this machine: create the cluster as README describes (builtin C.UTF-8 locale, trust auth on localhost).
+# The user and the database keep the names from before the rename (ADR-0035), matching DATABASE_URL in .env.
+$firstStart = -not (Test-Path (Join-Path $pgData "PG_VERSION"))
+if ($firstStart) {
+  if ((Test-Path $pgData) -and (Get-ChildItem $pgData -Force | Select-Object -First 1)) {
+    throw "$pgData exists but is not a PostgreSQL data folder; move it away and run again"
+  }
+  New-Item -ItemType Directory -Force $data | Out-Null
+  Write-Output "first start: creating the local database in $pgData"
+  $init = Start-Process -FilePath (Join-Path $pgBin "initdb.exe") -PassThru -Wait -WindowStyle Hidden `
+    -ArgumentList "-D", "`"$pgData`"", "-U", "cuetrack", "-A", "trust", "-E", "UTF8", `
+      "--locale-provider=builtin", "--builtin-locale=C.UTF-8"
+  if ($init.ExitCode -ne 0) { throw "initdb failed (exit code $($init.ExitCode))" }
+}
+
 if (-not (Test-Postgres)) {
   # Not `& pg_ctl ... | Out-Null`: PostgreSQL inherits the pipe and the script would wait for it forever.
   $pgCtl = Start-Process -FilePath (Join-Path $pgBin "pg_ctl.exe") -PassThru -WindowStyle Hidden `
@@ -55,6 +74,14 @@ if (-not (Test-Postgres)) {
   $pgCtl.WaitForExit()
   if ($pgCtl.ExitCode -ne 0) { throw "PostgreSQL did not start; see $(Join-Path $data 'postgres.log')" }
   Write-Output "PostgreSQL started"
+}
+
+# The server applies migrations itself, but the database has to exist.
+$dbExists = & (Join-Path $pgBin "psql.exe") -h localhost -U cuetrack -d postgres -tAc "select 1 from pg_database where datname = 'cuetrack'"
+if ($dbExists -ne "1") {
+  & (Join-Path $pgBin "createdb.exe") -h localhost -U cuetrack cuetrack
+  if ($LASTEXITCODE -ne 0) { throw "could not create the database 'cuetrack'" }
+  Write-Output "database 'cuetrack' created"
 }
 
 # The local database holds real data (the backlog notes); keep a dump from every start.
@@ -95,7 +122,9 @@ if (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyCon
 }
 # After a pull that changed packages (the rename to @coreline/* in ADR-0035, for one), node_modules is refreshed
 # first, or the server cannot start.
-$needsInstall = -not (Test-Path (Join-Path $repo "node_modules\@coreline\shared"))
+# package.json, not the folder: after the checkout is moved or renamed, the workspace junctions still exist but point
+# at the old path.
+$needsInstall = -not (Test-Path (Join-Path $repo "node_modules\@coreline\shared\package.json"))
 if (-not $needsInstall) {
   $installed = Join-Path $repo "node_modules\.package-lock.json"
   $needsInstall = (-not (Test-Path $installed)) -or ((Get-Item (Join-Path $repo "package-lock.json")).LastWriteTime -gt (Get-Item $installed).LastWriteTime)
@@ -110,6 +139,30 @@ if ($needsInstall) {
     Pop-Location
   }
 }
+# A new database has no users: create the administrator and keep the password where README says
+# (deploy/data/admin-password, git-ignored). LOCAL_SIGN_IN=admin in .env then signs in without it.
+# No stderr redirection (see Update-Checkout); the users table is missing until the server's first migration.
+$psql = Join-Path $pgBin "psql.exe"
+$hasUsersTable = & $psql -h localhost -U cuetrack -d cuetrack -tAc "select count(*) from pg_tables where schemaname = 'public' and tablename = 'users'"
+$userCount = if ($hasUsersTable -eq "1") { & $psql -h localhost -U cuetrack -d cuetrack -tAc "select count(*) from users" } else { "0" }
+if ($userCount -eq "0") {
+  Push-Location $repo
+  try {
+    $env:DATABASE_URL = "postgres://cuetrack@localhost:5432/cuetrack"
+    $out = (& node apps/server/src/auth/create-admin-cli.ts admin --if-none) -join "`n"
+    $m = [regex]::Match($out, 'password: (\S+)')
+    if ($m.Success) {
+      $pwFile = Join-Path $repo "deploy\data\admin-password"
+      New-Item -ItemType Directory -Force (Split-Path $pwFile) | Out-Null
+      if (Test-Path $pwFile) { Copy-Item $pwFile "$pwFile.old" -Force }
+      [IO.File]::WriteAllText($pwFile, $m.Groups[1].Value + "`n")
+      Write-Output "administrator 'admin' created; password in $pwFile"
+    }
+  } finally {
+    Pop-Location
+  }
+}
+
 $log = Join-Path $data "server.log"
 Start-Process -FilePath "node" -ArgumentList "--watch", "--env-file=.env", "apps/server/src/index.ts" `
   -WorkingDirectory $repo -WindowStyle Hidden -RedirectStandardOutput $log -RedirectStandardError (Join-Path $data "server-error.log")

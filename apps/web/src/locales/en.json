@@ -261,6 +261,8 @@
   "admin.addRule": "Add rule",
   "admin.removeRule": "Remove rule",
   "admin.noRulesYet": "No rules: this role grants nothing.",
+  "admin.builtinRole": "Built-in",
+  "admin.builtinRoleHint": "Holders may do everything. Studio-wide, this role makes a person an administrator: schema, users and settings included. In one project, it gives full access to that project's records. It cannot be edited, and at least one active administrator always remains.",
   "admin.entityType": "Entity type",
   "admin.allTypes": "All types",
   "admin.operations": "Operations",

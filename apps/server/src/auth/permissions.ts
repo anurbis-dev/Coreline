@@ -3,7 +3,11 @@
 import type pg from "pg";
 import { validateFilter, type EntityTypeDef, type ResolvedFilter } from "@coreline/shared";
 import { PROJECT_TYPE, type EntityTypeMeta, type FieldMeta, type LoadedSchema } from "../meta/meta.ts";
-import type { User } from "./auth.ts";
+import { ADMIN_ROLE, type User } from "./auth.ts";
+import { inTransaction } from "../journal.ts";
+
+/** Serializes changes that could remove the last administrator (ADR-0044). */
+const ADMIN_LOCK = 7_007_044;
 
 export const OPS = ["view", "create", "edit", "delete"] as const;
 export type Op = (typeof OPS)[number];
@@ -392,11 +396,29 @@ export class PermissionService {
   }
 
   async removeMember(groupKey: string, userId: number): Promise<void> {
-    await this.pool.query("DELETE FROM group_members WHERE user_id = $2 AND group_id = (SELECT id FROM groups WHERE key = $1)", [groupKey, userId]);
-    await this.bump();
+    await this.keepingAnAdmin(async (c) => {
+      await c.query("DELETE FROM group_members WHERE user_id = $2 AND group_id = (SELECT id FROM groups WHERE key = $1)", [groupKey, userId]);
+    });
+  }
+
+  /**
+   * Runs a change to accounts, groups or role assignments in one transaction, refuses it when no active administrator
+   * would remain, and marks compiled permissions stale (ADR-0044).
+   */
+  async keepingAnAdmin<T>(fn: (c: pg.PoolClient) => Promise<T>): Promise<T> {
+    return inTransaction(this.pool, async (c) => {
+      await c.query("SELECT pg_advisory_xact_lock($1)", [ADMIN_LOCK]);
+      const result = await fn(c);
+      const left = await c.query("SELECT 1 FROM users u WHERE u.active AND user_is_admin(u.id) LIMIT 1");
+      if (!left.rowCount) throw new PermissionError("at least one active administrator must remain");
+      await c.query("UPDATE permissions_version SET version = version + 1");
+      return result;
+    });
   }
 
   async saveRole(key: string, name: string, rules: unknown): Promise<void> {
+    const builtin = await this.pool.query("SELECT 1 FROM roles WHERE key = $1 AND builtin", [key]);
+    if (builtin.rowCount) throw new PermissionError(`"${key}" is a built-in role and cannot be changed`);
     const checked = checkRules(rules);
     await this.pool.query(
       `INSERT INTO roles (key, name, rules) VALUES ($1, $2, $3) ON CONFLICT (key) DO UPDATE SET name = EXCLUDED.name, rules = EXCLUDED.rules`,
@@ -423,13 +445,11 @@ export class PermissionService {
   }
 
   async unassignRole(roleKey: string, to: { userId: number } | { groupKey: string }, projectId: number | null = null): Promise<void> {
-    await this.pool.query(
-      `DELETE FROM role_assignments WHERE role_id = (SELECT id FROM roles WHERE key = $1)
-         AND coalesce(user_id, 0) = coalesce($2, 0)
-         AND coalesce(group_id, 0) = coalesce((SELECT id FROM groups WHERE key = $3), 0)
-         AND coalesce(project_id, 0) = coalesce($4, 0)`,
-      [roleKey, "userId" in to ? to.userId : null, "groupKey" in to ? to.groupKey : null, projectId],
-    );
+    if (roleKey === ADMIN_ROLE && projectId === null) {
+      await this.keepingAnAdmin((c) => deleteAssignment(c, roleKey, to, projectId));
+      return;
+    }
+    await deleteAssignment(this.pool, roleKey, to, projectId);
     await this.bump();
   }
 
@@ -437,4 +457,14 @@ export class PermissionService {
   async bump(): Promise<void> {
     await this.pool.query("UPDATE permissions_version SET version = version + 1");
   }
+}
+
+async function deleteAssignment(db: pg.Pool | pg.ClientBase, roleKey: string, to: { userId: number } | { groupKey: string }, projectId: number | null): Promise<void> {
+  await db.query(
+    `DELETE FROM role_assignments WHERE role_id = (SELECT id FROM roles WHERE key = $1)
+       AND coalesce(user_id, 0) = coalesce($2, 0)
+       AND coalesce(group_id, 0) = coalesce((SELECT id FROM groups WHERE key = $3), 0)
+       AND coalesce(project_id, 0) = coalesce($4, 0)`,
+    [roleKey, "userId" in to ? to.userId : null, "groupKey" in to ? to.groupKey : null, projectId],
+  );
 }

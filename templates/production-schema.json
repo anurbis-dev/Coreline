@@ -252,6 +252,38 @@
       ]
     },
     {
+      "key": "department",
+      "label": "Department",
+      "labelPlural": "Departments",
+      "projectScoped": false,
+      "fields": [
+        {
+          "key": "name",
+          "label": "Name",
+          "type": "text",
+          "required": true,
+          "filterable": true,
+          "settings": {}
+        },
+        {
+          "key": "code",
+          "label": "Code",
+          "type": "text",
+          "required": false,
+          "filterable": true,
+          "settings": {}
+        },
+        {
+          "key": "color",
+          "label": "Color",
+          "type": "text",
+          "required": false,
+          "filterable": false,
+          "settings": {}
+        }
+      ]
+    },
+    {
       "key": "person",
       "label": "Person",
       "labelPlural": "People",
@@ -284,39 +316,12 @@
         {
           "key": "department",
           "label": "Department",
-          "type": "enum",
+          "type": "entity",
           "required": false,
           "filterable": true,
           "settings": {
-            "values": [
-              {
-                "key": "anim",
-                "label": "Animation"
-              },
-              {
-                "key": "model",
-                "label": "Modeling"
-              },
-              {
-                "key": "rig",
-                "label": "Rigging"
-              },
-              {
-                "key": "fx",
-                "label": "FX"
-              },
-              {
-                "key": "light",
-                "label": "Lighting"
-              },
-              {
-                "key": "comp",
-                "label": "Compositing"
-              },
-              {
-                "key": "prod",
-                "label": "Production"
-              }
+            "targets": [
+              "department"
             ]
           }
         }
@@ -977,7 +982,10 @@
           "settings": {
             "targets": [
               "person"
-            ]
+            ],
+            "default": {
+              "me": true
+            }
           }
         },
         {
@@ -1206,7 +1214,10 @@
           "settings": {
             "targets": [
               "person"
-            ]
+            ],
+            "default": {
+              "me": true
+            }
           }
         },
         {
