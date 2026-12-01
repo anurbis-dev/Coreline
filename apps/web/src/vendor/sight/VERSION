@@ -1,13 +1,13 @@
 # Files copied from Sight (https://github.com/anurbis-dev/sight-media-viewer), never edited here (ADR-0037).
 # Update: npm run sync:sight -- --from <Sight checkout> --commit <sha>. Check: npm run sync:sight -- --check.
-commit a8beceb334ec29e01d9148ef91cb2f4f19e1c9c2
+commit a56ae4e95dac73501f93c7c4d575305f7252c772
 file tests/fixtures/merge_cases.json apps/server/src/review/fixtures/merge_cases.json sha256 b44b138f2f2d7c13b40f4df2061efd10a330e9ad9e14642f8028f4d4a248d33d
-file app/static/annotate.js apps/web/src/vendor/sight/annotate.js sha256 7782a37ecf9b39ba25933422f04dbba09dbbb5598b963f706c68e2c9f1b25436
+file app/static/annotate.js apps/web/src/vendor/sight/annotate.js sha256 2528ade6a64a1eced2b9b3e426d43c7d268d418541c7d9955c4577f2deeaf83e
 file app/static/caption-plate.js apps/web/src/vendor/sight/caption-plate.js sha256 f62490ac4336e9f844419ada606cfbedfed0228ec3fde0fed66b3a9876da6527
 file app/static/cursors.js apps/web/src/vendor/sight/cursors.js sha256 4caefa20b1a33beb10e4417722130803ab8c1c67bb971a4badaa8c82abb829b0
 file app/static/key-help.js apps/web/src/vendor/sight/key-help.js sha256 9622821967c45a4cae4f0b34923b2739589a2384870b1ce747ea4b93f25fe084
 file app/static/keys.js apps/web/src/vendor/sight/keys.js sha256 81af86c1f2aaa84955774600d249bdc012911120081c8e184b6b708d69ade160
-file app/static/labels.js apps/web/src/vendor/sight/labels.js sha256 5ad23d2470870f7fb77a5a3350a69764152c355dea49829caaf5ca8b23e0bb90
+file app/static/labels.js apps/web/src/vendor/sight/labels.js sha256 5f76b52068fc79f566f6ca5fc0e90f984e9dcef07bf70e2280687a24c4c5f5a1
 file app/static/model3d-core.js apps/web/src/vendor/sight/model3d-core.js sha256 24c98e0a4ba96624db3e022b2be68092f271b9038c9727da9d72705bb82a9134
 file app/static/review-core.js apps/web/src/vendor/sight/review-core.js sha256 4e3d9e17012235c2449d18170a14506f76e6f8482dc59f1730d4be2266f23ca4
 file app/static/vendor/jsm/controls/OrbitControls.js apps/web/src/vendor/sight/vendor/jsm/controls/OrbitControls.js sha256 faabb4e8dfd9235ee4a9fd7c9a3d75f90f1689dbd4944bd6fd32117dacec5f93
@@ -34,9 +34,9 @@ file app/static/vendor/spark.module.js apps/web/src/vendor/sight/vendor/spark.mo
 file app/static/vendor/three.core.js apps/web/src/vendor/sight/vendor/three.core.js sha256 3718df126d69c125362a03340913204470d8c50238605150e57f808840fb7759
 file app/static/vendor/three.module.js apps/web/src/vendor/sight/vendor/three.module.js sha256 bbf5ed13fe4373f5bd38b14ea8e62e9f157327da5638edc6d3863e08b167c9c7
 file app/static/video-cache-bar.js apps/web/src/vendor/sight/video-cache-bar.js sha256 f4507c04edade37a6fceabc3915e8d50ef2bea3675f6740aa3e42eb127135844
-file app/static/viewer-input.js apps/web/src/vendor/sight/viewer-input.js sha256 ab2a22b3076a31fde92d24961dfc67776043091905df91cc5d29c9a69c00a0ba
+file app/static/viewer-input.js apps/web/src/vendor/sight/viewer-input.js sha256 ad1a8aabdf9dea53c80954936f1f2f5727cb6f4045259520464c90e3512f55af
 file app/static/viewers/image.js apps/web/src/vendor/sight/viewers/image.js sha256 76ab9bcf2f6154f05777a2a001f7df2294c3fd5cce1a2488fbcfa3e9dc674b88
-file app/static/viewers/model3d.js apps/web/src/vendor/sight/viewers/model3d.js sha256 b1008267d94ab1fcfdccc13066ad13d4ce0598af707918bc01331d7a228207d0
+file app/static/viewers/model3d.js apps/web/src/vendor/sight/viewers/model3d.js sha256 3308e5be8b98f8e70d40be399c799e1851e6ba4e616596a872eba6ae4071784f
 file app/static/viewers/scrub-audio.js apps/web/src/vendor/sight/viewers/scrub-audio.js sha256 3b7244e9d46f8745306d9cde52303b2f4376e28c86b7cdad554c08d7f7463de5
 file app/static/viewers/video-bar.js apps/web/src/vendor/sight/viewers/video-bar.js sha256 fce515e6a4904219bf61dc664803d8be676c7132cb76e4e3d7eaa6e2aa2db299
 file app/static/viewers/video-cache.js apps/web/src/vendor/sight/viewers/video-cache.js sha256 880f59376b6b2ef9467b411b31cc19b365a2e29a76ac8c8eaab6c89d73877cd4
