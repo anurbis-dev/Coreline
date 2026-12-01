@@ -146,8 +146,12 @@ describe("bulk edits and undo", { skip: skipWithoutDb }, () => {
     assert.deepEqual(await list(), [A(1), A(0), A(2)]);
     assert.equal((await call("ann", "POST", "/api/undo", { tx: moved.tx })).status, 200);
     assert.deepEqual(await list(), [A(0), A(2), A(1)]);
-    // Wrong shapes.
-    for (const bad of [{ remove: [A(0)], before: A(1) }, { add: 1, before: A(0) }, { append: [A(0)], move: [A(0)] }]) {
+    // Tags compare in their stored form: a `before` with spaces still finds its tag.
+    const tags = await call("ann", "POST", "/api/bulk/update", { type: "shot", ids: [one], compute: { tags: { append: ["day"], before: " hero " } } });
+    assert.equal(tags.status, 200, JSON.stringify(tags.body));
+    assert.deepEqual((await get([one]))[0]!.fields.tags, ["day", "hero", "night"]);
+    // Wrong shapes, and items that cannot be in the list.
+    for (const bad of [{ remove: [A(0)], before: A(1) }, { add: 1, before: A(0) }, { append: [A(0)], move: [A(0)] }, { move: [7] }, { move: [A(0)], before: 3 }]) {
       const r = await call("ann", "POST", "/api/bulk/update", { type: "shot", ids: [one], compute: { assets: bad } });
       assert.equal(r.status, 400, JSON.stringify(bad));
     }

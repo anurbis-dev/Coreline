@@ -352,7 +352,20 @@ function computeFields(type: EntityTypeMeta, current: Record<string, unknown>, f
       const extra = keys.filter((k) => k !== "append" && k !== "remove" && k !== "move" && k !== "before");
       if (extra.length || keys.length - ("before" in change ? 1 : 0) !== 1 || ("remove" in change && "before" in change))
         throw new WriteError(index, "a computed list change is { append, before? }, { remove }, or { move, before? }", key);
-      out[key] = listChange(Array.isArray(value) ? value : [], change);
+      // multi_enum values are kept in the field's order of choices, so they have no order of their own to change.
+      if (f.def.type === "multi_enum" && ("move" in change || "before" in change)) throw new WriteError(index, "multi_enum values keep the field's order of choices: move and before do not apply", key);
+      // Items are compared in their stored form (links as { type, id }, tags trimmed). A moved item or `before` that is
+      // not a valid item is refused; appended ones are checked with the whole value below, removed ones only compared.
+      const item = (x: unknown, strict: boolean) => {
+        const r = normalizeFieldValue(f.def, [x]);
+        if (r.ok && Array.isArray(r.value) && r.value.length === 1) return r.value[0];
+        if (strict) throw new WriteError(index, `not a valid item: ${r.ok ? "empty" : r.message}`, key);
+        return x;
+      };
+      const strict = "move" in change;
+      const norm = { ...change, [Object.keys(change).find((k) => k !== "before")!]: items.map((x) => item(x, strict)) } as Parameters<typeof listChange>[1];
+      if ("before" in change && change.before !== null && change.before !== undefined) norm.before = item(change.before, true);
+      out[key] = listChange(Array.isArray(value) ? value : [], norm);
     } else throw new WriteError(index, "a computed change is { add }, { append }, { remove }, or { move }", key);
   }
   return out;

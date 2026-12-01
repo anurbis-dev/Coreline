@@ -48,12 +48,12 @@ ShotGrid's own answer is a Playlist entity with a "Versions" connection that has
 
 ### Computed list changes (server)
 
-`compute` (bulk update, ADR-0017) gains two forms for list fields (`multi_entity`, `tags`, `multi_enum`):
+`compute` (bulk update, ADR-0017) gains two forms for ordered list fields (`multi_entity`, `tags`; a `multi_enum` value is kept in the field's order of choices, so `move` and `before` are refused on it):
 
 - `{ "append": [items], "before": item }`: adds the items that are not in the list yet, in the given order, just before `before`. When `before` is not in the list (removed meanwhile), or not given, at the end. Items already in the list stay where they are.
 - `{ "move": [items], "before": item | null }`: moves the items that are in the list, in the given order, just before `before`, or to the end when `before` is null, not given, or no longer in the list (or is itself moved). Items not in the list are ignored, so a move never adds a link that someone removed meanwhile.
 
-Both run on the current value under the row lock, write one journal event per changed record, and are undone like any bulk edit. The 1,000-item limit applies to the result.
+Moved items and `before` are compared in their stored form (links as `{ type, id }`, tags trimmed) and refused when they are not valid items. Both run on the current value under the row lock, write one journal event per changed record, and are undone like any bulk edit. The 1,000-item limit applies to the result.
 
 CLI: `coreline bulk ... --move field=JSON --before field=JSON`, and a list command for people who do not write JSON:
 

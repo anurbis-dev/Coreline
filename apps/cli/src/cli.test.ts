@@ -303,6 +303,7 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     assert.equal((await cli("admin", ["links", "reel", String(reel.id), "code"])).code, EXIT.usage);
     assert.equal((await cli("admin", ["links", "reel", String(reel.id), "items", "--add", "1", "--remove", "2"])).code, EXIT.usage);
     assert.equal((await cli("admin", ["bulk", "reel", "--ids", String(reel.id), "--before", `items={"type":"task","id":${a}}`])).code, EXIT.usage);
+    assert.equal((await cli("admin", ["bulk", "reel", "--ids", String(reel.id), "--append", `items={"type":"task","id":${a}}`, "--move", `items={"type":"task","id":${a}}`])).code, EXIT.usage);
   });
 
   test("folders, work files, and publishes on disk", async () => {

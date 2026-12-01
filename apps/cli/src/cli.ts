@@ -862,7 +862,10 @@ async function bulk(rest: string[], io: Io): Promise<unknown> {
     compute[k] = { add: v };
   }
   for (const flag of ["append", "remove", "move"] as const)
-    for (const [k, v] of pairs(values[flag], flag)) compute[k] = { [flag]: Array.isArray(v) ? v : [v] };
+    for (const [k, v] of pairs(values[flag], flag)) {
+      if (k in compute) throw new CliError(EXIT.usage, `one computed change per field: ${k} is given twice`);
+      compute[k] = { [flag]: Array.isArray(v) ? v : [v] };
+    }
   for (const [k, v] of pairs(values.before, "before")) {
     const change = compute[k] as Record<string, unknown> | undefined;
     if (!change || !("append" in change || "move" in change)) throw new CliError(EXIT.usage, `--before ${k} goes with --append ${k}=... or --move ${k}=...`);
@@ -890,7 +893,7 @@ async function links(rest: string[], io: Io): Promise<unknown> {
   const [type, idText, field] = need(positionals, 3, "links TYPE ID FIELD [--add REF... | --add-filter JSON | --move REF... | --remove REF...] [--before REF]");
   const id = int(idText, "ID");
   const api = await client(io);
-  const schema = (await api.call("GET", "/api/schema")) as { entityTypes: Array<{ key: string; fields: Array<{ key: string; type: string; settings?: { targets?: string[] } }> }> };
+  const schema = (await api.call("GET", "/api/schema")) as { entityTypes: Array<{ key: string; projectScoped?: boolean; fields: Array<{ key: string; type: string; settings?: { targets?: string[] } }> }> };
   const def = schema.entityTypes.find((t) => t.key === type)?.fields.find((f) => f.key === field);
   if (!def) throw new CliError(EXIT.usage, `no field "${field}" on "${type}"`);
   if (def.type !== "multi_entity") throw new CliError(EXIT.usage, `"${type}.${field}" is a ${def.type} field, not a list of links (multi_entity)`);
@@ -913,13 +916,18 @@ async function links(rest: string[], io: Io): Promise<unknown> {
   let change: Record<string, unknown>;
   if (values["add-filter"]) {
     if (targets.length !== 1) throw new CliError(EXIT.usage, `--add-filter needs a field that links to one type; "${field}" links to ${targets.join(", ")}`);
+    // Only records of the list's own project when the linked type is per project (a playlist takes its project's versions).
+    const target = schema.entityTypes.find((t) => t.key === targets[0]);
+    const list = (await api.call("GET", `/api/records/${enc(type)}/${id}`)) as { projectId?: number | null };
+    const filter = await json(values["add-filter"], io);
+    const scoped = target?.projectScoped && list.projectId ? { and: [filter, { field: "project", op: "is", value: { type: "project", id: list.projectId } }] } : filter;
     const page = (await api.call("POST", "/api/query", {
       type: targets[0],
-      filter: await json(values["add-filter"], io),
+      filter: scoped,
       ...(values.sort ? { sort: sortOf(values.sort) } : {}),
-      limit: MAX_LIST_ITEMS + 1,
-    })) as { records: Array<{ id: number }> };
-    if (page.records.length > MAX_LIST_ITEMS) throw new CliError(EXIT.usage, `the filter selects more than ${MAX_LIST_ITEMS} records; a list holds at most ${MAX_LIST_ITEMS}`);
+      limit: MAX_LIST_ITEMS,
+    })) as { records: Array<{ id: number }>; nextCursor: string | null };
+    if (page.nextCursor) throw new CliError(EXIT.usage, `the filter selects more than ${MAX_LIST_ITEMS} records; a list holds at most ${MAX_LIST_ITEMS}`);
     change = { append: page.records.map((r) => ({ type: targets[0], id: r.id })) };
   } else if (values.add) change = { append: refs(values.add) };
   else if (values.move) change = { move: refs(values.move) };
