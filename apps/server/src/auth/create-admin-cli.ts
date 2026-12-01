@@ -18,7 +18,7 @@ const login = args.find((a) => !a.startsWith("--")) ?? "admin";
 const url = process.env.DATABASE_URL;
 if (!url) throw new Error("DATABASE_URL is not set");
 
-const pool = createPool(url, 2);
+const pool = createPool(url, 4);
 try {
   const c = await pool.connect();
   try {
