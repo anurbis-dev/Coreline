@@ -835,5 +835,56 @@
   "review.m3d.frame": "Frame the model (F)",
   "review.m3d.explode": "Explode parts",
   "review.m3d.animTime": "Animation time",
-  "review.noModelInArchive": "This archive holds no 3D model to review."
+  "review.noModelInArchive": "This archive holds no 3D model to review.",
+  "addToList.title": "Add to a list",
+  "addToList.submit": "Add",
+  "addToList.which": "Records",
+  "addToList.selected": {
+    "one": "The selected record",
+    "other": "The {count} selected records"
+  },
+  "addToList.shown": {
+    "one": "The record shown",
+    "other": "All {count} records shown, in this order"
+  },
+  "addToList.list": "List",
+  "addToList.target": "Add to",
+  "addToList.new": "New {type}…",
+  "addToList.name": "Name of the new one",
+  "addToList.newName": "Name",
+  "addToList.nameRequired": "Give the new one a name.",
+  "addToList.tooMany": "A list holds at most {max} records. Narrow the filter or the selection.",
+  "addToList.nothing": "There are no records to add.",
+  "addToList.already": "They are already in the list.",
+  "addToList.added": {
+    "one": "Added {count} record to {list}",
+    "other": "Added {count} records to {list}"
+  },
+  "addToList.created": {
+    "one": "{type} made with {count} record",
+    "other": "{type} made with {count} records"
+  },
+  "listOrder.open": "Order",
+  "listOrder.title": "Order of {field}",
+  "listOrder.count": {
+    "one": "{count} item",
+    "other": "{count} items"
+  },
+  "listOrder.drag": "Drag to move",
+  "listOrder.up": "Move up",
+  "listOrder.down": "Move down",
+  "listOrder.remove": "Remove from the list",
+  "screen.play": "Play",
+  "screen.playTitle": "Play {field} one after another, with their reviews",
+  "screen.prev": "Previous",
+  "screen.next": "Next",
+  "screen.prevKeys": "Previous (Page Up, Alt+←)",
+  "screen.nextKeys": "Next (Page Down, Alt+→)",
+  "screen.items": "Items of the list",
+  "screen.position": "{n} / {count}",
+  "screen.notInList": "Not in the list · {count}",
+  "screen.playThrough": "Play through",
+  "screen.playThroughTitle": "When a video ends, play the next item",
+  "screen.empty": "The list is empty.",
+  "screen.noMedia": "The records of this list have no file field to play."
 }

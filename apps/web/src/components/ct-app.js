@@ -29,6 +29,7 @@ const ROUTES = [
   { path: "/data/:type", tag: "ct-grid", wide: true },
   { path: "/data/:type/:id", tag: "ct-record", wide: true },
   { path: "/review/:type/:id/:field", tag: "ct-review", wide: true },
+  { path: "/screen/:type/:id/:list", tag: "ct-review", wide: true },
   { path: "/admin", tag: "ct-admin" },
   { path: "/admin/:section", tag: "ct-admin" },
   { path: "/admin/types/:type", tag: "ct-admin" },

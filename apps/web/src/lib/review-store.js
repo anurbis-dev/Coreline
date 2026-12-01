@@ -353,11 +353,14 @@ export function createCorelineStore(options) {
 
   /**
    * Re-reads a review: new signed URLs (after a 403 or near their expiry) and the rows as the server has them.
+   * `recent`: a copy read within that many milliseconds is good enough (a screening's item read ahead, ADR-0043);
+   * the annotator's loadRows still re-reads rows older than a few seconds.
    * @param {string} aid
    */
-  function refresh(aid, /** @type {{ fresh?: boolean }} */ opts = {}) {
+  function refresh(aid, /** @type {{ fresh?: boolean, recent?: number }} */ opts = {}) {
     const r = reviewOf(aid);
     if (r.loading && !opts.fresh) return r.loading;
+    if (opts.recent && !opts.fresh && r.fetchedAt && now() - r.fetchedAt <= opts.recent) return Promise.resolve();
     // fresh: a read started after this call (permissions changed: a read on the way may predate the change).
     const p = (r.loading ?? Promise.resolve()).catch(() => {}).then(() => fetchReview(aid));
     const mine = p.finally(() => {

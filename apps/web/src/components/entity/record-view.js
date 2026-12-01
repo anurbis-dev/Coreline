@@ -1,6 +1,8 @@
 // A record, live: the whole page (header, configurable views, tabs) or, compact, the inspector beside a grid. The same
 // element serves the record page, the inspector, the list's right pane, the inbox, My Tasks, and the phone's sheet.
 
+import { isScreenable, itemsOf, screenHref } from "../../lib/playlists.js";
+import { openListOrder } from "./list-order.js";
 import { t } from "../../i18n/index.js";
 import { api, errorMessageKey } from "../../lib/api.js";
 import { h, render } from "../../lib/dom.js";
@@ -526,6 +528,17 @@ export class CtRecordView extends HTMLElement {
         " ",
         h("a", { class: "ct-record__review", href: `/review/${encodeURIComponent(record.type)}/${record.id}/${encodeURIComponent(field.key)}`, title: t("review.openTitle", { field: field.label }) }, t("review.open")),
       );
+    }
+    // An ordered list of records (ADR-0043): play it when its records have media, and change its order.
+    if (field.type === "multi_entity" && this.props?.schema && itemsOf(record.fields[field.key]).length) {
+      const schema = this.props.schema;
+      if (isScreenable(schema, field))
+        cell.append(" ", h("a", { class: "ct-record__review ct-record__list-action", href: screenHref({ type: record.type, id: record.id }, field.key), title: t("screen.playTitle", { field: field.label }) }, t("screen.play")));
+      if (itemsOf(record.fields[field.key]).length > 1 || isScreenable(schema, field))
+        cell.append(
+          " ",
+          h("button", { type: "button", class: "ct-link-button ct-record__review ct-record__list-action", title: t("listOrder.title", { field: field.label }), onclick: () => openListOrder({ schema, record, field, editable }) }, t("listOrder.open")),
+        );
     }
     if (editable) {
       cell.addEventListener("click", (e) => {

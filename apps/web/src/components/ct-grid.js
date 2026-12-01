@@ -27,6 +27,7 @@ import { openSheet } from "../ui/sheet.js";
 import { splitResizer } from "../ui/split.js";
 import { showError } from "../ui/toast.js";
 import { addField, editField as editFieldForm, typeLabel } from "./admin-schema.js";
+import { canAddToList, openAddToList } from "./entity/add-to-list.js";
 import { BatchBar } from "./entity/batch-bar.js";
 import { CardsView } from "./entity/cards-view.js";
 import { activeFilterCount, openFacets } from "./entity/facets.js";
@@ -661,6 +662,21 @@ export class CtGrid extends HTMLElement {
             update: (state) => this.update(state),
           }),
       }),
+      // Ordered lists that take this type's records (a playlist's versions; ADR-0043).
+      this.schema && canAddToList(this.schema, type.key, this.projectId)
+        ? iconButton({
+            icon: "list-plus",
+            label: t("addToList.title"),
+            haspopup: true,
+            onclick: () => {
+              // The order on screen: grouped rows as grouped (collapsed groups are left out, as on screen).
+              const shown = this.view?.ready ? [...this.order()] : [];
+              const order = new Map(shown.map((id, i) => [id, i]));
+              const selected = [...this.selected].sort((a, b) => (order.get(a) ?? Infinity) - (order.get(b) ?? Infinity));
+              void openAddToList({ schema: /** @type {any} */ (this.schema), typeKey: type.key, projectId: this.projectId, selected, shown });
+            },
+          })
+        : null,
       iconButton({
         icon: "columns",
         label: t("grid.fields"),

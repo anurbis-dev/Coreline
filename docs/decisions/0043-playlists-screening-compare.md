@@ -43,7 +43,7 @@ ShotGrid's own answer is a Playlist entity with a "Versions" connection that has
 
 ### Playlists are data
 
-- **A playlist is any record with an ordered multi_entity field whose targets have a file field.** The starter `playlist.versions` is the common case; nothing in the code names `playlist` or `version` (rule 1). A studio can add an ordered list of versions to any type (a "client delivery", a "cut"), and screening works on it.
+- **A playlist is any record with an ordered multi_entity field whose one target type has a media file field** (see Screening). The starter `playlist.versions` is the common case; nothing in the code names `playlist` or `version` (rule 1). A studio can add an ordered list of versions to any type (a "client delivery", a "cut"), and screening works on it.
 - **The order is the multi_entity array** (option 2). No new table, no migration.
 
 ### Computed list changes (server)
@@ -67,16 +67,16 @@ coreline links TYPE ID FIELD --remove REF...
 
 ### Making playlists from lists (web)
 
-- **"Add to…" on a grid's selection**, and on "every record the filter selects" (as bulk edit offers). It lists the multi_entity fields of other types that can point at the grid's type (`playlist.versions` for versions), then records of that type in the project (newest first, searchable) and "New …" which creates one with the selection in one batch. The grid's current sort is the order. More than 1,000 is refused with a message.
-- **Reordering** on the record page: a multi_entity field shows its links in order with a drag handle (pointer and touch) and "move up / move down" in a menu for keyboard and small screens; each move is a `{ move }` change.
+- **"Add to…" on a grid** (a toolbar button): the selected records, or every record the grid shows. It lists the multi_entity fields of other types that can point at the grid's type (`playlist.versions` for versions), then the 50 records of that type in the project changed last, and "New …", which creates one with the records in one write and opens it. The order on screen is the list's order (grouped rows as grouped). More than 1,000 is refused with a message.
+- **Order** on the record page: a list field shows "Play" (when it can be screened) and "Order", a sheet with the links in order, a drag handle (pointer and touch) and up / down / remove buttons for keyboard and small screens. Each change is a `{ move }` or `{ remove }`; the sheet watches the list record live.
 
 ### Screening (web)
 
-- **Route `/review/:type/:id/:field` stays the one-file review.** Screening is `/screen/:type/:id/:list` (`/screen/playlist/12/versions`), with `?at=TYPE:ID` for the item on screen (replaced in history as the user steps, so the link opens the same version). The media field of an item is the first `file` field of its type, or `?media=FIELD`.
+- **Route `/review/:type/:id/:field` stays the one-file review.** Screening is `/screen/:type/:id/:list` (`/screen/playlist/12/versions`), with `?at=TYPE:ID` for the item on screen (replaced in history as the user steps, so the link opens the same version). The media field of an item is the first `file` field of its type that is not the type's own picture (its first thumbnail source, ADR-0028: a shot's `thumbnail` is a file field), or `?media=FIELD`. A version plays `media`; lists of shots or people offer no "Play".
 - **The screen is the review screen** with a list: the same viewer, annotator, notes panel, live rows and capabilities for the item on screen. Notes stay per version, as today.
 - **Navigation:** previous / next buttons and a position ("3 / 12") in the bar; `PageUp` / `PageDown` (free in Sight's annotator and the viewers) and `Alt+←` / `Alt+→`; a strip of the items (thumbnail, name, status) that opens as a panel on the left on desktop and as a sheet from the bottom on a phone. "Play through" (off by default): a video that ends moves on to the next item and plays it.
 - **Live:** the screen watches the list record through the realtime record view (rule 5): added, removed and reordered items show at once; the item on screen stays on screen when it is removed from the list (marked "not in the list").
-- **The next item is read ahead** (its review and signed URLs), so stepping does not wait for two requests.
+- **The next item is read ahead** (its review and signed URLs): the step opens from that copy when it is less than ten minutes old (`refresh(aid, { recent })` in the review store), and the annotator re-reads rows older than a few seconds as before.
 
 ### Compare (web)
 

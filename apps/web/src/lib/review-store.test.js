@@ -521,3 +521,19 @@ test("an import that is not a package, too large, or refused answers a detail an
   assert.equal(res.status, 400);
   store.close();
 });
+
+test("a screening item read ahead opens from that copy; fresh reads always go out (ADR-0043)", async () => {
+  const fetch = fakeFetch({ [`GET ${BASE}`]: () => reviewAnswer() });
+  const store = createCorelineStore({ userId: 1, fetch, storage: memoryStorage() });
+  await store.refresh(AID);
+  await store.refresh(AID, { recent: 60_000 });
+  assert.equal(fetch.calls.length, 1);
+  await store.refresh(AID, { recent: 60_000, fresh: true });
+  assert.equal(fetch.calls.length, 2);
+  // Never read: `recent` reads it.
+  const other = createCorelineStore({ userId: 1, fetch, storage: memoryStorage() });
+  await other.refresh(AID, { recent: 60_000 });
+  assert.equal(fetch.calls.length, 3);
+  store.close();
+  other.close();
+});
