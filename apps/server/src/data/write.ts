@@ -15,7 +15,11 @@ import { compileFilter, fieldValueExpr } from "../filter/compile.ts";
  * `add` shifts numbers (number, percent, duration) and dates (by days); empty values stay empty.
  * `append` / `remove` add or take items from multi links and tags.
  */
-export type FieldChange = { add: number } | { append: unknown[] } | { remove: unknown[] };
+/**
+ * A change computed from a field's current value (ADR-0017, ADR-0043): shift a number or date; add, remove or move list
+ * items. `before` places appended or moved items just before that item (at the end when it is not in the list).
+ */
+export type FieldChange = { add: number } | { append: unknown[]; before?: unknown } | { remove: unknown[] } | { move: unknown[]; before?: unknown };
 
 export type WriteOp =
   /** `ref` names the new record so later operations in the batch can link to it with { type, ref }. */
@@ -329,6 +333,7 @@ function computeFields(type: EntityTypeMeta, current: Record<string, unknown>, f
     if (key in fields) throw new WriteError(index, "a field is either set or computed, not both", key);
     const value = current[key] ?? null;
     if ("add" in change) {
+      if (Object.keys(change).length !== 1) throw new WriteError(index, "add takes no other keys", key);
       if (typeof change.add !== "number" || !Number.isFinite(change.add)) throw new WriteError(index, "add takes a number", key);
       if (value === null) continue;
       if (NUMBER_TYPES.has(f.def.type)) {
@@ -339,16 +344,47 @@ function computeFields(type: EntityTypeMeta, current: Record<string, unknown>, f
         if (!Number.isInteger(change.add)) throw new WriteError(index, "dates move by whole days", key);
         out[key] = new Date(Date.parse(`${value as string}T00:00:00Z`) + change.add * DAY_MS).toISOString().slice(0, 10);
       } else throw new WriteError(index, `add works on number, percent, duration, currency, timecode, and date fields, not ${f.def.type}`, key);
-    } else if ("append" in change || "remove" in change) {
-      if (!LIST_TYPES.has(f.def.type)) throw new WriteError(index, `append and remove work on list fields (multi_entity, tags, multi_enum), not ${f.def.type}`, key);
-      const items = "append" in change ? change.append : change.remove;
-      if (!Array.isArray(items)) throw new WriteError(index, "append and remove take a list", key);
-      const list = Array.isArray(value) ? [...value] : [];
-      const same = (a: unknown, b: unknown) => canonical(a) === canonical(b);
-      out[key] = "append" in change ? [...list, ...items.filter((x, i) => !list.some((y) => same(x, y)) && items.findIndex((z) => same(x, z)) === i)] : list.filter((y) => !items.some((x) => same(x, y)));
-    } else throw new WriteError(index, "a computed change is { add }, { append }, or { remove }", key);
+    } else if ("append" in change || "remove" in change || "move" in change) {
+      if (!LIST_TYPES.has(f.def.type)) throw new WriteError(index, `append, remove and move work on list fields (multi_entity, tags, multi_enum), not ${f.def.type}`, key);
+      const items = "append" in change ? change.append : "move" in change ? change.move : change.remove;
+      if (!Array.isArray(items)) throw new WriteError(index, "append, remove and move take a list", key);
+      const keys = Object.keys(change);
+      const extra = keys.filter((k) => k !== "append" && k !== "remove" && k !== "move" && k !== "before");
+      if (extra.length || keys.length - ("before" in change ? 1 : 0) !== 1 || ("remove" in change && "before" in change))
+        throw new WriteError(index, "a computed list change is { append, before? }, { remove }, or { move, before? }", key);
+      // multi_enum values are kept in the field's order of choices, so they have no order of their own to change.
+      if (f.def.type === "multi_enum" && ("move" in change || "before" in change)) throw new WriteError(index, "multi_enum values keep the field's order of choices: move and before do not apply", key);
+      // Items are compared in their stored form (links as { type, id }, tags trimmed). A moved item or `before` that is
+      // not a valid item is refused; appended ones are checked with the whole value below, removed ones only compared.
+      const item = (x: unknown, strict: boolean) => {
+        const r = normalizeFieldValue(f.def, [x]);
+        if (r.ok && Array.isArray(r.value) && r.value.length === 1) return r.value[0];
+        if (strict) throw new WriteError(index, `not a valid item: ${r.ok ? "empty" : r.message}`, key);
+        return x;
+      };
+      const strict = "move" in change;
+      const norm = { ...change, [Object.keys(change).find((k) => k !== "before")!]: items.map((x) => item(x, strict)) } as Parameters<typeof listChange>[1];
+      if ("before" in change && change.before !== null && change.before !== undefined) norm.before = item(change.before, true);
+      out[key] = listChange(Array.isArray(value) ? value : [], norm);
+    } else throw new WriteError(index, "a computed change is { add }, { append }, { remove }, or { move }", key);
   }
   return out;
+}
+
+/**
+ * A list after `append`, `remove` or `move` (ADR-0043). Items compare by value (links by type and id). Appended items
+ * already in the list stay where they are; moved items not in the list are ignored. `before` names an item of the
+ * list; when it is missing (or is itself moved), the items go to the end.
+ */
+export function listChange(list: readonly unknown[], change: { append?: unknown[]; remove?: unknown[]; move?: unknown[]; before?: unknown }): unknown[] {
+  const same = (a: unknown, b: unknown) => canonical(a) === canonical(b);
+  const has = (xs: readonly unknown[], x: unknown) => xs.some((y) => same(x, y));
+  const unique = (xs: readonly unknown[]) => xs.filter((x, i) => xs.findIndex((z) => same(x, z)) === i);
+  if (change.remove) return list.filter((y) => !has(change.remove!, y));
+  const placed = change.append ? unique(change.append).filter((x) => !has(list, x)) : unique(change.move ?? []).filter((x) => has(list, x));
+  const rest = change.move ? list.filter((y) => !has(placed, y)) : [...list];
+  const at = change.before === undefined || change.before === null ? -1 : rest.findIndex((y) => same(y, change.before));
+  return at < 0 ? [...rest, ...placed] : [...rest.slice(0, at), ...placed, ...rest.slice(at)];
 }
 
 /**

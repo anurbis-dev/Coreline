@@ -311,8 +311,16 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
                   additionalProperties: {
                     type: "object",
                     minProperties: 1,
-                    maxProperties: 1,
-                    properties: { add: { type: "number" }, append: { type: "array", maxItems: 1000 }, remove: { type: "array", maxItems: 1000 } },
+                    maxProperties: 2,
+                    // One change each; `before` goes with append or move (ADR-0043). The shapes are checked by the
+                    // write (computeFields): a oneOf here would let Fastify's removeAdditional strip keys per branch.
+                    properties: {
+                      add: { type: "number" },
+                      append: { type: "array", maxItems: 1000 },
+                      remove: { type: "array", maxItems: 1000 },
+                      move: { type: "array", maxItems: 1000 },
+                      before: {},
+                    },
                     additionalProperties: false,
                   },
                 },
