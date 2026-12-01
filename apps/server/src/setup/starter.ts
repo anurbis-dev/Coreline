@@ -1,0 +1,77 @@
+// A new server starts ready to use (ADR-0044): on the first start it applies the starter schema, notification rules,
+// roles and departments from templates/. A server that already has a schema is never touched.
+
+import { readFile } from "node:fs/promises";
+import type pg from "pg";
+import { PROJECT_TYPE, type MetaService } from "../meta/meta.ts";
+import { importSchema } from "../meta/transfer.ts";
+import { saveRule } from "../notifications/notifications.ts";
+import { ADMIN_ROLE } from "../auth/auth.ts";
+import type { PermissionService } from "../auth/permissions.ts";
+import { applyBatch } from "../data/write.ts";
+
+export const TEMPLATES_DIR = new URL("../../../../templates/", import.meta.url);
+
+/** Serializes first-start setup when several server processes start at once. */
+const SETUP_LOCK = 7_007_045;
+
+/** The departments a new studio starts with: records, so an administrator adds and renames them as data. */
+export const STARTER_DEPARTMENTS = [
+  { name: "Modeling", code: "model", color: "#4f8ef7" },
+  { name: "Rigging", code: "rig", color: "#a06cf0" },
+  { name: "Animation", code: "anim", color: "#36b37e" },
+  { name: "FX", code: "fx", color: "#f28c28" },
+  { name: "Lighting", code: "light", color: "#f2c94c" },
+  { name: "Compositing", code: "comp", color: "#eb5757" },
+  { name: "Production", code: "prod", color: "#8a94a6" },
+];
+
+interface RolesDocument {
+  format: "coreline-roles";
+  roles: Record<string, { name: string; rules: unknown }>;
+}
+
+interface RulesDocument {
+  rules: Record<string, Parameters<typeof saveRule>[4]>;
+}
+
+const readJson = async <T>(name: string, dir: URL): Promise<T> => JSON.parse(await readFile(new URL(name, dir), "utf8")) as T;
+
+/** Reads and checks a roles document (`templates/roles.json`). */
+export function parseRolesDocument(doc: unknown): RolesDocument["roles"] {
+  const d = doc as Partial<RolesDocument> | null;
+  if (!d || d.format !== "coreline-roles" || typeof d.roles !== "object" || d.roles === null) throw new Error('not a roles document: expected { "format": "coreline-roles", "roles": { ... } }');
+  return d.roles;
+}
+
+/**
+ * Applies the starter content when the server is fresh: no entity type but the built-in project type, and no role but
+ * the built-in Administrator. Returns whether it did. Safe to call on every start and from several processes.
+ */
+export async function ensureStarterSetup(pool: pg.Pool, meta: MetaService, perms: PermissionService, dir: URL = TEMPLATES_DIR): Promise<boolean> {
+  const lock = await pool.connect();
+  try {
+    await lock.query("SELECT pg_advisory_lock($1)", [SETUP_LOCK]);
+    const types = await pool.query("SELECT 1 FROM entity_types WHERE key <> $1 LIMIT 1", [PROJECT_TYPE]);
+    const roles = await pool.query("SELECT 1 FROM roles WHERE key <> $1 LIMIT 1", [ADMIN_ROLE]);
+    if (types.rowCount || roles.rowCount) return false;
+
+    const plan = await importSchema(pool, meta, null, await readJson("production-schema.json", dir));
+    if (plan.conflicts.length) throw new Error(`starter schema conflicts: ${JSON.stringify(plan.conflicts)}`);
+    const schema = await meta.load();
+    for (const [key, rule] of Object.entries((await readJson<RulesDocument>("notification-rules.json", dir)).rules)) {
+      await saveRule(pool, schema, null, key, rule);
+    }
+    for (const [key, role] of Object.entries(parseRolesDocument(await readJson("roles.json", dir)))) {
+      await perms.saveRole(key, role.name, role.rules);
+    }
+    if (schema.types.has("department")) {
+      await applyBatch(pool, schema, null, STARTER_DEPARTMENTS.map((fields) => ({ op: "create" as const, type: "department", fields })));
+    }
+    console.log("starter setup applied: schema, notification rules, roles, departments (ADR-0044)");
+    return true;
+  } finally {
+    await lock.query("SELECT pg_advisory_unlock($1)", [SETUP_LOCK]).catch(() => {});
+    lock.release();
+  }
+}

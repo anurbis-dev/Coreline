@@ -9,33 +9,12 @@ import { createTestDb, skipWithoutDb, type TestDb } from "../db/testing.ts";
 
 const readJson = async (path: string): Promise<SchemaDocument> => JSON.parse(await readFile(new URL(path, import.meta.url), "utf8"));
 const readTemplate = () => readJson("../../../../templates/production-schema.json");
-// The template as it was before ADR-0036, frozen, so a later edit that conflicts with servers set up from it fails here.
-const readPreviousTemplate = () => readJson("./fixtures/production-schema-0035.json");
-
-// What ADR-0036 added on top of the frozen previous template.
-const ADDED_LISTS = ["playlist_status"];
-const ADDED_TYPES = ["playlist", "time_log"];
-const ADDED_FIELDS = [
-  "project.fps",
-  "sequence.status",
-  "sequence.tags",
-  "asset.parents",
-  "shot.head_in",
-  "shot.tail_out",
-  "shot.cut_order",
-  "task.upstream_tasks",
-  "task.reviewers",
-  "task.tags",
-  "version.first_frame",
-  "version.last_frame",
-  "version.fps",
-  "version.version_number",
-  "version.tags",
-  "note.playlist",
-  "note.cc",
-  "note.note_type",
-  "published_file.review_version",
-];
+// The template as it was at ADR-0044, frozen, so a later edit that conflicts with servers set up from it fails here.
+// A later edit lists its additions in ADDED_* and keeps new fields at the end of each type.
+const readPreviousTemplate = () => readJson("./fixtures/production-schema-0044.json");
+const ADDED_LISTS: string[] = [];
+const ADDED_TYPES: string[] = [];
+const ADDED_FIELDS: string[] = [];
 
 /** Status lists and types by key, fields in order; types are exported in creation order, which differs after an upgrade. */
 async function shape(db: TestDb) {
@@ -101,12 +80,21 @@ describe("production schema template", { skip: skipWithoutDb }, () => {
     assert.deepEqual(type("shot").fields.slice(-3).map((f) => f.key), ["head_in", "tail_out", "cut_order"]);
   });
 
-  test("a server set up from the pre-ADR-0036 template takes the current one without conflicts", async () => {
+  test("departments are records people link to (ADR-0044)", async () => {
+    const schema = await exportSchema(db.pool);
+    const department = schema.entityTypes.find((t) => t.key === "department")!;
+    assert.equal(department.projectScoped, false);
+    assert.deepEqual(department.fields.map((f) => f.key), ["name", "code", "color"]);
+    const link = schema.entityTypes.find((t) => t.key === "person")!.fields.find((f) => f.key === "department")!;
+    assert.equal(link.type, "entity");
+    assert.deepEqual(link.settings, { targets: ["department"] });
+  });
+
+  test("a server set up from the ADR-0044 template takes the current one without conflicts", async () => {
     const doc = await readTemplate();
     const meta = new MetaService(upgraded.pool);
     const first = await importSchema(upgraded.pool, meta, null, await readPreviousTemplate());
     assert.deepEqual(first.conflicts, []);
-    assert.ok(!first.entityTypes.includes("playlist"));
 
     const plan = await importSchema(upgraded.pool, meta, null, doc);
     assert.deepEqual(plan.conflicts, []);

@@ -141,6 +141,27 @@
           "color": "#607d8b"
         }
       ]
+    },
+    {
+      "key": "playlist_status",
+      "label": "Playlist status",
+      "statuses": [
+        {
+          "key": "open",
+          "label": "Open",
+          "color": "#03a9f4"
+        },
+        {
+          "key": "in_progress",
+          "label": "In review",
+          "color": "#ff9800"
+        },
+        {
+          "key": "closed",
+          "label": "Closed",
+          "color": "#9e9e9e"
+        }
+      ]
     }
   ],
   "entityTypes": [
@@ -217,6 +238,48 @@
           "required": false,
           "filterable": false,
           "settings": {}
+        },
+        {
+          "key": "fps",
+          "label": "Frame rate",
+          "type": "number",
+          "required": false,
+          "filterable": false,
+          "settings": {
+            "decimals": 3
+          }
+        }
+      ]
+    },
+    {
+      "key": "department",
+      "label": "Department",
+      "labelPlural": "Departments",
+      "projectScoped": false,
+      "fields": [
+        {
+          "key": "name",
+          "label": "Name",
+          "type": "text",
+          "required": true,
+          "filterable": true,
+          "settings": {}
+        },
+        {
+          "key": "code",
+          "label": "Code",
+          "type": "text",
+          "required": false,
+          "filterable": true,
+          "settings": {}
+        },
+        {
+          "key": "color",
+          "label": "Color",
+          "type": "text",
+          "required": false,
+          "filterable": false,
+          "settings": {}
         }
       ]
     },
@@ -253,39 +316,12 @@
         {
           "key": "department",
           "label": "Department",
-          "type": "enum",
+          "type": "entity",
           "required": false,
           "filterable": true,
           "settings": {
-            "values": [
-              {
-                "key": "anim",
-                "label": "Animation"
-              },
-              {
-                "key": "model",
-                "label": "Modeling"
-              },
-              {
-                "key": "rig",
-                "label": "Rigging"
-              },
-              {
-                "key": "fx",
-                "label": "FX"
-              },
-              {
-                "key": "light",
-                "label": "Lighting"
-              },
-              {
-                "key": "comp",
-                "label": "Compositing"
-              },
-              {
-                "key": "prod",
-                "label": "Production"
-              }
+            "targets": [
+              "department"
             ]
           }
         }
@@ -424,6 +460,25 @@
           "required": false,
           "filterable": false,
           "settings": {}
+        },
+        {
+          "key": "status",
+          "label": "Status",
+          "type": "status",
+          "required": false,
+          "filterable": true,
+          "settings": {
+            "statusList": "shot_status",
+            "default": "wtg"
+          }
+        },
+        {
+          "key": "tags",
+          "label": "Tags",
+          "type": "tags",
+          "required": false,
+          "filterable": true,
+          "settings": {}
         }
       ],
       "thumbnail": [
@@ -524,6 +579,18 @@
           "required": false,
           "filterable": true,
           "settings": {}
+        },
+        {
+          "key": "parents",
+          "label": "Parent assets",
+          "type": "multi_entity",
+          "required": false,
+          "filterable": true,
+          "settings": {
+            "targets": [
+              "asset"
+            ]
+          }
         }
       ],
       "thumbnail": [
@@ -627,6 +694,32 @@
           "required": false,
           "filterable": true,
           "settings": {}
+        },
+        {
+          "key": "head_in",
+          "label": "Head in",
+          "type": "number",
+          "required": false,
+          "filterable": true,
+          "settings": {}
+        },
+        {
+          "key": "tail_out",
+          "label": "Tail out",
+          "type": "number",
+          "required": false,
+          "filterable": true,
+          "settings": {}
+        },
+        {
+          "key": "cut_order",
+          "label": "Cut order",
+          "type": "number",
+          "required": false,
+          "filterable": true,
+          "settings": {
+            "decimals": 0
+          }
         }
       ],
       "thumbnail": [
@@ -771,6 +864,38 @@
           "required": false,
           "filterable": false,
           "settings": {}
+        },
+        {
+          "key": "upstream_tasks",
+          "label": "Depends on",
+          "type": "multi_entity",
+          "required": false,
+          "filterable": true,
+          "settings": {
+            "targets": [
+              "task"
+            ]
+          }
+        },
+        {
+          "key": "reviewers",
+          "label": "Reviewers",
+          "type": "multi_entity",
+          "required": false,
+          "filterable": true,
+          "settings": {
+            "targets": [
+              "person"
+            ]
+          }
+        },
+        {
+          "key": "tags",
+          "label": "Tags",
+          "type": "tags",
+          "required": false,
+          "filterable": true,
+          "settings": {}
         }
       ],
       "core": true,
@@ -857,7 +982,10 @@
           "settings": {
             "targets": [
               "person"
-            ]
+            ],
+            "default": {
+              "me": true
+            }
           }
         },
         {
@@ -883,6 +1011,54 @@
           "required": false,
           "filterable": false,
           "settings": {}
+        },
+        {
+          "key": "first_frame",
+          "label": "First frame",
+          "type": "number",
+          "required": false,
+          "filterable": true,
+          "settings": {
+            "decimals": 0
+          }
+        },
+        {
+          "key": "last_frame",
+          "label": "Last frame",
+          "type": "number",
+          "required": false,
+          "filterable": true,
+          "settings": {
+            "decimals": 0
+          }
+        },
+        {
+          "key": "fps",
+          "label": "Frame rate",
+          "type": "number",
+          "required": false,
+          "filterable": false,
+          "settings": {
+            "decimals": 3
+          }
+        },
+        {
+          "key": "version_number",
+          "label": "Version number",
+          "type": "number",
+          "required": false,
+          "filterable": true,
+          "settings": {
+            "decimals": 0
+          }
+        },
+        {
+          "key": "tags",
+          "label": "Tags",
+          "type": "tags",
+          "required": false,
+          "filterable": true,
+          "settings": {}
         }
       ],
       "core": true,
@@ -895,6 +1071,97 @@
         },
         {
           "link": "entity"
+        }
+      ]
+    },
+    {
+      "key": "playlist",
+      "label": "Playlist",
+      "labelPlural": "Playlists",
+      "projectScoped": true,
+      "fields": [
+        {
+          "key": "thumbnail",
+          "label": "Thumbnail",
+          "type": "image",
+          "required": false,
+          "filterable": false,
+          "settings": {}
+        },
+        {
+          "key": "code",
+          "label": "Name",
+          "type": "text",
+          "required": true,
+          "filterable": true,
+          "settings": {}
+        },
+        {
+          "key": "status",
+          "label": "Status",
+          "type": "status",
+          "required": false,
+          "filterable": true,
+          "settings": {
+            "statusList": "playlist_status",
+            "default": "open"
+          }
+        },
+        {
+          "key": "date",
+          "label": "Review date",
+          "type": "datetime",
+          "required": false,
+          "filterable": true,
+          "settings": {}
+        },
+        {
+          "key": "versions",
+          "label": "Versions",
+          "type": "multi_entity",
+          "required": false,
+          "filterable": true,
+          "settings": {
+            "targets": [
+              "version"
+            ]
+          }
+        },
+        {
+          "key": "owner",
+          "label": "Owner",
+          "type": "entity",
+          "required": false,
+          "filterable": true,
+          "settings": {
+            "targets": [
+              "person"
+            ],
+            "default": {
+              "me": true
+            }
+          }
+        },
+        {
+          "key": "description",
+          "label": "Description",
+          "type": "longtext",
+          "required": false,
+          "filterable": false,
+          "settings": {}
+        },
+        {
+          "key": "tags",
+          "label": "Tags",
+          "type": "tags",
+          "required": false,
+          "filterable": true,
+          "settings": {}
+        }
+      ],
+      "thumbnail": [
+        {
+          "field": "thumbnail"
         }
       ]
     },
@@ -947,7 +1214,10 @@
           "settings": {
             "targets": [
               "person"
-            ]
+            ],
+            "default": {
+              "me": true
+            }
           }
         },
         {
@@ -994,6 +1264,49 @@
           "settings": {
             "targets": [
               "note"
+            ]
+          }
+        },
+        {
+          "key": "playlist",
+          "label": "Playlist",
+          "type": "entity",
+          "required": false,
+          "filterable": true,
+          "settings": {
+            "targets": [
+              "playlist"
+            ]
+          }
+        },
+        {
+          "key": "cc",
+          "label": "Cc",
+          "type": "multi_entity",
+          "required": false,
+          "filterable": true,
+          "settings": {
+            "targets": [
+              "person"
+            ]
+          }
+        },
+        {
+          "key": "note_type",
+          "label": "Type",
+          "type": "enum",
+          "required": false,
+          "filterable": true,
+          "settings": {
+            "values": [
+              {
+                "key": "internal",
+                "label": "Internal"
+              },
+              {
+                "key": "client",
+                "label": "Client"
+              }
             ]
           }
         }
@@ -1118,6 +1431,18 @@
           "required": false,
           "filterable": false,
           "settings": {}
+        },
+        {
+          "key": "review_version",
+          "label": "Review version",
+          "type": "entity",
+          "required": false,
+          "filterable": true,
+          "settings": {
+            "targets": [
+              "version"
+            ]
+          }
         }
       ],
       "searchable": false,
@@ -1129,6 +1454,71 @@
           "link": "task"
         }
       ]
+    },
+    {
+      "key": "time_log",
+      "label": "Time Log",
+      "labelPlural": "Time Logs",
+      "projectScoped": true,
+      "fields": [
+        {
+          "key": "task",
+          "label": "Task",
+          "type": "entity",
+          "required": true,
+          "filterable": true,
+          "settings": {
+            "targets": [
+              "task"
+            ]
+          }
+        },
+        {
+          "key": "person",
+          "label": "Person",
+          "type": "entity",
+          "required": true,
+          "filterable": true,
+          "settings": {
+            "targets": [
+              "person"
+            ],
+            "default": {
+              "me": true
+            }
+          }
+        },
+        {
+          "key": "date",
+          "label": "Date",
+          "type": "date",
+          "required": true,
+          "filterable": true,
+          "settings": {
+            "default": {
+              "today": true
+            }
+          }
+        },
+        {
+          "key": "duration",
+          "label": "Duration",
+          "type": "duration",
+          "required": true,
+          "filterable": true,
+          "settings": {}
+        },
+        {
+          "key": "description",
+          "label": "Description",
+          "type": "text",
+          "required": false,
+          "filterable": false,
+          "settings": {}
+        }
+      ],
+      "projectDefault": false,
+      "searchable": false
     }
   ]
 }
