@@ -128,7 +128,6 @@ Playlists, screening and version compare (R5, second item, ADR-0043, branches `s
 - **(1) Ordered list changes, server and CLI** (`stage/r5-playlists`): a playlist is any record with an ordered multi_entity list (the starter `playlist.versions`); the order is the array itself, no new table or migration. `compute` gains `{ append, before }` and `{ move, before }` on `multi_entity` and `tags` (refused on `multi_enum`, which keeps its order of choices), evaluated on the current list under the row lock, journaled, undoable. CLI `coreline links TYPE ID FIELD [--add REF... | --add-filter JSON [--sort] | --move REF... | --remove REF...] [--before REF]` (`--add-filter` keeps to the list's project), `coreline bulk ... --move / --before`.
 - **(2) Web, next:** "Add to…" a list from a grid selection or filter, reordering on the record page, the screening screen `/screen/:type/:id/:list` (the review screen plus a strip, previous / next, PageUp / PageDown, play through).
 - **(3) Compare, waits on Sight:** Sight's `compare.js` vendored unchanged; asked on the Sight side 2026-12-01: relative imports, strings through `labels.js` / `host.t`, an optional `host.container`, buttons hidden without their hooks, optional `store.video`, an A/B flip key.
-- One CLI test run failed once with an assertion that did not repeat in four later runs (no log kept); watch for a flaky test in `apps/cli/src/cli.test.ts`.
 
 Frontend, in a fresh session:
 

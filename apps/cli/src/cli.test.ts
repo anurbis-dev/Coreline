@@ -282,28 +282,28 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
   });
 
   test("ordered lists of links (ADR-0043)", async () => {
-    await ok("admin", ["schema", "add-type", "reel", "--label", "Reel"]);
+    await ok("admin", ["schema", "add-type", "reel", "--label", "Reel", "--global"]);
     await ok("admin", ["schema", "add-field", "reel", "code", "--label", "Code", "--type", "text"]);
-    await ok("admin", ["schema", "add-field", "reel", "items", "--label", "Items", "--type", "multi_entity", "--settings", '{"targets":["task"]}']);
-    const tasks = ((await ok("admin", ["query", "task", "--all", "--sort", "id"])).records as Array<{ id: number; projectId: number }>).slice(0, 3);
-    assert.equal(tasks.length, 3);
-    const project = tasks[0]!.projectId;
-    const reel = (await ok("admin", ["create", "reel", "--set", `project=${project}`, "--set", "code=dailies"])).records[0];
+    await ok("admin", ["schema", "add-field", "reel", "items", "--label", "Items", "--type", "multi_entity", "--settings", '{"targets":["person"]}']);
+    const tasks: Array<{ id: number }> = [];
+    for (const name of ["Ivy", "Joe", "Kim"]) tasks.push((await ok("admin", ["create", "person", "--set", `name=${name}`])).records[0]);
+    const reel = (await ok("admin", ["create", "reel", "--set", "code=dailies"])).records[0];
     const ids = (r: { items: Array<{ id: number }> }) => r.items.map((x) => x.id);
     const [a, b, c] = tasks.map((t) => t.id);
     assert.deepEqual(ids(await ok("admin", ["links", "reel", String(reel.id), "items", "--add", `${a},${c}`])), [a, c]);
-    assert.deepEqual(ids(await ok("admin", ["links", "reel", String(reel.id), "items", "--add", `task:${b}`, "--before", String(c)])), [a, b, c]);
+    assert.deepEqual(ids(await ok("admin", ["links", "reel", String(reel.id), "items", "--add", `person:${b}`, "--before", String(c)])), [a, b, c]);
     const moved = await ok("admin", ["links", "reel", String(reel.id), "items", "--move", String(c), "--before", String(a)]);
     assert.deepEqual(ids(moved), [c, a, b]);
     assert.deepEqual(ids(await ok("admin", ["links", "reel", String(reel.id), "items", "--remove", String(a)])), [c, b]);
     assert.deepEqual(ids(await ok("admin", ["links", "reel", String(reel.id), "items"])), [c, b]);
     const filtered = await ok("admin", ["links", "reel", String(reel.id), "items", "--add-filter", JSON.stringify({ field: "id", op: "in", value: [a] }), "--before", String(c)]);
     assert.deepEqual(ids(filtered), [a, c, b]);
-    await ok("admin", ["undo", String(moved.tx)]);
+    await ok("admin", ["undo", String(filtered.tx)]);
+    assert.deepEqual(ids(await ok("admin", ["links", "reel", String(reel.id), "items"])), [c, b]);
     assert.equal((await cli("admin", ["links", "reel", String(reel.id), "code"])).code, EXIT.usage);
     assert.equal((await cli("admin", ["links", "reel", String(reel.id), "items", "--add", "1", "--remove", "2"])).code, EXIT.usage);
-    assert.equal((await cli("admin", ["bulk", "reel", "--ids", String(reel.id), "--before", `items={"type":"task","id":${a}}`])).code, EXIT.usage);
-    assert.equal((await cli("admin", ["bulk", "reel", "--ids", String(reel.id), "--append", `items={"type":"task","id":${a}}`, "--move", `items={"type":"task","id":${a}}`])).code, EXIT.usage);
+    assert.equal((await cli("admin", ["bulk", "reel", "--ids", String(reel.id), "--before", `items={"type":"person","id":${a}}`])).code, EXIT.usage);
+    assert.equal((await cli("admin", ["bulk", "reel", "--ids", String(reel.id), "--append", `items={"type":"person","id":${a}}`, "--move", `items={"type":"person","id":${a}}`])).code, EXIT.usage);
   });
 
   test("folders, work files, and publishes on disk", async () => {
