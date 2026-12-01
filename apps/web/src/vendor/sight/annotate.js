@@ -703,6 +703,10 @@ export function createAnnotator(host){
   });
   // The author of notes, replies, state events and the review state (Sight: the typed reviewer name).
   const reviewer = () => host.author?.() || "";
+  // The export kinds the store offers ("pdf" | "html" | "zip" | "package"): every one when it has exportReview and
+  // names no exportKinds (Sight), only the listed ones when it does (Coreline: ["package"]), none without exportReview.
+  const exportKind = (k) => !!store.exportReview && (!Array.isArray(store.exportKinds) || store.exportKinds.includes(k));
+  const picExports = () => ["pdf", "html", "zip"].some(exportKind);   // (the backdrop is for these: a rendered picture)
   // Permissions (docs/ARCHITECTURE.md "Annotator store" → "Permissions"): host.can(cap) → boolean, asked at call time.
   // "write": draw, notes, replies, edit / delete, reference images, picture texts, import, carry-over, tracker sync;
   // "noteState": a note's state; "reviewState": the file's review state. No hook, or any answer but false = allowed
@@ -3620,15 +3624,17 @@ export function createAnnotator(host){
     el.addEventListener("pointerdown", (e) => e.stopPropagation());
     el.addEventListener("error", (e) => { if (e.target?.dataset?.np) npMissing(e.target); }, true);  // a stored preview gone
     // The reviewer name lives in the user panel (index.html openUserPanel), the same one as the sidebar's person button.
+    // A host with no user panel (its author is the signed-in user: Coreline) gets no person button.
     const who = el.querySelector(".an-user");
+    who.hidden = !host.userPanel;
     who.onclick = () => host.userPanel?.(who);
     host.paintUserBtns?.(el);  // (not in the page yet)
     const menu = el.querySelector(".an-menu:not(.an-trk)"), exBtn = el.querySelector("[data-act=export]");
     exBtn.onclick = () => {
       menu.hidden = !menu.hidden;
-      if (!menu.hidden){ paintXbg(); menu.querySelector(".an-mbg").hidden = isBoard() || S.kind === "model3d" || !store.exportReview; }  // (2D pictures only)
+      if (!menu.hidden){ paintXbg(); menu.querySelector(".an-mbg").hidden = isBoard() || S.kind === "model3d" || !picExports(); }  // (2D pictures only)
       // A sequence: the same exports for every clip of it that has notes (the host walks the clips).
-      if (!menu.hidden) menu.querySelector(".an-mseq").hidden = !(host.seqClips?.() > 1) || isBoard() || !store.exportReview;
+      if (!menu.hidden) menu.querySelector(".an-mseq").hidden = !(host.seqClips?.() > 1) || isBoard() || !menu.querySelector(".an-mseq [data-exall]");
       if (!menu.hidden) menu.querySelectorAll("[data-ex=import]").forEach((x) => { x.hidden = isBoard() || !can("write"); });
     };
     // Export backdrop past the frame: Auto, or a colour (the swatch also switches to Colour when one is picked).
@@ -3657,8 +3663,10 @@ export function createAnnotator(host){
       };
     });
     el.querySelector(".an-file").addEventListener("change", (e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) importFile(f); });
-    // What the store cannot do is not offered: exports (and their backdrop), the import, the mic.
-    if (!store.exportReview) menu.querySelectorAll("[data-ex=pdf], [data-ex=html], [data-ex=pkg], [data-ex=zip], .an-mseq [data-exall]").forEach((x) => x.remove());
+    // What the store cannot do is not offered: exports (and their backdrop), the import, the mic. store.exportKinds
+    // narrows the exports (per file and for a sequence's clips); the backdrop goes with the last picture export.
+    const EXK = { pdf: "pdf", html: "html", pkg: "package", zip: "zip" };
+    menu.querySelectorAll("[data-ex], .an-mseq [data-exall]").forEach((x) => { const k = EXK[x.dataset.ex ?? x.dataset.exall]; if (k && !exportKind(k)) x.remove(); });
     if (!store.importReview) menu.querySelectorAll("[data-ex=import]").forEach((x) => x.remove());
     if (!S.dict) el.querySelector("[data-act=dict]").hidden = true;
     el.querySelector("[data-act=close]").onclick = () => togglePanel(false);
@@ -3787,7 +3795,7 @@ export function createAnnotator(host){
     el.classList.toggle("an-board", b);
     el.querySelectorAll("[data-ex]:not([data-ex=text])").forEach((x) => { x.hidden = b; });
     el.querySelector(".an-menu:not(.an-trk) > hr").hidden = b;
-    el.querySelector(".an-mbg").hidden = b || !store.exportReview;
+    el.querySelector(".an-mbg").hidden = b || !picExports();
     // a link ▾ per connected tracker, none on a board (no media entity) (docs/PLAN-trackers.md decisions 10, 11)
     paintTrkBtns(b);
   }
@@ -6428,6 +6436,7 @@ function injectStyles(){
 .an-ib:hover { background: var(--an-surface-2, var(--surface-2)); color: var(--an-fg, var(--fg)); }
 .an-ib.on { color: #34c759; }
 .an-ph .an-ib[hidden] { display: none; }
+.an-ph .an-user[hidden] + .an-trks, .an-ph .an-user[hidden] + .an-trks:empty + .an-ib { margin-left: auto; }   /* (no person button: the rest stays right) */
 .an-trks { display: inline-flex; align-items: center; gap: 6px; }   /* (a link ▾ per connected tracker: paintTrkBtns) */
 .an-trks:empty { display: none; }
 .an-ib.sm { height: 22px; min-width: 22px; padding: 0; }
