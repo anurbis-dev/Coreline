@@ -130,6 +130,10 @@ The write path calls the mirror for batches that touch mirrored notes, in the sa
   - A note → review merge produces a review change. The mirror's pass over that change finds the note already holds the status, so it writes nothing.
   - A reply's link is inserted before the merge, so the mirror finds an existing note and writes nothing.
 - **Writes the mirror makes do not trigger the note → review hook.** They go through the internal write function, not `applyBatch`.
+- **One lock order: the review, then the note records.** A review write locks the review, then writes notes. A note write first locks the reviews of the mirrored notes it changes (`lockMirroredReviews`, before its operations), so the two cannot deadlock.
+- **A state set in Coreline always lands.** Its `status_at` is the later of the server clock and the stored stamp plus one, so a reviewer whose clock ran ahead cannot make the merge drop it.
+- **A setting that changes the mirror's type** leaves links made for the old type alone: those rows are not mirrored again, and new review notes get records of the new type.
+- **A reply written in Coreline keeps the body its writer typed.** Its link is made by the caller, so the mirror pass does not rewrite it.
 - **One transaction holds the review rows, the notes and every event.** The events are written with one `appendEvents` call: the `_review` event first, then the note events. Two copies of one change are never journaled apart.
 
 ### Storage and journal

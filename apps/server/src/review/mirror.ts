@@ -13,7 +13,7 @@ import { EventBuffer } from "../journal.ts";
 import type { LoadedSchema } from "../meta/meta.ts";
 import { PROJECT_TYPE } from "../meta/meta.ts";
 import { loadSettings } from "../settings.ts";
-import type { ReviewRow } from "./core.ts";
+import { RC, type ReviewRow } from "./core.ts";
 import { anchorFor, resolveMirror, sightState, stateFor, statusFor, type NoteMirrorConfig, type ResolvedMirror } from "./mirror-config.ts";
 import { loadRows, mergeReviewIn, resolveTarget, ReviewError, reviewIdOf, type ResolvedTarget, type Target } from "./review.ts";
 
@@ -35,6 +35,7 @@ export async function mirrorStatus(pool: pg.Pool, schema: LoadedSchema): Promise
 }
 
 interface Link {
+  noteType: string;
   rowId: string;
   replyId: string;
   noteId: number;
@@ -42,8 +43,10 @@ interface Link {
 const linkKey = (rowId: string, replyId: string) => (replyId ? `${rowId}:${replyId}` : rowId);
 
 async function linksOf(c: pg.ClientBase, reviewId: number, rowIds: string[]): Promise<Map<string, Link>> {
-  const r = await c.query("SELECT row_id, reply_id, note_id FROM review_note_links WHERE review_id = $1 AND row_id = ANY($2::text[])", [reviewId, rowIds]);
-  return new Map(r.rows.map((x) => [linkKey(x.row_id, x.reply_id), { rowId: x.row_id as string, replyId: x.reply_id as string, noteId: Number(x.note_id) }]));
+  const r = await c.query("SELECT note_type, row_id, reply_id, note_id FROM review_note_links WHERE review_id = $1 AND row_id = ANY($2::text[])", [reviewId, rowIds]);
+  return new Map(
+    r.rows.map((x) => [linkKey(x.row_id, x.reply_id), { noteType: x.note_type as string, rowId: x.row_id as string, replyId: x.reply_id as string, noteId: Number(x.note_id) }]),
+  );
 }
 
 async function recordsOf(c: pg.ClientBase, m: ResolvedMirror, ids: number[]): Promise<Map<number, StoredRecord>> {
@@ -122,8 +125,10 @@ async function recipients(c: pg.ClientBase, schema: LoadedSchema, m: ResolvedMir
 export interface MirrorContext {
   actorId: number | null;
   events: EventBuffer;
-  /** The author name the write stamped (the review's own clients); its rows were written by the signed-in user. */
+  /** The name the write stamped as author (the review's own clients): it stands for the writer. */
   author?: string | undefined;
+  /** Links the caller made for records written in Coreline (a reply): their content is already the record's. */
+  fresh?: ReadonlySet<string>;
 }
 
 /**
@@ -153,8 +158,10 @@ export async function mirrorReviewRows(
   if (!usable(m.body) || !usable(m.replyTo) || !usable(anchor)) return {};
 
   const links = await linksOf(c, reviewId, rows.map((r) => r.id));
-  const notes = await recordsOf(c, m, [...links.values()].map((l) => l.noteId));
-  const writer = await writerOf(c, ctx.actorId);
+  // Links made while the mirror wrote another type stay with those records; their rows are not mirrored again.
+  const notes = await recordsOf(c, m, [...links.values()].filter((l) => l.noteType === m.type.key).map((l) => l.noteId));
+  const found = await writerOf(c, ctx.actorId);
+  const writer = found && ctx.author !== undefined ? { ...found, name: ctx.author } : found;
   // The writer's own name stands for them; other names (Sight, a .srev) are matched to one active user if they can be.
   const authors = new Authors(c, (m.author && m.type.fields.get(m.author)?.def.targets) || [], writer);
   let to: EntityRef[] | null = null;
@@ -184,6 +191,7 @@ export async function mirrorReviewRows(
     const old = before.get(row.id);
     const live = row.kind === "note" && row.deleted_at == null;
     const link = links.get(linkKey(row.id, ""));
+    if (link && link.noteType !== m.type.key) continue;
     const note = link ? notes.get(link.noteId) : undefined;
     const replies = Array.isArray(row.data.replies) ? row.data.replies.filter((x): x is Record<string, unknown> => isObj(x) && typeof x.id === "string" && !x.event) : [];
     if (!live) {
@@ -201,6 +209,7 @@ export async function mirrorReviewRows(
     let parentRef: EntityRef | { type: string; ref: string };
     let parentSubject = subject;
     let parentTo: EntityRef[] = [];
+    if (link && !note) continue; // linked to a record that no longer exists: never re-created under the same link
     if (!note) {
       const fields: Record<string, unknown> = { ...m.config.set, ...base() };
       set(fields, m.body, body);
@@ -238,7 +247,7 @@ export async function mirrorReviewRows(
       const rBody = !rAuthor && typeof reply.author === "string" && reply.author ? `${reply.author}: ${rText}` : rText;
       if (rnote) {
         const fields: Record<string, unknown> = {};
-        if (usable(m.body) && !sameValue(rnote.fields[m.body], rBody)) fields[m.body] = rBody;
+        if (usable(m.body) && !ctx.fresh?.has(linkKey(row.id, reply.id as string)) && !sameValue(rnote.fields[m.body], rBody)) fields[m.body] = rBody;
         updateNote(rnote, fields);
         continue;
       }
@@ -294,7 +303,8 @@ export async function noteWriteHook(
   // One indexed lookup of the records the batch names; most batches stop here. The settings are read only when a
   // create could be a reply to a mirrored note.
   let m = ops.some((o) => o.op === "create") ? await loadMirror(c, schema) : null;
-  const parentOf = (r: OpResult) => (m && r.record && isEntityRef(r.record.fields[m.replyTo]) ? (r.record.fields[m.replyTo] as EntityRef) : null);
+  const parentOf = (r: OpResult) =>
+    m && r.record.type === m.type.key && isEntityRef(r.record.fields[m.replyTo]) ? (r.record.fields[m.replyTo] as EntityRef) : null;
   const named: EntityRef[] = [];
   ops.forEach((o, i) => {
     if (o.op !== "create") named.push({ type: o.type, id: o.id });
@@ -311,7 +321,7 @@ export async function noteWriteHook(
   );
   if (!found.rowCount) return;
   const links = new Map<string, NoteLink>(
-    found.rows.map((x) => [`${x.note_type}:${x.note_id}`, { reviewId: Number(x.review_id), rowId: x.row_id as string, replyId: x.reply_id as string, noteId: Number(x.note_id) }]),
+    found.rows.map((x) => [`${x.note_type}:${x.note_id}`, { reviewId: Number(x.review_id), noteType: x.note_type as string, rowId: x.row_id as string, replyId: x.reply_id as string, noteId: Number(x.note_id) }]),
   );
   const linkOf = (type: string, id: number) => links.get(`${type}:${id}`);
   m ??= await loadMirror(c, schema);
@@ -331,7 +341,6 @@ export async function noteWriteHook(
     const r = results[i]!;
     if (o.op === "delete" || o.op === "restore") {
       throw new WriteError(i, `${o.type} ${o.id} mirrors a review note; ${o.op === "delete" ? "delete" : "restore"} it on the review screen`);
-      continue;
     }
     if (o.op === "update") {
       const l = linkOf(o.type, o.id)!;
@@ -360,6 +369,8 @@ export async function noteWriteHook(
   const now = Date.now();
   const byReview = new Map<number, typeof perRow extends Map<string, infer V> ? V[] : never>();
   for (const e of perRow.values()) byReview.set(e.reviewId, [...(byReview.get(e.reviewId) ?? []), e]);
+  // Reviews before records is the order every path takes (applyBatch locked the reviews of updated notes already).
+  await lockReviews(c, [...byReview.keys()]);
   for (const [reviewId, list] of byReview) {
     const rv = (await c.query("SELECT record_type, record_id, field FROM reviews WHERE id = $1", [reviewId])).rows[0];
     const target: Target = { type: rv.record_type, id: Number(rv.record_id), field: rv.field };
@@ -373,7 +384,8 @@ export async function noteWriteHook(
       const replies = Array.isArray(data.replies) ? [...data.replies] : [];
       if (e.state && e.state !== sightState(data)) {
         data.status = e.state;
-        data.status_at = now;
+        // Later than the stored stamp, so the merge takes it even when a reviewer's clock ran ahead of ours.
+        data.status_at = Math.max(now, RC.stamp(data.status_at) + 1);
         replies.push({ id: hexId(), event: e.state, author: name, created: now });
       }
       for (const x of e.replies) {
@@ -392,6 +404,25 @@ export async function noteWriteHook(
       throw e;
     }
   }
+}
+
+/** Locks reviews in id order, the order every writer takes them in. */
+async function lockReviews(c: pg.ClientBase, ids: number[]): Promise<void> {
+  if (ids.length) await c.query("SELECT id FROM reviews WHERE id = ANY($1::bigint[]) ORDER BY id FOR UPDATE", [ids]);
+}
+
+/**
+ * Called by applyBatch before its operations: locks the reviews of mirrored notes the batch changes, so a note
+ * write takes the review before the note, as a review write does (it locks the review, then writes the notes).
+ */
+export async function lockMirroredReviews(c: pg.ClientBase, ops: readonly WriteOp[]): Promise<void> {
+  const named = ops.filter((o) => o.op !== "create") as Array<{ type: string; id: number }>;
+  if (!named.length) return;
+  const r = await c.query(
+    `SELECT DISTINCT l.review_id FROM review_note_links l JOIN unnest($1::text[], $2::bigint[]) AS n(type, id) ON n.type = l.note_type AND n.id = l.note_id`,
+    [named.map((n) => n.type), named.map((n) => n.id)],
+  );
+  await lockReviews(c, r.rows.map((x) => Number(x.review_id)));
 }
 
 /** The anchor the mirror chose for a note's record: the anchor fields that point at a record. */
