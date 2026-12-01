@@ -4380,3 +4380,64 @@ ct-review {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* Version compare (ADR-0043): Sight's compare.js fills this box over the review frame (host.container). Its styles
+   read Sight's tokens and its bar buttons are Sight's `.btn.ghost`; both are mapped onto Coreline's theme here. */
+.ct-compare {
+  --fg: var(--ct-text);
+  --bg: var(--ct-bg);
+  --muted: var(--ct-muted);
+  --subtle: var(--ct-text-muted);
+  --border: var(--ct-border-secondary);
+  --accent: var(--ct-accent-highlight);
+  --surface: var(--ct-bg-header);
+  --surface-2: var(--ct-hover-bg);
+  --surface-3: var(--ct-bg-secondary);
+  position: absolute;
+  z-index: 30;
+  inset: 0;
+  font-family: var(--ct-font);
+}
+
+/* No specificity, so Sight's own button classes (.cmp-b, .cmp-seg button) keep their look. */
+:where(.ct-compare) button {
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.ct-compare .btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 32px;
+  border-radius: var(--ct-radius);
+  color: var(--ct-muted);
+}
+
+.ct-compare .btn:hover,
+.ct-compare .btn.on {
+  background: var(--ct-hover-bg);
+  color: var(--ct-hover-text, var(--ct-text));
+}
+
+.ct-compare .btn.on {
+  color: var(--ct-accent-highlight);
+}
+
+.ct-compare .btn[hidden],
+.ct-compare [hidden] {
+  display: none;
+}
+
+.ct-review__tool-text {
+  white-space: nowrap;
+}
+
+@media (max-width: 45rem) {
+  .ct-review__tool-text {
+    display: none;
+  }
+}

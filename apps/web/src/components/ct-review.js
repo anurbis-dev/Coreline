@@ -12,18 +12,20 @@ import { h, render } from "../lib/dom.js";
 import { readPersonal, writePersonal } from "../lib/personal-storage.js";
 import { noteParam } from "../lib/notes.js";
 import { realtime } from "../lib/realtime.js";
+import { compareAsset, nearby, olderQuery, partnerCandidates, siblingsQuery } from "../lib/review-compare.js";
 import { itemsOf, mediaFieldOf, parseRef, sameRef, screenHref, stepFrom } from "../lib/playlists.js";
 import { recordHref } from "../lib/record-paths.js";
 import { createReview3d, pickMainModel } from "../lib/review-3d.js";
-import { createCorelineStore, extOf, isReviewFile, mediaKind, reviewAssetId } from "../lib/review-store.js";
+import { createCorelineStore, extOf, isReviewFile, mediaKind, parseAssetId, reviewAssetId } from "../lib/review-store.js";
 import { entityType, loadSchema } from "../lib/schema.js";
 import { currentUser, onSessionChange } from "../lib/session.js";
 import { uploadFile } from "../lib/thumbnails.js";
-import { goBack, replaceAddress } from "../lib/router.js";
+import { goBack, navigate, replaceAddress } from "../lib/router.js";
 import { THUMBNAIL_COLUMN, THUMBNAIL_KEY } from "../lib/thumbnails.js";
 import { links, NAMES_EVENT } from "../lib/links.js";
 import { icon } from "../ui/icons.js";
 import { createAnnotator } from "../vendor/sight/annotate.js";
+import { createCompare } from "../vendor/sight/compare.js";
 import { mountImage } from "../vendor/sight/viewers/image.js";
 import { createVideoBar } from "../vendor/sight/viewers/video-bar.js";
 import { mountVideo } from "../vendor/sight/viewers/video.js";
@@ -120,6 +122,10 @@ export class CtReview extends HTMLElement {
   screen = null;
   /** @type {(() => void)[]} the screening's own cleanups (the list's live view, keys), kept across items */
   screenCleanups = [];
+  /** @type {import("../vendor/sight/compare.js").SightCompare | null} the version compare while it is open */
+  compare = null;
+  /** Whether a compare is being read (a second click waits for it). */
+  compareOpening = false;
 
   connectedCallback() {
     void (this.params.list ? this.openScreen() : this.open());
@@ -188,7 +194,9 @@ export class CtReview extends HTMLElement {
     const drawBtn = h("button", { type: "button", id: "annoBtn", class: "ct-review__tool an-btn", title: t("review.draw"), "aria-label": t("review.draw"), onclick: () => annot.toggle() }, t("review.drawShort"), badge());
     const notesBtn = h("button", { type: "button", id: "notesBtn", class: "ct-review__tool an-btn", title: t("review.notes"), "aria-label": t("review.notes") }, t("review.notesShort"), badge());
     const eyeBtn = h("button", { type: "button", id: "drawEyeBtn", class: "ct-review__tool an-btn", hidden: true, "aria-label": t("review.hideDrawings") });
-    const bar = h("div", { class: "light-bar ct-review__bar" }, back, sc ? sc.nav : null, h("h1", { class: "ct-review__title", title }, title), h("span", { class: "ct-review__spacer" }), eyeBtn, drawBtn, notesBtn);
+    // Version compare (ADR-0043): shown once the file is a picture or a video.
+    const compareBtn = h("button", { type: "button", class: "ct-review__tool ct-review__compare", hidden: true, title: t("compare.openTitle"), "aria-label": t("compare.open") }, icon("columns"), h("span", { class: "ct-review__tool-text" }, t("compare.open")));
+    const bar = h("div", { class: "light-bar ct-review__bar" }, back, sc ? sc.nav : null, h("h1", { class: "ct-review__title", title }, title), h("span", { class: "ct-review__spacer" }), compareBtn, eyeBtn, drawBtn, notesBtn);
     const stage = h("div", { class: "ct-review__stage" });
     // The frame's old content (a previous screen's bar, stage, and the annotator's panel) goes with it.
     render(light, bar, stage);
@@ -319,6 +327,10 @@ export class CtReview extends HTMLElement {
     }
     // Read the next item ahead, so stepping on does not wait for its review and links.
     if (sc) this.readAhead();
+    if (asset.kind === "image" || asset.kind === "video") {
+      compareBtn.hidden = false;
+      compareBtn.onclick = () => void this.openCompare({ type, id, field }, record, light, token);
+    }
 
     // Live: rows changed elsewhere go to the annotator by id (rule 5).
     const unwatch = store.watch(aid, (rows) => annot.applyRows(rows), (msg) => {
@@ -454,6 +466,164 @@ export class CtReview extends HTMLElement {
   }
 
   /**
+   * Sight's version compare over the review frame (ADR-0043): this file beside another take of the same thing (the
+   * newest take made before it that has a picture or a video, else the newest other take, else a neighbour in the
+   * screening), with up to 12 other takes and 12 screening items around it in "+ Add". View and synced playback only:
+   * notes are written per version on the review screen.
+   * @param {{ type: string, id: number, field: string }} target
+   * @param {any} record the reviewed record (null when it could not be read)
+   * @param {HTMLElement} frame the review frame the compare covers
+   * @param {number} token
+   */
+  async openCompare(target, record, frame, token) {
+    const user = currentUser();
+    // One compare at a time: a second click while the first is being read does nothing.
+    if (!user || this.compare || this.compareOpening) return;
+    this.compareOpening = true;
+    try {
+      await this.openCompareNow(user, target, record, frame, token);
+    } finally {
+      this.compareOpening = false;
+    }
+  }
+
+  /**
+   * @param {{ id: number }} user
+   * @param {{ type: string, id: number, field: string }} target
+   * @param {any} record
+   * @param {HTMLElement} frame
+   * @param {number} token
+   */
+  async openCompareNow(user, target, record, frame, token) {
+    const { store } = sharedFor(/** @type {any} */ (user));
+    const sc = this.screen;
+    const media = this.viewer?.media;
+    if (media instanceof HTMLMediaElement) media.pause();
+    const aid = reviewAssetId(target);
+    const schema = await loadSchema().catch(() => null);
+    if (schema) links.setTypes(schema.entityTypes);
+    const display = schema ? entityType(schema, target.type)?.displayField ?? null : null;
+    // Layers are named by their records (a version's code), as the strip and the grid name them.
+    const nameOf = (/** @type {{ type: string, id: number }} */ ref) => links.name(ref) ?? null;
+    if (display && record?.fields?.[display]) links.remember(target.type, target.id, String(record.fields[display]));
+    /** @type {Map<string, ReturnType<typeof compareAsset>>} */
+    const assets = new Map([[aid, compareAsset(aid, store.file(aid), nameOf(target))]]);
+    const extra = new Set();
+    /** Reads the reviews of these records and keeps the ones compare can show. @param {{ type: string, id: number }[]} refs */
+    const read = async (refs) => {
+      const ids = refs.map((r) => reviewAssetId({ type: r.type, id: r.id, field: target.field })).filter((x) => !assets.has(x));
+      // Names first (one query), so the layers and "+ Add" show records, not file names.
+      const unnamed = refs.filter((r) => r.type === target.type && !nameOf(r)).map((r) => r.id);
+      if (display && unnamed.length) {
+        const res = await api("POST", "/query", { type: target.type, filter: { field: "id", op: "in", value: unnamed }, limit: unnamed.length }).catch(() => ({ records: [] }));
+        for (const r of res.records ?? []) if (r.fields?.[display]) links.remember(target.type, r.id, String(r.fields[display]));
+      }
+      await Promise.all(
+        ids.map(async (x) => {
+          try {
+            await store.refresh(x, { recent: READ_AHEAD_MS });
+            const ref = parseAssetId(x);
+            assets.set(x, compareAsset(x, store.file(x), ref ? nameOf(ref) : null));
+            extra.add(x);
+          } catch {
+            assets.set(x, null);
+          }
+        }),
+      );
+    };
+    const remember = (/** @type {any[]} */ rows) => {
+      if (display) for (const r of rows) if (r.fields?.[display]) links.remember(target.type, r.id, String(r.fields[display]));
+      return rows;
+    };
+    const subject = { type: target.type, id: target.id, fields: record?.fields ?? {}, createdAt: record?.createdAt };
+    const sq = schema && record ? siblingsQuery(schema, subject) : null;
+    const oq = schema && record ? olderQuery(schema, subject) : null;
+    const [siblings = [], older = []] = await Promise.all(
+      [sq, oq].map(async (q) => (q ? remember((await api("POST", "/query", q).catch(() => ({ records: [] }))).records ?? []) : [])),
+    );
+    const list = sc ? nearby(target, sc.items.filter((x) => x.type === target.type)) : [];
+    // The first candidate with a picture or a video, read one by one (most often the first one is).
+    let partnerAid = null;
+    for (const ref of partnerCandidates(target, older, siblings, list)) {
+      await read([ref]);
+      const x = reviewAssetId({ ...ref, field: target.field });
+      if (assets.get(x)) {
+        partnerAid = x;
+        break;
+      }
+      if (token !== this.token) break;
+    }
+    if (token !== this.token) return;
+
+    const container = h("div", { class: "ct-compare" });
+    frame.append(container);
+    /** @type {() => void} */
+    let stop = () => {};
+    const cmp = createCompare({
+      store,
+      t: sightT,
+      container,
+      guides: false,
+      mediaSrc: (/** @type {{ id: string }} */ a) => store.mediaUrl(a.id),
+      assetById: (/** @type {string} */ x) => assets.get(x) ?? null,
+      // "+ Add" (compare reads it when it opens): the other takes and the screening's items around this one.
+      versionsOf: async () => {
+        await read([...siblings.map((s) => ({ type: target.type, id: s.id })), ...list]);
+        return [...assets.values()].filter((a) => a && a.id !== aid);
+      },
+      // ⤢ on a layer: that take on the review screen (the screening's own item when it is one).
+      openInLight: (/** @type {{ id: string }} */ a) => {
+        const ref = parseAssetId(a.id);
+        if (!ref) return;
+        if (this.screen && this.screen.items.some((x) => x.type === ref.type && x.id === ref.id)) this.go({ type: ref.type, id: ref.id });
+        else navigate(`/review/${encodeURIComponent(ref.type)}/${ref.id}/${encodeURIComponent(ref.field)}`);
+      },
+      getSetting: (/** @type {string} */ key) => readPersonal(SETTING_PREFIX + key),
+      putSetting: (/** @type {string} */ key, /** @type {string} */ value) => writePersonal(SETTING_PREFIX + key, value),
+      loadTurn: (/** @type {string} */ key) => readTurns()[key] ?? { rot: 0, mir: false, mirV: false },
+      saveTurn: (/** @type {string} */ key, /** @type {any} */ turn) => {
+        const all = readTurns();
+        if (!turn.rot && !turn.mir && !turn.mirV) delete all[key];
+        else all[key] = turn;
+        writePersonal(TURNS_KEY, JSON.stringify(all));
+      },
+      onClose: () => {
+        container.remove();
+        // compare.js reads each layer's rows through loadRows, which moves the store's open review: back to this one,
+        // so shots and imports go to the file on screen. The other takes' signed URLs are no longer re-read.
+        store.setCurrent(aid);
+        for (const x of extra) if (x !== aid) store.release(x);
+        if (this.compare === cmp) this.compare = null;
+        stop();
+      },
+    });
+    this.compare = cmp;
+    const ok = await cmp.open(partnerAid ? [aid, partnerAid] : [aid], aid);
+    if (!ok) {
+      container.remove();
+      this.compare = null;
+      return;
+    }
+    // Keys go to the compare while it is open, ahead of the review's own (Esc or K closes it).
+    const onKey = (/** @type {KeyboardEvent} */ e) => {
+      if (!cmp.isOpen() || isTextEntry(e.target)) return;
+      if (cmp.onKey(e)) e.preventDefault();
+      e.stopImmediatePropagation();
+    };
+    document.addEventListener("keydown", onKey, true);
+    // The screen closing closes the compare; the compare closing by itself drops this cleanup.
+    const cleanup = () => {
+      if (cmp.isOpen()) cmp.close();
+    };
+    stop = () => {
+      document.removeEventListener("keydown", onKey, true);
+      const i = this.cleanups.indexOf(cleanup);
+      if (i >= 0) this.cleanups.splice(i, 1);
+    };
+    this.cleanups.push(cleanup);
+  }
+
+  /**
    * The screening of an ordered list (ADR-0043): reads the list record, watches it live, and opens its items one by one.
    */
   async openScreen() {
@@ -578,7 +748,7 @@ export class CtReview extends HTMLElement {
     const user = currentUser();
     if (user) {
       const { light } = sharedFor(user);
-      for (const b of light.querySelectorAll(".ct-review__bar .an-btn")) /** @type {HTMLElement} */ (b).hidden = true;
+      for (const b of light.querySelectorAll(".ct-review__bar .an-btn, .ct-review__compare")) /** @type {HTMLElement} */ (b).hidden = true;
       light.querySelector(".ct-review__stage")?.replaceChildren(h("p", { class: "ct-muted ct-review__message", role: "status" }, t("app.loading")));
       for (const el of light.querySelectorAll(".vbar")) el.remove();
     }

@@ -4,6 +4,7 @@ commit a56ae4e95dac73501f93c7c4d575305f7252c772
 file tests/fixtures/merge_cases.json apps/server/src/review/fixtures/merge_cases.json sha256 b44b138f2f2d7c13b40f4df2061efd10a330e9ad9e14642f8028f4d4a248d33d
 file app/static/annotate.js apps/web/src/vendor/sight/annotate.js sha256 2528ade6a64a1eced2b9b3e426d43c7d268d418541c7d9955c4577f2deeaf83e
 file app/static/caption-plate.js apps/web/src/vendor/sight/caption-plate.js sha256 f62490ac4336e9f844419ada606cfbedfed0228ec3fde0fed66b3a9876da6527
+file app/static/compare.js apps/web/src/vendor/sight/compare.js sha256 9c9df8bf2f3bb25a6c3642cdcc52752e78c5149be129338812bf378b8ba798d0
 file app/static/cursors.js apps/web/src/vendor/sight/cursors.js sha256 4caefa20b1a33beb10e4417722130803ab8c1c67bb971a4badaa8c82abb829b0
 file app/static/key-help.js apps/web/src/vendor/sight/key-help.js sha256 9622821967c45a4cae4f0b34923b2739589a2384870b1ce747ea4b93f25fe084
 file app/static/keys.js apps/web/src/vendor/sight/keys.js sha256 81af86c1f2aaa84955774600d249bdc012911120081c8e184b6b708d69ade160

@@ -33,6 +33,8 @@ export const FILES = [
   ...[
     "annotate.js",
     "caption-plate.js",
+    // Version compare (ADR-0043): stack / swipe / tiles with one clock, hosted by the review screen.
+    "compare.js",
     "cursors.js",
     "key-help.js",
     "keys.js",
