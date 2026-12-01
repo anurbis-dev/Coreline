@@ -15,7 +15,7 @@ Only notes without `reply_to` are items; replies are the thread. Read the whole 
 
 ## Setup (once per machine)
 
-The local server must run (`start-coreline.cmd`, or its old name `start-cuetrack.cmd`; ask the owner if `http://localhost:3000/health` does not answer). Then:
+The local server must run (`start-coreline.cmd`; ask the owner if `http://localhost:3000/health` does not answer). Then:
 
 ```bash
 node tools/dev/setup-backlog.mjs --owner "Owner Name"
