@@ -35,6 +35,9 @@ export class CtNote extends HTMLElement {
   /** Status for the reply box; empty keeps the current one. */
   replyStatus = h("select", { class: "ct-input ct-note__reply-status", "aria-label": t("notes.replyStatus") });
   replyBody = h("textarea", { class: "ct-input ct-form__textarea", "aria-label": t("notes.reply"), placeholder: t("notes.replyPlaceholder"), required: true });
+  /** The review a mirrored note comes from (ADR-0042), once known; null for other notes. */
+  /** @type {{ type: string, id: number, field: string, row: string } | null} */
+  source = null;
   frame = 0;
   onChange = () => {
     cancelAnimationFrame(this.frame);
@@ -111,6 +114,15 @@ export class CtNote extends HTMLElement {
       realtime.subscribe({ type: NOTE.type, filter: { field: "id", op: "is", value: this.noteId } }, (msg) => this.topic.apply(msg)),
       realtime.subscribe({ type: NOTE.type, filter: { field: NOTE.replyTo, op: "is", value: ref }, sort: [{ field: "created_at", dir: "asc" }] }, (msg) => this.thread.apply(msg)),
     ];
+    // A note mirrored from a review links to it; the server answers 404 for any other note, or a hidden review.
+    api("GET", `/review-notes/${NOTE.type}/${this.noteId}`).then(
+      (src) => {
+        if (!this.isConnected) return;
+        this.source = src;
+        this.onChange();
+      },
+      () => {},
+    );
   }
 
   /** @returns {Note | undefined} */
@@ -136,7 +148,8 @@ export class CtNote extends HTMLElement {
     const body = notes.type.fields.find((f) => f.key === NOTE.body);
     // Rebuilt only when something shown changed, so an open status picker is not replaced under the finger.
     const aboutName = about ? links.name(about) ?? "…" : "";
-    const key = JSON.stringify([note.version, byline(note), aboutName]);
+    const src = this.source;
+    const key = JSON.stringify([note.version, byline(note), aboutName, src]);
     if (this.head.dataset.key !== key) {
       this.head.dataset.key = key;
       render(
@@ -152,6 +165,7 @@ export class CtNote extends HTMLElement {
           ),
           h("span", { class: "ct-muted" }, byline(note)),
           about ? h("span", { class: "ct-muted" }, t("notes.aboutRecord", { name: aboutName })) : null,
+          src ? h("a", { class: "ct-button ct-note__review", href: reviewHref(src) }, t("notes.openReview")) : null,
         ),
         h("p", { class: "ct-note__body" }, body ? formatValue(body, note.fields[NOTE.body]) : ""),
       );
@@ -202,4 +216,12 @@ export class CtNote extends HTMLElement {
       this.message.textContent = e instanceof ApiError && e.status === 409 ? t("grid.conflict") : errorText(e);
     }
   }
+}
+
+/**
+ * The review screen of a mirrored note's file field (ADR-0042).
+ * @param {{ type: string, id: number, field: string }} src
+ */
+export function reviewHref(src) {
+  return `/review/${encodeURIComponent(src.type)}/${src.id}/${encodeURIComponent(src.field)}`;
 }
