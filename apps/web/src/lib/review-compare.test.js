@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { compareAsset, defaultPartner, SIBLINGS, siblingLink, siblingsQuery } from "./review-compare.js";
+import { compareAsset, nearby, olderQuery, partnerCandidates, SIBLINGS, siblingLink, siblingsQuery } from "./review-compare.js";
 
 const template = JSON.parse(readFileSync(new URL("../../../../templates/production-schema.json", import.meta.url), "utf8"));
 const schema = /** @type {any} */ ({
@@ -44,17 +44,23 @@ test("compare shows pictures and videos only", () => {
   assert.equal(compareAsset("x", null), null);
 });
 
-test("the take beside an item: the newest older one, else the newest, else a neighbour in the list", () => {
+test("the takes tried beside an item: older ones, then the newest, then the list's neighbours, each once", () => {
   const item = { type: "version", id: 5 };
-  const sibs = [
-    { id: 9, createdAt: "2026-12-03" },
-    { id: 4, createdAt: "2026-11-30" },
-    { id: 2, createdAt: "2026-11-20" },
-  ];
-  assert.deepEqual(defaultPartner(item, sibs, [], "2026-12-01"), { type: "version", id: 4 });
-  assert.deepEqual(defaultPartner(item, [{ id: 9, createdAt: "2026-12-03" }], [], "2026-12-01"), { type: "version", id: 9 });
-  const list = [{ type: "version", id: 1 }, item, { type: "version", id: 8 }];
-  assert.deepEqual(defaultPartner(item, [], list), { type: "version", id: 1 });
-  assert.deepEqual(defaultPartner({ type: "version", id: 1 }, [], list), { type: "version", id: 5 });
-  assert.equal(defaultPartner(item, [], []), null);
+  const V = (/** @type {number} */ id) => ({ type: "version", id });
+  const list = [V(1), item, V(8)];
+  assert.deepEqual(partnerCandidates(item, [{ id: 4 }, { id: 2 }], [{ id: 9 }, { id: 4 }], list), [V(4), V(2), V(9), V(1), V(8)]);
+  assert.deepEqual(partnerCandidates(V(1), [], [], list), [item]);
+  assert.deepEqual(partnerCandidates(item, [], [], []), []);
+  const q = olderQuery(schema, { type: "version", id: 5, fields: { entity: { type: "shot", id: 9 } }, createdAt: "2026-12-01T10:00:00Z" });
+  assert.deepEqual(q?.filter.and.at(-1), { field: "created_at", op: "lt", value: "2026-12-01T10:00:00Z" });
+  assert.equal(q?.limit, 3);
+  assert.equal(olderQuery(schema, { type: "version", id: 5, fields: { entity: { type: "shot", id: 9 } } }), null);
+});
+
+test("+ Add offers at most a dozen screening items around the one on screen", () => {
+  const list = Array.from({ length: 40 }, (_, i) => ({ type: "version", id: i + 1 }));
+  assert.deepEqual(nearby({ type: "version", id: 20 }, list).map((x) => x.id), [14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25]);
+  assert.deepEqual(nearby({ type: "version", id: 1 }, list).map((x) => x.id)[0], 1);
+  assert.deepEqual(nearby({ type: "version", id: 40 }, list).map((x) => x.id).at(-1), 40);
+  assert.equal(nearby({ type: "version", id: 1 }, list.slice(0, 3)).length, 3);
 });

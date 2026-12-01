@@ -12,7 +12,7 @@ import { h, render } from "../lib/dom.js";
 import { readPersonal, writePersonal } from "../lib/personal-storage.js";
 import { noteParam } from "../lib/notes.js";
 import { realtime } from "../lib/realtime.js";
-import { compareAsset, defaultPartner, siblingsQuery } from "../lib/review-compare.js";
+import { compareAsset, nearby, olderQuery, partnerCandidates, siblingsQuery } from "../lib/review-compare.js";
 import { itemsOf, mediaFieldOf, parseRef, sameRef, screenHref, stepFrom } from "../lib/playlists.js";
 import { recordHref } from "../lib/record-paths.js";
 import { createReview3d, pickMainModel } from "../lib/review-3d.js";
@@ -124,6 +124,8 @@ export class CtReview extends HTMLElement {
   screenCleanups = [];
   /** @type {import("../vendor/sight/compare.js").SightCompare | null} the version compare while it is open */
   compare = null;
+  /** Whether a compare is being read (a second click waits for it). */
+  compareOpening = false;
 
   connectedCallback() {
     void (this.params.list ? this.openScreen() : this.open());
@@ -193,7 +195,7 @@ export class CtReview extends HTMLElement {
     const notesBtn = h("button", { type: "button", id: "notesBtn", class: "ct-review__tool an-btn", title: t("review.notes"), "aria-label": t("review.notes") }, t("review.notesShort"), badge());
     const eyeBtn = h("button", { type: "button", id: "drawEyeBtn", class: "ct-review__tool an-btn", hidden: true, "aria-label": t("review.hideDrawings") });
     // Version compare (ADR-0043): shown once the file is a picture or a video.
-    const compareBtn = h("button", { type: "button", class: "ct-review__tool", hidden: true, title: t("compare.openTitle"), "aria-label": t("compare.open") }, icon("columns"), h("span", { class: "ct-review__tool-text" }, t("compare.open")));
+    const compareBtn = h("button", { type: "button", class: "ct-review__tool ct-review__compare", hidden: true, title: t("compare.openTitle"), "aria-label": t("compare.open") }, icon("columns"), h("span", { class: "ct-review__tool-text" }, t("compare.open")));
     const bar = h("div", { class: "light-bar ct-review__bar" }, back, sc ? sc.nav : null, h("h1", { class: "ct-review__title", title }, title), h("span", { class: "ct-review__spacer" }), compareBtn, eyeBtn, drawBtn, notesBtn);
     const stage = h("div", { class: "ct-review__stage" });
     // The frame's old content (a previous screen's bar, stage, and the annotator's panel) goes with it.
@@ -464,9 +466,10 @@ export class CtReview extends HTMLElement {
   }
 
   /**
-   * Sight's version compare over the review frame (ADR-0043): this file beside another take of the same thing (its
-   * newest older take, else another item of the screening), with every other take and screening item in "+ Add".
-   * View and synced playback only: notes are written per version on the review screen.
+   * Sight's version compare over the review frame (ADR-0043): this file beside another take of the same thing (the
+   * newest take made before it that has a picture or a video, else the newest other take, else a neighbour in the
+   * screening), with up to 12 other takes and 12 screening items around it in "+ Add". View and synced playback only:
+   * notes are written per version on the review screen.
    * @param {{ type: string, id: number, field: string }} target
    * @param {any} record the reviewed record (null when it could not be read)
    * @param {HTMLElement} frame the review frame the compare covers
@@ -474,8 +477,25 @@ export class CtReview extends HTMLElement {
    */
   async openCompare(target, record, frame, token) {
     const user = currentUser();
-    if (!user || this.compare?.isOpen()) return;
-    const { store } = sharedFor(user);
+    // One compare at a time: a second click while the first is being read does nothing.
+    if (!user || this.compare || this.compareOpening) return;
+    this.compareOpening = true;
+    try {
+      await this.openCompareNow(user, target, record, frame, token);
+    } finally {
+      this.compareOpening = false;
+    }
+  }
+
+  /**
+   * @param {{ id: number }} user
+   * @param {{ type: string, id: number, field: string }} target
+   * @param {any} record
+   * @param {HTMLElement} frame
+   * @param {number} token
+   */
+  async openCompareNow(user, target, record, frame, token) {
+    const { store } = sharedFor(/** @type {any} */ (user));
     const sc = this.screen;
     const media = this.viewer?.media;
     if (media instanceof HTMLMediaElement) media.pause();
@@ -511,19 +531,34 @@ export class CtReview extends HTMLElement {
         }),
       );
     };
-    /** @type {{ id: number, createdAt?: string, fields?: Record<string, unknown> }[]} */
-    let siblings = [];
-    const q = schema && record ? siblingsQuery(schema, { type: target.type, id: target.id, fields: record.fields ?? {} }) : null;
-    if (q) siblings = (await api("POST", "/query", q).catch(() => ({ records: [] }))).records ?? [];
-    if (display) for (const r of siblings) if (r.fields?.[display]) links.remember(target.type, r.id, String(r.fields[display]));
-    const list = sc ? sc.items.filter((x) => x.type === target.type) : [];
-    const partner = defaultPartner(target, siblings, list, record?.createdAt);
-    if (partner) await read([partner]);
+    const remember = (/** @type {any[]} */ rows) => {
+      if (display) for (const r of rows) if (r.fields?.[display]) links.remember(target.type, r.id, String(r.fields[display]));
+      return rows;
+    };
+    const subject = { type: target.type, id: target.id, fields: record?.fields ?? {}, createdAt: record?.createdAt };
+    const sq = schema && record ? siblingsQuery(schema, subject) : null;
+    const oq = schema && record ? olderQuery(schema, subject) : null;
+    const [siblings = [], older = []] = await Promise.all(
+      [sq, oq].map(async (q) => (q ? remember((await api("POST", "/query", q).catch(() => ({ records: [] }))).records ?? []) : [])),
+    );
+    const list = sc ? nearby(target, sc.items.filter((x) => x.type === target.type)) : [];
+    // The first candidate with a picture or a video, read one by one (most often the first one is).
+    let partnerAid = null;
+    for (const ref of partnerCandidates(target, older, siblings, list)) {
+      await read([ref]);
+      const x = reviewAssetId({ ...ref, field: target.field });
+      if (assets.get(x)) {
+        partnerAid = x;
+        break;
+      }
+      if (token !== this.token) break;
+    }
     if (token !== this.token) return;
-    const partnerAid = partner ? reviewAssetId({ ...partner, field: target.field }) : null;
 
     const container = h("div", { class: "ct-compare" });
     frame.append(container);
+    /** @type {() => void} */
+    let stop = () => {};
     const cmp = createCompare({
       store,
       t: sightT,
@@ -531,7 +566,7 @@ export class CtReview extends HTMLElement {
       guides: false,
       mediaSrc: (/** @type {{ id: string }} */ a) => store.mediaUrl(a.id),
       assetById: (/** @type {string} */ x) => assets.get(x) ?? null,
-      // "+ Add": the other takes and the screening's items, read when the menu is first asked for.
+      // "+ Add" (compare reads it when it opens): the other takes and the screening's items around this one.
       versionsOf: async () => {
         await read([...siblings.map((s) => ({ type: target.type, id: s.id })), ...list]);
         return [...assets.values()].filter((a) => a && a.id !== aid);
@@ -554,13 +589,16 @@ export class CtReview extends HTMLElement {
       },
       onClose: () => {
         container.remove();
-        // The other takes' signed URLs are no longer re-read; the file on screen keeps its own.
+        // compare.js reads each layer's rows through loadRows, which moves the store's open review: back to this one,
+        // so shots and imports go to the file on screen. The other takes' signed URLs are no longer re-read.
+        store.setCurrent(aid);
         for (const x of extra) if (x !== aid) store.release(x);
         if (this.compare === cmp) this.compare = null;
+        stop();
       },
     });
     this.compare = cmp;
-    const ok = await cmp.open(partnerAid && assets.get(partnerAid) ? [aid, partnerAid] : [aid], aid);
+    const ok = await cmp.open(partnerAid ? [aid, partnerAid] : [aid], aid);
     if (!ok) {
       container.remove();
       this.compare = null;
@@ -568,24 +606,21 @@ export class CtReview extends HTMLElement {
     }
     // Keys go to the compare while it is open, ahead of the review's own (Esc or K closes it).
     const onKey = (/** @type {KeyboardEvent} */ e) => {
-      if (!cmp.isOpen()) return;
-      if (isTextEntry(e.target)) return;
+      if (!cmp.isOpen() || isTextEntry(e.target)) return;
       if (cmp.onKey(e)) e.preventDefault();
       e.stopImmediatePropagation();
     };
     document.addEventListener("keydown", onKey, true);
-    const stop = () => {
-      document.removeEventListener("keydown", onKey, true);
+    // The screen closing closes the compare; the compare closing by itself drops this cleanup.
+    const cleanup = () => {
       if (cmp.isOpen()) cmp.close();
     };
-    const watch = new MutationObserver(() => {
-      if (!container.isConnected || !cmp.isOpen()) {
-        watch.disconnect();
-        document.removeEventListener("keydown", onKey, true);
-      }
-    });
-    watch.observe(frame, { childList: true });
-    this.cleanups.push(stop);
+    stop = () => {
+      document.removeEventListener("keydown", onKey, true);
+      const i = this.cleanups.indexOf(cleanup);
+      if (i >= 0) this.cleanups.splice(i, 1);
+    };
+    this.cleanups.push(cleanup);
   }
 
   /**
@@ -713,7 +748,7 @@ export class CtReview extends HTMLElement {
     const user = currentUser();
     if (user) {
       const { light } = sharedFor(user);
-      for (const b of light.querySelectorAll(".ct-review__bar .an-btn")) /** @type {HTMLElement} */ (b).hidden = true;
+      for (const b of light.querySelectorAll(".ct-review__bar .an-btn, .ct-review__compare")) /** @type {HTMLElement} */ (b).hidden = true;
       light.querySelector(".ct-review__stage")?.replaceChildren(h("p", { class: "ct-muted ct-review__message", role: "status" }, t("app.loading")));
       for (const el of light.querySelectorAll(".vbar")) el.remove();
     }

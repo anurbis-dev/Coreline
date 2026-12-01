@@ -688,6 +688,15 @@ export function createCorelineStore(options) {
 
     // Coreline additions (not part of Sight's contract).
 
+    /**
+     * Makes this review the one the annotator works on again (shots, imports): another screen part (the version
+     * compare, ADR-0043) may have read other reviews through loadRows meanwhile.
+     * @param {string} aid
+     */
+    setCurrent(aid) {
+      current = aid;
+    },
+
     /** The file in the review's field (`GET /api/records/.../files/:field`), or null. @param {string} aid */
     file: (aid) => reviews.get(aid)?.file ?? null,
     /**

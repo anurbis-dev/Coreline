@@ -53,6 +53,57 @@ export function siblingsQuery(schema, record) {
 }
 
 /**
+ * The query for the newest takes made before a record (the partner compare opens with), or null.
+ * @param {Schema} schema
+ * @param {Ref & { fields: Record<string, unknown>, createdAt?: string }} record
+ * @param {number} [limit]
+ */
+export function olderQuery(schema, record, limit = 3) {
+  const q = siblingsQuery(schema, record);
+  if (!q || !record.createdAt) return null;
+  return { ...q, filter: { and: [...q.filter.and, { field: "created_at", op: "lt", value: record.createdAt }] }, limit };
+}
+
+/**
+ * The takes compare tries beside an item, best first: the newest ones made before it, then the newest other takes,
+ * then its neighbours in the list on screen (before it, then after). Each once; the first that has a picture or a
+ * video is opened.
+ * @param {Ref} item
+ * @param {{ id: number }[]} older newest first
+ * @param {{ id: number }[]} siblings newest first
+ * @param {Ref[]} list the screening's items ([] on a one-file review)
+ * @returns {Ref[]}
+ */
+export function partnerCandidates(item, older, siblings, list) {
+  /** @type {Ref[]} */
+  const out = [];
+  const add = (/** @type {Ref | undefined} */ r) => {
+    if (r && !(r.type === item.type && r.id === item.id) && !out.some((x) => x.type === r.type && x.id === r.id)) out.push(r);
+  };
+  for (const s of older) add({ type: item.type, id: s.id });
+  for (const s of siblings) add({ type: item.type, id: s.id });
+  const i = list.findIndex((x) => x.type === item.type && x.id === item.id);
+  if (i >= 0) {
+    add(list[i - 1]);
+    add(list[i + 1]);
+  }
+  return out;
+}
+
+/**
+ * The screening items "+ Add" offers: at most `n` around the item (the list can hold 1,000; each one is a review read).
+ * @param {Ref} item
+ * @param {Ref[]} list
+ * @param {number} [n]
+ * @returns {Ref[]}
+ */
+export function nearby(item, list, n = SIBLINGS) {
+  const i = Math.max(0, list.findIndex((x) => x.type === item.type && x.id === item.id));
+  const from = Math.max(0, Math.min(i - Math.floor(n / 2), list.length - n));
+  return list.slice(from, from + n);
+}
+
+/**
  * The asset compare.js shows for a review's file (Sight's asset shape: id, kind, name, ext, size).
  * @param {string} aid
  * @param {any} file the review's file (`GET /api/review/...` `file`)
@@ -72,21 +123,4 @@ export function compareAsset(aid, file, name = null) {
     height: Number(file.height) || 0,
     duration: Number(file.duration) || 0,
   };
-}
-
-/**
- * The take compare opens beside an item when nothing else is chosen: the newest other take made before it (the one it
- * replaces), else the newest other take, else the item before it in the list on screen.
- * @param {Ref} item
- * @param {{ id: number, createdAt?: string }[]} siblings newest first
- * @param {Ref[]} list the screening's items ([] on a one-file review)
- * @param {string} [itemCreatedAt]
- * @returns {Ref | null}
- */
-export function defaultPartner(item, siblings, list, itemCreatedAt) {
-  const older = itemCreatedAt ? siblings.find((s) => s.createdAt && s.createdAt < itemCreatedAt) : siblings.find((s) => s.id < item.id);
-  const pick = older ?? siblings[0];
-  if (pick) return { type: item.type, id: pick.id };
-  const i = list.findIndex((x) => x.type === item.type && x.id === item.id);
-  return i > 0 ? /** @type {Ref} */ (list[i - 1]) : i === 0 && list.length > 1 ? /** @type {Ref} */ (list[1]) : null;
 }

@@ -4399,7 +4399,8 @@ ct-review {
   font-family: var(--ct-font);
 }
 
-.ct-compare button {
+/* No specificity, so Sight's own button classes (.cmp-b, .cmp-seg button) keep their look. */
+:where(.ct-compare) button {
   border: 0;
   background: none;
   color: inherit;

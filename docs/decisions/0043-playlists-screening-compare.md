@@ -87,7 +87,7 @@ coreline links TYPE ID FIELD --remove REF...
   - `host.t` is `sightT` (`sight.compare.*` in Coreline's catalogs, else Sight's English).
   - `host.guides` is false. There is no ✎ and no `?` button: there are no `onAnnotButton` / `showHelp` hooks.
   - ⤢ on a layer opens that take: the screening's own item when it is in the list, else its review screen.
-- **What it opens with:** the file on screen and one other take of the same thing: the newest take made before it, else the newest other take, else the item before it in the screening. "+ Add" offers up to 12 other takes (newest first) and the screening's items. Layers are named by their records.
+- **What it opens with:** the file on screen and one other take of the same thing: the first that has a picture or a video among the three newest takes made before it, then the newest other takes, then its neighbours in the screening. "+ Add" offers up to 12 other takes (newest first) and up to 12 screening items around it, so a compare costs at most about 25 review reads however long the list. Layers are named by their records.
 - **Other takes of a record** are the records of its type that share its first filled single link field, in the type's field order, to another type that is not a person. For a version that is its task, else its shot or asset. No setting: the field order in the schema decides (rule 1), and an administrator changes it by reordering the fields.
 - **First step: view and synced playback**, with no annotating inside the compare. Notes are written per version on the review screen. Annotating in compare (Sight's second annotator, notes that remember the comparison in FORMAT.md `compare`) is a later step.
 - **Sight changes it needed** (asked 2026-12-01, done in Sight 0.153.0 and 0.157.0):
