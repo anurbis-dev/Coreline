@@ -99,3 +99,12 @@ There is no new table or route: `review_shots` (R1) is the shot id to file id ta
 - PDF, HTML and ZIP reports are not available in Coreline. When they are wanted, they are a stage of their own. Sight's builders could then become a shared module.
 - The import reads the whole review again after every import. That is one more `GET`, small next to an import.
 - A hidden menu item depends on the annotator's class names and data attributes. A Sight change that renames them shows the items again; clicking one gives the annotator's "Export failed" toast. `vendor-sight.test.js` does not catch this, so the `exportKinds` hook is the real fix.
+
+## Amendment (2026-12-01): `exportKinds`
+
+Sight 0.151.0 (pin ce78c07) took both asks:
+
+- **`store.exportKinds`.** The annotator offers only the export kinds the store lists, the all-clips block included, and shows the export backdrop only for `pdf`, `html` or `zip`. Coreline's store sets `exportKinds: ["package"]`.
+- **The reviewer-name button** (`.an-user`) is hidden when the host gives no `host.userPanel`.
+
+The CSS rules of "Hidden controls" above are removed: the annotator no longer builds what Coreline does not support.

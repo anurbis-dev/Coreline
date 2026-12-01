@@ -446,6 +446,7 @@ test("exportReview offers the package only: read from the server, saved under th
   assert.equal(saved.length, 1);
   assert.equal(saved[0]?.name, "shot_v002.srev");
   assert.equal(fetch.calls.at(-1)?.url, `${BASE}/export`);
+  assert.deepEqual(store.exportKinds, ["package"], "the annotator offers only the package (Sight 0.151.0)");
   for (const kind of ["pdf", "html", "zip"]) await assert.rejects(store.exportReview(kind, { asset_id: AID }));
   assert.equal(saved.length, 1);
   store.close();
