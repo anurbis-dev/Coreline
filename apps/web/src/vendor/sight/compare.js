@@ -519,7 +519,7 @@ export function createCompare(host){
     // (prefixed: a bare "row" is the sidebar's menu-row class, whose fixed height flattened the Row layout to nothing)
     st.className = "cmp-stage lay-" + P.layout + curs.map((c) => " " + c).join(""); // (cursors.js keeps its classes)
     setCursor(st, "base", vids().length ? null : "grab"); // pictures only: a left drag pans
-    C.el.querySelector(".cmp-hint").textContent = T("compare.hint");
+    C.el.querySelector(".cmp-hint").textContent = host.showHelp ? T("compare.hint") : ""; // (it points at "?": no hook, no button, no hint; the span stays as the bar's spacer)
     host.paintModes?.(C.el.querySelector(".cmp-modes"), C.layers.map((l) => l.a)); // (One / Sequence / Compare)
     setCursor(st, "hover", null); // (the splits are rebuilt: the next pointer move finds one again)
     const name = (l) => `<i style="background:${l.color}"></i>${esc(l.a.name)}`;
@@ -2305,10 +2305,10 @@ function injectStyles(){
 .cmp-stage.lay-stack { grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
 .cmp-empty { display: grid; place-items: center; color: var(--subtle); }
 .cmp-foot { flex: none; border-top: 1px solid var(--border); background: var(--surface, #1b1c20); padding: 8px 12px; display: flex; flex-direction: column; gap: 8px; }
-.cmp-tl { display: flex; align-items: center; gap: 6px; }
+.cmp-tl { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; } /* (a narrow frame, e.g. a phone: the track wraps onto a row of its own) */
 .cmp-tl[hidden] { display: none; }
 .cmp-time { min-width: 150px; font-variant-numeric: tabular-nums; color: var(--muted); text-align: center; }
-.cmp-track { flex: 1; position: relative; height: 26px; border-radius: 6px; background: var(--surface-2); cursor: pointer; overflow: hidden; touch-action: none; }
+.cmp-track { flex: 1 1 240px; min-width: 0; position: relative; height: 26px; border-radius: 6px; background: var(--surface-2); cursor: pointer; overflow: hidden; touch-action: none; }
 .cmp-spans .cmp-mk { position: absolute; top: 0; bottom: 0; width: 11px; margin-left: -5.5px; cursor: pointer; z-index: 1; }
 .cmp-spans .cmp-mk::after { content: ""; position: absolute; left: 4.5px; width: 2px; top: 14px; bottom: 2px; border-radius: 1px; background: var(--mk, #f5c542); }
 .cmp-spans .cmp-mk.note::after { top: 8px; }
