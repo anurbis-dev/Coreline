@@ -191,12 +191,25 @@ describe(".srev import and export (ADR-0037)", { skip: skipWithoutDb }, () => {
     const files = await fileCount();
     assert.equal((await call("vera", "POST", url, sightPackage())).status, 403);
     assert.equal(await fileCount(), files, "nothing stored for a refused import");
-    assert.match((await call("ann", "POST", url, { format: "sight-review-bundle", version: 1, packages: [] })).body.error.message, /bundle/);
+    assert.match((await call("ann", "POST", url, { format: "sight-review-bundle", version: 1, packages: [sightPackage(), sightPackage()] })).body.error.message, /bundle/);
+    assert.match((await call("ann", "POST", url, { format: "sight-review-bundle", version: 1, packages: [] })).body.error.message, /no clips/);
+    assert.match((await call("ann", "POST", url, { format: "sight-review-bundle", version: 2, packages: [sightPackage()] })).body.error.message, /newer Sight/);
+    assert.equal((await call("ann", "POST", url, { format: "sight-review-bundle", version: 1 })).status, 400);
+    assert.equal((await call("vera", "POST", url, { format: "sight-review-bundle", version: 1, packages: [sightPackage()] })).status, 403);
     assert.match((await call("ann", "POST", url, { ...sightPackage(), version: 2 })).body.error.message, /newer Sight/);
     assert.equal((await call("ann", "POST", url, { format: "other" })).status, 400);
     assert.equal((await call("ann", "POST", url, { ...sightPackage(), annotations: "x" })).status, 400);
     assert.equal((await call("vera", "GET", `/api/review/version/${id}/media`)).body.rows.length, 0);
   });
+  test("a bundle of one clip imports as that clip's package (Sight's HTML page answering one clip)", async () => {
+    const id = await create("one-clip");
+    const res = await call("ann", "POST", `/api/review/version/${id}/media/import`, { format: "sight-review-bundle", version: 1, app: "Sight 0.150.0", author: "Kim", packages: [sightPackage()] });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.stats.added, 2);
+    const read = (await call("ann", "GET", `/api/review/version/${id}/media`)).body;
+    assert.deepEqual(read.rows.map((r: { id: string }) => r.id).sort(), ["5566778899aabbcc", "a1b2c3d4e5f60718"]);
+  });
+
   test("a refused import stores nothing; a user who cannot see the field cannot import or export", async () => {
     const id = await create("refused-rows");
     const before = [await fileCount(), await linkCount()];

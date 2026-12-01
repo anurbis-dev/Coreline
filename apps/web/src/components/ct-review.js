@@ -10,7 +10,7 @@ import { readPersonal, writePersonal } from "../lib/personal-storage.js";
 import { realtime } from "../lib/realtime.js";
 import { recordHref } from "../lib/record-paths.js";
 import { createReview3d, pickMainModel } from "../lib/review-3d.js";
-import { createCorelineStore, extOf, mediaKind, reviewAssetId } from "../lib/review-store.js";
+import { createCorelineStore, extOf, isReviewFile, mediaKind, reviewAssetId } from "../lib/review-store.js";
 import { entityType, loadSchema } from "../lib/schema.js";
 import { currentUser, onSessionChange } from "../lib/session.js";
 import { uploadFile } from "../lib/thumbnails.js";
@@ -283,6 +283,27 @@ export class CtReview extends HTMLElement {
     this.cleanups.push(unwatch);
     // The store stops re-reading this review's signed URLs once the screen is gone.
     this.cleanups.push(() => store.release(aid));
+
+    // A .srev dropped anywhere on the screen is imported through the annotator (ADR-0041): its queue is flushed
+    // first and the file reloads after. Pictures dropped while drawing are the annotator's (reference images).
+    const onDragOver = (/** @type {DragEvent} */ e) => {
+      if (!e.defaultPrevented && [...(e.dataTransfer?.types ?? [])].includes("Files")) e.preventDefault();
+    };
+    const onDrop = (/** @type {DragEvent} */ e) => {
+      if (e.defaultPrevented) return;
+      const files = [...(e.dataTransfer?.files ?? [])];
+      if (!files.length) return;
+      // Never let the browser open a dropped file in place of the screen.
+      e.preventDefault();
+      const srev = files.find((f) => isReviewFile(f.name));
+      if (srev) void annot.importFile(srev);
+    };
+    this.addEventListener("dragover", onDragOver);
+    this.addEventListener("drop", onDrop);
+    this.cleanups.push(() => {
+      this.removeEventListener("dragover", onDragOver);
+      this.removeEventListener("drop", onDrop);
+    });
 
     // Keys: the annotator's (draw, tools, undo, the notes panel), while this screen is open.
     const onKey = (/** @type {KeyboardEvent} */ e) => {

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createCorelineStore, mediaKind, parseAssetId, reviewAssetId, shotIdOf, toServerRow } from "./review-store.js";
+import { MAX_IMPORT_BYTES, createCorelineStore, isReviewFile, mediaKind, parseAssetId, parseSrev, reviewAssetId, shotIdOf, srevName, toServerRow } from "./review-store.js";
 
 const AID = "version/7/media";
 const BASE = "/api/review/version/7/media";
@@ -411,5 +411,112 @@ test("a fresh refresh reads again after a read already on the way", async () => 
   await Promise.all([first, again]);
   assert.equal(n, 2);
   assert.equal(store.can(AID, "write"), false);
+  store.close();
+});
+
+test("a package's download name is the media file's, with .srev (ADR-0041)", () => {
+  const tg = { type: "version", id: 7, field: "media" };
+  assert.equal(srevName("shot010_v003.mov", tg), "shot010_v003.srev");
+  assert.equal(srevName("C:\\work\\a.b.png", tg), "a.b.srev");
+  assert.equal(srevName("noext", tg), "noext.srev");
+  assert.equal(srevName("", tg), "version-7-media.srev");
+  assert.equal(srevName(null, tg), "version-7-media.srev");
+  assert.ok(isReviewFile("A.SREV") && isReviewFile("old.sightreview"));
+  assert.ok(!isReviewFile("a.srev.png") && !isReviewFile("a.json"));
+});
+
+test("a .srev is UTF-8 JSON with a BOM accepted; anything else is not a package", () => {
+  const enc = (/** @type {string} */ x) => new TextEncoder().encode(x);
+  assert.deepEqual(parseSrev(enc("\uFEFF{\"format\":\"sight-review\"}")), { format: "sight-review" });
+  assert.equal(parseSrev(enc("[1]")), null);
+  assert.equal(parseSrev(enc("not json")), null);
+  assert.equal(parseSrev(new Uint8Array([0xff, 0xfe, 0x7b])), null);
+});
+
+test("exportReview offers the package only: read from the server, saved under the media's name", async () => {
+  const fetch = fakeFetch({
+    [`GET ${BASE}`]: () => reviewAnswer({ file: { ...reviewAnswer().body.file, name: "shot_v002.mov" } }),
+    [`GET ${BASE}/export`]: () => ({ body: { format: "sight-review" } }),
+  });
+  /** @type {{ blob: Blob, name: string }[]} */
+  const saved = [];
+  const store = createCorelineStore({ userId: 1, fetch, storage: memoryStorage(), save: (blob, name) => saved.push({ blob, name }) });
+  await store.loadRows("asset", AID);
+  assert.deepEqual(await store.exportReview("package", { asset_id: AID }), { name: "shot_v002.srev" });
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0]?.name, "shot_v002.srev");
+  assert.equal(fetch.calls.at(-1)?.url, `${BASE}/export`);
+  for (const kind of ["pdf", "html", "zip"]) await assert.rejects(store.exportReview(kind, { asset_id: AID }));
+  assert.equal(saved.length, 1);
+  store.close();
+});
+
+test("a refused export throws and saves nothing", async () => {
+  const fetch = fakeFetch({ [`GET ${BASE}`]: () => reviewAnswer(), [`GET ${BASE}/export`]: () => ({ status: 404 }) });
+  let saves = 0;
+  const store = createCorelineStore({ userId: 1, fetch, storage: memoryStorage(), save: () => saves++ });
+  await store.loadRows("asset", AID);
+  await assert.rejects(store.exportReview("package", { asset_id: AID }));
+  assert.equal(saves, 0);
+  store.close();
+});
+
+const pkgBytes = (/** @type {any} */ pkg) => new TextEncoder().encode("\uFEFF" + JSON.stringify(pkg)).buffer;
+
+test("importReview posts the package, reads the review again, and answers in Sight's shape", async () => {
+  let reads = 0;
+  const fetch = fakeFetch({
+    [`GET ${BASE}`]: () => (reads++, reviewAnswer()),
+    [`POST ${BASE}/import`]: () => ({ body: { changed: [], stats: { added: 2, updated: 1, deleted: 0, unchanged: 3 }, seq: 50, shotsAdded: 1, shotsSkipped: 0 } }),
+  });
+  const store = createCorelineStore({ userId: 1, fetch, storage: memoryStorage(), now: () => 12345 });
+  await store.loadRows("asset", AID);
+  const pkg = { format: "sight-review", version: 1, author: "Kim", asset: {}, annotations: [] };
+  const res = await store.importReview(pkgBytes(pkg), null);
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { ok: true, asset_id: AID, added: 2, updated: 1, deleted: 0, author: "Kim", deleted_here: 0, at: 12345 });
+  const post = fetch.calls.find((c) => c.method === "POST");
+  assert.deepEqual(post?.body, pkg, "the BOM is gone, the JSON is the file's");
+  assert.equal(reads, 2, "read again after the import");
+  store.close();
+});
+
+test("a one-clip bundle's author is its clip's", async () => {
+  const fetch = fakeFetch({ [`GET ${BASE}`]: () => reviewAnswer(), [`POST ${BASE}/import`]: () => ({ body: { stats: { added: 1 } } }) });
+  const store = createCorelineStore({ userId: 1, fetch, storage: memoryStorage() });
+  await store.loadRows("asset", AID);
+  const res = await store.importReview(pkgBytes({ format: "sight-review-bundle", version: 1, author: "Lead", packages: [{ author: "Kim" }] }));
+  assert.equal((await res.json()).author, "Kim");
+  store.close();
+});
+
+test("an import that is not a package, too large, or refused answers a detail and never a 404", async () => {
+  let status = 403;
+  const fetch = fakeFetch({ [`GET ${BASE}`]: () => reviewAnswer(), [`POST ${BASE}/import`]: () => ({ status, body: { error: { message: "this review file was made by a newer Sight" } } }) });
+  const store = createCorelineStore({ userId: 1, fetch, storage: memoryStorage() });
+  await store.loadRows("asset", AID);
+  const posts = () => fetch.calls.filter((c) => c.method === "POST").length;
+
+  let res = await store.importReview(new TextEncoder().encode("hello").buffer);
+  assert.equal(res.status, 400);
+  assert.equal((await res.json()).detail, "review.import.notSrev");
+  res = await store.importReview(new ArrayBuffer(MAX_IMPORT_BYTES + 1));
+  assert.equal(res.status, 413);
+  assert.equal(posts(), 0, "nothing sent for a file refused here");
+
+  const ok = pkgBytes({ format: "sight-review" });
+  res = await store.importReview(ok);
+  assert.deepEqual([res.status, (await res.json()).detail], [403, "review.import.forbidden"]);
+  status = 404;
+  res = await store.importReview(ok);
+  assert.equal(res.status, 403, "a 404 would read as 'media not in the library' to the annotator");
+  status = 400;
+  res = await store.importReview(ok);
+  assert.deepEqual([res.status, (await res.json()).detail], [400, "this review file was made by a newer Sight"]);
+  status = 401;
+  res = await store.importReview(ok);
+  assert.equal(res.status, 503);
+  res = await store.importReview(ok, { restore: true });
+  assert.equal(res.status, 400);
   store.close();
 });
