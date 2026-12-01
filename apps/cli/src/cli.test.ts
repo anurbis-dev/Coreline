@@ -139,7 +139,7 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     await ok("admin", ["groups", "member", "artists", String(user.user.id)]);
     assert.deepEqual((await ok("admin", ["groups", "list"])).groups, [{ key: "artists", name: "Artists", members: [user.user.id] }]);
     await ok("admin", ["roles", "assign", "artist", "--group", "artists"]);
-    assert.equal((await ok("admin", ["roles", "list"])).assignments[0].group, "artists");
+    assert.equal((await ok("admin", ["roles", "list"])).assignments.find((a: { role: string }) => a.role === "artist").group, "artists");
     const access = await ok("admin", ["users", "access", "Ann"]);
     assert.equal(access.user.login, "ann");
     assert.deepEqual(access.types.map((t: { key: string }) => t.key), ["task"]);

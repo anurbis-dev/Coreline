@@ -15,7 +15,7 @@ import { editFilter } from "./ct-filter-dialog.js";
  * @typedef {{ id: number, login: string, name: string, email: string | null, isAdmin: boolean, active: boolean,
  *   person: { type: string, id: number } | null }} AdminUser
  * @typedef {{ key: string, name: string, members: number[] }} Group
- * @typedef {{ key: string, name: string, rules: import("../lib/rules.js").Rule[] }} Role
+ * @typedef {{ key: string, name: string, rules: import("../lib/rules.js").Rule[], builtin?: boolean }} Role
  * @typedef {{ role: string, userId: number | null, group: string | null, projectId: number | null }} Assignment
  * @typedef {import("../lib/form.js").Option} Option
  * @typedef {import("../lib/schema.js").Schema} Schema
@@ -328,10 +328,13 @@ export async function renderRoles(el) {
   const who = (/** @type {Assignment} */ a) =>
     a.userId !== null ? users.find((u) => u.id === a.userId)?.name ?? `#${a.userId}` : groups.find((g) => g.key === a.group)?.name ?? String(a.group);
   const where = (/** @type {Assignment} */ a) => (a.projectId === null ? t("admin.everywhere") : projects.find((p) => p.value === `project:${a.projectId}`)?.label ?? `#${a.projectId}`);
+  // A refused change, such as removing the last administrator (ADR-0044).
+  const failure = h("p", { class: "ct-form__error", role: "alert" });
   render(
     el,
     h("div", { class: "ct-admin__bar" }, h("h2", { class: "ct-section-title" }, t("admin.roles")), button(t("admin.addRole"), () => void editRole(null, data.roles, schema).then((ok) => ok && redraw()), "ct-button--primary")),
     h("p", { class: "ct-muted" }, t("admin.rolesIntro")),
+    failure,
     data.roles.length === 0 ? h("p", { class: "ct-muted" }, t("admin.noRoles")) : null,
     h(
       "ul",
@@ -346,9 +349,13 @@ export async function renderRoles(el) {
             { class: "ct-admin__main" },
             h("span", { class: "ct-admin__name" }, role.name),
             h("code", { class: "ct-muted" }, role.key),
-            h("span", { class: "ct-badge" }, t("admin.ruleCount", { count: role.rules.length })),
+            role.builtin
+              ? h("span", { class: "ct-badge", title: t("admin.builtinRoleHint") }, t("admin.builtinRole"))
+              : h("span", { class: "ct-badge" }, t("admin.ruleCount", { count: role.rules.length })),
           ),
-          h("ul", { class: "ct-admin__rules" }, role.rules.length === 0 ? h("li", { class: "ct-muted" }, t("admin.noRulesYet")) : role.rules.map((rule) => h("li", {}, ruleLine(rule)))),
+          role.builtin
+            ? h("p", { class: "ct-muted" }, t("admin.builtinRoleHint"))
+            : h("ul", { class: "ct-admin__rules" }, role.rules.length === 0 ? h("li", { class: "ct-muted" }, t("admin.noRulesYet")) : role.rules.map((rule) => h("li", {}, ruleLine(rule)))),
           h(
             "ul",
             { class: "ct-admin__assignments" },
@@ -364,7 +371,9 @@ export async function renderRoles(el) {
                       ...(a.userId !== null ? { userId: a.userId } : { group: a.group }),
                       projectId: a.projectId,
                       remove: true,
-                    }).then(redraw),
+                    }).then(redraw, (e) => {
+                      failure.textContent = errorText(e);
+                    }),
                   "ct-button--quiet",
                 ),
               ),
@@ -374,7 +383,7 @@ export async function renderRoles(el) {
             "div",
             { class: "ct-admin__actions" },
             button(t("admin.assign"), () => void assignRole(role, users, groups, projects).then((ok) => ok && redraw())),
-            button(t("admin.edit"), () => void editRole(role, data.roles, schema).then((ok) => ok && redraw())),
+            role.builtin ? null : button(t("admin.edit"), () => void editRole(role, data.roles, schema).then((ok) => ok && redraw())),
           ),
         );
       }),
