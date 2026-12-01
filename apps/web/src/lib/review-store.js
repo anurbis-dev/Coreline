@@ -18,6 +18,7 @@
 //
 // Signed URLs (media and shots) expire: the store re-reads the review shortly before, and on demand (`refresh`).
 
+import { t } from "../i18n/index.js";
 import { UNAUTHORIZED_EVENT } from "./api.js";
 
 /** @typedef {{ type: string, id: number, field: string }} ReviewTarget */
@@ -48,6 +49,8 @@ const REFRESH_BEFORE_MS = 10 * 60_000;
 const TARGETS_KEY = "coreline-review-targets";
 /** At most this many remembered row targets per user (the oldest go first). */
 const MAX_TARGETS = 5000;
+/** The largest .srev the import route takes (its body limit, ADR-0037). */
+export const MAX_IMPORT_BYTES = 64 * 1024 * 1024;
 
 /**
  * The annotator's asset id for a review.
@@ -128,12 +131,72 @@ export async function shotIdOf(blob) {
 }
 
 /**
+ * The download name of a review's package: the media file's name with `.srev` for its extension, as Sight names its
+ * packages (ADR-0041), else the server's `<type>-<id>-<field>.srev`.
+ * @param {unknown} fileName
+ * @param {ReviewTarget} target
+ */
+export function srevName(fileName, target) {
+  const base = String(fileName ?? "")
+    .replace(/^.*[\\/]/, "")
+    .replace(/\.[^.]*$/, "")
+    .trim();
+  return `${base || `${target.type}-${target.id}-${target.field}`}.srev`;
+}
+
+/** Whether a file is a Sight review package (`.srev`, or the legacy `.sightreview`). @param {string} name */
+export function isReviewFile(name) {
+  return /\.(srev|sightreview)$/i.test(name);
+}
+
+/**
+ * Reads a .srev file's bytes: UTF-8 JSON, a BOM accepted (FORMAT.md). Null when it is not JSON.
+ * @param {ArrayBuffer | Uint8Array} bytes
+ * @returns {Record<string, any> | null}
+ */
+export function parseSrev(bytes) {
+  try {
+    const v = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    return v && typeof v === "object" && !Array.isArray(v) ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Hands a file to the browser as a download (a hidden link with an object URL; desktop browsers, Android, iOS
+ * Safari 13 or newer).
+ * @param {Blob} blob
+ * @param {string} name
+ */
+function downloadBlob(blob, name) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  a.hidden = true;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  // Some browsers start the download after the click returns.
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
+/**
+ * A Response the annotator reads after an import (Sight's answer shape).
+ * @param {number} status
+ * @param {Record<string, unknown>} body
+ */
+const jsonResponse = (status, body) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+
+/**
  * Creates the page's one store (the annotator takes one store per page).
  * @param {{
  *   userId: number,
  *   fetch?: typeof fetch,
  *   subscribe?: SubscribeReview,
  *   upload?: (file: File) => Promise<number>,
+ *   save?: (blob: Blob, name: string) => void,
  *   storage?: Storage | null,
  *   now?: () => number,
  * }} options
@@ -141,6 +204,7 @@ export async function shotIdOf(blob) {
 export function createCorelineStore(options) {
   const doFetch = options.fetch ?? ((input, init) => globalThis.fetch(input, init));
   const now = options.now ?? Date.now;
+  const save = options.save ?? downloadBlob;
   const storage = options.storage === undefined ? safeLocalStorage() : options.storage;
   /** @type {Map<string, Review>} */
   const reviews = new Map();
@@ -497,6 +561,71 @@ export function createCorelineStore(options) {
   }
 
   /**
+   * Sight's `exportReview`: only the `.srev` package (ADR-0041). Coreline builds no PDF, HTML or ZIP report; the
+   * review screen hides those entries.
+   * @param {string} kind
+   * @param {{ asset_id?: string }} [payload]
+   */
+  async function exportReview(kind, payload) {
+    if (kind !== "package") throw new Error(`export "${kind}" is not available in Coreline`);
+    const aid = payload?.asset_id || current;
+    if (!aid) throw new Error("no review is open");
+    const r = reviewOf(aid);
+    const res = await doFetch(`${basePath(r.target)}/export`, { credentials: "same-origin" });
+    if (!res.ok) throw Object.assign(new Error(`export ${aid}: ${res.status}`), { status: answer(res.status).status });
+    const name = srevName(r.file?.name, r.target);
+    save(new Blob([await res.blob()], { type: "application/json" }), name);
+    return { name };
+  }
+
+  /**
+   * Sight's `importReview`: a .srev file merged into the open review (`POST …/import`), answered in Sight's shape.
+   * The review is read again afterwards, so the annotator's reload shows the new rows and their pictures. There is
+   * no restore pass (Sight-only, outside mergeRows): `deleted_here` is always 0 (ADR-0041).
+   * @param {ArrayBuffer} bytes
+   * @param {{ restore?: boolean } | null} [opts]
+   * @returns {Promise<Response>}
+   */
+  async function importReview(bytes, opts) {
+    const aid = current;
+    if (!aid) throw new Error("no review is open");
+    if (opts?.restore) return jsonResponse(400, { detail: t("review.import.noRestore") });
+    if (bytes.byteLength > MAX_IMPORT_BYTES) return jsonResponse(413, { detail: t("review.import.tooLarge") });
+    const pkg = parseSrev(bytes);
+    if (!pkg) return jsonResponse(400, { detail: t("review.import.notSrev") });
+    const r = reviewOf(aid);
+    const at = now();
+    const res = await doFetch(`${basePath(r.target)}/import`, { method: "POST", credentials: "same-origin", headers: JSON_HDR, body: JSON.stringify(pkg) });
+    const body = await res.json().catch(() => null);
+    if (!res.ok) {
+      const status = answer(res.status).status;
+      const server = typeof body?.error?.message === "string" ? body.error.message : "";
+      const detail =
+        res.status === 403 ? t("review.import.forbidden")
+        : res.status === 404 ? t("review.notFound")
+        : res.status === 413 ? t("review.import.tooLarge")
+        : res.status === 401 ? t("review.import.signedOut")
+        : server || t("review.import.failed");
+      // A 404 is "the media is not in the library" to the annotator; here it is a review the user cannot see.
+      return jsonResponse(status === 404 ? 403 : status, { detail });
+    }
+    // The imported rows and the new pictures' signed URLs, before the annotator reloads the file.
+    await refresh(aid, { fresh: true }).catch(() => {});
+    const stats = body?.stats ?? {};
+    const clip = pkg.format === "sight-review-bundle" && Array.isArray(pkg.packages) ? pkg.packages[0] ?? {} : pkg;
+    return jsonResponse(200, {
+      ok: true,
+      asset_id: aid,
+      added: Number(stats.added) || 0,
+      updated: Number(stats.updated) || 0,
+      deleted: Number(stats.deleted) || 0,
+      author: String(clip?.author || pkg.author || ""),
+      deleted_here: 0,
+      at,
+    });
+  }
+
+  /**
    * The playable picture of the file: the browser rendition of a video or an image, else the original.
    * @param {string} aid
    * @param {{ copy?: boolean }} [opts]
@@ -535,6 +664,8 @@ export function createCorelineStore(options) {
     fps: async (asset) => Number(reviews.get(asset?.id)?.file?.fps) || 0,
     mediaUrl,
     putShot,
+    exportReview,
+    importReview,
     shotUrl,
     /** @param {string} id */
     shotSrc: (id) => (HEX16.test(String(id).toLowerCase()) ? shotUrl(id) : ""),

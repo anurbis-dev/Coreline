@@ -165,11 +165,26 @@ export interface ImportResult {
   shotsSkipped: number;
 }
 
+const BUNDLE_FORMAT = "sight-review-bundle";
+const BUNDLE_VERSION = 1;
+
+/** The one package of a bundle, with the header checks of Sight's review.parse_review_file. */
+function onlyClip(bundle: Record<string, unknown>): unknown {
+  const version = bundle.version === undefined || bundle.version === null || bundle.version === false || bundle.version === "" || bundle.version === 0 ? 0 : Number(bundle.version);
+  if (!Number.isInteger(version)) throw new ReviewError(400, "review file is incomplete");
+  if (version > BUNDLE_VERSION) throw new ReviewError(400, "this review file was made by a newer Sight");
+  const pkgs = bundle.packages;
+  if (!Array.isArray(pkgs)) throw new ReviewError(400, "review file is incomplete");
+  if (!pkgs.length) throw new ReviewError(400, "this review file holds no clips");
+  if (pkgs.length > 1) throw new ReviewError(400, "this is a review bundle of several clips; import each clip's package into its own record");
+  return pkgs[0];
+}
+
 /**
  * Imports a package into the review it is sent to. Everything is checked first (access, the package, every row), so a
  * refused import stores nothing. Then pictures are uploaded as the importing user and linked as shots, one import of a
  * review at a time (hex ids kept, others derived from the bytes, as Sight's review.put_shot), and the rows are merged
- * with the authors given. A bundle is refused: its clips name other files.
+ * with the authors given. A bundle of one clip is its package; a larger bundle is refused, its clips name other files.
  */
 export async function importReview(
   pool: pg.Pool,
@@ -179,8 +194,10 @@ export async function importReview(
   target: Target,
   pkg: unknown,
 ): Promise<ImportResult> {
+  // A bundle (FORMAT.md "Bundle") with one clip is that clip's package: Sight's HTML page writes one when a reviewer
+  // answers one clip (ADR-0041). Clips of a larger bundle name other files, so it is refused.
+  if (isObj(pkg) && pkg.format === BUNDLE_FORMAT) pkg = onlyClip(pkg);
   // The package checks of Sight's review._check_package, with its messages.
-  if (isObj(pkg) && pkg.format === "sight-review-bundle") throw new ReviewError(400, "this is a review bundle of several clips; import each clip's package into its own record");
   if (!isObj(pkg) || pkg.format !== RC.FORMAT) throw new ReviewError(400, "not a Sight review file");
   const version = pkg.version === undefined || pkg.version === null || pkg.version === false || pkg.version === "" || pkg.version === 0 ? 0 : Number(pkg.version);
   if (!Number.isInteger(version)) throw new ReviewError(400, "review file is incomplete");
