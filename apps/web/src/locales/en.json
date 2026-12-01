@@ -451,6 +451,7 @@
   "notes.keepStatus": "Keep the status",
   "notes.setStatus": "and set: {status}",
   "notes.send": "Send reply",
+  "notes.openReview": "Open in review",
   "admin.notifications": "Notifications",
   "admin.storage": "Storage",
   "admin.settings": "Settings",
