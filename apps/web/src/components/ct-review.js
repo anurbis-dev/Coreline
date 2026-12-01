@@ -461,6 +461,8 @@ export class CtReview extends HTMLElement {
       return this.showMessage(status === 404 || status === 403 ? t("review.notFound") : t("review.loadFailed"));
     }
     if (!this.isConnected) return;
+    // The strip names items by their types' display fields.
+    links.setTypes(schema.entityTypes);
     const entity = entityType(schema, type);
     const def = entity?.fields.find((/** @type {any} */ f) => f.key === listField);
     const targets = def?.targets ?? def?.settings?.targets ?? [];
@@ -474,7 +476,12 @@ export class CtReview extends HTMLElement {
     const prev = h("button", { type: "button", class: "ct-review__tool", title: t("screen.prevKeys"), "aria-label": t("screen.prev"), onclick: () => this.step(-1) }, icon("chevron-left"));
     const next = h("button", { type: "button", class: "ct-review__tool", title: t("screen.nextKeys"), "aria-label": t("screen.next"), onclick: () => this.step(1) }, icon("chevron-right"));
     const stripBtn = h("button", { type: "button", class: "ct-review__tool", title: t("screen.items"), "aria-label": t("screen.items"), "aria-expanded": "false", onclick: () => this.toggleStrip() }, icon("list-video"));
-    const thru = h("button", { type: "button", class: "ct-review__tool ct-screen__thru", title: t("screen.playThroughTitle"), "aria-pressed": "false", onclick: () => this.setPlayThrough(!sc.playThrough) }, t("screen.playThrough"));
+    const thru = h(
+      "button",
+      { type: "button", class: "ct-review__tool ct-screen__thru", title: t("screen.playThroughTitle"), "aria-label": t("screen.playThrough"), "aria-pressed": "false", onclick: () => this.setPlayThrough(!sc.playThrough) },
+      icon("play"),
+      h("span", { class: "ct-screen__thru-text" }, t("screen.playThrough")),
+    );
     const strip = h("nav", { class: "ct-screen__strip", "aria-label": t("screen.items"), hidden: true });
     /** @type {Screen} */
     const sc = {

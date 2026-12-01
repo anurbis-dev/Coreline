@@ -533,11 +533,11 @@ export class CtRecordView extends HTMLElement {
     if (field.type === "multi_entity" && this.props?.schema && itemsOf(record.fields[field.key]).length) {
       const schema = this.props.schema;
       if (isScreenable(schema, field))
-        cell.append(" ", h("a", { class: "ct-record__review", href: screenHref({ type: record.type, id: record.id }, field.key), title: t("screen.playTitle", { field: field.label }) }, t("screen.play")));
+        cell.append(" ", h("a", { class: "ct-record__review ct-record__list-action", href: screenHref({ type: record.type, id: record.id }, field.key), title: t("screen.playTitle", { field: field.label }) }, t("screen.play")));
       if (itemsOf(record.fields[field.key]).length > 1 || isScreenable(schema, field))
         cell.append(
           " ",
-          h("button", { type: "button", class: "ct-link-button ct-record__review", title: t("listOrder.title", { field: field.label }), onclick: () => openListOrder({ schema, record, field, editable }) }, t("listOrder.open")),
+          h("button", { type: "button", class: "ct-link-button ct-record__review ct-record__list-action", title: t("listOrder.title", { field: field.label }), onclick: () => openListOrder({ schema, record, field, editable }) }, t("listOrder.open")),
         );
     }
     if (editable) {

@@ -23,6 +23,7 @@ export function openListOrder(o) {
   const listEl = h("ol", { class: "ct-list-order" });
   const status = h("p", { class: "ct-muted ct-list-order__status", role: "status" });
   const screenable = isScreenable(o.schema, o.field);
+  links.setTypes(o.schema.entityTypes);
 
   const reload = async () => {
     const record = await api("GET", `/records/${encodeURIComponent(ref.type)}/${ref.id}`);
@@ -70,9 +71,13 @@ export function openListOrder(o) {
       const dy = ev.clientY - startY;
       row.style.transform = `translateY(${dy}px)`;
       const y = (tops[from]?.top ?? 0) + (tops[from]?.height ?? 0) / 2 + dy;
-      to = tops.findIndex((r) => y < r.top + r.height / 2);
-      if (to < 0) to = rows.length - 1;
-      rows.forEach((r, i) => r.classList.toggle("ct-list-order__row--mark", i === to && to !== from));
+      // Where it goes in: before the first row whose middle is below the pointer (the end when none is).
+      let at = tops.findIndex((r) => y < r.top + r.height / 2);
+      if (at < 0) at = rows.length;
+      // Its place once taken out of the list.
+      to = at > from ? at - 1 : at;
+      rows.forEach((r, i) => r.classList.toggle("ct-list-order__row--mark", to !== from && i === at));
+      rows.at(-1)?.classList.toggle("ct-list-order__row--mark-end", to !== from && at === rows.length);
     };
     const onUp = () => {
       grip.removeEventListener("pointermove", onMove);
@@ -80,7 +85,7 @@ export function openListOrder(o) {
       grip.removeEventListener("pointercancel", onUp);
       row.style.transform = "";
       row.classList.remove("ct-list-order__row--drag");
-      for (const r of rows) r.classList.remove("ct-list-order__row--mark");
+      for (const r of rows) r.classList.remove("ct-list-order__row--mark", "ct-list-order__row--mark-end");
       move(from, to);
     };
     grip.addEventListener("pointermove", onMove);

@@ -4295,13 +4295,20 @@ ct-review {
     display: none;
   }
 
-  .ct-screen__thru {
-    padding: 0 var(--ct-space-1);
-    font-size: var(--ct-text-xs, 11px);
+  .ct-screen__thru-text {
+    display: none;
+  }
+
+  .ct-screen__pos {
+    min-width: 3.2em;
   }
 }
 
 /* The order of a list field (ADR-0043). */
+.ct-record__list-action {
+  margin-left: var(--ct-space-2);
+}
+
 .ct-list-order__wrap {
   display: flex;
   flex-direction: column;
@@ -4349,6 +4356,10 @@ ct-review {
 
 .ct-list-order__row--mark {
   box-shadow: inset 0 2px 0 var(--ct-accent);
+}
+
+.ct-list-order__row--mark-end {
+  box-shadow: inset 0 -2px 0 var(--ct-accent);
 }
 
 .ct-list-order__grip {
