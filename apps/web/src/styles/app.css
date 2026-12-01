@@ -4163,3 +4163,209 @@ ct-review {
     display: none;
   }
 }
+
+/* Screening (ADR-0043): previous / next and the position in the review bar, and the strip of the list's items, a
+   panel on the left of the frame on a wide screen and a sheet from the bottom on a narrow one. */
+.ct-screen__nav {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+}
+
+.ct-screen__pos {
+  min-width: 4.5em;
+  color: var(--ct-muted);
+  font-size: var(--ct-text-sm);
+  text-align: center;
+  white-space: nowrap;
+}
+
+.ct-review__tool:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.ct-review__tool.on,
+.ct-review__tool[aria-pressed="true"] {
+  color: var(--ct-accent);
+}
+
+.ct-screen__strip {
+  position: absolute;
+  z-index: 13;
+  top: var(--ct-touch);
+  bottom: 0;
+  left: 0;
+  display: flex;
+  width: min(20rem, 85%);
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--ct-bg-header);
+  border-right: 1px solid var(--ct-border);
+  box-shadow: var(--ct-shadow, 0 8px 24px rgb(0 0 0 / 0.3));
+}
+
+.ct-screen__strip[hidden] {
+  display: none;
+}
+
+.ct-screen__strip-title {
+  flex: none;
+  overflow: hidden;
+  margin: 0;
+  padding: var(--ct-space-2) var(--ct-space-3);
+  font-size: var(--ct-text-sm);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ct-screen__items {
+  flex: 1;
+  overflow: auto;
+  margin: 0;
+  padding: 0 0 var(--ct-space-2);
+  list-style: none;
+  overscroll-behavior: contain;
+}
+
+.ct-screen__item {
+  display: flex;
+  align-items: center;
+  gap: var(--ct-space-2);
+  min-height: var(--ct-touch);
+  padding: var(--ct-space-1) var(--ct-space-3);
+  color: var(--ct-text);
+  font-size: var(--ct-text-sm);
+  text-decoration: none;
+}
+
+.ct-screen__item:hover {
+  background: var(--ct-hover-bg);
+}
+
+.ct-screen__item--current {
+  background: var(--ct-selected-bg, var(--ct-hover-bg));
+  box-shadow: inset 3px 0 0 var(--ct-accent);
+}
+
+.ct-screen__n {
+  min-width: 2ch;
+  color: var(--ct-muted);
+  font-size: var(--ct-text-xs, 11px);
+  text-align: right;
+}
+
+.ct-screen__thumb {
+  display: inline-flex;
+  flex: none;
+  width: 64px;
+  height: 36px;
+  overflow: hidden;
+  border-radius: 4px;
+  background: var(--an-canvas-bg, #000);
+}
+
+.ct-screen__thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.ct-screen__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 45rem) {
+  .ct-screen__strip {
+    top: auto;
+    right: 0;
+    width: auto;
+    max-height: 55%;
+    border-top: 1px solid var(--ct-border);
+    border-right: 0;
+    border-radius: var(--ct-radius) var(--ct-radius) 0 0;
+  }
+
+  /* The bar keeps previous / next; the title gives way. */
+  .ct-screen__nav ~ .ct-review__title {
+    display: none;
+  }
+
+  .ct-screen__thru {
+    padding: 0 var(--ct-space-1);
+    font-size: var(--ct-text-xs, 11px);
+  }
+}
+
+/* The order of a list field (ADR-0043). */
+.ct-list-order__wrap {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ct-space-2);
+  padding: var(--ct-space-3);
+}
+
+.ct-list-order__title {
+  margin: 0;
+  font-size: var(--ct-text-md, 15px);
+}
+
+.ct-list-order__play {
+  align-self: flex-start;
+}
+
+.ct-list-order__status {
+  margin: 0;
+}
+
+.ct-list-order {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ct-list-order[aria-busy="true"] {
+  opacity: 0.7;
+}
+
+.ct-list-order__row {
+  display: flex;
+  align-items: center;
+  gap: var(--ct-space-1);
+  min-height: var(--ct-touch);
+  border-bottom: 1px solid var(--ct-border);
+  background: var(--ct-bg, transparent);
+}
+
+.ct-list-order__row--drag {
+  position: relative;
+  z-index: 1;
+  box-shadow: 0 6px 18px rgb(0 0 0 / 0.25);
+}
+
+.ct-list-order__row--mark {
+  box-shadow: inset 0 2px 0 var(--ct-accent);
+}
+
+.ct-list-order__grip {
+  cursor: grab;
+  touch-action: none;
+}
+
+.ct-list-order__n {
+  min-width: 3ch;
+  color: var(--ct-muted);
+  text-align: right;
+}
+
+.ct-list-order__name {
+  flex: 1;
+  overflow: hidden;
+  color: var(--ct-text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

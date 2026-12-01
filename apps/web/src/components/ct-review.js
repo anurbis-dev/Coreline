@@ -2,19 +2,26 @@
 // unchanged, over a review of one file field. The player is on the left and the notes panel on the right; below
 // the annotator's breakpoint (Sight R0d, `narrowAt`) the panel goes under the player.
 // /review/:type/:id/:field
+// Screening (ADR-0043): /screen/:type/:id/:list plays an ordered list of records (a playlist's versions) on the same
+// screen, one item at a time: the item's first file field, its review and notes, with previous / next, a strip of the
+// items, keys and "play through". The list is watched live (rule 5).
 
 import { t, tOptional } from "../i18n/index.js";
 import { api } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
 import { readPersonal, writePersonal } from "../lib/personal-storage.js";
 import { realtime } from "../lib/realtime.js";
+import { itemsOf, mediaFieldOf, parseRef, sameRef, screenHref, stepFrom } from "../lib/playlists.js";
 import { recordHref } from "../lib/record-paths.js";
 import { createReview3d, pickMainModel } from "../lib/review-3d.js";
 import { createCorelineStore, extOf, isReviewFile, mediaKind, reviewAssetId } from "../lib/review-store.js";
 import { entityType, loadSchema } from "../lib/schema.js";
 import { currentUser, onSessionChange } from "../lib/session.js";
 import { uploadFile } from "../lib/thumbnails.js";
-import { goBack } from "../lib/router.js";
+import { goBack, replaceAddress } from "../lib/router.js";
+import { THUMBNAIL_COLUMN, THUMBNAIL_KEY } from "../lib/thumbnails.js";
+import { links, NAMES_EVENT } from "../lib/links.js";
+import { icon } from "../ui/icons.js";
 import { createAnnotator } from "../vendor/sight/annotate.js";
 import { mountImage } from "../vendor/sight/viewers/image.js";
 import { createVideoBar } from "../vendor/sight/viewers/video-bar.js";
@@ -30,6 +37,16 @@ export const NARROW_AT = 720;
  * @param {Record<string, unknown>} [vars]
  */
 export const sightT = (key, vars) => tOptional(`sight.${key}`, /** @type {any} */ (vars)) ?? undefined;
+
+/** Whether screening plays through, one personal value (ADR-0043). */
+const PLAY_THROUGH_KEY = "coreline-screen-play-through";
+
+/**
+ * @typedef {{ list: { type: string, id: number }, field: string, media: string, name: string, items: { type: string, id: number }[],
+ *   at: { type: string, id: number } | null, lastIndex: number, backHref: string, targetType: string, nav: HTMLElement, strip: HTMLElement,
+ *   prev: HTMLButtonElement, next: HTMLButtonElement, position: HTMLElement, stripBtn: HTMLButtonElement, thru: HTMLButtonElement,
+ *   playThrough: boolean, autoplay: boolean, thumbs: Map<number, string> }} Screen
+ */
 
 /** Personal settings of the annotator are stored under this prefix (ADR-0034). */
 const SETTING_PREFIX = "coreline-sight:";
@@ -79,7 +96,7 @@ function readTurns() {
 }
 
 export class CtReview extends HTMLElement {
-  /** @type {{ type?: string, id?: string, field?: string }} */
+  /** @type {{ type?: string, id?: string, field?: string, list?: string }} */
   params = {};
   /** @type {(() => void)[]} */
   cleanups = [];
@@ -92,12 +109,23 @@ export class CtReview extends HTMLElement {
   mounted = false;
   token = 0;
 
+  /**
+   * Screening state (ADR-0043), null on the one-file review: the list record, its items in order, the item on screen
+   * and where it was in the list (to step on when it is removed meanwhile).
+   * @type {Screen | null}
+   */
+  screen = null;
+  /** @type {(() => void)[]} the screening's own cleanups (the list's live view, keys), kept across items */
+  screenCleanups = [];
+
   connectedCallback() {
-    void this.open();
+    void (this.params.list ? this.openScreen() : this.open());
   }
 
   disconnectedCallback() {
     this.close();
+    for (const fn of this.screenCleanups.splice(0)) fn();
+    this.screen = null;
   }
 
   close() {
@@ -112,17 +140,25 @@ export class CtReview extends HTMLElement {
     this.viewer = null;
   }
 
-  async open() {
+  /**
+   * Opens the review of one file field: the route's, or the screening's item on screen.
+   * @param {{ type: string, id: number, field: string } | null} [item] the screening's item (null: the route's)
+   */
+  async open(item = null) {
     const token = ++this.token;
     const user = currentUser();
-    const type = String(this.params.type ?? "");
-    const id = Number(this.params.id);
-    const field = String(this.params.field ?? "");
-    if (!user || !type || !Number.isSafeInteger(id) || id < 1 || !field) return this.showMessage(t("review.notFound"));
+    const type = String(item?.type ?? this.params.type ?? "");
+    const id = Number(item?.id ?? this.params.id);
+    const field = String(item?.field ?? this.params.field ?? "");
+    const sc = item ? this.screen : null;
+    // On a screening, a message keeps the bar with previous / next, so one unreadable item does not stop the session.
+    const fail = (/** @type {string} */ text) => (sc ? this.showScreenMessage(text) : this.showMessage(text));
+    if (!user || !type || !Number.isSafeInteger(id) || id < 1 || !field) return fail(t("review.notFound"));
     const target = { type, id, field };
     const aid = reviewAssetId(target);
     const { store, annot, light } = sharedFor(user);
-    render(this, h("p", { class: "ct-muted ct-review__message" }, t("app.loading")));
+    // Screening keeps the previous item on screen until the next one is read.
+    if (!sc) render(this, h("p", { class: "ct-muted ct-review__message" }, t("app.loading")));
 
     /** @type {any} */
     let schema = null;
@@ -133,7 +169,7 @@ export class CtReview extends HTMLElement {
     } catch (e) {
       if (token !== this.token) return;
       const status = Number(/** @type {any} */ (e)?.status);
-      return this.showMessage(status === 404 || status === 403 ? t("review.notFound") : t("review.loadFailed"));
+      return fail(status === 404 || status === 403 ? t("review.notFound") : t("review.loadFailed"));
     }
     if (token !== this.token) return;
 
@@ -144,15 +180,16 @@ export class CtReview extends HTMLElement {
     const file = store.file(aid);
     const title = [recordName || `${entity?.label ?? type} ${id}`, fieldDef?.label ?? field].join(" · ");
 
-    const back = h("button", { type: "button", class: "ct-review__tool", title: t("review.back"), "aria-label": t("review.back"), onclick: () => goBack(backHref) }, "←");
+    const back = h("button", { type: "button", class: "ct-review__tool", title: t("review.back"), "aria-label": t("review.back"), onclick: () => goBack(sc?.backHref ?? backHref) }, "←");
     const badge = () => h("span", { class: "an-badge", hidden: true });
     const drawBtn = h("button", { type: "button", id: "annoBtn", class: "ct-review__tool an-btn", title: t("review.draw"), "aria-label": t("review.draw"), onclick: () => annot.toggle() }, t("review.drawShort"), badge());
     const notesBtn = h("button", { type: "button", id: "notesBtn", class: "ct-review__tool an-btn", title: t("review.notes"), "aria-label": t("review.notes") }, t("review.notesShort"), badge());
     const eyeBtn = h("button", { type: "button", id: "drawEyeBtn", class: "ct-review__tool an-btn", hidden: true, "aria-label": t("review.hideDrawings") });
-    const bar = h("div", { class: "light-bar ct-review__bar" }, back, h("h1", { class: "ct-review__title", title }, title), h("span", { class: "ct-review__spacer" }), eyeBtn, drawBtn, notesBtn);
+    const bar = h("div", { class: "light-bar ct-review__bar" }, back, sc ? sc.nav : null, h("h1", { class: "ct-review__title", title }, title), h("span", { class: "ct-review__spacer" }), eyeBtn, drawBtn, notesBtn);
     const stage = h("div", { class: "ct-review__stage" });
     // The frame's old content (a previous screen's bar, stage, and the annotator's panel) goes with it.
     render(light, bar, stage);
+    if (sc) light.append(sc.strip);
     render(this, light);
 
     const kind = file ? viewerFor({ kind: mediaKind(file) }) : null;
@@ -259,7 +296,17 @@ export class CtReview extends HTMLElement {
       };
       media.addEventListener("error", onError);
       media.addEventListener(isVideo ? "loadeddata" : "load", () => (retried = false));
+      // Screening: "play through" starts the next item's video, and its end moves on (ADR-0043).
+      if (sc && media instanceof HTMLVideoElement) {
+        if (sc.autoplay) media.addEventListener("loadeddata", () => void media.play().catch(() => {}), { once: true });
+        sc.autoplay = false;
+        media.addEventListener("ended", () => {
+          if (token === this.token && sc.playThrough && !media.loop) this.step(1, true);
+        });
+      }
     }
+    // Read the next item ahead, so stepping on does not wait for its review and links.
+    if (sc) this.readAhead();
 
     // Live: rows changed elsewhere go to the annotator by id (rule 5).
     const unwatch = store.watch(aid, (rows) => annot.applyRows(rows), (msg) => {
@@ -392,6 +439,263 @@ export class CtReview extends HTMLElement {
       obs.disconnect();
       m.unmount();
     });
+  }
+
+  /**
+   * The screening of an ordered list (ADR-0043): reads the list record, watches it live, and opens its items one by one.
+   */
+  async openScreen() {
+    const type = String(this.params.type ?? "");
+    const id = Number(this.params.id);
+    const listField = String(this.params.list ?? "");
+    if (!currentUser() || !type || !Number.isSafeInteger(id) || id < 1 || !listField) return this.showMessage(t("review.notFound"));
+    render(this, h("p", { class: "ct-muted ct-review__message" }, t("app.loading")));
+    /** @type {any} */
+    let schema = null;
+    /** @type {any} */
+    let record = null;
+    try {
+      [schema, record] = await Promise.all([loadSchema(), api("GET", `/records/${type}/${id}`)]);
+    } catch (e) {
+      const status = Number(/** @type {any} */ (e)?.status);
+      return this.showMessage(status === 404 || status === 403 ? t("review.notFound") : t("review.loadFailed"));
+    }
+    if (!this.isConnected) return;
+    const entity = entityType(schema, type);
+    const def = entity?.fields.find((/** @type {any} */ f) => f.key === listField);
+    const targets = def?.targets ?? def?.settings?.targets ?? [];
+    if (!entity || def?.type !== "multi_entity" || targets.length !== 1) return this.showMessage(t("review.notFound"));
+    const params = new URLSearchParams(location.search);
+    const media = params.get("media") || mediaFieldOf(schema, String(targets[0]))?.key || "";
+    if (!media) return this.showMessage(t("screen.noMedia"));
+    const listName = String((entity.displayField ? record.fields?.[entity.displayField] : "") || `${entity.label} ${id}`);
+
+    const position = h("span", { class: "ct-screen__pos ct-mono", "aria-live": "polite" });
+    const prev = h("button", { type: "button", class: "ct-review__tool", title: t("screen.prevKeys"), "aria-label": t("screen.prev"), onclick: () => this.step(-1) }, icon("chevron-left"));
+    const next = h("button", { type: "button", class: "ct-review__tool", title: t("screen.nextKeys"), "aria-label": t("screen.next"), onclick: () => this.step(1) }, icon("chevron-right"));
+    const stripBtn = h("button", { type: "button", class: "ct-review__tool", title: t("screen.items"), "aria-label": t("screen.items"), "aria-expanded": "false", onclick: () => this.toggleStrip() }, icon("list-video"));
+    const thru = h("button", { type: "button", class: "ct-review__tool ct-screen__thru", title: t("screen.playThroughTitle"), "aria-pressed": "false", onclick: () => this.setPlayThrough(!sc.playThrough) }, t("screen.playThrough"));
+    const strip = h("nav", { class: "ct-screen__strip", "aria-label": t("screen.items"), hidden: true });
+    /** @type {Screen} */
+    const sc = {
+      list: { type, id },
+      field: listField,
+      media,
+      name: listName,
+      items: itemsOf(record.fields?.[listField]),
+      at: null,
+      lastIndex: -1,
+      backHref: recordHref(schema, { type, id }, record.projectId ?? null),
+      targetType: /** @type {string} */ (targets[0]),
+      nav: h("span", { class: "ct-screen__nav" }, stripBtn, prev, position, next, thru),
+      strip,
+      prev,
+      next,
+      position,
+      stripBtn,
+      thru,
+      playThrough: readPersonal(PLAY_THROUGH_KEY) === "1",
+      autoplay: false,
+      thumbs: new Map(),
+    };
+    this.screen = sc;
+    this.setPlayThrough(sc.playThrough);
+
+    // The list, live: added, removed and reordered items show at once (rule 5).
+    const stop = realtime.subscribe({ type, filter: { field: "id", op: "is", value: id } }, (msg) => {
+      if (this.screen !== sc) return;
+      if (msg.t === "view") {
+        if (!msg.ids.includes(id)) return this.listGone();
+        void api("GET", `/records/${type}/${id}`).then((r) => this.screen === sc && this.listChanged(r.fields?.[listField]), () => {});
+      } else if (msg.t === "delta") {
+        for (const c of msg.changes) {
+          if (c.id !== id) continue;
+          if (c.op === "upsert" && !c.record.deleted) this.listChanged(c.record.fields?.[listField]);
+          else this.listGone();
+        }
+      }
+    });
+    const onNames = () => this.drawStrip();
+    links.addEventListener(NAMES_EVENT, onNames);
+    // Previous / next: PageUp / PageDown and Alt+← / Alt+→, outside text fields. Registered before the item's own keys.
+    const onKey = (/** @type {KeyboardEvent} */ e) => {
+      if (e.defaultPrevented || isTyping(e.target) || e.ctrlKey || e.metaKey) return;
+      const delta = e.code === "PageDown" || (e.altKey && e.code === "ArrowRight") ? 1 : e.code === "PageUp" || (e.altKey && e.code === "ArrowLeft") ? -1 : 0;
+      if (!delta) return;
+      e.preventDefault();
+      if (!e.repeat) this.step(delta);
+    };
+    document.addEventListener("keydown", onKey);
+    this.screenCleanups.push(stop, () => links.removeEventListener(NAMES_EVENT, onNames), () => document.removeEventListener("keydown", onKey));
+
+    const wanted = parseRef(params.get("at"));
+    const first = sc.items.find((x) => sameRef(x, wanted)) ?? wanted ?? sc.items[0] ?? null;
+    void this.loadThumbs();
+    if (!first) {
+      this.drawNav();
+      return this.showScreenMessage(t("screen.empty"));
+    }
+    this.go(first);
+  }
+
+  /**
+   * Shows an item of the screening.
+   * @param {{ type: string, id: number }} ref
+   * @param {boolean} [autoplay] start its video (play through)
+   */
+  go(ref, autoplay = false) {
+    const sc = this.screen;
+    if (!sc) return;
+    sc.at = { type: ref.type, id: ref.id };
+    sc.autoplay = autoplay;
+    const i = sc.items.findIndex((x) => sameRef(x, ref));
+    if (i >= 0) sc.lastIndex = i;
+    replaceAddress(screenHref(sc.list, sc.field, sc.at) + (new URLSearchParams(location.search).get("media") ? `&media=${encodeURIComponent(sc.media)}` : ""));
+    this.drawNav();
+    this.close();
+    void this.open({ type: ref.type, id: ref.id, field: sc.media });
+  }
+
+  /**
+   * Previous (-1) or next (+1) item; nothing at either end.
+   * @param {number} delta
+   * @param {boolean} [autoplay]
+   */
+  step(delta, autoplay = false) {
+    const sc = this.screen;
+    if (!sc) return;
+    const to = stepFrom(sc.items, sc.at, delta, sc.lastIndex);
+    if (to) this.go(to, autoplay);
+  }
+
+  /** Reads the next item's review (signed URLs) ahead of a step. */
+  readAhead() {
+    const sc = this.screen;
+    const user = currentUser();
+    if (!sc || !user) return;
+    const to = stepFrom(sc.items, sc.at, 1, sc.lastIndex);
+    if (to) void sharedFor(user).store.refresh(reviewAssetId({ type: to.type, id: to.id, field: sc.media })).catch(() => {});
+  }
+
+  /** @param {unknown} value the list field's new value */
+  listChanged(value) {
+    const sc = this.screen;
+    if (!sc) return;
+    const items = itemsOf(value);
+    const same = items.length === sc.items.length && items.every((x, i) => sameRef(x, sc.items[i]));
+    sc.items = items;
+    const i = items.findIndex((x) => sameRef(x, sc.at));
+    if (i >= 0) sc.lastIndex = i;
+    if (!same) void this.loadThumbs();
+    this.drawNav();
+  }
+
+  listGone() {
+    const sc = this.screen;
+    if (!sc) return;
+    sc.items = [];
+    this.drawNav();
+  }
+
+  /** The bar's position and buttons, and the strip, for the list as it is now. */
+  drawNav() {
+    const sc = this.screen;
+    if (!sc) return;
+    const i = sc.items.findIndex((x) => sameRef(x, sc.at));
+    sc.position.textContent = i >= 0 ? t("screen.position", { n: i + 1, count: sc.items.length }) : t("screen.notInList", { count: sc.items.length });
+    sc.position.title = sc.name;
+    sc.prev.disabled = !stepFrom(sc.items, sc.at, -1, sc.lastIndex);
+    sc.next.disabled = !stepFrom(sc.items, sc.at, 1, sc.lastIndex);
+    this.drawStrip();
+  }
+
+  drawStrip() {
+    const sc = this.screen;
+    if (!sc || sc.strip.hidden) return;
+    render(
+      sc.strip,
+      h("h2", { class: "ct-screen__strip-title" }, sc.name, " ", h("span", { class: "ct-muted ct-mono" }, String(sc.items.length))),
+      h(
+        "ol",
+        { class: "ct-screen__items" },
+        sc.items.map((item, i) => {
+          const current = sameRef(item, sc.at);
+          const thumb = sc.thumbs.get(item.id);
+          return h(
+            "li",
+            {},
+            h(
+              "a",
+              {
+                class: `ct-screen__item${current ? " ct-screen__item--current" : ""}`,
+                href: screenHref(sc.list, sc.field, item),
+                "aria-current": current ? "true" : null,
+                onclick: /** @type {EventListener} */ ((/** @type {MouseEvent} */ e) => {
+                  if (e.ctrlKey || e.metaKey || e.shiftKey || e.button !== 0) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (matchMedia(`(max-width: ${NARROW_AT}px)`).matches) this.toggleStrip(false);
+                  this.go(item);
+                }),
+              },
+              h("span", { class: "ct-screen__n ct-mono" }, String(i + 1)),
+              h("span", { class: "ct-screen__thumb" }, thumb ? h("img", { src: thumb, alt: "", loading: "lazy", decoding: "async" }) : null),
+              h("span", { class: "ct-screen__name" }, links.name(item) ?? `#${item.id}`),
+            ),
+          );
+        }),
+      ),
+    );
+    sc.strip.querySelector(".ct-screen__item--current")?.scrollIntoView({ block: "nearest" });
+  }
+
+  /** @param {boolean} [show] */
+  toggleStrip(show) {
+    const sc = this.screen;
+    if (!sc) return;
+    sc.strip.hidden = !(show ?? sc.strip.hidden);
+    sc.stripBtn.setAttribute("aria-expanded", String(!sc.strip.hidden));
+    sc.stripBtn.classList.toggle("on", !sc.strip.hidden);
+    this.drawStrip();
+  }
+
+  /** @param {boolean} on */
+  setPlayThrough(on) {
+    const sc = this.screen;
+    if (!sc) return;
+    sc.playThrough = on;
+    writePersonal(PLAY_THROUGH_KEY, on ? "1" : "0");
+    sc.thru.setAttribute("aria-pressed", String(on));
+    sc.thru.classList.toggle("on", on);
+  }
+
+  /** The items' pictures for the strip (the type's thumbnail sources, ADR-0028). */
+  async loadThumbs() {
+    const sc = this.screen;
+    if (!sc) return;
+    const ids = [...new Set(sc.items.map((x) => x.id))].filter((id) => !sc.thumbs.has(id)).slice(0, 1000);
+    if (!ids.length) return;
+    try {
+      const { values } = await api("POST", "/columns", { type: sc.targetType, ids, columns: [THUMBNAIL_COLUMN] });
+      for (const id of ids) sc.thumbs.set(id, String(values?.[id]?.[THUMBNAIL_KEY]?.url ?? ""));
+      if (this.screen === sc) this.drawStrip();
+    } catch {
+      // No pictures: the strip shows names.
+    }
+  }
+
+  /**
+   * A message in place of an item that cannot be shown; the bar keeps previous / next.
+   * @param {string} text
+   */
+  showScreenMessage(text) {
+    const sc = this.screen;
+    const user = currentUser();
+    if (!sc || !user) return this.showMessage(text);
+    const { light } = sharedFor(user);
+    const back = h("button", { type: "button", class: "ct-review__tool", title: t("review.back"), "aria-label": t("review.back"), onclick: () => goBack(sc.backHref) }, "←");
+    render(light, h("div", { class: "light-bar ct-review__bar" }, back, sc.nav, h("h1", { class: "ct-review__title" }, sc.name)), h("div", { class: "ct-review__stage" }, h("p", { class: "ct-muted ct-review__message", role: "status" }, text)), sc.strip);
+    render(this, light);
   }
 
   /** The video bar's DOM (video-bar.js reads it by these classes and data attributes). */

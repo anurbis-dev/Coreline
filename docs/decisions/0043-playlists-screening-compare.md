@@ -43,7 +43,7 @@ ShotGrid's own answer is a Playlist entity with a "Versions" connection that has
 
 ### Playlists are data
 
-- **A playlist is any record with an ordered multi_entity field whose targets have a file field.** The starter `playlist.versions` is the common case; nothing in the code names `playlist` or `version` (rule 1). A studio can add an ordered list of versions to any type (a "client delivery", a "cut"), and screening works on it.
+- **A playlist is any record with an ordered multi_entity field whose one target type has a media file field** (see Screening). The starter `playlist.versions` is the common case; nothing in the code names `playlist` or `version` (rule 1). A studio can add an ordered list of versions to any type (a "client delivery", a "cut"), and screening works on it.
 - **The order is the multi_entity array** (option 2). No new table, no migration.
 
 ### Computed list changes (server)
@@ -72,7 +72,7 @@ coreline links TYPE ID FIELD --remove REF...
 
 ### Screening (web)
 
-- **Route `/review/:type/:id/:field` stays the one-file review.** Screening is `/screen/:type/:id/:list` (`/screen/playlist/12/versions`), with `?at=TYPE:ID` for the item on screen (replaced in history as the user steps, so the link opens the same version). The media field of an item is the first `file` field of its type, or `?media=FIELD`.
+- **Route `/review/:type/:id/:field` stays the one-file review.** Screening is `/screen/:type/:id/:list` (`/screen/playlist/12/versions`), with `?at=TYPE:ID` for the item on screen (replaced in history as the user steps, so the link opens the same version). The media field of an item is the first `file` field of its type that is not the type's own picture (its first thumbnail source, ADR-0028: a shot's `thumbnail` is a file field), or `?media=FIELD`. A version plays `media`; lists of shots or people offer no "Play".
 - **The screen is the review screen** with a list: the same viewer, annotator, notes panel, live rows and capabilities for the item on screen. Notes stay per version, as today.
 - **Navigation:** previous / next buttons and a position ("3 / 12") in the bar; `PageUp` / `PageDown` (free in Sight's annotator and the viewers) and `Alt+←` / `Alt+→`; a strip of the items (thumbnail, name, status) that opens as a panel on the left on desktop and as a sheet from the bottom on a phone. "Play through" (off by default): a video that ends moves on to the next item and plays it.
 - **Live:** the screen watches the list record through the realtime record view (rule 5): added, removed and reordered items show at once; the item on screen stays on screen when it is removed from the list (marked "not in the list").
