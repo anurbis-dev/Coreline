@@ -1,8 +1,8 @@
 # Files copied from Sight (https://github.com/anurbis-dev/sight-media-viewer), never edited here (ADR-0037).
 # Update: npm run sync:sight -- --from <Sight checkout> --commit <sha>. Check: npm run sync:sight -- --check.
-commit ce78c07f2f48aa3c2b89a1421e004a9fd2012f8f
+commit 080e8a9b3a6ff52bb96f7c5b3d3993eec129e7a5
 file tests/fixtures/merge_cases.json apps/server/src/review/fixtures/merge_cases.json sha256 b44b138f2f2d7c13b40f4df2061efd10a330e9ad9e14642f8028f4d4a248d33d
-file app/static/annotate.js apps/web/src/vendor/sight/annotate.js sha256 57fbb54ab450c135d2797b6b2e71518582ee5e43c932c4b0512f254b3a29947d
+file app/static/annotate.js apps/web/src/vendor/sight/annotate.js sha256 5faaf32bcef0192a00e4ec9985712c7842dce17f96f019d3d750c39a30048e1c
 file app/static/caption-plate.js apps/web/src/vendor/sight/caption-plate.js sha256 f62490ac4336e9f844419ada606cfbedfed0228ec3fde0fed66b3a9876da6527
 file app/static/cursors.js apps/web/src/vendor/sight/cursors.js sha256 4caefa20b1a33beb10e4417722130803ab8c1c67bb971a4badaa8c82abb829b0
 file app/static/key-help.js apps/web/src/vendor/sight/key-help.js sha256 9622821967c45a4cae4f0b34923b2739589a2384870b1ce747ea4b93f25fe084
