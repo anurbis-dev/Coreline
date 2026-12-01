@@ -115,10 +115,9 @@ Review notes as note records (R5, first item, ADR-0042, `stage/r5-review-notes` 
 - **Deletes and imports.** A tombstone deletes the note and its replies, and a revival restores them. Merges and `.srev` imports mirror only the rows they change.
 - **Storage.** A link table, migration 0017 `review_note_links`; no Sight change. All events are written in one transaction.
 - **Configuration.** The setting `review.noteMirror`, data, checked against the schema.
-- **CLI and screens.** `coreline review mirror-config | mirror TYPE ID FIELD | note TYPE ID`. The note screen shows "Open in review" for mirrored notes.
+- **CLI and screens.** `coreline review mirror-config | mirror TYPE ID FIELD | note TYPE ID`. The note screen shows "Open in review" for mirrored notes: it opens `/review/:type/:id/:field?note=<row or reply id>`, and the review screen calls Sight's `focusNote` (Sight 0.152.0), which opens the notes panel and picks the note, or the note of a reply scrolled to the reply (`stage/r5-review-notes-focus`; checked in Chromium at 1280 and 390 px).
 - **Checked** in Chromium against a local server at 1280 and 390 px: Bob's inbox gets Ann's review note; Bob closes it (the review says done, with his state event) and replies (one reply, in the review thread); the link opens the review screen.
 - **Not yet:**
-  - the link does not focus the note on the review screen: Sight's annotator exposes no `goNote(id)`; a small Sight addition would allow it;
   - roles that hide reviews (`review: []`) must also hide mirrored notes (use `set: {note_type: "internal"}` plus a row condition);
   - big `.srev` imports notify once per note until digests exist.
 

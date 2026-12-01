@@ -15,7 +15,7 @@ import { PROJECT_TYPE } from "../meta/meta.ts";
 import { loadSettings } from "../settings.ts";
 import { RC, type ReviewRow } from "./core.ts";
 import { anchorFor, resolveMirror, sightState, stateFor, statusFor, type NoteMirrorConfig, type ResolvedMirror } from "./mirror-config.ts";
-import { loadRows, mergeReviewIn, resolveTarget, ReviewError, reviewIdOf, type ResolvedTarget, type Target } from "./review.ts";
+import { loadRows, mergeReviewIn, resolveTarget, REVIEW_EVENT, ReviewError, reviewIdOf, type ResolvedTarget, type Target } from "./review.ts";
 
 const isObj = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
 const SUBJECT_MAX = 120;
@@ -71,32 +71,27 @@ const firstLine = (s: string) => {
 };
 const sameValue = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 
-/** People by author name, looked up once per write: the writer by their own name, else one active user of that name. */
+/**
+ * The person an author name stands for: only the writer's own name maps to their person. Other names in review rows
+ * are free text (Sight, a .srev, ADR-0037 "Author"), so they never become a person link: anyone with `write` could
+ * otherwise make a note look written by somebody else.
+ */
 class Authors {
-  private readonly cache = new Map<string, EntityRef | null>();
-  private readonly c: pg.ClientBase;
   private readonly targets: readonly string[];
   private readonly writer: { name: string; person: EntityRef | null } | null;
-  constructor(c: pg.ClientBase, targets: readonly string[], writer: { name: string; person: EntityRef | null } | null) {
-    this.c = c;
+  constructor(targets: readonly string[], writer: { name: string; person: EntityRef | null } | null) {
     this.targets = targets;
     this.writer = writer;
   }
 
-  async person(name: unknown): Promise<EntityRef | null> {
-    if (typeof name !== "string" || !name) return null;
-    if (this.writer && name === this.writer.name && this.writer.person) return this.ok(this.writer.person);
-    if (!this.cache.has(name)) {
-      const r = await this.c.query("SELECT person_type, person_id FROM users WHERE active AND person_id IS NOT NULL AND (name = $1 OR login = $1)", [name]);
-      this.cache.set(name, r.rowCount === 1 ? { type: r.rows[0].person_type, id: Number(r.rows[0].person_id) } : null);
-    }
-    return this.ok(this.cache.get(name) ?? null);
-  }
-
-  private ok(p: EntityRef | null): EntityRef | null {
-    return p && this.targets.includes(p.type) ? p : null;
+  person(name: unknown): EntityRef | null {
+    if (typeof name !== "string" || !name || !this.writer || name !== this.writer.name || !this.writer.person) return null;
+    return this.targets.includes(this.writer.person.type) ? this.writer.person : null;
   }
 }
+
+/** A body with its author's name in front when the record has no author person to show. */
+const withName = (author: unknown, person: unknown, text: string) => (!isEntityRef(person) && typeof author === "string" && author ? `${author}: ${text}` : text);
 
 async function writerOf(c: pg.ClientBase, actorId: number | null): Promise<{ name: string; person: EntityRef | null } | null> {
   if (actorId === null) return null;
@@ -163,15 +158,19 @@ export async function mirrorReviewRows(
   const found = await writerOf(c, ctx.actorId);
   const writer = found && ctx.author !== undefined ? { ...found, name: ctx.author } : found;
   // The writer's own name stands for them; other names (Sight, a .srev) are matched to one active user if they can be.
-  const authors = new Authors(c, (m.author && m.type.fields.get(m.author)?.def.targets) || [], writer);
+  const authors = new Authors((m.author && m.type.fields.get(m.author)?.def.targets) || [], writer);
   let to: EntityRef[] | null = null;
   const toOf = async () => (to ??= await recipients(c, schema, m, t));
 
   const ops: WriteOp[] = [];
   /** The link each create makes, by op index. */
   const creates = new Map<number, { rowId: string; replyId: string }>();
+  /** The review row each operation is for, by op index (error messages). */
+  const rowOf = new Map<number, string>();
+  let current = "";
   const push = (op: WriteOp, link?: { rowId: string; replyId: string }) => {
     if (link) creates.set(ops.length, link);
+    rowOf.set(ops.length, current);
     ops.push(op);
   };
   const base = () => ({ ...(project !== null && m.type.projectScoped ? { project: { type: PROJECT_TYPE, id: project } } : {}), [anchor]: { type: t.type, id: t.id } });
@@ -188,6 +187,7 @@ export async function mirrorReviewRows(
   };
 
   for (const row of rows) {
+    current = row.id;
     const old = before.get(row.id);
     const live = row.kind === "note" && row.deleted_at == null;
     const link = links.get(linkKey(row.id, ""));
@@ -200,9 +200,10 @@ export async function mirrorReviewRows(
       for (const l of links.values()) if (l.rowId === row.id && l.replyId) deleteNote(notes.get(l.noteId));
       continue;
     }
-    const authorPerson = await authors.person(row.data.author);
+    const authorPerson = authors.person(row.data.author);
     const text = textOf(row.data);
-    const body = !authorPerson && typeof row.data.author === "string" && row.data.author ? `${row.data.author}: ${text}` : text;
+    // The text or its author changed in the review (or nothing is stored to compare): the body is written again.
+    const contentChanged = !old || old.kind !== "note" || textOf(old.data) !== text || old.data.author !== row.data.author;
     const subject = firstLine(typeof row.data.text === "string" && row.data.text.trim() ? row.data.text : text);
     const state = sightState(row.data);
     const stateChanged = !old || old.kind !== "note" || old.deleted_at != null || sightState(old.data) !== state;
@@ -212,7 +213,7 @@ export async function mirrorReviewRows(
     if (link && !note) continue; // linked to a record that no longer exists: never re-created under the same link
     if (!note) {
       const fields: Record<string, unknown> = { ...m.config.set, ...base() };
-      set(fields, m.body, body);
+      set(fields, m.body, withName(row.data.author, authorPerson, text));
       set(fields, m.subject, subject);
       set(fields, m.status, statusFor(m.config, state, null));
       if (authorPerson) set(fields, m.author, authorPerson);
@@ -226,8 +227,11 @@ export async function mirrorReviewRows(
       const want = (key: string | null, value: unknown) => {
         if (usable(key) && !sameValue(note.fields[key], value)) fields[key] = value;
       };
-      want(m.body, body);
-      want(m.subject, subject);
+      // Who writes now does not change the body: the name goes in front only when the record shows no author.
+      if (contentChanged || note.deleted) {
+        want(m.body, withName(row.data.author, m.author ? note.fields[m.author] : null, text));
+        want(m.subject, subject);
+      }
       if (stateChanged || note.deleted) want(m.status, statusFor(m.config, state, m.status ? note.fields[m.status] : null));
       updateNote(note, fields);
       parentRef = { type: m.type.key, id: note.id };
@@ -242,18 +246,20 @@ export async function mirrorReviewRows(
         deleteNote(rnote);
         continue;
       }
-      const rAuthor = await authors.person(reply.author);
+      const rAuthor = authors.person(reply.author);
       const rText = typeof reply.text === "string" && reply.text.trim() ? reply.text.trim() : "…";
-      const rBody = !rAuthor && typeof reply.author === "string" && reply.author ? `${reply.author}: ${rText}` : rText;
       if (rnote) {
+        const was = old && Array.isArray(old.data.replies) ? old.data.replies.find((x) => isObj(x) && x.id === reply.id) : undefined;
+        const replyChanged = !isObj(was) || was.text !== reply.text || was.author !== reply.author || !!was.deleted;
+        const rBody = withName(reply.author, m.author ? rnote.fields[m.author] : null, rText);
         const fields: Record<string, unknown> = {};
-        if (usable(m.body) && !ctx.fresh?.has(linkKey(row.id, reply.id as string)) && !sameValue(rnote.fields[m.body], rBody)) fields[m.body] = rBody;
+        if (usable(m.body) && (replyChanged || rnote.deleted) && !ctx.fresh?.has(linkKey(row.id, reply.id as string)) && !sameValue(rnote.fields[m.body], rBody)) fields[m.body] = rBody;
         updateNote(rnote, fields);
         continue;
       }
       if (rl) continue; // linked to a record that no longer exists: never re-created under the same link
       const fields: Record<string, unknown> = { ...m.config.set, ...base(), [m.replyTo]: parentRef };
-      set(fields, m.body, rBody);
+      set(fields, m.body, withName(reply.author, rAuthor, rText));
       set(fields, m.subject, parentSubject.startsWith("Re: ") ? parentSubject : `Re: ${parentSubject}`);
       if (rAuthor) set(fields, m.author, rAuthor);
       // The thread's people: the note's addressees and its author, without the one replying.
@@ -265,8 +271,17 @@ export async function mirrorReviewRows(
     }
   }
   if (!ops.length) return {};
-  // A derived write: checked by nobody, made as the review's writer (ADR-0042).
-  const results = await applyOpsIn(c, schema, ctx.actorId, ops, undefined);
+  // A derived write: checked by nobody, made as the review's writer (ADR-0042). Its errors name the review note, not
+  // an operation the caller never sent.
+  let results: OpResult[];
+  try {
+    results = await applyOpsIn(c, schema, ctx.actorId, ops, undefined);
+  } catch (e) {
+    if (!(e instanceof WriteError) && (e as { code?: string }).code !== "23505") throw e;
+    const op = e instanceof WriteError ? ops[e.index] : undefined;
+    const row = e instanceof WriteError ? (rowOf.get(e.index) ?? "?") : "?";
+    throw new ReviewError(400, `review note ${row} could not be mirrored into ${op?.type ?? m.type.key} records: ${(e as Error).message}`);
+  }
   const made: Record<string, { type: string; id: number }> = {};
   for (const [i, r] of results.entries()) {
     if (r.event) ctx.events.add(r.event);
@@ -452,9 +467,9 @@ export async function remirrorReview(pool: pg.Pool, schema: LoadedSchema, access
     const rows = await loadRows(c, reviewId);
     const events = new EventBuffer();
     const links = await mirrorReviewRows(c, schema, { actorId: access.user.id, events }, t, reviewId, rows, new Map());
-    const notes = events.events.length;
+    const notes = new Set(events.events.map((e) => e.entityId)).size;
     if (Object.keys(links).length) {
-      events.add({ entityType: "_review", entityId: reviewId, op: "update", projectId: t.projectId, changes: { target: { type: t.type, id: t.id, field: t.field }, rows: {}, notes: Object.fromEntries(Object.entries(links).map(([k, v]) => [k, [null, v]])) } });
+      events.add({ entityType: REVIEW_EVENT, entityId: reviewId, op: "update", projectId: t.projectId, changes: { target: { type: t.type, id: t.id, field: t.field }, rows: {}, notes: Object.fromEntries(Object.entries(links).map(([k, v]) => [k, [null, v]])) } });
     }
     const seq = await events.flush(c, access.user.id);
     await c.query("COMMIT");

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { DEFAULT_SHOWN, NEW_STATUS, NOTE, noteAnchor, notesOf, replyOps, topicsFilter } from "./notes.js";
+import { DEFAULT_SHOWN, NEW_STATUS, NOTE, noteAnchor, noteParam, notesOf, replyOps, reviewHref, topicsFilter } from "./notes.js";
 
 const template = JSON.parse(readFileSync(new URL("../../../../templates/production-schema.json", import.meta.url), "utf8"));
 
@@ -81,4 +81,15 @@ test("a record page hangs notes on `about`, or on the one other note link to its
   assert.equal(noteAnchor(off, "playlist"), null, "a field the project switched off does not count");
   const two = /** @type {any} */ (notesOf(fields({ ...starter, other: ["playlist"] })));
   assert.equal(noteAnchor(two, "playlist"), null, "two candidates: no guess, only the linked tabs");
+});
+
+test("Open in review addresses the note, or the reply a reply note mirrors (ADR-0042)", () => {
+  const src = { type: "version", id: 7, field: "media", row: "00000000000000A1", reply: null };
+  assert.equal(reviewHref(src), "/review/version/7/media?note=00000000000000a1");
+  assert.equal(reviewHref({ ...src, reply: "00000000000000b2" }), "/review/version/7/media?note=00000000000000b2");
+  assert.equal(reviewHref({ type: "version", id: 7, field: "media" }), "/review/version/7/media");
+  assert.equal(reviewHref({ ...src, row: "not-an-id" }), "/review/version/7/media", "only FORMAT.md ids go in the address");
+  assert.equal(noteParam("?note=00000000000000A1"), "00000000000000a1");
+  assert.equal(noteParam("?note=x"), null);
+  assert.equal(noteParam(""), null);
 });

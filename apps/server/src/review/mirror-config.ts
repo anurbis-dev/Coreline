@@ -120,7 +120,9 @@ export function resolveMirror(schema: LoadedSchema, config: NoteMirrorConfig): {
   for (const k of Object.keys(config.set)) if (!type.fields.has(k)) return { problem: `set: no field "${k}" on ${type.key}` };
   // A required field the mirror does not fill (and that has no default) would refuse every mirrored note, and with it
   // the review write: such a schema leaves the mirror inactive instead.
-  const filled = new Set([config.fields.body, config.fields.replyTo, config.fields.subject, config.fields.status, config.fields.author, config.fields.to, ...Object.keys(config.set)]);
+  // Always filled: the body, subject, status and anchor. The author, addressees and reply link are filled only sometimes
+  // (an author with no user, a record with nobody to tell, a note that is no reply), so a required one needs `set`.
+  const filled = new Set([config.fields.body, config.fields.subject, config.fields.status, ...config.anchors, ...Object.keys(config.set)]);
   for (const f of type.fields.values()) {
     if (f.required && !f.builtin && !filled.has(f.def.key) && (f.settings.default === undefined || f.settings.default === null)) {
       return { problem: `${type.key}.${f.def.key} is required and the mirror does not fill it (add it to "set")` };
