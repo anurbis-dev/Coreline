@@ -88,3 +88,26 @@ export function replyOps({ projectId, topic, body, author, status }) {
   if (status && status !== topic.fields[NOTE.status]) ops.push({ op: "update", type: NOTE.type, id: topic.id, version: topic.version, fields: { [NOTE.status]: status } });
   return ops;
 }
+
+/** FORMAT.md row and reply ids: 16 hex characters. */
+const ROW_ID = /^[0-9a-f]{16}$/i;
+
+/**
+ * The review screen of a mirrored note's file field (ADR-0042), opened on that note (or on the reply a reply note
+ * mirrors) through `?note=`.
+ * @param {{ type: string, id: number, field: string, row?: string, reply?: string | null }} src
+ */
+export function reviewHref(src) {
+  const path = `/review/${encodeURIComponent(src.type)}/${src.id}/${encodeURIComponent(src.field)}`;
+  const focus = src.reply || src.row;
+  return focus && ROW_ID.test(focus) ? `${path}?note=${focus.toLowerCase()}` : path;
+}
+
+/**
+ * The note (or reply) id a review screen address asks to open, or null.
+ * @param {string} search location.search
+ */
+export function noteParam(search) {
+  const v = new URLSearchParams(search).get("note");
+  return v && ROW_ID.test(v) ? v.toLowerCase() : null;
+}

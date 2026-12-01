@@ -15,6 +15,8 @@ export interface SightAnnotator {
   /** Re-reads host.can (Sight R0f); absent before that pin. */
   refreshCaps?(): void;
   can?(cap: string): boolean;
+  /** Opens the notes panel on a note, or on a reply's note scrolled to the reply (Sight 0.152.0); waits for the rows. */
+  focusNote?(id: string, assetId?: string): Promise<boolean>;
   [member: string]: unknown;
 }
 

@@ -148,7 +148,7 @@ The write path calls the mirror for batches that touch mirrored notes, in the sa
 - **Note records are governed by the note type's rules**, like any note. Reading a mirrored note needs view on the note, not review `view`.
 - **A role can still hide reviews but show notes.** ADR-0039's "a client sees a picture but not the internal notes" holds only if that role also cannot see the mirrored notes. Use `set` (for example `note_type: internal`) and a row condition on the client role. This is called out in docs/API.md.
 - **Writes coming back from notes are checked against review capabilities**, as described above.
-- **`GET /api/review-notes/:type/:id`** gives a note's review (type, id, field, row). It needs view on the note and review `view` on the record, and otherwise answers 404. The web client uses it for "Open in review".
+- **`GET /api/review-notes/:type/:id`** gives a note's review (type, id, field, row). It needs view on the note and review `view` on the record, and otherwise answers 404. The web client uses it for "Open in review", which opens `/review/:type/:id/:field?note=<row id>` (a reply note: its reply id); the review screen passes that id to the annotator's `focusNote` (Sight 0.152.0).
 
 ### API and CLI (ADR-0012)
 
