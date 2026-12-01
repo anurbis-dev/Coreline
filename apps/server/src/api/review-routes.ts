@@ -7,6 +7,7 @@ import type { Access } from "../auth/permissions.ts";
 import type { FileService } from "../files/files.ts";
 import type { LoadedSchema } from "../meta/meta.ts";
 import { exportReview, importReview } from "../review/srev.ts";
+import { mirrorStatus, noteSource, remirrorReview } from "../review/mirror.ts";
 import { ID_PATTERN, mergeReview, linkShot, readReview, ReviewError, rowKey, MAX_ROWS, type Target } from "../review/review.ts";
 
 interface Context {
@@ -131,4 +132,16 @@ export function registerReviewRoutes(api: FastifyInstance, ctx: Context): void {
       return reply.code(r.created ? 201 : 200).send(r);
     },
   );
+
+  // Review notes mirrored into note records (ADR-0042): whether the mirror runs, a whole review mirrored again, and
+  // the review a mirrored note comes from.
+  api.get("/review/note-mirror", async (req) => {
+    ctx.signedIn(req);
+    return mirrorStatus(ctx.pool, await ctx.schema());
+  });
+  api.post(`${base}/mirror`, { schema: { params: PARAMS } }, async (req) => remirrorReview(ctx.pool, await ctx.schema(), await ctx.accessOf(req), target(req)));
+  api.get("/review-notes/:type/:id", { schema: { params: { type: "object", properties: { type: KEY, id: TARGET.id } } } }, async (req) => {
+    const p = req.params as { type: string; id: number };
+    return noteSource(ctx.pool, await ctx.schema(), await ctx.accessOf(req), p.type, p.id);
+  });
 }

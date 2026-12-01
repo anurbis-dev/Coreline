@@ -223,6 +223,14 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     assert.equal((await cli("admin", ["review", "import", "task", String(a.id), "movie", join(dir, "missing.srev")])).code, EXIT.notFound);
     assert.equal((await cli("admin", ["review", "export", "task", String(a.id)])).code, EXIT.usage);
     assert.equal((await cli("admin", ["review", "import", "task", String(a.id), "movie", "-"], { stdin: "not json" })).code, EXIT.invalid);
+    // The note mirror (ADR-0042): this schema has no note type, so it does not run.
+    const mirror = await ok("admin", ["review", "mirror-config"]);
+    assert.equal(mirror.active, false);
+    assert.match(mirror.problem, /no entity type "note"/);
+    assert.equal((await cli("admin", ["review", "mirror", "task", String(a.id), "movie"])).code, EXIT.conflict);
+    assert.equal((await cli("admin", ["review", "note", "task", String(a.id)])).code, EXIT.notFound);
+    assert.equal((await cli("admin", ["review", "note", "task"])).code, EXIT.usage);
+    assert.equal((await cli("admin", ["review", "mirror-config", "x"])).code, EXIT.usage);
   });
 
   test("settings and upload limits", async () => {

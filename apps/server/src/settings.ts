@@ -2,6 +2,7 @@
 
 import type pg from "pg";
 import { appendEvents, inTransaction, notifyEvents } from "./journal.ts";
+import { DEFAULT_NOTE_MIRROR, checkMirrorShape } from "./review/mirror-config.ts";
 
 const GiB = 1024 ** 3;
 
@@ -24,6 +25,8 @@ export const SETTINGS = {
   "media.maxProcessDuration": { default: 3 * 3600, ...int(0, 48 * 3600) },
   "media.originals": { default: "keep", check: (v) => v === "keep" || v === "delete", hint: '"keep" or "delete"' },
   "media.deleteOriginalsAfterHours": { default: 24, ...int(0, 24 * 365) },
+  // Review notes mirrored into note records (ADR-0042); checked against the schema by the settings route too.
+  "review.noteMirror": { default: DEFAULT_NOTE_MIRROR, check: (v) => checkMirrorShape(v) === null, hint: "a note mirror configuration (ADR-0042)" },
 } satisfies Record<string, Spec>;
 
 export type SettingKey = keyof typeof SETTINGS;
@@ -45,7 +48,7 @@ export async function updateSettings(pool: pg.Pool, actorId: number | null, chan
   for (const key of keys) {
     const spec = (SETTINGS as Record<string, Spec>)[key];
     if (!spec) throw new SettingsError(`unknown setting "${key}"`);
-    if (changes[key] !== null && !spec.check(changes[key])) throw new SettingsError(`${key} must be ${spec.hint}`);
+    if (changes[key] !== null && !spec.check(changes[key])) throw new SettingsError(`${key} must be ${spec.hint}${key === "review.noteMirror" ? `: ${checkMirrorShape(changes[key])}` : ""}`);
   }
   return inTransaction(pool, async (c) => {
     // One writer at a time, so the before/after values in the journal are exact.
@@ -61,7 +64,7 @@ export async function updateSettings(pool: pg.Pool, actorId: number | null, chan
         );
     }
     const after = await loadSettings(c);
-    const diff = Object.fromEntries(keys.filter((k) => before[k as SettingKey] !== after[k as SettingKey]).map((k) => [k, [before[k as SettingKey], after[k as SettingKey]]]));
+    const diff = Object.fromEntries(keys.filter((k) => JSON.stringify(before[k as SettingKey]) !== JSON.stringify(after[k as SettingKey])).map((k) => [k, [before[k as SettingKey], after[k as SettingKey]]]));
     if (Object.keys(diff).length) {
       const { last } = await appendEvents(c, actorId, [{ entityType: "_settings", entityId: 0, op: "update", projectId: null, changes: diff }]);
       await notifyEvents(c, last);

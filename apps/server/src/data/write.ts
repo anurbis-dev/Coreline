@@ -3,7 +3,8 @@
 
 import type pg from "pg";
 import { FILE_TYPES, LIST_TYPES, NUMBER_TYPES, dynamicDefault, isEntityRef, isEmptyFieldValue, normalizeFieldValue, resolveFieldDefault, type EntityRef, type ResolvedFilter } from "@coreline/shared";
-import { appendEvents, notifyEvents, type NewEvent } from "../journal.ts";
+import { EventBuffer, type NewEvent } from "../journal.ts";
+import { noteWriteHook } from "../review/mirror.ts";
 import { PROJECT_TYPE, type EntityTypeMeta, type LoadedSchema } from "../meta/meta.ts";
 import { canonical, rowToRecord, selectColumns, type StoredRecord } from "./records.ts";
 import { PermissionError, type Access, type Op } from "../auth/permissions.ts";
@@ -92,10 +93,52 @@ export async function applyBatch(
     throw new WriteError(0, `unknown time zone "${timeZone}"`);
   }
   const client = await pool.connect();
+  const current = { index: 0 };
+  try {
+    await client.query("BEGIN");
+    const results = await applyOpsIn(client, schema, actorId, ops, access, { timeZone, current });
+    const events = new EventBuffer();
+    for (const r of results) if (r.event) events.add(r.event);
+    // Notes mirrored from a review send their state and replies back to it in this transaction (ADR-0042).
+    await noteWriteHook(client, schema, access, actorId, ops, results, events);
+    const seq = await events.flush(client, actorId);
+    await client.query("COMMIT");
+    return { seq, records: results.map((r) => r.visible) };
+  } catch (e) {
+    await client.query("ROLLBACK").catch(() => {});
+    // A concurrent writer took the same unique value between our check and the insert (ADR-0019).
+    const pgErr = e as { code?: string; constraint?: string };
+    if (pgErr.code === "23505" && pgErr.constraint?.startsWith("uq_")) throw new WriteError(current.index, "this value is already used by another record");
+    throw e;
+  } finally {
+    client.release();
+  }
+}
+
+/** One operation's outcome: the stored record, the copy the user may see, and its event (null: nothing changed). */
+export interface OpResult {
+  record: StoredRecord;
+  visible: StoredRecord;
+  before: StoredRecord | null;
+  event: NewEvent | null;
+}
+
+/**
+ * The operations of a batch inside a transaction the caller holds; no events are appended (the caller does, last).
+ * Without an Access the operations are not checked: a derived write such as the review note mirror (ADR-0042).
+ */
+export async function applyOpsIn(
+  client: pg.ClientBase,
+  schema: LoadedSchema,
+  actorId: number | null,
+  ops: readonly WriteOp[],
+  access: Access | undefined,
+  options: { timeZone?: string; current?: { index: number } } = {},
+): Promise<OpResult[]> {
   let me: Promise<EntityRef | null> | undefined;
   const batch: BatchContext = {
     now: Date.now(),
-    timeZone,
+    timeZone: options.timeZone ?? "UTC",
     me: () =>
       (me ??= access
         ? Promise.resolve(access.user.person)
@@ -106,72 +149,52 @@ export async function applyBatch(
               return u?.person_type ? { type: u.person_type as string, id: Number(u.person_id) } : null;
             })),
   };
-  let current = 0;
-  try {
-    await client.query("BEGIN");
-    // Holding meta_version FOR SHARE blocks metadata changes until commit, so storage cannot move under this batch.
-    const v = await client.query("SELECT version FROM meta_version FOR SHARE");
-    if (Number(v.rows[0].version) !== schema.version) throw new StaleSchemaError("schema changed; reload and retry");
+  const current = options.current ?? { index: 0 };
+  // Holding meta_version FOR SHARE blocks metadata changes until commit, so storage cannot move under this batch.
+  const v = await client.query("SELECT version FROM meta_version FOR SHARE");
+  if (Number(v.rows[0].version) !== schema.version) throw new StaleSchemaError("schema changed; reload and retry");
 
-    const refs = new Map<string, EntityRef>();
-    const events: NewEvent[] = [];
-    const records: StoredRecord[] = [];
-    for (const [index, op] of ops.entries()) {
-      current = index;
-      const type = schema.types.get(op.type);
-      if (!type) throw new WriteError(index, `unknown entity type "${op.type}"`);
-      if (!access) {
-        const result = await applyOne(client, schema, type, actorId, op, index, refs, batch);
-        if (result.event) events.push(result.event);
-        records.push(result.record);
-        continue;
-      }
-      const view = access.schema.types.get(op.type);
-      if (!view) throw new WriteError(index, `unknown entity type "${op.type}"`);
-      const permOp: Op = op.op === "create" ? "create" : op.op === "update" ? "edit" : "delete";
-      const allowed = access.rows(type.key, permOp);
-      if (allowed === "deny") throw new PermissionError(`operation ${index}: you may not ${permOp} ${type.key} records`);
-      if (op.op === "create" || op.op === "update") {
-        for (const key of [...Object.keys(op.fields), ...Object.keys((op.op === "update" && op.compute) || {})]) {
-          if (key === "project") continue;
-          if (!view.fields.has(key)) throw new WriteError(index, `unknown field on "${type.key}"`, key);
-          if (!access.canEditField(type.key, key)) throw new PermissionError(`operation ${index}: field "${key}" is not editable for you`);
-        }
-      }
-      if (op.op !== "create") {
-        const seen = access.rows(type.key, "view");
-        const visibleAndAllowed = await rowMatches(client, schema, type, op.id, [seen === "deny" ? FALSE : seen, allowed]);
-        if (!visibleAndAllowed) throw new ConflictError(index, null);
-      }
-      let result: Awaited<ReturnType<typeof applyOne>>;
-      try {
-        result = await applyOne(client, schema, type, actorId, op, index, refs, batch, access.admin);
-      } catch (e) {
-        if (e instanceof ConflictError && e.current) throw new ConflictError(index, strip(e.current, view));
-        throw e;
-      }
-      if ((op.op === "create" || op.op === "update") && !(await rowMatches(client, schema, type, result.record.id, [allowed]))) {
-        throw new PermissionError(`operation ${index}: the result is outside what you may ${permOp}`);
-      }
-      if (result.event) events.push(result.event);
-      records.push(strip(result.record, view));
+  const refs = new Map<string, EntityRef>();
+  const results: OpResult[] = [];
+  for (const [index, op] of ops.entries()) {
+    current.index = index;
+    const type = schema.types.get(op.type);
+    if (!type) throw new WriteError(index, `unknown entity type "${op.type}"`);
+    if (!access) {
+      const result = await applyOne(client, schema, type, actorId, op, index, refs, batch);
+      results.push({ ...result, visible: result.record });
+      continue;
     }
-    let seq: WriteResult["seq"] = null;
-    if (events.length > 0) {
-      seq = await appendEvents(client, actorId, events);
-      await notifyEvents(client, seq.last);
+    const view = access.schema.types.get(op.type);
+    if (!view) throw new WriteError(index, `unknown entity type "${op.type}"`);
+    const permOp: Op = op.op === "create" ? "create" : op.op === "update" ? "edit" : "delete";
+    const allowed = access.rows(type.key, permOp);
+    if (allowed === "deny") throw new PermissionError(`operation ${index}: you may not ${permOp} ${type.key} records`);
+    if (op.op === "create" || op.op === "update") {
+      for (const key of [...Object.keys(op.fields), ...Object.keys((op.op === "update" && op.compute) || {})]) {
+        if (key === "project") continue;
+        if (!view.fields.has(key)) throw new WriteError(index, `unknown field on "${type.key}"`, key);
+        if (!access.canEditField(type.key, key)) throw new PermissionError(`operation ${index}: field "${key}" is not editable for you`);
+      }
     }
-    await client.query("COMMIT");
-    return { seq, records };
-  } catch (e) {
-    await client.query("ROLLBACK").catch(() => {});
-    // A concurrent writer took the same unique value between our check and the insert (ADR-0019).
-    const pgErr = e as { code?: string; constraint?: string };
-    if (pgErr.code === "23505" && pgErr.constraint?.startsWith("uq_")) throw new WriteError(current, "this value is already used by another record");
-    throw e;
-  } finally {
-    client.release();
+    if (op.op !== "create") {
+      const seen = access.rows(type.key, "view");
+      const visibleAndAllowed = await rowMatches(client, schema, type, op.id, [seen === "deny" ? FALSE : seen, allowed]);
+      if (!visibleAndAllowed) throw new ConflictError(index, null);
+    }
+    let result: Awaited<ReturnType<typeof applyOne>>;
+    try {
+      result = await applyOne(client, schema, type, actorId, op, index, refs, batch, access.admin);
+    } catch (e) {
+      if (e instanceof ConflictError && e.current) throw new ConflictError(index, strip(e.current, view));
+      throw e;
+    }
+    if ((op.op === "create" || op.op === "update") && !(await rowMatches(client, schema, type, result.record.id, [allowed]))) {
+      throw new PermissionError(`operation ${index}: the result is outside what you may ${permOp}`);
+    }
+    results.push({ ...result, visible: strip(result.record, view) });
   }
+  return results;
 }
 
 const FALSE = { kind: "or", children: [] } as const;
@@ -213,7 +236,7 @@ async function applyOne(
   refs: Map<string, EntityRef>,
   batch: BatchContext,
   admin = true,
-): Promise<{ record: StoredRecord; event: NewEvent | null }> {
+): Promise<{ record: StoredRecord; before: StoredRecord | null; event: NewEvent | null }> {
   const table = `"${type.table}"`;
   const cols = selectColumns(type);
 
@@ -239,7 +262,7 @@ async function applyOne(
     const changes: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(values)) if (!isEmptyFieldValue(value)) changes[key] = [null, value];
     if (projectId !== null) changes.project = [null, { type: PROJECT_TYPE, id: projectId }];
-    return { record, event: { entityType: type.key, entityId: record.id, op: "create", projectId, changes } };
+    return { record, before: null, event: { entityType: type.key, entityId: record.id, op: "create", projectId, changes } };
   }
 
   const current = await c.query(`SELECT ${cols} FROM ${table} WHERE id = $1 FOR UPDATE`, [op.id]);
@@ -254,7 +277,7 @@ async function applyOne(
        WHERE id = $1 RETURNING ${cols}`,
       [op.id, actorId],
     );
-    return { record: rowToRecord(type, res.rows[0]), event: { entityType: type.key, entityId: op.id, op: op.op, projectId: before.projectId, changes: {} } };
+    return { record: rowToRecord(type, res.rows[0]), before, event: { entityType: type.key, entityId: op.id, op: op.op, projectId: before.projectId, changes: {} } };
   }
 
   if (before.deleted) throw new WriteError(index, "record is deleted; restore it first");
@@ -277,7 +300,7 @@ async function applyOne(
     if (projectId !== null && projectId !== before.projectId && !schema.enabledIn(projectId, type.key)) throw new WriteError(index, `"${type.key}" is not enabled in project ${projectId}`);
     if (projectId !== before.projectId) changes.project = [{ type: PROJECT_TYPE, id: before.projectId }, { type: PROJECT_TYPE, id: projectId }];
   }
-  if (Object.keys(changes).length === 0) return { record: before, event: null };
+  if (Object.keys(changes).length === 0) return { record: before, before, event: null };
   // Unique values are checked for changed fields, and for all of them when the record moves to another project.
   await checkUnique(c, schema, type, projectId !== before.projectId ? { ...before.fields, ...changed } : changed, projectId, op.id, index);
 
@@ -291,7 +314,7 @@ async function applyOne(
      ${sets.length ? `, ${sets.join(", ")}` : ""} WHERE id = $1 RETURNING ${cols}`,
     [op.id, JSON.stringify(json), removed, projectId, ...params, actorId],
   );
-  return { record: rowToRecord(type, res.rows[0]), event: { entityType: type.key, entityId: op.id, op: "update", projectId, changes } };
+  return { record: rowToRecord(type, res.rows[0]), before, event: { entityType: type.key, entityId: op.id, op: "update", projectId, changes } };
 }
 
 const DAY_MS = 86_400_000;

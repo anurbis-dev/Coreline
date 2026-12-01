@@ -12,6 +12,7 @@ import { exportSchema, importSchema, planImport } from "../meta/transfer.ts";
 import { FieldJobs } from "../meta/field-jobs.ts";
 import { recordHistory } from "../data/history.ts";
 import { loadSettings, SETTINGS, SettingsError, updateSettings } from "../settings.ts";
+import { checkMirrorShape, resolveMirror, type NoteMirrorConfig } from "../review/mirror-config.ts";
 import { AuthError, type Authenticated, type AuthService } from "../auth/auth.ts";
 import { PermissionError, type Access, type PermissionService } from "../auth/permissions.ts";
 import { registerAuthRoutes, sessionCookie } from "./auth-routes.ts";
@@ -124,7 +125,15 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
         return { settings: await loadSettings(deps.pool), defaults: Object.fromEntries(Object.entries(SETTINGS).map(([k, v]) => [k, v.default])) };
       });
       api.patch("/settings", { schema: { body: { type: "object", minProperties: 1, maxProperties: 50 } } }, async (req) => {
-        const settings = await updateSettings(deps.pool, requireAdmin(req), req.body as Record<string, unknown>);
+        const actor = requireAdmin(req);
+        const body = req.body as Record<string, unknown>;
+        // The note mirror names schema keys: checked against the schema it will run on (ADR-0042).
+        const mirror = body["review.noteMirror"];
+        if (mirror !== undefined && mirror !== null && checkMirrorShape(mirror) === null) {
+          const r = resolveMirror(await schemas.get(), mirror as NoteMirrorConfig);
+          if ("problem" in r && r.problem) throw new SettingsError(`review.noteMirror: ${r.problem}`);
+        }
+        const settings = await updateSettings(deps.pool, actor, body);
         return { settings };
       });
 
