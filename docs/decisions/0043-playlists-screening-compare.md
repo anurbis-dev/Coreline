@@ -80,7 +80,7 @@ coreline links TYPE ID FIELD --remove REF...
 
 ### Compare (web)
 
-- **Sight's `compare.js`** is added to the sync's `FILES` (Sight 0.157.0, `2993866`), never edited here. Coreline hosts it from the review screen and the screening: a "Compare" button in the review bar for pictures and videos.
+- **Sight's `compare.js`** is added to the sync's `FILES` (Sight 0.157.0 and later; pinned at `a56ae4e`, 0.160.0), never edited here. Coreline hosts it from the review screen and the screening: a "Compare" button in the review bar for pictures and videos.
   - `host.container` is a box over the review frame, so Coreline's top bar stays and the phone layout works.
   - `host.store` is the review store. It has no RAM window and no scrub copy, so compare seeks the files (Sight 0.157.0 skips `video.*` and `convertForPlayback` when the store lacks them).
   - `host.mediaSrc` is the signed `web` rendition.
