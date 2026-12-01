@@ -1,8 +1,8 @@
 # Starts or stops the local Coreline on a Windows machine without Docker (README, "Without Docker"):
 # PostgreSQL from %LOCALAPPDATA%\Programs\PostgreSQL-17, and the server in the background with --watch,
 # so code changes appear on reload. Safe to run again: running parts are left alone.
-# start-coreline.cmd and stop-coreline.cmd in the repository root call this script (start-cuetrack.cmd and
-# stop-cuetrack.cmd are their old names). The data folder comes from local-data.ps1.
+# start-coreline.cmd and stop-coreline.cmd in the repository root call this script.
+# The data folder comes from local-data.ps1. On the first start it creates the database and the administrator.
 #   powershell -ExecutionPolicy Bypass -File tools\dev\start-local.ps1         start
 #   powershell -ExecutionPolicy Bypass -File tools\dev\start-local.ps1 -Stop   stop the server and PostgreSQL
 param([switch]$Stop)
@@ -139,6 +139,30 @@ if ($needsInstall) {
     Pop-Location
   }
 }
+# A new database has no users: create the administrator and keep the password where README says
+# (deploy/data/admin-password, git-ignored). LOCAL_SIGN_IN=admin in .env then signs in without it.
+# No stderr redirection (see Update-Checkout); the users table is missing until the server's first migration.
+$psql = Join-Path $pgBin "psql.exe"
+$hasUsersTable = & $psql -h localhost -U cuetrack -d cuetrack -tAc "select count(*) from pg_tables where schemaname = 'public' and tablename = 'users'"
+$userCount = if ($hasUsersTable -eq "1") { & $psql -h localhost -U cuetrack -d cuetrack -tAc "select count(*) from users" } else { "0" }
+if ($userCount -eq "0") {
+  Push-Location $repo
+  try {
+    $env:DATABASE_URL = "postgres://cuetrack@localhost:5432/cuetrack"
+    $out = (& node apps/server/src/auth/create-admin-cli.ts admin --if-none) -join "`n"
+    $m = [regex]::Match($out, 'password: (\S+)')
+    if ($m.Success) {
+      $pwFile = Join-Path $repo "deploy\data\admin-password"
+      New-Item -ItemType Directory -Force (Split-Path $pwFile) | Out-Null
+      if (Test-Path $pwFile) { Copy-Item $pwFile "$pwFile.old" -Force }
+      [IO.File]::WriteAllText($pwFile, $m.Groups[1].Value + "`n")
+      Write-Output "administrator 'admin' created; password in $pwFile"
+    }
+  } finally {
+    Pop-Location
+  }
+}
+
 $log = Join-Path $data "server.log"
 Start-Process -FilePath "node" -ArgumentList "--watch", "--env-file=.env", "apps/server/src/index.ts" `
   -WorkingDirectory $repo -WindowStyle Hidden -RedirectStandardOutput $log -RedirectStandardError (Join-Path $data "server-error.log")
