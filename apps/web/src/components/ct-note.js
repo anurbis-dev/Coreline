@@ -8,7 +8,7 @@ import { errorText } from "../lib/form.js";
 import { formatValue } from "../lib/format.js";
 import { NAMES_EVENT, links } from "../lib/links.js";
 import { CHANGE_EVENT, LiveView } from "../lib/live-view.js";
-import { NOTE, notesOf, replyOps } from "../lib/notes.js";
+import { NOTE, notesOf, replyOps, reviewHref } from "../lib/notes.js";
 import { realtime } from "../lib/realtime.js";
 import { loadSchema } from "../lib/schema.js";
 import { currentUser } from "../lib/session.js";
@@ -36,7 +36,7 @@ export class CtNote extends HTMLElement {
   replyStatus = h("select", { class: "ct-input ct-note__reply-status", "aria-label": t("notes.replyStatus") });
   replyBody = h("textarea", { class: "ct-input ct-form__textarea", "aria-label": t("notes.reply"), placeholder: t("notes.replyPlaceholder"), required: true });
   /** The review a mirrored note comes from (ADR-0042), once known; null for other notes. */
-  /** @type {{ type: string, id: number, field: string, row: string } | null} */
+  /** @type {{ type: string, id: number, field: string, row: string, reply: string | null } | null} */
   source = null;
   frame = 0;
   onChange = () => {
@@ -218,10 +218,3 @@ export class CtNote extends HTMLElement {
   }
 }
 
-/**
- * The review screen of a mirrored note's file field (ADR-0042).
- * @param {{ type: string, id: number, field: string }} src
- */
-export function reviewHref(src) {
-  return `/review/${encodeURIComponent(src.type)}/${src.id}/${encodeURIComponent(src.field)}`;
-}

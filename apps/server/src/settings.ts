@@ -34,6 +34,13 @@ export type Settings = { [K in SettingKey]: (typeof SETTINGS)[K]["default"] };
 
 export class SettingsError extends Error {}
 
+/** JSON with object keys sorted: jsonb reorders keys, so a stored object reads back in another order. */
+function canonical(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(canonical).join(",")}]`;
+  if (v !== null && typeof v === "object") return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canonical((v as Record<string, unknown>)[k])}`).join(",")}}`;
+  return JSON.stringify(v);
+}
+
 /** All settings with defaults filled in. */
 export async function loadSettings(db: pg.Pool | pg.ClientBase): Promise<Settings> {
   const out = Object.fromEntries(Object.entries(SETTINGS).map(([k, s]) => [k, s.default])) as Record<string, unknown>;
@@ -64,7 +71,7 @@ export async function updateSettings(pool: pg.Pool, actorId: number | null, chan
         );
     }
     const after = await loadSettings(c);
-    const diff = Object.fromEntries(keys.filter((k) => JSON.stringify(before[k as SettingKey]) !== JSON.stringify(after[k as SettingKey])).map((k) => [k, [before[k as SettingKey], after[k as SettingKey]]]));
+    const diff = Object.fromEntries(keys.filter((k) => canonical(before[k as SettingKey]) !== canonical(after[k as SettingKey])).map((k) => [k, [before[k as SettingKey], after[k as SettingKey]]]));
     if (Object.keys(diff).length) {
       const { last } = await appendEvents(c, actorId, [{ entityType: "_settings", entityId: 0, op: "update", projectId: null, changes: diff }]);
       await notifyEvents(c, last);

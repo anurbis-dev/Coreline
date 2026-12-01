@@ -3971,9 +3971,10 @@ export function createAnnotator(host){
       say((parts.map(esc).join(" · ") || TH("trk.upToDate")) + (res.errors.length ? `<br><span class="an-trkerr">${res.errors.map(esc).join("<br>")}</span>` : ""));
       toast(res.errors.length ? TH("trk.problems", { tracker: esc(A.name), count: res.errors.length, short: esc(A.short) }) : TH("trk.done", { tracker: esc(A.name), parts: esc(parts.join(" · ") || T("trk.upToDateLc")) }), 4000);
       if (S.asset?.id === aid){ S.undo = []; S.redo = []; obForget(aid); await load(S.asset); }
-      host.onReviewChanged?.(aid);
+      host.onReviewChanged?.(aid, { tracker: key });   // (the tracker's side may have changed too: Sight's tracker tiles)
     } catch (e){
       console.warn(e);
+      host.onReviewChanged?.(aid, { tracker: key });   // (a sync that failed half way may have sent some of it)
       say(`<span class="an-trkerr">${esc(e.message || T("trk.syncFailed"))}</span>`);
       toast(TH("trk.failed", { tracker: esc(A.name) }), 3000);
     } finally {

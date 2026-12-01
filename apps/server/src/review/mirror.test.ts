@@ -305,9 +305,21 @@ describe("review notes mirrored into note records (ADR-0042)", { skip: skipWitho
     assert.equal(n.fields.body, "Zed: Grade is off");
     assert.equal(n.fields.author ?? null, null);
     assert.deepEqual(n.fields.about, { type: "version", id: ids.v2 });
-    // A merge naming a known user maps to their person.
+    // Another user's name in a merge stays a name: Bob cannot make a note look written by Ann.
     await call("bob", "POST", `${review(ids.v2)}/merge`, { rows: [note(hex(4), { text: "Fine by me", author: "Ann" })] });
-    assert.deepEqual((await getNote("ann", (await linked(hex(4)))[0]!.id))!.fields.author, { type: "person", id: ids.annP });
+    const forged = (await getNote("ann", (await linked(hex(4)))[0]!.id))!;
+    assert.equal(forged.fields.author ?? null, null);
+    assert.equal(forged.fields.body, "Ann: Fine by me");
+    // The writer's own name maps to their person; who writes next does not change the body.
+    await call("bob", "POST", `${review(ids.v2)}/merge`, { rows: [note(hex(9), { text: "Mine", author: "Bob" })] });
+    const own = (await getNote("bob", (await linked(hex(9)))[0]!.id))!;
+    assert.deepEqual(own.fields.author, { type: "person", id: ids.bobP });
+    assert.equal(own.fields.body, "Mine");
+    await call("ann", "PUT", `${review(ids.v2)}/rows/${hex(9)}`, note(hex(9), { text: "Mine", author: "Bob", status: "done", status_at: Date.now() }));
+    const later = (await getNote("bob", own.id))!;
+    assert.equal(later.fields.status, "done");
+    assert.equal(later.fields.body, "Mine");
+    assert.equal(later.version, own.version + 1, "only the status changed");
   });
 
   test("with the mirror off nothing is mirrored; mirroring a review again catches up", async () => {
