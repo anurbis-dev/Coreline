@@ -886,5 +886,7 @@
   "screen.playThrough": "Play through",
   "screen.playThroughTitle": "When a video ends, play the next item",
   "screen.empty": "The list is empty.",
-  "screen.noMedia": "The records of this list have no file field to play."
+  "screen.noMedia": "The records of this list have no file field to play.",
+  "compare.open": "Compare",
+  "compare.openTitle": "Compare with another take: side by side, wipe or A / B, in sync"
 }

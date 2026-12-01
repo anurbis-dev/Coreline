@@ -80,10 +80,23 @@ coreline links TYPE ID FIELD --remove REF...
 
 ### Compare (web)
 
-- **Sight's `compare.js`** is added to the sync's `FILES` (with its imports), never edited here. Coreline hosts it: `host.store` is the review store (no RAM window and no scrub copy: the store's `video.focus` / `video.cache` answer empty and `convertForPlayback` answers `{ ok: false }`), `host.mediaSrc` the signed `web` rendition, `host.assetById` the review assets of the versions involved, `host.versionsOf` the "+ Add" menu.
-- **What to compare with:** from the screening strip, two or more selected items; from an item, "Compare with previous": the records of the same type that share the item's first single link field to another type that is not the user or a task (for a version: `entity`, the shot or asset), newest first. Kept as a setting `review.compareSiblings` (`{ "version": "entity" }` by default) so a studio can point it elsewhere.
-- **First step: view and synced playback**, no annotating inside the compare. Notes are written per version on the screening screen. Annotating in compare (Sight's second annotator, notes that remember the comparison in FORMAT.md `compare`) is a later step.
-- **Sight changes needed first** (asked on the Sight side 2026-12-01): relative imports in `compare.js`; its strings through `labels.js` and `host.t` (rule 7); an optional `host.container` to mount into instead of a fixed overlay on `document.body`; bar buttons hidden when their host hook is absent; optional `store.video` / `convertForPlayback`; an A/B flip key for two stacked layers.
+- **Sight's `compare.js`** is added to the sync's `FILES` (Sight 0.157.0, `2993866`), never edited here. Coreline hosts it from the review screen and the screening: a "Compare" button in the review bar for pictures and videos.
+  - `host.container` is a box over the review frame, so Coreline's top bar stays and the phone layout works.
+  - `host.store` is the review store. It has no RAM window and no scrub copy, so compare seeks the files (Sight 0.157.0 skips `video.*` and `convertForPlayback` when the store lacks them).
+  - `host.mediaSrc` is the signed `web` rendition.
+  - `host.t` is `sightT` (`sight.compare.*` in Coreline's catalogs, else Sight's English).
+  - `host.guides` is false. There is no ✎ and no `?` button: there are no `onAnnotButton` / `showHelp` hooks.
+  - ⤢ on a layer opens that take: the screening's own item when it is in the list, else its review screen.
+- **What it opens with:** the file on screen and one other take of the same thing: the newest take made before it, else the newest other take, else the item before it in the screening. "+ Add" offers up to 12 other takes (newest first) and the screening's items. Layers are named by their records.
+- **Other takes of a record** are the records of its type that share its first filled single link field, in the type's field order, to another type that is not a person. For a version that is its task, else its shot or asset. No setting: the field order in the schema decides (rule 1), and an administrator changes it by reordering the fields.
+- **First step: view and synced playback**, with no annotating inside the compare. Notes are written per version on the review screen. Annotating in compare (Sight's second annotator, notes that remember the comparison in FORMAT.md `compare`) is a later step.
+- **Sight changes it needed** (asked 2026-12-01, done in Sight 0.153.0 and 0.157.0):
+  - relative imports;
+  - strings through `labels.js` / `host.t`;
+  - `host.container`;
+  - bar buttons hidden without their hooks (`onAnnotButton`, `showHelp`, `guides: false`);
+  - optional `store.video` / `convertForPlayback`;
+  - the A / B flip key `X`.
 
 ## Consequences
 
@@ -91,5 +104,4 @@ coreline links TYPE ID FIELD --remove REF...
 - `compute` gains `move` and `before`; the bulk route's schema allows two keys in a change (`append` + `before`, `move` + `before`).
 - A list has no per-item data (an in / out override per version in one playlist). If that is asked for, an item becomes a record of its own (option 1) with an ADR of its own.
 - The screening screen is the review screen: anything added to the review (3D, pictures, notes mirror) works in screening too.
-- Compare waits on the Sight changes; playlists and screening do not.
 - Measured against the budgets: a step reads one review (cached when read ahead) and sends no list request; the list is one record read plus its live view.

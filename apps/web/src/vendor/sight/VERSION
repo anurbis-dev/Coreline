@@ -1,13 +1,14 @@
 # Files copied from Sight (https://github.com/anurbis-dev/sight-media-viewer), never edited here (ADR-0037).
 # Update: npm run sync:sight -- --from <Sight checkout> --commit <sha>. Check: npm run sync:sight -- --check.
-commit a8beceb334ec29e01d9148ef91cb2f4f19e1c9c2
+commit 2993866a20f7646229c5cadddf76398e2f8980b0
 file tests/fixtures/merge_cases.json apps/server/src/review/fixtures/merge_cases.json sha256 b44b138f2f2d7c13b40f4df2061efd10a330e9ad9e14642f8028f4d4a248d33d
 file app/static/annotate.js apps/web/src/vendor/sight/annotate.js sha256 7782a37ecf9b39ba25933422f04dbba09dbbb5598b963f706c68e2c9f1b25436
 file app/static/caption-plate.js apps/web/src/vendor/sight/caption-plate.js sha256 f62490ac4336e9f844419ada606cfbedfed0228ec3fde0fed66b3a9876da6527
+file app/static/compare.js apps/web/src/vendor/sight/compare.js sha256 6c7b30a55654dea93c8dfe43e54cf2ed66ca61e6913152a05f9b285b505d85a1
 file app/static/cursors.js apps/web/src/vendor/sight/cursors.js sha256 4caefa20b1a33beb10e4417722130803ab8c1c67bb971a4badaa8c82abb829b0
 file app/static/key-help.js apps/web/src/vendor/sight/key-help.js sha256 9622821967c45a4cae4f0b34923b2739589a2384870b1ce747ea4b93f25fe084
 file app/static/keys.js apps/web/src/vendor/sight/keys.js sha256 81af86c1f2aaa84955774600d249bdc012911120081c8e184b6b708d69ade160
-file app/static/labels.js apps/web/src/vendor/sight/labels.js sha256 5ad23d2470870f7fb77a5a3350a69764152c355dea49829caaf5ca8b23e0bb90
+file app/static/labels.js apps/web/src/vendor/sight/labels.js sha256 c4c8136fa7cccc526f6a831ff32b18576970c28a4601eca63398c8cd7cd8a1fe
 file app/static/model3d-core.js apps/web/src/vendor/sight/model3d-core.js sha256 24c98e0a4ba96624db3e022b2be68092f271b9038c9727da9d72705bb82a9134
 file app/static/review-core.js apps/web/src/vendor/sight/review-core.js sha256 4e3d9e17012235c2449d18170a14506f76e6f8482dc59f1730d4be2266f23ca4
 file app/static/vendor/jsm/controls/OrbitControls.js apps/web/src/vendor/sight/vendor/jsm/controls/OrbitControls.js sha256 faabb4e8dfd9235ee4a9fd7c9a3d75f90f1689dbd4944bd6fd32117dacec5f93

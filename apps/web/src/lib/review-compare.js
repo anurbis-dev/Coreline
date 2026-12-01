@@ -1,0 +1,92 @@
+// Version compare on the review screen (ADR-0043): Sight's compare.js, vendored unchanged, hosted here. This module is
+// the pure part: which records are "other takes" of an item, and the asset compare.js gets for a review.
+// Nothing names a version or a shot (rule 1): the other takes of a record are the records of its type that share its
+// first filled single link (in the type's field order) to another type that is not a person, such as a version's
+// task, else its shot or asset.
+
+import { extOf, mediaKind } from "./review-store.js";
+
+/**
+ * @typedef {import("./schema.js").Schema} Schema
+ * @typedef {import("./schema.js").Field} Field
+ * @typedef {{ type: string, id: number }} Ref
+ */
+
+/** How many other takes compare offers, newest first. */
+export const SIBLINGS = 12;
+
+/**
+ * The link that makes records of this type takes of one thing, and its value on this record: the first single link
+ * field (schema order) that is filled, points at another type than this one, and not at people. Null when none.
+ * @param {Schema} schema
+ * @param {string} typeKey
+ * @param {Record<string, unknown>} fields the record's values
+ * @returns {{ field: Field, value: Ref } | null}
+ */
+export function siblingLink(schema, typeKey, fields) {
+  const type = schema.entityTypes.find((t) => t.key === typeKey);
+  if (!type) return null;
+  for (const field of type.fields) {
+    if (field.type !== "entity" || field.builtin || field.enabled === false || !field.filterable) continue;
+    const targets = field.targets ?? field.settings?.targets ?? [];
+    if (targets.includes(typeKey) || targets.includes("person")) continue;
+    const v = /** @type {any} */ (fields[field.key]);
+    if (v && typeof v === "object" && typeof v.type === "string" && Number.isInteger(v.id)) return { field, value: { type: v.type, id: v.id } };
+  }
+  return null;
+}
+
+/**
+ * The query for the other takes of a record (newest first), or null when its type has no such link.
+ * @param {Schema} schema
+ * @param {Ref & { fields: Record<string, unknown> }} record
+ */
+export function siblingsQuery(schema, record) {
+  const link = siblingLink(schema, record.type, record.fields);
+  if (!link) return null;
+  return {
+    type: record.type,
+    filter: { and: [{ field: link.field.key, op: "is", value: link.value }, { field: "id", op: "is_not", value: record.id }] },
+    sort: [{ field: "created_at", dir: "desc" }],
+    limit: SIBLINGS,
+  };
+}
+
+/**
+ * The asset compare.js shows for a review's file (Sight's asset shape: id, kind, name, ext, size).
+ * @param {string} aid
+ * @param {any} file the review's file (`GET /api/review/...` `file`)
+ * @param {string | null} [name] the record's name, shown on the layer's chip (else the file's name)
+ * @returns {{ id: string, kind: string, name: string, ext: string, width: number, height: number, duration: number } | null}
+ */
+export function compareAsset(aid, file, name = null) {
+  if (!file) return null;
+  const kind = mediaKind(file);
+  if (kind !== "image" && kind !== "video") return null;
+  return {
+    id: aid,
+    kind,
+    name: name || String(file.name ?? ""),
+    ext: extOf(file.name),
+    width: Number(file.width) || 0,
+    height: Number(file.height) || 0,
+    duration: Number(file.duration) || 0,
+  };
+}
+
+/**
+ * The take compare opens beside an item when nothing else is chosen: the newest other take made before it (the one it
+ * replaces), else the newest other take, else the item before it in the list on screen.
+ * @param {Ref} item
+ * @param {{ id: number, createdAt?: string }[]} siblings newest first
+ * @param {Ref[]} list the screening's items ([] on a one-file review)
+ * @param {string} [itemCreatedAt]
+ * @returns {Ref | null}
+ */
+export function defaultPartner(item, siblings, list, itemCreatedAt) {
+  const older = itemCreatedAt ? siblings.find((s) => s.createdAt && s.createdAt < itemCreatedAt) : siblings.find((s) => s.id < item.id);
+  const pick = older ?? siblings[0];
+  if (pick) return { type: item.type, id: pick.id };
+  const i = list.findIndex((x) => x.type === item.type && x.id === item.id);
+  return i > 0 ? /** @type {Ref} */ (list[i - 1]) : i === 0 && list.length > 1 ? /** @type {Ref} */ (list[1]) : null;
+}
