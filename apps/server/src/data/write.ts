@@ -4,7 +4,7 @@
 import type pg from "pg";
 import { FILE_TYPES, LIST_TYPES, NUMBER_TYPES, dynamicDefault, isEntityRef, isEmptyFieldValue, normalizeFieldValue, resolveFieldDefault, type EntityRef, type ResolvedFilter } from "@coreline/shared";
 import { EventBuffer, type NewEvent } from "../journal.ts";
-import { noteWriteHook } from "../review/mirror.ts";
+import { lockMirroredReviews, noteWriteHook } from "../review/mirror.ts";
 import { PROJECT_TYPE, type EntityTypeMeta, type LoadedSchema } from "../meta/meta.ts";
 import { canonical, rowToRecord, selectColumns, type StoredRecord } from "./records.ts";
 import { PermissionError, type Access, type Op } from "../auth/permissions.ts";
@@ -96,6 +96,7 @@ export async function applyBatch(
   const current = { index: 0 };
   try {
     await client.query("BEGIN");
+    await lockMirroredReviews(client, ops);
     const results = await applyOpsIn(client, schema, actorId, ops, access, { timeZone, current });
     const events = new EventBuffer();
     for (const r of results) if (r.event) events.add(r.event);

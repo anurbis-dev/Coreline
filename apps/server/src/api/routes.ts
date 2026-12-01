@@ -102,7 +102,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
 
       registerAuthRoutes(api, deps, { signedIn, requireAdmin, schema: () => schemas.get() });
       registerFileRoutes(api, { files: deps.files, signedIn, accessOf, schema: () => schemas.get(), pool: deps.pool, requireAdmin });
-      registerReviewRoutes(api, { pool: deps.pool, files: deps.files, signedIn, accessOf, schema: () => schemas.get(), version: deps.version ?? "dev" });
+      registerReviewRoutes(api, { pool: deps.pool, files: deps.files, signedIn, accessOf, schema: () => schemas.get(), reloadSchema: () => schemas.reload(), version: deps.version ?? "dev" });
       registerPipelineRoutes(api, { pool: deps.pool, pipeline: deps.pipeline ?? new PipelineService(deps.pool), accessOf, requireAdmin, schema: () => schemas.get() });
 
       api.get("/schema", { schema: { querystring: { type: "object", properties: { project: { type: "integer", minimum: 1 } } } } }, async (req) => {

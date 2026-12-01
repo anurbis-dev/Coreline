@@ -448,7 +448,10 @@ export async function mergeReviewIn(
   if (input.dryRun) return out;
   if (changed.length) await upsertRows(client, reviewId, changed);
   const links = { ...ctx.links };
-  if (ctx.mirror !== false) Object.assign(links, await mirrorReviewRows(client, schema, { actorId: ctx.actorId, events: ctx.events, author: input.author }, t, reviewId, changed, before));
+  if (ctx.mirror !== false) {
+    const mirrored = await mirrorReviewRows(client, schema, { actorId: ctx.actorId, events: ctx.events, author: input.author, fresh: new Set(Object.keys(links)) }, t, reviewId, changed, before);
+    Object.assign(links, mirrored);
+  }
   if (changed.length === 0 && Object.keys(links).length === 0) return out;
   const rows = Object.fromEntries(changed.map((r) => [r.id, [before.get(r.id) ?? null, r]]));
   const changes: Record<string, unknown> = { target: { type: t.type, id: t.id, field: t.field }, rows };

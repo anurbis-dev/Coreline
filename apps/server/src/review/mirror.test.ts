@@ -127,6 +127,14 @@ describe("review notes mirrored into note records (ADR-0042)", { skip: skipWitho
     assert.equal(bad.status, 400);
     assert.match(JSON.stringify(bad.body), /no entity type/);
     assert.equal((await call("admin", "PATCH", "/api/settings", { "review.noteMirror": { ...DEFAULT_NOTE_MIRROR, extra: 1 } })).status, 400);
+    // A required field the mirror does not fill leaves it inactive rather than refusing review writes.
+    const required = { ...schema, types: new Map(schema.types) };
+    const noteType = schema.types.get("note")!;
+    const fields = new Map(noteType.fields);
+    fields.set("category", { ...noteType.fields.get("subject")!, def: { key: "category", type: "text" }, required: true, builtin: false, settings: {} });
+    required.types.set("note", { ...noteType, fields });
+    assert.match((resolveMirror(required, DEFAULT_NOTE_MIRROR) as { problem: string }).problem, /note.category is required/);
+    assert.ok("mirror" in resolveMirror(required, { ...DEFAULT_NOTE_MIRROR, set: { category: "review" } }));
     const status = await call("ann", "GET", "/api/review/note-mirror");
     assert.equal(status.body.active, true);
   });
@@ -219,6 +227,40 @@ describe("review notes mirrored into note records (ADR-0042)", { skip: skipWitho
     // Fields the mirror does not own are free.
     const cc = await batch("bob", [{ op: "update", type: "note", id: n.id, version: n.version, fields: { cc: [{ type: "person", id: ids.carlP }] } }]);
     assert.equal(cc.status, 200, JSON.stringify(cc.body));
+  });
+
+  test("a state set in Coreline wins over a reviewer clock that ran ahead; a reply keeps the body its writer typed", async () => {
+    await putRow("ann", note(hex(6), { text: "Clock check", status: "progress", status_at: Date.now() + 120_000 }));
+    const [link] = await linked(hex(6));
+    const n = (await getNote("bob", link!.id))!;
+    assert.equal(n.fields.status, "in_progress");
+    assert.equal((await batch("bob", [{ op: "update", type: "note", id: n.id, version: n.version, fields: { status: "done" } }])).status, 200);
+    assert.equal((await storedRow(hex(6))).data.status, "done");
+    // The admin has no person: the review shows their name, the record keeps the text they wrote.
+    const r = await batch("admin", [{ op: "create", type: "note", fields: { project: { type: "project", id: ids.p }, reply_to: { type: "note", id: link!.id }, body: " Looks good " } }]);
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    const reply = r.body.records[0];
+    const after = (await getNote("admin", reply.id))!;
+    assert.equal(after.version, reply.version, "no second write of the reply");
+    assert.equal(after.fields.body, reply.fields.body);
+  });
+
+  test("links made for another note type are left alone when the setting changes type", async () => {
+    const meta = new MetaService(db.pool);
+    await meta.createEntityType(null, { key: "memo", label: "Memo", projectScoped: true });
+    await meta.createField(null, "memo", { key: "body", label: "Body", type: "longtext" });
+    await meta.createField(null, "memo", { key: "reply_to", label: "Reply to", type: "entity", settings: { targets: ["memo"] } });
+    await meta.createField(null, "memo", { key: "about", label: "About", type: "entity", settings: { targets: ["version"] } });
+    const memo = { ...DEFAULT_NOTE_MIRROR, type: "memo", fields: { body: "body", replyTo: "reply_to" }, states: {}, extraStates: {}, set: {} };
+    const set = await call("admin", "PATCH", "/api/settings", { "review.noteMirror": memo });
+    assert.equal(set.status, 200, JSON.stringify(set.body));
+    const before = await linked(hex(1));
+    await putRow("ann", note(hex(1), { text: "Edited after the switch", edited_at: Date.now() }));
+    assert.deepEqual(await linked(hex(1)), before, "no second link, no memo for an already mirrored note");
+    await putRow("ann", note(hex(7), { text: "New one" }));
+    const [fresh] = (await db.pool.query("SELECT note_type FROM review_note_links WHERE row_id = $1", [hex(7)])).rows;
+    assert.equal(fresh.note_type, "memo");
+    assert.equal((await call("admin", "PATCH", "/api/settings", { "review.noteMirror": null })).status, 200);
   });
 
   test("a status change needs noteState on the review, and the review must be visible", async () => {
