@@ -83,7 +83,7 @@ Questions to decide:
 |---|---|
 | `data.text` (else the picture captions, else `…`) | `body`; with no author person, the name is put first (`Ann: text`) |
 | first line of the text, 120 characters at most | `subject` |
-| `data.author` | `author`: the person of the signed-in user who wrote it. For `merge` / `import`, the person of the one active user whose name is that author, else empty. |
+| `data.author` | `author`: the person of the signed-in user, when the row's author is that user's own name. Other names (Sight, a `.srev`) are free text: they never become a person link, since anyone with `write` could otherwise make a note look written by somebody else; the body then starts with the name. |
 | `data.status` (missing = `open`) | `status` through `states` |
 | the reviewed record | the anchor field, and the note's project |
 | a reply without `event` | a reply note: `reply_to` the mirrored note, `body` its text, `subject` `Re: <subject>` |
@@ -134,7 +134,7 @@ The write path calls the mirror for batches that touch mirrored notes, in the sa
 - **A state set in Coreline always lands.** Its `status_at` is the later of the server clock and the stored stamp plus one, so a reviewer whose clock ran ahead cannot make the merge drop it.
 - **A setting that changes the mirror's type** leaves links made for the old type alone: those rows are not mirrored again, and new review notes get records of the new type.
 - **A reply written in Coreline keeps the body its writer typed.** Its link is made by the caller, so the mirror pass does not rewrite it.
-- **One transaction holds the review rows, the notes and every event.** The events are written with one `appendEvents` call: the `_review` event first, then the note events. Two copies of one change are never journaled apart.
+- **One transaction holds the review rows, the notes and every event.** The events are written with one `appendEvents` call: the note events, then the `_review` event that caused them (so the review rows carry the write's last seq). Two copies of one change are never journaled apart.
 
 ### Storage and journal
 
@@ -162,5 +162,5 @@ The write path calls the mirror for batches that touch mirrored notes, in the sa
 - **Sight changes nothing.** The link is Coreline's own.
 - **A big `.srev` import creates one note per new note**, and notifies the `notify` people once per note. Digests (ADR-0023) would fold these; until then, an import of an old review is loud.
 - **Every review write that changes a note costs a few more queries**: the link lookup, plus the note write and its event.
-- **Author mapping by name for `merge` / `import` is best effort.** A user id in the rows (proposed to Sight in ADR-0037) would make it exact.
+- **Authors other than the writer stay names.** A note from Sight or a `.srev` shows "Name: text" with no author person. A user id in the rows (proposed to Sight in ADR-0037) would let them link.
 - **The mirror owns the note's content.** Editing a review note's text in Coreline's note screens is refused; it is done on the review screen.

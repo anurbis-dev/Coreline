@@ -221,8 +221,14 @@ export class CtReview extends HTMLElement {
     annot.setAsset(asset);
     annot.refreshCaps?.();
     // "Open in review" on a mirrored note (ADR-0042): the annotator waits for this file's rows, then picks the note.
+    // Once: the address loses `note`, so a later reload of the file does not pull the panel back to it.
     const focus = noteParam(location.search);
-    if (focus) void annot.focusNote?.(focus, aid);
+    if (focus) {
+      void annot.focusNote?.(focus, aid);
+      const url = new URL(location.href);
+      url.searchParams.delete("note");
+      history.replaceState(history.state, "", url.pathname + url.search + url.hash);
+    }
 
     const vhost = {
       ctl: () => (this.mounted ? this.ctl : null),
