@@ -22,9 +22,15 @@ export interface Authenticated {
 
 export class AuthError extends Error {}
 
+/** Key of the built-in Administrator role (ADR-0044). */
+export const ADMIN_ROLE = "admin";
+
 export const SESSION_DAYS = 30;
 const LOGIN_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const LAST_SEEN_EVERY_MS = 5 * 60 * 1000;
+
+/** User columns plus whether the user is an administrator (the built-in role, ADR-0044); the users table is `u`. */
+export const USER_COLUMNS = "u.*, user_is_admin(u.id) AS is_admin";
 
 const sha256 = (token: string) => createHash("sha256").update(token).digest();
 const newToken = (prefix: string) => `${prefix}_${randomBytes(32).toString("base64url")}`;
@@ -62,15 +68,30 @@ export class AuthService {
     if (!LOGIN_RE.test(login)) throw new AuthError("login must be lowercase letters, digits, dot, dash or underscore, at most 64 characters");
     if (!input.name.trim()) throw new AuthError("name is required");
     const hash = input.password ? await this.checkedHash(input.password) : null;
+    const client = await this.pool.connect();
     try {
-      const r = await this.pool.query(
-        `INSERT INTO users (login, name, email, password_hash, is_admin, person_type, person_id) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
-        [login, input.name.trim(), input.email ?? null, hash, input.isAdmin ?? false, input.person?.type ?? null, input.person?.id ?? null],
+      await client.query("BEGIN");
+      const r = await client.query(
+        `INSERT INTO users (login, name, email, password_hash, person_type, person_id) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
+        [login, input.name.trim(), input.email ?? null, hash, input.person?.type ?? null, input.person?.id ?? null],
       );
-      return rowToUser(r.rows[0]);
+      const id = Number(r.rows[0].id);
+      if (input.isAdmin) {
+        await client.query(
+          `INSERT INTO role_assignments (role_id, user_id) SELECT id, $1 FROM roles WHERE key = $2`,
+          [id, ADMIN_ROLE],
+        );
+        await client.query("UPDATE permissions_version SET version = version + 1");
+      }
+      const user = await client.query(`SELECT ${USER_COLUMNS} FROM users u WHERE u.id = $1`, [id]);
+      await client.query("COMMIT");
+      return rowToUser(user.rows[0]);
     } catch (e) {
+      await client.query("ROLLBACK").catch(() => {});
       if ((e as { code?: string }).code === "23505") throw new AuthError(`login "${login}" is taken`);
       throw e;
+    } finally {
+      client.release();
     }
   }
 
@@ -83,7 +104,7 @@ export class AuthService {
 
   /** Returns a new session token, or null for a wrong login or password (indistinguishable to the caller). */
   async login(login: string, password: string): Promise<{ token: string; user: User; expiresAt: string } | null> {
-    const r = await this.pool.query("SELECT * FROM users WHERE login = $1", [login.trim().toLowerCase()]);
+    const r = await this.pool.query(`SELECT ${USER_COLUMNS} FROM users u WHERE u.login = $1`, [login.trim().toLowerCase()]);
     const row = r.rows[0];
     const stored: string | null = row?.password_hash ?? null;
     // Always run one hash so an unknown login takes as long as a wrong password.
@@ -94,7 +115,7 @@ export class AuthService {
 
   /** A session for an active user without a password: local sign-in on a developer's machine (ADR-0029). */
   async localSession(login: string): Promise<{ token: string; user: User; expiresAt: string } | null> {
-    const r = await this.pool.query("SELECT * FROM users WHERE login = $1 AND active", [login.trim().toLowerCase()]);
+    const r = await this.pool.query(`SELECT ${USER_COLUMNS} FROM users u WHERE u.login = $1 AND u.active`, [login.trim().toLowerCase()]);
     return r.rows[0] ? this.startSession(r.rows[0]) : null;
   }
 
@@ -117,7 +138,7 @@ export class AuthService {
     const hash = sha256(token);
     if (token.startsWith("cts_")) {
       const r = await this.pool.query(
-        `SELECT u.*, s.last_seen_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = $1 AND s.expires_at > now() AND u.active`,
+        `SELECT ${USER_COLUMNS}, s.last_seen_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = $1 AND s.expires_at > now() AND u.active`,
         [hash],
       );
       const row = r.rows[0];
@@ -131,7 +152,7 @@ export class AuthService {
       const r = await this.pool.query(
         `UPDATE api_keys k SET last_used_at = now() FROM users u
          WHERE k.token_hash = $1 AND u.id = k.user_id AND k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > now()) AND u.active
-         RETURNING u.*`,
+         RETURNING ${USER_COLUMNS}`,
         [hash],
       );
       return r.rows[0] ? { user: rowToUser(r.rows[0]), via: "api_key" } : null;
@@ -165,7 +186,7 @@ export class AuthService {
   }
 
   async getUser(id: number): Promise<User | null> {
-    const r = await this.pool.query("SELECT * FROM users WHERE id = $1", [id]);
+    const r = await this.pool.query(`SELECT ${USER_COLUMNS} FROM users u WHERE u.id = $1`, [id]);
     return r.rows[0] ? rowToUser(r.rows[0]) : null;
   }
 

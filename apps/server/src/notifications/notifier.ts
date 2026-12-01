@@ -4,7 +4,7 @@
 
 import pg from "pg";
 import type { PermissionService, Access } from "../auth/permissions.ts";
-import { rowToUser } from "../auth/auth.ts";
+import { rowToUser, USER_COLUMNS } from "../auth/auth.ts";
 import type { SchemaCache } from "../api/schema-cache.ts";
 import { queryRecords } from "../data/query.ts";
 import { rowToRecord, selectColumns } from "../data/records.ts";
@@ -219,7 +219,7 @@ export class Notifier {
     // Mutes, then what each recipient may see: the record, and the fields the notification is about.
     const userIds = [...new Set([...candidates.values()].map((x) => x.userId))];
     const muted = new Set((await c.query("SELECT user_id, rule_key FROM notification_mutes WHERE user_id = ANY($1::bigint[])", [userIds])).rows.map((m) => `${m.user_id}:${m.rule_key}`));
-    const users = new Map((await c.query("SELECT * FROM users WHERE id = ANY($1::bigint[]) AND active", [userIds])).rows.map((u) => [Number(u.id), rowToUser(u)]));
+    const users = new Map((await c.query(`SELECT ${USER_COLUMNS} FROM users u WHERE u.id = ANY($1::bigint[]) AND u.active`, [userIds])).rows.map((u) => [Number(u.id), rowToUser(u)]));
     const out: Array<{ user_id: number; seq: number; reasons: string[]; entity_type: string; entity_id: number; project_id: number | null }> = [];
     const byUser = new Map<number, Candidate[]>();
     for (const cand of candidates.values()) byUser.set(cand.userId, [...(byUser.get(cand.userId) ?? []), cand]);
