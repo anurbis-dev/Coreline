@@ -822,6 +822,7 @@ export function createAnnotator(host){
     renderMarks();
     paintBadge();
     loadVersions(a);
+    focusPending();
   }
   // Rows that changed elsewhere (a live update: Coreline's journal deltas), applied by id to the open file without a
   // reload, so undo / redo survive. `rows`: whole rows as loadRows gives them (ms stamps); one with deleted_at set
@@ -4758,6 +4759,65 @@ export function createAnnotator(host){
     renderSel(); renderProps(); renderPanel(); paintVisibility();
     if (isBoard() && S.pinFocus === id) flyToNote(id);
   }
+  // Host hook focusNote(id, assetId?) (Coreline's "Open in review"): opens the notes panel, picks the note (as a click on
+  // its card: seek / frame / 3D view) and scrolls it into view; a reply's id picks its note and scrolls to the reply (its
+  // drawings shown). Returns a Promise<boolean>. While the file's rows are still loading, no viewer is bound yet or an
+  // export is gathering (also before setAsset; with assetId, until that file is set), the request waits and runs once all
+  // is there. It settles false at once when the annotator is not mounted, the file kind has no review, or the panel
+  // cannot show (a host without a reading panel, not drawing); later when the id is not among the loaded rows, another
+  // file is set first, the annotator unmounts, or a newer focusNote replaces it. docs/ARCHITECTURE.md "Annotator store".
+  let focusWant = null;   // { id, aid (null: the next file set), done(ok) }
+  function focusTarget(id){
+    const n = S.items.get(id);
+    if (n?.kind === "note") return { note: id, rid: null };
+    for (const it of S.items.values())
+      if (it.kind === "note" && liveReplies(it).some((r) => r.id === id)) return { note: it.id, rid: id };
+    return null;
+  }
+  const focusReady = () => !!S.ui && !!S.asset && !S.loading && !S.gathering && !!(S.b2 || S.b3);
+  function focusNow(id){
+    const tg = focusTarget(String(id ?? ""));
+    if (!tg) return false;
+    if (!panelShown()) togglePanel(true);
+    if (!panelShown()) return false;   // (no reading panel and not drawing: nothing to show the note in)
+    // The status filter must not hide the card (a done note with the filter on "Open").
+    const st = S.items.get(tg.note).data.status;
+    if (S.filter !== "all" && S.filter !== (st === "done" || st === "progress" ? st : "open")){ S.filter = "all"; writeJSON("sight.annotate.filter", S.filter); }
+    if (tg.rid && S.hiddenReplies.delete(tg.rid)) renderAll();
+    S.pinFocus = null;   // goNote toggles: from null it always picks
+    goNote(tg.note);
+    const sel = `.an-note[data-id="${CSS.escape(tg.note)}"]`;
+    requestAnimationFrame(() => {
+      const card = S.ui?.querySelector(`.an-list ${sel}`);
+      (tg.rid ? card?.querySelector(`[data-rid="${CSS.escape(tg.rid)}"]`) || card : card)?.scrollIntoView({ block: "nearest" });
+    });
+    return true;
+  }
+  function focusNote(id, assetId){
+    focusWant?.done(false);
+    focusWant = null;
+    if (!S.ui) return Promise.resolve(false);
+    const aid = assetId ?? null;
+    if (S.asset && (aid == null || aid === S.asset.id)){
+      if (!supported()) return Promise.resolve(false);
+      if (focusReady()) return Promise.resolve(focusNow(id));
+    }
+    return new Promise((resolve) => {
+      const w = { id, aid: aid ?? S.asset?.id ?? null, done: (ok) => { if (focusWant === w) focusWant = null; resolve(ok); } };
+      focusWant = w;
+    });
+  }
+  // Called when a file is set (aid) and whenever rows land, a viewer binds or an export ends: runs a waiting focusNote.
+  function focusPending(aid){
+    const w = focusWant;
+    if (!w) return;
+    if (aid !== undefined){
+      if (w.aid == null) w.aid = aid;
+      if (w.aid !== aid || !supported()) w.done(false);
+      return;
+    }
+    if (S.asset?.id === w.aid && focusReady()) w.done(focusNow(w.id));
+  }
   // Board: back to where the note was written (ctx.bv), else to its drawings — gliding, not jumping.
   function flyToNote(id){
     const bv = S.items.get(id)?.data.ctx?.bv;
@@ -5513,7 +5573,7 @@ export function createAnnotator(host){
   // name it gets in the ZIP / when downloaded from the page (RC.picFileName of the title).
   async function gatherReport(forPage, everyNote){
     S.gathering = true;
-    try { return await gatherReport1(forPage, everyNote); } finally { S.gathering = false; }
+    try { return await gatherReport1(forPage, everyNote); } finally { S.gathering = false; focusPending(); }
   }
   // One export at a time: two would seek the same video under each other (and a sequence export switches clips).
   function exportBusy(){
@@ -6081,6 +6141,7 @@ export function createAnnotator(host){
     paintBar();
   }
   function unmount(){
+    focusWant?.done(false);   // a focusNote still waiting: the review closed first
     closeHelp();
     // The plates first: an edit still open there saves into this asset's notes before the flush.
     S.plate?.destroy(); S.plate = null;
@@ -6132,6 +6193,7 @@ export function createAnnotator(host){
     cancelRegion();
     S.asset = a;
     S.kind = a.ext === ".psd" ? "psd" : a.kind;
+    focusPending(a.id);   // a waiting focusNote: its file, or the next one set
     // Always drop the overlay. Compare reuses its viewer node; leaving the old layer painted a second copy.
     S.layer?.root.remove();
     (S.b2?.layerHost || S.b2?.wrap || S.b3?.host)?.querySelectorAll(":scope > .an-layer").forEach((n) => n.remove());
@@ -6228,11 +6290,12 @@ export function createAnnotator(host){
       v.addEventListener("pause", wake); v.addEventListener("ended", wake);   // the frame it stopped on
       v.addEventListener("durationchange", () => renderMarks());
     }
-    if (same){ syncViewBox(); if (S.on) renderSel(); startTick(); return; }
+    if (same){ syncViewBox(); if (S.on) renderSel(); startTick(); focusPending(); return; }
     renderAll();
     renderMarks();
     renderPanel();  // the note previews need the picture
     startTick();
+    focusPending();
   }
   // A viewer module (app/static/viewers/viewer.js): its surface, media and geometry. The 2D kinds go through
   // bind2d (the board and compare still hand it their own view objects); the 3D viewer (viewers/model3d.js) carries
@@ -6262,6 +6325,7 @@ export function createAnnotator(host){
     renderAll();
     renderPanel();  // the note previews need the 3D stills (load() often ran while S.b3 was still null)
     startTick();
+    focusPending();
   }
 
   // A pan captures an ancestor of the surface (compare's stage), so pointermove never reaches onMove and the
@@ -6319,6 +6383,8 @@ export function createAnnotator(host){
       for (const m of marks()){ const d = Math.abs(m.t - t); if (d <= bd){ bd = d; best = m.t; } }
       return best == null ? null : landAt(best);
     },
+    // Open a note (or a reply's note) by id: panel open, picked, sought, scrolled to; waits for the rows (focusNote above).
+    focusNote,
     loading: () => !!S.loading, // the open asset's rows are still being fetched (its marks are not known yet)
     // For the sequence export (index.html seqExportAll): which file is bound, is it ready to be pictured, its report.
     assetId: () => S.asset?.id || null,
