@@ -31,13 +31,17 @@ export async function openAddToList(o) {
   const target = h("select", { class: "ct-input", id: "ct-form-target", "aria-label": t("addToList.target") });
   const name = h("input", { class: "ct-input", id: "ct-form-name", autocomplete: "off", placeholder: t("addToList.newName") });
   const nameRow = h("div", { class: "ct-form__field" }, h("label", { class: "ct-label", for: "ct-form-name" }, t("addToList.name")), name);
+  let filling = 0;
   const fill = async (/** @type {number} */ index) => {
+    const mine = ++filling;
     const { type } = /** @type {typeof choices[number]} */ (choices[index]);
     target.replaceChildren(h("option", { value: NEW }, t("addToList.new", { type: type.label })));
     nameRow.hidden = false;
     try {
       const filter = type.projectScoped ? { field: "project", op: "is", value: { type: "project", id: o.projectId } } : undefined;
       const { records } = await api("POST", "/query", { type: type.key, ...(filter ? { filter } : {}), sort: [{ field: "updated_at", dir: "desc" }], limit: RECENT });
+      // Another list was picked meanwhile: its own call fills the choices.
+      if (mine !== filling) return;
       const display = type.displayField;
       for (const r of /** @type {{ id: number, fields: Record<string, unknown> }[]} */ (records))
         target.append(h("option", { value: String(r.id) }, String((display ? r.fields[display] : null) ?? `${type.label} ${r.id}`)));

@@ -669,7 +669,8 @@ export class CtGrid extends HTMLElement {
             label: t("addToList.title"),
             haspopup: true,
             onclick: () => {
-              const shown = this.view?.ready ? [...this.view.ids] : [];
+              // The order on screen: grouped rows as grouped (collapsed groups are left out, as on screen).
+              const shown = this.view?.ready ? [...this.order()] : [];
               const order = new Map(shown.map((id, i) => [id, i]));
               const selected = [...this.selected].sort((a, b) => (order.get(a) ?? Infinity) - (order.get(b) ?? Infinity));
               void openAddToList({ schema: /** @type {any} */ (this.schema), typeKey: type.key, projectId: this.projectId, selected, shown });

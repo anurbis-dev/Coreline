@@ -40,6 +40,8 @@ export const sightT = (key, vars) => tOptional(`sight.${key}`, /** @type {any} *
 
 /** Whether screening plays through, one personal value (ADR-0043). */
 const PLAY_THROUGH_KEY = "coreline-screen-play-through";
+/** A screening item read ahead this recently opens from that copy (its signed URLs last hours). */
+const READ_AHEAD_MS = 10 * 60_000;
 
 /**
  * @typedef {{ list: { type: string, id: number }, field: string, media: string, name: string, items: { type: string, id: number }[],
@@ -165,7 +167,7 @@ export class CtReview extends HTMLElement {
     /** @type {any} */
     let record = null;
     try {
-      [schema, record] = await Promise.all([loadSchema().catch(() => null), api("GET", `/records/${type}/${id}`).catch(() => null), store.refresh(aid)]);
+      [schema, record] = await Promise.all([loadSchema().catch(() => null), api("GET", `/records/${type}/${id}`).catch(() => null), store.refresh(aid, sc ? { recent: READ_AHEAD_MS } : {})]);
     } catch (e) {
       if (token !== this.token) return;
       const status = Number(/** @type {any} */ (e)?.status);
@@ -323,9 +325,9 @@ export class CtReview extends HTMLElement {
         return;
       }
       if (msg.t !== "error") return;
-      // No longer visible: nothing on screen may still write to it.
+      // No longer visible: nothing on screen may still write to it. A screening keeps its bar.
       this.close();
-      this.showMessage(t("review.lost"));
+      fail(t("review.lost"));
     });
     this.cleanups.push(unwatch);
     // The store stops re-reading this review's signed URLs once the screen is gone.
@@ -526,7 +528,8 @@ export class CtReview extends HTMLElement {
     links.addEventListener(NAMES_EVENT, onNames);
     // Previous / next: PageUp / PageDown and Alt+← / Alt+→, outside text fields. Registered before the item's own keys.
     const onKey = (/** @type {KeyboardEvent} */ e) => {
-      if (e.defaultPrevented || isTyping(e.target) || e.ctrlKey || e.metaKey) return;
+      // A focused button (play through, the strip, the video bar) does not use these keys; text fields do.
+      if (e.defaultPrevented || isTextEntry(e.target) || e.ctrlKey || e.metaKey) return;
       const delta = e.code === "PageDown" || (e.altKey && e.code === "ArrowRight") ? 1 : e.code === "PageUp" || (e.altKey && e.code === "ArrowLeft") ? -1 : 0;
       if (!delta) return;
       e.preventDefault();
@@ -559,8 +562,22 @@ export class CtReview extends HTMLElement {
     if (i >= 0) sc.lastIndex = i;
     replaceAddress(screenHref(sc.list, sc.field, sc.at) + (new URLSearchParams(location.search).get("media") ? `&media=${encodeURIComponent(sc.media)}` : ""));
     this.drawNav();
+    // The item leaving: its video stops and its controls go while the next one is read (the bar stays).
+    const media = this.viewer?.media;
+    if (media instanceof HTMLMediaElement) media.pause();
+    const user = currentUser();
+    if (user) {
+      const { light } = sharedFor(user);
+      for (const b of light.querySelectorAll(".ct-review__bar .an-btn")) /** @type {HTMLElement} */ (b).hidden = true;
+      light.querySelector(".ct-review__stage")?.replaceChildren(h("p", { class: "ct-muted ct-review__message", role: "status" }, t("app.loading")));
+      for (const el of light.querySelectorAll(".vbar")) el.remove();
+    }
+    // A key or button press keeps its place: the bar is drawn again with the item.
+    const focused = document.activeElement instanceof HTMLElement && sc.nav.contains(document.activeElement) ? document.activeElement : null;
     this.close();
-    void this.open({ type: ref.type, id: ref.id, field: sc.media });
+    void this.open({ type: ref.type, id: ref.id, field: sc.media }).then(() => {
+      if (focused && this.screen === sc && focused.isConnected && !(document.activeElement instanceof HTMLElement && document.activeElement !== document.body)) focused.focus();
+    });
   }
 
   /**

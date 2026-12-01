@@ -1,12 +1,13 @@
 // The order of a list field (ADR-0043): a sheet with the list's links, moved by dragging the handle (mouse, pen or
 // finger) or with the up / down buttons (keyboard, small screens), and removed with ×. Each change is a computed
-// `move` / `remove` on the current list, so it lands even when someone else changed the list meanwhile; the sheet then
-// reads the list again.
+// `move` / `remove` on the current list, so it lands even when someone else changed the list meanwhile. The sheet
+// watches the list record live (rule 5): its own changes and everyone else's come back as deltas.
 
 import { t } from "../../i18n/index.js";
 import { api } from "../../lib/api.js";
 import { h, render } from "../../lib/dom.js";
 import { links, NAMES_EVENT } from "../../lib/links.js";
+import { realtime } from "../../lib/realtime.js";
 import { isScreenable, itemsOf, listUpdate, moveChange, screenHref } from "../../lib/playlists.js";
 import { icon } from "../../ui/icons.js";
 import { openSheet } from "../../ui/sheet.js";
@@ -25,26 +26,47 @@ export function openListOrder(o) {
   const screenable = isScreenable(o.schema, o.field);
   links.setTypes(o.schema.entityTypes);
 
-  const reload = async () => {
-    const record = await api("GET", `/records/${encodeURIComponent(ref.type)}/${ref.id}`);
-    items = itemsOf(record.fields?.[o.field.key]);
+  /** The list as the server has it, from the live view; kept while a change of this sheet is on its way. @type {unknown} */
+  let latest = o.record.fields[o.field.key];
+  const takeLatest = () => {
+    items = itemsOf(latest);
     draw();
   };
+  const stop = realtime.subscribe({ type: ref.type, filter: { field: "id", op: "is", value: ref.id } }, (msg) => {
+    if (msg.t === "delta") {
+      for (const c of msg.changes) if (c.op === "upsert" && c.id === ref.id) latest = c.record.fields?.[o.field.key] ?? null;
+      if (!busy) takeLatest();
+    } else if (msg.t === "view" && msg.ids.includes(ref.id)) {
+      void api("GET", `/records/${encodeURIComponent(ref.type)}/${ref.id}`).then((r) => {
+        latest = r.fields?.[o.field.key] ?? null;
+        if (!busy) takeLatest();
+      }, () => {});
+    }
+  });
   const change = async (/** @type {Record<string, unknown>} */ c) => {
     if (busy) return;
     busy = true;
     listEl.setAttribute("aria-busy", "true");
+    /** @type {boolean} */
+    let ok = false;
+    const seen = latest;
     try {
-      await api("POST", "/bulk/update", listUpdate(ref, o.field.key, c));
-      await reload();
+      const res = await api("POST", "/bulk/update", listUpdate(ref, o.field.key, c));
+      ok = !!res?.changed;
     } catch (e) {
       showError(e);
     } finally {
       busy = false;
       listEl.removeAttribute("aria-busy");
+      // The change's own delta may still be on its way: the list shown stays as moved until it comes (a short wait),
+      // so it does not jump back for a moment. A refused change shows the server's list at once.
+      if (!ok || latest !== seen) takeLatest();
+      else setTimeout(() => !busy && takeLatest(), 2000);
     }
   };
   const move = (/** @type {number} */ from, /** @type {number} */ to) => {
+    // One change at a time: a second press while the first is saving would look applied and then jump back.
+    if (busy) return;
     const c = moveChange(items, from, to);
     if (!c) return;
     // Shown at once; the server's list follows.
@@ -112,7 +134,7 @@ export function openListOrder(o) {
             ? [
                 h("button", { type: "button", class: "ct-tool", disabled: i === 0, title: t("listOrder.up"), "aria-label": t("listOrder.up"), onclick: () => move(i, i - 1) }, icon("arrow-up")),
                 h("button", { type: "button", class: "ct-tool", disabled: i === items.length - 1, title: t("listOrder.down"), "aria-label": t("listOrder.down"), onclick: () => move(i, i + 1) }, icon("arrow-down")),
-                h("button", { type: "button", class: "ct-tool", title: t("listOrder.remove"), "aria-label": t("listOrder.remove"), onclick: () => void change({ remove: [item] }) }, icon("x")),
+                h("button", { type: "button", class: "ct-tool", title: t("listOrder.remove"), "aria-label": t("listOrder.remove"), disabled: busy, onclick: () => void change({ remove: [item] }) }, icon("x")),
               ]
             : null,
         ),
@@ -132,6 +154,9 @@ export function openListOrder(o) {
       status,
       listEl,
     ),
-    onClose: () => links.removeEventListener(NAMES_EVENT, onNames),
+    onClose: () => {
+      links.removeEventListener(NAMES_EVENT, onNames);
+      stop();
+    },
   });
 }
