@@ -13,6 +13,7 @@ import { storagesFromEnv } from "./files/storage-config.ts";
 import { FileService } from "./files/files.ts";
 import { PgBossMediaQueue } from "./files/queue.ts";
 import { DEFAULT_WEB_ROOT } from "./web.ts";
+import { ensureStarterSetup } from "./setup/starter.ts";
 
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl) throw new Error("DATABASE_URL is not set");
@@ -30,13 +31,15 @@ try {
 }
 const meta = new MetaService(pool);
 await meta.ensureBuiltins();
+const perms = new PermissionService(pool);
+// A fresh server gets the starter schema, roles and departments (ADR-0044).
+await ensureStarterSetup(pool, meta, perms);
 // Resume field storage jobs interrupted by a restart; runs in the background.
 new FieldJobs(pool).runPending().catch((e: unknown) => console.error("field job failed to resume", e));
 
 // Behind HTTPS (a reverse proxy with TLS), set COOKIE_SECURE=true so the session cookie is never sent over plain HTTP.
 const secureCookies = process.env.COOKIE_SECURE === "true";
 const auth = new AuthService(pool);
-const perms = new PermissionService(pool);
 // Files (ADR-0013, ADR-0024): uploads are staged on the server disk, processed in apps/worker through the job queue,
 // then moved to the storage named by STORAGE (disk, s3, gdrive).
 const storages = storagesFromEnv(process.env);

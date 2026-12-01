@@ -1,0 +1,320 @@
+{
+  "format": "coreline-roles",
+  "version": 1,
+  "roles": {
+    "producer": {
+      "name": "Producer / Coordinator",
+      "rules": [
+        {
+          "entityType": "project",
+          "ops": [
+            "view",
+            "edit"
+          ],
+          "where": {
+            "field": "id",
+            "op": "in",
+            "value": {
+              "myProjects": true
+            }
+          }
+        },
+        {
+          "entityType": "*",
+          "ops": [
+            "view",
+            "create",
+            "edit",
+            "delete"
+          ],
+          "where": {
+            "field": "project",
+            "op": "in",
+            "value": {
+              "myProjects": true
+            }
+          }
+        },
+        {
+          "entityType": "person",
+          "ops": [
+            "view"
+          ]
+        },
+        {
+          "entityType": "step",
+          "ops": [
+            "view"
+          ]
+        },
+        {
+          "entityType": "department",
+          "ops": [
+            "view"
+          ]
+        }
+      ]
+    },
+    "lead": {
+      "name": "Lead / Supervisor",
+      "rules": [
+        {
+          "entityType": "project",
+          "ops": [
+            "view"
+          ],
+          "where": {
+            "field": "id",
+            "op": "in",
+            "value": {
+              "myProjects": true
+            }
+          }
+        },
+        {
+          "entityType": "*",
+          "ops": [
+            "view"
+          ],
+          "where": {
+            "field": "project",
+            "op": "in",
+            "value": {
+              "myProjects": true
+            }
+          }
+        },
+        {
+          "entityType": "task",
+          "ops": [
+            "create",
+            "edit"
+          ],
+          "where": {
+            "field": "project",
+            "op": "in",
+            "value": {
+              "myProjects": true
+            }
+          }
+        },
+        {
+          "entityType": "version",
+          "ops": [
+            "create",
+            "edit"
+          ],
+          "where": {
+            "field": "project",
+            "op": "in",
+            "value": {
+              "myProjects": true
+            }
+          }
+        },
+        {
+          "entityType": "playlist",
+          "ops": [
+            "create",
+            "edit"
+          ],
+          "where": {
+            "field": "project",
+            "op": "in",
+            "value": {
+              "myProjects": true
+            }
+          }
+        },
+        {
+          "entityType": "note",
+          "ops": [
+            "create",
+            "edit"
+          ],
+          "where": {
+            "field": "project",
+            "op": "in",
+            "value": {
+              "myProjects": true
+            }
+          }
+        },
+        {
+          "entityType": "published_file",
+          "ops": [
+            "create",
+            "edit"
+          ],
+          "where": {
+            "field": "project",
+            "op": "in",
+            "value": {
+              "myProjects": true
+            }
+          }
+        },
+        {
+          "entityType": "person",
+          "ops": [
+            "view"
+          ]
+        },
+        {
+          "entityType": "step",
+          "ops": [
+            "view"
+          ]
+        },
+        {
+          "entityType": "department",
+          "ops": [
+            "view"
+          ]
+        }
+      ]
+    },
+    "artist": {
+      "name": "Artist",
+      "rules": [
+        {
+          "entityType": "project",
+          "ops": [
+            "view"
+          ],
+          "where": {
+            "field": "id",
+            "op": "in",
+            "value": {
+              "myProjects": true
+            }
+          }
+        },
+        {
+          "entityType": "*",
+          "ops": [
+            "view"
+          ],
+          "where": {
+            "field": "project",
+            "op": "in",
+            "value": {
+              "myProjects": true
+            }
+          }
+        },
+        {
+          "entityType": "task",
+          "ops": [
+            "edit"
+          ],
+          "where": {
+            "and": [
+              {
+                "field": "project",
+                "op": "in",
+                "value": {
+                  "myProjects": true
+                }
+              },
+              {
+                "field": "assignees",
+                "op": "contains",
+                "value": {
+                  "me": true
+                }
+              }
+            ]
+          },
+          "fields": {
+            "edit": [
+              "status",
+              "description"
+            ]
+          }
+        },
+        {
+          "entityType": "version",
+          "ops": [
+            "create",
+            "edit"
+          ],
+          "where": {
+            "and": [
+              {
+                "field": "project",
+                "op": "in",
+                "value": {
+                  "myProjects": true
+                }
+              },
+              {
+                "field": "artist",
+                "op": "is",
+                "value": {
+                  "me": true
+                }
+              }
+            ]
+          }
+        },
+        {
+          "entityType": "note",
+          "ops": [
+            "create",
+            "edit"
+          ],
+          "where": {
+            "and": [
+              {
+                "field": "project",
+                "op": "in",
+                "value": {
+                  "myProjects": true
+                }
+              },
+              {
+                "field": "author",
+                "op": "is",
+                "value": {
+                  "me": true
+                }
+              }
+            ]
+          }
+        },
+        {
+          "entityType": "published_file",
+          "ops": [
+            "create"
+          ],
+          "where": {
+            "field": "project",
+            "op": "in",
+            "value": {
+              "myProjects": true
+            }
+          }
+        },
+        {
+          "entityType": "person",
+          "ops": [
+            "view"
+          ]
+        },
+        {
+          "entityType": "step",
+          "ops": [
+            "view"
+          ]
+        },
+        {
+          "entityType": "department",
+          "ops": [
+            "view"
+          ]
+        }
+      ]
+    }
+  }
+}

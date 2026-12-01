@@ -216,7 +216,8 @@ export async function mirrorReviewRows(
       set(fields, m.body, withName(row.data.author, authorPerson, text));
       set(fields, m.subject, subject);
       set(fields, m.status, statusFor(m.config, state, null));
-      if (authorPerson) set(fields, m.author, authorPerson);
+      // Set even when nobody matches: an author field defaulting to "me" must not credit the writer (ADR-0044).
+      set(fields, m.author, authorPerson ?? null);
       parentTo = (await toOf()).filter((p) => !(authorPerson && p.type === authorPerson.type && p.id === authorPerson.id));
       if (parentTo.length) set(fields, m.to, parentTo);
       const ref = `n${ops.length}`;
@@ -261,7 +262,7 @@ export async function mirrorReviewRows(
       const fields: Record<string, unknown> = { ...m.config.set, ...base(), [m.replyTo]: parentRef };
       set(fields, m.body, withName(reply.author, rAuthor, rText));
       set(fields, m.subject, parentSubject.startsWith("Re: ") ? parentSubject : `Re: ${parentSubject}`);
-      if (rAuthor) set(fields, m.author, rAuthor);
+      set(fields, m.author, rAuthor ?? null);
       // The thread's people: the note's addressees and its author, without the one replying.
       const people = [...parentTo, ...(parentAuthor ? [parentAuthor] : [])].filter(
         (p, i, all) => !(rAuthor && p.type === rAuthor.type && p.id === rAuthor.id) && all.findIndex((x) => x.type === p.type && x.id === p.id) === i,

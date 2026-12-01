@@ -13,6 +13,8 @@ COPY apps/server apps/server
 COPY apps/worker apps/worker
 # The web client is served by the server as it is (ADR-0025).
 COPY apps/web/src apps/web/src
+# Starter schema, roles and notification rules a fresh server applies on its first start (ADR-0044).
+COPY templates templates
 RUN mkdir -p /data/files && chown node:node /data/files
 USER node
 EXPOSE 3000

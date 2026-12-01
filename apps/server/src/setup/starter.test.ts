@@ -1,0 +1,127 @@
+// First-start setup (ADR-0044): a fresh server gets the starter schema, roles and departments, once.
+
+import { after, before, describe, test } from "node:test";
+import assert from "node:assert/strict";
+import type { FastifyInstance } from "fastify";
+import { buildApp } from "../app.ts";
+import { MetaService } from "../meta/meta.ts";
+import { AuthService } from "../auth/auth.ts";
+import { PermissionService } from "../auth/permissions.ts";
+import { createTestDb, skipWithoutDb, type TestDb } from "../db/testing.ts";
+import { ensureStarterSetup, STARTER_DEPARTMENTS } from "./starter.ts";
+
+describe("starter setup", { skip: skipWithoutDb }, () => {
+  test("a server that already has a schema is left alone", async () => {
+    const db = await createTestDb();
+    try {
+      const meta = new MetaService(db.pool);
+      await meta.ensureBuiltins();
+      await meta.createEntityType(null, { key: "shot", label: "Shot", labelPlural: "Shots" });
+      assert.equal(await ensureStarterSetup(db.pool, meta, new PermissionService(db.pool)), false);
+      assert.equal((await meta.load()).types.has("task"), false);
+      assert.equal((await db.pool.query("SELECT count(*)::int AS n FROM roles")).rows[0].n, 1, "only the built-in Administrator");
+    } finally {
+      await db.drop();
+    }
+  });
+
+  describe("on a fresh server", () => {
+    let db: TestDb;
+    let app: FastifyInstance;
+    let meta: MetaService;
+    let perms: PermissionService;
+    const tokens: Record<string, string> = {};
+
+    const call = async (who: string, method: "GET" | "POST", url: string, json?: unknown) => {
+      const res = await app.inject({ method, url, headers: { authorization: `Bearer ${tokens[who]}` }, ...(json !== undefined ? { payload: json as object } : {}) });
+      return { status: res.statusCode, body: res.body ? (res.json() as Record<string, any>) : {} };
+    };
+
+    before(async () => {
+      db = await createTestDb();
+      meta = new MetaService(db.pool);
+      await meta.ensureBuiltins();
+      perms = new PermissionService(db.pool);
+      assert.equal(await ensureStarterSetup(db.pool, meta, perms), true);
+      const auth = new AuthService(db.pool);
+      app = buildApp({ checkDatabase: async () => {}, version: "test", api: { pool: db.pool, meta, auth, perms, secureCookies: false } });
+      await auth.createUser({ login: "admin", name: "Admin", password: "admin-password", isAdmin: true });
+      tokens.admin = (await auth.login("admin", "admin-password"))!.token;
+    });
+    after(async () => {
+      await app.close();
+      await db.drop();
+    });
+
+    test("has the starter types, roles, rules and departments, with journal events", async () => {
+      const schema = await meta.load();
+      for (const key of ["project", "person", "department", "step", "asset", "shot", "task", "version", "playlist", "note", "published_file"]) {
+        assert.ok(schema.types.has(key), key);
+      }
+      const roles = (await db.pool.query("SELECT key FROM roles ORDER BY key")).rows.map((r) => r.key);
+      assert.deepEqual(roles, ["admin", "artist", "lead", "producer"]);
+      const rules = (await db.pool.query("SELECT key FROM notification_rules ORDER BY key")).rows.map((r) => r.key);
+      assert.ok(rules.includes("task_assigned") && rules.includes("note_to"));
+      const departments = await call("admin", "POST", "/api/query", { type: "department", sort: [{ field: "name" }] });
+      assert.equal(departments.status, 200, JSON.stringify(departments.body));
+      assert.deepEqual(
+        departments.body.records.map((r: { fields: { name: string } }) => r.fields.name),
+        STARTER_DEPARTMENTS.map((d) => d.name).sort(),
+      );
+      const events = await db.pool.query("SELECT count(*)::int AS n FROM events WHERE entity_type = 'department' AND op = 'create'");
+      assert.equal(events.rows[0].n, STARTER_DEPARTMENTS.length);
+    });
+
+    test("running it again changes nothing", async () => {
+      assert.equal(await ensureStarterSetup(db.pool, meta, perms), false);
+      const n = await db.pool.query("SELECT count(*)::int AS n FROM e_department");
+      assert.equal(n.rows[0].n, STARTER_DEPARTMENTS.length);
+    });
+
+    test("the artist role: my projects only, status of my own tasks, my own versions", async () => {
+      const auth = new AuthService(db.pool);
+      const seed = await call("admin", "POST", "/api/batch", {
+        ops: [
+          { op: "create", type: "person", ref: "ann", fields: { name: "Ann" } },
+          { op: "create", type: "person", ref: "bob", fields: { name: "Bob" } },
+          { op: "create", type: "project", ref: "moon", fields: { name: "Moon", code: "moon" } },
+          { op: "create", type: "project", ref: "sun", fields: { name: "Sun", code: "sun" } },
+          { op: "create", type: "task", ref: "mine", fields: { project: { type: "project", ref: "moon" }, name: "mine", assignees: [{ type: "person", ref: "ann" }] } },
+          { op: "create", type: "task", fields: { project: { type: "project", ref: "moon" }, name: "theirs", assignees: [{ type: "person", ref: "bob" }] } },
+          { op: "create", type: "task", fields: { project: { type: "project", ref: "sun" }, name: "elsewhere" } },
+          { op: "create", type: "version", fields: { project: { type: "project", ref: "moon" }, code: "bob_v001", artist: { type: "person", ref: "bob" } } },
+        ],
+      });
+      assert.equal(seed.status, 200, JSON.stringify(seed.body));
+      const id = (i: number) => seed.body.records[i].id as number;
+      const ann = await auth.createUser({ login: "ann", name: "Ann", password: "ann-password-1", person: { type: "person", id: id(0) } });
+      await perms.assignRole("artist", { userId: ann.id });
+      await db.pool.query("INSERT INTO project_members (project_id, user_id) VALUES ($1, $2)", [id(2), ann.id]);
+      await perms.bump();
+      tokens.ann = (await auth.login("ann", "ann-password-1"))!.token;
+
+      const tasks = await call("ann", "POST", "/api/query", { type: "task", sort: [{ field: "name" }] });
+      assert.deepEqual(tasks.body.records.map((r: { fields: { name: string } }) => r.fields.name), ["mine", "theirs"]);
+      // Updates name the version they change; read it as the administrator.
+      const versionOf = async (type: string, recordId: number) =>
+        (await call("admin", "POST", "/api/query", { type, filter: { field: "id", op: "is", value: recordId } })).body.records[0].version as number;
+      const update = async (type: string, recordId: number, fields: Record<string, unknown>) =>
+        call("ann", "POST", "/api/batch", { ops: [{ op: "update", type, id: recordId, version: await versionOf(type, recordId), fields }] });
+      const own = await update("task", id(4), { status: "ip" });
+      assert.equal(own.status, 200, JSON.stringify(own.body));
+      assert.equal((await update("task", id(4), { name: "renamed" })).status, 403, "only status and description");
+      // A record outside the user's edit rows answers like a missing one (409), so it reveals nothing.
+      assert.equal((await update("task", id(5), { status: "ip" })).status, 409, "not someone else's task");
+
+      // A version Ann creates is hers (artist defaults to her), so she may edit it; Bob's she may not.
+      const created = await call("ann", "POST", "/api/batch", { ops: [{ op: "create", type: "version", fields: { project: { type: "project", id: id(2) }, code: "ann_v001" } }] });
+      assert.equal(created.status, 200, JSON.stringify(created.body));
+      const annVersion = created.body.records[0].id as number;
+      const mine = await update("version", annVersion, { description: "ok" });
+      assert.equal(mine.status, 200, JSON.stringify(mine.body));
+      assert.equal((await update("version", id(7), { description: "no" })).status, 409);
+      // Departments and people are readable.
+      assert.equal((await call("ann", "POST", "/api/query", { type: "department" })).body.records.length, STARTER_DEPARTMENTS.length);
+    });
+  });
+});
