@@ -562,7 +562,7 @@ export function createCorelineStore(options) {
 
   /**
    * Sight's `exportReview`: only the `.srev` package (ADR-0041). Coreline builds no PDF, HTML or ZIP report; the
-   * review screen hides those entries.
+   * annotator does not offer them (`exportKinds`).
    * @param {string} kind
    * @param {{ asset_id?: string }} [payload]
    */
@@ -664,6 +664,8 @@ export function createCorelineStore(options) {
     fps: async (asset) => Number(reviews.get(asset?.id)?.file?.fps) || 0,
     mediaUrl,
     putShot,
+    // Sight 0.151.0: the annotator offers only these exports (Coreline builds no PDF, HTML or ZIP report; ADR-0041).
+    exportKinds: ["package"],
     exportReview,
     importReview,
     shotUrl,

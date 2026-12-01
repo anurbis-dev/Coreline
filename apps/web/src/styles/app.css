@@ -3780,17 +3780,6 @@ ct-review {
   display: none;
 }
 
-/* The export menu offers the .srev package only (ADR-0041): Coreline builds no PDF, HTML or ZIP report, and has no
-   sequence exports or report backdrop. Goes when Sight's store contract can say which kinds a store supports. */
-.ct-review__light .an-menu :is([data-ex="pdf"], [data-ex="html"], [data-ex="zip"], .an-mseq, .an-mbg) {
-  display: none !important;
-}
-
-/* Sight's reviewer-name button: in Coreline the author is the signed-in user (ADR-0037), so there is no name to set. */
-.ct-review__light .an-ph .an-user {
-  display: none;
-}
-
 /* Sight's controls expect plain buttons (its page resets them); zero specificity, so its own classes win. */
 :where(.ct-review__light) button {
   padding: 0;
