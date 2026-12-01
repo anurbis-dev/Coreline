@@ -154,6 +154,16 @@ A review is Sight's FORMAT.md v1 rows (notes, drawings, the file's review state)
 
 Capabilities (ADR-0039): reading needs `view` (otherwise 404); a write is refused whole with 403 when a row it changes needs a capability you lack: the review state row needs `reviewState`, a note's `status` / `status_at` and state events (replies with `event`) need `noteState`, anything else needs `write` (also linking a shot). Limits: 10,000 rows per write, 1 MiB per row's `data` and 16 MiB in all (UTF-8 bytes of its JSON); text must not hold the NUL character or unpaired surrogates (PostgreSQL refuses them); bodies up to 16 MiB (`merge`, `rows`) and 2 MiB (one row). Every change is one journal event `_review` (entity id: the review's id, `changes: { target, rows: { <id>: [before, after] }, shots? }`). Files used as shots keep their originals when `media.originals` is `delete`.
 
+### Review notes as note records (ADR-0042)
+
+Each review note is mirrored into a note record (the setting `review.noteMirror`, checked against the schema when saved; the default fits the starter schema's `note` type) hung on the reviewed record, addressed to the people in its `notify` fields, so it reaches the inbox and notifications. Review replies become reply notes. The review owns the text, author, anchor and thread: changing those fields of a mirrored note, or deleting it, answers 400. A status change of a mirrored note is written to the review (needs `noteState`), and a note created with `reply_to` a mirrored note becomes a reply in the review (needs `write`); without the capability the whole batch answers 403. A `_review` event carries the links it made as `changes.notes: { "<row>" | "<row>:<reply>": [null, { type, id }] }`. Mirrored notes are read under the note type's own role rules: a role that must not see reviews (`review: []`) must not see their notes either, for example through `set: { "note_type": "internal" }` in the setting and a row condition on that role.
+
+| Method and path | Body | Returns |
+|---|---|---|
+| `GET /api/review/note-mirror` | | `{ active, problem, config }`: whether the mirror runs, and why not |
+| `POST /api/review/:type/:id/:field/mirror` | | `{ seq, notes }`: every note of the review mirrored again (missing records made, owned fields rewritten); needs `write`; 409 when the mirror is off |
+| `GET /api/review-notes/:type/:id` | | `{ type, id, field, row, reply }`: the review a mirrored note comes from; 404 unless you see the note and the review |
+
 ## Pipeline configuration and paths (ADR-0016)
 
 | Method and path | Body | Returns |

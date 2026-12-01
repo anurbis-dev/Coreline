@@ -81,6 +81,8 @@ Journal      journal [--actor LOGIN|ID] [--type T [--id N]] [--project ID] [--op
                      _settings...; CURSOR is the "next" of the previous page)
 Review       review get TYPE ID FIELD | review export TYPE ID FIELD [--out FILE] | review import TYPE ID FIELD FILE|-
                                                        (a file field's review, ADR-0037; FILE is a Sight .srev package)
+             review mirror TYPE ID FIELD | review note TYPE ID | review mirror-config
+                                                       (review notes mirrored into note records, ADR-0042)
 Files        upload FILE [--attach TYPE:ID:FIELD --version N] [--wait]   (resumable, 8 MB chunks)
              files show ID | files limits | files members ID   (a .zip's members; ADR-0040)
 Live         watch TYPE [--filter JSON] [--sort f,-g]       (JSON lines until Ctrl+C)
@@ -994,9 +996,19 @@ export const UPLOAD_CHUNK = 8 * 1024 * 1024;
 async function review(rest: string[], io: Io): Promise<unknown> {
   const { values, positionals } = parse(rest, { out: { type: "string" } });
   const [sub, type, id, field, file] = positionals;
-  const usage = "usage: coreline review get TYPE ID FIELD | review export TYPE ID FIELD [--out FILE] | review import TYPE ID FIELD FILE|-";
+  const usage =
+    "usage: coreline review get|mirror TYPE ID FIELD | review export TYPE ID FIELD [--out FILE] | review import TYPE ID FIELD FILE|- | review note TYPE ID | review mirror-config";
   const key = /^[a-z][a-z0-9_]{0,39}$/;
-  const count = { get: 4, export: 4, import: 5 }[sub ?? ""];
+  // The note mirror (ADR-0042): its state, and the review a mirrored note comes from.
+  if (sub === "mirror-config") {
+    if (positionals.length !== 1 || values.out !== undefined) throw new CliError(EXIT.usage, usage);
+    return (await client(io)).call("GET", "/api/review/note-mirror");
+  }
+  if (sub === "note") {
+    if (positionals.length !== 3 || !key.test(type!) || !/^[1-9]\d*$/.test(id!) || values.out !== undefined) throw new CliError(EXIT.usage, usage);
+    return (await client(io)).call("GET", `/api/review-notes/${type}/${id}`);
+  }
+  const count = { get: 4, export: 4, import: 5, mirror: 4 }[sub ?? ""];
   if (!count || positionals.length !== count || !key.test(type!) || !key.test(field!) || !/^[1-9]\d*$/.test(id!)) throw new CliError(EXIT.usage, usage);
   if (values.out !== undefined && sub !== "export") throw new CliError(EXIT.usage, "--out is for review export");
   const path = `/api/review/${type}/${id}/${field}`;
@@ -1018,6 +1030,7 @@ async function review(rest: string[], io: Io): Promise<unknown> {
   }
   const api = await client(io);
   if (sub === "get") return api.call("GET", path);
+  if (sub === "mirror") return api.call("POST", `${path}/mirror`);
   const pkg = (await api.call("GET", `${path}/export`)) as { annotations: unknown[]; deleted: unknown[]; shots: Record<string, unknown> };
   if (!values.out) return pkg;
   await writeFile(values.out, JSON.stringify(pkg));

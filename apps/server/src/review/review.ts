@@ -7,7 +7,8 @@ import { FILE_TYPES } from "@coreline/shared";
 import { REVIEW_CAPS, type Access, type ReviewCap } from "../auth/permissions.ts";
 import type { FileService } from "../files/files.ts";
 import { compileFilter } from "../filter/compile.ts";
-import { appendEvents, notifyEvents } from "../journal.ts";
+import { appendEvents, EventBuffer, notifyEvents } from "../journal.ts";
+import { mirrorReviewRows } from "./mirror.ts";
 import { queryRecords } from "../data/query.ts";
 import type { LoadedSchema } from "../meta/meta.ts";
 import { RC, ROW_COLUMNS, type MergeStats, type ReviewRow, type ReviewTombstone } from "./core.ts";
@@ -383,49 +384,94 @@ export function prepareInput(
 }
 
 export async function mergeReview(pool: pg.Pool, schema: LoadedSchema, access: Access, target: Target, input: MergeInput): Promise<MergeResult> {
-  const { rows: inRows, deleted: inDeleted } = prepareInput(target, input);
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-    const t = await resolveTarget(client, schema, access, target, "write");
-    const reviewId = await lockReview(client, t);
-    const named = [...new Set([...inRows, ...inDeleted].map((r) => rowKey((r as { id: string }).id)))];
-    const local = await loadRows(client, reviewId, { ids: named, statusRows: input.author !== undefined });
-    const incoming = input.author !== undefined ? stampAuthors(local, inRows, input.author) : inRows;
-    const res = RC.mergeRows(local, incoming, { deleted: inDeleted, now: input.now ?? Date.now(), ...(input.shotMap ? { shotMap: input.shotMap } : {}) });
-    const before = new Map(local.map((r) => [r.id, r]));
-    const after = new Map(res.rows.map((r) => [r.id, normalize(r)]));
-    const changed = [...after.values()].filter((r) => {
-      const old = before.get(r.id);
-      return !old || !RC.same(old, r);
-    });
-    changed.forEach(checkRow);
-    requireCaps(t, changed, before);
-    const merged = named.map((id) => after.get(id)).filter((r): r is ReviewRow => r !== undefined);
+    const events = new EventBuffer();
+    const res = await mergeReviewIn(client, schema, { access, actorId: access.user.id, events, mirror: !input.dryRun }, target, input);
     if (input.dryRun) {
       await client.query("ROLLBACK");
-      return { changed, merged, stats: res.stats, seq: null };
+      return { ...res, seq: null };
     }
-    if (changed.length === 0) {
-      await client.query("COMMIT");
-      return { changed, merged, stats: res.stats, seq: null };
-    }
-    await upsertRows(client, reviewId, changed);
-    const rows = Object.fromEntries(changed.map((r) => [r.id, [before.get(r.id) ?? null, r]]));
-    const { last } = await appendEvents(client, access.user.id, [
-      { entityType: REVIEW_EVENT, entityId: reviewId, op: "update", projectId: t.projectId, changes: { target: { type: t.type, id: t.id, field: t.field }, rows } },
-    ]);
-    // After the event, so the rows carry its seq; the counter lock appendEvents took is held until commit (ADR-0037).
-    await client.query("UPDATE review_rows SET seq = $1 WHERE review_id = $2 AND id = ANY($3::text[])", [last, reviewId, changed.map((r) => r.id)]);
-    await notifyEvents(client, last);
+    await events.flush(client, access.user.id);
     await client.query("COMMIT");
-    return { changed, merged, stats: res.stats, seq: last };
+    return { changed: res.changed, merged: res.merged, stats: res.stats, seq: res.seq() };
   } catch (e) {
     await client.query("ROLLBACK").catch(() => {});
     throw e;
   } finally {
     client.release();
   }
+}
+
+/** Who writes, and where the events of the write go (appended by the caller as its transaction's last step). */
+export interface MergeContext {
+  /** Null: a system write, checked by nobody (a mirrored note's change, already checked by the caller). */
+  access: Access | null;
+  actorId: number | null;
+  events: EventBuffer;
+  /** Mirror changed notes into note records (ADR-0042); default true. */
+  mirror?: boolean;
+  /** Links the caller made for this write (a reply note written in Coreline), journaled with the review event. */
+  links?: Record<string, { type: string; id: number }>;
+}
+
+/**
+ * The merge inside a transaction the caller holds. The review event is added to `ctx.events`; `seq()` gives its seq
+ * once the caller has flushed them (null when the write changed nothing).
+ */
+export async function mergeReviewIn(
+  client: pg.ClientBase,
+  schema: LoadedSchema,
+  ctx: MergeContext,
+  target: Target,
+  input: MergeInput,
+): Promise<Omit<MergeResult, "seq"> & { seq(): number | null; target: ResolvedTarget }> {
+  const { rows: inRows, deleted: inDeleted } = prepareInput(target, input);
+  const t = ctx.access ? await resolveTarget(client, schema, ctx.access, target, "write") : await systemTarget(client, schema, target);
+  const reviewId = await lockReview(client, t);
+  const named = [...new Set([...inRows, ...inDeleted].map((r) => rowKey((r as { id: string }).id)))];
+  const local = await loadRows(client, reviewId, { ids: named, statusRows: input.author !== undefined });
+  const incoming = input.author !== undefined ? stampAuthors(local, inRows, input.author) : inRows;
+  const res = RC.mergeRows(local, incoming, { deleted: inDeleted, now: input.now ?? Date.now(), ...(input.shotMap ? { shotMap: input.shotMap } : {}) });
+  const before = new Map(local.map((r) => [r.id, r]));
+  const after = new Map(res.rows.map((r) => [r.id, normalize(r)]));
+  const changed = [...after.values()].filter((r) => {
+    const old = before.get(r.id);
+    return !old || !RC.same(old, r);
+  });
+  changed.forEach(checkRow);
+  if (ctx.access) requireCaps(t, changed, before);
+  const merged = named.map((id) => after.get(id)).filter((r): r is ReviewRow => r !== undefined);
+  let seq: number | null = null;
+  const out = { changed, merged, stats: res.stats, seq: () => seq, target: t };
+  if (input.dryRun) return out;
+  if (changed.length) await upsertRows(client, reviewId, changed);
+  const links = { ...ctx.links };
+  if (ctx.mirror !== false) {
+    const mirrored = await mirrorReviewRows(client, schema, { actorId: ctx.actorId, events: ctx.events, author: input.author, fresh: new Set(Object.keys(links)) }, t, reviewId, changed, before);
+    Object.assign(links, mirrored);
+  }
+  if (changed.length === 0 && Object.keys(links).length === 0) return out;
+  const rows = Object.fromEntries(changed.map((r) => [r.id, [before.get(r.id) ?? null, r]]));
+  const changes: Record<string, unknown> = { target: { type: t.type, id: t.id, field: t.field }, rows };
+  if (Object.keys(links).length) changes.notes = Object.fromEntries(Object.entries(links).map(([k, v]) => [k, [null, v]]));
+  ctx.events.add({ entityType: REVIEW_EVENT, entityId: reviewId, op: "update", projectId: t.projectId, changes }, async (s) => {
+    seq = s;
+    // The rows carry the event's seq; the counter lock appendEvents took is held until commit (ADR-0037).
+    if (changed.length) await client.query("UPDATE review_rows SET seq = $1 WHERE review_id = $2 AND id = ANY($3::text[])", [s, reviewId, changed.map((r) => r.id)]);
+  });
+  return out;
+}
+
+/** The review's record for a system write: the field is a file field, the record exists and is not deleted. */
+async function systemTarget(db: pg.ClientBase, schema: LoadedSchema, t: Target): Promise<ResolvedTarget> {
+  const type = schema.types.get(t.type);
+  const field = type?.fields.get(t.field);
+  if (!type || !field || !FILE_TYPES.has(field.def.type)) throw new ReviewError(404, `no file field "${t.field}" on ${t.type}`);
+  const r = await db.query(`SELECT project_id, deleted_at IS NOT NULL AS deleted FROM "${type.table}" WHERE id = $1`, [t.id]);
+  if (!r.rowCount || r.rows[0].deleted) throw new ReviewError(404, `${t.type} ${t.id} does not exist`);
+  return { ...t, projectId: r.rows[0].project_id == null ? null : Number(r.rows[0].project_id), fileId: null, caps: [...REVIEW_CAPS] };
 }
 
 // --- Capabilities (ADR-0039) ---------------------------------------------------------------------

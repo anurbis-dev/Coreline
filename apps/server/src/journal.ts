@@ -55,3 +55,27 @@ export async function inTransaction<T>(pool: pg.Pool, fn: (client: pg.PoolClient
     client.release();
   }
 }
+
+/**
+ * Events of one transaction collected from several writers (records, a review, its mirrored notes, ADR-0042) and
+ * appended together as the transaction's last step. `after` runs with the event's seq once it is known (a review
+ * stamps its rows with it).
+ */
+export class EventBuffer {
+  readonly events: NewEvent[] = [];
+  private readonly afters: Array<(seqOf: (i: number) => number) => Promise<void>> = [];
+
+  add(event: NewEvent, after?: (seq: number) => Promise<void>): void {
+    const i = this.events.push(event) - 1;
+    if (after) this.afters.push((seqOf) => after(seqOf(i)));
+  }
+
+  /** Appends the events, runs the `after` steps, and wakes listeners; null when there is nothing to append. */
+  async flush(client: pg.ClientBase, actorId: number | null): Promise<{ first: number; last: number } | null> {
+    if (this.events.length === 0) return null;
+    const seq = await appendEvents(client, actorId, this.events);
+    for (const a of this.afters) await a((i) => seq.first + i);
+    await notifyEvents(client, seq.last);
+    return seq;
+  }
+}
