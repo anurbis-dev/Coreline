@@ -58,7 +58,11 @@ Records      query TYPE [--filter JSON] [--sort f,-g] [--limit N] [--all] [--del
              restore TYPE ID --version N | batch FILE|-
 Bulk         bulk TYPE (--ids 1,2,3 | --filter JSON) [--set k=v...] [--add field=N...] [--append field=JSON...]
                   [--remove field=JSON...] [--expect COUNT]      (one transaction; prints its tx for undo)
+                  [--move field=JSON...] [--before field=JSON...]   (ADR-0043: place appended / moved list items)
              undo TX [--partial]
+Lists        links TYPE ID FIELD                          (an ordered list field, e.g. a playlist's versions; ADR-0043)
+             links TYPE ID FIELD --add REF... [--before REF] | --add-filter JSON [--sort f,-g] [--before REF]
+             links TYPE ID FIELD --move REF... [--before REF] | --remove REF...   (REF: ID or TYPE:ID)
 Projects     projects mine | projects members PROJECT_ID
              projects add-member PROJECT_ID USER_ID [--roles r1,r2]   (roles replace the user's roles in the project)
              projects remove-member PROJECT_ID USER_ID
@@ -202,6 +206,8 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
       return pipeline(rest, io);
     case "bulk":
       return bulk(rest, io);
+    case "links":
+      return links(rest, io);
     case "storage":
       return storage(args.slice(1), io);
     case "notifications":
@@ -841,7 +847,7 @@ async function views(rest: string[], io: Io): Promise<unknown> {
 
 async function bulk(rest: string[], io: Io): Promise<unknown> {
   const many = { type: "string", multiple: true } as const;
-  const { values, positionals } = parse(rest, { ids: { type: "string" }, filter: { type: "string" }, set: many, add: many, append: many, remove: many, expect: { type: "string" } });
+  const { values, positionals } = parse(rest, { ids: { type: "string" }, filter: { type: "string" }, set: many, add: many, append: many, remove: many, move: many, before: many, expect: { type: "string" } });
   const [type] = need(positionals, 1, "bulk TYPE (--ids 1,2,3 | --filter JSON) ...");
   const pairs = (list: string[] | undefined, flag: string) =>
     (list ?? []).map((pair) => {
@@ -855,8 +861,13 @@ async function bulk(rest: string[], io: Io): Promise<unknown> {
     if (typeof v !== "number") throw new CliError(EXIT.usage, `--add ${k} needs a number`);
     compute[k] = { add: v };
   }
-  for (const flag of ["append", "remove"] as const)
+  for (const flag of ["append", "remove", "move"] as const)
     for (const [k, v] of pairs(values[flag], flag)) compute[k] = { [flag]: Array.isArray(v) ? v : [v] };
+  for (const [k, v] of pairs(values.before, "before")) {
+    const change = compute[k] as Record<string, unknown> | undefined;
+    if (!change || !("append" in change || "move" in change)) throw new CliError(EXIT.usage, `--before ${k} goes with --append ${k}=... or --move ${k}=...`);
+    change.before = v;
+  }
   const body: Record<string, unknown> = { type };
   if (values.ids) body.ids = values.ids.split(",").map((x) => int(x.trim(), "--ids"));
   if (values.filter) body.filter = await json(values.filter, io);
@@ -864,6 +875,59 @@ async function bulk(rest: string[], io: Io): Promise<unknown> {
   if (Object.keys(compute).length) body.compute = compute;
   if (values.expect !== undefined) body.expectedCount = int(values.expect, "--expect");
   return (await client(io)).call("POST", "/api/bulk/update", body);
+}
+
+/** The most links one list takes (LIMITS.listItems in the shared package). */
+const MAX_LIST_ITEMS = 1000;
+
+/**
+ * An ordered list field of one record (ADR-0043): print it, or add, move and remove links in place. Changes go through
+ * the bulk update's computed list changes, so they land on the current list (no version needed) and can be undone.
+ */
+async function links(rest: string[], io: Io): Promise<unknown> {
+  const many = { type: "string", multiple: true } as const;
+  const { values, positionals } = parse(rest, { add: many, "add-filter": { type: "string" }, sort: { type: "string" }, move: many, remove: many, before: { type: "string" } });
+  const [type, idText, field] = need(positionals, 3, "links TYPE ID FIELD [--add REF... | --add-filter JSON | --move REF... | --remove REF...] [--before REF]");
+  const id = int(idText, "ID");
+  const api = await client(io);
+  const schema = (await api.call("GET", "/api/schema")) as { entityTypes: Array<{ key: string; fields: Array<{ key: string; type: string; settings?: { targets?: string[] } }> }> };
+  const def = schema.entityTypes.find((t) => t.key === type)?.fields.find((f) => f.key === field);
+  if (!def) throw new CliError(EXIT.usage, `no field "${field}" on "${type}"`);
+  if (def.type !== "multi_entity") throw new CliError(EXIT.usage, `"${type}.${field}" is a ${def.type} field, not a list of links (multi_entity)`);
+  const targets = def.settings?.targets ?? [];
+  const ref = (text: string) => {
+    const i = text.indexOf(":");
+    const t = i > 0 ? text.slice(0, i) : targets.length === 1 ? targets[0]! : "";
+    if (!t) throw new CliError(EXIT.usage, `"${field}" links to ${targets.join(", ")}: write the reference as TYPE:ID`);
+    return { type: t, id: int(i > 0 ? text.slice(i + 1) : text, "REF") };
+  };
+  const refs = (list: string[] | undefined) => (list ?? []).flatMap((x) => x.split(",")).filter(Boolean).map(ref);
+  const actions = [values.add, values["add-filter"], values.move, values.remove].filter((x) => x !== undefined).length;
+  if (actions > 1) throw new CliError(EXIT.usage, "one of --add, --add-filter, --move, --remove");
+  if (values.sort && !values["add-filter"]) throw new CliError(EXIT.usage, "--sort goes with --add-filter");
+  if (values.before && (values.remove || !actions)) throw new CliError(EXIT.usage, "--before goes with --add, --add-filter or --move");
+  if (!actions) {
+    const record = (await api.call("GET", `/api/records/${enc(type)}/${id}`)) as { fields: Record<string, unknown> };
+    return { items: (record.fields[field] as unknown[] | null) ?? [] };
+  }
+  let change: Record<string, unknown>;
+  if (values["add-filter"]) {
+    if (targets.length !== 1) throw new CliError(EXIT.usage, `--add-filter needs a field that links to one type; "${field}" links to ${targets.join(", ")}`);
+    const page = (await api.call("POST", "/api/query", {
+      type: targets[0],
+      filter: await json(values["add-filter"], io),
+      ...(values.sort ? { sort: sortOf(values.sort) } : {}),
+      limit: MAX_LIST_ITEMS + 1,
+    })) as { records: Array<{ id: number }> };
+    if (page.records.length > MAX_LIST_ITEMS) throw new CliError(EXIT.usage, `the filter selects more than ${MAX_LIST_ITEMS} records; a list holds at most ${MAX_LIST_ITEMS}`);
+    change = { append: page.records.map((r) => ({ type: targets[0], id: r.id })) };
+  } else if (values.add) change = { append: refs(values.add) };
+  else if (values.move) change = { move: refs(values.move) };
+  else change = { remove: refs(values.remove) };
+  if (values.before) change.before = ref(values.before);
+  const res = (await api.call("POST", "/api/bulk/update", { type, ids: [id], compute: { [field]: change } })) as { tx: number | null };
+  const record = (await api.call("GET", `/api/records/${enc(type)}/${id}`)) as { fields: Record<string, unknown> };
+  return { tx: res.tx, items: (record.fields[field] as unknown[] | null) ?? [] };
 }
 
 function setValues(pairs: string[] | undefined): Record<string, string | number | null> {

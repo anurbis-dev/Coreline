@@ -1,0 +1,95 @@
+# ADR-0043: Playlists, screening and version compare
+
+- Status: accepted
+- Date: 2026-12-01
+
+## Context
+
+Stage R5 of Sight's `docs/PLAN-coreline.md`: "Playlists / screening room, version compare". This is the dailies workflow: a coordinator gathers the versions to look at, the supervisor plays them one after another with the team, writes notes on each, and compares a version with an earlier take of the same shot.
+
+What exists:
+
+- **A `playlist` entity type** in the starter schema (ADR-0036): `code`, `status`, `date`, `owner`, `description`, `tags` and an ordered `versions` multi_entity. It is project-scoped, on in new projects, and is a normal record: permissions, journal, realtime views and the activity feed already apply.
+- **List values keep their order.** A `multi_entity` value is stored as a JSON array in the order written (at most 1,000 links, `LIMITS.listItems`).
+- **Bulk edits** (ADR-0017) compute `{ append }` and `{ remove }` from the current value inside the transaction, under a row lock, and can be undone.
+- **The review screen** (ADR-0038 to ADR-0042) shows one file field of one record, with Sight's viewers, the annotator and its notes, live.
+- **Sight's compare** (`app/static/compare.js`, `createCompare(host)`) shows several images or videos stacked (with swipe split lines, an RV-style wipe), tiled, in a row or in a column, Over or Difference, with one clock for every clip and a start offset per clip. Its media and server calls already go through the store (Sight R0b-3). It is not vendored in Coreline, and it cannot be embedded as is (see "Compare").
+
+ShotGrid's own answer is a Playlist entity with a "Versions" connection that has a sort order, a Screening Room / RV Player that steps through it, and RV's compare modes. What is awkward there: the order lives on a connection entity of its own; the screening room is a separate application; adding versions to a playlist from a page is a modal flow with its own query.
+
+## Options considered
+
+### Where the order lives
+
+1. **A connection table** (playlist, version, position), as in ShotGrid. Allows per-item data (a note per item, an in/out override). But it is a second mechanism next to multi_entity, needs its own permissions, journal events, realtime, filters and CLI, and hardcodes "playlist".
+2. **The multi_entity array itself.** Already ordered, permissioned, journaled, live and filterable. Per-item data is not possible, but nothing asks for it yet (a note per version is a review note on that version).
+
+### How the order is changed
+
+1. **Write the whole list** with the record's version (`/api/batch`). Two people adding versions at the same time get a conflict, and the second one must redo it.
+2. **Computed list changes** (`{ append }`, `{ remove }` and a new `{ move }`) evaluated on the current value under the row lock. Concurrent adds and moves both land.
+
+### Screening
+
+1. A screen of its own with its own player.
+2. **The review screen with a list**: the same viewers, annotator, notes, keys and phone layout, plus a strip of the list's items and next / previous.
+
+### Compare
+
+1. A compare written in Coreline.
+2. **Sight's `compare.js`, vendored unchanged** (ADR-0037's rule: Sight is the source of the shared viewer code), hosted by Coreline.
+
+## Decision
+
+### Playlists are data
+
+- **A playlist is any record with an ordered multi_entity field whose targets have a file field.** The starter `playlist.versions` is the common case; nothing in the code names `playlist` or `version` (rule 1). A studio can add an ordered list of versions to any type (a "client delivery", a "cut"), and screening works on it.
+- **The order is the multi_entity array** (option 2). No new table, no migration.
+
+### Computed list changes (server)
+
+`compute` (bulk update, ADR-0017) gains two forms for list fields (`multi_entity`, `tags`, `multi_enum`):
+
+- `{ "append": [items], "before": item }`: adds the items that are not in the list yet, in the given order, just before `before`. When `before` is not in the list (removed meanwhile), or not given, at the end. Items already in the list stay where they are.
+- `{ "move": [items], "before": item | null }`: moves the items that are in the list, in the given order, just before `before`, or to the end when `before` is null, not given, or no longer in the list (or is itself moved). Items not in the list are ignored, so a move never adds a link that someone removed meanwhile.
+
+Both run on the current value under the row lock, write one journal event per changed record, and are undone like any bulk edit. The 1,000-item limit applies to the result.
+
+CLI: `coreline bulk ... --move field=JSON --before field=JSON`, and a list command for people who do not write JSON:
+
+```
+coreline links TYPE ID FIELD                                  # the list in order
+coreline links TYPE ID FIELD --add REF... [--before REF]      # REF: id, or type:id
+coreline links TYPE ID FIELD --add-filter JSON [--sort SPEC]  # every record the filter selects, in that order
+coreline links TYPE ID FIELD --move REF... [--before REF]
+coreline links TYPE ID FIELD --remove REF...
+```
+
+### Making playlists from lists (web)
+
+- **"Add to…" on a grid's selection**, and on "every record the filter selects" (as bulk edit offers). It lists the multi_entity fields of other types that can point at the grid's type (`playlist.versions` for versions), then records of that type in the project (newest first, searchable) and "New …" which creates one with the selection in one batch. The grid's current sort is the order. More than 1,000 is refused with a message.
+- **Reordering** on the record page: a multi_entity field shows its links in order with a drag handle (pointer and touch) and "move up / move down" in a menu for keyboard and small screens; each move is a `{ move }` change.
+
+### Screening (web)
+
+- **Route `/review/:type/:id/:field` stays the one-file review.** Screening is `/screen/:type/:id/:list` (`/screen/playlist/12/versions`), with `?at=TYPE:ID` for the item on screen (replaced in history as the user steps, so the link opens the same version). The media field of an item is the first `file` field of its type, or `?media=FIELD`.
+- **The screen is the review screen** with a list: the same viewer, annotator, notes panel, live rows and capabilities for the item on screen. Notes stay per version, as today.
+- **Navigation:** previous / next buttons and a position ("3 / 12") in the bar; `PageUp` / `PageDown` (free in Sight's annotator and the viewers) and `Alt+←` / `Alt+→`; a strip of the items (thumbnail, name, status) that opens as a panel on the left on desktop and as a sheet from the bottom on a phone. "Play through" (off by default): a video that ends moves on to the next item and plays it.
+- **Live:** the screen watches the list record through the realtime record view (rule 5): added, removed and reordered items show at once; the item on screen stays on screen when it is removed from the list (marked "not in the list").
+- **The next item is read ahead** (its review and signed URLs), so stepping does not wait for two requests.
+
+### Compare (web)
+
+- **Sight's `compare.js`** is added to the sync's `FILES` (with its imports), never edited here. Coreline hosts it: `host.store` is the review store (no RAM window and no scrub copy: the store's `video.focus` / `video.cache` answer empty and `convertForPlayback` answers `{ ok: false }`), `host.mediaSrc` the signed `web` rendition, `host.assetById` the review assets of the versions involved, `host.versionsOf` the "+ Add" menu.
+- **What to compare with:** from the screening strip, two or more selected items; from an item, "Compare with previous": the records of the same type that share the item's first single link field to another type that is not the user or a task (for a version: `entity`, the shot or asset), newest first. Kept as a setting `review.compareSiblings` (`{ "version": "entity" }` by default) so a studio can point it elsewhere.
+- **First step: view and synced playback**, no annotating inside the compare. Notes are written per version on the screening screen. Annotating in compare (Sight's second annotator, notes that remember the comparison in FORMAT.md `compare`) is a later step.
+- **Sight changes needed first** (asked on the Sight side 2026-12-01): relative imports in `compare.js`; its strings through `labels.js` and `host.t` (rule 7); an optional `host.container` to mount into instead of a fixed overlay on `document.body`; bar buttons hidden when their host hook is absent; optional `store.video` / `convertForPlayback`; an A/B flip key for two stacked layers.
+
+## Consequences
+
+- No migration and no new table. Existing playlists keep their order.
+- `compute` gains `move` and `before`; the bulk route's schema allows two keys in a change (`append` + `before`, `move` + `before`).
+- A list has no per-item data (an in / out override per version in one playlist). If that is asked for, an item becomes a record of its own (option 1) with an ADR of its own.
+- The screening screen is the review screen: anything added to the review (3D, pictures, notes mirror) works in screening too.
+- Compare waits on the Sight changes; playlists and screening do not.
+- Measured against the budgets: a step reads one review (cached when read ahead) and sends no list request; the list is one record read plus its live view.

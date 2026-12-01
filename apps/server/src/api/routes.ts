@@ -311,8 +311,15 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
                   additionalProperties: {
                     type: "object",
                     minProperties: 1,
-                    maxProperties: 1,
-                    properties: { add: { type: "number" }, append: { type: "array", maxItems: 1000 }, remove: { type: "array", maxItems: 1000 } },
+                    maxProperties: 2,
+                    // One change each; `before` goes with append or move (ADR-0043), checked by the write.
+                    properties: {
+                      add: { type: "number" },
+                      append: { type: "array", maxItems: 1000 },
+                      remove: { type: "array", maxItems: 1000 },
+                      move: { type: "array", maxItems: 1000 },
+                      before: {},
+                    },
                     additionalProperties: false,
                   },
                 },

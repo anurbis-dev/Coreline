@@ -89,7 +89,7 @@ Default values (ADR-0030): `settings.default` on any field but `file` and `image
 | `POST /api/bulk/update` | `{ type, ids \| filter, set?, compute?, expectedCount? }` | `{ tx, matched, changed }`; 409 when the selection no longer holds `expectedCount` records; all or nothing |
 | `POST /api/undo` | `{ tx, partial? }` | `{ tx, undone, conflicts }`; 409 with `details.conflicts` when fields changed again since (unless `partial`) |
 
-`compute` maps fields to `{ add: n }` (numbers, percent, duration; dates by days), `{ append: [...] }` or `{ remove: [...] }` (multi links, tags), evaluated on each record's current value inside the transaction. At most 5,000 records per edit. `/api/batch` keeps requiring `version` on changes to existing records.
+`compute` maps fields to `{ add: n }` (numbers, percent, duration; dates by days), `{ append: [...], before? }`, `{ remove: [...] }` or `{ move: [...], before? }` (list fields: multi links, tags, multi choices), evaluated on each record's current value inside the transaction. Lists keep their order (ADR-0043): `append` adds the items not in the list yet, just before `before` or at the end; `move` moves the items that are in the list (others are ignored) just before `before`, or to the end when `before` is null, missing, not in the list, or moved itself. CLI: `coreline links TYPE ID FIELD [--add REF... | --add-filter JSON [--sort SPEC] | --move REF... | --remove REF...] [--before REF]`. At most 5,000 records per edit. `/api/batch` keeps requiring `version` on changes to existing records.
 
 ## Realtime (WebSocket, ADR-0010)
 

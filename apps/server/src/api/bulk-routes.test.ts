@@ -120,6 +120,39 @@ describe("bulk edits and undo", { skip: skipWithoutDb }, () => {
     assert.equal(ok.status, 200, JSON.stringify(ok.body));
   });
 
+  test("inserts and moves list items in place (ADR-0043)", async () => {
+    const one = shots[55]!;
+    const A = (i: number) => ({ type: "asset", id: assets[i]! });
+    const list = async () => (await get([one]))[0]!.fields.assets as unknown[];
+    const step = async (change: unknown) => {
+      const r = await call("ann", "POST", "/api/bulk/update", { type: "shot", ids: [one], compute: { assets: change } });
+      assert.equal(r.status, 200, JSON.stringify(r.body));
+      return r.body;
+    };
+    await step({ append: [A(0), A(2)] });
+    await step({ append: [A(1)], before: A(2) });
+    assert.deepEqual(await list(), [A(0), A(1), A(2)]);
+    await step({ move: [A(2)], before: A(0) });
+    assert.deepEqual(await list(), [A(2), A(0), A(1)]);
+    // To the end with no `before`; an item that is not in the list is not added by a move.
+    await step({ move: [A(2), { type: "asset", id: 999999 }] });
+    assert.deepEqual(await list(), [A(0), A(1), A(2)]);
+    // A `before` that is gone puts appended items at the end.
+    await step({ remove: [A(1)] });
+    await step({ append: [A(1)], before: { type: "asset", id: 999999 } });
+    assert.deepEqual(await list(), [A(0), A(2), A(1)]);
+    // Undo puts the list back as it was.
+    const moved = await step({ move: [A(1)], before: A(0) });
+    assert.deepEqual(await list(), [A(1), A(0), A(2)]);
+    assert.equal((await call("ann", "POST", "/api/undo", { tx: moved.tx })).status, 200);
+    assert.deepEqual(await list(), [A(0), A(2), A(1)]);
+    // Wrong shapes.
+    for (const bad of [{ remove: [A(0)], before: A(1) }, { add: 1, before: A(0) }, { append: [A(0)], move: [A(0)] }]) {
+      const r = await call("ann", "POST", "/api/bulk/update", { type: "shot", ids: [one], compute: { assets: bad } });
+      assert.equal(r.status, 400, JSON.stringify(bad));
+    }
+  });
+
   test("rejects wrong computations and empty edits", async () => {
     assert.equal((await call("ann", "POST", "/api/bulk/update", { type: "shot", ids: shots, compute: { code: { add: 1 } } })).status, 400);
     assert.equal((await call("ann", "POST", "/api/bulk/update", { type: "shot", ids: shots, compute: { status: { append: ["x"] } } })).status, 400);
