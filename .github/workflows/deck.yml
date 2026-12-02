@@ -73,7 +73,7 @@ jobs:
         run: npm run build:sea -w @coreline/agent
       - name: Build Deck
         working-directory: apps/deck
-        run: npx tauri build --bundles ${{ matrix.bundles }}
+        run: npx tauri build --bundles ${{ matrix.bundles }} -- --locked
       - name: Sizes
         run: |
           {
@@ -96,11 +96,6 @@ jobs:
           { echo "### Smoke (${{ matrix.name }}): exit $code"; echo '```json'; cat "$RUNNER_TEMP/smoke.json" 2>/dev/null; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           exit $code
       - uses: actions/upload-artifact@v4
-        if: runner.os == 'Linux'
-        with:
-          name: cargo-lock
-          path: apps/deck/src-tauri/Cargo.lock
-      - uses: actions/upload-artifact@v4
         with:
           name: deck-${{ matrix.name }}
           if-no-files-found: error
@@ -111,78 +106,67 @@ jobs:
             apps/deck/src-tauri/target/release/bundle/rpm/*.rpm
             apps/deck/src-tauri/target/release/bundle/appimage/*.AppImage
 
-  # Installs the package with only what it needs at runtime and starts it under Xvfb. Must pass (ADR-0047).
+  # The Linux check of ADR-0047. Ubuntu installs the .deb with its declared dependencies. RHEL 9 does not ship
+  # WebKitGTK 4.1 (only webkit2gtk3, the 4.0 API), so Rocky 9 runs the AppImage, which carries its own WebKitGTK,
+  # with the desktop libraries a workstation already has (GTK 3, fonts, Mesa). Rocky 8 is tried and reported only.
   smoke-linux:
-    name: smoke (${{ matrix.image }})
+    name: smoke (${{ matrix.image }}, ${{ matrix.kind }})
     needs: build
     strategy:
       fail-fast: false
       matrix:
         include:
-          - image: rockylinux:9
           - image: ubuntu:22.04
+            kind: deb
+            optional: false
+          - image: rockylinux:9
+            kind: appimage
+            optional: false
+          - image: rockylinux:8
+            kind: appimage
+            optional: true
     runs-on: ubuntu-latest
     container: ${{ matrix.image }}
     timeout-minutes: 20
+    continue-on-error: ${{ matrix.optional }}
     steps:
       - uses: actions/download-artifact@v4
         with:
           name: deck-linux
           path: deck
-      - name: Install the package and Xvfb
+      - name: Install
         run: |
           if command -v dnf >/dev/null; then
-            # The tray library is in EPEL, which expects CRB enabled.
             dnf install -y -q epel-release dnf-plugins-core
-            dnf config-manager --set-enabled crb
-            dnf install -y -q deck/rpm/*.rpm xorg-x11-server-Xvfb dbus-daemon
+            # EPEL expects CRB (EL9) or PowerTools (EL8) enabled.
+            dnf config-manager --set-enabled crb 2>/dev/null || dnf config-manager --set-enabled powertools
+            # Whether this release packages WebKitGTK 4.1 at all (needed by the .rpm), for the job summary.
+            webkit=$(dnf -q repoquery --whatprovides 'libwebkit2gtk-4.1.so.0()(64bit)' 2>/dev/null | head -n3)
+            { echo "### ${{ matrix.image }}: WebKitGTK 4.1 in the enabled repositories (BaseOS, AppStream, CRB, EPEL)"; echo "${webkit:-none}"; } >> "$GITHUB_STEP_SUMMARY"
+            dnf install -y -q xorg-x11-server-Xvfb dbus-daemon gtk3 fontconfig mesa-libEGL mesa-libgbm mesa-dri-drivers
           else
             export DEBIAN_FRONTEND=noninteractive
             apt-get update -qq
             apt-get install -y -qq --no-install-recommends ./deck/deb/*.deb xvfb dbus
+            ls -l /usr/bin/coreline-deck /usr/bin/coreline-agent
           fi
-          ls -l /usr/bin/coreline-deck /usr/bin/coreline-agent
       - name: Smoke under Xvfb
-        run: |
-          Xvfb :99 -screen 0 1280x800x24 >/tmp/xvfb.log 2>&1 &
-          export DISPLAY=:99
-          for i in $(seq 50); do [ -e /tmp/.X11-unix/X99 ] && break; sleep 0.1; done
-          code=0
-          bus() { if command -v dbus-run-session >/dev/null; then dbus-run-session -- "$@"; else "$@"; fi; }
-          bus timeout 180 coreline-deck --smoke "$PWD/smoke.json" || code=$?
-          cat smoke.json || echo "no result written"
-          { echo "### Smoke (${{ matrix.image }}): exit $code"; echo '```json'; cat smoke.json 2>/dev/null; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-          exit $code
-
-  # RHEL 8 has no WebKitGTK 4.1 package; the AppImage carries its own. Tried and reported, never blocking.
-  appimage-rocky8:
-    name: smoke (rockylinux:8, AppImage)
-    needs: build
-    runs-on: ubuntu-latest
-    container: rockylinux:8
-    timeout-minutes: 20
-    continue-on-error: true
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: deck-linux
-          path: deck
-      - name: Install Xvfb
-        run: dnf install -y -q xorg-x11-server-Xvfb dbus-daemon
-      - name: Smoke the AppImage under Xvfb
         run: |
           Xvfb :99 -screen 0 1280x800x24 >/tmp/xvfb.log 2>&1 &
           export DISPLAY=:99 APPIMAGE_EXTRACT_AND_RUN=1
           for i in $(seq 50); do [ -e /tmp/.X11-unix/X99 ] && break; sleep 0.1; done
-          image=$(ls deck/appimage/*.AppImage | head -n1)
-          chmod +x "$image"
-          code=0
+          if [ "${{ matrix.kind }}" = appimage ]; then
+            deck=$(ls "$PWD"/deck/appimage/*.AppImage | head -n1)
+            chmod +x "$deck"
+          else
+            deck=coreline-deck
+          fi
           bus() { if command -v dbus-run-session >/dev/null; then dbus-run-session -- "$@"; else "$@"; fi; }
-          bus timeout 180 "$image" --smoke "$PWD/smoke.json" > run.log 2>&1 || code=$?
+          code=0
+          bus timeout 180 "$deck" --smoke "$PWD/smoke.json" > run.log 2>&1 || code=$?
           cat run.log
           {
-            echo "### Rocky Linux 8, AppImage: exit $code"
-            if [ "$code" = 0 ]; then echo "Deck started, the tray and window were created and the agent answered."; else echo "Did not pass. Output:"; fi
+            echo "### Smoke (${{ matrix.image }}, ${{ matrix.kind }}): exit $code"
             echo '```'
             if [ -f smoke.json ]; then cat smoke.json; else tail -n 40 run.log; fi
             echo '```'

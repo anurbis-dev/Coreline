@@ -164,21 +164,22 @@ pub fn run(path: PathBuf, tray: Result<(), String>, window: Result<(), String>) 
 
         std::thread::sleep(IDLE);
         if let Some(memory) = memory(agent.id()) {
-            report.extra.insert("idleMemoryKb".to_string(), memory);
+            report.extra.insert("idleMemoryPssKb".to_string(), memory);
         }
         let _ = std::fs::remove_dir_all(&dir);
         report.finish(Some(agent));
     });
 }
 
-/// Resident memory after the idle wait, Linux only: Deck with all its descendants (WebKit runs its pages in child
-/// processes), and the agent alone.
+/// Memory after the idle wait, Linux only: Deck with all its descendants (WebKit runs its pages in child processes),
+/// and the agent alone. Proportional set size (PSS): shared library pages are split between the processes that map
+/// them, so the sum over the tree does not count GTK and WebKit once per process as resident sizes would.
 #[cfg(target_os = "linux")]
 fn memory(agent_pid: u32) -> Option<Value> {
     use std::collections::HashMap;
-    fn rss_kb(pid: u32) -> u64 {
-        let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
-        status.lines().find_map(|l| l.strip_prefix("VmRSS:")).and_then(|v| v.split_whitespace().next()?.parse().ok()).unwrap_or(0)
+    fn pss_kb(pid: u32) -> u64 {
+        let rollup = std::fs::read_to_string(format!("/proc/{pid}/smaps_rollup")).unwrap_or_default();
+        rollup.lines().find_map(|l| l.strip_prefix("Pss:")).and_then(|v| v.split_whitespace().next()?.parse().ok()).unwrap_or(0)
     }
     let mut parents: HashMap<u32, u32> = HashMap::new();
     for entry in std::fs::read_dir("/proc").ok()?.flatten() {
@@ -199,8 +200,8 @@ fn memory(agent_pid: u32) -> Option<Value> {
             _ => return false,
         }
     };
-    let total: u64 = parents.keys().filter(|&&pid| in_tree(pid)).map(|&pid| rss_kb(pid)).sum();
-    let agent = rss_kb(agent_pid);
+    let total: u64 = parents.keys().filter(|&&pid| in_tree(pid)).map(|&pid| pss_kb(pid)).sum();
+    let agent = pss_kb(agent_pid);
     Some(json!({ "deckWithChildren": total, "agent": agent, "deckWithoutAgent": total.saturating_sub(agent) }))
 }
 

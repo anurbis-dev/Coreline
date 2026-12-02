@@ -15,4 +15,4 @@ npm run dev -w @coreline/deck       # the agent executable, then a debug Deck
 
 ## Smoke check
 
-`coreline-deck --smoke <result.json>` starts Deck with a throwaway agent config (an unreachable server), checks the tray, the window, its page, and that the agent answers `GET /status`, writes the steps as JSON and exits 0, or 1 with `failedStep` named. On Linux the result also has the idle memory. CI runs it on Windows, macOS, Rocky Linux 9 and Ubuntu 22.04, and tries the AppImage on Rocky Linux 8.
+`coreline-deck --smoke <result.json>` starts Deck with a throwaway agent config (an unreachable server), checks the tray, the window, its page, and that the agent answers `GET /status`, writes the steps as JSON and exits 0, or 1 with `failedStep` named. On Linux the result also has the idle memory (PSS). CI runs it on Windows, macOS, Rocky Linux 9 and Ubuntu 22.04, and tries the AppImage on Rocky Linux 8.
