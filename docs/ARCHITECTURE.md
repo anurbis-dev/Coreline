@@ -77,7 +77,7 @@ Docker Compose from day one. Development runs on a local machine; moving to a re
 
 ## Desktop agent
 
-A local daemon with a localhost API. It keeps a local cache synchronized by `seq`, launches software with project environment variables, and later updates modules and links the database with real project files. Software plugins (first: Blender, a Python add-on) stay thin and talk to the agent, so logic lives in one place.
+A local daemon with a localhost API. It keeps a local cache synchronized by `seq`, launches software with project environment variables, and later updates modules and links the database with real project files. The web client acts on the workstation only through the server: the agent declares itself a Coreline Deck on its sync socket, and the server hands it the person's commands ("Open in", "Set as active task") and returns the answer (ADR-0050). Software plugins (first: Blender, a Python add-on) stay thin and talk to the agent, so logic lives in one place.
 
 ## Performance budgets (starting hypotheses, refined in Stage 0)
 
