@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { PRESETS, TOKEN_GROUPS, cleanColors, parseState, schemeOf, tokenVar } from "./theme.js";
+import { PRESETS, TOKEN_GROUPS, cleanColors, parseState, schemeOf, switchScheme, tokenVar } from "./theme.js";
 
 test("tokens become custom properties", () => {
   assert.equal(tokenVar("bgPrimary"), "--ct-bg-primary");
@@ -31,4 +31,18 @@ test("a damaged stored value falls back to the default theme", () => {
   const state = parseState(JSON.stringify({ active: "c1", colors: {}, custom: { c1: { name: "Mine", colors: { accentPrimary: "#112233" } }, bad: {} } }));
   assert.equal(state.custom.c1.colors.accentPrimary, "#112233");
   assert.equal(state.custom.bad, undefined);
+});
+
+test("the light/dark switch keeps the colors in use and gives them back", () => {
+  const custom = { ...PRESETS.dark.colors, accentPrimary: "#ff0000" };
+  const start = { active: "mine", colors: custom, custom: { mine: { name: "Mine", colors: custom } } };
+  const light = switchScheme(start);
+  assert.equal(light.active, "light");
+  assert.deepEqual(light.colors, PRESETS.light.colors);
+  assert.deepEqual(light.custom, start.custom);
+  const back = switchScheme(light);
+  assert.equal(back.active, "mine");
+  assert.equal(back.colors.accentPrimary, "#ff0000");
+  // The kept theme survives storage.
+  assert.equal(parseState(JSON.stringify(light)).other?.colors.accentPrimary, "#ff0000");
 });

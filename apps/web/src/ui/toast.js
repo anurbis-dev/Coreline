@@ -51,7 +51,7 @@ export function showUndo(label, undo) {
     icon("undo", { size: 12 }),
     t("undo.action"),
   );
-  render(el, h("span", { class: "ct-toast__text ct-mono" }, label), undoButton, h("button", { type: "button", class: "ct-toast__close", title: t("nav.close"), "aria-label": t("nav.close"), onclick: hideToast }, icon("x")));
+  render(el, h("span", { class: "ct-toast__text" }, label), undoButton, h("button", { type: "button", class: "ct-toast__close", title: t("nav.close"), "aria-label": t("nav.close"), onclick: hideToast }, icon("x")));
   el.classList.remove("ct-toast--error");
   el.hidden = false;
 }

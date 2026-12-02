@@ -1024,8 +1024,8 @@ ct-topbar {
 .ct-menu__heading {
   padding: 0.25rem var(--ct-space-2);
   overflow: hidden;
-  font-family: var(--ct-font-mono);
   font-size: var(--ct-text-xs);
+  font-weight: 600;
   text-transform: uppercase;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1447,7 +1447,6 @@ ct-topbar {
 
 .ct-chip--small {
   padding: 0 0.3125rem;
-  font-family: var(--ct-font-mono);
   font-size: var(--ct-text-xs);
 }
 
@@ -1660,12 +1659,12 @@ ct-my-tasks {
   min-width: 0;
 }
 
+/* The title of every wide page (grid, inbox, my tasks, notes): one size and weight, normal case (plan A1/A2). */
 .ct-toolbar__title {
+  margin: 0;
   overflow: hidden;
-  font-size: var(--ct-text-sm);
-  font-weight: 700;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
+  font-size: var(--ct-text-lg);
+  font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -3641,27 +3640,52 @@ a.ct-button {
 
 /* --- Notes --------------------------------------------------------------------------------- */
 
-ct-notes,
 ct-note {
   display: block;
   max-width: 48rem;
 }
 
+/* The notes list is a wide page: the common toolbar on top, the list scrolling below it. */
+ct-notes {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.ct-notes__body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--ct-space-4) max(var(--ct-space-4), env(safe-area-inset-right)) var(--ct-space-8) max(var(--ct-space-4), env(safe-area-inset-left));
+}
+
+.ct-notes__body > *,
+.ct-notes__body > .ct-notes__list {
+  max-width: 56rem;
+  margin-inline: auto;
+}
+
 .ct-notes__filters {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--ct-space-2);
-  margin-bottom: var(--ct-space-3);
+  gap: var(--ct-space-1);
 }
 
-.ct-notes__filter {
-  min-height: 2.25rem;
-  font-weight: 500;
+/* The status toggles wrap under the title on a narrow screen; the title keeps its width. */
+.ct-notes__bar .ct-toolbar__left {
+  flex-wrap: wrap;
 }
 
-.ct-notes__filter[aria-pressed="true"] {
-  color: var(--ct-accent);
-  border-color: var(--ct-accent);
+.ct-notes__bar .ct-toolbar__title {
+  flex: none;
+}
+
+@media (pointer: coarse) {
+  .ct-notes__filters .ct-toggle-chip {
+    min-height: var(--ct-touch);
+    padding-inline: var(--ct-space-3);
+  }
 }
 
 .ct-notes__list,

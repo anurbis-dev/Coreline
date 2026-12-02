@@ -105,7 +105,7 @@ export class CtGrid extends HTMLElement {
   toolbarRight = h("div", { class: "ct-toolbar__right" });
   /** The toolbar's buttons, redrawn apart from the search box, which must keep its focus while the person types. */
   toolbarTools = h("div", { class: "ct-toolbar__tools" });
-  footer = h("div", { class: "ct-page__footer ct-mono" });
+  footer = h("div", { class: "ct-page__footer" });
   noticeEl = h("p", { class: "ct-page__notice", role: "status" });
   searchInput = h("input", {
     class: "ct-input ct-toolbar__search",
@@ -637,12 +637,12 @@ export class CtGrid extends HTMLElement {
             ],
           }),
       }),
-      h("h1", { class: "ct-toolbar__title ct-mono", tabindex: "-1" }, type.labelPlural),
-      h("span", { class: "ct-count ct-mono" }, this.view?.ready ? this.view.ids.length : "…"),
+      h("h1", { class: "ct-toolbar__title", tabindex: "-1" }, type.labelPlural),
+      h("span", { class: "ct-count ct-num" }, this.view?.ready ? this.view.ids.length : "…"),
       config.group.length
         ? h(
             "button",
-            { type: "button", class: "ct-badge-button ct-badge-button--group ct-mono", title: t("grid.clearGroup"), onclick: () => this.setGroup([]) },
+            { type: "button", class: "ct-badge-button ct-badge-button--group", title: t("grid.clearGroup"), onclick: () => this.setGroup([]) },
             icon("layers", { size: 12 }),
             t("grid.grouped", { fields: config.group.map((g) => this.fieldOf(g.field)?.label ?? g.field).join(" > ") }),
             icon("x", { size: 11 }),
@@ -651,7 +651,7 @@ export class CtGrid extends HTMLElement {
       sortN > 1
         ? h(
             "button",
-            { type: "button", class: "ct-badge-button ct-badge-button--sort ct-mono", title: t("grid.clearSort"), onclick: () => this.update({ ...this.state, sort: [] }) },
+            { type: "button", class: "ct-badge-button ct-badge-button--sort", title: t("grid.clearSort"), onclick: () => this.update({ ...this.state, sort: [] }) },
             icon("sort", { size: 12 }),
             t("grid.sorted", { count: sortN }),
             icon("x", { size: 11 }),
@@ -817,7 +817,6 @@ export class CtGrid extends HTMLElement {
         return {
           label: field?.label ?? c.key,
           hint: !field || field.type === "thumbnail" ? "" : typeLabel(field.type),
-          mono: true,
           checked: c.visible,
           keepOpen: true,
           onSelect: () => {

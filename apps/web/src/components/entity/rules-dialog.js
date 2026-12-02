@@ -59,7 +59,7 @@ export function editRules(o) {
         return h(
           "div",
           { class: "ct-rules__row" },
-          o.levels ? h("span", { class: "ct-rules__level ct-mono" }, t("rules.level", { n: i + 1 })) : null,
+          o.levels ? h("span", { class: "ct-rules__level" }, t("rules.level", { n: i + 1 })) : null,
           field,
           dir,
           h("button", { type: "button", class: "ct-tool", title: t("rules.remove"), "aria-label": t("rules.remove"), onclick: () => change(rules.filter((_, x) => x !== i)) }, icon("trash")),

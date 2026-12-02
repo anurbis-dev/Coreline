@@ -162,7 +162,7 @@ export class CtInbox extends HTMLElement {
       h(
         "div",
         { class: "ct-split-list__head" },
-        h("h1", { class: "ct-toolbar__title ct-mono", tabindex: "-1" }, t("nav.inbox")),
+        h("h1", { class: "ct-toolbar__title", tabindex: "-1" }, t("nav.inbox")),
         h(
           "div",
           { class: "ct-inbox__tabs" },
@@ -171,7 +171,7 @@ export class CtInbox extends HTMLElement {
               "button",
               {
                 type: "button",
-                class: `ct-toggle-chip ct-mono${this.onlyUnread === x.unread ? " ct-toggle-chip--on" : ""}`,
+                class: `ct-toggle-chip${this.onlyUnread === x.unread ? " ct-toggle-chip--on" : ""}`,
                 "aria-pressed": String(this.onlyUnread === x.unread),
                 onclick: () => {
                   this.onlyUnread = x.unread;
@@ -226,8 +226,8 @@ export class CtInbox extends HTMLElement {
                 /** @type {HTMLElement | null} */ (this.listEl.querySelector(`[data-notification="${item.id}"]`))?.focus();
               },
             },
-            h("div", { class: "ct-record-row__top" }, h("span", { class: "ct-inbox__who" }, item.actor?.name ?? item.actor?.login ?? t("record.unknownAuthor")), h("time", { class: "ct-muted ct-mono", datetime: item.at }, new Date(item.at).toLocaleString(undefined, { dateStyle: "short", timeStyle: "short" }))),
-            h("p", { class: "ct-inbox__text" }, this.describe(item), " ", h("a", { class: "ct-table__title ct-mono", href: recordHref(schema, { type: item.type, id: item.recordId }, item.project), onclick: () => this.markRead(item) }, item.display ?? `#${item.recordId}`)),
+            h("div", { class: "ct-record-row__top" }, h("span", { class: "ct-inbox__who" }, item.actor?.name ?? item.actor?.login ?? t("record.unknownAuthor")), h("time", { class: "ct-muted ct-num", datetime: item.at }, new Date(item.at).toLocaleString(undefined, { dateStyle: "short", timeStyle: "short" }))),
+            h("p", { class: "ct-inbox__text" }, this.describe(item), " ", h("a", { class: "ct-table__title", href: recordHref(schema, { type: item.type, id: item.recordId }, item.project), onclick: () => this.markRead(item) }, item.display ?? `#${item.recordId}`)),
           ),
         ),
       this.nextBefore !== null ? h("li", { class: "ct-inbox__more" }, h("button", { type: "button", class: "ct-link-button", onclick: () => void this.loadMore() }, t("inbox.more"))) : null,

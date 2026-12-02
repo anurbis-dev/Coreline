@@ -70,7 +70,14 @@ export const PRESETS = {
 
 const STORAGE_KEY = "coreline-theme";
 
-/** @typedef {{ active: string, colors: ThemeColors, custom: Record<string, { name: string, colors: ThemeColors }> }} ThemeState */
+/**
+ * @typedef {{ active: string, colors: ThemeColors, custom: Record<string, { name: string, colors: ThemeColors }>,
+ *   other?: { active: string, colors: ThemeColors } }} ThemeState `other`: the theme of the other scheme the person
+ *   last used, so the light/dark switch gives their own colors back
+ */
+
+/** Sent on window when this page saved a theme, so a screen that keeps a copy (the theme studio) reloads it. */
+export const THEME_EVENT = "coreline-theme";
 
 /**
  * A token's custom property: bgPrimary → --ct-bg-primary.
@@ -123,7 +130,10 @@ export function parseState(text) {
         const preset = /** @type {{ name?: unknown, colors?: unknown }} */ (p);
         if (typeof preset?.name === "string") custom[id] = { name: preset.name, colors: cleanColors(preset.colors) };
       }
-      return { active: typeof raw.active === "string" ? raw.active : "dark", colors: cleanColors(raw.colors), custom };
+      /** @type {ThemeState} */
+      const state = { active: typeof raw.active === "string" ? raw.active : "dark", colors: cleanColors(raw.colors), custom };
+      if (raw.other && typeof raw.other === "object" && typeof raw.other.active === "string") state.other = { active: raw.other.active, colors: cleanColors(raw.other.colors) };
+      return state;
     }
   } catch {
     // A damaged value falls back to the default theme.
@@ -147,6 +157,25 @@ export function loadTheme() {
 export function saveTheme(state) {
   writePersonal(STORAGE_KEY, JSON.stringify(state));
   applyColors(state.colors);
+  globalThis.dispatchEvent?.(new Event(THEME_EVENT));
+}
+
+/**
+ * The state after the one-step light/dark switch. The colors in use are kept as `other`, so switching back restores
+ * them, edits and personal presets included; without a kept theme of the other scheme, the built-in one is used.
+ * @param {ThemeState} state
+ * @returns {ThemeState}
+ */
+export function switchScheme(state) {
+  const target = schemeOf(state.colors) === "dark" ? "light" : "dark";
+  const kept = state.other && schemeOf(state.other.colors) === target ? state.other : null;
+  const preset = /** @type {{ colors: ThemeColors }} */ (PRESETS[target]);
+  return {
+    ...state,
+    active: kept ? kept.active : target,
+    colors: { ...(kept ? kept.colors : preset.colors) },
+    other: { active: state.active, colors: { ...state.colors } },
+  };
 }
 
 /**

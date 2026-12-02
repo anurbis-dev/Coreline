@@ -15,6 +15,7 @@ import { navigate } from "../lib/router.js";
 import { addRecent, cleanRecent, projectTabs, switcherProjects } from "../lib/project-nav.js";
 import { readPersonal, writePersonal } from "../lib/personal-storage.js";
 import { loadSchema } from "../lib/schema.js";
+import { loadTheme, saveTheme, schemeOf, switchScheme } from "../lib/theme.js";
 import { loadUiSettings, projectNavOf } from "../lib/ui-settings.js";
 import { currentUser, onSessionChange, signOut } from "../lib/session.js";
 import { iconButton } from "../ui/controls.js";
@@ -113,9 +114,9 @@ function logo() {
 export class CtTopbar extends HTMLElement {
   global = h("header", { class: "ct-bar ct-bar--global" });
   project = h("nav", { class: "ct-bar ct-bar--project", hidden: true, "aria-label": t("nav.project") });
-  inboxBadge = h("span", { class: "ct-count ct-count--on ct-mono", hidden: true });
-  tasksBadge = h("span", { class: "ct-count ct-count--on ct-mono", hidden: true });
-  projectsBadge = h("span", { class: "ct-count ct-count--on ct-mono", hidden: true });
+  inboxBadge = h("span", { class: "ct-count ct-count--on ct-num", hidden: true });
+  tasksBadge = h("span", { class: "ct-count ct-count--on ct-num", hidden: true });
+  projectsBadge = h("span", { class: "ct-count ct-count--on ct-num", hidden: true });
   searchBox = h("input", {
     class: "ct-input ct-bar__search",
     type: "search",
@@ -259,7 +260,7 @@ export class CtTopbar extends HTMLElement {
           "button",
           {
             type: "button",
-            class: "ct-avatar ct-avatar--button ct-mono",
+            class: "ct-avatar ct-avatar--button",
             title: user?.name,
             "aria-label": t("nav.userMenu"),
             "aria-haspopup": "menu",
@@ -302,6 +303,11 @@ export class CtTopbar extends HTMLElement {
       align: "end",
       items: [
         { heading: user?.name ?? "" },
+        // One step between light and dark; switching back gives the person's own colors back (lib/theme.js).
+        (() => {
+          const dark = schemeOf(loadTheme().colors) === "dark";
+          return { label: t(dark ? "nav.lightTheme" : "nav.darkTheme"), icon: dark ? "sun" : "moon", onSelect: () => saveTheme(switchScheme(loadTheme())) };
+        })(),
         { label: t("nav.theme"), icon: "palette", onSelect: () => navigate("/settings/theme") },
         ...(user?.isAdmin ? [{ label: t("admin.title"), icon: "shield", onSelect: () => navigate("/admin") }] : []),
         { separator: true },
