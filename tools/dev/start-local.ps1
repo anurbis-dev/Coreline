@@ -164,14 +164,27 @@ if ($userCount -eq "0") {
 }
 
 $log = Join-Path $data "server.log"
-Start-Process -FilePath "node" -ArgumentList "--watch", "--env-file=.env", "apps/server/src/index.ts" `
-  -WorkingDirectory $repo -WindowStyle Hidden -RedirectStandardOutput $log -RedirectStandardError (Join-Path $data "server-error.log")
-for ($i = 0; $i -lt 30; $i++) {
+$errLog = Join-Path $data "server-error.log"
+$proc = Start-Process -FilePath "node" -ArgumentList "--watch", "--env-file=.env", "apps/server/src/index.ts" `
+  -WorkingDirectory $repo -WindowStyle Hidden -RedirectStandardOutput $log -RedirectStandardError $errLog -PassThru
+# A cold start (type stripping, schema compilation, pending migrations) can take well over 15 seconds, so wait up to
+# two minutes, and stop early if the process has exited. node --watch keeps running after a crash of its child, so
+# also stop early when it reports the failure in server.log.
+$deadline = (Get-Date).AddSeconds(120)
+$noted = $false
+while ((Get-Date) -lt $deadline) {
   Start-Sleep -Milliseconds 500
   try {
     Invoke-WebRequest -UseBasicParsing "http://localhost:$port/health" -TimeoutSec 2 | Out-Null
     Write-Output "server running: http://localhost:$port (log: $log)"
     return
   } catch {}
+  if ($proc.HasExited) { break }
+  if ((Test-Path $log) -and (Select-String -Path $log -Pattern "Failed running" -Quiet)) { break }
+  if (-not $noted -and (Get-Date) -gt $deadline.AddSeconds(-105)) {
+    Write-Output "waiting for the server to start..."
+    $noted = $true
+  }
 }
-throw "the server did not answer on port $port; see $log and $(Join-Path $data 'server-error.log')"
+foreach ($f in $log, $errLog) { if (Test-Path $f) { Get-Content $f -Tail 15 | Write-Output } }
+throw "the server did not answer on port $port; see $log and $errLog"
