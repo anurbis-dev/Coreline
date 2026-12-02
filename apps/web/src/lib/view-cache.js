@@ -8,7 +8,8 @@ import { LiveView } from "./live-view.js";
  * @typedef {import("./realtime.js").ViewSpec} ViewSpec
  * @typedef {import("./realtime.js").ViewMessage} ViewMessage
  * @typedef {import("./live-view.js").RecordData} RecordData
- * @typedef {(spec: ViewSpec, handler: (msg: ViewMessage) => void) => () => void} Subscribe
+ * @typedef {(spec: ViewSpec, handler: (msg: ViewMessage) => void) => { stop: () => void, resend: () => void }} Subscribe
+ *   `resend` asks for the view again from the last change received: the server's order, then the records changed since
  * @typedef {{
  *   fetchRecords: (ids: number[]) => Promise<RecordData[]>,
  *   fetchColumns?: ((ids: number[]) => Promise<Record<string, Record<string, any>>>) | null,
@@ -16,7 +17,7 @@ import { LiveView } from "./live-view.js";
  *   pool?: Pool,
  * }} ViewSource how a view gets its records; `eager` loads that many first rows after every message
  * @typedef {"page" | "record"} Pool which idle limit a view counts against: a page's list, or one record's parts
- * @typedef {{ key: string, view: LiveView, stop: () => void, handler: (msg: ViewMessage) => void, users: number, idleSince: number, eager: number, pool: Pool }} Entry
+ * @typedef {{ key: string, view: LiveView, stop: () => void, resend: () => void, users: number, idleSince: number, eager: number, pool: Pool, generation: number }} Entry
  */
 
 /**
@@ -50,6 +51,8 @@ export class ViewCache {
   entries = new Map();
   /** @type {ReturnType<typeof setInterval> | undefined} */
   sweeper = undefined;
+  /** Bumped on every schema change; a view from an older schema is not kept once released. */
+  generation = 0;
 
   /**
    * @param {Subscribe} subscribe
@@ -74,24 +77,38 @@ export class ViewCache {
   open(spec, source) {
     const key = viewKey(spec);
     let entry = this.entries.get(key);
+    // A view refused while idle (for example at the server's subscription limit) asks again instead of showing it.
+    if (entry && entry.users === 0 && entry.view.error) {
+      this.drop(entry);
+      entry = undefined;
+    }
     if (entry) {
       this.entries.delete(key);
       this.entries.set(key, entry);
-      // Rows added while nobody looked sit at the end; a page opened again shows the view's real order. Subscribing
-      // again sends only the id list: every record already held stays and is not fetched again.
-      if (entry.users === 0 && entry.view.unordered) {
-        entry.stop();
-        entry.stop = this.subscribe(spec, entry.handler);
+      if (entry.users === 0) {
+        // Rows added while nobody looked sit at the end; a page opened again shows the view's real order. Only the id
+        // list and the records changed since the last delta come back: every record held stays.
+        if (entry.view.unordered) entry.resend();
+        // Pictures that went stale while idle are fetched now, for the rows shown.
+        entry.view.active = true;
+        void entry.view.refreshShown().catch(() => {});
       }
     } else {
       const view = new LiveView(source.fetchRecords, source.fetchColumns ?? null);
       /** @type {Entry} */
-      const created = { key, view, stop: () => {}, handler: () => {}, users: 0, idleSince: 0, eager: 0, pool: source.pool ?? "page" };
-      created.handler = (msg) => {
+      const created = { key, view, stop: () => {}, resend: () => {}, users: 0, idleSince: 0, eager: 0, pool: source.pool ?? "page", generation: this.generation };
+      const handle = this.subscribe(spec, (msg) => {
+        // The server dropped the view (access or schema changed): what an idle view holds may no longer be visible to
+        // this person, so it is not kept. A shown view refetches its rows from the next id list (LiveView.stale).
+        if (msg.t === "reload" && created.users === 0) {
+          this.drop(created);
+          return;
+        }
         view.apply(msg);
         if (created.eager && view.active) void view.ensure(0, created.eager).catch(() => {});
-      };
-      created.stop = this.subscribe(spec, created.handler);
+      });
+      created.stop = handle.stop;
+      created.resend = handle.resend;
       this.entries.set(key, created);
       entry = created;
     }
@@ -110,8 +127,8 @@ export class ViewCache {
         if (opened.users > 0) return;
         opened.view.active = false;
         opened.idleSince = this.now();
-        // A refused view is not worth keeping: opening it again asks the server again.
-        if (opened.view.error || !keep) this.drop(opened);
+        // A refused view, or one from before a schema change (its fetchers may name old fields), is not kept.
+        if (opened.view.error || !keep || opened.generation !== this.generation) this.drop(opened);
         this.trim();
       },
     };
@@ -138,8 +155,9 @@ export class ViewCache {
     }
   }
 
-  /** Ends every view nobody shows, for example after the schema changed (fetchers may name old fields). */
-  dropIdle() {
+  /** After a schema change: ends every view nobody shows, and views shown now end when their page lets them go. */
+  schemaChanged() {
+    this.generation++;
     for (const e of [...this.entries.values()]) if (e.users === 0) this.drop(e);
     this.trim();
   }
