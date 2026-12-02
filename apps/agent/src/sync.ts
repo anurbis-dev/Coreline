@@ -24,7 +24,17 @@ export interface SyncOptions {
   onChange?: (change: { records: CachedRecord[]; removed: Array<{ view: string; id: number }> }) => void;
   /** Called once when the server answers 401 to the connection; sync then stops instead of retrying. */
   onUnauthorized?: () => void;
+  /**
+   * Declares this agent a Coreline Deck after each `hello` (ADR-0050), so the web can send it commands. Without it the
+   * agent is not offered any.
+   */
+  deck?: { device: string; name: string; version: string; commands: string[] };
+  /** Runs a command from the web; its answer goes back on the same socket. */
+  onCommand?: (kind: string, args: unknown) => Promise<{ ok: true; result: unknown } | { ok: false; error: { code: string; message: string } }>;
 }
+
+/** The Deck protocol version this agent speaks (ADR-0050). */
+export const DECK_PROTOCOL = 1;
 
 type ServerRecord = { type: string; id: number; version: number; fields: Record<string, unknown> };
 type Msg =
@@ -34,6 +44,7 @@ type Msg =
   | { t: "seq"; seq: number }
   | { t: "reload"; sub: string }
   | { t: "schema"; version: number }
+  | { t: "command"; id: string; kind: string; args: unknown; ttl?: number }
   | { t: "error"; sub?: string; message: string };
 
 export class Sync {
@@ -87,6 +98,8 @@ export class Sync {
     });
     ws.on("message", (data) => {
       const msg = JSON.parse(data.toString()) as Msg;
+      // A command must not wait behind a long catch-up, and a slow launch must not hold the sync back.
+      if (msg.t === "command") return void this.command(ws, msg);
       this.chain = this.chain.then(() => this.apply(msg)).catch((e: unknown) => {
         this.lastError = (e as Error).message;
       });
@@ -137,6 +150,7 @@ export class Sync {
     const cache = this.opts.cache;
     switch (msg.t) {
       case "hello":
+        if (this.opts.deck) this.ws?.send(JSON.stringify({ t: "deck", protocol: DECK_PROTOCOL, ...this.opts.deck }));
         this.live.clear();
         for (const v of this.opts.views) this.subscribe(v, true);
         return;
@@ -187,6 +201,23 @@ export class Sync {
         this.lastError = msg.message;
         return;
     }
+  }
+
+  /** Runs a command from the web and answers it on the socket it came on (ADR-0050). Unknown kinds are refused. */
+  private async command(ws: WebSocket, msg: Extract<Msg, { t: "command" }>): Promise<void> {
+    if (typeof msg.id !== "string") return;
+    const kind = typeof msg.kind === "string" ? msg.kind : "";
+    let answer: Awaited<ReturnType<NonNullable<SyncOptions["onCommand"]>>>;
+    if (!this.opts.onCommand || !this.opts.deck?.commands.includes(kind)) {
+      answer = { ok: false, error: { code: "unknown_command", message: `this Coreline Deck does not know the command "${kind}"; update it` } };
+    } else {
+      try {
+        answer = await this.opts.onCommand(kind, msg.args);
+      } catch (e) {
+        answer = { ok: false, error: { code: "failed", message: (e as Error).message } };
+      }
+    }
+    if (ws.readyState === ws.OPEN) ws.send(JSON.stringify({ t: "command_result", id: msg.id, ...answer }));
   }
 
   /** Records journal progress for live views; reports it once every configured view is live. */
