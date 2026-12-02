@@ -1866,7 +1866,7 @@ ct-record-view {
   min-width: 0;
   padding: 0 var(--ct-space-2);
   overflow: hidden;
-  color: var(--ct-text-secondary);
+  color: var(--ct-text-primary);
   white-space: nowrap;
   text-overflow: ellipsis;
 }
@@ -1887,9 +1887,6 @@ ct-record-view {
   font-variant-numeric: tabular-nums;
 }
 
-.ct-table__cell {
-  color: var(--ct-text-primary);
-}
 
 .ct-table__cell--wrap {
   align-items: flex-start;
@@ -1991,14 +1988,17 @@ ct-record-view {
   height: 3rem;
 }
 
-/* A choice column is sized to its longest label; the chip's arrow shows on the row the pointer is on. */
-.ct-table .ct-chip__arrow {
-  opacity: 0;
-}
+/* A choice column is sized to its longest label; with a mouse the chip's arrow shows on the row the pointer is on.
+   Touch screens keep it, as the only sign that a tap opens the choices. */
+@media (hover: hover) {
+  .ct-table .ct-chip__arrow {
+    opacity: 0;
+  }
 
-.ct-table__row:hover .ct-chip__arrow,
-.ct-table .ct-chip:focus-visible .ct-chip__arrow {
-  opacity: 0.6;
+  .ct-table__row:hover .ct-chip__arrow,
+  .ct-table .ct-chip:focus-visible .ct-chip__arrow {
+    opacity: 0.6;
+  }
 }
 
 .ct-table__title {

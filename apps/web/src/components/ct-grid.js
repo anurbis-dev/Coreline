@@ -219,8 +219,9 @@ export class CtGrid extends HTMLElement {
     const before = this.hasThumbnail();
     this.config = loadConfig(type.key, this.columnFields(), type.displayField, {
       phone: this.phone.matches,
-      // Choice columns as wide as their longest label, so a status pill is read whole.
-      widthOf: (f) => (f.type === "status" || f.type === "enum" ? choiceWidth(choicesOf(schema, f).filter((c) => !c.hidden).map((c) => c.label ?? c.key)) : undefined),
+      // Choice columns as wide as their longest label, hidden ones too (records may still hold them), so a status
+      // pill is read whole.
+      widthOf: (f) => (f.type === "status" || f.type === "enum" ? choiceWidth(choicesOf(schema, f).map((c) => c.label ?? c.key)) : undefined),
     });
     if (firstTime) return;
     this.buildBody();
@@ -735,7 +736,11 @@ export class CtGrid extends HTMLElement {
     if (!config || config.density === density) return;
     config.density = density;
     this.saveConfig();
-    this.buildBody();
+    // Only the row height and the thumbnail column change: the scroll position and the inspector stay.
+    if (this.table && config.viewMode === "table") {
+      this.table.drawHead();
+      this.scheduleDraw();
+    } else this.buildBody();
   }
 
   /** @param {{ field: string, dir: "asc" | "desc" }[]} group */

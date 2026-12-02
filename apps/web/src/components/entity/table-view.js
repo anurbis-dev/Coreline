@@ -66,10 +66,10 @@ export class TableView {
    * Sets the column template. The last column takes the free width, so a wide window is not left with an empty
    * strip after the columns; it never gets narrower than its own width.
    */
-  layoutColumns() {
+  layoutColumns(fill = true) {
     const widths = this.drawn.map((c) => c.width);
     const cols = [INDEX_WIDTH, ...widths].map((w) => `${w}px`);
-    if (cols.length > 1) cols[cols.length - 1] = `minmax(${widths[widths.length - 1]}px, 1fr)`;
+    if (fill && cols.length > 1) cols[cols.length - 1] = `minmax(${widths[widths.length - 1]}px, 1fr)`;
     this.el.style.setProperty("--ct-table-columns", cols.join(" "));
     this.el.style.setProperty("--ct-table-width", `${widths.reduce((a, b) => a + b, INDEX_WIDTH)}px`);
   }
@@ -410,10 +410,14 @@ export class TableView {
     const col = page.config?.columns.find((c) => c.key === key);
     if (!col) return;
     const startX = e.clientX;
-    const start = col.width;
+    // The last column may be drawn wider than its width (it takes the free space): start from what is on screen,
+    // and stop filling while it is dragged, so the edge follows the pointer both ways.
+    const last = this.drawn[this.drawn.length - 1] === col;
+    const head = /** @type {HTMLElement | null} */ (/** @type {HTMLElement} */ (e.target).closest("[data-col]"));
+    const start = last && head ? Math.round(head.getBoundingClientRect().width) : col.width;
     const move = (/** @type {PointerEvent} */ ev) => {
       col.width = Math.max(MIN_COLUMN_WIDTH, start + ev.clientX - startX);
-      this.layoutColumns();
+      this.layoutColumns(!last);
       this.offsets = pinnedOffsets(this.drawn);
       if (col.pinned) {
         for (const c of this.drawn) {
@@ -426,6 +430,7 @@ export class TableView {
     const up = () => {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
+      this.layoutColumns();
       page.saveConfig();
     };
     window.addEventListener("pointermove", move);

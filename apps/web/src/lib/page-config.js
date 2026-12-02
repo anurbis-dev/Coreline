@@ -27,7 +27,8 @@ export const VIEW_MODES = /** @type {const} */ (["table", "cards", "list"]);
  */
 export const DENSITIES = /** @type {const} */ (["compact", "comfortable", "media"]);
 export const DENSITY_ROWS = /** @type {const} */ ({ compact: 32, comfortable: 40, media: 56 });
-const THUMBNAIL_WIDTHS = /** @type {const} */ ({ compact: 56, comfortable: 72, media: 100 });
+// The thumbnail's CSS width (app.css, `.ct-table .ct-thumbnail`) plus the cell's padding.
+const THUMBNAIL_WIDTHS = /** @type {const} */ ({ compact: 62, comfortable: 76, media: 102 });
 
 /**
  * The thumbnail column's width in a density: it follows the row height, not a width set by hand.
@@ -67,14 +68,14 @@ export function defaultWidth(field, display, options = {}) {
 const oldDefaultWidth = (field, display) => (display ? 190 : (WIDTHS[field.type] ?? 130));
 
 /**
- * A choice column wide enough for its longest label as a chip, so "Pending review" is not cut: about 6.5 px per
- * character at the table's text size, plus the chip's padding and arrow and the cell's padding.
+ * A choice column wide enough for its longest label as a chip, so "Pending review" is not cut: about 7 px per
+ * character at the table's text size (on the safe side for a proportional font), plus the chip's padding and arrow and the cell's padding.
  * @param {string[]} labels
  * @returns {number}
  */
 export function choiceWidth(labels) {
   const longest = labels.reduce((n, l) => Math.max(n, l.length), 0);
-  return Math.min(240, Math.max(96, Math.ceil(longest * 6.5) + 48));
+  return Math.min(240, Math.max(96, Math.ceil(longest * 7) + 48));
 }
 
 /**
@@ -274,8 +275,13 @@ export function configToStore(stored, config) {
     const at = before === undefined ? 0 : cardFields.indexOf(before) + 1;
     cardFields.splice(at, 0, k);
   });
+  // Columns this page does not offer could not be moved to the new default widths here: the stored value keeps its
+  // older version until a page that offers them saves it.
+  const unoffered = Array.isArray(stored?.columns) && stored.columns.some((/** @type {any} */ c) => c && !offered.has(c.key));
+  const older = stored && typeof stored === "object" && stored.version !== CONFIG_VERSION;
   return {
     ...config,
+    version: unoffered && older ? (typeof stored.version === "number" ? stored.version : 1) : config.version,
     columns: keepUnofferedColumns(stored?.columns, config.columns),
     group: sameHere ? storedGroup.map((g) => ({ field: g.field, dir: g.dir === "desc" ? "desc" : "asc" })) : config.group,
     cardFields,
