@@ -31,6 +31,13 @@ export class LiveView extends EventTarget {
   staleColumns = new Set();
   /** The rows last asked for by `ensure`, from and to (exclusive): what the client shows. */
   shown = [0, 0];
+  /**
+   * Whether a page shows the view. A view kept warm after its page closed (ADR-0046) still applies deltas but fetches
+   * nothing: stale linked columns wait until it is shown again.
+   */
+  active = true;
+  /** Whether rows were added at the end since the last id list, out of the view's order (ADR-0026). */
+  unordered = false;
   /** @type {Map<number, number>} id → position, rebuilt lazily */
   index = new Map();
   indexValid = false;
@@ -51,6 +58,7 @@ export class LiveView extends EventTarget {
       case "view":
         this.ids = msg.ids;
         this.indexValid = false;
+        this.unordered = false;
         this.ready = true;
         this.error = null;
         // Records that left the view are dropped; the rest stay, and upserts after `since` refresh them.
@@ -67,6 +75,7 @@ export class LiveView extends EventTarget {
               // A new row goes to the end until the view is subscribed again (ADR-0026).
               this.ids.push(c.id);
               this.index.set(c.id, this.ids.length - 1);
+              this.unordered = true;
             }
           } else if (this.has(c.id)) {
             this.ids.splice(this.position(c.id), 1);
@@ -116,7 +125,7 @@ export class LiveView extends EventTarget {
 
   /** Fetches the stale linked columns of the rows shown. */
   async refreshShown() {
-    if (!this.staleColumns.size) return;
+    if (!this.active || !this.staleColumns.size) return;
     const ids = this.ids.slice(this.shown[0], this.shown[1]).filter((id) => this.staleColumns.has(id) && this.records.has(id));
     for (const id of ids) this.staleColumns.delete(id);
     await this.refreshColumns(ids);

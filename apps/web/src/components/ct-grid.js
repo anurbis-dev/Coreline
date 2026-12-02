@@ -8,7 +8,7 @@ import { GROUP_LIMIT, groupRows } from "../lib/grouping.js";
 import { fieldLabelForGroup } from "../lib/group-label.js";
 import { nextSort, readGridState, viewFilter, writeGridState } from "../lib/grid-state.js";
 import { NAMES_EVENT, links } from "../lib/links.js";
-import { CHANGE_EVENT, LiveView } from "../lib/live-view.js";
+import { CHANGE_EVENT } from "../lib/live-view.js";
 import { DENSITIES, VIEW_MODES, choiceWidth, loadConfig, saveConfig } from "../lib/page-config.js";
 import { usedFields } from "../lib/project-settings.js";
 import { STATE_EVENT, SCHEMA_EVENT, realtime } from "../lib/realtime.js";
@@ -19,6 +19,7 @@ import { choicesOf, entityType, loadSchema } from "../lib/schema.js";
 import { clickSelection } from "../lib/selection.js";
 import { currentUser } from "../lib/session.js";
 import { THUMBNAIL_COLUMN, THUMBNAIL_KEY } from "../lib/thumbnails.js";
+import { views } from "../lib/views.js";
 import { iconButton } from "../ui/controls.js";
 import { fieldText, fieldView } from "../ui/fields.js";
 import { icon } from "../ui/icons.js";
@@ -35,7 +36,10 @@ import { RecordList } from "./entity/record-list.js";
 import { createRecordView } from "./entity/record-view.js";
 import { editFormat, editRules } from "./entity/rules-dialog.js";
 import { TableView } from "./entity/table-view.js";
-import { Thumbnails } from "./entity/thumbnail.js";
+import { Thumbnails, imageCache } from "./entity/thumbnail.js";
+
+/** Decoded pictures shared by grid pages (one is on screen at a time), so a grid opened again shows them at once. */
+const GRID_IMAGES = imageCache();
 
 /**
  * @typedef {import("../lib/schema.js").Schema} Schema
@@ -61,9 +65,9 @@ export class CtGrid extends HTMLElement {
   type = null;
   /** @type {number | null} */
   projectId = null;
-  /** @type {LiveView | null} */
+  /** @type {import("../lib/live-view.js").LiveView | null} */
   view = null;
-  /** @type {(() => void) | null} */
+  /** @type {((keep?: boolean) => void) | null} */
   unsubscribe = null;
   state = readGridState(location.search);
   /** @type {PageConfig | null} */
@@ -95,7 +99,7 @@ export class CtGrid extends HTMLElement {
     refresh: async (id) => {
       await this.view?.refreshColumns([id]);
     },
-  });
+  }, GRID_IMAGES);
 
   /** @type {import("../ui/fields.js").FieldContext} */
   fieldCtx = /** @type {any} */ (null);
@@ -154,8 +158,7 @@ export class CtGrid extends HTMLElement {
   }
 
   disconnectedCallback() {
-    this.unsubscribe?.();
-    this.unsubscribe = null;
+    this.releaseView();
     cancelAnimationFrame(this.frame);
     clearTimeout(this.searchTimer);
     clearInterval(this.thumbnailTimer);
@@ -350,33 +353,27 @@ export class CtGrid extends HTMLElement {
 
   // --- View ------------------------------------------------------------------------------------
 
-  /** (Re)subscribes the view for the current filter and sort. */
-  subscribe() {
-    const type = /** @type {EntityType} */ (this.type);
-    this.unsubscribe?.();
+  /**
+   * Stops drawing the current view and hands it back to the cache, where it stays warm for a while.
+   * @param {boolean} [keep] false for a view not worth keeping, such as a half-typed search
+   */
+  releaseView(keep = true) {
     this.view?.removeEventListener(CHANGE_EVENT, this.onChange);
+    this.unsubscribe?.(keep);
+    this.unsubscribe = null;
+  }
+
+  /**
+   * (Re)subscribes the view for the current filter and sort.
+   * @param {boolean} [keepPrevious] whether the view shown until now stays warm in the cache
+   */
+  subscribe(keepPrevious = true) {
+    const type = /** @type {EntityType} */ (this.type);
+    this.releaseView(keepPrevious);
     const columns = this.hasThumbnail() ? [THUMBNAIL_COLUMN] : [];
-    const view = new LiveView(
-      async (ids) => {
-        const { records } = await api("POST", "/query", { type: type.key, filter: { field: "id", op: "in", value: ids }, limit: ids.length, ...(columns.length ? { columns } : {}) });
-        const display = type.displayField;
-        if (display) for (const r of records) if (r.fields[display]) links.remember(type.key, r.id, String(r.fields[display]));
-        return records;
-      },
-      columns.length ? async (ids) => (await api("POST", "/columns", { type: type.key, ids, columns })).values : null,
-    );
-    view.addEventListener(CHANGE_EVENT, this.onChange);
-    this.view = view;
-    this.thumbs.clear();
-    this.selected = new Set();
-    this.batch.draw();
-    // Signed picture URLs last five hours or more; fetching them hourly keeps an open grid's pictures working.
-    clearInterval(this.thumbnailTimer);
-    if (columns.length) this.thumbnailTimer = setInterval(() => view.markColumnsStale([...view.columns.keys()]), 3600_000);
-    const scroller = this.scrollerEl();
-    if (scroller) scroller.scrollTop = 0;
     const filter = viewFilter(this.state, this.projectId);
-    this.unsubscribe = realtime.subscribe(
+    // A view this tab showed recently is still subscribed and current (ADR-0046): it draws at once, nothing refetched.
+    const { view, release } = views.open(
       {
         type: type.key,
         ...(filter ? { filter } : {}),
@@ -385,8 +382,26 @@ export class CtGrid extends HTMLElement {
         // With columns the server says when they are stale (ADR-0020).
         ...(columns.length ? { columns } : {}),
       },
-      (msg) => view.apply(msg),
+      {
+        fetchRecords: async (ids) => {
+          const { records } = await api("POST", "/query", { type: type.key, filter: { field: "id", op: "in", value: ids }, limit: ids.length, ...(columns.length ? { columns } : {}) });
+          const display = type.displayField;
+          if (display) for (const r of records) if (r.fields[display]) links.remember(type.key, r.id, String(r.fields[display]));
+          return records;
+        },
+        fetchColumns: columns.length ? async (ids) => (await api("POST", "/columns", { type: type.key, ids, columns })).values : null,
+      },
     );
+    view.addEventListener(CHANGE_EVENT, this.onChange);
+    this.view = view;
+    this.unsubscribe = release;
+    this.selected = new Set();
+    this.batch.draw();
+    // Signed picture URLs last five hours or more; fetching them hourly keeps an open grid's pictures working.
+    clearInterval(this.thumbnailTimer);
+    if (columns.length) this.thumbnailTimer = setInterval(() => view.markColumnsStale([...view.columns.keys()]), 3600_000);
+    const scroller = this.scrollerEl();
+    if (scroller) scroller.scrollTop = 0;
     this.drawToolbar();
     this.scheduleDraw();
   }
@@ -397,9 +412,11 @@ export class CtGrid extends HTMLElement {
 
   /** @param {import("../lib/grid-state.js").GridState} state */
   update(state) {
+    // Each pause in typing a search makes a view; the previous search text is not worth keeping subscribed.
+    const keepPrevious = state.q === this.state.q || this.state.q === "";
     this.state = state;
     replaceAddress(location.pathname + writeGridState(state));
-    this.subscribe();
+    this.subscribe(keepPrevious);
     this.table?.drawHead();
   }
 

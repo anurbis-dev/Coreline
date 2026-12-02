@@ -7,12 +7,12 @@ import { h, render } from "../lib/dom.js";
 import { errorText, openForm } from "../lib/form.js";
 import { formatValue } from "../lib/format.js";
 import { NAMES_EVENT, links } from "../lib/links.js";
-import { CHANGE_EVENT, LiveView } from "../lib/live-view.js";
+import { CHANGE_EVENT } from "../lib/live-view.js";
 import { DEFAULT_SHOWN, NEW_STATUS, NOTE, notesOf, topicsFilter } from "../lib/notes.js";
-import { realtime } from "../lib/realtime.js";
 import { navigate } from "../lib/router.js";
 import { loadSchema } from "../lib/schema.js";
 import { currentUser } from "../lib/session.js";
+import { views } from "../lib/views.js";
 
 /**
  * @typedef {import("../lib/schema.js").Schema} Schema
@@ -51,7 +51,7 @@ export class CtNotes extends HTMLElement {
   params = {};
   /** @type {Notes | null} */
   notes = null;
-  /** @type {LiveView | null} */
+  /** @type {import("../lib/live-view.js").LiveView | null} */
   view = null;
   /** @type {(() => void) | null} */
   unsubscribe = null;
@@ -81,7 +81,9 @@ export class CtNotes extends HTMLElement {
   }
 
   disconnectedCallback() {
+    this.view?.removeEventListener(CHANGE_EVENT, this.onChange);
     this.unsubscribe?.();
+    this.unsubscribe = null;
     links.removeEventListener(NAMES_EVENT, this.onChange);
   }
 
@@ -148,13 +150,13 @@ export class CtNotes extends HTMLElement {
       render(this.list, h("li", { class: "ct-muted ct-notes__empty" }, t("notes.empty")));
       return;
     }
-    const view = new LiveView(async (ids) => (await api("POST", "/query", { type: NOTE.type, filter: { field: "id", op: "in", value: ids }, limit: ids.length })).records);
+    const { view, release } = views.open(
+      { type: NOTE.type, filter: topicsFilter(this.projectId, [...this.shown]), sort: [{ field: "created_at", dir: "desc" }] },
+      { fetchRecords: async (ids) => (await api("POST", "/query", { type: NOTE.type, filter: { field: "id", op: "in", value: ids }, limit: ids.length })).records },
+    );
     view.addEventListener(CHANGE_EVENT, this.onChange);
     this.view = view;
-    this.unsubscribe = realtime.subscribe(
-      { type: NOTE.type, filter: topicsFilter(this.projectId, [...this.shown]), sort: [{ field: "created_at", dir: "desc" }] },
-      (msg) => view.apply(msg),
-    );
+    this.unsubscribe = release;
     this.onChange();
   }
 
