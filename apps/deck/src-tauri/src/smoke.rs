@@ -173,7 +173,7 @@ pub fn run(path: PathBuf, tray: Result<(), String>, window: Result<(), String>) 
         };
 
         let until = Instant::now() + STEP_TIMEOUT;
-        let mut last = String::from("no answer yet");
+        let mut last;
         let answer = loop {
             if let Some(status) = agent.exited() {
                 break Err(format!("the agent exited ({status}): {}", log_tail(&log)));

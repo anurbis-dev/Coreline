@@ -1,6 +1,6 @@
 # ADR-0047: Coreline Deck, one tray app on Tauri
 
-- Status: accepted (the Tauri choice holds once the Linux check in "Decision" passes)
+- Status: accepted, the shell choice reopened: the Linux check failed on Rocky 9 (see "Linux check result")
 - Date: 2026-12-02
 - Supersedes: the shell choice and the agent's lifetime in ADR-0033; everything else in ADR-0033 stays
 
@@ -42,6 +42,8 @@ Rewriting the agent in Rust or Go was rejected for every option: the agent evalu
 **Web to Deck.** Buttons in the web client that act on the workstation (open a task in a program, start software) go through the server: the web client sends the command, the server delivers it to that person's Deck over the agent's WebSocket. The browser never calls the agent on localhost (ADR-0011 refuses requests with an `Origin`; browsers also put localhost behind a permission prompt).
 
 **Linux check, before any Deck feature work.** A CI job builds Deck for Windows, macOS and Linux and starts the Linux build headless (Xvfb) on Rocky 9 and Ubuntu 22.04 (start, tray, open the window, agent answers), and tries the AppImage on Rocky 8. If Rocky 9 or Ubuntu fail, this ADR is reopened. If only Rocky 8 fails, the supported Linux baseline is RHEL 9 class and later, written in the install docs, unless the owner names a studio that needs RHEL 8.
+
+**Linux check result (2026-12-02, PR #117, `.github/workflows/deck.yml`).** Windows, macOS and Ubuntu 22.04 pass: build, start, tray, window, page script, the agent (a Node single executable, in child mode) reports `ready` and answers `GET /status`, and exits by itself when Deck closes its stdin. Ubuntu 22.04 passes from the `.deb` with only its declared runtime dependencies under Xvfb. **Rocky 9 fails, so this decision is reopened.** RHEL 9 does not package WebKitGTK 4.1 at all: BaseOS, AppStream, CRB and EPEL have only `webkit2gtk3` (the 4.0 API, libsoup 2), so the `.rpm` cannot install (`nothing provides libwebkit2gtk-4.1.so.0`). The AppImage, which carries its own WebKitGTK 4.1, cannot start either: it is built on Ubuntu 22.04, the oldest system that has WebKitGTK 4.1, and its libraries need glibc 2.35 and GLIBCXX_3.4.30, while RHEL 9 has glibc 2.34. Rocky 8 fails the same way (glibc 2.28). Installer sizes: Windows NSIS 23 MB, macOS dmg 37 MB, Linux deb and rpm 44 MB, AppImage 114 MB. Idle memory on Ubuntu 22.04 under Xvfb with software rendering (PSS): Deck with its WebKit processes about 245 MB, the agent about 53 MB.
 
 **Migration.** `apps/desktop` (Electron) stays working until Deck covers its features (sign in, projects, software, launch, offline start), then it is removed in one PR. Config paths (`~/.coreline`, `agent.json`, `users/<hash>/`) and the plugins do not change.
 
