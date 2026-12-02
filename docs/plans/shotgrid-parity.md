@@ -1,0 +1,592 @@
+# ShotGrid parity: gap analysis and plan
+
+Date: 2026-12-02. Status: proposal for the owner. No code changes in this branch.
+
+## Why this document
+
+The owner knows ShotGrid well and says Coreline is still far from it, both in look and in function. The Sight review track (R0–R5) is finished, so continuing Coreline itself is now the priority.
+
+This document goes area by area and says:
+- what Coreline has today;
+- what is missing;
+- what the "Coreline way" should be.
+
+Following AGENTS.md, it does not copy ShotGrid feature for feature. We keep what is good, rethink what is awkward, and skip what is outdated.
+
+The owner asked for special attention to three parts of the entity page. They are specified in detail first, in section F:
+- the left Filters panel;
+- linked (deep) fields;
+- per-column summaries.
+
+Scope: desktop. Screenshots are 1440×900, with two at 1920×1080. Per the owner, the phone is not a planning area now. AGENTS.md rule 8 is kept only as "do not break the phone layout".
+
+## How it was checked
+
+A fresh local server (PostgreSQL 16, server and media worker) built from `main` at `96d87fc`, with the starter schema of ADR-0044. The demo data was created through the public API only:
+- the project "Northern Lights" with 2 episodes, 3 sequences, 8 shots and 6 assets;
+- 8 pipeline steps;
+- 50 tasks with assignees, dates, bids, priorities and `upstream_tasks` dependencies;
+- 18 versions with real media, processed by the worker;
+- 2 playlists, notes with replies, and time logs;
+- 7 people with logins, and a second project in bidding.
+
+Every main screen was driven with Playwright in Chromium. Screenshots are in [`shotgrid-parity/`](shotgrid-parity/).
+
+The comparison is against ShotGrid as a working tracker:
+- project overview and canvas pages, global and project navigation;
+- entity pages with tabs and the info panel, and the grid with its filters panel;
+- linked fields, summaries, task rollups and pipeline step columns;
+- task templates and the Gantt;
+- My Tasks, the Inbox and Notes;
+- the Media app, playlists and the Screening Room;
+- People and bookings, time logs, reports;
+- project templates, permissions and the page designer.
+
+Source checks:
+- `components/entity/facets.js` and `ct-filter-dialog.js` (the filters);
+- `apps/server/src/data/columns.ts` (ADR-0020, linked columns);
+- `apps/server/src/data/query.ts` (`groupCounts`);
+- `packages/shared/src/filter` (the filter language).
+
+## Summary
+
+**The data core is ahead of ShotGrid.** Coreline already has:
+- realtime everywhere;
+- one filter language, with paths through links and relative dates;
+- permissions enforced on the server, and a journal with undo;
+- fast filters;
+- linked columns and summaries on the server (ADR-0020);
+- path templates and publishing, and DCC panels;
+- a review player (Sight) that is better than ShotGrid's.
+
+**The gap is almost entirely in the web client.** The server can do much more than the screens show:
+- ADR-0020 path columns, summary columns and pivots are not reachable in the grid at all. The client uses `columns` only for thumbnails.
+- The filter panel is a small popover: at most six fields, only status, choice and single-link fields, no search, and no way to add a field.
+- The grid footer shows only "Records: N".
+- There is no project overview, no pipeline step columns, no task templates, no Gantt and no reports.
+
+So the first stages bring the entity page (filters, deep fields, summaries, step columns) to ShotGrid level and beyond. That is where a ShotGrid user spends their day.
+
+---
+
+## F. The entity page: filters, linked fields, summaries (owner's priority)
+
+### F1. The Filters panel
+
+#### How ShotGrid does it
+
+The left **Filters panel** of any entity page (Shots, Assets, Tasks, Versions) is the main way people slice a grid.
+
+- **Docked, collapsible.** It sits on the left of the grid, opens and closes with one button, and stays open across pages. Each field is a collapsible section.
+- **Quick filters (facets).** By default a section is shown for the most useful fields: Status, Pipeline Step, Assigned To, Type, Sequence, Tags. Each section lists the field's values **with record counts** and a **checkbox** per value.
+  - Status values show their color icon.
+  - Entity values (people, sequences) show their names.
+  - Empty values appear as "(none)".
+- **Combining.** Several values ticked in one section combine with **OR**. Sections combine with **AND**. This rule covers almost every everyday question, for example "Animation or Lighting, in progress or pending review, assigned to Anna".
+- **Counts react.** When a section is ticked, the counts in the other sections are recomputed for the filtered set, so the panel always answers "how many if I add this".
+  - Values with zero matches are shown greyed or hidden.
+  - A section's own counts ignore its own selection, so you can still see what you would get by ticking another value.
+- **Search inside a section.** Long value lists (people, shots, tags) have a search box and "show more".
+- **"More fields" / add a filter section.** Any field of the entity can be added as a section, including fields through links, for example "Link > Sequence" on Tasks, or "Entity > Shot > Status" on Versions.
+  - Number and date fields get range inputs or presets ("today", "this week", "in the last 7 days", "overdue").
+  - Text fields get a "contains" box.
+- **Advanced filters.** Under the quick filters is a condition builder (field, operator, value), with "any" or "all" and nested groups. It is ANDed with the quick filters.
+- **Summary and chips.** Above the grid, the active filter is shown as a short summary ("Filtered by: Status, Pipeline Step") with a clear-all button. Each section's header shows how many values are ticked.
+- **Saved into the page.** The filter, columns, sort and grouping are saved as a page view (personal, or shared to the project). The page menu switches views.
+
+What is awkward in ShotGrid:
+- counts are slow on big projects;
+- the panel cannot be keyboard-driven;
+- linked-field sections are buried in a long nested menu;
+- the panel and advanced filters can contradict each other without any visible sign;
+- saving a view also saves unrelated column widths.
+
+#### What Coreline has today
+
+A **Filter popover** opens from the toolbar ([`filter-facets-desktop.png`](shotgrid-parity/filter-facets-desktop.png)). What already works:
+- accordion sections with checkboxes and counts, from `/api/group-counts`;
+- OR within a section and AND across sections;
+- a section's counts leave out its own selection, the ShotGrid behaviour;
+- counts reload for open sections after each change, with late answers dropped;
+- "Show more";
+- Ctrl+click to tick several values and apply them once;
+- "Clear all";
+- an "Advanced filter…" button that opens the condition builder ([`filter-builder-desktop.png`](shotgrid-parity/filter-builder-desktop.png)). The builder has all / any, nested groups, every operator of the filter language and relative dates.
+
+Gaps:
+
+| ShotGrid panel | Coreline today |
+|---|---|
+| Docked side panel that stays open | Popover that closes on click outside; it covers the inspector |
+| Any field as a section ("More fields") | Fixed: the first 6 fields among `status`, `enum`, `entity` (`facetFields`, `MAX_FACETS = 6`) |
+| Assigned To, Tags, Reviewers (multi-value fields) | Not offered: `multi_entity`, `tags` and `multi_enum` are not facet types, and `/api/group-counts` refuses them (`GROUPABLE` in `query.ts`) |
+| Fields through links (Link > Sequence) | No path sections; `group-counts` takes only a field of the type itself |
+| Date and number ranges, presets | None (dates and numbers only in the builder) |
+| Search within a section | None |
+| Zero-count values greyed or hidden | Not handled consistently |
+| Filter summary and chips above the grid | Only a count on the button ("Filter (1)") |
+| Live counts when other people change data | Counts load once per open and change; realtime deltas do not refresh them |
+| Saved views menu | Views exist on the server (ADR-0021) but the grid has no menu |
+
+#### The Coreline way
+
+**A ShotGrid-class panel, faster and on one filter language.**
+
+1. **Docked panel.** It sits on the left of the grid and is resizable. Open / closed and width are kept in the page config, as the inspector is.
+   - The toolbar button toggles it, and `F` focuses it.
+   - Below 900 px it falls back to today's popover, so the phone layout keeps working.
+2. **Sections are data.** The page config holds an ordered list of sections: `{ field: "<path>", kind?: "values" | "range" | "text", open: bool }`.
+   - The default list comes from the type: status, then step / links, then choices, then people, then tags. This is today's `facetFields` ranking without the cap of six.
+   - An admin can set a **project default** per type (with the role layouts of stage P12).
+   - A person can add, remove and reorder sections.
+3. **"Add filter section".** A field picker that is the **same nested picker as the column picker** (F2): fields of the type, and fields through single links, hop by hop ("Link ▸ Shot ▸ Sequence ▸ Status"). Search runs across all levels.
+4. **Section kinds by field type:**
+   - status, enum, checkbox, entity, multi_entity, tags, multi_enum, and text with few distinct values → **value list** with checkboxes and counts, a search box when there are more than 8 values, colored status chips, and "(none)";
+   - date, datetime → **range** with presets: overdue (before today, and status not final), today, this week, next 7 days, last 7 days, no date, plus a custom from / to. The presets reuse the filter language's relative dates;
+   - number, duration, percent → **min / max** inputs, with a small histogram from bucketed counts;
+   - text, longtext → **contains** box.
+5. **Combination rule, shown in the UI.** OR within a section, AND across sections, and AND with the advanced filter.
+   - The advanced builder stays as the last section, "Conditions (2)".
+   - Its conditions are listed inline as chips, so the panel never hides a part of the filter.
+6. **Mapping to the one filter language** (rule 4). The panel state is `{ sections: { path: values | range | text } }`, kept next to `filter` in the grid state, and compiled into the filter tree, which is the only thing sent to the server, the realtime view and saved views:
+   - value list on a single field → `{ field: path, op: "in", value: [...] }`, plus `is_null` for "(none)";
+   - value list on a multi-value field → `{ field: path, op: "contains_any", value: [...] }`. Already in the language.
+   - range → `between`, or `gte` / `lte`, or the relative date operators;
+   - text → `contains`.
+
+   Today's `facets` state (`{ [fieldKey]: values[] }`) becomes the value-list case of this structure. A stored config migrates by reading the old key.
+7. **Counts: `/api/group-counts` extended.** The handler today groups only by a field of the type itself and only for `GROUPABLE` types. Three server changes, each with tests in both filter implementations where they touch the language:
+   - **multi-value fields**: `multi_entity`, `tags` and `multi_enum` are grouped by element (`jsonb_array_elements`, or the multi-link table). A record counts once per value, and records with no value give one `null` group;
+   - **paths**: `field` may be a link path (`entity:shot.sequence`). The joins are the ones the filter compiler already builds. Each hop goes through the reader's permissions, and a hidden record counts as `null`;
+   - **buckets** for dates and numbers: `{ field, bucket: "day" | "week" | "month" | { width } }`, for the histogram and the date presets' counts. Dates are counted in the reader's `timeZone`.
+   - **Batch**: `POST /api/group-counts` takes `fields: [...]` and answers all open sections in one round. Each section is computed with its own selection left out of the filter, as the client does now.
+   - The budget: 10 sections on a 100k-row project under 150 ms for indexed (fast filter) fields. Non-indexed fields are marked as "slow" in the picker, as the admin's fast-filter switch does.
+8. **Live counts** (rule 5). The panel subscribes to the same realtime view as the grid. On a delta it marks the counts stale and refreshes open sections, debounced to once per second, never on every event.
+9. **Summary bar.** A one-line strip above the grid lists the active sections as chips ("Status: ip, rev ✕", "Step: Animation ✕", "Due: this week ✕", "Conditions (2) ✕"). Each chip can be removed. The bar also offers "Clear all" and "Save view".
+10. **Views.** A view menu next to the type title: personal and shared views, "Save", "Save as…", "Set as project default".
+    - A view stores filter, panel sections, columns (including linked and summary columns), sort, grouping and summaries.
+    - Column widths stay personal. This fixes the ShotGrid annoyance where saving a view also saves your widths.
+    - The ADR-0021 definition (`{ filter, sort, fields, columns, groupBy }`) is extended with `panel` and `summaries`, checked against the author's permissions when saved.
+11. **Keyboard.**
+    - Up / Down move between values, Space ticks a value, and typing searches.
+    - `Esc` returns focus to the grid.
+    - Ctrl+click keeps today's "collect, then apply" behaviour.
+
+Acceptance:
+- On Tasks, a coordinator ticks Step = Animation, Assigned To = Anna, Due = this week, and Link ▸ Shot ▸ Sequence = SQ010.
+- The other counts update after each tick.
+- A change made by someone else updates the counts within a second.
+- The view is saved and shared, and reopening it restores the panel.
+
+Size **L**. Value **very high**, rank 1.
+
+### F2. Linked (deep) fields as columns
+
+#### How ShotGrid does it
+
+The column picker ("Fields" menu, or "+" at the end of the header) lists the type's fields. Every link field has a submenu of the linked type's fields, and so on through several hops.
+- Examples: on Versions, Entity ▸ Shot ▸ Sequence ▸ Status; on Tasks, Link ▸ Shot ▸ Cut In.
+- The column header reads "Sequence > Status".
+- Such columns can be sorted, filtered and grouped in most cases.
+- Multi-entity hops are not followed.
+- ShotGrid also has **query fields**, server-side summaries of child records, defined by an admin as fields. They are slow on big pages.
+
+What is awkward: the nested menus are long and have no search, deep fields are not editable, and query fields are a separate, admin-only concept.
+
+#### What Coreline has today
+
+On the server (ADR-0020, `columns.ts`):
+- **Path columns** `{ path: "entity:shot.sequence.status" }`:
+  - single links only;
+  - no hop limit beyond the filter language's validation;
+  - type hints for polymorphic links;
+  - one query per hop for the page;
+  - permission-checked on each hop (a hidden hop gives null).
+- **Summary columns** (count, count_distinct, sum, avg, min, max, breakdown, list, latest, with a filter, which also gives pivots).
+- At most 20 columns per query.
+- Realtime `columns_stale` notices, after which the client refreshes the visible rows with `/api/columns`.
+- Saved views can store `columns`.
+
+In the web client: **none of this is reachable.** The grid's Fields menu lists only the type's own fields. The client sends `columns` only for thumbnails (`lib/thumbnails.js`). Two more limits:
+- **Filters and sorts can use paths, but sorts and grouping cannot use a column.** ADR-0020: "Columns cannot be used in filters or sorts".
+- **Grouping by a path is not supported** by `group-counts` or by client-side grouping.
+
+#### The Coreline way
+
+1. **One nested field picker**, shared by "Add column", "Add filter section", "Group by", "Sort by" and the summary editor.
+   - A tree of the type's fields, where each single link expands into the target type's fields (polymorphic links first ask for the type: "Link ▸ Shot | Asset").
+   - Multi links expand only for summary columns (F3), not for path columns.
+   - **Search** runs across levels ("seq status" finds Link ▸ Shot ▸ Sequence ▸ Status).
+   - Recently used paths are shown first.
+   - Depth is capped at 4 hops in the UI; the server stays generic.
+2. **Path columns in the grid.**
+   - Header "Sequence ▸ Status", with a link-chain tooltip.
+   - The cell uses the target field's view from the `ui/fields.js` registry. For example a status pill: clicking it **edits the linked record** if the reader may edit it, with a 409 conflict check against that record's version.
+   - Stored in the page config and views as `{ path }` column specs.
+3. **Sort, filter and group by paths.**
+   - **Filter**: already supported by the filter language. The panel (F1) adds path sections.
+   - **Sort**: the query layer sorts by a path through left joins, single links only, with the same permission guards as the filter compiler. Within a page the order is exact.
+   - **Group**: client-side grouping already works on loaded records. It gets path values from the column data, up to its existing record limit. Group counts in the panel use the `group-counts` paths of F1.
+4. **Realtime.** Already designed: `columns_stale` → `/api/columns` for the visible rows. Add per-type debouncing, so a burst of task edits refreshes once.
+5. **Limits made visible.** The picker shows the column budget (20 per view), and paths through non-indexed fields carry a "slow on big projects" hint.
+
+Acceptance:
+- On Versions, add "Entity ▸ Shot ▸ Sequence ▸ Status" and "Task ▸ Due date".
+- Sort by the second column and group by the first.
+- Change the sequence's status in another tab: the column updates without a reload.
+- A user who may not see sequences gets empty cells and no error.
+
+Size **M**. Value **very high**, rank 2.
+
+### F3. Summaries per column and per group
+
+#### How ShotGrid does it
+
+Each column has a "summary" setting, shown in a summary row at the bottom of the page and in each group header when grouped. The choices depend on the field type:
+- **Any field**: record count, or count of records with a value.
+- **Numbers and durations**: sum, average, min, max.
+- **Dates**: earliest, latest, range.
+- **Status**: **percentage of a chosen status** ("% final"), or a **status breakdown bar** (colored segments per status, with counts on hover).
+- **Entities / text**: count of distinct values.
+
+Summaries follow the page filter, are saved with the page, and are computed for the whole result set, not only the visible rows. On big pages they are slow, and they are recomputed only on a page refresh.
+
+#### What Coreline has today
+
+- **Summary columns down the links** (ADR-0020) exist on the server: a shot row can show "count of its tasks", "breakdown of task statuses" or "sum of bids". There is no UI.
+- **Grid footer**: "Records: N · Selected: N · Live". No per-column summaries.
+- **Group headers**: label and count only ([`tasks-grouped-desktop.png`](shotgrid-parity/tasks-grouped-desktop.png)).
+- `/api/group-counts` gives value counts for one field. There is no aggregate endpoint (sum, avg, min, max) over a filtered set.
+
+#### The Coreline way
+
+Two different things, kept apart in the UI:
+- **Row summaries** (per record, down the links): "this shot's 5 tasks: 3 final". These are ADR-0020 summary columns, added through the column picker as "Summary of linked Tasks ▸ Status ▸ breakdown".
+- **Column summaries** (over the rows of the page or group): "sum of bids for these 50 tasks". These are new.
+
+1. **Column summaries as data in the page config and views:** `summaries: { <column key>: { op, value? } }`.
+2. **Operations by field type** (the menu shows only those that apply):
+
+   | Field type | Operations |
+   |---|---|
+   | any | count, count with value, count empty |
+   | number, duration, percent, currency | sum, avg, min, max |
+   | date, datetime | earliest, latest, span |
+   | status | breakdown bar (default), % of chosen statuses ("% final or approved") |
+   | enum, checkbox | breakdown, % of chosen values |
+   | entity, multi_entity, tags, text | count distinct |
+   | path columns | as the target field |
+   | row-summary columns (numbers) | sum, avg, min, max of the per-row values (computed on the client from the loaded column values; marked "visible rows" when not all are loaded) |
+
+3. **Where they show:**
+   - a **sticky summary row** at the bottom of the grid, aligned with the columns;
+   - the same cells in **each group header**, so grouped by step you see per-step sums and status bars;
+   - nested groups summarize their own subset.
+4. **Server: `POST /api/aggregate`** `{ type, filter, aggregates: [{ key, field | path, op, values? }], groupBy?: [path, ...] }`.
+   - Returns totals and, with `groupBy`, a row per group.
+   - It compiles to one SQL query with `GROUP BY GROUPING SETS` (the totals and each group level in one pass), through the same permission layer as `queryRecords`.
+   - Hidden records are not counted (rule 3), and hidden fields cannot be aggregated.
+   - Breakdowns reuse the `group-counts` code.
+   - `/api/group-counts` stays as a thin wrapper.
+   - **One computation path for counts:** the filter panel's counts, the group headers, the summary row and the charts (stage P10) all call `aggregate`.
+5. **Whole result, not the page.** Summaries cover every record that matches the filter, not only the loaded rows. Client-side grouping is limited to `GROUP_LIMIT` records; above that, grouped summaries come from `groupBy` on the server.
+6. **Realtime.** The grid's realtime view triggers a debounced re-aggregate (at most once per second while deltas arrive). A change in a linked type that a path summary depends on uses the existing `columns_stale` signal.
+7. **Status breakdown display.**
+   - A thin bar of status colors, with per-status counts on hover.
+   - Clicking a segment adds that status to the filter panel.
+   - The same component is used in group headers, on the overview page (stage P5) and in step columns (stage P3).
+8. **CLI.** `coreline aggregate TYPE --filter … --agg bid:sum --agg status:breakdown --group step` (ADR-0012).
+
+Acceptance:
+- On Tasks, grouped by step: each group header shows the sum of bids, the earliest start, the latest due date and a status bar, and the summary row shows the same for all 50 tasks.
+- Ticking a status in the panel updates all of them.
+- A user who sees only their own tasks gets sums over their own tasks.
+- On 100k tasks, grouped by step, the server answers under 300 ms on fast-filter fields.
+
+Size **M–L**. Value **very high**, rank 3.
+
+---
+
+## (a) Look and feel, UX
+
+### A1. Global navigation and project bar
+
+Today:
+- The top bar holds Inbox, My Tasks, Projects, People, Studio (admin) and global search.
+- The project bar lists every enabled type alphabetically: Assets, Episodes, Notes, Playlists, Published Files, Sequences, Shots, Tasks, Time Logs, Versions ([`shots-desktop.png`](shotgrid-parity/shots-desktop.png)).
+
+Gap:
+- ShotGrid's project nav is ordered by production logic (Overview, Assets, Shots, Tasks, Media, Schedule), and its project switcher is always at hand.
+- Here Notes, Published Files and Time Logs have the same weight as Shots, and there is no switcher.
+
+Coreline way:
+- The project bar order is **data**: per project, set by an admin and seeded by the starter template.
+  - Default: Overview · Shots · Assets · Tasks · Versions · Playlists · Notes · Schedule, then "More…".
+  - Types the reader cannot see stay hidden.
+- The project name becomes a switcher, with recent projects first.
+
+Other screens for reference: the project list ([`projects-desktop.png`](shotgrid-parity/projects-desktop.png)), the cards view ([`assets-cards-desktop.png`](shotgrid-parity/assets-cards-desktop.png)) and playlists ([`playlists-desktop.png`](shotgrid-parity/playlists-desktop.png)).
+
+Size **S**. Value **high**.
+
+### A2. Grid density, typography, status pills
+
+Today:
+- 54 px rows with a 76 px thumbnail: about 13 rows fit at 900 px and 17 at 1080 px ([`tasks-desktop.png`](shotgrid-parity/tasks-desktop.png), [`tasks-1920.png`](shotgrid-parity/tasks-1920.png)).
+- Monospace for names, dates and numbers.
+- Status pills show the full label and get truncated ("Pending revi…", "Waiting to st…").
+- The frame rate prints as `24.000`, and "Frame count" stays empty although the media's duration is known ([`versions-desktop.png`](shotgrid-parity/versions-desktop.png)).
+- At 1920 px the shot grid leaves a third of the width empty, because columns do not grow ([`shots-1920.png`](shotgrid-parity/shots-1920.png)).
+
+Coreline way:
+- **Three densities** per person: compact (28 px, small thumbnail, the default on a mouse), comfortable (40 px) and media (54 px, and the cards view). It is a token change plus thumbnail sizes (ADR-0034).
+- **Proportional sans** for content. Monospace only for codes, frame numbers and timecode.
+- **Status pill**: in compact density, a colored chip with the short key (`ip`, `rev`); otherwise the full label, and the full label on hover.
+- **Number fields** use their `decimals` setting.
+- **Frame count** is filled by the worker from the media.
+- **Wide screens**: the last text column takes the free width, plus a "fit columns" action.
+
+Size **M**. Value **high**: most of "it does not look like ShotGrid".
+
+### A3. Record page (the "detail page")
+
+Today:
+- A header with the thumbnail, name, status, a small box of 3 to 4 key fields, and task chips per step.
+- Tabs: Activity & Notes, Notes, one tab per linking type, All Fields ([`shot-page-desktop.png`](shotgrid-parity/shot-page-desktop.png), [`version-page-desktop.png`](shotgrid-parity/version-page-desktop.png), [`task-page-desktop.png`](shotgrid-parity/task-page-desktop.png), [`asset-page-desktop.png`](shotgrid-parity/asset-page-desktop.png)).
+- A shot's activity shows only "Created this Shot". Notes on its versions do not appear.
+
+Coreline way:
+- **Info panel.** Fields in a side panel (today's inspector, reused). Tabs fill the main area.
+- **Rolled-up activity.** The stream of a shot also shows events of its tasks, versions and notes. It is a journal query over the record's links, permission-filtered. Entries show:
+  - status changes as pill → pill;
+  - new versions with a playable thumbnail;
+  - notes with their replies.
+- **Notes roll-up.** A note about a version also shows on the version's shot and task. This is a query, not a copy (as ADR-0028 did for thumbnails).
+- **Child tabs** are ordinary grids with the filter panel, linked columns and summaries of section F. Tasks are sorted by step order. Versions have a "latest per task" switch and cards.
+
+Size **M**. Value **high**.
+
+### A4. My Tasks and Inbox
+
+Today:
+- My Tasks is a list of the reader's tasks with status and due date, and the task page on the right ([`my-tasks-desktop.png`](shotgrid-parity/my-tasks-desktop.png)).
+- The Inbox lists "X created a Note: subject", and the right side stays empty until a click ([`inbox-desktop.png`](shotgrid-parity/inbox-desktop.png)).
+
+Coreline way:
+- **My Tasks**:
+  - groups by Overdue / Today / This week / Later (or by status, or by project);
+  - shows the entity's thumbnail;
+  - has a status pill you can change in place and "log time".
+- **Inbox**:
+  - each item shows the note body, the thumbnail of what it is about, and the project;
+  - filters: Mentions / To me / Following / All;
+  - the first unread item opens on load;
+  - keyboard triage (j/k, e = done).
+
+Size **S–M**. Value **high** for artists.
+
+### A5. Notes pages
+
+Today:
+- A notes list filtered by status ([`notes-desktop.png`](shotgrid-parity/notes-desktop.png)).
+- A note page with replies ([`note-page-desktop.png`](shotgrid-parity/note-page-desktop.png)).
+- "About" is plain text, and attachments, To and Cc are not shown.
+
+Coreline way:
+- **Note cards** with the linked record's thumbnail, clickable links, To and Cc chips, and attachments (pictures inline).
+- **The composer** has @mentions, attachment upload (the resumable uploads exist), several links per note, and a pasted screenshot becomes an attachment.
+
+Size **M**. Value **medium–high**.
+
+### A6. Review and screening
+
+Today: Sight's player with drawing, notes, compare and 3D, and playlist screening with an item strip and "play through" ([`review-desktop.png`](shotgrid-parity/review-desktop.png), [`review-notes-desktop.png`](shotgrid-parity/review-notes-desktop.png), [`screening-desktop.png`](shotgrid-parity/screening-desktop.png)). This is already better than ShotGrid's Screening Room for a small studio.
+
+Gaps:
+- the version status cannot be changed from the player;
+- there is no dailies mode (a note per item while the playlist plays);
+- there is no session notes summary to send out;
+- compare does not default to the previous version.
+
+Size **M**. Value **medium**.
+
+### A7. Admin panel
+
+Today: complete for schema, status lists, projects, users, groups, roles, journal, notifications, storage and settings ([`admin-types-desktop.png`](shotgrid-parity/admin-types-desktop.png), [`admin-fields-desktop.png`](shotgrid-parity/admin-fields-desktop.png), [`admin-project-desktop.png`](shotgrid-parity/admin-project-desktop.png), [`admin-roles-desktop.png`](shotgrid-parity/admin-roles-desktop.png), [`admin-users-desktop.png`](shotgrid-parity/admin-users-desktop.png)). Lists are long, with large rows and no search.
+
+Coreline way:
+- search on every list, and denser rows;
+- "View as user" (the server has `GET /api/admin/users/:id/access`);
+- a form for the pipeline configuration (today JSON through the CLI).
+
+Size **S–M**. Value **medium**.
+
+---
+
+## (b) Missing functionality
+
+### B1. Project overview page
+
+Today: none. `/projects/:id` redirects to the first type, Assets ([`assets-desktop.png`](shotgrid-parity/assets-desktop.png)).
+
+ShotGrid lets admins assemble canvas pages from widgets. It is flexible but slow, and most studios keep the default page.
+
+Coreline way: **a fixed, smart overview**. Widgets are switched on and ordered as data in the project settings; there is no free-form canvas. Widgets:
+- progress by step (status bars from `aggregate`, F3);
+- shots and assets by status;
+- overdue and due-this-week tasks;
+- the latest versions strip;
+- open notes;
+- activity;
+- the team.
+
+Every widget is live, and every widget is a saved view plus a display, so a click opens the grid with that filter.
+
+Size **M**. Value **very high**.
+
+### B2. Pipeline step columns and task status rollups
+
+Today:
+- The inspector and record page show per-step chips ("Animation: IP"), so the data path works.
+- There are no step columns in the shot and asset grids, and the shot status is entered by hand.
+
+ShotGrid shows a column group per pipeline step (status, assignee, due date) on shot and asset pages, with inline task edits. It is one of its most-used features.
+
+Coreline way:
+- **"Step columns"** in the nested picker (F2): pick steps and the task fields to show. They are built on ADR-0020 pivots (`latest` with a step filter), so they are permission-aware and realtime.
+- Editing a cell edits the task. Clicking an empty cell offers "create the task" (from the template, B3).
+- **Rollups as data.** A status field may get a rule such as "derived from its tasks". It is shown as a suggestion next to the field ("3/5 final" bar, using F3's component), with an optional automation that writes through the normal journaled path. No hidden writes by default.
+
+Size **L**. Value **very high**.
+
+### B3. Task templates
+
+Today: none.
+
+ShotGrid's templates are a set of step, task name and defaults, chosen by asset type. They are applied once, and changes do not propagate.
+
+Coreline way:
+- A `task_template` type in the starter schema. Its items are task name, step, bid and dependencies.
+- Templates are chosen per type and value (`asset_type = char` → "Character").
+- Applied on create, or to the selected rows, as one batch with undo.
+- Re-applying adds only the missing tasks.
+- Dependencies become `upstream_tasks`.
+- CLI: `coreline tasks apply-template`.
+
+Size **M**. Value **very high**.
+
+### B4. Schedule / Gantt with dependencies
+
+Today: tasks have start, due, bid and `upstream_tasks`, but there is no schedule view.
+
+Coreline way:
+- A **"Schedule" view mode** on any type with two date fields:
+  - rows grouped as in the grid;
+  - bars that can be dragged and resized;
+  - dependency arrows;
+  - warnings when a task starts before its upstream ends.
+- An optional "shift dependents" as one bulk edit with undo (ADR-0017).
+- Windowed rendering.
+- The filter panel (F1) applies.
+
+Size **L**. Value **high**.
+
+### B5. People, bookings, workload
+
+Today: people with departments, and nothing more.
+
+Coreline way:
+- A `booking` type (person, project or leave, from, to, percent).
+- A **workload view**: people × weeks, from task bids, dates and bookings, with overbooking highlighted. Clicking a cell lists its tasks.
+
+Size **M–L**. Value **medium**.
+
+### B6. Time logs
+
+Today: the `time_log` type exists (off by default).
+
+Coreline way:
+- log time from My Tasks, the task page and DCC panels;
+- a weekly timesheet;
+- bid vs. logged as summary columns (F2 / F3).
+
+Size **S–M**. Value depends on the studio.
+
+### B7. Reports and charts
+
+Today: none.
+
+Coreline way:
+- **A chart is a saved view plus a chart type**, drawn from `aggregate` (F3): bar, stacked bar, line over time from journal aggregates, and burn-down.
+- Charts are pinned to the overview.
+- CSV and XLSX export from any grid.
+
+Size **M**. Value **medium–high**.
+
+### B8. Project templates and bulk setup
+
+Today:
+- "Copy settings and team" exists (ADR-0022).
+- Episodes are off by default in a new project.
+- There is no shot import from an edit.
+
+Coreline way:
+- **"New project from template"**: the template carries type and field switches, the pipeline configuration, task templates, the nav order, overview widgets, the default views with their filter panels, and roles.
+- **Import** shots from CSV and EDL / OTIO. Re-import shows the cut changes as a diff.
+
+Size **M**. Value **high**.
+
+### B9. Shared layouts per role
+
+Today: page layouts (columns, panel, inspector fields) are personal, kept in the browser.
+
+Coreline way:
+- Default views per project and role, stored on the server (ADR-0021 views marked "default for role X"). A personal layout still overrides.
+- "View as user" to check.
+- No free-form page designer.
+
+Size **M**. Value **medium**.
+
+### B10. Client review access (later)
+
+A signed, expiring link to a playlist screening, with a guest name and notes into the mirror (ADR-0042). Only if the owner needs it (question 4).
+
+### Skipped on purpose
+
+- **Free-form canvas page designer.** Replaced by the fixed overview with widgets as data (B1) and role layouts (B9).
+- **Copy-on-write thumbnails and rollups.** Read-time columns instead (ADR-0028). Rollups stay explicit (B2).
+- **Query fields as admin-defined schema fields.** Replaced by summary columns that anyone may add to a view (ADR-0020, F2), computed per reader.
+- **ShotGrid Toolkit.** Replaced by path templates, publishing and the agent (ADR-0016, ADR-0018, ADR-0032).
+- **Separate Media, Screening Room and RV apps.** One review screen (Sight) is used everywhere.
+- **Python event daemons.** Journal-driven automations come later, as data.
+
+---
+
+## Recommended order of the next stages
+
+Each stage is a few PRs. Each PR follows AGENTS.md: an ADR where the data model or the protocol is touched, tests, a CLI command for each new server capability, and an update of `docs/STATUS.md`.
+
+The entity page comes first (the owner's three emphases plus density), because every later stage (overview, step columns, schedule, reports) reuses its picker, panel and aggregate endpoint.
+
+| # | Stage | Content | Size | PRs |
+|---|---|---|---|---|
+| 1 | `stage/p1-look` | A1 nav order and switcher; A2 densities, type, status pills, number formats, frame count, wide-screen columns | M | 3 |
+| 2 | `stage/p2-filter-panel` | F1: ADR; `group-counts` for multi-value fields, paths, buckets and batch, with CLI; docked panel with sections as data, value / range / text kinds, search, "add section", summary chips, live counts | L | 4 |
+| 3 | `stage/p3-deep-fields` | F2: shared nested field picker; path columns in the grid with editing of the linked record; sort by path on the server; group by path | M | 3 |
+| 4 | `stage/p4-summaries` | F3: ADR; `POST /api/aggregate` with grouping sets and CLI; summary row and group header summaries; status breakdown bar; saved views menu with panel and summaries | M–L | 3–4 |
+| 5 | `stage/p5-step-columns` | B2: step columns on top of F2; create-task cell; rollup bar; optional status automation (ADR) | L | 3 |
+| 6 | `stage/p6-task-templates` | B3: template type, apply on create and on selection, dependencies, CLI | M | 2–3 |
+| 7 | `stage/p7-overview` | B1: project overview with widgets as data, on `aggregate` and views | M | 2–3 |
+| 8 | `stage/p8-record-page` | A3: info panel, rolled-up activity and notes, child tabs as full grids | M | 3 |
+| 9 | `stage/p9-artist-home` | A4 My Tasks and Inbox; A5 note cards, attachments, mentions | M | 3 |
+| 10 | `stage/p10-schedule` | B4: Gantt view mode with dependencies | L | 3–4 |
+| 11 | `stage/p11-setup-reports` | B8 project templates and EDL / CSV import; B7 charts and export | M–L | 4 |
+| 12 | `stage/p12-people-dailies` | B5 bookings and workload, B6 time logs, A6 dailies mode, B9 role layouts (order by the owner's answers) | L | 4+ |
+
+## Questions for the owner
+
+1. **Who is the first daily user to win over:** the coordinator or producer (grids, step columns, schedule), or the artist (My Tasks, DCC, notes)? This decides whether stage 9 moves before stages 5 to 7.
+2. **Schedule depth:** is a task Gantt with dependencies enough at first, or do you need people capacity and bookings at the same time?
+3. **Hours:** do your studios track or bill time per task? If not, time logs stay off.
+4. **Clients:** do clients need to review playlists without an account within the next few months?
+5. **Shared views:** should a coordinator be able to set the default view (filter panel, columns, summaries) for everyone in a project, or should only an admin do that?
