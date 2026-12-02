@@ -900,5 +900,9 @@
   "admin.navIntro": "The tabs of every project's bar, in order. Ticked types are tabs; the others a project uses are under “More”. Entering a project opens its first tab. With nothing ticked, every type is a tab, by name.",
   "admin.navUp": "Move up",
   "admin.navDown": "Move down",
-  "admin.navUnsaved": "Not saved yet."
+  "admin.navUnsaved": "Not saved yet.",
+  "grid.density": "Row density",
+  "grid.densityCompact": "Compact",
+  "grid.densityComfortable": "Comfortable",
+  "grid.densityMedia": "Media"
 }

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { INDEX_WIDTH, configToStore, defaultConfig, keepUnofferedColumns, moveColumn, normalizeConfig, pinnedOffsets, visibleColumns } from "./page-config.js";
+import { CONFIG_VERSION, DENSITY_ROWS, INDEX_WIDTH, choiceWidth, configToStore, defaultConfig, keepUnofferedColumns, moveColumn, normalizeConfig, pinnedOffsets, thumbnailWidth, visibleColumns } from "./page-config.js";
 
 const field = (key, type = "text", builtin = false) => ({ key, label: key, type, builtin, required: false, filterable: false, unique: false, description: "" });
 const fields = [field("id", "number", true), field("@thumbnail", "thumbnail"), field("code"), field("status", "status"), field("description", "longtext"), field("cut_in", "number")];
@@ -74,4 +74,49 @@ test("grouping and card fields by fields a page does not offer survive saving th
   assert.deepEqual(changed.cardFields, ["stereo"]);
   // Nothing stored: the page's settings as they are.
   assert.deepEqual(configToStore(null, base), base);
+});
+
+test("densities: compact by default, kept when stored, an unknown one falls back", () => {
+  assert.equal(defaultConfig(fields, "code").density, "compact");
+  assert.equal(normalizeConfig({ density: "media" }, fields, "code").density, "media");
+  assert.equal(normalizeConfig({ density: "huge" }, fields, "code").density, "compact");
+  assert.equal(thumbnailWidth("compact") < thumbnailWidth("media"), true);
+  assert.equal(DENSITY_ROWS.compact, 32);
+});
+
+test("choice columns are as wide as their longest label, within limits", () => {
+  assert.equal(choiceWidth(["Final", "Pending review"]), Math.ceil(14 * 7) + 48);
+  assert.equal(choiceWidth([]), 96);
+  assert.equal(choiceWidth(["x".repeat(200)]), 240);
+  const widthOf = (/** @type {{ type: string }} */ f) => (f.type === "status" ? 150 : undefined);
+  assert.equal(defaultConfig(fields, "code", { widthOf }).columns.find((c) => c.key === "status")?.width, 150);
+});
+
+test("a stored status column at the old fixed default gets its label width once; a width set by hand stays", () => {
+  const widthOf = (/** @type {{ type: string }} */ f) => (f.type === "status" ? 150 : undefined);
+  const old = { columns: [{ key: "code", width: 190, visible: true }, { key: "status", width: 130, visible: true }] };
+  const moved = normalizeConfig(old, fields, "code", { widthOf });
+  assert.equal(moved.columns.find((c) => c.key === "status")?.width, 150);
+  assert.equal(moved.version, CONFIG_VERSION);
+  // Already on this version: 130 was chosen by hand.
+  const kept = normalizeConfig({ ...old, version: CONFIG_VERSION }, fields, "code", { widthOf });
+  assert.equal(kept.columns.find((c) => c.key === "status")?.width, 130);
+  const resized = normalizeConfig({ columns: [{ key: "status", width: 111, visible: true }] }, fields, "code", { widthOf });
+  assert.equal(resized.columns.find((c) => c.key === "status")?.width, 111);
+});
+
+test("a default width also fits the header label", () => {
+  const long = [field("frames", "number")];
+  long[0].label = "Frame count";
+  assert.equal(defaultConfig(long, null).columns[0]?.width, Math.ceil(11 * 7) + 28);
+  // A stored number column at the old default (84) moves to the new one.
+  assert.equal(normalizeConfig({ columns: [{ key: "frames", width: 84, visible: true }] }, long, null).columns[0]?.width, 105);
+});
+
+test("a stored value with columns this page does not offer keeps its older version, so their widths move later", () => {
+  const page = defaultConfig(fields, "code");
+  const stored = { columns: [{ key: "code", width: 190, visible: true }, { key: "stereo", width: 130, visible: true }] };
+  assert.equal(configToStore(stored, page).version, 1);
+  assert.equal(configToStore({ ...stored, version: CONFIG_VERSION }, page).version, CONFIG_VERSION);
+  assert.equal(configToStore({ columns: [{ key: "code", width: 190, visible: true }] }, page).version, CONFIG_VERSION);
 });

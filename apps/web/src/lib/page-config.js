@@ -8,14 +8,39 @@ import { readPersonal, writePersonal } from "./personal-storage.js";
 /**
  * @typedef {import("./schema.js").Field} Field
  * @typedef {"table" | "cards" | "list"} ViewMode
+ * @typedef {"compact" | "comfortable" | "media"} Density
+ * @typedef {{ phone?: boolean, widthOf?: (field: Field) => number | undefined }} ConfigOptions `widthOf` gives a
+ *   field's default width when it depends on the schema (a status column as wide as its longest label)
  * @typedef {{ key: string, width: number, pinned: boolean, visible: boolean }} ColumnConfig
  * @typedef {{ wrap?: boolean, bg?: string, text?: string }} ColumnFormat
  * @typedef {{ field: string, dir: "asc" | "desc" }} GroupRule
  * @typedef {{ viewMode: ViewMode, columns: ColumnConfig[], formats: Record<string, ColumnFormat>, group: GroupRule[],
- *   collapsed: Record<string, boolean>, cardFields: string[], inspector: boolean, inspectorWidth: number, listWidth: number }} PageConfig
+ *   collapsed: Record<string, boolean>, cardFields: string[], inspector: boolean, inspectorWidth: number, listWidth: number,
+ *   density: Density, version: number }} PageConfig
  */
 
 export const VIEW_MODES = /** @type {const} */ (["table", "cards", "list"]);
+
+/**
+ * Row densities of the table (plan A2): compact for work with a mouse, comfortable with a second line, media with
+ * large thumbnails. Row heights in pixels, and the thumbnail column's width for each.
+ */
+export const DENSITIES = /** @type {const} */ (["compact", "comfortable", "media"]);
+export const DENSITY_ROWS = /** @type {const} */ ({ compact: 32, comfortable: 40, media: 56 });
+// The thumbnail's CSS width (app.css, `.ct-table .ct-thumbnail`) plus the cell's padding.
+const THUMBNAIL_WIDTHS = /** @type {const} */ ({ compact: 62, comfortable: 76, media: 102 });
+
+/**
+ * The thumbnail column's width in a density: it follows the row height, not a width set by hand.
+ * @param {Density} density
+ */
+export const thumbnailWidth = (density) => THUMBNAIL_WIDTHS[density];
+
+/**
+ * The version of the stored shape. 2: densities, and default widths that fit choice labels and the header; a
+ * column still at its old default width gets its new default once.
+ */
+export const CONFIG_VERSION = 2;
 export const INDEX_WIDTH = 44;
 export const MIN_COLUMN_WIDTH = 44;
 
@@ -26,16 +51,38 @@ const HIDDEN_BY_DEFAULT = new Set(["longtext", "file", "image"]);
 /**
  * @param {Field} field
  * @param {boolean} display whether it is the type's display field
+ * @param {ConfigOptions} [options]
  */
-export function defaultWidth(field, display) {
-  return display ? 190 : (WIDTHS[field.type] ?? 130);
+export function defaultWidth(field, display, options = {}) {
+  if (display) return 190;
+  const base = options.widthOf?.(field) ?? WIDTHS[field.type] ?? 130;
+  // Wide enough for the header too ("Frame count" over a number column), within reason.
+  return field.type === "thumbnail" ? base : Math.max(base, Math.min(200, Math.ceil(field.label.length * 7) + 28));
+}
+
+/**
+ * The default width before CONFIG_VERSION 2, to tell a stored width nobody chose from one set by hand.
+ * @param {Field} field
+ * @param {boolean} display
+ */
+const oldDefaultWidth = (field, display) => (display ? 190 : (WIDTHS[field.type] ?? 130));
+
+/**
+ * A choice column wide enough for its longest label as a chip, so "Pending review" is not cut: about 7 px per
+ * character at the table's text size (on the safe side for a proportional font), plus the chip's padding and arrow and the cell's padding.
+ * @param {string[]} labels
+ * @returns {number}
+ */
+export function choiceWidth(labels) {
+  const longest = labels.reduce((n, l) => Math.max(n, l.length), 0);
+  return Math.min(240, Math.max(96, Math.ceil(longest * 7) + 48));
 }
 
 /**
  * The configuration for a type nobody has changed yet.
  * @param {Field[]} fields every field a column can show, the thumbnail pseudo-field included
  * @param {string | null} displayField
- * @param {{ phone?: boolean }} [options]
+ * @param {ConfigOptions} [options]
  * @returns {PageConfig}
  */
 export function defaultConfig(fields, displayField, options = {}) {
@@ -43,7 +90,7 @@ export function defaultConfig(fields, displayField, options = {}) {
   const first = fields.filter((f) => f.type === "thumbnail" || f.key === displayField);
   // The thumbnail, then the display field, then everything else in schema order.
   const ordered = [...first.sort((a) => (a.type === "thumbnail" ? -1 : 1)), ...fields.filter((f) => !first.includes(f))];
-  const columns = ordered.map((f) => ({ key: f.key, width: defaultWidth(f, f.key === displayField), pinned: first.includes(f), visible: shown(f) }));
+  const columns = ordered.map((f) => ({ key: f.key, width: defaultWidth(f, f.key === displayField, options), pinned: first.includes(f), visible: shown(f) }));
   return {
     viewMode: options.phone ? "list" : "table",
     columns,
@@ -54,6 +101,8 @@ export function defaultConfig(fields, displayField, options = {}) {
     inspector: true,
     inspectorWidth: 360,
     listWidth: 340,
+    density: "compact",
+    version: CONFIG_VERSION,
   };
 }
 
@@ -62,7 +111,7 @@ export function defaultConfig(fields, displayField, options = {}) {
  * @param {unknown} saved
  * @param {Field[]} fields
  * @param {string | null} displayField
- * @param {{ phone?: boolean }} [options]
+ * @param {ConfigOptions} [options]
  * @returns {PageConfig}
  */
 export function normalizeConfig(saved, fields, displayField, options = {}) {
@@ -73,10 +122,15 @@ export function normalizeConfig(saved, fields, displayField, options = {}) {
   /** @type {ColumnConfig[]} */
   const columns = [];
   const seen = new Set();
+  const older = raw.version !== CONFIG_VERSION;
   for (const c of Array.isArray(raw.columns) ? raw.columns : []) {
     if (!c || !known.has(c.key) || seen.has(c.key)) continue;
     seen.add(c.key);
-    columns.push({ key: c.key, width: Math.max(MIN_COLUMN_WIDTH, Number(c.width) || 130), pinned: Boolean(c.pinned), visible: Boolean(c.visible) });
+    const field = /** @type {Field} */ (known.get(c.key));
+    let width = Math.max(MIN_COLUMN_WIDTH, Number(c.width) || 130);
+    const display = field.key === displayField;
+    if (older && width === oldDefaultWidth(field, display)) width = defaultWidth(field, display, options);
+    columns.push({ key: c.key, width, pinned: Boolean(c.pinned), visible: Boolean(c.visible) });
   }
   // Fields added to the schema since: available, not shown until chosen.
   for (const c of base.columns) if (!seen.has(c.key)) columns.push({ ...c, visible: false, pinned: false });
@@ -90,6 +144,8 @@ export function normalizeConfig(saved, fields, displayField, options = {}) {
     inspector: raw.inspector === undefined ? base.inspector : Boolean(raw.inspector),
     inspectorWidth: Number(raw.inspectorWidth) || base.inspectorWidth,
     listWidth: Number(raw.listWidth) || base.listWidth,
+    density: DENSITIES.includes(/** @type {Density} */ (raw.density)) ? /** @type {Density} */ (raw.density) : base.density,
+    version: CONFIG_VERSION,
   };
 }
 
@@ -142,7 +198,7 @@ const storageKey = (typeKey) => `coreline-page-${typeKey}`;
  * @param {string} typeKey
  * @param {Field[]} fields
  * @param {string | null} displayField
- * @param {{ phone?: boolean }} [options]
+ * @param {ConfigOptions} [options]
  */
 export function loadConfig(typeKey, fields, displayField, options) {
   return normalizeConfig(readStored(typeKey), fields, displayField, options);
@@ -219,8 +275,13 @@ export function configToStore(stored, config) {
     const at = before === undefined ? 0 : cardFields.indexOf(before) + 1;
     cardFields.splice(at, 0, k);
   });
+  // Columns this page does not offer could not be moved to the new default widths here: the stored value keeps its
+  // older version until a page that offers them saves it.
+  const unoffered = Array.isArray(stored?.columns) && stored.columns.some((/** @type {any} */ c) => c && !offered.has(c.key));
+  const older = stored && typeof stored === "object" && stored.version !== CONFIG_VERSION;
   return {
     ...config,
+    version: unoffered && older ? (typeof stored.version === "number" ? stored.version : 1) : config.version,
     columns: keepUnofferedColumns(stored?.columns, config.columns),
     group: sameHere ? storedGroup.map((g) => ({ field: g.field, dir: g.dir === "desc" ? "desc" : "asc" })) : config.group,
     cardFields,
