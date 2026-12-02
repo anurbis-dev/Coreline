@@ -11,6 +11,7 @@ import { onSessionChange } from "./session.js";
  *   | { t: "columns_stale", types?: string[], ids?: number[] } | { t: "reload" } | { t: "error", message: string }} ViewMessage
  * @typedef {"connecting" | "live" | "offline"} ConnectionState
  * @typedef {{ type: string, id: number, field: string }} ReviewTarget
+ * @typedef {{ device: string, name: string, version: string, commands: string[], since: string }} Deck
  */
 
 /** The close code the server uses when the session behind a socket ended. */
@@ -22,6 +23,8 @@ export const STATE_EVENT = "state";
 export const SCHEMA_EVENT = "schema";
 /** Fired on `realtime` when the reader's unread notification count changed; the count is in `unread`. */
 export const UNREAD_EVENT = "unread";
+/** Fired on `realtime` when one of the reader's Coreline Decks came online or went offline (ADR-0050); see `decks`. */
+export const DECKS_EVENT = "decks";
 
 class Realtime extends EventTarget {
   /** @type {WebSocket | null} */
@@ -43,6 +46,9 @@ class Realtime extends EventTarget {
   unread = 0;
   /** Stay connected with no view subscribed, for the unread count in the top bar. */
   keepOpen = false;
+  /** The signed-in person's Coreline Decks online now, by device (ADR-0050). */
+  /** @type {Map<string, Deck>} */
+  decks = new Map();
 
   /**
    * Subscribes a view; `handler` gets its messages. Returns the function that ends the subscription.
@@ -212,12 +218,26 @@ class Realtime extends EventTarget {
       case "notifications":
         this.setUnread(msg.unread);
         return;
+      case "decks":
+        this.applyDecks(msg);
+        return;
       case "error": {
         const entry = msg.sub ? (this.subs.get(msg.sub) ?? this.reviews.get(msg.sub)) : undefined;
         if (entry) entry.handler({ t: "error", message: String(msg.message) });
         return;
       }
     }
+  }
+
+  /**
+   * The server's list of online Decks (after `hello`), or a change to it applied by device.
+   * @param {{ decks?: Deck[], upserted?: Deck[], removed?: string[] }} msg
+   */
+  applyDecks(msg) {
+    if (Array.isArray(msg.decks)) this.decks = new Map(msg.decks.map((d) => [d.device, d]));
+    for (const d of msg.upserted ?? []) this.decks.set(d.device, d);
+    for (const device of msg.removed ?? []) this.decks.delete(device);
+    this.dispatchEvent(new Event(DECKS_EVENT));
   }
 
   /** @param {unknown} unread */
@@ -248,6 +268,8 @@ class Realtime extends EventTarget {
   close() {
     this.subs.clear();
     this.reviews.clear();
+    // Another person may sign in next: their Decks come with the next connection's snapshot.
+    this.applyDecks({ decks: [] });
     this.keepOpen = false;
     clearTimeout(this.timer);
     const ws = this.ws;
