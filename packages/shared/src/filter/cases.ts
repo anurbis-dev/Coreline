@@ -182,7 +182,7 @@ export const FILTER_CASES: readonly FilterCase[] = [
   { name: "date-time in this calendar week (Monday start)", filter: { field: "started_at", op: "in_calendar", value: { unit: "week" } }, expect: [] },
   { name: "date-time in last calendar week", filter: { field: "started_at", op: "in_calendar", value: { unit: "week", offset: -1 } }, expect: [1, 2] },
   { name: "date-time in this year", filter: { field: "started_at", op: "in_calendar", value: { unit: "year" } }, expect: [1, 2] },
-  // Calendar periods as comparison bounds (ADR-0045), counted from CASE_CONTEXT
+  // Calendar periods as comparison bounds (ADR-0048), counted from CASE_CONTEXT
   { name: "date before today (overdue)", filter: { field: "due", op: "lt", value: { unit: "day" } }, expect: [3] },
   { name: "date from the start of this week", filter: { field: "due", op: "gte", value: { unit: "week" } }, expect: [1, 2] },
   { name: "date after this month", filter: { field: "due", op: "gt", value: { unit: "month" } }, expect: [1, 2] },

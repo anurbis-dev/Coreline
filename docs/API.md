@@ -56,7 +56,7 @@ Batch operations (one transaction, up to 1000):
 ] }
 ```
 
-Filters: see ADR-0006. Date and date-time comparisons (`gt`, `gte`, `lt`, `lte`, `between`) also take a calendar period `{ "unit": "day|week|month|year", "offset"? }` as a bound, counted in `timeZone` ("overdue": `{ "field": "due", "op": "lt", "value": { "unit": "day" } }`, ADR-0045). Sorting: `[{ "field": "due", "dir": "desc" }]`; ascending puts empty values last, descending first. Records: `{ type, id, version, projectId, createdAt, updatedAt, deleted, fields }`.
+Filters: see ADR-0006. Date and date-time comparisons (`gt`, `gte`, `lt`, `lte`, `between`) also take a calendar period `{ "unit": "day|week|month|year", "offset"? }` as a bound, counted in `timeZone` ("overdue": `{ "field": "due", "op": "lt", "value": { "unit": "day" } }`, ADR-0048). Sorting: `[{ "field": "due", "dir": "desc" }]`; ascending puts empty values last, descending first. Records: `{ type, id, version, projectId, createdAt, updatedAt, deleted, fields }`.
 
 ## Schema management (ADR-0019)
 

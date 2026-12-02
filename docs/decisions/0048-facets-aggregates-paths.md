@@ -1,4 +1,4 @@
-# ADR-0045: Facet counts, aggregates, and sorting by link paths
+# ADR-0048: Facet counts, aggregates, and sorting by link paths
 
 - Status: accepted
 - Date: 2026-12-02
@@ -77,6 +77,10 @@ Nothing new is needed for the presets: today is `in_calendar` with `day`, this w
   - Section *i* counts the records matching `filter` and the `selection` of every **other** section. That is the ShotGrid rule: a section's counts ignore its own ticks.
   - `total` is the number of records the section counted, each once. It is not the sum of the groups, which differs for multi-value fields.
   - At most 20 sections. `limit` defaults to 200 and is at most 1,000.
+
+### Default sections as data (F1)
+
+The panel (docked on the right, owner's correction) shows a default set of basic fields per type, and people add and remove sections; their list is page and view config. The default set is the studio setting `ui.filterSections`: `{ "<type key>": [{ "field": "<path>", "bucket"? }] }`, at most 20 per type. Administrators edit it like other settings (ADR-0015). Every signed-in user reads it through `GET /api/ui-settings`, limited to the types and fields they may see. A type without an entry gets the client's ranking (status, links, choices, people, tags).
 
 ### `POST /api/aggregate` (F3)
 
