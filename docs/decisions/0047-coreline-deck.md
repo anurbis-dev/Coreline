@@ -37,7 +37,7 @@ Rewriting the agent in Rust or Go was rejected for every option: the agent evalu
 
 **Agent lifetime.** Deck is the long-lived process now, so the agent is Deck's child: it starts with Deck and stops when Deck quits from the tray (an explicit "disconnect the software"). This replaces ADR-0033's detached agent, which existed only because the window was closed after a program started.
 
-**Connected programs.** Plugins report themselves to the agent (program, version, project, task) and keep the connection alive; the agent lists them on its localhost API for the window. New in the agent and in `integrations/common`.
+**Connected programs.** Plugins report themselves to the agent (program, version, project, task) and keep the connection alive; the agent lists them on its localhost API for the window. New in the agent and in `integrations/common`. The registry is in memory (plugins register again after an agent restart): a plugin repeats `POST /programs` every 15 s, the interval the agent answers with, and an entry silent for three intervals is dropped, so a crashed program disappears without a goodbye. Changes reach the window over the agent's existing `/events` stream. Routes in `docs/API.md`.
 
 **Web to Deck.** Buttons in the web client that act on the workstation (open a task in a program, start software) go through the server: the web client sends the command, the server delivers it to that person's Deck over the agent's WebSocket. The browser never calls the agent on localhost (ADR-0011 refuses requests with an `Origin`; browsers also put localhost behind a permission prompt).
 

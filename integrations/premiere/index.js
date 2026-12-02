@@ -1,4 +1,4 @@
-import { AgentClient, discover } from "./client.js";
+import { AgentClient, discover, Presence } from "./client.js";
 import {
   LINK_TYPES,
   PUBLISH_TEMPLATE,
@@ -21,6 +21,15 @@ function uxpRequire(name) {
   const req = typeof require === "function" ? require : globalThis.require;
   if (typeof req !== "function") throw new Error(text("error.api_missing", { what: "require()", app: "Premiere UXP" }));
   return req(name);
+}
+
+/** The host's version from UXP, or null. */
+function hostVersion() {
+  try {
+    return uxpRequire("uxp").host.version;
+  } catch {
+    return null;
+  }
 }
 
 function premiere() {
@@ -99,7 +108,10 @@ const message = document.getElementById("message");
 // Disabled until there is an active task.
 const actionEls = ["open", "save-version", "publish", "status", "hand-in"].map((id) => document.getElementById(id));
 
-const selection = new Selection();
+// This Premiere in Coreline Deck's connected programs (ADR-0047), with the task the panel acts on. UXP has no
+// reliable unload hook: when Premiere quits, the agent drops the entry after three missed heartbeats.
+let presence = null;
+const selection = new Selection({ onChange: (task) => presence?.setTask(task) });
 let agent = null;
 let tasks = [];
 let picked = -1;
@@ -241,4 +253,5 @@ document.getElementById("hand-in").addEventListener("click", () => void run(onHa
 
 localize(document);
 for (const el of actionEls) el.disabled = true;
+presence = new Presence({ program: "premiere", version: hostVersion() }).start();
 void run(refresh);

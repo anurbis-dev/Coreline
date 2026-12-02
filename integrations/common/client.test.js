@@ -32,6 +32,8 @@ import {
   envVar,
   FILE_TIMEOUT_MS,
   LEGACY_TOKEN_HEADER,
+  OLD_AGENT_MS,
+  Presence,
   TOKEN_HEADER,
 } from "./client.js";
 import { STRINGS, text } from "./strings.js";
@@ -605,5 +607,91 @@ describe("actions", () => {
     assert.equal(linkType({ type: "shot", fields: {} }, ["shot"]), "shot");
     assert.equal(extOf("/p/a.b/name.####.EXR"), "exr");
     assert.equal(extOf("/p/noext"), null);
+  });
+});
+
+describe("Presence (ADR-0047)", () => {
+  /** A fake agent behind globalThis.fetch: answers POST /programs with `answer`, records every call. */
+  function fakeAgent(answer = () => jsonResponse({ heartbeatMs: 20 })) {
+    const calls = [];
+    globalThis.fetch = async (url, init) => {
+      calls.push({ method: init.method, path: new URL(url).pathname, body: init.body ? JSON.parse(init.body) : null });
+      return answer(init.method);
+    };
+    return calls;
+  }
+  const client = () => new AgentClient({ url: "http://127.0.0.1:9", token: "tok" });
+  const until = async (condition) => {
+    for (let i = 0; i < 100 && !condition(); i++) await new Promise((r) => setTimeout(r, 10));
+    assert.ok(condition());
+  };
+  // Lets pending fetches settle while setTimeout is mocked.
+  const settle = async () => {
+    for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+  };
+
+  it("registers, heartbeats at the agent's interval, sends a task change at once, and says goodbye", async () => {
+    const calls = fakeAgent();
+    const presence = new Presence({ program: "photoshop", version: "26.1.0", pid: 77, project: 3, client, minHeartbeatMs: 1 });
+    const selection = new Selection({ onChange: (task) => presence.setTask(task) });
+    presence.start();
+    await until(() => calls.length >= 3);
+    assert.deepEqual(calls[0], { method: "POST", path: "/programs", body: { id: presence.id, program: "photoshop", pid: 77, version: "26.1.0", project: 3 } });
+    assert.match(presence.id, /^[A-Za-z0-9_-]{1,64}$/);
+    assert.equal(presence.registered, true);
+
+    selection.choose("task", 7);
+    await until(() => calls.at(-1).body?.task?.id === 7);
+    assert.deepEqual(calls.at(-1).body.task, { type: "task", id: 7 });
+    assert.equal(calls.at(-1).body.project, undefined, "the agent knows a task's project");
+
+    await presence.stop();
+    assert.deepEqual(calls.at(-1), { method: "DELETE", path: `/programs/${presence.id}`, body: null });
+    const count = calls.length;
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(calls.length, count, "nothing is sent after the goodbye");
+    await presence.stop();
+  });
+
+  it("an old agent (404) is asked rarely and an unreachable one does not throw", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const calls = fakeAgent(() => jsonResponse({ error: "not found" }, 404));
+    const presence = new Presence({ program: "premiere", version: null, client }).start();
+    await settle();
+    assert.equal(presence.registered, false);
+    t.mock.timers.tick(OLD_AGENT_MS - 1);
+    await settle();
+    assert.equal(calls.length, 1);
+    t.mock.timers.tick(1);
+    await settle();
+    assert.equal(calls.length, 2);
+    await presence.stop();
+    assert.equal(calls.filter((c) => c.method === "DELETE").length, 0, "no goodbye to an agent that never registered us");
+
+    globalThis.fetch = async () => {
+      throw new TypeError("connect ECONNREFUSED");
+    };
+    const offline = new Presence({ program: "premiere", client }).start();
+    await settle();
+    assert.equal(offline.registered, false);
+    offline.setTask(["task", 1]);
+    await offline.stop();
+  });
+
+  it("cleans what it sends", () => {
+    const presence = new Presence({ program: "photoshop", version: "26.1\n\u0000" + "x".repeat(100), task: { type: "task", id: "5" }, project: 2, client });
+    const body = presence.body();
+    assert.equal(body.version.length, 64);
+    assert.doesNotMatch(body.version, /[\n\u0000]/);
+    assert.deepEqual(body.task, { type: "task", id: 5 });
+    assert.equal(body.project, undefined);
+    assert.equal(body.pid, undefined);
+    presence.setTask(null);
+    assert.equal(presence.body().project, 2);
+    const broken = new Selection({ onChange: () => {
+      throw new Error("listener");
+    } });
+    broken.choose("task", 2);
+    assert.deepEqual(broken.task, ["task", 2]);
   });
 });

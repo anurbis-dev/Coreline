@@ -17,7 +17,7 @@ try:
 except ImportError:
     from PySide2 import QtCore, QtWidgets
 
-from coreline_common import actions  # noqa: E402
+from coreline_common import actions, presence  # noqa: E402
 from coreline_common.client import AgentClient  # noqa: E402
 from coreline_common.host import LINK_TYPES, PUBLISH_TEMPLATE, WORK_TEMPLATE  # noqa: E402
 from coreline_common.strings import text  # noqa: E402
@@ -78,7 +78,7 @@ class CorelinePanel(QtWidgets.QWidget):
         self.setWindowTitle(text("panel.title"))
         self.client = AgentClient()
         self.host = PainterHost()
-        self.selection = actions.Selection()
+        self.selection = actions.Selection(on_change=presence.task_changed)
         self._field = None
 
         self.active = QtWidgets.QLabel("")
@@ -227,7 +227,14 @@ class CorelinePanel(QtWidgets.QWidget):
             self.message.setText(kept)
 
 
+def _painter_version():
+    import substance_painter.application
+    return substance_painter.application.version()
+
+
 def start_plugin():
+    # This Painter in Coreline Deck's connected programs (ADR-0047), before the panel picks a task.
+    presence.connect("substance_painter", _painter_version)
     panel = CorelinePanel()
     substance_painter.ui.add_dock_widget(panel)
     _widgets.append(panel)
@@ -237,3 +244,4 @@ def close_plugin():
     for widget in _widgets:
         substance_painter.ui.delete_ui_element(widget)
     _widgets.clear()
+    presence.disconnect()

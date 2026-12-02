@@ -16,3 +16,5 @@ Upgrading from Cuetrack (ADR-0035): the add-on installed before the rename keeps
 After changing `integrations/common/coreline_common`, run `npm run sync:integrations` to refresh the add-on's copy.
 
 Tests (no Blender): `python3 -m unittest discover -s integrations/common/tests` and `python3 -m unittest discover -s integrations/blender/tests` (imports the add-on from a copied folder with a stub `bpy`).
+
+Connected programs (ADR-0047): while the add-on is enabled, the plugin reports this Blender (`bpy.app.version_string`) to the agent and keeps the registration alive, with the active task, so Coreline Deck lists it. Disabling the add-on or quitting Blender says goodbye. An agent that is not running, or one too old to know `/programs`, is not an error.

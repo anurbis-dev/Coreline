@@ -30,12 +30,16 @@ _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 class AgentError(Exception):
-    """A failed agent call. `code` and `params` are the strings.json id, when this client wrote the message."""
+    """A failed agent call. `code` and `params` are the strings.json id, when this client wrote the message.
 
-    def __init__(self, message, code=None, params=None):
+    `status` is the agent's HTTP status when it answered with an error, else None.
+    """
+
+    def __init__(self, message, code=None, params=None, status=None):
         Exception.__init__(self, message)
         self.code = code
         self.params = params or {}
+        self.status = status
 
 
 class AgentTimeout(AgentError):
@@ -134,7 +138,7 @@ class AgentClient:
             except ValueError:
                 message = str(e)
             params = {"method": method, "path": path, "message": message}
-            raise AgentError(text("error.http", **params), "error.http", params) from None
+            raise AgentError(text("error.http", **params), "error.http", params, status=e.code) from None
         except urllib.error.URLError as e:
             if _is_timeout(e.reason):
                 raise self._timeout_error(path, timeout, timeout_code) from None
@@ -219,6 +223,16 @@ class AgentClient:
     def set_context(self, entity_type, record_id):
         """Remember the active task. The agent writes its context file; this client does not."""
         return self._json("/context", method="PUT", body={"type": entity_type, "id": int(record_id)})
+
+    # Connected programs (ADR-0047). `presence.Presence` calls these; hosts do not.
+
+    def register_program(self, body):
+        """POST /programs: register this program or repeat it as the heartbeat. Returns {program, heartbeatMs, expiresMs}."""
+        return self._json("/programs", method="POST", body=body)
+
+    def unregister_program(self, program_id):
+        """DELETE /programs/:id when the program closes."""
+        return self._json("/programs/%s" % urllib.parse.quote(str(program_id), safe=""), method="DELETE")
 
     def events(self, timeout=60.0):
         """Yields (event, data) from the agent's event stream. Blocks; run it in a thread."""

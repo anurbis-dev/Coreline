@@ -14,4 +14,4 @@ if _parent not in sys.path:
 
 import coreline  # noqa: E402
 
-maya.utils.executeDeferred(coreline.install_shelf)
+maya.utils.executeDeferred(coreline.startup)
