@@ -1,5 +1,6 @@
 // The one-file bundle that becomes Deck's agent executable (ADR-0047, scripts/build-sea.mjs) starts offline and
-// answers GET /status with the package version, run as CommonJS by plain Node as the SEA runs it.
+// answers GET /status with the package version, run as CommonJS by plain Node as the SEA runs it. It runs in child
+// mode as Deck starts it: the key over stdin, `ready` on stdout, and a graceful exit once stdin closes.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -24,7 +25,7 @@ function freePort(): Promise<number> {
   });
 }
 
-test("the SEA bundle starts offline and reports its version", async () => {
+test("the SEA bundle starts offline in child mode, reports its version and stops when stdin closes", async () => {
   const dir = await mkdtemp(join(tmpdir(), "coreline-sea-"));
   try {
     execFileSync(process.execPath, [join(root, "scripts", "build-sea.mjs"), "--bundle-only", "--out-dir", dir], { stdio: "pipe" });
@@ -36,13 +37,18 @@ test("the SEA bundle starts offline and reports its version", async () => {
     const token = "sea-test-token";
     const config = join(dir, "agent.json");
     // Port 9 (discard) is closed on loopback: the server is unreachable and the agent serves its local API offline.
-    await writeFile(config, JSON.stringify({ server: "http://127.0.0.1:9", apiKey: "ctk_test", port, views: [], localToken: token }));
-    // stdin stays open: Deck keeps it open for the agent's lifetime.
-    const child = spawn(process.execPath, [bundle], { env: { ...process.env, CORELINE_AGENT_CONFIG: config }, stdio: ["pipe", "pipe", "pipe"] });
+    await writeFile(config, JSON.stringify({ server: "http://127.0.0.1:9", port, views: [], localToken: token }));
+    const child = spawn(process.execPath, [bundle, "--child"], { env: { ...process.env, CORELINE_AGENT_CONFIG: config }, stdio: ["pipe", "pipe", "pipe"] });
     let output = "";
     child.stdout.on("data", (d) => (output += d));
     child.stderr.on("data", (d) => (output += d));
+    child.stdin.write(`${JSON.stringify({ apiKey: "ctk_test" })}
+`);
+    let exited = false;
     try {
+      for (let i = 0; i < 200 && !output.includes('"event":"ready"') && child.exitCode === null; i++) await new Promise((r) => setTimeout(r, 50));
+      assert.match(output, /\{"event":"ready","port":\d+/, `no ready event:
+${output}`);
       type Status = { version?: unknown; connected?: unknown };
       let status: Status | null = null;
       for (let i = 0; i < 200 && status === null && child.exitCode === null; i++) {
@@ -59,9 +65,15 @@ test("the SEA bundle starts offline and reports its version", async () => {
       assert.equal(status.version, pkg.version);
       assert.equal(status.connected, false);
       assert.doesNotMatch(output, /ExperimentalWarning/);
+
+      // Deck quitting, or being killed, closes the pipe.
+      const exit = new Promise<number | null>((r) => child.once("exit", (code) => r(code)));
+      child.stdin.end();
+      assert.equal(await exit, 0);
+      exited = true;
     } finally {
-      child.kill();
-      if (child.exitCode === null) await new Promise((r) => child.once("exit", r));
+      if (!exited) child.kill();
+      if (!exited && child.exitCode === null) await new Promise((r) => child.once("exit", r));
     }
   } finally {
     await rm(dir, { recursive: true, force: true });

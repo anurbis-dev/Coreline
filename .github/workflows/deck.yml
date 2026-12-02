@@ -142,6 +142,8 @@ jobs:
             dnf config-manager --set-enabled crb 2>/dev/null || dnf config-manager --set-enabled powertools
             # Whether this release packages WebKitGTK 4.1 at all (needed by the .rpm), for the job summary.
             webkit=$(dnf -q repoquery --whatprovides 'libwebkit2gtk-4.1.so.0()(64bit)' 2>/dev/null | head -n3)
+            echo "WebKitGTK 4.1 packages: ${webkit:-none}"
+            dnf -q repoquery 'webkit2gtk*' 2>/dev/null | sed 's/^/available: /' | sort -u | head -n 20
             { echo "### ${{ matrix.image }}: WebKitGTK 4.1 in the enabled repositories (BaseOS, AppStream, CRB, EPEL)"; echo "${webkit:-none}"; } >> "$GITHUB_STEP_SUMMARY"
             dnf install -y -q xorg-x11-server-Xvfb dbus-daemon gtk3 fontconfig mesa-libEGL mesa-libgbm mesa-dri-drivers
           else

@@ -2,8 +2,9 @@
 // checks every step, writes the result as JSON and exits 0, or 1 with the failing step named. CI runs it headless
 // on each operating system (ADR-0047, .github/workflows/deck.yml).
 //
-// The agent gets a server that cannot be reached and a dummy key: it starts its localhost API offline, and
-// `GET /status` with the local token answers without any network.
+// The agent runs in child mode with a server that cannot be reached and a dummy key handed over on stdin: it starts
+// its localhost API offline, and `GET /status` with the local token answers without any network. Last, Deck closes
+// the agent's stdin, as quitting or being killed does, and the agent must exit with 0 by itself.
 
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
@@ -58,7 +59,7 @@ impl Report {
     /// Writes the result and exits the process: 0 when every step passed.
     fn finish(self, agent: Option<Agent>) -> ! {
         if let Some(agent) = agent {
-            agent.stop();
+            let _ = agent.stop();
         }
         let failed = self.steps.iter().find(|s| s["ok"] == false).and_then(|s| s["name"].as_str()).map(str::to_string);
         let mut result = json!({
@@ -90,7 +91,7 @@ fn throwaway_config(dir: &Path, port: u16, token: &str) -> Result<PathBuf, Strin
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let path = dir.join("agent.json");
     // Port 9 (discard) is closed on loopback, so the server is unreachable at once.
-    let config = json!({ "server": "http://127.0.0.1:9", "apiKey": "ctk_smoke", "port": port, "views": [], "localToken": token });
+    let config = json!({ "server": "http://127.0.0.1:9", "port": port, "views": [], "localToken": token });
     std::fs::write(&path, config.to_string()).map_err(|e| e.to_string())?;
     Ok(path)
 }
@@ -127,18 +128,49 @@ pub fn run(path: PathBuf, tray: Result<(), String>, window: Result<(), String>) 
         let log = dir.join("agent.log");
         let spawned = free_port().and_then(|port| {
             let config = throwaway_config(&dir, port, &token)?;
-            let agent = Agent::spawn(&agent::Options { config: Some(config), log: Some(log.clone()) }).map_err(|e| e.to_string())?;
-            Ok((port, agent))
+            let options = agent::Options { config: Some(config), log: Some(log.clone()), api_key: "ctk_smoke".to_string() };
+            Agent::spawn(&options).map_err(|e| e.to_string())
         });
-        let (port, mut agent) = match spawned {
-            Ok(pair) => pair,
+        let mut agent = match spawned {
+            Ok(agent) => agent,
             Err(e) => {
                 let exe = agent::executable().map(|p| p.display().to_string()).unwrap_or_default();
                 report.step("agent_spawn", Err(format!("{e} ({exe})")));
                 report.finish(None);
             }
         };
-        report.step("agent_spawn", Ok(json!({ "pid": agent.id(), "port": port })));
+        report.step("agent_spawn", Ok(json!({ "pid": agent.id() })));
+
+        // Child mode: the agent reports `ready` with its port once the localhost API listens.
+        let until = Instant::now() + STEP_TIMEOUT;
+        let ready = loop {
+            if let Some(event) = agent.next_event(Duration::from_millis(200)) {
+                match event["event"].as_str() {
+                    Some("ready") => match event["port"].as_u64().and_then(|p| u16::try_from(p).ok()) {
+                        Some(port) => break Ok((port, event)),
+                        None => break Err(format!("ready without a port: {event}")),
+                    },
+                    Some("error") | Some("unauthorized") => break Err(format!("{event}; agent log: {}", log_tail(&log))),
+                    _ => {}
+                }
+            }
+            if let Some(status) = agent.exited() {
+                break Err(format!("the agent exited ({status}): {}", log_tail(&log)));
+            }
+            if Instant::now() >= until {
+                break Err(format!("no ready event; agent log: {}", log_tail(&log)));
+            }
+        };
+        let port = match ready {
+            Ok((port, event)) => {
+                report.step("agent_ready", Ok(event));
+                port
+            }
+            Err(e) => {
+                report.step("agent_ready", Err(e));
+                report.finish(Some(agent));
+            }
+        };
 
         let until = Instant::now() + STEP_TIMEOUT;
         let mut last = String::from("no answer yet");
@@ -166,8 +198,15 @@ pub fn run(path: PathBuf, tray: Result<(), String>, window: Result<(), String>) 
         if let Some(memory) = memory(agent.id()) {
             report.extra.insert("idleMemoryPssKb".to_string(), memory);
         }
+        // Closing stdin is what Deck quitting, crashing or being killed does to the agent: it must exit by itself.
+        let stopped = match agent.stop() {
+            Some(0) => Ok(json!({ "exitCode": 0 })),
+            Some(code) => Err(format!("the agent exited with {code} after stdin closed")),
+            None => Err("the agent did not exit within 5 s of stdin closing and was killed".to_string()),
+        };
+        report.step("agent_stop", stopped);
         let _ = std::fs::remove_dir_all(&dir);
-        report.finish(Some(agent));
+        report.finish(None);
     });
 }
 

@@ -94,8 +94,28 @@ fn autostart_default(app: &AppHandle) {
 fn stop_agent(app: &AppHandle) {
     if let Some(state) = app.try_state::<AgentSlot>() {
         if let Some(agent) = state.0.lock().ok().and_then(|mut slot| slot.take()) {
-            agent.stop();
+            let _ = agent.stop();
         }
+    }
+}
+
+/// Starts the agent in child mode with the signed-in user's key. Without a key Deck stays signed out (sign-in in
+/// the window comes later).
+fn start_agent(app: &AppHandle) {
+    let Ok(home) = app.path().home_dir() else { return };
+    let config = agent::config_path(&home);
+    let Some(api_key) = agent::key_from_config(&config) else {
+        eprintln!("coreline deck: no API key in {}; signed out", config.display());
+        return;
+    };
+    let log = app.path().app_log_dir().map(|d| d.join("agent.log")).ok();
+    match agent::Agent::spawn(&agent::Options { config: None, log, api_key }) {
+        Ok(agent) => {
+            if let Ok(mut slot) = app.state::<AgentSlot>().0.lock() {
+                *slot = Some(agent);
+            }
+        }
+        Err(e) => eprintln!("coreline deck: the agent did not start: {e}"),
     }
 }
 
@@ -127,15 +147,7 @@ fn main() {
             create_tray(&handle)?;
             create_window(&handle, !hidden)?;
             autostart_default(&handle);
-            let log = handle.path().app_log_dir().map(|d| d.join("agent.log")).ok();
-            match agent::Agent::spawn(&agent::Options { config: None, log }) {
-                Ok(agent) => {
-                    if let Ok(mut slot) = handle.state::<AgentSlot>().0.lock() {
-                        *slot = Some(agent);
-                    }
-                }
-                Err(e) => eprintln!("coreline deck: the agent did not start: {e}"),
-            }
+            start_agent(&handle);
             Ok(())
         })
         .build(tauri::generate_context!())
