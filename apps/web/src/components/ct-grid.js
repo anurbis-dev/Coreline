@@ -9,6 +9,7 @@ import { fieldLabelForGroup } from "../lib/group-label.js";
 import { nextSort, readGridState, viewFilter, writeGridState } from "../lib/grid-state.js";
 import { NAMES_EVENT, links } from "../lib/links.js";
 import { CHANGE_EVENT, LiveView } from "../lib/live-view.js";
+import { filterChips } from "../lib/filter-panel.js";
 import { DENSITIES, VIEW_MODES, choiceWidth, loadConfig, saveConfig } from "../lib/page-config.js";
 import { usedFields } from "../lib/project-settings.js";
 import { STATE_EVENT, SCHEMA_EVENT, realtime } from "../lib/realtime.js";
@@ -27,10 +28,11 @@ import { openSheet } from "../ui/sheet.js";
 import { splitResizer } from "../ui/split.js";
 import { showError } from "../ui/toast.js";
 import { addField, editField as editFieldForm, typeLabel } from "./admin-schema.js";
+import { editFilter } from "./ct-filter-dialog.js";
 import { canAddToList, openAddToList } from "./entity/add-to-list.js";
 import { BatchBar } from "./entity/batch-bar.js";
 import { CardsView } from "./entity/cards-view.js";
-import { activeFilterCount, openFacets } from "./entity/facets.js";
+import { activeFilterCount, createFacets, facetLabel, openFacets } from "./entity/facets.js";
 import { RecordList } from "./entity/record-list.js";
 import { createRecordView } from "./entity/record-view.js";
 import { editFormat, editRules } from "./entity/rules-dialog.js";
@@ -107,6 +109,12 @@ export class CtGrid extends HTMLElement {
   toolbarTools = h("div", { class: "ct-toolbar__tools" });
   footer = h("div", { class: "ct-page__footer" });
   noticeEl = h("p", { class: "ct-page__notice", role: "status" });
+  /** The active filter as chips above the grid (plan F1). */
+  chipsEl = h("div", { class: "ct-filter-chips", hidden: true });
+  /** The docked Filters panel, when open. @type {ReturnType<typeof createFacets> | null} */
+  facets = null;
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  facetsTimer = undefined;
   searchInput = h("input", {
     class: "ct-input ct-toolbar__search",
     type: "search",
@@ -165,6 +173,8 @@ export class CtGrid extends HTMLElement {
     this.phone.removeEventListener("change", this.onLayout);
     window.removeEventListener("keydown", this.onKey);
     this.sheet?.close();
+    this.closeFacets();
+    clearTimeout(this.facetsTimer);
   }
 
   /** @param {Schema} schema */
@@ -182,7 +192,7 @@ export class CtGrid extends HTMLElement {
     this.searchInput.placeholder = t("grid.searchIn", { type: type.labelPlural });
     this.searchInput.setAttribute("aria-label", this.searchInput.placeholder);
     render(this.toolbarRight, this.searchInput, this.toolbarTools);
-    render(this, h("div", { class: "ct-toolbar" }, this.toolbarLeft, this.toolbarRight), this.noticeEl, this.body, this.footer, this.batch.el);
+    render(this, h("div", { class: "ct-toolbar" }, this.toolbarLeft, this.toolbarRight), this.chipsEl, this.noticeEl, this.body, this.footer, this.batch.el);
     links.addEventListener(NAMES_EVENT, this.onChange);
     realtime.addEventListener(STATE_EVENT, this.onLive);
     realtime.addEventListener(SCHEMA_EVENT, this.onSchema);
@@ -385,7 +395,11 @@ export class CtGrid extends HTMLElement {
         // With columns the server says when they are stale (ADR-0020).
         ...(columns.length ? { columns } : {}),
       },
-      (msg) => view.apply(msg),
+      (msg) => {
+        view.apply(msg);
+        // Someone changed records of this view: the panel's counts follow, at most once a second (rule 5).
+        if (msg.t === "delta") this.facetsStale();
+      },
     );
     this.drawToolbar();
     this.scheduleDraw();
@@ -401,6 +415,47 @@ export class CtGrid extends HTMLElement {
     replaceAddress(location.pathname + writeGridState(state));
     this.subscribe();
     this.table?.drawHead();
+  }
+
+  /** Counts of the docked panel are out of date: reload them once the burst is over, at most once a second. */
+  facetsStale() {
+    if (!this.facets || this.facetsTimer !== undefined) return;
+    this.facetsTimer = setTimeout(() => {
+      this.facetsTimer = undefined;
+      this.facets?.refresh();
+    }, 1000);
+  }
+
+  closeFacets() {
+    this.facets?.destroy();
+    this.facets = null;
+  }
+
+  /**
+   * The filter changed outside the panel (a chip, the search box): the panel's ticks and counts follow.
+   * @param {import("../lib/grid-state.js").GridState} state
+   */
+  updateFromOutside(state) {
+    this.update(state);
+    this.facets?.refresh();
+  }
+
+  /** Whether the Filters panel is docked on this screen: a desktop page with a table or cards. */
+  docksFacets() {
+    return !this.phone.matches && this.config?.viewMode !== "list";
+  }
+
+  /**
+   * Shows or hides the docked Filters panel; it takes the inspector's place on the right, one at a time.
+   * @param {boolean} on
+   */
+  setFiltersPanel(on) {
+    const config = this.config;
+    if (!config) return;
+    config.filters = on;
+    if (on) config.inspector = false;
+    this.saveConfig();
+    this.buildBody();
   }
 
   saveConfig() {
@@ -537,12 +592,118 @@ export class CtGrid extends HTMLElement {
         );
       }
     }
-    if (!this.phone.matches && (config.viewMode === "list" || config.inspector)) parts.push(...this.buildDetailPane(config));
+    this.closeFacets();
+    if (this.docksFacets() && config.filters) parts.push(...this.buildFiltersPane(config));
+    else if (!this.phone.matches && (config.viewMode === "list" || config.inspector)) parts.push(...this.buildDetailPane(config));
     render(this.body, parts);
     this.drawToolbar();
     this.drawFooter();
     this.drawDetail();
     this.scheduleDraw();
+  }
+
+  /**
+   * The docked Filters panel (plan F1), in the inspector's slot and width.
+   * @param {PageConfig} config
+   */
+  buildFiltersPane(config) {
+    const type = /** @type {EntityType} */ (this.type);
+    const facets = createFacets({
+      schema: this.schema,
+      type,
+      projectId: this.projectId,
+      docked: true,
+      state: () => this.state,
+      update: (state) => this.update(state),
+      sections: () => config.filterSections,
+      setSections: (keys) => {
+        config.filterSections = keys;
+        this.saveConfig();
+      },
+      onClose: () => this.setFiltersPanel(false),
+    });
+    this.facets = facets;
+    const pane = h("aside", { class: "ct-page__filters", "aria-label": t("grid.filter") }, facets.el);
+    pane.style.width = `${config.inspectorWidth}px`;
+    return [
+      splitResizer({
+        label: t("grid.resizePanel"),
+        invert: true,
+        get: () => config.inspectorWidth,
+        set: (w) => {
+          config.inspectorWidth = w;
+          pane.style.width = `${w}px`;
+        },
+        done: () => this.saveConfig(),
+        min: 220,
+        max: 680,
+      }),
+      pane,
+    ];
+  }
+
+  /** The active filter as removable chips above the grid, with "Clear all". */
+  drawChips() {
+    const type = this.type;
+    if (!type) return;
+    const chips = filterChips(this.state, (k) => this.fieldOf(k) ?? undefined, (f, v) => facetLabel(this.schema, f, v));
+    this.chipsEl.hidden = chips.length === 0;
+    if (!chips.length) {
+      render(this.chipsEl);
+      return;
+    }
+    render(
+      this.chipsEl,
+      chips.map((c) =>
+        h(
+          "span",
+          { class: "ct-filter-chip" },
+          c.kind === "facet"
+            ? [h("span", { class: "ct-filter-chip__field" }, `${c.label}:`), " ", h("span", { class: "ct-filter-chip__values" }, c.values)]
+            : h(
+                "button",
+                {
+                  type: "button",
+                  class: "ct-filter-chip__open",
+                  title: t("filter.editConditions"),
+                  onclick: async () => {
+                    const filter = await editFilter({ schema: this.schema, type, filter: this.state.filter });
+                    if (filter !== undefined) this.updateFromOutside({ ...this.state, filter });
+                  },
+                },
+                t("filter.conditionsChip", { count: Number(c.values) }),
+              ),
+          h(
+            "button",
+            {
+              type: "button",
+              class: "ct-filter-chip__remove",
+              title: t("filter.removeChip"),
+              "aria-label": c.kind === "facet" ? t("filter.removeFieldChip", { field: c.label }) : t("filter.removeConditions"),
+              onclick: () => {
+                if (c.kind === "facet") {
+                  const { [c.key]: _gone, ...facets } = this.state.facets ?? {};
+                  this.updateFromOutside({ ...this.state, facets });
+                } else this.updateFromOutside({ ...this.state, filter: null });
+              },
+            },
+            icon("x", { size: 11 }),
+          ),
+        ),
+      ),
+      h(
+        "button",
+        {
+          type: "button",
+          class: "ct-link-button ct-filter-chips__clear",
+          onclick: () => {
+            const { facets: _facets, ...rest } = this.state;
+            this.updateFromOutside({ ...rest, filter: null });
+          },
+        },
+        t("filter.clearAll"),
+      ),
+    );
   }
 
   /**
@@ -608,6 +769,7 @@ export class CtGrid extends HTMLElement {
     const type = this.type;
     const config = this.config;
     if (!type || !config) return;
+    this.drawChips();
     const sortN = this.state.sort.length;
     render(
       this.toolbarLeft,
@@ -668,7 +830,13 @@ export class CtGrid extends HTMLElement {
         active: filters > 0,
         haspopup: true,
         class: "ct-tool--text",
-        onclick: (e) =>
+        // On a desktop the panel docks on the right (plan F1, the owner's choice); on a phone it opens under the button.
+        ...(this.docksFacets() ? { haspopup: false, active: config.filters || filters > 0 } : {}),
+        onclick: (e) => {
+          if (this.docksFacets()) {
+            this.setFiltersPanel(!config.filters);
+            return;
+          }
           openFacets({
             anchor: /** @type {HTMLElement} */ (e.currentTarget),
             schema: this.schema,
@@ -676,7 +844,13 @@ export class CtGrid extends HTMLElement {
             projectId: this.projectId,
             state: () => this.state,
             update: (state) => this.update(state),
-          }),
+            sections: () => config.filterSections,
+            setSections: (keys) => {
+              config.filterSections = keys;
+              this.saveConfig();
+            },
+          });
+        },
       }),
       // Ordered lists that take this type's records (a playlist's versions; ADR-0043).
       this.schema && canAddToList(this.schema, type.key, this.projectId)
@@ -711,6 +885,8 @@ export class CtGrid extends HTMLElement {
             active: config.inspector,
             onclick: () => {
               config.inspector = !config.inspector;
+              // One panel on the right at a time: the inspector takes the Filters panel's place.
+              if (config.inspector) config.filters = false;
               this.saveConfig();
               this.buildBody();
             },

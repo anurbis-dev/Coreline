@@ -1781,6 +1781,151 @@ ct-record-view {
   background: var(--ct-bg-secondary);
 }
 
+/* The docked Filters panel (plan F1): the inspector's slot on the right, scrolling on its own. */
+.ct-page__filters {
+  flex: none;
+  min-height: 0;
+  overflow: auto;
+  background: var(--ct-bg-secondary);
+}
+
+.ct-facets--docked {
+  align-content: start;
+  padding: var(--ct-space-2);
+}
+
+.ct-facets--docked .ct-facets__head {
+  min-height: var(--ct-tool);
+}
+
+.ct-facets__sections {
+  display: grid;
+  gap: var(--ct-space-1);
+}
+
+/* A section's remove button sits on its head's right edge. */
+.ct-facets__section {
+  position: relative;
+}
+
+.ct-facets__section > .ct-accordion__head {
+  padding-right: calc(var(--ct-tool) + var(--ct-space-1));
+}
+
+.ct-facets__remove {
+  position: absolute;
+  top: 0;
+  right: 0;
+  opacity: 0;
+}
+
+.ct-facets__section:hover .ct-facets__remove,
+.ct-facets__remove:focus-visible {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .ct-facets__remove {
+    opacity: 1;
+  }
+}
+
+.ct-facets__search {
+  width: 100%;
+  margin-bottom: 0.25rem;
+}
+
+.ct-facets__add {
+  justify-self: start;
+  padding: 0.25rem 0.375rem;
+}
+
+.ct-facets__advanced--on {
+  color: var(--ct-accent-highlight);
+  border-color: var(--ct-accent-highlight);
+}
+
+/* Values the other sections leave with nothing: still tickable, but quiet. */
+.ct-check-item--empty {
+  opacity: 0.45;
+}
+
+/* The active filter above the grid, one removable chip per section and one for the conditions. */
+.ct-filter-chips {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ct-space-1);
+  padding: 0.25rem var(--ct-space-3);
+  font-size: var(--ct-text-sm);
+  background: var(--ct-bg-secondary);
+  border-bottom: 1px solid var(--ct-border);
+}
+
+.ct-filter-chips[hidden] {
+  display: none;
+}
+
+.ct-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  max-width: 24rem;
+  min-height: 1.5rem;
+  padding: 0 0.125rem 0 0.5rem;
+  color: var(--ct-text-primary);
+  background: color-mix(in srgb, var(--ct-accent-primary) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--ct-accent-primary) 45%, transparent);
+  border-radius: 999px;
+}
+
+.ct-filter-chip__field {
+  flex: none;
+  color: var(--ct-text-secondary);
+}
+
+.ct-filter-chip__values {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ct-filter-chip__open,
+.ct-filter-chip__remove {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  background: none;
+  border: 0;
+}
+
+.ct-filter-chip__remove {
+  display: inline-flex;
+  padding: 0.25rem;
+  color: var(--ct-text-secondary);
+  border-radius: 50%;
+}
+
+.ct-filter-chip__remove:hover {
+  color: var(--ct-hover-text);
+  background: var(--ct-hover-bg);
+}
+
+@media (pointer: coarse) {
+  .ct-filter-chip {
+    min-height: var(--ct-touch);
+  }
+
+  .ct-filter-chip__remove {
+    padding: 0.625rem;
+  }
+}
+
+.ct-filter-chips__clear {
+  margin-left: var(--ct-space-1);
+}
+
 /* Windowed lists. The thin scrollbar is deliberate: dragging it is the way to a far row. */
 .ct-window {
   position: relative;
@@ -2404,8 +2549,10 @@ ct-record-view {
 }
 
 .ct-facets__title {
-  font-size: var(--ct-text-xs);
-  text-transform: uppercase;
+  flex: 1;
+  margin: 0;
+  font-size: var(--ct-text-sm);
+  font-weight: 600;
   color: var(--ct-text-secondary);
 }
 

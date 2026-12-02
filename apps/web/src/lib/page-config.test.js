@@ -120,3 +120,13 @@ test("a stored value with columns this page does not offer keeps its older versi
   assert.equal(configToStore({ ...stored, version: CONFIG_VERSION }, page).version, CONFIG_VERSION);
   assert.equal(configToStore({ columns: [{ key: "code", width: 190, visible: true }] }, page).version, CONFIG_VERSION);
 });
+
+test("the Filters panel: closed by default, its own section list kept and cleaned", () => {
+  const base = defaultConfig(fields, "code");
+  assert.equal(base.filters, false);
+  assert.equal(base.filterSections, null);
+  const saved = normalizeConfig({ filters: true, filterSections: ["status", 3, "status", "step"] }, fields, "code");
+  assert.equal(saved.filters, true);
+  assert.deepEqual(saved.filterSections, ["status", "step"]);
+  assert.equal(normalizeConfig({ filterSections: "status" }, fields, "code").filterSections, null);
+});

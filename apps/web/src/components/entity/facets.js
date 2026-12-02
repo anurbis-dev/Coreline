@@ -1,17 +1,20 @@
-// The Filter button (ADR-0034): quick lists of values with counts, compiled to the one filter language, and the full
-// filter builder behind them. Holding Ctrl collects several choices and applies them when Ctrl is released, so a big
-// view is not filtered again after every tick.
+// The Filters panel (ADR-0034, plan F1): sections of values with counts, compiled to the one filter language, and the
+// full filter builder behind them. On a desktop it is docked on the right of the page, in the inspector's place; on a
+// phone it opens from the Filter button. Holding Ctrl collects several choices and applies them when Ctrl is
+// released, so a big view is not filtered again after every tick.
+// Rules: values ticked in one section combine with OR, sections combine with AND, and AND with the advanced filter.
+// A section's counts leave out its own ticks, so the other values stay countable.
 
 import { t } from "../../i18n/index.js";
 import { api } from "../../lib/api.js";
 import { h, render } from "../../lib/dom.js";
+import { addableSections, panelSections } from "../../lib/filter-panel.js";
 import { countConditions, viewFilter } from "../../lib/grid-state.js";
 import { NAMES_EVENT, links } from "../../lib/links.js";
-import { usedFields } from "../../lib/project-settings.js";
 import { choicesOf } from "../../lib/schema.js";
-import { accordion, checkItem } from "../../ui/controls.js";
+import { accordion, checkItem, iconButton } from "../../ui/controls.js";
 import { icon } from "../../ui/icons.js";
-import { openPopover } from "../../ui/popover.js";
+import { openMenu, openPopover } from "../../ui/popover.js";
 import { editFilter } from "../ct-filter-dialog.js";
 
 /**
@@ -19,25 +22,20 @@ import { editFilter } from "../ct-filter-dialog.js";
  * @typedef {import("../../lib/schema.js").EntityType} EntityType
  * @typedef {import("../../lib/schema.js").Field} Field
  * @typedef {import("../../lib/grid-state.js").GridState} GridState
+ * @typedef {{ schema: Schema, type: EntityType, projectId: number | null, extra?: unknown, state: () => GridState,
+ *   update: (state: GridState) => void, sections?: () => string[] | null, setSections?: (keys: string[] | null) => void,
+ *   onClose?: () => void, docked?: boolean }} FacetOptions
+ *   `sections` / `setSections`: the person's section list (page config); without them the type's defaults are shown
+ *   and cannot be changed. `onClose`: a close button in the head (the docked panel).
  */
 
-const FACET_TYPES = new Set(["status", "enum", "entity"]);
-const MAX_FACETS = 6;
-const PAGE = 6;
+/** Values shown before "Show more". */
+const PAGE = 8;
+/** A section gets a search box from this many values. */
+const SEARCH_FROM = 9;
 
 /**
- * The fields offered as quick filters: statuses, then other choices, then links.
- * @param {EntityType} type
- */
-export function facetFields(type) {
-  const rank = (/** @type {Field} */ f) => (f.type === "status" ? 0 : f.type === "enum" ? 1 : 2);
-  return usedFields(type.fields)
-    .filter((f) => FACET_TYPES.has(f.type) && !f.builtin)
-    .sort((a, b) => rank(a) - rank(b))
-    .slice(0, MAX_FACETS);
-}
-
-/**
+ * Number of active filter parts: ticked sections and advanced conditions.
  * @param {GridState} state
  */
 export function activeFilterCount(state) {
@@ -45,28 +43,41 @@ export function activeFilterCount(state) {
 }
 
 /**
- * Opens the filter panel.
- * @param {{ anchor: HTMLElement, schema: Schema, type: EntityType, projectId: number | null, extra?: unknown, state: () => GridState, update: (state: GridState) => void }} o
+ * A value's label in a section: "(none)", a link's name, a choice's label, Yes / No.
+ * @param {Schema} schema
+ * @param {Field} f
+ * @param {unknown} value
  */
-export function openFacets(o) {
-  const fields = facetFields(o.type);
-  /** @type {Record<string, { value: unknown, label: string, count: number }[]>} */
+export function facetLabel(schema, f, value) {
+  if (value === null || value === undefined) return t("filter.noValue");
+  if (f.type === "entity") return links.name(/** @type {{ type: string, id: number }} */ (value)) ?? "…";
+  if (f.type === "checkbox") return t(value ? "filter.yes" : "filter.no");
+  const choice = choicesOf(schema, f).find((c) => c.key === value);
+  return choice?.label ?? String(value);
+}
+
+/**
+ * The panel's content: an element that stays, with `refresh` for when the data or the filter changed elsewhere.
+ * @param {FacetOptions} o
+ * @returns {{ el: HTMLElement, refresh: () => void, destroy: () => void }}
+ */
+export function createFacets(o) {
+  /** @type {Record<string, { value: unknown, count: number }[]>} */
   const options = {};
   /** @type {Record<string, boolean>} */
-  const opened = Object.fromEntries(fields.map((f, i) => [f.key, i < 2 || Boolean(o.state().facets?.[f.key]?.length)]));
+  const opened = {};
   /** @type {Record<string, number>} */
   const limits = {};
+  /** @type {Record<string, string>} */
+  const searches = {};
   /** Choices collected while Ctrl is held. @type {Record<string, unknown[]> | null} */
   let staged = null;
-  const box = h("div", { class: "ct-facets" });
+  let first = true;
+  const box = h("div", { class: `ct-facets${o.docked ? " ct-facets--docked" : ""}` });
 
+  const sections = () => panelSections(o.type, o.sections?.() ?? null);
   const current = () => staged ?? o.state().facets ?? {};
-  const label = (/** @type {Field} */ f, /** @type {unknown} */ value) => {
-    if (value === null || value === undefined) return t("filter.noValue");
-    if (f.type === "entity") return links.name(/** @type {{ type: string, id: number }} */ (value)) ?? "…";
-    const choice = choicesOf(o.schema, f).find((c) => c.key === value);
-    return choice?.label ?? String(value);
-  };
+  const label = (/** @type {Field} */ f, /** @type {unknown} */ value) => facetLabel(o.schema, f, value);
   /** The newest request per field: a late answer for an older filter must not overwrite newer counts. @type {Record<string, number>} */
   const asked = {};
   const load = async (/** @type {Field} */ f) => {
@@ -77,16 +88,16 @@ export function openFacets(o) {
     const filter = viewFilter({ ...rest, facets: others }, o.projectId, o.extra);
     const { groups } = await api("POST", "/group-counts", { type: o.type.key, field: f.key, ...(filter ? { filter } : {}) });
     if (ticket !== asked[f.key]) return;
-    options[f.key] = /** @type {{ value: unknown, count: number }[]} */ (groups).map((g) => ({ value: g.value, count: g.count, label: "" }));
+    options[f.key] = /** @type {{ value: unknown, count: number }[]} */ (groups).map((g) => ({ value: g.value, count: g.count }));
     draw();
   };
   /**
-   * After the filter changed: counts of the other fields depend on it. Open sections load again, closed ones when
-   * opened. The changed field's own counts leave out its own choice, so they stay.
+   * After the filter or the data changed: open sections load again, closed ones when opened. The changed field's
+   * own counts leave out its own choice, so they stay.
    * @param {string | null} changed
    */
-  const refresh = (changed) => {
-    for (const f of fields) {
+  const reload = (changed) => {
+    for (const f of sections()) {
       if (f.key === changed) continue;
       if (opened[f.key]) void load(f).catch(() => {});
       else {
@@ -96,10 +107,10 @@ export function openFacets(o) {
       }
     }
   };
+  const same = (/** @type {unknown} */ a, /** @type {unknown} */ b) => JSON.stringify(a) === JSON.stringify(b);
   const toggle = (/** @type {Field} */ f, /** @type {unknown} */ value, /** @type {MouseEvent} */ e) => {
     const chosen = current()[f.key] ?? [];
-    const key = JSON.stringify(value);
-    const next = chosen.some((v) => JSON.stringify(v) === key) ? chosen.filter((v) => JSON.stringify(v) !== key) : [...chosen, value];
+    const next = chosen.some((v) => same(v, value)) ? chosen.filter((v) => !same(v, value)) : [...chosen, value];
     const facets = { ...current(), [f.key]: next };
     if (!next.length) delete facets[f.key];
     if (e.ctrlKey || e.metaKey) {
@@ -109,7 +120,7 @@ export function openFacets(o) {
     }
     staged = null;
     o.update({ ...o.state(), facets });
-    refresh(f.key);
+    reload(f.key);
     draw();
   };
   const applyStaged = (/** @type {KeyboardEvent} */ e) => {
@@ -117,20 +128,117 @@ export function openFacets(o) {
       const facets = staged;
       staged = null;
       o.update({ ...o.state(), facets });
-      refresh(null);
+      reload(null);
       draw();
     }
+  };
+  const removeSection = (/** @type {Field} */ f) => {
+    const keys = sections()
+      .map((x) => x.key)
+      .filter((k) => k !== f.key);
+    o.setSections?.(keys);
+    // A removed section's ticks go with it: nothing may filter the grid without being shown.
+    const { [f.key]: dropped, ...facets } = o.state().facets ?? {};
+    if (dropped?.length) {
+      o.update({ ...o.state(), facets });
+      reload(null);
+    }
+    draw();
+  };
+  const openAdd = (/** @type {Element} */ anchor) => {
+    const fields = addableSections(o.type, o.sections?.() ?? null);
+    openMenu({
+      anchor,
+      items: [
+        ...(fields.length ? fields.map((f) => ({ label: f.label, onSelect: () => addSection(f) })) : [{ label: t("filter.nothingToAdd"), disabled: true }]),
+        ...(o.sections?.() ? [{ separator: true }, { label: t("filter.resetSections"), onSelect: () => (o.setSections?.(null), reload(null), draw()) }] : []),
+      ],
+    });
+  };
+  const addSection = (/** @type {Field} */ f) => {
+    o.setSections?.([...sections().map((x) => x.key), f.key]);
+    opened[f.key] = true;
+    void load(f).catch(() => {});
+    draw();
+  };
+
+  /** @param {Field} f */
+  const sectionBody = (f) => {
+    const chosen = current()[f.key] ?? [];
+    const list = options[f.key];
+    if (!list) return h("p", { class: "ct-muted ct-facets__loading" }, t("app.loading"));
+    const named = list.map((x) => ({ ...x, label: label(f, x.value) }));
+    // A chosen value stays listed even when other filters leave it with nothing.
+    for (const v of chosen) if (!named.some((x) => same(x.value, v))) named.push({ value: v, label: label(f, v), count: 0 });
+    const query = (searches[f.key] ?? "").trim().toLowerCase();
+    const shown = query ? named.filter((x) => x.label.toLowerCase().includes(query)) : named;
+    const limit = query ? shown.length : (limits[f.key] ?? PAGE);
+    const search =
+      named.length >= SEARCH_FROM
+        ? h("input", {
+            class: "ct-input ct-facets__search",
+            type: "search",
+            value: searches[f.key] ?? "",
+            placeholder: t("filter.searchValues"),
+            "aria-label": t("filter.searchIn", { field: f.label }),
+            oninput: (e) => {
+              searches[f.key] = /** @type {HTMLInputElement} */ (e.target).value;
+              const input = /** @type {HTMLInputElement} */ (e.target);
+              const at = input.selectionStart;
+              draw();
+              // The redraw makes a new box: keep typing in it.
+              const again = /** @type {HTMLInputElement | null} */ (box.querySelector(`[data-search="${f.key}"]`));
+              again?.focus();
+              if (again && at !== null) again.setSelectionRange(at, at);
+            },
+            "data-search": f.key,
+          })
+        : null;
+    return [
+      search,
+      ...shown.slice(0, limit).map((x) => {
+        const on = chosen.some((v) => same(v, x.value));
+        const item = checkItem({ checked: on, label: x.label, badge: String(x.count), onclick: (e) => toggle(f, x.value, e) });
+        // Nothing left with the other sections applied: shown, but greyed.
+        if (x.count === 0 && !on) item.classList.add("ct-check-item--empty");
+        return item;
+      }),
+      query && !shown.length ? h("p", { class: "ct-muted ct-facets__loading" }, t("grid.empty")) : null,
+      shown.length > limit
+        ? h(
+            "button",
+            {
+              type: "button",
+              class: "ct-link-button ct-facets__more",
+              onclick: () => {
+                limits[f.key] = limit + PAGE;
+                draw();
+              },
+            },
+            icon("plus", { size: 12 }),
+            t("filter.showMore", { count: shown.length - limit }),
+          )
+        : null,
+    ];
   };
 
   const draw = () => {
     const state = o.state();
     const any = activeFilterCount(state) > 0;
+    const fields = sections();
+    if (first) {
+      // The first two sections, and any with ticks, start open.
+      fields.forEach((f, i) => (opened[f.key] ??= i < 2 || Boolean(state.facets?.[f.key]?.length)));
+      for (const f of fields) if (opened[f.key] && !options[f.key]) void load(f).catch(() => {});
+      first = false;
+    }
+    const conditions = countConditions(state.filter);
     render(
       box,
       h(
         "div",
         { class: "ct-facets__head" },
-        h("span", { class: "ct-facets__title" }, staged ? t("filter.releaseCtrl") : t("grid.filter")),
+        h("h2", { class: "ct-facets__title" }, staged ? t("filter.releaseCtrl") : t("grid.filter")),
         any
           ? h(
               "button",
@@ -141,90 +249,98 @@ export function openFacets(o) {
                   staged = null;
                   const { facets: _facets, ...rest } = o.state();
                   o.update({ ...rest, filter: null });
-                  refresh(null);
+                  reload(null);
                   draw();
                 },
               },
               t("filter.clearAll"),
             )
           : null,
+        o.onClose ? iconButton({ icon: "x", label: t("filter.closePanel"), onclick: () => o.onClose?.() }) : null,
       ),
-      fields.map((f) => {
-        const chosen = current()[f.key] ?? [];
-        return accordion({
-          title: f.label,
-          open: Boolean(opened[f.key]),
-          count: chosen.length,
-          onToggle: () => {
-            opened[f.key] = !opened[f.key];
-            if (opened[f.key] && !options[f.key]) void load(f);
-            draw();
-          },
-          body: () => {
-            const list = options[f.key];
-            if (!list) return h("p", { class: "ct-muted ct-facets__loading" }, t("app.loading"));
-            const limit = limits[f.key] ?? PAGE;
-            const named = list.map((x) => ({ ...x, label: label(f, x.value) }));
-            // A chosen value stays listed even when other filters leave it with nothing.
-            for (const v of chosen) if (!named.some((x) => JSON.stringify(x.value) === JSON.stringify(v))) named.push({ value: v, label: label(f, v), count: 0 });
-            return [
-              ...named.slice(0, limit).map((x) => checkItem({ checked: chosen.some((v) => JSON.stringify(v) === JSON.stringify(x.value)), label: x.label, badge: String(x.count), onclick: (e) => toggle(f, x.value, e) })),
-              ...(named.length > limit
-                ? [
-                    h(
-                      "button",
-                      {
-                        type: "button",
-                        class: "ct-link-button ct-facets__more",
-                        onclick: () => {
-                          limits[f.key] = limit + PAGE;
-                          draw();
-                        },
-                      },
-                      icon("plus", { size: 12 }),
-                      t("filter.showMore", { count: named.length - limit }),
-                    ),
-                  ]
-                : []),
-            ];
-          },
-        });
-      }),
+      h(
+        "div",
+        { class: "ct-facets__sections" },
+        fields.map((f) => {
+          const section = accordion({
+            title: f.label,
+            open: Boolean(opened[f.key]),
+            count: (current()[f.key] ?? []).length,
+            onToggle: () => {
+              opened[f.key] = !opened[f.key];
+              if (opened[f.key] && !options[f.key]) void load(f).catch(() => {});
+              draw();
+            },
+            body: () => /** @type {Node[]} */ ([sectionBody(f)].flat().filter(Boolean)),
+          });
+          if (o.setSections) {
+            const remove = iconButton({ icon: "x", label: t("filter.removeSection", { field: f.label }), class: "ct-facets__remove", onclick: () => removeSection(f) });
+            section.querySelector(".ct-accordion__head")?.after(remove);
+            section.classList.add("ct-facets__section");
+          }
+          return section;
+        }),
+        fields.length ? null : h("p", { class: "ct-muted ct-facets__loading" }, t("filter.noSections")),
+      ),
+      o.setSections
+        ? h(
+            "button",
+            { type: "button", class: "ct-link-button ct-facets__add", "aria-haspopup": "menu", onclick: (e) => openAdd(/** @type {Element} */ (e.currentTarget)) },
+            icon("plus", { size: 12 }),
+            t("filter.addSection"),
+          )
+        : null,
       h(
         "button",
         {
           type: "button",
-          class: "ct-button ct-facets__advanced",
+          class: `ct-button ct-facets__advanced${conditions ? " ct-facets__advanced--on" : ""}`,
           onclick: async () => {
-            handle?.close();
             const filter = await editFilter({ schema: o.schema, type: o.type, filter: o.state().filter });
-            if (filter !== undefined) o.update({ ...o.state(), filter });
+            if (filter !== undefined) {
+              o.update({ ...o.state(), filter });
+              reload(null);
+              draw();
+            }
           },
         },
         icon("sliders"),
-        countConditions(state.filter) ? t("filter.advancedCount", { count: countConditions(state.filter) }) : t("filter.advanced"),
+        conditions ? t("filter.advancedCount", { count: conditions }) : t("filter.advanced"),
       ),
     );
   };
 
-  for (const f of fields) if (opened[f.key]) void load(f);
-  draw();
   window.addEventListener("keyup", applyStaged);
   links.addEventListener(NAMES_EVENT, draw);
+  draw();
+  return {
+    el: box,
+    refresh: () => {
+      reload(null);
+      draw();
+    },
+    destroy: () => {
+      window.removeEventListener("keyup", applyStaged);
+      links.removeEventListener(NAMES_EVENT, draw);
+      if (staged) o.update({ ...o.state(), facets: staged });
+      staged = null;
+    },
+  };
+}
+
+/**
+ * Opens the panel under the Filter button (phones, and pages without a docked panel).
+ * @param {FacetOptions & { anchor: HTMLElement }} o
+ */
+export function openFacets(o) {
+  const facets = createFacets(o);
   /** @type {import("../../ui/popover.js").PopoverHandle | null} */
   const handle = openPopover({
     anchor: o.anchor,
     align: "end",
     className: "ct-pop--facets",
-    content: box,
-    onClose: () => {
-      window.removeEventListener("keyup", applyStaged);
-      links.removeEventListener(NAMES_EVENT, draw);
-      if (staged) o.update({ ...o.state(), facets: staged });
-    },
+    content: facets.el,
+    onClose: () => facets.destroy(),
   });
-  if (!handle) {
-    window.removeEventListener("keyup", applyStaged);
-    links.removeEventListener(NAMES_EVENT, draw);
-  }
+  if (!handle) facets.destroy();
 }
