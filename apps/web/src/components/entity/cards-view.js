@@ -104,7 +104,7 @@ export class CardsView {
           page.thumbs.draw(id, page.view?.columns.get(id)?.[THUMBNAIL_KEY], "ct-card-item__thumb"),
           record
             ? [
-                h("a", { class: "ct-table__title ct-mono ct-card-item__title", href: page.titleHref(record) }, title ? fieldText(page.schema, title, record.fields[title.key]) || `#${id}` : `#${id}`),
+                h("a", { class: "ct-table__title ct-card-item__title", href: page.titleHref(record) }, title ? fieldText(page.schema, title, record.fields[title.key]) || `#${id}` : `#${id}`),
                 fields.map((f) => h("div", { class: "ct-card-item__line", title: f.label }, fieldView(f, record, page.fieldCtx))),
               ].flat()
             : h("span", { class: "ct-table__placeholder" }),

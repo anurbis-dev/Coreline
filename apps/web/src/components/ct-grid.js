@@ -9,13 +9,13 @@ import { fieldLabelForGroup } from "../lib/group-label.js";
 import { nextSort, readGridState, viewFilter, writeGridState } from "../lib/grid-state.js";
 import { NAMES_EVENT, links } from "../lib/links.js";
 import { CHANGE_EVENT, LiveView } from "../lib/live-view.js";
-import { VIEW_MODES, loadConfig, saveConfig } from "../lib/page-config.js";
+import { DENSITIES, VIEW_MODES, choiceWidth, loadConfig, saveConfig } from "../lib/page-config.js";
 import { usedFields } from "../lib/project-settings.js";
 import { STATE_EVENT, SCHEMA_EVENT, realtime } from "../lib/realtime.js";
 import { recordHref } from "../lib/record-paths.js";
 import { replaceAddress } from "../lib/router.js";
 import { saveField } from "../lib/save.js";
-import { entityType, loadSchema } from "../lib/schema.js";
+import { choicesOf, entityType, loadSchema } from "../lib/schema.js";
 import { clickSelection } from "../lib/selection.js";
 import { currentUser } from "../lib/session.js";
 import { THUMBNAIL_COLUMN, THUMBNAIL_KEY } from "../lib/thumbnails.js";
@@ -50,6 +50,7 @@ import { Thumbnails } from "./entity/thumbnail.js";
 const PHONE = "(max-width: 40rem)";
 const MODE_ICONS = { table: "table", cards: "cards", list: "list" };
 const MODE_LABELS = { table: "grid.viewTable", cards: "grid.viewCards", list: "grid.viewList" };
+const DENSITY_LABELS = { compact: "grid.densityCompact", comfortable: "grid.densityComfortable", media: "grid.densityMedia" };
 
 export class CtGrid extends HTMLElement {
   /** @type {{ project?: string, type?: string }} */
@@ -216,7 +217,11 @@ export class CtGrid extends HTMLElement {
       },
     };
     const before = this.hasThumbnail();
-    this.config = loadConfig(type.key, this.columnFields(), type.displayField, { phone: this.phone.matches });
+    this.config = loadConfig(type.key, this.columnFields(), type.displayField, {
+      phone: this.phone.matches,
+      // Choice columns as wide as their longest label, so a status pill is read whole.
+      widthOf: (f) => (f.type === "status" || f.type === "enum" ? choiceWidth(choicesOf(schema, f).filter((c) => !c.hidden).map((c) => c.label ?? c.key)) : undefined),
+    });
     if (firstTime) return;
     this.buildBody();
     if (before !== this.hasThumbnail()) this.subscribe();
@@ -590,7 +595,7 @@ export class CtGrid extends HTMLElement {
       h(
         "div",
         { class: "ct-record-row__top" },
-        h("span", { class: "ct-table__title ct-mono" }, display ? fieldText(this.schema, display, record.fields[display.key]) || `#${id}` : `#${id}`),
+        h("span", { class: "ct-table__title" }, display ? fieldText(this.schema, display, record.fields[display.key]) || `#${id}` : `#${id}`),
         status && record.fields[status.key] ? fieldView(status, record, this.fieldCtx) : null,
       ),
       // The description, or the first link when there is none: something that tells rows apart.
@@ -613,12 +618,22 @@ export class CtGrid extends HTMLElement {
         onclick: (e) =>
           void openMenu({
             anchor: /** @type {Element} */ (e.currentTarget),
-            items: VIEW_MODES.map((mode) => ({
-              label: t(MODE_LABELS[mode]),
-              icon: MODE_ICONS[mode],
-              active: mode === config.viewMode,
-              onSelect: () => this.setViewMode(mode),
-            })),
+            items: [
+              ...VIEW_MODES.map((mode) => ({
+                label: t(MODE_LABELS[mode]),
+                icon: MODE_ICONS[mode],
+                active: mode === config.viewMode,
+                onSelect: () => this.setViewMode(mode),
+              })),
+              // Row density applies to the table; the cards are the media view already.
+              ...(config.viewMode === "table"
+                ? [
+                    { separator: true },
+                    { heading: t("grid.density") },
+                    ...DENSITIES.map((d) => ({ label: t(DENSITY_LABELS[d]), active: d === config.density, onSelect: () => this.setDensity(d) })),
+                  ]
+                : []),
+            ],
           }),
       }),
       h("h1", { class: "ct-toolbar__title ct-mono", tabindex: "-1" }, type.labelPlural),
@@ -712,6 +727,15 @@ export class CtGrid extends HTMLElement {
     this.saveConfig();
     this.buildBody();
     if (before !== this.hasThumbnail()) this.subscribe();
+  }
+
+  /** @param {import("../lib/page-config.js").Density} density */
+  setDensity(density) {
+    const config = this.config;
+    if (!config || config.density === density) return;
+    config.density = density;
+    this.saveConfig();
+    this.buildBody();
   }
 
   /** @param {{ field: string, dir: "asc" | "desc" }[]} group */

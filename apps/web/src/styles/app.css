@@ -146,6 +146,10 @@ input[type="number"]::-webkit-outer-spin-button {
   margin: 0;
 }
 
+.ct-num {
+  font-variant-numeric: tabular-nums;
+}
+
 .ct-mono {
   font-family: var(--ct-font-mono);
 }
@@ -1883,6 +1887,10 @@ ct-record-view {
   font-variant-numeric: tabular-nums;
 }
 
+.ct-table__cell {
+  color: var(--ct-text-primary);
+}
+
 .ct-table__cell--wrap {
   align-items: flex-start;
   padding-block: 0.125rem;
@@ -1912,9 +1920,8 @@ ct-record-view {
   position: relative;
   min-height: 1.875rem;
   padding-right: 0.625rem;
-  font-family: var(--ct-font-mono);
-  font-size: var(--ct-text-xs);
-  text-transform: uppercase;
+  font-size: var(--ct-text-sm);
+  font-weight: 600;
   color: var(--ct-text-secondary);
   background: var(--ct-bg-secondary);
   border-right: 1px solid var(--ct-border);
@@ -1965,6 +1972,33 @@ ct-record-view {
 
 .ct-table__title-box {
   min-width: 0;
+  line-height: 1.3;
+}
+
+/* Thumbnails follow the row height of the density (plan A2), 16:9. */
+.ct-table .ct-thumbnail {
+  width: 2.875rem;
+  height: 1.625rem;
+}
+
+.ct-table[data-density="comfortable"] .ct-thumbnail {
+  width: 3.75rem;
+  height: 2.125rem;
+}
+
+.ct-table[data-density="media"] .ct-thumbnail {
+  width: 5.375rem;
+  height: 3rem;
+}
+
+/* A choice column is sized to its longest label; the chip's arrow shows on the row the pointer is on. */
+.ct-table .ct-chip__arrow {
+  opacity: 0;
+}
+
+.ct-table__row:hover .ct-chip__arrow,
+.ct-table .ct-chip:focus-visible .ct-chip__arrow {
+  opacity: 0.6;
 }
 
 .ct-table__title {

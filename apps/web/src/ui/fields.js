@@ -24,8 +24,10 @@ import { showError } from "./toast.js";
  */
 
 const NOT_EDITABLE_TYPES = new Set(["file", "image"]);
-/** Types drawn in the data's own monospaced style, like the prototype's technical columns. */
-const MONO_TYPES = new Set(["number", "percent", "duration", "currency", "timecode", "date", "datetime", "color"]);
+/** Types drawn monospaced: timecode and color codes only; the rest is proportional (plan A2). */
+const MONO_TYPES = new Set(["timecode", "color"]);
+/** Types drawn with figures of equal width, so numbers and dates line up in a column. */
+const NUMBER_TYPES = new Set(["number", "percent", "duration", "currency", "date", "datetime"]);
 
 /**
  * Whether the reader gets an editor for the field: not built-in, a type edited in place, and allowed by their role
@@ -138,11 +140,12 @@ export function fieldView(field, record, ctx) {
       if (value === null || value === undefined || value === "") return "";
       const bar = h("span", { class: "ct-field__bar-fill" });
       bar.style.width = `${Math.max(0, Math.min(100, n))}%`;
-      return h("span", { class: "ct-field__percent ct-mono" }, h("span", { class: "ct-field__bar", "aria-hidden": "true" }, bar), fieldText(schema, field, value));
+      return h("span", { class: "ct-field__percent ct-num" }, h("span", { class: "ct-field__bar", "aria-hidden": "true" }, bar), fieldText(schema, field, value));
     }
     default: {
       const text = fieldText(schema, field, value);
-      return MONO_TYPES.has(field.type) ? h("span", { class: "ct-mono" }, text) : text;
+      if (MONO_TYPES.has(field.type)) return h("span", { class: "ct-mono" }, text);
+      return NUMBER_TYPES.has(field.type) ? h("span", { class: "ct-num" }, text) : text;
     }
   }
 }
