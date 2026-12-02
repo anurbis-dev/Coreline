@@ -58,7 +58,7 @@ A JSON tree: `and` / `or`, operators (`is`, `is_not`, `in`, `contains`, `between
 ## Caching
 
 - Server: schema and compiled permissions in memory with a version number.
-- Client and agent: normalized store keyed by (type, id) with a record version; views store only lists of ids. A page renders from cache first, then deltas are applied.
+- Client and agent: normalized store keyed by (type, id) with a record version; views store only lists of ids. A page renders from cache first, then deltas are applied. In the web client today: views a page closed stay subscribed in memory for a while (ADR-0046), so a page opened again renders from them at once; the IndexedDB layer under them comes next.
 - Agent: local database, synchronized by `seq`, serving the integrated software over localhost.
 
 ## Concurrent editing

@@ -31,6 +31,20 @@ export class LiveView extends EventTarget {
   staleColumns = new Set();
   /** The rows last asked for by `ensure`, from and to (exclusive): what the client shows. */
   shown = [0, 0];
+  /**
+   * Whether a page shows the view. A view kept warm after its page closed (ADR-0046) still applies deltas but fetches
+   * nothing: stale linked columns wait until it is shown again.
+   */
+  active = true;
+  /** Whether rows were added at the end since the last id list, out of the view's order (ADR-0026). */
+  unordered = false;
+  /**
+   * Set by `reload`: the server dropped the view (access or schema changed, or too many changes were missed), so the
+   * records held may show fields no longer visible or old values. The next id list starts from no records.
+   */
+  stale = false;
+  /** Counts the times held records were thrown away; a fetch that started before keeps nothing. */
+  epoch = 0;
   /** @type {Map<number, number>} id → position, rebuilt lazily */
   index = new Map();
   indexValid = false;
@@ -51,6 +65,14 @@ export class LiveView extends EventTarget {
       case "view":
         this.ids = msg.ids;
         this.indexValid = false;
+        this.unordered = false;
+        if (this.stale) {
+          this.stale = false;
+          this.epoch++;
+          this.records.clear();
+          this.columns.clear();
+          this.staleColumns.clear();
+        }
         this.ready = true;
         this.error = null;
         // Records that left the view are dropped; the rest stay, and upserts after `since` refresh them.
@@ -67,6 +89,7 @@ export class LiveView extends EventTarget {
               // A new row goes to the end until the view is subscribed again (ADR-0026).
               this.ids.push(c.id);
               this.index.set(c.id, this.ids.length - 1);
+              this.unordered = true;
             }
           } else if (this.has(c.id)) {
             this.ids.splice(this.position(c.id), 1);
@@ -82,6 +105,7 @@ export class LiveView extends EventTarget {
         return;
       }
       case "reload":
+        this.stale = true;
         return;
       case "error":
         this.error = msg.message;
@@ -116,7 +140,7 @@ export class LiveView extends EventTarget {
 
   /** Fetches the stale linked columns of the rows shown. */
   async refreshShown() {
-    if (!this.staleColumns.size) return;
+    if (!this.active || !this.staleColumns.size) return;
     const ids = this.ids.slice(this.shown[0], this.shown[1]).filter((id) => this.staleColumns.has(id) && this.records.has(id));
     for (const id of ids) this.staleColumns.delete(id);
     await this.refreshColumns(ids);
@@ -129,7 +153,9 @@ export class LiveView extends EventTarget {
   async refreshColumns(ids) {
     if (!this.fetchColumns) return;
     for (let i = 0; i < ids.length; i += COLUMN_PAGE) {
+      const epoch = this.epoch;
       const values = await this.fetchColumns(ids.slice(i, i + COLUMN_PAGE));
+      if (epoch !== this.epoch) return;
       for (const [id, v] of Object.entries(values)) if (this.has(Number(id))) this.columns.set(Number(id), v);
       this.dispatchEvent(new Event(CHANGE_EVENT));
     }
@@ -161,9 +187,10 @@ export class LiveView extends EventTarget {
     for (let i = 0; i < want.length; i += PAGE) {
       const chunk = want.slice(i, i + PAGE);
       for (const id of chunk) this.loading.add(id);
+      const epoch = this.epoch;
       try {
         const records = await this.fetchRecords(chunk);
-        for (const r of records) if (this.has(r.id)) this.put(r);
+        if (epoch === this.epoch) for (const r of records) if (this.has(r.id)) this.put(r);
       } finally {
         for (const id of chunk) this.loading.delete(id);
       }

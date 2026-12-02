@@ -112,3 +112,28 @@ test("linked columns survive deltas and are fetched again for loaded rows when s
   view.apply({ t: "delta", seq: 3, changes: [{ sub: "v1", op: "remove", id: 2 }] });
   assert.equal(view.columns.has(2), false);
 });
+
+test("after a reload the next id list starts from no records, and a fetch from before keeps nothing", async () => {
+  /** @type {() => void} */
+  let release = () => {};
+  const view = new LiveView((ids) => new Promise((resolve) => (release = () => resolve(ids.map((id) => rec(id, 1, "before"))))));
+  view.apply({ t: "view", seq: 1, ids: [1, 2] });
+  view.put(rec(1, 1, "hidden now"));
+  const pending = view.ensure(0, 2);
+  view.apply({ t: "reload" });
+  assert.equal(view.records.size, 1, "kept until the new id list arrives");
+  view.apply({ t: "view", seq: 5, ids: [1, 2] });
+  assert.equal(view.records.size, 0);
+  assert.equal(view.stale, false);
+  release();
+  await pending;
+  assert.equal(view.records.size, 0, "the fetch that started before the reload is dropped");
+});
+
+test("an ordinary id list keeps the records held", () => {
+  const view = new LiveView(async () => []);
+  view.apply({ t: "view", seq: 1, ids: [1, 2] });
+  view.put(rec(1, 1));
+  view.apply({ t: "view", seq: 2, ids: [2, 1] });
+  assert.deepEqual([...view.records.keys()], [1]);
+});

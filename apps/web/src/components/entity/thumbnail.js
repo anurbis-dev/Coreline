@@ -16,18 +16,24 @@ import { showError } from "../../ui/toast.js";
 /** Decoded pictures kept: a few screens of rows. Scrolling through 100,000 records must not keep them all. */
 const MAX_IMAGES = 400;
 
+/** A new map of decoded pictures, the most recently drawn kept. @returns {LruMap<string, HTMLImageElement>} */
+export function imageCache() {
+  return new LruMap(MAX_IMAGES);
+}
+
 /** Keeps decoded pictures and upload state across redraws. */
 export class Thumbnails {
-  /** @type {LruMap<string, HTMLImageElement>} by record and URL, the most recently drawn kept */
-  images = new LruMap(MAX_IMAGES);
   /** @type {Set<number>} */
   uploading = new Set();
 
   /**
    * @param {{ type: () => EntityType | null, redraw: () => void, setField: (id: number, field: Field, value: unknown) => Promise<boolean>, refresh: (id: number) => Promise<void> }} o
+   * @param {LruMap<string, HTMLImageElement>} [images] decoded pictures by type, record and URL; pages that are never
+   *   on screen together pass one shared map, so a page opened again shows its pictures at once instead of loading them
    */
-  constructor(o) {
+  constructor(o, images = new LruMap(MAX_IMAGES)) {
     this.o = o;
+    this.images = images;
   }
 
   clear() {
@@ -69,10 +75,11 @@ export class Thumbnails {
    * @param {string} url
    */
   image(id, url) {
-    const key = `${id} ${url}`;
+    const prefix = `${this.o.type()?.key ?? ""} ${id} `;
+    const key = prefix + url;
     let img = this.images.get(key);
     if (!img) {
-      for (const k of this.images.keys()) if (k.startsWith(`${id} `)) this.images.delete(k);
+      for (const k of this.images.keys()) if (k.startsWith(prefix)) this.images.delete(k);
       img = h("img", { class: "ct-thumbnail__img", src: url, alt: "", decoding: "async" });
       this.images.set(key, img);
     }
