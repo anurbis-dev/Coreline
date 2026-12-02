@@ -1,5 +1,5 @@
 // A new server starts ready to use (ADR-0044): on the first start it applies the starter schema, notification rules,
-// roles and departments from templates/. A server that already has a schema is never touched.
+// roles and departments from templates/, and the project bar order. A server that already has a schema is never touched.
 
 import { readFile } from "node:fs/promises";
 import type pg from "pg";
@@ -9,6 +9,7 @@ import { saveRule } from "../notifications/notifications.ts";
 import { ADMIN_ROLE } from "../auth/auth.ts";
 import type { PermissionService } from "../auth/permissions.ts";
 import { applyBatch } from "../data/write.ts";
+import { updateSettings } from "../settings.ts";
 
 export const TEMPLATES_DIR = new URL("../../../../templates/", import.meta.url);
 
@@ -25,6 +26,9 @@ export const STARTER_DEPARTMENTS = [
   { name: "Compositing", code: "comp", color: "#eb5757" },
   { name: "Production", code: "prod", color: "#8a94a6" },
 ];
+
+/** The starter project bar (ADR-0045), in production order; the other starter types are under "More". */
+export const STARTER_PROJECT_NAV = ["shot", "asset", "task", "version", "playlist", "note"];
 
 interface RolesDocument {
   format: "coreline-roles";
@@ -68,7 +72,9 @@ export async function ensureStarterSetup(pool: pg.Pool, meta: MetaService, perms
     if (schema.types.has("department")) {
       await applyBatch(pool, schema, null, STARTER_DEPARTMENTS.map((fields) => ({ op: "create" as const, type: "department", fields })));
     }
-    console.log("starter setup applied: schema, notification rules, roles, departments (ADR-0044)");
+    const tabs = STARTER_PROJECT_NAV.filter((k) => schema.types.has(k));
+    if (tabs.length) await updateSettings(pool, null, { "ui.projectNav": { tabs } });
+    console.log("starter setup applied: schema, notification rules, roles, departments, project bar (ADR-0044, ADR-0045)");
     return true;
   } finally {
     await lock.query("SELECT pg_advisory_unlock($1)", [SETUP_LOCK]).catch(() => {});
