@@ -75,7 +75,7 @@ if (child) {
   };
   process.stdin.once("end", gone);
   process.stdin.once("close", gone);
-  process.stdin.once("error", gone);
+  process.stdin.on("error", gone);
   try {
     apiKey = (await readHandshake(process.stdin)).apiKey;
   } catch (e) {
