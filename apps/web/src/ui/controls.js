@@ -27,15 +27,15 @@ export function iconButton(o) {
 
 /**
  * A row with a check box drawn as an icon, for filter lists and field lists.
- * @param {{ checked: boolean, label: string, mono?: boolean, badge?: string | null, onclick: (e: MouseEvent) => void }} o
+ * @param {{ checked: boolean, label: string, badge?: string | null, onclick: (e: MouseEvent) => void }} o
  */
 export function checkItem(o) {
   return h(
     "button",
     { type: "button", class: "ct-check-item", role: "checkbox", "aria-checked": String(o.checked), onclick: /** @type {EventListener} */ (o.onclick) },
     icon(o.checked ? "checked" : "unchecked", { class: o.checked ? "ct-check-item__box ct-check-item__box--on" : "ct-check-item__box" }),
-    h("span", { class: `ct-check-item__label${o.mono ? " ct-mono" : ""}` }, o.label),
-    o.badge ? h("span", { class: "ct-check-item__badge ct-mono" }, o.badge) : null,
+    h("span", { class: "ct-check-item__label" }, o.label),
+    o.badge ? h("span", { class: "ct-check-item__badge" }, o.badge) : null,
   );
 }
 

@@ -167,7 +167,7 @@ export class CtMyTasks extends HTMLElement {
     const filters = activeFilterCount(this.state);
     render(
       this.head,
-      h("h1", { class: "ct-toolbar__title ct-mono", tabindex: "-1" }, t("myTasks.title", { count: this.view?.ids.length ?? 0 })),
+      h("h1", { class: "ct-toolbar__title", tabindex: "-1" }, t("myTasks.title", { count: this.view?.ids.length ?? 0 })),
       iconButton({
         icon: "filter",
         label: t("grid.filter"),
@@ -208,12 +208,12 @@ export class CtMyTasks extends HTMLElement {
       h(
         "div",
         { class: "ct-record-row__top" },
-        h("a", { class: "ct-table__title ct-mono", href: recordHref(schema, { type: type.key, id }, project) }, display ? fieldText(schema, display, r.fields[display.key]) || `#${id}` : `#${id}`),
+        h("a", { class: "ct-table__title", href: recordHref(schema, { type: type.key, id }, project) }, display ? fieldText(schema, display, r.fields[display.key]) || `#${id}` : `#${id}`),
         status ? chip({ label: status.label ?? status.key, color: status.color, small: true }) : null,
       ),
       h(
         "p",
-        { class: "ct-record-row__text ct-mono" },
+        { class: "ct-record-row__text" },
         entity ? h("a", { class: "ct-link", href: recordHref(schema, entity, project) }, links.name(entity) ?? "…") : null,
         due && r.fields[due.key] ? h("span", { class: "ct-muted" }, ` · ${t("myTasks.due", { date: fieldText(schema, due, r.fields[due.key]) })}`) : null,
       ),

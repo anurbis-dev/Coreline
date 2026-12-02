@@ -904,5 +904,7 @@
   "grid.density": "Row density",
   "grid.densityCompact": "Compact",
   "grid.densityComfortable": "Comfortable",
-  "grid.densityMedia": "Media"
+  "grid.densityMedia": "Media",
+  "nav.lightTheme": "Light theme",
+  "nav.darkTheme": "Dark theme"
 }

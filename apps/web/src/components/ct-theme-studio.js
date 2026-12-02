@@ -52,7 +52,7 @@ export class CtThemeStudio extends HTMLElement {
               "button",
               {
                 type: "button",
-                class: `ct-toggle-chip ct-mono${state.active === p.id ? " ct-toggle-chip--on" : ""}`,
+                class: `ct-toggle-chip${state.active === p.id ? " ct-toggle-chip--on" : ""}`,
                 "aria-pressed": String(state.active === p.id),
                 onclick: () => {
                   state.active = p.id;

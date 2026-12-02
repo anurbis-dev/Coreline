@@ -408,7 +408,7 @@ export function openLinkPicker(anchor, field, value, ctx, commit) {
           },
           multi ? icon(isChosen(f.ref) ? "checked" : "unchecked", { class: "ct-menu__check" }) : null,
           h("span", { class: "ct-menu__label" }, f.name),
-          targets.length > 1 ? h("span", { class: "ct-menu__hint ct-mono" }, f.label) : null,
+          targets.length > 1 ? h("span", { class: "ct-menu__hint" }, f.label) : null,
         ),
       ),
     );

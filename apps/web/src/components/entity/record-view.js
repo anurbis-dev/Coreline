@@ -383,7 +383,7 @@ export class CtRecordView extends HTMLElement {
       h(
         "div",
         { class: "ct-record__compact-head" },
-        h("div", {}, h("a", { class: "ct-record__compact-title ct-mono", href: this.fullHref(record) }, this.titleOf(record)), h("div", { class: "ct-record__type ct-mono" }, type.label)),
+        h("div", {}, h("a", { class: "ct-record__compact-title", href: this.fullHref(record) }, this.titleOf(record)), h("div", { class: "ct-record__type" }, type.label)),
         this.drawStatuses(record),
       ),
       this.drawThumbnail(record, "ct-record__picture"),
@@ -412,12 +412,12 @@ export class CtRecordView extends HTMLElement {
           { class: "ct-record__crumbs" },
           projectId !== null
             ? [
-                h("a", { class: "ct-link ct-mono ct-record__crumb-project", href: `/projects/${projectId}` }, links.name({ type: "project", id: projectId }) ?? t("grid.project")),
+                h("a", { class: "ct-link ct-record__crumb-project", href: `/projects/${projectId}` }, links.name({ type: "project", id: projectId }) ?? t("grid.project")),
                 h("span", { class: "ct-muted" }, "/"),
               ]
             : null,
-          h("a", { class: "ct-record__type ct-record__type--badge ct-mono", href: projectId !== null && type.projectScoped ? `/projects/${projectId}/${type.key}` : `/data/${type.key}` }, type.label),
-          layout.name ? h("span", { class: "ct-record__view-name ct-mono" }, `[${layout.name}]`) : null,
+          h("a", { class: "ct-record__type ct-record__type--badge", href: projectId !== null && type.projectScoped ? `/projects/${projectId}/${type.key}` : `/data/${type.key}` }, type.label),
+          layout.name ? h("span", { class: "ct-record__view-name" }, `[${layout.name}]`) : null,
           h("span", { class: "ct-record__spacer" }),
           iconButton({ icon: "more", label: t("record.pageSettings"), haspopup: true, onclick: (e) => this.openPageMenu(/** @type {Element} */ (e.currentTarget)) }),
         ),
@@ -425,7 +425,7 @@ export class CtRecordView extends HTMLElement {
           "div",
           { class: "ct-record__title-row" },
           this.drawThumbnail(record, "ct-record__head-picture"),
-          h("div", { class: "ct-record__title-box" }, h("div", { class: "ct-record__title-line" }, h("h1", { class: "ct-record__title ct-mono", tabindex: "-1" }, this.titleOf(record)), this.drawStatuses(record)), this.drawDescription(record)),
+          h("div", { class: "ct-record__title-box" }, h("div", { class: "ct-record__title-line" }, h("h1", { class: "ct-record__title", tabindex: "-1" }, this.titleOf(record)), this.drawStatuses(record)), this.drawDescription(record)),
           layout.headerFields.length ? this.drawHeaderFields(record, layout.headerFields) : null,
         ),
         h(
@@ -459,7 +459,7 @@ export class CtRecordView extends HTMLElement {
     // The open linked tab has a live view: its size is the count, kept for when another tab is chosen.
     if (key === this.tab && this.linked?.ready) this.counts[key] = this.linked.ids.length;
     const count = key === TAB_ACTIVITY ? (this.notes?.ids.length ?? 0) + this.events.length : this.counts[key];
-    return count === undefined ? null : h("span", { class: "ct-record__tab-count ct-mono" }, count);
+    return count === undefined ? null : h("span", { class: "ct-record__tab-count ct-num" }, count);
   }
 
   /**
@@ -506,7 +506,7 @@ export class CtRecordView extends HTMLElement {
         const field = type.fields.find((f) => f.key === key);
         // A field the project switched off (ADR-0031) stays in the layout for the projects that use it.
         if (!field || field.enabled === false) return null;
-        return h("div", { class: "ct-record__strip-item" }, h("dt", { class: "ct-mono" }, field.label), this.valueCell(field, record, ctx, "dd"));
+        return h("div", { class: "ct-record__strip-item" }, h("dt", {}, field.label), this.valueCell(field, record, ctx, "dd"));
       }),
     );
   }
@@ -688,8 +688,8 @@ export class CtRecordView extends HTMLElement {
     return h(
       "li",
       { class: "ct-record__item" },
-      h("span", { class: "ct-avatar ct-mono", "aria-hidden": "true" }, initials),
-      h("div", { class: "ct-record__item-body" }, h("div", { class: "ct-record__item-head" }, h("span", { class: "ct-record__who" }, who), h("time", { class: "ct-muted ct-mono", datetime: at }, formatWhen(at))), body),
+      h("span", { class: "ct-avatar", "aria-hidden": "true" }, initials),
+      h("div", { class: "ct-record__item-body" }, h("div", { class: "ct-record__item-head" }, h("span", { class: "ct-record__who" }, who), h("time", { class: "ct-muted ct-num", datetime: at }, formatWhen(at))), body),
     );
   }
 
@@ -779,13 +779,13 @@ export class CtRecordView extends HTMLElement {
     return h(
       "section",
       { class: "ct-record__panel" },
-      h("h2", { class: "ct-record__panel-title" }, this.tabLabel(tab), h("span", { class: "ct-count ct-mono" }, view.ids.length), more ? h("a", { class: "ct-link ct-record__panel-link", href: more }, t("record.openInGrid")) : null),
+      h("h2", { class: "ct-record__panel-title" }, this.tabLabel(tab), h("span", { class: "ct-count ct-num" }, view.ids.length), more ? h("a", { class: "ct-link ct-record__panel-link", href: more }, t("record.openInGrid")) : null),
       rows.length === 0 && view.ready ? h("p", { class: "ct-muted" }, t("record.noneLinked", { type: type.labelPlural })) : null,
       rows.length
         ? h(
             "div",
             { class: "ct-record__linked", role: "table", "data-pan": "" },
-            sized(h("div", { class: "ct-record__linked-row ct-record__linked-row--head ct-mono", role: "row" }, h("span", { role: "columnheader" }, display?.label ?? "#"), columns.map((f) => h("span", { role: "columnheader" }, f.label)))),
+            sized(h("div", { class: "ct-record__linked-row ct-record__linked-row--head", role: "row" }, h("span", { role: "columnheader" }, display?.label ?? "#"), columns.map((f) => h("span", { role: "columnheader" }, f.label)))),
             rows.map((id) => {
               const r = view.records.get(id);
               if (!r) return sized(h("div", { class: "ct-record__linked-row", role: "row" }, h("span", { class: "ct-table__placeholder" })));
@@ -793,7 +793,7 @@ export class CtRecordView extends HTMLElement {
                 h(
                   "div",
                   { class: "ct-record__linked-row", role: "row" },
-                  h("a", { class: "ct-table__title ct-mono", role: "cell", href: recordHref(props.schema, { type: type.key, id }, props.projectId ?? r.projectId) }, display ? fieldText(props.schema, display, r.fields[display.key]) || `#${id}` : `#${id}`),
+                  h("a", { class: "ct-table__title", role: "cell", href: recordHref(props.schema, { type: type.key, id }, props.projectId ?? r.projectId) }, display ? fieldText(props.schema, display, r.fields[display.key]) || `#${id}` : `#${id}`),
                   columns.map((f) => h("span", { role: "cell" }, fieldView(f, r, saveCtx))),
                 ),
               );
@@ -851,11 +851,11 @@ export class CtRecordView extends HTMLElement {
     return h(
       "div",
       { class: "ct-record__editor" },
-      h("span", { class: "ct-record__editor-title ct-mono" }, icon("layout"), t("record.editorTitle", { name: layout.name ?? t("record.defaultView") })),
+      h("span", { class: "ct-record__editor-title" }, icon("layout"), t("record.editorTitle", { name: layout.name ?? t("record.defaultView") })),
       h(
         "div",
         { class: "ct-record__editor-group" },
-        h("span", { class: "ct-record__editor-label ct-mono" }, t("record.headerFields")),
+        h("span", { class: "ct-record__editor-label" }, t("record.headerFields")),
         usedFields(headerCandidates(props.type)).map((f) => {
           const on = layout.headerFields.includes(f.key);
           return h(
@@ -907,7 +907,7 @@ export class CtRecordView extends HTMLElement {
       h(
         "div",
         { class: "ct-record__editor-group" },
-        h("span", { class: "ct-record__editor-label ct-mono" }, t("record.tabs")),
+        h("span", { class: "ct-record__editor-label" }, t("record.tabs")),
         allTabs.map((key) => {
           const on = layout.tabs.includes(key);
           return h(
