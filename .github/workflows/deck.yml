@@ -1,0 +1,190 @@
+name: Deck
+
+# Coreline Deck (ADR-0047): builds the Tauri app with the agent as a Node single executable on Windows, macOS and
+# Linux, and starts it headless (`coreline-deck --smoke`). The Linux check of ADR-0047: the packages must start on
+# Rocky 9 and Ubuntu 22.04; the AppImage on Rocky 8 is tried and reported only.
+
+on:
+  pull_request:
+    paths:
+      - apps/deck/**
+      - apps/agent/**
+      - packages/shared/**
+      - .github/workflows/deck.yml
+  push:
+    branches: [main]
+    paths:
+      - apps/deck/**
+      - apps/agent/**
+      - packages/shared/**
+      - .github/workflows/deck.yml
+  workflow_dispatch:
+
+concurrency:
+  group: deck-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The Electron window (apps/desktop) is not built here.
+  ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+
+jobs:
+  build:
+    name: build (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows
+            os: windows-latest
+            bundles: nsis
+          - name: macos
+            os: macos-latest
+            bundles: app,dmg
+          # The oldest supported Ubuntu: what is linked here sets the lowest glibc the build needs.
+          - name: linux
+            os: ubuntu-22.04
+            bundles: deb,rpm,appimage
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install Linux build libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo rm -f /var/lib/man-db/auto-update
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            build-essential file patchelf xdg-utils libssl-dev libxdo-dev librsvg2-dev \
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/deck/src-tauri -> target
+      - run: npm ci
+      - name: Build the agent as one executable
+        run: npm run build:sea -w @coreline/agent
+      - name: Build Deck
+        working-directory: apps/deck
+        run: npx tauri build --bundles ${{ matrix.bundles }}
+      - name: Sizes
+        run: |
+          {
+            echo "### Deck build (${{ matrix.name }})"
+            echo '```'
+            ls -l apps/agent/dist/coreline-agent-* | awk '{print $5, $NF}'
+            cd apps/deck/src-tauri/target/release
+            ls -l coreline-deck* coreline-agent* | awk '{print $5, $NF}'
+            du -sh bundle/*/* 2>/dev/null || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Smoke (start, tray, window, agent answers)
+        if: runner.os != 'Linux'
+        timeout-minutes: 5
+        working-directory: apps/deck/src-tauri/target/release
+        run: |
+          code=0
+          ./coreline-deck --smoke "$RUNNER_TEMP/smoke.json" || code=$?
+          cat "$RUNNER_TEMP/smoke.json" || echo "no result written"
+          { echo "### Smoke (${{ matrix.name }}): exit $code"; echo '```json'; cat "$RUNNER_TEMP/smoke.json" 2>/dev/null; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit $code
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux'
+        with:
+          name: cargo-lock
+          path: apps/deck/src-tauri/Cargo.lock
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deck-${{ matrix.name }}
+          if-no-files-found: error
+          path: |
+            apps/deck/src-tauri/target/release/bundle/nsis/*.exe
+            apps/deck/src-tauri/target/release/bundle/dmg/*.dmg
+            apps/deck/src-tauri/target/release/bundle/deb/*.deb
+            apps/deck/src-tauri/target/release/bundle/rpm/*.rpm
+            apps/deck/src-tauri/target/release/bundle/appimage/*.AppImage
+
+  # Installs the package with only what it needs at runtime and starts it under Xvfb. Must pass (ADR-0047).
+  smoke-linux:
+    name: smoke (${{ matrix.image }})
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: rockylinux:9
+          - image: ubuntu:22.04
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: deck-linux
+          path: deck
+      - name: Install the package and Xvfb
+        run: |
+          if command -v dnf >/dev/null; then
+            # The tray library is in EPEL, which expects CRB enabled.
+            dnf install -y -q epel-release dnf-plugins-core
+            dnf config-manager --set-enabled crb
+            dnf install -y -q deck/rpm/*.rpm xorg-x11-server-Xvfb dbus-daemon
+          else
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update -qq
+            apt-get install -y -qq --no-install-recommends ./deck/deb/*.deb xvfb dbus
+          fi
+          ls -l /usr/bin/coreline-deck /usr/bin/coreline-agent
+      - name: Smoke under Xvfb
+        run: |
+          Xvfb :99 -screen 0 1280x800x24 >/tmp/xvfb.log 2>&1 &
+          export DISPLAY=:99
+          for i in $(seq 50); do [ -e /tmp/.X11-unix/X99 ] && break; sleep 0.1; done
+          code=0
+          bus() { if command -v dbus-run-session >/dev/null; then dbus-run-session -- "$@"; else "$@"; fi; }
+          bus timeout 180 coreline-deck --smoke "$PWD/smoke.json" || code=$?
+          cat smoke.json || echo "no result written"
+          { echo "### Smoke (${{ matrix.image }}): exit $code"; echo '```json'; cat smoke.json 2>/dev/null; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit $code
+
+  # RHEL 8 has no WebKitGTK 4.1 package; the AppImage carries its own. Tried and reported, never blocking.
+  appimage-rocky8:
+    name: smoke (rockylinux:8, AppImage)
+    needs: build
+    runs-on: ubuntu-latest
+    container: rockylinux:8
+    timeout-minutes: 20
+    continue-on-error: true
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: deck-linux
+          path: deck
+      - name: Install Xvfb
+        run: dnf install -y -q xorg-x11-server-Xvfb dbus-daemon
+      - name: Smoke the AppImage under Xvfb
+        run: |
+          Xvfb :99 -screen 0 1280x800x24 >/tmp/xvfb.log 2>&1 &
+          export DISPLAY=:99 APPIMAGE_EXTRACT_AND_RUN=1
+          for i in $(seq 50); do [ -e /tmp/.X11-unix/X99 ] && break; sleep 0.1; done
+          image=$(ls deck/appimage/*.AppImage | head -n1)
+          chmod +x "$image"
+          code=0
+          bus() { if command -v dbus-run-session >/dev/null; then dbus-run-session -- "$@"; else "$@"; fi; }
+          bus timeout 180 "$image" --smoke "$PWD/smoke.json" > run.log 2>&1 || code=$?
+          cat run.log
+          {
+            echo "### Rocky Linux 8, AppImage: exit $code"
+            if [ "$code" = 0 ]; then echo "Deck started, the tray and window were created and the agent answered."; else echo "Did not pass. Output:"; fi
+            echo '```'
+            if [ -f smoke.json ]; then cat smoke.json; else tail -n 40 run.log; fi
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $code

@@ -1,0 +1,17 @@
+{
+  "name": "@coreline/deck",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Coreline Deck: the tray app on the workstation (ADR-0047)",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --test \"src/**/*.test.js\"",
+    "tauri": "tauri",
+    "dev": "npm run build:sea -w @coreline/agent && tauri dev",
+    "build": "npm run build:sea -w @coreline/agent && tauri build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.0"
+  }
+}

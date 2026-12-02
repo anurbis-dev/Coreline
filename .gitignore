@@ -17,3 +17,5 @@ deploy/backups/
 .devcontainer/admin-password
 __pycache__/
 *.pyc
+apps/deck/src-tauri/target/
+apps/deck/src-tauri/gen/

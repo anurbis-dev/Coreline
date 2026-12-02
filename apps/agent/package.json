@@ -6,7 +6,8 @@
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
     "test": "node --no-warnings=ExperimentalWarning --test --test-timeout=300000 \"src/**/*.test.ts\"",
-    "start": "node --no-warnings=ExperimentalWarning src/main.ts"
+    "start": "node --no-warnings=ExperimentalWarning src/main.ts",
+    "build:sea": "node scripts/build-sea.mjs"
   },
   "dependencies": {
     "@coreline/shared": "*",
@@ -14,6 +15,8 @@
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
-    "@types/ws": "^8.18.1"
+    "@types/ws": "^8.18.1",
+    "esbuild": "^0.28.2",
+    "postject": "^1.0.0-alpha.6"
   }
 }
