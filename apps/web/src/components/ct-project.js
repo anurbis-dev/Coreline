@@ -1,11 +1,15 @@
-// Entering a project: opens its first entity type. The project bar above takes it from there; its settings button
-// leads administrators to the project's settings in the admin panel.
+// Entering a project: opens the first tab of the project bar (ADR-0045), the studio's `ui.projectNav` order, until the
+// project overview page exists (stage 7). The bar above takes it from there; its settings button leads
+// administrators to the project's settings in the admin panel.
 
 import { t } from "../i18n/index.js";
 import { errorMessageKey } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
 import { navigate } from "../lib/router.js";
+import { notesOf } from "../lib/notes.js";
+import { landingType } from "../lib/project-nav.js";
 import { loadSchema } from "../lib/schema.js";
+import { loadUiSettings, projectNavOf } from "../lib/ui-settings.js";
 import { currentUser } from "../lib/session.js";
 
 export class CtProject extends HTMLElement {
@@ -15,11 +19,12 @@ export class CtProject extends HTMLElement {
   connectedCallback() {
     const id = Number(this.params.project);
     render(this, h("p", { class: "ct-muted" }, t("app.loading")));
-    loadSchema(id).then(
-      (schema) => {
+    Promise.all([loadSchema(id), loadUiSettings()]).then(
+      ([schema, ui]) => {
         if (!this.isConnected) return;
-        const first = schema.entityTypes.find((x) => x.projectScoped && x.enabled !== false);
-        if (first) navigate(`/projects/${id}/${first.key}`, { replace: true });
+        const first = landingType(schema.entityTypes, projectNavOf(ui));
+        const notes = notesOf(schema);
+        if (first) navigate(notes && first === notes.type.key ? `/projects/${id}/notes` : `/projects/${id}/${first}`, { replace: true });
         else
           render(
             this,

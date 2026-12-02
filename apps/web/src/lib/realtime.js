@@ -61,6 +61,24 @@ class Realtime extends EventTarget {
   }
 
   /**
+   * Like `subscribe`, and `resend` asks the server for the view again from the last change it sent: a fresh id list in
+   * the server's order, then the records changed since, so nothing held goes stale and nothing is fetched again.
+   * @param {ViewSpec} spec
+   * @param {(msg: ViewMessage) => void} handler
+   * @returns {{ stop: () => void, resend: () => void }}
+   */
+  watch(spec, handler) {
+    const stop = this.subscribe(spec, handler);
+    const sub = `v${this.next - 1}`;
+    return {
+      stop,
+      resend: () => {
+        if (this.state === "live" && this.subs.get(sub)?.seq != null) this.sendSub(sub);
+      },
+    };
+  }
+
+  /**
    * Subscribes to one review (ADR-0037): `review` (the whole review, without `since`) and `review_delta` messages go
    * to `handler`, and `reload` / `error` notices. With `since` (the `seq` of a GET) only later changes are sent.
    * Returns the function that ends the subscription.

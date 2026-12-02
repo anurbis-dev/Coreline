@@ -146,6 +146,10 @@ input[type="number"]::-webkit-outer-spin-button {
   margin: 0;
 }
 
+.ct-num {
+  font-variant-numeric: tabular-nums;
+}
+
 .ct-mono {
   font-family: var(--ct-font-mono);
 }
@@ -361,19 +365,51 @@ ct-topbar {
 }
 
 .ct-bar__project-name {
+  display: inline-flex;
   flex: none;
-  padding-right: var(--ct-space-2);
+  gap: var(--ct-space-1);
+  align-items: center;
+  max-width: 16rem;
+  padding: 0.1875rem var(--ct-space-2);
   margin-right: var(--ct-space-1);
+  font: inherit;
   font-size: var(--ct-text-sm);
   font-weight: 700;
-  letter-spacing: 0.03em;
   color: var(--ct-accent-highlight);
-  text-decoration: none;
+  cursor: pointer;
+  background: none;
+  border: 0;
   border-right: 1px solid var(--ct-border-secondary);
+  border-radius: 0;
 }
 
-.ct-bar__project-name:hover {
-  text-decoration: underline;
+.ct-bar__project-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ct-bar__project-name:hover,
+.ct-bar__project-name[aria-expanded="true"] {
+  background: var(--ct-hover-bg);
+}
+
+.ct-bar__caret {
+  flex: none;
+  width: 0.875rem;
+  height: 0.875rem;
+  opacity: 0.7;
+}
+
+.ct-bar__tab--more {
+  display: inline-flex;
+  gap: var(--ct-space-1);
+  align-items: center;
+  font: inherit;
+  font-size: var(--ct-text-sm);
+  font-weight: 500;
+  cursor: pointer;
+  background: none;
 }
 
 .ct-bar__tab {
@@ -385,6 +421,22 @@ ct-topbar {
   text-decoration: none;
   border: 1px solid transparent;
   border-radius: var(--ct-radius);
+}
+
+/* A tab is as wide as its bold label, so making a tab active never moves the tabs after it. */
+.ct-bar__tab[data-label] {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.ct-bar__tab[data-label]::after {
+  height: 0;
+  overflow: hidden;
+  font-weight: 600;
+  visibility: hidden;
+  content: attr(data-label);
+  user-select: none;
 }
 
 .ct-bar__tab:hover {
@@ -988,8 +1040,8 @@ ct-topbar {
 .ct-menu__heading {
   padding: 0.25rem var(--ct-space-2);
   overflow: hidden;
-  font-family: var(--ct-font-mono);
   font-size: var(--ct-text-xs);
+  font-weight: 600;
   text-transform: uppercase;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1411,7 +1463,6 @@ ct-topbar {
 
 .ct-chip--small {
   padding: 0 0.3125rem;
-  font-family: var(--ct-font-mono);
   font-size: var(--ct-text-xs);
 }
 
@@ -1624,12 +1675,12 @@ ct-my-tasks {
   min-width: 0;
 }
 
+/* The title of every wide page (grid, inbox, my tasks, notes): one size and weight, normal case (plan A1/A2). */
 .ct-toolbar__title {
+  margin: 0;
   overflow: hidden;
-  font-size: var(--ct-text-sm);
-  font-weight: 700;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
+  font-size: var(--ct-text-lg);
+  font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1830,7 +1881,7 @@ ct-record-view {
   min-width: 0;
   padding: 0 var(--ct-space-2);
   overflow: hidden;
-  color: var(--ct-text-secondary);
+  color: var(--ct-text-primary);
   white-space: nowrap;
   text-overflow: ellipsis;
 }
@@ -1850,6 +1901,7 @@ ct-record-view {
   justify-content: flex-end;
   font-variant-numeric: tabular-nums;
 }
+
 
 .ct-table__cell--wrap {
   align-items: flex-start;
@@ -1880,9 +1932,8 @@ ct-record-view {
   position: relative;
   min-height: 1.875rem;
   padding-right: 0.625rem;
-  font-family: var(--ct-font-mono);
-  font-size: var(--ct-text-xs);
-  text-transform: uppercase;
+  font-size: var(--ct-text-sm);
+  font-weight: 600;
   color: var(--ct-text-secondary);
   background: var(--ct-bg-secondary);
   border-right: 1px solid var(--ct-border);
@@ -1933,6 +1984,36 @@ ct-record-view {
 
 .ct-table__title-box {
   min-width: 0;
+  line-height: 1.3;
+}
+
+/* Thumbnails follow the row height of the density (plan A2), 16:9. */
+.ct-table .ct-thumbnail {
+  width: 2.875rem;
+  height: 1.625rem;
+}
+
+.ct-table[data-density="comfortable"] .ct-thumbnail {
+  width: 3.75rem;
+  height: 2.125rem;
+}
+
+.ct-table[data-density="media"] .ct-thumbnail {
+  width: 5.375rem;
+  height: 3rem;
+}
+
+/* A choice column is sized to its longest label; with a mouse the chip's arrow shows on the row the pointer is on.
+   Touch screens keep it, as the only sign that a tap opens the choices. */
+@media (hover: hover) {
+  .ct-table .ct-chip__arrow {
+    opacity: 0;
+  }
+
+  .ct-table__row:hover .ct-chip__arrow,
+  .ct-table .ct-chip:focus-visible .ct-chip__arrow {
+    opacity: 0.6;
+  }
 }
 
 .ct-table__title {
@@ -3326,6 +3407,55 @@ a.ct-button {
   display: none;
 }
 
+/* Admin navigation: the project bar's tabs, ticked and ordered. */
+.ct-nav-editor {
+  max-width: 34rem;
+  padding: 0;
+  margin: var(--ct-space-3) 0;
+  list-style: none;
+  border: 1px solid var(--ct-border-primary);
+  border-radius: var(--ct-radius);
+}
+
+.ct-nav-editor__row {
+  display: flex;
+  gap: var(--ct-space-2);
+  align-items: center;
+  justify-content: space-between;
+  min-height: 2.25rem;
+  padding: 0 var(--ct-space-2);
+}
+
+.ct-nav-editor__row + .ct-nav-editor__row {
+  border-top: 1px solid var(--ct-border-primary);
+}
+
+.ct-nav-editor__row--split {
+  border-top: 2px solid var(--ct-border-secondary) !important;
+}
+
+.ct-nav-editor__row--more {
+  color: var(--ct-text-secondary);
+}
+
+.ct-nav-editor__label {
+  display: flex;
+  flex: 1;
+  gap: var(--ct-space-2);
+  align-items: center;
+  min-width: 0;
+}
+
+.ct-nav-editor__key,
+.ct-nav-editor__more {
+  font-size: var(--ct-text-xs);
+}
+
+.ct-nav-editor__moves {
+  display: flex;
+  gap: var(--ct-space-1);
+}
+
 /* Server settings: groups of fields, an amount with its unit side by side. */
 .ct-settings {
   max-width: 40rem;
@@ -3526,27 +3656,52 @@ a.ct-button {
 
 /* --- Notes --------------------------------------------------------------------------------- */
 
-ct-notes,
 ct-note {
   display: block;
   max-width: 48rem;
 }
 
+/* The notes list is a wide page: the common toolbar on top, the list scrolling below it. */
+ct-notes {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.ct-notes__body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--ct-space-4) max(var(--ct-space-4), env(safe-area-inset-right)) var(--ct-space-8) max(var(--ct-space-4), env(safe-area-inset-left));
+}
+
+.ct-notes__body > *,
+.ct-notes__body > .ct-notes__list {
+  max-width: 56rem;
+  margin-inline: auto;
+}
+
 .ct-notes__filters {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--ct-space-2);
-  margin-bottom: var(--ct-space-3);
+  gap: var(--ct-space-1);
 }
 
-.ct-notes__filter {
-  min-height: 2.25rem;
-  font-weight: 500;
+/* The status toggles wrap under the title on a narrow screen; the title keeps its width. */
+.ct-notes__bar .ct-toolbar__left {
+  flex-wrap: wrap;
 }
 
-.ct-notes__filter[aria-pressed="true"] {
-  color: var(--ct-accent);
-  border-color: var(--ct-accent);
+.ct-notes__bar .ct-toolbar__title {
+  flex: none;
+}
+
+@media (pointer: coarse) {
+  .ct-notes__filters .ct-toggle-chip {
+    min-height: var(--ct-touch);
+    padding-inline: var(--ct-space-3);
+  }
 }
 
 .ct-notes__list,

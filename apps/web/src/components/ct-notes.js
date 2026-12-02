@@ -7,12 +7,12 @@ import { h, render } from "../lib/dom.js";
 import { errorText, openForm } from "../lib/form.js";
 import { formatValue } from "../lib/format.js";
 import { NAMES_EVENT, links } from "../lib/links.js";
-import { CHANGE_EVENT, LiveView } from "../lib/live-view.js";
+import { CHANGE_EVENT } from "../lib/live-view.js";
 import { DEFAULT_SHOWN, NEW_STATUS, NOTE, notesOf, topicsFilter } from "../lib/notes.js";
-import { realtime } from "../lib/realtime.js";
 import { navigate } from "../lib/router.js";
 import { loadSchema } from "../lib/schema.js";
 import { currentUser } from "../lib/session.js";
+import { views } from "../lib/views.js";
 
 /**
  * @typedef {import("../lib/schema.js").Schema} Schema
@@ -51,7 +51,7 @@ export class CtNotes extends HTMLElement {
   params = {};
   /** @type {Notes | null} */
   notes = null;
-  /** @type {LiveView | null} */
+  /** @type {import("../lib/live-view.js").LiveView | null} */
   view = null;
   /** @type {(() => void) | null} */
   unsubscribe = null;
@@ -59,7 +59,7 @@ export class CtNotes extends HTMLElement {
   list = h("ul", { class: "ct-notes__list", "aria-live": "polite" });
   filters = h("div", { class: "ct-notes__filters", role: "group" });
   message = h("p", { class: "ct-form__error", role: "alert" });
-  crumb = h("a", { class: "ct-grid__crumb" });
+  count = h("span", { class: "ct-count ct-num" }, "…");
   frame = 0;
   onChange = () => {
     cancelAnimationFrame(this.frame);
@@ -73,15 +73,17 @@ export class CtNotes extends HTMLElement {
   }
 
   connectedCallback() {
-    render(this, h("p", { class: "ct-muted" }, t("app.loading")));
+    render(this, h("p", { class: "ct-page__loading ct-muted" }, t("app.loading")));
     loadSchema(this.projectId).then(
       (schema) => this.start(schema),
-      (e) => render(this, h("p", { class: "ct-form__error", role: "alert" }, errorText(e))),
+      (e) => render(this, h("p", { class: "ct-page__loading ct-form__error", role: "alert" }, errorText(e))),
     );
   }
 
   disconnectedCallback() {
+    this.view?.removeEventListener(CHANGE_EVENT, this.onChange);
     this.unsubscribe?.();
+    this.unsubscribe = null;
     links.removeEventListener(NAMES_EVENT, this.onChange);
   }
 
@@ -90,21 +92,23 @@ export class CtNotes extends HTMLElement {
     if (!this.isConnected) return;
     links.setTypes(schema.entityTypes);
     this.notes = notesOf(schema);
-    const title = h("h1", { class: "ct-page-title", tabindex: "-1" }, t("notes.title"));
+    const title = h("h1", { class: "ct-toolbar__title", tabindex: "-1" }, t("notes.title"));
     document.title = `${t("notes.title")} · ${t("app.name")}`;
     if (!this.notes) {
-      render(this, title, h("p", {}, t("notes.unavailable")));
+      render(this, h("div", { class: "ct-toolbar" }, h("div", { class: "ct-toolbar__left" }, title)), h("div", { class: "ct-notes__body" }, h("p", {}, t("notes.unavailable"))));
       return;
     }
+    // The header of every wide page: title and count, then the page's own controls (plan A1).
     render(
       this,
-      this.crumb,
-      h("div", { class: "ct-admin__bar" }, title, h("button", { type: "button", class: "ct-button ct-button--primary", onclick: () => void this.newNote() }, t("notes.new"))),
-      this.filters,
-      this.message,
-      this.list,
+      h(
+        "div",
+        { class: "ct-toolbar ct-notes__bar" },
+        h("div", { class: "ct-toolbar__left" }, title, this.count, this.filters),
+        h("div", { class: "ct-toolbar__right" }, h("button", { type: "button", class: "ct-button ct-button--primary", onclick: () => void this.newNote() }, t("notes.new"))),
+      ),
+      h("div", { class: "ct-notes__body" }, this.message, this.list),
     );
-    this.crumb.setAttribute("href", `/projects/${this.projectId}`);
     links.addEventListener(NAMES_EVENT, this.onChange);
     this.drawFilters();
     this.subscribe();
@@ -121,7 +125,7 @@ export class CtNotes extends HTMLElement {
             "button",
             {
               type: "button",
-              class: "ct-button ct-notes__filter",
+              class: `ct-toggle-chip${this.shown.has(s.key) ? " ct-toggle-chip--on" : ""}`,
               "aria-pressed": this.shown.has(s.key) ? "true" : "false",
               onclick: () => {
                 if (this.shown.has(s.key)) this.shown.delete(s.key);
@@ -142,16 +146,17 @@ export class CtNotes extends HTMLElement {
     this.view?.removeEventListener(CHANGE_EVENT, this.onChange);
     if (this.shown.size === 0) {
       this.view = null;
+      this.count.textContent = "0";
       render(this.list, h("li", { class: "ct-muted ct-notes__empty" }, t("notes.empty")));
       return;
     }
-    const view = new LiveView(async (ids) => (await api("POST", "/query", { type: NOTE.type, filter: { field: "id", op: "in", value: ids }, limit: ids.length })).records);
+    const { view, release } = views.open(
+      { type: NOTE.type, filter: topicsFilter(this.projectId, [...this.shown]), sort: [{ field: "created_at", dir: "desc" }] },
+      { fetchRecords: async (ids) => (await api("POST", "/query", { type: NOTE.type, filter: { field: "id", op: "in", value: ids }, limit: ids.length })).records },
+    );
     view.addEventListener(CHANGE_EVENT, this.onChange);
     this.view = view;
-    this.unsubscribe = realtime.subscribe(
-      { type: NOTE.type, filter: topicsFilter(this.projectId, [...this.shown]), sort: [{ field: "created_at", dir: "desc" }] },
-      (msg) => view.apply(msg),
-    );
+    this.unsubscribe = release;
     this.onChange();
   }
 
@@ -159,10 +164,9 @@ export class CtNotes extends HTMLElement {
     const view = this.view;
     const notes = this.notes;
     if (!notes) return;
-    // The project's name may arrive after the page is drawn.
-    this.crumb.textContent = links.name({ type: "project", id: this.projectId }) ?? t("grid.project");
     if (!view) return;
     this.message.textContent = view.error ? t("grid.viewError") : "";
+    this.count.textContent = view.ready ? String(view.ids.length) : "…";
     if (!view.ready) return render(this.list, h("li", { class: "ct-muted" }, t("app.loading")));
     if (view.ids.length === 0) return render(this.list, h("li", { class: "ct-muted ct-notes__empty" }, t("notes.empty")));
     void view.ensure(0, LIMIT).catch((e) => (this.message.textContent = errorText(e)));

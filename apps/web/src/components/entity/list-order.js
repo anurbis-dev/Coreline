@@ -126,7 +126,7 @@ export function openListOrder(o) {
           o.editable
             ? h("button", { type: "button", class: "ct-tool ct-list-order__grip", "data-no-pan": "", title: t("listOrder.drag"), "aria-label": t("listOrder.drag"), onpointerdown: /** @type {EventListener} */ ((/** @type {PointerEvent} */ e) => drag(e, i)) }, icon("grip"))
             : null,
-          h("span", { class: "ct-list-order__n ct-mono" }, String(i + 1)),
+          h("span", { class: "ct-list-order__n ct-num" }, String(i + 1)),
           screenable
             ? h("a", { class: "ct-list-order__name", href: screenHref(ref, o.field.key, item) }, links.name(item) ?? `#${item.id}`)
             : h("span", { class: "ct-list-order__name", tabindex: "-1" }, links.name(item) ?? `#${item.id}`),

@@ -25,7 +25,7 @@ A production tracking system that is faster than ShotGrid (especially inside int
 | Worker (`apps/worker`) | Node.js, pg-boss, later ffmpeg | Background jobs, later media transcoding |
 | File storage | Adapter layer: server disk, S3-compatible, cloud drives | Originals and web versions of files |
 | Web client (`apps/web`) | Vanilla JS (ES modules), Web Components, IndexedDB | UI, local cache, realtime |
-| Desktop agent (`apps/agent`) | Node.js daemon, localhost API, local cache | Local mini-server, software launcher, module updates, file linking |
+| Coreline Deck (`apps/deck` shell, `apps/agent` service) | Tauri 2 tray app; Node.js service with localhost API and local cache (ADR-0047) | Tray status, projects and software per project, local mini-server for plugins, module updates, file linking |
 | Shared (`packages/shared`) | TypeScript | Schema types, filter language, protocol, validators |
 | Blender add-on | Python | Thin client that talks to the agent over localhost |
 
@@ -58,7 +58,7 @@ A JSON tree: `and` / `or`, operators (`is`, `is_not`, `in`, `contains`, `between
 ## Caching
 
 - Server: schema and compiled permissions in memory with a version number.
-- Client and agent: normalized store keyed by (type, id) with a record version; views store only lists of ids. A page renders from cache first, then deltas are applied.
+- Client and agent: normalized store keyed by (type, id) with a record version; views store only lists of ids. A page renders from cache first, then deltas are applied. In the web client today: views a page closed stay subscribed in memory for a while (ADR-0046), so a page opened again renders from them at once; the IndexedDB layer under them comes next.
 - Agent: local database, synchronized by `seq`, serving the integrated software over localhost.
 
 ## Concurrent editing

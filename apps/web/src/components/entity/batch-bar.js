@@ -42,8 +42,8 @@ export class BatchBar {
     const tooMany = count > MAX_BULK;
     render(
       this.el,
-      h("span", { class: "ct-batch__count ct-mono" }, count),
-      h("span", { class: "ct-batch__title ct-mono" }, t("batch.title")),
+      h("span", { class: "ct-batch__count ct-num" }, count),
+      h("span", { class: "ct-batch__title" }, t("batch.title")),
       tooMany ? h("span", { class: "ct-batch__warning" }, t("batch.tooMany", { max: MAX_BULK })) : null,
       choices.map((f) =>
         h(

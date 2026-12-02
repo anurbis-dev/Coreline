@@ -130,7 +130,7 @@ export function openFacets(o) {
       h(
         "div",
         { class: "ct-facets__head" },
-        h("span", { class: "ct-facets__title ct-mono" }, staged ? t("filter.releaseCtrl") : t("grid.filter")),
+        h("span", { class: "ct-facets__title" }, staged ? t("filter.releaseCtrl") : t("grid.filter")),
         any
           ? h(
               "button",

@@ -4,7 +4,7 @@
 import { t } from "../../i18n/index.js";
 import { h, render } from "../../lib/dom.js";
 import { marqueeSelection } from "../../lib/selection.js";
-import { MIN_COLUMN_WIDTH, INDEX_WIDTH, moveColumn, pinnedOffsets, visibleColumns } from "../../lib/page-config.js";
+import { DENSITY_ROWS, MIN_COLUMN_WIDTH, INDEX_WIDTH, moveColumn, pinnedOffsets, thumbnailWidth, visibleColumns } from "../../lib/page-config.js";
 import { THUMBNAIL_KEY } from "../../lib/thumbnails.js";
 import { editField, fieldText, fieldView, isEditable } from "../../ui/fields.js";
 import { icon } from "../../ui/icons.js";
@@ -17,8 +17,6 @@ import { Windowed } from "./windowed.js";
  * @typedef {import("../../lib/page-config.js").ColumnConfig} ColumnConfig
  */
 
-const ROW_TALL = 54;
-const ROW_SHORT = 32;
 const NUMERIC = new Set(["number", "percent", "currency", "duration", "timecode"]);
 const NOT_SORTABLE = new Set(["multi_entity", "tags", "multi_enum", "file", "image", "thumbnail"]);
 const LONG_PRESS = 500;
@@ -54,8 +52,26 @@ export class TableView {
     rows.addEventListener("pointerdown", (e) => this.onRowsPointerDown(e));
   }
 
+  /** The row height of the page's density (plan A2). */
   rowHeight() {
-    return this.drawn.some((c) => c.key === THUMBNAIL_KEY) ? ROW_TALL : ROW_SHORT;
+    return DENSITY_ROWS[this.page.config?.density ?? "compact"];
+  }
+
+  /** Whether rows have room for a second line under the title. */
+  twoLines() {
+    return (this.page.config?.density ?? "compact") !== "compact";
+  }
+
+  /**
+   * Sets the column template. The last column takes the free width, so a wide window is not left with an empty
+   * strip after the columns; it never gets narrower than its own width.
+   */
+  layoutColumns(fill = true) {
+    const widths = this.drawn.map((c) => c.width);
+    const cols = [INDEX_WIDTH, ...widths].map((w) => `${w}px`);
+    if (fill && cols.length > 1) cols[cols.length - 1] = `minmax(${widths[widths.length - 1]}px, 1fr)`;
+    this.el.style.setProperty("--ct-table-columns", cols.join(" "));
+    this.el.style.setProperty("--ct-table-width", `${widths.reduce((a, b) => a + b, INDEX_WIDTH)}px`);
   }
 
   /** Redraws the header and the column layout. */
@@ -64,12 +80,12 @@ export class TableView {
     const config = page.config;
     if (!config) return;
     this.drawn = visibleColumns(config);
+    // The thumbnail column follows the density, not a width set by hand.
+    for (const c of this.drawn) if (c.key === THUMBNAIL_KEY) c.width = thumbnailWidth(config.density);
     this.offsets = pinnedOffsets(this.drawn);
-    const widths = this.drawn.map((c) => c.width);
-    const total = widths.reduce((a, b) => a + b, INDEX_WIDTH);
-    this.el.style.setProperty("--ct-table-columns", [INDEX_WIDTH, ...widths].map((w) => `${w}px`).join(" "));
-    this.el.style.setProperty("--ct-table-width", `${total}px`);
+    this.layoutColumns();
     this.el.style.setProperty("--ct-table-row", `${this.rowHeight()}px`);
+    this.el.dataset.density = config.density;
     const sort = page.state.sort;
     render(
       this.head,
@@ -107,7 +123,7 @@ export class TableView {
           },
           h("span", { class: "ct-table__label" }, field.type === "thumbnail" ? h("span", { class: "ct-visually-hidden" }, field.label) : field.label),
           rule ? icon("chevron-down", { class: rule.dir === "asc" ? "ct-table__sort ct-table__sort--asc" : "ct-table__sort", size: 12 }) : null,
-          h("span", { class: "ct-table__resizer", "data-resize": col.key, "aria-hidden": "true" }),
+          col.key === THUMBNAIL_KEY ? null : h("span", { class: "ct-table__resizer", "data-resize": col.key, "aria-hidden": "true" }),
         );
         if (left !== undefined) cell.style.left = `${left}px`;
         cell.addEventListener("pointerdown", (e) => this.onHeadPointerDown(e, col.key, field));
@@ -134,7 +150,7 @@ export class TableView {
     return h(
       "div",
       { class: `ct-table__row${selected ? " ct-table__row--selected" : ""}${inspected ? " ct-table__row--inspected" : ""}`, role: "row", "aria-rowindex": i + 2, "aria-selected": String(selected), "data-id": row.id, "data-index": row.index },
-      h("div", { class: "ct-table__cell ct-table__cell--index ct-table__cell--pinned ct-mono", role: "rowheader", title: t("grid.selectRow"), "data-no-pan": "" }, selected ? "✓" : row.index + 1),
+      h("div", { class: "ct-table__cell ct-table__cell--index ct-table__cell--pinned ct-num", role: "rowheader", title: t("grid.selectRow"), "data-no-pan": "" }, selected ? "✓" : row.index + 1),
       this.drawn.map((col, c) => {
         const field = page.fieldOf(col.key);
         if (!field) return null;
@@ -167,8 +183,8 @@ export class TableView {
     const { page } = this;
     if (field.key === THUMBNAIL_KEY) return page.thumbs.draw(record.id, page.view?.columns.get(record.id)?.[THUMBNAIL_KEY]);
     if (field.key === page.type?.displayField) {
-      const subtitle = this.rowHeight() === ROW_TALL ? page.subtitle(record) : "";
-      return h("div", { class: "ct-table__title-box" }, h("a", { class: "ct-table__title ct-mono", href: page.titleHref(record) }, fieldText(page.schema, field, record.fields[field.key]) || `#${record.id}`), subtitle ? h("div", { class: "ct-table__subtitle" }, subtitle) : null);
+      const subtitle = this.twoLines() ? page.subtitle(record) : "";
+      return h("div", { class: "ct-table__title-box" }, h("a", { class: "ct-table__title", href: page.titleHref(record) }, fieldText(page.schema, field, record.fields[field.key]) || `#${record.id}`), subtitle ? h("div", { class: "ct-table__subtitle" }, subtitle) : null);
     }
     return fieldView(field, record, page.fieldCtx);
   }
@@ -178,7 +194,7 @@ export class TableView {
     const { page } = this;
     const box = h(
       "div",
-      { class: "ct-table__group-box ct-mono" },
+      { class: "ct-table__group-box" },
       icon("chevron-down", { class: row.collapsed ? "ct-accordion__arrow ct-accordion__arrow--closed" : "ct-accordion__arrow" }),
       h("span", { class: "ct-table__group-field" }, `${page.fieldOf(row.field)?.label ?? row.field}:`),
       h("span", { class: "ct-table__group-value" }, row.label),
@@ -394,12 +410,14 @@ export class TableView {
     const col = page.config?.columns.find((c) => c.key === key);
     if (!col) return;
     const startX = e.clientX;
-    const start = col.width;
+    // The last column may be drawn wider than its width (it takes the free space): start from what is on screen,
+    // and stop filling while it is dragged, so the edge follows the pointer both ways.
+    const last = this.drawn[this.drawn.length - 1] === col;
+    const head = /** @type {HTMLElement | null} */ (/** @type {HTMLElement} */ (e.target).closest("[data-col]"));
+    const start = last && head ? Math.round(head.getBoundingClientRect().width) : col.width;
     const move = (/** @type {PointerEvent} */ ev) => {
       col.width = Math.max(MIN_COLUMN_WIDTH, start + ev.clientX - startX);
-      const widths = this.drawn.map((c) => c.width);
-      this.el.style.setProperty("--ct-table-columns", [INDEX_WIDTH, ...widths].map((w) => `${w}px`).join(" "));
-      this.el.style.setProperty("--ct-table-width", `${widths.reduce((a, b) => a + b, INDEX_WIDTH)}px`);
+      this.layoutColumns(!last);
       this.offsets = pinnedOffsets(this.drawn);
       if (col.pinned) {
         for (const c of this.drawn) {
@@ -412,6 +430,7 @@ export class TableView {
     const up = () => {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
+      this.layoutColumns();
       page.saveConfig();
     };
     window.addEventListener("pointermove", move);

@@ -35,6 +35,8 @@ const ICONS = {
   sort: "arrow-up-down",
   layers: "layers",
   palette: "palette",
+  sun: "sun",
+  moon: "moon",
   x: "x",
   undo: "rotate-ccw",
   trash: "trash-2",

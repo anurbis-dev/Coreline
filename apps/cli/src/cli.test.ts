@@ -246,6 +246,10 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     assert.equal((await cli("admin", ["settings", "set", "media.originals=burn"])).code, EXIT.invalid);
     assert.equal((await cli("admin", ["settings", "set"])).code, EXIT.usage);
     assert.equal((await cli("ann", ["settings", "show"])).code, EXIT.auth);
+    // The project bar (ADR-0045): anyone signed in reads it; only types that reader can see are listed.
+    await ok("admin", ["settings", "set", 'ui.projectNav={"tabs":["task","no_such_type"]}']);
+    assert.deepEqual((await ok("ann", ["settings", "ui"])).settings["ui.projectNav"], { tabs: ["task"] });
+    await ok("admin", ["settings", "reset", "ui.projectNav"]);
     assert.equal((await ok("admin", ["settings", "reset", "media.originals", "uploads.maxActivePerUser"])).settings["media.originals"], "keep");
     assert.equal((await ok("ann", ["files", "limits"])).maxActive, 20);
   });
