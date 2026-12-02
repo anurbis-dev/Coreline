@@ -167,15 +167,16 @@ $log = Join-Path $data "server.log"
 $errLog = Join-Path $data "server-error.log"
 $proc = Start-Process -FilePath "node" -ArgumentList "--watch", "--env-file=.env", "apps/server/src/index.ts" `
   -WorkingDirectory $repo -WindowStyle Hidden -RedirectStandardOutput $log -RedirectStandardError $errLog -PassThru
-# A cold start (type stripping, schema compilation, pending migrations) can take well over 15 seconds, so wait up to
-# two minutes, and stop early if the process has exited. node --watch keeps running after a crash of its child, so
-# also stop early when it reports the failure in server.log.
+# Probe 127.0.0.1, not localhost: the server listens on IPv4 only, and Windows PowerShell tries ::1 first and only
+# falls back after about 2 s, so with a 2 s timeout every probe of localhost failed although the server was up.
+# Long migrations can still make a start slow, so wait up to two minutes, and stop early if the process has exited.
+# node --watch keeps running after a crash of its child, so also stop early when it reports the failure in server.log.
 $deadline = (Get-Date).AddSeconds(120)
 $noted = $false
 while ((Get-Date) -lt $deadline) {
   Start-Sleep -Milliseconds 500
   try {
-    Invoke-WebRequest -UseBasicParsing "http://localhost:$port/health" -TimeoutSec 2 | Out-Null
+    Invoke-WebRequest -UseBasicParsing "http://127.0.0.1:$port/health" -TimeoutSec 2 | Out-Null
     Write-Output "server running: http://localhost:$port (log: $log)"
     return
   } catch {}
