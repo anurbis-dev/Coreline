@@ -1,6 +1,6 @@
 # ADR-0033: Desktop launcher window
 
-- Status: accepted
+- Status: accepted; the shell (Electron) and the detached agent are superseded by ADR-0047 (Coreline Deck)
 - Date: 2026-11-17
 
 ## Context

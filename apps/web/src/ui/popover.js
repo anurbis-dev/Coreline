@@ -11,7 +11,7 @@ import { icon } from "./icons.js";
  * @typedef {{ el: HTMLElement, close: () => void, closed: boolean, parent: Entry | null, proximity: number,
  *   entered: boolean, onClose: (() => void) | undefined }} Entry
  * @typedef {{ label?: string, icon?: string, hint?: string, checked?: boolean, active?: boolean, danger?: boolean, disabled?: boolean,
- *   mono?: boolean, keepOpen?: boolean, onSelect?: () => void, submenu?: () => (MenuItem[] | HTMLElement), heading?: string, separator?: boolean,
+ *   keepOpen?: boolean, onSelect?: () => void, submenu?: () => (MenuItem[] | HTMLElement), heading?: string, separator?: boolean,
  *   swatch?: string, element?: HTMLElement }} MenuItem
  */
 
@@ -234,8 +234,8 @@ export function menuList(items, owner) {
         },
         item.checked !== undefined ? icon(item.checked ? "checked" : "unchecked", { class: `ct-menu__check${item.checked ? " ct-menu__check--on" : ""}` }) : item.icon ? icon(item.icon) : null,
         item.swatch ? swatchDot(item.swatch) : null,
-        h("span", { class: `ct-menu__label${item.mono ? " ct-mono" : ""}` }, item.label ?? ""),
-        item.hint ? h("span", { class: "ct-menu__hint ct-mono" }, item.hint) : null,
+        h("span", { class: "ct-menu__label" }, item.label ?? ""),
+        item.hint ? h("span", { class: "ct-menu__hint" }, item.hint) : null,
         item.submenu ? icon("chevron-right", { class: "ct-menu__arrow" }) : null,
       );
       return row;

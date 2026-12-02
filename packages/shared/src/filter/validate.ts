@@ -48,7 +48,7 @@ const MAX_DEPTH = 32;
 /** The instant one millisecond after an ISO instant (the start of the next calendar period after its last millisecond). */
 const afterInstant = (iso: string): string => new Date(Date.parse(iso) + 1).toISOString();
 
-/** Comparisons whose bound may be a calendar period on date and date-time fields (ADR-0045). */
+/** Comparisons whose bound may be a calendar period on date and date-time fields (ADR-0048). */
 const RELATIVE_BOUND_OPS: ReadonlySet<Operator> = new Set(["gt", "gte", "lt", "lte", "between"]);
 const isPeriodLike = (v: unknown): boolean => typeof v === "object" && v !== null && !Array.isArray(v) && "unit" in v;
 const hasRelativeBound = (op: Operator, v: unknown): boolean => (op === "between" ? Array.isArray(v) && v.length === 2 && v.some(isPeriodLike) : isPeriodLike(v));

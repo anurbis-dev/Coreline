@@ -145,7 +145,7 @@ function openPicker(anchor, start, onChange) {
     align: "end",
     proximity: 40,
     className: "ct-picker",
-    content: [zone, hue, h("div", { class: "ct-picker__label ct-mono" }, t("theme.recent")), recent, h("div", { class: "ct-picker__row" }, h("span", { class: "ct-picker__label ct-mono" }, t("theme.hex")), hexInput)],
+    content: [zone, hue, h("div", { class: "ct-picker__label" }, t("theme.recent")), recent, h("div", { class: "ct-picker__row" }, h("span", { class: "ct-picker__label" }, t("theme.hex")), hexInput)],
     onClose: () => rememberRecent(current),
   });
 }

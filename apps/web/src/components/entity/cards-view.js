@@ -64,13 +64,13 @@ export class CardsView {
     const options = usedFields(type.fields).filter((f) => !f.builtin && f.key !== type.displayField && !["longtext", "file", "image"].includes(f.type));
     render(
       this.chooser,
-      h("span", { class: "ct-cards__chooser-label ct-mono" }, t("grid.cardFields")),
+      h("span", { class: "ct-cards__chooser-label" }, t("grid.cardFields")),
       options.map((f) =>
         h(
           "button",
           {
             type: "button",
-            class: `ct-toggle-chip ct-mono${config.cardFields.includes(f.key) ? " ct-toggle-chip--on" : ""}`,
+            class: `ct-toggle-chip${config.cardFields.includes(f.key) ? " ct-toggle-chip--on" : ""}`,
             "aria-pressed": String(config.cardFields.includes(f.key)),
             onclick: () => {
               config.cardFields = config.cardFields.includes(f.key) ? config.cardFields.filter((k) => k !== f.key) : [...config.cardFields, f.key];
@@ -104,7 +104,7 @@ export class CardsView {
           page.thumbs.draw(id, page.view?.columns.get(id)?.[THUMBNAIL_KEY], "ct-card-item__thumb"),
           record
             ? [
-                h("a", { class: "ct-table__title ct-mono ct-card-item__title", href: page.titleHref(record) }, title ? fieldText(page.schema, title, record.fields[title.key]) || `#${id}` : `#${id}`),
+                h("a", { class: "ct-table__title ct-card-item__title", href: page.titleHref(record) }, title ? fieldText(page.schema, title, record.fields[title.key]) || `#${id}` : `#${id}`),
                 fields.map((f) => h("div", { class: "ct-card-item__line", title: f.label }, fieldView(f, record, page.fieldCtx))),
               ].flat()
             : h("span", { class: "ct-table__placeholder" }),

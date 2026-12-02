@@ -74,7 +74,7 @@ Added at the owner's request: the filter must be as flexible as ShotGrid's. Grou
 - **Choice values in filters** must be among the field's choices; an unknown value is a validation error.
 
 
-## Amendment (2026-12-02): calendar periods as comparison bounds (ADR-0045)
+## Amendment (2026-12-02): calendar periods as comparison bounds (ADR-0048)
 
 For the Filters panel's date presets and ranges:
 

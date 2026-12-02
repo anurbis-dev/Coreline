@@ -12,7 +12,7 @@ import { SchemaCache } from "./schema-cache.ts";
 import { exportSchema, importSchema, planImport } from "../meta/transfer.ts";
 import { FieldJobs } from "../meta/field-jobs.ts";
 import { recordHistory } from "../data/history.ts";
-import { loadSettings, SETTINGS, SettingsError, updateSettings } from "../settings.ts";
+import { loadSettings, PUBLIC_SETTINGS, SETTINGS, SettingsError, updateSettings } from "../settings.ts";
 import { checkMirrorShape, resolveMirror, type NoteMirrorConfig } from "../review/mirror-config.ts";
 import { AuthError, type Authenticated, type AuthService } from "../auth/auth.ts";
 import { PermissionError, type Access, type PermissionService } from "../auth/permissions.ts";
@@ -124,6 +124,15 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
       api.get("/settings", async (req) => {
         requireAdmin(req);
         return { settings: await loadSettings(deps.pool), defaults: Object.fromEntries(Object.entries(SETTINGS).map(([k, v]) => [k, v.default])) };
+      });
+      // The settings screens are drawn from (ADR-0045), for every signed-in user.
+      api.get("/ui-settings", async (req) => {
+        const [all, access] = await Promise.all([loadSettings(deps.pool), accessOf(req)]);
+        const settings: Record<string, unknown> = Object.fromEntries(PUBLIC_SETTINGS.map((k) => [k, all[k]]));
+        // Type keys are listed only for types the reader can see (rule 3): a hidden type is not even named.
+        const nav = all["ui.projectNav"];
+        settings["ui.projectNav"] = { tabs: nav.tabs.filter((k) => access.schema.types.has(k)) };
+        return { settings };
       });
       api.patch("/settings", { schema: { body: { type: "object", minProperties: 1, maxProperties: 50 } } }, async (req) => {
         const actor = requireAdmin(req);

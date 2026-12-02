@@ -654,7 +654,7 @@ export class CtReview extends HTMLElement {
     if (!media) return this.showMessage(t("screen.noMedia"));
     const listName = String((entity.displayField ? record.fields?.[entity.displayField] : "") || `${entity.label} ${id}`);
 
-    const position = h("span", { class: "ct-screen__pos ct-mono", "aria-live": "polite" });
+    const position = h("span", { class: "ct-screen__pos ct-num", "aria-live": "polite" });
     const prev = h("button", { type: "button", class: "ct-review__tool", title: t("screen.prevKeys"), "aria-label": t("screen.prev"), onclick: () => this.step(-1) }, icon("chevron-left"));
     const next = h("button", { type: "button", class: "ct-review__tool", title: t("screen.nextKeys"), "aria-label": t("screen.next"), onclick: () => this.step(1) }, icon("chevron-right"));
     const stripBtn = h("button", { type: "button", class: "ct-review__tool", title: t("screen.items"), "aria-label": t("screen.items"), "aria-expanded": "false", onclick: () => this.toggleStrip() }, icon("list-video"));
@@ -818,7 +818,7 @@ export class CtReview extends HTMLElement {
     if (!sc || sc.strip.hidden) return;
     render(
       sc.strip,
-      h("h2", { class: "ct-screen__strip-title" }, sc.name, " ", h("span", { class: "ct-muted ct-mono" }, String(sc.items.length))),
+      h("h2", { class: "ct-screen__strip-title" }, sc.name, " ", h("span", { class: "ct-muted ct-num" }, String(sc.items.length))),
       h(
         "ol",
         { class: "ct-screen__items" },
@@ -842,7 +842,7 @@ export class CtReview extends HTMLElement {
                   this.go(item);
                 }),
               },
-              h("span", { class: "ct-screen__n ct-mono" }, String(i + 1)),
+              h("span", { class: "ct-screen__n ct-num" }, String(i + 1)),
               h("span", { class: "ct-screen__thumb" }, thumb ? h("img", { src: thumb, alt: "", loading: "lazy", decoding: "async" }) : null),
               h("span", { class: "ct-screen__name" }, links.name(item) ?? `#${item.id}`),
             ),

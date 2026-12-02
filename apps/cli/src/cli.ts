@@ -107,7 +107,7 @@ Paths        paths TYPE ID [--set key=value...] [--template KEY...] [--project I
              workfile TYPE ID --template KEY [--set key=value...]   (path of the next work file version on disk)
              publish FILE --record TYPE:ID --template KEY [--set key=value...] [--description TEXT]
                                                        (FILE may be a sequence: render.####.exr)
-Settings     settings show | settings set KEY=VALUE... | settings reset KEY...
+Settings     settings show | settings ui | settings set KEY=VALUE... | settings reset KEY...
 
 JSON values may be given inline, as @FILE, or as - for stdin. --set takes JSON values; text that is not JSON is taken as text.
 Credentials: ~/.coreline/cli.json after login, or CORELINE_SERVER and CORELINE_TOKEN (an API key).
@@ -1022,6 +1022,8 @@ async function settings(rest: string[], io: Io): Promise<unknown> {
   const [sub, ...items] = rest;
   const api = await client(io);
   if (sub === "show") return api.call("GET", "/api/settings");
+  // The settings screens are drawn from (ADR-0045), readable by every signed-in user.
+  if (sub === "ui") return api.call("GET", "/api/ui-settings");
   const changes: Record<string, unknown> = {};
   if (sub === "set") {
     for (const pair of items) {
@@ -1032,7 +1034,7 @@ async function settings(rest: string[], io: Io): Promise<unknown> {
   } else if (sub === "reset") {
     for (const key of items) changes[key] = null;
   } else {
-    throw new CliError(EXIT.usage, "settings show | settings set KEY=VALUE... | settings reset KEY...");
+    throw new CliError(EXIT.usage, "settings show | settings ui | settings set KEY=VALUE... | settings reset KEY...");
   }
   if (!items.length) throw new CliError(EXIT.usage, `settings ${sub} needs at least one key`);
   return api.call("PATCH", "/api/settings", changes);

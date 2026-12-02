@@ -1,6 +1,6 @@
 # ShotGrid parity: gap analysis and plan
 
-Date: 2026-12-02. Status: proposal for the owner. No code changes in this branch.
+Date: 2026-12-02. Status: accepted; the owner's answers are at the end. Stage 1 is in progress.
 
 ## Why this document
 
@@ -77,7 +77,7 @@ So the first stages bring the entity page (filters, deep fields, summaries, step
 
 The left **Filters panel** of any entity page (Shots, Assets, Tasks, Versions) is the main way people slice a grid.
 
-- **Docked, collapsible.** It sits on the left of the grid, opens and closes with one button, and stays open across pages. Each field is a collapsible section.
+- **Docked, collapsible.** It sits on the right of the grid (the filter button is on the right of the toolbar), opens and closes with one button, and stays open across pages. Each field is a collapsible section.
 - **Quick filters (facets).** By default a section is shown for the most useful fields: Status, Pipeline Step, Assigned To, Type, Sequence, Tags. Each section lists the field's values **with record counts** and a **checkbox** per value.
   - Status values show their color icon.
   - Entity values (people, sequences) show their names.
@@ -132,13 +132,14 @@ Gaps:
 
 **A ShotGrid-class panel, faster and on one filter language.**
 
-1. **Docked panel.** It sits on the left of the grid and is resizable. Open / closed and width are kept in the page config, as the inspector is.
+1. **Docked panel.** It sits on the **right** of the grid, as in ShotGrid (owner's correction), and is resizable. Open / closed and width are kept in the page config, as the inspector is.
    - The toolbar button toggles it, and `F` focuses it.
    - Below 900 px it falls back to today's popover, so the phone layout keeps working.
 2. **Sections are data.** The page config holds an ordered list of sections: `{ field: "<path>", kind?: "values" | "range" | "text", open: bool }`.
-   - The default list comes from the type: status, then step / links, then choices, then people, then tags. This is today's `facetFields` ranking without the cap of six.
-   - An admin can set a **project default** per type (with the role layouts of stage P12).
-   - A person can add, remove and reorder sections.
+   - The panel shows a **default set of basic fields**, not every field: a type can have many, and most are not needed there.
+   - The default set per type is **data**: the studio setting `ui.filterSections` (`{ "<type>": ["status", "step", "assignees", ...] }`, readable by every signed-in user, edited by administrators; ADR-0048). A type without an entry falls back to a ranking of its fields (status, then step / links, then choices, then people, then tags; today's `facetFields`, capped at six).
+   - An admin can later set a **project default** per type (with the role layouts of stage P12).
+   - A person can add, remove and reorder sections; the chosen list is part of the page config and saved views. The server counts any requested set of sections in one batch call.
 3. **"Add filter section".** A field picker that is the **same nested picker as the column picker** (F2): fields of the type, and fields through single links, hop by hop ("Link ▸ Shot ▸ Sequence ▸ Status"). Search runs across all levels.
 4. **Section kinds by field type:**
    - status, enum, checkbox, entity, multi_entity, tags, multi_enum, and text with few distinct values → **value list** with checkboxes and counts, a search box when there are more than 8 values, colored status chips, and "(none)";
@@ -479,15 +480,14 @@ Size **M**. Value **very high**.
 
 Today: tasks have start, due, bid and `upstream_tasks`, but there is no schedule view.
 
-Coreline way:
-- A **"Schedule" view mode** on any type with two date fields:
-  - rows grouped as in the grid;
-  - bars that can be dragged and resized;
-  - dependency arrows;
-  - warnings when a task starts before its upstream ends.
+Coreline way (updated with the owner's answer 2):
+- An optional **Gantt panel on the right of the tasks page**, docked like the inspector, not a separate app or view mode:
+  - its rows are the grid's rows, in the grid's order and grouping, so the filter panel (F1) applies;
+  - bars that can be dragged and resized (the two date fields are chosen as data, `start` and `due` in the starter schema);
+  - **dependencies are drawn by dragging a line from one bar's edge to another bar**, which writes the task's dependency field (`upstream_tasks` in the starter schema; the field is data, not hardcoded);
+  - dependency arrows, and warnings when a task starts before its upstream ends.
 - An optional "shift dependents" as one bulk edit with undo (ADR-0017).
 - Windowed rendering.
-- The filter panel (F1) applies.
 
 Size **L**. Value **high**.
 
@@ -505,7 +505,8 @@ Size **M–L**. Value **medium**.
 
 Today: the `time_log` type exists (off by default).
 
-Coreline way:
+Coreline way (the owner's answer 3: people add the time spent when they submit work; a separate entity like ShotGrid's TimeLog):
+- the "submit work" flow (new version, status to review) asks for the time spent and writes a `time_log` record;
 - log time from My Tasks, the task page and DCC panels;
 - a weekly timesheet;
 - bid vs. logged as summary columns (F2 / F3).
@@ -549,7 +550,7 @@ Size **M**. Value **medium**.
 
 ### B10. Client review access (later)
 
-A signed, expiring link to a playlist screening, with a guest name and notes into the mirror (ADR-0042). Only if the owner needs it (question 4).
+A signed, expiring link to a playlist screening, with a guest name and notes into the mirror (ADR-0042). The owner's answer 4: later, as a separate task.
 
 ### Skipped on purpose
 
@@ -570,7 +571,7 @@ The entity page comes first (the owner's three emphases plus density), because e
 
 | # | Stage | Content | Size | PRs |
 |---|---|---|---|---|
-| 1 | `stage/p1-look` | A1 nav order and switcher; A2 densities, type, status pills, number formats, frame count, wide-screen columns | M | 3 |
+| 1 | `stage/p1-…` | A1 nav order and switcher (ADR-0045, `stage/p1-nav`); A2 densities, type, status pills, number formats, wide-screen columns; page header and toolbar; frame count from the media (worker, may slip to a later PR) | M | 3 |
 | 2 | `stage/p2-filter-panel` | F1: ADR; `group-counts` for multi-value fields, paths, buckets and batch, with CLI; docked panel with sections as data, value / range / text kinds, search, "add section", summary chips, live counts | L | 4 |
 | 3 | `stage/p3-deep-fields` | F2: shared nested field picker; path columns in the grid with editing of the linked record; sort by path on the server; group by path | M | 3 |
 | 4 | `stage/p4-summaries` | F3: ADR; `POST /api/aggregate` with grouping sets and CLI; summary row and group header summaries; status breakdown bar; saved views menu with panel and summaries | M–L | 3–4 |
@@ -578,15 +579,23 @@ The entity page comes first (the owner's three emphases plus density), because e
 | 6 | `stage/p6-task-templates` | B3: template type, apply on create and on selection, dependencies, CLI | M | 2–3 |
 | 7 | `stage/p7-overview` | B1: project overview with widgets as data, on `aggregate` and views | M | 2–3 |
 | 8 | `stage/p8-record-page` | A3: info panel, rolled-up activity and notes, child tabs as full grids | M | 3 |
-| 9 | `stage/p9-artist-home` | A4 My Tasks and Inbox; A5 note cards, attachments, mentions | M | 3 |
-| 10 | `stage/p10-schedule` | B4: Gantt view mode with dependencies | L | 3–4 |
+| 9 | `stage/p9-artist-home` | A4 My Tasks and Inbox; A5 note cards, attachments, mentions; B6 time logs on submit (owner's answer 3) | M | 3–4 |
+| 10 | `stage/p10-schedule` | B4: Gantt as an optional right panel of the tasks page, dependencies drawn edge to edge (owner's answer 2) | L | 3–4 |
 | 11 | `stage/p11-setup-reports` | B8 project templates and EDL / CSV import; B7 charts and export | M–L | 4 |
-| 12 | `stage/p12-people-dailies` | B5 bookings and workload, B6 time logs, A6 dailies mode, B9 role layouts (order by the owner's answers) | L | 4+ |
+| 12 | `stage/p12-people-dailies` | B5 bookings and workload, A6 dailies mode, B9 role layouts and the role setting for project default views (owner's answer 5) | L | 4+ |
 
 ## Questions for the owner
 
-1. **Who is the first daily user to win over:** the coordinator or producer (grids, step columns, schedule), or the artist (My Tasks, DCC, notes)? This decides whether stage 9 moves before stages 5 to 7.
-2. **Schedule depth:** is a task Gantt with dependencies enough at first, or do you need people capacity and bookings at the same time?
-3. **Hours:** do your studios track or bill time per task? If not, time logs stay off.
-4. **Clients:** do clients need to review playlists without an account within the next few months?
-5. **Shared views:** should a coordinator be able to set the default view (filter panel, columns, summaries) for everyone in a project, or should only an admin do that?
+Asked on 2026-12-02 and answered the same day. The answers, in English, and what they change:
+
+1. **Who is the first daily user to win over?** No "coordinator vs artist" split. We build general functionality for an administrator user now; access for other people is configured later by the administrator through roles.
+   - Change: the stage order stays as it is. Every screen is built and checked as an administrator; role-specific defaults (B9) come later.
+2. **Schedule depth?** Yes to a Gantt, with task dependencies drawn by dragging a line from one bar's edge to another task. Dependencies are fields on tasks (schema is data). The Gantt is an optional panel on the right side of the tasks page, not a separate app.
+   - Change: B4 is a docked panel of the tasks grid (like the inspector), sharing its rows, filter and grouping, not a separate view mode. A drag from a bar's edge to another bar writes the dependency field (`upstream_tasks` in the starter schema, chosen as data, not hardcoded). Capacity and bookings (B5) are not needed at the same time.
+3. **Hours?** Yes. People add the time spent when they submit work. It is a separate entity, like ShotGrid's TimeLog.
+   - Change: B6 moves from stage 12 to stage 9: the "submit work" flow (a version, a status change) asks for time spent and writes a `time_log` record. The starter `time_log` type is switched on by default.
+4. **Clients without an account?** Later, as a separate task.
+   - Change: B10 stays out of the stages.
+5. **Who may change a project's default views for others?** A role setting, but not now: build it for the administrator.
+   - Change: in stage 4, "Set as project default" is offered to administrators only. A role permission for it comes with B9.
+6. **The phone** is not a priority now. AGENTS.md rule 8 is kept only as "do not break the phone layout".

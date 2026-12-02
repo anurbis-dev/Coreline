@@ -28,3 +28,23 @@ test("review messages reach their subscription and keep its position for the nex
   assert.equal(realtime.reviews.size, 0);
   clearInterval(realtime.pinger);
 });
+
+test("a watched view asked again re-sends its subscription from the last change received", () => {
+  /** @type {any[]} */
+  const sent = [];
+  realtime.connect = () => {};
+  realtime.send = (/** @type {any} */ m) => void sent.push(m);
+  const watched = realtime.watch({ type: "task" }, () => {});
+  const sub = [...realtime.subs.keys()].at(-1);
+  realtime.receive({ t: "hello", unread: 0 });
+  sent.length = 0;
+  watched.resend();
+  assert.equal(sent.length, 0, "nothing to ask again before the first id list");
+  realtime.receive({ t: "view", sub, seq: 10, ids: [1] });
+  realtime.receive({ t: "delta", seq: 12, changes: [] });
+  watched.resend();
+  assert.deepEqual(sent, [{ t: "sub", sub, type: "task", since: 12 }]);
+  watched.stop();
+  assert.equal(realtime.subs.has(/** @type {string} */ (sub)), false);
+  clearInterval(realtime.pinger);
+});

@@ -8,6 +8,7 @@ import { errorText } from "../lib/form.js";
 import { currentUser } from "../lib/session.js";
 import { renderGroups, renderRoles, renderUsers } from "./admin-access.js";
 import { renderJournal } from "./admin-journal.js";
+import { renderNavigation } from "./admin-navigation.js";
 import { renderProjectSettings, renderProjects } from "./admin-projects.js";
 import { renderNotificationRules } from "./admin-notifications.js";
 import { renderFields, renderStatusLists, renderTypes } from "./admin-schema.js";
@@ -18,6 +19,7 @@ export const ADMIN_SECTIONS = [
   { key: "types", label: "admin.types", draw: renderTypes },
   { key: "status-lists", label: "admin.statusLists", draw: renderStatusLists },
   { key: "projects", label: "admin.projects", draw: renderProjects },
+  { key: "navigation", label: "admin.navigation", draw: renderNavigation },
   { key: "users", label: "admin.users", draw: renderUsers },
   { key: "groups", label: "admin.groups", draw: renderGroups },
   { key: "roles", label: "admin.roles", draw: renderRoles },
