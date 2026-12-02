@@ -1,4 +1,4 @@
-// Reading records: filter (ADR-0006), sort, keyset pagination, counts and group counts.
+// Reading records: filter (ADR-0006), sort, keyset pagination, counts. Group counts and summaries: aggregate.ts.
 
 import type pg from "pg";
 import { NUMBER_TYPES, validateFilter, type FieldDef, type FieldType } from "@coreline/shared";
@@ -34,7 +34,6 @@ export class QueryError extends Error {}
 export const DEFAULT_LIMIT = 100;
 export const MAX_LIMIT = 1000;
 const SORTABLE: ReadonlySet<FieldType> = new Set(["text", "url", "email", "color", ...NUMBER_TYPES, "checkbox", "date", "datetime", "enum", "status"]);
-const GROUPABLE: ReadonlySet<FieldType> = new Set(["text", "url", "email", "color", ...NUMBER_TYPES, "checkbox", "date", "enum", "status", "entity"]);
 const ALIAS = "t";
 
 export interface Prepared {
@@ -47,7 +46,13 @@ export interface Prepared {
  * Resolves the entity type and builds the WHERE parts. With an Access (ADR-0009), the user's view of the schema
  * hides types and fields they may not see, and their row condition for "view" is added, also on link paths.
  */
-export function prepare(schema: LoadedSchema, input: { type: string; filter?: unknown; includeDeleted?: boolean; timeZone?: string }, access?: Access): Prepared {
+export function prepare(
+  schema: LoadedSchema,
+  input: { type: string; filter?: unknown; includeDeleted?: boolean; timeZone?: string },
+  access?: Access,
+  /** Parameters already used by a surrounding statement; the returned SQL numbers its own after them. */
+  paramOffset = 0,
+): Prepared {
   const view = access?.schema ?? schema;
   const type = view.types.get(input.type);
   if (!type) throw new QueryError(`unknown entity type "${input.type}"`);
@@ -63,7 +68,7 @@ export function prepare(schema: LoadedSchema, input: { type: string; filter?: un
     const own = access.rows(type.key, "view");
     if (own === "deny") throw new QueryError(`unknown entity type "${input.type}"`);
     if (own) {
-      const compiled = compileFilter(own, schema.storage, { alias: ALIAS, entityType: type.key, paramOffset: params.length });
+      const compiled = compileFilter(own, schema.storage, { alias: ALIAS, entityType: type.key, paramOffset: paramOffset + params.length });
       where.push(compiled.sql);
       params.push(...compiled.params);
     }
@@ -75,7 +80,7 @@ export function prepare(schema: LoadedSchema, input: { type: string; filter?: un
     const compiled = compileFilter(v.filter, schema.storage, {
       alias: ALIAS,
       entityType: type.key,
-      paramOffset: params.length,
+      paramOffset: paramOffset + params.length,
       ...(rowFilter ? { rowFilter } : {}),
     });
     where.push(compiled.sql);
@@ -175,38 +180,6 @@ export async function countRecords(
   const { type, where, params } = prepare(schema, input, access);
   const res = await db.query(`SELECT count(*) AS n FROM "${type.table}" ${ALIAS} ${where.length ? `WHERE ${where.join(" AND ")}` : ""}`, params);
   return Number(res.rows[0].n);
-}
-
-export interface GroupCount {
-  value: unknown;
-  count: number;
-}
-
-/** Counts per value of one field, for grid grouping and totals. Ordered by value, empty last. */
-export async function groupCounts(
-  db: pg.Pool | pg.ClientBase,
-  schema: LoadedSchema,
-  input: { type: string; filter?: unknown; field: string; timeZone?: string },
-  access?: Access,
-): Promise<GroupCount[]> {
-  const { type, where, params } = prepare(schema, input, access);
-  const f = type.fields.get(input.field);
-  if (!f) throw new QueryError(`unknown field "${input.field}"`);
-  if (!GROUPABLE.has(f.def.type)) throw new QueryError(`cannot group by ${f.def.type} field "${input.field}"`);
-  const filterSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
-  if (f.def.type === "entity") {
-    const s = schema.storage.field(type.key, f.def);
-    const id = s.kind === "column" ? `${ALIAS}."${s.column}"` : `((${ALIAS}.data->'${f.def.key}')->>'id')::bigint`;
-    const t = s.kind === "column" ? (s.typeColumn ? `${ALIAS}."${s.typeColumn}"` : `'${f.def.targets?.[0] ?? ""}'`) : `((${ALIAS}.data->'${f.def.key}')->>'type')`;
-    const res = await db.query(
-      `SELECT ${t} AS type, ${id} AS id, count(*) AS n FROM "${type.table}" ${ALIAS} ${filterSql} GROUP BY 1, 2 ORDER BY 1 NULLS LAST, 2 NULLS LAST`,
-      params,
-    );
-    return res.rows.map((r) => ({ value: r.id === null ? null : { type: r.type, id: r.id }, count: Number(r.n) }));
-  }
-  const { expr } = fieldValueExpr(schema.storage, ALIAS, type.key, f.def);
-  const res = await db.query(`SELECT ${expr} AS v, count(*) AS n FROM "${type.table}" ${ALIAS} ${filterSql} GROUP BY 1 ORDER BY 1 NULLS LAST`, params);
-  return res.rows.map((r) => ({ value: r.v ?? null, count: Number(r.n) }));
 }
 
 function sortValue(def: FieldDef, v: unknown): unknown {

@@ -6,7 +6,8 @@ import type pg from "pg";
 import { FIELD_TYPES } from "@coreline/shared";
 import { MetaError, type LoadedSchema, type MetaService } from "../meta/meta.ts";
 import { applyBatch, ConflictError, MAX_BATCH, StaleSchemaError, WriteError, type WriteOp } from "../data/write.ts";
-import { countRecords, groupCounts, MAX_LIMIT, queryRecords, QueryError, type QueryInput } from "../data/query.ts";
+import { countRecords, MAX_LIMIT, queryRecords, QueryError, type QueryInput } from "../data/query.ts";
+import { facetCounts, groupCounts, MAX_FACET_LIMIT, MAX_SECTIONS, type FacetSection } from "../data/aggregate.ts";
 import { SchemaCache } from "./schema-cache.ts";
 import { exportSchema, importSchema, planImport } from "../meta/transfer.ts";
 import { FieldJobs } from "../meta/field-jobs.ts";
@@ -429,21 +430,54 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
         },
       );
 
+      // Counts per value (ADR-0045): one field, or the filter panel's sections in one round.
+      const BUCKET = { anyOf: [{ type: "string", enum: ["day", "week", "month", "year"] }, { type: "object", required: ["width"], additionalProperties: false, properties: { width: { type: "number" } } }] } as const;
       api.post(
         "/group-counts",
         {
           schema: {
             body: {
               type: "object",
-              required: ["type", "field"],
+              required: ["type"],
               additionalProperties: false,
-              properties: { type: KEY, field: { type: "string" }, filter: filterSchema },
+              properties: {
+                type: KEY,
+                field: { type: "string", minLength: 1, maxLength: 400 },
+                bucket: BUCKET,
+                filter: filterSchema,
+                timeZone: TIME_ZONE,
+                sections: {
+                  type: "array",
+                  minItems: 1,
+                  maxItems: MAX_SECTIONS,
+                  items: {
+                    type: "object",
+                    required: ["field"],
+                    additionalProperties: false,
+                    properties: {
+                      key: { type: "string", minLength: 1, maxLength: 400 },
+                      field: { type: "string", minLength: 1, maxLength: 400 },
+                      bucket: BUCKET,
+                      selection: filterSchema,
+                      order: { type: "string", enum: ["value", "count"] },
+                      limit: { type: "integer", minimum: 1, maximum: MAX_FACET_LIMIT },
+                    },
+                  },
+                },
+              },
             },
           },
         },
         async (req) => {
           const access = await accessOf(req);
-          return { groups: await groupCounts(deps.pool, await schemas.get(), req.body as never, access) };
+          const b = req.body as { type: string; field?: string; bucket?: FacetSection["bucket"]; filter?: unknown; timeZone?: string; sections?: FacetSection[] };
+          if ((b.field === undefined) === (b.sections === undefined)) throw new QueryError('give either "field" or "sections"');
+          const schema = await schemas.get();
+          if (b.sections) {
+            if (b.bucket !== undefined) throw new QueryError('"bucket" goes on each section');
+            return { sections: await facetCounts(deps.pool, schema, { type: b.type, ...(b.filter !== undefined ? { filter: b.filter } : {}), ...(b.timeZone ? { timeZone: b.timeZone } : {}), sections: b.sections }, access) };
+          }
+          return { groups: await groupCounts(deps.pool, schema, { type: b.type, field: b.field!, ...(b.bucket !== undefined ? { bucket: b.bucket } : {}), ...(b.filter !== undefined ? { filter: b.filter } : {}), ...(b.timeZone ? { timeZone: b.timeZone } : {}) }, access) };
         },
       );
 

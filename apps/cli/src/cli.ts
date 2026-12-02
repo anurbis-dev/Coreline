@@ -53,7 +53,8 @@ Schema       schema show | schema export [--out FILE] | schema import FILE [--dr
              schema project-types PROJECT_ID [--set type=true|false|default...] | schema show [--project ID]
              schema project-fields PROJECT_ID [--set type.field=on|off|default...]   (ADR-0031; without --set: the project's fields)
 Records      query TYPE [--filter JSON] [--sort f,-g] [--limit N] [--all] [--deleted] [--columns JSON] [--tz ZONE]
-             get TYPE ID | history TYPE ID [--limit N] | count TYPE [--filter JSON] | group TYPE FIELD [--filter JSON]
+             get TYPE ID | history TYPE ID [--limit N] | count TYPE [--filter JSON] [--tz ZONE] | group TYPE FIELD [--bucket B] [--filter JSON] [--tz ZONE]
+             group TYPE --section JSON... [--filter JSON] [--tz ZONE]
              create TYPE --set k=v... [--tz ZONE] | update TYPE ID --version N --set k=v... | delete TYPE ID --version N
              restore TYPE ID --version N | batch FILE|-
 Bulk         bulk TYPE (--ids 1,2,3 | --filter JSON) [--set k=v...] [--add field=N...] [--append field=JSON...]
@@ -165,15 +166,13 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
       return (await client(io)).call("GET", `/api/records/${enc(type)}/${int(id, "ID")}/history${q}`);
     }
     case "count": {
-      const { values, positionals } = parse(rest, { filter: { type: "string" } });
+      const { values, positionals } = parse(rest, { filter: { type: "string" }, tz: { type: "string" } });
       const [type] = need(positionals, 1, "count TYPE");
-      return (await client(io)).call("POST", "/api/count", { type, ...(values.filter ? { filter: await json(values.filter, io) } : {}) });
+      return (await client(io)).call("POST", "/api/count", { type, ...(values.filter ? { filter: await json(values.filter, io) } : {}), ...(values.tz ? { timeZone: values.tz } : {}) });
     }
-    case "group": {
-      const { values, positionals } = parse(rest, { filter: { type: "string" } });
-      const [type, field] = need(positionals, 2, "group TYPE FIELD");
-      return (await client(io)).call("POST", "/api/group-counts", { type, field, ...(values.filter ? { filter: await json(values.filter, io) } : {}) });
-    }
+    case "group":
+    case "group-counts":
+      return groupCounts(rest, io);
     case "create":
     case "update":
     case "delete":
@@ -512,6 +511,34 @@ async function schema(rest: string[], io: Io): Promise<unknown> {
         "schema show | export | import | add-status-list | add-type | add-field | filterable | jobs | update-type | retire-type | restore-type | update-field | retire-field | restore-field | order-fields | update-status-list | retired | project-types | project-fields",
       );
   }
+}
+
+/** Counts per value (ADR-0045): one field or path, or the filter panel's sections with --section. */
+async function groupCounts(rest: string[], io: Io): Promise<unknown> {
+  const { values, positionals } = parse(rest, { filter: { type: "string" }, bucket: { type: "string" }, tz: { type: "string" }, section: { type: "string", multiple: true } });
+  const usage = "group TYPE FIELD [--bucket day|week|month|year|WIDTH] | group TYPE --section JSON...";
+  const sections = values.section ?? [];
+  const [type, field] = sections.length ? need(positionals, 1, usage) : need(positionals, 2, usage);
+  if (sections.length && values.bucket) throw new CliError(EXIT.usage, "--bucket goes into each --section");
+  const body: Record<string, unknown> = {
+    type,
+    ...(values.filter ? { filter: await json(values.filter, io) } : {}),
+    ...(values.tz ? { timeZone: values.tz } : {}),
+  };
+  if (sections.length) body.sections = await Promise.all(sections.map((s) => json(s, io)));
+  else {
+    body.field = field;
+    if (values.bucket) body.bucket = bucketOf(values.bucket);
+  }
+  return (await client(io)).call("POST", "/api/group-counts", body);
+}
+
+/** A bucket: a date period name, or a number width. */
+function bucketOf(text: string): unknown {
+  if (["day", "week", "month", "year"].includes(text)) return text;
+  const width = Number(text);
+  if (!Number.isFinite(width) || width <= 0) throw new CliError(EXIT.usage, `a bucket is day, week, month, year, or a width above 0, got "${text}"`);
+  return { width };
 }
 
 async function query(rest: string[], io: Io): Promise<unknown> {

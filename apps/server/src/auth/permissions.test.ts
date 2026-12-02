@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { MetaService, type LoadedSchema } from "../meta/meta.ts";
 import { createTestDb, skipWithoutDb, type TestDb } from "../db/testing.ts";
 import { applyBatch, ConflictError, WriteError } from "../data/write.ts";
-import { countRecords, groupCounts, queryRecords, QueryError } from "../data/query.ts";
+import { countRecords, queryRecords, QueryError } from "../data/query.ts";
+import { groupCounts } from "../data/aggregate.ts";
 import { AuthService, type User } from "./auth.ts";
 import { PermissionError, PermissionService, type Access } from "./permissions.ts";
 
