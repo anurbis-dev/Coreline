@@ -643,7 +643,7 @@ describe("Presence (ADR-0047)", () => {
     selection.choose("task", 7);
     await until(() => calls.at(-1).body?.task?.id === 7);
     assert.deepEqual(calls.at(-1).body.task, { type: "task", id: 7 });
-    assert.equal(calls.at(-1).body.project, undefined, "the agent knows a task's project");
+    assert.equal(calls.at(-1).body.project, 3, "the agent replaces it when it has the task cached");
 
     await presence.stop();
     assert.deepEqual(calls.at(-1), { method: "DELETE", path: `/programs/${presence.id}`, body: null });
@@ -684,10 +684,13 @@ describe("Presence (ADR-0047)", () => {
     assert.equal(body.version.length, 64);
     assert.doesNotMatch(body.version, /[\n\u0000]/);
     assert.deepEqual(body.task, { type: "task", id: 5 });
-    assert.equal(body.project, undefined);
+    assert.equal(body.project, 2);
     assert.equal(body.pid, undefined);
     presence.setTask(null);
-    assert.equal(presence.body().project, 2);
+    assert.equal(presence.body().task, undefined);
+    for (const bad of [["task", 0], ["task", -1], ["x".repeat(65), 1], ["task\n", 1], ["task", "abc"], "task 5"]) {
+      assert.equal(new Presence({ program: "photoshop", task: bad, client }).body().task, undefined, JSON.stringify(bad));
+    }
     const broken = new Selection({ onChange: () => {
       throw new Error("listener");
     } });

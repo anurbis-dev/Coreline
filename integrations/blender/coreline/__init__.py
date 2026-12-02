@@ -548,7 +548,9 @@ def register():
     bpy.types.WindowManager.coreline_tasks = bpy.props.CollectionProperty(type=CORELINE_PG_task)
     bpy.types.WindowManager.coreline_task_index = bpy.props.IntProperty(name=text("panel.tasks"), default=0)
     bpy.types.WindowManager.coreline_status = bpy.props.EnumProperty(name=text("label.status"), items=_status_items)
-    presence.connect("blender", lambda: bpy.app.version_string)
+    # Background Blender (renders, scripts with -b) is not a program the artist works in.
+    if not getattr(bpy.app, "background", False):
+        presence.connect("blender", lambda: bpy.app.version_string)
     _start_listener()
 
 

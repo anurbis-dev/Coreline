@@ -54,11 +54,11 @@ class PresenceTest(IsolatedEnv):
         self.assertEqual(body, {"id": me.id, "program": "blender", "pid": 99, "version": "4.2.1 LTS", "project": 3})
         self.assertTrue(me.registered)
 
-        # A task picked in the panel is sent at once, without the project: the agent knows the task's project.
+        # A task picked in the panel is sent at once. The agent replaces the project when it has the task cached.
         selection = actions.Selection(on_change=me.set_task)
         selection.choose("task", 7)
         self.assertTrue(_wait(lambda: self.calls(agent, "POST")[-1][2].get("task") == {"type": "task", "id": 7}))
-        self.assertNotIn("project", self.calls(agent, "POST")[-1][2])
+        self.assertEqual(self.calls(agent, "POST")[-1][2]["project"], 3)
 
         me.stop()
         last = agent.seen[-1]
@@ -116,6 +116,12 @@ class PresenceTest(IsolatedEnv):
         self.assertNotIn("\n", body["version"])
         me.set_task(None)
         self.assertNotIn("task", me.body())
+        for bad in (("task", 0), ("task", -1), ("x" * 65, 1), ("task\n", 1), ("task", "abc"), ("task", True), "t", None):
+            me.set_task(bad)
+            self.assertNotIn("task", me.body(), bad)
+        # A malformed variable from the launch is ignored, not raised into the host.
+        os.environ["CORELINE_TASK_ID"] = "abc"
+        self.assertNotIn("task", presence.Presence("maya", make_client=lambda: None).body())
         self.assertNotIn("version", presence.Presence("maya", "  ", make_client=lambda: None).body())
         # A Selection without a listener and one whose listener fails both keep working.
         actions.Selection().choose("task", 1)

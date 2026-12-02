@@ -362,12 +362,14 @@ function cleanVersion(value) {
   return clean || null;
 }
 
+/** { type, id } the agent accepts (a type of 1-64 characters, a positive integer id), or null. */
 function cleanTask(task) {
-  if (!task) return null;
+  if (!task || typeof task !== "object") return null;
   const [type, id] = Array.isArray(task) ? task : [task.type, task.id];
   if (!type || typeof id === "boolean" || id == null || id === "") return null;
   const n = Number(id);
-  return Number.isInteger(n) ? { type: String(type), id: n } : null;
+  const text = String(type);
+  return Number.isInteger(n) && n > 0 && text === cleanVersion(text) ? { type: text, id: n } : null;
 }
 
 /**
@@ -400,15 +402,17 @@ export class Presence {
     this._stopped = false;
     /** The last answer: true registered, false refused or unreachable, null not asked yet. */
     this.registered = null;
+    // Whether the agent ever accepted this session: then stop() says goodbye even after a failed heartbeat.
+    this._known = false;
   }
 
-  /** What POST /programs sends. The project is sent only without a task: the agent knows a task's project. */
+  /** What POST /programs sends. The agent replaces the project with the task's when its cache has the task. */
   body() {
     const body = { id: this.id, program: this.program };
     if (this.pid) body.pid = this.pid;
     if (this.version) body.version = this.version;
     if (this._task) body.task = { ...this._task };
-    else if (this._project) body.project = this._project;
+    if (this._project) body.project = this._project;
     return body;
   }
 
@@ -436,7 +440,7 @@ export class Presence {
     this._timer = null;
     // The last POST lands first, so it cannot register this program again after the goodbye.
     await this._running;
-    if (!this.registered) return;
+    if (!this._known) return;
     try {
       const client = await this._client();
       await client.unregisterProgram(this.id);
@@ -470,6 +474,7 @@ export class Presence {
       const client = await this._client();
       const answer = await client.registerProgram(this.body());
       this.registered = true;
+      this._known = true;
       const every = answer && answer.heartbeatMs;
       if (typeof every === "number" && Number.isFinite(every)) this._interval = Math.min(Math.max(every, this._min), MAX_HEARTBEAT_MS);
       return this._interval;

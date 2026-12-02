@@ -16,7 +16,7 @@ import os
 import threading
 import uuid
 
-from .client import AgentClient, AgentError, current_task, env_var
+from .client import AgentClient, AgentError, env_var
 
 # Used until the agent answers with its own heartbeatMs.
 DEFAULT_INTERVAL = 15.0
@@ -38,22 +38,28 @@ def _env_project():
     return project if project and project > 0 else None
 
 
-def _task(task):
-    """(type, id) with an int id, or None."""
-    if not task or not task[0] or task[1] is None:
-        return None
-    try:
-        return (str(task[0]), int(task[1]))
-    except (TypeError, ValueError):
-        return None
-
-
-def _version(value):
-    """Text of at most 64 characters without control characters, or None."""
+def _clean(value):
+    """Text of at most 64 characters without control characters, or None (the agent's limits)."""
     if value is None:
         return None
     text = "".join(ch for ch in str(value) if ch >= " " and ch != "\x7f").strip()[:64]
     return text or None
+
+
+def _task(task):
+    """(type, id) the agent accepts (a type of 1-64 characters, a positive int id), or None."""
+    try:
+        if not task or task[1] is None or isinstance(task[1], bool):
+            return None
+        entity_type, record_id = str(task[0] or ""), int(task[1])
+    except (TypeError, ValueError, IndexError):
+        return None
+    if record_id <= 0 or not entity_type or entity_type != _clean(entity_type):
+        return None
+    return (entity_type, record_id)
+
+
+_version = _clean
 
 
 class Presence:
@@ -75,13 +81,16 @@ class Presence:
         self._wake = threading.Event()
         self._stopping = False
         self._thread = None
-        self._task = current_task()
+        # The task and project this program was started for; a malformed variable is ignored, never raised.
+        self._task = _task((env_var("TASK_TYPE"), env_var("TASK_ID")))
         self._project = _env_project()
         # The last answer: True registered, False refused or unreachable, None not asked yet. For tests and panels.
         self.registered = None
+        # Whether the agent ever accepted this session: then stop() says goodbye even after a failed heartbeat.
+        self._known = False
 
     def body(self):
-        """What POST /programs sends. The project is sent only without a task: the agent knows a task's project."""
+        """What POST /programs sends. The agent replaces the project with the task's when its cache has the task."""
         with self._lock:
             task, project = self._task, self._project
         body = {"id": self.id, "program": self.program, "pid": self.pid}
@@ -89,7 +98,7 @@ class Presence:
             body["version"] = self.version
         if task:
             body["task"] = {"type": task[0], "id": task[1]}
-        elif project:
+        if project:
             body["project"] = project
         return body
 
@@ -112,7 +121,7 @@ class Presence:
             self._task = task
         self._wake.set()
 
-    def stop(self, timeout=3.0):
+    def stop(self, timeout=2 * _TIMEOUT + 1):
         """Says goodbye to the agent. Safe to call twice and from atexit."""
         with self._lock:
             if self._stopping:
@@ -139,6 +148,7 @@ class Presence:
             self.registered = False
             return self._interval
         self.registered = True
+        self._known = True
         every = answer.get("heartbeatMs") if isinstance(answer, dict) else None
         if isinstance(every, (int, float)) and not isinstance(every, bool):
             self._interval = min(max(every / 1000.0, self.min_interval), self.max_interval)
@@ -152,7 +162,7 @@ class Presence:
             wait = self._beat()
             self._wake.wait(wait)
             self._wake.clear()
-        if self.registered is not False:
+        if self._known:
             try:
                 self._make_client().unregister_program(self.id)
             except Exception:
@@ -174,7 +184,11 @@ def connect(program, version=None):
                     version = version()
                 except Exception:
                     version = None
-            _current = Presence(program, version).start()
+            try:
+                _current = Presence(program, version).start()
+            except Exception:
+                # Reporting the program is never worth failing the plugin's start.
+                return None
         return _current
 
 
