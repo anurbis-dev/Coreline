@@ -32,7 +32,7 @@ Option 3.
 
 ### Filter language additions (rule 4, both implementations)
 
-`in`, `contains_any`, `between` and the relative date operators already exist (ADR-0006 and its amendment). The panel needs two more things:
+`in`, `contains_any`, `between` and the relative date operators already exist (ADR-0006 and its amendment). The panel needs one more thing:
 
 - **Relative bounds for comparisons.** `gt`, `gte`, `lt`, `lte` and `between` on `date` and `datetime` fields accept a calendar period `{ "unit": "day|week|month|year", "offset"?: n }` instead of a fixed value. The period is the same as for `in_calendar`, counted from the current one, with weeks starting on Monday:
   - `lt` means before the period starts ("overdue" is `{ "field": "due", "op": "lt", "value": { "unit": "day" } }`, before today);
@@ -42,10 +42,10 @@ Option 3.
   - `between [a, b]` means from the start of `a` to the end of `b`. Fixed and relative ends can be mixed.
   
   Like the other relative dates, bounds are resolved to fixed values when the filter is validated, in the reader's time zone. So the SQL compiler and the JavaScript evaluator compare against the same values, and role rules refuse them.
-- **`in` and `not_in` on checkboxes**, so a checkbox section with both values ticked is an ordinary value list.
+- **Period ends of date-times are exclusive starts.** A date-time period ends where the next one starts: `gt` end becomes `gte` next start, `lte` end becomes `lt` next start, and `in_calendar` on a date-time becomes `gte` start and `lt` next start. Stored date-times keep microseconds while JavaScript compares milliseconds, so an inclusive "last millisecond" end could make the two sides disagree on a value such as `23:59:59.9995`. This also changes the existing `in_calendar` for date-times. Dates keep inclusive ends.
 
 The panel compiles its state to plain filters:
-- value lists become `in` / `contains_any`, plus `is_null` for "(none)";
+- value lists become `in` / `contains_any`, plus `is_null` for "(none)"; a checkbox section becomes `is` (or an `or` of both values);
 - ranges become `between` / `gte` / `lt`, fixed or relative;
 - text becomes `contains`.
 

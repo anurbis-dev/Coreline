@@ -135,5 +135,15 @@ test("calendar bounds resolve in the reader's time zone", () => {
   assert.equal(at("Asia/Tokyo"), "2026-10-29");
   const dt = validateFilter({ field: "started_at", op: "between", value: [{ unit: "day" }, { unit: "day" }] }, CASE_SCHEMA, "task", { now, timeZone: "Asia/Tokyo" });
   assert.ok(dt.ok);
-  assert.deepEqual((dt.filter as { value: unknown }).value, ["2026-10-28T15:00:00.000Z", "2026-10-29T14:59:59.999Z"]);
+  // A date-time period ends where the next one starts, exclusive, so microseconds compare the same everywhere.
+  assert.deepEqual(
+    (dt.filter as unknown as { children: Array<{ op: string; value: unknown }> }).children.map((c) => [c.op, c.value]),
+    [["gte", "2026-10-28T15:00:00.000Z"], ["lt", "2026-10-29T15:00:00.000Z"]],
+  );
+  const cal = validateFilter({ field: "started_at", op: "in_calendar", value: { unit: "day" } }, CASE_SCHEMA, "task", { now, timeZone: "UTC" });
+  assert.ok(cal.ok);
+  assert.deepEqual(
+    (cal.filter as unknown as { children: Array<{ op: string; value: unknown }> }).children.map((c) => [c.op, c.value]),
+    [["gte", "2026-10-28T00:00:00.000Z"], ["lt", "2026-10-29T00:00:00.000Z"]],
+  );
 });

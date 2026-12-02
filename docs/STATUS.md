@@ -54,7 +54,7 @@ A new server starts ready to use (ADR-0044, requested by the owner). Two PRs: (1
 ShotGrid parity plan (`stage/shotgrid-parity`, 2026-12-02): gap analysis against ShotGrid with desktop screenshots of every main screen on a demo project, a detailed design for the filter panel, deep fields and column summaries (the owner's emphases), and a recommended order of the next 12 stages (`docs/plans/shotgrid-parity.md`). Next: the owner answers its five product questions; then stage p1 (look) and p2 (filter panel).
 
 Server groundwork for stages p2–p4 (ADR-0045, facet counts, aggregates and sorting by link paths; no web UI, which another session reworks), in four PRs:
-- (1) `stage/p2-filter-language`: calendar periods as bounds of date comparisons (`lt { unit: "day" }` is "overdue", `between` mixes fixed and relative ends), `in` / `not_in` on checkboxes; shared cases pass in JavaScript and on PostgreSQL (ADR-0006 amendment).
+- (1) `stage/p2-filter-language`: calendar periods as bounds of date comparisons (`lt { unit: "day" }` is "overdue", `between` mixes fixed and relative ends); date-time periods end at the next period's start, exclusive (also for `in_calendar`), so microsecond values agree in SQL and JavaScript; shared cases pass in both (ADR-0006 amendment). Web follow-ups for the UI session: the filter dialog shows a calendar bound as an empty date input, the role editor's relative-date check misses calendar bounds, and live views keep relative dates fixed until re-subscribed (re-subscribe when the local day changes).
 - (2) `group-counts` on the aggregation engine (multi-value fields, link paths, buckets, batch sections), (3) `POST /api/aggregate`, (4) sort by path and throttled realtime notices: next.
 
 ## Done

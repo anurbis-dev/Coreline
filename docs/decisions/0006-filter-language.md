@@ -31,7 +31,7 @@ Option 2. A filter is plain JSON:
   - every type: `is_null`, `is_not_null`
   - text, long text, URL: `is`, `is_not`, `in`, `not_in`, `contains`, `not_contains`, `starts_with`, `ends_with`
   - number, percent, duration, date, date-time: `is`, `is_not`, `in`, `not_in`, `gt`, `gte`, `lt`, `lte`, `between` (inclusive)
-  - checkbox: `is`, `is_not`, `in`, `not_in` (ADR-0045)
+  - checkbox: `is`, `is_not`
   - enum, status: `is`, `is_not`, `in`, `not_in`
   - entity: `is`, `is_not`, `in`, `not_in` with `{ type, id }` values
   - multi-entity, tags: `contains`, `not_contains`, `contains_any`
@@ -85,4 +85,4 @@ For the Filters panel's date presets and ranges:
   - `lte` means up to its end;
   - `between [a, b]` means from the start of `a` to the end of `b`, and fixed and relative ends may be mixed.
 - They are resolved by the validator like the other relative dates: in the reader's time zone, never in role rules.
-- Checkboxes take `in` and `not_in`.
+- On date-times a period ends where the next one starts, exclusive (`gt` end is `gte` next start, `lte` end is `lt` next start; `in_calendar` is `gte` start and `lt` next start). Stored date-times keep microseconds and JavaScript compares milliseconds, so an inclusive last-millisecond end could make SQL and JavaScript disagree.
