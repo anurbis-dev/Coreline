@@ -5,3 +5,4 @@ The dock shows the active task (the one the buttons act on), then Tasks (name, s
 Publish takes an optional description. Open refuses while the project needs saving. Save version never overwrites an existing file.
 Templates are {link}_work and {link}_publish: an asset task uses asset_*, a shot task shot_*, and a task linked to neither uses asset_* (PainterHost.default_link).
 Painter is not executed in CI; integrations/common/tests/test_hosts.py checks the host glue with a stub substance_painter.
+Connected programs (ADR-0047): while the plugin is loaded, the plugin reports this Painter (`substance_painter.application.version()`) to the agent and keeps the registration alive, with the active task, so Coreline Deck lists it. Closing the plugin or Painter says goodbye. An agent that is not running, or one too old to know `/programs`, is not an error.

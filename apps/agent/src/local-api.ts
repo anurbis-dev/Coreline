@@ -14,6 +14,7 @@ import { currentOs } from "@coreline/shared/node";
 import type { PipelineConfig, SoftwareDef } from "@coreline/shared";
 import { pickInstall, scanSoftware, versionAllowed, type Install, type ScanOptions } from "./software.ts";
 import type { Sync, ViewConfig } from "./sync.ts";
+import { EXPIRE_MS, HEARTBEAT_MS, parseProgram, ProgramRegistry, RegistryFull } from "./programs.ts";
 
 /** Tasks assigned to the signed-in user, soonest due date first. Used when the config's views list is empty. */
 export function defaultViews(views: ViewConfig[]): ViewConfig[] {
@@ -131,9 +132,18 @@ export function startLocalApi(opts: {
   onShutdown?: () => void;
   /** Hash of the server and user whose data this agent serves (data-dir.ts), reported by GET /status. */
   owner?: string;
+  /** Clock of the connected-programs registry (tests move it to expire entries). */
+  now?: () => number;
 }): Promise<LocalApi> {
   const expected = Buffer.from(opts.token);
   const streams = new Set<ServerResponse>();
+  /** Writes one server-sent event to every open /events stream. */
+  const emit = (event: string, body: unknown) => {
+    const data = `event: ${event}\ndata: ${JSON.stringify(body)}\n\n`;
+    for (const s of streams) s.write(data);
+  };
+  // Programs connected on this workstation (ADR-0047). Changes go to /events, so Deck's window follows them live.
+  const programs = new ProgramRegistry({ ...(opts.now ? { now: opts.now } : {}), onChange: (change) => emit("programs", change) });
   // Only a path: the config folder is moved by the entry point (main.ts), not by a library call.
   const contextPath = opts.contextPath ?? join(homedir(), CONFIG_DIR, "context.json");
   let schemaDoc: SchemaDocument | null = null;
@@ -189,6 +199,10 @@ export function startLocalApi(opts: {
       );
     }
     if ((req.method === "GET" || req.method === "PUT") && path[0] === "context" && path.length === 1) return contextRoute(req, reply);
+    if (path[0] === "programs" && path.length === 1 && req.method === "POST") return registerProgram(req, reply);
+    if (path[0] === "programs" && path.length === 2 && req.method === "DELETE") {
+      return reply(200, { removed: programs.remove(decodeURIComponent(path[1]!)) });
+    }
     if (req.method !== "GET") return reply(405, { error: "method not allowed" });
 
     if (path[0] === "status" && path.length === 1) {
@@ -201,6 +215,7 @@ export function startLocalApi(opts: {
         owner: opts.owner ?? null,
       });
     }
+    if (path[0] === "programs" && path.length === 1) return reply(200, { programs: programs.list(), heartbeatMs: HEARTBEAT_MS, expiresMs: EXPIRE_MS });
     if (path[0] === "records" && path.length === 3) {
       const record = opts.cache.getRecord(decodeURIComponent(path[1]!), Number(path[2]));
       return record ? reply(200, record) : reply(404, { error: "not in the local cache" });
@@ -301,6 +316,27 @@ export function startLocalApi(opts: {
     const panel = panelMeta(doc, type);
     if (!panel) return { status: 404, body: { error: "unknown type" } };
     return { status: 200, body: panel };
+  }
+
+  /**
+   * A plugin registers its program, or repeats the call as its heartbeat (ADR-0047). The project comes from the task's
+   * cached record when the cache has it, so plugins need not know it; otherwise the project the plugin sent is kept.
+   */
+  function registerProgram(req: IncomingMessage, reply: (status: number, body: unknown) => void): void {
+    acceptJson(req, 4096, reply, async (b) => {
+      const input = parseProgram(b);
+      if (typeof input === "string") return reply(400, { error: input });
+      if (input.task) {
+        const project = (opts.cache.getRecord(input.task.type, input.task.id)?.fields.project as { id?: unknown } | undefined)?.id;
+        if (Number.isInteger(project)) input.project = project as number;
+      }
+      try {
+        reply(200, { program: programs.put(input), heartbeatMs: HEARTBEAT_MS, expiresMs: EXPIRE_MS });
+      } catch (e) {
+        if (e instanceof RegistryFull) return reply(503, { error: e.message });
+        throw e;
+      }
+    });
   }
 
   /** Active task for this machine. Environment variables are not read and do not overwrite the file. */
@@ -478,14 +514,13 @@ export function startLocalApi(opts: {
     });
   }
 
-  const publish: LocalApi["publish"] = (change) => {
-    const data = `event: change\ndata: ${JSON.stringify(change)}\n\n`;
-    for (const s of streams) s.write(data);
-  };
-  // Keeps idle streams open through proxies and lets clients notice a dead agent.
+  const publish: LocalApi["publish"] = (change) => emit("change", change);
+  // Keeps idle streams open through proxies and lets clients notice a dead agent. Also expires silent programs, so
+  // their removal reaches /events without anyone asking for the list.
   const ping = setInterval(() => {
     for (const s of streams) s.write(": ping\n\n");
-  }, 15_000);
+    programs.sweep();
+  }, HEARTBEAT_MS);
   ping.unref();
 
   return new Promise((resolve) =>
