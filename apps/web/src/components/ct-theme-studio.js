@@ -4,7 +4,7 @@
 import { t } from "../i18n/index.js";
 import { h, render } from "../lib/dom.js";
 import { goBack } from "../lib/router.js";
-import { PRESETS, TOKEN_GROUPS, loadTheme, saveTheme } from "../lib/theme.js";
+import { PRESETS, THEME_EVENT, TOKEN_GROUPS, loadTheme, saveTheme } from "../lib/theme.js";
 import { colorSwatch } from "../ui/color-picker.js";
 import { panel } from "../ui/controls.js";
 import { icon } from "../ui/icons.js";
@@ -17,18 +17,33 @@ export class CtThemeStudio extends HTMLElement {
     goBack("/");
   };
 
+  /** A theme saved elsewhere on the page (the user menu's light/dark switch): show it, and edit that from now on. */
+  onTheme = () => {
+    if (this.saving) return;
+    this.state = loadTheme();
+    this.draw();
+  };
+  saving = false;
+
   connectedCallback() {
     document.title = `${t("nav.theme")} · ${t("app.name")}`;
     window.addEventListener("keydown", this.onKey);
+    window.addEventListener(THEME_EVENT, this.onTheme);
     this.draw();
   }
 
   disconnectedCallback() {
     window.removeEventListener("keydown", this.onKey);
+    window.removeEventListener(THEME_EVENT, this.onTheme);
   }
 
   commit() {
-    saveTheme(this.state);
+    this.saving = true;
+    try {
+      saveTheme(this.state);
+    } finally {
+      this.saving = false;
+    }
   }
 
   draw() {

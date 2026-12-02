@@ -15,7 +15,7 @@ import { navigate } from "../lib/router.js";
 import { addRecent, cleanRecent, projectTabs, switcherProjects } from "../lib/project-nav.js";
 import { readPersonal, writePersonal } from "../lib/personal-storage.js";
 import { loadSchema } from "../lib/schema.js";
-import { PRESETS, loadTheme, saveTheme, schemeOf } from "../lib/theme.js";
+import { loadTheme, saveTheme, schemeOf, switchScheme } from "../lib/theme.js";
 import { loadUiSettings, projectNavOf } from "../lib/ui-settings.js";
 import { currentUser, onSessionChange, signOut } from "../lib/session.js";
 import { iconButton } from "../ui/controls.js";
@@ -303,17 +303,12 @@ export class CtTopbar extends HTMLElement {
       align: "end",
       items: [
         { heading: user?.name ?? "" },
-        // One step between the built-in light and dark themes; the theme studio has the rest (ADR-0034).
-        {
-          label: t(schemeOf(loadTheme().colors) === "dark" ? "nav.lightTheme" : "nav.darkTheme"),
-          icon: "palette",
-          onSelect: () => {
-            const state = loadTheme();
-            const next = schemeOf(state.colors) === "dark" ? "light" : "dark";
-            saveTheme({ ...state, active: next, colors: { .../** @type {{ colors: Record<string, string> }} */ (PRESETS[next]).colors } });
-          },
-        },
-        { label: t("nav.theme"), onSelect: () => navigate("/settings/theme") },
+        // One step between light and dark; switching back gives the person's own colors back (lib/theme.js).
+        (() => {
+          const dark = schemeOf(loadTheme().colors) === "dark";
+          return { label: t(dark ? "nav.lightTheme" : "nav.darkTheme"), icon: dark ? "sun" : "moon", onSelect: () => saveTheme(switchScheme(loadTheme())) };
+        })(),
+        { label: t("nav.theme"), icon: "palette", onSelect: () => navigate("/settings/theme") },
         ...(user?.isAdmin ? [{ label: t("admin.title"), icon: "shield", onSelect: () => navigate("/admin") }] : []),
         { separator: true },
         {

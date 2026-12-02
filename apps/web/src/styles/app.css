@@ -3672,6 +3672,22 @@ ct-notes {
   gap: var(--ct-space-1);
 }
 
+/* The status toggles wrap under the title on a narrow screen; the title keeps its width. */
+.ct-notes__bar .ct-toolbar__left {
+  flex-wrap: wrap;
+}
+
+.ct-notes__bar .ct-toolbar__title {
+  flex: none;
+}
+
+@media (pointer: coarse) {
+  .ct-notes__filters .ct-toggle-chip {
+    min-height: var(--ct-touch);
+    padding-inline: var(--ct-space-3);
+  }
+}
+
 .ct-notes__list,
 .ct-note__thread {
   display: grid;

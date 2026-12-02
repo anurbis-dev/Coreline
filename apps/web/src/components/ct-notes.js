@@ -73,10 +73,10 @@ export class CtNotes extends HTMLElement {
   }
 
   connectedCallback() {
-    render(this, h("p", { class: "ct-muted" }, t("app.loading")));
+    render(this, h("p", { class: "ct-page__loading ct-muted" }, t("app.loading")));
     loadSchema(this.projectId).then(
       (schema) => this.start(schema),
-      (e) => render(this, h("p", { class: "ct-form__error", role: "alert" }, errorText(e))),
+      (e) => render(this, h("p", { class: "ct-page__loading ct-form__error", role: "alert" }, errorText(e))),
     );
   }
 
@@ -101,7 +101,7 @@ export class CtNotes extends HTMLElement {
       this,
       h(
         "div",
-        { class: "ct-toolbar" },
+        { class: "ct-toolbar ct-notes__bar" },
         h("div", { class: "ct-toolbar__left" }, title, this.count, this.filters),
         h("div", { class: "ct-toolbar__right" }, h("button", { type: "button", class: "ct-button ct-button--primary", onclick: () => void this.newNote() }, t("notes.new"))),
       ),
@@ -144,6 +144,7 @@ export class CtNotes extends HTMLElement {
     this.view?.removeEventListener(CHANGE_EVENT, this.onChange);
     if (this.shown.size === 0) {
       this.view = null;
+      this.count.textContent = "0";
       render(this.list, h("li", { class: "ct-muted ct-notes__empty" }, t("notes.empty")));
       return;
     }
