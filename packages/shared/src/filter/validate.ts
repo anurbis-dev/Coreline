@@ -45,6 +45,11 @@ export type ValidationResult = { ok: true; filter: ResolvedFilter } | { ok: fals
 
 const MAX_DEPTH = 32;
 
+/** Comparisons whose bound may be a calendar period on date and date-time fields (ADR-0045). */
+const RELATIVE_BOUND_OPS: ReadonlySet<Operator> = new Set(["gt", "gte", "lt", "lte", "between"]);
+const isPeriodLike = (v: unknown): boolean => typeof v === "object" && v !== null && !Array.isArray(v) && "unit" in v;
+const hasRelativeBound = (op: Operator, v: unknown): boolean => (op === "between" ? Array.isArray(v) && v.length === 2 && v.some(isPeriodLike) : isPeriodLike(v));
+
 export interface ValidationContext {
   /**
    * The production record `{ "me": true }` stands for (ADR-0009). Null means the user has none:
@@ -157,6 +162,27 @@ export function validateFilter(filter: unknown, schema: Schema, entityType: stri
       const between: ResolvedCondition = { kind: "condition", steps, owner, field: def, op: "between", value: range };
       // Negated: the complement, so records without a date match "not in the last week" (as with other negatives).
       return c.op.startsWith("not_") ? { kind: "not", child: between } : between;
+    }
+    if ((def.type === "date" || def.type === "datetime") && RELATIVE_BOUND_OPS.has(c.op) && hasRelativeBound(c.op, c.value)) {
+      // A calendar period as a bound ("before today", "up to the end of this week"), fixed here like other relative dates.
+      if (context.relativeDates === false) return fail(`${at}/op`, "relative dates are not allowed here");
+      const kind = def.type === "date" ? "date" : "datetime";
+      const resolveBound = (v: unknown, end: "start" | "end"): string | undefined => {
+        if (!isRelativeValue(v, "in_calendar")) return typeof v === "string" ? v : undefined;
+        const [from, to] = resolveRelative("in_calendar", v, kind, context.now ?? Date.now(), context.timeZone ?? "UTC");
+        return end === "start" ? from : to;
+      };
+      let value: unknown;
+      try {
+        if (c.op === "between") {
+          const pair = c.value as unknown[];
+          value = [resolveBound(pair[0], "start"), resolveBound(pair[1], "end")];
+        } else value = resolveBound(c.value, c.op === "lt" || c.op === "gte" ? "start" : "end");
+      } catch {
+        return fail(`${at}/value`, `unknown time zone "${context.timeZone}"`);
+      }
+      if (checkValue(def, c.op, value)) return fail(`${at}/value`, `expected ${def.type === "date" ? "a date YYYY-MM-DD" : "a UTC date-time"} or a calendar period { "unit": "day|week|month|year", "offset"?: n }`);
+      return { kind: "condition", steps, owner, field: def, op: c.op, value };
     }
     const isMine = (v: unknown) => typeof v === "object" && v !== null && !Array.isArray(v) && (v as { myProjects?: unknown }).myProjects === true && Object.keys(v).length === 1;
     if (isMine(c.value)) {

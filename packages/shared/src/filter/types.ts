@@ -73,7 +73,7 @@ export const OPERATORS_BY_TYPE: Readonly<Record<FieldType, readonly Operator[]>>
   duration: ORDERED_OPS,
   date: DATE_OPS,
   datetime: DATE_OPS,
-  checkbox: ["is", "is_not", ...NULL_OPS],
+  checkbox: ["is", "is_not", "in", "not_in", ...NULL_OPS],
   enum: CHOICE_OPS,
   status: CHOICE_OPS,
   entity: [...CHOICE_OPS, "type_is", "type_is_not"],

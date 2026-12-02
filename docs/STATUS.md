@@ -53,6 +53,10 @@ A new server starts ready to use (ADR-0044, requested by the owner). Two PRs: (1
 
 ShotGrid parity plan (`stage/shotgrid-parity`, 2026-12-02): gap analysis against ShotGrid with desktop screenshots of every main screen on a demo project, a detailed design for the filter panel, deep fields and column summaries (the owner's emphases), and a recommended order of the next 12 stages (`docs/plans/shotgrid-parity.md`). Next: the owner answers its five product questions; then stage p1 (look) and p2 (filter panel).
 
+Server groundwork for stages p2–p4 (ADR-0045, facet counts, aggregates and sorting by link paths; no web UI, which another session reworks), in four PRs:
+- (1) `stage/p2-filter-language`: calendar periods as bounds of date comparisons (`lt { unit: "day" }` is "overdue", `between` mixes fixed and relative ends), `in` / `not_in` on checkboxes; shared cases pass in JavaScript and on PostgreSQL (ADR-0006 amendment).
+- (2) `group-counts` on the aggregation engine (multi-value fields, link paths, buckets, batch sections), (3) `POST /api/aggregate`, (4) sort by path and throttled realtime notices: next.
+
 ## Done
 
 - Stage 0 and M1 are in `main` (PRs #1-#10): test runner (ADR-0004), 10M-record generator and benchmarks (`docs/benchmarks/`), storage decision (ADR-0001), install / backup / restore / move scripts tested in CI (ADR-0005), filter language (ADR-0006), data core with journal (ADR-0007), HTTP API (`docs/API.md`), schema export and import, background field storage moves (ADR-0008), GitHub Codespaces setup (`.devcontainer/`).
