@@ -29,6 +29,13 @@ describe("server settings", { skip: skipWithoutDb }, () => {
     await updateSettings(db.pool, null, { "media.originals": "delete" });
     assert.equal(await count(), before);
 
+    // The project bar (ADR-0045): distinct type keys under "tabs", nothing else.
+    assert.deepEqual((await loadSettings(db.pool))["ui.projectNav"], { tabs: [] });
+    for (const bad of [{ tabs: ["shot", "shot"] }, { tabs: ["Shot"] }, { tabs: "shot" }, { tabs: [], more: [] }, ["shot"]]) {
+      await assert.rejects(updateSettings(db.pool, null, { "ui.projectNav": bad }), SettingsError, JSON.stringify(bad));
+    }
+    assert.deepEqual((await updateSettings(db.pool, null, { "ui.projectNav": { tabs: ["shot", "task"] } }))["ui.projectNav"], { tabs: ["shot", "task"] });
+
     const reset = await updateSettings(db.pool, null, { "media.originals": null });
     assert.equal(reset["media.originals"], "keep");
     assert.equal((await db.pool.query("SELECT count(*) AS n FROM settings WHERE key = 'media.originals'")).rows[0].n, 0);

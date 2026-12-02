@@ -8,7 +8,7 @@ import { MetaService } from "../meta/meta.ts";
 import { AuthService } from "../auth/auth.ts";
 import { PermissionService } from "../auth/permissions.ts";
 import { createTestDb, skipWithoutDb, type TestDb } from "../db/testing.ts";
-import { ensureStarterSetup, STARTER_DEPARTMENTS } from "./starter.ts";
+import { ensureStarterSetup, STARTER_DEPARTMENTS, STARTER_PROJECT_NAV } from "./starter.ts";
 
 describe("starter setup", { skip: skipWithoutDb }, () => {
   test("a server that already has a schema is left alone", async () => {
@@ -70,6 +70,23 @@ describe("starter setup", { skip: skipWithoutDb }, () => {
       );
       const events = await db.pool.query("SELECT count(*)::int AS n FROM events WHERE entity_type = 'department' AND op = 'create'");
       assert.equal(events.rows[0].n, STARTER_DEPARTMENTS.length);
+    });
+
+    test("orders the project bar, readable by every signed-in user (ADR-0045)", async () => {
+      const auth = new AuthService(db.pool);
+      await auth.createUser({ login: "artist1", name: "Artist", password: "artist-password" });
+      tokens.artist1 = (await auth.login("artist1", "artist-password"))!.token;
+      const res = await call("admin", "GET", "/api/ui-settings");
+      assert.equal(res.status, 200, JSON.stringify(res.body));
+      assert.deepEqual(res.body.settings, { "ui.projectNav": { tabs: STARTER_PROJECT_NAV } });
+      // A user with no role sees no project types, so none is named to them.
+      const artist = await call("artist1", "GET", "/api/ui-settings");
+      assert.equal(artist.status, 200, JSON.stringify(artist.body));
+      assert.deepEqual(artist.body.settings, { "ui.projectNav": { tabs: [] } });
+      // Only the public settings: limits and the note mirror stay with administrators.
+      assert.equal((await call("artist1", "GET", "/api/settings")).status, 403);
+      const anonymous = await app.inject({ method: "GET", url: "/api/ui-settings" });
+      assert.equal(anonymous.statusCode, 401);
     });
 
     test("running it again changes nothing", async () => {

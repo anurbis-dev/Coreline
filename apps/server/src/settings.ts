@@ -17,6 +17,24 @@ const int = (min: number, max: number): Pick<Spec, "check" | "hint"> => ({
   hint: `an integer from ${min} to ${max}`,
 });
 
+/** The project bar (ADR-0045): entity type keys shown as tabs, in order; other enabled types go under "More". */
+export interface ProjectNav {
+  tabs: string[];
+}
+
+export const MAX_NAV_TABS = 30;
+
+const TYPE_KEY = /^[a-z][a-z0-9_]{0,39}$/;
+
+/** Whether a value is a project bar setting: `{ tabs: [type keys] }`, no repeats. Keys are not checked against the schema. */
+export function isProjectNav(v: unknown): v is ProjectNav {
+  if (v === null || typeof v !== "object" || Array.isArray(v)) return false;
+  const keys = Object.keys(v);
+  if (keys.length !== 1 || keys[0] !== "tabs") return false;
+  const tabs = (v as { tabs: unknown }).tabs;
+  return Array.isArray(tabs) && tabs.length <= MAX_NAV_TABS && tabs.every((k) => typeof k === "string" && TYPE_KEY.test(k)) && new Set(tabs).size === tabs.length;
+}
+
 export const SETTINGS = {
   "uploads.maxFileSize": { default: 20 * GiB, ...int(1, 1024 * GiB) },
   "uploads.dailyBytesPerUser": { default: 200 * GiB, ...int(0, 1024 ** 5) },
@@ -27,7 +45,12 @@ export const SETTINGS = {
   "media.deleteOriginalsAfterHours": { default: 24, ...int(0, 24 * 365) },
   // Review notes mirrored into note records (ADR-0042); checked against the schema by the settings route too.
   "review.noteMirror": { default: DEFAULT_NOTE_MIRROR, check: (v) => checkMirrorShape(v) === null, hint: "a note mirror configuration (ADR-0042)" },
+  // An empty list shows every enabled type as a tab, by name: a server with a schema of its own works without it.
+  "ui.projectNav": { default: { tabs: [] } as ProjectNav, check: isProjectNav, hint: `{ "tabs": [up to ${MAX_NAV_TABS} distinct entity type keys] }` },
 } satisfies Record<string, Spec>;
+
+/** Settings every signed-in user may read, because screens are drawn from them (ADR-0045). */
+export const PUBLIC_SETTINGS = ["ui.projectNav"] as const satisfies readonly SettingKey[];
 
 export type SettingKey = keyof typeof SETTINGS;
 export type Settings = { [K in SettingKey]: (typeof SETTINGS)[K]["default"] };

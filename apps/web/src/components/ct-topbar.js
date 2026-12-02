@@ -1,5 +1,6 @@
 // The top of every page (ADR-0034): the global bar (inbox, my tasks, projects, people, studio data, search, the user's
-// menu) and, inside a project, the project bar with the project's entity types from the schema.
+// menu) and, inside a project, the project bar: a project switcher and the project's entity types, ordered by the
+// studio's `ui.projectNav` setting (ADR-0045), with the rest under "More".
 
 import { t } from "../i18n/index.js";
 import { api } from "../lib/api.js";
@@ -11,7 +12,10 @@ import { myTasksFilter, tasksOf } from "../lib/pipeline.js";
 import { SCHEMA_EVENT, UNREAD_EVENT, realtime } from "../lib/realtime.js";
 import { recordHref } from "../lib/record-paths.js";
 import { navigate } from "../lib/router.js";
+import { addRecent, cleanRecent, projectTabs, switcherProjects } from "../lib/project-nav.js";
+import { readPersonal, writePersonal } from "../lib/personal-storage.js";
 import { loadSchema } from "../lib/schema.js";
+import { loadUiSettings, projectNavOf } from "../lib/ui-settings.js";
 import { currentUser, onSessionChange, signOut } from "../lib/session.js";
 import { iconButton } from "../ui/controls.js";
 import { icon } from "../ui/icons.js";
@@ -29,6 +33,30 @@ function loadProjects() {
   return projects;
 }
 
+/** How many projects the switcher lists besides the recent ones; "All projects" opens the full list. */
+const SWITCHER_LIMIT = 50;
+
+/**
+ * Projects the reader may see (the server filters by permissions), not only those they are a member of: an
+ * administrator is often a member of none. The recent ones, wherever they are, and the ones changed last.
+ * @param {number[]} recent
+ * @returns {Promise<{ id: number, display: string }[]>}
+ */
+async function switchableProjects(recent) {
+  const schema = await loadSchema();
+  const field = schema.entityTypes.find((x) => x.key === "project")?.displayField ?? null;
+  /** @param {object} body */
+  const query = async (body) => /** @type {{ records: { id: number, fields: Record<string, unknown> }[] }} */ (await api("POST", "/query", { type: "project", ...body })).records;
+  const [latest, visited] = await Promise.all([
+    query({ sort: [{ field: "updated_at", dir: "desc" }], limit: SWITCHER_LIMIT }),
+    recent.length ? query({ filter: { field: "id", op: "in", value: recent }, limit: recent.length }) : [],
+  ]);
+  /** @type {Map<number, { id: number, display: string }>} */
+  const out = new Map();
+  for (const r of [...visited, ...latest]) out.set(r.id, { id: r.id, display: field && typeof r.fields[field] === "string" ? /** @type {string} */ (r.fields[field]) : `#${r.id}` });
+  return [...out.values()];
+}
+
 /** The top bars on the page, so a membership change can redraw their project count. @type {Set<CtTopbar>} */
 const topbars = new Set();
 
@@ -42,6 +70,23 @@ export function refreshProjects() {
 function projectOf(path) {
   const m = /^\/projects\/(\d+)(\/|$)/.exec(path);
   return m ? Number(m[1]) : null;
+}
+
+const RECENT_KEY = "coreline-recent-projects";
+
+/** @returns {number[]} recent project ids, most recent first, in this browser */
+function recentProjects() {
+  try {
+    return cleanRecent(JSON.parse(readPersonal(RECENT_KEY) ?? "[]"));
+  } catch {
+    return [];
+  }
+}
+
+/** @param {number} id */
+function rememberProject(id) {
+  const list = recentProjects();
+  if (list[0] !== id) writePersonal(RECENT_KEY, JSON.stringify(addRecent(list, id)));
 }
 
 /** The app's mark. */
@@ -291,29 +336,101 @@ export class CtTopbar extends HTMLElement {
       return;
     }
     try {
-      const schema = await loadSchema(projectId);
+      const [schema, ui] = await Promise.all([loadSchema(projectId), loadUiSettings()]);
       if (path !== location.pathname) return;
       links.setTypes(schema.entityTypes);
-      const types = schema.entityTypes.filter((x) => x.projectScoped && x.enabled !== false);
+      const { tabs, more } = projectTabs(schema.entityTypes, projectNavOf(ui));
+      rememberProject(projectId);
       const notes = notesOf(schema);
-      const tab = (/** @type {string} */ href, /** @type {string} */ label) => {
-        const here = path === href || path.startsWith(`${href}/`);
-        return h("a", { class: `ct-bar__tab${here ? " ct-bar__tab--active" : ""}`, href, "aria-current": here ? "page" : null }, label);
+      const hrefOf = (/** @type {import("../lib/schema.js").EntityType} */ x) => (notes && x.key === notes.type.key ? `/projects/${projectId}/notes` : `/projects/${projectId}/${x.key}`);
+      const isHere = (/** @type {string} */ href) => path === href || path.startsWith(`${href}/`);
+      const tab = (/** @type {import("../lib/schema.js").EntityType} */ x) => {
+        const href = hrefOf(x);
+        const here = isHere(href);
+        return h("a", { class: `ct-bar__tab${here ? " ct-bar__tab--active" : ""}`, href, "aria-current": here ? "page" : null }, x.labelPlural);
       };
+      // A type under "More" that is open now is named on the button, so the bar always says where you are.
+      const current = more.find((x) => isHere(hrefOf(x)));
+      const moreButton = more.length
+        ? h(
+            "button",
+            {
+              type: "button",
+              class: `ct-bar__tab ct-bar__tab--more${current ? " ct-bar__tab--active" : ""}`,
+              "aria-haspopup": "menu",
+              "aria-expanded": "false",
+              onclick: (e) => {
+                const anchor = /** @type {Element} */ (e.currentTarget);
+                anchor.setAttribute("aria-expanded", "true");
+                openMenu({
+                  anchor,
+                  items: more.map((x) => ({ label: x.labelPlural, active: x === current, onSelect: () => navigate(hrefOf(x)) })),
+                  onClose: () => anchor.setAttribute("aria-expanded", "false"),
+                });
+              },
+            },
+            current ? current.labelPlural : t("nav.more"),
+            icon("chevron-down", { class: "ct-bar__caret" }),
+          )
+        : null;
+      const name = links.name({ type: "project", id: projectId }) ?? t("grid.project");
       this.project.hidden = false;
       render(
         this.project,
         h(
           "div",
           { class: "ct-bar__tabs", "data-pan": "" },
-          h("a", { class: "ct-bar__project-name ct-mono", href: `/data/project/${projectId}`, title: t("nav.projectDetails") }, links.name({ type: "project", id: projectId }) ?? t("grid.project")),
-          types.map((x) => (notes && x.key === notes.type.key ? tab(`/projects/${projectId}/notes`, x.labelPlural) : tab(`/projects/${projectId}/${x.key}`, x.labelPlural))),
+          h(
+            "button",
+            {
+              type: "button",
+              class: "ct-bar__project-name",
+              title: t("nav.switchProject"),
+              "aria-haspopup": "menu",
+              "aria-expanded": "false",
+              onclick: (e) => void this.openSwitcher(/** @type {Element} */ (e.currentTarget), projectId),
+            },
+            h("span", { class: "ct-bar__project-text" }, name),
+            icon("chevron-down", { class: "ct-bar__caret" }),
+          ),
+          tabs.map(tab),
+          moreButton,
         ),
         currentUser()?.isAdmin ? iconButton({ icon: "settings", label: t("nav.projectSettings"), onclick: () => navigate(`/admin/projects/${projectId}`) }) : null,
       );
     } catch {
       this.project.hidden = true;
     }
+  }
+
+  /**
+   * The project switcher: recent projects first, then the others; the project's details at the end.
+   * @param {Element} anchor
+   * @param {number} projectId the project open now
+   */
+  async openSwitcher(anchor, projectId) {
+    const visited = recentProjects();
+    /** @type {{ id: number, display: string }[]} */
+    let visible = [];
+    try {
+      visible = await switchableProjects(visited);
+    } catch {
+      // Without the list the menu still offers the details and all projects.
+    }
+    const { recent, others } = switcherProjects(visible, visited);
+    const item = (/** @type {{ id: number, display: string }} */ p) => ({ label: p.display, active: p.id === projectId, onSelect: () => navigate(`/projects/${p.id}`) });
+    anchor.setAttribute("aria-expanded", "true");
+    openMenu({
+      anchor,
+      onClose: () => anchor.setAttribute("aria-expanded", "false"),
+      items: [
+        ...(recent.length ? [{ heading: t("nav.recentProjects") }, ...recent.map(item)] : []),
+        ...(others.length ? [{ heading: t("nav.otherProjects") }, ...others.map(item)] : []),
+        { separator: true },
+        { label: t("nav.projectDetails"), onSelect: () => navigate(`/data/project/${projectId}`) },
+        { label: t("nav.allProjects"), icon: "projects", onSelect: () => navigate("/projects") },
+      ],
+    });
   }
 
   // --- Search ----------------------------------------------------------------------------------
