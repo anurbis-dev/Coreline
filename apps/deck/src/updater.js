@@ -32,7 +32,7 @@ const TIMEOUT_MS = 20_000;
  *   allowDowngrade: boolean,
  *   forceDevUpdateConfig?: boolean,
  *   requestHeaders: import("node:http").OutgoingHttpHeaders | null,
- *   setFeedURL(options: { provider: "generic", url: string, useMultipleRangeRequest?: boolean }): void,
+ *   setFeedURL(options: { provider: "generic", url: string, channel?: string, useMultipleRangeRequest?: boolean }): void,
  *   checkForUpdates(): Promise<unknown>,
  *   quitAndInstall(isSilent?: boolean, isForceRunAfter?: boolean): void,
  *   on(event: string, listener: (...args: any[]) => void): unknown,
@@ -297,7 +297,8 @@ export class Updates extends EventEmitter {
    */
   async checkAuto(feed) {
     const u = this.updaterOnce();
-    u.setFeedURL({ provider: "generic", url: feed.url, useMultipleRangeRequest: false });
+    // Always latest*.yml: the channel is in the feed URL (ADR-0053), never in the file name.
+    u.setFeedURL({ provider: "generic", url: feed.url, channel: "latest", useMultipleRangeRequest: false });
     u.requestHeaders = feed.headers;
     const result = await u.checkForUpdates();
     // An updater that is not active (for example an AppImage without APPIMAGE) answers null and emits nothing.

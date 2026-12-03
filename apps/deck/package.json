@@ -52,6 +52,7 @@
         "url": "https://coreline.invalid/api/deck/updates/stable"
       }
     ],
+    "detectUpdateChannel": false,
     "win": {
       "target": "nsis",
       "icon": "resources/icon.ico"

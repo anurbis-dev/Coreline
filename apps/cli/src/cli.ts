@@ -881,6 +881,8 @@ async function deckRelease(rest: string[], io: Io): Promise<unknown> {
       if (values["no-publish"] && values.channel !== undefined) throw new CliError(EXIT.usage, "--no-publish and --channel do not go together");
       const paths = await releaseFiles(positionals);
       const api = await client(io);
+      // Fails fast, before any upload, for someone who is not an administrator or a server without Deck releases.
+      await api.call("GET", "/api/admin/deck/releases");
       const files: number[] = [];
       for (const path of paths) {
         files.push((await uploadPath(api, path, path.toLowerCase().endsWith(".yml") ? "text/yaml" : "application/octet-stream")).id);

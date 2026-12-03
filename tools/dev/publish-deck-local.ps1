@@ -1,0 +1,90 @@
+# Builds the Coreline Deck installer for this computer (Windows NSIS) and publishes it to the local Coreline server
+# with the CLI (ADR-0053), so the "Download Coreline Deck" page works on http://localhost:3000 and installed Decks
+# update from it. publish-deck.cmd in the repository root calls this script.
+#   powershell -ExecutionPolicy Bypass -File tools\dev\publish-deck-local.ps1
+#   ... -Server http://localhost:3000 -Channel stable -Version 0.2.0 -SkipBuild
+# Without -Version the build gets the version in apps/deck/package.json plus a time stamp (0.1.0-local.20261203153000),
+# so every run is a new release that Decks on the channel update to. Signing in: CORELINE_TOKEN (an administrator's
+# API key) when set, else local sign-in (LOCAL_SIGN_IN=admin in .env, as start-local.ps1 sets it up), else the CLI's
+# own saved login (coreline login).
+param(
+  [string]$Server = "http://localhost:3000",
+  [string]$Channel = "stable",
+  [string]$Version = "",
+  [switch]$SkipBuild
+)
+$ErrorActionPreference = "Stop"
+
+$repo = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
+$deck = Join-Path $repo "apps\deck"
+$out = Join-Path $deck "dist\installers"
+$cli = Join-Path $repo "apps\cli\bin\coreline.js"
+
+try {
+  Invoke-RestMethod -Uri "$Server/health" -TimeoutSec 5 | Out-Null
+} catch {
+  throw "the Coreline server at $Server does not answer; start it first (start-coreline.cmd)"
+}
+
+# With -SkipBuild the version is read from the built latest.yml by the server.
+if (-not $Version -and -not $SkipBuild) {
+  $base = (Get-Content (Join-Path $deck "package.json") -Raw | ConvertFrom-Json).version
+  $Version = "$base-local.$(Get-Date -Format 'yyyyMMddHHmmss')"
+}
+if ($Version -and $Version -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') { throw "version must look like 1.2.3 or 1.2.3-local.1: $Version" }
+
+Push-Location $repo
+try {
+  if (-not $SkipBuild) {
+    Write-Output "building Coreline Deck $Version (a few minutes)"
+    # Old installers would be published with the new one.
+    if (Test-Path $out) {
+      Get-ChildItem $out -File | Where-Object { $_.Name -match '\.(exe|blockmap|yml)$' } | Remove-Item
+    }
+    $env:CSC_IDENTITY_AUTO_DISCOVERY = "false"
+    & npm run bundle:agent -w "@coreline/deck"
+    if ($LASTEXITCODE -ne 0) { throw "bundling the agent failed" }
+    Push-Location $deck
+    try {
+      & npx electron-builder --win nsis --publish never "-c.extraMetadata.version=$Version"
+      if ($LASTEXITCODE -ne 0) { throw "electron-builder failed" }
+    } finally {
+      Pop-Location
+    }
+  }
+  $files = @(Get-ChildItem $out -File | Where-Object { $_.Name -match '\.exe$|\.exe\.blockmap$|^latest\.yml$' } | ForEach-Object { $_.FullName })
+  if ($files.Count -eq 0) { throw "no installer in $out; run without -SkipBuild" }
+
+  # A throwaway CLI login, so the person's own saved login is left alone.
+  $config = Join-Path ([IO.Path]::GetTempPath()) "coreline-publish-deck-$PID.json"
+  $previousConfig = $env:CORELINE_CONFIG
+  $usedTemp = $false
+  if (-not $env:CORELINE_TOKEN) {
+    $env:CORELINE_CONFIG = $config
+    & node $cli login --server $Server --local | Out-Null
+    if ($LASTEXITCODE -eq 0) {
+      $usedTemp = $true
+    } else {
+      # No local sign-in on this server: the CLI's own saved login, if it is for this server.
+      $env:CORELINE_CONFIG = $previousConfig
+      Write-Output "local sign-in is off; using your saved CLI login (coreline login --server $Server --login NAME)"
+    }
+  } elseif (-not $env:CORELINE_SERVER) {
+    $env:CORELINE_SERVER = $Server
+  }
+  try {
+    Write-Output "publishing Coreline Deck $Version to channel $Channel on $Server"
+    $versionArgs = if ($Version) { @("--version", $Version) } else { @() }
+    & node $cli deck release publish @files @versionArgs --channel $Channel --pretty
+    if ($LASTEXITCODE -ne 0) { throw "publishing failed (the CLI said why above)" }
+  } finally {
+    if ($usedTemp) {
+      & node $cli logout | Out-Null
+      Remove-Item $config -ErrorAction SilentlyContinue
+    }
+    $env:CORELINE_CONFIG = $previousConfig
+  }
+  Write-Output "done: $Server/deck offers the new Coreline Deck"
+} finally {
+  Pop-Location
+}
