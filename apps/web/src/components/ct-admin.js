@@ -1,6 +1,6 @@
 // The admin panel (M4): /admin/:section, /admin/types/:type for a type's fields, /admin/projects/:project for a
-// project's settings; /admin/journal keeps its filter and /admin/config its project in the query string. Administrators only; the server refuses
-// these calls for anyone else, the page just says so first.
+// project's settings; /admin/journal keeps its filter and /admin/config its project in the query string.
+// Administrators only; the server refuses these calls for anyone else, the page just says so first.
 
 import { t } from "../i18n/index.js";
 import { h, render } from "../lib/dom.js";
