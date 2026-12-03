@@ -11,7 +11,7 @@ import { SchemaCache } from "../api/schema-cache.ts";
 import { createTestDb, skipWithoutDb, type TestDb } from "../db/testing.ts";
 import { applyBatch, type WriteOp } from "../data/write.ts";
 import { queryIds } from "../data/query.ts";
-import { appendEvents } from "../journal.ts";
+import { appendEvents, notifyEvents } from "../journal.ts";
 import { RealtimeHub } from "./hub.ts";
 
 type Msg = { t: string; [k: string]: unknown };
@@ -266,6 +266,30 @@ describe("realtime views", { skip: skipWithoutDb }, () => {
     const truth = await queryIds(db.pool, schema, { type: "task", filter: { field: "status", op: "is", value: "ip" } });
     assert.deepEqual([...ids].sort((a, b) => a - b), truth.sort((a, b) => a - b));
     c.close();
+  });
+
+  test("project configuration saves reach the readers who may read that configuration", async () => {
+    const admin = await connect("admin");
+    const ann = await connect("ann");
+    const save = async (projectId: number | null) => {
+      const client = await db.pool.connect();
+      try {
+        await client.query("BEGIN");
+        const { last } = await appendEvents(client, users.admin!.id, [{ entityType: "_pipeline", entityId: projectId ?? 0, op: "update", projectId, changes: { version: [null, 1] } }]);
+        await notifyEvents(client, last);
+        await client.query("COMMIT");
+      } finally {
+        client.release();
+      }
+    };
+    await save(P.id);
+    assert.deepEqual(await admin.next((m) => m.t === "pipeline"), { t: "pipeline", project: P.id });
+    // Ann cannot see the project, so she hears only about the studio configuration.
+    await save(null);
+    assert.deepEqual(await admin.next((m) => m.t === "pipeline"), { t: "pipeline", project: null });
+    assert.deepEqual(await ann.next((m) => m.t === "pipeline"), { t: "pipeline", project: null });
+    admin.close();
+    ann.close();
   });
 
   test("deactivating a user closes their open sockets", async () => {

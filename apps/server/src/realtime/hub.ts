@@ -13,7 +13,7 @@ import { sessionCookie } from "../api/auth-routes.ts";
 import { columnDependencies, type ColumnSpec } from "../data/columns.ts";
 import { queryIds, QueryError, type SortKey } from "../data/query.ts";
 import { rowToRecord, selectColumns, type StoredRecord } from "../data/records.ts";
-import type { EntityTypeMeta, LoadedSchema } from "../meta/meta.ts";
+import { PROJECT_TYPE, type EntityTypeMeta, type LoadedSchema } from "../meta/meta.ts";
 import { unreadCount } from "../notifications/notifications.ts";
 import type { FileService } from "../files/files.ts";
 import { DeckRouter } from "./decks.ts";
@@ -24,6 +24,8 @@ export const MAX_SUBS_PER_CONNECTION = 50;
 /** WebSocket close code for an ended session (4000-4999 are application codes). */
 export const CLOSE_SESSION_ENDED = 4401;
 const RECHECK_MS = 60_000;
+/** Journal type of project configuration saves (ADR-0016); the entity id is the project, 0 for the studio. */
+const PIPELINE_EVENT = "_pipeline";
 const BATCH = 1000;
 
 interface Subscription {
@@ -424,6 +426,7 @@ export class RealtimeHub {
 
   private async processBatch(events: BatchEvent[]): Promise<void> {
     const lastSeq = events[events.length - 1]!.seq;
+    await this.announcePipeline(events);
     const schemaChanged = events.some((e) => e.op === "schema");
     const permVersion = await this.permissionsVersion();
     if (schemaChanged || permVersion !== this.permVersion) {
@@ -482,6 +485,31 @@ export class RealtimeHub {
       for (const m of stale) send(conn, m as Parameters<typeof send>[1]);
     }
     this.lastSeq = lastSeq;
+  }
+
+  /**
+   * Project configuration saves (ADR-0051): `{ t: "pipeline", project }` (null for the studio) to every connection that
+   * may read that configuration, so open screens and Decks read it again. Rare, so one visibility query per reader.
+   */
+  private async announcePipeline(events: BatchEvent[]): Promise<void> {
+    const projects = [...new Set(events.filter((e) => e.entity_type === PIPELINE_EVENT).map((e) => Number(e.entity_id)))];
+    if (!projects.length || !this.conns.size) return;
+    const schema = await this.deps.schemas.get();
+    for (const conn of this.conns) {
+      for (const project of projects) {
+        if (project === 0) {
+          send(conn, { t: "pipeline", project: null });
+          continue;
+        }
+        let visible = false;
+        try {
+          visible = (await queryIds(this.deps.pool, schema, { type: PROJECT_TYPE, onlyIds: [project] }, conn.access)).length > 0;
+        } catch {
+          // The reader cannot see projects at all.
+        }
+        if (visible) send(conn, { t: "pipeline", project });
+      }
+    }
   }
 
   /**

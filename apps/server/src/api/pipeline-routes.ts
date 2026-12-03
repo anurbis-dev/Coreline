@@ -25,9 +25,10 @@ const EXPECTED = { type: ["integer", "null"] } as const;
 
 export function registerPipelineRoutes(api: FastifyInstance, ctx: Context): void {
   // Studio configuration: everyone signed in may read it (artists' machines build paths from it).
-  api.get("/pipeline", async (req) => {
+  // `?version=N` reads an earlier studio version, for example the one a pinned project builds on.
+  api.get("/pipeline", { schema: { querystring: { type: "object", additionalProperties: false, properties: { version: ID } } } }, async (req) => {
     await ctx.accessOf(req);
-    const s = await ctx.pipeline.studio();
+    const s = await ctx.pipeline.studioAt((req.query as { version?: number }).version);
     return { format: CONFIG_FORMAT, version: s.version, config: s.doc };
   });
 
