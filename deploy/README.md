@@ -17,6 +17,18 @@ A new server starts ready to use (ADR-0044): on its first start it imports the s
 
 Caddy then answers on HTTPS with a free Let's Encrypt certificate and renews it by itself; the server listens only on the machine itself, session cookies become `Secure`, and login limits see the real client address. Running `install.sh` later without `--domain` keeps these settings.
 
+## Coreline Deck for the workstations
+
+Workstations download Coreline Deck from this server (the user menu's "Download Coreline Deck", or `/deck`) and update from it (ADR-0053). To publish a release:
+
+1. Run the **Deck** workflow on GitHub (Actions, Deck, Run workflow) for the commit you deploy, or take the run of that commit on `main`.
+2. Download its `deck-windows`, `deck-macos` and `deck-linux` artifacts and unpack them into one folder (each holds the installers, `latest*.yml` and blockmaps).
+3. Publish them as an administrator: `coreline deck release publish <folder>` (add `--channel beta` to try it on a test channel first, or `--no-publish` to upload only). The admin panel's "Coreline Deck" section does the same from the browser (choose all the files at once).
+
+Decks check for updates 30 seconds after they start and every 4 hours. On Windows and from an AppImage they download in the background and install when they quit, or at once with "Restart to update". macOS builds (ad-hoc signed until code signing exists) and deb or rpm installs show "A new version is available" with a link to the download page. To undo a bad release, `coreline deck release rollback <older version>` (or "Publish" on the older release in the admin panel): workstations go back on their next check. The server keeps the newest 5 releases plus every published one (`deck.keepReleases`); about 500 MB per release for all systems, part of every backup. `coreline settings set deck.minimumVersion='"0.2.0"'` makes older Decks ask their people to update.
+
+On a local Windows machine without Docker, `publish-deck.cmd` builds the Windows installer from the checkout and publishes it to http://localhost:3000.
+
 ## Move to another server
 
 

@@ -53,6 +53,15 @@ Because Deck quits with `app.exit` (ADR-0049 lifecycle), electron-updater's own 
 
 **Download page.** `/deck` in the web client, linked from the user menu: the installer for the visitor's OS and architecture first (from the browser's user agent, and its client hints for the architecture), every other installer below. `GET /api/deck/downloads?channel=` lists the channel's installers.
 
+**From the web to a running Deck (first install).** Installing must be possible for anyone straight from the web: the page names the installer for this computer and the two or three steps, Deck starts after the install (the NSIS installer starts it; on macOS and Linux the person opens it), and Deck must offer sign-in to the same server already filled in. How Deck learns the server, options:
+
+1. A small config file next to the installer: browsers download one file, so it never arrives next to the installer.
+2. The server URL in the installer's file name, read by the installer or the first run: needs a custom NSIS script, does not survive a dmg (the app is copied out of it) or a package manager, and breaks the stable names the update feed needs.
+3. A per-server installer built or patched on download: breaks the update signatures and blockmaps, and costs a build per server.
+4. **A `coreline-deck://sign-in?server=<origin>` link** that the page offers after the install ("Connect Coreline Deck to this server"). Chosen: it works for every package type and every OS the same way, needs nothing in the installer, keeps installers identical for all servers (so updates and blockmaps work), also starts Deck when it is installed but not running, and works again later to connect a Deck to another server. electron-builder registers the scheme (NSIS registry entries, `CFBundleURLTypes` on macOS, the desktop file's `x-scheme-handler` for deb and rpm) and Deck registers itself on start where the installer could not (AppImage). The link only fills in the sign-in form; it never signs in or sends anything, and only `http` and `https` server addresses without credentials are accepted. The page also shows the address to type, for a browser that blocks the link.
+
+The download page is linked from the user menu, and from the "Open in" menu when none of the person's Decks is online (ADR-0050 presence).
+
 **Build.** electron-builder gets a `generic` publish entry with a placeholder URL so it writes the metadata files and blockmaps (it never uploads to a generic provider, and builds run with `--publish never`); macOS adds the `zip` target that the update needs. `deck.yml` uploads the metadata and blockmaps with the installers, and runs `coreline-deck --smoke-updates`: the packaged app reads a feed from a stub server and must see the newer version, through electron-updater and through the metadata check used for the download-page mode.
 
 **CLI.** `coreline deck release publish <dir-or-files> [--channel stable] [--version V] [--notes TEXT] [--no-publish]` uploads the files (resumable), creates the release, and publishes it; `coreline deck release list`; `coreline deck release rollback <version> [--channel stable]`.
@@ -64,3 +73,5 @@ Because Deck quits with `app.exit` (ADR-0049 lifecycle), electron-updater's own 
 - Rolled back releases downgrade the workstations on their next check.
 - Releases take storage: about 500 MB per release for all platforms; `deck.keepReleases` bounds it.
 - Moving the feed to another host later is one setting; a public host must then serve the same file layout.
+- electron-builder's `detectUpdateChannel` is off: a prerelease version (such as `0.2.0-local.20261203`) still writes `latest*.yml`, because channels are folders on the server, not file names.
+- On the owner's machine, `publish-deck.cmd` builds the Windows installer with a time-stamped version and publishes it to the local server (`tools/dev/publish-deck-local.ps1`).

@@ -135,6 +135,21 @@ Errors: 409 `deck_offline` (no Deck online, or `device` is not one of the user's
 
 The agent declares itself after each `hello` with `device` (a random id kept in `device.json` next to its config, per computer), `name` (`deviceName` in `agent.json`, else the host name) and the command kinds it runs. Its presence ends when its socket closes. The server ignores fields it does not know and sends only declared kinds; an agent answers an unknown kind with `unknown_command`.
 
+## Coreline Deck releases and updates (ADR-0053)
+
+Workstations download Coreline Deck and its updates from this server. A release is a set of uploaded files (through `/api/uploads`) with one version; a channel (`stable`, `beta`, ...: `[a-z][a-z0-9-]{0,31}`) points at one release.
+
+| Method and path | Body | Returns |
+|---|---|---|
+| `GET /api/deck/compat` | | public: `{ minimumVersion, channel, feed, downloadPage }`. `minimumVersion` is the larger of the server code's minimum and the setting `deck.minimumVersion`; `feed` is `/api/deck/updates/<channel>/` or the setting `deck.updateFeed` (`{channel}` replaced) |
+| `GET /api/deck/downloads?channel=` | | `{ channel, release: { version, notes, publishedAt, installers: [{ name, platform, arch, kind, size, url }] } \| null }`; the channel defaults to `deck.channel` |
+| `GET /api/deck/updates/:channel/:name` | | the generic update feed electron-updater reads: `latest.yml`, `latest-mac.yml`, `latest-linux.yml`, `latest-linux-arm64.yml` from the release the channel serves (`no-cache`); installers, macOS `.zip`, and `.blockmap` files by name from that release, else from any kept release (immutable). A single `Range` gets 206. Files in an object storage answer 302 to a presigned URL valid for an hour |
+| `GET /api/admin/deck/releases` | | administrators: `{ releases: [{ id, version, notes, createdAt, createdBy, channels, files: [{ name, platform, arch, kind, size, sha256, fileId }] }], channels: [{ name, version, updatedAt, updatedBy }], keep }`, newest release first |
+| `POST /api/admin/deck/releases` | `{ files: [fileId], version?, notes?, channel? }` | 201 `{ release, published, pruned }`: creates the release, publishes it to `channel` when given, and prunes old releases |
+| `PUT /api/admin/deck/channels/:channel` | `{ version }` | `{ channel, version, previous, pruned }`: publishes a release to the channel, or rolls the channel back to an older one |
+
+The feed, downloads and installers need a signed-in user (Deck sends its API key, a browser its session cookie). Release files must have been uploaded by the administrator creating the release and be in no other release; their names must be `latest*.yml`, `.exe`, `.dmg`, `.zip`, `.AppImage`, `.deb`, `.rpm`, or one of these plus `.blockmap` (400 otherwise). Without `version`, the version comes from the metadata files, else from the installer names (`coreline-deck-<version>-<os>-...`); every metadata file must carry that version and name only files in the release (400 with `details.missing`). A version that exists is 409, a file in another release 409, someone else's file 403. After each create and publish the newest `deck.keepReleases` releases (default 5) and every release a channel points at are kept; the others are deleted with their files. Creating, publishing and pruning write `_deck` journal events (`create` with `version` and `files`, `update` with `channel` and `version: [before, after]`, `delete`). Settings: `deck.channel` (default `stable`, the channel Decks follow), `deck.updateFeed` (null: this server), `deck.minimumVersion` (null), `deck.keepReleases`. The CLI has it as `coreline deck release publish|list|rollback`.
+
 ## Files and media (ADR-0013)
 
 | Method and path | Body | Returns |
