@@ -37,6 +37,17 @@ The same check measured what Tauri would have saved: Deck with its WebKit proces
 - **Packaging** with electron-builder (MIT): NSIS on Windows (per user, no admin rights), dmg on macOS, AppImage, deb and rpm on Linux. `apps/desktop` is renamed to `apps/deck`; config paths (`~/.coreline`, `agent.json`, `users/<hash>/`) and the plugins do not change.
 - **Verification.** `.github/workflows/deck.yml` builds the installers on Windows, macOS and Ubuntu 22.04 and runs `coreline-deck --smoke <result.json>`: a throwaway config with a dummy key in `agent.json`, then the key move, the tray, the window renders, the agent child reports `ready`, `GET /status` answers offline, memory with the window open and closed, and the agent exits by itself after Deck closes its stdin. On Linux the rpm is installed with only its declared dependencies and started under Xvfb on Rocky 9 and Rocky 8, the deb on Ubuntu 22.04, and the AppImage on Rocky 8.
 
+**Result (2026-12-03, PR #122).** Every job passes: build and smoke on Windows and macOS (arm64); the deb on Ubuntu 22.04, the rpm on Rocky 9 and on Rocky 8 (each installed with only its declared dependencies), and the AppImage on Rocky 8, all under Xvfb. Installer sizes: Windows NSIS 115 MB, macOS dmg 115 MB, Linux AppImage 120 MB, deb 96 MB, rpm 86 MB. Idle memory of the packaged app (Deck's processes, then the agent):
+
+| | Window open | Window closed | Agent |
+|---|---|---|---|
+| Linux, Rocky 9, Xvfb (PSS) | 203 MB | 165 MB | 48 to 51 MB |
+| Linux, Ubuntu 22.04, Xvfb (PSS) | 187 MB | 148 MB | 46 to 49 MB |
+| Windows (private bytes; working set) | 129 MB; 290 MB | 103 MB; 218 MB | 59 MB; 67 MB |
+| macOS (RSS) | 390 MB | 287 MB | 73 MB |
+
+Closing the window ends the renderer process (about 40 MB PSS on Linux). Compared with the Tauri check (about 245 MB PSS for Deck plus 53 MB for the agent on Ubuntu), Electron uses less on Linux with the window closed and about the same with it open.
+
 ## Consequences
 
 - Supported Linux: Rocky / Alma / RHEL 8 and 9 and Ubuntu 22.04 and later, as the smoke jobs prove on every change to Deck or the agent.
