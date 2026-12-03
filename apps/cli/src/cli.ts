@@ -1222,8 +1222,8 @@ async function watch(rest: string[], io: Io, print: (v: unknown) => void): Promi
       }
       // The server asks for a fresh subscription after schema or permission changes; the new view follows.
       if (msg.t === "reload") subscribe();
-      // Deck presence (ADR-0050) is not part of the change stream.
-      if (msg.t !== "seq" && msg.t !== "decks") print(msg);
+      // Deck presence (ADR-0050) and pipeline notices (ADR-0052) are not part of the change stream.
+      if (msg.t !== "seq" && msg.t !== "decks" && msg.t !== "pipeline") print(msg);
     });
     ws.on("close", () => resolve());
     io.interrupted?.then(() => ws.close());
