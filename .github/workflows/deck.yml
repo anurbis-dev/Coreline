@@ -162,6 +162,7 @@ jobs:
           # Containers run as root, where Chromium needs --no-sandbox; /dev/shm is small in containers.
           bus timeout 180 "$deck" --no-sandbox --disable-dev-shm-usage --smoke "$PWD/smoke.json" > run.log 2>&1 || code=$?
           cat run.log
+          [ -f smoke.json ] && cat smoke.json
           {
             echo "### Smoke (${{ matrix.image }}, ${{ matrix.kind }}): exit $code"
             echo '```'
