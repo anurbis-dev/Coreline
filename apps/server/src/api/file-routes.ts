@@ -200,17 +200,19 @@ export function registerFileRoutes(api: FastifyInstance, ctx: Context): void {
   );
 }
 
-async function sendRange(
+/** Sends a stored object, or the single byte range the request asks for (206). */
+export async function sendRange(
   req: FastifyRequest,
   reply: FastifyReply,
   files: FileService,
   where: { storage: string; key: string; mime: string; size: number; name: string },
+  options: { cacheControl?: string; disposition?: "inline" | "attachment" } = {},
 ): Promise<FastifyReply> {
   const storage = files.storage(where.storage);
   reply.header("accept-ranges", "bytes");
   reply.header("content-type", where.mime);
-  reply.header("cache-control", "private, max-age=3600");
-  reply.header("content-disposition", `inline; filename*=UTF-8''${encodeURIComponent(where.name)}`);
+  reply.header("cache-control", options.cacheControl ?? "private, max-age=3600");
+  reply.header("content-disposition", `${options.disposition ?? "inline"}; filename*=UTF-8''${encodeURIComponent(where.name)}`);
   reply.header("x-content-type-options", "nosniff");
   const range = /^bytes=(\d*)-(\d*)$/.exec(String(req.headers.range ?? ""));
   if (range && where.size > 0) {
