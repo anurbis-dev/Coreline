@@ -133,7 +133,7 @@ if ($needsInstall) {
   Write-Output "packages changed: running npm install"
   Push-Location $repo
   try {
-    & npm install --no-audit --no-fund
+    & npm.cmd install --no-audit --no-fund
     if ($LASTEXITCODE -ne 0) { throw "npm install failed" }
   } finally {
     Pop-Location
