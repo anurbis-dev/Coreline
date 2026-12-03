@@ -27,7 +27,7 @@ test("programs come from the project's software configuration", () => {
 
 test("failed commands map to messages; unknown Deck codes show the Deck's own message", () => {
   assert.equal(deckErrorKey(new ApiError(409, "deck_offline", "x")), "deck.offline");
-  assert.equal(deckErrorKey(new ApiError(502, "deck_gone", "x")), "deck.offline");
+  assert.equal(deckErrorKey(new ApiError(502, "deck_gone", "x")), "deck.gone");
   assert.equal(deckErrorKey(new ApiError(504, "deck_timeout", "x")), "deck.timeout");
   assert.equal(deckErrorKey(new ApiError(429, "rate_limited", "x")), "deck.busy");
   assert.equal(deckErrorKey(new ApiError(502, "deck_failed", "x", { code: "not_installed" })), "deck.notInstalled");

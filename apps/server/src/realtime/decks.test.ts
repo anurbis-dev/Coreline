@@ -126,6 +126,9 @@ describe("Deck router (ADR-0050)", () => {
     assert.deepEqual(await first, await again);
     assert.deepEqual(await router.send(1, { id: "cmd-00000003", kind: "launch", args: TASK }), await first);
     assert.equal(s.sent.length, 1);
+    // The same id for another command is refused, not answered with the first result.
+    assert.equal((await rejected(router.send(1, { id: "cmd-00000003", kind: "launch", args: { task: { type: "task", id: 8 } } }))).code, "conflict");
+    assert.equal(s.sent.length, 1);
     now += IDEMPOTENCY_MS + 1;
     void router.send(1, { id: "cmd-00000003", kind: "launch", args: TASK }).catch(() => {});
     assert.equal(s.sent.length, 2);

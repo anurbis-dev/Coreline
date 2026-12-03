@@ -149,7 +149,7 @@ let runCommand: LocalApi["runCommand"] | null = null;
 const device = await loadDevice(dirname(path), config.deviceName);
 sync = new Sync({
   deck: { ...device, version: AGENT_VERSION, commands: COMMAND_KINDS },
-  onCommand: (kind, args) => (runCommand ? runCommand(kind, args) : Promise.resolve({ ok: false, error: { code: "failed", message: "Coreline Deck is still starting" } })),
+  onCommand: (kind, args, deadline) => (runCommand ? runCommand(kind, args, deadline) : Promise.resolve({ ok: false, error: { code: "failed", message: "Coreline Deck is still starting" } })),
   server,
   token: apiKey,
   views,

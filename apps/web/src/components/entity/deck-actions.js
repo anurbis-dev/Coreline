@@ -1,6 +1,6 @@
 // "Open in" on a task's page (ADR-0050): start one of the project's programs on the person's workstation with the task,
 // or make the task the active one there. The command goes through the server to the person's Coreline Deck; the button
-// follows the Deck's presence live and is hidden on phone-sized screens, which have no workstation behind them.
+// follows the Deck's presence live; on a phone it shrinks to its icon and drives the workstation all the same.
 
 import { t } from "../../i18n/index.js";
 import { errorText } from "../../lib/form.js";

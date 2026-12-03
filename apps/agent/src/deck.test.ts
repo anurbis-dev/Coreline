@@ -104,7 +104,7 @@ describe("commands from the web reach this agent (ADR-0050)", { skip: skipWithou
       views: [],
       cache,
       deck: { ...device, version: AGENT_VERSION, commands: COMMAND_KINDS },
-      onCommand: (kind, args) => api!.runCommand(kind, args),
+      onCommand: (kind, args, deadline) => api!.runCommand(kind, args, deadline),
     });
     api = await startLocalApi({ cache, sync, port: 0, token: "local-token", apps: { blender: program }, call: serverCaller(server, apiKey), contextPath: join(dir, "context.json"), scan: { fsRoot: dir } });
     const base = `http://127.0.0.1:${(api.server.address() as AddressInfo).port}`;
@@ -135,13 +135,19 @@ describe("commands from the web reach this agent (ADR-0050)", { skip: skipWithou
       assert.deepEqual(JSON.parse(await readFile(join(dir, "context.json"), "utf8")), { type: "task", id: tasks.mine });
       await sawEvent(`event: context\ndata: ${JSON.stringify({ type: "task", id: tasks.mine })}`);
 
-      // The task is not in any of the agent's views: it is read from the server, cached, and the program starts with it.
+      // The task is not in any of the agent's views: it is read fresh from the server, kept in memory (not in the cache,
+      // which sync would not keep current), served to plugins, and the program starts with it.
       assert.equal(cache.getRecord("task", tasks.other), null);
       const launched = await command({ device: device.device, kind: "launch", args: { task: { type: "task", id: tasks.other }, program: "blender" } });
       assert.equal(launched.status, 200, JSON.stringify(launched.body));
       assert.equal(launched.body.result.app, "blender");
       assert.deepEqual(launched.body.result.task, { type: "task", id: tasks.other });
-      assert.equal(cache.getRecord("task", tasks.other)?.fields.name, "comp");
+      assert.equal(cache.getRecord("task", tasks.other), null);
+      const served = (await (await fetch(`${base}/records/task/${tasks.other}`, { headers: { [TOKEN_HEADER]: "local-token" } })).json()) as { fields: { name: string } };
+      assert.equal(served.fields.name, "comp");
+      // Past the moment the server stops waiting, nothing starts: a click repeated after a timeout opens no second copy.
+      const late = await api.runCommand("launch", { task: { type: "task", id: tasks.other }, program: "blender" }, Date.now() - 1);
+      assert.deepEqual(late.ok ? null : late.error.code, "timeout");
       for (let i = 0; (await readFile(out, "utf8").catch(() => "")) === ""; i++) {
         assert.ok(i < 100, "the program did not start");
         await new Promise((r) => setTimeout(r, 50));

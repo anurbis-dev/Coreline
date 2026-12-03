@@ -78,8 +78,9 @@ export function deckErrorKey(error) {
   if (!(error instanceof ApiError)) return null;
   switch (error.code) {
     case "deck_offline":
-    case "deck_gone":
       return "deck.offline";
+    case "deck_gone":
+      return "deck.gone";
     case "deck_timeout":
       return "deck.timeout";
     case "deck_unsupported":
@@ -98,6 +99,8 @@ export function deckErrorKey(error) {
           return "deck.taskNotFound";
         case "unreachable":
           return "deck.unreachable";
+        case "timeout":
+          return "deck.timeout";
         case "unknown_command":
           return "deck.unsupported";
         default:

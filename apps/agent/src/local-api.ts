@@ -132,7 +132,7 @@ export interface LocalApi {
   /** Pushes cache changes to every open /events stream. */
   publish(change: { records: CachedRecord[]; removed: Array<{ view: string; id: number }> }): void;
   /** Runs a command from the web client through the same code as POST /launch and PUT /context. */
-  runCommand(kind: string, args: unknown): Promise<CommandResult>;
+  runCommand(kind: string, args: unknown, deadline?: number): Promise<CommandResult>;
   close(): Promise<void>;
 }
 
@@ -170,7 +170,14 @@ export function startLocalApi(opts: {
   const contextPath = opts.contextPath ?? join(homedir(), CONFIG_DIR, "context.json");
   let schemaDoc: SchemaDocument | null = null;
   let schemaGeneration = 0;
+  /**
+   * Tasks the web opened that no view of the agent holds (ADR-0050). Kept in memory only, read fresh from the server on
+   * every command, and dropped on a schema event: sync does not follow them, so they never go into the cache.
+   */
+  const extra = new Map<string, CachedRecord>();
+  const recordOf = (type: string, id: number) => opts.cache.getRecord(type, id) ?? extra.get(`${type}:${id}`) ?? null;
   const dropSchema = opts.sync.whenSchema(() => {
+    extra.clear();
     schemaDoc = null;
     schemaGeneration++;
   });
@@ -239,7 +246,7 @@ export function startLocalApi(opts: {
     }
     if (path[0] === "programs" && path.length === 1) return reply(200, { programs: programs.list(), heartbeatMs: HEARTBEAT_MS, expiresMs: EXPIRE_MS });
     if (path[0] === "records" && path.length === 3) {
-      const record = opts.cache.getRecord(decodeURIComponent(path[1]!), Number(path[2]));
+      const record = recordOf(decodeURIComponent(path[1]!), Number(path[2]));
       return record ? reply(200, record) : reply(404, { error: "not in the local cache" });
     }
     if (path[0] === "views" && path.length === 2) {
@@ -460,9 +467,9 @@ export function startLocalApi(opts: {
    * configured; others are found on this machine and must be used by the project, in an allowed version.
    * The HTTP route and the web's `launch` command (ADR-0050) both run this; `code` names the refusal for the web.
    */
-  async function startProgram(body: LaunchInput): Promise<Outcome> {
+  async function startProgram(body: LaunchInput, deadline = Infinity): Promise<Outcome> {
     if (typeof body.app !== "string") return { status: 400, body: { error: "app is required" }, code: "program_required" };
-    const task = body.task?.type && Number.isInteger(body.task.id) ? opts.cache.getRecord(body.task.type, body.task.id!) : null;
+    const task = body.task?.type && Number.isInteger(body.task.id) ? recordOf(body.task.type, body.task.id!) : null;
     if (body.task && !task) return { status: 404, body: { error: "the task is not in the local cache" }, code: "task_not_found" };
     const taskProject = (task?.fields.project as { id?: number } | undefined)?.id;
     if (body.project !== undefined && taskProject !== undefined && body.project !== taskProject) return { status: 400, body: { error: "the task belongs to another project" }, code: "invalid" };
@@ -515,6 +522,7 @@ export function startLocalApi(opts: {
       ...(task ? { ...envPair("TASK_TYPE", task.type), ...envPair("TASK_ID", String(task.id)) } : {}),
       ...(project !== null ? envPair("PROJECT_ID", String(project)) : {}),
     };
+    if (Date.now() > deadline) return { status: 504, body: { error: "too late: the server stopped waiting, so nothing was started" }, code: "timeout" };
     try {
       const child = spawn(executable, args, { env, detached: true, stdio: "ignore" });
       child.on("error", () => {});
@@ -553,24 +561,33 @@ export function startLocalApi(opts: {
 
   // --- Commands from the web client through the server (ADR-0050) --------------------------------------------
 
-  /** A task the web asked about, from the cache or, when the person's views do not hold it, from the server. */
-  async function ensureTask(task: { type: string; id: number }): Promise<CachedRecord | null> {
+  /**
+   * The task a command names, read fresh from the server with the agent's key (the same user), so its project and
+   * fields are current and a task the person no longer sees is refused. Offline, the cached copy serves.
+   */
+  async function freshTask(task: { type: string; id: number }): Promise<CachedRecord | null> {
     const cached = opts.cache.getRecord(task.type, task.id);
-    if (cached || !opts.call) return cached;
+    if (!opts.call) return cached;
     let record: CachedRecord;
     try {
       record = (await opts.call("GET", `/api/records/${encodeURIComponent(task.type)}/${task.id}`)) as CachedRecord;
     } catch (e) {
-      if (e instanceof ServerError && e.status === 404) return null;
+      if (e instanceof ServerError && (e.status === 404 || e.status === 403)) {
+        extra.delete(`${task.type}:${task.id}`);
+        return null;
+      }
+      // A failed connection, or a proxy saying the server is down: the copy this computer has.
+      if (!(e instanceof ServerError) || [502, 503, 504].includes(e.status)) return cached ?? extra.get(`${task.type}:${task.id}`) ?? null;
       throw e;
     }
-    const stored = { type: record.type, id: record.id, version: record.version, fields: record.fields };
-    // Plugins read the task from the cache (GET /records); sync keeps it fresh once a view holds it.
-    opts.cache.putRecords([stored]);
-    return stored;
+    const fresh = { type: record.type, id: record.id, version: record.version, fields: record.fields };
+    // A record a view holds is refreshed in the cache (an older version never wins); any other stays in memory.
+    if (cached) opts.cache.putRecords([fresh]);
+    else extra.set(`${task.type}:${task.id}`, fresh);
+    return fresh;
   }
 
-  const runCommand: LocalApi["runCommand"] = async (kind, input) => {
+  const runCommand: LocalApi["runCommand"] = async (kind, input, deadline = Infinity) => {
     const fail = (code: string, message: string): CommandResult => ({ ok: false, error: { code, message } });
     const args = (input && typeof input === "object" && !Array.isArray(input) ? input : {}) as Record<string, unknown>;
     const t = args.task as { type?: unknown; id?: unknown } | undefined;
@@ -579,7 +596,7 @@ export function startLocalApi(opts: {
     try {
       if (kind === "set_context") return { ok: true, result: await saveContext(ref.type, ref.id) };
       if (kind !== "launch") return fail("unknown_command", `this Coreline Deck does not know the command "${kind}"; update it`);
-      const task = await ensureTask(ref);
+      const task = await freshTask(ref);
       if (!task) return fail("task_not_found", `${ref.type} ${ref.id} is not available to this Coreline Deck`);
       let app = typeof args.program === "string" ? args.program : undefined;
       if (app === undefined) {
@@ -589,7 +606,7 @@ export function startLocalApi(opts: {
         if (list.length !== 1) return fail("program_required", "choose the program to open");
         app = list[0]!.key;
       }
-      const outcome = await startProgram({ app, task: ref, ...(typeof args.version === "string" ? { version: args.version } : {}) });
+      const outcome = await startProgram({ app, task: ref, ...(typeof args.version === "string" ? { version: args.version } : {}) }, deadline);
       if (outcome.status < 300) return { ok: true, result: outcome.body };
       const body = outcome.body as { error?: unknown } | null;
       const message = typeof body?.error === "string" ? body.error : typeof (body?.error as { message?: unknown })?.message === "string" ? (body!.error as { message: string }).message : `HTTP ${outcome.status}`;

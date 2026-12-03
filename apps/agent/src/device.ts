@@ -19,8 +19,9 @@ export async function loadDevice(configDir: string, name?: string): Promise<Devi
   const path = join(configDir, "device.json");
   let device: string | null = null;
   try {
-    const data = JSON.parse(await readFile(path, "utf8")) as { id?: unknown };
-    if (typeof data.id === "string" && DEVICE_ID.test(data.id)) device = data.id;
+    const data = JSON.parse(await readFile(path, "utf8")) as unknown;
+    const id = data && typeof data === "object" ? (data as { id?: unknown }).id : undefined;
+    if (typeof id === "string" && DEVICE_ID.test(id)) device = id;
   } catch (e) {
     // Missing or damaged: a new id. A damaged file means the browser's remembered choice is lost, nothing more.
     if ((e as NodeJS.ErrnoException).code !== "ENOENT" && !(e instanceof SyntaxError)) throw e;

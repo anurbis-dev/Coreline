@@ -95,7 +95,7 @@ export class DeckRouter {
   /** `${userId}:${commandId}` → waiting command. */
   private readonly pending = new Map<string, Pending>();
   /** `${userId}:${commandId}` → the answer of a command already sent, for repeats. */
-  private readonly answered = new Map<string, { at: number; answer: Promise<CommandAnswer> }>();
+  private readonly answered = new Map<string, { at: number; what: string; answer: Promise<CommandAnswer> }>();
   private readonly sent = new Map<number, number[]>();
   private readonly listeners = new Set<(userId: number, change: PresenceChange) => void>();
   private readonly now: () => number;
@@ -166,8 +166,10 @@ export class DeckRouter {
     this.sweep();
     const id = input.id ?? randomUUID();
     const key = `${userId}:${id}`;
+    // A repeat is the same command: an id reused for something else is refused rather than answered with another result.
+    const what = JSON.stringify([input.kind, input.args, input.device ?? null]);
     const repeat = this.answered.get(key);
-    if (repeat) return repeat.answer;
+    if (repeat) return repeat.what === what ? repeat.answer : Promise.reject(new DeckError(409, "conflict", "this command id was already used for another command"));
 
     const mine = [...(this.decks.get(userId)?.values() ?? [])];
     let deck: Deck | undefined;
@@ -205,7 +207,7 @@ export class DeckRouter {
     });
     // Kept even when it fails: the Deck may have acted, so a repeat must not send it again.
     answer.catch(() => {});
-    this.answered.set(key, { at: this.now(), answer });
+    this.answered.set(key, { at: this.now(), what, answer });
     return answer;
   }
 

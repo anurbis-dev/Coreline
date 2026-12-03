@@ -2493,9 +2493,9 @@ ct-record-view {
   border-style: dashed;
 }
 
-/* A phone has no workstation behind it. */
+/* On a phone the button keeps its icon only: the command still runs on the person's workstation. */
 @media (max-width: 40rem) {
-  .ct-record__deck {
+  .ct-record__deck .ct-tool__text {
     display: none;
   }
 }
