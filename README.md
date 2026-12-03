@@ -46,6 +46,8 @@ Without Docker (the owner's Windows machine): PostgreSQL 17 binaries in `%LOCALA
 
 Double-click `start-coreline.cmd` in the repository root to start both in the background (PostgreSQL if needed, then the server with `--watch` so changes appear on reload; logs in `%LOCALAPPDATA%\Coreline\server.log`) and open http://localhost:3000; `stop-coreline.cmd` stops the server and PostgreSQL. Both call `tools\dev\start-local.ps1` (`-Stop` to stop). On the first start on a machine the script creates the database and the `admin` user (its password goes to `deploy/data/admin-password`), and the server sets up the starter schema, roles and departments (ADR-0044), and it reruns `npm install` when the checkout was moved and the workspace links point at the old folder.
 
+Double-click `start-deck.cmd` to run Coreline Deck from the sources: it starts the local server if needed (as above), installs Electron on the first run, and starts Deck in the tray; sign in with `http://127.0.0.1:3000`. Running it again opens Deck's window. It calls `tools\dev\start-deck.ps1` (`-NoServer` to start Deck only).
+
 ## Try it in GitHub Codespaces
 
 In the repository on GitHub: **Code -> Codespaces -> Create codespace on main**. The codespace installs dependencies, starts PostgreSQL and the server, and forwards port 3000 (sign in as `admin`; the password is in `.devcontainer/admin-password`). Run `npm test` in its terminal to run all tests against its database. Files stay on the codespace's disk unless you add Codespaces secrets for Cloudflare R2 or another S3-compatible service, see [docs/storage.md](docs/storage.md#in-github-codespaces).
