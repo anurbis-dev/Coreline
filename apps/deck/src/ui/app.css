@@ -144,6 +144,14 @@ section > h2,
   font-size: 0.875rem;
 }
 
+.notice-update {
+  border-left-color: var(--ct-accent);
+}
+
+.notice-action {
+  margin-left: 0.25rem;
+}
+
 form {
   display: grid;
   gap: 0.75rem;

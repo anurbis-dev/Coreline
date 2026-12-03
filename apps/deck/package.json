@@ -46,7 +46,12 @@
     "asar": true,
     "npmRebuild": false,
     "nodeGypRebuild": false,
-    "publish": null,
+    "publish": [
+      {
+        "provider": "generic",
+        "url": "https://coreline.invalid/api/deck/updates/stable"
+      }
+    ],
     "win": {
       "target": "nsis",
       "icon": "resources/icon.ico"
@@ -57,7 +62,10 @@
       "runAfterFinish": true
     },
     "mac": {
-      "target": "dmg",
+      "target": [
+        "dmg",
+        "zip"
+      ],
       "category": "public.app-category.productivity",
       "icon": "resources/icon.icns",
       "identity": "-",
@@ -104,7 +112,15 @@
         "mesa-libgbm",
         "alsa-lib"
       ]
-    }
+    },
+    "protocols": [
+      {
+        "name": "Coreline Deck",
+        "schemes": [
+          "coreline-deck"
+        ]
+      }
+    ]
   },
   "dependencies": {
     "electron-updater": "6.8.11"

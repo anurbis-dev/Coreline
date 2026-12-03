@@ -17,6 +17,10 @@ contextBridge.exposeInMainWorld("coreline", {
   setAutostart: (on) => ipcRenderer.invoke("set-autostart", on),
   /** Starts following connected programs; the list arrives through onPrograms. */
   followPrograms: () => ipcRenderer.invoke("programs"),
+  /** Quits, installs the downloaded update, and starts Deck again (ADR-0053). */
+  installUpdate: () => ipcRenderer.invoke("install-update"),
+  /** Opens the server's download page in the browser. */
+  openDownload: () => ipcRenderer.invoke("open-download"),
   /** @param {(state: unknown) => void} listener */
   onState: (listener) => {
     ipcRenderer.on("state", (_event, state) => listener(state));

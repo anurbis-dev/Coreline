@@ -3,19 +3,24 @@
 // from the tray menu (or when the system ends the session), and its agent child stops with it. The renderer has no
 // token: every server and agent call happens here, in launcher.js.
 
-import { app, BrowserWindow, ipcMain, Menu, nativeImage, net, protocol, safeStorage, Tray } from "electron";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { app, BrowserWindow, ipcMain, Menu, nativeImage, net, protocol, safeStorage, shell, Tray } from "electron";
+import electronUpdater from "electron-updater";
+import { execFile } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, extname, join, normalize, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { defaultConfigPath } from "./account.js";
 import { devAgentEntry } from "./agent-process.js";
 import { Autostart, HIDDEN_FLAG } from "./autostart.js";
+import { DECK_SCHEME, findDeckLink, parseDeckLink } from "./deep-link.js";
 import { KeyStore } from "./key-store.js";
 import { Launcher } from "./launcher.js";
 import { readSettings, writeSettings } from "./settings.js";
 import { runSmoke, smokeConfig } from "./smoke.js";
 import { trayBitmap } from "./tray-icon.js";
+import { runUpdateSmoke } from "./update-smoke.js";
+import { macSignature, Updates, updateMode } from "./updater.js";
 import { createTranslator } from "./ui/i18n.js";
 import en from "./locales/en.json" with { type: "json" };
 
@@ -29,10 +34,35 @@ app.disableHardwareAcceleration();
 const hidden = process.argv.includes(HIDDEN_FLAG);
 const smokeAt = process.argv.indexOf("--smoke");
 const smokeOut = smokeAt >= 0 ? process.argv[smokeAt + 1] : process.env.CORELINE_DECK_SMOKE;
+const updateSmokeAt = process.argv.indexOf("--smoke-updates");
+const updateSmokeOut = updateSmokeAt >= 0 ? process.argv[updateSmokeAt + 1] : undefined;
+
+/** How this install updates (ADR-0053): in place, a link to the download page, or not at all. */
+function installMode() {
+  /** @type {(cmd: string, args: string[]) => Promise<{ code: number, stderr: string }>} */
+  const run = (cmd, args) => new Promise((resolve) => execFile(cmd, args, (error, _out, stderr) => resolve({ code: error ? 1 : 0, stderr: String(stderr) })));
+  return updateMode({
+    packaged: app.isPackaged,
+    platform: process.platform,
+    execPath: process.execPath,
+    resourcesPath: process.resourcesPath,
+    env: process.env,
+    productName: t("app.title"),
+    exists: existsSync,
+    readText: (path) => {
+      try {
+        return readFileSync(path, "utf8");
+      } catch {
+        return null;
+      }
+    },
+    macSignature: (bundle) => macSignature(run, bundle),
+  });
+}
 
 /** @type {string} */
 let configPath;
-if (smokeOut) {
+if (smokeOut || updateSmokeOut) {
   // A throwaway folder for Deck's own files and the agent config: the smoke check never touches the person's setup.
   const dir = mkdtempSync(join(tmpdir(), "coreline-deck-smoke-"));
   app.setPath("userData", join(dir, "deck"));
@@ -87,8 +117,27 @@ let tray = null;
 /** @type {import("./programs.js").ProgramsFeed | null} */
 let feed = null;
 let quitting = false;
+/** A link macOS delivered before the app was ready. @type {string | null} */
+let pendingLink = null;
 
-if (!app.requestSingleInstanceLock()) {
+if (updateSmokeOut) {
+  // The update check against a stub feed (ADR-0053): no window, no agent, no single-instance lock.
+  void app.whenReady().then(async () => {
+    const code = await runUpdateSmoke({
+      out: updateSmokeOut,
+      current: app.getVersion(),
+      platform: process.platform,
+      arch: process.arch,
+      mode: await installMode(),
+      updater: () => electronUpdater.autoUpdater,
+      versions: { electron: process.versions.electron, deck: app.getVersion() },
+    }).catch((error) => {
+      console.error("coreline deck: update smoke failed", error);
+      return 1;
+    });
+    app.exit(code);
+  });
+} else if (!app.requestSingleInstanceLock()) {
   // Another Deck runs for this user: it opens its window (second-instance below), this one ends.
   app.exit(0);
 } else {
@@ -96,11 +145,40 @@ if (!app.requestSingleInstanceLock()) {
   const launcher = new Launcher({ configPath, keys, agent: agentOptions() });
   const settingsFile = join(app.getPath("userData"), "settings.json");
   const autostart = new Autostart({ loginItems: app, name: t("app.title"), comment: t("app.comment") });
+  const updates = new Updates({
+    current: app.getVersion(),
+    mode: "off",
+    platform: process.platform,
+    arch: process.arch,
+    session: () => (launcher.session ? { server: launcher.session.server, apiKey: launcher.session.apiKey } : null),
+    updater: () => electronUpdater.autoUpdater,
+    log: (m) => console.warn(m),
+  });
+  /** The server a `coreline-deck://sign-in` link named, shown in the sign-in form while signed out. */
+  let linkedServer = "";
   /** Resolves once the stored session is loaded; every handler waits for it. */
   /** @type {Promise<void>} */
   let booted = Promise.resolve();
 
-  const windowState = () => ({ ...launcher.state(), keyNotice: keys.protection ? !keys.protection.protected : false });
+  const windowState = () => {
+    const state = launcher.state();
+    return {
+      ...state,
+      server: !state.signedIn && linkedServer ? linkedServer : state.server,
+      keyNotice: keys.protection ? !keys.protection.protected : false,
+      update: updates.state(),
+    };
+  };
+
+  /** A `coreline-deck://` link from the download page: open the window with the sign-in form filled in. */
+  const openLink = (/** @type {string | null} */ link) => {
+    const parsed = link ? parseDeckLink(link) : null;
+    if (!parsed) return false;
+    linkedServer = parsed.server;
+    openWindow();
+    sendState();
+    return true;
+  };
 
   const sendState = () => {
     if (win && !win.isDestroyed()) win.webContents.send("state", windowState());
@@ -186,7 +264,8 @@ if (!app.requestSingleInstanceLock()) {
   const updateTray = () => {
     if (!tray || tray.isDestroyed()) return;
     const state = launcher.state();
-    const key = JSON.stringify([state.status, state.user?.name, state.task]);
+    const update = updates.state();
+    const key = JSON.stringify([state.status, state.user?.name, state.task, update.status, update.version, update.required]);
     if (key === lastTray) return;
     lastTray = key;
     tray.setImage(nativeImage.createFromBitmap(trayBitmap(32, state.status), { width: 32, height: 32, scaleFactor: 2 }));
@@ -198,30 +277,54 @@ if (!app.requestSingleInstanceLock()) {
       { label: t("tray.open"), click: () => void openWindow() },
     ];
     if (state.task) items.push({ label: t("tray.activeTask", { name: state.task.name }), enabled: false });
+    const download = update.downloadPage;
+    if (update.status === "ready" && update.version) items.push({ type: "separator" }, { label: t("tray.restartToUpdate", { version: update.version }), click: () => void quit(true) });
+    else if (update.status === "available" && update.version && download) items.push({ type: "separator" }, { label: t("tray.updateAvailable", { version: update.version }), click: () => void shell.openExternal(download) });
+    else if (update.required && download) items.push({ type: "separator" }, { label: t("tray.updateRequired"), click: () => void shell.openExternal(download) });
     items.push({ type: "separator" });
     if (state.signedIn) items.push({ label: t("tray.signOut"), click: () => void launcher.signOut() });
     items.push({ label: t("tray.quit"), click: () => void quit() });
     tray.setContextMenu(Menu.buildFromTemplate(items));
   };
 
-  const quit = async () => {
+  /** @param {boolean} [restart] start the downloaded update and Deck again afterwards */
+  const quit = async (restart = false) => {
     if (quitting) return;
     quitting = true;
+    updates.stop();
     feed?.close();
     closeWindow();
     // The agent stops when its stdin closes; it is killed only if it has not exited within 5 s.
     await launcher.quit().catch(() => null);
     tray?.destroy();
+    // A downloaded update installs when Deck quits (ADR-0053); the updater quits the app itself.
+    if (updates.install(restart)) {
+      setTimeout(() => app.exit(0), 15_000).unref();
+      return;
+    }
     app.exit(0);
   };
 
   launcher.on("change", () => {
     updateTray();
     sendState();
+    updates.sessionChanged();
+  });
+  updates.on("change", () => {
+    updateTray();
+    sendState();
   });
   launcher.agent.on("ready", () => followPrograms());
 
-  app.on("second-instance", () => void openWindow());
+  app.on("second-instance", (_event, argv) => {
+    if (!openLink(findDeckLink(argv))) openWindow();
+  });
+  // macOS hands links to the running app.
+  app.on("open-url", (event, url) => {
+    event.preventDefault();
+    if (app.isReady()) openLink(url);
+    else pendingLink = url;
+  });
   // The tray app keeps running with no window.
   app.on("window-all-closed", () => {});
   // The system ends the session, or Cmd+Q on macOS: stop the agent first.
@@ -258,6 +361,16 @@ if (!app.requestSingleInstanceLock()) {
   ipcMain.handle("programs", async () => {
     await booted;
     followPrograms();
+  });
+  ipcMain.handle("install-update", async () => {
+    if (updates.state().status !== "ready") return { ok: false, code: "invalid", message: "no update is ready" };
+    void quit(true);
+    return { ok: true };
+  });
+  ipcMain.handle("open-download", async () => {
+    const page = updates.state().downloadPage;
+    if (page) await shell.openExternal(page);
+    return { ok: Boolean(page) };
   });
   ipcMain.handle("settings", async () => ({ autostart: await autostart.get().catch(() => false), canAutostart: app.isPackaged }));
   ipcMain.handle("set-autostart", async (_event, on) => {
@@ -310,6 +423,17 @@ if (!app.requestSingleInstanceLock()) {
       await autostart.set(true).catch((error) => console.warn("coreline deck: could not turn on start with the system", error));
       await writeSettings(settingsFile, { ...settings, autostart: true });
     }
+    // Links from the download page start Deck (ADR-0053); the installer registers the scheme, this keeps it current.
+    try {
+      if (app.isPackaged && !app.isDefaultProtocolClient(DECK_SCHEME)) app.setAsDefaultProtocolClient(DECK_SCHEME);
+    } catch (error) {
+      console.warn("coreline deck: could not register coreline-deck links", error);
+    }
+    const mode = await installMode();
+    updates.current = { ...updates.current, mode: mode.mode, reason: mode.reason };
+    updates.start();
+    updates.sessionChanged();
+    if (openLink(pendingLink ?? findDeckLink(process.argv))) return;
     const atLogin = process.platform === "darwin" && /** @type {{ wasOpenedAtLogin?: boolean }} */ (app.getLoginItemSettings()).wasOpenedAtLogin === true;
     if (!hidden && !atLogin) openWindow();
   });
