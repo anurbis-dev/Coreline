@@ -111,6 +111,7 @@ Connect to `/api/ws` with the session cookie (same host only) or `Authorization:
 | client | `{ t: "review_sub", sub, type, id, field, since? }` | subscribe one review (ADR-0037, "Review" below); checked like `GET /api/review/...` |
 | server | `{ t: "review", sub, seq, rows, deleted, shots }` | the whole review at `seq` (without `since`) |
 | server | `{ t: "review_delta", sub, seq, rows, shots }` | rows changed after `since` or after the last message, by id (tombstones carry `deleted_at`), and new shots with signed URLs |
+| server | `{ t: "pipeline", project }` | a project configuration was saved (ADR-0051): `project` is null for the studio defaults, else a project the user can see; read it again |
 | server | `{ t: "decks", decks }` after `hello`; then `{ t: "decks", upserted?, removed? }` | the user's Coreline Decks online (ADR-0050, below), then changes by `device` |
 | client (agent) | `{ t: "deck", protocol: 1, device, name, version, commands }` | this connection is a Coreline Deck of its user (ADR-0050) |
 | server (to a Deck) | `{ t: "command", id, kind, args, ttl }` | run a command; answer with `{ t: "command_result", id, ok: true, result }` or `{ t: "command_result", id, ok: false, error: { code, message } }` |
@@ -186,12 +187,14 @@ Each review note is mirrored into a note record (the setting `review.noteMirror`
 
 | Method and path | Body | Returns |
 |---|---|---|
-| `GET /api/pipeline` | | `{ format, version, config }`: the studio configuration (roots, keys, templates); `version` is null until one is saved |
+| `GET /api/pipeline?version=N` | | `{ format, version, config }`: the studio configuration (roots, keys, templates, software); `version` is null until one is saved; `?version=N` reads an earlier studio version (400 when it does not exist) |
 | `PUT /api/pipeline` | `{ config, expectedVersion? }` (admin) | the saved document; 400 with `details.problems` when invalid against the schema or when it would break a project's override; 409 when `expectedVersion` is stale |
 | `GET /api/pipeline/history` | (admin) | `{ versions: [{ version, createdBy, createdAt }] }` |
 | `GET /api/pipeline/projects/:id` | | `{ project, version, override }`: the project's changes (entries replace the studio's, `null` removes one; `base` pins the project to a studio version) |
 | `PUT /api/pipeline/projects/:id` | `{ override, expectedVersion? }` (admin) | the saved override |
 | `GET /api/pipeline/projects/:id/effective` | | `{ project, versions, pinned, config }`: what the project uses |
+
+The **project configuration** (ADR-0051) is a project's effective configuration: the studio defaults (or the studio version the project is pinned to) with the project's override on top. Each `software.<key>` entry may list `plugins`, the plugins enabled for that program: `"coreline"` is Coreline's integration and is valid for `blender`, `houdini`, `maya`, `photoshop`, `premiere`, `substance_designer`, `substance_painter`. A missing `plugins` means `["coreline"]` for those programs and `[]` for others; an empty list disables every plugin; any other key is refused (400). `enabledPlugins(key, entry)` in `@coreline/shared` applies this rule. Every save sends `{ t: "pipeline", project }` over the realtime socket (below). The CLI has `coreline pipeline plugins SOFTWARE [--project ID] [--set A,B | --none | --default]`.
 | `POST /api/paths/resolve` | `{ type, id, values?, templates?, project?, includeConfig? }` | `{ project, versions, context, values, templates: [{ key, kind, root, publishType, path, absolute: { windows, mac, linux }, missing, error }] }` |
 | `POST /api/publishes/plan` | `{ type, id, template, values?, project? }` | `{ project, template, publishType, entityType, version, root, path, absolute, values, config }`: the next version of a publish template (or the given `values.version`); nothing is written |
 | `POST /api/publishes` | `{ type, id, template, values: { ..., version }, size?, sha256?, frameRange?, description? }` | 201 `{ plan, record }` once the files are in place; 409 with `details.next` when that version exists |

@@ -25,6 +25,8 @@ export const SCHEMA_EVENT = "schema";
 export const UNREAD_EVENT = "unread";
 /** Fired on `realtime` when one of the reader's Coreline Decks came online or went offline (ADR-0050); see `decks`. */
 export const DECKS_EVENT = "decks";
+/** Fired on `realtime` when a project configuration was saved (ADR-0051); `detail.project` is null for the studio's. */
+export const PIPELINE_EVENT = "pipeline";
 
 class Realtime extends EventTarget {
   /** @type {WebSocket | null} */
@@ -220,6 +222,9 @@ class Realtime extends EventTarget {
         return;
       case "decks":
         this.applyDecks(msg);
+        return;
+      case "pipeline":
+        this.dispatchEvent(new CustomEvent(PIPELINE_EVENT, { detail: { project: typeof msg.project === "number" ? msg.project : null } }));
         return;
       case "error": {
         const entry = msg.sub ? (this.subs.get(msg.sub) ?? this.reviews.get(msg.sub)) : undefined;

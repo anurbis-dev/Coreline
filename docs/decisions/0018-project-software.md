@@ -2,6 +2,7 @@
 
 - Status: accepted
 - Date: 2026-10-28
+- Extended by: ADR-0051 (plugins per program, admin screen)
 
 ## Context
 
