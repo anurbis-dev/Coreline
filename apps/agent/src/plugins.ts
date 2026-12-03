@@ -1,27 +1,16 @@
 // Plugins a launched program loads (ADR-0052). A project's pipeline configuration enables plugins per software
-// (`software.<key>.plugins`, ADR-0051); "coreline" is the Coreline integration of that host, shipped with Deck in the
-// `integrations` folder. When it is enabled, the agent's launch makes the program load it without a manual install,
+// (`software.<key>.plugins`, ADR-0051; `enabledPlugins` in packages/shared); "coreline" is the Coreline integration
+// of that host, shipped with Deck in the `integrations` folder. When it is enabled, the agent's launch makes the program load it without a manual install,
 // through the host's own search-path variables (or, for Blender, a startup script argument). Everything here is pure:
 // it builds the environment and arguments and never touches the disk, so every host is tested without the host.
 
 import { posix, win32 } from "node:path";
-import type { Os, SoftwareDef } from "@coreline/shared";
+import { CORELINE_INTEGRATIONS, CORELINE_PLUGIN, enabledPlugins, type Os, type SoftwareDef } from "@coreline/shared";
 
-/** The Coreline integration's plugin key. */
-export const CORELINE_PLUGIN = "coreline";
+export { CORELINE_PLUGIN, enabledPlugins };
 
-/** Software keys Coreline has an integration for (integrations/<key>). Contract of ADR-0051 until the shared helper lands. */
-export const INTEGRATED_SOFTWARE: readonly string[] = ["blender", "maya", "houdini", "substance_painter", "substance_designer", "photoshop", "premiere"];
-
-/**
- * Enabled plugin keys of one software entry (ADR-0051): its `plugins` list when present (empty disables every plugin),
- * else `["coreline"]` for software Coreline integrates and nothing for the rest.
- */
-export function enabledPlugins(softwareKey: string, entry: (SoftwareDef & { plugins?: unknown }) | null | undefined): string[] {
-  const listed = entry?.plugins;
-  if (Array.isArray(listed)) return [...new Set(listed.filter((p): p is string => typeof p === "string" && p !== ""))];
-  return INTEGRATED_SOFTWARE.includes(softwareKey) ? [CORELINE_PLUGIN] : [];
-}
+/** Software keys Coreline has an integration for (integrations/<key>, ADR-0051). */
+export const INTEGRATED_SOFTWARE = CORELINE_INTEGRATIONS;
 
 /**
  * How a plugin gets into the program:

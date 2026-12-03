@@ -14,7 +14,7 @@ Before this decision:
 - Deck listed projects as expandable sections and showed each project's software when opened; nothing said which plugins were active or whether a program was connected.
 - Every Coreline integration was installed by hand (an add-on zip, a `MAYA_SCRIPT_PATH`, a Houdini package directory, a Painter startup link, a Designer preference, a UXP developer load).
 - The web could not tell whether a program was installed on a Deck: `not_installed` came back after the click (ADR-0050, "Consequences").
-- A pipeline configuration change reached nobody live: the agent and the web re-read it after a minute.
+- The agent and the web's "Open in" re-read a project's configuration after a minute; ADR-0051 added a realtime `pipeline` message on every save, which nothing on the workstation used yet.
 
 ## Options considered
 
@@ -33,7 +33,7 @@ Before this decision:
 
 **Deck window.** A project picker (the signed-in person's projects, `GET /api/me/projects`; Deck remembers the last one per server and user in its own `settings.json`) and, for the chosen project, a grid of the software its configuration allows. Each tile: a neutral glyph (the program's initials, no vendor logo), the name, the version when one allowed install exists or a version picker when several do, and Launch (project context only; no entity). Allowed software that is not installed, or installed only in versions the project does not allow, is shown greyed with the reason. Badges list the plugins the project enables and how each loads (below), and a "Connected" badge shows a program of that kind running in this project now, from the agent's `/programs` registry, live. "Look again" rescans the disk. The connected-programs list and the settings stay. The grid follows the window's width down to one column.
 
-**Live configuration.** When a pipeline configuration is saved, the server's realtime hub sends `{ t: "pipeline", project }` (project null for the studio configuration, which every project builds on) to the project's members and to admins; the message carries only the id, and the configuration itself is read through the permission-checked API. The agent drops its cached copy and sends `event: software { project }` on `/events`; Deck's window reads that project's software again. The web drops its cached program list for "Open in". Nothing polls.
+**Live configuration.** When a pipeline configuration is saved, the server's realtime hub sends `{ t: "pipeline", project }` (ADR-0051; project null for the studio configuration, which every project builds on) to every connection that can see that project. The agent drops its cached copy and sends `event: software { project }` on `/events`; Deck's window reads that project's software again. The web drops its cached program list for "Open in". Nothing polls.
 
 **Plugins load through each host's search path (option 2), set only in the launched process.** When `coreline` is among the enabled plugins of that software (ADR-0051: missing `plugins` means `["coreline"]` for software Coreline integrates, an empty list disables), the agent's launch (the same code for Deck's Launch and the web's commands) adds:
 
@@ -66,6 +66,5 @@ Before this decision:
 - Photoshop and Premiere still need the one-time UXP install; Deck says so on the tile and after a launch.
 - Designer may still require the plugin to be enabled once in its Plugin Manager; a host test in each program is still to do (no DCC runs in CI).
 - Houdini registers itself in connected programs when its panel or shelf tool is first opened, as before (a startup hook is a later step).
-- A pipeline change now costs one tiny realtime message per member connection.
 - The web can grey out programs a workstation lacks before the click; versions the project allows are compared the same way on both sides.
 - The installer grows by the size of `integrations/` (well under 1 MB).
