@@ -186,3 +186,24 @@ test("the update smoke passes with an updater that sees the feed, and fails with
   assert.equal(await runUpdateSmoke({ out, current: "0.1.0", platform: "win32", arch: "x64", mode, versions, updater: () => blind }), 1);
   assert.match(JSON.parse(await readFile(out, "utf8")).error, /electron-updater did not see/);
 });
+
+test("a sign-in checks at once, except during the start delay; a development run never checks", async () => {
+  const stub = await stubFeed({ platform: "linux", arch: "x64" });
+  try {
+    const session = () => ({ server: stub.url, apiKey: SMOKE_KEY });
+    const off = new Updates({ current: "0.1.0", mode: "off", platform: "linux", arch: "x64", session });
+    off.sessionChanged();
+    const signedIn = new Updates({ current: "0.1.0", mode: "notify", platform: "linux", arch: "x64", session });
+    signedIn.sessionChanged();
+    await signedIn.running;
+    assert.equal(signedIn.state().status, "available");
+    const starting = new Updates({ current: "0.1.0", mode: "notify", platform: "linux", arch: "x64", session });
+    starting.start();
+    starting.sessionChanged();
+    assert.equal(starting.running, null, "the delayed first check covers it");
+    starting.stop();
+    assert.equal(stub.requests.length, 2, "only the signed-in Deck asked");
+  } finally {
+    await stub.close();
+  }
+});

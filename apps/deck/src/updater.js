@@ -215,7 +215,10 @@ export class Updates extends EventEmitter {
   /** Checks after a short delay, then every few hours. */
   start() {
     if (this.current.mode === "off") return;
-    this.first = setTimeout(() => void this.check(), CHECK_DELAY_MS);
+    this.first = setTimeout(() => {
+      this.first = null;
+      void this.check();
+    }, CHECK_DELAY_MS);
     this.timer = setInterval(() => void this.check(), CHECK_EVERY_MS);
     this.first.unref?.();
     this.timer.unref?.();
@@ -227,13 +230,14 @@ export class Updates extends EventEmitter {
     this.first = this.timer = null;
   }
 
-  /** After a sign-in to another server (or as another key), checks right away. */
+  /** After a sign-in to another server (or as another key), checks right away; at start the delayed check covers it. */
   sessionChanged() {
+    if (this.current.mode === "off") return;
     const s = this.opts.session();
     const id = s ? `${s.server}\n${s.apiKey}` : "";
     if (id === this.checkedFor) return;
     this.checkedFor = id;
-    if (s && this.current.mode !== "off") void this.check();
+    if (s && !this.first) void this.check();
   }
 
   /** @param {Partial<UpdateState>} patch */
@@ -254,7 +258,8 @@ export class Updates extends EventEmitter {
     this.checkedFor = `${s.server}\n${s.apiKey}`;
     const fetchFn = this.opts.fetch ?? fetch;
     const busy = this.current.status === "downloading" || this.current.status === "ready";
-    if (!busy) this.set({ status: "checking", error: null });
+    // A known answer stays visible while checking again; only a first check (or one after an error) shows "checking".
+    if (this.current.status === "idle" || this.current.status === "error") this.set({ status: "checking", error: null });
     try {
       const res = await fetchFn(new URL("api/deck/compat", s.server.endsWith("/") ? s.server : `${s.server}/`), { signal: AbortSignal.timeout(TIMEOUT_MS) });
       const compat = res.ok ? await res.json() : null;
@@ -271,7 +276,7 @@ export class Updates extends EventEmitter {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.opts.log?.(`coreline deck: update check failed: ${message}`);
-      if (this.current.status === "checking") this.set({ status: "error", error: message });
+      this.set(this.current.status === "checking" ? { status: "error", error: message } : { error: message });
     }
     return this.state();
   }
