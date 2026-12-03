@@ -1,12 +1,13 @@
-// Sign-in for the desktop launcher (ADR-0033). The password is sent once and never written.
-// The stored credential is an API key in the agent config, the same file the agent and the plugins already use.
+// Sign-in for Coreline Deck (ADR-0033, ADR-0049). The password is sent once and never written. The stored credential
+// is an API key in the OS credential store (key-store.js); agent.json keeps the server, the user and the local token.
 
 import { createHash, randomBytes } from "node:crypto";
 import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { configDir, envVar } from "./legacy.js";
 
-/** Name of the API key the window creates. Reused for the same user so sign-in does not pile up keys. */
+/** Name of the API key Deck creates. Reused for the same user so sign-in does not pile up keys. Unchanged since the
+ * ADR-0033 window, so a key it created is reused too. */
 export const DESKTOP_KEY_NAME = "desktop";
 
 /**
@@ -16,6 +17,9 @@ export const DESKTOP_KEY_NAME = "desktop";
 export function defaultConfigPath(configPath) {
   return configPath ?? envVar(process.env, "AGENT_CONFIG") ?? join(configDir(), "agent.json");
 }
+
+/** How long Deck waits for the server. */
+export const API_TIMEOUT_MS = 15_000;
 
 export class ApiError extends Error {
   /**
@@ -64,6 +68,8 @@ export async function api(server, token, method, path, body) {
         ...(body === undefined ? {} : { "content-type": "application/json" }),
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      // A server that does not answer counts as unreachable, rather than holding a sign-in or a start for minutes.
+      signal: AbortSignal.timeout(API_TIMEOUT_MS),
     });
   } catch (e) {
     throw new ApiError(0, "network", (e instanceof Error ? e.message : String(e)));
@@ -259,17 +265,18 @@ export async function removeExplicitCache(configPath, cachePath) {
 }
 
 /**
- * Merges a signed-in session into the agent config without dropping views or apps. Every session gets a new local
- * token (ADR-0033): an agent left over from an earlier session can then neither be reused nor reached with it.
+ * Merges a signed-in session into the agent config without dropping views or apps. The API key itself is not
+ * written: Deck keeps it in the OS credential store (key-store.js) and hands it to the agent on stdin. `keyHash` is
+ * written so the agent trusts the stored `user` for that key offline. Every session gets a new local token
+ * (ADR-0033): an agent left over from an earlier session can then neither be reused nor reached with it.
  * @param {string} path
  * @param {{ server: string, apiKey: string, apiKeyId: number, user: { id: number, login: string, name: string } }} session
  */
 export async function writeSession(path, session) {
-  const existing = (await readConfig(path)) ?? {};
+  const { apiKey: _plain, ...existing } = (await readConfig(path)) ?? {};
   const next = {
     ...existing,
     server: session.server,
-    apiKey: session.apiKey,
     apiKeyId: session.apiKeyId,
     user: session.user,
     keyHash: keyHash(session.apiKey),
@@ -281,16 +288,18 @@ export async function writeSession(path, session) {
 }
 
 /**
- * Revokes the desktop API key when the server answers, then removes it from the file.
+ * Revokes Deck's API key when the server answers, then removes the session from the file. The caller clears the key
+ * store.
  * @param {string} path
+ * @param {string | null} apiKey
  */
-export async function forgetSession(path) {
+export async function forgetSession(path, apiKey) {
   const cfg = await readConfig(path);
   if (!cfg) return { revoked: false };
   let revoked = false;
-  if (typeof cfg.server === "string" && typeof cfg.apiKey === "string" && Number.isInteger(cfg.apiKeyId)) {
+  if (typeof cfg.server === "string" && typeof apiKey === "string" && Number.isInteger(cfg.apiKeyId)) {
     try {
-      await api(cfg.server, cfg.apiKey, "DELETE", `/api/auth/api-keys/${cfg.apiKeyId}`);
+      await api(cfg.server, apiKey, "DELETE", `/api/auth/api-keys/${cfg.apiKeyId}`);
       revoked = true;
     } catch {
       // Offline sign-out still forgets the key on this computer.

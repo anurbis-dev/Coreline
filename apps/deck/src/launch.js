@@ -1,4 +1,4 @@
-// Starts the Electron window with ELECTRON_RUN_AS_NODE removed.
+// Starts Deck in development (`npm start -w @coreline/deck`) with ELECTRON_RUN_AS_NODE removed.
 // Hosts such as this repository's own agent set that variable so their shells stay Node.
 // Electron would then run as Node and fail to open a window.
 

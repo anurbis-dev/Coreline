@@ -1,4 +1,4 @@
-// Desktop sign-in, the projects that user may open, and launching with the project's variables.
+// Deck sign-in, the projects that user may open, and launching with the project's variables.
 
 import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
@@ -13,7 +13,7 @@ import { MetaService } from "../../server/src/meta/meta.ts";
 import { importSchema } from "../../server/src/meta/transfer.ts";
 import { PipelineService } from "../../server/src/pipeline/pipeline.ts";
 import { ApiError, forgetSession, myProjects, normalizeServer, openSession, readConfig, whoami, writeConfig, writeSession } from "./account.js";
-import { agentCall, freePort, startAgent, stopAgent } from "./agent-process.js";
+import { AgentProcess, agentCall, freePort } from "./agent-process.js";
 
 test("normalizeServer keeps the origin only", () => {
   assert.equal(normalizeServer("http://127.0.0.1:3000/"), "http://127.0.0.1:3000");
@@ -21,7 +21,7 @@ test("normalizeServer keeps the origin only", () => {
   assert.throws(() => normalizeServer("not a url"), ApiError);
 });
 
-describe("desktop launcher", { skip: skipWithoutDb, concurrency: 1 }, () => {
+describe("Deck sign-in and launch", { skip: skipWithoutDb, concurrency: 1 }, () => {
   /** @type {import("../../server/src/db/testing.ts").TestDb} */
   let db;
   /** @type {import("fastify").FastifyInstance} */
@@ -30,7 +30,7 @@ describe("desktop launcher", { skip: skipWithoutDb, concurrency: 1 }, () => {
   /** @type {Record<string, number>} */
   const ids = {};
   let dir = "";
-  /** @type {import("./agent-process.js").Running | null} */
+  /** @type {AgentProcess | null} */
   let agent = null;
 
   const call = async (token, method, url, json) => {
@@ -74,11 +74,11 @@ describe("desktop launcher", { skip: skipWithoutDb, concurrency: 1 }, () => {
       templates: {},
       software: { blender: { label: "Blender", env: { STUDIO_FLAG: "on", OCIO: "C:\\studio\\config.ocio" }, args: ["--from-coreline"] } },
     }, await meta.load());
-    dir = await mkdtemp(join(tmpdir(), "coreline-desktop-"));
+    dir = await mkdtemp(join(tmpdir(), "coreline-deck-account-"));
   });
 
   after(async () => {
-    if (agent) await stopAgent(agent);
+    if (agent) await agent.stop();
     if (app) await app.close();
     if (db) await db.drop();
     if (dir) await rm(dir, { recursive: true, force: true });
@@ -93,6 +93,7 @@ describe("desktop launcher", { skip: skipWithoutDb, concurrency: 1 }, () => {
     const raw = await readFile(configPath, "utf8");
     assert.equal(raw.includes("ann-password-1"), false);
     assert.equal(raw.includes("password"), false);
+    assert.equal(raw.includes(session.apiKey), false, "the key goes to the OS key store, not the file");
     if (process.platform !== "win32") assert.equal((await stat(configPath)).mode & 0o777, 0o600);
     // A new config folder is private from the start, and the file is created with mode 600, not changed afterwards.
     const fresh = join(dir, "fresh", "agent.json");
@@ -103,7 +104,7 @@ describe("desktop launcher", { skip: skipWithoutDb, concurrency: 1 }, () => {
     }
     const projects = await myProjects(server, session.apiKey);
     assert.deepEqual(projects.map((project) => project.display), ["Moon"]);
-    const again = await openSession(server, "ann", "ann-password-1", await readConfig(configPath));
+    const again = await openSession(server, "ann", "ann-password-1", { ...(await readConfig(configPath)), apiKey: session.apiKey });
     assert.equal(again.apiKey, session.apiKey, "the same desktop key is reused");
     const keys = await call(session.apiKey, "GET", "/api/auth/api-keys");
     assert.equal(keys.body.keys.length, 1);
@@ -112,7 +113,7 @@ describe("desktop launcher", { skip: skipWithoutDb, concurrency: 1 }, () => {
 
   test("starts the agent and launches with the project variables", async () => {
     const configPath = join(dir, "launch.json");
-    const session = await openSession(server, "ann", "ann-password-1", await readConfig(join(dir, "agent.json")));
+    const session = await openSession(server, "ann", "ann-password-1");
     const out = join(dir, "started.json");
     const script = join(dir, "record.cjs");
     await writeFile(script, `const fs = require("fs"); fs.writeFileSync(process.argv[2], JSON.stringify({ project: process.env.CORELINE_PROJECT_ID || "", flag: process.env.STUDIO_FLAG || "", ocio: process.env.OCIO || "", agent: process.env.CORELINE_AGENT_URL ? "1" : "0" }));\n`);
@@ -123,8 +124,8 @@ describe("desktop launcher", { skip: skipWithoutDb, concurrency: 1 }, () => {
     cfg.views = [];
     cfg.apps = { blender: { path: process.execPath, args: [script, out] } };
     await writeConfig(configPath, cfg);
-    const started = await startAgent({ configPath });
-    agent = started;
+    agent = new AgentProcess({ configPath });
+    const started = await agent.start(session.apiKey);
     try {
       const software = await agentCall(started.base, started.token, "GET", `/software?project=${ids.moon}`);
       const blender = software.software.find((item) => item.key === "blender");
@@ -141,20 +142,20 @@ describe("desktop launcher", { skip: skipWithoutDb, concurrency: 1 }, () => {
       assert.deepEqual(JSON.parse(body), { project: String(ids.moon), flag: "on", ocio: "C:\\studio\\config.ocio", agent: "1" });
       const me = await whoami(server, session.apiKey);
       assert.equal(me.user.login, "ann");
-      const forgotten = await forgetSession(configPath);
+      const forgotten = await forgetSession(configPath, session.apiKey);
       assert.equal(forgotten.revoked, true);
       await assert.rejects(() => whoami(server, session.apiKey), (error) => error instanceof ApiError && error.status === 401);
     } finally {
-      await stopAgent(started);
+      await agent.stop();
       agent = null;
     }
   });
 
-  test("signing in as another user revokes the previous user's desktop key", async () => {
+  test("signing in as another user revokes the previous user's key", async () => {
     const configPath = join(dir, "switch.json");
     const ann = await openSession(server, "ann", "ann-password-1");
     await writeSession(configPath, ann);
-    const bob = await openSession(server, "bob", "bob-password-1", await readConfig(configPath));
+    const bob = await openSession(server, "bob", "bob-password-1", { ...(await readConfig(configPath)), apiKey: ann.apiKey });
     assert.equal(bob.user.login, "bob");
     assert.notEqual(bob.apiKey, ann.apiKey);
     await assert.rejects(() => whoami(server, ann.apiKey), (error) => error instanceof ApiError && error.status === 401);

@@ -1,7 +1,7 @@
 // Where the agent keeps one identity's data (ADR-0033): the cache and the active task live in a folder per server
 // and user, so an agent started for another user never serves the previous user's records.
-// apps/desktop/src/account.js has the same functions for the window, which removes the folder on sign-out and
-// checks the owner an agent reports before reusing it; a desktop test checks that both agree.
+// apps/deck/src/account.js has the same functions for Coreline Deck, which removes the folder on sign-out; a Deck
+// test checks that both agree.
 
 import { createHash } from "node:crypto";
 import { join } from "node:path";
