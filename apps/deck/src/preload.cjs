@@ -7,8 +7,10 @@ contextBridge.exposeInMainWorld("coreline", {
   /** @param {{ server: string, login: string, password: string }} body */
   signIn: (body) => ipcRenderer.invoke("sign-in", body),
   signOut: () => ipcRenderer.invoke("sign-out"),
+  /** @param {number} projectId @param {boolean} [rescan] */
+  software: (projectId, rescan) => ipcRenderer.invoke("software", projectId, rescan === true),
   /** @param {number} projectId */
-  software: (projectId) => ipcRenderer.invoke("software", projectId),
+  chooseProject: (projectId) => ipcRenderer.invoke("choose-project", projectId),
   /** @param {{ app: string, project: number, version?: string }} body */
   launch: (body) => ipcRenderer.invoke("launch", body),
   projects: () => ipcRenderer.invoke("projects"),
@@ -24,6 +26,10 @@ contextBridge.exposeInMainWorld("coreline", {
   /** @param {(state: unknown) => void} listener */
   onState: (listener) => {
     ipcRenderer.on("state", (_event, state) => listener(state));
+  },
+  /** @param {(change: unknown) => void} listener */
+  onSoftwareChanged: (listener) => {
+    ipcRenderer.on("software-changed", (_event, change) => listener(change));
   },
   /** @param {(update: unknown) => void} listener */
   onPrograms: (listener) => {

@@ -65,7 +65,9 @@ test("the feed opens the stream before reading the list, and applies changes tha
   /** @type {string[][]} */
   const lists = [];
   let ended = false;
-  const feed = new ProgramsFeed({ base: `http://127.0.0.1:${port}`, token: "tok", onList: (list) => lists.push(list.map((p) => p.id)), onEnd: () => (ended = true) });
+  /** @type {Array<number | null>} */
+  const software = [];
+  const feed = new ProgramsFeed({ base: `http://127.0.0.1:${port}`, token: "tok", onList: (list) => lists.push(list.map((p) => p.id)), onSoftware: (p) => software.push(p), onEnd: () => (ended = true) });
   try {
     await feed.start();
     assert.deepEqual(order, ["/events", "/programs"]);
@@ -74,6 +76,15 @@ test("the feed opens the stream before reading the list, and applies changes tha
     s.write(`event: change\ndata: {"records":[],"removed":[]}\n\nevent: programs\ndata: ${JSON.stringify({ upserted: [], removed: ["a"] })}\n\n`);
     for (let i = 0; i < 50 && lists.length < 2; i++) await new Promise((r) => setTimeout(r, 20));
     assert.deepEqual(lists, [["a", "b"], ["b"]]);
+    s.write(`event: software
+data: {"project":7}
+
+event: software
+data: {"project":null}
+
+`);
+    for (let i = 0; i < 50 && software.length < 2; i++) await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(software, [7, null]);
     // The agent stopped: the feed ends by itself.
     s.end();
     for (let i = 0; i < 50 && !ended; i++) await new Promise((r) => setTimeout(r, 20));

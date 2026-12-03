@@ -65,11 +65,13 @@ export function sseParser() {
 
 /**
  * Follows the connected programs of one agent while Deck's window is open. `onList` gets the whole list after every
- * change. Stops on `close()` or when the stream ends (the agent stopped); Deck opens a new feed for the next agent.
+ * change; `onSoftware` hears that a project's pipeline configuration changed (ADR-0052; null: the studio's), so the
+ * window reads that project's software again. Stops on `close()` or when the stream ends (the agent stopped); Deck
+ * opens a new feed for the next agent.
  */
 export class ProgramsFeed {
   /**
-   * @param {{ base: string, token: string, onList: (list: Program[]) => void, onEnd?: () => void }} opts
+   * @param {{ base: string, token: string, onList: (list: Program[]) => void, onSoftware?: (project: number | null) => void, onEnd?: () => void }} opts
    */
   constructor(opts) {
     this.opts = opts;
@@ -103,6 +105,17 @@ export class ProgramsFeed {
     try {
       for await (const chunk of /** @type {AsyncIterable<Uint8Array>} */ (/** @type {unknown} */ (body))) {
         for (const { event, data } of parse(decoder.decode(chunk, { stream: true }))) {
+          if (event === "software") {
+            let project = null;
+            try {
+              const body = JSON.parse(data);
+              if (Number.isInteger(body?.project)) project = body.project;
+            } catch {
+              // Not JSON: treat it as the studio's, so every project is read again.
+            }
+            if (!this.closed) this.opts.onSoftware?.(project);
+            continue;
+          }
           if (event !== "programs") continue;
           /** @type {ProgramChange} */
           let change;

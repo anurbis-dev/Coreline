@@ -11,7 +11,6 @@ import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { configDir, envVar } from "@coreline/shared/node";
 import { AgentCache } from "./cache.ts";
 import { CHILD_FLAG, emit, readHandshake } from "./child.ts";
@@ -33,13 +32,12 @@ function pluginsDir(): string | null {
   // Programs this agent starts get the plugins through their own variables, not through this one.
   delete process.env.CORELINE_PLUGINS_DIR;
   if (given) return existsSync(given) ? resolve(given) : null;
-  try {
-    const repo = fileURLToPath(new URL("../../../integrations", import.meta.url));
-    return existsSync(repo) ? repo : null;
-  } catch {
-    // The bundled agent has no source location; Deck always names the folder there.
-    return null;
-  }
+  // Run from source (apps/agent/src/main.ts): the repository's folder. The bundle reads no source location (import.meta
+  // is not available there); Deck always names the folder for it.
+  const entry = process.argv[1] ?? "";
+  if (!/[\\/]main\.ts$/.test(entry)) return null;
+  const repo = resolve(dirname(entry), "..", "..", "..", "integrations");
+  return existsSync(repo) ? repo : null;
 }
 const plugins = pluginsDir();
 

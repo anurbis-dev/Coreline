@@ -4,9 +4,23 @@
 // only when every step passed. It also records idle memory with the window open and after the window was closed.
 
 import { spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { agentCall } from "./agent-process.js";
 import { readConfig } from "./account.js";
+
+/** What launched programs load, one file per host (ADR-0052); the smoke check finds each in Deck's plugins folder. */
+export const PLUGIN_FILES = [
+  "blender/deck_startup.py",
+  "blender/coreline/__init__.py",
+  "blender/coreline/coreline_common/client.py",
+  "maya/coreline/userSetup.py",
+  "houdini/packages/coreline.json",
+  "substance_painter/painter_plugins/startup/coreline.py",
+  "substance_painter/coreline.py",
+  "substance_designer/coreline.py",
+  "common/coreline_common/client.py",
+];
 
 /** The dummy key the smoke config carries in agent.json, to be moved into the key store on start. */
 export const SMOKE_KEY = "ctk_smoke_dummy_key";
@@ -159,6 +173,16 @@ export async function runSmoke(ctx) {
       const programs = /** @type {{ programs?: unknown }} */ (await agentCall(running.base, running.token, "GET", "/programs"));
       if (!Array.isArray(programs.programs)) throw new Error("GET /programs did not list programs");
       return status;
+    });
+    await check("plugins", async () => {
+      // The Coreline plugins ship with Deck and the agent child knows where (ADR-0052): one file per host loader.
+      const running = /** @type {import("./agent-process.js").Running} */ (/** @type {unknown} */ (agent));
+      const status = /** @type {{ pluginsDir?: unknown }} */ (await agentCall(running.base, running.token, "GET", "/status"));
+      if (typeof status.pluginsDir !== "string") throw new Error("the agent has no plugins folder");
+      const dir = status.pluginsDir;
+      const missing = PLUGIN_FILES.filter((f) => !existsSync(join(dir, ...f.split("/"))));
+      if (missing.length) throw new Error(`missing in ${dir}: ${missing.join(", ")}`);
+      return { pluginsDir: dir };
     });
     const running = /** @type {import("./agent-process.js").Running} */ (/** @type {unknown} */ (agent));
     await check("memory", async () => {

@@ -287,6 +287,8 @@ export function startLocalApi(opts: {
         apps: Object.keys(opts.apps ?? {}),
         version: AGENT_VERSION,
         owner: opts.owner ?? null,
+        // Where launched programs load the Coreline plugins from (ADR-0052); null: no plugins are added.
+        pluginsDir: opts.pluginsDir ?? null,
       });
     }
     if (path[0] === "programs" && path.length === 1) return reply(200, { programs: programs.list(), heartbeatMs: HEARTBEAT_MS, expiresMs: EXPIRE_MS });

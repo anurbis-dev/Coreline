@@ -288,13 +288,17 @@ export class Launcher extends EventEmitter {
     }
   }
 
-  /** @param {unknown} projectId */
-  async software(projectId) {
+  /**
+   * The project's software as this computer has it (ADR-0018, ADR-0052): installs, allowed versions, plugins.
+   * @param {unknown} projectId
+   * @param {boolean} [rescan] look for installed software again first
+   */
+  async software(projectId, rescan = false) {
     if (!this.session) return failure(notSignedIn());
     if (!Number.isInteger(projectId)) return failure(new ApiError(400, "invalid", "project is required"));
     try {
       const agent = await this.serial(() => this.ensureAgent());
-      const data = /** @type {Record<string, unknown>} */ (await agentCall(agent.base, agent.token, "GET", `/software?project=${projectId}`));
+      const data = /** @type {Record<string, unknown>} */ (await agentCall(agent.base, agent.token, "GET", `/software?project=${projectId}${rescan ? "&rescan=1" : ""}`));
       return { ok: /** @type {const} */ (true), ...data };
     } catch (error) {
       return failure(error);
@@ -356,11 +360,17 @@ export class Launcher extends EventEmitter {
    * Follows the connected programs of the running agent, for the window. Null while no agent runs.
    * @param {(list: import("./programs.js").Program[]) => void} onList
    * @param {() => void} [onEnd]
+   * @param {(project: number | null) => void} [onSoftware] a project's configuration changed (ADR-0052)
    */
-  programs(onList, onEnd) {
+  programs(onList, onEnd, onSoftware) {
     const agent = this.agent.running;
     if (!agent) return null;
-    return new ProgramsFeed({ base: agent.base, token: agent.token, onList, ...(onEnd ? { onEnd } : {}) });
+    return new ProgramsFeed({ base: agent.base, token: agent.token, onList, ...(onEnd ? { onEnd } : {}), ...(onSoftware ? { onSoftware } : {}) });
+  }
+
+  /** Who is signed in where, as a key for per-user settings such as the last project; null when signed out. */
+  sessionKey() {
+    return this.session ? `${this.session.server}|${this.session.user.id}` : null;
   }
 
   /** Stops the agent for Deck's quit. */
