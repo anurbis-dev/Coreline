@@ -6,7 +6,7 @@ import { dirname } from "node:path";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { WebSocket } from "ws";
-import { PathError } from "@coreline/shared";
+import { availablePlugins, enabledPlugins, PathError, type SoftwareDef } from "@coreline/shared";
 import { envVar, makeFolders, nextWorkFile, publishFile, TargetExistsError, type ApiCall } from "@coreline/shared/node";
 
 export const EXIT = { ok: 0, usage: 1, auth: 2, notFound: 3, conflict: 4, invalid: 5, server: 6 } as const;
@@ -97,7 +97,8 @@ Admin        users list | users add LOGIN --name N [--email E] [--password-stdin
              roles list | roles set KEY --name N --rules JSON|@FILE
              roles assign KEY (--user ID | --group KEY) [--project ID] [--remove]
              roles import FILE|-                       (templates/roles.json: { "format": "coreline-roles", "roles": { KEY: { name, rules } } })
-Pipeline     pipeline show [--project ID] [--effective] | pipeline history
+Pipeline     pipeline show [--project ID] [--effective] [--version N] | pipeline history   (the project configuration, ADR-0051)
+             pipeline plugins SOFTWARE [--project ID] [--set A,B | --none | --default]   (plugins enabled for a program)
              pipeline set FILE|- [--project ID] [--expect-version N]   (studio document, or {"override": ...} for a project)
              pipeline pin --project ID [--version N|latest]   (keep a project on a studio version; latest unpins)
 Paths        paths TYPE ID [--set key=value...] [--template KEY...] [--project ID]
@@ -557,10 +558,18 @@ async function query(rest: string[], io: Io): Promise<unknown> {
 async function pipeline(rest: string[], io: Io): Promise<unknown> {
   const [sub, ...more] = rest;
   const api = await client(io);
-  const { values, positionals } = parse(more, { project: { type: "string" }, effective: { type: "boolean" }, "expect-version": { type: "string" }, version: { type: "string" } });
+  const { values, positionals } = parse(more, {
+    project: { type: "string" },
+    effective: { type: "boolean" },
+    "expect-version": { type: "string" },
+    version: { type: "string" },
+    set: { type: "string" },
+    none: { type: "boolean" },
+    default: { type: "boolean" },
+  });
   const project = values.project === undefined ? null : int(values.project, "--project");
   if (sub === "show") {
-    if (project === null) return api.call("GET", "/api/pipeline");
+    if (project === null) return api.call("GET", `/api/pipeline${values.version === undefined ? "" : `?version=${int(values.version, "--version")}`}`);
     return api.call("GET", `/api/pipeline/projects/${project}${values.effective ? "/effective" : ""}`);
   }
   if (sub === "history") return api.call("GET", "/api/pipeline/history");
@@ -583,7 +592,60 @@ async function pipeline(rest: string[], io: Io): Promise<unknown> {
     if (project === null) return api.call("PUT", "/api/pipeline", { config: doc.config ?? doc, ...expected });
     return api.call("PUT", `/api/pipeline/projects/${project}`, { override: doc.override ?? doc, ...expected });
   }
-  throw new CliError(EXIT.usage, "pipeline show | history | set");
+  if (sub === "plugins") return softwarePlugins(api, project, positionals, values);
+  throw new CliError(EXIT.usage, "pipeline show | history | set | pin | plugins");
+}
+
+/**
+ * Plugins enabled for one program of the studio defaults or of a project's configuration (ADR-0051). A write to a
+ * project that has no entry of its own for the program copies the entry it uses first.
+ */
+async function softwarePlugins(
+  api: Awaited<ReturnType<typeof client>>,
+  project: number | null,
+  positionals: string[],
+  values: { set?: string; none?: boolean; default?: boolean },
+): Promise<unknown> {
+  const usage = "pipeline plugins SOFTWARE [--project ID] [--set A,B | --none | --default]";
+  const [software] = need(positionals, 1, usage);
+  if (!/^[a-z][a-z0-9_]{0,39}$/.test(software)) throw new CliError(EXIT.usage, `software key "${software}" must be lower case letters, digits, "_"`);
+  const writes = [values.set !== undefined, values.none === true, values.default === true].filter(Boolean).length;
+  if (writes > 1) throw new CliError(EXIT.usage, `use one of --set, --none, --default; usage: coreline ${usage}`);
+  let list: string[] | undefined;
+  if (values.set !== undefined) {
+    list = [...new Set(values.set.split(",").map((x) => x.trim()).filter(Boolean))];
+    if (!list.length) throw new CliError(EXIT.usage, "--set needs plugin keys; use --none to disable every plugin");
+  } else if (values.none) list = [];
+  const edit = (entry: SoftwareDef): SoftwareDef => {
+    const { plugins: _old, ...rest } = entry;
+    return list === undefined ? rest : { ...rest, plugins: list };
+  };
+  const report = (entry: SoftwareDef) => ({
+    software,
+    project,
+    plugins: enabledPlugins(software, entry),
+    default: !Array.isArray(entry.plugins),
+    available: availablePlugins(software),
+  });
+  if (project === null) {
+    const studio = (await api.call("GET", "/api/pipeline")) as { version: number | null; config: { software?: Record<string, SoftwareDef> } };
+    const entry = studio.config.software?.[software];
+    if (!entry) throw new CliError(EXIT.notFound, `software "${software}" is not in the studio configuration`);
+    if (!writes) return report(entry);
+    const config = { ...studio.config, software: { ...studio.config.software, [software]: edit(entry) } };
+    const saved = (await api.call("PUT", "/api/pipeline", { config, expectedVersion: studio.version })) as { config: { software: Record<string, SoftwareDef> } };
+    return report(saved.config.software[software]!);
+  }
+  const [own, effective] = (await Promise.all([api.call("GET", `/api/pipeline/projects/${project}`), api.call("GET", `/api/pipeline/projects/${project}/effective`)])) as [
+    { version: number | null; override: { software?: Record<string, SoftwareDef | null> } },
+    { config: { software?: Record<string, SoftwareDef> } },
+  ];
+  const entry = effective.config.software?.[software];
+  if (!entry) throw new CliError(EXIT.notFound, `project ${project} does not use software "${software}"`);
+  if (!writes) return report(entry);
+  const override = { ...own.override, software: { ...own.override.software, [software]: edit(own.override.software?.[software] ?? entry) } };
+  const saved = (await api.call("PUT", `/api/pipeline/projects/${project}`, { override, expectedVersion: own.version })) as { override: { software: Record<string, SoftwareDef> } };
+  return report(saved.override.software[software]!);
 }
 
 async function paths(rest: string[], io: Io): Promise<unknown> {

@@ -279,6 +279,25 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     assert.equal((await ok("admin", ["pipeline", "show", "--project", String(r.project), "--effective"])).pinned, true);
     assert.equal("base" in (await ok("admin", ["pipeline", "pin", "--project", String(r.project), "--version", "latest"])).override, false);
     assert.equal((await cli("admin", ["pipeline", "pin"])).code, EXIT.usage);
+    assert.equal((await ok("ann", ["pipeline", "show", "--version", String(saved.version)])).version, saved.version);
+
+    // Plugins per program (ADR-0051): the studio default, a project's own list, back to the default.
+    const studioDoc = await ok("admin", ["pipeline", "show"]);
+    await writeFile(file, JSON.stringify({ config: { ...studioDoc.config, software: { blender: { versions: ["4.2"] }, nuke: {} } } }));
+    await ok("admin", ["pipeline", "set", file]);
+    assert.deepEqual(await ok("ann", ["pipeline", "plugins", "blender"]), { software: "blender", project: null, plugins: ["coreline"], default: true, available: ["coreline"] });
+    assert.deepEqual((await ok("ann", ["pipeline", "plugins", "nuke"])).plugins, []);
+    const p = String(r.project);
+    const none = await ok("admin", ["pipeline", "plugins", "blender", "--project", p, "--none"]);
+    assert.deepEqual([none.plugins, none.default], [[], false]);
+    const own = await ok("admin", ["pipeline", "show", "--project", p]);
+    assert.deepEqual(own.override.software.blender, { versions: ["4.2"], plugins: [] }, "the studio entry is copied with the change");
+    assert.deepEqual((await ok("admin", ["pipeline", "plugins", "blender", "--project", p, "--set", "coreline"])).plugins, ["coreline"]);
+    assert.equal((await ok("admin", ["pipeline", "plugins", "blender", "--project", p, "--default"])).default, true);
+    assert.equal((await cli("admin", ["pipeline", "plugins", "nuke", "--set", "coreline"])).code, EXIT.invalid);
+    assert.equal((await cli("admin", ["pipeline", "plugins", "maya"])).code, EXIT.notFound);
+    assert.equal((await cli("admin", ["pipeline", "plugins", "blender", "--none", "--default"])).code, EXIT.usage);
+    assert.equal((await cli("ann", ["pipeline", "plugins", "blender", "--none"])).code, EXIT.auth);
   });
 
   test("bulk edits and undo", async () => {
