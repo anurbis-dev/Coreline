@@ -2,6 +2,8 @@
 
 The agent must be running.
 
+Coreline Deck (ADR-0052) cannot load this panel when it starts Photoshop: UXP plugins take no path from the launching process. Install it once as below; Deck shows "Coreline plugin: install once" on the Photoshop tile.
+
 Upgrading from Cuetrack (ADR-0035): the plugin id is now `coreline.photoshop`. Load Plugin again from this folder's `manifest.json` and remove the old Cuetrack entry. Until then the old panel keeps working with the agent.
 
 Install:
