@@ -84,7 +84,11 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then
             deck="apps/deck/dist/installers/win-unpacked/coreline-deck.exe"
           else
-            deck=$(ls -d apps/deck/dist/installers/mac*/"Coreline Deck.app" | head -n1)/Contents/MacOS/"Coreline Deck"
+            app=$(find apps/deck/dist/installers -maxdepth 2 -name "*.app" -type d | head -n1)
+            ls -l "$app/Contents/MacOS"
+            # Pull requests are built without signing; an ad-hoc signature lets the arm64 app start.
+            codesign --force --deep --sign - "$app"
+            deck=$(find "$app/Contents/MacOS" -maxdepth 1 -type f | head -n1)
           fi
           code=0
           "$deck" --smoke "$RUNNER_TEMP/smoke.json" || code=$?
