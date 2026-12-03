@@ -31,6 +31,7 @@ function pluginsDir(): string | null {
   const given = envVar(process.env, "PLUGINS_DIR");
   // Programs this agent starts get the plugins through their own variables, not through this one.
   delete process.env.CORELINE_PLUGINS_DIR;
+  delete process.env.CUETRACK_PLUGINS_DIR;
   if (given) return existsSync(given) ? resolve(given) : null;
   // Run from source (apps/agent/src/main.ts): the repository's folder. The bundle reads no source location (import.meta
   // is not available there); Deck always names the folder for it.

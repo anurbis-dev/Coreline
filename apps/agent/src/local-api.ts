@@ -222,8 +222,12 @@ export function startLocalApi(opts: {
   // A project's pipeline configuration changed (ADR-0052): its software is read again on the next ask, and Deck's
   // window is told, so it shows the new list without polling. Null is the studio configuration, under every project.
   const dropPipeline = opts.sync.whenPipeline((project) => {
+    pipelineGeneration++;
     if (project === null) projectSoftware.clear();
     else projectSoftware.delete(project);
+    // Its install locations may have changed too: the next ask scans with them again.
+    if (project === null) scanned?.projects.clear();
+    else scanned?.projects.delete(project);
     emit("software", { project });
   });
 
@@ -445,6 +449,8 @@ export function startLocalApi(opts: {
   // --- Software (ADR-0018) ------------------------------------------------------------------------
 
   let scanned: { at: number; installs: Install[]; projects: Set<number> } | null = null;
+  /** Bumped by every pipeline notice, so a configuration fetched before one is not cached after it. */
+  let pipelineGeneration = 0;
   const projectSoftware = new Map<number, { at: number; software: Record<string, SoftwareDef> }>();
 
   /**
@@ -456,6 +462,7 @@ export function startLocalApi(opts: {
     const hit = projectSoftware.get(project);
     if (hit && Date.now() - hit.at < 60_000) return hit.software;
     if (!opts.call) throw new ServerError(503, { error: "the agent has no server connection configured" });
+    const generation = pipelineGeneration;
     let e: { config: PipelineConfig };
     try {
       e = (await opts.call("GET", `/api/pipeline/projects/${project}/effective`)) as { config: PipelineConfig };
@@ -467,6 +474,8 @@ export function startLocalApi(opts: {
       throw new Unreachable({ error: `cannot reach the server, and no software configuration of project ${project} is saved on this computer` });
     }
     const software = e.config.software ?? {};
+    // A notice arrived while this was in flight: answer with it, but do not keep a copy that may be older.
+    if (generation !== pipelineGeneration) return software;
     projectSoftware.set(project, { at: Date.now(), software });
     opts.cache.putSaved(`software:${project}`, software);
     return software;
@@ -526,7 +535,9 @@ export function startLocalApi(opts: {
     if (body.entity && !entity) return { status: 404, body: { error: "the record is not in the local cache" }, code: "task_not_found" };
     const context = task ?? entity;
     const contextProject = context ? projectOf(context) : undefined;
-    if (context && contextProject === undefined) return { status: 400, body: { error: `${context.type} ${context.id} belongs to no project` }, code: "not_in_project" };
+    // A record other than a task is opened in its project's software, so it needs one. A task whose project the
+    // reader cannot see starts without a project, as before.
+    if (entity && contextProject === undefined) return { status: 400, body: { error: `${entity.type} ${entity.id} belongs to no project` }, code: "not_in_project" };
     if (body.project !== undefined && contextProject !== undefined && body.project !== contextProject) return { status: 400, body: { error: `the ${task ? "task" : "record"} belongs to another project` }, code: "invalid" };
     const project = contextProject ?? (Number.isInteger(body.project) ? body.project! : null);
 
@@ -580,9 +591,10 @@ export function startLocalApi(opts: {
       ...(project !== null ? envPair("PROJECT_ID", String(project)) : {}),
     };
     // Plugins the project enables (ADR-0052): prepended to the studio's search paths, arguments before the project's.
-    // Without a project there is no configuration to enable them, so nothing is added.
+    // Without a project, or without its configuration of this program (offline with nothing saved, a program only in
+    // the agent config), nothing says they are enabled, so nothing is added.
     const plugins: { env: Record<string, string | undefined>; args: string[]; plugins: PluginStatus[] } =
-      project !== null ? launchPlugins({ softwareKey: body.app, entry: def, pluginsDir: opts.pluginsDir ?? null, os: currentOs(), base }) : { env: base, args: [], plugins: [] };
+      project !== null && def !== undefined ? launchPlugins({ softwareKey: body.app, entry: def, pluginsDir: opts.pluginsDir ?? null, os: currentOs(), base }) : { env: base, args: [], plugins: [] };
     if (Date.now() > deadline) return { status: 504, body: { error: "too late: the server stopped waiting, so nothing was started" }, code: "timeout" };
     try {
       const child = spawn(executable, [...plugins.args, ...args], { env: plugins.env, detached: true, stdio: "ignore" });

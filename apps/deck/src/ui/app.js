@@ -249,6 +249,9 @@ const home = {
   /** Bumped on every read, so an older answer never replaces a newer one. */
   generation: 0,
   grid: h("div", { class: "grid", "aria-live": "polite" }),
+  /** The badge row of each drawn card, by software key: connection changes redraw only these. */
+  /** @type {Map<string, { program: Software, slot: HTMLElement }>} */
+  badges: new Map(),
   note: h("p", { class: "ok", role: "status" }),
 };
 
@@ -374,7 +377,14 @@ function renderGrid() {
   }
   // Ready to start first, then the rest; the configuration's order within each.
   const ordered = [...all.filter((s) => s.available), ...all.filter((s) => !s.available)];
+  home.badges.clear();
   home.grid.replaceChildren(...ordered.map((s) => softwareCard(/** @type {number} */ (home.project), s)));
+}
+
+/** Connected programs changed: only the badge rows are redrawn, so a picked version, focus and open panels stay. */
+function renderConnected() {
+  if (home.project === null) return;
+  for (const { program, slot } of home.badges.values()) slot.replaceChildren(...pluginBadges(program, home.project));
 }
 
 /**
@@ -393,7 +403,18 @@ function pluginBadges(program, projectId) {
   }
   const running = (programs?.list ?? []).filter((p) => p.program === program.key && p.project === projectId).length;
   if (running) badges.push(h("span", { class: "badge badge-connected", role: "status" }, [running > 1 ? t("plugin.connectedMany", { count: running }) : t("plugin.connected")]));
-  return badges.length ? h("div", { class: "badges" }, badges) : null;
+  return badges;
+}
+
+/**
+ * The badge row of a card, remembered so connection changes can redraw it alone.
+ * @param {Software} program
+ * @param {number} projectId
+ */
+function badgeSlot(program, projectId) {
+  const slot = h("div", { class: "badges" }, pluginBadges(program, projectId));
+  home.badges.set(program.key, { program, slot });
+  return slot;
 }
 
 /**
@@ -443,7 +464,7 @@ function softwareCard(projectId, program) {
       letterTile(program.label),
       h("div", { class: "card-title" }, [h("h3", undefined, [program.label]), status ? h("p", { class: "muted small" }, [status]) : ""]),
     ]),
-    pluginBadges(program, projectId) ?? "",
+    badgeSlot(program, projectId),
     h("div", { class: "row controls" }, versionSelect ? [versionSelect, launch] : [launch]),
     variables.length
       ? h("details", { class: "variables" }, [
@@ -470,7 +491,7 @@ api.onPrograms((update) => {
   programs = update;
   renderPrograms();
   // The connected badges in the grid follow the same list.
-  renderGrid();
+  renderConnected();
 });
 // The project's configuration changed on the server: read its software again, no polling (ADR-0052).
 api.onSoftwareChanged((change) => {
