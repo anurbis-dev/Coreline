@@ -2487,7 +2487,7 @@ ct-record-view {
   flex: 1;
 }
 
-/* "Open in" on a task's page (ADR-0050): acts on the person's workstation through Coreline Deck. */
+/* "Open in" on a project record's page (ADR-0050, ADR-0052): acts on the person's workstation through Coreline Deck. */
 .ct-record__deck--offline {
   color: var(--ct-text-muted);
   border-style: dashed;

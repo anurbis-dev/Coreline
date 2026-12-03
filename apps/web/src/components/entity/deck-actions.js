@@ -1,11 +1,12 @@
-// "Open in" on a task's page (ADR-0050): start one of the project's programs on the person's workstation with the task,
-// or make the task the active one there. The command goes through the server to the person's Coreline Deck; the button
-// follows the Deck's presence live; on a phone it shrinks to its icon and drives the workstation all the same.
+// "Open in" on the page of a project's record (ADR-0050, ADR-0052): start one of the project's programs on the person's
+// workstation with that record as the context (a task also becomes the program's task), or make a task the active one
+// there. The command goes through the server to the person's Coreline Deck; the button follows the Deck's presence live,
+// programs the chosen Deck does not have installed are disabled, and on a phone it shrinks to its icon.
 
 import { t } from "../../i18n/index.js";
 import { errorText } from "../../lib/form.js";
 import { navigate } from "../../lib/router.js";
-import { deckErrorKey, loadPrograms, pickDeck, rememberDeck, rememberedDeck, sendToDeck } from "../../lib/decks.js";
+import { deckErrorKey, installedOn, loadPrograms, opensRecords, pickDeck, rememberDeck, rememberedDeck, sendToDeck } from "../../lib/decks.js";
 import { h } from "../../lib/dom.js";
 import { realtime } from "../../lib/realtime.js";
 import { iconButton } from "../../ui/controls.js";
@@ -14,12 +15,13 @@ import { showError, showMessage } from "../../ui/toast.js";
 
 /**
  * @typedef {import("../../lib/realtime.js").Deck} Deck
- * @typedef {{ type: string, id: number }} TaskRef
+ * @typedef {{ type: string, id: number }} RecordRef
+ * @typedef {{ record: RecordRef, isTask: boolean, projectId: number | null }} DeckTarget
  */
 
 /**
- * The "Open in" button of a task's page. It redraws with the page when Decks come and go (DECKS_EVENT).
- * @param {{ task: TaskRef, projectId: number | null }} o
+ * The "Open in" button of a record's page. It redraws with the page when Decks come and go (DECKS_EVENT).
+ * @param {DeckTarget} o
  */
 export function deckButton(o) {
   const decks = [...realtime.decks.values()];
@@ -37,7 +39,7 @@ export function deckButton(o) {
 
 /**
  * @param {Element} anchor
- * @param {{ task: TaskRef, projectId: number | null }} o
+ * @param {DeckTarget} o
  */
 async function openDeckMenu(anchor, o) {
   /** @type {import("../../lib/decks.js").Program[]} */
@@ -64,11 +66,22 @@ async function openDeckMenu(anchor, o) {
     );
   }
   items.push({ heading: t("deck.openIn") });
+  // A Deck from before ADR-0052 opens tasks only: other records need it updated.
+  const tooOld = target !== null && !o.isTask && !opensRecords(target);
+  if (tooOld) items.push({ element: h("div", { class: "ct-deck-hint", role: "note" }, h("span", { class: "ct-muted" }, t("deck.updateForRecords", { device: target.name }))) });
   if (programs.length === 0) items.push({ label: failed ? t("deck.programsFailed") : t("deck.noPrograms"), disabled: true });
+  const context = o.isTask ? { task: o.record } : { entity: o.record };
   for (const p of programs) {
-    items.push({ label: p.label, icon: "play", disabled: offline, onSelect: () => void run(target, "launch", { task: o.task, program: p.key }, p.label) });
+    const missing = target !== null && installedOn(target, p) === "no";
+    items.push({
+      label: p.label,
+      icon: "play",
+      disabled: offline || tooOld || missing,
+      ...(missing ? { hint: t("deck.notInstalledHint", { device: target.name }) } : {}),
+      onSelect: () => void run(target, "launch", { ...context, program: p.key }, p.label),
+    });
   }
-  items.push({ separator: true }, { label: t("deck.setActive"), icon: "pin", disabled: offline, onSelect: () => void run(target, "set_context", { task: o.task }, "") });
+  if (o.isTask) items.push({ separator: true }, { label: t("deck.setActive"), icon: "pin", disabled: offline, onSelect: () => void run(target, "set_context", { task: o.record }, "") });
   if (decks.length > 1 && target) {
     items.push({ separator: true }, { heading: t("deck.sendTo") });
     // Picking another workstation reopens the menu with it chosen; this browser remembers it for next time.

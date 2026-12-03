@@ -4,9 +4,10 @@
 
 import { api, ApiError } from "./api.js";
 import { readPersonal, writePersonal } from "./personal-storage.js";
+import { PIPELINE_EVENT, realtime } from "./realtime.js";
 
 /** @typedef {import("./realtime.js").Deck} Deck */
-/** @typedef {{ key: string, label: string }} Program */
+/** @typedef {{ key: string, label: string, versions: string[] }} Program */
 
 /** Where this browser remembers the Deck it sent to last. */
 const LAST_DECK = "coreline-last-deck";
@@ -41,11 +42,55 @@ export function rememberDeck(device) {
 export function programsOf(config) {
   const software = config && typeof config === "object" ? config.software : null;
   if (!software || typeof software !== "object") return [];
-  return Object.entries(software).map(([key, def]) => ({ key, label: typeof def?.label === "string" && def.label ? def.label : key }));
+  return Object.entries(software).map(([key, def]) => ({
+    key,
+    label: typeof def?.label === "string" && def.label ? def.label : key,
+    versions: Array.isArray(def?.versions) ? def.versions.filter((/** @type {unknown} */ v) => typeof v === "string") : [],
+  }));
+}
+
+/**
+ * Whether a version is allowed by a project's version prefixes, as the agent decides it (ADR-0018): "4.2" allows 4.2.x;
+ * an empty list allows any version, and a version the path does not tell is allowed only then.
+ * @param {string | null} version
+ * @param {string[]} allowed
+ */
+export function versionAllowed(version, allowed) {
+  if (!allowed.length) return true;
+  if (version === null) return false;
+  return allowed.some((p) => version === p || version.startsWith(`${p}.`) || version.startsWith(`${p}v`));
+}
+
+/**
+ * Whether a Deck has a program the project allows (ADR-0052): `yes`, `no`, or `unknown` for a Deck that does not
+ * report its software (older than ADR-0052); the Deck itself then answers after the click.
+ * @param {Deck} deck
+ * @param {Program} program
+ * @returns {"yes" | "no" | "unknown"}
+ */
+export function installedOn(deck, program) {
+  if (!Array.isArray(deck.software)) return "unknown";
+  const found = deck.software.find((s) => s.key === program.key);
+  if (!found) return "no";
+  return found.configured || found.versions.some((v) => versionAllowed(v, program.versions)) ? "yes" : "no";
+}
+
+/**
+ * Whether a Deck opens a record other than a task (ADR-0052).
+ * @param {Deck} deck
+ */
+export function opensRecords(deck) {
+  return Array.isArray(deck.features) && deck.features.includes("launch_entity");
 }
 
 /** @type {Map<number, { at: number, programs: Promise<Program[]> }>} */
 const projectPrograms = new Map();
+// A saved configuration is read again on the next menu (ADR-0052); the studio's applies to every project.
+realtime.addEventListener(PIPELINE_EVENT, (e) => {
+  const project = /** @type {CustomEvent<{ project: number | null }>} */ (e).detail.project;
+  if (project === null) projectPrograms.clear();
+  else projectPrograms.delete(project);
+});
 
 /**
  * The programs of a project, read once a minute at most.
