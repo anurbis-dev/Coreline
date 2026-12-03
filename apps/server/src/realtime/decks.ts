@@ -24,13 +24,50 @@ export interface DeckSocket {
   send(msg: unknown): void;
 }
 
+/** One program installed on a Deck's computer, from the agent's scan (ADR-0052). */
+export interface InstalledSoftware {
+  key: string;
+  /** Versions found, newest first; null when the install path does not tell. */
+  versions: Array<string | null>;
+  /** A path set in the agent config: it starts whatever the scan found. */
+  configured?: true;
+}
+
 export interface DeckInfo {
   device: string;
   name: string;
   version: string;
   commands: string[];
+  /** Optional abilities (ADR-0052): `launch_entity` takes any record of a project as the launch context. */
+  features: string[];
+  /** Installed software; null when the Deck did not say (an agent from before ADR-0052). */
+  software: InstalledSoftware[] | null;
   /** When this Deck came online, ISO time. */
   since: string;
+}
+
+/** Limits of what a Deck may declare as installed. */
+export const MAX_SOFTWARE = 64;
+export const MAX_VERSIONS = 16;
+const KEY = /^[a-z][a-z0-9_]{0,39}$/;
+
+/** Checks the `software` of a `deck` message: malformed entries are dropped, never the whole Deck. */
+export function parseSoftware(value: unknown): InstalledSoftware[] | null {
+  if (!Array.isArray(value)) return null;
+  const out: InstalledSoftware[] = [];
+  const seen = new Set<string>();
+  for (const item of value) {
+    if (out.length >= MAX_SOFTWARE) break;
+    const e = item as { key?: unknown; versions?: unknown; configured?: unknown } | null;
+    if (!e || typeof e.key !== "string" || !KEY.test(e.key) || seen.has(e.key)) continue;
+    seen.add(e.key);
+    const versions = (Array.isArray(e.versions) ? e.versions : [])
+      .filter((v): v is string | null => v === null || (typeof v === "string" && v.length > 0 && v.length <= 64))
+      .filter((v, i, all) => all.indexOf(v) === i)
+      .slice(0, MAX_VERSIONS);
+    out.push({ key: e.key, versions, ...(e.configured === true ? { configured: true as const } : {}) });
+  }
+  return out;
 }
 
 export interface PresenceChange {
@@ -85,8 +122,9 @@ export function parseDeckHello(msg: Record<string, unknown>, now: Date): DeckInf
   const name = typeof msg.name === "string" ? msg.name.trim().slice(0, 100) : "";
   const version = typeof msg.version === "string" ? msg.version.slice(0, 64) : "";
   if (!Array.isArray(msg.commands)) return "commands must be a list";
-  const commands = [...new Set(msg.commands.filter((c): c is string => typeof c === "string" && /^[a-z][a-z0-9_]{0,39}$/.test(c)))].slice(0, 32);
-  return { device: msg.device, name: name || msg.device, version, commands, since: now.toISOString() };
+  const commands = [...new Set(msg.commands.filter((c): c is string => typeof c === "string" && KEY.test(c)))].slice(0, 32);
+  const features = Array.isArray(msg.features) ? [...new Set(msg.features.filter((c): c is string => typeof c === "string" && KEY.test(c)))].slice(0, 32) : [];
+  return { device: msg.device, name: name || msg.device, version, commands, features, software: parseSoftware(msg.software), since: now.toISOString() };
 }
 
 export class DeckRouter {
@@ -185,6 +223,10 @@ export class DeckRouter {
     }
     if (!deck!.info.commands.includes(input.kind)) {
       return Promise.reject(new DeckError(409, "deck_unsupported", `this Coreline Deck cannot run "${input.kind}"; update it`));
+    }
+    // A record other than a task as the context (ADR-0052) reaches only Decks that said they take it.
+    if (input.args.entity !== undefined && !deck!.info.features.includes("launch_entity")) {
+      return Promise.reject(new DeckError(409, "deck_unsupported", "this Coreline Deck can open only tasks; update it"));
     }
     const recent = (this.sent.get(userId) ?? []).filter((at) => at > this.now() - RATE_LIMIT.windowMs);
     if (recent.length >= RATE_LIMIT.count) return Promise.reject(new DeckError(429, "rate_limited", "too many commands; wait a minute"));

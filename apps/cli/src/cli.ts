@@ -107,9 +107,10 @@ Paths        paths TYPE ID [--set key=value...] [--template KEY...] [--project I
              workfile TYPE ID --template KEY [--set key=value...]   (path of the next work file version on disk)
              publish FILE --record TYPE:ID --template KEY [--set key=value...] [--description TEXT]
                                                        (FILE may be a sequence: render.####.exr)
-Deck         decks                                     (your Coreline Decks online now: device, name, commands; ADR-0050)
-             deck launch TYPE ID [--program KEY] [--version V] [--device ID]   (start a program on your workstation
-                                                       with that task; without --device, the only Deck online)
+Deck         decks                                     (your Coreline Decks online now: device, name, installed software)
+             deck launch TYPE ID [--program KEY] [--version V] [--device ID] [--entity]   (start a program on your
+                                                       workstation with that task; --entity: with any record of a
+                                                       project instead, e.g. a shot; without --device, the only Deck)
              deck context TYPE ID [--device ID]        (make the task the active one on your workstation)
              deck release publish DIR|FILE... [--channel stable] [--version V] [--notes TEXT] [--no-publish]
                                                        (admin, ADR-0053: upload installers and latest*.yml, publish)
@@ -842,13 +843,14 @@ async function notifications(rest: string[], io: Io): Promise<unknown> {
 async function deck(rest: string[], io: Io): Promise<unknown> {
   const [sub, ...more] = rest;
   if (sub === "release") return deckRelease(more, io);
-  const { values, positionals } = parse(more, { program: { type: "string" }, version: { type: "string" }, device: { type: "string" } });
-  const usage = "deck launch TYPE ID [--program KEY] [--version V] [--device ID] | deck context TYPE ID [--device ID] | deck release publish|list|rollback";
+  const { values, positionals } = parse(more, { program: { type: "string" }, version: { type: "string" }, device: { type: "string" }, entity: { type: "boolean" } });
+  const usage = "deck launch TYPE ID [--program KEY] [--version V] [--device ID] [--entity] | deck context TYPE ID [--device ID] | deck release publish|list|rollback";
   if (sub !== "launch" && sub !== "context") throw new CliError(EXIT.usage, usage);
   const [type, id] = need(positionals, 2, usage);
-  if (sub === "context" && (values.program !== undefined || values.version !== undefined)) throw new CliError(EXIT.usage, "deck context takes no --program or --version");
+  if (sub === "context" && (values.program !== undefined || values.version !== undefined || values.entity)) throw new CliError(EXIT.usage, "deck context takes no --program, --version or --entity");
+  const ref = { type: type!, id: int(id, "ID") };
   const args = {
-    task: { type: type!, id: int(id, "ID") },
+    ...(values.entity ? { entity: ref } : { task: ref }),
     ...(values.program !== undefined ? { program: values.program } : {}),
     ...(values.version !== undefined ? { version: values.version } : {}),
   };
