@@ -76,7 +76,7 @@ jobs:
             cd apps/deck/dist/installers
             for f in *.exe *.dmg *.AppImage *.deb *.rpm; do [ -f "$f" ] && echo "$(du -k "$f" | cut -f1) KB  $f"; done
             echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Smoke (tray, window, agent ready and offline, exits when stdin closes)
         if: runner.os != 'Linux'
         timeout-minutes: 5
