@@ -314,6 +314,7 @@ export class CtTopbar extends HTMLElement {
           return { label: t(dark ? "nav.lightTheme" : "nav.darkTheme"), icon: dark ? "sun" : "moon", onSelect: () => saveTheme(switchScheme(loadTheme())) };
         })(),
         { label: t("nav.theme"), icon: "palette", onSelect: () => navigate("/settings/theme") },
+        { label: t("nav.downloadDeck"), icon: "download", onSelect: () => navigate("/deck") },
         ...(user?.isAdmin ? [{ label: t("admin.title"), icon: "shield", onSelect: () => navigate("/admin") }] : []),
         { separator: true },
         {

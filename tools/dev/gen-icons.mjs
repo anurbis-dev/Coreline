@@ -51,6 +51,7 @@ const ICONS = {
   shield: "shield",
   activity: "activity",
   message: "message-square",
+  download: "download",
 };
 
 const dir = process.argv[2];
