@@ -28,13 +28,24 @@ export interface SyncOptions {
    * Declares this agent a Coreline Deck after each `hello` (ADR-0050), so the web can send it commands. Without it the
    * agent is not offered any.
    */
-  deck?: { device: string; name: string; version: string; commands: string[] };
+  deck?: DeckDeclaration;
   /** Runs a command from the web; its answer goes back on the same socket. */
   onCommand?: (kind: string, args: unknown, deadline: number) => Promise<{ ok: true; result: unknown } | { ok: false; error: { code: string; message: string } }>;
 }
 
-/** The Deck protocol version this agent speaks (ADR-0050). */
+/** The Deck protocol version this agent speaks (ADR-0050). New fields are optional, so it stays 1 (ADR-0052). */
 export const DECK_PROTOCOL = 1;
+
+/** What a Deck declares after `hello` (ADR-0050); `features` and `software` were added by ADR-0052. */
+export interface DeckDeclaration {
+  device: string;
+  name: string;
+  version: string;
+  commands: string[];
+  features?: string[];
+  /** Installed software from the last scan: keys and versions. */
+  software?: Array<{ key: string; versions: Array<string | null>; configured?: true }>;
+}
 
 type ServerRecord = { type: string; id: number; version: number; fields: Record<string, unknown> };
 type Msg =
@@ -45,6 +56,7 @@ type Msg =
   | { t: "reload"; sub: string }
   | { t: "schema"; version: number }
   | { t: "command"; id: string; kind: string; args: unknown; ttl?: number }
+  | { t: "pipeline"; project: number | null }
   | { t: "error"; sub?: string; message: string };
 
 export class Sync {
@@ -61,6 +73,8 @@ export class Sync {
   private readonly live = new Set<string>();
   /** Dropped copies of GET /api/schema when the server sends a schema event (ADR-0032). */
   private readonly schemaListeners = new Set<() => void>();
+  /** Told when a project's pipeline configuration changed (ADR-0052); null is the studio configuration. */
+  private readonly pipelineListeners = new Set<(project: number | null) => void>();
   connected = false;
   lastError: string | null = null;
 
@@ -81,6 +95,32 @@ export class Sync {
     };
   }
 
+  /** Called when the server says a pipeline configuration changed. Returns an unsubscribe function. */
+  whenPipeline(listener: (project: number | null) => void): () => void {
+    this.pipelineListeners.add(listener);
+    return () => {
+      this.pipelineListeners.delete(listener);
+    };
+  }
+
+  /**
+   * The installed software changed (a scan, ADR-0052): kept for the next `hello`, and declared again right away on an
+   * open connection. The server replaces a Deck's presence when the same device declares itself again.
+   */
+  setInstalled(software: NonNullable<DeckDeclaration["software"]>): void {
+    if (!this.opts.deck) return;
+    if (JSON.stringify(this.opts.deck.software) === JSON.stringify(software)) return;
+    this.opts.deck = { ...this.opts.deck, software };
+    if (this.declared && this.ws?.readyState === WebSocket.OPEN) this.sendDeck();
+  }
+
+  /** Whether `deck` went out on the current connection (after its `hello`). */
+  private declared = false;
+
+  private sendDeck(): void {
+    if (this.opts.deck) this.ws?.send(JSON.stringify({ t: "deck", protocol: DECK_PROTOCOL, ...this.opts.deck }));
+  }
+
   async stop(): Promise<void> {
     this.stopped = true;
     this.ws?.close();
@@ -93,6 +133,7 @@ export class Sync {
     let refused = false;
     this.ws = ws;
     ws.on("open", () => {
+      this.declared = false;
       this.connected = true;
       this.retryMs = 500;
     });
@@ -150,7 +191,8 @@ export class Sync {
     const cache = this.opts.cache;
     switch (msg.t) {
       case "hello":
-        if (this.opts.deck) this.ws?.send(JSON.stringify({ t: "deck", protocol: DECK_PROTOCOL, ...this.opts.deck }));
+        this.sendDeck();
+        this.declared = true;
         this.live.clear();
         for (const v of this.opts.views) this.subscribe(v, true);
         return;
@@ -195,6 +237,11 @@ export class Sync {
           this.live.delete(v.name);
           this.subscribe(v, false);
         }
+        return;
+      }
+      case "pipeline": {
+        const project = Number.isInteger(msg.project) ? msg.project : null;
+        for (const listener of this.pipelineListeners) listener(project);
         return;
       }
       case "error":

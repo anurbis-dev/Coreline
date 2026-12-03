@@ -8,19 +8,40 @@
 // stops when stdin ends.
 
 import { randomBytes } from "node:crypto";
+import { existsSync } from "node:fs";
 import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { configDir, envVar } from "@coreline/shared/node";
 import { AgentCache } from "./cache.ts";
 import { CHILD_FLAG, emit, readHandshake } from "./child.ts";
 import { loadDevice } from "./device.ts";
 import { keyHash, keyIdentity, ownerHash, userDataDir, userIdentity } from "./data-dir.ts";
-import { AGENT_VERSION, COMMAND_KINDS, defaultViews, serverCaller, startLocalApi } from "./local-api.ts";
+import { AGENT_VERSION, COMMAND_KINDS, DECK_FEATURES, defaultViews, installedSummary, serverCaller, startLocalApi } from "./local-api.ts";
 import { Sync, type ViewConfig } from "./sync.ts";
 import type { AppConfig, LocalApi } from "./local-api.ts";
 
 // Electron sets this so its binary runs as Node. Programs this process starts must not inherit it.
 delete process.env.ELECTRON_RUN_AS_NODE;
+
+/**
+ * The Coreline plugins launched programs load (ADR-0052): the folder Deck names in CORELINE_PLUGINS_DIR (its packaged
+ * resources), else the repository's integrations folder when the agent runs from source. Null: no plugins are added.
+ */
+function pluginsDir(): string | null {
+  const given = envVar(process.env, "PLUGINS_DIR");
+  // Programs this agent starts get the plugins through their own variables, not through this one.
+  delete process.env.CORELINE_PLUGINS_DIR;
+  if (given) return existsSync(given) ? resolve(given) : null;
+  try {
+    const repo = fileURLToPath(new URL("../../../integrations", import.meta.url));
+    return existsSync(repo) ? repo : null;
+  } catch {
+    // The bundled agent has no source location; Deck always names the folder there.
+    return null;
+  }
+}
+const plugins = pluginsDir();
 
 interface Config {
   server: string;
@@ -148,7 +169,7 @@ let runCommand: LocalApi["runCommand"] | null = null;
 // This computer as a Coreline Deck, so the web client can send it commands through the server (ADR-0050).
 const device = await loadDevice(dirname(path), config.deviceName);
 sync = new Sync({
-  deck: { ...device, version: AGENT_VERSION, commands: COMMAND_KINDS },
+  deck: { ...device, version: AGENT_VERSION, commands: COMMAND_KINDS, features: DECK_FEATURES },
   onCommand: (kind, args, deadline) => (runCommand ? runCommand(kind, args, deadline) : Promise.resolve({ ok: false, error: { code: "failed", message: "Coreline Deck is still starting" } })),
   server,
   token: apiKey,
@@ -174,9 +195,14 @@ api = await startLocalApi({
   contextPath,
   owner,
   onShutdown: () => void shutdown(),
+  pluginsDir: plugins,
+  // The installed software goes with the Deck's presence, so the web knows what this computer can open (ADR-0052).
+  onInstalls: (installs) => sync?.setInstalled(installedSummary(installs, config.apps ?? {})),
 });
 publish = api.publish;
 runCommand = api.runCommand;
+// A first scan right away (a few directory listings), so the presence lists the software before anyone asks.
+void api.scan().catch((e: unknown) => console.error(`coreline agent: software scan failed: ${(e as Error).message}`));
 const bound = (api.server.address() as { port: number }).port;
 log(`coreline agent: http://127.0.0.1:${bound} (token in ${path}), cache ${cachePath}`);
 if (child && !stopping) void emit({ event: "ready", port: bound, version: AGENT_VERSION, owner, pid: process.pid });

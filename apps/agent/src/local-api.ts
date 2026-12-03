@@ -12,6 +12,7 @@ import { CONFIG_DIR, envPair, latestWorkFile, makeFolders, nextWorkFile, publish
 import type { AgentCache, CachedRecord } from "./cache.ts";
 import { currentOs } from "@coreline/shared/node";
 import type { PipelineConfig, SoftwareDef } from "@coreline/shared";
+import { launchPlugins, pluginStatuses, type PluginStatus } from "./plugins.ts";
 import { pickInstall, scanSoftware, versionAllowed, type Install, type ScanOptions } from "./software.ts";
 import type { Sync, ViewConfig } from "./sync.ts";
 import { EXPIRE_MS, HEARTBEAT_MS, parseProgram, ProgramRegistry, RegistryFull } from "./programs.ts";
@@ -119,6 +120,29 @@ interface LaunchInput {
   version?: string;
   project?: number;
   task?: { type?: string; id?: number };
+  /** Any record of a project as the context (ADR-0052): a shot, an asset, a sequence. A task goes in `task`. */
+  entity?: { type?: string; id?: number };
+}
+
+/** Installed software as a Deck reports it with its presence (ADR-0052): keys and versions found by the scan. */
+export interface InstalledSummary {
+  key: string;
+  /** Distinct versions, newest first; null when the path does not tell. */
+  versions: Array<string | null>;
+  /** Set in the agent config (`apps`), so it starts whatever the scan found. */
+  configured?: true;
+}
+
+/** Summarises a scan (plus programs set in the agent config) for the Deck's presence. */
+export function installedSummary(installs: Install[], apps: Record<string, AppConfig> = {}): InstalledSummary[] {
+  const byKey = new Map<string, InstalledSummary>();
+  for (const i of installs) {
+    const entry = byKey.get(i.key) ?? { key: i.key, versions: [] };
+    if (!entry.versions.includes(i.version)) entry.versions.push(i.version);
+    byKey.set(i.key, entry);
+  }
+  for (const key of Object.keys(apps)) byKey.set(key, { ...(byKey.get(key) ?? { key, versions: [] }), configured: true });
+  return [...byKey.values()].sort((a, b) => a.key.localeCompare(b.key));
 }
 
 /** The answer to a command from the web (ADR-0050), sent back as `command_result`. */
@@ -126,6 +150,8 @@ export type CommandResult = { ok: true; result: unknown } | { ok: false; error: 
 
 /** Command kinds this agent runs (ADR-0050). The server sends no others. */
 export const COMMAND_KINDS = ["launch", "set_context"];
+/** Optional abilities this agent declares with its presence (ADR-0052): `launch_entity` takes `args.entity`. */
+export const DECK_FEATURES = ["launch_entity"];
 
 export interface LocalApi {
   server: Server;
@@ -133,6 +159,8 @@ export interface LocalApi {
   publish(change: { records: CachedRecord[]; removed: Array<{ view: string; id: number }> }): void;
   /** Runs a command from the web client through the same code as POST /launch and PUT /context. */
   runCommand(kind: string, args: unknown, deadline?: number): Promise<CommandResult>;
+  /** Scans for installed software now (also reported to `onInstalls`). */
+  scan(): Promise<Install[]>;
   close(): Promise<void>;
 }
 
@@ -156,6 +184,10 @@ export function startLocalApi(opts: {
   owner?: string;
   /** Clock of the connected-programs registry (tests move it to expire entries). */
   now?: () => number;
+  /** The integrations folder Deck ships (ADR-0052); null or absent: launches add no plugins. */
+  pluginsDir?: string | null;
+  /** Called after every software scan, for the Deck's presence (ADR-0052). */
+  onInstalls?: (installs: Install[]) => void;
 }): Promise<LocalApi> {
   const expected = Buffer.from(opts.token);
   const streams = new Set<ServerResponse>();
@@ -176,10 +208,23 @@ export function startLocalApi(opts: {
    */
   const extra = new Map<string, CachedRecord>();
   const recordOf = (type: string, id: number) => opts.cache.getRecord(type, id) ?? extra.get(`${type}:${id}`) ?? null;
+  /** The project a record belongs to: its `project` link, or itself for a project. Undefined for neither. */
+  const projectOf = (record: CachedRecord): number | undefined => {
+    if (record.type === "project") return record.id;
+    const id = (record.fields.project as { id?: unknown } | null | undefined)?.id;
+    return Number.isInteger(id) ? (id as number) : undefined;
+  };
   const dropSchema = opts.sync.whenSchema(() => {
     extra.clear();
     schemaDoc = null;
     schemaGeneration++;
+  });
+  // A project's pipeline configuration changed (ADR-0052): its software is read again on the next ask, and Deck's
+  // window is told, so it shows the new list without polling. Null is the studio configuration, under every project.
+  const dropPipeline = opts.sync.whenPipeline((project) => {
+    if (project === null) projectSoftware.clear();
+    else projectSoftware.delete(project);
+    emit("software", { project });
   });
 
   const server = createServer((req, res) => {
@@ -431,6 +476,7 @@ export function startLocalApi(opts: {
       const extra: Record<string, SoftwareDef> = {};
       for (const { software } of projectSoftware.values()) for (const [k, v] of Object.entries(software)) if (v.paths) extra[k] = { ...extra[k], ...v, paths: { ...extra[k]?.paths, ...v.paths } };
       scanned = { at: Date.now(), installs: await scanSoftware({ os: currentOs(), ...opts.scan, extra: { ...extra, ...opts.scan?.extra } }), projects: new Set(projectSoftware.keys()) };
+      opts.onInstalls?.(scanned.installs);
     }
     return scanned.installs;
   }
@@ -457,6 +503,8 @@ export function startLocalApi(opts: {
           // A path set in the agent config can start even when the catalog found nothing.
           configured,
           available: configured || mine.some((i) => versionAllowed(i.version, def.versions)),
+          // Plugins the project enables for this software and how each gets into the program (ADR-0052).
+          plugins: pluginStatuses(key, def, opts.pluginsDir ?? null),
         };
       }),
     };
@@ -469,23 +517,28 @@ export function startLocalApi(opts: {
    */
   async function startProgram(body: LaunchInput, deadline = Infinity): Promise<Outcome> {
     if (typeof body.app !== "string") return { status: 400, body: { error: "app is required" }, code: "program_required" };
+    if (body.task && body.entity) return { status: 400, body: { error: "give task or entity, not both" }, code: "invalid" };
     const task = body.task?.type && Number.isInteger(body.task.id) ? recordOf(body.task.type, body.task.id!) : null;
     if (body.task && !task) return { status: 404, body: { error: "the task is not in the local cache" }, code: "task_not_found" };
-    const taskProject = (task?.fields.project as { id?: number } | undefined)?.id;
-    if (body.project !== undefined && taskProject !== undefined && body.project !== taskProject) return { status: 400, body: { error: "the task belongs to another project" }, code: "invalid" };
-    const project = taskProject ?? (Number.isInteger(body.project) ? body.project! : null);
+    const entity = body.entity?.type && Number.isInteger(body.entity.id) ? recordOf(body.entity.type, body.entity.id!) : null;
+    if (body.entity && !entity) return { status: 404, body: { error: "the record is not in the local cache" }, code: "task_not_found" };
+    const context = task ?? entity;
+    const contextProject = context ? projectOf(context) : undefined;
+    if (context && contextProject === undefined) return { status: 400, body: { error: `${context.type} ${context.id} belongs to no project` }, code: "not_in_project" };
+    if (body.project !== undefined && contextProject !== undefined && body.project !== contextProject) return { status: 400, body: { error: `the ${task ? "task" : "record"} belongs to another project` }, code: "invalid" };
+    const project = contextProject ?? (Number.isInteger(body.project) ? body.project! : null);
 
     let executable: string;
     let args: string[] = [];
     let extraEnv: Record<string, string> = {};
     let version: string | null = null;
+    let def: SoftwareDef | undefined;
     const configured = opts.apps?.[body.app];
     try {
       // Project variables (software.env) apply even when the executable path comes from the agent config.
       // No server call is configured in some tests; those launches keep working without project variables.
       // A program set in the agent config also starts when the server is unreachable and nothing is saved yet,
       // as it did before projects had software: without project variables.
-      let def: SoftwareDef | undefined;
       if (project !== null && opts.call) {
         try {
           def = (await softwareOf(project))[body.app];
@@ -514,20 +567,38 @@ export function startLocalApi(opts: {
     }
     // The child gets everything it needs to talk to the agent and to know its context. Each variable is set under
     // its CUETRACK_ name too, for plugins and studio scripts from before the rename (ADR-0035).
-    const env = {
+    // CORELINE_ENTITY_* name the record the program opens for (a task too); CORELINE_TASK_* only a task.
+    const base = {
       ...process.env,
       ...extraEnv,
       ...envPair("AGENT_URL", opts.selfUrl ?? `http://127.0.0.1:${(server.address() as { port: number }).port}`),
       ...envPair("AGENT_TOKEN", opts.token),
       ...(task ? { ...envPair("TASK_TYPE", task.type), ...envPair("TASK_ID", String(task.id)) } : {}),
+      ...(context ? { ...envPair("ENTITY_TYPE", context.type), ...envPair("ENTITY_ID", String(context.id)) } : {}),
       ...(project !== null ? envPair("PROJECT_ID", String(project)) : {}),
     };
+    // Plugins the project enables (ADR-0052): prepended to the studio's search paths, arguments before the project's.
+    // Without a project there is no configuration to enable them, so nothing is added.
+    const plugins: { env: Record<string, string | undefined>; args: string[]; plugins: PluginStatus[] } =
+      project !== null ? launchPlugins({ softwareKey: body.app, entry: def, pluginsDir: opts.pluginsDir ?? null, os: currentOs(), base }) : { env: base, args: [], plugins: [] };
     if (Date.now() > deadline) return { status: 504, body: { error: "too late: the server stopped waiting, so nothing was started" }, code: "timeout" };
     try {
-      const child = spawn(executable, args, { env, detached: true, stdio: "ignore" });
+      const child = spawn(executable, [...plugins.args, ...args], { env: plugins.env, detached: true, stdio: "ignore" });
       child.on("error", () => {});
       child.unref();
-      return { status: 202, body: { pid: child.pid ?? null, app: body.app, version, path: executable, project, task: task ? { type: task.type, id: task.id } : null } };
+      return {
+        status: 202,
+        body: {
+          pid: child.pid ?? null,
+          app: body.app,
+          version,
+          path: executable,
+          project,
+          task: task ? { type: task.type, id: task.id } : null,
+          entity: context ? { type: context.type, id: context.id } : null,
+          plugins: plugins.plugins,
+        },
+      };
     } catch (e) {
       return { status: 500, body: { error: `could not start ${body.app}: ${(e as Error).message}` }, code: "failed" };
     }
@@ -562,10 +633,10 @@ export function startLocalApi(opts: {
   // --- Commands from the web client through the server (ADR-0050) --------------------------------------------
 
   /**
-   * The task a command names, read fresh from the server with the agent's key (the same user), so its project and
-   * fields are current and a task the person no longer sees is refused. Offline, the cached copy serves.
+   * The task (or other record) a command names, read fresh from the server with the agent's key (the same user), so its
+   * project and fields are current and a record the person no longer sees is refused. Offline, the cached copy serves.
    */
-  async function freshTask(task: { type: string; id: number }): Promise<CachedRecord | null> {
+  async function freshRecord(task: { type: string; id: number }): Promise<CachedRecord | null> {
     const cached = opts.cache.getRecord(task.type, task.id);
     if (!opts.call) return cached;
     let record: CachedRecord;
@@ -590,23 +661,30 @@ export function startLocalApi(opts: {
   const runCommand: LocalApi["runCommand"] = async (kind, input, deadline = Infinity) => {
     const fail = (code: string, message: string): CommandResult => ({ ok: false, error: { code, message } });
     const args = (input && typeof input === "object" && !Array.isArray(input) ? input : {}) as Record<string, unknown>;
-    const t = args.task as { type?: unknown; id?: unknown } | undefined;
-    if (!t || typeof t.type !== "string" || !Number.isInteger(t.id)) return fail("invalid", "task { type, id } is required");
-    const ref = { type: t.type, id: t.id as number };
+    const isRef = (v: unknown): v is { type: string; id: number } => {
+      const r = v as { type?: unknown; id?: unknown } | null | undefined;
+      return typeof r?.type === "string" && r.type !== "" && Number.isInteger(r.id);
+    };
+    // `task` is the task to work on; `entity` any other record of a project (ADR-0052), for `launch` only.
+    const asEntity = kind === "launch" && args.task === undefined && args.entity !== undefined;
+    const given = asEntity ? args.entity : args.task;
+    if (!isRef(given)) return fail("invalid", asEntity ? "entity { type, id } is required" : "task { type, id } is required");
+    const ref = { type: given.type, id: given.id };
     try {
       if (kind === "set_context") return { ok: true, result: await saveContext(ref.type, ref.id) };
       if (kind !== "launch") return fail("unknown_command", `this Coreline Deck does not know the command "${kind}"; update it`);
-      const task = await freshTask(ref);
-      if (!task) return fail("task_not_found", `${ref.type} ${ref.id} is not available to this Coreline Deck`);
+      if (args.task !== undefined && args.entity !== undefined) return fail("invalid", "give task or entity, not both");
+      const record = await freshRecord(ref);
+      if (!record) return fail("task_not_found", `${ref.type} ${ref.id} is not available to this Coreline Deck`);
       let app = typeof args.program === "string" ? args.program : undefined;
       if (app === undefined) {
         // Without a program: the project's only program that can start here.
-        const project = (task.fields.project as { id?: unknown } | undefined)?.id;
-        const list = Number.isInteger(project) ? ((await software(project as number, false)) as { software: Array<{ key: string; available: boolean }> }).software.filter((s) => s.available) : [];
+        const project = projectOf(record);
+        const list = project !== undefined ? ((await software(project, false)) as { software: Array<{ key: string; available: boolean }> }).software.filter((s) => s.available) : [];
         if (list.length !== 1) return fail("program_required", "choose the program to open");
         app = list[0]!.key;
       }
-      const outcome = await startProgram({ app, task: ref, ...(typeof args.version === "string" ? { version: args.version } : {}) }, deadline);
+      const outcome = await startProgram({ app, ...(asEntity ? { entity: ref } : { task: ref }), ...(typeof args.version === "string" ? { version: args.version } : {}) }, deadline);
       if (outcome.status < 300) return { ok: true, result: outcome.body };
       const body = outcome.body as { error?: unknown } | null;
       const message = typeof body?.error === "string" ? body.error : typeof (body?.error as { message?: unknown })?.message === "string" ? (body!.error as { message: string }).message : `HTTP ${outcome.status}`;
@@ -633,10 +711,12 @@ export function startLocalApi(opts: {
         server,
         publish,
         runCommand,
+        scan: () => installs(true),
         close: () =>
           new Promise<void>((done) => {
             clearInterval(ping);
             dropSchema();
+            dropPipeline();
             for (const s of streams) s.end();
             server.close(() => done());
           }),
