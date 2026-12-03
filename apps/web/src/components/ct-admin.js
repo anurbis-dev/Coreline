@@ -1,12 +1,13 @@
 // The admin panel (M4): /admin/:section, /admin/types/:type for a type's fields, /admin/projects/:project for a
-// project's settings; /admin/journal keeps its filter in the query string. Administrators only; the server refuses
-// these calls for anyone else, the page just says so first.
+// project's settings; /admin/journal keeps its filter and /admin/config its project in the query string.
+// Administrators only; the server refuses these calls for anyone else, the page just says so first.
 
 import { t } from "../i18n/index.js";
 import { h, render } from "../lib/dom.js";
 import { errorText } from "../lib/form.js";
 import { currentUser } from "../lib/session.js";
 import { renderGroups, renderRoles, renderUsers } from "./admin-access.js";
+import { renderProjectConfig } from "./admin-config.js";
 import { renderJournal } from "./admin-journal.js";
 import { renderNavigation } from "./admin-navigation.js";
 import { renderProjectSettings, renderProjects } from "./admin-projects.js";
@@ -19,6 +20,7 @@ export const ADMIN_SECTIONS = [
   { key: "types", label: "admin.types", draw: renderTypes },
   { key: "status-lists", label: "admin.statusLists", draw: renderStatusLists },
   { key: "projects", label: "admin.projects", draw: renderProjects },
+  { key: "config", label: "admin.projectConfig", draw: renderProjectConfig },
   { key: "navigation", label: "admin.navigation", draw: renderNavigation },
   { key: "users", label: "admin.users", draw: renderUsers },
   { key: "groups", label: "admin.groups", draw: renderGroups },

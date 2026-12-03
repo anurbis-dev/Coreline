@@ -77,7 +77,7 @@ export async function renderProjectSettings(el, id) {
   render(
     el,
     back,
-    h("div", { class: "ct-admin__bar" }, h("h2", { class: "ct-section-title" }, t("admin.settingsOf", { name: project.name })), h("a", { class: "ct-button", href: `/projects/${id}` }, t("admin.openProject"))),
+    h("div", { class: "ct-admin__bar" }, h("h2", { class: "ct-section-title" }, t("admin.settingsOf", { name: project.name })), h("span", { class: "ct-admin__actions" }, h("a", { class: "ct-button", href: `/admin/config?project=${id}` }, t("admin.projectConfig")), h("a", { class: "ct-button", href: `/projects/${id}` }, t("admin.openProject")))),
     types,
     fields,
     members,

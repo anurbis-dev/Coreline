@@ -46,6 +46,11 @@ export interface SoftwareDef {
   paths?: Partial<Record<Os, string[]>>;
   /** Icon name for the desktop window. */
   icon?: string;
+  /**
+   * Plugins enabled for this program in the project (ADR-0051): "coreline" is Coreline's integration. Absent means
+   * the default (see `enabledPlugins`); an empty list disables every plugin.
+   */
+  plugins?: string[];
 }
 
 export interface PipelineConfig {
