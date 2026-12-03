@@ -1,4 +1,4 @@
-/* Tokens match the web client so a later redesign can move both together. */
+/* Deck window (ADR-0049). Tokens match the web client so a later redesign can move both together. */
 
 :root {
   --ct-bg: #f6f7f9;
@@ -10,6 +10,7 @@
   --ct-accent-text: #ffffff;
   --ct-danger: #c62f2f;
   --ct-ok: #1f7a3a;
+  --ct-warn: #9a5b00;
   --ct-focus: #2f6fde66;
   --ct-font: system-ui, "Segoe UI", sans-serif;
   --ct-radius: 0.5rem;
@@ -28,6 +29,7 @@
     --ct-accent-text: #0d1117;
     --ct-danger: #ff7070;
     --ct-ok: #7dcea0;
+    --ct-warn: #f0b45b;
     --ct-focus: #5b8ff088;
     color-scheme: dark;
   }
@@ -61,16 +63,17 @@ select {
 
 .top {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 1rem;
-  padding: 0.75rem 1.25rem;
+  gap: 0.5rem 0.75rem;
+  padding: 0.5rem 1rem;
   border-bottom: 1px solid var(--ct-border);
   background: var(--ct-surface);
 }
 
 .top h1 {
   margin: 0;
-  font-size: 1.125rem;
+  font-size: 1.05rem;
   font-weight: 650;
 }
 
@@ -81,19 +84,64 @@ select {
 .who {
   color: var(--ct-muted);
   font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+
+.pill {
+  font-size: 0.8125rem;
+  padding: 0.1rem 0.6rem;
+  border-radius: 999px;
+  border: 1px solid var(--ct-border);
+  color: var(--ct-muted);
+}
+
+.pill[data-status="online"] {
+  color: var(--ct-ok);
+  border-color: currentColor;
+}
+
+.pill[data-status="offline"] {
+  color: var(--ct-warn);
+  border-color: currentColor;
 }
 
 main {
-  padding: 1.25rem;
-  max-width: 64rem;
+  padding: 1rem;
+  max-width: 40rem;
   margin: 0 auto;
+  display: grid;
+  gap: 1.25rem;
+}
+
+section > h2,
+.panel h2 {
+  margin: 0 0 0.5rem;
+  font-size: 1rem;
+  font-weight: 650;
 }
 
 .panel {
   background: var(--ct-surface);
   border: 1px solid var(--ct-border);
   border-radius: var(--ct-radius);
-  padding: 1.25rem;
+  padding: 1rem;
+}
+
+.notices {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.notices:empty {
+  display: none;
+}
+
+.notice {
+  margin: 0;
+  padding: 0.5rem 0.75rem;
+  border-left: 3px solid var(--ct-warn);
+  background: var(--ct-surface);
+  font-size: 0.875rem;
 }
 
 form {
@@ -108,6 +156,21 @@ label {
   font-size: 0.875rem;
 }
 
+label.switch {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-height: var(--ct-touch);
+  font-size: 0.9375rem;
+}
+
+label.switch input {
+  min-height: 0;
+  width: 1.25rem;
+  height: 1.25rem;
+  flex: none;
+}
+
 input,
 select {
   min-height: var(--ct-touch);
@@ -115,6 +178,7 @@ select {
   border: 1px solid var(--ct-border);
   border-radius: var(--ct-radius);
   background: var(--ct-bg);
+  min-width: 0;
 }
 
 button {
@@ -152,27 +216,82 @@ button:disabled {
   margin: 0;
 }
 
+.small {
+  font-size: 0.8125rem;
+}
+
+.programs {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.5rem;
+}
+
+.program {
+  display: grid;
+  gap: 0.1rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--ct-border);
+  border-radius: var(--ct-radius);
+  background: var(--ct-surface);
+}
+
+.program-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
 .projects,
 .software {
   display: grid;
-  gap: 0.75rem;
+  gap: 0.5rem;
 }
 
-.project {
-  text-align: left;
+details.project {
+  border: 1px solid var(--ct-border);
+  border-radius: var(--ct-radius);
+  background: var(--ct-surface);
+}
+
+details.project > summary {
+  min-height: var(--ct-touch);
+  display: flex;
+  align-items: center;
+  padding: 0 0.75rem;
+  cursor: pointer;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+details.project[open] > summary {
+  border-bottom: 1px solid var(--ct-border);
+}
+
+details.project > .software,
+details.project > p {
+  padding: 0.75rem;
 }
 
 .card {
   border: 1px solid var(--ct-border);
   border-radius: var(--ct-radius);
-  padding: 1rem;
+  padding: 0.75rem;
   display: grid;
+  gap: 0.4rem;
+}
+
+.card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
   gap: 0.5rem;
 }
 
-.card h2 {
+.card h3 {
   margin: 0;
-  font-size: 1.05rem;
+  font-size: 1rem;
 }
 
 .row {
@@ -182,16 +301,23 @@ button:disabled {
   align-items: center;
 }
 
+details.variables > summary {
+  cursor: pointer;
+  font-size: 0.875rem;
+  color: var(--ct-muted);
+}
+
 dl {
   display: grid;
   grid-template-columns: minmax(6rem, max-content) 1fr;
   gap: 0.25rem 0.75rem;
-  margin: 0;
+  margin: 0.5rem 0 0;
   font-size: 0.875rem;
 }
 
 dt {
   color: var(--ct-muted);
+  overflow-wrap: anywhere;
 }
 
 dd {
@@ -199,6 +325,12 @@ dd {
   overflow-wrap: anywhere;
 }
 
-.back {
-  margin-bottom: 0.75rem;
+@media (max-width: 380px) {
+  dl {
+    grid-template-columns: 1fr;
+  }
+
+  dd {
+    margin-bottom: 0.25rem;
+  }
 }

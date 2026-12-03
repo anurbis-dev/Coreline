@@ -1,4 +1,4 @@
-// Every t("...") key used in the desktop app exists in en.json.
+// Every t("...") key used in Deck exists in en.json, and so does every status label the tray and window build.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -27,4 +27,8 @@ test("every translation key used in the source is in en.json", () => {
   const missing = [...used].filter((key) => !(key in en));
   assert.deepEqual(missing, []);
   assert.ok(used.size > 10);
+});
+
+test("every status has a label", () => {
+  for (const status of ["online", "offline", "signedOut"]) assert.equal(typeof en[`status.${status}`], "string", status);
 });

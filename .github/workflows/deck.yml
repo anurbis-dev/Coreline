@@ -1,0 +1,167 @@
+name: Deck
+
+# Coreline Deck (ADR-0049): builds the Electron installers on Windows, macOS and Linux and starts the built app headless
+# (`coreline-deck --smoke`): tray, window, the agent child reports ready and answers offline, and exits once Deck
+# closes its stdin. On Linux the packages are installed and started under Xvfb on Rocky 9, Rocky 8 and Ubuntu 22.04,
+# and the AppImage is started on Rocky 8. Every one of them must pass.
+
+on:
+  pull_request:
+    paths:
+      - apps/deck/**
+      - apps/agent/**
+      - packages/shared/**
+      - package-lock.json
+      - .github/workflows/deck.yml
+  push:
+    branches: [main]
+    paths:
+      - apps/deck/**
+      - apps/agent/**
+      - packages/shared/**
+      - package-lock.json
+      - .github/workflows/deck.yml
+  workflow_dispatch:
+
+concurrency:
+  group: deck-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: build (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows
+            os: windows-latest
+            targets: --win nsis
+          - name: macos
+            os: macos-latest
+            targets: --mac dmg
+          - name: linux
+            os: ubuntu-22.04
+            targets: --linux AppImage deb rpm
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install rpm tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo rm -f /var/lib/man-db/auto-update
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends rpm
+      - run: npm ci
+      - name: Bundle the agent and build the installers
+        working-directory: apps/deck
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: |
+          npm run bundle:agent
+          npx electron-builder ${{ matrix.targets }} --publish never
+      - name: Sizes
+        run: |
+          {
+            echo "### Deck installers (${{ matrix.name }})"
+            echo '```'
+            cd apps/deck/dist/installers
+            for f in *.exe *.dmg *.AppImage *.deb *.rpm; do [ -f "$f" ] && echo "$(du -k "$f" | cut -f1) KB  $f"; done
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Smoke (tray, window, agent ready and offline, exits when stdin closes)
+        if: runner.os != 'Linux'
+        timeout-minutes: 5
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            deck="apps/deck/dist/installers/win-unpacked/coreline-deck.exe"
+          else
+            deck=$(ls -d apps/deck/dist/installers/mac*/"Coreline Deck.app" | head -n1)/Contents/MacOS/"Coreline Deck"
+          fi
+          code=0
+          "$deck" --smoke "$RUNNER_TEMP/smoke.json" || code=$?
+          cat "$RUNNER_TEMP/smoke.json" || echo "no result written"
+          { echo "### Smoke (${{ matrix.name }}): exit $code"; echo '```json'; cat "$RUNNER_TEMP/smoke.json" 2>/dev/null; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit $code
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deck-${{ matrix.name }}
+          if-no-files-found: error
+          path: |
+            apps/deck/dist/installers/*.exe
+            apps/deck/dist/installers/*.dmg
+            apps/deck/dist/installers/*.deb
+            apps/deck/dist/installers/*.rpm
+            apps/deck/dist/installers/*.AppImage
+
+  smoke-linux:
+    name: smoke (${{ matrix.image }}, ${{ matrix.kind }})
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: ubuntu:22.04
+            kind: deb
+          - image: rockylinux:9
+            kind: rpm
+          - image: rockylinux:8
+            kind: rpm
+          - image: rockylinux:8
+            kind: appimage
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: deck-linux
+          path: deck
+      - name: Install
+        run: |
+          ls -l deck
+          if command -v dnf >/dev/null; then
+            dnf install -y -q xorg-x11-server-Xvfb dbus-daemon procps-ng
+            if [ "${{ matrix.kind }}" = rpm ]; then
+              # Only the package's declared dependencies, from BaseOS and AppStream.
+              dnf install -y ./deck/*.rpm
+            else
+              # The AppImage carries Electron; a workstation already has GTK 3, NSS, fonts and the X libraries.
+              dnf install -y -q gtk3 nss libXScrnSaver libXtst at-spi2-core alsa-lib mesa-libgbm libdrm fontconfig
+            fi
+          else
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update -qq
+            apt-get install -y -qq --no-install-recommends ./deck/*.deb xvfb dbus procps
+          fi
+      - name: Smoke under Xvfb
+        run: |
+          Xvfb :99 -screen 0 1280x800x24 >/tmp/xvfb.log 2>&1 &
+          export DISPLAY=:99 APPIMAGE_EXTRACT_AND_RUN=1
+          for i in $(seq 50); do [ -e /tmp/.X11-unix/X99 ] && break; sleep 0.1; done
+          if [ "${{ matrix.kind }}" = appimage ]; then
+            deck=$(ls "$PWD"/deck/*.AppImage | head -n1)
+            chmod +x "$deck"
+          else
+            deck=$(command -v coreline-deck || echo /opt/Coreline\ Deck/coreline-deck)
+          fi
+          bus() { if command -v dbus-run-session >/dev/null; then dbus-run-session -- "$@"; else "$@"; fi; }
+          code=0
+          # Containers run as root, where Chromium needs --no-sandbox; /dev/shm is small in containers.
+          bus timeout 180 "$deck" --no-sandbox --disable-dev-shm-usage --smoke "$PWD/smoke.json" > run.log 2>&1 || code=$?
+          cat run.log
+          {
+            echo "### Smoke (${{ matrix.image }}, ${{ matrix.kind }}): exit $code"
+            echo '```'
+            if [ -f smoke.json ]; then cat smoke.json; else tail -n 40 run.log; fi
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $code

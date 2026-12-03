@@ -11,6 +11,10 @@ on:
         type: string
         required: true
 
+env:
+  # Nothing here runs Electron (Deck's tests drive its code with Node); deck.yml builds and starts Deck.
+  ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+
 jobs:
   # Types are checked in their own job, next to the tests rather than before them.
   typecheck:

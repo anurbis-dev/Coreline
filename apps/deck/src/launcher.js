@@ -1,0 +1,370 @@
+// What Deck does, without Electron (ADR-0033, ADR-0047, ADR-0049): sign-in and sign-out, the agent as Deck's child,
+// projects, software, launch, and the status the tray shows. main.js only connects these to the tray and the window,
+// so the tests drive the same code.
+
+import { EventEmitter } from "node:events";
+import {
+  ApiError,
+  forgetLocalData,
+  forgetSession,
+  myProjects,
+  openSession,
+  readConfig,
+  removeExplicitCache,
+  removeSharedData,
+  whoami,
+  writeConfig,
+  writeSession,
+} from "./account.js";
+import { AgentProcess, agentCall, shutdownDetached } from "./agent-process.js";
+import { migrateKey } from "./key-store.js";
+import { ProgramsFeed } from "./programs.js";
+
+/** Port the agent listens on when the config names none. Plugins find it in the config. */
+export const DEFAULT_PORT = 7801;
+
+/**
+ * @typedef {{ id: number, login: string, name: string }} User
+ * @typedef {{ server: string, apiKey: string, apiKeyId: number | null, user: User }} Session
+ * @typedef {import("./agent-process.js").Running} Running
+ * @typedef {{ ok: false, code: string, message: string }} Failure
+ * @typedef {"signedOut" | "online" | "offline"} Status
+ * @typedef {{ type: string, id: number, name: string }} ActiveTask
+ * @typedef {{ load(): Promise<string | null>, save(key: string): Promise<void>, clear(): Promise<void> }} Keys
+ */
+
+/**
+ * @param {unknown} error
+ * @returns {Failure}
+ */
+export function failure(error) {
+  if (error instanceof ApiError) return { ok: false, code: error.code, message: error.message };
+  return { ok: false, code: "internal", message: error instanceof Error ? error.message : String(error) };
+}
+
+const notSignedIn = () => new ApiError(401, "unauthorized", "not signed in");
+
+/**
+ * @param {any} user
+ * @returns {User | null}
+ */
+function storedUser(user) {
+  if (!user || !Number.isInteger(user.id) || typeof user.login !== "string") return null;
+  return { id: user.id, login: user.login, name: typeof user.name === "string" ? user.name : user.login };
+}
+
+/**
+ * Deck's state. Emits `change` whenever what the tray or the window shows may have changed.
+ */
+export class Launcher extends EventEmitter {
+  /**
+   * @param {{ configPath: string, keys: Keys, agent?: Omit<import("./agent-process.js").AgentProcess["opts"], "configPath"> }} opts
+   */
+  constructor(opts) {
+    super();
+    this.opts = opts;
+    this.keys = opts.keys;
+    /** @type {Session | null} */
+    this.session = null;
+    /** True while Deck's own calls cannot reach the server; the session is kept and the agent works from its cache. */
+    this.offline = false;
+    /** Whether the agent's sync connection to the server is up (GET /status), for the tray. */
+    this.connected = false;
+    /** @type {ActiveTask | null} */
+    this.task = null;
+    /** Sign-in, sign-out, and agent starts run one at a time, so two of them never start or stop the agent together. */
+    /** @type {Promise<unknown>} */
+    this.queue = Promise.resolve();
+    this.agent = new AgentProcess({ ...(opts.agent ?? {}), configPath: opts.configPath });
+    this.agent.on("ready", () => {
+      void this.poll();
+      this.emit("change");
+    });
+    this.agent.on("exit", () => {
+      this.connected = false;
+      this.emit("change");
+    });
+    // The server refused the key: show "signed out" and do not restart the agent with that key.
+    this.agent.on("unauthorized", () => void this.serial(() => this.dropSession()));
+  }
+
+  /**
+   * @template T
+   * @param {() => Promise<T>} run
+   * @returns {Promise<T>}
+   */
+  serial(run) {
+    const next = this.queue.then(run, run);
+    this.queue = next.catch(() => {});
+    return next;
+  }
+
+  /** @returns {Status} */
+  status() {
+    if (!this.session) return "signedOut";
+    return this.agent.running && this.connected ? "online" : "offline";
+  }
+
+  state() {
+    return {
+      ok: /** @type {const} */ (true),
+      signedIn: this.session !== null,
+      offline: this.offline,
+      status: this.status(),
+      server: this.session?.server ?? "",
+      user: this.session?.user ?? null,
+      task: this.session ? this.task : null,
+    };
+  }
+
+  /**
+   * Moves a key left in agent.json into the key store, restores the stored session and starts the agent. The server
+   * is asked in parallel: only a 401 signs out, an unreachable server keeps the session and marks it offline (the
+   * agent serves what this computer has saved). Resolves after the server check; the agent start is not awaited.
+   */
+  async boot() {
+    await this.serial(async () => {
+      const path = this.opts.configPath;
+      await migrateKey(path, this.keys);
+      const cfg = await readConfig(path);
+      const user = storedUser(cfg?.user);
+      const apiKey = await this.keys.load();
+      if (!cfg || typeof cfg.server !== "string" || !apiKey || !user) return;
+      this.session = { server: cfg.server, apiKey, apiKeyId: Number.isInteger(cfg.apiKeyId) ? cfg.apiKeyId : null, user };
+      void this.serial(() => this.ensureAgent()).catch(() => {
+        // Shown when a project's software is opened, which tries again.
+      });
+    });
+    this.emit("change");
+    const session = this.session;
+    if (!session) return;
+    try {
+      const me = await whoami(session.server, session.apiKey);
+      this.offline = false;
+      if (this.session === session) this.session = { ...session, user: { id: me.user.id, login: me.user.login, name: me.user.name } };
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) {
+        // The key was revoked elsewhere. Nobody is signed in, and no agent goes on serving that user's copy.
+        await this.serial(() => (this.session === session ? this.dropSession() : Promise.resolve()));
+      } else {
+        this.offline = true;
+      }
+    }
+    this.emit("change");
+  }
+
+  /** The key no longer works: stop the agent, forget the key, keep the local copy until another user signs in. */
+  async dropSession() {
+    await this.agent.stop();
+    this.session = null;
+    this.offline = false;
+    this.connected = false;
+    this.task = null;
+    await this.keys.clear();
+    this.emit("change");
+  }
+
+  /**
+   * The running agent, started first when needed. An old detached agent (ADR-0033) holding the port with this
+   * config's token is asked to shut down, then Deck's own child takes the port. Call inside `serial`.
+   * @returns {Promise<Running>}
+   */
+  async ensureAgent() {
+    const session = this.session;
+    if (!session) throw notSignedIn();
+    if (this.agent.running) return this.agent.running;
+    const path = this.opts.configPath;
+    let cfg = await readConfig(path);
+    if (!cfg?.server) throw notSignedIn();
+    if (!Number.isInteger(cfg.port)) {
+      cfg = { ...cfg, port: DEFAULT_PORT };
+      await writeConfig(path, cfg);
+    }
+    try {
+      return await this.agent.start(session.apiKey);
+    } catch (error) {
+      const token = typeof cfg.localToken === "string" ? cfg.localToken : "";
+      if (!(error instanceof ApiError) || error.code !== "agent_busy" || !token) throw error;
+      if (!(await shutdownDetached({ port: /** @type {number} */ (cfg.port), token }))) throw error;
+      return await this.agent.start(session.apiKey);
+    }
+  }
+
+  /**
+   * Signs in. The running agent is stopped first, because it serves the previous identity. Signing in as another
+   * user or on another server removes the previous user's local copy and the pre-ADR-0033 shared one.
+   * @param {unknown} input
+   */
+  signIn(input) {
+    const body = /** @type {{ server?: unknown, login?: unknown, password?: unknown } | null} */ (input);
+    if (!body || typeof body.server !== "string" || typeof body.login !== "string" || typeof body.password !== "string") {
+      return Promise.resolve(failure(new ApiError(400, "invalid", "server, login, and password are required")));
+    }
+    const { server, login, password } = body;
+    return this.serial(async () => {
+      try {
+        const path = this.opts.configPath;
+        const previous = await readConfig(path);
+        const previousKey = this.session?.apiKey ?? (await this.keys.load());
+        await this.agent.stop();
+        this.session = null;
+        this.connected = false;
+        this.task = null;
+        const opened = await openSession(server, login, password, previous ? { ...previous, ...(previousKey ? { apiKey: previousKey } : {}) } : null);
+        const before = storedUser(previous?.user);
+        if (!before || typeof previous?.server !== "string" || previous.server !== opened.server || before.id !== opened.user.id) {
+          // Another user (or an unknown one) used this config: an explicit cache file is theirs.
+          await removeExplicitCache(path, previous?.cachePath);
+          if (before && typeof previous?.server === "string") await forgetLocalData(path, previous.server, before.id);
+        }
+        await removeSharedData(path);
+        await this.keys.save(opened.apiKey);
+        await writeSession(path, opened);
+        this.session = opened;
+        this.offline = false;
+        try {
+          await this.ensureAgent();
+        } catch {
+          // Signed in all the same. The software list starts the agent again and shows why it could not.
+        }
+        this.emit("change");
+        return this.state();
+      } catch (error) {
+        this.emit("change");
+        return failure(error);
+      }
+    });
+  }
+
+  /**
+   * Signs out: stops the agent, revokes the key, and removes it and this user's local copy.
+   */
+  signOut() {
+    return this.serial(async () => {
+      try {
+        await this.agent.stop();
+        const path = this.opts.configPath;
+        const cfg = await readConfig(path);
+        const user = this.session?.user ?? storedUser(cfg?.user);
+        const server = this.session?.server ?? cfg?.server;
+        const apiKey = this.session?.apiKey ?? (await this.keys.load());
+        await forgetSession(path, apiKey);
+        await this.keys.clear();
+        if (user && typeof server === "string") await forgetLocalData(path, server, user.id);
+        await removeExplicitCache(path, cfg?.cachePath);
+        await removeSharedData(path);
+        this.session = null;
+        this.offline = false;
+        this.connected = false;
+        this.task = null;
+        this.emit("change");
+        return this.state();
+      } catch (error) {
+        this.session = null;
+        this.emit("change");
+        return failure(error);
+      }
+    });
+  }
+
+  async projects() {
+    const session = this.session;
+    if (!session) return failure(notSignedIn());
+    try {
+      const projects = await myProjects(session.server, session.apiKey);
+      if (this.offline) {
+        this.offline = false;
+        this.emit("change");
+      }
+      return { ok: /** @type {const} */ (true), projects };
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) {
+        await this.serial(() => (this.session === session ? this.dropSession() : Promise.resolve()));
+      } else if (error instanceof ApiError && error.code === "network") {
+        this.offline = true;
+        this.emit("change");
+      }
+      return failure(error);
+    }
+  }
+
+  /** @param {unknown} projectId */
+  async software(projectId) {
+    if (!this.session) return failure(notSignedIn());
+    if (!Number.isInteger(projectId)) return failure(new ApiError(400, "invalid", "project is required"));
+    try {
+      const agent = await this.serial(() => this.ensureAgent());
+      const data = /** @type {Record<string, unknown>} */ (await agentCall(agent.base, agent.token, "GET", `/software?project=${projectId}`));
+      return { ok: /** @type {const} */ (true), ...data };
+    } catch (error) {
+      return failure(error);
+    }
+  }
+
+  /** @param {unknown} input */
+  async launch(input) {
+    const body = /** @type {{ app?: unknown, project?: unknown, version?: unknown } | null} */ (input);
+    if (!this.session) return failure(notSignedIn());
+    if (!body || typeof body.app !== "string" || !Number.isInteger(body.project)) {
+      return failure(new ApiError(400, "invalid", "app and project are required"));
+    }
+    try {
+      const agent = await this.serial(() => this.ensureAgent());
+      /** @type {{ app: string, project: number, version?: string }} */
+      const payload = { app: body.app, project: /** @type {number} */ (body.project) };
+      if (typeof body.version === "string" && body.version) payload.version = body.version;
+      const data = /** @type {Record<string, unknown>} */ (await agentCall(agent.base, agent.token, "POST", "/launch", payload));
+      return { ok: /** @type {const} */ (true), ...data };
+    } catch (error) {
+      return failure(error);
+    }
+  }
+
+  /**
+   * Reads the agent's connection to the server and the active task, for the tray. Cheap localhost calls; main.js
+   * repeats it on a timer. Emits `change` when something differs.
+   */
+  async poll() {
+    const agent = this.agent.running;
+    let connected = false;
+    /** @type {ActiveTask | null} */
+    let task = null;
+    if (agent && this.session) {
+      try {
+        const status = /** @type {{ connected?: unknown }} */ (await agentCall(agent.base, agent.token, "GET", "/status"));
+        connected = status?.connected === true;
+        const context = /** @type {{ type?: unknown, id?: unknown }} */ (await agentCall(agent.base, agent.token, "GET", "/context"));
+        if (typeof context?.type === "string" && Number.isInteger(context.id)) {
+          const id = /** @type {number} */ (context.id);
+          /** @type {any} */
+          const record = await agentCall(agent.base, agent.token, "GET", `/records/${encodeURIComponent(context.type)}/${id}`).catch(() => null);
+          const name = record?.fields?.name ?? record?.fields?.code;
+          task = { type: context.type, id, name: typeof name === "string" && name ? name : `#${id}` };
+        }
+      } catch {
+        // The agent is restarting; its exit already marked Deck offline.
+      }
+    }
+    const changed = connected !== this.connected || JSON.stringify(task) !== JSON.stringify(this.task);
+    this.connected = connected;
+    this.task = task;
+    if (changed) this.emit("change");
+    return { connected, task };
+  }
+
+  /**
+   * Follows the connected programs of the running agent, for the window. Null while no agent runs.
+   * @param {(list: import("./programs.js").Program[]) => void} onList
+   * @param {() => void} [onEnd]
+   */
+  programs(onList, onEnd) {
+    const agent = this.agent.running;
+    if (!agent) return null;
+    return new ProgramsFeed({ base: agent.base, token: agent.token, onList, ...(onEnd ? { onEnd } : {}) });
+  }
+
+  /** Stops the agent for Deck's quit. */
+  async quit() {
+    return this.serial(() => this.agent.stop());
+  }
+}
