@@ -111,10 +111,28 @@ Connect to `/api/ws` with the session cookie (same host only) or `Authorization:
 | client | `{ t: "review_sub", sub, type, id, field, since? }` | subscribe one review (ADR-0037, "Review" below); checked like `GET /api/review/...` |
 | server | `{ t: "review", sub, seq, rows, deleted, shots }` | the whole review at `seq` (without `since`) |
 | server | `{ t: "review_delta", sub, seq, rows, shots }` | rows changed after `since` or after the last message, by id (tombstones carry `deleted_at`), and new shots with signed URLs |
+| server | `{ t: "decks", decks }` after `hello`; then `{ t: "decks", upserted?, removed? }` | the user's Coreline Decks online (ADR-0050, below), then changes by `device` |
+| client (agent) | `{ t: "deck", protocol: 1, device, name, version, commands }` | this connection is a Coreline Deck of its user (ADR-0050) |
+| server (to a Deck) | `{ t: "command", id, kind, args, ttl }` | run a command; answer with `{ t: "command_result", id, ok: true, result }` or `{ t: "command_result", id, ok: false, error: { code, message } }` |
 
 A review subscription ends with `reload` when the record leaves the user's view (also through a linked record its row condition names), or when permissions or the schema change. Its `since` is the `seq` of the last `review` or `review_delta` the client applied (review deltas of a batch come before that batch's `delta` / `seq`); it has no limit, since rows carry the seq of their last change, and a `since` beyond the server's journal gets the whole review. Shot URLs expire like other signed URLs: on a 403, read the review again with `GET`.
 
 After re-subscribing with `since`, the client gets the new id list and upserts for the records in the view that changed after `since`; ids missing from the new list are gone.
+
+## Coreline Deck commands (ADR-0050)
+
+The web client acts on the person's workstation through the server: the browser never calls the agent on localhost.
+
+| Method and path | Body | Returns |
+|---|---|---|
+| `GET /api/me/decks` | | `{ decks: [{ device, name, version, commands, since }] }`: the signed-in user's Decks online now, oldest first |
+| `POST /api/me/decks/commands` | `{ id?, device?, kind, args }` | `{ id, device, result }`: the Deck's answer |
+
+`kind` is `launch` with `args { task: { type, id }, program?, version? }` (start a program of the task's project with the task, like the agent's `POST /launch`; without `program`, the project's only program that can start there) or `set_context` with `args { task: { type, id } }` (the agent's `PUT /context`). The task must be visible to the user (404 otherwise, and nothing is sent). A command goes only to the requesting user's own Decks: `device` names one, or is left out when exactly one is online. `id` (8 to 64 letters, digits, `-`, `_`) makes a retry harmless: a repeat of the same command within two minutes gets the first answer and is not sent again; the id reused for another command is 409 `conflict`.
+
+Errors: 409 `deck_offline` (no Deck online, or `device` is not one of the user's online Decks), 409 `deck_choose` with `details.decks` (several online, no `device`), 409 `deck_unsupported` (the Deck did not declare that kind), 429 `rate_limited` (30 commands a minute per user, 4 waiting per Deck), 502 `deck_failed` with `details { code, message }` from the Deck (`not_installed`, `not_in_project`, `program_required`, `task_not_found`, `unreachable`, `timeout` (the server had stopped waiting, so nothing was started), `unknown_command`, `invalid`, `failed`), 502 `deck_gone` (the Deck disconnected first), 504 `deck_timeout` (no answer within 30 s for `launch`, 10 s for `set_context`). Commands are not journal events: they change no server data. The CLI has them as `coreline decks` and `coreline deck launch|context`.
+
+The agent declares itself after each `hello` with `device` (a random id kept in `device.json` next to its config, per computer), `name` (`deviceName` in `agent.json`, else the host name) and the command kinds it runs. Its presence ends when its socket closes. The server ignores fields it does not know and sends only declared kinds; an agent answers an unknown kind with `unknown_command`.
 
 ## Files and media (ADR-0013)
 
@@ -189,7 +207,7 @@ The desktop agent's localhost API (header `X-Coreline-Agent-Token`; plugins from
 
 `GET /meta/:type` is the panel's view of `GET /api/schema` (already filtered by the agent's API key): `{ key, fields: [{ key, label, type, statuses? }] }`. `statuses` (`{ key, label, color }`) is present only on `status` fields, and hidden statuses are omitted. The schema response is cached in memory and dropped when sync receives a `schema` event. An unknown type is 404. This is not schema editing.
 
-`GET /context` reads `context.json` in the signed-in user's data folder next to the agent config (`users/<hash of server and user>/`, ADR-0033; next to `cachePath` when the config names one): `{ type, id }` as last written, or `{ type: null, id: null }` when the file is missing. `PUT /context { type, id }` writes that file with mode 600 and returns `{ type, id }`. The agent does not read `CORELINE_TASK_TYPE` or `CORELINE_TASK_ID` and does not overwrite the file from them. A plugin uses those variables only as the initial selection when the file is missing.
+`GET /context` reads `context.json` in the signed-in user's data folder next to the agent config (`users/<hash of server and user>/`, ADR-0033; next to `cachePath` when the config names one): `{ type, id }` as last written, or `{ type: null, id: null }` when the file is missing. `PUT /context { type, id }` writes that file with mode 600, returns `{ type, id }`, and sends `event: context` with `{ type, id }` on `/events` (also when the web set it through Coreline Deck, ADR-0050). The agent does not read `CORELINE_TASK_TYPE` or `CORELINE_TASK_ID` and does not overwrite the file from them. A plugin uses those variables only as the initial selection when the file is missing.
 
 If `views` in the agent config is an empty array, the agent subscribes to one view and does not rewrite the file: name `my_tasks`, type `task`, filter `{ "field": "assignees", "op": "contains", "value": { "me": true } }`, sort `due` ascending. A non-empty `views` is left as written.
 

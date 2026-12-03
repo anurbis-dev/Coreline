@@ -16,6 +16,7 @@ import { rowToRecord, selectColumns, type StoredRecord } from "../data/records.t
 import type { EntityTypeMeta, LoadedSchema } from "../meta/meta.ts";
 import { unreadCount } from "../notifications/notifications.ts";
 import type { FileService } from "../files/files.ts";
+import { DeckRouter } from "./decks.ts";
 import { loadRows, loadShots, resolveTarget, reviewIdOf, ReviewError, REVIEW_EVENT, shotViews, splitRows, type SeqRange, type Target } from "../review/review.ts";
 
 export const MAX_CATCH_UP_EVENTS = 10_000;
@@ -89,6 +90,8 @@ export interface HubDeps {
   perms: PermissionService;
   /** Signed URLs for review shots; without it shots are sent without URLs. */
   files?: FileService;
+  /** Coreline Decks online and commands to them (ADR-0050); the HTTP routes share the same router. */
+  decks?: DeckRouter;
 }
 
 export class RealtimeHub {
@@ -103,9 +106,16 @@ export class RealtimeHub {
   private pumping = false;
   private closed = false;
   private recheckTimer: NodeJS.Timeout | null = null;
+  readonly decks: DeckRouter;
+  private readonly stopPresence: () => void;
 
   constructor(deps: HubDeps) {
     this.deps = deps;
+    this.decks = deps.decks ?? new DeckRouter();
+    // A Deck came online or went offline: every connection of its user hears it, as a delta by device.
+    this.stopPresence = this.decks.onPresence((userId, change) => {
+      for (const conn of this.conns) if (conn.user.id === userId) send(conn, { t: "decks", ...change });
+    });
   }
 
   async start(server: Server): Promise<void> {
@@ -132,6 +142,7 @@ export class RealtimeHub {
 
   async stop(): Promise<void> {
     this.closed = true;
+    this.stopPresence();
     if (this.recheckTimer) clearInterval(this.recheckTimer);
     for (const c of this.conns) c.ws.terminate();
     this.conns.clear();
@@ -169,12 +180,42 @@ export class RealtimeHub {
     this.wss.handleUpgrade(req, socket, head, (ws) => {
       const conn: Connection = { ws, token, user: authenticated.user, access, subs: new Map(), reviews: new Map() };
       this.conns.add(conn);
-      ws.on("close", () => this.conns.delete(conn));
+      const deckSocket = { send: (msg: unknown) => send(conn, msg) };
+      ws.on("close", () => {
+        this.conns.delete(conn);
+        this.decks.unregister(conn.user.id, deckSocket);
+      });
       ws.on("message", (data) => {
-        this.serialize(() => this.onMessage(conn, data.toString())).catch((e: unknown) => send(conn, { t: "error", message: (e as Error).message }));
+        const raw = data.toString();
+        // Deck messages (ADR-0050) are answered at once: a command result must not wait behind the event pump.
+        if (this.deckMessage(conn, deckSocket, raw)) return;
+        this.serialize(() => this.onMessage(conn, raw)).catch((e: unknown) => send(conn, { t: "error", message: (e as Error).message }));
       });
       send(conn, { t: "hello", seq: this.lastSeq, schemaVersion: schema.version, unread });
+      send(conn, { t: "decks", decks: this.decks.list(authenticated.user.id) });
     });
+  }
+
+  /** Handles `deck` and `command_result` from an agent (ADR-0050). False for every other message. */
+  private deckMessage(conn: Connection, socket: { send(msg: unknown): void }, raw: string): boolean {
+    if (!raw.includes('"deck"') && !raw.includes('"command_result"')) return false;
+    let msg: Record<string, unknown>;
+    try {
+      msg = JSON.parse(raw) as Record<string, unknown>;
+    } catch {
+      return false;
+    }
+    if (!msg || typeof msg !== "object") return false;
+    if (msg.t === "deck") {
+      const refused = this.decks.register(conn.user.id, socket, msg);
+      if (refused) send(conn, { t: "error", message: refused });
+      return true;
+    }
+    if (msg.t === "command_result") {
+      this.decks.result(conn.user.id, socket, msg);
+      return true;
+    }
+    return false;
   }
 
   private async onMessage(conn: Connection, raw: string): Promise<void> {

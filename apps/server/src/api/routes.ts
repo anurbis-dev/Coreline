@@ -28,6 +28,8 @@ import { registerSearchRoutes } from "./search-routes.ts";
 import { registerJournalRoutes } from "./journal-routes.ts";
 import { JournalError } from "../data/journal-log.ts";
 import { registerMemberRoutes } from "./member-routes.ts";
+import { registerDeckRoutes } from "./deck-routes.ts";
+import { DeckError, DeckRouter } from "../realtime/decks.ts";
 import { MemberError } from "../projects/members.ts";
 import { registerNotificationRoutes } from "./notification-routes.ts";
 import { NotificationError } from "../notifications/notifications.ts";
@@ -52,6 +54,8 @@ export interface ApiDeps {
   pipeline?: PipelineService;
   /** The server's version (set by buildApp). */
   version?: string;
+  /** Coreline Decks online, shared with the realtime hub (ADR-0050); without it no Deck is ever online. */
+  decks?: DeckRouter;
 }
 
 declare module "fastify" {
@@ -116,6 +120,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
       registerSearchRoutes(api, { pool: deps.pool, accessOf });
       registerJournalRoutes(api, { pool: deps.pool, requireAdmin });
       registerMemberRoutes(api, { pool: deps.pool, perms: deps.perms, accessOf, requireAdmin });
+      registerDeckRoutes(api, { pool: deps.pool, decks: deps.decks ?? new DeckRouter(), signedIn, accessOf });
       registerNotificationRoutes(api, { pool: deps.pool, accessOf, requireAdmin, schema: () => schemas.get() });
       registerSchemaAdminRoutes(api, { meta: deps.meta, requireAdmin, reload: () => schemas.reload(), describe: describeSchema });
 
@@ -586,6 +591,7 @@ function sendError(reply: FastifyReply, err: unknown): FastifyReply {
     const code = { 400: "invalid", 403: "forbidden", 404: "not_found", 409: "conflict" }[err.status] ?? "invalid";
     return reply.code(err.status).send({ error: { code, message: err.message, ...(err.details ? { details: err.details } : {}) } });
   }
+  if (err instanceof DeckError) return reply.code(err.status).send({ error: { code: err.code, message: err.message, ...(err.details ? { details: err.details } : {}) } });
   if (err instanceof PathError) return reply.code(400).send({ error: { code: "invalid", message: err.message, ...(err.missing.length ? { details: { missing: err.missing } } : {}) } });
   if (err instanceof ConflictError) return reply.code(409).send({ error: { code: "conflict", message: err.message, index: err.index, current: err.current } });
   if (err instanceof WriteError) return reply.code(400).send({ error: { code: "invalid", message: err.message, index: err.index, field: err.field ?? null } });

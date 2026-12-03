@@ -2487,6 +2487,28 @@ ct-record-view {
   flex: 1;
 }
 
+/* "Open in" on a task's page (ADR-0050): acts on the person's workstation through Coreline Deck. */
+.ct-record__deck--offline {
+  color: var(--ct-text-muted);
+  border-style: dashed;
+}
+
+/* On a phone the button keeps its icon only: the command still runs on the person's workstation. */
+@media (max-width: 40rem) {
+  .ct-record__deck .ct-tool__text {
+    display: none;
+  }
+}
+
+.ct-deck-hint {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ct-space-1);
+  max-width: 18rem;
+  padding: var(--ct-space-2) var(--ct-space-3);
+  font-size: var(--ct-text-sm);
+}
+
 .ct-record__type {
   font-size: var(--ct-text-xs);
   text-transform: uppercase;

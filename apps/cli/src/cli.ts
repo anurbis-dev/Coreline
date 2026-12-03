@@ -106,6 +106,10 @@ Paths        paths TYPE ID [--set key=value...] [--template KEY...] [--project I
              workfile TYPE ID --template KEY [--set key=value...]   (path of the next work file version on disk)
              publish FILE --record TYPE:ID --template KEY [--set key=value...] [--description TEXT]
                                                        (FILE may be a sequence: render.####.exr)
+Deck         decks                                     (your Coreline Decks online now: device, name, commands; ADR-0050)
+             deck launch TYPE ID [--program KEY] [--version V] [--device ID]   (start a program on your workstation
+                                                       with that task; without --device, the only Deck online)
+             deck context TYPE ID [--device ID]        (make the task the active one on your workstation)
 Settings     settings show | settings ui | settings set KEY=VALUE... | settings reset KEY...
 
 JSON values may be given inline, as @FILE, or as - for stdin. --set takes JSON values; text that is not JSON is taken as text.
@@ -223,6 +227,10 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
       return (await client(io)).call("GET", "/api/follows");
     case "projects":
       return projects(args.slice(1), io);
+    case "decks":
+      return (await client(io)).call("GET", "/api/me/decks");
+    case "deck":
+      return deck(rest, io);
     case "views":
       return views(rest, io);
     case "search": {
@@ -765,6 +773,23 @@ async function notifications(rest: string[], io: Io): Promise<unknown> {
   }
 }
 
+/** Commands to the person's Coreline Deck through the server (ADR-0050). */
+async function deck(rest: string[], io: Io): Promise<unknown> {
+  const [sub, ...more] = rest;
+  const { values, positionals } = parse(more, { program: { type: "string" }, version: { type: "string" }, device: { type: "string" } });
+  const usage = "deck launch TYPE ID [--program KEY] [--version V] [--device ID] | deck context TYPE ID [--device ID]";
+  if (sub !== "launch" && sub !== "context") throw new CliError(EXIT.usage, usage);
+  const [type, id] = need(positionals, 2, usage);
+  if (sub === "context" && (values.program !== undefined || values.version !== undefined)) throw new CliError(EXIT.usage, "deck context takes no --program or --version");
+  const args = {
+    task: { type: type!, id: int(id, "ID") },
+    ...(values.program !== undefined ? { program: values.program } : {}),
+    ...(values.version !== undefined ? { version: values.version } : {}),
+  };
+  const api = await client(io);
+  return api.call("POST", "/api/me/decks/commands", { kind: sub === "launch" ? "launch" : "set_context", args, ...(values.device ? { device: values.device } : {}) });
+}
+
 async function projects(rest: string[], io: Io): Promise<unknown> {
   const [sub, ...more] = rest;
   const api = await client(io);
@@ -1057,7 +1082,8 @@ async function watch(rest: string[], io: Io, print: (v: unknown) => void): Promi
       }
       // The server asks for a fresh subscription after schema or permission changes; the new view follows.
       if (msg.t === "reload") subscribe();
-      if (msg.t !== "seq") print(msg);
+      // Deck presence (ADR-0050) is not part of the change stream.
+      if (msg.t !== "seq" && msg.t !== "decks") print(msg);
     });
     ws.on("close", () => resolve());
     io.interrupted?.then(() => ws.close());

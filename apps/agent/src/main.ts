@@ -13,8 +13,9 @@ import { dirname, join, resolve } from "node:path";
 import { configDir, envVar } from "@coreline/shared/node";
 import { AgentCache } from "./cache.ts";
 import { CHILD_FLAG, emit, readHandshake } from "./child.ts";
+import { loadDevice } from "./device.ts";
 import { keyHash, keyIdentity, ownerHash, userDataDir, userIdentity } from "./data-dir.ts";
-import { AGENT_VERSION, defaultViews, serverCaller, startLocalApi } from "./local-api.ts";
+import { AGENT_VERSION, COMMAND_KINDS, defaultViews, serverCaller, startLocalApi } from "./local-api.ts";
 import { Sync, type ViewConfig } from "./sync.ts";
 import type { AppConfig, LocalApi } from "./local-api.ts";
 
@@ -36,6 +37,8 @@ interface Config {
   keyHash?: string;
   /** Software the agent can start with task context (ADR-0014), for example { "blender": { "path": "/usr/bin/blender" } }. */
   apps?: Record<string, AppConfig>;
+  /** The name people see for this computer in the web client (ADR-0050); the host name when absent. */
+  deviceName?: string;
 }
 
 const child = process.argv.slice(2).includes(CHILD_FLAG);
@@ -141,7 +144,12 @@ cache = new AgentCache(cachePath);
 if (cache.claim(owner)) await rm(contextPath, { force: true });
 // The local API starts after the sync; changes arriving before that have no listeners yet anyway.
 let publish: LocalApi["publish"] | null = null;
+let runCommand: LocalApi["runCommand"] | null = null;
+// This computer as a Coreline Deck, so the web client can send it commands through the server (ADR-0050).
+const device = await loadDevice(dirname(path), config.deviceName);
 sync = new Sync({
+  deck: { ...device, version: AGENT_VERSION, commands: COMMAND_KINDS },
+  onCommand: (kind, args, deadline) => (runCommand ? runCommand(kind, args, deadline) : Promise.resolve({ ok: false, error: { code: "failed", message: "Coreline Deck is still starting" } })),
   server,
   token: apiKey,
   views,
@@ -168,6 +176,7 @@ api = await startLocalApi({
   onShutdown: () => void shutdown(),
 });
 publish = api.publish;
+runCommand = api.runCommand;
 const bound = (api.server.address() as { port: number }).port;
 log(`coreline agent: http://127.0.0.1:${bound} (token in ${path}), cache ${cachePath}`);
 if (child && !stopping) void emit({ event: "ready", port: bound, version: AGENT_VERSION, owner, pid: process.pid });

@@ -7,6 +7,7 @@ import { FieldJobs } from "./meta/field-jobs.ts";
 import { AuthService } from "./auth/auth.ts";
 import { PermissionService } from "./auth/permissions.ts";
 import { RealtimeHub } from "./realtime/hub.ts";
+import { DeckRouter } from "./realtime/decks.ts";
 import { SchemaCache } from "./api/schema-cache.ts";
 import { Notifier } from "./notifications/notifier.ts";
 import { storagesFromEnv } from "./files/storage-config.ts";
@@ -49,7 +50,9 @@ await mediaQueue.start();
 const files = new FileService(pool, storages, sessionSecret, mediaQueue);
 setInterval(() => void files.purgeExpiredUploads().catch(() => {}), 3600_000).unref();
 const schemas = new SchemaCache(pool, meta);
-const hub = new RealtimeHub({ pool, databaseUrl, schemas, auth, perms, files });
+// Coreline Decks connect over the realtime socket; the web sends them commands over HTTP (ADR-0050).
+const decks = new DeckRouter();
+const hub = new RealtimeHub({ pool, databaseUrl, schemas, auth, perms, files, decks });
 // Notifications (ADR-0023): follows the journal; safe to run in every server process.
 const notifier = new Notifier({ pool, databaseUrl, schemas, perms });
 
@@ -66,7 +69,7 @@ const app = buildApp({
     await pool.query("SELECT 1");
   },
   version: envVar(process.env, "VERSION") ?? "dev",
-  api: { pool, meta, auth, perms, secureCookies, files, ...(localSignIn ? { localSignIn } : {}) },
+  api: { pool, meta, auth, perms, secureCookies, files, decks, ...(localSignIn ? { localSignIn } : {}) },
   trustProxy: process.env.TRUST_PROXY === "true",
   webRoot: process.env.WEB_ROOT ?? DEFAULT_WEB_ROOT,
   webConnectSources: storages.directOrigins(),

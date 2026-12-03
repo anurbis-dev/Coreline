@@ -15,6 +15,8 @@ import { AuthService } from "../../server/src/auth/auth.ts";
 import { PermissionService } from "../../server/src/auth/permissions.ts";
 import { SchemaCache } from "../../server/src/api/schema-cache.ts";
 import { RealtimeHub } from "../../server/src/realtime/hub.ts";
+import { DeckRouter } from "../../server/src/realtime/decks.ts";
+import { WebSocket } from "ws";
 import { createTestDb, skipWithoutDb, type TestDb } from "../../server/src/db/testing.ts";
 import { EXIT, run, UPLOAD_CHUNK, USAGE } from "./cli.ts";
 import { DiskStorage, StorageRegistry } from "../../server/src/files/storage.ts";
@@ -73,10 +75,11 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     const perms = new PermissionService(db.pool);
     await auth.createUser({ login: "admin", name: "Admin", password: "admin-password", isAdmin: true });
     const files = new FileService(db.pool, new StorageRegistry([new DiskStorage(await mkdtemp(join(tmpdir(), "cli-files-")))]), "cli-test-secret-long", null);
-    app = buildApp({ checkDatabase: async () => {}, version: "test", api: { pool: db.pool, meta, auth, perms, secureCookies: false, files, localSignIn: "admin" } });
+    const decks = new DeckRouter();
+    app = buildApp({ checkDatabase: async () => {}, version: "test", api: { pool: db.pool, meta, auth, perms, secureCookies: false, files, localSignIn: "admin", decks } });
     await app.listen({ host: "127.0.0.1", port: 0 });
     server = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`;
-    hub = new RealtimeHub({ pool: db.pool, databaseUrl: db.url, schemas: new SchemaCache(db.pool, meta), auth, perms });
+    hub = new RealtimeHub({ pool: db.pool, databaseUrl: db.url, schemas: new SchemaCache(db.pool, meta), auth, perms, decks });
     await hub.start(app.server);
     dir = await mkdtemp(join(tmpdir(), "cli-"));
   });
@@ -544,6 +547,44 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     assert.equal((await cli("admin", ["projects", "add-member", "1", "1", "--roles", "nope"])).code, EXIT.invalid);
     assert.deepEqual((await ok("admin", ["projects", "remove-member", "1", "1"])).removed, { project: 1, user: 1 });
     assert.equal((await cli("admin", ["projects", "copy-settings", "1"])).code, EXIT.usage);
+  });
+
+  test("decks and commands to a Coreline Deck (ADR-0050)", async () => {
+    const task = (await ok("admin", ["query", "task", "--limit", "1"])).records[0].id;
+    assert.deepEqual((await ok("admin", ["decks"])).decks, []);
+    const offline = await cli("admin", ["deck", "launch", "task", String(task), "--program", "blender"]);
+    assert.equal(offline.code, EXIT.conflict);
+    assert.equal(offline.error.details.code, "deck_offline");
+    assert.equal((await cli("admin", ["deck", "context", "task", String(task), "--program", "x"])).code, EXIT.usage);
+    assert.equal((await cli("admin", ["deck", "open", "task", "1"])).code, EXIT.usage);
+
+    // A stand-in Deck: the admin's agent on the realtime socket, answering every command.
+    const key = (await ok("admin", ["keys", "create", "deck"])).token as string;
+    const ws = new WebSocket(server.replace(/^http/, "ws") + "/api/ws", { headers: { authorization: `Bearer ${key}` } });
+    const received: Array<Record<string, unknown>> = [];
+    ws.on("message", (d) => {
+      const m = JSON.parse(d.toString()) as Record<string, unknown>;
+      if (m.t === "hello") ws.send(JSON.stringify({ t: "deck", protocol: 1, device: "cli-test-device", name: "Workstation", version: "0.1.0", commands: ["launch", "set_context"] }));
+      if (m.t !== "command") return;
+      received.push(m);
+      ws.send(JSON.stringify({ t: "command_result", id: m.id, ok: true, result: { kind: m.kind } }));
+    });
+    try {
+      for (let i = 0; (await ok("admin", ["decks"])).decks.length === 0; i++) {
+        assert.ok(i < 50, "the stand-in Deck did not come online");
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      assert.equal((await ok("admin", ["decks"])).decks[0].name, "Workstation");
+      assert.deepEqual((await ok("admin", ["deck", "launch", "task", String(task), "--program", "blender", "--device", "cli-test-device"])).result, { kind: "launch" });
+      assert.deepEqual((await ok("admin", ["deck", "context", "task", String(task)])).result, { kind: "set_context" });
+      assert.deepEqual(received.map((m) => [m.kind, m.args]), [
+        ["launch", { task: { type: "task", id: task }, program: "blender" }],
+        ["set_context", { task: { type: "task", id: task } }],
+      ]);
+      assert.equal((await cli("admin", ["deck", "context", "task", "999999"])).code, EXIT.notFound);
+    } finally {
+      ws.close();
+    }
   });
 
   test("watch streams live changes as JSON lines, and re-subscribes when the server asks", async () => {
