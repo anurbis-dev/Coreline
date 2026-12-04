@@ -273,7 +273,9 @@ describe("account management", { skip: skipWithoutDb }, () => {
       assert.equal((await call(tokens.root!, "PUT", `/api/admin/users/${ids.root}/password`, { password: "root-password", revokeSessions: true })).status, 200);
       assert.ok(await auth.authenticate(tokens.root!));
 
-      const bobSession = (await call(tokens.root!, "GET", `/api/admin/users/${ids.bob}/account`)).body.account.sessions[0].id as number;
+      const bobSession = (await auth.authenticate(tokens.bob!))!.sessionId!;
+      const listed = (await call(tokens.root!, "GET", `/api/admin/users/${ids.bob}/account`)).body.account.sessions as Array<{ id: number }>;
+      assert.ok(listed.some((x) => x.id === bobSession));
       assert.equal((await call(tokens.root!, "DELETE", `/api/admin/users/${ids.bob}/sessions/${bobSession}`)).status, 200);
       assert.equal(await auth.authenticate(tokens.bob!), null);
       tokens.bob = (await signIn("bob", "bob-password-3")).token;
