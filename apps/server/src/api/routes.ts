@@ -68,6 +68,18 @@ declare module "fastify" {
 
 class UnauthorizedError extends Error {}
 
+/** Error code of every other call from a session that must set a new password first (ADR-0054). */
+export const PASSWORD_CHANGE_REQUIRED = "password_change_required";
+/** What such a session may still call: who am I, set the new password, sign out, sign in again. */
+const PASSWORD_CHANGE_ROUTES = new Set([
+  "GET /api/auth/me",
+  "POST /api/auth/password",
+  "POST /api/auth/logout",
+  "POST /api/auth/login",
+  "GET /api/auth/local",
+  "POST /api/auth/local",
+]);
+
 function signedIn(req: FastifyRequest): Authenticated {
   if (!req.authenticated) throw new UnauthorizedError("sign in first");
   return req.authenticated;
@@ -99,10 +111,14 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
   app.decorateRequest("authenticated", null);
   app.register(
     async (api) => {
-      api.addHook("onRequest", async (req) => {
+      api.addHook("onRequest", async (req, reply) => {
         const bearer = /^Bearer (.+)$/.exec(req.headers.authorization ?? "")?.[1];
         const token = bearer ?? sessionCookie(req.headers.cookie);
         req.authenticated = token ? await deps.auth.authenticate(token) : null;
+        // A session that must set a new password reaches only these routes until it does (ADR-0054).
+        if (req.authenticated?.passwordChangeRequired && !PASSWORD_CHANGE_ROUTES.has(`${req.method} ${req.url.split("?")[0]}`)) {
+          return reply.code(403).send({ error: { code: PASSWORD_CHANGE_REQUIRED, message: "set a new password first (POST /api/auth/password)" } });
+        }
       });
       api.setErrorHandler((err, _req, reply) => sendError(reply, err));
 

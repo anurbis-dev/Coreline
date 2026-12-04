@@ -1,7 +1,10 @@
-// Accounts, sessions, and API keys (ADR-0009). Raw tokens leave the server once and are stored only as SHA-256 hashes.
+// Accounts, sessions, and API keys (ADR-0009, ADR-0054). Raw tokens leave the server once and are stored only as
+// SHA-256 hashes. Account changes are journaled as "_user" events; no password or hash ever goes into an event.
 
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomInt } from "node:crypto";
 import type pg from "pg";
+import { LOGIN_PATTERN, normalizeLogin, passwordProblem } from "@coreline/shared";
+import { appendEvents, inTransaction, notifyEvents, type EventOp } from "../journal.ts";
 import { DUMMY_HASH_PROMISE, hashPassword, MIN_PASSWORD_LENGTH, verifyPassword } from "./password.ts";
 
 export interface User {
@@ -13,38 +16,99 @@ export interface User {
   active: boolean;
   /** Production record that "me" stands for in permission rules and filters. */
   person: { type: string; id: number } | null;
+  /** The account must set a new password at its next interactive sign-in (ADR-0054). */
+  mustChangePassword: boolean;
 }
 
 export interface Authenticated {
   user: User;
   via: "session" | "api_key";
+  /** The session's id; null for an API key. */
+  sessionId: number | null;
+  /**
+   * This session may only set a new password and sign out (ADR-0054): the account must change its password and the
+   * session was not started by local sign-in. Never true for API keys.
+   */
+  passwordChangeRequired: boolean;
+}
+
+export interface SessionInfo {
+  id: number;
+  createdAt: string;
+  lastSeenAt: string;
+  expiresAt: string;
+  local: boolean;
+  userAgent: string | null;
+  /** The session making the request. */
+  current: boolean;
+}
+
+export interface PasswordState {
+  set: boolean;
+  mustChange: boolean;
+  changedAt: string | null;
+}
+
+/** An account as an administrator (or its owner) sees it; never the hash. */
+export interface Account {
+  user: User;
+  createdAt: string;
+  lastSignInAt: string | null;
+  password: PasswordState;
+  sessions: SessionInfo[];
+  apiKeys: Awaited<ReturnType<AuthService["listApiKeys"]>>;
+}
+
+export interface SignedIn {
+  token: string;
+  user: User;
+  expiresAt: string;
+  passwordChangeRequired: boolean;
 }
 
 export class AuthError extends Error {}
 
 /** Key of the built-in Administrator role (ADR-0044). */
 export const ADMIN_ROLE = "admin";
+/** Journal type of account changes (ADR-0054); the entity id is the user. */
+export const USER_EVENT = "_user";
 
 export const SESSION_DAYS = 30;
-const LOGIN_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const LAST_SEEN_EVERY_MS = 5 * 60 * 1000;
+const USER_AGENT_MAX = 200;
+/** Temporary passwords: 16 characters from 31 that are hard to confuse (no 0/o, 1/l/i), in groups of four: ~79 bits. */
+const TEMP_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789";
 
 /** User columns plus whether the user is an administrator (the built-in role, ADR-0044); the users table is `u`. */
 export const USER_COLUMNS = "u.*, user_is_admin(u.id) AS is_admin";
 
 const sha256 = (token: string) => createHash("sha256").update(token).digest();
 const newToken = (prefix: string) => `${prefix}_${randomBytes(32).toString("base64url")}`;
+const iso = (v: unknown) => (v === null || v === undefined ? null : new Date(v as string).toISOString());
 
 export function rowToUser(r: Record<string, unknown>): User {
   return {
-    id: r.id as number,
+    id: Number(r.id),
     login: r.login as string,
     name: r.name as string,
     email: (r.email as string | null) ?? null,
     isAdmin: r.is_admin as boolean,
     active: r.active as boolean,
-    person: r.person_type ? { type: r.person_type as string, id: r.person_id as number } : null,
+    person: r.person_type ? { type: r.person_type as string, id: Number(r.person_id) } : null,
+    mustChangePassword: Boolean(r.must_change_password),
   };
+}
+
+/** A one-time password an administrator hands over: `abcd-efgh-jkmn-pqrs`. */
+export function temporaryPassword(): string {
+  const chars = Array.from({ length: 16 }, () => TEMP_ALPHABET[randomInt(TEMP_ALPHABET.length)]);
+  return [0, 4, 8, 12].map((i) => chars.slice(i, i + 4).join("")).join("-");
+}
+
+/** Writes one account event in the caller's transaction and wakes realtime listeners at commit. */
+export async function journalUser(c: pg.ClientBase, actorId: number | null, userId: number, op: EventOp, changes: Record<string, unknown>): Promise<void> {
+  const { last } = await appendEvents(c, actorId, [{ entityType: USER_EVENT, entityId: userId, op, projectId: null, changes }]);
+  await notifyEvents(c, last);
 }
 
 export interface NewUser {
@@ -54,6 +118,24 @@ export interface NewUser {
   password?: string | null;
   isAdmin?: boolean;
   person?: { type: string; id: number } | null;
+  /** The user must set a new password at the first sign-in. */
+  mustChangePassword?: boolean;
+}
+
+export interface SessionMeta {
+  userAgent?: string | undefined;
+}
+
+export interface PasswordOptions {
+  /** Who does it, for the journal; null for system tools. */
+  actorId?: number | null;
+  /** Set the "must change at next sign-in" flag (default false: the password is final). */
+  mustChange?: boolean;
+  /** End the user's sessions (default true), except `keepSessionId`. */
+  revokeSessions?: boolean;
+  keepSessionId?: number | null;
+  /** How the journal names it. */
+  kind?: "set" | "reset" | "changed";
 }
 
 export class AuthService {
@@ -63,69 +145,147 @@ export class AuthService {
     this.pool = pool;
   }
 
-  async createUser(input: NewUser): Promise<User> {
-    const login = input.login.trim().toLowerCase();
-    if (!LOGIN_RE.test(login)) throw new AuthError("login must be lowercase letters, digits, dot, dash or underscore, at most 64 characters");
+  async createUser(input: NewUser, actorId: number | null = null): Promise<User> {
+    const login = checkedLogin(input.login);
     if (!input.name.trim()) throw new AuthError("name is required");
-    const hash = input.password ? await this.checkedHash(input.password) : null;
-    const client = await this.pool.connect();
+    const email = checkedEmail(input.email);
+    const hash = input.password ? await this.checkedHash(input.password, login) : null;
     try {
-      await client.query("BEGIN");
-      const r = await client.query(
-        `INSERT INTO users (login, name, email, password_hash, person_type, person_id) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
-        [login, input.name.trim(), input.email ?? null, hash, input.person?.type ?? null, input.person?.id ?? null],
-      );
-      const id = Number(r.rows[0].id);
-      if (input.isAdmin) {
-        await client.query(
-          `INSERT INTO role_assignments (role_id, user_id) SELECT id, $1 FROM roles WHERE key = $2`,
-          [id, ADMIN_ROLE],
+      return await inTransaction(this.pool, async (client) => {
+        const r = await client.query(
+          `INSERT INTO users (login, name, email, password_hash, person_type, person_id, password_changed_at, must_change_password)
+           VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $4::text IS NULL THEN NULL ELSE now() END, $7) RETURNING id`,
+          [login, input.name.trim(), email, hash, input.person?.type ?? null, input.person?.id ?? null, Boolean(input.mustChangePassword && hash)],
         );
-        await client.query("UPDATE permissions_version SET version = version + 1");
-      }
-      const user = await client.query(`SELECT ${USER_COLUMNS} FROM users u WHERE u.id = $1`, [id]);
-      await client.query("COMMIT");
-      return rowToUser(user.rows[0]);
+        const id = Number(r.rows[0].id);
+        if (input.isAdmin) {
+          await client.query(`INSERT INTO role_assignments (role_id, user_id) SELECT id, $1 FROM roles WHERE key = $2`, [id, ADMIN_ROLE]);
+          await client.query("UPDATE permissions_version SET version = version + 1");
+        }
+        const user = rowToUser((await client.query(`SELECT ${USER_COLUMNS} FROM users u WHERE u.id = $1`, [id])).rows[0]);
+        await journalUser(client, actorId, id, "create", {
+          login: [null, user.login],
+          name: [null, user.name],
+          ...(user.email ? { email: [null, user.email] } : {}),
+          ...(user.isAdmin ? { isAdmin: [null, true] } : {}),
+          ...(user.person ? { person: [null, user.person] } : {}),
+          ...(hash ? { password: "set" } : {}),
+          ...(user.mustChangePassword ? { mustChangePassword: [null, true] } : {}),
+        });
+        return user;
+      });
     } catch (e) {
-      await client.query("ROLLBACK").catch(() => {});
       if ((e as { code?: string }).code === "23505") throw new AuthError(`login "${login}" is taken`);
       throw e;
-    } finally {
-      client.release();
     }
   }
 
-  async setPassword(userId: number, password: string): Promise<void> {
-    const hash = await this.checkedHash(password);
-    await this.pool.query("UPDATE users SET password_hash = $2, updated_at = now() WHERE id = $1", [userId, hash]);
-    // A new password ends every existing session.
-    await this.pool.query("DELETE FROM sessions WHERE user_id = $1", [userId]);
+  /**
+   * Sets a user's password (an administrator, a system tool, or the user through `changeOwnPassword`). Ends the
+   * user's other sessions unless told not to. Returns how many sessions ended.
+   */
+  async setPassword(userId: number, password: string, options: PasswordOptions = {}): Promise<{ sessionsRevoked: number }> {
+    const user = await this.getUser(userId);
+    if (!user) throw new AuthError(`user ${userId} does not exist`);
+    const hash = await this.checkedHash(password, user.login);
+    const mustChange = options.mustChange ?? false;
+    return inTransaction(this.pool, async (c) => {
+      await c.query(
+        "UPDATE users SET password_hash = $2, password_changed_at = now(), must_change_password = $3, updated_at = now() WHERE id = $1",
+        [userId, hash, mustChange],
+      );
+      const sessionsRevoked = options.revokeSessions === false ? 0 : await deleteSessions(c, userId, options.keepSessionId ?? null);
+      await journalUser(c, options.actorId ?? null, userId, "update", {
+        password: options.kind ?? "set",
+        ...(user.mustChangePassword !== mustChange ? { mustChangePassword: [user.mustChangePassword, mustChange] } : {}),
+        ...(sessionsRevoked ? { sessionsRevoked } : {}),
+      });
+      return { sessionsRevoked };
+    });
   }
 
-  /** Returns a new session token, or null for a wrong login or password (indistinguishable to the caller). */
-  async login(login: string, password: string): Promise<{ token: string; user: User; expiresAt: string } | null> {
-    const r = await this.pool.query(`SELECT ${USER_COLUMNS} FROM users u WHERE u.login = $1`, [login.trim().toLowerCase()]);
+  /** A generated one-time password; the user must replace it at the next sign-in. The caller shows it once. */
+  async resetPassword(userId: number, options: Omit<PasswordOptions, "mustChange" | "kind"> = {}): Promise<{ temporaryPassword: string; sessionsRevoked: number }> {
+    const password = temporaryPassword();
+    const { sessionsRevoked } = await this.setPassword(userId, password, { ...options, mustChange: true, kind: "reset" });
+    return { temporaryPassword: password, sessionsRevoked };
+  }
+
+  /** Sets or clears "must change the password at next sign-in" without touching the password. */
+  async requirePasswordChange(userId: number, required: boolean, actorId: number | null = null): Promise<User> {
+    return inTransaction(this.pool, async (c) => {
+      const before = await c.query("SELECT must_change_password, password_hash IS NOT NULL AS has_password FROM users WHERE id = $1 FOR UPDATE", [userId]);
+      if (!before.rowCount) throw new AuthError(`user ${userId} does not exist`);
+      // Without a password there is nothing to change at sign-in; reset or set one instead.
+      if (required && !before.rows[0].has_password) throw new AuthError("the user has no password; set or reset one instead");
+      const was = before.rows[0].must_change_password as boolean;
+      if (was !== required) {
+        await c.query("UPDATE users SET must_change_password = $2, updated_at = now() WHERE id = $1", [userId, required]);
+        await journalUser(c, actorId, userId, "update", { mustChangePassword: [was, required] });
+      }
+      return rowToUser((await c.query(`SELECT ${USER_COLUMNS} FROM users u WHERE u.id = $1`, [userId])).rows[0]);
+    });
+  }
+
+  /**
+   * The user replaces their own password. `current` is checked when the account has one (constant time, and a hash
+   * runs either way); false means it was wrong. Clears the "must change" flag; other sessions end unless told not to.
+   */
+  async changeOwnPassword(
+    userId: number,
+    current: string | null,
+    next: string,
+    options: { keepSessionId: number | null; signOutOthers?: boolean },
+  ): Promise<{ ok: false } | { ok: true; sessionsRevoked: number }> {
+    const r = await this.pool.query(`SELECT ${USER_COLUMNS} FROM users u WHERE u.id = $1 AND u.active`, [userId]);
+    const row = r.rows[0];
+    if (!row) throw new AuthError("no such active user");
+    const stored: string | null = row.password_hash ?? null;
+    if (stored) {
+      const ok = await verifyPassword(current ?? "", stored);
+      if (!ok) return { ok: false };
+    }
+    if (stored && current === next) throw new AuthError("the new password must differ from the current one");
+    const { sessionsRevoked } = await this.setPassword(userId, next, {
+      actorId: userId,
+      mustChange: false,
+      revokeSessions: options.signOutOthers !== false,
+      keepSessionId: options.keepSessionId,
+      kind: "changed",
+    });
+    return { ok: true, sessionsRevoked };
+  }
+
+  /** Returns a new session, or null for a wrong login or password (indistinguishable to the caller). */
+  async login(login: string, password: string, meta: SessionMeta = {}): Promise<SignedIn | null> {
+    const r = await this.pool.query(`SELECT ${USER_COLUMNS} FROM users u WHERE u.login = $1`, [normalizeLogin(login)]);
     const row = r.rows[0];
     const stored: string | null = row?.password_hash ?? null;
     // Always run one hash so an unknown login takes as long as a wrong password.
     const ok = await verifyPassword(password, stored ?? (await DUMMY_HASH_PROMISE));
     if (!row || !stored || !ok || !row.active) return null;
-    return this.startSession(row);
+    return this.startSession(row, false, meta);
   }
 
   /** A session for an active user without a password: local sign-in on a developer's machine (ADR-0029). */
-  async localSession(login: string): Promise<{ token: string; user: User; expiresAt: string } | null> {
-    const r = await this.pool.query(`SELECT ${USER_COLUMNS} FROM users u WHERE u.login = $1 AND u.active`, [login.trim().toLowerCase()]);
-    return r.rows[0] ? this.startSession(r.rows[0]) : null;
+  async localSession(login: string, meta: SessionMeta = {}): Promise<SignedIn | null> {
+    const r = await this.pool.query(`SELECT ${USER_COLUMNS} FROM users u WHERE u.login = $1 AND u.active`, [normalizeLogin(login)]);
+    return r.rows[0] ? this.startSession(r.rows[0], true, meta) : null;
   }
 
-  private async startSession(row: Record<string, any>): Promise<{ token: string; user: User; expiresAt: string }> {
+  private async startSession(row: Record<string, any>, local: boolean, meta: SessionMeta): Promise<SignedIn> {
     const token = newToken("cts");
+    const userAgent = meta.userAgent ? meta.userAgent.slice(0, USER_AGENT_MAX) : null;
     const s = await this.pool.query(
-      `INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ($1, $2, now() + make_interval(days => $3)) RETURNING expires_at`,
-      [sha256(token), row.id, SESSION_DAYS],
+      `WITH s AS (
+         INSERT INTO sessions (token_hash, user_id, expires_at, local, user_agent) VALUES ($1, $2, now() + make_interval(days => $3), $4, $5)
+         RETURNING expires_at
+       ), u AS (UPDATE users SET last_sign_in_at = now() WHERE id = $2)
+       SELECT expires_at FROM s`,
+      [sha256(token), row.id, SESSION_DAYS, local, userAgent],
     );
-    return { token, user: rowToUser(row), expiresAt: s.rows[0].expires_at };
+    const user = rowToUser(row);
+    return { token, user, expiresAt: s.rows[0].expires_at, passwordChangeRequired: user.mustChangePassword && !local };
   }
 
   async logout(token: string): Promise<void> {
@@ -138,7 +298,8 @@ export class AuthService {
     const hash = sha256(token);
     if (token.startsWith("cts_")) {
       const r = await this.pool.query(
-        `SELECT ${USER_COLUMNS}, s.last_seen_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = $1 AND s.expires_at > now() AND u.active`,
+        `SELECT ${USER_COLUMNS}, s.id AS session_id, s.local AS session_local, s.last_seen_at
+         FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = $1 AND s.expires_at > now() AND u.active`,
         [hash],
       );
       const row = r.rows[0];
@@ -146,7 +307,9 @@ export class AuthService {
       if (Date.now() - Date.parse(row.last_seen_at) > LAST_SEEN_EVERY_MS) {
         await this.pool.query("UPDATE sessions SET last_seen_at = now() WHERE token_hash = $1", [hash]);
       }
-      return { user: rowToUser(row), via: "session" };
+      // `id` in the row is the user's; the session's own id comes as session_id.
+      const user = rowToUser(row);
+      return { user, via: "session", sessionId: Number(row.session_id), passwordChangeRequired: user.mustChangePassword && !row.session_local };
     }
     if (token.startsWith("ctk_")) {
       const r = await this.pool.query(
@@ -155,21 +318,26 @@ export class AuthService {
          RETURNING ${USER_COLUMNS}`,
         [hash],
       );
-      return r.rows[0] ? { user: rowToUser(r.rows[0]), via: "api_key" } : null;
+      // API keys belong to scripts and Decks, which cannot answer a password prompt: they keep working (ADR-0054).
+      return r.rows[0] ? { user: rowToUser(r.rows[0]), via: "api_key", sessionId: null, passwordChangeRequired: false } : null;
     }
     return null;
   }
 
-  async createApiKey(userId: number, name: string, expiresAt?: string | null): Promise<{ id: number; token: string }> {
+  async createApiKey(userId: number, name: string, expiresAt?: string | null, actorId: number | null = userId): Promise<{ id: number; token: string }> {
     if (!name.trim()) throw new AuthError("API key name is required");
     const token = newToken("ctk");
-    const r = await this.pool.query(`INSERT INTO api_keys (token_hash, user_id, name, expires_at) VALUES ($1, $2, $3, $4) RETURNING id`, [
-      sha256(token),
-      userId,
-      name.trim(),
-      expiresAt ?? null,
-    ]);
-    return { id: r.rows[0].id, token };
+    return inTransaction(this.pool, async (c) => {
+      const r = await c.query(`INSERT INTO api_keys (token_hash, user_id, name, expires_at) VALUES ($1, $2, $3, $4) RETURNING id`, [
+        sha256(token),
+        userId,
+        name.trim(),
+        expiresAt ?? null,
+      ]);
+      const id = Number(r.rows[0].id);
+      await journalUser(c, actorId, userId, "update", { apiKeyCreated: { id, name: name.trim() } });
+      return { id, token };
+    });
   }
 
   async listApiKeys(userId: number) {
@@ -177,12 +345,79 @@ export class AuthService {
       `SELECT id, name, created_at, last_used_at, expires_at, revoked_at FROM api_keys WHERE user_id = $1 ORDER BY id`,
       [userId],
     );
-    return r.rows.map((k) => ({ id: k.id, name: k.name, createdAt: k.created_at, lastUsedAt: k.last_used_at, expiresAt: k.expires_at, revoked: k.revoked_at !== null }));
+    return r.rows.map((k) => ({
+      id: Number(k.id),
+      name: k.name as string,
+      createdAt: iso(k.created_at)!,
+      lastUsedAt: iso(k.last_used_at),
+      expiresAt: iso(k.expires_at),
+      revoked: k.revoked_at !== null,
+    }));
   }
 
-  async revokeApiKey(userId: number, keyId: number): Promise<boolean> {
-    const r = await this.pool.query(`UPDATE api_keys SET revoked_at = now() WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL`, [keyId, userId]);
-    return r.rowCount === 1;
+  async revokeApiKey(userId: number, keyId: number, actorId: number | null = userId): Promise<boolean> {
+    return inTransaction(this.pool, async (c) => {
+      const r = await c.query(`UPDATE api_keys SET revoked_at = now() WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL RETURNING name`, [keyId, userId]);
+      if (r.rowCount !== 1) return false;
+      await journalUser(c, actorId, userId, "update", { apiKeyRevoked: { id: keyId, name: r.rows[0].name } });
+      return true;
+    });
+  }
+
+  /** The user's sessions that have not expired, newest first; `currentId` marks the one asking. */
+  async listSessions(userId: number, currentId: number | null = null): Promise<SessionInfo[]> {
+    const r = await this.pool.query(
+      `SELECT id, created_at, last_seen_at, expires_at, local, user_agent FROM sessions
+       WHERE user_id = $1 AND expires_at > now() ORDER BY last_seen_at DESC, id DESC`,
+      [userId],
+    );
+    return r.rows.map((s) => ({
+      id: Number(s.id),
+      createdAt: iso(s.created_at)!,
+      lastSeenAt: iso(s.last_seen_at)!,
+      expiresAt: iso(s.expires_at)!,
+      local: s.local as boolean,
+      userAgent: (s.user_agent as string | null) ?? null,
+      current: Number(s.id) === currentId,
+    }));
+  }
+
+  /** Ends every session of the user except `keepSessionId`; returns how many ended. */
+  async revokeSessions(userId: number, options: { actorId?: number | null; keepSessionId?: number | null } = {}): Promise<number> {
+    return inTransaction(this.pool, async (c) => {
+      const n = await deleteSessions(c, userId, options.keepSessionId ?? null);
+      if (n) await journalUser(c, options.actorId ?? null, userId, "update", { sessionsRevoked: n });
+      return n;
+    });
+  }
+
+  /** Ends one session of the user; false when there is no such session. */
+  async revokeSession(userId: number, sessionId: number, actorId: number | null = null): Promise<boolean> {
+    return inTransaction(this.pool, async (c) => {
+      const r = await c.query("DELETE FROM sessions WHERE id = $1 AND user_id = $2", [sessionId, userId]);
+      if (r.rowCount !== 1) return false;
+      await journalUser(c, actorId, userId, "update", { sessionsRevoked: 1 });
+      return true;
+    });
+  }
+
+  /** Everything about an account except secrets, for the admin account page and "My account". */
+  async account(userId: number, currentSessionId: number | null = null): Promise<Account | null> {
+    const r = await this.pool.query(
+      `SELECT ${USER_COLUMNS}, u.password_hash IS NOT NULL AS has_password FROM users u WHERE u.id = $1`,
+      [userId],
+    );
+    const row = r.rows[0];
+    if (!row) return null;
+    const [sessions, apiKeys] = await Promise.all([this.listSessions(userId, currentSessionId), this.listApiKeys(userId)]);
+    return {
+      user: rowToUser(row),
+      createdAt: iso(row.created_at)!,
+      lastSignInAt: iso(row.last_sign_in_at),
+      password: { set: row.has_password as boolean, mustChange: row.must_change_password as boolean, changedAt: iso(row.password_changed_at) },
+      sessions,
+      apiKeys,
+    };
   }
 
   async getUser(id: number): Promise<User | null> {
@@ -194,8 +429,32 @@ export class AuthService {
     return Number((await this.pool.query("SELECT count(*) AS n FROM users")).rows[0].n);
   }
 
-  private async checkedHash(password: string): Promise<string> {
-    if (password.length < MIN_PASSWORD_LENGTH) throw new AuthError(`password must have at least ${MIN_PASSWORD_LENGTH} characters`);
+  private async checkedHash(password: string, login: string): Promise<string> {
+    const problem = passwordProblem(password, login);
+    if (problem === "too_short") throw new AuthError(`password must have at least ${MIN_PASSWORD_LENGTH} characters`);
+    if (problem === "too_long") throw new AuthError("password is too long");
+    if (problem === "same_as_login") throw new AuthError("password must not be the login");
     return hashPassword(password);
   }
+}
+
+/** Ends the user's sessions except one; returns how many ended. */
+async function deleteSessions(c: pg.ClientBase, userId: number, keepSessionId: number | null): Promise<number> {
+  const r = await c.query("DELETE FROM sessions WHERE user_id = $1 AND ($2::bigint IS NULL OR id <> $2)", [userId, keepSessionId]);
+  return r.rowCount ?? 0;
+}
+
+/** A valid, normalized login, or an AuthError. */
+export function checkedLogin(login: string): string {
+  const normalized = normalizeLogin(login);
+  if (!LOGIN_PATTERN.test(normalized)) throw new AuthError("login must be lowercase letters, digits, dot, dash or underscore, at most 64 characters");
+  return normalized;
+}
+
+/** Null for no email; otherwise something with one "@" and no spaces, at most 320 characters. */
+export function checkedEmail(email: string | null | undefined): string | null {
+  const v = email?.trim() ?? "";
+  if (!v) return null;
+  if (v.length > 320 || !/^[^\s@]+@[^\s@]+$/.test(v)) throw new AuthError("email must look like name@example.com");
+  return v;
 }
