@@ -163,6 +163,12 @@ describe("pipeline configuration and paths", { skip: skipWithoutDb }, () => {
     assert.equal(old.body.version, studioNow);
     assert.ok(old.body.config.templates.shot_step, "the earlier studio document");
     assert.equal((await call("ann", "GET", "/api/pipeline?version=99999")).status, 400);
+    // The admin screen lists studio versions to pin to, with who saved each and when; readers may not list them.
+    assert.equal((await call("ann", "GET", "/api/pipeline/history")).status, 403);
+    const history = (await call("admin", "GET", "/api/pipeline/history")).body.versions;
+    assert.ok(history.length >= 2);
+    assert.ok(history[0].version > history[1].version, "newest first");
+    assert.deepEqual({ by: history[0].createdByName, iso: !Number.isNaN(Date.parse(history[0].createdAt)) && history[0].createdAt.endsWith("Z") }, { by: "Admin", iso: true });
     // Unpinning moves the project to the latest studio version.
     assert.equal((await call("admin", "PUT", `/api/pipeline/projects/${ids.project}`, { override: {} })).status, 200);
     const latest = await call("ann", "POST", "/api/paths/resolve", { type: "task", id: ids.task, templates: ["shot_root"] });

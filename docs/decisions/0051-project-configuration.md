@@ -84,7 +84,7 @@ A later top-level `plugins` section will be a catalog of studio plugins:
 
 ### The admin screen
 
-"Project configuration" (`/admin/config`, also linked from a project's settings) edits the `software` section.
+"Project configuration" (`/admin/config`, also linked from a project's settings) edits the `software` section, and (see consequences) roots, keys, templates, publish settings, and pinning.
 
 **Scope.** The screen has a scope picker: the studio defaults, or one project (`?project=ID`). A project scope says whether the project follows the latest studio version or is pinned to one, and which version that is.
 
@@ -103,7 +103,7 @@ A later top-level `plugins` section will be a catalog of studio plugins:
 **Saving and access.**
 
 - Saves go through `PUT /api/pipeline` or `PUT /api/pipeline/projects/:id` with `expectedVersion`. A stale editor gets the 409 conflict and the screen shows the current document.
-- Only the `software` section is touched. Roots, templates, and the rest of the document are sent back unchanged.
+- Only the edited entry changes. The rest of the document is sent back unchanged.
 - The server enforces administrators-only, as for every pipeline write (rule 3). The page tells others first.
 
 **Reading earlier studio versions.** `GET /api/pipeline?version=N` reads a studio version, so the screen compares a pinned project with the studio version it is pinned to.
@@ -130,4 +130,10 @@ For a project without its own entry for that program, the write copies the studi
 - Deck and the agent read `enabledPlugins` from the effective configuration and inject only those integrations when they start a program. That work is done in the agent and Deck, not here.
 - Adding a host integration means adding its key to `CORELINE_INTEGRATIONS`. The folder test fails until it is added.
 - Overrides stay whole-entry. Changing one field of a studio program in a project copies the entry, so later studio changes to that program no longer reach the project until the override is reset. The screen shows this as "changed in this project", with a reset action.
-- Roots, keys, templates, and publish settings are still edited with the CLI or the API. They can join this screen later, in the same pattern.
+- Roots, keys, templates, publish settings, and pinning joined the screen later (2026-12-04), in the same pattern:
+  - **Roots, keys, templates** are listed per scope with the same four sources and reset as programs (`sectionRows` in `apps/web/src/lib/project-config.js`). Each dialog runs the shared `validateConfig` on the configuration the edit would give (for a project, the studio version it builds on merged with the edited override) and lists only the problems the edit brings; the server still checks against the schema. A template dialog previews the path, relative and on every system its root has, with the shared template engine.
+  - **Previews** use sample values (`sampleValues`): a record field reads as `type_field`, ids and whole-number keys as 1, text keys as their default or first choice, frames as their placeholder. In a project, the project record's own fields (from `POST /api/paths/resolve` on the project) replace the samples. Picking a real shot or task would mean naming a business type in code, which rule 1 forbids.
+  - **Publish settings** are one entry, inherited, replaced, or removed (`null`) by a project.
+  - **Pinning**: a project shows the studio version it builds on (with date and author), pins to any of the last 50 studio versions, or follows the latest again. Both dialogs show what differs between that version and the latest one (`configDiff`: entries added, removed, and changed per section). `GET /api/pipeline/history` now also returns `createdByName` and an ISO `createdAt`; no new route was needed.
+  - Every save is still one whole document with `expectedVersion`, through the existing routes, so only the edited entry changes and the 409 and validation problems show in the dialog.
+  - Validation messages in the dialogs are the shared validator's English text, as the server returns them in `details.problems`; they are not translated.

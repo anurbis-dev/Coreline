@@ -204,7 +204,7 @@ Each review note is mirrored into a note record (the setting `review.noteMirror`
 |---|---|---|
 | `GET /api/pipeline?version=N` | | `{ format, version, config }`: the studio configuration (roots, keys, templates, software); `version` is null until one is saved; `?version=N` reads an earlier studio version (400 when it does not exist) |
 | `PUT /api/pipeline` | `{ config, expectedVersion? }` (admin) | the saved document; 400 with `details.problems` when invalid against the schema or when it would break a project's override; 409 when `expectedVersion` is stale |
-| `GET /api/pipeline/history` | (admin) | `{ versions: [{ version, createdBy, createdAt }] }` |
+| `GET /api/pipeline/history` | (admin) | `{ versions: [{ version, createdBy, createdByName, createdAt }] }`: the last 50 studio versions, newest first; `createdByName` is the saver's name (null when unknown), `createdAt` an ISO timestamp. The project configuration screen pins to these |
 | `GET /api/pipeline/projects/:id` | | `{ project, version, override }`: the project's changes (entries replace the studio's, `null` removes one; `base` pins the project to a studio version) |
 | `PUT /api/pipeline/projects/:id` | `{ override, expectedVersion? }` (admin) | the saved override |
 | `GET /api/pipeline/projects/:id/effective` | | `{ project, versions, pinned, config }`: what the project uses |
