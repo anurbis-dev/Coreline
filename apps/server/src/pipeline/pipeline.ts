@@ -85,13 +85,19 @@ export class PipelineService {
     return { pipeline, studioVersion: s.version, overrideVersion: o.version, pinned: typeof o.doc.base === "number" };
   }
 
-  /** History of a scope, newest first (without documents). */
-  async history(projectId: number | null, limit = 50): Promise<Array<{ version: number; createdBy: number | null; createdAt: string }>> {
+  /** History of a scope, newest first (without documents), with the name of whoever saved each version. */
+  async history(projectId: number | null, limit = 50): Promise<Array<{ version: number; createdBy: number | null; createdByName: string | null; createdAt: string }>> {
     const r = await this.pool.query(
-      "SELECT id, created_by, created_at FROM pipeline_configs WHERE coalesce(project_id, 0) = $1 ORDER BY id DESC LIMIT $2",
+      `SELECT c.id, c.created_by, u.name AS created_by_name, c.created_at FROM pipeline_configs c LEFT JOIN users u ON u.id = c.created_by
+       WHERE coalesce(c.project_id, 0) = $1 ORDER BY c.id DESC LIMIT $2`,
       [projectId ?? 0, limit],
     );
-    return r.rows.map((x) => ({ version: Number(x.id), createdBy: x.created_by === null ? null : Number(x.created_by), createdAt: String(x.created_at) }));
+    return r.rows.map((x) => ({
+      version: Number(x.id),
+      createdBy: x.created_by === null ? null : Number(x.created_by),
+      createdByName: x.created_by_name ?? null,
+      createdAt: new Date(x.created_at).toISOString(),
+    }));
   }
 
   /**

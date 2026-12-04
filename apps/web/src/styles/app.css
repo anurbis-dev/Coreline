@@ -3276,6 +3276,39 @@ a.ct-button {
   border-color: var(--ct-accent);
 }
 
+/* Project configuration: paths wrap anywhere so long templates fit a phone; the dialog's check lists problems. */
+.ct-input--code {
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: var(--ct-text-sm);
+}
+
+.ct-config__path {
+  display: block;
+  font-size: var(--ct-text-sm);
+  overflow-wrap: anywhere;
+}
+
+.ct-config__detail {
+  min-width: 0;
+}
+
+.ct-config__preview {
+  display: grid;
+  gap: var(--ct-space-1);
+}
+
+.ct-config__preview p {
+  margin: 0;
+}
+
+.ct-config__problems,
+.ct-config__diff {
+  margin: 0;
+  padding-left: var(--ct-space-4);
+  font-size: var(--ct-text-sm);
+  overflow-wrap: anywhere;
+}
+
 /* Project settings: the blocks stack, each with its own bar. */
 .ct-admin__block {
   margin-top: var(--ct-space-6);

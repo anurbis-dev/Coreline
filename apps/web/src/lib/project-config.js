@@ -1,5 +1,6 @@
-// The project configuration screen (ADR-0051) without the DOM: which programs a scope shows and where each comes from,
-// the edit form's text to and from a software entry, and the document a save sends. No i18n: problems are codes.
+// The project configuration screen (ADR-0051) without the DOM: which entries (programs, roots, keys, templates) a scope
+// shows and where each comes from, the edit forms' text to and from an entry, the document a save sends, sample values
+// for template previews, and what differs between two studio versions. No i18n: problems are codes.
 
 /**
  * @typedef {"windows" | "mac" | "linux"} Os
@@ -17,7 +18,15 @@
 export const OSES = /** @type {const} */ (["windows", "mac", "linux"]);
 /** The fields of an entry a project can change, in the order the screen names them. */
 export const SOFTWARE_FIELDS = /** @type {const} */ (["label", "versions", "plugins", "env", "args", "paths", "icon"]);
+/** Root, key, and template fields, in the order the screen names them (ADR-0016). */
+export const ROOT_FIELDS = OSES;
+export const KEY_FIELDS = /** @type {const} */ (["type", "pad", "pattern", "choices", "default", "placeholder"]);
+export const TEMPLATE_FIELDS = /** @type {const} */ (["path", "root", "kind", "publishType", "description"]);
+/** Sections compared between studio versions, in screen order; `publish` is compared as a whole. */
+export const DIFF_SECTIONS = /** @type {const} */ (["roots", "keys", "templates", "software"]);
 export const SOFTWARE_KEY = /^[a-z][a-z0-9_]{0,39}$/;
+/** Names of roots and templates; keys follow SOFTWARE_KEY's shorter rule. */
+export const ENTRY_NAME = /^[a-z][a-z0-9_]{0,59}$/;
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /**
@@ -40,37 +49,69 @@ function stable(value) {
 
 /**
  * The fields where a project's entry differs from the studio's.
- * @param {Software} own
- * @param {Software} studio
+ * @param {Record<string, unknown>} own
+ * @param {Record<string, unknown>} studio
+ * @param {readonly string[]} [fields] the entry's fields; a software entry's by default
  * @returns {string[]}
  */
-export function changedFields(own, studio) {
-  return SOFTWARE_FIELDS.filter((f) => stable(own[f]) !== stable(studio[f]));
+export function changedFields(own, studio, fields = SOFTWARE_FIELDS) {
+  return fields.filter((f) => stable(own[f]) !== stable(studio[f]));
 }
 
 /**
- * The programs of a scope, studio programs first in the studio's order, then the ones only the project adds.
- * @param {Record<string, Software> | undefined} studio the studio document's software (for a pinned project, the
- *   version it builds on)
- * @param {Record<string, Software | null> | undefined | null} override the project's software changes; null for the
- *   studio scope
- * @returns {SoftwareRow[]}
+ * @template T
+ * @typedef {{ key: string, entry: T | null, studio: T | null, source: Source, changed: string[] }} Row
  */
-export function softwareRows(studio, override) {
+
+/**
+ * The entries of one section of a scope, studio entries first in the studio's order, then the ones only the project
+ * adds. Overrides replace whole entries (ADR-0016), so `changed` names the fields that differ.
+ * @template {object} T
+ * @param {Record<string, T> | undefined} studio the studio document's section (for a pinned project, the version it
+ *   builds on)
+ * @param {Record<string, T | null> | undefined | null} override the project's changes to it; null for the studio scope
+ * @param {readonly string[]} fields
+ * @returns {Row<T>[]}
+ */
+export function sectionRows(studio, override, fields) {
   const base = studio ?? {};
-  if (override === null) return Object.entries(base).map(([key, entry]) => ({ key, entry, studio: entry, source: "studio", changed: [] }));
+  if (override === null) return Object.entries(base).map(([key, entry]) => ({ key, entry, studio: entry, source: /** @type {Source} */ ("studio"), changed: [] }));
   const own = override ?? {};
-  /** @type {SoftwareRow[]} */
+  /** @type {Row<T>[]} */
   const rows = Object.entries(base).map(([key, entry]) => {
-    if (!(key in own) || own[key] === undefined) return { key, entry, studio: entry, source: "studio", changed: [] };
+    if (!(key in own) || own[key] === undefined) return { key, entry, studio: entry, source: /** @type {Source} */ ("studio"), changed: [] };
     const mine = own[key];
-    if (mine === null) return { key, entry: null, studio: entry, source: "removed", changed: [] };
-    return { key, entry: mine, studio: entry, source: "changed", changed: changedFields(mine, entry) };
+    if (mine === null) return { key, entry: null, studio: entry, source: /** @type {Source} */ ("removed"), changed: [] };
+    return { key, entry: mine, studio: entry, source: /** @type {Source} */ ("changed"), changed: changedFields(/** @type {any} */ (mine), /** @type {any} */ (entry), fields) };
   });
   for (const [key, entry] of Object.entries(own)) if (entry && !(key in base)) rows.push({ key, entry, studio: null, source: "added", changed: [] });
   return rows;
 }
 
+/**
+ * The programs of a scope (see `sectionRows`).
+ * @param {Record<string, Software> | undefined} studio
+ * @param {Record<string, Software | null> | undefined | null} override
+ * @returns {SoftwareRow[]}
+ */
+export function softwareRows(studio, override) {
+  return sectionRows(studio, override, SOFTWARE_FIELDS);
+}
+
+/**
+ * The publish settings of a scope as one row: a project inherits them (`undefined`), replaces them, or removes them
+ * (`null`).
+ * @param {{ entityType: string } | undefined} studio
+ * @param {{ entityType: string } | null | undefined} override
+ * @param {boolean} inProject
+ * @returns {Row<{ entityType: string }> | null} null when neither scope has publish settings
+ */
+export function publishRow(studio, override, inProject) {
+  if (!inProject || override === undefined) return studio ? { key: "publish", entry: studio, studio, source: "studio", changed: [] } : null;
+  if (override === null) return studio ? { key: "publish", entry: null, studio, source: "removed", changed: [] } : null;
+  if (!studio) return { key: "publish", entry: override, studio: null, source: "added", changed: [] };
+  return { key: "publish", entry: override, studio, source: "changed", changed: changedFields(override, studio, ["entityType"]) };
+}
 /**
  * The software section with one entry set; `undefined` takes the key out (for a project: back to the studio default),
  * `null` removes a studio program from a project.
@@ -88,15 +129,42 @@ export function withEntry(software, key, value) {
 }
 
 /**
+ * A document with one section replaced. An empty section is left out unless `keepEmpty` (the studio document always
+ * has roots, keys, and templates); `undefined` takes the section out (a project's publish settings back to the studio's).
+ * @template {object} D
+ * @param {D} doc
+ * @param {string} section
+ * @param {unknown} value
+ * @param {boolean} [keepEmpty]
+ * @returns {D}
+ */
+export function withSection(doc, section, value, keepEmpty = false) {
+  const rest = /** @type {Record<string, unknown>} */ ({ ...doc });
+  delete rest[section];
+  const empty = value === undefined || (value !== null && typeof value === "object" && !keepEmpty && Object.keys(value).length === 0);
+  return /** @type {D} */ (empty ? rest : { ...rest, [section]: value });
+}
+
+/**
  * A document with a new software section; an empty section is left out.
- * @template {{ software?: unknown }} D
+ * @template {object} D
  * @param {D} doc
  * @param {Record<string, unknown>} software
  * @returns {D}
  */
 export function withSoftware(doc, software) {
-  const { software: _old, ...rest } = doc;
-  return /** @type {D} */ (Object.keys(software).length ? { ...rest, software } : rest);
+  return withSection(doc, "software", software);
+}
+
+/**
+ * A project override pinned to a studio version, or following the latest one (`null`).
+ * @template {{ base?: number | null }} D
+ * @param {D} override
+ * @param {number | null} version
+ * @returns {D}
+ */
+export function withBase(override, version) {
+  return withSection(override, "base", version === null ? undefined : version);
 }
 
 /** @param {string} text */
@@ -170,4 +238,156 @@ export function entryOf(form, keep = {}) {
   const same = plugins.length === form.defaultPlugins.length && plugins.every((p) => form.defaultPlugins.includes(p));
   if (!same) entry.plugins = plugins;
   return { entry, problem: null };
+}
+
+/**
+ * @typedef {{ section: string, added: string[], removed: string[], changed: string[] }} SectionDiff
+ */
+
+/**
+ * What changes from one configuration to another, per section: entries added, removed, and changed (by content, not
+ * key order). Sections without differences are left out; `publish` is one entry named "publish".
+ * @param {Record<string, any> | null | undefined} from
+ * @param {Record<string, any> | null | undefined} to
+ * @returns {SectionDiff[]}
+ */
+export function configDiff(from, to) {
+  /** @type {SectionDiff[]} */
+  const out = [];
+  /** @param {string} section @param {Record<string, unknown>} a @param {Record<string, unknown>} b */
+  const compare = (section, a, b) => {
+    const added = Object.keys(b).filter((k) => !(k in a));
+    const removed = Object.keys(a).filter((k) => !(k in b));
+    const changed = Object.keys(b).filter((k) => k in a && stable(a[k]) !== stable(b[k]));
+    if (added.length || removed.length || changed.length) out.push({ section, added, removed, changed });
+  };
+  for (const s of DIFF_SECTIONS) compare(s, from?.[s] ?? {}, to?.[s] ?? {});
+  const pub = (/** @type {any} */ c) => (c?.publish ? { publish: c.publish } : {});
+  compare("publish", pub(from), pub(to));
+  return out;
+}
+
+const TOKEN_RE = /\{([a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)?)(?::(?:upper|lower))?\}/g;
+
+/**
+ * Values that make every template of a configuration buildable, for previews: a record's fields read as
+ * "type_field" (ids as 1), whole-number keys as 1, text keys as their default, first choice, or own name. Frame keys
+ * stay empty, so they show their placeholder. `real` values (for example a project's own fields) win.
+ * @param {{ keys?: Record<string, { type: string, default?: string, choices?: readonly string[] }>,
+ *   templates?: Record<string, { path: string }> }} config
+ * @param {Record<string, string | number | null>} [real]
+ * @returns {Record<string, string | number>}
+ */
+export function sampleValues(config, real = {}) {
+  /** @type {Record<string, string | number>} */
+  const out = {};
+  for (const def of Object.values(config.templates ?? {})) {
+    for (const m of String(def?.path ?? "").matchAll(TOKEN_RE)) {
+      const token = /** @type {string} */ (m[1]);
+      if (token in out) continue;
+      const dot = token.indexOf(".");
+      if (dot > 0) {
+        const field = token.slice(dot + 1);
+        out[token] = field === "id" ? 1 : `${token.slice(0, dot)}_${field}`;
+        continue;
+      }
+      const key = config.keys?.[token];
+      if (key?.type === "int") out[token] = 1;
+      else if (key?.type === "str") out[token] = key.default ?? key.choices?.[0] ?? token;
+    }
+  }
+  for (const [k, v] of Object.entries(real)) if (v !== null && v !== undefined && v !== "") out[k] = v;
+  return out;
+}
+
+/**
+ * Problems a change brings: the ones in `after` that were not in `before`, so an editor is not blamed for problems the
+ * configuration already had.
+ * @param {string[]} before
+ * @param {string[]} after
+ */
+export function newProblems(before, after) {
+  const had = new Set(before);
+  return after.filter((p) => !had.has(p));
+}
+
+/**
+ * @typedef {{ windows?: string, mac?: string, linux?: string }} Root
+ * @typedef {{ type: string, pad?: number, pattern?: string, choices?: string[], default?: string, placeholder?: string }} Key
+ * @typedef {{ path: string, root: string, kind?: string, publishType?: string, description?: string }} Template
+ * @typedef {{ type: string, pad: string, pattern: string, choices: string, default: string, placeholder: string }} KeyForm
+ */
+
+/**
+ * A root from its form: one path per system, empty ones left out.
+ * @param {Record<"windows" | "mac" | "linux", string>} form
+ * @returns {Root}
+ */
+export function rootOf(form) {
+  /** @type {Root} */
+  const out = {};
+  for (const os of OSES) if (form[os]?.trim()) out[os] = form[os].trim();
+  return out;
+}
+
+/**
+ * The form's text for a key.
+ * @param {Key | null | undefined} key
+ * @returns {KeyForm}
+ */
+export function keyFormOf(key) {
+  return {
+    type: key?.type ?? "str",
+    pad: key?.pad === undefined ? "" : String(key.pad),
+    pattern: key?.pattern ?? "",
+    choices: (key?.choices ?? []).join(", "),
+    default: key?.default ?? "",
+    placeholder: key?.placeholder ?? "",
+  };
+}
+
+/**
+ * A key from its form, with only the fields its type uses (ADR-0016): int has pad; str has pattern, choices, and
+ * default; frame has pad and placeholder.
+ * @param {KeyForm} form
+ * @returns {{ entry: Key, problem: null } | { entry: null, problem: { code: "badPad", value: string } }}
+ */
+export function keyOf(form) {
+  /** @type {Key} */
+  const entry = { type: form.type };
+  if (form.type === "int" || form.type === "frame") {
+    const pad = form.pad.trim();
+    if (pad) {
+      const n = Number(pad);
+      if (!Number.isInteger(n) || n < 1 || n > 10) return { entry: null, problem: { code: "badPad", value: pad } };
+      entry.pad = n;
+    }
+  }
+  if (form.type === "str") {
+    if (form.pattern.trim()) entry.pattern = form.pattern.trim();
+    const choices = form.choices
+      .split(",")
+      .map((x) => x.trim())
+      .filter(Boolean);
+    if (choices.length) entry.choices = [...new Set(choices)];
+    if (form.default.trim()) entry.default = form.default.trim();
+  }
+  if (form.type === "frame" && (form.placeholder === "hash" || form.placeholder === "printf")) entry.placeholder = form.placeholder;
+  return { entry, problem: null };
+}
+
+/**
+ * A template from its form; empty optional fields are left out. A "file" kind is written only when the entry had it,
+ * since file is the default.
+ * @param {{ path: string, root: string, kind: string, publishType: string, description: string }} form
+ * @param {Template | null} [before]
+ * @returns {Template}
+ */
+export function templateOf(form, before = null) {
+  /** @type {Template} */
+  const out = { path: form.path.trim(), root: form.root };
+  if (form.kind === "folder" || (form.kind === "file" && before?.kind === "file")) out.kind = form.kind;
+  if (form.publishType.trim()) out.publishType = form.publishType.trim();
+  if (form.description.trim()) out.description = form.description.trim();
+  return out;
 }

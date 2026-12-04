@@ -1,16 +1,18 @@
-// Admin panel, project configuration (ADR-0051): the programs of the studio defaults or of one project, with allowed
-// versions, environment, arguments, locations, and plugins. A project shows where each program comes from and can go
-// back to the studio default. Saves send the whole document with its version; other sections pass through unchanged.
+// Admin panel, project configuration (ADR-0051): the studio defaults or one project, with its pinning, programs
+// (allowed versions, environment, arguments, locations, plugins), storage roots, keys and path templates, and publish
+// settings (admin-config-paths.js). A project shows where each entry comes from and can go back to the studio default.
+// Saves send the whole document with its version; only the edited entry changes.
 
 import { availablePlugins, CORELINE_PLUGIN, KNOWN_SOFTWARE, softwareLabel } from "/shared/paths/software.ts";
 import { t } from "../i18n/index.js";
 import { api } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
 import { confirmAction, FormError, openForm } from "../lib/form.js";
-import { entryOf, formOf, OSES, SOFTWARE_KEY, softwareRows, withEntry, withSoftware } from "../lib/project-config.js";
+import { entryOf, formOf, OSES, SOFTWARE_KEY, softwareRows } from "../lib/project-config.js";
 import { PIPELINE_EVENT, realtime } from "../lib/realtime.js";
 import { replaceAddress } from "../lib/router.js";
 import { loadProjects } from "./admin-projects.js";
+import { keysSection, loadScope, pinningSection, publishSection, rootsSection, saveEntry, sourceBadge, templatesSection } from "./admin-config-paths.js";
 import { button, reload } from "./admin-schema.js";
 
 /**
@@ -18,10 +20,7 @@ import { button, reload } from "./admin-schema.js";
  * @typedef {import("../lib/project-config.js").SoftwareRow} SoftwareRow
  * @typedef {import("../lib/project-config.js").SoftwareForm} SoftwareForm
  * @typedef {import("./admin-projects.js").Project} Project
- * @typedef {{ software?: Record<string, Software>, [section: string]: unknown }} StudioDoc
- * @typedef {{ software?: Record<string, Software | null>, base?: number | null, [section: string]: unknown }} OverrideDoc
- * @typedef {{ project: null, version: number | null, doc: StudioDoc, rows: SoftwareRow[] }
- *   | { project: number, version: number | null, doc: OverrideDoc, studioVersion: number | null, pinned: boolean, rows: SoftwareRow[] }} Loaded
+ * @typedef {import("./admin-config-paths.js").Scope} Scope
  */
 
 /** Plugin labels by key; studio plugins will bring their own (ADR-0051). */
@@ -39,9 +38,6 @@ const FIELD_LABELS = {
   paths: "config.paths",
   icon: "config.icon",
 };
-
-/** @type {Record<import("../lib/project-config.js").Source, string>} */
-const SOURCE_LABELS = { studio: "config.sourceStudio", changed: "config.sourceChanged", added: "config.sourceAdded", removed: "config.sourceRemoved" };
 
 /** @type {Record<"windows" | "mac" | "linux", string>} */
 const OS_LABELS = { windows: "config.pathsWindows", mac: "config.pathsMac", linux: "config.pathsLinux" };
@@ -95,84 +91,59 @@ export async function renderProjectConfig(el) {
 }
 
 /**
- * Reads one scope: the studio document, or a project's override with the studio version it builds on.
- * @param {number | null} project
- * @returns {Promise<Loaded>}
- */
-async function load(project) {
-  if (project === null) {
-    /** @type {{ version: number | null, config: StudioDoc }} */
-    const s = await api("GET", "/pipeline");
-    return { project: null, version: s.version, doc: s.config, rows: softwareRows(s.config.software, null) };
-  }
-  /** @type {[{ version: number | null, override: OverrideDoc }, { versions: { studio: number | null }, pinned: boolean }]} */
-  const [own, effective] = await Promise.all([api("GET", `/pipeline/projects/${project}`), api("GET", `/pipeline/projects/${project}/effective`)]);
-  const studioVersion = effective.versions.studio;
-  /** @type {StudioDoc} */
-  const studio = studioVersion === null ? {} : (await api("GET", `/pipeline?version=${studioVersion}`)).config;
-  return {
-    project,
-    version: own.version,
-    doc: own.override,
-    studioVersion,
-    pinned: effective.pinned,
-    rows: softwareRows(studio.software, own.override.software),
-  };
-}
-
-/**
- * Saves one program's entry in the loaded scope: an entry, `null` (a project stops using a studio program), or
- * `undefined` (removed from the studio; for a project, back to the studio default).
- * @param {Loaded} loaded
- * @param {string} key
- * @param {Software | null | undefined} value
- */
-async function save(loaded, key, value) {
-  if (loaded.project === null) {
-    const config = withSoftware(loaded.doc, withEntry(loaded.doc.software, key, value === null ? undefined : value));
-    await api("PUT", "/pipeline", { config, expectedVersion: loaded.version });
-  } else {
-    const override = withSoftware(loaded.doc, withEntry(loaded.doc.software, key, value));
-    await api("PUT", `/pipeline/projects/${loaded.project}`, { override, expectedVersion: loaded.version });
-  }
-}
-
-/**
  * @param {HTMLElement} el
  * @param {number | null} project
  * @param {Project[]} projects
  * @param {() => void} redraw
  */
 async function drawScope(el, project, projects, redraw) {
-  const loaded = await load(project);
-  const name = projects.find((p) => p.id === project)?.name ?? "";
+  const scope = await loadScope(project, projects.find((p) => p.id === project)?.name ?? "");
+  const name = scope.name;
   const after = (/** @type {Promise<boolean>} */ done) => void done.then((ok) => ok && redraw());
   /** @type {string} */
   let status;
-  if (loaded.project === null) status = loaded.version === null ? t("config.studioNone") : t("config.studioVersion", { version: loaded.version });
-  else if (loaded.studioVersion === null) status = t("config.projectNoStudio", { name });
-  else status = loaded.pinned ? t("config.projectPinned", { name, version: loaded.studioVersion }) : t("config.projectLatest", { name, version: loaded.studioVersion });
-  const used = new Set(loaded.rows.map((r) => r.key));
+  if (scope.project === null) status = scope.version === null ? t("config.studioNone") : t("config.studioVersion", { version: scope.version });
+  else if (scope.studioVersion === null) status = t("config.projectNoStudio", { name });
+  else status = scope.pinned ? t("config.projectPinned", { name, version: scope.studioVersion }) : t("config.projectLatest", { name, version: scope.studioVersion });
   render(
     el,
+    h("p", { class: "ct-muted", role: "status" }, status),
+    pinningSection(scope, after),
+    softwareSection(scope, after),
+    rootsSection(scope, after),
+    keysSection(scope, after),
+    templatesSection(scope, after),
+    publishSection(scope, after),
+  );
+}
+
+/**
+ * @param {Scope} scope
+ * @param {(done: Promise<boolean>) => void} after
+ */
+function softwareSection(scope, after) {
+  const rows = softwareRows(scope.studio.software, scope.project === null ? null : (scope.doc.software ?? {}));
+  const used = new Set(rows.map((r) => r.key));
+  return h(
+    "section",
+    { class: "ct-config__section" },
     h(
       "div",
       { class: "ct-admin__bar" },
       h("h3", { class: "ct-admin__subtitle" }, t("config.software")),
-      button(t("config.addSoftware"), () => after(editSoftware(loaded, null, used))),
+      button(t("config.addSoftware"), () => after(editSoftware(scope, null, used))),
     ),
-    h("p", { class: "ct-muted", role: "status" }, status),
-    loaded.rows.length === 0 ? h("p", { class: "ct-muted" }, loaded.project === null ? t("config.noSoftwareStudio") : t("config.noSoftwareProject")) : null,
+    rows.length === 0 ? h("p", { class: "ct-muted" }, scope.project === null ? t("config.noSoftwareStudio") : t("config.noSoftwareProject")) : null,
     h(
       "ul",
       { class: "ct-list" },
-      loaded.rows.map((row) => softwareItem(loaded, row, used, after)),
+      rows.map((row) => softwareItem(scope, row, used, after)),
     ),
   );
 }
 
 /**
- * @param {Loaded} loaded
+ * @param {Scope} loaded
  * @param {SoftwareRow} row
  * @param {Set<string>} used
  * @param {(done: Promise<boolean>) => void} after
@@ -197,7 +168,7 @@ function softwareItem(loaded, row, used, after) {
       { class: "ct-admin__main" },
       h("span", { class: "ct-admin__name" }, label),
       h("code", { class: "ct-muted" }, row.key),
-      inProject ? h("span", { class: row.source === "studio" ? "ct-badge" : "ct-badge ct-badge--on" }, t(SOURCE_LABELS[row.source])) : null,
+      sourceBadge(loaded, row.source),
       h("span", { class: "ct-admin__choices ct-muted" }, details.join(" · ")),
     ),
     h(
@@ -205,7 +176,7 @@ function softwareItem(loaded, row, used, after) {
       { class: "ct-admin__actions" },
       row.entry ? button(t("admin.edit"), () => after(editSoftware(loaded, row, used))) : null,
       row.source === "changed" || row.source === "removed"
-        ? button(t("config.reset"), () => after(confirmAction(t("config.resetTitle", { name: label }), t("config.resetText"), t("config.reset"), () => save(loaded, row.key, undefined))))
+        ? button(t("config.reset"), () => after(confirmAction(t("config.resetTitle", { name: label }), t("config.resetText"), t("config.reset"), () => saveEntry(loaded, "software", row.key, undefined))))
         : null,
       row.entry
         ? button(
@@ -217,7 +188,7 @@ function softwareItem(loaded, row, used, after) {
                   inProject ? t("config.removeTextProject") : t("config.removeTextStudio"),
                   t("form.remove"),
                   // A studio program leaves a project through `null`; a program only this project adds is just dropped.
-                  () => save(loaded, row.key, inProject && row.studio ? null : undefined),
+                  () => saveEntry(loaded, "software", row.key, inProject && row.studio ? null : undefined),
                 ),
               ),
             "ct-button--quiet",
@@ -238,7 +209,7 @@ function pluginsOf(key, entry) {
 
 /**
  * The dialog that adds a program (`row` null) or edits one. A project's dialog shows the studio value under each field.
- * @param {Loaded} loaded
+ * @param {Scope} loaded
  * @param {SoftwareRow | null} row
  * @param {Set<string>} used
  * @returns {Promise<boolean>}
@@ -327,7 +298,7 @@ function editSoftware(loaded, row, used) {
       );
       if (r.problem) throw new FormError(t(r.problem.code === "badEnv" ? "config.badEnv" : "config.badVersion", { value: r.problem.value }));
       if (!row && !KNOWN_SOFTWARE[key] && !r.entry.paths) throw new FormError(t("config.customNeedsPaths"));
-      await save(loaded, key, r.entry);
+      await saveEntry(loaded, "software", key, r.entry);
     },
   });
 }
