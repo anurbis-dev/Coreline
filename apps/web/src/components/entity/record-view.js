@@ -408,6 +408,7 @@ export class CtRecordView extends HTMLElement {
     const { type, schema } = props;
     const layout = this.currentLayout();
     const projectId = props.projectId ?? record.projectId;
+    const deckProject = type.key === "project" ? record.id : projectId;
     const tab = this.visibleTab();
     return h(
       "div",
@@ -428,7 +429,8 @@ export class CtRecordView extends HTMLElement {
           h("a", { class: "ct-record__type ct-record__type--badge", href: projectId !== null && type.projectScoped ? `/projects/${projectId}/${type.key}` : `/data/${type.key}` }, type.label),
           layout.name ? h("span", { class: "ct-record__view-name" }, `[${layout.name}]`) : null,
           h("span", { class: "ct-record__spacer" }),
-          tasksOf(schema)?.type.key === type.key ? deckButton({ task: { type: type.key, id: record.id }, projectId }) : null,
+          // Every record of a project can be opened in its software (ADR-0052); only a task becomes the program's task.
+          deckProject !== null ? deckButton({ record: { type: type.key, id: record.id }, isTask: tasksOf(schema)?.type.key === type.key, projectId: deckProject }) : null,
           iconButton({ icon: "more", label: t("record.pageSettings"), haspopup: true, onclick: (e) => this.openPageMenu(/** @type {Element} */ (e.currentTarget)) }),
         ),
         h(

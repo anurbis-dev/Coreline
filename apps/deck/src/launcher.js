@@ -7,7 +7,9 @@ import {
   ApiError,
   forgetLocalData,
   forgetSession,
+  localSignInLogin,
   myProjects,
+  openLocalSession,
   openSession,
   readConfig,
   removeExplicitCache,
@@ -191,16 +193,29 @@ export class Launcher extends EventEmitter {
   }
 
   /**
-   * Signs in. The running agent is stopped first, because it serves the previous identity. Signing in as another
-   * user or on another server removes the previous user's local copy and the pre-ADR-0033 shared one.
+   * The login the server offers for local sign-in to this machine (ADR-0029), or null; the sign-in form then shows
+   * "Continue as <login>". The server alone decides, as for `coreline login --local`.
+   * @param {unknown} server
+   */
+  async localLogin(server) {
+    return typeof server === "string" ? localSignInLogin(server) : null;
+  }
+
+  /**
+   * Signs in, with login and password or, with `local: true`, through the server's local sign-in (ADR-0029). The
+   * running agent is stopped first, because it serves the previous identity. Signing in as another user or on another
+   * server removes the previous user's local copy and the pre-ADR-0033 shared one.
    * @param {unknown} input
    */
   signIn(input) {
-    const body = /** @type {{ server?: unknown, login?: unknown, password?: unknown } | null} */ (input);
-    if (!body || typeof body.server !== "string" || typeof body.login !== "string" || typeof body.password !== "string") {
+    const body = /** @type {{ server?: unknown, login?: unknown, password?: unknown, local?: unknown } | null} */ (input);
+    const local = body?.local === true;
+    if (!body || typeof body.server !== "string" || (!local && (typeof body.login !== "string" || typeof body.password !== "string"))) {
       return Promise.resolve(failure(new ApiError(400, "invalid", "server, login, and password are required")));
     }
-    const { server, login, password } = body;
+    const server = body.server;
+    const login = typeof body.login === "string" ? body.login : "";
+    const password = typeof body.password === "string" ? body.password : "";
     return this.serial(async () => {
       try {
         const path = this.opts.configPath;
@@ -210,7 +225,8 @@ export class Launcher extends EventEmitter {
         this.session = null;
         this.connected = false;
         this.task = null;
-        const opened = await openSession(server, login, password, previous ? { ...previous, ...(previousKey ? { apiKey: previousKey } : {}) } : null);
+        const previousSession = previous ? { ...previous, ...(previousKey ? { apiKey: previousKey } : {}) } : null;
+        const opened = local ? await openLocalSession(server, previousSession) : await openSession(server, login, password, previousSession);
         const before = storedUser(previous?.user);
         if (!before || typeof previous?.server !== "string" || previous.server !== opened.server || before.id !== opened.user.id) {
           // Another user (or an unknown one) used this config: an explicit cache file is theirs.
@@ -288,13 +304,17 @@ export class Launcher extends EventEmitter {
     }
   }
 
-  /** @param {unknown} projectId */
-  async software(projectId) {
+  /**
+   * The project's software as this computer has it (ADR-0018, ADR-0052): installs, allowed versions, plugins.
+   * @param {unknown} projectId
+   * @param {boolean} [rescan] look for installed software again first
+   */
+  async software(projectId, rescan = false) {
     if (!this.session) return failure(notSignedIn());
     if (!Number.isInteger(projectId)) return failure(new ApiError(400, "invalid", "project is required"));
     try {
       const agent = await this.serial(() => this.ensureAgent());
-      const data = /** @type {Record<string, unknown>} */ (await agentCall(agent.base, agent.token, "GET", `/software?project=${projectId}`));
+      const data = /** @type {Record<string, unknown>} */ (await agentCall(agent.base, agent.token, "GET", `/software?project=${projectId}${rescan ? "&rescan=1" : ""}`));
       return { ok: /** @type {const} */ (true), ...data };
     } catch (error) {
       return failure(error);
@@ -356,11 +376,17 @@ export class Launcher extends EventEmitter {
    * Follows the connected programs of the running agent, for the window. Null while no agent runs.
    * @param {(list: import("./programs.js").Program[]) => void} onList
    * @param {() => void} [onEnd]
+   * @param {(project: number | null) => void} [onSoftware] a project's configuration changed (ADR-0052)
    */
-  programs(onList, onEnd) {
+  programs(onList, onEnd, onSoftware) {
     const agent = this.agent.running;
     if (!agent) return null;
-    return new ProgramsFeed({ base: agent.base, token: agent.token, onList, ...(onEnd ? { onEnd } : {}) });
+    return new ProgramsFeed({ base: agent.base, token: agent.token, onList, ...(onEnd ? { onEnd } : {}), ...(onSoftware ? { onSoftware } : {}) });
+  }
+
+  /** Who is signed in where, as a key for per-user settings such as the last project; null when signed out. */
+  sessionKey() {
+    return this.session ? `${this.session.server}|${this.session.user.id}` : null;
   }
 
   /** Stops the agent for Deck's quit. */

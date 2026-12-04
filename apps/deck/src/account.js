@@ -124,6 +124,53 @@ export async function openSession(serverInput, login, password, previous = null)
   const session = /** @type {{ token: string, user: { id: number, login: string, name: string } }} */ (
     await api(server, null, "POST", "/api/auth/login", { login, password, returnToken: true })
   );
+  return keyForSession(server, session, previous);
+}
+
+/**
+ * The login the server offers for local sign-in to this machine (ADR-0029), or null. The server decides: it answers
+ * with a login only when `LOCAL_SIGN_IN` is set and the request comes from its own machine, as for `coreline login
+ * --local`. An unreachable server or an older one without the route is null.
+ * @param {string} serverInput
+ * @returns {Promise<string | null>}
+ */
+export async function localSignInLogin(serverInput) {
+  let server;
+  try {
+    server = normalizeServer(serverInput);
+  } catch {
+    return null;
+  }
+  try {
+    const body = /** @type {{ login?: unknown }} */ (await api(server, null, "GET", "/api/auth/local"));
+    return typeof body?.login === "string" && body.login ? body.login : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Signs in without a password through the server's local sign-in (ADR-0029), then creates or reuses Deck's API key
+ * exactly like a password sign-in. The server refuses (404) unless it offers local sign-in to this machine.
+ * @param {string} serverInput
+ * @param {{ server?: string, apiKey?: string, apiKeyId?: number | null, user?: { id: number } } | null} [previous]
+ */
+export async function openLocalSession(serverInput, previous = null) {
+  const server = normalizeServer(serverInput);
+  const session = /** @type {{ token: string, user: { id: number, login: string, name: string } }} */ (
+    await api(server, null, "POST", "/api/auth/local", { returnToken: true })
+  );
+  return keyForSession(server, session, previous);
+}
+
+/**
+ * Turns a fresh session into Deck's API key: the stored key when it still belongs to this user on this server, else a
+ * new one (the old one revoked). The session itself is closed afterwards.
+ * @param {string} server
+ * @param {{ token: string, user: { id: number, login: string, name: string } }} session
+ * @param {{ server?: string, apiKey?: string, apiKeyId?: number | null, user?: { id: number } } | null} previous
+ */
+async function keyForSession(server, session, previous) {
   let apiKey = previous?.apiKey;
   let apiKeyId = previous?.apiKeyId;
   let reuse = previous?.server === server && previous?.user?.id === session.user.id && typeof apiKey === "string" && Number.isInteger(apiKeyId);

@@ -11,7 +11,8 @@ import { onSessionChange } from "./session.js";
  *   | { t: "columns_stale", types?: string[], ids?: number[] } | { t: "reload" } | { t: "error", message: string }} ViewMessage
  * @typedef {"connecting" | "live" | "offline"} ConnectionState
  * @typedef {{ type: string, id: number, field: string }} ReviewTarget
- * @typedef {{ device: string, name: string, version: string, commands: string[], since: string }} Deck
+ * @typedef {{ key: string, versions: Array<string | null>, configured?: true }} InstalledSoftware
+ * @typedef {{ device: string, name: string, version: string, commands: string[], features?: string[], software?: InstalledSoftware[] | null, since: string }} Deck
  */
 
 /** The close code the server uses when the session behind a socket ended. */

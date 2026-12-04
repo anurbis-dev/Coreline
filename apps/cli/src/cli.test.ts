@@ -583,7 +583,7 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     const received: Array<Record<string, unknown>> = [];
     ws.on("message", (d) => {
       const m = JSON.parse(d.toString()) as Record<string, unknown>;
-      if (m.t === "hello") ws.send(JSON.stringify({ t: "deck", protocol: 1, device: "cli-test-device", name: "Workstation", version: "0.1.0", commands: ["launch", "set_context"] }));
+      if (m.t === "hello") ws.send(JSON.stringify({ t: "deck", protocol: 1, device: "cli-test-device", name: "Workstation", version: "0.1.0", commands: ["launch", "set_context"], features: ["launch_entity"] }));
       if (m.t !== "command") return;
       received.push(m);
       ws.send(JSON.stringify({ t: "command_result", id: m.id, ok: true, result: { kind: m.kind } }));
@@ -596,9 +596,12 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
       assert.equal((await ok("admin", ["decks"])).decks[0].name, "Workstation");
       assert.deepEqual((await ok("admin", ["deck", "launch", "task", String(task), "--program", "blender", "--device", "cli-test-device"])).result, { kind: "launch" });
       assert.deepEqual((await ok("admin", ["deck", "context", "task", String(task)])).result, { kind: "set_context" });
+      assert.deepEqual((await ok("admin", ["deck", "launch", "task", String(task), "--entity", "--program", "maya"])).result, { kind: "launch" });
+      assert.equal((await cli("admin", ["deck", "context", "task", String(task), "--entity"])).code, EXIT.usage);
       assert.deepEqual(received.map((m) => [m.kind, m.args]), [
         ["launch", { task: { type: "task", id: task }, program: "blender" }],
         ["set_context", { task: { type: "task", id: task } }],
+        ["launch", { entity: { type: "task", id: task }, program: "maya" }],
       ]);
       assert.equal((await cli("admin", ["deck", "context", "task", "999999"])).code, EXIT.notFound);
     } finally {

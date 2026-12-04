@@ -104,10 +104,18 @@ function serveUi() {
   });
 }
 
+/**
+ * The Coreline plugins launched programs load (ADR-0052): `integrations` in the installer's resources, the repository's
+ * integrations folder in development.
+ */
+function pluginsDir() {
+  return app.isPackaged ? join(process.resourcesPath, "integrations") : fileURLToPath(new URL("../../../integrations", import.meta.url));
+}
+
 /** How the agent runs: the bundle from the installer's resources when packaged, the TypeScript source in development. */
 function agentOptions() {
   const entry = app.isPackaged ? join(process.resourcesPath, "agent", "agent.cjs") : devAgentEntry;
-  return { entry, execPath: process.execPath, execArgv: ["--no-warnings=ExperimentalWarning"] };
+  return { entry, execPath: process.execPath, execArgv: ["--no-warnings=ExperimentalWarning"], env: { ...process.env, CORELINE_PLUGINS_DIR: pluginsDir() } };
 }
 
 /** @type {BrowserWindow | null} */
@@ -196,6 +204,9 @@ if (updateSmokeOut) {
       () => {
         if (feed === next) feed = null;
         if (win && !win.isDestroyed()) win.webContents.send("programs", { running: false, list: [] });
+      },
+      (project) => {
+        if (win && !win.isDestroyed()) win.webContents.send("software-changed", { project });
       },
     );
     if (!next) {
@@ -342,17 +353,31 @@ if (updateSmokeOut) {
     await booted;
     return launcher.signIn(body);
   });
+  ipcMain.handle("local-login", async (_event, server) => launcher.localLogin(server));
   ipcMain.handle("sign-out", async () => {
     await booted;
     return launcher.signOut();
   });
   ipcMain.handle("projects", async () => {
     await booted;
-    return launcher.projects();
+    const result = await launcher.projects();
+    if (!result.ok) return result;
+    const key = launcher.sessionKey();
+    const last = key ? (await readSettings(settingsFile)).lastProject?.[key] : undefined;
+    return { ...result, last: Number.isInteger(last) ? last : null };
   });
-  ipcMain.handle("software", async (_event, projectId) => {
+  // The window remembers the project it shows, per server and user (ADR-0052).
+  ipcMain.handle("choose-project", async (_event, projectId) => {
     await booted;
-    return launcher.software(projectId);
+    const key = launcher.sessionKey();
+    if (!key || !Number.isInteger(projectId)) return { ok: false, code: "invalid", message: "project is required" };
+    const settings = await readSettings(settingsFile);
+    await writeSettings(settingsFile, { ...settings, lastProject: { ...settings.lastProject, [key]: projectId } });
+    return { ok: true };
+  });
+  ipcMain.handle("software", async (_event, projectId, rescan) => {
+    await booted;
+    return launcher.software(projectId, rescan === true);
   });
   ipcMain.handle("launch", async (_event, body) => {
     await booted;

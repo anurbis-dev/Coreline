@@ -41,6 +41,17 @@
       {
         "from": "dist/agent",
         "to": "agent"
+      },
+      {
+        "from": "../../integrations",
+        "to": "integrations",
+        "filter": [
+          "**/*",
+          "!**/tests/**",
+          "!**/__pycache__/**",
+          "!**/*.test.js",
+          "!**/*.pyc"
+        ]
       }
     ],
     "asar": true,

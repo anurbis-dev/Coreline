@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ApiError } from "./api.js";
-import { deckErrorKey, pickDeck, programsOf } from "./decks.js";
+import { deckErrorKey, installedOn, opensRecords, pickDeck, programsOf, versionAllowed } from "./decks.js";
 import { DECKS_EVENT, realtime } from "./realtime.js";
 
 const deck = (/** @type {string} */ device, /** @type {string} */ since) => ({ device, name: device.toUpperCase(), version: "0.1.0", commands: ["launch", "set_context"], since });
@@ -18,9 +18,10 @@ test("the target Deck: the only one, the one this browser remembers, else the ol
 
 test("programs come from the project's software configuration", () => {
   assert.deepEqual(programsOf({ software: { blender: { label: "Blender" }, nuke: {} } }), [
-    { key: "blender", label: "Blender" },
-    { key: "nuke", label: "nuke" },
+    { key: "blender", label: "Blender", versions: [] },
+    { key: "nuke", label: "nuke", versions: [] },
   ]);
+  assert.deepEqual(programsOf({ software: { blender: { versions: ["4.2", 3] } } })[0]?.versions, ["4.2"]);
   assert.deepEqual(programsOf({}), []);
   assert.deepEqual(programsOf(null), []);
 });
@@ -51,4 +52,30 @@ test("presence arrives as a list after hello, then as changes by device", () => 
   assert.equal(realtime.decks.size, 0);
   assert.equal(events, 5);
   realtime.removeEventListener(DECKS_EVENT, count);
+});
+
+test("a program is installed on a Deck when an allowed version is (ADR-0052)", () => {
+  const blender = { key: "blender", label: "Blender", versions: ["4.2"] };
+  const base = deck("aaaa-device", "1");
+  assert.equal(installedOn(base, blender), "unknown", "an older Deck does not say");
+  assert.equal(installedOn({ ...base, software: [] }, blender), "no");
+  assert.equal(installedOn({ ...base, software: [{ key: "blender", versions: ["4.1.0"] }] }, blender), "no", "not an allowed version");
+  assert.equal(installedOn({ ...base, software: [{ key: "blender", versions: ["4.1.0", "4.2.3"] }] }, blender), "yes");
+  assert.equal(installedOn({ ...base, software: [{ key: "blender", versions: [null] }] }, { ...blender, versions: [] }), "yes");
+  assert.equal(installedOn({ ...base, software: [{ key: "blender", versions: [], configured: true }] }, blender), "yes");
+  assert.equal(versionAllowed("15.0v2", ["15.0"]), true);
+  assert.equal(versionAllowed("4.20", ["4.2"]), false);
+  assert.equal(opensRecords(base), false);
+  assert.equal(opensRecords({ ...base, features: ["launch_entity"] }), true);
+});
+
+test("a saved pipeline configuration is announced to the page", () => {
+  /** @type {unknown[]} */
+  const seen = [];
+  const listen = (/** @type {Event} */ e) => seen.push(/** @type {CustomEvent} */ (e).detail.project);
+  realtime.addEventListener("pipeline", listen);
+  realtime.receive({ t: "pipeline", project: 4 });
+  realtime.receive({ t: "pipeline", project: null });
+  realtime.removeEventListener("pipeline", listen);
+  assert.deepEqual(seen, [4, null]);
 });

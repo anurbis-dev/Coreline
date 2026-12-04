@@ -72,7 +72,7 @@ describe("commands from the web to Coreline Deck (ADR-0050)", { skip: skipWithou
     await c.next((m) => m.t === "hello");
     return c;
   };
-  const call = async (who: string, method: "GET" | "POST", path: string, payload?: unknown) => {
+  const call = async (who: string, method: "GET" | "POST" | "PUT", path: string, payload?: unknown) => {
     const res = await app.inject({ method, url: path, ...(payload === undefined ? {} : { payload: payload as object }), headers: { authorization: `Bearer ${tokens[who]}` } });
     return { status: res.statusCode, body: res.json() };
   };
@@ -184,6 +184,22 @@ describe("commands from the web to Coreline Deck (ADR-0050)", { skip: skipWithou
     assert.equal(failed.status, 502);
     assert.equal(failed.body.error.code, "deck_failed");
     assert.deepEqual(failed.body.error.details, { code: "failed", message: "disk full" });
+
+    // A shot as the context (ADR-0052): refused for a Deck that did not declare launch_entity, then delivered.
+    const shotArgs = { entity: { type: "task", id: tasks.mine }, program: "maya" };
+    assert.equal((await call("ann", "POST", "/api/me/decks/commands", { kind: "launch", args: shotArgs })).body.error.code, "deck_unsupported");
+    assert.equal((await call("ann", "POST", "/api/me/decks/commands", { kind: "launch", args: { entity: { type: "task", id: tasks.hidden } } })).status, 404);
+    assert.equal((await call("ann", "POST", "/api/me/decks/commands", { kind: "launch", args: { ...shotArgs, task: { type: "task", id: tasks.mine } } })).status, 400);
+    assert.equal((await call("ann", "POST", "/api/me/decks/commands", { kind: "launch", args: { program: "maya" } })).status, 400);
+    assert.equal((await call("ann", "POST", "/api/me/decks/commands", { kind: "set_context", args: shotArgs })).status, 400);
+    agent.send({ t: "deck", protocol: 1, device: "ws-device-02", name: "PC", version: "0.2.0", commands: ["launch", "set_context"], features: ["launch_entity"], software: [{ key: "maya", versions: ["2025"] }] });
+    const declared = await agent.next((m) => m.t === "decks" && Array.isArray(m.upserted));
+    assert.deepEqual((declared.upserted as Array<{ software: unknown }>)[0]!.software, [{ key: "maya", versions: ["2025"] }], "the web learns what is installed");
+    const viaEntity = call("ann", "POST", "/api/me/decks/commands", { kind: "launch", args: shotArgs });
+    const c3 = await agent.next((m) => m.t === "command");
+    assert.deepEqual(c3.args, shotArgs);
+    agent.send({ t: "command_result", id: c3.id, ok: true, result: { pid: 5 } });
+    assert.equal((await viaEntity).status, 200);
 
     // The Deck goes away while a command waits.
     const gone = call("ann", "POST", "/api/me/decks/commands", { kind: "set_context", args: { task: { type: "task", id: tasks.mine } } });

@@ -4,8 +4,9 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 
 /**
- * @typedef {{ autostart?: boolean }} Settings
+ * @typedef {{ autostart?: boolean, lastProject?: Record<string, number> }} Settings
  *   `autostart`: missing until Deck has applied the default (on) once, so a later "off" is kept.
+ *   `lastProject`: the project the window showed last, per server and user (`<server>|<user id>`).
  */
 
 /**

@@ -67,6 +67,41 @@ describe("Deck router (ADR-0050)", () => {
     assert.deepEqual(router.list(1)[0]!.commands, ["launch"]);
   });
 
+  test("installed software and features are optional, checked, and kept with the presence (ADR-0052)", () => {
+    const router = new DeckRouter();
+    const s = new FakeSocket();
+    router.register(1, s, hello("device-aaaa"));
+    assert.deepEqual([router.list(1)[0]!.features, router.list(1)[0]!.software], [[], null], "an older Deck says nothing");
+    const software = [
+      { key: "blender", versions: ["4.2.1", "4.2.1", null, "", 7] },
+      { key: "Bad Key", versions: [] },
+      { key: "blender", versions: ["dup"] },
+      { key: "comper", versions: [], configured: true },
+      "junk",
+    ];
+    router.register(1, s, hello("device-aaaa", { features: ["launch_entity", "Bad"], software }));
+    const info = router.list(1)[0]!;
+    assert.deepEqual(info.features, ["launch_entity"]);
+    assert.deepEqual(info.software, [{ key: "blender", versions: ["4.2.1", null] }, { key: "comper", versions: [], configured: true }]);
+    const many = Array.from({ length: 100 }, (_, i) => ({ key: `app_${i}`, versions: Array.from({ length: 40 }, (_, j) => `${j}.0`) }));
+    router.register(1, s, hello("device-aaaa", { software: many }));
+    assert.equal(router.list(1)[0]!.software!.length, 64);
+    assert.equal(router.list(1)[0]!.software![0]!.versions.length, 16);
+  });
+
+  test("a record other than a task goes only to a Deck that takes it", async () => {
+    const router = new DeckRouter();
+    const old = new FakeSocket();
+    router.register(1, old, hello("device-aaaa"));
+    const shot = { entity: { type: "shot", id: 3 }, program: "maya" };
+    assert.equal((await rejected(router.send(1, { kind: "launch", args: shot }))).code, "deck_unsupported");
+    assert.equal(old.sent.length, 0);
+    router.register(1, old, hello("device-aaaa", { features: ["launch_entity"] }));
+    void router.send(1, { kind: "launch", args: shot }).catch(() => {});
+    assert.deepEqual(old.last().args, shot);
+    router.unregister(1, old);
+  });
+
   test("sends to the only Deck and relays its answer", async () => {
     const router = new DeckRouter();
     const s = new FakeSocket();

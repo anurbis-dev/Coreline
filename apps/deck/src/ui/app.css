@@ -164,6 +164,21 @@ label {
   font-size: 0.875rem;
 }
 
+.local-sign-in {
+  display: grid;
+  gap: 0.4rem;
+  padding-bottom: 0.75rem;
+  border-bottom: 1px solid var(--ct-border);
+}
+
+.local-sign-in[hidden] {
+  display: none;
+}
+
+.local-sign-in p {
+  margin: 0;
+}
+
 label.switch {
   display: flex;
   align-items: center;
@@ -250,56 +265,141 @@ button:disabled {
   overflow-wrap: anywhere;
 }
 
-.projects,
-.software {
+/* The chosen project's software (ADR-0052): tiles that wrap down to one column in a narrow window. */
+.section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.25rem 0.75rem;
+  margin-bottom: 0.5rem;
+}
+
+.section-head h2 {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 650;
+}
+
+#project {
+  width: 100%;
+}
+
+.grid {
   display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr));
   gap: 0.5rem;
 }
 
-details.project {
-  border: 1px solid var(--ct-border);
-  border-radius: var(--ct-radius);
-  background: var(--ct-surface);
-}
-
-details.project > summary {
-  min-height: var(--ct-touch);
-  display: flex;
-  align-items: center;
-  padding: 0 0.75rem;
-  cursor: pointer;
-  font-weight: 600;
-  overflow-wrap: anywhere;
-}
-
-details.project[open] > summary {
-  border-bottom: 1px solid var(--ct-border);
-}
-
-details.project > .software,
-details.project > p {
-  padding: 0.75rem;
+.grid > p {
+  grid-column: 1 / -1;
 }
 
 .card {
   border: 1px solid var(--ct-border);
   border-radius: var(--ct-radius);
+  background: var(--ct-surface);
   padding: 0.75rem;
   display: grid;
-  gap: 0.4rem;
+  gap: 0.5rem;
+  align-content: start;
+}
+
+/* Allowed by the project but not here: greyed, the reason under the name. */
+.card.unavailable {
+  background: transparent;
+  border-style: dashed;
+}
+
+.card.unavailable .tile,
+.card.unavailable h3 {
+  opacity: 0.6;
 }
 
 .card-head {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
+  gap: 0.6rem;
+  min-width: 0;
+}
+
+.card-title {
+  min-width: 0;
+}
+
+.card-title p {
+  margin: 0;
 }
 
 .card h3 {
   margin: 0;
   font-size: 1rem;
+  overflow-wrap: anywhere;
+}
+
+/* A neutral glyph for every program: its initials. No vendor logos. */
+.tile {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  border-radius: var(--ct-radius);
+  border: 1px solid var(--ct-border);
+  background: var(--ct-bg);
+  color: var(--ct-text);
+  font-weight: 700;
+  font-size: 0.95rem;
+  letter-spacing: 0.02em;
+}
+
+.badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+}
+
+.badges:empty {
+  display: none;
+}
+
+.badge {
+  font-size: 0.75rem;
+  line-height: 1.4;
+  padding: 0.05rem 0.5rem;
+  border-radius: 999px;
+  border: 1px solid var(--ct-border);
+  color: var(--ct-muted);
+}
+
+.badge-auto {
+  color: var(--ct-accent);
+  border-color: currentColor;
+}
+
+.badge-manual {
+  color: var(--ct-warn);
+  border-color: currentColor;
+}
+
+.badge-connected {
+  color: var(--ct-ok);
+  border-color: currentColor;
+  font-weight: 600;
+}
+
+.controls select {
+  flex: 1 1 6rem;
+}
+
+.controls button {
+  flex: 1 1 auto;
+}
+
+button.quiet {
+  min-height: 2rem;
+  padding: 0.2rem 0.6rem;
+  font-size: 0.875rem;
 }
 
 .row {
