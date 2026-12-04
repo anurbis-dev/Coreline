@@ -8,24 +8,10 @@ name: Deck
 # the packaged app reads an update feed from a stub server and must see the newer version. The update metadata
 # (latest*.yml) and blockmaps are uploaded with the installers; nothing is published anywhere.
 
+# Manual only (ADR-0055): a run takes about 40 billed minutes (macOS minutes count 10x, Windows 2x), and Deck's code is
+# already covered by its Node tests in ci.yml. Run it from the Actions tab before publishing a Deck release, or when a
+# change touches packaging, the Electron shell, or the plugins that ship in the installer.
 on:
-  pull_request:
-    paths:
-      - apps/deck/**
-      - apps/agent/**
-      - integrations/**
-      - packages/shared/**
-      - package-lock.json
-      - .github/workflows/deck.yml
-  push:
-    branches: [main]
-    paths:
-      - apps/deck/**
-      - apps/agent/**
-      - integrations/**
-      - packages/shared/**
-      - package-lock.json
-      - .github/workflows/deck.yml
   workflow_dispatch:
 
 concurrency:
