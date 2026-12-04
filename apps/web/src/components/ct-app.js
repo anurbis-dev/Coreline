@@ -11,6 +11,7 @@ import { CtTopbar } from "./ct-topbar.js";
 /**
  * Pages by path, first match wins. `public` pages are shown without a signed-in user.
  * `wide` pages fill the window under the bars and scroll inside themselves.
+ * `redirect` sends the bare address on.
  * `bare` pages are shown without the top bars (the forced password change, ADR-0054).
  * @type {{ path: string, tag: string, public?: boolean, wide?: boolean, bare?: boolean, params?: Record<string, string> }[]}
  */
