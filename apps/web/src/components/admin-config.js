@@ -5,7 +5,6 @@
 
 import { availablePlugins, CORELINE_PLUGIN, KNOWN_SOFTWARE, softwareLabel } from "/shared/paths/software.ts";
 import { t } from "../i18n/index.js";
-import { api } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
 import { confirmAction, FormError, openForm } from "../lib/form.js";
 import { entryOf, formOf, OSES, SOFTWARE_KEY, softwareRows } from "../lib/project-config.js";
@@ -98,16 +97,12 @@ export async function renderProjectConfig(el) {
  */
 async function drawScope(el, project, projects, redraw) {
   const scope = await loadScope(project, projects.find((p) => p.id === project)?.name ?? "");
-  const name = scope.name;
   const after = (/** @type {Promise<boolean>} */ done) => void done.then((ok) => ok && redraw());
-  /** @type {string} */
-  let status;
-  if (scope.project === null) status = scope.version === null ? t("config.studioNone") : t("config.studioVersion", { version: scope.version });
-  else if (scope.studioVersion === null) status = t("config.projectNoStudio", { name });
-  else status = scope.pinned ? t("config.projectPinned", { name, version: scope.studioVersion }) : t("config.projectLatest", { name, version: scope.studioVersion });
+  // A project's studio version and pinning are its own section; the studio says which version it is at.
+  const status = scope.project !== null ? null : scope.version === null ? t("config.studioNone") : t("config.studioVersion", { version: scope.version });
   render(
     el,
-    h("p", { class: "ct-muted", role: "status" }, status),
+    status ? h("p", { class: "ct-muted", role: "status" }, status) : null,
     pinningSection(scope, after),
     softwareSection(scope, after),
     rootsSection(scope, after),
