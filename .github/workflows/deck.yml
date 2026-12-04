@@ -28,9 +28,10 @@ on:
       - .github/workflows/deck.yml
   workflow_dispatch:
 
+# A newer push to a pull request cancels its run still in progress; runs on main finish (ADR-0055).
 concurrency:
   group: deck-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
