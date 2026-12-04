@@ -12,13 +12,18 @@ import { createTestDb, skipWithoutDb } from "../../server/src/db/testing.ts";
 import { MetaService } from "../../server/src/meta/meta.ts";
 import { importSchema } from "../../server/src/meta/transfer.ts";
 import { PipelineService } from "../../server/src/pipeline/pipeline.ts";
-import { ApiError, forgetSession, myProjects, normalizeServer, openSession, readConfig, whoami, writeConfig, writeSession } from "./account.js";
+import { ApiError, forgetSession, localSignInLogin, myProjects, normalizeServer, openLocalSession, openSession, readConfig, whoami, writeConfig, writeSession } from "./account.js";
 import { AgentProcess, agentCall, freePort } from "./agent-process.js";
 
 test("normalizeServer keeps the origin only", () => {
   assert.equal(normalizeServer("http://127.0.0.1:3000/"), "http://127.0.0.1:3000");
   assert.equal(normalizeServer("https://studio.example"), "https://studio.example");
   assert.throws(() => normalizeServer("not a url"), ApiError);
+});
+
+test("local sign-in is not offered by a server that cannot be reached or a malformed address", async () => {
+  assert.equal(await localSignInLogin("http://127.0.0.1:9"), null);
+  assert.equal(await localSignInLogin("not a url"), null);
 });
 
 describe("Deck sign-in and launch", { skip: skipWithoutDb, concurrency: 1 }, () => {
@@ -72,7 +77,7 @@ describe("Deck sign-in and launch", { skip: skipWithoutDb, concurrency: 1 }, () 
       roots: {},
       keys: {},
       templates: {},
-      software: { blender: { label: "Blender", env: { STUDIO_FLAG: "on", OCIO: "C:\\studio\\config.ocio" }, args: ["--from-coreline"] } },
+      software: { maya: { label: "Maya", env: { STUDIO_FLAG: "on", OCIO: "C:\\studio\\config.ocio" }, args: ["--from-coreline"] } },
     }, await meta.load());
     dir = await mkdtemp(join(tmpdir(), "coreline-deck-account-"));
   });
@@ -111,35 +116,60 @@ describe("Deck sign-in and launch", { skip: skipWithoutDb, concurrency: 1 }, () 
     assert.equal(keys.body.keys[0].name, "desktop");
   });
 
+  test("local sign-in (ADR-0029): offered only when the server allows it, then the same desktop key", async () => {
+    // The shared server has no LOCAL_SIGN_IN: nothing is offered and the password-less route refuses.
+    assert.equal(await localSignInLogin(server), null);
+    await assert.rejects(() => openLocalSession(server), (error) => error instanceof ApiError && error.status === 404);
+    const auth = new AuthService(db.pool);
+    const local = buildApp({ checkDatabase: async () => {}, version: "test", api: { pool: db.pool, meta: new MetaService(db.pool), auth, perms: new PermissionService(db.pool), secureCookies: false, localSignIn: "bob" } });
+    await local.listen({ host: "127.0.0.1", port: 0 });
+    const localServer = `http://127.0.0.1:${/** @type {import("node:net").AddressInfo} */ (local.server.address()).port}`;
+    try {
+      assert.equal(await localSignInLogin(`${localServer}/`), "bob");
+      const session = await openLocalSession(localServer);
+      assert.equal(session.user.login, "bob");
+      assert.equal((await whoami(localServer, session.apiKey)).user.login, "bob");
+      const configPath = join(dir, "local.json");
+      await writeSession(configPath, session);
+      const again = await openLocalSession(localServer, { ...(await readConfig(configPath)), apiKey: session.apiKey });
+      assert.equal(again.apiKey, session.apiKey, "the same desktop key is reused, as with a password");
+      await forgetSession(configPath, session.apiKey);
+    } finally {
+      await local.close();
+    }
+  });
+
   test("starts the agent and launches with the project variables", async () => {
     const configPath = join(dir, "launch.json");
     const session = await openSession(server, "ann", "ann-password-1");
     const out = join(dir, "started.json");
     const script = join(dir, "record.cjs");
-    await writeFile(script, `const fs = require("fs"); fs.writeFileSync(process.argv[2], JSON.stringify({ project: process.env.CORELINE_PROJECT_ID || "", flag: process.env.STUDIO_FLAG || "", ocio: process.env.OCIO || "", agent: process.env.CORELINE_AGENT_URL ? "1" : "0" }));\n`);
+    await writeFile(script, `const fs = require("fs"); fs.writeFileSync(process.argv[2], JSON.stringify({ project: process.env.CORELINE_PROJECT_ID || "", flag: process.env.STUDIO_FLAG || "", ocio: process.env.OCIO || "", agent: process.env.CORELINE_AGENT_URL ? "1" : "0", plugin: (process.env.MAYA_SCRIPT_PATH || "").includes("integrations") }));\n`);
     const port = await freePort();
     await writeSession(configPath, session);
     const cfg = await readConfig(configPath);
     cfg.port = port;
     cfg.views = [];
-    cfg.apps = { blender: { path: process.execPath, args: [script, out] } };
+    cfg.apps = { maya: { path: process.execPath, args: [script, out] } };
     await writeConfig(configPath, cfg);
     agent = new AgentProcess({ configPath });
     const started = await agent.start(session.apiKey);
     try {
       const software = await agentCall(started.base, started.token, "GET", `/software?project=${ids.moon}`);
-      const blender = software.software.find((item) => item.key === "blender");
-      assert.equal(blender.available, true);
-      assert.equal(blender.configured, true);
-      assert.deepEqual(blender.env, { STUDIO_FLAG: "on", OCIO: "C:\\studio\\config.ocio" });
-      const launch = await agentCall(started.base, started.token, "POST", "/launch", { app: "blender", project: ids.moon });
-      assert.equal(launch.app, "blender");
+      const maya = software.software.find((item) => item.key === "maya");
+      assert.equal(maya.available, true);
+      assert.equal(maya.configured, true);
+      assert.deepEqual(maya.env, { STUDIO_FLAG: "on", OCIO: "C:\\studio\\config.ocio" });
+      // The agent run from source loads the Coreline plugin from the repository's integrations folder (ADR-0052).
+      assert.deepEqual(maya.plugins, [{ key: "coreline", loading: "auto" }]);
+      const launch = await agentCall(started.base, started.token, "POST", "/launch", { app: "maya", project: ids.moon });
+      assert.equal(launch.app, "maya");
       let body = "";
       for (let i = 0; i < 50 && !body; i++) {
         body = await readFile(out, "utf8").catch(() => "");
         if (!body) await new Promise((resolve) => setTimeout(resolve, 100));
       }
-      assert.deepEqual(JSON.parse(body), { project: String(ids.moon), flag: "on", ocio: "C:\\studio\\config.ocio", agent: "1" });
+      assert.deepEqual(JSON.parse(body), { project: String(ids.moon), flag: "on", ocio: "C:\\studio\\config.ocio", agent: "1", plugin: true });
       const me = await whoami(server, session.apiKey);
       assert.equal(me.user.login, "ann");
       const forgotten = await forgetSession(configPath, session.apiKey);

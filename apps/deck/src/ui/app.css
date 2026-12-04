@@ -164,6 +164,21 @@ label {
   font-size: 0.875rem;
 }
 
+.local-sign-in {
+  display: grid;
+  gap: 0.4rem;
+  padding-bottom: 0.75rem;
+  border-bottom: 1px solid var(--ct-border);
+}
+
+.local-sign-in[hidden] {
+  display: none;
+}
+
+.local-sign-in p {
+  margin: 0;
+}
+
 label.switch {
   display: flex;
   align-items: center;

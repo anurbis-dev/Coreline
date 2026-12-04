@@ -21,7 +21,8 @@ const t = createTranslator(/** @type {Record<string, string>} */ (en));
 /**
  * @typedef {{
  *   state: () => Promise<StateResult>,
- *   signIn: (body: { server: string, login: string, password: string }) => Promise<StateResult>,
+ *   signIn: (body: { server: string, login?: string, password?: string, local?: boolean }) => Promise<StateResult>,
+ *   localLogin: (server: string) => Promise<string | null>,
  *   signOut: () => Promise<StateResult>,
  *   projects: () => Promise<{ ok: true, projects: Project[], last: number | null } | Failure>,
  *   chooseProject: (projectId: number) => Promise<{ ok: boolean }>,
@@ -182,6 +183,40 @@ function signInView(server) {
   const loginInput = /** @type {HTMLInputElement} */ (h("input", { id: "login", name: "login", required: "true", autocomplete: "username" }));
   const passwordInput = /** @type {HTMLInputElement} */ (h("input", { id: "password", name: "password", type: "password", required: "true", autocomplete: "current-password" }));
   const submit = /** @type {HTMLButtonElement} */ (h("button", { class: "primary", type: "submit" }, [t("signIn.submit")]));
+  // Local sign-in (ADR-0029): when the server offers it to this machine, one button signs in as that login, no password.
+  const localButton = /** @type {HTMLButtonElement} */ (h("button", { class: "primary", type: "button" }));
+  const localBox = h("div", { class: "local-sign-in" }, [localButton, h("p", { class: "muted small" }, [t("signIn.orPassword")])]);
+  localBox.hidden = true;
+  /** @type {string | null} */
+  let localLogin = null;
+  let asked = 0;
+  const checkLocal = () => {
+    const generation = ++asked;
+    void api.localLogin(serverInput.value).then((login) => {
+      if (generation !== asked) return;
+      localLogin = login;
+      localBox.hidden = !login;
+      localButton.textContent = login ? t("signIn.continueAs", { login }) : "";
+      // With local sign-in on offer the password form is the second choice.
+      submit.className = login ? "" : "primary";
+    });
+  };
+  serverInput.addEventListener("change", checkLocal);
+  localButton.addEventListener("click", () => {
+    if (!localLogin) return;
+    localButton.disabled = true;
+    alert.hidden = true;
+    void api.signIn({ server: serverInput.value, local: true }).then((result) => {
+      if (result.ok && result.signedIn) {
+        show(result);
+        return;
+      }
+      localButton.disabled = false;
+      alert.hidden = false;
+      alert.textContent = result.ok ? t("error.generic") : errorText(result.code, result.message);
+      checkLocal();
+    });
+  });
   const form = h("form", {
     onsubmit: (event) => {
       event.preventDefault();
@@ -203,12 +238,14 @@ function signInView(server) {
     h("h2", undefined, [t("signIn.title")]),
     alert,
     h("label", undefined, [t("signIn.server"), serverInput]),
+    localBox,
     h("label", undefined, [t("signIn.login"), loginInput]),
     h("label", undefined, [t("signIn.password"), passwordInput]),
     submit,
   ]);
   root.replaceChildren(header(null, alert), h("main", undefined, [notices, h("section", { class: "panel" }, [form]), settingsSection()]));
   loginInput.focus();
+  checkLocal();
 }
 
 /** @param {Program} program */

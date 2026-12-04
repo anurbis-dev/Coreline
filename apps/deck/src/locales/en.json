@@ -73,5 +73,7 @@
   "plugin.unavailableHint": "This plugin is not shipped with Coreline Deck, so Deck does not load it.",
   "plugin.connected": "Connected",
   "plugin.connectedMany": "Connected ×{count}",
-  "home.notAllowedAny": "Installed, but not in a version this project allows."
+  "home.notAllowedAny": "Installed, but not in a version this project allows.",
+  "signIn.continueAs": "Continue as {login}",
+  "signIn.orPassword": "This server lets you sign in on its own computer without a password. Or sign in with a login and password below."
 }

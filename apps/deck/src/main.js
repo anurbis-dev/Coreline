@@ -353,6 +353,7 @@ if (updateSmokeOut) {
     await booted;
     return launcher.signIn(body);
   });
+  ipcMain.handle("local-login", async (_event, server) => launcher.localLogin(server));
   ipcMain.handle("sign-out", async () => {
     await booted;
     return launcher.signOut();
