@@ -1,12 +1,12 @@
 // The admin panel (M4): /admin/:section, /admin/types/:type for a type's fields, /admin/projects/:project for a
-// project's settings; /admin/journal keeps its filter and /admin/config its project in the query string.
+// project's settings, /admin/users/:user for one account (ADR-0054); /admin/journal keeps its filter and /admin/config its project in the query string.
 // Administrators only; the server refuses these calls for anyone else, the page just says so first.
 
 import { t } from "../i18n/index.js";
 import { h, render } from "../lib/dom.js";
 import { errorText } from "../lib/form.js";
 import { currentUser } from "../lib/session.js";
-import { renderGroups, renderRoles, renderUsers } from "./admin-access.js";
+import { renderGroups, renderRoles, renderUserAccount, renderUsers } from "./admin-access.js";
 import { renderProjectConfig } from "./admin-config.js";
 import { renderJournal } from "./admin-journal.js";
 import { renderNavigation } from "./admin-navigation.js";
@@ -34,7 +34,7 @@ export const ADMIN_SECTIONS = [
 ];
 
 export class CtAdmin extends HTMLElement {
-  /** @type {{ section?: string, type?: string, project?: string }} */
+  /** @type {{ section?: string, type?: string, project?: string, user?: string }} */
   params = {};
 
   connectedCallback() {
@@ -43,7 +43,7 @@ export class CtAdmin extends HTMLElement {
       render(this, h("h1", { class: "ct-page-title", tabindex: "-1" }, t("admin.title")), h("p", {}, t("admin.adminsOnly")));
       return;
     }
-    const current = this.params.type ? "types" : this.params.project ? "projects" : (this.params.section ?? "types");
+    const current = this.params.type ? "types" : this.params.project ? "projects" : this.params.user ? "users" : (this.params.section ?? "types");
     const section = ADMIN_SECTIONS.find((s) => s.key === current);
     const body = h("div", { class: "ct-admin__body" }, h("p", { class: "ct-muted" }, t("app.loading")));
     render(
@@ -60,7 +60,13 @@ export class CtAdmin extends HTMLElement {
       render(body, h("p", {}, t("notFound.title")));
       return;
     }
-    const draw = this.params.type ? renderFields(body, this.params.type) : this.params.project ? renderProjectSettings(body, Number(this.params.project)) : section.draw(body);
+    const draw = this.params.type
+      ? renderFields(body, this.params.type)
+      : this.params.project
+        ? renderProjectSettings(body, Number(this.params.project))
+        : this.params.user
+          ? renderUserAccount(body, Number(this.params.user))
+          : section.draw(body);
     draw.catch((e) => render(body, h("p", { class: "ct-form__error", role: "alert" }, errorText(e))));
   }
 }

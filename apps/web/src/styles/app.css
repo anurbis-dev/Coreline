@@ -3327,6 +3327,59 @@ a.ct-button {
   border: 0;
 }
 
+/* Accounts (ADR-0054): system fields as terms, the account page's sections, a secret shown once. */
+.ct-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--ct-space-1) var(--ct-space-4);
+  margin: var(--ct-space-2) 0;
+}
+
+.ct-facts dt {
+  color: var(--ct-muted);
+}
+
+.ct-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 30rem) {
+  .ct-facts {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+
+  .ct-facts dd {
+    margin-bottom: var(--ct-space-2);
+  }
+}
+
+.ct-account {
+  display: grid;
+  gap: var(--ct-space-6);
+  max-width: 48rem;
+}
+
+.ct-account__form {
+  max-width: 28rem;
+}
+
+.ct-account__actions {
+  margin: var(--ct-space-2) 0;
+}
+
+.ct-secret {
+  display: flex;
+  gap: var(--ct-space-2);
+}
+
+.ct-secret__value {
+  font-family: var(--ct-font-mono, monospace);
+  font-size: var(--ct-text-md);
+  letter-spacing: 0.05em;
+}
+
 /* Journal: a filter bar that wraps, and each event as a card with its changes underneath. */
 .ct-journal__filters {
   display: grid;

@@ -1,6 +1,6 @@
 # HTTP API (M1)
 
-Every `/api` route except sign-in needs a signed-in user: the `coreline_session` cookie set by `POST /api/auth/login` (browsers; `cuetrack_session` from before the rename is still accepted and cleared on the next sign-in, ADR-0035), or `Authorization: Bearer <token>` with a session token or an API key (scripts, the desktop agent). Data routes run with the user's permissions (ADR-0009): hidden types and fields behave as if they did not exist, hidden records as if missing. Request and response bodies are JSON. Errors look like `{ "error": { "code", "message", ... } }` with codes `unauthorized` (401), `forbidden` (403), `invalid` (400), `not_found` (404), `conflict` (409, with `current` record), `too_many_attempts` (429), `internal` (500).
+Every `/api` route except sign-in needs a signed-in user: the `coreline_session` cookie set by `POST /api/auth/login` (browsers; `cuetrack_session` from before the rename is still accepted and cleared on the next sign-in, ADR-0035), or `Authorization: Bearer <token>` with a session token or an API key (scripts, the desktop agent). Data routes run with the user's permissions (ADR-0009): hidden types and fields behave as if they did not exist, hidden records as if missing. Request and response bodies are JSON. Errors look like `{ "error": { "code", "message", ... } }` with codes `unauthorized` (401), `forbidden` (403), `password_change_required` (403, see below), `invalid` (400), `not_found` (404), `conflict` (409, with `current` record), `too_many_attempts` (429), `internal` (500).
 
 Every other `GET` path outside `/api` and `/health` serves the web client (ADR-0025): a file from `apps/web/src`, or `index.html` for client pages such as `/login`.
 
@@ -10,14 +10,33 @@ Every other `GET` path outside `/api` and `/health` serves the web client (ADR-0
 
 | Method and path | Body | Returns |
 |---|---|---|
-| `POST /api/auth/login` | `{ login, password, returnToken? }` | `{ user, expiresAt, token? }` and the session cookie; 429 after repeated failures |
+| `POST /api/auth/login` | `{ login, password, returnToken? }` | `{ user, expiresAt, passwordChangeRequired, token? }` and the session cookie; 429 after repeated failures |
 | `GET /api/auth/local` | | `{ login }`: the login this request may sign in as without a password (ADR-0029), or null |
 | `POST /api/auth/local` | `{ returnToken? }` | like `/auth/login`, without a password; 404 unless `LOCAL_SIGN_IN` is set and the request comes from the same machine |
 | `POST /api/auth/logout` | | clears the session |
-| `GET /api/auth/me` | | `{ user, via }` |
+| `GET /api/auth/me` | | `{ user, via, passwordChangeRequired }`; `user.mustChangePassword` is the account's flag |
+| `GET /api/auth/account` | | `{ account }`: the caller's own account (see below), the current session marked `current` |
+| `POST /api/auth/password` | `{ currentPassword?, newPassword, signOutOthers? }` | `{ ok, sessionsRevoked }`; `currentPassword` is required when the account has a password (400 `wrong_password`, 429 after 10 wrong ones in 15 minutes); clears "must change"; other sessions end unless `signOutOthers: false`; the calling session continues |
+| `DELETE /api/auth/sessions` | | `{ revoked }`: ends every other session of the caller |
+| `DELETE /api/auth/sessions/:id` | | ends one of the caller's sessions |
 | `GET /api/auth/api-keys`, `POST /api/auth/api-keys`, `DELETE /api/auth/api-keys/:id` | `{ name, expiresAt? }` | the token is shown once at creation |
 
-Administrators only: `GET/POST /api/admin/users`, `PATCH /api/admin/users/:id` (`name`, `active`, `isAdmin`, `password`, `person`), `GET /api/admin/groups` (`{ groups: [{ key, name, members: [userId] }] }`), `POST /api/admin/groups`, `POST /api/admin/groups/:key/members` (`{ userId, remove? }`), `GET /api/admin/roles`, `PUT /api/admin/roles/:key` (`{ name, rules }`), `POST /api/admin/roles/:key/assignments` (`{ userId | group, projectId?, remove? }`). Schema changes, export, import, and field jobs are administrators only too. An administrator is a user holding the built-in role `admin` ("Administrator") studio-wide, directly or through a group (ADR-0044); `isAdmin` on a user is read from that and, in `POST`/`PATCH /api/admin/users`, adds or removes the user's own studio-wide assignment. `GET /api/admin/roles` marks the role `builtin: true` and lists it first; `PUT` on it is refused (403). Assigned in one project, the role gives full access to that project's records and no administration. A change that would leave no active administrator (removing an assignment or a group member, demoting, deactivating) is refused with 403.
+**Passwords** (ADR-0054): at least 10 characters, at most 1000, not the login. **Forced change:** while an account must change its password, its sessions get `403 { error: { code: "password_change_required" } }` on every route except `GET /auth/me`, `POST /auth/password`, `POST /auth/logout` and the sign-in routes, and no WebSocket. API keys keep working, and sessions started by local sign-in (ADR-0029) are not forced.
+
+**Account management** (administrators, ADR-0054). `GET /api/admin/users` lists `{ users: [{ id, login, name, email, isAdmin, active, person, mustChangePassword, createdAt, lastSignInAt, password: { set, mustChange, changedAt }, sessions, apiKeys }] }` (`sessions` and `apiKeys` are counts of live ones; no hash is ever sent). `GET /api/admin/users/:id/account` answers `{ account: { user, createdAt, lastSignInAt, password: { set, mustChange, changedAt }, sessions: [{ id, createdAt, lastSeenAt, expiresAt, local, userAgent, current }], apiKeys: [{ id, name, createdAt, lastUsedAt, expiresAt, revoked }] } }`.
+
+| Method and path | Body | Returns |
+|---|---|---|
+| `PUT /api/admin/users/:id/password` | `{ password, mustChange?, revokeSessions? }` | `{ ok, sessionsRevoked }` |
+| `POST /api/admin/users/:id/password/reset` | `{ revokeSessions? }` | `{ temporaryPassword, sessionsRevoked }`, once, `Cache-Control: no-store`; the user must change it at the next sign-in |
+| `POST /api/admin/users/:id/password/require-change` | `{ required? }` (default true) | `{ user }`; 400 for an account without a password |
+| `DELETE /api/admin/users/:id/sessions` | | `{ revoked }` |
+| `DELETE /api/admin/users/:id/sessions/:session` | | `{ ok }` |
+| `DELETE /api/admin/users/:id/api-keys/:key` | | `{ ok }` |
+
+`revokeSessions` defaults to true for another user's account and false for one's own; the administrator's current session always stays. These actions are limited to 60 per administrator in 15 minutes (429). Every account change writes a `_user` journal event (`{ field: [before, after] }`, plus `password: "set" | "reset" | "changed"`, `sessionsRevoked`, `apiKeyCreated`, `apiKeyRevoked`); no password or hash is ever journaled. Administrators' WebSockets receive `{ t: "users", ids }` after account changes. CLI: `coreline users account|sessions|revoke-sessions|revoke-key|set-password|reset-password|require-password-change`, `coreline me [account]|sessions|revoke-sessions|password`.
+
+Administrators only: `GET/POST /api/admin/users` (`POST`: `{ login, name, email?, password?, mustChangePassword?, isAdmin?, person? }`), `PATCH /api/admin/users/:id` (`login`, `name`, `email`, `active`, `isAdmin`, `password`, `person`; the login local sign-in names cannot be renamed), `GET /api/admin/groups` (`{ groups: [{ key, name, members: [userId] }] }`), `POST /api/admin/groups`, `POST /api/admin/groups/:key/members` (`{ userId, remove? }`), `GET /api/admin/roles`, `PUT /api/admin/roles/:key` (`{ name, rules }`), `POST /api/admin/roles/:key/assignments` (`{ userId | group, projectId?, remove? }`). Schema changes, export, import, and field jobs are administrators only too. An administrator is a user holding the built-in role `admin` ("Administrator") studio-wide, directly or through a group (ADR-0044); `isAdmin` on a user is read from that and, in `POST`/`PATCH /api/admin/users`, adds or removes the user's own studio-wide assignment. `GET /api/admin/roles` marks the role `builtin: true` and lists it first; `PUT` on it is refused (403). Assigned in one project, the role gives full access to that project's records and no administration. A change that would leave no active administrator (removing an assignment or a group member, demoting, deactivating) is refused with 403.
 
 A rule: `{ "entityType": "task", "ops": ["view", "edit"], "where": { "field": "assignees", "op": "contains", "value": { "me": true } }, "fields": { "view": ["name", "status"], "edit": ["status"] } }`. `entityType` may be `"*"`. A role assigned with `projectId` applies only inside that project. A rule may also carry `"review": [...]`, the review capabilities it grants on the file and image fields it covers (ADR-0039): `view` (with the `view` op), `write`, `noteState`, `reviewState` (with `edit`); left out, a rule grants every capability its ops imply.
 
@@ -112,6 +131,7 @@ Connect to `/api/ws` with the session cookie (same host only) or `Authorization:
 | server | `{ t: "review", sub, seq, rows, deleted, shots }` | the whole review at `seq` (without `since`) |
 | server | `{ t: "review_delta", sub, seq, rows, shots }` | rows changed after `since` or after the last message, by id (tombstones carry `deleted_at`), and new shots with signed URLs |
 | server | `{ t: "pipeline", project }` | a project configuration was saved (ADR-0051): `project` is null for the studio defaults, else a project the user can see; read it again |
+| server | `{ t: "users", ids }` | administrators only: these accounts changed (ADR-0054); read the users list or the account again |
 | server | `{ t: "decks", decks }` after `hello`; then `{ t: "decks", upserted?, removed? }` | the user's Coreline Decks online (ADR-0050, below), then changes by `device` |
 | client (agent) | `{ t: "deck", protocol: 1, device, name, version, commands, features?, software? }` | this connection is a Coreline Deck of its user (ADR-0050); sent again when its installed software changes (ADR-0052) |
 | server (to a Deck) | `{ t: "command", id, kind, args, ttl }` | run a command; answer with `{ t: "command_result", id, ok: true, result }` or `{ t: "command_result", id, ok: false, error: { code, message } }` |

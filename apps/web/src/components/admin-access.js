@@ -5,15 +5,19 @@ import { t } from "../i18n/index.js";
 import { api } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
 import { errorText, FormError, openForm } from "../lib/form.js";
+import { formatDateTime } from "../lib/format.js";
+import { realtime, USERS_EVENT } from "../lib/realtime.js";
 import { ALL_TYPES, fromModel, newModel, OPS, parseRules, REVIEW_CAPS, RuleError, setEvery, setFieldFlag, setReviewCap, summarizeRule, toModel, usesOps, validateModels } from "../lib/rules.js";
 import { entityType, loadSchema } from "../lib/schema.js";
 import { currentUser } from "../lib/session.js";
 import { button, reload } from "./admin-schema.js";
 import { editFilter } from "./ct-filter-dialog.js";
+import { accountFacts, keyList, newPasswordInputs, passwordRule, sessionList, showSecretOnce } from "./account-view.js";
 
 /**
  * @typedef {{ id: number, login: string, name: string, email: string | null, isAdmin: boolean, active: boolean,
- *   person: { type: string, id: number } | null }} AdminUser
+ *   person: { type: string, id: number } | null, createdAt: string, lastSignInAt: string | null,
+ *   password: import("../lib/account.js").PasswordState, sessions: number, apiKeys: number }} AdminUser
  * @typedef {{ key: string, name: string, members: number[] }} Group
  * @typedef {{ key: string, name: string, rules: import("../lib/rules.js").Rule[], builtin?: boolean }} Role
  * @typedef {{ role: string, userId: number | null, group: string | null, projectId: number | null }} Assignment
@@ -78,6 +82,31 @@ function refFrom(value) {
 
 // --- Users --------------------------------------------------------------------------------------
 
+/** Ends the live refresh of the users list or account page drawn last (one is shown at a time). */
+let stopWatching = () => {};
+
+/**
+ * Redraws `el` whenever accounts change (ADR-0054: administrators hear `users` over the realtime socket), while
+ * `el` is on the page; `ids` narrows it to some accounts.
+ * @param {HTMLElement} el
+ * @param {() => void} redraw
+ * @param {number} [only]
+ */
+function watchUsers(el, redraw, only) {
+  stopWatching();
+  /** @param {Event} e */
+  const onChange = (e) => {
+    if (!el.isConnected) {
+      stopWatching();
+      return;
+    }
+    const ids = /** @type {CustomEvent<{ ids: number[] }>} */ (e).detail.ids;
+    if (only === undefined || ids.includes(only)) redraw();
+  };
+  realtime.addEventListener(USERS_EVENT, onChange);
+  stopWatching = () => realtime.removeEventListener(USERS_EVENT, onChange);
+}
+
 /** @param {HTMLElement} el */
 export async function renderUsers(el) {
   const [users, persons, schema, projects] = await Promise.all([loadUsers(), personOptions(), loadSchema(), recordOptions("project", "name").catch(() => [])]);
@@ -96,19 +125,23 @@ export async function renderUsers(el) {
           h(
             "div",
             { class: "ct-admin__main" },
-            h("span", { class: u.active ? "ct-admin__name" : "ct-admin__name ct-muted" }, u.name),
+            h("a", { class: u.active ? "ct-admin__name" : "ct-admin__name ct-muted", href: `/admin/users/${u.id}` }, u.name),
             h("code", { class: "ct-muted" }, u.login),
             h(
               "span",
               { class: "ct-admin__flags" },
               u.isAdmin ? h("span", { class: "ct-badge" }, t("admin.administrator")) : null,
               u.active ? null : h("span", { class: "ct-badge" }, t("admin.inactive")),
+              u.password.set ? null : h("span", { class: "ct-badge" }, t("account.passwordNotSet")),
+              u.password.mustChange ? h("span", { class: "ct-badge ct-badge--on" }, t("account.passwordMustChange")) : null,
               u.person ? h("span", { class: "ct-badge" }, personLabel(u.person)) : null,
             ),
+            h("span", { class: "ct-muted ct-admin__choices" }, t("account.lastSignInAt", { at: u.lastSignInAt ? formatDateTime(u.lastSignInAt) : t("account.never") })),
           ),
           h(
             "div",
             { class: "ct-admin__actions" },
+            h("a", { class: "ct-button", href: `/admin/users/${u.id}` }, t("account.account")),
             button(t("admin.access"), () => showAccess(u, schema, projects)),
             button(t("admin.edit"), () => void editUser(u, persons).then((ok) => ok && redraw())),
           ),
@@ -116,6 +149,139 @@ export async function renderUsers(el) {
       ),
     ),
   );
+  watchUsers(el, redraw);
+}
+
+/**
+ * One account (ADR-0054): its system fields, password actions, sessions and API keys. Works for the administrator's
+ * own account too; the server keeps the current session and refuses to lock out the last administrator.
+ * @param {HTMLElement} el
+ * @param {number} id
+ */
+export async function renderUserAccount(el, id) {
+  /** @type {[{ account: import("../lib/account.js").Account }, Option[]]} */
+  const [{ account }, persons] = await Promise.all([api("GET", `/admin/users/${id}/account`), personOptions()]);
+  const redraw = () => reload(el, () => renderUserAccount(el, id));
+  const user = account.user;
+  const self = user.id === currentUser()?.id;
+  const base = `/admin/users/${id}`;
+  const failure = h("p", { class: "ct-form__error", role: "alert" });
+  /** Runs an action and redraws; a refusal is shown above the sections. */
+  const act = (/** @type {() => Promise<unknown>} */ run) => {
+    failure.textContent = "";
+    return run().then(redraw, (e) => {
+      failure.textContent = errorText(e);
+    });
+  };
+  const sessionsCount = account.sessions.filter((s) => !s.current).length;
+  render(
+    el,
+    h("p", {}, h("a", { href: "/admin/users" }, `← ${t("admin.users")}`)),
+    h(
+      "div",
+      { class: "ct-admin__bar" },
+      h("h2", { class: "ct-section-title" }, user.name),
+      h(
+        "div",
+        { class: "ct-admin__actions" },
+        button(t("admin.edit"), () => void editUser(adminUserOf(account), persons).then((ok) => ok && redraw())),
+      ),
+    ),
+    self ? h("p", { class: "ct-muted" }, t("account.yourOwn")) : null,
+    failure,
+    accountFacts(account),
+    h("h3", { class: "ct-admin__subtitle" }, t("account.password")),
+    h("p", { class: "ct-muted" }, passwordRule()),
+    h(
+      "div",
+      { class: "ct-admin__actions ct-account__actions" },
+      button(t("account.setPassword"), () => void setPasswordForm(user, self).then((ok) => ok && redraw())),
+      button(t("account.resetPassword"), () => void resetPassword(user, self).then((ok) => ok && redraw())),
+      account.password.mustChange
+        ? button(t("account.cancelRequirement"), () => void act(() => api("POST", `${base}/password/require-change`, { required: false })))
+        : h(
+            "button",
+            {
+              type: "button",
+              class: "ct-button",
+              disabled: !account.password.set,
+              title: account.password.set ? null : t("account.requireNeedsPassword"),
+              onclick: () => void act(() => api("POST", `${base}/password/require-change`, { required: true })),
+            },
+            t("account.requireChange"),
+          ),
+    ),
+    h(
+      "div",
+      { class: "ct-admin__bar" },
+      h("h3", { class: "ct-admin__subtitle" }, t("account.sessionsCount", { count: account.sessions.length })),
+      (self ? sessionsCount : account.sessions.length)
+        ? button(t(self ? "account.signOutOthers" : "account.signOutAll"), () => void act(() => api("DELETE", `${base}/sessions`)))
+        : null,
+    ),
+    sessionList(account.sessions, (s) => (s.current ? null : () => api("DELETE", `${base}/sessions/${s.id}`).then(redraw))),
+    h("h3", { class: "ct-admin__subtitle" }, t("account.apiKeys")),
+    keyList(account.apiKeys, (k) => api("DELETE", `${base}/api-keys/${k.id}`).then(redraw)),
+  );
+  watchUsers(el, redraw, id);
+}
+
+/**
+ * The list's shape of an account, for the edit form.
+ * @param {import("../lib/account.js").Account} account
+ * @returns {AdminUser}
+ */
+function adminUserOf(account) {
+  return { ...account.user, createdAt: account.createdAt, lastSignInAt: account.lastSignInAt, password: account.password, sessions: account.sessions.length, apiKeys: account.apiKeys.length };
+}
+
+/**
+ * Sessions end by default when it is someone else's account; for one's own, the other sessions end only on request
+ * and the current one always stays (the server keeps it).
+ * @param {boolean} self
+ */
+const revokeField = (self) =>
+  /** @type {import("../lib/form.js").FormField} */ ({ key: "revoke", label: t(self ? "account.signOutMyOthers" : "account.signOutTheirs"), type: "checkbox", value: !self });
+
+/**
+ * An administrator types a new password for the account.
+ * @param {import("../lib/account.js").AccountUser} user
+ * @param {boolean} self
+ */
+function setPasswordForm(user, self) {
+  const fresh = newPasswordInputs(user.login, "ct-set-password");
+  return openForm({
+    title: t("account.setPasswordFor", { name: user.name }),
+    fields: [
+      { key: "password", label: t("account.password"), type: "custom", element: h("div", { class: "ct-form" }, fresh.elements), read: fresh.read },
+      { key: "mustChange", label: t("account.mustChangeNext"), type: "checkbox", value: false },
+      revokeField(self),
+    ],
+    submitLabel: t("account.setPassword"),
+    submit: (v) => api("PUT", `/admin/users/${user.id}/password`, { password: v.password, mustChange: v.mustChange, revokeSessions: v.revoke }),
+  });
+}
+
+/**
+ * A one-time password made by the server, shown once; the user sets their own at the next sign-in.
+ * @param {import("../lib/account.js").AccountUser} user
+ * @param {boolean} self
+ */
+async function resetPassword(user, self) {
+  /** @type {string | null} */
+  let temporary = null;
+  const ok = await openForm({
+    title: t("account.resetPasswordFor", { name: user.name }),
+    fields: [{ key: "text", label: t("account.resetIntro"), type: "custom", element: h("span"), read: () => null }, revokeField(self)],
+    submitLabel: t("account.resetPassword"),
+    danger: true,
+    submit: async (v) => {
+      temporary = (await api("POST", `/admin/users/${user.id}/password/reset`, { revokeSessions: v.revoke })).temporaryPassword;
+    },
+  });
+  if (ok && temporary) await showSecretOnce(t("account.temporaryPassword"), temporary, t("account.temporaryNote", { login: user.login }));
+  temporary = null;
+  return ok;
 }
 
 /**
@@ -220,23 +386,37 @@ function editUser(user, persons) {
   return openForm({
     title: user ? t("admin.editUser", { name: user.name }) : t("admin.addUser"),
     fields: [
-      ...(user ? [] : [/** @type {import("../lib/form.js").FormField} */ ({ key: "login", label: t("admin.login"), type: "text", required: true })]),
+      { key: "login", label: t("admin.login"), type: "text", required: true, value: user?.login ?? "", hint: t("admin.loginHint") },
       { key: "name", label: t("admin.name"), type: "text", required: true, value: user?.name ?? "" },
-      ...(user ? [] : [/** @type {import("../lib/form.js").FormField} */ ({ key: "email", label: t("admin.email"), type: "text" })]),
-      { key: "password", label: user ? t("admin.newPassword") : t("admin.password"), type: "password", required: !user, hint: t("admin.passwordHint") },
+      { key: "email", label: t("admin.email"), type: "text", value: user?.email ?? "" },
+      ...(user
+        ? []
+        : [
+            /** @type {import("../lib/form.js").FormField} */ ({ key: "password", label: t("admin.password"), type: "password", hint: `${passwordRule()} ${t("admin.passwordOptional")}` }),
+            /** @type {import("../lib/form.js").FormField} */ ({ key: "mustChange", label: t("account.mustChangeNext"), type: "checkbox", value: true }),
+          ]),
       { key: "person", label: t("admin.person"), hint: t("admin.personHint"), type: "select", value: user?.person ? `${user.person.type}:${user.person.id}` : "", options: persons },
       { key: "isAdmin", label: t("admin.isAdminQuestion"), type: "checkbox", value: user?.isAdmin ?? false, disabled: self },
       ...(user ? [/** @type {import("../lib/form.js").FormField} */ ({ key: "active", label: t("admin.activeQuestion"), type: "checkbox", value: user.active, disabled: self })] : []),
     ],
     submit: (v) => {
       const person = refFrom(v.person);
+      const email = v.email.trim() || null;
       if (!user) {
-        return api("POST", "/admin/users", { login: v.login.trim(), name: v.name, ...(v.email ? { email: v.email } : {}), password: v.password, isAdmin: v.isAdmin, person });
+        return api("POST", "/admin/users", {
+          login: v.login.trim(),
+          name: v.name,
+          ...(email ? { email } : {}),
+          ...(v.password ? { password: v.password, mustChangePassword: v.mustChange } : {}),
+          isAdmin: v.isAdmin,
+          person,
+        });
       }
       return api("PATCH", `/admin/users/${user.id}`, {
+        ...(v.login.trim() !== user.login ? { login: v.login.trim() } : {}),
         name: v.name,
+        email,
         person,
-        ...(v.password ? { password: v.password } : {}),
         ...(self ? {} : { isAdmin: v.isAdmin, active: v.active }),
       });
     },
