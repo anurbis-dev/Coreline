@@ -14,6 +14,7 @@ import { renderProjectSettings, renderProjects } from "./admin-projects.js";
 import { renderNotificationRules } from "./admin-notifications.js";
 import { renderFields, renderStatusLists, renderTypes } from "./admin-schema.js";
 import { renderSettings, renderStorage } from "./admin-server.js";
+import { renderDeck } from "./admin-deck.js";
 
 /** @type {{ key: string, label: string, draw: (el: HTMLElement) => Promise<void> }[]} */
 export const ADMIN_SECTIONS = [
@@ -28,6 +29,7 @@ export const ADMIN_SECTIONS = [
   { key: "journal", label: "admin.journal", draw: renderJournal },
   { key: "notifications", label: "admin.notifications", draw: renderNotificationRules },
   { key: "storage", label: "admin.storage", draw: renderStorage },
+  { key: "deck", label: "admin.deck", draw: renderDeck },
   { key: "settings", label: "admin.settings", draw: renderSettings },
 ];
 

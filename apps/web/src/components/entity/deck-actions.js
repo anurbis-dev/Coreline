@@ -4,6 +4,7 @@
 
 import { t } from "../../i18n/index.js";
 import { errorText } from "../../lib/form.js";
+import { navigate } from "../../lib/router.js";
 import { deckErrorKey, loadPrograms, pickDeck, rememberDeck, rememberedDeck, sendToDeck } from "../../lib/decks.js";
 import { h } from "../../lib/dom.js";
 import { realtime } from "../../lib/realtime.js";
@@ -55,7 +56,12 @@ async function openDeckMenu(anchor, o) {
   /** @type {import("../../ui/popover.js").MenuItem[]} */
   const items = [];
   if (offline) {
-    items.push({ element: h("div", { class: "ct-deck-hint", role: "note" }, h("strong", {}, t("deck.offline")), h("span", { class: "ct-muted" }, t("deck.offlineHint"))) }, { separator: true });
+    items.push(
+      { element: h("div", { class: "ct-deck-hint", role: "note" }, h("strong", {}, t("deck.offline")), h("span", { class: "ct-muted" }, t("deck.offlineHint"))) },
+      // Not installed yet: the download page has the installer for this computer (ADR-0053).
+      { label: t("nav.downloadDeck"), icon: "download", onSelect: () => navigate("/deck") },
+      { separator: true },
+    );
   }
   items.push({ heading: t("deck.openIn") });
   if (programs.length === 0) items.push({ label: failed ? t("deck.programsFailed") : t("deck.noPrograms"), disabled: true });

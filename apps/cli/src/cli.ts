@@ -111,6 +111,9 @@ Deck         decks                                     (your Coreline Decks onli
              deck launch TYPE ID [--program KEY] [--version V] [--device ID]   (start a program on your workstation
                                                        with that task; without --device, the only Deck online)
              deck context TYPE ID [--device ID]        (make the task the active one on your workstation)
+             deck release publish DIR|FILE... [--channel stable] [--version V] [--notes TEXT] [--no-publish]
+                                                       (admin, ADR-0053: upload installers and latest*.yml, publish)
+             deck release list | deck release rollback VERSION [--channel stable]
 Settings     settings show | settings ui | settings set KEY=VALUE... | settings reset KEY...
 
 JSON values may be given inline, as @FILE, or as - for stdin. --set takes JSON values; text that is not JSON is taken as text.
@@ -838,8 +841,9 @@ async function notifications(rest: string[], io: Io): Promise<unknown> {
 /** Commands to the person's Coreline Deck through the server (ADR-0050). */
 async function deck(rest: string[], io: Io): Promise<unknown> {
   const [sub, ...more] = rest;
+  if (sub === "release") return deckRelease(more, io);
   const { values, positionals } = parse(more, { program: { type: "string" }, version: { type: "string" }, device: { type: "string" } });
-  const usage = "deck launch TYPE ID [--program KEY] [--version V] [--device ID] | deck context TYPE ID [--device ID]";
+  const usage = "deck launch TYPE ID [--program KEY] [--version V] [--device ID] | deck context TYPE ID [--device ID] | deck release publish|list|rollback";
   if (sub !== "launch" && sub !== "context") throw new CliError(EXIT.usage, usage);
   const [type, id] = need(positionals, 2, usage);
   if (sub === "context" && (values.program !== undefined || values.version !== undefined)) throw new CliError(EXIT.usage, "deck context takes no --program or --version");
@@ -850,6 +854,78 @@ async function deck(rest: string[], io: Io): Promise<unknown> {
   };
   const api = await client(io);
   return api.call("POST", "/api/me/decks/commands", { kind: sub === "launch" ? "launch" : "set_context", args, ...(values.device ? { device: values.device } : {}) });
+}
+
+/** Files a Deck release may carry (ADR-0053); other files in a build folder are left out. */
+export const DECK_RELEASE_FILE = /^(latest(-mac|-linux(-arm64)?)?\.yml|.+\.(exe|dmg|zip|AppImage|deb|rpm)(\.blockmap)?)$/i;
+
+async function deckRelease(rest: string[], io: Io): Promise<unknown> {
+  const [sub, ...more] = rest;
+  const usage = "deck release publish DIR|FILE... [--channel stable] [--version V] [--notes TEXT] [--no-publish] | deck release list | deck release rollback VERSION [--channel stable]";
+  switch (sub) {
+    case "list":
+      positional(more, 0, usage);
+      return (await client(io)).call("GET", "/api/admin/deck/releases");
+    case "rollback": {
+      const { values, positionals } = parse(more, { channel: { type: "string" } });
+      const [version] = need(positionals, 1, usage);
+      const api = await client(io);
+      const channel = values.channel ?? "stable";
+      const { releases } = (await api.call("GET", "/api/admin/deck/releases")) as { releases: Array<{ version: string }> };
+      if (!releases.some((r) => r.version === version)) throw new CliError(EXIT.notFound, `release ${version} is not on the server (deck release list shows the kept ones)`);
+      return api.call("PUT", `/api/admin/deck/channels/${enc(channel)}`, { version });
+    }
+    case "publish": {
+      const { values, positionals } = parse(more, { channel: { type: "string" }, version: { type: "string" }, notes: { type: "string" }, "no-publish": { type: "boolean" } });
+      if (positionals.length === 0) throw new CliError(EXIT.usage, `usage: coreline ${usage}`);
+      if (values["no-publish"] && values.channel !== undefined) throw new CliError(EXIT.usage, "--no-publish and --channel do not go together");
+      const paths = await releaseFiles(positionals);
+      const api = await client(io);
+      // Fails fast, before any upload, for someone who is not an administrator or a server without Deck releases.
+      await api.call("GET", "/api/admin/deck/releases");
+      const files: number[] = [];
+      for (const path of paths) {
+        files.push((await uploadPath(api, path, path.toLowerCase().endsWith(".yml") ? "text/yaml" : "application/octet-stream")).id);
+      }
+      return api.call("POST", "/api/admin/deck/releases", {
+        files,
+        ...(values.version !== undefined ? { version: values.version } : {}),
+        ...(values.notes !== undefined ? { notes: values.notes } : {}),
+        ...(values["no-publish"] ? {} : { channel: values.channel ?? "stable" }),
+      });
+    }
+    default:
+      throw new CliError(EXIT.usage, `usage: coreline ${usage}`);
+  }
+}
+
+/** The release files named: folders are searched (one level, as electron-builder writes them), files are taken as given. */
+async function releaseFiles(args: string[]): Promise<string[]> {
+  const { readdir, stat } = await import("node:fs/promises");
+  const { basename, join } = await import("node:path");
+  const out: string[] = [];
+  for (const arg of args) {
+    let info;
+    try {
+      info = await stat(arg);
+    } catch {
+      throw new CliError(EXIT.usage, `${arg} does not exist`);
+    }
+    if (info.isDirectory()) {
+      // CI artifacts land in one folder per OS (deck-windows, deck-macos, deck-linux): look one level down too.
+      for (const entry of await readdir(arg, { withFileTypes: true })) {
+        if (entry.isFile() && DECK_RELEASE_FILE.test(entry.name)) out.push(join(arg, entry.name));
+        else if (entry.isDirectory())
+          for (const inner of await readdir(join(arg, entry.name), { withFileTypes: true })) if (inner.isFile() && DECK_RELEASE_FILE.test(inner.name)) out.push(join(arg, entry.name, inner.name));
+      }
+    } else if (DECK_RELEASE_FILE.test(basename(arg))) out.push(arg);
+    else throw new CliError(EXIT.usage, `${arg} is not a Deck installer, update payload, blockmap, or latest*.yml`);
+  }
+  if (out.length === 0) throw new CliError(EXIT.usage, "no Deck release files found (installers, latest*.yml, blockmaps)");
+  const names = out.map((p) => basename(p));
+  const twice = names.filter((n, i) => names.indexOf(n) !== i);
+  if (twice.length) throw new CliError(EXIT.usage, `the same file name appears twice: ${[...new Set(twice)].join(", ")}`);
+  return out;
 }
 
 async function projects(rest: string[], io: Io): Promise<unknown> {
@@ -1204,12 +1280,26 @@ async function review(rest: string[], io: Io): Promise<unknown> {
 async function upload(rest: string[], io: Io): Promise<unknown> {
   const { values, positionals } = parse(rest, { attach: { type: "string" }, version: { type: "string" }, wait: { type: "boolean" }, mime: { type: "string" } });
   const [path] = need(positionals, 1, "upload FILE");
+  const api = await client(io);
+  let file = await uploadPath(api, path, values.mime ?? guessMime(path));
+  while (values.wait && file.status === "processing") {
+    await new Promise((r) => setTimeout(r, 1000));
+    file = (await api.call("GET", `/api/files/${file.id}`)) as typeof file;
+  }
+  if (values.attach) {
+    const m = /^([a-z][a-z0-9_]*):(\d+):([a-z][a-z0-9_]*)$/.exec(values.attach);
+    if (!m || !values.version) throw new CliError(EXIT.usage, "--attach TYPE:ID:FIELD needs --version N");
+    await api.call("POST", "/api/batch", { ops: [{ op: "update", type: m[1], id: Number(m[2]), version: int(values.version, "--version"), fields: { [m[3]!]: { id: file.id } } }] });
+  }
+  return file;
+}
+
+/** Uploads one file in resumable chunks and checks its SHA-256; returns the file. */
+async function uploadPath(api: Api, path: string, mime: string): Promise<{ id: number; status: string }> {
   const { open, stat } = await import("node:fs/promises");
   const { basename } = await import("node:path");
   const { createHash } = await import("node:crypto");
   const size = (await stat(path)).size;
-  const api = await client(io);
-  const mime = values.mime ?? guessMime(path);
   const created = (await api.call("POST", "/api/uploads", { name: basename(path), size, mime })) as { id: string };
   const handle = await open(path, "r");
   const hash = createHash("sha256");
@@ -1235,17 +1325,7 @@ async function upload(rest: string[], io: Io): Promise<unknown> {
   } finally {
     await handle.close();
   }
-  let file = (await api.call("POST", `/api/uploads/${created.id}/complete`, { sha256: hash.digest("hex") })) as { id: number; status: string };
-  while (values.wait && file.status === "processing") {
-    await new Promise((r) => setTimeout(r, 1000));
-    file = (await api.call("GET", `/api/files/${file.id}`)) as typeof file;
-  }
-  if (values.attach) {
-    const m = /^([a-z][a-z0-9_]*):(\d+):([a-z][a-z0-9_]*)$/.exec(values.attach);
-    if (!m || !values.version) throw new CliError(EXIT.usage, "--attach TYPE:ID:FIELD needs --version N");
-    await api.call("POST", "/api/batch", { ops: [{ op: "update", type: m[1], id: Number(m[2]), version: int(values.version, "--version"), fields: { [m[3]!]: { id: file.id } } }] });
-  }
-  return file;
+  return (await api.call("POST", `/api/uploads/${created.id}/complete`, { sha256: hash.digest("hex") })) as { id: number; status: string };
 }
 
 function guessMime(path: string): string {

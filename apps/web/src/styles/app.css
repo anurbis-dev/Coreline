@@ -4618,3 +4618,37 @@ ct-review {
     display: none;
   }
 }
+
+/* Download Coreline Deck (ADR-0053) */
+ct-deck {
+  display: block;
+  max-width: 44rem;
+}
+
+.ct-deck-page__intro {
+  max-width: 40rem;
+}
+
+.ct-deck-page__download {
+  font-size: 1rem;
+  padding: 0.6rem 1.1rem;
+}
+
+.ct-deck-page__steps {
+  display: grid;
+  gap: 0.75rem;
+  padding-left: 1.25rem;
+}
+
+.ct-deck-page__steps p {
+  margin: 0 0 0.35rem;
+}
+
+.ct-deck-page__running {
+  padding: 0.5rem 0.75rem;
+  border-left: 3px solid var(--ct-accent-primary);
+}
+
+.ct-deck-page__others {
+  margin-top: 1.5rem;
+}

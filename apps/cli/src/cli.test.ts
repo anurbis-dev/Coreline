@@ -4,7 +4,7 @@ import { after, before, describe, test } from "node:test";
 import { createServer } from "node:http";
 import { text } from "node:stream/consumers";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
@@ -604,6 +604,43 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     } finally {
       ws.close();
     }
+  });
+
+  test("deck release publish, list and rollback (ADR-0053)", async () => {
+    const build = await mkdtemp(join(tmpdir(), "deck-build-"));
+    const write = async (version: string) => {
+      const folder = join(build, version, "deck-windows");
+      await mkdir(folder, { recursive: true });
+      const exe = `coreline-deck-${version}-win-x64.exe`;
+      await writeFile(join(folder, "latest.yml"), `version: ${version}
+files:
+  - url: ${exe}
+    sha512: x
+    size: 1
+path: ${exe}
+`);
+      await writeFile(join(folder, exe), `installer ${version}`);
+      await writeFile(join(folder, `${exe}.blockmap`), "blockmap");
+      // Other build output is left out.
+      await writeFile(join(folder, "builder-debug.yml"), "x");
+      return join(build, version);
+    };
+    const first = await ok("admin", ["deck", "release", "publish", await write("0.5.0"), "--notes", "From CI"]);
+    assert.equal(first.release.version, "0.5.0");
+    assert.equal(first.published, "stable");
+    assert.deepEqual(first.release.files.map((f: { name: string }) => f.name).sort(), ["coreline-deck-0.5.0-win-x64.exe", "coreline-deck-0.5.0-win-x64.exe.blockmap", "latest.yml"]);
+    const second = await ok("admin", ["deck", "release", "publish", await write("0.6.0"), "--no-publish"]);
+    assert.equal(second.published, null);
+    assert.equal((await cli("admin", ["deck", "release", "publish", join(build, "0.6.0")])).code, EXIT.conflict, "0.6.0 exists already");
+    assert.equal((await cli("admin", ["deck", "release", "publish", join(build, "0.6.0", "deck-windows", "builder-debug.yml")])).code, EXIT.usage);
+    assert.equal((await cli("admin", ["deck", "release", "publish", build, "--no-publish", "--channel", "beta"])).code, EXIT.usage);
+
+    assert.deepEqual((await ok("admin", ["deck", "release", "rollback", "0.6.0", "--channel", "beta"])), { channel: "beta", version: "0.6.0", previous: null, pruned: [] });
+    assert.equal((await cli("admin", ["deck", "release", "rollback", "0.0.1"])).code, EXIT.notFound);
+    const list = await ok("admin", ["deck", "release", "list"]);
+    assert.deepEqual(list.channels.map((c: { name: string; version: string }) => [c.name, c.version]), [["beta", "0.6.0"], ["stable", "0.5.0"]]);
+    assert.equal((await cli("ann", ["deck", "release", "list"])).code, EXIT.auth);
+    assert.equal((await cli("admin", ["deck", "release", "frob"])).code, EXIT.usage);
   });
 
   test("watch streams live changes as JSON lines, and re-subscribes when the server asks", async () => {

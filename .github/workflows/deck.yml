@@ -3,7 +3,9 @@ name: Deck
 # Coreline Deck (ADR-0049): builds the Electron installers on Windows, macOS and Linux and starts the built app headless
 # (`coreline-deck --smoke`): tray, window, the agent child reports ready and answers offline, and exits once Deck
 # closes its stdin. On Linux the packages are installed and started under Xvfb on Rocky 9, Rocky 8 and Ubuntu 22.04,
-# and the AppImage is started on Rocky 8. Every one of them must pass.
+# and the AppImage is started on Rocky 8. Every one of them must pass. Each build also runs `--smoke-updates` (ADR-0053):
+# the packaged app reads an update feed from a stub server and must see the newer version. The update metadata
+# (latest*.yml) and blockmaps are uploaded with the installers; nothing is published anywhere.
 
 on:
   pull_request:
@@ -39,7 +41,7 @@ jobs:
             targets: --win nsis
           - name: macos
             os: macos-latest
-            targets: --mac dmg
+            targets: --mac dmg zip
           - name: linux
             os: ubuntu-22.04
             targets: --linux AppImage deb rpm
@@ -74,7 +76,7 @@ jobs:
             echo "### Deck installers (${{ matrix.name }})"
             echo '```'
             cd apps/deck/dist/installers
-            for f in *.exe *.dmg *.AppImage *.deb *.rpm; do [ -f "$f" ] && echo "$(du -k "$f" | cut -f1) KB  $f"; done
+            for f in *.exe *.dmg *.zip *.AppImage *.deb *.rpm latest*.yml; do [ -f "$f" ] && echo "$(du -k "$f" | cut -f1) KB  $f"; done
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Smoke (tray, window, agent ready and offline, exits when stdin closes)
@@ -94,6 +96,11 @@ jobs:
           "$deck" --smoke "$RUNNER_TEMP/smoke.json" || code=$?
           cat "$RUNNER_TEMP/smoke.json" || echo "no result written"
           { echo "### Smoke (${{ matrix.name }}): exit $code"; echo '```json'; cat "$RUNNER_TEMP/smoke.json" 2>/dev/null; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          [ $code -eq 0 ] || exit $code
+          # Updates (ADR-0053): electron-updater in the packaged app reads a stub feed and sees a newer version.
+          "$deck" --smoke-updates "$RUNNER_TEMP/updates.json" || code=$?
+          cat "$RUNNER_TEMP/updates.json" || echo "no result written"
+          { echo "### Update smoke (${{ matrix.name }}): exit $code"; echo '```json'; cat "$RUNNER_TEMP/updates.json" 2>/dev/null; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           exit $code
       - uses: actions/upload-artifact@v4
         with:
@@ -102,6 +109,9 @@ jobs:
           path: |
             apps/deck/dist/installers/*.exe
             apps/deck/dist/installers/*.dmg
+            apps/deck/dist/installers/*.zip
+            apps/deck/dist/installers/*.blockmap
+            apps/deck/dist/installers/latest*.yml
             apps/deck/dist/installers/*.deb
             apps/deck/dist/installers/*.rpm
             apps/deck/dist/installers/*.AppImage
@@ -163,10 +173,17 @@ jobs:
           bus timeout 180 "$deck" --no-sandbox --disable-dev-shm-usage --smoke "$PWD/smoke.json" > run.log 2>&1 || code=$?
           cat run.log
           [ -f smoke.json ] && cat smoke.json
+          if [ $code -eq 0 ]; then
+            # Updates (ADR-0053): the packaged app reads a stub feed and sees a newer version.
+            bus timeout 120 "$deck" --no-sandbox --disable-dev-shm-usage --smoke-updates "$PWD/updates.json" > updates.log 2>&1 || code=$?
+            cat updates.log
+            [ -f updates.json ] && cat updates.json
+          fi
           {
             echo "### Smoke (${{ matrix.image }}, ${{ matrix.kind }}): exit $code"
             echo '```'
             if [ -f smoke.json ]; then cat smoke.json; else tail -n 40 run.log; fi
+            [ -f updates.json ] && cat updates.json
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           exit $code

@@ -12,7 +12,8 @@ const t = createTranslator(/** @type {Record<string, string>} */ (en));
 /** @typedef {{ key: string, label: string, args: string[], env: Record<string, string>, installed: Install[], configured: boolean, available: boolean }} Software */
 /** @typedef {{ id: string, program: string, version: string | null, project: number | null, task: { type: string, id: number } | null }} Program */
 /** @typedef {{ id: number, login: string, name: string }} User */
-/** @typedef {{ ok: true, signedIn: boolean, offline: boolean, status: "signedOut" | "online" | "offline", server: string, user: User | null, task: { type: string, id: number, name: string } | null, keyNotice?: boolean }} State */
+/** @typedef {{ ok: true, signedIn: boolean, offline: boolean, status: "signedOut" | "online" | "offline", server: string, user: User | null, task: { type: string, id: number, name: string } | null, keyNotice?: boolean, update?: Update }} State */
+/** @typedef {{ status: string, version: string | null, minimum: string | null, required: boolean, downloadPage: string | null }} Update */
 /** @typedef {State | { ok: false, code: string, message: string }} StateResult */
 /** @typedef {{ ok: false, code: string, message: string }} Failure */
 /**
@@ -26,6 +27,8 @@ const t = createTranslator(/** @type {Record<string, string>} */ (en));
  *   settings: () => Promise<{ autostart: boolean, canAutostart: boolean }>,
  *   setAutostart: (on: boolean) => Promise<{ ok: true, autostart: boolean } | Failure>,
  *   followPrograms: () => Promise<void>,
+ *   installUpdate: () => Promise<{ ok: boolean }>,
+ *   openDownload: () => Promise<{ ok: boolean }>,
  *   onState: (listener: (state: State) => void) => void,
  *   onPrograms: (listener: (update: { running: boolean, list: Program[] }) => void) => void,
  * }} DeckApi
@@ -88,7 +91,25 @@ function renderChrome(state) {
   const items = [];
   if (state.keyNotice) items.push(h("p", { class: "notice" }, [t("notice.keyStore")]));
   if (state.signedIn && state.status === "offline") items.push(h("p", { class: "notice" }, [t("notice.offline")]));
+  const update = updateNotice(state.update);
+  if (update) items.push(update);
   notices.replaceChildren(...items);
+}
+
+/**
+ * "Restart to update", or a link to the download page where this install cannot update itself (ADR-0053).
+ * @param {Update | undefined} u
+ */
+function updateNotice(u) {
+  if (!u) return null;
+  const action = (/** @type {string} */ label, /** @type {() => void} */ onclick) => h("button", { type: "button", class: "notice-action", onclick }, [label]);
+  if (u.status === "ready" && u.version) {
+    return h("p", { class: "notice notice-update" }, [t(u.required ? "update.readyRequired" : "update.ready", { version: u.version }), " ", action(t("update.restart"), () => void api.installUpdate())]);
+  }
+  if (!u.downloadPage) return null;
+  if (u.status === "available" && u.version) return h("p", { class: "notice notice-update" }, [t("update.available", { version: u.version }), " ", action(t("update.download"), () => void api.openDownload())]);
+  if (u.required) return h("p", { class: "notice notice-update" }, [t("update.required", { minimum: u.minimum ?? "" }), " ", action(t("update.download"), () => void api.openDownload())]);
+  return null;
 }
 
 /**
