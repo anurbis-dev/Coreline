@@ -3,9 +3,10 @@ name: Install
 # Install, back up, move to a fresh instance, restore, verify (deploy/*.sh). It takes a minute and a half, so pull
 # requests run it only when something that goes into the images or the deployment changes: the deploy scripts, and
 # the server, worker, web client, and shared sources the Dockerfile copies (sign-in, uploads, media processing, and
-# migrations are all checked end to end). Test files and docs do not. It does not run again on main after the merge
-# (ADR-0055); a new push to a pull request cancels the run still in progress.
+# migrations are all checked end to end). Test files and docs do not; every push to main runs it anyway.
 on:
+  push:
+    branches: [main]
   pull_request:
     paths:
       - "deploy/**"
@@ -24,9 +25,10 @@ on:
       - "!**/*.test.js"
       - "!**/*.md"
 
+# A newer push to a pull request cancels its run still in progress; runs on main finish (ADR-0055).
 concurrency:
-  group: install-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  group: install-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   install:
