@@ -394,8 +394,8 @@ function editRoot(scope, row, used) {
   const entryFrom = () => rootOf({ windows: paths.windows.value, mac: paths.mac.value, linux: paths.linux.value });
   /** @type {import("../lib/form.js").FormField[]} */
   const fields = [
-    ...(row ? [] : [/** @type {import("../lib/form.js").FormField} */ ({ key: "name", label: t("config.name"), type: "custom", element: name, read: () => name.value, hint: t("config.nameHint") })]),
-    ...OSES.map((os) => /** @type {import("../lib/form.js").FormField} */ ({ key: os, label: t(OS_NAMES[os]), type: "custom", element: paths[os], read: () => paths[os].value, hint: studio ? t("config.studioValue", { value: studio[os] ?? t("config.empty") }) : t("config.rootPathHint") })),
+    ...(row ? [] : [/** @type {import("../lib/form.js").FormField} */ ({ key: "rootName", label: t("config.name"), type: "custom", element: name, read: () => name.value, hint: t("config.nameHint") })]),
+    ...OSES.map((os) => /** @type {import("../lib/form.js").FormField} */ ({ key: `root-${os}`, label: t(OS_NAMES[os]), type: "custom", element: paths[os], read: () => paths[os].value, hint: studio ? t("config.studioValue", { value: studio[os] ?? t("config.empty") }) : t("config.rootPathHint") })),
   ];
   const before = problemsOf(scope.effective);
   return liveForm({
@@ -497,8 +497,8 @@ function editKey(scope, row, used) {
   const studio = scope.project !== null && row?.studio ? row.studio : null;
   /** @type {import("../lib/form.js").FormField[]} */
   const fields = [
-    ...(row ? [] : [/** @type {import("../lib/form.js").FormField} */ ({ key: "name", label: t("config.name"), type: "custom", element: name, read: () => name.value, hint: t("config.keyNameHint") })]),
-    { key: "type", label: t("config.keyType"), type: "custom", element: type, read: () => type.value, ...(studio ? { hint: t("config.studioValue", { value: keyDetails(studio) }) } : {}) },
+    ...(row ? [] : [/** @type {import("../lib/form.js").FormField} */ ({ key: "keyName", label: t("config.name"), type: "custom", element: name, read: () => name.value, hint: t("config.keyNameHint") })]),
+    { key: "keyType", label: t("config.keyType"), type: "custom", element: type, read: () => type.value, ...(studio ? { hint: t("config.studioValue", { value: keyDetails(studio) }) } : {}) },
     { key: "options", label: t("config.keyOptions"), type: "custom", element: options, read: () => null },
   ];
   const before = problemsOf(scope.effective);
@@ -623,12 +623,12 @@ function editTemplate(scope, row, used) {
   const entryFrom = () => templateOf({ path: path.value, root: root.value, kind: kind.value, publishType: publishType.value, description: description.value }, e ?? null);
   /** @type {import("../lib/form.js").FormField[]} */
   const fields = [
-    ...(row ? [] : [/** @type {import("../lib/form.js").FormField} */ ({ key: "name", label: t("config.name"), type: "custom", element: name, read: () => name.value, hint: t("config.nameHint") })]),
-    { key: "path", label: t("config.templatePath"), type: "custom", element: path, read: () => path.value, hint: hint("path", t("config.templatePathHint")) },
-    { key: "root", label: t("config.templateRoot"), type: "custom", element: root, read: () => root.value, hint: hint("root", t("config.templateRootHint")) },
-    { key: "kind", label: t("config.templateKind"), type: "custom", element: kind, read: () => kind.value, hint: hint("kind", t("config.templateKindHint")) },
-    { key: "publishType", label: t("config.templatePublishType"), type: "custom", element: publishType, read: () => publishType.value, hint: hint("publishType", t("config.templatePublishTypeHint")) },
-    { key: "description", label: t("config.templateDescription"), type: "custom", element: description, read: () => description.value, ...(studio ? { hint: hint("description", "") } : {}) },
+    ...(row ? [] : [/** @type {import("../lib/form.js").FormField} */ ({ key: "templateName", label: t("config.name"), type: "custom", element: name, read: () => name.value, hint: t("config.nameHint") })]),
+    { key: "templatePath", label: t("config.templatePath"), type: "custom", element: path, read: () => path.value, hint: hint("path", t("config.templatePathHint")) },
+    { key: "templateRoot", label: t("config.templateRoot"), type: "custom", element: root, read: () => root.value, hint: hint("root", t("config.templateRootHint")) },
+    { key: "templateKind", label: t("config.templateKind"), type: "custom", element: kind, read: () => kind.value, hint: hint("kind", t("config.templateKindHint")) },
+    { key: "templatePublishType", label: t("config.templatePublishType"), type: "custom", element: publishType, read: () => publishType.value, hint: hint("publishType", t("config.templatePublishTypeHint")) },
+    { key: "templateDescription", label: t("config.templateDescription"), type: "custom", element: description, read: () => description.value, ...(studio ? { hint: hint("description", "") } : {}) },
   ];
   const before = problemsOf(scope.effective);
   return liveForm({
@@ -848,10 +848,10 @@ function pinDialog(scope) {
     title: t("config.pinTitle", { name: scope.name }),
     submitLabel: t("config.pin"),
     fields: [
-      { key: "version", label: t("config.pinVersion"), type: "custom", element: select, read: () => Number(select.value), hint: t("config.pinHint") },
+      { key: "pinVersion", label: t("config.pinVersion"), type: "custom", element: select, read: () => Number(select.value), hint: t("config.pinHint") },
       { key: "diff", label: t("config.pinDiff"), type: "custom", element: diff, read: () => null },
     ],
-    submit: (v) => saveDoc(scope, withBase(scope.doc, v.version)),
+    submit: (v) => saveDoc(scope, withBase(scope.doc, v.pinVersion)),
   });
 }
 
