@@ -6,7 +6,7 @@ import type { Duplex } from "node:stream";
 import pg from "pg";
 import { WebSocketServer, type WebSocket } from "ws";
 import { evaluateFilter, validateFilter, type EntityRecord, type ResolvedFilter } from "@coreline/shared";
-import type { AuthService, User } from "../auth/auth.ts";
+import { USER_EVENT, type AuthService, type User } from "../auth/auth.ts";
 import type { Access, PermissionService } from "../auth/permissions.ts";
 import type { SchemaCache } from "../api/schema-cache.ts";
 import { sessionCookie } from "../api/auth-routes.ts";
@@ -174,6 +174,11 @@ export class RealtimeHub {
     const authenticated = await this.deps.auth.authenticate(token);
     if (!authenticated) {
       socket.end("HTTP/1.1 401 Unauthorized\r\n\r\n");
+      return;
+    }
+    // A session that must set a new password first gets no live data (ADR-0054).
+    if (authenticated.passwordChangeRequired) {
+      socket.end("HTTP/1.1 403 Forbidden\r\n\r\n");
       return;
     }
     const schema = await this.deps.schemas.get();
@@ -427,6 +432,7 @@ export class RealtimeHub {
   private async processBatch(events: BatchEvent[]): Promise<void> {
     const lastSeq = events[events.length - 1]!.seq;
     await this.announcePipeline(events);
+    await this.announceUsers(events);
     const schemaChanged = events.some((e) => e.op === "schema");
     const permVersion = await this.permissionsVersion();
     if (schemaChanged || permVersion !== this.permVersion) {
@@ -485,6 +491,18 @@ export class RealtimeHub {
       for (const m of stale) send(conn, m as Parameters<typeof send>[1]);
     }
     this.lastSeq = lastSeq;
+  }
+
+  /**
+   * Account changes (ADR-0054): sessions are checked again at once (a revoked session, a deactivated account, or a
+   * required password change closes the socket), and administrators hear `{ t: "users", ids }` so the users list and
+   * an open account page refresh. Other readers hear nothing: accounts are administrators' business.
+   */
+  private async announceUsers(events: BatchEvent[]): Promise<void> {
+    const ids = [...new Set(events.filter((e) => e.entity_type === USER_EVENT).map((e) => Number(e.entity_id)))];
+    if (!ids.length || !this.conns.size) return;
+    await this.recheckSessions();
+    for (const conn of this.conns) if (conn.user.isAdmin) send(conn, { t: "users", ids });
   }
 
   /**
@@ -620,7 +638,7 @@ export class RealtimeHub {
   private async recheckSessions(): Promise<void> {
     for (const conn of [...this.conns]) {
       const a = await this.deps.auth.authenticate(conn.token);
-      if (!a) {
+      if (!a || a.passwordChangeRequired) {
         conn.ws.close(CLOSE_SESSION_ENDED, "session ended");
         this.conns.delete(conn);
       } else {

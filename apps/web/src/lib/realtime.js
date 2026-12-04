@@ -1,7 +1,7 @@
 // One WebSocket per tab for every realtime view (docs/API.md "Realtime", ADR-0026). Reconnects with backoff and
 // re-subscribes with `since`, so after a dropped connection only the changes are sent.
 
-import { UNAUTHORIZED_EVENT } from "./api.js";
+import { PASSWORD_CHANGE_EVENT, UNAUTHORIZED_EVENT } from "./api.js";
 import { onSessionChange } from "./session.js";
 
 /**
@@ -28,6 +28,8 @@ export const UNREAD_EVENT = "unread";
 export const DECKS_EVENT = "decks";
 /** Fired on `realtime` when a project configuration was saved (ADR-0051); `detail.project` is null for the studio's. */
 export const PIPELINE_EVENT = "pipeline";
+/** Fired on `realtime` for administrators when accounts changed (ADR-0054); `detail.ids` are the users. */
+export const USERS_EVENT = "users";
 
 class Realtime extends EventTarget {
   /** @type {WebSocket | null} */
@@ -139,6 +141,12 @@ class Realtime extends EventTarget {
           window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
           return;
         }
+        // The session must set a new password first (ADR-0054): no live data until it has.
+        const me = res?.ok ? await res.json().catch(() => null) : null;
+        if (me?.passwordChangeRequired) {
+          window.dispatchEvent(new Event(PASSWORD_CHANGE_EVENT));
+          return;
+        }
       }
       if (this.ws) return;
       // Reconnect only while something is subscribed: 1 s, 2 s, 4 s ... up to 30 s.
@@ -226,6 +234,9 @@ class Realtime extends EventTarget {
         return;
       case "pipeline":
         this.dispatchEvent(new CustomEvent(PIPELINE_EVENT, { detail: { project: typeof msg.project === "number" ? msg.project : null } }));
+        return;
+      case "users":
+        this.dispatchEvent(new CustomEvent(USERS_EVENT, { detail: { ids: Array.isArray(msg.ids) ? msg.ids.map(Number) : [] } }));
         return;
       case "error": {
         const entry = msg.sub ? (this.subs.get(msg.sub) ?? this.reviews.get(msg.sub)) : undefined;

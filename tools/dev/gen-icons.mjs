@@ -11,6 +11,7 @@ const ICONS = {
   tasks: "square-check-big",
   projects: "folder-kanban",
   people: "users",
+  user: "circle-user-round",
   data: "database",
   search: "search",
   filter: "filter",

@@ -39,6 +39,8 @@ class CliError extends Error {
 export const USAGE = `coreline <command> [options]   (all output is JSON; add --pretty for indentation)
 
 Session      login --server URL --login NAME [--password-stdin] | login --server URL --local | logout | whoami
+My account   me [account] | me sessions | me revoke-sessions [--session ID]   (ADR-0054)
+             me password [--keep-sessions]   (stdin: the current password, then the new one, one per line; just the new one if there is none)
 API keys     keys list | keys create NAME [--expires ISO] | keys revoke ID
 Schema       schema show | schema export [--out FILE] | schema import FILE [--dry-run]
              schema add-status-list KEY --label L --statuses wtg:Waiting,ip:In progress
@@ -90,9 +92,13 @@ Review       review get TYPE ID FIELD | review export TYPE ID FIELD [--out FILE]
 Files        upload FILE [--attach TYPE:ID:FIELD --version N] [--wait]   (resumable, 8 MB chunks)
              files show ID | files limits | files members ID   (a .zip's members; ADR-0040)
 Live         watch TYPE [--filter JSON] [--sort f,-g]       (JSON lines until Ctrl+C)
-Admin        users list | users add LOGIN --name N [--email E] [--password-stdin] [--admin] [--person type:id]
-             users update ID [--name N] [--active true|false] [--admin true|false] [--password-stdin] [--person type:id|none]
+Admin        users list | users add LOGIN --name N [--email E] [--password-stdin] [--must-change] [--admin] [--person type:id]
+             users update ID [--login L] [--name N] [--email E|none] [--active true|false] [--admin true|false] [--password-stdin] [--person type:id|none]
              users access LOGIN|ID [--project ID]      (what the user may see and change, per type and field)
+             users account LOGIN|ID | users sessions LOGIN|ID | users revoke-sessions LOGIN|ID [--session ID] | users revoke-key LOGIN|ID KEY_ID
+             users set-password LOGIN|ID [--must-change] [--keep-sessions|--revoke-sessions] < password
+             users reset-password LOGIN|ID [--keep-sessions|--revoke-sessions]   (prints a one-time password; changed at next sign-in)
+             users require-password-change LOGIN|ID [--off]   (sessions end by default for others, stay for yourself; ADR-0054)
              groups list | groups add KEY --name N | groups member KEY USER_ID [--remove]
              roles list | roles set KEY --name N --rules JSON|@FILE
              roles assign KEY (--user ID | --group KEY) [--project ID] [--remove]
@@ -270,6 +276,8 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
       return paths(rest, io);
     case "users":
       return users(rest, io);
+    case "me":
+      return me(rest, io);
     case "groups":
       return groups(rest, io);
     case "roles":
@@ -295,9 +303,16 @@ async function login(rest: string[], io: Io): Promise<unknown> {
   const password = values["password-stdin"] ? (await io.readStdin()).replace(/\r?\n$/, "") : envVar(io.env, "PASSWORD");
   if (!password) throw new CliError(EXIT.usage, "give the password on stdin with --password-stdin (or CORELINE_PASSWORD)");
   const api = new Api(server, null);
-  const res = (await api.call("POST", "/api/auth/login", { login: values.login, password, returnToken: true })) as { token: string; user: unknown; expiresAt: string };
+  const res = (await api.call("POST", "/api/auth/login", { login: values.login, password, returnToken: true })) as {
+    token: string;
+    user: unknown;
+    expiresAt: string;
+    passwordChangeRequired?: boolean;
+  };
   await saveConfig(io, { server, token: res.token });
-  return { user: res.user, expiresAt: res.expiresAt, server };
+  // Until a new password is set, this session may do nothing else (ADR-0054).
+  const forced = res.passwordChangeRequired ? { passwordChangeRequired: true, note: 'set a new password with "coreline me password"' } : {};
+  return { user: res.user, expiresAt: res.expiresAt, server, ...forced };
 }
 
 async function keys(rest: string[], io: Io): Promise<unknown> {
@@ -1367,12 +1382,14 @@ async function users(rest: string[], io: Io): Promise<unknown> {
   const api = await client(io);
   if (sub === "list") return api.call("GET", "/api/admin/users");
   const options = {
+    login: { type: "string" },
     name: { type: "string" },
     email: { type: "string" },
     admin: { type: "string" },
     active: { type: "string" },
     person: { type: "string" },
     "password-stdin": { type: "boolean" },
+    "must-change": { type: "boolean" },
   } as const;
   if (sub === "add") {
     const { values, positionals } = parse(more, { ...options, admin: { type: "boolean" } });
@@ -1384,34 +1401,116 @@ async function users(rest: string[], io: Io): Promise<unknown> {
       ...(values.email ? { email: values.email } : {}),
       ...(values.admin ? { isAdmin: true } : {}),
       ...(values.person ? { person: refOf(values.person) } : {}),
-      ...(values["password-stdin"] ? { password: (await io.readStdin()).replace(/\r?\n$/, "") } : {}),
+      ...(values["password-stdin"] ? { password: await stdinLine(io) } : {}),
+      ...(values["must-change"] ? { mustChangePassword: true } : {}),
     });
   }
   if (sub === "update") {
     const { values, positionals } = parse(more, options);
     const [id] = need(positionals, 1, "users update ID");
     return api.call("PATCH", `/api/admin/users/${int(id, "ID")}`, {
+      ...(values.login ? { login: values.login } : {}),
       ...(values.name ? { name: values.name } : {}),
+      ...(values.email !== undefined ? { email: values.email === "none" || values.email === "" ? null : values.email } : {}),
       ...(values.active ? { active: bool(values.active, "--active") } : {}),
       ...(values.admin ? { isAdmin: bool(values.admin, "--admin") } : {}),
       ...(values.person ? { person: values.person === "none" ? null : refOf(values.person) } : {}),
-      ...(values["password-stdin"] ? { password: (await io.readStdin()).replace(/\r?\n$/, "") } : {}),
+      ...(values["password-stdin"] ? { password: await stdinLine(io) } : {}),
     });
   }
   if (sub === "access") {
     const { values, positionals } = parse(more, { project: { type: "string" } });
     const [who] = need(positionals, 1, "users access LOGIN|ID [--project ID]");
-    let id: number;
-    if (/^\d+$/.test(who)) id = Number(who);
-    else {
-      const { users } = (await api.call("GET", "/api/admin/users")) as { users: Array<{ id: number; login: string }> };
-      const found = users.find((u) => u.login.toLowerCase() === who.toLowerCase());
-      if (!found) throw new CliError(EXIT.notFound, `no user with login "${who}"`);
-      id = found.id;
-    }
+    const id = await userIdOf(api, who);
     return api.call("GET", `/api/admin/users/${id}/access${values.project ? `?project=${int(values.project, "--project")}` : ""}`);
   }
-  throw new CliError(EXIT.usage, "users list | add LOGIN --name N | update ID | access LOGIN|ID");
+  // Account management (ADR-0054).
+  if (sub === "account") {
+    const [who] = positional(more, 1, "users account LOGIN|ID");
+    return api.call("GET", `/api/admin/users/${await userIdOf(api, who)}/account`);
+  }
+  if (sub === "sessions") {
+    const [who] = positional(more, 1, "users sessions LOGIN|ID");
+    const { account } = (await api.call("GET", `/api/admin/users/${await userIdOf(api, who)}/account`)) as { account: { sessions: unknown[] } };
+    return { sessions: account.sessions };
+  }
+  if (sub === "revoke-sessions") {
+    const { values, positionals } = parse(more, { session: { type: "string" } });
+    const [who] = need(positionals, 1, "users revoke-sessions LOGIN|ID [--session ID]");
+    const id = await userIdOf(api, who);
+    return values.session
+      ? api.call("DELETE", `/api/admin/users/${id}/sessions/${int(values.session, "--session")}`)
+      : api.call("DELETE", `/api/admin/users/${id}/sessions`);
+  }
+  if (sub === "revoke-key") {
+    const [who, key] = positional(more, 2, "users revoke-key LOGIN|ID KEY_ID");
+    return api.call("DELETE", `/api/admin/users/${await userIdOf(api, who)}/api-keys/${int(key, "KEY_ID")}`);
+  }
+  const sessions = { "keep-sessions": { type: "boolean" }, "revoke-sessions": { type: "boolean" } } as const;
+  /** Sessions end by default for another user and stay for oneself; the flags decide explicitly. */
+  const revoke = (values: { "keep-sessions"?: boolean; "revoke-sessions"?: boolean }) =>
+    values["keep-sessions"] ? { revokeSessions: false } : values["revoke-sessions"] ? { revokeSessions: true } : {};
+  if (sub === "set-password") {
+    const { values, positionals } = parse(more, { ...sessions, "must-change": { type: "boolean" } });
+    const [who] = need(positionals, 1, "users set-password LOGIN|ID < password");
+    const password = await stdinLine(io);
+    if (!password) throw new CliError(EXIT.usage, "give the new password on stdin");
+    return api.call("PUT", `/api/admin/users/${await userIdOf(api, who)}/password`, { password, ...(values["must-change"] ? { mustChange: true } : {}), ...revoke(values) });
+  }
+  if (sub === "reset-password") {
+    const { values, positionals } = parse(more, sessions);
+    const [who] = need(positionals, 1, "users reset-password LOGIN|ID");
+    return api.call("POST", `/api/admin/users/${await userIdOf(api, who)}/password/reset`, revoke(values));
+  }
+  if (sub === "require-password-change") {
+    const { values, positionals } = parse(more, { off: { type: "boolean" } });
+    const [who] = need(positionals, 1, "users require-password-change LOGIN|ID [--off]");
+    return api.call("POST", `/api/admin/users/${await userIdOf(api, who)}/password/require-change`, { required: !values.off });
+  }
+  throw new CliError(
+    EXIT.usage,
+    "users list | add LOGIN --name N | update ID | access LOGIN|ID | account LOGIN|ID | sessions LOGIN|ID | revoke-sessions LOGIN|ID | revoke-key LOGIN|ID KEY_ID | set-password LOGIN|ID | reset-password LOGIN|ID | require-password-change LOGIN|ID",
+  );
+}
+
+/** A user by login or id: a login made of digits is a login first; digits that match no login are an id. */
+async function userIdOf(api: Api, who: string): Promise<number> {
+  const { users } = (await api.call("GET", "/api/admin/users")) as { users: Array<{ id: number; login: string }> };
+  const found = users.find((u) => u.login.toLowerCase() === who.toLowerCase());
+  if (found) return found.id;
+  if (/^\d+$/.test(who) && users.some((u) => u.id === Number(who))) return Number(who);
+  throw new CliError(EXIT.notFound, `no user with login or id "${who}"`);
+}
+
+/** The first line on stdin, without its line break. */
+async function stdinLine(io: Io): Promise<string> {
+  return (await io.readStdin()).split(/\r?\n/)[0] ?? "";
+}
+
+/** The signed-in user's own account (ADR-0054). */
+async function me(rest: string[], io: Io): Promise<unknown> {
+  const [sub, ...more] = rest;
+  const api = await client(io);
+  if (sub === undefined || sub === "account") return api.call("GET", "/api/auth/account");
+  if (sub === "sessions") {
+    const { account } = (await api.call("GET", "/api/auth/account")) as { account: { sessions: unknown[] } };
+    return { sessions: account.sessions };
+  }
+  if (sub === "revoke-sessions") {
+    const { values } = parse(more, { session: { type: "string" } });
+    return values.session ? api.call("DELETE", `/api/auth/sessions/${int(values.session, "--session")}`) : api.call("DELETE", "/api/auth/sessions");
+  }
+  if (sub === "password") {
+    const { values } = parse(more, { "keep-sessions": { type: "boolean" } });
+    // Two lines: the current password, then the new one. One line only for an account that has no password yet.
+    const lines = (await io.readStdin()).split(/\r?\n/);
+    if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
+    if (lines.length !== 1 && lines.length !== 2) throw new CliError(EXIT.usage, "give the current and the new password on stdin, one per line");
+    const [currentPassword, newPassword] = lines.length === 2 ? [lines[0]!, lines[1]!] : [undefined, lines[0]!];
+    if (!newPassword) throw new CliError(EXIT.usage, "the new password is empty");
+    return api.call("POST", "/api/auth/password", { ...(currentPassword !== undefined ? { currentPassword } : {}), newPassword, ...(values["keep-sessions"] ? { signOutOthers: false } : {}) });
+  }
+  throw new CliError(EXIT.usage, "me [account] | me sessions | me revoke-sessions [--session ID] | me password [--keep-sessions] (stdin: current, then new)");
 }
 
 async function groups(rest: string[], io: Io): Promise<unknown> {

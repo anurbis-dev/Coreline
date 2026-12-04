@@ -1,10 +1,10 @@
 // The app shell: checks the session, routes, and draws the top bars above the current page.
 
 import { t } from "../i18n/index.js";
-import { UNAUTHORIZED_EVENT } from "../lib/api.js";
+import { PASSWORD_CHANGE_EVENT, UNAUTHORIZED_EVENT } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
 import { interceptLinks, matchPath, navigate, onNavigate, safeNext } from "../lib/router.js";
-import { currentUser, forgetSession, loadSession } from "../lib/session.js";
+import { currentUser, forgetSession, loadSession, passwordChangeRequired } from "../lib/session.js";
 import { closeAllPopovers } from "../ui/popover.js";
 import { CtTopbar } from "./ct-topbar.js";
 
@@ -12,10 +12,13 @@ import { CtTopbar } from "./ct-topbar.js";
  * Pages by path, first match wins. `public` pages are shown without a signed-in user.
  * `wide` pages fill the window under the bars and scroll inside themselves.
  * `redirect` sends the bare address on.
- * @type {{ path: string, tag: string, public?: boolean, wide?: boolean, params?: Record<string, string> }[]}
+ * `bare` pages are shown without the top bars (the forced password change, ADR-0054).
+ * @type {{ path: string, tag: string, public?: boolean, wide?: boolean, bare?: boolean, params?: Record<string, string> }[]}
  */
 const ROUTES = [
   { path: "/login", tag: "ct-sign-in", public: true },
+  { path: "/password", tag: "ct-password", bare: true },
+  { path: "/account", tag: "ct-account" },
   { path: "/", tag: "ct-grid", wide: true, params: { type: "project" } },
   { path: "/projects", tag: "ct-grid", wide: true, params: { type: "project" } },
   { path: "/inbox", tag: "ct-inbox", wide: true },
@@ -33,6 +36,7 @@ const ROUTES = [
   { path: "/screen/:type/:id/:list", tag: "ct-review", wide: true },
   { path: "/admin", tag: "ct-admin" },
   { path: "/admin/:section", tag: "ct-admin" },
+  { path: "/admin/users/:user", tag: "ct-admin" },
   { path: "/admin/types/:type", tag: "ct-admin" },
   { path: "/admin/projects/:project", tag: "ct-admin" },
 ];
@@ -61,6 +65,14 @@ export class CtApp extends HTMLElement {
       forgetSession();
       this.route();
     });
+    // An administrator required a new password while this tab was open: ask the server, then show only that page.
+    window.addEventListener(PASSWORD_CHANGE_EVENT, () => {
+      if (passwordChangeRequired()) return;
+      loadSession().then(
+        () => this.route(),
+        () => {},
+      );
+    });
     render(this, h("p", { class: "ct-app__status", role: "status" }, t("app.loading")));
     loadSession().then(
       () => this.route(),
@@ -81,10 +93,20 @@ export class CtApp extends HTMLElement {
       navigate(safeNext(new URLSearchParams(location.search).get("next")), { replace: true });
       return;
     }
+    // A session that must set a new password sees only that page, then goes on to where it was going (ADR-0054).
+    if (user && passwordChangeRequired() && route?.path !== "/password") {
+      const next = location.pathname + location.search;
+      navigate(next === "/" ? "/password" : `/password?next=${encodeURIComponent(next)}`, { replace: true });
+      return;
+    }
+    if (user && !passwordChangeRequired() && route?.path === "/password") {
+      navigate(safeNext(new URLSearchParams(location.search).get("next")), { replace: true });
+      return;
+    }
     const page = document.createElement(route?.tag ?? "ct-not-found");
     // Pages read their path parameters from `params`, set before they are connected.
     /** @type {any} */ (page).params = route ? { ...matchPath(route.path, location.pathname), ...route.params } : {};
-    if (user) {
+    if (user && !route?.bare) {
       this.drawShell();
       void this.topbar?.update();
     } else {

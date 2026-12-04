@@ -568,6 +568,40 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     assert.equal((await cli("admin", ["projects", "copy-settings", "1"])).code, EXIT.usage);
   });
 
+  test("accounts: passwords, the forced change, and sessions (ADR-0054)", async () => {
+    const carol = await ok("admin", ["users", "add", "carol", "--name", "Carol", "--email", "carol@example.com", "--password-stdin"], { stdin: "carol-password-1\n" });
+    await ok("carol", ["login", "--server", server, "--login", "carol", "--password-stdin"], { stdin: "carol-password-1" });
+    assert.equal((await ok("admin", ["users", "sessions", "carol"])).sessions.length, 1);
+
+    // A reset prints the one-time password; the old session ends and the new one may only change the password.
+    const reset = await ok("admin", ["users", "reset-password", "carol"]);
+    assert.match(reset.temporaryPassword, /^[a-z2-9]{4}(-[a-z2-9]{4}){3}$/);
+    assert.equal((await cli("carol", ["whoami"])).code, EXIT.auth);
+    const signedIn = await ok("carol", ["login", "--server", server, "--login", "carol", "--password-stdin"], { stdin: reset.temporaryPassword });
+    assert.equal(signedIn.user.mustChangePassword, true);
+    assert.equal((await cli("carol", ["schema", "show"])).code, EXIT.auth);
+    assert.equal((await cli("carol", ["me", "password"], { stdin: `wrong-password\ncarol-password-2\n` })).code, EXIT.invalid);
+    assert.deepEqual(await ok("carol", ["me", "password"], { stdin: `${reset.temporaryPassword}\ncarol-password-2\n` }), { ok: true, sessionsRevoked: 0 });
+    assert.equal((await ok("carol", ["me"])).account.password.mustChange, false);
+    await ok("carol", ["schema", "show"]);
+
+    await ok("admin", ["users", "set-password", "carol", "--must-change", "--keep-sessions"], { stdin: "carol-password-3\n" });
+    assert.equal((await ok("admin", ["users", "account", "carol"])).account.password.mustChange, true);
+    await ok("admin", ["users", "require-password-change", "carol", "--off"]);
+    assert.equal((await ok("admin", ["users", "account", String(carol.user.id)])).account.password.mustChange, false);
+    await ok("carol", ["schema", "show"]);
+
+    await ok("carol2", ["login", "--server", server, "--login", "carol", "--password-stdin"], { stdin: "carol-password-3" });
+    assert.equal((await ok("carol", ["me", "sessions"])).sessions.length, 2);
+    assert.equal((await ok("carol", ["me", "revoke-sessions"])).revoked, 1);
+    assert.equal((await cli("carol2", ["whoami"])).code, EXIT.auth);
+    assert.equal((await ok("admin", ["users", "revoke-sessions", "carol"])).revoked, 1);
+    assert.equal((await cli("carol", ["whoami"])).code, EXIT.auth);
+    assert.equal((await ok("admin", ["users", "update", String(carol.user.id), "--login", "caroline", "--email", "none"])).user.login, "caroline");
+    assert.equal((await cli("admin", ["users", "reset-password", "nobody"])).code, EXIT.notFound);
+    assert.equal((await cli("admin", ["users", "set-password", "caroline"], { stdin: "short\n" })).code, EXIT.invalid);
+  });
+
   test("decks and commands to a Coreline Deck (ADR-0050)", async () => {
     const task = (await ok("admin", ["query", "task", "--limit", "1"])).records[0].id;
     assert.deepEqual((await ok("admin", ["decks"])).decks, []);
