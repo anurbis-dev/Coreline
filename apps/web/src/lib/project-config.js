@@ -302,13 +302,37 @@ export function sampleValues(config, real = {}) {
 
 /**
  * Problems a change brings: the ones in `after` that were not in `before`, so an editor is not blamed for problems the
- * configuration already had.
- * @param {string[]} before
- * @param {string[]} after
+ * configuration already had. Problems are the shared validator's (`configProblems`), compared by their English text.
+ * @template {string | { message: string }} P
+ * @param {P[]} before
+ * @param {P[]} after
+ * @returns {P[]}
  */
 export function newProblems(before, after) {
-  const had = new Set(before);
-  return after.filter((p) => !had.has(p));
+  const id = (/** @type {P} */ p) => (typeof p === "string" ? p : p.message);
+  const had = new Set(before.map(id));
+  return after.filter((p) => !had.has(id(p)));
+}
+
+/** Parameters of a validator problem that name an operating system, shown with the system's name. */
+/** @type {Record<Os, string>} */
+const OS_KEYS = { windows: "config.osWindows", mac: "config.osMac", linux: "config.osLinux" };
+const OS_PARAMS = ["os", "system"];
+
+/**
+ * The translation of a validator problem (packages/shared/src/paths/problems.ts): the key `configProblem.<code>` and
+ * its parameters; a parameter naming a known system gets its key in `osKeys` (`config.osWindows`, ...).
+ * @param {{ code: string, params: Record<string, string> }} p
+ * @returns {{ key: string, params: Record<string, string>, osKeys: Record<string, string> }}
+ */
+export function problemKey(p) {
+  /** @type {Record<string, string>} */
+  const osKeys = {};
+  for (const name of OS_PARAMS) {
+    const v = p.params[name];
+    if (v && v in OS_KEYS) osKeys[name] = OS_KEYS[/** @type {Os} */ (v)];
+  }
+  return { key: `configProblem.${p.code}`, params: p.params, osKeys };
 }
 
 /**

@@ -9,7 +9,8 @@ import {
   OSES,
   PathError,
   Pipeline,
-  validateConfig,
+  configProblems,
+  type ConfigProblem,
   type EntityRecord,
   type EntityRef,
   type Os,
@@ -31,6 +32,14 @@ export class PipelineError extends Error {
     this.status = status;
     this.details = details;
   }
+}
+
+/**
+ * An invalid configuration's details: `problems` in English (API and CLI, unchanged) and `issues` with stable codes and
+ * parameters, which the web translates (ADR-0051).
+ */
+export function problemDetails(problems: ConfigProblem[]): { problems: string[]; issues: Array<Pick<ConfigProblem, "code" | "params">> } {
+  return { problems: problems.map((p) => p.message), issues: problems.map(({ code, params }) => ({ code, params })) };
 }
 
 export interface StoredDoc<T> {
@@ -105,8 +114,8 @@ export class PipelineService {
    * configuration built on top of it (projects pinned to an earlier version are not affected).
    */
   async saveStudio(actorId: number | null, config: PipelineConfig, schema: LoadedSchema, expectedVersion?: number | null): Promise<StoredDoc<PipelineConfig>> {
-    const problems = validateConfig(config, schema.schema);
-    if (problems.length) throw new PipelineError(400, "invalid pipeline configuration", { problems });
+    const problems = configProblems(config, schema.schema);
+    if (problems.length) throw new PipelineError(400, "invalid pipeline configuration", problemDetails(problems));
     return inTransaction(this.pool, async (c) => {
       await c.query("SELECT pg_advisory_xact_lock($1, 0)", [SCOPE_LOCK]);
       const current = await this.studio(c);
@@ -115,8 +124,8 @@ export class PipelineService {
       const overrides = await c.query("SELECT DISTINCT ON (project_id) project_id, doc FROM pipeline_configs WHERE project_id IS NOT NULL ORDER BY project_id, id DESC");
       for (const o of overrides.rows) {
         if (typeof o.doc.base === "number") continue;
-        const p = validateConfig(mergeConfig(config, o.doc), schema.schema);
-        if (p.length) throw new PipelineError(400, `project ${o.project_id} would get an invalid configuration`, { project: Number(o.project_id), problems: p });
+        const p = configProblems(mergeConfig(config, o.doc), schema.schema);
+        if (p.length) throw new PipelineError(400, `project ${o.project_id} would get an invalid configuration`, { project: Number(o.project_id), ...problemDetails(p) });
       }
       return this.insert(c, actorId, null, config, current.version);
     });
@@ -137,8 +146,8 @@ export class PipelineService {
       const current = await this.override(projectId, c);
       if (expectedVersion !== undefined && expectedVersion !== current.version)
         throw new PipelineError(409, `the configuration of project ${projectId} changed (now version ${current.version})`, { version: current.version });
-      const problems = validateConfig(mergeConfig((await this.studioAt(override.base, c)).doc, override), schema.schema);
-      if (problems.length) throw new PipelineError(400, "invalid pipeline configuration", { problems });
+      const problems = configProblems(mergeConfig((await this.studioAt(override.base, c)).doc, override), schema.schema);
+      if (problems.length) throw new PipelineError(400, "invalid pipeline configuration", problemDetails(problems));
       return this.insert(c, actorId, projectId, override, current.version);
     });
   }

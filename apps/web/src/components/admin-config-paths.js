@@ -3,7 +3,7 @@
 // from; dialogs check the edited configuration with the shared validator and preview paths with the shared template
 // engine while the administrator types. Saves send the whole document with its version; only the edited entry changes.
 
-import { mergeConfig, validateConfig } from "/shared/paths/config.ts";
+import { configProblems, mergeConfig } from "/shared/paths/config.ts";
 import { compileTemplate, formatTemplate } from "/shared/paths/template.ts";
 import { t } from "../i18n/index.js";
 import { api, ApiError } from "../lib/api.js";
@@ -17,6 +17,7 @@ import {
   keyFormOf,
   keyOf,
   newProblems,
+  problemKey,
   OSES,
   publishRow,
   ROOT_FIELDS,
@@ -164,7 +165,9 @@ export async function saveDoc(scope, doc) {
     if (scope.project === null) await api("PUT", "/pipeline", { config: doc, expectedVersion: scope.version });
     else await api("PUT", `/pipeline/projects/${scope.project}`, { override: doc, expectedVersion: scope.version });
   } catch (e) {
+    const issues = e instanceof ApiError ? e.details?.issues : null;
     const problems = e instanceof ApiError ? e.details?.problems : null;
+    if (Array.isArray(issues) && issues.length) throw new FormError(`${errorText(e)} ${issues.map(problemText).join(" ")}`);
     if (Array.isArray(problems) && problems.length) throw new FormError(`${errorText(e)} ${problems.join("; ")}`);
     throw e;
   }
@@ -333,7 +336,19 @@ function liveForm({ title, submitLabel, fields, check, submit }) {
  * @param {Config} config
  */
 function problemsOf(config) {
-  return validateConfig(/** @type {any} */ (config));
+  return configProblems(/** @type {any} */ (config));
+}
+
+/**
+ * A validator problem in the reader's language (the shared validator's codes, ADR-0051).
+ * @param {{ code: string, params: Record<string, string> }} p
+ */
+function problemText(p) {
+  const { key, params, osKeys } = problemKey(p);
+  /** @type {Record<string, string>} */
+  const shown = { ...params };
+  for (const [name, osKey] of Object.entries(osKeys)) shown[name] = t(osKey);
+  return t(key, shown);
 }
 
 /**
@@ -406,7 +421,7 @@ function editRoot(scope, row, used) {
       const key = keyOf();
       const naming = row ? [] : nameProblems(key, ENTRY_NAME, used);
       if (naming.length) return { problems: naming };
-      return { problems: newProblems(before, problemsOf(candidate(scope, "roots", sectionWith(scope, "roots", key, entryFrom())).config)) };
+      return { problems: newProblems(before, problemsOf(candidate(scope, "roots", sectionWith(scope, "roots", key, entryFrom())).config)).map(problemText) };
     },
     submit: () => saveEntry(scope, "roots", keyOf(), entryFrom()),
   });
@@ -512,7 +527,7 @@ function editKey(scope, row, used) {
       if (naming.length) return { problems: naming };
       const r = entryFrom();
       if (r.problem) return { problems: [t("config.badPad", { value: r.problem.value })] };
-      return { problems: newProblems(before, problemsOf(candidate(scope, "keys", sectionWith(scope, "keys", key, r.entry)).config)) };
+      return { problems: newProblems(before, problemsOf(candidate(scope, "keys", sectionWith(scope, "keys", key, r.entry)).config)).map(problemText) };
     },
     submit: async () => {
       const r = entryFrom();
@@ -640,7 +655,7 @@ function editTemplate(scope, row, used) {
       const naming = row ? [] : nameProblems(key, ENTRY_NAME, used);
       if (naming.length) return { problems: naming };
       const { config } = candidate(scope, "templates", sectionWith(scope, "templates", key, entryFrom()));
-      const problems = newProblems(before, problemsOf(config));
+      const problems = newProblems(before, problemsOf(config)).map(problemText);
       return { problems, preview: problems.length ? null : previewNode(preview(config, key, sampleValues(config, scope.real))) };
     },
     submit: () => saveEntry(scope, "templates", keyName(), entryFrom()),

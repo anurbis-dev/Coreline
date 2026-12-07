@@ -8,6 +8,7 @@ import {
   keyFormOf,
   keyOf,
   newProblems,
+  problemKey,
   publishRow,
   rootOf,
   sampleValues,
@@ -146,6 +147,12 @@ test("sample values build every template, and real values win", () => {
 
 test("only problems a change brings are shown", () => {
   assert.deepEqual(newProblems(["old"], ["old", "new"]), ["new"]);
+  const old = { code: "keyBadPad", params: { key: "v" }, message: 'key "v" pad must be 1..10' };
+  const added = { code: "rootNoPath", params: { root: "r", systems: "windows, mac, linux" }, message: 'root "r" needs a path' };
+  assert.deepEqual(newProblems([{ ...old }], [old, added]), [added]);
+  assert.deepEqual(problemKey(added), { key: "configProblem.rootNoPath", params: added.params, osKeys: {} });
+  assert.deepEqual(problemKey({ code: "rootPathNotAbsolute", params: { root: "r", os: "windows", path: "x" } }).osKeys, { os: "config.osWindows" });
+  assert.deepEqual(problemKey({ code: "rootUnknownSystem", params: { root: "r", system: "beos" } }).osKeys, {});
 });
 
 test("root, key, and template forms keep only what their type uses", () => {
