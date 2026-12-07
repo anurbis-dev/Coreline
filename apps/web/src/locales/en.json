@@ -1299,12 +1299,6 @@
   "filter.nothingToAdd": "Every field is already a section",
   "filter.noSections": "No sections. Add one below.",
   "filter.closePanel": "Close the filters",
-  "filter.editConditions": "Edit the conditions",
-  "filter.conditionsChip": {
-    "one": "{count} condition",
-    "other": "{count} conditions"
-  },
-  "filter.removeChip": "Remove this filter",
-  "filter.removeFieldChip": "Remove the {field} filter",
-  "filter.removeConditions": "Remove the conditions"
+  "filter.clearAllFilters": "Clear all filters",
+  "filter.buttonMenuHint": "Right-click, press and hold, or Shift+F10 for Clear all filters and the advanced filter"
 }

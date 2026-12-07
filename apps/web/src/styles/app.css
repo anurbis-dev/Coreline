@@ -1866,82 +1866,6 @@ ct-record-view {
   opacity: 0.45;
 }
 
-/* The active filter above the grid, one removable chip per section and one for the conditions. */
-.ct-filter-chips {
-  display: flex;
-  flex: none;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--ct-space-1);
-  padding: 0.25rem var(--ct-space-3);
-  font-size: var(--ct-text-sm);
-  background: var(--ct-bg-secondary);
-  border-bottom: 1px solid var(--ct-border);
-}
-
-.ct-filter-chips[hidden] {
-  display: none;
-}
-
-.ct-filter-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.25rem;
-  max-width: 24rem;
-  min-height: 1.5rem;
-  padding: 0 0.125rem 0 0.5rem;
-  color: var(--ct-text-primary);
-  background: color-mix(in srgb, var(--ct-accent-primary) 14%, transparent);
-  border: 1px solid color-mix(in srgb, var(--ct-accent-primary) 45%, transparent);
-  border-radius: 999px;
-}
-
-.ct-filter-chip__field {
-  flex: none;
-  color: var(--ct-text-secondary);
-}
-
-.ct-filter-chip__values {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ct-filter-chip__open,
-.ct-filter-chip__remove {
-  font: inherit;
-  color: inherit;
-  cursor: pointer;
-  background: none;
-  border: 0;
-}
-
-.ct-filter-chip__remove {
-  display: inline-flex;
-  padding: 0.25rem;
-  color: var(--ct-text-secondary);
-  border-radius: 50%;
-}
-
-.ct-filter-chip__remove:hover {
-  color: var(--ct-hover-text);
-  background: var(--ct-hover-bg);
-}
-
-@media (pointer: coarse) {
-  .ct-filter-chip {
-    min-height: var(--ct-touch);
-  }
-
-  .ct-filter-chip__remove {
-    padding: 0.625rem;
-  }
-}
-
-.ct-filter-chips__clear {
-  margin-left: var(--ct-space-1);
-}
-
 /* Windowed lists. The thin scrollbar is deliberate: dragging it is the way to a far row. */
 .ct-window {
   position: relative;
@@ -3682,6 +3606,12 @@ a.ct-button {
 
 .ct-admin__job:empty {
   display: none;
+}
+
+/* A button with a press-and-hold menu (the Filter button): no text selection or callout while it is held. */
+.ct-tool--menu {
+  -webkit-touch-callout: none;
+  user-select: none;
 }
 
 /* Admin navigation: the project bar's tabs, ticked and ordered. */

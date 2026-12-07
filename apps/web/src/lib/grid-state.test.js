@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { countConditions, facetCondition, nextSort, readGridState, viewFilter, writeGridState } from "./grid-state.js";
+import { clearedFilters, countConditions, facetCondition, nextSort, readGridState, viewFilter, writeGridState } from "./grid-state.js";
 
 test("the state survives a trip through the address", () => {
   const state = {
@@ -55,4 +55,9 @@ test("quick filters survive the address and become conditions", () => {
 test("a page's own condition is always part of the view filter", () => {
   const mine = { field: "assignees", op: "contains", value: { me: true } };
   assert.deepEqual(viewFilter({ q: "", filter: null, sort: [] }, null, mine), mine);
+});
+
+test("clearing filters drops ticks and conditions, keeps the search and the sort", () => {
+  const state = { q: "lay", sort: [{ field: "due", dir: /** @type {const} */ ("asc") }], filter: { field: "a", op: "is", value: 1 }, facets: { status: ["ip"] } };
+  assert.deepEqual(clearedFilters(state), { q: "lay", sort: [{ field: "due", dir: "asc" }], filter: null });
 });

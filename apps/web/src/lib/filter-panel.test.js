@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { DEFAULT_SECTIONS, addableSections, changeSections, defaultSections, filterChips, panelSections } from "./filter-panel.js";
+import { DEFAULT_SECTIONS, addableSections, changeSections, defaultSections, panelSections } from "./filter-panel.js";
 
 const field = (/** @type {string} */ key, /** @type {string} */ type, extra = {}) => ({ key, label: key[0].toUpperCase() + key.slice(1), type, builtin: false, required: false, filterable: true, unique: false, description: "", ...extra });
 const type = /** @type {any} */ ({
@@ -38,13 +38,4 @@ test("adding and removing sections", () => {
   assert.deepEqual(changeSections(type, ["status"], { add: "status" }), ["status"]);
   // "stereo" is switched off in this project: changing the list here keeps it for the projects that use it.
   assert.deepEqual(changeSections(type, ["status", "stereo", "step"], { remove: "step" }), ["status", "stereo"]);
-});
-
-test("chips sum up the ticked values and the advanced conditions", () => {
-  const state = { q: "", sort: [], facets: { status: ["ip", "rev"], step: [] }, filter: { and: [{ field: "a", op: "is", value: 1 }, { field: "b", op: "is", value: 2 }] } };
-  const chips = filterChips(state, (k) => type.fields.find((/** @type {any} */ f) => f.key === k), (_f, v) => String(v).toUpperCase());
-  assert.deepEqual(chips, [
-    { key: "status", label: "Status", values: "IP, REV", kind: "facet" },
-    { key: "", label: "", values: "2", kind: "conditions" },
-  ]);
 });

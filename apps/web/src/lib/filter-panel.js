@@ -1,8 +1,7 @@
 // The Filters panel (plan F1), the pure part: which fields can be sections, the default sections of a type, the
-// person's own list, and the chips that sum up the active filter above the grid. Sections are data: the default set
+// person's own list. Sections are data: the default set
 // is derived from the type's fields, and a person adds, removes and reorders sections in the page config.
 
-import { countConditions } from "./grid-state.js";
 import { usedFields } from "./project-settings.js";
 
 /**
@@ -85,28 +84,4 @@ export function changeSections(type, saved, change) {
   const keys = Array.isArray(saved) ? [...saved] : defaultSections(type);
   if (change.add && !keys.includes(change.add)) keys.push(change.add);
   return change.remove ? keys.filter((k) => k !== change.remove) : keys;
-}
-
-/**
- * @typedef {{ key: string, label: string, values: string, kind: "facet" | "conditions" }} FilterChip
- */
-
-/**
- * The chips above the grid: one per field with ticked values, then one for the advanced conditions.
- * @param {GridState} state
- * @param {(key: string) => Field | undefined} fieldOf
- * @param {(field: Field, value: unknown) => string} valueLabel
- * @returns {FilterChip[]}
- */
-export function filterChips(state, fieldOf, valueLabel) {
-  /** @type {FilterChip[]} */
-  const chips = [];
-  for (const [key, values] of Object.entries(state.facets ?? {})) {
-    if (!values.length) continue;
-    const field = fieldOf(key);
-    chips.push({ key, label: field?.label ?? key, values: values.map((v) => (field ? valueLabel(field, v) : String(v))).join(", "), kind: "facet" });
-  }
-  const n = countConditions(state.filter);
-  if (n) chips.push({ key: "", label: "", values: String(n), kind: "conditions" });
-  return chips;
 }
