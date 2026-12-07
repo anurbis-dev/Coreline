@@ -41,6 +41,10 @@ const invalid: Array<[string, unknown, string]> = [
   ["and not an array", { and: {} }, "/and"],
   ["not an object", [1, 2], ""],
   ["empty contains text", { field: "name", op: "contains", value: "" }, "/value"],
+  ["unknown calendar unit as a bound", { field: "due", op: "lt", value: { unit: "fortnight" } }, "/value"],
+  ["calendar bound with extra keys", { field: "due", op: "lt", value: { unit: "day", n: 3 } }, "/value"],
+  ["calendar bound on a number", { field: "bid", op: "lt", value: { unit: "day" } }, "/value"],
+  ["between a period and garbage", { field: "due", op: "between", value: [{ unit: "day" }, 5] }, "/value"],
 ];
 
 for (const [name, filter, at] of invalid) {
@@ -113,6 +117,33 @@ test("relative date values, time zones, and where they are allowed are checked",
   for (const f of bad) assert.equal(validateFilter(f, CASE_SCHEMA, "task", CASE_CONTEXT).ok, false, JSON.stringify(f));
   assert.equal(validateFilter({ field: "due", op: "in_last", value: { n: 3, unit: "day" } }, CASE_SCHEMA, "task", { timeZone: "Mars/Olympus" }).ok, false);
   assert.equal(validateFilter({ field: "due", op: "in_last", value: { n: 3, unit: "day" } }, CASE_SCHEMA, "task", { relativeDates: false }).ok, false);
+  assert.equal(validateFilter({ field: "due", op: "lt", value: { unit: "day" } }, CASE_SCHEMA, "task", { relativeDates: false }).ok, false, "calendar bounds are relative dates");
+  assert.equal(validateFilter({ field: "due", op: "lt", value: { unit: "day" } }, CASE_SCHEMA, "task", { timeZone: "Mars/Olympus" }).ok, false);
   assert.equal(validateFilter({ search: "x" }, CASE_SCHEMA, "person").ok, true);
   assert.equal(validateFilter({ search: "x" }, { person: { key: "person", fields: [{ key: "n", type: "number" }] } }, "person").ok, false, "no text fields to search");
+});
+
+test("calendar bounds resolve in the reader's time zone", () => {
+  // 2026-10-28 23:30 UTC is already 2026-10-29 in Tokyo: "before today" moves by a day.
+  const now = Date.parse("2026-10-28T23:30:00Z");
+  const at = (timeZone: string) => {
+    const v = validateFilter({ field: "due", op: "lt", value: { unit: "day" } }, CASE_SCHEMA, "task", { now, timeZone });
+    assert.ok(v.ok);
+    return (v.filter as { value: unknown }).value;
+  };
+  assert.equal(at("UTC"), "2026-10-28");
+  assert.equal(at("Asia/Tokyo"), "2026-10-29");
+  const dt = validateFilter({ field: "started_at", op: "between", value: [{ unit: "day" }, { unit: "day" }] }, CASE_SCHEMA, "task", { now, timeZone: "Asia/Tokyo" });
+  assert.ok(dt.ok);
+  // A date-time period ends where the next one starts, exclusive, so microseconds compare the same everywhere.
+  assert.deepEqual(
+    (dt.filter as unknown as { children: Array<{ op: string; value: unknown }> }).children.map((c) => [c.op, c.value]),
+    [["gte", "2026-10-28T15:00:00.000Z"], ["lt", "2026-10-29T15:00:00.000Z"]],
+  );
+  const cal = validateFilter({ field: "started_at", op: "in_calendar", value: { unit: "day" } }, CASE_SCHEMA, "task", { now, timeZone: "UTC" });
+  assert.ok(cal.ok);
+  assert.deepEqual(
+    (cal.filter as unknown as { children: Array<{ op: string; value: unknown }> }).children.map((c) => [c.op, c.value]),
+    [["gte", "2026-10-28T00:00:00.000Z"], ["lt", "2026-10-29T00:00:00.000Z"]],
+  );
 });

@@ -73,3 +73,16 @@ Added at the owner's request: the filter must be as flexible as ShotGrid's. Grou
 - **Search node** `{ "search": "sh01 anim", "fields"?: [...] }`: every whitespace-separated part must appear, case-insensitively, in at least one of the fields. The default fields are the type's own text, URL, and email fields; paths through links are allowed (`"entity:shot.code"`). It is shorthand, expanded at validation into `and` / `or` of `contains`, so it nests inside groups and needs no separate SQL or JavaScript implementation. There are at most 10 parts.
 - **Choice values in filters** must be among the field's choices; an unknown value is a validation error.
 
+
+## Amendment (2026-12-02): calendar periods as comparison bounds (ADR-0048)
+
+For the Filters panel's date presets and ranges:
+
+- `gt`, `gte`, `lt`, `lte` and `between` on date and date-time fields take a calendar period `{ unit, offset? }` (as `in_calendar`) in place of a fixed value:
+  - `lt` means before the period starts ("overdue": `{ "field": "due", "op": "lt", "value": { "unit": "day" } }`);
+  - `gte` means from its start;
+  - `gt` means after its end;
+  - `lte` means up to its end;
+  - `between [a, b]` means from the start of `a` to the end of `b`, and fixed and relative ends may be mixed.
+- They are resolved by the validator like the other relative dates: in the reader's time zone, never in role rules.
+- On date-times a period ends where the next one starts, exclusive (`gt` end is `gte` next start, `lte` end is `lt` next start; `in_calendar` is `gte` start and `lt` next start). Stored date-times keep microseconds and JavaScript compares milliseconds, so an inclusive last-millisecond end could make SQL and JavaScript disagree.

@@ -77,7 +77,7 @@ So the first stages bring the entity page (filters, deep fields, summaries, step
 
 The left **Filters panel** of any entity page (Shots, Assets, Tasks, Versions) is the main way people slice a grid.
 
-- **Docked, collapsible.** It sits on the left of the grid, opens and closes with one button, and stays open across pages. Each field is a collapsible section.
+- **Docked, collapsible.** It sits on the right of the grid (the filter button is on the right of the toolbar), opens and closes with one button, and stays open across pages. Each field is a collapsible section.
 - **Quick filters (facets).** By default a section is shown for the most useful fields: Status, Pipeline Step, Assigned To, Type, Sequence, Tags. Each section lists the field's values **with record counts** and a **checkbox** per value.
   - Status values show their color icon.
   - Entity values (people, sequences) show their names.
@@ -132,13 +132,14 @@ Gaps:
 
 **A ShotGrid-class panel, faster and on one filter language.**
 
-1. **Docked panel.** It sits on the left of the grid and is resizable. Open / closed and width are kept in the page config, as the inspector is.
+1. **Docked panel.** It sits on the **right** of the grid, as in ShotGrid (owner's correction), and is resizable. Open / closed and width are kept in the page config, as the inspector is.
    - The toolbar button toggles it, and `F` focuses it.
    - Below 900 px it falls back to today's popover, so the phone layout keeps working.
 2. **Sections are data.** The page config holds an ordered list of sections: `{ field: "<path>", kind?: "values" | "range" | "text", open: bool }`.
-   - The default list comes from the type: status, then step / links, then choices, then people, then tags. This is today's `facetFields` ranking without the cap of six.
-   - An admin can set a **project default** per type (with the role layouts of stage P12).
-   - A person can add, remove and reorder sections.
+   - The panel shows a **default set of basic fields**, not every field: a type can have many, and most are not needed there.
+   - The default set per type is **data**: the studio setting `ui.filterSections` (`{ "<type>": ["status", "step", "assignees", ...] }`, readable by every signed-in user, edited by administrators; ADR-0048). A type without an entry falls back to a ranking of its fields (status, then step / links, then choices, then people, then tags; today's `facetFields`, capped at six).
+   - An admin can later set a **project default** per type (with the role layouts of stage P12).
+   - A person can add, remove and reorder sections; the chosen list is part of the page config and saved views. The server counts any requested set of sections in one batch call.
 3. **"Add filter section".** A field picker that is the **same nested picker as the column picker** (F2): fields of the type, and fields through single links, hop by hop ("Link ▸ Shot ▸ Sequence ▸ Status"). Search runs across all levels.
 4. **Section kinds by field type:**
    - status, enum, checkbox, entity, multi_entity, tags, multi_enum, and text with few distinct values → **value list** with checkboxes and counts, a search box when there are more than 8 values, colored status chips, and "(none)";
