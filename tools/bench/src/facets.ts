@@ -181,7 +181,7 @@ const cases: Array<[string, number | null, () => Promise<unknown>]> = [
     await facetCounts(pool, schema, { type: "task", filter: P1, sections: defaults }, undefined, undefined, cache);
   }],
   ["Cache: default panel opened again (nothing changed)", 150, () => facetCounts(pool, schema, { type: "task", filter: P1, sections: defaults }, undefined, undefined, cache)],
-  ["Cache: default panel, status ticked after it loaded", 150, async () => {
+  ["Cache: default panel loaded, then status ticked (two requests)", null, async () => {
     cache.clear();
     await facetCounts(pool, schema, { type: "task", filter: P1, sections: defaults }, undefined, undefined, cache);
     const t = performance.now();
@@ -198,7 +198,7 @@ for (const [name, budget, fn] of cases) {
   const s = await measure(fn);
   rows.push([name, budget, s]);
   console.log(`${name.padEnd(60)} p50 ${s.p50.toFixed(1)} ms  p95 ${s.p95.toFixed(1)} ms`);
-  if (name.startsWith("Cache: default panel, status ticked")) {
+  if (name.startsWith("Cache: default panel loaded, then status ticked")) {
     const tick = summarize(tickTimes.slice(-RUNS));
     rows.push(["Cache: the status tick alone (status from the cache, 5 sections counted)", 150, tick]);
     console.log(`${"Cache: the status tick alone".padEnd(60)} p50 ${tick.p50.toFixed(1)} ms  p95 ${tick.p95.toFixed(1)} ms`);
