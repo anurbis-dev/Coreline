@@ -145,7 +145,8 @@ export class Panels extends EventEmitter {
    *   fs: Fs,
    *   run: Run,
    *   log?: (message: string) => void,
-   * }} opts
+   *   upia?: string | null,
+   * }} opts `upia` replaces the installer agent's path (tests)
    */
   constructor(opts) {
     super();
@@ -217,7 +218,7 @@ export class Panels extends EventEmitter {
    */
   async ensureNow(key, force) {
     const { fs, run, platform } = this.opts;
-    const upia = upiaPath(platform, this.opts.env);
+    const upia = this.opts.upia !== undefined ? this.opts.upia : upiaPath(platform, this.opts.env);
     if (!upia) return this.set(key, { status: "unsupported", version: null, message: null });
     const dir = join(this.opts.pluginsDir, UXP_HOSTS[key]);
     const files = await pluginFiles(fs, dir);

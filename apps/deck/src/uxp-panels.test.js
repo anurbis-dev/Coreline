@@ -118,7 +118,7 @@ async function setup(o = { upia: true }) {
     installed.add(JSON.parse(String(files["manifest.json"])).name);
     return { code: 0, stdout: "Installation Successful", stderr: "" };
   };
-  const make = () => new Panels({ platform: "win32", env: { CommonProgramFiles: common }, pluginsDir: plugins, dataDir: join(root, "data"), fs: /** @type {any} */ (fsp), run });
+  const make = () => new Panels({ platform: "win32", env: {}, upia, pluginsDir: plugins, dataDir: join(root, "data"), fs: /** @type {any} */ (fsp), run });
   return { root, ps, calls, installed, make, fail: (/** @type {string} */ m) => (failNext = m) };
 }
 
