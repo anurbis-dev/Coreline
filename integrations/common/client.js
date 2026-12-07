@@ -324,6 +324,15 @@ export class AgentClient {
     return this._json("PUT", "/context", { type: entityType, id: asId(recordId) });
   }
 
+  /**
+   * GET /plugins (ADR-0056): the plugins `project` enables for `program`, as `{ program, project, source, used,
+   * plugins }`. Without `project`, the project the agent last started the program in (`project` null when none).
+   */
+  plugins(program, project = null) {
+    const query = `program=${encodeURIComponent(String(program))}${project == null ? "" : `&project=${asId(project)}`}`;
+    return this._json("GET", `/plugins?${query}`);
+  }
+
   // Connected programs (ADR-0047). `Presence` calls these; panels do not.
 
   /** POST /programs: register this program or repeat it as the heartbeat. Answers { program, heartbeatMs, expiresMs }. */

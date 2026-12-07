@@ -8,10 +8,12 @@
     #tasks { height: 140px; }
     #active { font-weight: bold; margin-bottom: 4px; }
     #message { white-space: pre-wrap; margin-top: 8px; }
+    #notice { margin: 4px 0; padding: 6px; border: 1px solid #c90; }
   </style>
 </head>
 <body>
   <div id="active"></div>
+  <div id="notice" role="status" style="display: none"></div>
   <select id="tasks" size="8" data-i18n-title="panel.tasks"></select>
   <button id="refresh" type="button" data-i18n="button.refresh" data-i18n-title="tip.refresh"></button>
   <button id="use" type="button" data-i18n="button.use"></button>

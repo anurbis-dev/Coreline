@@ -157,6 +157,8 @@ export class Panels extends EventEmitter {
     this.queue = {};
     /** @type {Partial<Record<UxpHost, string>>} the package built for each host, for the manual route */
     this.packages = {};
+    /** @type {Promise<void>} the start's repair; a launch waits for it before deciding to install (ADR-0056) */
+    this.repairing = Promise.resolve();
   }
 
   /** @returns {Partial<Record<UxpHost, PanelState>>} */
@@ -205,10 +207,28 @@ export class Panels extends EventEmitter {
     return next;
   }
 
+  /**
+   * The panel a launch waits for (ADR-0056): at once when this run already found it installed (or found that Deck
+   * cannot install it without the artist), after the check or install in progress when there is one, otherwise after an
+   * install now (also after a failure: a launch tries once more).
+   * @param {UxpHost} key
+   * @returns {Promise<PanelState>}
+   */
+  async forLaunch(key) {
+    /** @param {PanelState | undefined} s */
+    const settled = (s) => s !== undefined && (s.status === "installed" || s.status === "unsupported" || s.status === "manual");
+    await this.repairing.catch(() => {});
+    let state = this.states[key];
+    const queued = this.queue[key];
+    if (queued && (!state || state.status === "installing")) state = await queued;
+    if (settled(state)) return /** @type {PanelState} */ (state);
+    return this.ensure(key);
+  }
+
   /** Updates and repairs every panel Deck installed before (at each start). */
-  async repairInstalled() {
-    const record = await this.record();
-    await Promise.all(Object.keys(record).filter(isUxpHost).map((key) => this.ensure(key)));
+  repairInstalled() {
+    this.repairing = this.record().then((record) => Promise.all(Object.keys(record).filter(isUxpHost).map((key) => this.ensure(key)))).then(() => {});
+    return this.repairing;
   }
 
   /**

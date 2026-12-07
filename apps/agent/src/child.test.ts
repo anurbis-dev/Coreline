@@ -10,7 +10,7 @@ import { mkdir, mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { HandshakeError, parseHandshake, readHandshake } from "./child.ts";
+import { HandshakeError, parseHandshake, readHandshake, ShellChannel } from "./child.ts";
 import { keyHash, ownerHash, userDataDir, userIdentity } from "./data-dir.ts";
 import { AGENT_VERSION, TOKEN_HEADER } from "./local-api.ts";
 
@@ -51,6 +51,44 @@ describe("child mode handshake", () => {
     assert.deepEqual(await read, { apiKey: KEY });
     input.write("more\n");
     assert.equal(input.readableFlowing, true);
+  });
+
+  test("names the request kinds the shell answers (ADR-0056)", () => {
+    assert.deepEqual(parseHandshake(JSON.stringify({ apiKey: KEY, answers: ["panel", "panel", "later"] })), { apiKey: KEY, answers: ["panel", "later"] });
+    for (const answers of ["panel", [1], [""], {}]) assert.throws(() => parseHandshake(JSON.stringify({ apiKey: KEY, answers })), /answers must be a list/);
+  });
+
+  test("later lines go to the reader, also those in the handshake's own chunk", async () => {
+    const input = new PassThrough();
+    const seen: string[] = [];
+    const read = readHandshake(input, { onLine: (line) => seen.push(line) });
+    input.write(`${JSON.stringify({ apiKey: KEY })}\n{"reply":1}\r\n{"rep`);
+    await read;
+    input.write('ly":2}\n\n');
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(seen, ['{"reply":1}', '{"reply":2}']);
+  });
+
+  test("requests to the shell are answered by id, time out, and are not sent for kinds it does not answer", async () => {
+    const sent: unknown[] = [];
+    const channel = new ShellChannel(["panel"], async (event) => void sent.push(event));
+    const answered = channel.request("panel", { app: "photoshop", project: 7 }, 5000);
+    const second = channel.request("panel", { app: "premiere", project: 7 }, 5000);
+    assert.deepEqual([...sent], [
+      { app: "photoshop", project: 7, event: "request", id: 1, kind: "panel" },
+      { app: "premiere", project: 7, event: "request", id: 2, kind: "panel" },
+    ]);
+    channel.handleLine("not json");
+    channel.handleLine(JSON.stringify({ reply: 99, ok: true }));
+    channel.handleLine(JSON.stringify({ reply: 2, ok: false, error: { code: "failed", message: "denied" } }));
+    channel.handleLine(JSON.stringify({ reply: 1, ok: true, result: { status: "installed" } }));
+    assert.deepEqual(await answered, { ok: true, result: { status: "installed" } });
+    assert.deepEqual(await second, { ok: false, error: { code: "failed", message: "denied" } });
+    assert.deepEqual(await channel.request("panel", {}, 10), { ok: false, error: { code: "timeout", message: "no answer within 0 s" } });
+    const silent = new ShellChannel([], async (event) => void sent.push(event));
+    assert.equal(silent.answersKind("panel"), false);
+    assert.equal((await silent.request("panel", {}, 5000)).ok, false);
+    assert.equal(sent.length, 3, "nothing written for a kind the shell does not answer");
   });
 
   test("an oversized line, an early end, or silence is refused", async () => {
@@ -141,6 +179,10 @@ describe("agent child mode (ADR-0047)", () => {
         res.setHeader("content-type", "application/json");
         return res.end(JSON.stringify({ user: { id: USER_ID } }));
       }
+      if (req.url === "/api/pipeline/projects/7/effective" && bearer === `Bearer ${KEY}`) {
+        res.setHeader("content-type", "application/json");
+        return res.end(JSON.stringify({ config: { roots: {}, keys: {}, templates: {}, software: { photoshop: {} } } }));
+      }
       res.statusCode = 401;
       res.end("{}");
     });
@@ -206,6 +248,26 @@ describe("agent child mode (ADR-0047)", () => {
     await stat(cacheFile);
     await assert.rejects(stat(`${cacheFile}-wal`), "the cache was closed cleanly (SQLite removes the WAL file)");
     assert.equal(agent.output().includes(KEY), false, "the key is in no output line");
+  });
+
+  test("a launch asks the shell for the Photoshop panel over the child channel and starts once it answers (ADR-0056)", async () => {
+    const out = join(dir, "panel-started.txt");
+    const configPath = await writeConfig("panel", { apps: { photoshop: { path: process.execPath, args: ["-e", "require('fs').writeFileSync(process.argv[1], 'started')", out] } } });
+    const agent = spawnAgent(configPath, ["--child"]);
+    running.push(agent.proc);
+    agent.proc.stdin!.write(`${JSON.stringify({ apiKey: KEY, answers: ["panel"] })}\n`);
+    const port = (await agent.next("ready")).port as number;
+    const token = (JSON.parse(await readFile(configPath, "utf8")) as { localToken: string }).localToken;
+    const launch = fetch(`http://127.0.0.1:${port}/launch`, { method: "POST", headers: { [TOKEN_HEADER]: token }, body: JSON.stringify({ app: "photoshop", project: 7 }) });
+    const request = await agent.next("request");
+    assert.deepEqual({ ...request, id: 0 }, { event: "request", id: 0, kind: "panel", app: "photoshop", project: 7 });
+    assert.equal(await readFile(out, "utf8").catch(() => ""), "", "nothing starts before the shell answers");
+    agent.proc.stdin!.write(`${JSON.stringify({ reply: request.id, ok: true, result: { status: "installed", version: "1.0.0" } })}\n`);
+    const res = await launch;
+    assert.equal(res.status, 202);
+    assert.deepEqual(((await res.json()) as { panel: unknown }).panel, { status: "installed", version: "1.0.0", message: null });
+    agent.proc.stdin!.end();
+    assert.equal(await agent.exited, 0);
   });
 
   test("a key in agent.json is ignored with a warning and left as it was; the stored user counts for the handed-over key offline", async () => {

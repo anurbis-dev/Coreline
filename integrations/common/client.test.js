@@ -8,11 +8,14 @@ import { fileURLToPath } from "node:url";
 import { copies, REPO, stale } from "../../tools/dev/sync-integrations.mjs";
 import {
   activeTask,
+  corelineOff,
+  corelineState,
   extOf,
   handIn,
   linkType,
   listTasks,
   openTask,
+  projectOf,
   publish,
   saveVersion,
   Selection,
@@ -238,6 +241,8 @@ describe("AgentClient routes", () => {
     await client.meta("task");
     await client.context();
     await client.setContext("shot", 9);
+    await client.plugins("photoshop");
+    await client.plugins("premiere", 12);
 
     assert.deepEqual(seen.map((call) => [call.method, call.url]), [
       ["GET", "http://127.0.0.1:9/views/my_tasks"],
@@ -250,6 +255,8 @@ describe("AgentClient routes", () => {
       ["GET", "http://127.0.0.1:9/meta/task"],
       ["GET", "http://127.0.0.1:9/context"],
       ["PUT", "http://127.0.0.1:9/context"],
+      ["GET", "http://127.0.0.1:9/plugins?program=photoshop"],
+      ["GET", "http://127.0.0.1:9/plugins?program=premiere&project=12"],
     ]);
     for (const call of seen) assert.equal(call.headers[TOKEN_HEADER], "tok");
     assert.equal(JSON.parse(seen[2].body).latest, undefined);
@@ -370,6 +377,58 @@ function taskRecord(id, link = "asset") {
   if (link) fields.entity = { type: link, id: 30 };
   return { type: "task", id, version: 3, fields };
 }
+
+describe("Coreline switched off for the project at hand (ADR-0056)", () => {
+  it("finds a record's project", () => {
+    assert.equal(projectOf({ type: "task", id: 1, fields: { project: { type: "project", id: 7 } } }), 7);
+    assert.equal(projectOf({ type: "project", id: 7, fields: {} }), 7);
+    assert.equal(projectOf({ type: "task", id: 1, fields: { project: null } }), null);
+    assert.equal(projectOf({}), null);
+    assert.equal(projectOf(null), null);
+  });
+
+  it("is off only when the project lists the program without the coreline plugin", () => {
+    assert.equal(corelineOff({ project: 7, used: true, plugins: [] }), true);
+    assert.equal(corelineOff({ project: 7, used: true, plugins: ["studio_tool"] }), true);
+    assert.equal(corelineOff({ project: 7, used: true, plugins: ["coreline"] }), false);
+    assert.equal(corelineOff({ project: 7, used: false, plugins: null }), false, "a project without the program says nothing");
+    assert.equal(corelineOff({ project: null, used: false, plugins: null }), false, "no project at hand");
+    assert.equal(corelineOff(null), false);
+    assert.equal(corelineOff({ used: true }), false, "an answer in another shape");
+  });
+
+  it("asks about the active task's project, else the project the program was started in", async () => {
+    const asked = [];
+    const answers = {
+      7: { program: "photoshop", project: 7, source: "request", used: true, plugins: [] },
+      null: { program: "photoshop", project: 8, source: "launch", used: true, plugins: ["coreline"] },
+    };
+    const client = {
+      async record(type, id) {
+        return id === 1 ? { type, id, fields: { project: { type: "project", id: 7 } } } : { type, id, fields: {} };
+      },
+      async plugins(program, project) {
+        asked.push([program, project]);
+        return answers[String(project)];
+      },
+    };
+    assert.deepEqual(await corelineState(client, "photoshop", ["task", 1]), { off: true, project: 7, message: STRINGS["coreline.off"] });
+    assert.deepEqual(await corelineState(client, "photoshop", ["task", 2]), { off: false, project: 8, message: "" }, "a task without its project: the launch's project");
+    assert.deepEqual(await corelineState(client, "photoshop", null), { off: false, project: 8, message: "" });
+    assert.deepEqual(asked, [["photoshop", 7], ["photoshop", null], ["photoshop", null]]);
+
+    // An agent that is not running, or older than GET /plugins, shows no notice.
+    const old = {
+      async record() {
+        throw new AgentError("down", "error.unreachable");
+      },
+      async plugins() {
+        throw new AgentError("HTTP 404", "error.http", {}, 404);
+      },
+    };
+    assert.deepEqual(await corelineState(old, "premiere", ["task", 1]), { off: false, project: null, message: "" });
+  });
+});
 
 describe("actions", () => {
   it("lists tasks and does not hardcode status keys", async () => {

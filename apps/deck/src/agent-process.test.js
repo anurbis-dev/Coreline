@@ -70,7 +70,8 @@ test("a refusal that takes 2.5 s, as on Windows loopback, counts as nothing list
 /**
  * A stand-in agent. FAKE_MODE: "ok" (ready, exits 0 when stdin ends), "crash" (ready, then exits 3 after FAKE_CRASH_MS),
  * "unauthorized" (ready, then the 401 event and exit 0), "busy" (the EADDRINUSE error event and exit 1),
- * "deaf" (ready, ignores the end of stdin). It records each handshake line in FAKE_LOG.
+ * "deaf" (ready, ignores the end of stdin), "request" (ready, then two requests; later stdin lines are logged too). It
+ * records each handshake line in FAKE_LOG.
  */
 const FAKE = `
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
@@ -80,9 +81,15 @@ let buf = "";
 let shook = false;
 process.stdin.on("data", (d) => {
   buf += d;
+  if (shook && mode === "request") {
+    const lines = buf.split("\\n");
+    buf = lines.pop();
+    for (const line of lines) if (line) appendFileSync(process.env.FAKE_LOG, line + "\\n");
+  }
   if (shook || !buf.includes("\\n")) return;
   shook = true;
   appendFileSync(process.env.FAKE_LOG, buf.split("\\n")[0] + "\\n");
+  buf = buf.slice(buf.indexOf("\\n") + 1);
   console.error("fake agent: handshake read");
   if (mode === "busy") {
     process.stdout.write(JSON.stringify({ event: "error", code: "EADDRINUSE", message: "listen EADDRINUSE" }) + "\\n", () => process.exit(1));
@@ -93,6 +100,10 @@ process.stdin.on("data", (d) => {
   writeFileSync(config, JSON.stringify(cfg));
   process.stdout.write("not json, ignored\\n");
   process.stdout.write(JSON.stringify({ event: "ready", port: 4242, version: "9.9.9", owner: "o", pid: process.pid }) + "\\n");
+  if (mode === "request") {
+    process.stdout.write(JSON.stringify({ event: "request", id: 1, kind: "panel", app: "photoshop", project: 7 }) + "\\n");
+    process.stdout.write(JSON.stringify({ event: "request", id: 2, kind: "later", app: "x" }) + "\\n");
+  }
   if (mode === "crash") setTimeout(() => process.exit(3), Number(process.env.FAKE_CRASH_MS || 50));
   if (mode === "unauthorized") setTimeout(() => process.stdout.write(JSON.stringify({ event: "unauthorized" }) + "\\n", () => process.exit(0)), 50);
 });
@@ -153,6 +164,29 @@ describe("AgentProcess with a stand-in agent", () => {
     const agentLog = await readFile(join(home, "agent.log"), "utf8");
     assert.match(agentLog, /fake agent: handshake read/);
     assert.doesNotMatch(agentLog + (await readFile(configPath, "utf8")), /ctk_secret/);
+  });
+
+  test("the agent's requests are answered on stdin for the kinds Deck named in the handshake (ADR-0056)", async () => {
+    const { agent, log } = await make("request");
+    /** @type {unknown[]} */
+    const asked = [];
+    agent.answer("panel", async (request) => {
+      asked.push(request);
+      return { status: "installed", version: "1.0.0" };
+    });
+    await agent.start("ctk_req");
+    let lines = [];
+    for (let i = 0; i < 100 && lines.length < 3; i++) {
+      lines = (await readFile(log, "utf8")).split("\n").filter(Boolean);
+      if (lines.length < 3) await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.deepEqual(JSON.parse(lines[0] ?? "null"), { apiKey: "ctk_req", answers: ["panel"] });
+    assert.deepEqual(asked, [{ event: "request", id: 1, kind: "panel", app: "photoshop", project: 7 }]);
+    assert.deepEqual(lines.slice(1).map((l) => JSON.parse(l)).sort((a, b) => a.reply - b.reply), [
+      { reply: 1, ok: true, result: { status: "installed", version: "1.0.0" } },
+      { reply: 2, ok: false, error: { code: "unsupported", message: 'Coreline Deck does not answer "later"' } },
+    ]);
+    await agent.stop();
   });
 
   test("an agent that ignores the end of stdin is killed after the stop timeout", async () => {

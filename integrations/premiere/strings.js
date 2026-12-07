@@ -37,6 +37,7 @@ export const STRINGS = Object.freeze({
   "tasks.listed": "{count} tasks",
   "task.using": "Using {task}",
   "task.none": "No active task. Select one in the list and press Use.",
+  "coreline.off": "Coreline is switched off for this project in the project configuration.",
   "task.pick_row": "Select a task in the list first",
   "open.unsaved": "This file has unsaved changes. Save or discard your changes first.",
   "open.none": "No work file on disk for this task yet",

@@ -179,3 +179,29 @@ test("the panels Deck ships pack and install as they are", async () => {
     assert.ok(Object.keys(unzip(zip(files))).includes("manifest.json"));
   }
 });
+
+test("a launch waits for the panel only when it is not known to be installed (ADR-0056)", async () => {
+  const s = await setup();
+  const panels = s.make();
+  // Missing: the launch's wait is the install.
+  assert.equal((await panels.forLaunch("photoshop")).status, "installed");
+  assert.deepEqual(s.calls.map((c) => c[0]), ["/install"]);
+  // Installed in this run: no installer call at all.
+  assert.equal((await panels.forLaunch("photoshop")).status, "installed");
+  assert.equal(s.calls.length, 1);
+
+  // A launch during the start's repair waits for that check instead of running a second one.
+  const next = s.make();
+  const repair = next.repairInstalled();
+  const launch = next.forLaunch("photoshop");
+  await repair;
+  assert.equal((await launch).status, "installed");
+  assert.deepEqual(s.calls.slice(1).map((c) => c[0]), ["/list"]);
+
+  // After a failure a launch tries once more.
+  const failing = await setup();
+  failing.fail("Failed to install, status = -251!");
+  const p = failing.make();
+  assert.equal((await p.ensure("photoshop")).status, "failed");
+  assert.equal((await p.forLaunch("photoshop")).status, "installed");
+});
