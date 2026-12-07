@@ -293,6 +293,17 @@ describe("aggregation engine", { skip: skipWithoutDb }, () => {
         assert.equal(r!.values["tags:count_distinct"], 3);
       });
 
+      test("a breakdown of the field grouped by keeps its values", async () => {
+        const [r] = await runAggregates(db.pool, schema, { type, queries: [{ groupBy: [{ field: "status" }], aggregates: [{ op: "breakdown", field: "status" }] }] });
+        assert.deepEqual(r!.values["status:breakdown"], [
+          { value: "ip", count: 2 },
+          { value: "fin", count: 1 },
+          { value: "rev", count: 1 },
+          { value: null, count: 1 },
+        ]);
+        assert.deepEqual(r!.groups[1]!.values["status:breakdown"], [{ value: "ip", count: 2 }]);
+      });
+
       test("nested levels are cut within their kept parents", async () => {
         const [r] = await runAggregates(db.pool, schema, { type, queries: [{ groupBy: [{ field: "status" }, { field: "tags" }], limit: 1 }] });
         // Level 1 keeps "fin" (first by value); level 2 keeps one group under it and none under the cut parents.

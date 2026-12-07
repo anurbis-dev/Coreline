@@ -499,7 +499,9 @@ export async function runAggregates(
       const usedNatives = used.flatMap(colNames);
       const innerCols = ["t.id AS _id", ...inner.filter((c) => !c.unnest || own.has(c.unnest)).map((c) => `${c.sql} AS ${c.name}`)];
       const joins = [...[...hops.values()].map((h) => h.sql), ...[...unnests.values()].filter((u) => own.has(u.alias)).map((u) => u.sql)];
-      const from = `SELECT ${innerCols.join(", ")} FROM "${type.table}" t ${joins.join(" ")} ${base.where.length ? `WHERE ${base.where.join(" AND ")}` : ""}`;
+      // OFFSET 0 keeps the subquery from being flattened: flattened, two columns with the same expression (a level and
+      // a breakdown of the same field) would become one grouping expression and the sets could not be told apart.
+      const from = `SELECT ${innerCols.join(", ")} FROM "${type.table}" t ${joins.join(" ")} ${base.where.length ? `WHERE ${base.where.join(" AND ")}` : ""} OFFSET 0`;
       // GROUPING() of every grouped column tells the sets apart: a bit is 1 for a column the set does not group by.
       const sExpr = usedNatives.length
         ? `CASE GROUPING(${usedNatives.map((c) => `x.${c}`).join(", ")}) ${group.map((s) => `WHEN ${groupingMask(usedNatives, s.cols.flatMap(colNames))} THEN ${s.id}`).join(" ")} END`
