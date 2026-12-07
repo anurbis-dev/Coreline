@@ -84,7 +84,9 @@ test("a view ahead of the server's journal (database restored) starts again from
   realtime.send = (/** @type {any} */ m) => void sent.push(m);
   const watched = realtime.watch({ type: "asset" }, (m) => got.push(m), 500);
   const sub = /** @type {string} */ ([...realtime.subs.keys()].at(-1));
-  realtime.receive({ t: "hello", seq: 200, unread: 0 });
+  realtime.receive({ t: "hello", seq: 400, head: 600, unread: 0 });
+  assert.deepEqual(got, [], "a server whose pump is behind its journal is not a database that went back");
+  realtime.receive({ t: "hello", seq: 200, head: 200, unread: 0 });
   assert.deepEqual(got, [{ t: "reload", code: "access" }]);
   assert.deepEqual(sent.filter((m) => m.sub === sub).at(-1), { t: "sub", sub, type: "asset" });
   watched.stop();

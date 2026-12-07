@@ -118,7 +118,7 @@ Connect to `/api/ws` with the session cookie (same host only) or `Authorization:
 
 | Direction | Message | Meaning |
 |---|---|---|
-| server | `{ t: "hello", seq, schemaVersion, unread }` | connected; `seq` is the server's journal position, `unread` the user's unread notifications |
+| server | `{ t: "hello", seq, head, schemaVersion, unread }` | connected; `seq` is the server's journal position, `head` the journal's last event (a client holding a later `seq` is looking at a database that went back, ADR-0057), `unread` the user's unread notifications |
 | server | `{ t: "notifications", unread }` | the user's unread notification count changed (ADR-0023) |
 | client | `{ t: "sub", sub, type, filter?, sort?, since?, timeZone?, columns?, aggregates? }` | subscribe a view; `since` is the last `seq` the client applied (after a reconnect); `aggregates: { paths?: [...] }` asks for `aggregates_stale` (ADR-0048) |
 | server | `{ t: "view", sub, seq, ids }` | the view's ordered ids at `seq` (at most 100,000) |

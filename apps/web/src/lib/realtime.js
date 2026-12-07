@@ -180,9 +180,9 @@ class Realtime extends EventTarget {
         this.pinger = setInterval(() => this.send({ t: "ping" }), 25_000);
         // A view ahead of the server's journal (its database was restored or reset) holds records the server never
         // had at that position: it starts again from nothing, like a view whose access changed (ADR-0057).
-        if (typeof msg.seq === "number") {
+        if (typeof msg.head === "number") {
           for (const entry of this.subs.values()) {
-            if (entry.seq !== null && entry.seq > msg.seq) {
+            if (entry.seq !== null && entry.seq > msg.head) {
               entry.seq = null;
               entry.handler({ t: "reload", code: "access" });
             }

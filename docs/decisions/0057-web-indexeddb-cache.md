@@ -48,7 +48,8 @@ b. **Validate with the session request the app already makes** (chosen): `GET /a
 - `reload` messages carry a `code`: `catch_up` (too many changes since `since`), `access` (permissions changed, or a review's record left the user's view) or `schema`. A missing code counts as `access`.
   - `catch_up` on a shown view keeps its rows on screen, takes the new id list, and refetches the records shown by key (the rows are replaced in place, no placeholder frame); idle views end as today.
   - `access` and `schema` keep today's behaviour in memory (ADR-0046: idle views end, shown views throw their records away with the next id list) and clear the whole store, then ask `/auth/me` for the new epoch before writing again. Writes started before the clear are dropped (a generation counter), so a schema or records fetched under the old permissions cannot be stored under the new epoch.
-- After a reconnect the server's `hello` carries its `seq`. A view whose last `seq` is ahead of it (the database was restored or reset) is treated like an `access` reload.
+- The server's `hello` now also carries `head`, the journal's last event. A view whose `seq` is ahead of it (the database was restored or reset) is treated like an `access` reload. (`hello.seq`, the hub's position, may lag the journal by a few events under load, so it is not used for this.)
+- A subscription waiting for its id list keeps its `seq` while deltas for other views arrive, so a reconnect in between asks from the records it really holds.
 - A view is never written while it is not ready, refused, or stale after a reload; a write transaction first reads `meta` and does nothing when the owner or epoch differs from the ones this tab validated (another tab signed in as someone else, or a newer epoch).
 
 ### Writing: off the critical path

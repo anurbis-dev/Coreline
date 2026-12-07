@@ -196,6 +196,8 @@ export class RealtimeHub {
     const schema = await this.deps.schemas.get();
     const access = await this.deps.perms.accessFor(authenticated.user, schema);
     const unread = await unreadCount(this.deps.pool, authenticated.user.id);
+    // The journal's head: no `seq` a client was ever sent is beyond it, unless the database went back (ADR-0057).
+    const journalHead = await this.counter();
     this.wss.handleUpgrade(req, socket, head, (ws) => {
       const conn: Connection = { ws, token, user: authenticated.user, access, subs: new Map(), reviews: new Map() };
       this.conns.add(conn);
@@ -210,7 +212,7 @@ export class RealtimeHub {
         if (this.deckMessage(conn, deckSocket, raw)) return;
         this.serialize(() => this.onMessage(conn, raw)).catch((e: unknown) => send(conn, { t: "error", message: (e as Error).message }));
       });
-      send(conn, { t: "hello", seq: this.lastSeq, schemaVersion: schema.version, unread });
+      send(conn, { t: "hello", seq: this.lastSeq, head: journalHead, schemaVersion: schema.version, unread });
       send(conn, { t: "decks", decks: this.decks.list(authenticated.user.id) });
     });
   }
