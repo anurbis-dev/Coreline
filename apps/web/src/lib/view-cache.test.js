@@ -4,7 +4,7 @@ import { ViewCache, viewKey } from "./view-cache.js";
 
 /** A fake connection: records subscriptions and lets a test send messages to them. */
 function fakeRealtime() {
-  /** @type {Map<number, { spec: any, handler: (msg: any) => void }>} */
+  /** @type {Map<number, { spec: any, handler: (msg: any) => void, since: number | null, seq: number | null }>} */
   const subs = new Map();
   let next = 1;
   let stopped = 0;
@@ -17,11 +17,12 @@ function fakeRealtime() {
     get resent() {
       return resent;
     },
-    /** @param {any} spec @param {(msg: any) => void} handler */
-    subscribe(spec, handler) {
+    /** @param {any} spec @param {(msg: any) => void} handler @param {number | null} [since] */
+    subscribe(spec, handler, since = null) {
       const id = next++;
-      subs.set(id, { spec, handler });
+      subs.set(id, { spec, handler, since, seq: since });
       return {
+        seq: () => subs.get(id)?.seq ?? null,
         stop: () => {
           subs.delete(id);
           stopped++;
@@ -33,7 +34,10 @@ function fakeRealtime() {
     },
     /** @param {any} msg */
     sendAll(msg) {
-      for (const s of subs.values()) s.handler(msg);
+      for (const s of subs.values()) {
+        if (typeof msg.seq === "number") s.seq = msg.seq;
+        s.handler(msg);
+      }
     },
   };
 }
@@ -274,5 +278,158 @@ test("pictures that went stale while idle are fetched when the view is shown aga
   cache.open({ type: "a", columns: [{ thumbnail: true }] }, withColumns);
   await new Promise((r) => setTimeout(r, 0));
   assert.deepEqual(columnFetches, [[2]]);
+  cache.forgetAll();
+});
+
+/** A store in memory with the methods the cache uses. */
+function fakePersist() {
+  /** @type {Map<string, any>} */
+  const stored = new Map();
+  /** @type {Map<string, () => any>} */
+  const dirty = new Map();
+  let invalidated = 0;
+  /** @type {string[]} */
+  const discarded = [];
+  return {
+    stored,
+    dirty,
+    discarded,
+    get invalidated() {
+      return invalidated;
+    },
+    /** @type {Map<string, any>} preloaded with the page */
+    preloaded: new Map(),
+    /** @param {string} key */
+    has(key) {
+      return stored.has(key);
+    },
+    /** @param {string} key */
+    take(key) {
+      const v = this.preloaded.get(key);
+      this.preloaded.delete(key);
+      return v;
+    },
+    /** @param {string} key */
+    async read(key) {
+      return stored.get(key);
+    },
+    /** @param {string} key @param {() => any} snapshot */
+    save(key, snapshot) {
+      dirty.set(key, snapshot);
+    },
+    /** @param {string} key */
+    discard(key) {
+      discarded.push(key);
+    },
+    opened() {},
+    invalidate() {
+      invalidated++;
+    },
+    /** What a write now would store. */
+    flush() {
+      for (const [key, snapshot] of dirty) {
+        const s = snapshot();
+        if (s) stored.set(key, structuredClone(s));
+      }
+      dirty.clear();
+    },
+  };
+}
+
+const rec = (/** @type {number} */ id, version = 1) => ({ type: "task", id, version, projectId: 1, fields: { name: `t${id}` } });
+
+test("a view the store holds is drawn before subscribing, and subscribes from its seq (ADR-0057)", () => {
+  const rt = fakeRealtime();
+  const persist = fakePersist();
+  persist.preloaded.set(viewKey({ type: "task" }), { ids: [2, 1], seq: 30, records: [rec(2), rec(1)], columns: [] });
+  const cache = new ViewCache(rt.subscribe.bind(rt), { persist });
+  const { view } = cache.open({ type: "task" }, source);
+  assert.equal(view.ready, true, "drawn in the first frame");
+  assert.deepEqual(view.ids, [2, 1]);
+  assert.equal(view.records.size, 2);
+  assert.equal([...rt.subs.values()][0]?.since, 30);
+  cache.forgetAll();
+});
+
+test("while a since subscription catches up the view is stored with the old seq, then with the live one", () => {
+  const rt = fakeRealtime();
+  const persist = fakePersist();
+  const key = viewKey({ type: "task" });
+  persist.preloaded.set(key, { ids: [1], seq: 30, records: [rec(1)], columns: [] });
+  const cache = new ViewCache(rt.subscribe.bind(rt), { persist });
+  cache.open({ type: "task" }, source);
+  rt.sendAll({ t: "view", seq: 50, ids: [1, 2], since: 30 });
+  persist.flush();
+  assert.equal(persist.stored.get(key).seq, 30, "records are those of seq 30 until the catch-up ends");
+  assert.deepEqual(persist.stored.get(key).ids, [1, 2]);
+  rt.sendAll({ t: "delta", seq: 50, changes: [{ sub: "v1", op: "upsert", id: 1, record: rec(1, 2) }] });
+  persist.flush();
+  assert.equal(persist.stored.get(key).seq, 30);
+  rt.sendAll({ t: "caught_up" });
+  rt.sendAll({ t: "delta", seq: 52, changes: [{ sub: "v1", op: "upsert", id: 2, record: rec(2, 1) }] });
+  persist.flush();
+  assert.equal(persist.stored.get(key).seq, 52);
+  assert.deepEqual(persist.stored.get(key).records.map((/** @type {any} */ r) => [r.id, r.version]), [[1, 2], [2, 1]]);
+  cache.forgetAll();
+});
+
+test("a view is not stored before its id list, after a reload, or with records fetched again after a catch-up", () => {
+  const rt = fakeRealtime();
+  const persist = fakePersist();
+  const key = viewKey({ type: "task" });
+  const cache = new ViewCache(rt.subscribe.bind(rt), { persist });
+  const { view } = cache.open({ type: "task" }, source);
+  view.dispatchEvent(new Event("change"));
+  persist.flush();
+  assert.equal(persist.stored.has(key), false, "no id list yet");
+  rt.sendAll({ t: "view", seq: 5, ids: [1, 2] });
+  view.put(rec(1));
+  view.put(rec(2));
+  persist.flush();
+  assert.equal(persist.stored.get(key).seq, 5);
+  rt.sendAll({ t: "reload", code: "catch_up" });
+  assert.equal(persist.invalidated, 0, "a catch-up reload clears nothing");
+  view.dispatchEvent(new Event("change"));
+  persist.flush();
+  assert.equal(persist.stored.get(key).seq, 5, "not written while it waits for the new id list");
+  rt.sendAll({ t: "view", seq: 90, ids: [1, 2] });
+  persist.flush();
+  assert.deepEqual(persist.stored.get(key).records, [], "records from before the catch-up are not stored as current");
+  rt.sendAll({ t: "reload", code: "access" });
+  assert.equal(persist.invalidated, 1, "access changed: everything stored is cleared");
+  cache.forgetAll();
+});
+
+test("an idle view dropped by a reload clears the store too, and half-typed searches are discarded", () => {
+  const rt = fakeRealtime();
+  const persist = fakePersist();
+  const cache = new ViewCache(rt.subscribe.bind(rt), { persist });
+  cache.open({ type: "task" }, source).release();
+  rt.sendAll({ t: "view", seq: 1, ids: [] });
+  rt.sendAll({ t: "reload", code: "schema" });
+  assert.equal(persist.invalidated, 1);
+  assert.equal(rt.subs.size, 0);
+  cache.open({ type: "task", filter: "sea" }, source).release(false);
+  assert.deepEqual(persist.discarded, [viewKey({ type: "task", filter: "sea" })]);
+  cache.forgetAll();
+});
+
+test("a stored view not read with the page is read before subscribing", async () => {
+  const rt = fakeRealtime();
+  const persist = fakePersist();
+  persist.stored.set(viewKey({ type: "task" }), { ids: [4], seq: 12, records: [rec(4)], columns: [] });
+  const cache = new ViewCache(rt.subscribe.bind(rt), { persist });
+  const { view, release } = cache.open({ type: "task" }, source);
+  assert.equal(rt.subs.size, 0, "waits for the read");
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(view.ready, true);
+  assert.deepEqual(view.ids, [4]);
+  assert.equal([...rt.subs.values()][0]?.since, 12);
+  release(false);
+  // A view ended before its read finished never subscribes.
+  persist.stored.set(viewKey({ type: "shot" }), { ids: [1], seq: 3, records: [], columns: [] });
+  cache.open({ type: "shot" }, source).release(false);
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal([...rt.subs.values()].some((s) => s.spec.type === "shot"), false);
   cache.forgetAll();
 });
