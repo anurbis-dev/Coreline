@@ -39,7 +39,8 @@ const HOSTS: Record<string, (dir: (...parts: string[]) => string) => HostInjecti
   blender: (dir) => ({ args: ["--python", dir("blender", "deck_startup.py")] }),
   // Maya puts MAYA_SCRIPT_PATH on sys.path and runs every userSetup.py there: integrations/maya/coreline has one.
   maya: (dir) => ({ prepend: { MAYA_SCRIPT_PATH: dir("maya", "coreline") } }),
-  // The package file adds integrations/houdini to HOUDINI_PATH and PYTHONPATH (shelf, Python Panel, module).
+  // The package file adds integrations/houdini to HOUDINI_PATH and PYTHONPATH (shelf, Python Panel, module, and the
+  // pythonX.Ylibs/pythonrc.py that reports Houdini to the agent at start).
   houdini: (dir) => ({ prepend: { HOUDINI_PACKAGE_DIR: dir("houdini", "packages") } }),
   // Painter starts every module in <path>/startup of each SUBSTANCE_PAINTER_PLUGINS_PATH entry.
   substance_painter: (dir) => ({ prepend: { SUBSTANCE_PAINTER_PLUGINS_PATH: dir("substance_painter", "painter_plugins") } }),
