@@ -91,7 +91,10 @@ test("bucket groups become ranges: weeks, months, years, number bands, empty", (
   assert.deepEqual(bucketRange("2026-01-01", "year"), { range: { gte: "2026-01-01", lte: "2026-12-31" } });
   assert.deepEqual(bucketRange("2026-12-07", "day"), { range: { gte: "2026-12-07", lte: "2026-12-07" } });
   assert.deepEqual(bucketRange(10, { width: 5 }), { range: { gte: 10, lt: 15 } });
-  assert.deepEqual(bucketRange(null, "week"), { preset: "none" });
+  assert.equal(bucketRange(null, "week"), null);
+  // Date-times: instants, the end exclusive (the next period starts).
+  const dt = bucketRange("2026-12-07", "week", "datetime");
+  assert.equal(new Date(/** @type {any} */ (dt).range.lt).getTime() - new Date(/** @type {any} */ (dt).range.gte).getTime(), 7 * 86400000);
 });
 
 test("ticks compile by kind: lists with contains_any, ranges OR-ed with values and empties", () => {

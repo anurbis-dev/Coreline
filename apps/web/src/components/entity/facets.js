@@ -44,8 +44,21 @@ const PAGE = 8;
 const SEARCH_FROM = 9;
 /** Dates are counted by week unless the section names another period. */
 const DATE_BUCKET = "week";
+/** Sections one /group-counts request counts at most (the server's limit, ADR-0048). */
+const MAX_BATCH = 20;
 /** Typing in a text or range box filters after this pause. */
 const TYPING_MS = 400;
+
+/**
+ * An instant as a datetime-local input shows it: the reader's local wall time, to the minute.
+ * @param {string} iso
+ */
+function localInput(iso) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const p = (/** @type {number} */ n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+}
 
 /**
  * Number of active filter parts: ticked sections and advanced conditions.
@@ -76,7 +89,7 @@ export function facetLabel(schema, f, value) {
   if (value === null || value === undefined) return t("filter.noValue");
   if (typeof value === "object" && !("id" in value)) {
     const v = /** @type {Record<string, any>} */ (value);
-    if (typeof v.preset === "string") return t(`filter.preset.${v.preset}`);
+    if (typeof v.preset === "string") return f.type === "date" || f.type === "datetime" ? t(`filter.preset.${v.preset}`) : t("filter.noValue");
     if (typeof v.contains === "string") return t("filter.containsValue", { text: v.contains });
     if (v.range) {
       const show = (/** @type {unknown} */ x) => (x === undefined || x === null || x === "" ? "" : formatValue(f, x));
@@ -112,6 +125,21 @@ export function createFacets(o) {
   const inputs = {};
   /** @type {Record<string, ReturnType<typeof setTimeout>>} */
   const typing = {};
+  /** What a pending pause will apply, so closing the panel does not lose typed text. @type {Record<string, () => void>} */
+  const pending = {};
+  /**
+   * Applies `run` after a pause in typing, or at once when the panel closes first.
+   * @param {string} key
+   * @param {() => void} run
+   */
+  const afterTyping = (key, run) => {
+    clearTimeout(typing[key]);
+    pending[key] = run;
+    typing[key] = setTimeout(() => {
+      delete pending[key];
+      run();
+    }, TYPING_MS);
+  };
   let destroyed = false;
   /** Choices collected while Ctrl is held. @type {Record<string, unknown[]> | null} */
   let staged = null;
@@ -143,27 +171,39 @@ export function createFacets(o) {
     const open = sections().filter((s) => opened[s.key] && countable(s));
     if (!open.length) return;
     const ticks = current();
+    const sent = new Set(open.map((s) => s.key));
+    // Ticks of sections not counted here (closed ones, text, ranges without bands, keys from a shared link) narrow
+    // every count: they go into the base filter. The counted sections' ticks go as their `selection`.
     const { facets: _facets, ...rest } = o.state();
-    const filter = viewFilter({ ...rest }, o.projectId, o.extra, isList);
-    const body = {
-      type: o.type.key,
-      ...(filter ? { filter } : {}),
-      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-      sections: open.map((s) => ({
-        key: s.key,
-        field: s.key,
-        ...countable(s),
-        ...(ticks[s.key]?.length ? { selection: facetCondition(s.key, ticks[s.key] ?? [], s.list) } : {}),
-      })),
+    const others = Object.fromEntries(Object.entries(ticks).filter(([k]) => !sent.has(k)));
+    const filter = viewFilter({ ...rest, facets: others }, o.projectId, o.extra, isList);
+    const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    /** @param {Section[]} part */
+    const request = (part) => {
+      const body = {
+        type: o.type.key,
+        ...(filter ? { filter } : {}),
+        timeZone,
+        sections: part.map((s) => ({
+          key: s.key,
+          field: s.key,
+          ...countable(s),
+          ...(ticks[s.key]?.length ? { selection: facetCondition(s.key, ticks[s.key] ?? [], s.list) } : {}),
+        })),
+      };
+      return /** @type {Promise<{ sections: Record<string, { groups: { value: unknown, count: number }[], truncated: boolean }> }>} */ (api("POST", "/group-counts", body));
     };
     try {
-      /** @type {{ sections: Record<string, { groups: { value: unknown, count: number }[], truncated: boolean }> }} */
-      const res = await api("POST", "/group-counts", body);
+      // The server counts at most MAX_BATCH sections per request; more open sections go in several, side by side.
+      const parts = [];
+      for (let i = 0; i < open.length; i += MAX_BATCH) parts.push(open.slice(i, i + MAX_BATCH));
+      const answers = await Promise.all(parts.map(request));
       if (ticket !== asked || destroyed) return;
+      const got = Object.assign({}, ...answers.map((a) => a.sections));
       for (const s of open) {
         delete failed[s.key];
-        const got = res.sections[s.key];
-        if (got) options[s.key] = { groups: got.groups, truncated: Boolean(got.truncated) };
+        const one = got[s.key];
+        if (one) options[s.key] = { groups: one.groups, truncated: Boolean(one.truncated) };
       }
     } catch (e) {
       if (ticket !== asked || destroyed) return;
@@ -284,7 +324,8 @@ export function createFacets(o) {
     /** @type {{ value: unknown, label: string, count: number }[]} */
     const named = got.groups.map((g) => {
       // Periods and bands stand for ranges: what is ticked is the range, not the group's first value.
-      const value = s.kind === "values" ? g.value : bucketRange(g.value, /** @type {any} */ (countable(s)?.bucket));
+      // An empty group is "no value" (null) in every kind, the same value the "(none)" tick of a value list has.
+      const value = s.kind === "values" || g.value === null ? g.value : bucketRange(g.value, /** @type {any} */ (countable(s)?.bucket), s.field.type);
       return { value, label: s.kind === "values" ? facetLabel(o.schema, s.field, g.value) : periodLabel(s, g.value), count: g.count };
     });
     // A chosen value stays listed even when other filters leave it with nothing (presets and typed ranges have their own controls).
@@ -367,20 +408,20 @@ export function createFacets(o) {
     const custom = /** @type {{ range: { gte?: unknown, lte?: unknown } } | undefined} */ (chosen.find((v) => v && typeof v === "object" && "custom" in v));
     const kind = s.kind === "date" ? (s.field.type === "datetime" ? "datetime-local" : "date") : "number";
     const apply = () => {
-      clearTimeout(typing[s.key]);
-      typing[s.key] = setTimeout(() => {
+      afterTyping(s.key, () => {
         const read = (/** @type {HTMLInputElement} */ el) => (el.value === "" ? undefined : kind === "number" ? Number(el.value) : kind === "datetime-local" ? new Date(el.value).toISOString() : el.value);
         const gte = read(from);
         const lte = read(to);
         const others = (current()[s.key] ?? []).filter((v) => !(v && typeof v === "object" && "custom" in v));
         const range = { ...(gte !== undefined ? { gte } : {}), ...(lte !== undefined ? { lte } : {}) };
         setTicks(s.key, Object.keys(range).length ? [...others, { range, custom: true }] : others);
-      }, TYPING_MS);
+      });
     };
     const from = input(`from:${s.key}`, { class: "ct-input ct-facets__range-input", type: kind, "aria-label": t("filter.rangeStart", { field: s.label }), oninput: apply });
     const to = input(`to:${s.key}`, { class: "ct-input ct-facets__range-input", type: kind, "aria-label": t("filter.rangeEnd", { field: s.label }), oninput: apply });
     // Show what is applied, unless the person is typing in it.
-    const shownValue = (/** @type {unknown} */ v) => (v === undefined || v === null ? "" : kind === "datetime-local" ? String(v).slice(0, 16) : String(v));
+    // A date-time input shows local time; the stored value is an instant.
+    const shownValue = (/** @type {unknown} */ v) => (v === undefined || v === null ? "" : kind === "datetime-local" ? localInput(String(v)) : String(v));
     if (document.activeElement !== from) from.value = shownValue(custom?.range.gte);
     if (document.activeElement !== to) to.value = shownValue(custom?.range.lte);
     return h("div", { class: "ct-facets__range" }, from, h("span", { class: "ct-muted", "aria-hidden": "true" }, "–"), to);
@@ -396,10 +437,7 @@ export function createFacets(o) {
         type: "search",
         placeholder: t("filter.containsPlaceholder"),
         "aria-label": t("filter.containsIn", { field: s.label }),
-        oninput: () => {
-          clearTimeout(typing[s.key]);
-          typing[s.key] = setTimeout(() => setTicks(s.key, box.value.trim() ? [{ contains: box.value.trim() }] : []), TYPING_MS);
-        },
+        oninput: () => afterTyping(s.key, () => setTicks(s.key, box.value.trim() ? [{ contains: box.value.trim() }] : [])),
       });
       if (document.activeElement !== box) box.value = text;
       return [box];
@@ -526,10 +564,12 @@ export function createFacets(o) {
       window.removeEventListener("keyup", applyStaged);
       links.removeEventListener(NAMES_EVENT, draw);
       for (const timer of Object.values(typing)) clearTimeout(timer);
+      // Typed text not applied yet is applied now, unless the page is going away.
+      if (apply) for (const run of Object.values(pending)) run();
       destroyed = true;
-      const pending = staged;
+      const collected = staged;
       staged = null;
-      if (apply && pending) o.update({ ...o.state(), facets: pending });
+      if (apply && collected) o.update({ ...o.state(), facets: collected });
     },
   };
 }

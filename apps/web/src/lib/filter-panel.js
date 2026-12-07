@@ -74,6 +74,9 @@ export function resolveSection(schema, type, spec) {
   if (!path) return null;
   const kind = sectionKind(path.field);
   if (!kind) return null;
+  // A bucket that does not fit the field (a band width on a date, a period on a number) is dropped, not sent.
+  const b = spec.bucket;
+  if (b !== undefined && !((kind === "date" && typeof b === "string") || (kind === "number" && typeof b === "object"))) spec = { field: spec.field };
   // A date-time is counted in buckets only; without one its section has presets and a range, no value list.
   return { key: spec.field, spec, field: path.field, label: path.label, kind, list: LIST_TYPES.has(path.field.type) };
 }
@@ -116,14 +119,19 @@ export function defaultSections(type, studio) {
  * @returns {Section[]}
  */
 export function panelSections(schema, type, saved, studio) {
-  const specs = Array.isArray(saved) ? saved.map(cleanSpec).filter((s) => s !== null) : defaultSections(type, studio);
-  /** @type {Section[]} */
-  const out = [];
-  for (const spec of specs) {
-    const section = resolveSection(schema, type, spec);
-    if (section && !out.some((s) => s.key === section.key)) out.push(section);
-  }
-  return out;
+  const resolve = (/** @type {SectionSpec[]} */ specs) => {
+    /** @type {Section[]} */
+    const out = [];
+    for (const spec of specs) {
+      const section = resolveSection(schema, type, spec);
+      if (section && !out.some((s) => s.key === section.key)) out.push(section);
+    }
+    return out;
+  };
+  if (Array.isArray(saved)) return resolve(saved.map(cleanSpec).filter((s) => s !== null));
+  // The studio's list may name only fields this project switched off: then the type's own ranking applies.
+  const studioList = resolve(defaultSections(type, studio));
+  return studioList.length ? studioList : resolve(defaultSections(type, null));
 }
 
 /**
@@ -196,16 +204,28 @@ export function rangeCondition(field, value) {
  * The range one bucket group stands for: a date period ("YYYY-MM-DD", the period's first day) or a number band.
  * @param {unknown} value the group's value
  * @param {Bucket} bucket
+ * @param {string} [fieldType] "datetime" gives instants with an exclusive end; dates give whole days
  * @returns {RangeValue | null}
  */
-export function bucketRange(value, bucket) {
-  if (value === null || value === undefined) return { preset: "none" };
+export function bucketRange(value, bucket, fieldType = "date") {
+  if (value === null || value === undefined) return null;
   if (typeof bucket === "object") {
     const n = Number(value);
     return Number.isFinite(n) ? { range: { gte: n, lt: n + bucket.width } } : null;
   }
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}/.test(value)) return null;
   const [y, m, d] = value.slice(0, 10).split("-").map(Number);
+  // Date-times: the period runs from its first local midnight up to the next period's, exclusive (ADR-0048), as
+  // instants; the server counted them in the same time zone the browser is in.
+  if (fieldType === "datetime") {
+    const start = new Date(/** @type {number} */ (y), /** @type {number} */ (m) - 1, d);
+    const next = new Date(start);
+    if (bucket === "day") next.setDate(next.getDate() + 1);
+    else if (bucket === "week") next.setDate(next.getDate() + 7);
+    else if (bucket === "month") next.setMonth(next.getMonth() + 1);
+    else next.setFullYear(next.getFullYear() + 1);
+    return { range: { gte: start.toISOString(), lt: next.toISOString() } };
+  }
   const start = new Date(Date.UTC(/** @type {number} */ (y), /** @type {number} */ (m) - 1, d));
   const end = new Date(start);
   if (bucket === "week") end.setUTCDate(end.getUTCDate() + 6);
