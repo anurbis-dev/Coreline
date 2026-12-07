@@ -27,6 +27,10 @@ contextBridge.exposeInMainWorld("coreline", {
   openAccount: (server) => ipcRenderer.invoke("open-account", server),
   /** Opens the server's download page in the browser. */
   openDownload: () => ipcRenderer.invoke("open-download"),
+  /** Checks for the update again now, after a failure (ADR-0056). */
+  retryUpdate: () => ipcRenderer.invoke("retry-update"),
+  /** Installs a Photoshop or Premiere panel again, or opens its package for Creative Cloud (ADR-0056). @param {string} key */
+  installPanel: (key) => ipcRenderer.invoke("install-panel", key),
   /** @param {(state: unknown) => void} listener */
   onState: (listener) => {
     ipcRenderer.on("state", (_event, state) => listener(state));
@@ -34,6 +38,10 @@ contextBridge.exposeInMainWorld("coreline", {
   /** @param {(change: unknown) => void} listener */
   onSoftwareChanged: (listener) => {
     ipcRenderer.on("software-changed", (_event, change) => listener(change));
+  },
+  /** @param {(state: unknown) => void} listener */
+  onPanels: (listener) => {
+    ipcRenderer.on("panels", (_event, state) => listener(state));
   },
   /** @param {(update: unknown) => void} listener */
   onPrograms: (listener) => {

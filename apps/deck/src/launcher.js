@@ -60,12 +60,19 @@ function storedUser(user) {
  */
 export class Launcher extends EventEmitter {
   /**
-   * @param {{ configPath: string, keys: Keys, agent?: Omit<import("./agent-process.js").AgentProcess["opts"], "configPath"> }} opts
+   * @param {{ configPath: string, keys: Keys, agent?: Omit<import("./agent-process.js").AgentProcess["opts"], "configPath">, held?: boolean }} opts
    */
   constructor(opts) {
     super();
     this.opts = opts;
     this.keys = opts.keys;
+    /**
+     * While true the agent does not start (ADR-0056): Deck checks for a newer version first and, when there is one,
+     * installs it before any program connects. `release()` lets the agent start.
+     */
+    this.held = opts.held === true;
+    /** Resolves once boot() has read the stored session (before it asks the server). @type {Promise<void>} */
+    this.restored = Promise.resolve();
     /** @type {Session | null} */
     this.session = null;
     /** True while Deck's own calls cannot reach the server; the session is kept and the agent works from its cache. */
@@ -125,7 +132,7 @@ export class Launcher extends EventEmitter {
    * agent serves what this computer has saved). Resolves after the server check; the agent start is not awaited.
    */
   async boot() {
-    await this.serial(async () => {
+    this.restored = this.serial(async () => {
       const path = this.opts.configPath;
       await migrateKey(path, this.keys);
       const cfg = await readConfig(path);
@@ -133,10 +140,9 @@ export class Launcher extends EventEmitter {
       const apiKey = await this.keys.load();
       if (!cfg || typeof cfg.server !== "string" || !apiKey || !user) return;
       this.session = { server: cfg.server, apiKey, apiKeyId: Number.isInteger(cfg.apiKeyId) ? cfg.apiKeyId : null, user };
-      void this.serial(() => this.ensureAgent()).catch(() => {
-        // Shown when a project's software is opened, which tries again.
-      });
+      if (!this.held) this.startAgent();
     });
+    await this.restored;
     this.emit("change");
     const session = this.session;
     if (!session) return;
@@ -153,6 +159,36 @@ export class Launcher extends EventEmitter {
       }
     }
     this.emit("change");
+  }
+
+  /** Starts the agent in the background; a failure is shown when a project's software is opened, which tries again. */
+  startAgent() {
+    void this.serial(() => this.ensureAgent()).catch(() => {});
+  }
+
+  /** The start's update check is done (ADR-0056): the agent may start now. */
+  release() {
+    if (!this.held) return;
+    this.held = false;
+    if (this.session) this.startAgent();
+    this.emit("change");
+  }
+
+  /**
+   * How many programs are connected to the agent now, for installing an update at a moment that interrupts nobody
+   * (ADR-0056); null when no agent runs.
+   * @returns {Promise<number | null>}
+   */
+  async programCount() {
+    const agent = this.agent.running;
+    if (!agent) return null;
+    try {
+      const data = /** @type {{ programs?: unknown }} */ (await agentCall(agent.base, agent.token, "GET", "/programs"));
+      return Array.isArray(data?.programs) ? data.programs.length : 0;
+    } catch {
+      // Cannot tell: do not interrupt anyone.
+      return -1;
+    }
   }
 
   /** The key no longer works: stop the agent, forget the key, keep the local copy until another user signs in. */
@@ -174,6 +210,7 @@ export class Launcher extends EventEmitter {
   async ensureAgent() {
     const session = this.session;
     if (!session) throw notSignedIn();
+    if (this.held) throw new ApiError(503, "updating", "Coreline Deck is checking for updates");
     if (this.agent.running) return this.agent.running;
     const path = this.opts.configPath;
     let cfg = await readConfig(path);

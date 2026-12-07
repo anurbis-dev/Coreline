@@ -7,7 +7,7 @@ import type pg from "pg";
 import { appendEvents, inTransaction, notifyEvents, type NewEvent } from "../journal.ts";
 import { loadSettings } from "../settings.ts";
 import type { FileService } from "../files/files.ts";
-import { CHANNEL_RE, checkRelease, compareVersions, feedUrl, INSTALLER_KINDS, isMetadata, ReleaseInputError, type FileKind } from "./release-files.ts";
+import { CHANNEL_RE, checkRelease, compareVersions, effectiveChannel, feedUrl, INSTALLER_KINDS, isMetadata, maxVersion, nextRequired, ReleaseInputError, type FileKind } from "./release-files.ts";
 
 /** The oldest Deck this server code still serves; raised when the server drops an older Deck protocol. */
 export const MIN_DECK_VERSION = "0.1.0";
@@ -15,6 +15,11 @@ export const MIN_DECK_VERSION = "0.1.0";
 export const DOWNLOAD_PAGE = "/deck";
 const MAX_METADATA_BYTES = 1024 * 1024;
 const LOCK_ID = 7_053_001;
+
+/** The oldest Deck accepted: the setting, never below the code's own minimum. */
+function minimumOf(configured: string | null): string {
+  return configured && compareVersions(configured, MIN_DECK_VERSION) > 0 ? configured : MIN_DECK_VERSION;
+}
 
 export class DeckReleaseError extends Error {
   readonly status: number;
@@ -51,6 +56,8 @@ export interface ReleaseView {
 export interface ChannelView {
   name: string;
   version: string;
+  /** Decks on this channel below it update at once (ADR-0056); null when no mandatory release applies. */
+  requiredVersion: string | null;
   updatedAt: string;
   updatedBy: { id: number; name: string } | null;
 }
@@ -74,12 +81,133 @@ export class DeckReleases {
     this.files = files;
   }
 
-  /** What a Deck needs to know before it checks for updates; public. */
-  async compat(): Promise<{ minimumVersion: string; channel: string; feed: string; downloadPage: string }> {
+  /**
+   * What a Deck needs to know before it checks for updates; public. `requiredVersion` is the version below which a
+   * Deck on the studio channel must update at once: the minimum, or a release published there as mandatory.
+   */
+  async compat(): Promise<{ minimumVersion: string; requiredVersion: string; channel: string; feed: string; downloadPage: string }> {
     const s = await loadSettings(this.pool);
-    const configured = s["deck.minimumVersion"];
-    const minimumVersion = configured && compareVersions(configured, MIN_DECK_VERSION) > 0 ? configured : MIN_DECK_VERSION;
-    return { minimumVersion, channel: s["deck.channel"], feed: feedUrl(s["deck.updateFeed"], s["deck.channel"]), downloadPage: DOWNLOAD_PAGE };
+    const minimumVersion = minimumOf(s["deck.minimumVersion"]);
+    const channel = s["deck.channel"];
+    const r = await this.pool.query("SELECT required_version FROM deck_channels WHERE name = $1", [channel]);
+    const requiredVersion = maxVersion(minimumVersion, r.rows[0]?.required_version) ?? minimumVersion;
+    return { minimumVersion, requiredVersion, channel, feed: feedUrl(s["deck.updateFeed"], channel), downloadPage: DOWNLOAD_PAGE };
+  }
+
+  /**
+   * The channel this Deck follows and where its feed is (ADR-0056), for a signed-in Deck. The workstation is
+   * remembered (name, user, version, last seen) so an administrator can put it on a channel.
+   */
+  async channelFor(
+    userId: number,
+    deck: { device: string; name: string; version: string; platform?: string; arch?: string },
+  ): Promise<{ channel: string; assigned: "device" | "user" | null; version: string | null; minimumVersion: string; requiredVersion: string; feed: string; downloadPage: string }> {
+    await this.pool.query(
+      `INSERT INTO deck_devices (device, name, user_id, version, platform, arch, last_seen) VALUES ($1, $2, $3, $4, $5, $6, now())
+       ON CONFLICT (device) DO UPDATE SET name = EXCLUDED.name, user_id = EXCLUDED.user_id, version = EXCLUDED.version,
+         platform = EXCLUDED.platform, arch = EXCLUDED.arch, last_seen = now()`,
+      [deck.device, deck.name, userId, deck.version, deck.platform ?? null, deck.arch ?? null],
+    );
+    const s = await loadSettings(this.pool);
+    const studio = s["deck.channel"];
+    const assignments = (await this.pool.query("SELECT user_id, device, channel FROM deck_channel_assignments WHERE device = $1 OR user_id = $2", [deck.device, userId])).rows as Array<{
+      user_id: string | null;
+      device: string | null;
+      channel: string;
+    }>;
+    const byDevice = assignments.find((a) => a.device === deck.device)?.channel ?? null;
+    const byUser = assignments.find((a) => a.user_id !== null && Number(a.user_id) === userId)?.channel ?? null;
+    const channels = (
+      await this.pool.query("SELECT ch.name, r.version, ch.required_version FROM deck_channels ch JOIN deck_releases r ON r.id = ch.release_id WHERE ch.name = ANY($1::text[])", [
+        [studio, byDevice, byUser].filter((c): c is string => c !== null),
+      ])
+    ).rows as Array<{ name: string; version: string; required_version: string | null }>;
+    const served = new Map(channels.map((c) => [c.name, c.version]));
+    const chosen = effectiveChannel({ studio, device: byDevice, user: byUser, served });
+    const minimumVersion = minimumOf(s["deck.minimumVersion"]);
+    const row = channels.find((c) => c.name === chosen.channel);
+    return {
+      channel: chosen.channel,
+      assigned: chosen.assigned,
+      version: row?.version ?? null,
+      minimumVersion,
+      requiredVersion: maxVersion(minimumVersion, row?.required_version) ?? minimumVersion,
+      feed: feedUrl(s["deck.updateFeed"], chosen.channel),
+      downloadPage: DOWNLOAD_PAGE,
+    };
+  }
+
+  /** Channel assignments and the workstations seen, newest first; administrators. */
+  async assignments(): Promise<{
+    studio: string;
+    users: Array<{ user: { id: number; login: string; name: string }; channel: string; updatedAt: string; updatedBy: { id: number; name: string } | null }>;
+    devices: Array<{ device: string; name: string; user: { id: number; login: string; name: string } | null; version: string; platform: string | null; arch: string | null; lastSeen: string; channel: string | null }>;
+  }> {
+    const s = await loadSettings(this.pool);
+    const users = (
+      await this.pool.query(
+        `SELECT a.channel, a.updated_at, u.id, u.login, u.name, b.id AS by_id, b.name AS by_name
+           FROM deck_channel_assignments a JOIN users u ON u.id = a.user_id LEFT JOIN users b ON b.id = a.updated_by
+          ORDER BY u.name, u.id`,
+      )
+    ).rows;
+    const devices = (
+      await this.pool.query(
+        `SELECT d.device, d.name, d.version, d.platform, d.arch, d.last_seen, u.id, u.login, u.name AS user_name, a.channel
+           FROM deck_devices d LEFT JOIN users u ON u.id = d.user_id LEFT JOIN deck_channel_assignments a ON a.device = d.device
+          ORDER BY d.last_seen DESC LIMIT 500`,
+      )
+    ).rows;
+    return {
+      studio: s["deck.channel"],
+      users: users.map((r) => ({
+        user: { id: Number(r.id), login: r.login, name: r.name },
+        channel: r.channel,
+        updatedAt: new Date(r.updated_at).toISOString(),
+        updatedBy: r.by_id ? { id: Number(r.by_id), name: r.by_name } : null,
+      })),
+      devices: devices.map((r) => ({
+        device: r.device,
+        name: r.name,
+        user: r.id ? { id: Number(r.id), login: r.login, name: r.user_name } : null,
+        version: r.version,
+        platform: r.platform,
+        arch: r.arch,
+        lastSeen: new Date(r.last_seen).toISOString(),
+        channel: r.channel ?? null,
+      })),
+    };
+  }
+
+  /** Puts one person or one workstation on a channel, or back on the studio channel (null); journaled. */
+  async assign(actor: number, target: { user: number } | { device: string }, channel: string | null): Promise<{ channel: string | null; previous: string | null }> {
+    if (channel !== null && !CHANNEL_RE.test(channel)) throw new DeckReleaseError(400, "invalid", `"${channel}" is not a channel name`);
+    return inTransaction(this.pool, async (c) => {
+      const byUser = "user" in target;
+      if (byUser && !(await c.query("SELECT 1 FROM users WHERE id = $1", [target.user])).rowCount) throw new DeckReleaseError(404, "not_found", `user ${target.user} does not exist`);
+      const where = byUser ? "user_id = $1" : "device = $1";
+      const key = byUser ? target.user : target.device;
+      const before = (await c.query(`SELECT id, channel FROM deck_channel_assignments WHERE ${where} FOR UPDATE`, [key])).rows[0] as { id: string; channel: string } | undefined;
+      const previous = before?.channel ?? null;
+      if (previous === channel) return { channel, previous };
+      let id: number;
+      if (channel === null) {
+        id = Number(before!.id);
+        await c.query("DELETE FROM deck_channel_assignments WHERE id = $1", [id]);
+      } else if (before) {
+        id = Number(before.id);
+        await c.query("UPDATE deck_channel_assignments SET channel = $2, updated_by = $3, updated_at = now() WHERE id = $1", [id, channel, actor]);
+      } else {
+        id = Number(
+          (await c.query(`INSERT INTO deck_channel_assignments (${byUser ? "user_id" : "device"}, channel, updated_by) VALUES ($1, $2, $3) RETURNING id`, [key, channel, actor])).rows[0].id,
+        );
+      }
+      const subject = byUser ? { user: [target.user, target.user] } : { device: [target.device, target.device] };
+      const op = channel === null ? "delete" : before ? "update" : "create";
+      const { last } = await appendEvents(c, actor, [{ entityType: "_deck", entityId: id, op, projectId: null, changes: { assignment: [previous, channel], ...subject } }]);
+      await notifyEvents(c, last);
+      return { channel, previous };
+    });
   }
 
   /** Every release, newest first, and what each channel serves; administrators. */
@@ -149,7 +277,7 @@ export class DeckReleases {
    * Makes a release of uploaded files (each uploaded by the actor and in no other release), optionally publishes it to
    * a channel in the same transaction, then prunes old releases.
    */
-  async create(actor: number, input: { version?: string; notes?: string; files: number[]; channel?: string }): Promise<{ release: ReleaseView; published: string | null; pruned: string[] }> {
+  async create(actor: number, input: { version?: string; notes?: string; files: number[]; channel?: string; mandatory?: boolean }): Promise<{ release: ReleaseView; published: string | null; pruned: string[] }> {
     if (!this.files) throw new DeckReleaseError(503, "unavailable", "file storage is not configured on this server");
     if (input.channel !== undefined && !CHANNEL_RE.test(input.channel)) throw new DeckReleaseError(400, "invalid", `"${input.channel}" is not a channel name`);
     const ids = [...new Set(input.files)];
@@ -206,7 +334,7 @@ export class DeckReleases {
           changes: { version: [null, checked.version], files: [null, checked.files.map((f) => f.name).sort()], ...(input.notes ? { notes: [null, input.notes] } : {}) },
         },
       ];
-      if (input.channel !== undefined) events.push(...(await this.point(c, actor, input.channel, releaseId, checked.version)));
+      if (input.channel !== undefined) events.push(...(await this.point(c, actor, input.channel, releaseId, checked.version, input.mandatory === true)));
       const prunedNow = await this.prune(c);
       events.push(...prunedNow.events);
       const { last } = await appendEvents(c, actor, events);
@@ -219,34 +347,56 @@ export class DeckReleases {
   }
 
   /** Points a channel at a release: publishing a new one, or rolling back to an older one. */
-  async publish(actor: number, channel: string, version: string): Promise<{ channel: string; version: string; previous: string | null; pruned: string[] }> {
+  async publish(
+    actor: number,
+    channel: string,
+    version: string,
+    mandatory = false,
+  ): Promise<{ channel: string; version: string; previous: string | null; requiredVersion: string | null; pruned: string[] }> {
     if (!CHANNEL_RE.test(channel)) throw new DeckReleaseError(400, "invalid", `"${channel}" is not a channel name`);
-    const { previous, removed, pruned } = await inTransaction(this.pool, async (c) => {
+    const { previous, removed, pruned, required } = await inTransaction(this.pool, async (c) => {
       await c.query("SELECT pg_advisory_xact_lock($1)", [LOCK_ID]);
       const release = (await c.query("SELECT id FROM deck_releases WHERE version = $1", [version])).rows[0];
       if (!release) throw new DeckReleaseError(404, "not_found", `release ${version} does not exist`);
-      const before = (await c.query("SELECT r.version FROM deck_channels ch JOIN deck_releases r ON r.id = ch.release_id WHERE ch.name = $1", [channel])).rows[0]?.version ?? null;
-      const events = await this.point(c, actor, channel, Number(release.id), version);
-      if (!events.length) return { previous: before as string | null, removed: [], pruned: [] };
+      const row = (await c.query("SELECT r.version, ch.required_version FROM deck_channels ch JOIN deck_releases r ON r.id = ch.release_id WHERE ch.name = $1", [channel])).rows[0];
+      const before = (row?.version ?? null) as string | null;
+      const events = await this.point(c, actor, channel, Number(release.id), version, mandatory);
+      const required = nextRequired(row?.required_version ?? null, version, mandatory);
+      if (!events.length) return { previous: before, removed: [], pruned: [], required };
       const prunedNow = await this.prune(c);
       const { last } = await appendEvents(c, actor, [...events, ...prunedNow.events]);
       await notifyEvents(c, last);
-      return { previous: before as string | null, removed: prunedNow.objects, pruned: prunedNow.versions };
+      return { previous: before, removed: prunedNow.objects, pruned: prunedNow.versions, required };
     });
     await this.removeObjects(removed);
-    return { channel, version, previous, pruned };
+    return { channel, version, previous, requiredVersion: required, pruned };
   }
 
-  /** Moves the channel pointer; the journal event, or none when the channel already serves that release. */
-  private async point(c: pg.ClientBase, actor: number, channel: string, releaseId: number, version: string): Promise<NewEvent[]> {
-    const before = (await c.query("SELECT ch.release_id, r.version FROM deck_channels ch JOIN deck_releases r ON r.id = ch.release_id WHERE ch.name = $1 FOR UPDATE OF ch", [channel])).rows[0];
-    if (before && Number(before.release_id) === releaseId) return [];
+  /**
+   * Moves the channel pointer and the version it requires (a mandatory release requires itself; ADR-0056); the journal
+   * event, or none when nothing changes.
+   */
+  private async point(c: pg.ClientBase, actor: number, channel: string, releaseId: number, version: string, mandatory = false): Promise<NewEvent[]> {
+    const before = (
+      await c.query("SELECT ch.release_id, ch.required_version, r.version FROM deck_channels ch JOIN deck_releases r ON r.id = ch.release_id WHERE ch.name = $1 FOR UPDATE OF ch", [channel])
+    ).rows[0];
+    const requiredBefore = (before?.required_version ?? null) as string | null;
+    const required = nextRequired(requiredBefore, version, mandatory);
+    if (before && Number(before.release_id) === releaseId && requiredBefore === required) return [];
     await c.query(
-      `INSERT INTO deck_channels (name, release_id, updated_by) VALUES ($1, $2, $3)
-       ON CONFLICT (name) DO UPDATE SET release_id = EXCLUDED.release_id, updated_by = EXCLUDED.updated_by, updated_at = now()`,
-      [channel, releaseId, actor],
+      `INSERT INTO deck_channels (name, release_id, updated_by, required_version) VALUES ($1, $2, $3, $4)
+       ON CONFLICT (name) DO UPDATE SET release_id = EXCLUDED.release_id, updated_by = EXCLUDED.updated_by, required_version = EXCLUDED.required_version, updated_at = now()`,
+      [channel, releaseId, actor, required],
     );
-    return [{ entityType: "_deck", entityId: releaseId, op: "update", projectId: null, changes: { channel: [channel, channel], version: [before?.version ?? null, version] } }];
+    return [
+      {
+        entityType: "_deck",
+        entityId: releaseId,
+        op: "update",
+        projectId: null,
+        changes: { channel: [channel, channel], version: [before?.version ?? null, version], ...(requiredBefore !== required ? { required: [requiredBefore, required] } : {}) },
+      },
+    ];
   }
 
   /**
@@ -315,10 +465,10 @@ export class DeckReleases {
 
   private async channels(): Promise<ChannelView[]> {
     const r = await this.pool.query(
-      `SELECT ch.name, r.version, ch.updated_at, u.id AS user_id, u.name AS user_name
+      `SELECT ch.name, r.version, ch.required_version, ch.updated_at, u.id AS user_id, u.name AS user_name
          FROM deck_channels ch JOIN deck_releases r ON r.id = ch.release_id LEFT JOIN users u ON u.id = ch.updated_by
         ORDER BY ch.name`,
     );
-    return r.rows.map((x) => ({ name: x.name, version: x.version, updatedAt: new Date(x.updated_at).toISOString(), updatedBy: x.user_id ? { id: Number(x.user_id), name: x.user_name } : null }));
+    return r.rows.map((x) => ({ name: x.name, version: x.version, requiredVersion: x.required_version ?? null, updatedAt: new Date(x.updated_at).toISOString(), updatedBy: x.user_id ? { id: Number(x.user_id), name: x.user_name } : null }));
   }
 }

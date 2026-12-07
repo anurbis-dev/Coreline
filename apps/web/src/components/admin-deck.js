@@ -1,11 +1,13 @@
-// Admin panel, Coreline Deck (ADR-0053): what each channel serves, the kept releases, uploading a build, publishing a
-// release to a channel or rolling a channel back to an older one, and the oldest Deck the server accepts.
+// Admin panel, Coreline Deck (ADR-0053, ADR-0056): what each channel serves, the kept releases, uploading a build,
+// publishing a release to a channel (optionally as required: Decks below it update at once), promoting the beta
+// release to stable, rolling a channel back, who follows which channel (people and workstations), and the oldest Deck
+// the server accepts.
 
 import { t } from "../i18n/index.js";
 import { api } from "../lib/api.js";
 import { BYTE_UNITS, displayValue } from "../lib/admin-settings.js";
 import { h, render } from "../lib/dom.js";
-import { confirmAction, FormError, openForm } from "../lib/form.js";
+import { FormError, openForm } from "../lib/form.js";
 import { formatDateTime } from "../lib/format.js";
 import { uploadFile } from "../lib/thumbnails.js";
 import { button, reload } from "./admin-schema.js";
@@ -13,7 +15,13 @@ import { button, reload } from "./admin-schema.js";
 /**
  * @typedef {{ name: string, platform: string, arch: string | null, kind: string, size: number }} ReleaseFile
  * @typedef {{ id: number, version: string, notes: string, createdAt: string, createdBy: { id: number, name: string } | null, channels: string[], files: ReleaseFile[] }} Release
- * @typedef {{ name: string, version: string, updatedAt: string, updatedBy: { id: number, name: string } | null }} Channel
+ * @typedef {{ name: string, version: string, requiredVersion: string | null, updatedAt: string, updatedBy: { id: number, name: string } | null }} Channel
+ * @typedef {{ id: number, login: string, name: string }} Person
+ * @typedef {{
+ *   studio: string,
+ *   users: Array<{ user: Person, channel: string, updatedAt: string, updatedBy: { id: number, name: string } | null }>,
+ *   devices: Array<{ device: string, name: string, user: Person | null, version: string, platform: string | null, arch: string | null, lastSeen: string, channel: string | null }>,
+ * }} Assignments
  */
 
 const CHANNEL_RE = /^[a-z][a-z0-9-]{0,31}$/;
@@ -42,20 +50,80 @@ export async function renderDeck(el, message = "") {
   const data = await api("GET", "/admin/deck/releases");
   /** @type {{ settings: Record<string, unknown> }} */
   const { settings } = await api("GET", "/settings");
+  /** @type {Assignments} */
+  const who = await api("GET", "/admin/deck/assignments");
   const redraw = (/** @type {string} */ text = "") => reload(el, () => renderDeck(el, text));
-  const channelNames = [...new Set(["stable", ...data.channels.map((c) => c.name)])];
+  const channelNames = [...new Set(["stable", "beta", ...data.channels.map((c) => c.name), ...who.users.map((u) => u.channel), ...who.devices.flatMap((d) => (d.channel ? [d.channel] : []))])];
 
-  /** @param {Release} r @param {string} channel */
-  const publish = async (r, channel) => {
+  /**
+   * Publishing a release to a channel, rolling the channel back, or promoting the beta release to stable; optionally
+   * as required, so Decks below it on that channel update at once (ADR-0056).
+   * @param {Release} r
+   * @param {string} channel
+   * @param {boolean} [promote]
+   */
+  const publish = async (r, channel, promote = false) => {
     const current = data.channels.find((c) => c.name === channel);
     const older = current && current.version !== r.version && data.releases.findIndex((x) => x.version === r.version) > data.releases.findIndex((x) => x.version === current.version);
-    const ok = await confirmAction(
-      t(older ? "deckAdmin.rollbackTitle" : "deckAdmin.publishTitle", { version: r.version, channel }),
-      t(older ? "deckAdmin.rollbackText" : "deckAdmin.publishText", { version: r.version, channel, current: current?.version ?? "" }),
-      t(older ? "deckAdmin.rollback" : "deckAdmin.publish"),
-      () => api("PUT", `/admin/deck/channels/${encodeURIComponent(channel)}`, { version: r.version }),
-    );
-    if (ok) redraw(t("deckAdmin.published", { version: r.version, channel }));
+    const kind = promote ? "promote" : older ? "rollback" : "publish";
+    const ok = await openForm({
+      title: t(`deckAdmin.${kind}Title`, { version: r.version, channel }),
+      submitLabel: t(`deckAdmin.${kind}`),
+      fields: [
+        { key: "text", label: t(`deckAdmin.${kind}Text`, { version: r.version, channel, current: current?.version ?? "" }), type: "custom", element: h("span"), read: () => null },
+        { key: "mandatory", label: t("deckAdmin.mandatory"), hint: t("deckAdmin.mandatoryHint"), type: "checkbox", value: false },
+      ],
+      submit: (v) => api("PUT", `/admin/deck/channels/${encodeURIComponent(channel)}`, { version: r.version, ...(v.mandatory ? { mandatory: true } : {}) }),
+    });
+    if (ok) redraw(t(promote ? "deckAdmin.promoted" : "deckAdmin.published", { version: r.version, channel }));
+  };
+
+  /**
+   * Puts a person or a workstation on a channel, or back on the studio channel.
+   * @param {{ user: number } | { device: string }} target
+   * @param {string} title
+   * @param {string | null} current
+   */
+  const assign = async (target, title, current) => {
+    const ok = await openForm({
+      title,
+      fields: [
+        {
+          key: "channel",
+          label: t("deckAdmin.channel"),
+          hint: t("deckAdmin.channelHelp"),
+          type: "select",
+          value: current ?? "",
+          options: [{ value: "", label: t("deckAdmin.studioChannel", { channel: who.studio }) }, ...channelNames.filter((c) => c !== who.studio).map((c) => ({ value: c, label: c }))],
+        },
+      ],
+      submit: (v) => api("PUT", "/admin/deck/assignments", { ...target, channel: v.channel || null }),
+    });
+    if (ok) redraw(t("settings.saved"));
+  };
+
+  /** Picks a person, then their channel. */
+  const assignPerson = async () => {
+    /** @type {{ users: Person[] }} */
+    const { users } = await api("GET", "/admin/users");
+    /** @type {number | null} */
+    let chosen = null;
+    let channel = "beta";
+    const ok = await openForm({
+      title: t("deckAdmin.assignPerson"),
+      submitLabel: t("form.save"),
+      fields: [
+        { key: "user", label: t("deckAdmin.person"), type: "select", value: "", required: true, options: [{ value: "", label: "—" }, ...users.map((u) => ({ value: String(u.id), label: `${u.name} (${u.login})` }))] },
+        { key: "channel", label: t("deckAdmin.channel"), hint: t("deckAdmin.channelHelp"), type: "select", value: "beta", options: channelNames.filter((c) => c !== who.studio).map((c) => ({ value: c, label: c })) },
+      ],
+      submit: async (v) => {
+        if (!v.user) throw new FormError(t("deckAdmin.pickPerson"));
+        chosen = Number(v.user);
+        channel = String(v.channel);
+        await api("PUT", "/admin/deck/assignments", { user: chosen, channel });
+      },
+    });
+    if (ok) redraw(t("settings.saved"));
   };
 
   render(
@@ -83,6 +151,7 @@ export async function renderDeck(el, message = "") {
                 { class: "ct-admin__main" },
                 h("code", { class: "ct-admin__name" }, c.name),
                 h("span", {}, c.version),
+                c.requiredVersion ? h("span", { class: "ct-badge" }, t("deckAdmin.requiredFrom", { version: c.requiredVersion })) : null,
                 h("span", { class: "ct-muted" }, t("deckAdmin.since", { when: formatDateTime(c.updatedAt), who: c.updatedBy?.name ?? "—" })),
               ),
             ),
@@ -110,13 +179,57 @@ export async function renderDeck(el, message = "") {
               h(
                 "div",
                 { class: "ct-admin__actions" },
-                r.channels.includes("stable") ? null : button(t("deckAdmin.publishTo", { channel: "stable" }), () => void publish(r, "stable")),
+                r.channels.includes("stable")
+                  ? null
+                  : r.channels.includes("beta")
+                    ? button(t("deckAdmin.promoteTo", { channel: "stable" }), () => void publish(r, "stable", true))
+                    : button(t("deckAdmin.publishTo", { channel: "stable" }), () => void publish(r, "stable")),
                 button(t("deckAdmin.publishOther"), () => void pickChannel(channelNames).then((channel) => { if (channel) void publish(r, channel); }), "ct-button--quiet"),
               ),
             ),
           ),
         )
       : h("p", { class: "ct-muted" }, t("deckAdmin.noReleases")),
+    h("h3", { class: "ct-admin__subtitle" }, t("deckAdmin.who")),
+    h("p", { class: "ct-muted" }, t("deckAdmin.channelHelp")),
+    h("p", { class: "ct-muted" }, t("deckAdmin.whoText", { channel: who.studio })),
+    h("h4", { class: "ct-admin__subtitle" }, t("deckAdmin.people")),
+    who.users.length
+      ? h(
+          "ul",
+          { class: "ct-list" },
+          who.users.map((u) =>
+            h(
+              "li",
+              { class: "ct-list__item ct-admin__item" },
+              h("div", { class: "ct-admin__main" }, h("strong", { class: "ct-admin__name" }, u.user.name), h("span", { class: "ct-muted" }, u.user.login), h("code", {}, u.channel)),
+              h("div", { class: "ct-admin__actions" }, button(t("deckAdmin.changeChannel"), () => void assign({ user: u.user.id }, t("deckAdmin.channelOf", { name: u.user.name }), u.channel), "ct-button--quiet")),
+            ),
+          ),
+        )
+      : h("p", { class: "ct-muted" }, t("deckAdmin.noPeople")),
+    h("p", {}, button(t("deckAdmin.assignPerson"), () => void assignPerson(), "ct-button--quiet")),
+    h("h4", { class: "ct-admin__subtitle" }, t("deckAdmin.workstations")),
+    who.devices.length
+      ? h(
+          "ul",
+          { class: "ct-list" },
+          who.devices.map((d) =>
+            h(
+              "li",
+              { class: "ct-list__item ct-admin__item" },
+              h(
+                "div",
+                { class: "ct-admin__main" },
+                h("strong", { class: "ct-admin__name" }, d.name),
+                h("span", { class: "ct-muted" }, t("deckAdmin.workstationText", { version: d.version, who: d.user?.name ?? "—", when: formatDateTime(d.lastSeen) })),
+                h("code", {}, d.channel ?? t("deckAdmin.studioChannel", { channel: who.studio })),
+              ),
+              h("div", { class: "ct-admin__actions" }, button(t("deckAdmin.changeChannel"), () => void assign({ device: d.device }, t("deckAdmin.channelOf", { name: d.name }), d.channel), "ct-button--quiet")),
+            ),
+          ),
+        )
+      : h("p", { class: "ct-muted" }, t("deckAdmin.noWorkstations")),
     h("h3", { class: "ct-admin__subtitle" }, t("deckAdmin.settings")),
     h("p", { class: "ct-muted" }, t("deckAdmin.settingsText", { minimum: String(settings['deck.minimumVersion'] ?? t("deckAdmin.noMinimum")), channel: String(settings['deck.channel'] ?? "stable") })),
     h("p", {}, button(t("deckAdmin.editSettings"), () => void editSettings(settings).then((saved) => saved && redraw(t("settings.saved"))))),

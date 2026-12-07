@@ -692,12 +692,25 @@ path: ${exe}
     assert.equal((await cli("admin", ["deck", "release", "publish", join(build, "0.6.0", "deck-windows", "builder-debug.yml")])).code, EXIT.usage);
     assert.equal((await cli("admin", ["deck", "release", "publish", build, "--no-publish", "--channel", "beta"])).code, EXIT.usage);
 
-    assert.deepEqual((await ok("admin", ["deck", "release", "rollback", "0.6.0", "--channel", "beta"])), { channel: "beta", version: "0.6.0", previous: null, pruned: [] });
+    assert.deepEqual((await ok("admin", ["deck", "release", "rollback", "0.6.0", "--channel", "beta"])), { channel: "beta", version: "0.6.0", previous: null, requiredVersion: null, pruned: [] });
     assert.equal((await cli("admin", ["deck", "release", "rollback", "0.0.1"])).code, EXIT.notFound);
     const list = await ok("admin", ["deck", "release", "list"]);
     assert.deepEqual(list.channels.map((c: { name: string; version: string }) => [c.name, c.version]), [["beta", "0.6.0"], ["stable", "0.5.0"]]);
     assert.equal((await cli("ann", ["deck", "release", "list"])).code, EXIT.auth);
     assert.equal((await cli("admin", ["deck", "release", "frob"])).code, EXIT.usage);
+
+    // ADR-0056: promotion from beta, mandatory releases, channels per person and workstation.
+    assert.equal((await cli("admin", ["deck", "release", "promote", "0.5.0"])).code, EXIT.invalid, "0.5.0 is not on beta");
+    assert.equal((await cli("admin", ["deck", "release", "promote", "0.0.1"])).code, EXIT.notFound);
+    const promoted = await ok("admin", ["deck", "release", "promote", "0.6.0", "--mandatory"]);
+    assert.deepEqual([promoted.channel, promoted.version, promoted.previous, promoted.requiredVersion], ["stable", "0.6.0", "0.5.0", "0.6.0"]);
+    assert.deepEqual(await ok("admin", ["deck", "channel", "set", "beta", "--user", "ann"]), { user: (await ok("admin", ["users", "list"])).users.find((u: { login: string }) => u.login === "ann").id, channel: "beta", previous: null });
+    assert.deepEqual(await ok("admin", ["deck", "channel", "set", "beta", "--device", "workstation-01"]), { device: "workstation-01", channel: "beta", previous: null });
+    assert.deepEqual(await ok("admin", ["deck", "channel", "clear", "--device", "workstation-01"]), { device: "workstation-01", channel: null, previous: "beta" });
+    assert.equal((await cli("admin", ["deck", "channel", "set", "beta"])).code, EXIT.usage);
+    assert.equal((await cli("admin", ["deck", "channel", "set", "beta", "--user", "nobody-here"])).code, EXIT.notFound);
+    const channels = await ok("admin", ["deck", "channels"]);
+    assert.deepEqual(channels.users.map((u: { user: { login: string }; channel: string }) => [u.user.login, u.channel]), [["ann", "beta"]]);
   });
 
   test("watch streams live changes as JSON lines, and re-subscribes when the server asks", async () => {

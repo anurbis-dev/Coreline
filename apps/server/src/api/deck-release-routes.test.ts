@@ -67,9 +67,9 @@ describe("Coreline Deck releases (ADR-0053)", { skip: skipWithoutDb }, () => {
   test("compatibility is public; the feed and downloads need a signed-in user; only administrators publish", async () => {
     const compat = await call(null, "GET", "/api/deck/compat");
     assert.equal(compat.status, 200);
-    assert.deepEqual(compat.body, { minimumVersion: MIN_DECK_VERSION, channel: "stable", feed: "/api/deck/updates/stable/", downloadPage: "/deck" });
+    assert.deepEqual(compat.body, { minimumVersion: MIN_DECK_VERSION, requiredVersion: MIN_DECK_VERSION, channel: "stable", feed: "/api/deck/updates/stable/", downloadPage: "/deck" });
     await updateSettings(db.pool, null, { "deck.minimumVersion": "9.0.0", "deck.updateFeed": "https://cdn.example.com/deck/{channel}" });
-    assert.deepEqual((await call(null, "GET", "/api/deck/compat")).body, { minimumVersion: "9.0.0", channel: "stable", feed: "https://cdn.example.com/deck/stable/", downloadPage: "/deck" });
+    assert.deepEqual((await call(null, "GET", "/api/deck/compat")).body, { minimumVersion: "9.0.0", requiredVersion: "9.0.0", channel: "stable", feed: "https://cdn.example.com/deck/stable/", downloadPage: "/deck" });
     // A setting below the code's minimum does not lower it.
     await updateSettings(db.pool, null, { "deck.minimumVersion": "0.0.1", "deck.updateFeed": null });
     assert.equal((await call(null, "GET", "/api/deck/compat")).body.minimumVersion, MIN_DECK_VERSION);
@@ -127,7 +127,7 @@ describe("Coreline Deck releases (ADR-0053)", { skip: skipWithoutDb }, () => {
     assert.match((await call("ann", "GET", "/api/deck/updates/stable/latest.yml")).raw.toString(), /0\.1\.0/);
 
     const published = await call("admin", "PUT", "/api/admin/deck/channels/stable", { json: { version: "0.2.0" } });
-    assert.deepEqual(published.body, { channel: "stable", version: "0.2.0", previous: "0.1.0", pruned: [] });
+    assert.deepEqual(published.body, { channel: "stable", version: "0.2.0", previous: "0.1.0", requiredVersion: null, pruned: [] });
     assert.match((await call("ann", "GET", "/api/deck/updates/stable/latest.yml")).raw.toString(), /0\.2\.0/);
     // The installed version's blockmap stays reachable for differential downloads.
     assert.equal((await call("ann", "GET", "/api/deck/updates/stable/coreline-deck-0.1.0-win-x64.exe.blockmap")).raw.toString(), "blockmap 0.1.0");
@@ -140,7 +140,7 @@ describe("Coreline Deck releases (ADR-0053)", { skip: skipWithoutDb }, () => {
     ]);
 
     const rolled = await call("admin", "PUT", "/api/admin/deck/channels/stable", { json: { version: "0.1.0" } });
-    assert.deepEqual(rolled.body, { channel: "stable", version: "0.1.0", previous: "0.2.0", pruned: [] });
+    assert.deepEqual(rolled.body, { channel: "stable", version: "0.1.0", previous: "0.2.0", requiredVersion: null, pruned: [] });
     assert.equal((await call("admin", "PUT", "/api/admin/deck/channels/stable", { json: { version: "9.9.9" } })).status, 404);
     // Publishing what the channel already serves changes nothing and writes no event.
     await call("admin", "PUT", "/api/admin/deck/channels/stable", { json: { version: "0.1.0" } });
@@ -185,5 +185,80 @@ describe("Coreline Deck releases (ADR-0053)", { skip: skipWithoutDb }, () => {
     assert.deepEqual((await call("admin", "GET", "/api/admin/deck/releases")).body.releases.map((r: { version: string }) => r.version), ["0.4.0", "0.3.0"]);
     assert.equal((await call("ann", "GET", "/api/deck/updates/stable/coreline-deck-0.1.0-win-x64.exe.blockmap")).status, 404);
     await updateSettings(db.pool, null, { "deck.keepReleases": null });
+  });
+
+  test("channels per person and per workstation, mandatory releases, promotion to stable (ADR-0056)", async () => {
+    const ann = (await db.pool.query("SELECT id FROM users WHERE login = 'ann'")).rows[0].id as string;
+    const channelOf = async () => {
+      const r = await call("ann", "GET", "/api/deck/channel?device=ann-workstation-1&version=0.3.0&name=Ann%20PC&platform=win32&arch=x64");
+      assert.equal(r.status, 200, JSON.stringify(r.body));
+      return r.body;
+    };
+    assert.equal((await call(null, "GET", "/api/deck/channel?device=ann-workstation-1&version=0.3.0")).status, 401);
+    assert.equal((await call("ann", "GET", "/api/deck/channel?device=bad&version=0.3.0")).status, 400);
+    assert.deepEqual(await channelOf(), {
+      channel: "stable",
+      assigned: null,
+      version: "0.4.0",
+      minimumVersion: MIN_DECK_VERSION,
+      requiredVersion: MIN_DECK_VERSION,
+      feed: "/api/deck/updates/stable/",
+      downloadPage: "/deck",
+    });
+
+    assert.equal((await call("admin", "POST", "/api/admin/deck/releases", { json: { files: await windowsRelease("0.5.0-beta.1"), channel: "beta" } })).status, 201);
+    assert.equal((await call("ann", "PUT", "/api/admin/deck/assignments", { json: { user: Number(ann), channel: "beta" } })).status, 403);
+    assert.equal((await call("admin", "PUT", "/api/admin/deck/assignments", { json: { user: Number(ann), device: "ann-workstation-1", channel: "beta" } })).status, 400);
+    assert.equal((await call("admin", "PUT", "/api/admin/deck/assignments", { json: { user: 999999, channel: "beta" } })).status, 404);
+    const put = await call("admin", "PUT", "/api/admin/deck/assignments", { json: { user: Number(ann), channel: "beta" } });
+    assert.deepEqual(put.body, { user: Number(ann), channel: "beta", previous: null });
+    let mine = await channelOf();
+    assert.deepEqual([mine.channel, mine.assigned, mine.version, mine.feed], ["beta", "user", "0.5.0-beta.1", "/api/deck/updates/beta/"]);
+
+    // The workstation's own channel wins over the person's; removing it returns to the person's.
+    await call("admin", "PUT", "/api/admin/deck/assignments", { json: { device: "ann-workstation-1", channel: "stable" } });
+    mine = await channelOf();
+    assert.deepEqual([mine.channel, mine.assigned], ["stable", "device"]);
+    const listed = (await call("admin", "GET", "/api/admin/deck/assignments")).body;
+    assert.equal(listed.studio, "stable");
+    assert.deepEqual(listed.users.map((u: { user: { login: string }; channel: string }) => [u.user.login, u.channel]), [["ann", "beta"]]);
+    assert.deepEqual(
+      listed.devices.map((d: { device: string; name: string; user: { login: string }; version: string; platform: string; channel: string }) => [d.device, d.name, d.user.login, d.version, d.platform, d.channel]),
+      [["ann-workstation-1", "Ann PC", "ann", "0.3.0", "win32", "stable"]],
+    );
+    assert.deepEqual((await call("admin", "PUT", "/api/admin/deck/assignments", { json: { device: "ann-workstation-1", channel: null } })).body, {
+      device: "ann-workstation-1",
+      channel: null,
+      previous: "stable",
+    });
+    assert.equal((await channelOf()).channel, "beta");
+
+    // A release published as mandatory is required on its channel only.
+    const mandatory = await call("admin", "PUT", "/api/admin/deck/channels/beta", { json: { version: "0.5.0-beta.1", mandatory: true } });
+    assert.equal(mandatory.body.requiredVersion, "0.5.0-beta.1");
+    assert.equal((await channelOf()).requiredVersion, "0.5.0-beta.1");
+    assert.equal((await call(null, "GET", "/api/deck/compat")).body.requiredVersion, MIN_DECK_VERSION);
+    const beta = (await call("admin", "GET", "/api/admin/deck/releases")).body.channels.find((c: { name: string }) => c.name === "beta");
+    assert.equal(beta.requiredVersion, "0.5.0-beta.1");
+
+    // Promotion: stable serves the beta release; the person on beta stays there while it is not behind stable.
+    assert.equal((await call("admin", "PUT", "/api/admin/deck/channels/stable", { json: { version: "0.5.0-beta.1" } })).status, 200);
+    assert.equal((await channelOf()).channel, "beta");
+    // Stable moves past beta: workstations on beta follow stable.
+    assert.equal((await call("admin", "POST", "/api/admin/deck/releases", { json: { files: await windowsRelease("0.6.0"), channel: "stable" } })).status, 201);
+    mine = await channelOf();
+    assert.deepEqual([mine.channel, mine.assigned, mine.version, mine.requiredVersion], ["stable", "user", "0.6.0", MIN_DECK_VERSION]);
+
+    const events = (await db.pool.query("SELECT op, changes FROM events WHERE entity_type = '_deck' AND changes ? 'assignment' ORDER BY seq")).rows;
+    assert.deepEqual(
+      events.map((e) => [e.op, e.changes.assignment]),
+      [
+        ["create", [null, "beta"]],
+        ["create", [null, "stable"]],
+        ["delete", ["stable", null]],
+      ],
+    );
+    const required = (await db.pool.query("SELECT changes FROM events WHERE entity_type = '_deck' AND changes ? 'required' ORDER BY seq")).rows;
+    assert.deepEqual(required.map((e) => e.changes.required), [[null, "0.5.0-beta.1"]]);
   });
 });

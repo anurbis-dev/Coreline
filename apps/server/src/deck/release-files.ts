@@ -166,3 +166,39 @@ export function feedUrl(setting: string | null, channel: string): string {
   const url = setting.replaceAll("{channel}", channel);
   return url.endsWith("/") ? url : `${url}/`;
 }
+
+/**
+ * The channel a Deck follows (ADR-0056): its workstation's assignment, else its user's, else the studio channel. An
+ * assigned channel is followed only while it serves a release at least as new as the studio channel's, so a
+ * workstation on "beta" gets new versions first and never stays behind the rest of the studio.
+ */
+export function effectiveChannel(o: {
+  studio: string;
+  device: string | null;
+  user: string | null;
+  served: ReadonlyMap<string, string>;
+}): { channel: string; assigned: "device" | "user" | null } {
+  const assigned = o.device ?? o.user;
+  const by = o.device ? "device" : o.user ? "user" : null;
+  if (!assigned || !by || assigned === o.studio) return { channel: o.studio, assigned: assigned === o.studio ? by : null };
+  const mine = o.served.get(assigned);
+  const studio = o.served.get(o.studio);
+  if (mine && (!studio || compareVersions(mine, studio) >= 0)) return { channel: assigned, assigned: by };
+  return { channel: o.studio, assigned: by };
+}
+
+/** The highest of the given versions (nulls ignored); null when there is none. */
+export function maxVersion(...versions: Array<string | null | undefined>): string | null {
+  let best: string | null = null;
+  for (const v of versions) if (v && SEMVER_RE.test(v) && (best === null || compareVersions(v, best) > 0)) best = v;
+  return best;
+}
+
+/**
+ * The version below which Decks on a channel must update at once, after publishing `version` there: the version
+ * itself when published as mandatory, else the earlier requirement while it is not above the new version.
+ */
+export function nextRequired(before: string | null, version: string, mandatory: boolean): string | null {
+  if (mandatory) return version;
+  return before && compareVersions(before, version) <= 0 ? before : null;
+}

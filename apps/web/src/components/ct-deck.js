@@ -131,6 +131,7 @@ export class CtDeck extends HTMLElement {
               { class: "ct-list" },
               others.map((i) => h("li", { class: "ct-list__item" }, download(i, ""), " ", h("span", { class: "ct-muted" }, formatBytes(i.size)))),
             ),
+            others.some((i) => i.kind === "deb" || i.kind === "rpm") ? h("p", { class: "ct-muted" }, t("deck.page.linuxPackages")) : null,
             recommended ? null : h("p", {}, connect),
           )
         : null,

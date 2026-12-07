@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { archOf, checkRelease, classify, compareVersions, feedUrl, metadataFiles, metadataVersion, ReleaseInputError, versionFromName } from "./release-files.ts";
+import { archOf, checkRelease, classify, compareVersions, effectiveChannel, feedUrl, maxVersion, metadataFiles, metadataVersion, nextRequired, ReleaseInputError, versionFromName } from "./release-files.ts";
 
 // As electron-builder 26 writes it.
 const LATEST = `version: 0.2.0
@@ -87,4 +87,30 @@ test("the feed URL: this server unless the setting names another", () => {
   assert.equal(feedUrl(null, "stable"), "/api/deck/updates/stable/");
   assert.equal(feedUrl("https://cdn.example.com/deck/{channel}", "beta"), "https://cdn.example.com/deck/beta/");
   assert.equal(feedUrl("https://cdn.example.com/deck/", "beta"), "https://cdn.example.com/deck/");
+});
+
+test("a Deck follows its workstation's channel, else its user's, else the studio's, never behind the studio (ADR-0056)", () => {
+  const served = new Map([
+    ["stable", "1.2.0"],
+    ["beta", "1.3.0-beta.1"],
+    ["old", "1.1.0"],
+  ]);
+  assert.deepEqual(effectiveChannel({ studio: "stable", device: null, user: null, served }), { channel: "stable", assigned: null });
+  assert.deepEqual(effectiveChannel({ studio: "stable", device: null, user: "beta", served }), { channel: "beta", assigned: "user" });
+  assert.deepEqual(effectiveChannel({ studio: "stable", device: "beta", user: "stable", served }), { channel: "beta", assigned: "device" });
+  assert.deepEqual(effectiveChannel({ studio: "stable", device: "stable", user: "beta", served }), { channel: "stable", assigned: "device" });
+  // A channel behind the studio's, or serving nothing, falls back to the studio channel.
+  assert.deepEqual(effectiveChannel({ studio: "stable", device: "old", user: null, served }), { channel: "stable", assigned: "device" });
+  assert.deepEqual(effectiveChannel({ studio: "stable", device: null, user: "empty", served }), { channel: "stable", assigned: "user" });
+  // Nothing on the studio channel yet: the assigned one serves.
+  assert.deepEqual(effectiveChannel({ studio: "none", device: null, user: "beta", served }), { channel: "beta", assigned: "user" });
+});
+
+test("mandatory releases raise the version a channel requires; a rollback below it clears it (ADR-0056)", () => {
+  assert.equal(maxVersion("0.1.0", null, "0.3.0", "0.2.0"), "0.3.0");
+  assert.equal(maxVersion(null, undefined), null);
+  assert.equal(nextRequired(null, "1.0.0", true), "1.0.0");
+  assert.equal(nextRequired("1.0.0", "1.1.0", false), "1.0.0");
+  assert.equal(nextRequired("1.1.0", "1.0.0", false), null);
+  assert.equal(nextRequired("1.0.0", "1.1.0", true), "1.1.0");
 });
