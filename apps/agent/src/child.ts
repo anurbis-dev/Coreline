@@ -7,6 +7,7 @@
 // the kinds the shell named in the handshake's `answers`, so a shell that answers nothing never makes it wait.
 
 import type { Readable } from "node:stream";
+import { StringDecoder } from "node:string_decoder";
 
 /** The command-line flag that selects child mode. */
 export const CHILD_FLAG = "--child";
@@ -109,8 +110,10 @@ export function readHandshake(input: Readable, opts: { maxBytes?: number; timeou
 function lines(maxBytes: number): (chunk: Buffer | string) => string[] {
   let rest = "";
   let skipping = false;
+  // A character split between two chunks (a localized installer message) is joined, not garbled.
+  const decoder = new StringDecoder("utf8");
   return (chunk) => {
-    const parts = (rest + String(chunk)).split("\n");
+    const parts = (rest + (typeof chunk === "string" ? chunk : decoder.write(chunk))).split("\n");
     rest = parts.pop() ?? "";
     const out: string[] = [];
     for (const part of parts) {
