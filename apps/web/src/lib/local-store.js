@@ -13,3 +13,10 @@ export const store = new Store({
 });
 
 if (typeof location !== "undefined") store.begin(location.pathname + location.search);
+
+// A tab being hidden or closed writes what changed now rather than at the next idle moment.
+if (typeof document !== "undefined") {
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") void store.flush();
+  });
+}

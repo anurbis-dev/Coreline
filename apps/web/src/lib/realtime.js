@@ -41,8 +41,9 @@ class Realtime extends EventTarget {
   /** @type {ConnectionState} */
   state = "offline";
   /**
-   * `seq`: the last change received; `sentSince`: the `seq` the last `sub` was sent with.
-   * @type {Map<string, { spec: ViewSpec, handler: (msg: ViewMessage) => void, seq: number | null, sentSince: number | null }>}
+   * `seq`: the last change received; `sentSince`: the `seq` the last `sub` was sent with; `awaiting`: a `sub` was sent
+   * and its id list has not come yet (its `seq` stays where it was, so a reconnect meanwhile asks from there again).
+   * @type {Map<string, { spec: ViewSpec, handler: (msg: ViewMessage) => void, seq: number | null, sentSince: number | null, awaiting: boolean }>}
    */
   subs = new Map();
   /** Review subscriptions (ADR-0037): rows of one review by id. */
@@ -70,7 +71,7 @@ class Realtime extends EventTarget {
    */
   subscribe(spec, handler, since = null) {
     const sub = `v${this.next++}`;
-    this.subs.set(sub, { spec, handler, seq: since, sentSince: null });
+    this.subs.set(sub, { spec, handler, seq: since, sentSince: null, awaiting: false });
     if (this.state === "live") this.sendSub(sub);
     else this.connect();
     return () => {
@@ -202,6 +203,7 @@ class Realtime extends EventTarget {
         const entry = this.subs.get(msg.sub);
         if (!entry) return;
         entry.seq = msg.seq;
+        entry.awaiting = false;
         entry.handler({ t: "view", seq: msg.seq, ids: msg.ids, since: entry.sentSince });
         return;
       }
@@ -219,14 +221,14 @@ class Realtime extends EventTarget {
         }
         for (const [sub, entry] of this.subs) {
           if (entry.seq === null) continue;
-          entry.seq = msg.seq;
+          if (!entry.awaiting) entry.seq = msg.seq;
           const changes = bySub.get(sub);
           if (changes) entry.handler({ t: "delta", seq: msg.seq, changes });
         }
         return;
       }
       case "seq":
-        for (const entry of this.subs.values()) if (entry.seq !== null) entry.seq = msg.seq;
+        for (const entry of this.subs.values()) if (entry.seq !== null && !entry.awaiting) entry.seq = msg.seq;
         return;
       case "reload": {
         const review = this.reviews.get(msg.sub);
@@ -294,6 +296,7 @@ class Realtime extends EventTarget {
     const entry = this.subs.get(sub);
     if (!entry) return;
     entry.sentSince = entry.seq;
+    entry.awaiting = true;
     this.send({ t: "sub", sub, ...entry.spec, ...(entry.seq !== null ? { since: entry.seq } : {}) });
   }
 

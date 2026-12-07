@@ -90,3 +90,23 @@ test("a view ahead of the server's journal (database restored) starts again from
   watched.stop();
   clearInterval(realtime.pinger);
 });
+
+test("a view waiting for its id list keeps its seq, so a reconnect meanwhile asks from the records it holds", () => {
+  /** @type {any[]} */
+  const sent = [];
+  realtime.connect = () => {};
+  realtime.send = (/** @type {any} */ m) => void sent.push(m);
+  const watched = realtime.watch({ type: "step" }, () => {}, 70);
+  const sub = /** @type {string} */ ([...realtime.subs.keys()].at(-1));
+  realtime.receive({ t: "hello", seq: 100, unread: 0 });
+  realtime.receive({ t: "delta", seq: 105, changes: [] });
+  realtime.receive({ t: "seq", seq: 106 });
+  assert.equal(watched.seq(), 70);
+  realtime.receive({ t: "hello", seq: 106, unread: 0 });
+  assert.deepEqual(sent.filter((m) => m.sub === sub).at(-1), { t: "sub", sub, type: "step", since: 70 });
+  realtime.receive({ t: "view", sub, seq: 106, ids: [] });
+  realtime.receive({ t: "seq", seq: 107 });
+  assert.equal(watched.seq(), 107);
+  watched.stop();
+  clearInterval(realtime.pinger);
+});
