@@ -7,7 +7,7 @@ import { FIELD_TYPES } from "@coreline/shared";
 import { MetaError, type LoadedSchema, type MetaService } from "../meta/meta.ts";
 import { applyBatch, ConflictError, MAX_BATCH, StaleSchemaError, WriteError, type WriteOp } from "../data/write.ts";
 import { countRecords, MAX_LIMIT, queryRecords, QueryError, type QueryInput } from "../data/query.ts";
-import { facetCounts, groupCountsWithLimit, MAX_FACET_LIMIT, MAX_SECTIONS, sectionKey, sectionProblem, type FacetSection } from "../data/aggregate.ts";
+import { AGGREGATE_OPS, facetCounts, groupCountsWithLimit, MAX_AGGREGATES, MAX_FACET_LIMIT, MAX_GROUP_LIMIT, MAX_LEVELS, MAX_SECTIONS, runAggregates, sectionKey, sectionProblem, type FacetSection, type AggregateQuery } from "../data/aggregate.ts";
 import { SchemaCache } from "./schema-cache.ts";
 import { exportSchema, importSchema, planImport } from "../meta/transfer.ts";
 import { FieldJobs } from "../meta/field-jobs.ts";
@@ -526,6 +526,65 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
             return { sections: await facetCounts(deps.pool, schema, { type: b.type, ...(b.filter !== undefined ? { filter: b.filter } : {}), ...(b.timeZone ? { timeZone: b.timeZone } : {}), sections: b.sections }, access) };
           }
           return await groupCountsWithLimit(deps.pool, schema, { type: b.type, field: b.field!, ...(b.bucket !== undefined ? { bucket: b.bucket } : {}), ...(b.filter !== undefined ? { filter: b.filter } : {}), ...(b.timeZone ? { timeZone: b.timeZone } : {}) }, access);
+        },
+      );
+
+      // Summaries over every record a filter matches, totals and per group (ADR-0048, F3).
+      api.post(
+        "/aggregate",
+        {
+          schema: {
+            body: {
+              type: "object",
+              required: ["type", "aggregates"],
+              additionalProperties: false,
+              properties: {
+                type: KEY,
+                filter: filterSchema,
+                timeZone: TIME_ZONE,
+                groupBy: {
+                  type: "array",
+                  maxItems: MAX_LEVELS,
+                  items: {
+                    anyOf: [
+                      { type: "string", minLength: 1, maxLength: 400 },
+                      { type: "object", required: ["field"], additionalProperties: false, properties: { field: { type: "string", minLength: 1, maxLength: 400 }, bucket: BUCKET } },
+                    ],
+                  },
+                },
+                aggregates: {
+                  type: "array",
+                  maxItems: MAX_AGGREGATES,
+                  items: {
+                    type: "object",
+                    required: ["op"],
+                    additionalProperties: false,
+                    properties: {
+                      key: { type: "string", minLength: 1, maxLength: 400 },
+                      op: { type: "string", enum: [...AGGREGATE_OPS] },
+                      field: { type: "string", minLength: 1, maxLength: 400 },
+                      values: { type: "array", minItems: 1, maxItems: 100 },
+                    },
+                  },
+                },
+                limit: { type: "integer", minimum: 1, maximum: MAX_GROUP_LIMIT },
+                order: { type: "string", enum: ["value", "count"] },
+              },
+            },
+          },
+        },
+        async (req) => {
+          const access = await accessOf(req);
+          const b = req.body as { type: string; filter?: unknown; timeZone?: string; groupBy?: Array<string | { field: string; bucket?: FacetSection["bucket"] }> } & Omit<AggregateQuery, "groupBy" | "facets" | "filter">;
+          const query: AggregateQuery = {
+            ...(b.filter !== undefined ? { filter: b.filter } : {}),
+            ...(b.groupBy ? { groupBy: b.groupBy.map((g) => (typeof g === "string" ? { field: g } : { field: g.field, ...(g.bucket !== undefined ? { bucket: g.bucket } : {}) })) } : {}),
+            aggregates: b.aggregates ?? [],
+            ...(b.limit !== undefined ? { limit: b.limit } : {}),
+            ...(b.order ? { order: b.order } : {}),
+          };
+          const [r] = await runAggregates(deps.pool, await schemas.get(), { type: b.type, ...(b.timeZone ? { timeZone: b.timeZone } : {}), queries: [query] }, access);
+          return { count: r!.count, values: r!.values, ...(query.groupBy?.length ? { groups: r!.groups } : {}), truncated: r!.truncated };
         },
       );
 

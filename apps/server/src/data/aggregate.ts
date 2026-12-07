@@ -207,6 +207,9 @@ export async function runAggregates(
     const aggs = q.aggregates ?? [];
     if (q.groupBy !== undefined && q.facets !== undefined) throw new QueryError(`${at}give groupBy or facets, not both`);
     if (q.groupBy !== undefined && (!Array.isArray(q.groupBy) || q.groupBy.length > MAX_LEVELS)) throw new QueryError(`${at}at most ${MAX_LEVELS} group levels`);
+    // Ordered by count, a nested level's groups can only be cut once their parents' order is known, which SQL here
+    // does not do: every child of every parent would come back. Nested levels are ordered by value.
+    if (q.order === "count" && (q.groupBy?.length ?? 0) > 1) throw new QueryError(`${at}order "count" works with one group level`);
     if (q.facets !== undefined && (!Array.isArray(q.facets) || q.facets.length === 0 || q.facets.length > MAX_FACETS)) throw new QueryError(`${at}expected 1 to ${MAX_FACETS} facets`);
     if (!Array.isArray(aggs) || aggs.length > MAX_AGGREGATES) throw new QueryError(`${at}at most ${MAX_AGGREGATES} aggregates`);
     const checkLimit = (limit: unknown, where: string) => {
@@ -359,6 +362,8 @@ export async function runAggregates(
       if (!a || typeof a !== "object" || !(AGGREGATE_OPS as readonly string[]).includes(a.op)) throw new QueryError(`${at}${where}: op must be one of ${AGGREGATE_OPS.join(", ")}`);
       const key = aggregateKey(a);
       if (keys.includes(key)) throw new QueryError(`${at}${where}: key "${key}" is used twice`);
+      if (key === "__proto__" || key === "constructor" || key === "prototype") throw new QueryError(`${at}${where}: "${key}" cannot be a key`);
+      if (a.values !== undefined && a.op !== "percent") throw new QueryError(`${at}${where}: "values" goes with percent only`);
       keys.push(key);
       ops.push(a.op);
       listDistinct.push(false);

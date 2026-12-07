@@ -190,6 +190,16 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     assert.deepEqual(sections.sections.status.groups.map((g: { value: string }) => g.value), ["fin", "wtg"]);
     assert.deepEqual(sections.sections.assignees, { groups: [{ value: { type: "person", id: 1 }, count: 1 }], total: 1, truncated: false });
     assert.equal((await cli("admin", ["group", "task", "cost", "--bucket", "fortnight"])).code, EXIT.usage);
+    // Summaries (ADR-0048): --agg FIELD:OP[:VALUES], --group PATH[:BUCKET].
+    const summary = await ok("admin", ["aggregate", "task", "--agg", "count", "--agg", "cost:sum", "--agg", "status:percent:fin", "--group", "cost:5"]);
+    assert.deepEqual(summary.values, { count: 2, "cost:sum": 16, "status:percent": 50 });
+    assert.deepEqual(summary.groups, [{ by: [5], count: 2, values: { count: 2, "cost:sum": 16, "status:percent": 50 } }]);
+    assert.equal((await cli("admin", ["aggregate", "task"])).code, EXIT.usage);
+    assert.equal((await cli("admin", ["aggregate", "task", "--agg", "cost"])).code, EXIT.usage);
+    assert.equal((await cli("admin", ["aggregate", "task", "--agg", "name:sum"])).code, EXIT.invalid);
+    assert.equal((await cli("admin", ["aggregate", "task", "--agg", "cost:sum:5"])).code, EXIT.invalid, "values go with percent only");
+    // A path with a type hint: the operation is the last known op name.
+    assert.deepEqual((await ok("admin", ["aggregate", "task", "--agg", "project:project.name:max"])).values, { "project:project.name:max": "Moon" });
     assert.equal((await cli("admin", ["group", "task", "--section", '{"field":"cost"}', "--bucket", "day"])).code, EXIT.usage);
     assert.equal((await cli("admin", ["group", "task", "cost", "--bucket", "week"])).code, EXIT.invalid, "the server refuses a date bucket on a number");
     const exported = await ok("admin", ["schema", "export"]);

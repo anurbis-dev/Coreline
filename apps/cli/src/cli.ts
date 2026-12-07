@@ -57,6 +57,7 @@ Schema       schema show | schema export [--out FILE] | schema import FILE [--dr
 Records      query TYPE [--filter JSON] [--sort f,-g] [--limit N] [--all] [--deleted] [--columns JSON] [--tz ZONE]
              get TYPE ID | history TYPE ID [--limit N] | count TYPE [--filter JSON] [--tz ZONE] | group TYPE FIELD [--bucket B] [--filter JSON] [--tz ZONE]
              group TYPE --section JSON... [--filter JSON] [--tz ZONE]
+             aggregate TYPE --agg FIELD:OP[:V1,V2]|count... [--group PATH[:BUCKET]...] [--filter JSON] [--tz ZONE] [--limit N] [--order value|count]
              create TYPE --set k=v... [--tz ZONE] | update TYPE ID --version N --set k=v... | delete TYPE ID --version N
              restore TYPE ID --version N | batch FILE|-
 Bulk         bulk TYPE (--ids 1,2,3 | --filter JSON) [--set k=v...] [--add field=N...] [--append field=JSON...]
@@ -188,6 +189,8 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
     case "group":
     case "group-counts":
       return groupCounts(rest, io);
+    case "aggregate":
+      return aggregate(rest, io);
     case "create":
     case "update":
     case "delete":
@@ -559,6 +562,67 @@ async function groupCounts(rest: string[], io: Io): Promise<unknown> {
     if (values.bucket) body.bucket = bucketOf(values.bucket);
   }
   return (await client(io)).call("POST", "/api/group-counts", body);
+}
+
+/**
+ * Summaries (ADR-0048): --agg FIELD:OP[:V1,V2] (or just "count"), --group PATH[:BUCKET], over the filter's records.
+ * Values of percent are parsed as JSON when they can be (true, 3), else kept as text.
+ */
+async function aggregate(rest: string[], io: Io): Promise<unknown> {
+  const { values, positionals } = parse(rest, {
+    agg: { type: "string", multiple: true },
+    group: { type: "string", multiple: true },
+    filter: { type: "string" },
+    tz: { type: "string" },
+    limit: { type: "string" },
+    order: { type: "string" },
+  });
+  const usage = "aggregate TYPE --agg FIELD:OP[:V1,V2]... [--group PATH[:BUCKET]...] [--filter JSON] [--tz ZONE] [--limit N] [--order value|count]";
+  const [type] = need(positionals, 1, usage);
+  const aggs = values.agg ?? [];
+  if (!aggs.length) throw new CliError(EXIT.usage, `usage: coreline ${usage}`);
+  const ops = ["count", "count_value", "count_empty", "count_distinct", "sum", "avg", "min", "max", "earliest", "latest", "breakdown", "percent"];
+  const aggregates = aggs.map((spec) => {
+    if (spec === "count") return { op: "count" };
+    // The field is a path that may hold ":" (entity:shot.cut_in), so the operation is the last known op name.
+    const parts = spec.split(":");
+    let i = parts.length - 1;
+    while (i > 0 && !ops.includes(parts[i]!)) i--;
+    if (i <= 0) throw new CliError(EXIT.usage, `--agg expects FIELD:OP[:V1,V2] or count, got "${spec}"`);
+    const field = parts.slice(0, i).join(":");
+    const list = parts.slice(i + 1).join(":");
+    // Values are text, except true and false (checkboxes) and quoted JSON for anything else ("\"a, b\"").
+    const parsed = list
+      ? list.split(",").map((v) => {
+          if (v === "true" || v === "false") return v === "true";
+          if (v.startsWith('"')) {
+            try {
+              return JSON.parse(v) as unknown;
+            } catch {
+              throw new CliError(EXIT.usage, `invalid quoted value ${v}`);
+            }
+          }
+          return v;
+        })
+      : null;
+    return { field, op: parts[i]!, ...(parsed ? { values: parsed } : {}) };
+  });
+  // A path can hold ":" (entity:shot.code): the bucket is only a known period name or a number after the last one.
+  const groupBy = (values.group ?? []).map((g) => {
+    const i = g.lastIndexOf(":");
+    const tail = i > 0 ? g.slice(i + 1) : "";
+    return tail && (["day", "week", "month", "year"].includes(tail) || /^\d+(\.\d+)?$/.test(tail)) ? { field: g.slice(0, i), bucket: bucketOf(tail) } : { field: g };
+  });
+  if (values.order && values.order !== "value" && values.order !== "count") throw new CliError(EXIT.usage, "--order is value or count");
+  return (await client(io)).call("POST", "/api/aggregate", {
+    type,
+    aggregates,
+    ...(groupBy.length ? { groupBy } : {}),
+    ...(values.filter ? { filter: await json(values.filter, io) } : {}),
+    ...(values.tz ? { timeZone: values.tz } : {}),
+    ...(values.limit ? { limit: int(values.limit, "--limit") } : {}),
+    ...(values.order ? { order: values.order } : {}),
+  });
 }
 
 /** A bucket: a date period name, or a number width. */
