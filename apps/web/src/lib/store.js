@@ -634,7 +634,7 @@ export class Store {
 }
 
 /**
- * Drops the least recently used views beyond the caps, documents beyond theirs, and page entries naming nothing.
+ * Drops the least recently used views beyond the caps, documents beyond theirs, and the oldest page entries.
  * @param {Index} index
  * @param {IDBTransaction} tx
  */
@@ -656,10 +656,10 @@ function evict(index, tx) {
     }
   });
   const pages = Object.entries(index.pages).sort(([, a], [, b]) => b.at - a.at);
-  pages.forEach(([address, page], i) => {
-    page.views = page.views.filter((k) => k in index.views);
-    page.docs = page.docs.filter((k) => k in index.docs);
-    if (i >= MAX_PAGES || (!page.views.length && !page.docs.length)) delete index.pages[address];
+  // A page keeps the keys it opened even before they are stored (a view whose id list comes after this write); a
+  // key with nothing behind it costs one empty read on the next page open.
+  pages.forEach(([address], i) => {
+    if (i >= MAX_PAGES) delete index.pages[address];
   });
 }
 
