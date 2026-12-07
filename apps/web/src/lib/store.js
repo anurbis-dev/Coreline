@@ -41,7 +41,8 @@ const MAX_PAGES = 60;
 /** Signed picture URLs last at least five hours; older stored ones are not drawn. */
 export const COLUMNS_MAX_AGE = 3 * 3600_000;
 /** Documents every page may need: read with every page open. */
-const ALWAYS_DOCS = ["schema:", "names"];
+// The top bar's project list and studio UI settings are on every page too.
+const ALWAYS_DOCS = ["schema:", "names", "projects", "ui-settings"];
 
 /** @returns {Index} */
 const emptyIndex = () => ({ views: {}, docs: {}, pages: {} });
@@ -680,4 +681,36 @@ function defaultIdle(fn) {
 
 function currentAddress() {
   return typeof location === "undefined" ? "" : location.pathname + location.search;
+}
+
+/**
+ * A small answer drawn from the store at once and checked with the server behind it (ADR-0057 amendment): `held` is
+ * the stored copy of this person at this epoch, if any; `fresh` is the server's answer, stored when it differs.
+ * For answers the epoch does not cover in full (the top bar's projects and UI settings), so a stored copy is never
+ * the last word.
+ * @template T
+ * @param {Store} store
+ * @param {string} key a document key the page-open read always loads (`ALWAYS_DOCS` in store.js)
+ * @param {() => Promise<T>} request
+ * @param {boolean} [useHeld] false after this client changed the answer itself: the stored copy is known to be old
+ * @returns {{ held: T | undefined, fresh: Promise<T> }}
+ */
+export function storedThenFresh(store, key, request, useHeld = true) {
+  const held = useHeld ? store.doc(key) : undefined;
+  const generation = store.generation;
+  store.touch(key);
+  const fresh = request().then((value) => {
+    if (!sameValue(value, held)) store.putDoc(key, value, generation);
+    return value;
+  });
+  return { held, fresh };
+}
+
+/**
+ * Whether two JSON answers are the same.
+ * @param {unknown} a
+ * @param {unknown} b
+ */
+export function sameValue(a, b) {
+  return a === b || (a !== undefined && b !== undefined && JSON.stringify(a) === JSON.stringify(b));
 }

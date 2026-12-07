@@ -2,7 +2,7 @@
 // session request, so stored rows are ready when the server confirms who is signed in.
 
 import { api } from "./api.js";
-import { Store } from "./store.js";
+import { sameValue, Store, storedThenFresh as storedThenFreshIn } from "./store.js";
 
 export const store = new Store({
   fetchEpoch: async () => {
@@ -20,3 +20,16 @@ if (typeof document !== "undefined") {
     if (document.visibilityState === "hidden") void store.flush();
   });
 }
+
+/**
+ * `storedThenFresh` (store.js) on the tab's store: a small answer from the store at once, checked with the server.
+ * @template T
+ * @param {string} key
+ * @param {() => Promise<T>} request
+ * @param {boolean} [useHeld]
+ */
+export function storedThenFresh(key, request, useHeld = true) {
+  return storedThenFreshIn(store, key, request, useHeld);
+}
+
+export { sameValue };

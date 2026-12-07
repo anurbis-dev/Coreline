@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { COLUMNS_MAX_AGE, DB_NAME, MAX_IDS, MAX_VIEWS, RECORDS_PER_VIEW, Store } from "./store.js";
+import { COLUMNS_MAX_AGE, DB_NAME, MAX_IDS, MAX_VIEWS, RECORDS_PER_VIEW, Store, sameValue, storedThenFresh } from "./store.js";
 
 // --- A small in-memory IndexedDB: enough of the API for the store (open with upgrade, transactions that commit when
 // their last request is handled, abort, get/put/delete/clear). Values are cloned like the real thing does.
@@ -336,4 +336,55 @@ test("a slow page-open read is not waited for, and its data is not drawn", async
   assert.equal(store.take("k1"), undefined);
   await store.writable;
   assert.equal(store.trusted, true, "it may still write once the owner was checked");
+});
+
+test("the top bar's projects and UI settings: drawn from the store on any page, then checked with the server", async () => {
+  const idb = fakeIndexedDB();
+  const first = makeStore(idb);
+  first.begin("/tasks");
+  await first.adopt(1, "e1");
+  await settle(first);
+  const asked = storedThenFresh(first, "projects", async () => [{ id: 4, display: "Alpha" }]);
+  assert.equal(asked.held, undefined, "nothing stored yet: the server's answer is waited for");
+  assert.deepEqual(await asked.fresh, [{ id: 4, display: "Alpha" }]);
+  await settle(first);
+
+  // A reload on another page: the page-open read brings the list along without having opened it there.
+  const store = makeStore(idb);
+  store.begin("/projects/4/shot");
+  await store.adopt(1, "e1");
+  let requests = 0;
+  const again = storedThenFresh(store, "projects", async () => {
+    requests++;
+    return [{ id: 4, display: "Alpha" }, { id: 5, display: "Beta" }];
+  });
+  assert.deepEqual(again.held, [{ id: 4, display: "Alpha" }]);
+  assert.deepEqual(await again.fresh, [{ id: 4, display: "Alpha" }, { id: 5, display: "Beta" }]);
+  assert.equal(requests, 1, "always checked with the server");
+  assert.deepEqual(store.doc("projects"), [{ id: 4, display: "Alpha" }, { id: 5, display: "Beta" }], "a different answer is stored");
+
+  const changedHere = storedThenFresh(store, "projects", async () => [], false);
+  assert.equal(changedHere.held, undefined, "after this client changed it, the stored copy is not drawn");
+  await changedHere.fresh;
+});
+
+test("an answer that started before a permission change is not stored", async () => {
+  const idb = fakeIndexedDB();
+  const store = makeStore(idb);
+  store.begin("/");
+  await store.adopt(1, "e1");
+  await settle(store);
+  /** @type {(v: unknown) => void} */
+  let answer = () => {};
+  const asked = storedThenFresh(store, "ui-settings", () => new Promise((r) => (answer = r)));
+  store.invalidate();
+  answer({ "ui.projectNav": { tabs: ["shot"] } });
+  await asked.fresh;
+  assert.equal(store.doc("ui-settings"), undefined);
+});
+
+test("answers compare by value", () => {
+  assert.equal(sameValue({ a: [1, 2] }, { a: [1, 2] }), true);
+  assert.equal(sameValue({ a: [1, 2] }, { a: [2, 1] }), false);
+  assert.equal(sameValue(undefined, {}), false);
 });
