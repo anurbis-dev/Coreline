@@ -108,7 +108,7 @@ class CorelinePanel(QtWidgets.QWidget):
         self.setObjectName("coreline")
         self.setWindowTitle(text("panel.title"))
         self.client = client.AgentClient()
-        # The first panel reports this Houdini to the agent (Coreline Deck's connected programs, ADR-0047).
+        # Houdini is reported at start (coreline_startup.py); this keeps the same session, or starts one if that did not run.
         presence.connect("houdini", _houdini_version)
         self.selection = actions.Selection(on_change=presence.task_changed)
         self.host = HoudiniHost()
