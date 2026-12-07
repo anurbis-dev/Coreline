@@ -3,7 +3,7 @@
 
 import { MIN_PASSWORD_LENGTH, passwordProblem } from "/shared/accounts.ts";
 import { t } from "../i18n/index.js";
-import { deviceName, newPasswordError, passwordStateKey } from "../lib/account.js";
+import { deviceName, newPasswordError, passwordStateKey, temporaryExpiry } from "../lib/account.js";
 import { h, render } from "../lib/dom.js";
 import { formatDateTime } from "../lib/format.js";
 import { errorText, FormError } from "../lib/form.js";
@@ -39,6 +39,8 @@ export function accountFacts(account) {
     [t("account.password"), t(passwordStateKey(p))],
     [t("account.passwordChanged"), p.set ? (p.changedAt ? formatDateTime(p.changedAt) : t("account.unknown")) : "—"],
   ];
+  const expiry = temporaryExpiry(p);
+  if (expiry) rows.push([t("account.temporaryPassword"), t(expiry.key, { at: formatDateTime(expiry.at) })]);
   return h("dl", { class: "ct-facts" }, rows.flatMap(([term, value]) => [h("dt", {}, term), h("dd", {}, value)]));
 }
 

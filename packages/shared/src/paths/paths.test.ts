@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import type { EntityRecord, Schema } from "../schema.ts";
-import { collectContext, contextValues, mergeConfig, PathError, Pipeline, validateConfig, type PipelineConfig } from "./index.ts";
+import { collectContext, configProblems, CONFIG_PROBLEM_CODES, contextValues, mergeConfig, PathError, Pipeline, validateConfig, type PipelineConfig } from "./index.ts";
 
 const root = new URL("../../../../templates/", import.meta.url);
 const studio = JSON.parse(readFileSync(new URL("pipeline-default.json", root), "utf8")).config as PipelineConfig;
@@ -125,6 +125,14 @@ test("validation reports bad roots, keys, templates, loops, and schema mismatche
   ])
     assert.ok(problems.includes(expected), `missing: ${expected}\n${problems}`);
   assert.throws(() => new Pipeline(bad), PathError);
+
+  // The same problems with stable codes and parameters, for clients that translate them.
+  const coded = configProblems(bad, productionSchema);
+  assert.deepEqual(coded.map((p) => p.message), validateConfig(bad, productionSchema));
+  for (const p of coded) assert.ok((CONFIG_PROBLEM_CODES as readonly string[]).includes(p.code), p.code);
+  assert.deepEqual(coded.find((p) => p.code === "rootPathNotAbsolute")?.params, { root: "r", os: "linux", path: "relative/path" });
+  assert.deepEqual(coded.find((p) => p.code === "templateUndefinedKey")?.params, { template: "c", token: "undefined_key" });
+  assert.deepEqual(coded.find((p) => p.code === "templateBadFieldType")?.params, { template: "d", token: "shot.sequence", type: "entity" });
 });
 
 test("a project changes only what it needs on top of the studio configuration", () => {

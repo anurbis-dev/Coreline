@@ -2,7 +2,7 @@
 // Pure, so it is tested without a browser.
 
 /**
- * @typedef {{ set: boolean, mustChange: boolean, changedAt: string | null }} PasswordState
+ * @typedef {{ set: boolean, mustChange: boolean, changedAt: string | null, expiresAt?: string | null }} PasswordState
  * @typedef {{ id: number, createdAt: string, lastSeenAt: string, expiresAt: string, local: boolean, userAgent: string | null, current: boolean }} Session
  * @typedef {{ id: number, name: string, createdAt: string, lastUsedAt: string | null, expiresAt: string | null, revoked: boolean }} ApiKey
  * @typedef {import("./session.js").User & { active: boolean }} AccountUser
@@ -16,6 +16,18 @@
 export function passwordStateKey(p) {
   if (!p.set) return "account.passwordNotSet";
   return p.mustChange ? "account.passwordMustChange" : "account.passwordSet";
+}
+
+/**
+ * When a temporary password (from a reset, ADR-0054) stops working: the translation key and the moment, or null for a
+ * password that does not expire.
+ * @param {PasswordState} p
+ * @param {number} [now]
+ * @returns {{ key: string, at: string } | null}
+ */
+export function temporaryExpiry(p, now = Date.now()) {
+  if (!p.set || !p.expiresAt) return null;
+  return { key: Date.parse(p.expiresAt) <= now ? "account.temporaryExpired" : "account.temporaryExpires", at: p.expiresAt };
 }
 
 /** @type {[string, string][]} */

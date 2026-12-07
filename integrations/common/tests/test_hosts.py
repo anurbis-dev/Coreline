@@ -159,6 +159,57 @@ class HoudiniTest(StubbedImport):
         self.assertEqual(loads, [("/p/b.hip", {"suppress_save_prompt": True})])
 
 
+class HoudiniStartupTest(StubbedImport):
+    """pythonrc.py at Houdini start registers a graphical session with the agent; hython and hbatch do not."""
+
+    def _startup(self):
+        startup = self.load("coreline_startup_test", "houdini/coreline_startup.py", {})
+        from coreline_common import presence
+        calls = []
+        original = presence.connect
+        presence.connect = lambda program, version=None: calls.append((program, version() if callable(version) else version))
+        self.addCleanup(setattr, presence, "connect", original)
+        return startup, calls
+
+    def _hou(self, ui, name):
+        return _module("hou", isUIAvailable=lambda: ui, applicationName=lambda: name, applicationVersionString=lambda: "20.5.410")
+
+    def test_a_graphical_houdini_registers_once_the_ui_is_up(self):
+        startup, calls = self._startup()
+        deferred = []
+        sys.modules["hdefereval"] = _module("hdefereval", executeDeferred=deferred.append)
+        self.assertTrue(startup.start(self._hou(True, "houdinifx")))
+        self.assertEqual(calls, [], "nothing before the main window exists")
+        deferred[0]()
+        self.assertEqual(calls, [("houdini", "20.5.410")])
+
+    def test_without_hdefereval_it_registers_at_once(self):
+        startup, calls = self._startup()
+        sys.modules["hdefereval"] = None  # import raises ImportError
+        self.assertTrue(startup.start(self._hou(True, "houdini")))
+        self.assertEqual(calls, [("houdini", "20.5.410")])
+
+    def test_batch_sessions_do_not_register(self):
+        startup, calls = self._startup()
+        sys.modules["hdefereval"] = _module("hdefereval", executeDeferred=lambda fn: fn())
+        self.assertFalse(startup.start(self._hou(False, "hython")))
+        self.assertFalse(startup.start(self._hou(True, "hbatch")))
+        broken = _module("hou", isUIAvailable=lambda: (_ for _ in ()).throw(RuntimeError("no ui")))
+        self.assertFalse(startup.start(broken))
+        self.assertEqual(calls, [])
+
+    def test_every_pythonrc_is_the_same_and_only_calls_start(self):
+        root = os.path.join(_INTEGRATIONS, "houdini")
+        folders = sorted(d for d in os.listdir(root) if d.startswith("python") and d.endswith("libs"))
+        self.assertIn("python3.11libs", folders)
+        bodies = set()
+        for folder in folders:
+            with open(os.path.join(root, folder, "pythonrc.py"), encoding="utf-8") as f:
+                bodies.add(f.read())
+        self.assertEqual(len(bodies), 1)
+        self.assertIn("coreline_startup.start()", bodies.pop())
+
+
 class PainterTest(StubbedImport):
     def test_dirty_check_and_asset_default(self):
         state = {"open": True, "dirty": True}

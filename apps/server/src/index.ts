@@ -15,6 +15,7 @@ import { FileService } from "./files/files.ts";
 import { PgBossMediaQueue } from "./files/queue.ts";
 import { DEFAULT_WEB_ROOT } from "./web.ts";
 import { ensureStarterSetup } from "./setup/starter.ts";
+import { serverVersion } from "./version.ts";
 
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl) throw new Error("DATABASE_URL is not set");
@@ -68,7 +69,7 @@ const app = buildApp({
   checkDatabase: async () => {
     await pool.query("SELECT 1");
   },
-  version: envVar(process.env, "VERSION") ?? "dev",
+  version: serverVersion(envVar(process.env, "VERSION")),
   api: { pool, meta, auth, perms, secureCookies, files, decks, ...(localSignIn ? { localSignIn } : {}) },
   trustProxy: process.env.TRUST_PROXY === "true",
   webRoot: process.env.WEB_ROOT ?? DEFAULT_WEB_ROOT,

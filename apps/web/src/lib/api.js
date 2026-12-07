@@ -69,6 +69,8 @@ export function errorMessageKey(error) {
       return "error.wrongPassword";
     case "password_change_required":
       return "error.passwordChangeRequired";
+    case "temporary_password_expired":
+      return "error.temporaryPasswordExpired";
     case "invalid":
       return "error.invalid";
     case "forbidden":

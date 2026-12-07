@@ -5,7 +5,7 @@ import { MAX_PASSWORD_LENGTH, normalizeLogin, passwordProblem } from "@coreline/
 import type { Authenticated, SignedIn, User } from "../auth/auth.ts";
 import type { LoadedSchema } from "../meta/meta.ts";
 import { MIN_PASSWORD_LENGTH } from "../auth/password.ts";
-import { ADMIN_ROLE, AuthError, checkedEmail, checkedLogin, journalUser, rowToUser, SESSION_DAYS, USER_COLUMNS } from "../auth/auth.ts";
+import { ADMIN_ROLE, AuthError, checkedEmail, checkedLogin, journalUser, passwordState, rowToUser, SESSION_DAYS, TemporaryPasswordExpiredError, USER_COLUMNS } from "../auth/auth.ts";
 import type { ApiDeps } from "./routes.ts";
 
 export const SESSION_COOKIE = "coreline_session";
@@ -119,7 +119,7 @@ function adminUser(u: Record<string, any>) {
     ...rowToUser(u),
     createdAt: new Date(u.created_at).toISOString(),
     lastSignInAt: u.last_sign_in_at ? new Date(u.last_sign_in_at).toISOString() : null,
-    password: { set: Boolean(u.has_password), mustChange: Boolean(u.must_change_password), changedAt: u.password_changed_at ? new Date(u.password_changed_at).toISOString() : null },
+    password: passwordState(u),
     sessions: Number(u.session_count),
     apiKeys: Number(u.key_count),
   };
@@ -132,6 +132,9 @@ export function userDiff(before: User, after: User): Record<string, unknown> {
   if (JSON.stringify(before.person) !== JSON.stringify(after.person)) changes.person = [before.person, after.person];
   return changes;
 }
+
+/** The right temporary password, too old (ADR-0054): the person asks an administrator for a new one. */
+const expired = (reply: FastifyReply, e: TemporaryPasswordExpiredError) => reply.code(403).send({ error: { code: "temporary_password_expired", message: e.message } });
 
 const tooMany = (reply: FastifyReply) => reply.code(429).send({ error: { code: "too_many_attempts", message: "too many attempts, try again later" } });
 
@@ -167,7 +170,14 @@ export function registerAuthRoutes(api: FastifyInstance, deps: ApiDeps, guards: 
       const body = req.body as { login: string; password: string; returnToken?: boolean };
       const keys = [`login:${body.login.trim().toLowerCase()}`, `ip:${req.ip}`];
       if (limiter.blocked(keys)) return reply.code(429).send({ error: { code: "too_many_attempts", message: "too many failed sign-ins, try again later" } });
-      const session = await deps.auth.login(body.login, body.password, { userAgent: req.headers["user-agent"] });
+      let session;
+      try {
+        session = await deps.auth.login(body.login, body.password, { userAgent: req.headers["user-agent"] });
+      } catch (e) {
+        // The password was right, so this is no failed attempt.
+        if (e instanceof TemporaryPasswordExpiredError) return expired(reply, e);
+        throw e;
+      }
       if (!session) {
         limiter.fail(keys);
         return reply.code(401).send({ error: { code: "unauthorized", message: "wrong login or password" } });
@@ -234,10 +244,16 @@ export function registerAuthRoutes(api: FastifyInstance, deps: ApiDeps, guards: 
       const body = req.body as { currentPassword?: string; newPassword: string; signOutOthers?: boolean };
       const keys = [`password:${a.user.id}`];
       if (passwordLimiter.blocked(keys)) return tooMany(reply);
-      const result = await deps.auth.changeOwnPassword(a.user.id, body.currentPassword ?? null, body.newPassword, {
-        keepSessionId: a.sessionId,
-        ...(body.signOutOthers !== undefined ? { signOutOthers: body.signOutOthers } : {}),
-      });
+      let result;
+      try {
+        result = await deps.auth.changeOwnPassword(a.user.id, body.currentPassword ?? null, body.newPassword, {
+          keepSessionId: a.sessionId,
+          ...(body.signOutOthers !== undefined ? { signOutOthers: body.signOutOthers } : {}),
+        });
+      } catch (e) {
+        if (e instanceof TemporaryPasswordExpiredError) return expired(reply, e);
+        throw e;
+      }
       if (!result.ok) {
         passwordLimiter.fail(keys);
         return reply.code(400).send({ error: { code: "wrong_password", message: "the current password is wrong" } });

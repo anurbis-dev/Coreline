@@ -15,6 +15,7 @@ on:
       - apps/agent/**
       - integrations/**
       - packages/shared/**
+      - package.json
       - package-lock.json
       - .github/workflows/deck.yml
   push:
@@ -24,6 +25,7 @@ on:
       - apps/agent/**
       - integrations/**
       - packages/shared/**
+      - package.json
       - package-lock.json
       - .github/workflows/deck.yml
   workflow_dispatch:
@@ -73,7 +75,7 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
         run: |
           npm run bundle:agent
-          npx electron-builder ${{ matrix.targets }} --publish never
+          node scripts/build.mjs ${{ matrix.targets }} --publish never
       - name: Sizes
         run: |
           {

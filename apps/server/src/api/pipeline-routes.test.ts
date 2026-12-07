@@ -70,6 +70,7 @@ describe("pipeline configuration and paths", { skip: skipWithoutDb }, () => {
     const bad = await call("admin", "PUT", "/api/pipeline", broken);
     assert.equal(bad.status, 400);
     assert.match(bad.body.error.details.problems.join(), /unknown field "shot.nofield"/);
+    assert.deepEqual(bad.body.error.details.issues.find((i: { code: string }) => i.code === "templateUnknownField")?.params, { template: "shot_root", token: "shot.nofield" });
     const saved = await call("admin", "PUT", "/api/pipeline", { ...studio, expectedVersion: null });
     assert.equal(saved.status, 200, JSON.stringify(saved.body));
     assert.equal((await call("admin", "PUT", "/api/pipeline", { ...studio, expectedVersion: null })).status, 409, "a stale editor is refused");

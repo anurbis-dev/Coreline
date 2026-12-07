@@ -1,7 +1,7 @@
 {
   "name": "coreline",
   "private": true,
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Coreline production tracking system",
   "type": "module",
   "workspaces": [
