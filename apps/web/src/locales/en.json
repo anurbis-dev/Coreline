@@ -1253,5 +1253,21 @@
   },
   "filter.removeChip": "Remove this filter",
   "filter.removeFieldChip": "Remove the {field} filter",
-  "filter.removeConditions": "Remove the conditions"
+  "filter.removeConditions": "Remove the conditions",
+  "filter.preset.overdue": "Overdue (before today)",
+  "filter.preset.today": "Today",
+  "filter.preset.this_week": "This week",
+  "filter.preset.next_7": "Next 7 days",
+  "filter.preset.last_7": "Last 7 days",
+  "filter.preset.none": "No date",
+  "filter.containsValue": "contains “{text}”",
+  "filter.containsPlaceholder": "Contains…",
+  "filter.containsIn": "{field} contains",
+  "filter.rangeBoth": "{from} – {to}",
+  "filter.rangeFrom": "from {from}",
+  "filter.rangeTo": "up to {to}",
+  "filter.rangeStart": "{field} from",
+  "filter.rangeEnd": "{field} to",
+  "filter.weekOf": "Week of {date}",
+  "filter.truncated": "More values than shown: search to find the others."
 }

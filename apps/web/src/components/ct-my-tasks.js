@@ -17,7 +17,7 @@ import { fieldText } from "../ui/fields.js";
 import { openSheet } from "../ui/sheet.js";
 import { splitResizer } from "../ui/split.js";
 import { showError } from "../ui/toast.js";
-import { activeFilterCount, openFacets } from "./entity/facets.js";
+import { activeFilterCount, listKeys, openFacets } from "./entity/facets.js";
 import { RecordList } from "./entity/record-list.js";
 import { createRecordView } from "./entity/record-view.js";
 
@@ -135,7 +135,7 @@ export class CtMyTasks extends HTMLElement {
     const tasks = /** @type {NonNullable<ReturnType<typeof tasksOf>>} */ (this.tasks);
     this.releaseView();
     const key = tasks.type.key;
-    const filter = viewFilter(this.state, null, myTasksFilter());
+    const filter = viewFilter(this.state, null, myTasksFilter(), this.tasks ? listKeys(/** @type {Schema} */ (this.schema), this.tasks.type) : undefined);
     const { view, release } = views.open(
       { type: key, ...(filter ? { filter } : {}), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone },
       { fetchRecords: async (ids) => (await api("POST", "/query", { type: key, filter: { field: "id", op: "in", value: ids }, limit: ids.length })).records },

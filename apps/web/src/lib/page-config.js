@@ -3,7 +3,22 @@
 // from load and save, so it is tested without a browser. A saved value is always reconciled with the schema: gone
 // fields drop out, new ones appear hidden.
 
+import { cleanSpec } from "./filter-panel.js";
 import { readPersonal, writePersonal } from "./personal-storage.js";
+
+/**
+ * Stored sections, cleaned: bad entries dropped, one per field.
+ * @param {unknown[]} raw
+ */
+function cleanSections(raw) {
+  /** @type {import("./filter-panel.js").SectionSpec[]} */
+  const out = [];
+  for (const r of raw) {
+    const spec = cleanSpec(r);
+    if (spec && !out.some((s) => s.field === spec.field)) out.push(spec);
+  }
+  return out;
+}
 
 /**
  * @typedef {import("./schema.js").Field} Field
@@ -16,7 +31,7 @@ import { readPersonal, writePersonal } from "./personal-storage.js";
  * @typedef {{ field: string, dir: "asc" | "desc" }} GroupRule
  * @typedef {{ viewMode: ViewMode, columns: ColumnConfig[], formats: Record<string, ColumnFormat>, group: GroupRule[],
  *   collapsed: Record<string, boolean>, cardFields: string[], inspector: boolean, inspectorWidth: number, listWidth: number,
- *   density: Density, version: number, filters: boolean, filterSections: string[] | null }} PageConfig
+ *   density: Density, version: number, filters: boolean, filterSections: import("./filter-panel.js").SectionSpec[] | null }} PageConfig
  *   `filters`: the Filters panel is docked on the right, in the inspector's place (plan F1); `filterSections`: the
  *   person's own section list, null for the type's defaults (lib/filter-panel.js)
  */
@@ -151,7 +166,8 @@ export function normalizeConfig(saved, fields, displayField, options = {}) {
     density: DENSITIES.includes(/** @type {Density} */ (raw.density)) ? /** @type {Density} */ (raw.density) : base.density,
     version: CONFIG_VERSION,
     filters: Boolean(raw.filters),
-    filterSections: Array.isArray(raw.filterSections) ? [...new Set(raw.filterSections.filter((k) => typeof k === "string"))] : null,
+    // Sections are `{ field, bucket? }` (ADR-0048); a field key stored before paths reads as `{ field }`.
+    filterSections: Array.isArray(raw.filterSections) ? cleanSections(raw.filterSections) : null,
   };
 }
 
