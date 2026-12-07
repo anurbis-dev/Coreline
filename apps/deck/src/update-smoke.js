@@ -177,7 +177,7 @@ export async function fileFeed(dir, o) {
 export async function runApplySmoke(o) {
   const out = join(o.dir, "result.json");
   /** @type {Record<string, unknown>} */
-  const result = { ok: false, phase: "old", from: o.current, installMode: o.mode };
+  const result = { ok: false, phase: "old", from: o.current, installMode: o.mode, execPath: process.execPath };
   let feed = null;
   try {
     feed = await fileFeed(join(o.dir, "feed"), o);

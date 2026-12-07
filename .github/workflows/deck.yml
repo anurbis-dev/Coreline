@@ -139,7 +139,9 @@ jobs:
             # The per-user NSIS install, silently, as an artist's first install would be.
             MSYS_NO_PATHCONV=1 "$installer" /S
             programs="$(cygpath "$LOCALAPPDATA")/Programs"
-            ls "$programs"
+            # The installer may hand over to a second process: wait for its uninstaller, written last.
+            for _ in $(seq 60); do ls "$programs"/*/Uninstall*.exe >/dev/null 2>&1 && break; sleep 1; done
+            ls -l "$programs"/*/
             deck=$(ls "$programs"/*/coreline-deck.exe | head -n1)
           else
             app=$(find apps/deck/dist/installers -maxdepth 2 -name "*.app" -type d | head -n1)
