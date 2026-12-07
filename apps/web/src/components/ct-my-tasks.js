@@ -88,6 +88,7 @@ export class CtMyTasks extends HTMLElement {
       drawn: (first, last) => void this.view?.ensure(first, last + 100).catch((e) => showError(t(errorMessageKey(e)))),
       draw: (id) => this.drawRow(id),
       onClick: (id) => this.choose(id),
+      keepsScroll: true,
     });
     this.list = list;
     let width = 340;
@@ -192,6 +193,7 @@ export class CtMyTasks extends HTMLElement {
           state: () => this.state,
           update: (state) => {
             this.state = state;
+            this.list?.keeper?.cancel();
             this.subscribe();
           },
         }),
@@ -202,6 +204,7 @@ export class CtMyTasks extends HTMLElement {
       state: () => this.state,
       update: (state) => {
         this.state = state;
+        this.list?.keeper?.cancel();
         this.subscribe();
         this.drawHead();
       },
