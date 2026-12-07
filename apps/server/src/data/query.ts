@@ -1,8 +1,8 @@
 // Reading records: filter (ADR-0006), sort, keyset pagination, counts. Group counts and summaries: aggregate.ts.
 
 import type pg from "pg";
-import { NUMBER_TYPES, validateFilter, type FieldDef, type FieldType } from "@coreline/shared";
-import { compileFilter, fieldValueExpr } from "../filter/compile.ts";
+import { NUMBER_TYPES, validateFilter, type FieldDef, type FieldType, type ResolvedCondition } from "@coreline/shared";
+import { compileFilter, fieldValueExpr, linkExpressions } from "../filter/compile.ts";
 import type { EntityTypeMeta, LoadedSchema } from "../meta/meta.ts";
 import type { Access } from "../auth/permissions.ts";
 import { rowToRecord, selectColumns, type StoredRecord } from "./records.ts";
@@ -33,7 +33,7 @@ export class QueryError extends Error {}
 
 export const DEFAULT_LIMIT = 100;
 export const MAX_LIMIT = 1000;
-const SORTABLE: ReadonlySet<FieldType> = new Set(["text", "url", "email", "color", ...NUMBER_TYPES, "checkbox", "date", "datetime", "enum", "status"]);
+export const SORTABLE: ReadonlySet<FieldType> = new Set(["text", "url", "email", "color", ...NUMBER_TYPES, "checkbox", "date", "datetime", "enum", "status"]);
 const ALIAS = "t";
 
 export interface Prepared {
@@ -94,7 +94,7 @@ export async function queryRecords(db: pg.Pool | pg.ClientBase, schema: LoadedSc
   const limit = input.limit ?? DEFAULT_LIMIT;
   if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LIMIT) throw new QueryError(`limit must be 1..${MAX_LIMIT}`);
 
-  const { keys, idDesc, order } = sortOrder(schema, type, input.sort);
+  const { keys, idDesc, order } = sortOrder(schema, type, input.sort, access, params);
 
   if (input.cursor) {
     const c = decodeCursor(input.cursor, keys.length);
@@ -122,27 +122,74 @@ export async function queryRecords(db: pg.Pool | pg.ClientBase, schema: LoadedSc
     where.push(after);
   }
 
-  const sql = `SELECT ${selectColumns(type, ALIAS)} FROM "${type.table}" ${ALIAS}
+  // Values of path keys are not fields of the record: they are read alongside it, for the next page's cursor.
+  const pathValues = keys.flatMap((k, i) => (k.path ? [`to_jsonb(${k.expr}) AS "_sort${i}"`] : []));
+  const sql = `SELECT ${[selectColumns(type, ALIAS), ...pathValues].join(", ")} FROM "${type.table}" ${ALIAS}
     ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY ${order.join(", ")} LIMIT ${limit + 1}`;
   const res = await db.query(sql, params);
   const records = res.rows.slice(0, limit).map((r) => rowToRecord(type, r));
   const last = records[records.length - 1];
-  const nextCursor = res.rows.length > limit && last ? encodeCursor(keys.map((k) => sortValue(k.def, last.fields[k.def.key])), last.id) : null;
+  const lastRow = res.rows[limit - 1] as Record<string, unknown> | undefined;
+  const nextCursor =
+    res.rows.length > limit && last ? encodeCursor(keys.map((k, i) => (k.path ? (lastRow?.[`_sort${i}`] ?? null) : sortValue(k.def, last.fields[k.def.key]))), last.id) : null;
   return { records, nextCursor };
 }
 
-function sortOrder(schema: LoadedSchema, type: EntityTypeMeta, sort: readonly SortKey[] | undefined) {
-  const keys = (sort ?? []).map((s) => {
-    const f = type.fields.get(s.field);
-    if (!f) throw new QueryError(`unknown sort field "${s.field}"`);
-    if (!SORTABLE.has(f.def.type)) throw new QueryError(`cannot sort by ${f.def.type} field "${s.field}"`);
+/**
+ * Sort keys: fields of the type, or paths through single links (ADR-0048). A path is a correlated subquery per hop,
+ * under the reader's row condition for the linked type, so a hidden or missing record sorts as empty.
+ */
+function sortOrder(schema: LoadedSchema, type: EntityTypeMeta, sort: readonly SortKey[] | undefined, access: Access | undefined, params: unknown[]) {
+  if (sort !== undefined && !Array.isArray(sort)) throw new QueryError("sort must be a list");
+  const view = access?.schema ?? schema;
+  const keys = (sort ?? []).map((s, index) => {
+    if (!s || typeof s.field !== "string") throw new QueryError("a sort key needs a field");
     if (s.dir !== undefined && s.dir !== "asc" && s.dir !== "desc") throw new QueryError(`sort direction must be asc or desc`);
-    return { def: f.def, desc: s.dir === "desc", ...fieldValueExpr(schema.storage, ALIAS, type.key, f.def) };
+    const desc = s.dir === "desc";
+    if (!s.field.includes(".")) {
+      const f = type.fields.get(s.field);
+      if (!f) throw new QueryError(`unknown sort field "${s.field}"`);
+      if (!SORTABLE.has(f.def.type)) throw new QueryError(`cannot sort by ${f.def.type} field "${s.field}"`);
+      return { def: f.def, desc, path: false, ...fieldValueExpr(schema.storage, ALIAS, type.key, f.def) };
+    }
+    const v = validateFilter({ field: s.field, op: "is_null" }, view.schema, type.key);
+    if (!v.ok) throw new QueryError(`sort "${s.field}": ${v.errors.map((e) => e.message).join("; ")}`);
+    const c = v.filter as ResolvedCondition;
+    if (!SORTABLE.has(c.field.type)) throw new QueryError(`cannot sort by ${c.field.type} field "${s.field}"`);
+    return { def: c.field, desc, path: true, ...pathExpr(schema, c, access, params, index) };
   });
   // id breaks ties, in the direction of the first key, so the order is total and pagination is stable.
   const idDesc = keys[0]?.desc ?? false;
   const order = [...keys.map((k) => `${k.expr} ${k.desc ? "DESC NULLS FIRST" : "ASC NULLS LAST"}`), `${ALIAS}.id ${idDesc ? "DESC" : "ASC"}`];
   return { keys, idDesc, order };
+}
+
+/** A field through links as one SQL value: nested scalar subqueries, one per hop, each under the reader's row condition. */
+function pathExpr(schema: LoadedSchema, c: ResolvedCondition, access: Access | undefined, params: unknown[], key: number): { expr: string; cast: string } {
+  const aliases = c.steps.map((_, i) => `s${key}_${i}`);
+  const last = aliases[aliases.length - 1]!;
+  const value = fieldValueExpr(schema.storage, last, c.owner, c.field);
+  let expr = value.expr;
+  for (let i = c.steps.length - 1; i >= 0; i--) {
+    const step = c.steps[i]!;
+    const alias = aliases[i]!;
+    const from = i === 0 ? ALIAS : aliases[i - 1]!;
+    const link = linkExpressions(schema.storage, from, step.from, step.field);
+    const conds = [`${alias}.id = ${link.id}`, `${alias}.deleted_at IS NULL`];
+    if (link.type) {
+      params.push(step.to);
+      conds.push(`${link.type} = $${params.length}::text`);
+    }
+    const rows = access?.rows(step.to, "view") ?? null;
+    if (rows === "deny") conds.push("FALSE");
+    else if (rows) {
+      const compiled = compileFilter(rows, schema.storage, { alias, entityType: step.to, paramOffset: params.length });
+      params.push(...compiled.params);
+      conds.push(compiled.sql);
+    }
+    expr = `(SELECT ${expr} FROM ${schema.storage.table(step.to)} ${alias} WHERE ${conds.join(" AND ")})`;
+  }
+  return { expr, cast: value.cast };
 }
 
 export const MAX_VIEW_IDS = 100_000;
@@ -158,7 +205,7 @@ export async function queryIds(
   access?: Access,
 ): Promise<number[]> {
   const { type, where, params } = prepare(schema, input, access);
-  const { order } = sortOrder(schema, type, input.sort);
+  const { order } = sortOrder(schema, type, input.sort, access, params);
   if (input.onlyIds) {
     params.push(input.onlyIds);
     where.push(`${ALIAS}.id = ANY($${params.length}::bigint[])`);

@@ -75,6 +75,8 @@ Batch operations (one transaction, up to 1000):
 ] }
 ```
 
+Sorting through a link path (ADR-0048): a sort key's `field` may be a path through single links (`{ "field": "entity:shot.sequence.code" }`), in `/api/query`, realtime views and saved views (which also take a path as `groupBy`); a hidden or missing record on the way sorts as empty, and the cursor carries the path values. CLI: `coreline query TYPE --sort entity:shot.code,-name` (`--sort=-path` when the first key is descending).
+
 Filters: see ADR-0006. Date and date-time comparisons (`gt`, `gte`, `lt`, `lte`, `between`) also take a calendar period `{ "unit": "day|week|month|year", "offset"? }` as a bound, counted in `timeZone` ("overdue": `{ "field": "due", "op": "lt", "value": { "unit": "day" } }`, ADR-0048). Sorting: `[{ "field": "due", "dir": "desc" }]`; ascending puts empty values last, descending first. Records: `{ type, id, version, projectId, createdAt, updatedAt, deleted, fields }`.
 
 ## Schema management (ADR-0019)
@@ -118,14 +120,15 @@ Connect to `/api/ws` with the session cookie (same host only) or `Authorization:
 |---|---|---|
 | server | `{ t: "hello", seq, schemaVersion, unread }` | connected; `seq` is the server's journal position, `unread` the user's unread notifications |
 | server | `{ t: "notifications", unread }` | the user's unread notification count changed (ADR-0023) |
-| client | `{ t: "sub", sub, type, filter?, sort?, since?, timeZone?, columns? }` | subscribe a view; `since` is the last `seq` the client applied (after a reconnect) |
+| client | `{ t: "sub", sub, type, filter?, sort?, since?, timeZone?, columns?, aggregates? }` | subscribe a view; `since` is the last `seq` the client applied (after a reconnect); `aggregates: { paths?: [...] }` asks for `aggregates_stale` (ADR-0048) |
 | server | `{ t: "view", sub, seq, ids }` | the view's ordered ids at `seq` (at most 100,000) |
 | server | `{ t: "delta", seq, changes: [{ sub, op: "upsert", id, record } \| { sub, op: "remove", id }] }` | apply by id; records carry only fields the user may see |
 | server | `{ t: "seq", seq }` | journal moved, nothing changed for this client |
 | server | `{ t: "reload", sub, reason }` | re-subscribe (too many changes since `since`, permissions or schema changed) |
 | server | `{ t: "schema", version }` | the schema changed; fetch `/api/schema` again |
 | client | `{ t: "unsub", sub }`, `{ t: "ping" }` | `ping` gets `{ t: "pong", seq }` |
-| server | `{ t: "columns_stale", sub, types?, ids? }` | after a delta: linked columns may have changed (records of `types`, or the view's rows `ids`); refresh visible rows with `/api/columns` |
+| server | `{ t: "columns_stale", sub, types?, ids? }` | after a delta: linked columns may have changed (records of `types`, or the view's rows `ids`), refresh visible rows with `/api/columns`. At most one per second per view: later ones are merged and sent when the second ends (ADR-0048). A view sorted through a path gets a new `view` (ids in the new order) when a record on the path changes |
+| server | `{ t: "aggregates_stale", sub }` | with `aggregates`: a record the reader may see, of the view's type (in the view or not), of a type its filter goes through, or of a type reached through `aggregates.paths`, changed; also once after a subscription with `since`. Re-run the panel's `/api/group-counts` and the summaries' `/api/aggregate`. Carries no data; at most one per second per view. CLI: `coreline watch TYPE --aggregates '{"paths":[...]}'` |
 | server | `{ t: "error", sub?, message }` | for example an invalid filter or a hidden field |
 | client | `{ t: "review_sub", sub, type, id, field, since? }` | subscribe one review (ADR-0037, "Review" below); checked like `GET /api/review/...` |
 | server | `{ t: "review", sub, seq, rows, deleted, shots }` | the whole review at `seq` (without `since`) |

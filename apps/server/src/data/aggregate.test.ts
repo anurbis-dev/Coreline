@@ -5,7 +5,8 @@ import assert from "node:assert/strict";
 import { MetaService, type LoadedSchema } from "../meta/meta.ts";
 import { createTestDb, skipWithoutDb, type TestDb } from "../db/testing.ts";
 import { applyBatch, type WriteOp } from "./write.ts";
-import { QueryError } from "./query.ts";
+import { queryIds, queryRecords, QueryError, type SortKey } from "./query.ts";
+import { checkDefinition } from "./views.ts";
 import { facetCounts, groupCounts, runAggregates, type AggregateQuery } from "./aggregate.ts";
 import { AuthService, type User } from "../auth/auth.ts";
 import { PermissionService, type Access } from "../auth/permissions.ts";
@@ -316,6 +317,36 @@ describe("aggregation engine", { skip: skipWithoutDb }, () => {
         await assert.rejects(runAggregates(db.pool, schema, { type, queries: [{ groupBy: [{ field: "status" }, { field: "assignees" }], limit: 1, order: "count" }] }), /one group level/);
         const [byCount] = await runAggregates(db.pool, schema, { type, queries: [{ groupBy: [{ field: "assignees" }], limit: 1, order: "count" }] });
         assert.deepEqual(byCount!.groups.map((g) => [g.by, g.count]), [[[person(1)], 2]]);
+      });
+
+      test("sorting by a link path, page by page, under the reader's permissions", async () => {
+        const names = async (sort: SortKey[], a?: Access, limit = 2) => {
+          const out: string[] = [];
+          let cursor: string | null = null;
+          do {
+            const page = await queryRecords(db.pool, schema, { type, sort, limit, cursor }, a);
+            out.push(...page.records.map((r) => r.fields.name as string));
+            cursor = page.nextCursor;
+          } while (cursor);
+          return out;
+        };
+        // Shots s1, s1, s2, an asset (no shot), s3: ties by id, empty last ascending and first descending.
+        assert.deepEqual(await names([{ field: "entity:shot.code" }]), ["t1", "t2", "t3", "t5", "t4"]);
+        assert.deepEqual(await names([{ field: "entity:shot.code", dir: "desc" }]), ["t4", "t5", "t3", "t2", "t1"]);
+        assert.deepEqual(await names([{ field: "entity:shot.code" }], undefined, 1000), ["t1", "t2", "t3", "t5", "t4"]);
+        // Two hops; a sequence the reader may not see sorts as empty.
+        const bySeq: SortKey[] = [{ field: "entity:shot.sequence.code", dir: "desc" }, { field: "name" }];
+        assert.deepEqual(await names(bySeq), ["t4", "t5", "t1", "t2", "t3"]);
+        assert.deepEqual(await names(bySeq, await access("seqless")), ["t1", "t2", "t3", "t4", "t5"]);
+        const ids = await queryIds(db.pool, schema, { type, sort: [{ field: "entity:shot.code", dir: "desc" }] });
+        assert.equal(ids.length, 5);
+        await assert.rejects(queryRecords(db.pool, schema, { type, sort: [{ field: "entity:shot.tags" }] }), /cannot sort/);
+        await assert.rejects(queryRecords(db.pool, schema, { type, sort: [{ field: "entity.code" }] }), /several types/);
+        // Saved views take path sorts and path grouping, but not a path to a field that cannot be sorted.
+        const a = await access("seqless");
+        assert.doesNotThrow(() => checkDefinition(db.pool, schema, a, type, { sort: [{ field: "entity:shot.code" }], groupBy: "entity:shot.sequence" }));
+        assert.throws(() => checkDefinition(db.pool, schema, a, type, { sort: [{ field: "entity:shot.tags" }] }), /cannot sort/);
+        assert.throws(() => checkDefinition(db.pool, schema, a, type, { groupBy: "entity:shot.nope" }), /unknown group field/);
       });
 
       test("bad requests are refused", async () => {
