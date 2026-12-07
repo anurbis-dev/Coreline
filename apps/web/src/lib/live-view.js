@@ -13,8 +13,6 @@
 export const CHANGE_EVENT = "change";
 /** Fired when the server sent changes made to records of the view (not when records were only fetched). */
 export const DELTA_EVENT = "delta";
-/** Fired when counts over the view's type may have changed (ADR-0048 `aggregates_stale`), in the view or not. */
-export const AGGREGATES_EVENT = "aggregates";
 /** How many records one request fetches. */
 export const PAGE = 200;
 /** How many rows one column refresh asks for (the server takes up to 1,000). */
@@ -143,9 +141,6 @@ export class LiveView extends EventTarget {
         }
         this.dispatchEvent(new Event(DELTA_EVENT));
         break;
-      case "aggregates_stale":
-        this.dispatchEvent(new Event(AGGREGATES_EVENT));
-        return;
       case "columns_stale": {
         // Records of other types changed: every loaded row may show something else. Otherwise only these rows.
         this.markColumnsStale(msg.types?.length ? [...this.records.keys()] : (msg.ids ?? []).filter((id) => this.records.has(id)));

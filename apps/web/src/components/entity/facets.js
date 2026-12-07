@@ -16,6 +16,7 @@ import { DATE_PRESETS, LIST_TYPES, bucketRange, changeSections, panelSections, s
 import { formatValue } from "../../lib/format.js";
 import { clearedFilters, countConditions, facetCondition, viewFilter } from "../../lib/grid-state.js";
 import { NAMES_EVENT, links } from "../../lib/links.js";
+import { realtime } from "../../lib/realtime.js";
 import { choicesOf } from "../../lib/schema.js";
 import { accordion, checkItem, iconButton } from "../../ui/controls.js";
 import { icon } from "../../ui/icons.js";
@@ -46,6 +47,10 @@ const SEARCH_FROM = 9;
 const DATE_BUCKET = "week";
 /** Sections one /group-counts request counts at most (the server's limit, ADR-0048). */
 const MAX_BATCH = 20;
+/** Paths one `aggregates` subscription may name (the server's limit, ADR-0048). */
+const MAX_PATHS = 40;
+/** Counts are re-run at most this often while changes arrive (rule 5). */
+const STALE_MS = 1000;
 /** Typing in a text or range box filters after this pause. */
 const TYPING_MS = 400;
 
@@ -217,6 +222,37 @@ export function createFacets(o) {
     await Promise.all(parts.map(count));
     if (!destroyed) draw();
   };
+  /**
+   * The panel's own live signal (ADR-0048): a subscription to an empty view (no record has id 0) that asks for
+   * `aggregates_stale`, so any change the counts depend on, in the grid's view or not, of the type or of a type the
+   * sections' paths reach, re-counts the open sections. It lives as long as the panel and follows its path sections;
+   * the grid's own view is never touched. A path the server refuses only stops this signal.
+   */
+  /** @type {(() => void) | null} */
+  let unwatch = null;
+  let watched = "";
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let staleTimer;
+  const watch = () => {
+    if (destroyed) return;
+    const paths = sections()
+      .map((s) => s.key)
+      .filter((k) => k.includes("."))
+      .sort()
+      .slice(0, MAX_PATHS);
+    const key = JSON.stringify(paths);
+    if (unwatch && key === watched) return;
+    unwatch?.();
+    watched = key;
+    unwatch = realtime.subscribe({ type: o.type.key, filter: { field: "id", op: "is", value: 0 }, aggregates: paths.length ? { paths } : {} }, (msg) => {
+      if (msg.t !== "aggregates_stale" || staleTimer !== undefined) return;
+      staleTimer = setTimeout(() => {
+        staleTimer = undefined;
+        if (!destroyed) reload();
+      }, STALE_MS);
+    });
+  };
+
   /** After the filter or the data changed: counts load again (closed sections when opened). */
   const reload = () => {
     for (const s of sections()) if (!opened[s.key]) delete options[s.key];
@@ -281,12 +317,14 @@ export function createFacets(o) {
   const removeSection = (/** @type {Section} */ s) => {
     cancelTyping(s.key);
     o.setSections?.(changeSections(o.type, startList(), studio(), { remove: s.key }));
+    watch();
     dropHidden(new Set(sections().map((x) => x.key)));
     reload();
     draw();
   };
   const resetSections = () => {
     o.setSections?.(null);
+    watch();
     // The defaults as shown, the ranking when the studio's list resolves to nothing here.
     dropHidden(new Set(sections().map((x) => x.key)));
     reload();
@@ -295,6 +333,7 @@ export function createFacets(o) {
   /** @param {SectionSpec} spec */
   const addSection = (spec) => {
     o.setSections?.(changeSections(o.type, startList(), studio(), { add: spec }));
+    watch();
     opened[spec.field] = true;
     const added = sections().find((x) => x.key === spec.field);
     if (added) void load([added]);
@@ -579,6 +618,7 @@ export function createFacets(o) {
   window.addEventListener("keyup", applyStaged);
   links.addEventListener(NAMES_EVENT, draw);
   draw();
+  watch();
   return {
     el: box,
     refresh: () => {
@@ -594,6 +634,9 @@ export function createFacets(o) {
       window.removeEventListener("keyup", applyStaged);
       links.removeEventListener(NAMES_EVENT, draw);
       for (const timer of Object.values(typing)) clearTimeout(timer);
+      clearTimeout(staleTimer);
+      unwatch?.();
+      unwatch = null;
       // Typed text not applied yet is applied now, unless the page is going away.
       if (apply) for (const run of Object.values(pending)) run();
       destroyed = true;
