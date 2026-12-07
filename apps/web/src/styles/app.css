@@ -3448,6 +3448,28 @@ a.ct-button {
   margin: 0;
 }
 
+/* Template preview on a record: type, search, then the matches, stacked so it fits a phone. */
+.ct-config__record {
+  display: grid;
+  gap: var(--ct-space-1);
+  min-width: 0;
+}
+
+.ct-config__record p {
+  margin: 0;
+}
+
+.ct-config__record-results {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ct-space-1);
+}
+
+.ct-config__record-results .ct-button {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
 .ct-config__problems,
 .ct-config__diff {
   margin: 0;

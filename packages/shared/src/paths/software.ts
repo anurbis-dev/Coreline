@@ -2,6 +2,7 @@
 // Pure and browser-safe: the web admin panel, the agent, and Coreline Deck use one definition.
 
 import type { SoftwareDef } from "./template.ts";
+import { problem, type ConfigProblem } from "./problems.ts";
 
 /** The plugin key of Coreline's own integration for a host program. */
 export const CORELINE_PLUGIN = "coreline";
@@ -59,19 +60,27 @@ export function softwareLabel(softwareKey: string, entry: Pick<SoftwareDef, "lab
   return (typeof entry?.label === "string" && entry.label) || KNOWN_SOFTWARE[softwareKey]?.label || softwareKey;
 }
 
-/** Problems with an entry's `plugins` (empty when valid or absent). */
+/** Problems with an entry's `plugins` (empty when valid or absent), in English. */
 export function pluginProblems(softwareKey: string, plugins: unknown): string[] {
+  return pluginIssues(softwareKey, plugins).map((p) => p.message);
+}
+
+/** The same checks as `pluginProblems`, with stable codes for translation. */
+export function pluginIssues(softwareKey: string, plugins: unknown): ConfigProblem[] {
   if (plugins === undefined) return [];
-  if (!Array.isArray(plugins) || plugins.some((p) => typeof p !== "string")) return [`software "${softwareKey}" plugins must be a list of plugin keys`];
-  const problems: string[] = [];
-  const available = availablePlugins(softwareKey);
+  const software = softwareKey;
+  if (!Array.isArray(plugins) || plugins.some((p) => typeof p !== "string")) return [problem("pluginsNotList", { software }, `software "${software}" plugins must be a list of plugin keys`)];
+  const problems: ConfigProblem[] = [];
+  const available = availablePlugins(software);
   const seen = new Set<string>();
   for (const p of plugins as string[]) {
-    if (seen.has(p)) problems.push(`software "${softwareKey}" lists plugin "${p}" twice`);
+    if (seen.has(p)) problems.push(problem("pluginTwice", { software, plugin: p }, `software "${software}" lists plugin "${p}" twice`));
     seen.add(p);
     if (available.includes(p)) continue;
-    if (p === CORELINE_PLUGIN) problems.push(`software "${softwareKey}" has no Coreline integration; Coreline has one for ${CORELINE_INTEGRATIONS.join(", ")}`);
-    else problems.push(`software "${softwareKey}" uses unknown plugin "${p}"`);
+    if (p === CORELINE_PLUGIN) {
+      const integrations = CORELINE_INTEGRATIONS.join(", ");
+      problems.push(problem("pluginNoIntegration", { software, integrations }, `software "${software}" has no Coreline integration; Coreline has one for ${integrations}`));
+    } else problems.push(problem("pluginUnknown", { software, plugin: p }, `software "${software}" uses unknown plugin "${p}"`));
   }
   return problems;
 }

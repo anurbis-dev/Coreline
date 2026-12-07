@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
+import { CONFIG_PROBLEM_CODES } from "../../../../packages/shared/src/paths/problems.ts";
 
 const src = fileURLToPath(new URL("..", import.meta.url));
 const en = JSON.parse(readFileSync(join(src, "locales", "en.json"), "utf8"));
@@ -36,4 +37,11 @@ test("other languages have exactly the English keys", () => {
     const other = JSON.parse(readFileSync(join(src, "locales", file), "utf8"));
     assert.deepEqual(Object.keys(other).sort(), Object.keys(en).sort(), file);
   }
+});
+
+test("every configuration problem code has an English text (ADR-0051)", () => {
+  const missing = CONFIG_PROBLEM_CODES.filter((code) => typeof en[`configProblem.${code}`] !== "string");
+  assert.deepEqual(missing, []);
+  const extra = Object.keys(en).filter((k) => k.startsWith("configProblem.") && !CONFIG_PROBLEM_CODES.includes(/** @type {any} */ (k.slice("configProblem.".length))));
+  assert.deepEqual(extra, []);
 });

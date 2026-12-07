@@ -8,6 +8,9 @@ import {
   keyFormOf,
   keyOf,
   newProblems,
+  previewTypes,
+  previewValues,
+  problemKey,
   publishRow,
   rootOf,
   sampleValues,
@@ -146,6 +149,12 @@ test("sample values build every template, and real values win", () => {
 
 test("only problems a change brings are shown", () => {
   assert.deepEqual(newProblems(["old"], ["old", "new"]), ["new"]);
+  const old = { code: "keyBadPad", params: { key: "v" }, message: 'key "v" pad must be 1..10' };
+  const added = { code: "rootNoPath", params: { root: "r", systems: "windows, mac, linux" }, message: 'root "r" needs a path' };
+  assert.deepEqual(newProblems([{ ...old }], [old, added]), [added]);
+  assert.deepEqual(problemKey(added), { key: "configProblem.rootNoPath", params: added.params, osKeys: {} });
+  assert.deepEqual(problemKey({ code: "rootPathNotAbsolute", params: { root: "r", os: "windows", path: "x" } }).osKeys, { os: "config.osWindows" });
+  assert.deepEqual(problemKey({ code: "rootUnknownSystem", params: { root: "r", system: "beos" } }).osKeys, {});
 });
 
 test("root, key, and template forms keep only what their type uses", () => {
@@ -160,4 +169,30 @@ test("root, key, and template forms keep only what their type uses", () => {
   const tpl = { root: "p", path: "a/b", kind: "file", description: "Work" };
   assert.deepEqual(templateOf({ path: "a/b", root: "p", kind: "file", publishType: "", description: "Work" }, tpl), tpl);
   assert.deepEqual(templateOf({ path: " x ", root: "p", kind: "file", publishType: "scene", description: "" }), { path: "x", root: "p", publishType: "scene" });
+});
+
+test("a template preview on a record: its values over the samples, and the types a record can be picked from", () => {
+  const config = { keys: { version: { type: "int" } }, templates: { comp: { path: "{project.code}/{shot.code}/{shot.cut_in}_v{version}" } } };
+  assert.deepEqual(previewValues(config, { "project.code": "moon" }, { "shot.code": "sh010", "shot.cut_in": null, version: "" }), {
+    "project.code": "moon",
+    "shot.code": "sh010",
+    "shot.cut_in": "shot_cut_in",
+    version: 1,
+  });
+  assert.deepEqual(previewValues(config, {}, null), sampleValues(config));
+  const schema = {
+    entityTypes: [
+      { key: "shot", label: "Shot", projectScoped: true, searchable: true, displayField: "code" },
+      { key: "asset", label: "Asset", projectScoped: true, searchable: true, displayField: "code", enabled: false },
+      { key: "note", label: "Note", projectScoped: true, searchable: false, displayField: null },
+      { key: "person", label: "Person", projectScoped: false, searchable: true, displayField: "name" },
+      { key: "project", label: "Project", projectScoped: false, searchable: true, displayField: "name" },
+      { key: "episode", label: "Episode", projectScoped: true, searchable: true, displayField: "code" },
+    ],
+  };
+  assert.deepEqual(previewTypes(schema, "project"), [
+    { key: "episode", label: "Episode" },
+    { key: "project", label: "Project" },
+    { key: "shot", label: "Shot" },
+  ]);
 });
