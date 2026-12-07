@@ -233,3 +233,41 @@ export function bucketRange(value, bucket, fieldType = "date") {
   const day = (/** @type {Date} */ x) => x.toISOString().slice(0, 10);
   return { range: { gte: day(start), lte: day(end) } };
 }
+
+// --- Live counts ----------------------------------------------------------------------------------
+
+/** Paths one `aggregates` subscription may name (the server's limit, ADR-0048). */
+export const MAX_WATCH_PATHS = 40;
+
+/**
+ * The field paths through links a filter tree uses (`entity:shot.sequence.status`), each once.
+ * @param {unknown} filter
+ * @returns {string[]}
+ */
+export function filterPaths(filter) {
+  /** @type {Set<string>} */
+  const out = new Set();
+  const walk = (/** @type {any} */ f) => {
+    if (!f || typeof f !== "object") return;
+    if (Array.isArray(f)) return f.forEach(walk);
+    if (typeof f.field === "string" && f.field.includes(".")) out.add(f.field);
+    for (const k of ["and", "or", "not"]) if (f[k]) walk(f[k]);
+  };
+  walk(filter);
+  return [...out];
+}
+
+/**
+ * The panel's own subscription (ADR-0048 `aggregates_stale`): an empty view (no record has id 0) that asks to be
+ * told when a record its counts depend on changes: of the type, or of a type reached through the sections' paths or
+ * the paths of the filter the counts run under. Sorted and capped, so the same panel asks the same thing.
+ * @param {string} typeKey
+ * @param {string[]} sectionKeys the sections' field paths
+ * @param {unknown} filter the counts' full filter (ticks, advanced conditions, the page's own condition)
+ * @param {boolean} [typeOnly] the server refused the paths: watch the type alone
+ * @returns {{ type: string, filter: object, aggregates: { paths?: string[] } }}
+ */
+export function watchSpec(typeKey, sectionKeys, filter, typeOnly = false) {
+  const paths = typeOnly ? [] : [...new Set([...sectionKeys.filter((k) => k.includes(".")), ...filterPaths(filter)])].sort().slice(0, MAX_WATCH_PATHS);
+  return { type: typeKey, filter: { field: "id", op: "is", value: 0 }, aggregates: paths.length ? { paths } : {} };
+}

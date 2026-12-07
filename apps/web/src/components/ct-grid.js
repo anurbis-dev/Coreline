@@ -8,7 +8,7 @@ import { GROUP_LIMIT, groupRows } from "../lib/grouping.js";
 import { fieldLabelForGroup } from "../lib/group-label.js";
 import { nextSort, readGridState, viewFilter, writeGridState } from "../lib/grid-state.js";
 import { NAMES_EVENT, links } from "../lib/links.js";
-import { CHANGE_EVENT, DELTA_EVENT } from "../lib/live-view.js";
+import { CHANGE_EVENT } from "../lib/live-view.js";
 import { DENSITIES, VIEW_MODES, choiceWidth, loadConfig, saveConfig } from "../lib/page-config.js";
 import { usedFields } from "../lib/project-settings.js";
 import { STATE_EVENT, SCHEMA_EVENT, realtime } from "../lib/realtime.js";
@@ -119,8 +119,6 @@ export class CtGrid extends HTMLElement {
   studioSections = null;
   /** The docked Filters panel, when open. @type {ReturnType<typeof createFacets> | null} */
   facets = null;
-  /** @type {ReturnType<typeof setTimeout> | undefined} */
-  facetsTimer = undefined;
   searchInput = h("input", {
     class: "ct-input ct-toolbar__search",
     type: "search",
@@ -143,7 +141,6 @@ export class CtGrid extends HTMLElement {
 
   onChange = () => this.scheduleDraw();
   onNames = () => this.scheduleDraw();
-  onDelta = () => this.facetsStale();
   onLive = () => this.drawFooter();
   onLayout = () => this.buildBody();
   onSchema = () => {
@@ -186,8 +183,6 @@ export class CtGrid extends HTMLElement {
     this.phone.removeEventListener("change", this.onLayout);
     window.removeEventListener("keydown", this.onKey);
     this.sheet?.close();
-    clearTimeout(this.facetsTimer);
-    this.facetsTimer = undefined;
   }
 
   /** @param {Schema} schema */
@@ -379,7 +374,6 @@ export class CtGrid extends HTMLElement {
    */
   releaseView(keep = true) {
     this.view?.removeEventListener(CHANGE_EVENT, this.onChange);
-    this.view?.removeEventListener(DELTA_EVENT, this.onDelta);
     this.unsubscribe?.(keep);
     this.unsubscribe = null;
   }
@@ -414,8 +408,6 @@ export class CtGrid extends HTMLElement {
       },
     );
     view.addEventListener(CHANGE_EVENT, this.onChange);
-    // Someone changed records of this view: the panel's counts follow, at most once a second (rule 5).
-    view.addEventListener(DELTA_EVENT, this.onDelta);
     this.view = view;
     this.unsubscribe = release;
     this.selected = new Set();
@@ -442,15 +434,6 @@ export class CtGrid extends HTMLElement {
     replaceAddress(location.pathname + writeGridState(state));
     this.subscribe(keepPrevious);
     this.table?.drawHead();
-  }
-
-  /** Counts of the docked panel are out of date: reload them once the burst is over, at most once a second. */
-  facetsStale() {
-    if (!this.facets || this.facetsTimer !== undefined) return;
-    this.facetsTimer = setTimeout(() => {
-      this.facetsTimer = undefined;
-      this.facets?.refresh();
-    }, 1000);
   }
 
   /** @param {boolean} [apply] false when the page goes away: Ctrl-collected ticks are dropped */
