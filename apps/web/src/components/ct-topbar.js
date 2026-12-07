@@ -41,7 +41,7 @@ function loadProjects() {
     projects = mine;
     fresh.then(
       (list) => {
-        storedUsable = true;
+        if (projects === mine) storedUsable = true;
         if (projects !== mine || sameValue(list, held)) return;
         projects = Promise.resolve(list);
         for (const bar of topbars) void bar.drawProjectCount();
@@ -52,9 +52,15 @@ function loadProjects() {
   }
   const mine = fresh;
   projects = mine;
-  mine.catch(() => {
-    if (projects === mine) projects = null;
-  });
+  mine.then(
+    () => {
+      // The server's answer is stored now: later reloads may draw it.
+      if (projects === mine) storedUsable = true;
+    },
+    () => {
+      if (projects === mine) projects = null;
+    },
+  );
   return mine;
 }
 

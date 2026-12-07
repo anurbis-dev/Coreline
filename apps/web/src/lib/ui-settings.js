@@ -40,7 +40,7 @@ export function loadUiSettings() {
     loaded = mine;
     fresh.then(
       (settings) => {
-        storedUsable = true;
+        if (loaded === mine) storedUsable = true;
         if (loaded !== mine || sameValue(settings, held)) return;
         loaded = Promise.resolve(settings);
         uiSettings.dispatchEvent(new Event("change"));
@@ -49,10 +49,17 @@ export function loadUiSettings() {
     );
     return mine;
   }
-  const mine = fresh.catch(() => {
-    if (loaded === mine) loaded = null;
-    return {};
-  });
+  const mine = fresh.then(
+    (settings) => {
+      // The server's answer is stored now: later loads may draw it.
+      if (loaded === mine) storedUsable = true;
+      return settings;
+    },
+    () => {
+      if (loaded === mine) loaded = null;
+      return {};
+    },
+  );
   loaded = mine;
   return mine;
 }
