@@ -14,11 +14,13 @@ import { pipelineOf, tasksOf } from "../../lib/pipeline.js";
 import { DECKS_EVENT, realtime } from "../../lib/realtime.js";
 import { deckButton } from "./deck-actions.js";
 import { usedFields } from "../../lib/project-settings.js";
+import { store } from "../../lib/local-store.js";
 import { views } from "../../lib/views.js";
 import { TAB_ACTIVITY, TAB_FIELDS, headerCandidates, linkTab, loadLayouts, moveItem, saveLayouts } from "../../lib/record-layout.js";
 import { linkFilter, linkingFields, needsProjectSchema, recordHref } from "../../lib/record-paths.js";
 import { saveField } from "../../lib/save.js";
 import { entityType, loadSchema } from "../../lib/schema.js";
+import { keepScroll, restoredScroll } from "../../lib/router.js";
 import { currentUser } from "../../lib/session.js";
 import { THUMBNAIL_COLUMN, THUMBNAIL_KEY } from "../../lib/thumbnails.js";
 import { checkItem, chip, iconButton } from "../../ui/controls.js";
@@ -60,6 +62,10 @@ export class CtRecordView extends HTMLElement {
   /** While a field editor is open, redraws wait. */
   editing = false;
   frame = 0;
+  /** Whether this view is a page of its own, whose scroll position Back and Forward give back. */
+  keepsScroll = false;
+  /** The scroll position to give back on the first draw; undefined until asked. @type {number | null | undefined} */
+  pendingScroll = undefined;
   loadedVersion = -1;
   /** @type {any[]} */
   events = [];
@@ -182,6 +188,8 @@ export class CtRecordView extends HTMLElement {
     this.events = [];
     this.loadedVersion = -1;
     this.counts = {};
+    // The activity and tab counts seen last time show at once; fresh ones replace them (ADR-0057).
+    if (!props.compact) this.restoreExtras();
     this.thumbs.clear();
     this.layouts = loadLayouts(type, this.linkTabs().map((x) => x.tab));
     const columns = type.thumbnailSources?.length ? [THUMBNAIL_COLUMN] : [];
@@ -263,7 +271,38 @@ export class CtRecordView extends HTMLElement {
     this.schedule();
   }
 
+  /** The store key of this record's activity and counts. */
+  extrasKey() {
+    const { type, id } = /** @type {RecordProps} */ (this.props);
+    return `record:${type.key}:${id}`;
+  }
+
+  restoreExtras() {
+    const key = this.extrasKey();
+    const props = this.props;
+    store.opened("docs", key);
+    /** @param {{ events?: any[], counts?: Record<string, number> } | undefined} kept */
+    const apply = (kept) => {
+      if (!kept || this.props !== props) return;
+      if (!this.events.length && Array.isArray(kept.events)) this.events = kept.events;
+      if (kept.counts) this.counts = { ...kept.counts, ...this.counts };
+      this.schedule();
+    };
+    const held = store.doc(key);
+    if (held) apply(held);
+    else void store.readDoc(key).then(apply, () => {});
+  }
+
+  /**
+   * Keeps the activity and counts shown, as received, for the next time this record is opened.
+   * @param {number} generation `store.generation` when the requests started
+   */
+  keepExtras(generation) {
+    store.putDoc(this.extrasKey(), { events: this.events, counts: this.counts }, generation);
+  }
+
   async loadCounts() {
+    const generation = store.generation;
     const { type, id } = /** @type {RecordProps} */ (this.props);
     await Promise.all(
       this.linkTabs().map(async (x) => {
@@ -275,16 +314,19 @@ export class CtRecordView extends HTMLElement {
         }
       }),
     );
+    if (this.props?.type.key === type.key && this.props.id === id) this.keepExtras(generation);
     this.schedule();
   }
 
   async loadActivity() {
     const props = this.props;
     if (!props) return;
+    const generation = store.generation;
     try {
       const { events } = await api("GET", `/activity?type=${encodeURIComponent(props.type.key)}&id=${props.id}&limit=30`);
       if (this.props === props) {
         this.events = events;
+        this.keepExtras(generation);
         this.schedule();
       }
     } catch {
@@ -350,6 +392,13 @@ export class CtRecordView extends HTMLElement {
     render(this, props.compact ? this.drawCompact(record) : this.drawFull(record));
     const after = this.querySelector(".ct-record__scroll");
     if (after) after.scrollTop = top;
+    if (after && this.keepsScroll) {
+      // Back, Forward or a reload: the position this page had, once the record is drawn.
+      if (this.pendingScroll === undefined) this.pendingScroll = restoredScroll();
+      if (this.pendingScroll !== null) after.scrollTop = this.pendingScroll;
+      this.pendingScroll = null;
+      after.addEventListener("scroll", () => keepScroll(after.scrollTop), { passive: true });
+    }
     if (typing) {
       typing.focus();
       typing.setSelectionRange(caret, caret);

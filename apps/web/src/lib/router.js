@@ -46,6 +46,62 @@ export function safeNext(next) {
 
 const NAVIGATE = "ct-navigate";
 
+// --- Scroll positions (ADR-0057) --------------------------------------------------------------------
+// Each history entry has a key; pages keep their scroll position under it, in memory at once and in the entry's state
+// (for a reload) at most every 300 ms. Back, Forward and a reload give it back; a new navigation starts at the top.
+
+/** @returns {string} */
+const newKey = () => Math.random().toString(36).slice(2, 10);
+/** @type {Map<string, number>} */
+const scrolls = new Map();
+/** Whether the page shown came from Back, Forward or a reload. */
+let returning = false;
+/** @type {ReturnType<typeof setTimeout> | undefined} */
+let scrollTimer = undefined;
+
+if (typeof history !== "undefined" && typeof window !== "undefined") {
+  const kind = /** @type {PerformanceNavigationTiming | undefined} */ (performance.getEntriesByType?.("navigation")[0])?.type;
+  returning = kind === "reload" || kind === "back_forward";
+  if (!keyOf(history.state)) history.replaceState({ ...(history.state ?? {}), ctKey: newKey() }, "");
+  window.addEventListener("popstate", () => {
+    returning = true;
+    clearTimeout(scrollTimer);
+  });
+}
+
+/** @param {unknown} state */
+function keyOf(state) {
+  const k = state && typeof state === "object" ? /** @type {{ ctKey?: unknown }} */ (state).ctKey : undefined;
+  return typeof k === "string" ? k : null;
+}
+
+/**
+ * The scroll position to give back to the page just shown, or null when it was reached by a new navigation.
+ * @returns {number | null}
+ */
+export function restoredScroll() {
+  if (!returning) return null;
+  const key = keyOf(history.state);
+  const kept = key ? scrolls.get(key) : undefined;
+  if (kept !== undefined) return kept;
+  const top = /** @type {{ ctScroll?: unknown } | null} */ (history.state)?.ctScroll;
+  return typeof top === "number" && top > 0 ? top : null;
+}
+
+/**
+ * Keeps the page's scroll position for Back, Forward and reload.
+ * @param {number} top
+ */
+export function keepScroll(top) {
+  const key = keyOf(history.state);
+  if (!key) return;
+  scrolls.set(key, top);
+  clearTimeout(scrollTimer);
+  scrollTimer = setTimeout(() => {
+    if (keyOf(history.state) === key) history.replaceState({ ...history.state, ctScroll: top }, "");
+  }, 300);
+}
+
 /**
  * Changes the address and asks the shell to render it.
  * @param {string} path path with query
@@ -53,8 +109,10 @@ const NAVIGATE = "ct-navigate";
  */
 export function navigate(path, options = {}) {
   const depth = depthOf(history.state);
-  if (options.replace) history.replaceState({ ctDepth: depth }, "", path);
-  else history.pushState({ ctDepth: depth + 1 }, "", path);
+  clearTimeout(scrollTimer);
+  returning = false;
+  if (options.replace) history.replaceState({ ctDepth: depth, ctKey: newKey() }, "", path);
+  else history.pushState({ ctDepth: depth + 1, ctKey: newKey() }, "", path);
   window.dispatchEvent(new Event(NAVIGATE));
 }
 
@@ -63,7 +121,7 @@ export function navigate(path, options = {}) {
  * @param {string} path path with query
  */
 export function replaceAddress(path) {
-  history.replaceState({ ctDepth: depthOf(history.state) }, "", path);
+  history.replaceState({ ...(history.state ?? {}), ctDepth: depthOf(history.state) }, "", path);
 }
 
 /**

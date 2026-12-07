@@ -7,8 +7,12 @@ import { onSessionChange } from "./session.js";
 /**
  * @typedef {{ type: string, filter?: unknown, sort?: { field: string, dir: "asc" | "desc" }[], timeZone?: string, columns?: unknown[] }} ViewSpec
  * @typedef {{ sub: string, op: "upsert", id: number, record: any } | { sub: string, op: "remove", id: number }} Change
- * @typedef {{ t: "view", seq: number, ids: number[] } | { t: "delta", seq: number, changes: Change[] }
- *   | { t: "columns_stale", types?: string[], ids?: number[] } | { t: "reload" } | { t: "error", message: string }} ViewMessage
+ * @typedef {"catch_up" | "access" | "schema"} ReloadCode why the server dropped a view (ADR-0057); unknown counts as "access"
+ * @typedef {{ t: "view", seq: number, ids: number[], since?: number | null } | { t: "delta", seq: number, changes: Change[] }
+ *   | { t: "columns_stale", types?: string[], ids?: number[] } | { t: "reload", code?: ReloadCode } | { t: "caught_up" }
+ *   | { t: "error", message: string }} ViewMessage
+ *   `view.since`: the `seq` the subscription was sent with, when it was (its records are then current only as of that
+ *   `seq` until `caught_up`)
  * @typedef {"connecting" | "live" | "offline"} ConnectionState
  * @typedef {{ type: string, id: number, field: string }} ReviewTarget
  * @typedef {{ key: string, versions: Array<string | null>, configured?: true }} InstalledSoftware
@@ -36,7 +40,11 @@ class Realtime extends EventTarget {
   ws = null;
   /** @type {ConnectionState} */
   state = "offline";
-  /** @type {Map<string, { spec: ViewSpec, handler: (msg: ViewMessage) => void, seq: number | null }>} */
+  /**
+   * `seq`: the last change received; `sentSince`: the `seq` the last `sub` was sent with; `awaiting`: a `sub` was sent
+   * and its id list has not come yet (its `seq` stays where it was, so a reconnect meanwhile asks from there again).
+   * @type {Map<string, { spec: ViewSpec, handler: (msg: ViewMessage) => void, seq: number | null, sentSince: number | null, awaiting: boolean }>}
+   */
   subs = new Map();
   /** Review subscriptions (ADR-0037): rows of one review by id. */
   /** @type {Map<string, { target: ReviewTarget, handler: (msg: any) => void, seq: number | null }>} */
@@ -59,10 +67,11 @@ class Realtime extends EventTarget {
    * Subscribes a view; `handler` gets its messages. Returns the function that ends the subscription.
    * @param {ViewSpec} spec
    * @param {(msg: ViewMessage) => void} handler
+   * @param {number | null} [since] the `seq` of records the client already holds (from its store, ADR-0057)
    */
-  subscribe(spec, handler) {
+  subscribe(spec, handler, since = null) {
     const sub = `v${this.next++}`;
-    this.subs.set(sub, { spec, handler, seq: null });
+    this.subs.set(sub, { spec, handler, seq: since, sentSince: null, awaiting: false });
     if (this.state === "live") this.sendSub(sub);
     else this.connect();
     return () => {
@@ -74,18 +83,21 @@ class Realtime extends EventTarget {
   /**
    * Like `subscribe`, and `resend` asks the server for the view again from the last change it sent: a fresh id list in
    * the server's order, then the records changed since, so nothing held goes stale and nothing is fetched again.
+   * `seq` is the last change received, for storing the view with it (ADR-0057).
    * @param {ViewSpec} spec
    * @param {(msg: ViewMessage) => void} handler
-   * @returns {{ stop: () => void, resend: () => void }}
+   * @param {number | null} [since] the `seq` of records the client already holds
+   * @returns {{ stop: () => void, resend: () => void, seq: () => number | null }}
    */
-  watch(spec, handler) {
-    const stop = this.subscribe(spec, handler);
+  watch(spec, handler, since = null) {
+    const stop = this.subscribe(spec, handler, since);
     const sub = `v${this.next - 1}`;
     return {
       stop,
       resend: () => {
         if (this.state === "live" && this.subs.get(sub)?.seq != null) this.sendSub(sub);
       },
+      seq: () => this.subs.get(sub)?.seq ?? null,
     };
   }
 
@@ -166,6 +178,16 @@ class Realtime extends EventTarget {
         // Keeps proxies from closing an idle connection.
         clearInterval(this.pinger);
         this.pinger = setInterval(() => this.send({ t: "ping" }), 25_000);
+        // A view ahead of the server's journal (its database was restored or reset) holds records the server never
+        // had at that position: it starts again from nothing, like a view whose access changed (ADR-0057).
+        if (typeof msg.head === "number") {
+          for (const entry of this.subs.values()) {
+            if (entry.seq !== null && entry.seq > msg.head) {
+              entry.seq = null;
+              entry.handler({ t: "reload", code: "access" });
+            }
+          }
+        }
         for (const sub of this.subs.keys()) this.sendSub(sub);
         for (const sub of this.reviews.keys()) this.sendReviewSub(sub);
         return;
@@ -181,7 +203,13 @@ class Realtime extends EventTarget {
         const entry = this.subs.get(msg.sub);
         if (!entry) return;
         entry.seq = msg.seq;
-        entry.handler({ t: "view", seq: msg.seq, ids: msg.ids });
+        entry.awaiting = false;
+        entry.handler({ t: "view", seq: msg.seq, ids: msg.ids, since: entry.sentSince });
+        return;
+      }
+      case "caught_up": {
+        const entry = this.subs.get(msg.sub);
+        if (entry) entry.handler({ t: "caught_up" });
         return;
       }
       case "delta": {
@@ -193,14 +221,14 @@ class Realtime extends EventTarget {
         }
         for (const [sub, entry] of this.subs) {
           if (entry.seq === null) continue;
-          entry.seq = msg.seq;
+          if (!entry.awaiting) entry.seq = msg.seq;
           const changes = bySub.get(sub);
           if (changes) entry.handler({ t: "delta", seq: msg.seq, changes });
         }
         return;
       }
       case "seq":
-        for (const entry of this.subs.values()) if (entry.seq !== null) entry.seq = msg.seq;
+        for (const entry of this.subs.values()) if (entry.seq !== null && !entry.awaiting) entry.seq = msg.seq;
         return;
       case "reload": {
         const review = this.reviews.get(msg.sub);
@@ -214,7 +242,7 @@ class Realtime extends EventTarget {
         const entry = this.subs.get(msg.sub);
         if (!entry) return;
         entry.seq = null;
-        entry.handler({ t: "reload" });
+        entry.handler({ t: "reload", code: msg.code === "catch_up" || msg.code === "schema" ? msg.code : "access" });
         this.sendSub(msg.sub);
         return;
       }
@@ -267,6 +295,8 @@ class Realtime extends EventTarget {
   sendSub(sub) {
     const entry = this.subs.get(sub);
     if (!entry) return;
+    entry.sentSince = entry.seq;
+    entry.awaiting = true;
     this.send({ t: "sub", sub, ...entry.spec, ...(entry.seq !== null ? { since: entry.seq } : {}) });
   }
 

@@ -1,6 +1,7 @@
 // The signed-in user, shared by the shell and the pages.
 
 import { ApiError, api } from "./api.js";
+import { store } from "./local-store.js";
 import { setStorageOwner } from "./personal-storage.js";
 
 /**
@@ -37,13 +38,17 @@ export function onSessionChange(fn) {
 /**
  * @param {User | null} user
  * @param {boolean} [mustChange] the session must set a new password first
+ * @param {string | null} [cacheEpoch] what the browser's stored data must belong to (ADR-0057), when the server said
  */
-function setUser(user, mustChange = false) {
+function setUser(user, mustChange = false, cacheEpoch = null) {
   const changed = (current?.id ?? null) !== (user?.id ?? null);
   current = user;
   changeRequired = Boolean(user && mustChange);
   // Personal settings follow the user before anything reloads them.
   setStorageOwner(user?.id ?? null);
+  // Stored data is someone else's or the session is gone: cleared before anything reads it (rule 3).
+  if (user) void store.adopt(user.id, cacheEpoch);
+  else void store.forget();
   if (changed) for (const fn of resets) fn();
 }
 
@@ -55,8 +60,11 @@ export function forgetSession() {
 /** Asks the server who is signed in; `null` when nobody is. Other errors are thrown. */
 export async function loadSession() {
   try {
-    const { user, passwordChangeRequired } = await api("GET", "/auth/me");
-    setUser(user, passwordChangeRequired);
+    const { user, passwordChangeRequired, cacheEpoch } = await api("GET", "/auth/me");
+    const epoch = typeof cacheEpoch === "string" && cacheEpoch ? cacheEpoch : null;
+    // The first page draws from the store only once it is known to be this person's, at this epoch.
+    if (user) await store.adopt(user.id, epoch);
+    setUser(user, passwordChangeRequired, epoch);
   } catch (e) {
     if (!(e instanceof ApiError && e.status === 401)) throw e;
     setUser(null);

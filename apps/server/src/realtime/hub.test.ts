@@ -223,6 +223,10 @@ describe("realtime views", { skip: skipWithoutDb }, () => {
     assert.deepEqual(v2.ids, [created.records[0]!.id, task1.id], "ordered by name, deleted task gone");
     const d = changesOf(await c2.delta("all"), "all");
     assert.deepEqual(d.map((x) => x.id).sort((a, b) => a - b), [task1.id, created.records[0]!.id].sort((a, b) => a - b));
+    // The catch-up ends with a notice, after its records (ADR-0057).
+    const done = await c2.next((m) => m.t === "caught_up");
+    assert.equal(done.sub, "all");
+    assert.ok((done.seq as number) >= (v2.seq as number));
     c2.close();
   });
 
@@ -237,7 +241,9 @@ describe("realtime views", { skip: skipWithoutDb }, () => {
       client.release();
     }
     c.send({ t: "sub", sub: "old", type: "task", since: 1 });
-    assert.equal((await c.next((m) => m.t === "reload")).sub, "old");
+    const reload = await c.next((m) => m.t === "reload");
+    assert.equal(reload.sub, "old");
+    assert.equal(reload.code, "catch_up");
     c.close();
   });
 
@@ -313,7 +319,9 @@ describe("realtime views", { skip: skipWithoutDb }, () => {
     await new PermissionService(db.pool).saveRole("artist", "Artist", [{ entityType: "task", ops: ["view"] }]);
     // The version check runs with the next batch of events.
     await write([{ op: "create", type: "task", fields: { project: P, name: "trigger" } }]);
-    assert.equal((await ann.next((m) => m.t === "reload")).sub, "mine");
+    const reload = await ann.next((m) => m.t === "reload");
+    assert.equal(reload.sub, "mine");
+    assert.equal(reload.code, "access");
     ann.close();
   });
 });

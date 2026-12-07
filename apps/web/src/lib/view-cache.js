@@ -2,14 +2,27 @@
 // the view stays subscribed for a while, so it keeps receiving deltas. Opening the same view again (back to a tab,
 // the previous sort) draws at once from what it holds, with nothing fetched and no page rebuilt from the network.
 
-import { LiveView } from "./live-view.js";
+import { CHANGE_EVENT, LiveView } from "./live-view.js";
+import { RECORDS_PER_VIEW } from "./store.js";
 
 /**
  * @typedef {import("./realtime.js").ViewSpec} ViewSpec
  * @typedef {import("./realtime.js").ViewMessage} ViewMessage
  * @typedef {import("./live-view.js").RecordData} RecordData
- * @typedef {(spec: ViewSpec, handler: (msg: ViewMessage) => void) => { stop: () => void, resend: () => void }} Subscribe
- *   `resend` asks for the view again from the last change received: the server's order, then the records changed since
+ * @typedef {import("./store.js").StoredView} StoredView
+ * @typedef {(spec: ViewSpec, handler: (msg: ViewMessage) => void, since?: number | null) =>
+ *   { stop: () => void, resend: () => void, seq?: () => number | null }} Subscribe
+ *   `resend` asks for the view again from the last change received: the server's order, then the records changed since;
+ *   `since` subscribes for records already held at that `seq`; `seq` is the last change received
+ * @typedef {{
+ *   has: (key: string) => boolean,
+ *   take: (key: string) => StoredView | undefined,
+ *   read: (key: string) => Promise<StoredView | undefined>,
+ *   save: (key: string, snapshot: () => StoredView | null) => void,
+ *   discard: (key: string) => void,
+ *   opened: (kind: "views", key: string) => void,
+ *   invalidate: () => void,
+ * }} Persist the browser's store under the cache (ADR-0057, `lib/store.js`)
  * @typedef {{
  *   fetchRecords: (ids: number[]) => Promise<RecordData[]>,
  *   fetchColumns?: ((ids: number[]) => Promise<Record<string, Record<string, any>>>) | null,
@@ -17,7 +30,10 @@ import { LiveView } from "./live-view.js";
  *   pool?: Pool,
  * }} ViewSource how a view gets its records; `eager` loads that many first rows after every message
  * @typedef {"page" | "record"} Pool which idle limit a view counts against: a page's list, or one record's parts
- * @typedef {{ key: string, view: LiveView, stop: () => void, resend: () => void, users: number, idleSince: number, eager: number, pool: Pool, generation: number }} Entry
+ * @typedef {{ key: string, view: LiveView, stop: () => void, resend: () => void, users: number, idleSince: number, eager: number, pool: Pool, generation: number,
+ *   safe: number | "live" | null, seqOf: () => number | null }} Entry
+ *   `safe`: the `seq` the view's records agree with, for storing it: a number while a `since` subscription catches up,
+ *   "live" once they follow every change (then the connection's last `seq`), null while they may not be stored
  */
 
 /**
@@ -56,10 +72,11 @@ export class ViewCache {
 
   /**
    * @param {Subscribe} subscribe
-   * @param {{ now?: () => number, maxIdle?: Partial<Record<Pool, number>>, idleMs?: number }} [options]
+   * @param {{ now?: () => number, maxIdle?: Partial<Record<Pool, number>>, idleMs?: number, persist?: Persist | null }} [options]
    */
   constructor(subscribe, options = {}) {
     this.subscribe = subscribe;
+    this.persist = options.persist ?? null;
     this.now = options.now ?? (() => Date.now());
     this.maxIdle = { ...IDLE_VIEWS, ...options.maxIdle };
     this.idleMs = options.idleMs ?? IDLE_MS;
@@ -94,24 +111,9 @@ export class ViewCache {
         void entry.view.refreshShown().catch(() => {});
       }
     } else {
-      const view = new LiveView(source.fetchRecords, source.fetchColumns ?? null);
-      /** @type {Entry} */
-      const created = { key, view, stop: () => {}, resend: () => {}, users: 0, idleSince: 0, eager: 0, pool: source.pool ?? "page", generation: this.generation };
-      const handle = this.subscribe(spec, (msg) => {
-        // The server dropped the view (access or schema changed): what an idle view holds may no longer be visible to
-        // this person, so it is not kept. A shown view refetches its rows from the next id list (LiveView.stale).
-        if (msg.t === "reload" && created.users === 0) {
-          this.drop(created);
-          return;
-        }
-        view.apply(msg);
-        if (created.eager && view.active) void view.ensure(0, created.eager).catch(() => {});
-      });
-      created.stop = handle.stop;
-      created.resend = handle.resend;
-      this.entries.set(key, created);
-      entry = created;
+      entry = this.create(key, spec, source);
     }
+    this.persist?.opened("views", key);
     const opened = entry;
     opened.users++;
     opened.view.active = true;
@@ -129,9 +131,118 @@ export class ViewCache {
         opened.idleSince = this.now();
         // A refused view, or one from before a schema change (its fetchers may name old fields), is not kept.
         if (opened.view.error || !keep || opened.generation !== this.generation) this.drop(opened);
+        // Nor stored, for a view not worth keeping.
+        if (!keep && opened.users === 0) this.persist?.discard(opened.key);
         this.trim();
       },
     };
+  }
+
+  /**
+   * A new view: drawn at once from the browser's store when it holds it (ADR-0057), then subscribed with `since`.
+   * @param {string} key
+   * @param {ViewSpec} spec
+   * @param {ViewSource} source
+   * @returns {Entry}
+   */
+  create(key, spec, source) {
+    const view = new LiveView(source.fetchRecords, source.fetchColumns ?? null);
+    let ended = false;
+    /** @type {ReturnType<Subscribe> | null} */
+    let handle = null;
+    /** @type {Entry} */
+    const created = {
+      key,
+      view,
+      stop: () => {
+        ended = true;
+        handle?.stop();
+      },
+      resend: () => handle?.resend(),
+      users: 0,
+      idleSince: 0,
+      eager: 0,
+      pool: source.pool ?? "page",
+      generation: this.generation,
+      safe: null,
+      seqOf: () => handle?.seq?.() ?? null,
+    };
+    /** @param {ViewMessage} msg */
+    const handler = (msg) => {
+      if (msg.t === "reload") {
+        created.safe = null;
+        // Access or schema changed: nothing stored may be shown again (rule 3). A catch-up only makes this view old.
+        if (msg.code !== "catch_up") this.persist?.invalidate();
+        // What an idle view holds may no longer be visible to this person, so it is not kept. A shown view refetches
+        // its rows from the next id list (LiveView.stale), or keeps them on screen after a catch-up (LiveView.recheck).
+        if (created.users === 0) {
+          this.drop(created);
+          return;
+        }
+      } else if (msg.t === "view") {
+        // After a `since` subscription the ids are new but the records are those of `since` until the catch-up ends.
+        created.safe = msg.since == null ? "live" : msg.since;
+      } else if (msg.t === "caught_up" && typeof created.safe === "number") {
+        created.safe = "live";
+      }
+      view.apply(msg);
+      if (created.eager && view.active) void view.ensure(0, created.eager).catch(() => {});
+    };
+    /** @param {number | null} since */
+    const start = (since) => {
+      if (!ended) handle = this.subscribe(spec, handler, since);
+    };
+    const persist = this.persist;
+    if (persist) view.addEventListener(CHANGE_EVENT, () => persist.save(key, () => this.snapshot(created)));
+    const stored = persist?.take(key);
+    if (stored) {
+      view.hydrate(stored);
+      created.safe = stored.seq;
+      start(stored.seq);
+    } else if (persist?.has(key)) {
+      // Stored but not read with the page: read it now, then subscribe from it (a few milliseconds).
+      persist.read(key).then(
+        (found) => {
+          if (found && !view.ready && !ended) {
+            view.hydrate(found);
+            created.safe = found.seq;
+            start(found.seq);
+          } else start(null);
+        },
+        () => start(null),
+      );
+    } else {
+      start(null);
+    }
+    this.entries.set(key, created);
+    return created;
+  }
+
+  /**
+   * What the store keeps of a view: its ids, the `seq` its records agree with, and the records and pictures of its
+   * first rows, exactly as received. Null while it may not be stored (no id list yet, refused, or dropped by a reload).
+   * @param {Entry} entry
+   * @returns {StoredView | null}
+   */
+  snapshot(entry) {
+    const view = entry.view;
+    const seq = entry.safe === "live" ? entry.seqOf() : entry.safe;
+    if (seq === null || !view.ready || view.error || view.stale || view.recheck) return null;
+    /** @type {StoredView["records"]} */
+    const records = [];
+    /** @type {StoredView["columns"]} */
+    const columns = [];
+    for (const id of view.ids.slice(0, RECORDS_PER_VIEW)) {
+      const record = view.records.get(id);
+      if (!record || view.unverified.has(id)) continue;
+      if (record.columns) {
+        const { columns: _, ...plain } = record;
+        records.push(plain);
+      } else records.push(record);
+      const values = view.columns.get(id);
+      if (values && !view.staleColumns.has(id)) columns.push([id, values]);
+    }
+    return { ids: view.ids.slice(), seq, records, columns };
   }
 
   /** Ends the oldest idle views beyond their pool's limit and those idle too long. */
