@@ -67,7 +67,9 @@ export function writeGridState(state) {
 export function facetCondition(field, values) {
   const present = values.filter((v) => v !== null);
   const parts = [];
-  if (present.length) parts.push({ field, op: "in", value: present });
+  // A checkbox takes "is" (ADR-0045 of the filter-language branch: "is", or an "or" of both values).
+  if (present.length && present.every((v) => typeof v === "boolean")) parts.push(...[...new Set(present)].map((v) => ({ field, op: "is", value: v })));
+  else if (present.length) parts.push({ field, op: "in", value: present });
   if (present.length !== values.length) parts.push({ field, op: "is_null" });
   return parts.length === 1 ? parts[0] : { or: parts };
 }
