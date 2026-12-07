@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ApiError } from "./api.js";
-import { deckErrorKey, installedOn, opensRecords, pickDeck, programsOf, versionAllowed } from "./decks.js";
+import { deckErrorKey, installedOn, opensRecords, panelNote, pickDeck, programsOf, versionAllowed } from "./decks.js";
 import { DECKS_EVENT, realtime } from "./realtime.js";
 
 const deck = (/** @type {string} */ device, /** @type {string} */ since) => ({ device, name: device.toUpperCase(), version: "0.1.0", commands: ["launch", "set_context"], since });
@@ -78,4 +78,13 @@ test("a saved pipeline configuration is announced to the page", () => {
   realtime.receive({ t: "pipeline", project: null });
   realtime.removeEventListener("pipeline", listen);
   assert.deepEqual(seen, [4, null]);
+});
+
+test("the panel a launch waited for: late and failed warn, manual hints, installed adds nothing", () => {
+  assert.equal(panelNote(undefined), null);
+  assert.equal(panelNote({ status: "installed", version: "1.0.0", message: null }), null);
+  assert.equal(panelNote({ status: "unsupported", version: null, message: null }), null);
+  assert.deepEqual(panelNote({ status: "timeout", version: null, message: "still installing" }), { key: "deck.panelLate", message: "still installing", warn: true });
+  assert.deepEqual(panelNote({ status: "failed", version: null, message: "UPIA exited 1" }), { key: "deck.panelFailed", message: "UPIA exited 1", warn: true });
+  assert.deepEqual(panelNote({ status: "manual", version: null, message: null }), { key: "deck.panelManual", message: "", warn: false });
 });
