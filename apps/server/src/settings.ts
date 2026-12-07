@@ -3,6 +3,7 @@
 import type pg from "pg";
 import { appendEvents, inTransaction, notifyEvents } from "./journal.ts";
 import { DEFAULT_NOTE_MIRROR, checkMirrorShape } from "./review/mirror-config.ts";
+import { isTasksModel, type TasksModel } from "./tasks/model.ts";
 import { CHANNEL_RE, SEMVER_RE } from "./deck/release-files.ts";
 
 const GiB = 1024 ** 3;
@@ -90,6 +91,9 @@ export const SETTINGS = {
   "ui.projectNav": { default: { tabs: [] } as ProjectNav, check: isProjectNav, hint: `{ "tabs": [up to ${MAX_NAV_TABS} distinct entity type keys] }` },
   // A type without an entry gets the client's ranking of its fields (status, links, choices, people, tags).
   "ui.filterSections": { default: {} as FilterSections, check: isFilterSections, hint: `{ "<type>": [up to ${MAX_FILTER_SECTIONS} { "field": "<path>", "bucket"? }] }` },
+  // The task model (ADR-0058): which types and fields are tasks, steps, dependencies, templates; null switches those
+  // features off. Checked against the schema by the settings route.
+  "tasks.model": { default: null as TasksModel | null, check: isTasksModel, hint: '{ "type": "<task type>", "link"?, "step"?, "name"?, "status"?, "start"?, "end"?, "dependencies"?, "templates"?: { "type", "itemType" } }' },
   // Coreline Deck updates (ADR-0053): the channel Decks follow, where they look (null: this server), the oldest Deck
   // this server accepts (on top of the one in the code), and how many releases are kept.
   "deck.channel": { default: "stable", check: (v) => typeof v === "string" && CHANNEL_RE.test(v), hint: "a channel name (a-z, 0-9, -)" },
@@ -99,7 +103,7 @@ export const SETTINGS = {
 } satisfies Record<string, Spec>;
 
 /** Settings every signed-in user may read, because screens are drawn from them (ADR-0045, ADR-0048). */
-export const PUBLIC_SETTINGS = ["ui.projectNav", "ui.filterSections"] as const satisfies readonly SettingKey[];
+export const PUBLIC_SETTINGS = ["ui.projectNav", "ui.filterSections", "tasks.model"] as const satisfies readonly SettingKey[];
 
 export type SettingKey = keyof typeof SETTINGS;
 export type Settings = { [K in SettingKey]: (typeof SETTINGS)[K]["default"] };

@@ -135,6 +135,62 @@ describe("linked columns", { skip: skipWithoutDb }, () => {
     assert.equal((await call("bob", "/api/query", { type: "shot", columns: [{ summary: { type: "asset", via: "shots", op: "count" } }] })).status, 400);
   });
 
+  test("step columns: the linked tasks grouped by step, with ids and versions to edit them (ADR-0058)", async () => {
+    const steps = (await call("admin", "/api/query", { type: "step", sort: [{ field: "code" }] })).body.records as Array<{ id: number; fields: { code: string } }>;
+    const step = Object.fromEntries(steps.map((x) => [x.fields.code, String(x.id)]));
+    const spec = { stepTasks: { type: "task", via: "entity", step: "step", fields: ["name", "status", "bid"] } };
+    const all = await shots([spec]);
+    const col = (c: Record<string, any>) => c["task.entity:steps"] as Record<string, Array<{ id: number; version: number; fields: Record<string, unknown> }>>;
+    const sh010 = col(all.sh010!);
+    assert.deepEqual(Object.keys(sh010).sort(), [step.anim, step.comp].sort());
+    assert.deepEqual(sh010[step.anim!]!.map((t) => t.fields), [{ name: "animate", status: "ip", bid: 3 }]);
+    assert.ok(Number.isInteger(sh010[step.anim!]![0]!.id) && sh010[step.anim!]![0]!.version >= 1);
+    assert.deepEqual(col(all.sh030!), {}, "a shot without tasks");
+    // Ann may not see waiting tasks: the comp task of sh010 is not there for her.
+    assert.deepEqual(Object.keys(col((await shots([spec], "ann")).sh010!)), [step.anim]);
+    // An unknown field is left out, as a hidden one would be: the answer does not tell them apart.
+    const odd = await shots([{ stepTasks: { ...spec.stepTasks, fields: ["status", "nope"] } }]);
+    assert.deepEqual(col(odd.sh010!)[step.anim!]![0]!.fields, { status: "ip" });
+    // Only some steps, and a limit per step.
+    const onlyComp = await shots([{ stepTasks: { ...spec.stepTasks, steps: [Number(step.comp)], limit: 1 } }]);
+    assert.deepEqual(Object.keys(col(onlyComp.sh010!)), [step.comp]);
+    for (const bad of [
+      { stepTasks: { ...spec.stepTasks, via: "step" } },
+      { stepTasks: { ...spec.stepTasks, step: "name" } },
+      { stepTasks: null },
+      { stepTasks: { ...spec.stepTasks, fields: [7] } },
+      { stepTasks: { ...spec.stepTasks, limit: 0 } },
+      { stepTasks: { ...spec.stepTasks, type: "nope" } },
+    ]) {
+      const r = await call("admin", "/api/query", { type: "shot", columns: [bad] });
+      assert.equal(r.status, 400, JSON.stringify(bad));
+    }
+  });
+
+  test("the task model is a setting checked against the schema, and readers see only what they may (ADR-0058)", async () => {
+    const patch = async (value: unknown) => {
+      const res = await app.inject({ method: "PATCH", url: "/api/settings", headers: { authorization: `Bearer ${tokens.admin}` }, payload: { "tasks.model": value } as object });
+      return { status: res.statusCode, body: res.json() as Record<string, any> };
+    };
+    const model = { type: "task", link: "entity", step: "step", name: "name", status: "status", start: "start", end: "due", dependencies: "upstream_tasks" };
+    assert.equal((await patch(model)).status, 200);
+    for (const bad of [
+      { ...model, dependencies: "assignees" },
+      { ...model, link: "name" },
+      { ...model, start: "status" },
+      { ...model, type: "nope" },
+      { ...model, extra: 1 },
+      { ...model, templates: { type: "task", itemType: "task" } },
+    ]) assert.equal((await patch(bad)).status, 400, JSON.stringify(bad));
+    const read = async (who: string) => {
+      const res = await app.inject({ method: "GET", url: "/api/ui-settings", headers: { authorization: `Bearer ${tokens[who]}` } });
+      return (res.json() as { settings: Record<string, unknown> }).settings["tasks.model"];
+    };
+    assert.deepEqual(await read("ann"), { ...model, templates: null });
+    assert.equal((await patch(null)).status, 200);
+    assert.equal(await read("ann"), null);
+  });
+
   test("bad column specs are refused", async () => {
     const bad = [
       { path: "code" },

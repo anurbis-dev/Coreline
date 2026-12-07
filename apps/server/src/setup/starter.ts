@@ -11,6 +11,7 @@ import type { PermissionService } from "../auth/permissions.ts";
 import { applyBatch } from "../data/write.ts";
 import { updateSettings } from "../settings.ts";
 import { sectionProblem } from "../data/aggregate.ts";
+import { checkTasksModel, type TasksModel } from "../tasks/model.ts";
 
 export const TEMPLATES_DIR = new URL("../../../../templates/", import.meta.url);
 
@@ -39,6 +40,19 @@ export const STARTER_FILTER_SECTIONS: Record<string, Array<{ field: string; buck
   version: [{ field: "status" }, { field: "artist" }, { field: "task.step" }, { field: "entity:shot.sequence" }, { field: "tags" }],
   playlist: [{ field: "status" }, { field: "owner" }],
   note: [{ field: "status" }, { field: "author" }, { field: "note_type" }],
+};
+
+/** The starter schema's task model (ADR-0058). */
+export const STARTER_TASKS_MODEL: TasksModel = {
+  type: "task",
+  link: "entity",
+  step: "step",
+  name: "name",
+  status: "status",
+  start: "start",
+  end: "due",
+  dependencies: "upstream_tasks",
+  templates: null,
 };
 
 interface RolesDocument {
@@ -93,7 +107,9 @@ export async function ensureStarterSetup(pool: pg.Pool, meta: MetaService, perms
         .filter(([, list]) => list.length > 0),
     );
     if (Object.keys(sections).length) await updateSettings(pool, null, { "ui.filterSections": sections });
-    console.log("starter setup applied: schema, notification rules, roles, departments, project bar, filter sections (ADR-0044, ADR-0045, ADR-0048)");
+    // The task model of the starter schema (ADR-0058), when the schema it was imported as still fits it.
+    if (schema.types.has(STARTER_TASKS_MODEL.type) && checkTasksModel(schema, STARTER_TASKS_MODEL) === null) await updateSettings(pool, null, { "tasks.model": STARTER_TASKS_MODEL });
+    console.log("starter setup applied: schema, notification rules, roles, departments, project bar, filter sections, task model (ADR-0044, ADR-0045, ADR-0048, ADR-0058)");
     return true;
   } finally {
     await lock.query("SELECT pg_advisory_unlock($1)", [SETUP_LOCK]).catch(() => {});
