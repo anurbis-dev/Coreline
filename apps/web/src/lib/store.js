@@ -126,6 +126,22 @@ export class Store {
     if (!this.idb) this.disabled = true;
   }
 
+  /** @type {Set<() => void>} called whenever stored data is thrown away */
+  clearListeners = new Set();
+
+  /**
+   * Calls `fn` whenever stored data is thrown away (sign-out, another person, a permission or schema change), so
+   * holders of data that would be stored again from memory drop it too.
+   * @param {() => void} fn
+   */
+  onClear(fn) {
+    this.clearListeners.add(fn);
+  }
+
+  cleared() {
+    for (const fn of this.clearListeners) fn();
+  }
+
   /** Whether stored data may be used and written now. */
   get trusted() {
     return !this.disabled && this.userId !== null && this.epoch !== null;
@@ -285,6 +301,7 @@ export class Store {
   async forget() {
     this.target = null;
     this.generation++;
+    this.cleared();
     this.userId = null;
     this.epoch = null;
     this.views.clear();
@@ -307,6 +324,7 @@ export class Store {
   invalidate() {
     if (this.disabled || this.userId === null) return;
     this.generation++;
+    this.cleared();
     this.epoch = null;
     this.views.clear();
     this.docs.clear();

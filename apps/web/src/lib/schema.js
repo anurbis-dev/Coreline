@@ -1,6 +1,7 @@
 // The schema as the signed-in user may see it (GET /api/schema), loaded once and again after a schema change.
 
 import { api } from "./api.js";
+import { store } from "./local-store.js";
 import { SCHEMA_EVENT, realtime } from "./realtime.js";
 import { onSessionChange } from "./session.js";
 
@@ -23,7 +24,11 @@ import { onSessionChange } from "./session.js";
 /** @type {Map<string, Promise<Schema>>} keyed by project id ("" for none) */
 const cache = new Map();
 
-realtime.addEventListener(SCHEMA_EVENT, () => cache.clear());
+realtime.addEventListener(SCHEMA_EVENT, () => {
+  cache.clear();
+  // Before any page asks again: the stored schema is the old one (ADR-0057).
+  store.invalidate();
+});
 // Another user may see other types and fields.
 onSessionChange(() => cache.clear());
 
@@ -35,16 +40,39 @@ export function loadSchema(projectId = null) {
   const key = projectId === null ? "" : String(projectId);
   let found = cache.get(key);
   if (!found) {
-    found = api("GET", projectId === null ? "/schema" : `/schema?project=${projectId}`);
+    found = stored(key, projectId);
     cache.set(key, found);
     found.catch(() => cache.delete(key));
   }
   return found;
 }
 
+/**
+ * The schema from the browser's store when it holds it for this person and epoch (ADR-0057: the epoch moves with every
+ * metadata and permission change, so it is the current one), else from the server, then stored.
+ * @param {string} key
+ * @param {number | null} projectId
+ * @returns {Promise<Schema>}
+ */
+function stored(key, projectId) {
+  const docKey = `schema:${key}`;
+  store.opened("docs", docKey);
+  const held = store.doc(docKey);
+  if (held) return Promise.resolve(held);
+  const fetch = () => {
+    const generation = store.generation;
+    return api("GET", projectId === null ? "/schema" : `/schema?project=${projectId}`).then((/** @type {Schema} */ schema) => {
+      store.putDoc(docKey, schema, generation);
+      return schema;
+    });
+  };
+  return store.trusted ? store.readDoc(docKey).then((s) => s ?? fetch(), fetch) : fetch();
+}
+
 /** Forgets the loaded schema, after this client changed it. */
 export function forgetSchema() {
   cache.clear();
+  store.invalidate();
 }
 
 /**
