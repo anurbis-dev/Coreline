@@ -63,7 +63,7 @@ export const CASE_RECORDS: readonly EntityRecord[] = [
   }),
   rec("task", 2, {
     project: ref("project", 1), name: "Comp sh010", notes: "ПРАВКИ по свету", status: "rev", entity: ref("shot", 1),
-    assignees: [ref("person", 2), ref("person", 3)], due: "2026-11-15", started_at: "2026-10-25T18:30:00Z", bid: 1.5, approved: true, tags: ["comp"],
+    assignees: [ref("person", 2), ref("person", 3)], due: "2026-11-15", started_at: "2026-10-25T23:59:59.999500Z", bid: 1.5, approved: true, tags: ["comp"],
   }),
   rec("task", 3, {
     project: ref("project", 1), name: "Anim sh020", status: "fin", entity: ref("shot", 2),
@@ -182,6 +182,18 @@ export const FILTER_CASES: readonly FilterCase[] = [
   { name: "date-time in this calendar week (Monday start)", filter: { field: "started_at", op: "in_calendar", value: { unit: "week" } }, expect: [] },
   { name: "date-time in last calendar week", filter: { field: "started_at", op: "in_calendar", value: { unit: "week", offset: -1 } }, expect: [1, 2] },
   { name: "date-time in this year", filter: { field: "started_at", op: "in_calendar", value: { unit: "year" } }, expect: [1, 2] },
+  // Calendar periods as comparison bounds (ADR-0048), counted from CASE_CONTEXT
+  { name: "date before today (overdue)", filter: { field: "due", op: "lt", value: { unit: "day" } }, expect: [3] },
+  { name: "date from the start of this week", filter: { field: "due", op: "gte", value: { unit: "week" } }, expect: [1, 2] },
+  { name: "date after this month", filter: { field: "due", op: "gt", value: { unit: "month" } }, expect: [1, 2] },
+  { name: "date up to the end of next week", filter: { field: "due", op: "lte", value: { unit: "week", offset: 1 } }, expect: [1, 3] },
+  { name: "date between a period and a fixed date", filter: { field: "due", op: "between", value: [{ unit: "month", offset: -1 }, "2026-11-01"] }, expect: [1, 3] },
+  { name: "date not before today includes empty", filter: { not: { field: "due", op: "lt", value: { unit: "day" } } }, expect: [1, 2, 4, 5, 6, 7] },
+  { name: "date-time before this week", filter: { field: "started_at", op: "lt", value: { unit: "week" } }, expect: [1, 2] },
+  { name: "date-time before the start of three days ago", filter: { field: "started_at", op: "lt", value: { unit: "day", offset: -3 } }, expect: [1] },
+  // Task 2 started in the last microseconds of last week, past its last millisecond.
+  { name: "date-time after last week", filter: { field: "started_at", op: "gt", value: { unit: "week", offset: -1 } }, expect: [] },
+  { name: "date-time up to the end of last week", filter: { field: "started_at", op: "lte", value: { unit: "week", offset: -1 } }, expect: [1, 2] },
   // Link types
   { name: "link type is", filter: { field: "entity", op: "type_is", value: "shot" }, expect: [1, 2, 3, 6] },
   { name: "link type is one of", filter: { field: "entity", op: "type_is", value: ["asset"] }, expect: [4, 5] },
