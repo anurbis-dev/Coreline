@@ -14,7 +14,7 @@ import { h, render } from "../../lib/dom.js";
 import { PATH_SEPARATOR, pathChoices, resolvePath } from "../../lib/field-paths.js";
 import { DATE_PRESETS, LIST_TYPES, bucketRange, changeSections, defaultSections, panelSections, sectionKind } from "../../lib/filter-panel.js";
 import { formatValue } from "../../lib/format.js";
-import { countConditions, facetCondition, viewFilter } from "../../lib/grid-state.js";
+import { clearedFilters, countConditions, facetCondition, viewFilter } from "../../lib/grid-state.js";
 import { NAMES_EVENT, links } from "../../lib/links.js";
 import { choicesOf } from "../../lib/schema.js";
 import { accordion, checkItem, iconButton } from "../../ui/controls.js";
@@ -556,6 +556,8 @@ export function createFacets(o) {
   return {
     el: box,
     refresh: () => {
+      // The filter was changed from outside (cleared from the button's menu): ticks collected with Ctrl are void.
+      staged = null;
       reload();
       draw();
     },
@@ -572,6 +574,102 @@ export function createFacets(o) {
       if (apply && collected) o.update({ ...o.state(), facets: collected });
     },
   };
+}
+
+/** A press this long on a touch screen opens the Filter button's menu, as a right-click does with a mouse. */
+const LONG_PRESS = 500;
+
+/**
+ * The Filter button's own menu (the owner's choice, instead of chips over the grid): "Clear all filters" and the
+ * advanced builder. Right-click opens it; on a touch screen a long press does, and the tap that ends it is not a click.
+ * @param {HTMLElement} button
+ * @param {{ schema: Schema, type: EntityType, state: () => GridState, update: (state: GridState) => void }} o
+ */
+export function filterButtonMenu(button, o) {
+  const open = (/** @type {{ x: number, y: number }} */ point) => {
+    const state = o.state();
+    const conditions = countConditions(state.filter);
+    openMenu({
+      point,
+      items: [
+        {
+          label: t("filter.clearAllFilters"),
+          icon: "x",
+          disabled: activeFilterCount(state) === 0,
+          onSelect: () => o.update(clearedFilters(o.state())),
+        },
+        {
+          label: conditions ? t("filter.advancedCount", { count: conditions }) : t("filter.advanced"),
+          icon: "sliders",
+          onSelect: async () => {
+            const filter = await editFilter({ schema: o.schema, type: o.type, filter: o.state().filter });
+            if (filter !== undefined) o.update({ ...o.state(), filter });
+          },
+        },
+      ],
+    });
+  };
+  button.setAttribute("aria-description", t("filter.buttonMenuHint"));
+  button.classList.add("ct-tool--menu");
+  const below = () => {
+    const r = button.getBoundingClientRect();
+    return { x: r.left, y: r.bottom };
+  };
+  /** The last press's pointer: a touch long press is handled by the timer below, not by the browser's contextmenu. */
+  let lastPointer = "mouse";
+  button.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+    if (lastPointer !== "mouse") return;
+    // A keyboard-fired contextmenu has no useful position: the menu opens under the button.
+    open(e.clientX || e.clientY ? { x: e.clientX, y: e.clientY } : below());
+  });
+  button.addEventListener("keydown", (e) => {
+    if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
+      e.preventDefault();
+      lastPointer = "mouse";
+      open(below());
+    }
+  });
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let timer;
+  let pressed = false;
+  /** @type {{ x: number, y: number } | null} */
+  let start = null;
+  button.addEventListener("pointerdown", (e) => {
+    lastPointer = e.pointerType;
+    if (e.pointerType === "mouse") return;
+    pressed = false;
+    start = { x: e.clientX, y: e.clientY };
+    const at = start;
+    timer = setTimeout(() => {
+      pressed = true;
+      open(at);
+    }, LONG_PRESS);
+  });
+  // A finger that moves is scrolling, not holding.
+  button.addEventListener("pointermove", (e) => {
+    if (start && Math.hypot(e.clientX - start.x, e.clientY - start.y) > 6) clearTimeout(timer);
+  });
+  const cancel = () => {
+    clearTimeout(timer);
+    start = null;
+    // The click that ends a long press comes right after; later clicks (the keyboard's included) are real.
+    if (pressed) setTimeout(() => (pressed = false), 400);
+  };
+  button.addEventListener("pointerup", cancel);
+  button.addEventListener("pointercancel", cancel);
+  button.addEventListener("pointerleave", cancel);
+  // The click that ends a long press only opened the menu.
+  button.addEventListener(
+    "click",
+    (e) => {
+      if (!pressed) return;
+      pressed = false;
+      e.stopImmediatePropagation();
+      e.preventDefault();
+    },
+    true,
+  );
 }
 
 /**

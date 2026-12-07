@@ -1,8 +1,7 @@
 // The Filters panel (plan F1, ADR-0048), the pure part: which fields can be sections and of what kind, the default
 // sections of a type (the studio setting `ui.filterSections`, else a ranking of the type's fields), the person's own
-// list, the values a date or number section offers, and the chips that sum up the active filter above the grid.
+// list, the values a date or number section offers.
 
-import { countConditions } from "./grid-state.js";
 import { resolvePath } from "./field-paths.js";
 import { usedFields } from "./project-settings.js";
 
@@ -233,29 +232,4 @@ export function bucketRange(value, bucket, fieldType = "date") {
   else if (bucket === "year") end.setUTCFullYear(end.getUTCFullYear(), 11, 31);
   const day = (/** @type {Date} */ x) => x.toISOString().slice(0, 10);
   return { range: { gte: day(start), lte: day(end) } };
-}
-
-// --- Chips --------------------------------------------------------------------------------------
-
-/**
- * @typedef {{ key: string, label: string, values: string, kind: "facet" | "conditions" }} FilterChip
- */
-
-/**
- * The chips above the grid: one per section with ticked values, then one for the advanced conditions.
- * @param {GridState} state
- * @param {(key: string) => string | undefined} labelOf a section key's label
- * @param {(key: string, value: unknown) => string} valueLabel
- * @returns {FilterChip[]}
- */
-export function filterChips(state, labelOf, valueLabel) {
-  /** @type {FilterChip[]} */
-  const chips = [];
-  for (const [key, values] of Object.entries(state.facets ?? {})) {
-    if (!values.length) continue;
-    chips.push({ key, label: labelOf(key) ?? key, values: values.map((v) => valueLabel(key, v)).join(", "), kind: "facet" });
-  }
-  const n = countConditions(state.filter);
-  if (n) chips.push({ key: "", label: "", values: String(n), kind: "conditions" });
-  return chips;
 }

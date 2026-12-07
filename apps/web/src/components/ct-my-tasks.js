@@ -17,7 +17,7 @@ import { fieldText } from "../ui/fields.js";
 import { openSheet } from "../ui/sheet.js";
 import { splitResizer } from "../ui/split.js";
 import { showError } from "../ui/toast.js";
-import { activeFilterCount, listKeys, openFacets } from "./entity/facets.js";
+import { activeFilterCount, filterButtonMenu, listKeys, openFacets } from "./entity/facets.js";
 import { RecordList } from "./entity/record-list.js";
 import { createRecordView } from "./entity/record-view.js";
 
@@ -175,30 +175,41 @@ export class CtMyTasks extends HTMLElement {
     const tasks = this.tasks;
     if (!tasks) return;
     const filters = activeFilterCount(this.state);
+    const filterButton = iconButton({
+      icon: "filter",
+      label: t("grid.filter"),
+      text: filters ? t("grid.filterCount", { count: filters }) : t("grid.filter"),
+      active: filters > 0,
+      haspopup: true,
+      class: "ct-tool--text",
+      onclick: (e) =>
+        openFacets({
+          anchor: /** @type {HTMLElement} */ (e.currentTarget),
+          schema: /** @type {Schema} */ (this.schema),
+          type: tasks.type,
+          projectId: null,
+          extra: myTasksFilter(),
+          state: () => this.state,
+          update: (state) => {
+            this.state = state;
+            this.subscribe();
+          },
+        }),
+    });
+    filterButtonMenu(filterButton, {
+      schema: /** @type {Schema} */ (this.schema),
+      type: tasks.type,
+      state: () => this.state,
+      update: (state) => {
+        this.state = state;
+        this.subscribe();
+        this.drawHead();
+      },
+    });
     render(
       this.head,
       h("h1", { class: "ct-toolbar__title", tabindex: "-1" }, t("myTasks.title", { count: this.view?.ids.length ?? 0 })),
-      iconButton({
-        icon: "filter",
-        label: t("grid.filter"),
-        text: t("grid.filter"),
-        active: filters > 0,
-        haspopup: true,
-        class: "ct-tool--text",
-        onclick: (e) =>
-          openFacets({
-            anchor: /** @type {HTMLElement} */ (e.currentTarget),
-            schema: /** @type {Schema} */ (this.schema),
-            type: tasks.type,
-            projectId: null,
-            extra: myTasksFilter(),
-            state: () => this.state,
-            update: (state) => {
-              this.state = state;
-              this.subscribe();
-            },
-          }),
-      }),
+      filterButton,
     );
   }
 

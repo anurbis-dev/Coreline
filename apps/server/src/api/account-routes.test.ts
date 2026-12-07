@@ -73,7 +73,7 @@ describe("account management", { skip: skipWithoutDb }, () => {
       const a = (await auth.authenticate(s.token))!;
       assert.ok(a.sessionId! > Number(sessions[1].id));
       const account = (await auth.account(a.user.id, a.sessionId))!;
-      assert.deepEqual(account.password, { set: true, mustChange: false, changedAt: null });
+      assert.deepEqual(account.password, { set: true, mustChange: false, changedAt: null, expiresAt: null });
       assert.ok(account.lastSignInAt);
       assert.equal(account.sessions.length, 2);
     } finally {
@@ -232,6 +232,35 @@ describe("account management", { skip: skipWithoutDb }, () => {
       assert.deepEqual(events.at(-1)!.changes, { password: "changed", mustChangePassword: [true, false] });
       assert.equal(Number(events.at(-1)!.actor_id), ids.ann);
       assert.doesNotMatch(JSON.stringify(events), /ann-password|scrypt/);
+    });
+
+    test("a temporary password works for 72 hours, then sign-in and the change refuse it with a clear code", async () => {
+      const carl = await auth.createUser({ login: "carl", name: "Carl", password: "carl-password-1" });
+      const reset = await call(tokens.root!, "POST", `/api/admin/users/${carl.id}/password/reset`, {});
+      const temp = reset.body.temporaryPassword as string;
+      const shown = (await call(tokens.root!, "GET", `/api/admin/users/${carl.id}/account`)).body.account.password;
+      const hours = (Date.parse(shown.expiresAt) - Date.now()) / 3_600_000;
+      assert.ok(hours > 71.9 && hours <= 72, `expires in ${hours} hours`);
+      assert.equal((await call(tokens.root!, "GET", "/api/admin/users")).body.users.find((u: { login: string }) => u.login === "carl").password.expiresAt, shown.expiresAt);
+
+      const early = await signIn("carl", temp);
+      assert.equal(early.passwordChangeRequired, true, "within 72 hours it signs in as usual");
+      await db.pool.query("UPDATE users SET password_expires_at = now() - interval '1 second' WHERE id = $1", [carl.id]);
+      const late = await app.inject({ method: "POST", url: "/api/auth/login", payload: { login: "carl", password: temp, returnToken: true } });
+      assert.equal(late.statusCode, 403);
+      assert.equal(late.json().error.code, "temporary_password_expired");
+      assert.match(late.json().error.message, /administrator/);
+      const wrong = await app.inject({ method: "POST", url: "/api/auth/login", payload: { login: "carl", password: "not-the-password" } });
+      assert.equal(wrong.json().error.code, "unauthorized", "a wrong password learns nothing about expiry");
+      // A session started in time cannot use the expired password to set a new one either.
+      const change = await call(early.token, "POST", "/api/auth/password", { currentPassword: temp, newPassword: "carl-password-2" });
+      assert.equal(change.status, 403);
+      assert.equal(change.body.error.code, "temporary_password_expired");
+
+      // A password an administrator sets, or one the person chose, does not expire.
+      assert.equal((await call(tokens.root!, "PUT", `/api/admin/users/${carl.id}/password`, { password: "carl-password-3" })).status, 200);
+      assert.equal((await call(tokens.root!, "GET", `/api/admin/users/${carl.id}/account`)).body.account.password.expiresAt, null);
+      assert.ok(await auth.login("carl", "carl-password-3"));
     });
 
     test("require change flags without changing the password; local sign-in sessions are not forced", async () => {

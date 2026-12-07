@@ -17,7 +17,8 @@ import {
   type SoftwareDef,
   type RootDef,
 } from "./template.ts";
-import { pluginProblems } from "./software.ts";
+import { pluginIssues } from "./software.ts";
+import { problem, type ConfigProblem, type ConfigProblemCode } from "./problems.ts";
 
 export const CONFIG_FORMAT = "cuetrack-pipeline";
 export const OSES: readonly Os[] = ["windows", "mac", "linux"];
@@ -83,112 +84,121 @@ function isAbsoluteFor(os: Os, p: string): boolean {
 }
 
 /**
- * Checks a configuration; returns a list of problems (empty when valid).
+ * Checks a configuration; returns a list of problems (empty when valid), in English.
  * With a schema, entity tokens must name an existing type and a plain field of it.
  */
 export function validateConfig(config: PipelineConfig, schema?: Schema): string[] {
-  const problems: string[] = [];
-  if (!config || typeof config !== "object") return ["configuration must be an object"];
-  for (const k of Object.keys(config)) if (!["roots", "keys", "templates", "publish", "software"].includes(k)) problems.push(`unknown section "${k}"`);
+  return configProblems(config, schema).map((p) => p.message);
+}
+
+/** The same checks as `validateConfig`, each problem with a stable code and parameters for translation. */
+export function configProblems(config: PipelineConfig, schema?: Schema): ConfigProblem[] {
+  const problems: ConfigProblem[] = [];
+  const add = (code: ConfigProblemCode, params: Record<string, string>, message: string) => problems.push(problem(code, params, message));
+  if (!config || typeof config !== "object") return [problem("notObject", {}, "configuration must be an object")];
+  for (const k of Object.keys(config)) if (!["roots", "keys", "templates", "publish", "software"].includes(k)) add("unknownSection", { section: k }, `unknown section "${k}"`);
   for (const section of ["roots", "keys", "templates"] as const) {
-    if (!config[section] || typeof config[section] !== "object" || Array.isArray(config[section])) problems.push(`${section} must be an object`);
+    if (!config[section] || typeof config[section] !== "object" || Array.isArray(config[section])) add("sectionNotObject", { section }, `${section} must be an object`);
   }
   if (problems.length) return problems;
 
   for (const [name, root] of Object.entries(config.roots)) {
-    if (!NAME.test(name)) problems.push(`root name "${name}" must be lower case letters, digits, "_"`);
+    if (!NAME.test(name)) add("rootBadName", { root: name }, `root name "${name}" must be lower case letters, digits, "_"`);
     const set = OSES.filter((os) => root?.[os]);
-    if (!set.length) problems.push(`root "${name}" needs a path for at least one of ${OSES.join(", ")}`);
-    for (const os of set) if (!isAbsoluteFor(os, root[os]!)) problems.push(`root "${name}" ${os} path must be absolute: "${root[os]}"`);
-    for (const k of Object.keys(root ?? {})) if (!OSES.includes(k as Os)) problems.push(`root "${name}" has unknown system "${k}"`);
+    if (!set.length) add("rootNoPath", { root: name, systems: OSES.join(", ") }, `root "${name}" needs a path for at least one of ${OSES.join(", ")}`);
+    for (const os of set) if (!isAbsoluteFor(os, root[os]!)) add("rootPathNotAbsolute", { root: name, os, path: root[os]! }, `root "${name}" ${os} path must be absolute: "${root[os]}"`);
+    for (const k of Object.keys(root ?? {})) if (!OSES.includes(k as Os)) add("rootUnknownSystem", { root: name, system: k }, `root "${name}" has unknown system "${k}"`);
   }
 
   for (const [name, key] of Object.entries(config.keys)) {
-    if (!/^[a-z][a-z0-9_]{0,39}$/.test(name)) problems.push(`key name "${name}" must be lower case letters, digits, "_"`);
+    if (!/^[a-z][a-z0-9_]{0,39}$/.test(name)) add("keyBadName", { key: name }, `key name "${name}" must be lower case letters, digits, "_"`);
     if (!key || !["int", "str", "frame"].includes(key.type)) {
-      problems.push(`key "${name}" type must be int, str, or frame`);
+      add("keyBadType", { key: name }, `key "${name}" type must be int, str, or frame`);
       continue;
     }
-    if ("pad" in key && key.pad !== undefined && !(Number.isInteger(key.pad) && key.pad >= 1 && key.pad <= 10)) problems.push(`key "${name}" pad must be 1..10`);
+    if ("pad" in key && key.pad !== undefined && !(Number.isInteger(key.pad) && key.pad >= 1 && key.pad <= 10)) add("keyBadPad", { key: name }, `key "${name}" pad must be 1..10`);
     if (key.type === "str") {
       if (key.pattern !== undefined) {
         try {
           new RegExp(key.pattern);
         } catch {
-          problems.push(`key "${name}" pattern is not a valid regular expression`);
+          add("keyBadPattern", { key: name }, `key "${name}" pattern is not a valid regular expression`);
         }
       }
-      if (key.choices !== undefined && (!Array.isArray(key.choices) || key.choices.length === 0)) problems.push(`key "${name}" choices must be a non-empty list`);
+      if (key.choices !== undefined && (!Array.isArray(key.choices) || key.choices.length === 0)) add("keyBadChoices", { key: name }, `key "${name}" choices must be a non-empty list`);
     }
   }
 
   for (const [name, def] of Object.entries(config.templates)) {
     if (!NAME.test(name)) {
-      problems.push(`template name "${name}" must be lower case letters, digits, "_"`);
+      add("templateBadName", { template: name }, `template name "${name}" must be lower case letters, digits, "_"`);
       continue;
     }
     if (!def || typeof def.path !== "string" || !def.path) {
-      problems.push(`template "${name}" needs a path`);
+      add("templateNoPath", { template: name }, `template "${name}" needs a path`);
       continue;
     }
-    if (!config.roots[def.root]) problems.push(`template "${name}" uses unknown root "${def.root}"`);
-    if (def.kind !== undefined && def.kind !== "file" && def.kind !== "folder") problems.push(`template "${name}" kind must be file or folder`);
+    if (!config.roots[def.root]) add("templateUnknownRoot", { template: name, root: String(def.root) }, `template "${name}" uses unknown root "${def.root}"`);
+    if (def.kind !== undefined && def.kind !== "file" && def.kind !== "folder") add("templateBadKind", { template: name }, `template "${name}" kind must be file or folder`);
     let t: ParsedTemplate;
     try {
       t = compileTemplate(config, name);
     } catch (e) {
-      problems.push(`template "${name}": ${(e as Error).message}`);
+      add("templateInvalid", { template: name, error: (e as Error).message }, `template "${name}": ${(e as Error).message}`);
       continue;
     }
     if (t.path.startsWith("/") || t.path.includes("\\") || t.path.split("/").some((s) => s === ".." || s === ".") || t.path.includes("//") || t.path.endsWith("/"))
-      problems.push(`template "${name}" path must be relative, use "/" between folders, and have no "..", ".", or empty folders`);
+      add("templateBadPath", { template: name }, `template "${name}" path must be relative, use "/" between folders, and have no "..", ".", or empty folders`);
     for (const token of t.tokens) {
       if (!isEntityToken(token)) {
-        if (!config.keys[token]) problems.push(`template "${name}" uses undefined key "{${token}}"`);
+        if (!config.keys[token]) add("templateUndefinedKey", { template: name, token }, `template "${name}" uses undefined key "{${token}}"`);
         continue;
       }
       if (!schema) continue;
       const [type, field] = token.split(".") as [string, string];
       const et = schema[type];
       const f = et?.fields.find((x) => x.key === field);
-      if (!et) problems.push(`template "${name}" uses unknown entity type "${type}"`);
-      else if (!f && field !== "id") problems.push(`template "${name}" uses unknown field "${token}"`);
-      else if (f && !PATH_FIELD_TYPES.has(f.type)) problems.push(`template "${name}" field "${token}" is a ${f.type} field; use a text, number, enum, status, or date field`);
+      if (!et) add("templateUnknownType", { template: name, type }, `template "${name}" uses unknown entity type "${type}"`);
+      else if (!f && field !== "id") add("templateUnknownField", { template: name, token }, `template "${name}" uses unknown field "${token}"`);
+      else if (f && !PATH_FIELD_TYPES.has(f.type))
+        add("templateBadFieldType", { template: name, token, type: f.type }, `template "${name}" field "${token}" is a ${f.type} field; use a text, number, enum, status, or date field`);
     }
   }
   if (config.software !== undefined) {
-    if (!config.software || typeof config.software !== "object" || Array.isArray(config.software)) problems.push("software must be an object");
+    if (!config.software || typeof config.software !== "object" || Array.isArray(config.software)) add("softwareNotObject", {}, "software must be an object");
     else
       for (const [key, sw] of Object.entries(config.software)) {
-        if (!/^[a-z][a-z0-9_]{0,39}$/.test(key)) problems.push(`software key "${key}" must be lower case letters, digits, "_"`);
+        if (!/^[a-z][a-z0-9_]{0,39}$/.test(key)) add("softwareBadKey", { software: key }, `software key "${key}" must be lower case letters, digits, "_"`);
         if (!sw || typeof sw !== "object") {
-          problems.push(`software "${key}" must be an object`);
+          add("softwareEntryNotObject", { software: key }, `software "${key}" must be an object`);
           continue;
         }
         if (sw.versions !== undefined && (!Array.isArray(sw.versions) || sw.versions.some((v) => typeof v !== "string" || !/^[0-9][0-9A-Za-z.]*$/.test(v))))
-          problems.push(`software "${key}" versions must be a list like ["4.2", "4.3"]`);
-        if (sw.args !== undefined && (!Array.isArray(sw.args) || sw.args.some((a) => typeof a !== "string"))) problems.push(`software "${key}" args must be a list of strings`);
+          add("softwareBadVersions", { software: key }, `software "${key}" versions must be a list like ["4.2", "4.3"]`);
+        if (sw.args !== undefined && (!Array.isArray(sw.args) || sw.args.some((a) => typeof a !== "string"))) add("softwareBadArgs", { software: key }, `software "${key}" args must be a list of strings`);
         if (sw.env !== undefined && (typeof sw.env !== "object" || Object.entries(sw.env).some(([k, v]) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(k) || typeof v !== "string")))
-          problems.push(`software "${key}" env must map variable names to strings`);
+          add("softwareBadEnv", { software: key }, `software "${key}" env must map variable names to strings`);
         for (const [os, list] of Object.entries(sw.paths ?? {})) {
-          if (!OSES.includes(os as Os)) problems.push(`software "${key}" has paths for unknown system "${os}"`);
-          else if (!Array.isArray(list) || list.some((p) => typeof p !== "string" || !isAbsoluteFor(os as Os, p))) problems.push(`software "${key}" ${os} paths must be absolute`);
+          if (!OSES.includes(os as Os)) add("softwareUnknownSystem", { software: key, system: os }, `software "${key}" has paths for unknown system "${os}"`);
+          else if (!Array.isArray(list) || list.some((p) => typeof p !== "string" || !isAbsoluteFor(os as Os, p))) add("softwarePathsNotAbsolute", { software: key, os }, `software "${key}" ${os} paths must be absolute`);
         }
-        problems.push(...pluginProblems(key, sw.plugins));
+        problems.push(...pluginIssues(key, sw.plugins));
       }
   }
   if (config.publish !== undefined) {
     const pub = config.publish;
-    if (!pub || typeof pub.entityType !== "string") problems.push("publish.entityType must name an entity type");
+    if (!pub || typeof pub.entityType !== "string") add("publishNoType", {}, "publish.entityType must name an entity type");
     else if (schema) {
       const et = schema[pub.entityType];
-      if (!et) problems.push(`publish.entityType "${pub.entityType}" does not exist`);
+      if (!et) add("publishUnknownType", { type: pub.entityType }, `publish.entityType "${pub.entityType}" does not exist`);
       else
         for (const [key, spec] of Object.entries(PUBLISH_FIELDS)) {
           const f = et.fields.find((x) => x.key === key);
+          const types = spec.types.join(" or ");
           if (!f) {
-            if (spec.required) problems.push(`publish type "${pub.entityType}" needs a ${spec.types.join(" or ")} field "${key}"`);
-          } else if (!spec.types.includes(f.type)) problems.push(`publish type field "${pub.entityType}.${key}" must be ${spec.types.join(" or ")}, not ${f.type}`);
+            if (spec.required) add("publishMissingField", { type: pub.entityType, field: key, types }, `publish type "${pub.entityType}" needs a ${types} field "${key}"`);
+          } else if (!spec.types.includes(f.type))
+            add("publishBadField", { type: pub.entityType, field: key, types, actual: f.type }, `publish type field "${pub.entityType}.${key}" must be ${types}, not ${f.type}`);
         }
     }
   }

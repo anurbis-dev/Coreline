@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { DEFAULT_SECTIONS, bucketRange, changeSections, cleanSpec, defaultSections, filterChips, panelSections, rangeCondition, sectionKind } from "./filter-panel.js";
+import { DEFAULT_SECTIONS, bucketRange, changeSections, cleanSpec, defaultSections, panelSections, rangeCondition, sectionKind } from "./filter-panel.js";
 import { facetCondition, viewFilter } from "./grid-state.js";
 
 const field = (/** @type {string} */ key, /** @type {string} */ type, extra = {}) => ({ key, label: key[0].toUpperCase() + key.slice(1), type, builtin: false, required: false, filterable: true, unique: false, description: "", ...extra });
@@ -109,13 +109,4 @@ test("ticks compile by kind: lists with contains_any, ranges OR-ed with values a
       { field: "status", op: "in", value: ["ip"] },
     ],
   });
-});
-
-test("chips sum up the ticked values and the advanced conditions", () => {
-  const state = { q: "", sort: [], facets: { status: ["ip", "rev"], step: [] }, filter: { and: [{ field: "a", op: "is", value: 1 }, { field: "b", op: "is", value: 2 }] } };
-  const chips = filterChips(state, (k) => (k === "status" ? "Status" : undefined), (_k, v) => String(v).toUpperCase());
-  assert.deepEqual(chips, [
-    { key: "status", label: "Status", values: "IP, REV", kind: "facet" },
-    { key: "", label: "", values: "2", kind: "conditions" },
-  ]);
 });

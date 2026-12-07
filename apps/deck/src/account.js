@@ -121,10 +121,40 @@ export async function myProjects(server, apiKey) {
  */
 export async function openSession(serverInput, login, password, previous = null) {
   const server = normalizeServer(serverInput);
-  const session = /** @type {{ token: string, user: { id: number, login: string, name: string } }} */ (
+  const session = /** @type {{ token: string, user: { id: number, login: string, name: string }, passwordChangeRequired?: boolean }} */ (
     await api(server, null, "POST", "/api/auth/login", { login, password, returnToken: true })
   );
+  if (session.passwordChangeRequired === true) {
+    // The account must set a new password first (ADR-0054): such a session can do nothing else, so it cannot create
+    // Deck's key. The person changes the password in the browser (<server>/account), then signs in here again.
+    await closeSession(server, session.token);
+    throw new ApiError(403, PASSWORD_CHANGE_REQUIRED, "set a new password in the browser, then sign in again");
+  }
   return keyForSession(server, session, previous);
+}
+
+/** The server's answer when the account must set a new password before anything else (ADR-0054). */
+export const PASSWORD_CHANGE_REQUIRED = "password_change_required";
+
+/**
+ * Where the person changes their password: the web client's "My account" page on that server.
+ * @param {string} serverInput
+ */
+export function accountPage(serverInput) {
+  return `${normalizeServer(serverInput)}/account`;
+}
+
+/**
+ * Ends a short-lived session; a failure only leaves it to expire on its own.
+ * @param {string} server
+ * @param {string} token
+ */
+async function closeSession(server, token) {
+  try {
+    await api(server, token, "POST", "/api/auth/logout");
+  } catch {
+    // The session expires on its own.
+  }
 }
 
 /**
@@ -191,15 +221,19 @@ async function keyForSession(server, session, previous) {
         // The old key may already be gone, or its server unreachable. The new one still replaces it locally.
       }
     }
-    const created = /** @type {{ id: number, token: string }} */ (await api(server, session.token, "POST", "/api/auth/api-keys", { name: DESKTOP_KEY_NAME }));
+    let created;
+    try {
+      created = /** @type {{ id: number, token: string }} */ (await api(server, session.token, "POST", "/api/auth/api-keys", { name: DESKTOP_KEY_NAME }));
+    } catch (e) {
+      // For example password_change_required from a server that does not say so in the sign-in answer.
+      await closeSession(server, session.token);
+      throw e;
+    }
     apiKey = created.token;
     apiKeyId = created.id;
   }
-  try {
-    await api(server, session.token, "POST", "/api/auth/logout");
-  } catch {
-    // The session expires on its own. The API key is what the agent uses.
-  }
+  // The API key is what the agent uses.
+  await closeSession(server, session.token);
   if (typeof apiKey !== "string" || typeof apiKeyId !== "number") throw new ApiError(500, "internal", "could not store an API key");
   return {
     server,

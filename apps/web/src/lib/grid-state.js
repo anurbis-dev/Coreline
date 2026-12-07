@@ -104,6 +104,16 @@ export function viewFilter(state, projectId, extra, isList) {
 }
 
 /**
+ * The state with every filter cleared (ticks and advanced conditions); the search text and the sort stay.
+ * @param {GridState} state
+ * @returns {GridState}
+ */
+export function clearedFilters(state) {
+  const { facets: _facets, ...rest } = state;
+  return { ...rest, filter: null };
+}
+
+/**
  * Number of conditions in a filter tree.
  * @param {any} filter
  * @returns {number}

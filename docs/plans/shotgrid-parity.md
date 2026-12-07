@@ -124,7 +124,7 @@ Gaps:
 | Date and number ranges, presets | None (dates and numbers only in the builder) |
 | Search within a section | None |
 | Zero-count values greyed or hidden | Not handled consistently |
-| Filter summary and chips above the grid | Only a count on the button ("Filter (1)") |
+| Filter summary and chips above the grid (the owner chose no chips: a highlighted Filter button, its right-click / long-press menu clears) | Only a count on the button ("Filter (1)") |
 | Live counts when other people change data | Counts load once per open and change; realtime deltas do not refresh them |
 | Saved views menu | Views exist on the server (ADR-0021) but the grid has no menu |
 
@@ -163,7 +163,7 @@ Gaps:
    - **Batch**: `POST /api/group-counts` takes `fields: [...]` and answers all open sections in one round. Each section is computed with its own selection left out of the filter, as the client does now.
    - The budget: 10 sections on a 100k-row project under 150 ms for indexed (fast filter) fields. Non-indexed fields are marked as "slow" in the picker, as the admin's fast-filter switch does.
 8. **Live counts** (rule 5). The panel subscribes to the same realtime view as the grid. On a delta it marks the counts stale and refreshes open sections, debounced to once per second, never on every event.
-9. **Summary bar.** A one-line strip above the grid lists the active sections as chips ("Status: ip, rev ✕", "Step: Animation ✕", "Due: this week ✕", "Conditions (2) ✕"). Each chip can be removed. The bar also offers "Clear all" and "Save view".
+9. **No chips over the grid (the owner's correction, 2026-12-07).** The Filter button is highlighted, with the number of active parts ("Filter (2)"), whenever a filter applies; what is ticked is seen in the panel itself. "Clear all filters" and the advanced builder are in the button's own menu: right-click, or a long press on a touch screen. "Save view" comes with the views menu (point 10).
 10. **Views.** A view menu next to the type title: personal and shared views, "Save", "Save as…", "Set as project default".
     - A view stores filter, panel sections, columns (including linked and summary columns), sort, grouping and summaries.
     - Column widths stay personal. This fixes the ShotGrid annoyance where saving a view also saves your widths.
@@ -572,7 +572,7 @@ The entity page comes first (the owner's three emphases plus density), because e
 | # | Stage | Content | Size | PRs |
 |---|---|---|---|---|
 | 1 | `stage/p1-…` | A1 nav order and switcher (ADR-0045, `stage/p1-nav`); A2 densities, type, status pills, number formats, wide-screen columns; page header and toolbar; frame count from the media (worker, may slip to a later PR) | M | 3 |
-| 2 | `stage/p2-filter-panel` | F1: ADR; `group-counts` for multi-value fields, paths, buckets and batch, with CLI; docked panel with sections as data, value / range / text kinds, search, "add section", summary chips, live counts | L | 4 |
+| 2 | `stage/p2-filter-panel` | F1: ADR; `group-counts` for multi-value fields, paths, buckets and batch, with CLI; docked panel with sections as data, value / range / text kinds, search, "add section", a highlighted Filter button with a clear menu (no chips, the owner's correction), live counts | L | 4 |
 | 3 | `stage/p3-deep-fields` | F2: shared nested field picker; path columns in the grid with editing of the linked record; sort by path on the server; group by path | M | 3 |
 | 4 | `stage/p4-summaries` | F3: ADR; `POST /api/aggregate` with grouping sets and CLI; summary row and group header summaries; status breakdown bar; saved views menu with panel and summaries | M–L | 3–4 |
 | 5 | `stage/p5-step-columns` | B2: step columns on top of F2; create-task cell; rollup bar; optional status automation (ADR) | L | 3 |

@@ -3,10 +3,10 @@
 # update from it. publish-deck.cmd in the repository root calls this script.
 #   powershell -ExecutionPolicy Bypass -File tools\dev\publish-deck-local.ps1
 #   ... -Server http://localhost:3000 -Channel stable -Version 0.2.0 -SkipBuild
-# Without -Version the build gets the version in apps/deck/package.json plus a time stamp (0.1.0-local.20261203153000),
-# so every run is a new release that Decks on the channel update to. Signing in: CORELINE_TOKEN (an administrator's
-# API key) when set, else local sign-in (LOCAL_SIGN_IN=admin in .env, as start-local.ps1 sets it up), else the CLI's
-# own saved login (coreline login).
+# Without -Version the build gets the Coreline release version (the root package.json, which the server reports too)
+# plus a time stamp (0.1.0-local.20261203153000), so every run is a new release that Decks on the channel update to.
+# Signing in: CORELINE_TOKEN (an administrator's API key) when set, else local sign-in (LOCAL_SIGN_IN=admin in .env,
+# as start-local.ps1 sets it up), else the CLI's own saved login (coreline login).
 param(
   [string]$Server = "http://localhost:3000",
   [string]$Channel = "stable",
@@ -28,7 +28,7 @@ try {
 
 # With -SkipBuild the version is read from the built latest.yml by the server.
 if (-not $Version -and -not $SkipBuild) {
-  $base = (Get-Content (Join-Path $deck "package.json") -Raw | ConvertFrom-Json).version
+  $base = (Get-Content (Join-Path $repo "package.json") -Raw | ConvertFrom-Json).version
   $Version = "$base-local.$(Get-Date -Format 'yyyyMMddHHmmss')"
 }
 if ($Version -and $Version -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') { throw "version must look like 1.2.3 or 1.2.3-local.1: $Version" }
@@ -44,12 +44,13 @@ try {
     $env:CSC_IDENTITY_AUTO_DISCOVERY = "false"
     & npm run bundle:agent -w "@coreline/deck"
     if ($LASTEXITCODE -ne 0) { throw "bundling the agent failed" }
-    Push-Location $deck
+    # scripts/build.mjs runs electron-builder with this version (ADR-0053).
+    $env:CORELINE_DECK_VERSION = $Version
     try {
-      & npx electron-builder --win nsis --publish never "-c.extraMetadata.version=$Version"
+      & node (Join-Path $deck "scripts\build.mjs") --win nsis --publish never
       if ($LASTEXITCODE -ne 0) { throw "electron-builder failed" }
     } finally {
-      Pop-Location
+      Remove-Item Env:CORELINE_DECK_VERSION -ErrorAction SilentlyContinue
     }
   }
   $files = @(Get-ChildItem $out -File | Where-Object { $_.Name -match '\.exe$|\.exe\.blockmap$|^latest\.yml$' } | ForEach-Object { $_.FullName })

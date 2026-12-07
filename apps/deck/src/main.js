@@ -10,7 +10,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { dirname, extname, join, normalize, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { defaultConfigPath } from "./account.js";
+import { accountPage, defaultConfigPath } from "./account.js";
 import { devAgentEntry } from "./agent-process.js";
 import { Autostart, HIDDEN_FLAG } from "./autostart.js";
 import { DECK_SCHEME, findDeckLink, parseDeckLink } from "./deep-link.js";
@@ -396,6 +396,17 @@ if (updateSmokeOut) {
     const page = updates.state().downloadPage;
     if (page) await shell.openExternal(page);
     return { ok: Boolean(page) };
+  });
+  // "Set a new password" (ADR-0054): the server's My account page in the browser, for the server typed in the form.
+  ipcMain.handle("open-account", async (_event, server) => {
+    let page;
+    try {
+      page = accountPage(String(server ?? ""));
+    } catch {
+      return { ok: false };
+    }
+    await shell.openExternal(page);
+    return { ok: true };
   });
   ipcMain.handle("settings", async () => ({ autostart: await autostart.get().catch(() => false), canAutostart: app.isPackaged }));
   ipcMain.handle("set-autostart", async (_event, on) => {
