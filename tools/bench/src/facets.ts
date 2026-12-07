@@ -8,6 +8,8 @@ import { createPool } from "../../../apps/server/src/db/pool.ts";
 import { migrate } from "../../../apps/server/src/db/migrate.ts";
 import { MetaService, type LoadedSchema } from "../../../apps/server/src/meta/meta.ts";
 import { facetCounts, runAggregates, type FacetSection } from "../../../apps/server/src/data/aggregate.ts";
+import { CountsCache } from "../../../apps/server/src/data/counts-cache.ts";
+import { applyBatch } from "../../../apps/server/src/data/write.ts";
 import { countRecords } from "../../../apps/server/src/data/query.ts";
 import { summarize, type Summary } from "./stats.ts";
 
@@ -142,6 +144,16 @@ const summaries = [
 ];
 // The panel's default sections (status, step / links, people, tags), as the plan ranks them.
 const defaults: FacetSection[] = [{ field: "status" }, { field: "step" }, { field: "assignees", order: "count", limit: 50 }, { field: "tags" }, { field: "entity:shot.sequence" }, { field: "entity", order: "count", limit: 50 }];
+const cache = new CountsCache(pool);
+const tickStatus = defaults.map((s) => (s.field === "status" ? { ...s, selection: { field: "status", op: "in", value: ["ip", "rev"] } } : s));
+/** Time of the tick alone in the "ticked after it loaded" case (the case's own time includes the first load). */
+const tickTimes: number[] = [];
+let touched = 0;
+/** One journaled change to a record of a type, as an artist's edit would make. */
+async function touch(type: string): Promise<void> {
+  const row = (await pool.query(`SELECT id, version FROM "e_${type}" ORDER BY id LIMIT 1`)).rows[0];
+  await applyBatch(pool, schema, null, [{ op: "update", type, id: Number(row.id), version: Number(row.version), fields: { name: `touched ${++touched}` } }]);
+}
 const cases: Array<[string, number | null, () => Promise<unknown>]> = [
   ["Default panel: 6 sections, none ticked", 150, () => facetCounts(pool, schema, { type: "task", filter: P1, sections: defaults })],
   ["Default panel: 6 sections, status and tags ticked", 150, () =>
@@ -163,12 +175,34 @@ const cases: Array<[string, number | null, () => Promise<unknown>]> = [
       facetCounts(pool, schema, { type: "task", filter: P1, sections: [{ field: "j_status" }] }),
       runAggregates(pool, schema, { type: "task", queries: [{ filter: P1, groupBy: [{ field: "j_status" }], aggregates: [{ op: "sum", field: "j_bid" }] }] }),
     ])],
+  // The counts cache (ADR-0048): the route keeps one per server; each case here starts from its own state.
+  ["Cache: default panel, cold (nothing cached yet)", 150, async () => {
+    cache.clear();
+    await facetCounts(pool, schema, { type: "task", filter: P1, sections: defaults }, undefined, undefined, cache);
+  }],
+  ["Cache: default panel opened again (nothing changed)", 150, () => facetCounts(pool, schema, { type: "task", filter: P1, sections: defaults }, undefined, undefined, cache)],
+  ["Cache: default panel, status ticked after it loaded", 150, async () => {
+    cache.clear();
+    await facetCounts(pool, schema, { type: "task", filter: P1, sections: defaults }, undefined, undefined, cache);
+    const t = performance.now();
+    await facetCounts(pool, schema, { type: "task", filter: P1, sections: tickStatus }, undefined, undefined, cache);
+    tickTimes.push(performance.now() - t);
+  }],
+  ["Cache: default panel after a change to a person (not a dependency)", 150, async () => {
+    await touch("person");
+    await facetCounts(pool, schema, { type: "task", filter: P1, sections: defaults }, undefined, undefined, cache);
+  }],
 ];
 const rows: Array<[string, number | null, Summary]> = [];
 for (const [name, budget, fn] of cases) {
   const s = await measure(fn);
   rows.push([name, budget, s]);
   console.log(`${name.padEnd(60)} p50 ${s.p50.toFixed(1)} ms  p95 ${s.p95.toFixed(1)} ms`);
+  if (name.startsWith("Cache: default panel, status ticked")) {
+    const tick = summarize(tickTimes.slice(-RUNS));
+    rows.push(["Cache: the status tick alone (status from the cache, 5 sections counted)", 150, tick]);
+    console.log(`${"Cache: the status tick alone".padEnd(60)} p50 ${tick.p50.toFixed(1)} ms  p95 ${tick.p95.toFixed(1)} ms`);
+  }
 }
 await pool.end();
 

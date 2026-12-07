@@ -9,6 +9,7 @@ import { compileFilter, fieldValueExpr, linkExpressions } from "../filter/compil
 import type { LoadedSchema } from "../meta/meta.ts";
 import type { Access } from "../auth/permissions.ts";
 import { prepare, QueryError } from "./query.ts";
+import { CountsCache } from "./counts-cache.ts";
 
 export const DATE_BUCKETS = ["day", "week", "month", "year"] as const;
 export type Bucket = (typeof DATE_BUCKETS)[number] | { width: number };
@@ -786,6 +787,8 @@ export async function facetCounts(
   access?: Access,
   /** The most groups a section may ask for; the one-field form of /api/group-counts allows more. */
   maxLimit = MAX_FACET_LIMIT,
+  /** Section counts kept until the journal shows a change they depend on (ADR-0048); used with a pool only. */
+  cache?: CountsCache,
 ): Promise<Record<string, FacetCounts>> {
   const sections = input.sections;
   if (!Array.isArray(sections) || sections.length === 0 || sections.length > MAX_SECTIONS) throw new QueryError(`expected 1 to ${MAX_SECTIONS} sections`);
@@ -810,8 +813,26 @@ export async function facetCounts(
     const parts = [...(input.filter !== undefined ? [input.filter] : []), ...others];
     return parts.length === 0 ? undefined : parts.length === 1 ? parts[0] : { and: parts };
   };
+  const out: Record<string, FacetCounts> = {};
+  // With a cache, each section is looked up on its own: ticking a value changes the other sections' filters, not its
+  // own, so its counts come from the cache while only the others are counted again.
+  let missing = sections.map((_, i) => i);
+  const useCache = cache !== undefined && typeof (db as pg.Pool).totalCount === "number";
+  let position = 0;
+  const cacheKeys: string[] = [];
+  if (useCache) {
+    position = await cache.position();
+    const fp = access ? cache.fingerprint(access, schema) : JSON.stringify([schema.version, "unrestricted"]);
+    missing = [];
+    sections.forEach((s, i) => {
+      cacheKeys[i] = JSON.stringify([fp, input.type, input.timeZone ?? "UTC", filterOf(i) ?? null, s.field, s.bucket ?? null, s.limit ?? DEFAULT_FACET_LIMIT, s.order ?? "value"]);
+      const hit = cache.get<FacetCounts>(cacheKeys[i]!);
+      if (hit) out[keys[i]!] = hit;
+      else missing.push(i);
+    });
+  }
   const groups = new Map<string, { filter: unknown; members: number[] }>();
-  sections.forEach((_, i) => {
+  missing.forEach((i) => {
     const filter = filterOf(i);
     const key = JSON.stringify(filter ?? null);
     const g = groups.get(key) ?? { filter, members: [] };
@@ -819,6 +840,7 @@ export async function facetCounts(
     groups.set(key, g);
   });
   const list = [...groups.values()];
+  if (!list.length) return Object.fromEntries(keys.map((k) => [k, out[k]!]));
   const queries: AggregateQuery[] = list.map((g) => ({
     ...(g.filter !== undefined ? { filter: g.filter } : {}),
     facets: g.members.map((i) => {
@@ -827,12 +849,21 @@ export async function facetCounts(
     }),
   }));
   const results = await runAggregates(db, schema, { type: input.type, ...(input.timeZone ? { timeZone: input.timeZone } : {}), queries }, access);
-  const out: Record<string, FacetCounts> = {};
   list.forEach((g, qi) => {
     const r = results[qi]!;
     g.members.forEach((i, c) => {
       const f = r.facets![c]!;
       out[keys[i]!] = { groups: f.groups.map((x) => ({ value: x.by[0] ?? null, count: x.count })), total: r.count, truncated: f.truncated };
+      if (!useCache) return;
+      // What the counts depend on: the type, the records its filter and the section's path go through, and those
+      // the reader's row conditions go through.
+      const context = { me: access?.user.person ?? null, myProjects: access?.myProjects ?? [], ...(input.timeZone ? { timeZone: input.timeZone } : {}) };
+      const filter = filterOf(i);
+      const resolved = filter === undefined ? null : validateFilter(filter, view.schema, input.type, context);
+      const path = validateFilter({ field: sections[i]!.field, op: "is_null" }, view.schema, input.type);
+      if (resolved && !resolved.ok) return;
+      const deps = CountsCache.dependencies(access, [input.type], [...(resolved?.ok ? [resolved.filter] : []), ...(path.ok ? [path.filter] : [])]);
+      cache.set(cacheKeys[i]!, deps, position, out[keys[i]!]);
     });
   });
   // In the order the sections were asked for.
