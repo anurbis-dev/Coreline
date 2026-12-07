@@ -687,7 +687,7 @@ function recordPicker(scope) {
   if (project === null) return { element, chosen: () => null };
   const type = h("select", { class: "ct-input", id: "ct-form-previewType", "aria-label": t("config.previewType") }, h("option", { value: "" }, t("config.previewSamplesOption")));
   const search = h("input", { class: "ct-input", id: "ct-form-previewSearch", type: "search", autocomplete: "off", placeholder: t("config.previewSearch"), "aria-label": t("config.previewSearch"), disabled: true });
-  const results = h("div", { class: "ct-config__record-results", role: "listbox", "aria-label": t("config.previewResults") });
+  const results = h("div", { class: "ct-config__record-results", role: "group", "aria-label": t("config.previewResults") });
   const status = h("p", { class: "ct-muted", "aria-live": "polite" });
   element.append(type, search, results, status);
   const announce = () => element.dispatchEvent(new Event("change", { bubbles: true }));
@@ -748,7 +748,7 @@ function recordPicker(scope) {
         render(
           results,
           records.length
-            ? records.map((r) => h("button", { type: "button", class: "ct-button ct-button--quiet", role: "option", onclick: () => void pick(r) }, r.display || `#${r.id}`))
+            ? records.map((r) => h("button", { type: "button", class: "ct-button ct-button--quiet", onclick: () => void pick(r) }, r.display || `#${r.id}`))
             : h("p", { class: "ct-muted" }, t("config.previewNoRecords")),
         );
       } catch (e) {
