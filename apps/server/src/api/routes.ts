@@ -146,7 +146,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
       registerDeckRoutes(api, { pool: deps.pool, decks: deps.decks ?? new DeckRouter(), signedIn, accessOf });
       registerDeckReleaseRoutes(api, { releases: new DeckReleases(deps.pool, deps.files), files: deps.files, signedIn, requireAdmin });
       registerNotificationRoutes(api, { pool: deps.pool, accessOf, requireAdmin, schema: () => schemas.get() });
-      registerSchemaAdminRoutes(api, { meta: deps.meta, requireAdmin, reload: () => schemas.reload(), describe: describeSchema });
+      registerSchemaAdminRoutes(api, { meta: deps.meta, requireAdmin, schema: () => schemas.get(), reload: () => schemas.reload(), describe: describeSchema });
 
       // Server settings (ADR-0015): administrators only; `null` resets a key to its default.
       api.get("/settings", async (req) => {

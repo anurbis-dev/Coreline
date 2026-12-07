@@ -2,10 +2,13 @@
 // lists; switch entity types and fields per project. Every change is a schema event; clients reload the schema.
 
 import type { FastifyInstance, FastifyRequest } from "fastify";
-import type { LoadedSchema, MetaService } from "../meta/meta.ts";
+import { MetaError, type LoadedSchema, type MetaService } from "../meta/meta.ts";
+import { isRollupShape, rollupProblem } from "../tasks/rollups.ts";
 
 interface Context {
   meta: MetaService;
+  /** The current schema, to check settings that name other fields (rollups, ADR-0058). */
+  schema(): Promise<LoadedSchema>;
   requireAdmin(req: FastifyRequest): number;
   reload(): Promise<LoadedSchema>;
   describe(s: LoadedSchema, project?: number): unknown;
@@ -95,6 +98,8 @@ export function registerSchemaAdminRoutes(api: FastifyInstance, ctx: Context): v
                 fps: { type: "number" },
                 // Any JSON value, checked against the field type (ADR-0030); null removes the default.
                 default: {},
+                // A status rollup (ADR-0058); null removes it.
+                rollup: {},
               },
             },
           },
@@ -103,6 +108,16 @@ export function registerSchemaAdminRoutes(api: FastifyInstance, ctx: Context): v
     },
     async (req) => {
       const { type, field } = req.params as { type: string; field: string };
+      const rollup = (req.body as { settings?: { rollup?: unknown } }).settings?.rollup;
+      if (rollup !== undefined && rollup !== null) {
+        // The rule names another type's fields and values: checked against the schema it will run on.
+        const schema = await ctx.schema();
+        const def = schema.types.get(type)?.fields.get(field)?.def;
+        if (!def) throw new MetaError(`unknown field "${field}" on "${type}"`);
+        if (!isRollupShape(rollup)) throw new MetaError("rollup must be { type, via, field, rules: [{ all | any: [values], then }], else?, auto? }");
+        const problem = rollupProblem(schema, type, def, rollup);
+        if (problem) throw new MetaError(`rollup: ${problem}`);
+      }
       await ctx.meta.updateField(ctx.requireAdmin(req), type, field, req.body as Parameters<MetaService["updateField"]>[3]);
       return done();
     },

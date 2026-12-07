@@ -11,6 +11,7 @@ import { thumbnailSources } from "../meta/thumbnail.ts";
 import { fieldValueExpr, linkExpressions } from "../filter/compile.ts";
 import { prepare, queryRecords, QueryError, type SortKey } from "./query.ts";
 import { rowToRecord, selectColumns, type StoredRecord } from "./records.ts";
+import { linkedCounts, ruleOf, suggest } from "../tasks/rollups.ts";
 
 export const MAX_COLUMNS = 20;
 export const MAX_COLUMN_IDS = 1000;
@@ -53,6 +54,8 @@ export const MAX_STEP_TASKS = 20;
 export type ColumnSpec =
   /** Step columns (ADR-0058). */
   | { key?: string; stepTasks: StepTasksSpec }
+  /** The suggestion of a field's status rollup (ADR-0058). */
+  | { key?: string; rollup: string }
   /** The record's thumbnail from its type's sources (ADR-0028). */
   | { key?: string; thumbnail: true }
   /** A field reached through single links, written like a filter path: "entity:shot.sequence.code". */
@@ -83,6 +86,7 @@ export function columnKey(spec: ColumnSpec): string {
   if (spec.key) return spec.key;
   if ("thumbnail" in spec) return THUMBNAIL_KEY;
   if ("path" in spec) return spec.path;
+  if ("rollup" in spec) return `rollup:${String(spec.rollup)}`;
   if ("stepTasks" in spec) return spec.stepTasks && typeof spec.stepTasks === "object" ? `${String(spec.stepTasks.type)}.${String(spec.stepTasks.via)}:steps` : "stepTasks";
   const s = spec.summary;
   return `${s.type}.${s.via}:${s.op}${s.field ? `:${s.field}` : ""}`;
@@ -116,7 +120,8 @@ export function prepareColumns(
     if (spec && typeof spec === "object" && "path" in spec && typeof spec.path === "string") return pathColumn(pool, access, type, key, spec.path, i);
     if (spec && typeof spec === "object" && "summary" in spec && spec.summary) return summaryColumn(pool, schema, access, type, key, spec.summary, i, timeZone);
     if (spec && typeof spec === "object" && "stepTasks" in spec && spec.stepTasks) return stepTasksColumn(pool, schema, access, type, key, spec.stepTasks, i, timeZone);
-    throw new QueryError(`column ${i}: expected { path }, { summary }, { stepTasks }, or { thumbnail: true }`);
+    if (spec && typeof spec === "object" && "rollup" in spec && typeof spec.rollup === "string") return rollupColumn(pool, schema, access, type, key, spec.rollup, i);
+    throw new QueryError(`column ${i}: expected { path }, { summary }, { stepTasks }, { rollup }, or { thumbnail: true }`);
   });
 }
 
@@ -260,6 +265,33 @@ function summaryColumn(
         else if (s.op === "min" || s.op === "max") v = normalize(field!, v);
         else if (s.op === "list") v = (v as unknown[] | null)?.map((x) => normalize(field!, x)).sort() ?? [];
         out.set(Number(row.p), v);
+      }
+      return out;
+    },
+  };
+}
+
+/**
+ * A field's rollup suggestion (ADR-0058): `{ value, breakdown: [{ value, count }], total }` per row, from the linked
+ * records the reader may see. The field, the linked type and its fields must be visible to the reader.
+ */
+function rollupColumn(pool: pg.Pool, schema: LoadedSchema, access: Access, type: string, key: string, field: string, i: number): PreparedColumn {
+  const at = `column ${i}`;
+  if (!access.schema.types.get(type)?.fields.has(field)) throw new QueryError(`${at}: unknown field "${field}" on "${type}"`);
+  const rule = ruleOf(schema, type, field);
+  if (!rule) throw new QueryError(`${at}: "${type}.${field}" has no rollup`);
+  const child = access.schema.types.get(rule.type);
+  if (!child || !child.fields.has(rule.via) || !child.fields.has(rule.field)) throw new QueryError(`${at}: "${type}.${field}" has no rollup`);
+  return {
+    key,
+    dependsOn: [rule.type],
+    async compute(ids) {
+      const counts = await linkedCounts(pool, schema, type, rule, ids, access);
+      const out = new Map<number, unknown>();
+      for (const id of ids) {
+        const c = counts.get(id) ?? new Map<string, number>();
+        const breakdown = [...c].map(([value, count]) => ({ value: value === "" ? null : value, count })).sort((a, b) => b.count - a.count || String(a.value).localeCompare(String(b.value)));
+        out.set(id, { value: suggest(rule, c), breakdown, total: breakdown.reduce((n, x) => n + x.count, 0) });
       }
       return out;
     },
