@@ -9,10 +9,10 @@
 // range), numbers (bands with counts when the section has a bucket, a range) and text ("contains").
 
 import { t } from "../../i18n/index.js";
-import { api } from "../../lib/api.js";
+import { api, errorMessageKey } from "../../lib/api.js";
 import { h, render } from "../../lib/dom.js";
 import { PATH_SEPARATOR, pathChoices, resolvePath } from "../../lib/field-paths.js";
-import { DATE_PRESETS, LIST_TYPES, bucketRange, changeSections, defaultSections, panelSections, sectionKind } from "../../lib/filter-panel.js";
+import { DATE_PRESETS, LIST_TYPES, bucketRange, changeSections, panelSections, sectionKind } from "../../lib/filter-panel.js";
 import { formatValue } from "../../lib/format.js";
 import { clearedFilters, countConditions, facetCondition, viewFilter } from "../../lib/grid-state.js";
 import { NAMES_EVENT, links } from "../../lib/links.js";
@@ -160,61 +160,78 @@ export function createFacets(o) {
     return null;
   };
 
-  /** The newest request: a late answer for an older filter must not overwrite newer counts. */
-  let asked = 0;
+  /** The newest request per section: a late answer for an older filter must not overwrite newer counts. @type {Record<string, number>} */
+  const asked = {};
   /**
-   * Counts every open section in one request. A section counts with the base filter and the other sections' ticks;
-   * the server leaves its own ticks out (ADR-0048).
+   * Counts sections: each request holds at most MAX_BATCH of them, and its base filter holds every tick outside the
+   * request (closed sections, text, ranges without bands, the other requests' sections, keys from a shared link), so
+   * every count sees all other ticks. The server leaves a section's own `selection` out of its count (ADR-0048).
+   * @param {Section[]} [only] the sections to count; all open countable ones by default
    */
-  const load = async () => {
-    const ticket = ++asked;
-    const open = sections().filter((s) => opened[s.key] && countable(s));
+  const load = async (only) => {
+    const open = (only ?? sections()).filter((s) => opened[s.key] && countable(s));
     if (!open.length) return;
+    const tickets = Object.fromEntries(open.map((s) => [s.key, (asked[s.key] = (asked[s.key] ?? 0) + 1)]));
+    const fresh = (/** @type {Section} */ s) => tickets[s.key] === asked[s.key] && !destroyed;
     const ticks = current();
-    const sent = new Set(open.map((s) => s.key));
-    // Ticks of sections not counted here (closed ones, text, ranges without bands, keys from a shared link) narrow
-    // every count: they go into the base filter. The counted sections' ticks go as their `selection`.
     const { facets: _facets, ...rest } = o.state();
-    const others = Object.fromEntries(Object.entries(ticks).filter(([k]) => !sent.has(k)));
-    const filter = viewFilter({ ...rest, facets: others }, o.projectId, o.extra, isList);
     const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
     /** @param {Section[]} part */
     const request = (part) => {
+      const inPart = new Set(part.map((s) => s.key));
+      const others = Object.fromEntries(Object.entries(ticks).filter(([k]) => !inPart.has(k)));
+      const filter = viewFilter({ ...rest, facets: others }, o.projectId, o.extra, isList);
       const body = {
         type: o.type.key,
         ...(filter ? { filter } : {}),
         timeZone,
-        sections: part.map((s) => ({
-          key: s.key,
-          field: s.key,
-          ...countable(s),
-          ...(ticks[s.key]?.length ? { selection: facetCondition(s.key, ticks[s.key] ?? [], s.list) } : {}),
-        })),
+        sections: part.map((s) => {
+          const selection = ticks[s.key]?.length ? facetCondition(s.key, ticks[s.key] ?? [], s.list) : null;
+          return { key: s.key, field: s.key, ...countable(s), ...(selection ? { selection } : {}) };
+        }),
       };
       return /** @type {Promise<{ sections: Record<string, { groups: { value: unknown, count: number }[], truncated: boolean }> }>} */ (api("POST", "/group-counts", body));
     };
-    try {
-      // The server counts at most MAX_BATCH sections per request; more open sections go in several, side by side.
-      const parts = [];
-      for (let i = 0; i < open.length; i += MAX_BATCH) parts.push(open.slice(i, i + MAX_BATCH));
-      const answers = await Promise.all(parts.map(request));
-      if (ticket !== asked || destroyed) return;
-      const got = Object.assign({}, ...answers.map((a) => a.sections));
-      for (const s of open) {
-        delete failed[s.key];
-        const one = got[s.key];
-        if (one) options[s.key] = { groups: one.groups, truncated: Boolean(one.truncated) };
+    /** @param {Section[]} part */
+    const count = async (part) => {
+      try {
+        const res = await request(part);
+        for (const s of part) {
+          if (!fresh(s)) continue;
+          delete failed[s.key];
+          const one = res.sections[s.key];
+          if (one) options[s.key] = { groups: one.groups, truncated: Boolean(one.truncated) };
+        }
+      } catch (e) {
+        // One section the server refuses must not hide the others' counts: a failed request is asked again one
+        // section at a time, and only the sections that fail on their own show the error.
+        if (part.length > 1) {
+          await Promise.all(part.map((s) => count([s])));
+          return;
+        }
+        for (const s of part) if (fresh(s)) failed[s.key] = t(errorMessageKey(e));
       }
-    } catch (e) {
-      if (ticket !== asked || destroyed) return;
-      for (const s of open) failed[s.key] = /** @type {Error} */ (e).message || t("grid.viewError");
-    }
-    draw();
+    };
+    const parts = [];
+    for (let i = 0; i < open.length; i += MAX_BATCH) parts.push(open.slice(i, i + MAX_BATCH));
+    await Promise.all(parts.map(count));
+    if (!destroyed) draw();
   };
   /** After the filter or the data changed: counts load again (closed sections when opened). */
   const reload = () => {
     for (const s of sections()) if (!opened[s.key]) delete options[s.key];
     void load();
+  };
+
+  /**
+   * Drops typing not applied yet, for one section or all: a clear or a removed section must not get it back.
+   * @param {string} [key]
+   */
+  const cancelTyping = (key) => {
+    for (const k of key === undefined ? Object.keys(pending) : [key]) {
+      clearTimeout(typing[k]);
+      delete pending[k];
+    }
   };
 
   /**
@@ -259,23 +276,28 @@ export function createFacets(o) {
     if (Object.keys(left).length === Object.keys(facets).length) return;
     o.update({ ...o.state(), facets: left });
   };
+  /** The list a change starts from: the person's own, or else the sections shown (studio list or ranking). */
+  const startList = () => o.sections?.() ?? sections().map((x) => x.spec);
   const removeSection = (/** @type {Section} */ s) => {
-    o.setSections?.(changeSections(o.type, o.sections?.() ?? null, studio(), { remove: s.key }));
+    cancelTyping(s.key);
+    o.setSections?.(changeSections(o.type, startList(), studio(), { remove: s.key }));
     dropHidden(new Set(sections().map((x) => x.key)));
     reload();
     draw();
   };
   const resetSections = () => {
     o.setSections?.(null);
-    dropHidden(new Set(defaultSections(o.type, studio()).map((x) => x.field)));
+    // The defaults as shown, the ranking when the studio's list resolves to nothing here.
+    dropHidden(new Set(sections().map((x) => x.key)));
     reload();
     draw();
   };
   /** @param {SectionSpec} spec */
   const addSection = (spec) => {
-    o.setSections?.(changeSections(o.type, o.sections?.() ?? null, studio(), { add: spec }));
+    o.setSections?.(changeSections(o.type, startList(), studio(), { add: spec }));
     opened[spec.field] = true;
-    reload();
+    const added = sections().find((x) => x.key === spec.field);
+    if (added) void load([added]);
     draw();
   };
 
@@ -405,7 +427,7 @@ export function createFacets(o) {
    */
   const rangeInputs = (s) => {
     const chosen = current()[s.key] ?? [];
-    const custom = /** @type {{ range: { gte?: unknown, lte?: unknown } } | undefined} */ (chosen.find((v) => v && typeof v === "object" && "custom" in v));
+    const custom = /** @type {{ range: { gte?: unknown, lte?: unknown, lt?: unknown } } | undefined} */ (chosen.find((v) => v && typeof v === "object" && "custom" in v));
     const kind = s.kind === "date" ? (s.field.type === "datetime" ? "datetime-local" : "date") : "number";
     const apply = () => {
       afterTyping(s.key, () => {
@@ -413,7 +435,9 @@ export function createFacets(o) {
         const gte = read(from);
         const lte = read(to);
         const others = (current()[s.key] ?? []).filter((v) => !(v && typeof v === "object" && "custom" in v));
-        const range = { ...(gte !== undefined ? { gte } : {}), ...(lte !== undefined ? { lte } : {}) };
+        // A date-time "to" names a minute: the whole minute counts, so the bound is the next minute, exclusive.
+        const end = lte !== undefined && kind === "datetime-local" ? { lt: new Date(new Date(String(lte)).getTime() + 60000).toISOString() } : lte !== undefined ? { lte } : {};
+        const range = { ...(gte !== undefined ? { gte } : {}), ...end };
         setTicks(s.key, Object.keys(range).length ? [...others, { range, custom: true }] : others);
       });
     };
@@ -422,9 +446,10 @@ export function createFacets(o) {
     // Show what is applied, unless the person is typing in it.
     // A date-time input shows local time; the stored value is an instant.
     const shownValue = (/** @type {unknown} */ v) => (v === undefined || v === null ? "" : kind === "datetime-local" ? localInput(String(v)) : String(v));
-    if (document.activeElement !== from) from.value = shownValue(custom?.range.gte);
-    if (document.activeElement !== to) to.value = shownValue(custom?.range.lte);
-    return h("div", { class: "ct-facets__range" }, from, h("span", { class: "ct-muted", "aria-hidden": "true" }, "–"), to);
+    // Show what is applied, unless the person is typing in it or typed something not applied yet.
+    if (document.activeElement !== from && !pending[s.key]) from.value = shownValue(custom?.range.gte);
+    if (document.activeElement !== to && !pending[s.key]) to.value = shownValue(custom?.range.lte ?? (kind === "datetime-local" && custom?.range.lt ? new Date(new Date(String(custom.range.lt)).getTime() - 60000).toISOString() : undefined));
+    return h("div", { class: "ct-facets__range" }, from, h("span", { class: "ct-muted", "aria-hidden": "true" }, t("filter.rangeSeparator")), to);
   };
 
   /** @param {Section} s */
@@ -439,7 +464,7 @@ export function createFacets(o) {
         "aria-label": t("filter.containsIn", { field: s.label }),
         oninput: () => afterTyping(s.key, () => setTicks(s.key, box.value.trim() ? [{ contains: box.value.trim() }] : [])),
       });
-      if (document.activeElement !== box) box.value = text;
+      if (document.activeElement !== box && !pending[s.key]) box.value = text;
       return [box];
     }
     if (s.kind === "values") return valueList(s);
@@ -485,8 +510,8 @@ export function createFacets(o) {
                 class: "ct-link-button",
                 onclick: () => {
                   staged = null;
-                  const { facets: _facets, ...rest } = o.state();
-                  o.update({ ...rest, filter: null });
+                  cancelTyping();
+                  o.update(clearedFilters(o.state()));
                   reload();
                   draw();
                 },
@@ -506,7 +531,8 @@ export function createFacets(o) {
             count: (current()[s.key] ?? []).length,
             onToggle: () => {
               opened[s.key] = !opened[s.key];
-              if (opened[s.key] && !options[s.key] && countable(s)) void load();
+              // Only the section just opened is counted; the others' counts are current.
+              if (opened[s.key] && !options[s.key] && countable(s)) void load([s]);
               draw();
             },
             body: () => /** @type {Node[]} */ ([sectionBody(s)].flat().filter(Boolean)),
@@ -556,8 +582,10 @@ export function createFacets(o) {
   return {
     el: box,
     refresh: () => {
-      // The filter was changed from outside (cleared from the button's menu): ticks collected with Ctrl are void.
+      // The filter was changed from outside (cleared from the button's menu): ticks collected with Ctrl and typing
+      // not applied yet are void.
       staged = null;
+      cancelTyping();
       reload();
       draw();
     },

@@ -101,6 +101,8 @@ test("ticks compile by kind: lists with contains_any, ranges OR-ed with values a
   const person = { type: "person", id: 2 };
   assert.deepEqual(facetCondition("assignees", [person], true), { field: "assignees", op: "contains_any", value: [person] });
   assert.deepEqual(facetCondition("step", [{ type: "step", id: 1 }]), { field: "step", op: "in", value: [{ type: "step", id: 1 }] });
+  assert.equal(facetCondition("due", [{ range: {} }, { foo: 1 }]), null, "nothing understood: no condition");
+  assert.deepEqual(viewFilter({ q: "", sort: [], filter: null, facets: { due: [{ foo: 1 }] } }, null), undefined);
   assert.deepEqual(facetCondition("due", [{ preset: "overdue" }, null]), { or: [{ field: "due", op: "lt", value: { unit: "day" } }, { field: "due", op: "is_null" }] });
   const state = { q: "", sort: [], filter: null, facets: { tags: ["comp"], status: ["ip"] } };
   assert.deepEqual(viewFilter(state, null, undefined, (k) => k === "tags"), {

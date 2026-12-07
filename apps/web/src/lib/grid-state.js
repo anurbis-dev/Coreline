@@ -82,6 +82,8 @@ export function facetCondition(field, values, list = false) {
   if (plain.length && plain.every((v) => typeof v === "boolean")) parts.unshift(...[...new Set(plain)].map((v) => ({ field, op: "is", value: v })));
   else if (plain.length) parts.unshift({ field, op: list ? "contains_any" : "in", value: plain });
   if (values.includes(null)) parts.push({ field, op: "is_null" });
+  // Nothing understood (a damaged shared link): no condition, rather than an empty "or" that matches nothing.
+  if (!parts.length) return null;
   return parts.length === 1 ? parts[0] : { or: parts };
 }
 
@@ -97,7 +99,10 @@ export function viewFilter(state, projectId, extra, isList) {
   if (projectId !== null) parts.push({ field: "project", op: "is", value: { type: "project", id: projectId } });
   if (extra) parts.push(extra);
   if (state.filter && countConditions(state.filter) > 0) parts.push(state.filter);
-  for (const [field, values] of Object.entries(cleanFacets(state.facets))) parts.push(facetCondition(field, values, isList?.(field) ?? false));
+  for (const [field, values] of Object.entries(cleanFacets(state.facets))) {
+    const condition = facetCondition(field, values, isList?.(field) ?? false);
+    if (condition) parts.push(condition);
+  }
   if (state.q.trim()) parts.push({ search: state.q.trim() });
   if (parts.length === 0) return undefined;
   return parts.length === 1 ? parts[0] : { and: parts };
