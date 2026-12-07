@@ -6,7 +6,8 @@ import type pg from "pg";
 import { FIELD_TYPES } from "@coreline/shared";
 import { MetaError, type LoadedSchema, type MetaService } from "../meta/meta.ts";
 import { applyBatch, ConflictError, MAX_BATCH, StaleSchemaError, WriteError, type WriteOp } from "../data/write.ts";
-import { countRecords, groupCounts, MAX_LIMIT, queryRecords, QueryError, type QueryInput } from "../data/query.ts";
+import { countRecords, MAX_LIMIT, queryRecords, QueryError, type QueryInput } from "../data/query.ts";
+import { facetCounts, groupCountsWithLimit, MAX_FACET_LIMIT, MAX_SECTIONS, sectionKey, sectionProblem, type FacetSection } from "../data/aggregate.ts";
 import { SchemaCache } from "./schema-cache.ts";
 import { exportSchema, importSchema, planImport } from "../meta/transfer.ts";
 import { FieldJobs } from "../meta/field-jobs.ts";
@@ -155,6 +156,21 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
         // Type keys are listed only for types the reader can see (rule 3): a hidden type is not even named.
         const nav = all["ui.projectNav"];
         settings["ui.projectNav"] = { tabs: nav.tabs.filter((k) => access.schema.types.has(k)) };
+        // Default filter sections: only of visible types, only sections this reader can count, no repeated keys, and
+        // no empty lists, which would turn off the client's own ranking (ADR-0048).
+        const sections: Record<string, unknown[]> = {};
+        for (const [type, list] of Object.entries(all["ui.filterSections"])) {
+          if (!access.schema.types.has(type)) continue;
+          const keys = new Set<string>();
+          const usable = list.filter((s) => {
+            const key = sectionKey(s as FacetSection);
+            if (keys.has(key) || sectionProblem(access.schema, type, s) !== null) return false;
+            keys.add(key);
+            return true;
+          });
+          if (usable.length) sections[type] = usable;
+        }
+        settings["ui.filterSections"] = sections;
         return { settings };
       });
       api.patch("/settings", { schema: { body: { type: "object", minProperties: 1, maxProperties: 50 } } }, async (req) => {
@@ -462,21 +478,54 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
         },
       );
 
+      // Counts per value (ADR-0048): one field, or the filter panel's sections in one round.
+      const BUCKET = { anyOf: [{ type: "string", enum: ["day", "week", "month", "year"] }, { type: "object", required: ["width"], additionalProperties: false, properties: { width: { type: "number" } } }] } as const;
       api.post(
         "/group-counts",
         {
           schema: {
             body: {
               type: "object",
-              required: ["type", "field"],
+              required: ["type"],
               additionalProperties: false,
-              properties: { type: KEY, field: { type: "string" }, filter: filterSchema },
+              properties: {
+                type: KEY,
+                field: { type: "string", minLength: 1, maxLength: 400 },
+                bucket: BUCKET,
+                filter: filterSchema,
+                timeZone: TIME_ZONE,
+                sections: {
+                  type: "array",
+                  minItems: 1,
+                  maxItems: MAX_SECTIONS,
+                  items: {
+                    type: "object",
+                    required: ["field"],
+                    additionalProperties: false,
+                    properties: {
+                      key: { type: "string", minLength: 1, maxLength: 400 },
+                      field: { type: "string", minLength: 1, maxLength: 400 },
+                      bucket: BUCKET,
+                      selection: filterSchema,
+                      order: { type: "string", enum: ["value", "count"] },
+                      limit: { type: "integer", minimum: 1, maximum: MAX_FACET_LIMIT },
+                    },
+                  },
+                },
+              },
             },
           },
         },
         async (req) => {
           const access = await accessOf(req);
-          return { groups: await groupCounts(deps.pool, await schemas.get(), req.body as never, access) };
+          const b = req.body as { type: string; field?: string; bucket?: FacetSection["bucket"]; filter?: unknown; timeZone?: string; sections?: FacetSection[] };
+          if ((b.field === undefined) === (b.sections === undefined)) throw new QueryError('give either "field" or "sections"');
+          const schema = await schemas.get();
+          if (b.sections) {
+            if (b.bucket !== undefined) throw new QueryError('"bucket" goes on each section');
+            return { sections: await facetCounts(deps.pool, schema, { type: b.type, ...(b.filter !== undefined ? { filter: b.filter } : {}), ...(b.timeZone ? { timeZone: b.timeZone } : {}), sections: b.sections }, access) };
+          }
+          return await groupCountsWithLimit(deps.pool, schema, { type: b.type, field: b.field!, ...(b.bucket !== undefined ? { bucket: b.bucket } : {}), ...(b.filter !== undefined ? { filter: b.filter } : {}), ...(b.timeZone ? { timeZone: b.timeZone } : {}) }, access);
         },
       );
 

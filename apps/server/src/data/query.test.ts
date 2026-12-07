@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { MetaService, type LoadedSchema } from "../meta/meta.ts";
 import { createTestDb, skipWithoutDb, type TestDb } from "../db/testing.ts";
 import { applyBatch, type WriteOp } from "./write.ts";
-import { countRecords, groupCounts, queryRecords, QueryError, type SortKey } from "./query.ts";
+import { countRecords, queryRecords, QueryError, type SortKey } from "./query.ts";
+import { groupCounts } from "./aggregate.ts";
 import type { StoredRecord } from "./records.ts";
 
 describe("queries", { skip: skipWithoutDb }, () => {

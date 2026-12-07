@@ -24,10 +24,12 @@ export function timestampToIso(v: string): string {
   return m ? `${m[1]}T${m[2]}Z` : new Date(v).toISOString();
 }
 
-/** Sessions run in UTC so timestamps arrive as +00 and keep full precision. */
+/** Sessions run in UTC so timestamps arrive as +00 and keep full precision, and without JIT. */
 export function createPool(connectionString: string, max = 10): pg.Pool {
   configureTypes();
-  const pool = new pg.Pool({ connectionString, max, options: "-c TimeZone=UTC" });
+  // JIT off: requests are short, and a misestimated plan (set-returning functions are guessed at 100 rows) would pay
+  // tens of milliseconds of compilation for nothing (ADR-0048).
+  const pool = new pg.Pool({ connectionString, max, options: "-c TimeZone=UTC -c jit=off" });
   // An idle connection can be cut by the database (restart, failover, admin). Without a listener pg rethrows the
   // error and the process dies; with one, the pool drops that connection and opens a new one when needed.
   pool.on("error", (err) => {
