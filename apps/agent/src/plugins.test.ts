@@ -12,7 +12,7 @@ import type { AddressInfo } from "node:net";
 import { WebSocketServer } from "ws";
 import type { ApiCall } from "@coreline/shared/node";
 import { AgentCache } from "./cache.ts";
-import { installedSummary, startLocalApi, TOKEN_HEADER } from "./local-api.ts";
+import { installedSummary, PANEL_WAIT_MS, panelOutcome, startLocalApi, TOKEN_HEADER, type PanelOutcome } from "./local-api.ts";
 import { CORELINE_PLUGIN, enabledPlugins, INTEGRATED_SOFTWARE, launchPlugins, pluginStatuses, prependPath } from "./plugins.ts";
 import { Sync } from "./sync.ts";
 
@@ -210,6 +210,92 @@ describe("the local API with plugins (ADR-0052)", () => {
       await api.close();
       cache.close();
     }
+  });
+
+  test("a Photoshop launch waits for Deck to install the panel, within the time left; GET /plugins names the project's plugins", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "agent-panels-"));
+    const out = join(dir, "started.txt");
+    const script = join(dir, "record.cjs");
+    await writeFile(script, `require("fs").writeFileSync(process.argv[2], "started");\n`);
+    const software: Record<number, Record<string, unknown>> = { 7: { photoshop: {}, maya: {} }, 8: { photoshop: { plugins: [] } }, 9: { maya: {} } };
+    const call: ApiCall = async (_method, path) =>
+      path.startsWith("/api/records/") ? { type: "task", id: 1, version: 1, fields: { name: "paint", project: { type: "project", id: 7 } } } : config(software[Number(/projects\/(\d+)\//.exec(path)?.[1])] ?? {});
+    const cache = new AgentCache(join(dir, "cache.sqlite"));
+    const sync = new Sync({ server: "http://127.0.0.1:9", token: "unused", views: [], cache });
+    const asked: Array<{ app: string; project: number; timeoutMs: number }> = [];
+    let answer: (app: string) => Promise<PanelOutcome> = async () => ({ status: "installed", version: "1.2.0", message: null });
+    const api = await startLocalApi({
+      cache,
+      sync,
+      port: 0,
+      token: "t0ken",
+      contextPath: join(dir, "context.json"),
+      call,
+      apps: { photoshop: { path: process.execPath, args: [script, out] }, maya: { path: process.execPath, args: [script, out] } },
+      scan: { os: "linux", fsRoot: dir, home: "/nobody" },
+      pluginsDir: join(dir, "integrations"),
+      ensurePanel: async (app, project, timeoutMs) => {
+        asked.push({ app, project, timeoutMs });
+        return answer(app);
+      },
+    });
+    const base = `http://127.0.0.1:${(api.server.address() as AddressInfo).port}`;
+    const headers = { [TOKEN_HEADER]: "t0ken" };
+    const launch = async (body: unknown) => {
+      const res = await fetch(`${base}/launch`, { method: "POST", headers, body: JSON.stringify(body) });
+      return { status: res.status, body: (await res.json()) as { panel?: PanelOutcome } };
+    };
+    const plugins = async (query: string) => (await fetch(`${base}/plugins?${query}`, { headers })).json();
+    try {
+      assert.deepEqual(await plugins("program=photoshop"), { program: "photoshop", project: null, source: null, used: false, plugins: null }, "nothing launched yet");
+
+      const first = await launch({ app: "photoshop", project: 7 });
+      assert.equal(first.status, 202);
+      assert.deepEqual(first.body.panel, { status: "installed", version: "1.2.0", message: null });
+      assert.deepEqual(asked, [{ app: "photoshop", project: 7, timeoutMs: PANEL_WAIT_MS }]);
+
+      // Maya loads its plugin through the launch: nothing to wait for. A disabled plugin: no wait either.
+      assert.equal((await launch({ app: "maya", project: 7 })).body.panel, undefined);
+      assert.equal((await launch({ app: "photoshop", project: 8 })).body.panel, undefined);
+      assert.equal(asked.length, 1);
+
+      // Deck's answer is slow: the launch still starts, with the reason.
+      answer = async () => ({ status: "timeout", version: null, message: "still installing" });
+      const late = await launch({ app: "photoshop", project: 7 });
+      assert.equal(late.status, 202);
+      assert.equal(late.body.panel?.status, "timeout");
+
+      // A web command waits only within its deadline, minus a margin to start the program in time.
+      answer = async () => ({ status: "installed", version: "1.2.0", message: null });
+      const command = await api.runCommand("launch", { task: { type: "task", id: 1 }, program: "photoshop" }, Date.now() + 10_000);
+      assert.equal(command.ok, true);
+      assert.ok(asked.at(-1)!.timeoutMs <= 8000 && asked.at(-1)!.timeoutMs > 7000, `waited ${asked.at(-1)!.timeoutMs} ms`);
+      const count = asked.length;
+      const hurried = await api.runCommand("launch", { task: { type: "task", id: 1 }, program: "photoshop" }, Date.now() + 1500);
+      assert.equal(hurried.ok, true, "started anyway");
+      assert.equal((hurried as { result: { panel: PanelOutcome } }).result.panel.status, "timeout");
+      assert.equal(asked.length, count, "no time left: Deck is not asked");
+
+      // The panels ask which project they serve: the last launch of their program, or the one they name.
+      assert.deepEqual(await plugins("program=photoshop"), { program: "photoshop", project: 7, source: "launch", used: true, plugins: ["coreline"] });
+      assert.deepEqual(await plugins("program=photoshop&project=8"), { program: "photoshop", project: 8, source: "request", used: true, plugins: [] });
+      assert.deepEqual(await plugins("program=photoshop&project=9"), { program: "photoshop", project: 9, source: "request", used: false, plugins: null });
+      assert.equal((await fetch(`${base}/plugins`, { headers })).status, 400);
+      assert.equal((await fetch(`${base}/plugins?program=photoshop&project=x`, { headers })).status, 400);
+    } finally {
+      await api.close();
+      cache.close();
+    }
+  });
+
+  test("Deck's answer to a panel request, as the launch reports it", () => {
+    assert.deepEqual(panelOutcome({ ok: true, result: { status: "installed", version: "1.0.0" } }, 20_000), { status: "installed", version: "1.0.0", message: null });
+    assert.deepEqual(panelOutcome({ ok: true, result: { status: "manual", message: "confirm in Creative Cloud" } }, 20_000), { status: "manual", version: null, message: "confirm in Creative Cloud" });
+    assert.deepEqual(panelOutcome({ ok: true, result: { status: "failed", message: "UPIA: access denied" } }, 20_000), { status: "failed", version: null, message: "UPIA: access denied" });
+    assert.equal(panelOutcome({ ok: true, result: { status: "weird" } }, 20_000).status, "failed");
+    assert.match(panelOutcome({ ok: false, error: { code: "timeout", message: "x" } }, 20_000).message ?? "", /after 20 s/);
+    assert.equal(panelOutcome({ ok: false, error: { code: "unsupported", message: "x" } }, 20_000).status, "unsupported");
+    assert.deepEqual(panelOutcome({ ok: false, error: { code: "failed", message: "boom" } }, 20_000), { status: "failed", version: null, message: "boom" });
   });
 
   test("a Deck declares its installed software and declares it again after a scan", async () => {

@@ -5,7 +5,7 @@
 // The cache and the active task (context.json, GET/PUT /context) live in a folder per server and user next to the
 // config (ADR-0033), so another user's agent never serves them. Launch environment variables do not write context.json.
 // With `--child` (ADR-0047, child.ts) the API key comes from a handshake on stdin instead of the file, and the agent
-// stops when stdin ends.
+// stops when stdin ends. Later stdin lines are the shell's replies to the agent's requests (ADR-0056).
 
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -13,10 +13,10 @@ import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { configDir, envVar } from "@coreline/shared/node";
 import { AgentCache } from "./cache.ts";
-import { CHILD_FLAG, emit, readHandshake } from "./child.ts";
+import { CHILD_FLAG, emit, readHandshake, ShellChannel } from "./child.ts";
 import { loadDevice } from "./device.ts";
 import { keyHash, keyIdentity, ownerHash, userDataDir, userIdentity } from "./data-dir.ts";
-import { AGENT_VERSION, COMMAND_KINDS, DECK_FEATURES, defaultViews, installedSummary, serverCaller, startLocalApi } from "./local-api.ts";
+import { AGENT_VERSION, COMMAND_KINDS, DECK_FEATURES, defaultViews, installedSummary, panelOutcome, serverCaller, startLocalApi } from "./local-api.ts";
 import { Sync, type ViewConfig } from "./sync.ts";
 import type { AppConfig, LocalApi } from "./local-api.ts";
 
@@ -88,6 +88,8 @@ async function fail(code: string, message: string): Promise<never> {
 }
 
 let apiKey!: string;
+/** Requests to the shell (ADR-0056); null without `--child`, or when the shell answers none. */
+let shell: ShellChannel | null = null;
 if (child) {
   // The shell may vanish at any time; a write to a closed pipe must not crash the shutdown that follows.
   process.stdout.on("error", () => {});
@@ -100,7 +102,9 @@ if (child) {
   process.stdin.once("close", gone);
   process.stdin.on("error", gone);
   try {
-    apiKey = (await readHandshake(process.stdin)).apiKey;
+    const handshake = await readHandshake(process.stdin, { onLine: (line) => shell?.handleLine(line) });
+    apiKey = handshake.apiKey;
+    if (handshake.answers?.length) shell = new ShellChannel(handshake.answers);
   } catch (e) {
     await fail("handshake", (e as Error).message);
   }
@@ -197,6 +201,10 @@ api = await startLocalApi({
   pluginsDir: plugins,
   // The installed software goes with the Deck's presence, so the web knows what this computer can open (ADR-0052).
   onInstalls: (installs) => sync?.setInstalled(installedSummary(installs, config.apps ?? {})),
+  // Deck installs the Photoshop and Premiere panels; a launch asks it first (ADR-0056).
+  ...(shell?.answersKind("panel")
+    ? { ensurePanel: async (app: string, project: number, timeoutMs: number) => panelOutcome(await shell!.request("panel", { app, project }, timeoutMs), timeoutMs) }
+    : {}),
 });
 publish = api.publish;
 runCommand = api.runCommand;

@@ -12,7 +12,7 @@ import { CONFIG_DIR, envPair, latestWorkFile, makeFolders, nextWorkFile, publish
 import type { AgentCache, CachedRecord } from "./cache.ts";
 import { currentOs } from "@coreline/shared/node";
 import type { PipelineConfig, SoftwareDef } from "@coreline/shared";
-import { launchPlugins, pluginStatuses, type PluginStatus } from "./plugins.ts";
+import { CORELINE_PLUGIN, enabledPlugins, launchPlugins, pluginStatuses, type PluginStatus } from "./plugins.ts";
 import { pickInstall, scanSoftware, versionAllowed, type Install, type ScanOptions } from "./software.ts";
 import type { Sync, ViewConfig } from "./sync.ts";
 import { EXPIRE_MS, HEARTBEAT_MS, parseProgram, ProgramRegistry, RegistryFull } from "./programs.ts";
@@ -145,6 +145,44 @@ export function installedSummary(installs: Install[], apps: Record<string, AppCo
   return [...byKey.values()].sort((a, b) => a.key.localeCompare(b.key));
 }
 
+/**
+ * The Photoshop or Premiere panel a launch waited for (ADR-0056). Deck installs it; the agent asks Deck over the child
+ * channel and starts the program when Deck answers or the wait runs out:
+ * - `installed`: the panel is installed and current;
+ * - `failed`: Deck could not install it (`message` says why);
+ * - `manual`: Creative Cloud must install it after one confirmation (no installer agent on this computer);
+ * - `unsupported`: no Creative Cloud installer on this system, or Deck does not install panels (a development run);
+ * - `timeout`: still installing when the wait ran out; the program starts, Deck finishes the install for the next start.
+ */
+export interface PanelOutcome {
+  status: "installed" | "failed" | "manual" | "unsupported" | "timeout";
+  version: string | null;
+  message: string | null;
+}
+
+/** How long a launch waits for Deck to install a missing or outdated panel before it starts the program anyway. */
+export const PANEL_WAIT_MS = 20_000;
+/** Kept free before a web command's deadline, so the program still starts in time after the wait (ADR-0050). */
+export const PANEL_MARGIN_MS = 2_000;
+
+/**
+ * Deck's answer to a panel request, as a launch reports it. `reply` is the shell's reply (child.ts `ShellReply`).
+ * @param waitedMs how long the launch was willing to wait, for the timeout message
+ */
+export function panelOutcome(reply: { ok: true; result: unknown } | { ok: false; error: { code: string; message: string } }, waitedMs: number): PanelOutcome {
+  const seconds = Math.round(waitedMs / 1000);
+  if (!reply.ok) {
+    if (reply.error.code === "timeout") return { status: "timeout", version: null, message: `the Coreline panel was still being installed after ${seconds} s; the program started without it and Coreline Deck finishes the install for the next start` };
+    if (reply.error.code === "unsupported") return { status: "unsupported", version: null, message: null };
+    return { status: "failed", version: null, message: reply.error.message };
+  }
+  const r = (reply.result ?? {}) as { status?: unknown; version?: unknown; message?: unknown };
+  const version = typeof r.version === "string" ? r.version : null;
+  const message = typeof r.message === "string" && r.message ? r.message : null;
+  if (r.status === "installed" || r.status === "manual" || r.status === "unsupported") return { status: r.status, version, message };
+  return { status: "failed", version, message: message ?? "Coreline Deck did not install the panel" };
+}
+
 /** The answer to a command from the web (ADR-0050), sent back as `command_result`. */
 export type CommandResult = { ok: true; result: unknown } | { ok: false; error: { code: string; message: string } };
 
@@ -188,6 +226,12 @@ export function startLocalApi(opts: {
   pluginsDir?: string | null;
   /** Called after every software scan, for the Deck's presence (ADR-0052). */
   onInstalls?: (installs: Install[]) => void;
+  /**
+   * Asks Deck to install or update the Coreline panel of a UXP host (Photoshop, Premiere) before a launch starts it
+   * (ADR-0056): resolves when Deck answers or after `timeoutMs`. Absent (no Deck, or one that does not install panels):
+   * launches do not wait.
+   */
+  ensurePanel?: (app: string, project: number, timeoutMs: number) => Promise<PanelOutcome>;
 }): Promise<LocalApi> {
   const expected = Buffer.from(opts.token);
   const streams = new Set<ServerResponse>();
@@ -261,6 +305,13 @@ export function startLocalApi(opts: {
       return reply(202, { stopping: true });
     }
     if (req.method === "POST" && path[0] === "launch" && path.length === 1) return launch(req, reply);
+    if (req.method === "GET" && path[0] === "plugins" && path.length === 1) {
+      const q = new URL(req.url ?? "/", "http://127.0.0.1").searchParams;
+      return void pluginsOf(q.get("program"), q.get("project")).then(
+        (r) => reply(r.status, r.body),
+        (e) => (e instanceof ServerError ? reply(e.status, e.body) : reply(500, { error: (e as Error).message })),
+      );
+    }
     if (req.method === "GET" && path[0] === "software" && path.length === 1) {
       const q = new URL(req.url ?? "/", "http://127.0.0.1").searchParams;
       return void software(q.get("project") ? Number(q.get("project")) : null, q.get("rescan") === "1").then(
@@ -521,6 +572,51 @@ export function startLocalApi(opts: {
     };
   }
 
+  /** The project each program was last started in by this agent (ADR-0056): the panels ask which project they serve. */
+  const launched = new Map<string, { project: number | null; at: string }>();
+
+  /**
+   * The plugins a project enables for a program (ADR-0056), for a panel that is installed for every project and must
+   * tell the artist when Coreline is switched off for the one at hand. Without `project`: the project this agent last
+   * started the program in. `used` is false when the project does not list the program; `plugins` is then null.
+   */
+  async function pluginsOf(program: string | null, projectParam: string | null): Promise<Outcome> {
+    if (!program) return { status: 400, body: { error: "program is required" } };
+    let project: number | null = null;
+    let source: "request" | "launch" | null = null;
+    if (projectParam !== null && projectParam !== "") {
+      project = Number(projectParam);
+      if (!Number.isInteger(project)) return { status: 400, body: { error: "project must be an id" } };
+      source = "request";
+    } else {
+      const last = launched.get(program);
+      if (last && last.project !== null) {
+        project = last.project;
+        source = "launch";
+      }
+    }
+    if (project === null) return { status: 200, body: { program, project: null, source: null, used: false, plugins: null } };
+    const def = (await softwareOf(project))[program];
+    return { status: 200, body: { program, project, source, used: def !== undefined, plugins: def !== undefined ? enabledPlugins(program, def) : null } };
+  }
+
+  /**
+   * Waits for Deck to install the panel of a UXP host the project enables Coreline for (ADR-0056), at most
+   * PANEL_WAIT_MS and never past a web command's deadline. Null when nothing was waited for.
+   */
+  async function panelFor(app: string, project: number | null, plugins: PluginStatus[], deadline: number): Promise<PanelOutcome | null> {
+    if (!opts.ensurePanel || project === null) return null;
+    // `manual` is how the agent sees a UXP panel: the launch cannot load it, Deck installs it.
+    if (!plugins.some((p) => p.key === CORELINE_PLUGIN && p.loading === "manual")) return null;
+    const limit = Math.min(PANEL_WAIT_MS, deadline - Date.now() - PANEL_MARGIN_MS);
+    if (limit <= 0) return { status: "timeout", version: null, message: "no time was left to install the Coreline panel; the program started without it" };
+    try {
+      return await opts.ensurePanel(app, project, limit);
+    } catch (e) {
+      return { status: "failed", version: null, message: (e as Error).message };
+    }
+  }
+
   /**
    * Starts a program in a project's or a task's context. Programs listed under "apps" in the agent config start as
    * configured; others are found on this machine and must be used by the project, in an allowed version.
@@ -595,11 +691,14 @@ export function startLocalApi(opts: {
     // the agent config), nothing says they are enabled, so nothing is added.
     const plugins: { env: Record<string, string | undefined>; args: string[]; plugins: PluginStatus[] } =
       project !== null && def !== undefined ? launchPlugins({ softwareKey: body.app, entry: def, pluginsDir: opts.pluginsDir ?? null, os: currentOs(), base }) : { env: base, args: [], plugins: [] };
+    // A Photoshop or Premiere panel that is missing or outdated is installed first (ADR-0056), within a time limit.
+    const panel = await panelFor(body.app, project, plugins.plugins, deadline);
     if (Date.now() > deadline) return { status: 504, body: { error: "too late: the server stopped waiting, so nothing was started" }, code: "timeout" };
     try {
       const child = spawn(executable, [...plugins.args, ...args], { env: plugins.env, detached: true, stdio: "ignore" });
       child.on("error", () => {});
       child.unref();
+      launched.set(body.app, { project, at: new Date().toISOString() });
       return {
         status: 202,
         body: {
@@ -611,6 +710,7 @@ export function startLocalApi(opts: {
           task: task ? { type: task.type, id: task.id } : null,
           entity: context ? { type: context.type, id: context.id } : null,
           plugins: plugins.plugins,
+          ...(panel ? { panel } : {}),
         },
       };
     } catch (e) {
