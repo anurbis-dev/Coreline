@@ -3,7 +3,6 @@
 
 import { readFile } from "node:fs/promises";
 import type pg from "pg";
-import { validateFilter } from "@coreline/shared";
 import { PROJECT_TYPE, type MetaService } from "../meta/meta.ts";
 import { importSchema } from "../meta/transfer.ts";
 import { saveRule } from "../notifications/notifications.ts";
@@ -11,6 +10,7 @@ import { ADMIN_ROLE } from "../auth/auth.ts";
 import type { PermissionService } from "../auth/permissions.ts";
 import { applyBatch } from "../data/write.ts";
 import { updateSettings } from "../settings.ts";
+import { sectionProblem } from "../data/aggregate.ts";
 
 export const TEMPLATES_DIR = new URL("../../../../templates/", import.meta.url);
 
@@ -89,7 +89,8 @@ export async function ensureStarterSetup(pool: pg.Pool, meta: MetaService, perms
     const sections = Object.fromEntries(
       Object.entries(STARTER_FILTER_SECTIONS)
         .filter(([type]) => schema.types.has(type))
-        .map(([type, list]) => [type, list.filter((s) => validateFilter({ field: s.field, op: "is_null" }, schema.schema, type).ok)]),
+        .map(([type, list]) => [type, list.filter((s) => sectionProblem(schema, type, s) === null)] as const)
+        .filter(([, list]) => list.length > 0),
     );
     if (Object.keys(sections).length) await updateSettings(pool, null, { "ui.filterSections": sections });
     console.log("starter setup applied: schema, notification rules, roles, departments, project bar, filter sections (ADR-0044, ADR-0045, ADR-0048)");

@@ -379,7 +379,8 @@ export async function runAggregates(
           outer.push(() => (a.op === "count_value" ? `count(*) FILTER (WHERE x.${vk})` : `count(*) FILTER (WHERE x.${vk} IS NOT TRUE)`));
           break;
         case "count_distinct": {
-          const el = v.list ? elementsOf(v, a.field as string) : null;
+          // Its own unnest, apart from a level's of the same list, so a group's records' other elements count too.
+          const el = v.list ? elementsOf(v, `aggregate:${a.field as string}`) : null;
           const cols = el ? el.cols : v.cols;
           const names = cols.map((col, m) => {
             inner.push({ name: `${vk}_${m}`, sql: col, ...(el ? { unnest: el.unnest } : {}) });
@@ -416,7 +417,7 @@ export async function runAggregates(
         }
         case "breakdown": {
           const j = breakdowns.length;
-          const el = v.list ? elementsOf(v, a.field as string) : null;
+          const el = v.list ? elementsOf(v, `aggregate:${a.field as string}`) : null;
           const src = el ?? v;
           const names = src.cols.map((col, m) => {
             inner.push({ name: `b${j}_${m}`, sql: col, ...(el ? { unnest: el.unnest } : {}) });
@@ -457,7 +458,7 @@ export async function runAggregates(
       for (let n = 1; n <= chain.levels.length; n++) add(prefix(ci, n), prefixUnnests(ci, n), { kind: "level", chain: ci, level: n, cap: chain.limit }, chain.limit, chain.byCount);
       breakdowns.forEach((b, j) => {
         for (let n = ci === 0 ? 0 : 1; n <= chain.levels.length; n++)
-          add([...prefix(ci, n), `b${j}`], [...prefixUnnests(ci, n), ...(b.unnest ? [b.unnest] : [])], { kind: "breakdown", chain: ci, agg: b.agg, col: j, level: n }, BREAKDOWN_LIMIT, false);
+          add([...prefix(ci, n), `b${j}`], [...prefixUnnests(ci, n), ...(b.unnest ? [b.unnest] : [])], { kind: "breakdown", chain: ci, agg: b.agg, col: j, level: n }, BREAKDOWN_LIMIT, true);
       });
       // Distinct counts are read into the groups the level rows made, so they are not cut themselves.
       for (const d of distinctLists)
@@ -504,14 +505,25 @@ export async function runAggregates(
         ? `CASE GROUPING(${usedNatives.map((c) => `x.${c}`).join(", ")}) ${group.map((s) => `WHEN ${groupingMask(usedNatives, s.cols.flatMap(colNames))} THEN ${s.id}`).join(" ")} END`
         : `${group[0]!.id}`;
       const groupBy = usedNatives.length ? `GROUP BY GROUPING SETS (${group.map((s) => `(${s.cols.flatMap(colNames).map((c) => `x.${c}`).join(", ")})`).join(", ")})` : "";
-      // Breakdowns are cut per group: their partition holds the group's level values.
+      // Rows are cut per parent: a level n group among the groups of its level n - 1 parent, a breakdown or distinct
+      // count within its group. So the partition holds the parent's level values.
+      const prefixOf = (s: GroupSet): number => Math.max(0, ...s.roles.map((r) => (r.kind === "level" ? r.level - 1 : r.level)));
       const partition = [sExpr];
       chains.forEach((chain, ci) => {
         for (let i = 0; i < chain.levels.length; i++) {
-          const ids = group.filter((s) => s.roles.some((r) => r.kind === "breakdown" && r.chain === ci && r.level > i)).map((s) => s.id);
+          const ids = group.filter((s) => s.roles.some((r) => r.chain === ci) && prefixOf(s) > i).map((s) => s.id);
           if (ids.length) partition.push(...levelCols[ci]![i]!.names.map((c) => `CASE WHEN ${sExpr} IN (${ids.join(", ")}) THEN x.${c} END`));
         }
       });
+      // In a chain ordered by value, a row whose first-level group is beyond the limit has no kept ancestor: dropped
+      // here, so nested levels and breakdowns of thousands of groups do not all come back.
+      const firstLevel = chains.flatMap((chain, ci) => (chain.levels.length && !chain.byCount ? levelCols[ci]![0]!.names.filter((c) => usedNatives.includes(c)).map((c) => `x.${c} ASC NULLS LAST`) : []));
+      const rankedChain = (s: GroupSet): number | null => {
+        const r = s.roles.find((x) => x.level >= 1);
+        return r && !chains[r.chain]!.byCount ? r.chain : null;
+      };
+      const ranked = group.filter((s) => rankedChain(s) !== null);
+      const rootCaps = ranked.length ? `CASE s ${ranked.map((s) => `WHEN ${s.id} THEN ${chains[rankedChain(s)!]!.limit + 1}`).join(" ")} ELSE ${UNCUT} END` : `${UNCUT}`;
       const counted = group.filter((s) => s.byCount).map((s) => s.id);
       const order = [...(counted.length ? [`CASE WHEN ${sExpr} IN (${counted.join(", ")}) THEN -count(*) END`] : []), ...usedNatives.map((c) => `x.${c} ASC NULLS LAST`)];
       const caps = `CASE s ${group.map((s) => `WHEN ${s.id} THEN ${s.cap + 1}`).join(" ")} END`;
@@ -535,8 +547,9 @@ export async function runAggregates(
               return `${e ? `to_jsonb(${e})` : "NULL::jsonb"} AS a${k}`;
             }),
             `row_number() OVER (PARTITION BY ${partition.join(", ")} ORDER BY ${order.join(", ") || "1"}) AS rn`,
+            `dense_rank() OVER (PARTITION BY ${sExpr} ORDER BY ${firstLevel.join(", ") || "1"}) AS r0`,
           ];
-          return `SELECT * FROM (SELECT ${cols.join(", ")} FROM (${from}) x ${groupBy}) p WHERE rn <= ${caps}`;
+          return `SELECT * FROM (SELECT ${cols.join(", ")} FROM (${from}) x ${groupBy}) p WHERE rn <= ${caps} AND r0 <= ${rootCaps}`;
         },
       });
     }
@@ -547,6 +560,7 @@ export async function runAggregates(
   // Level rows first (they make the groups), then breakdowns and distinct counts fill them in.
   const results: AggregateResult[] = plans.map((p) => ({ count: 0, values: {}, groups: [], truncated: false, ...(p.facets ? { facets: range(p.chains).map(() => ({ groups: [], truncated: false })) } : {}) }));
   const index = plans.map(() => new Map<string, { values: Record<string, unknown> }>());
+  const places = new Map<AggregateGroup, number>();
   const setById = new Map(allSets.map((s) => [s.id, s]));
   rows.sort((a, b) => Number(a.q) - Number(b.q) || rank(setById.get(Number(a.s))) - rank(setById.get(Number(b.s))) || Number(a.s) - Number(b.s) || Number(a.rn) - Number(b.rn));
   for (const row of rows) {
@@ -563,7 +577,8 @@ export async function runAggregates(
       if (role.kind === "level") {
         if (role.level === 0) {
           if (index[qi]!.has(id)) continue;
-        } else if (Number(row.rn) > role.cap) {
+        } else if (Number(row.rn) > role.cap || (role.level > 1 && !index[qi]!.has(`${role.chain}|${JSON.stringify(by.slice(0, -1))}`))) {
+          // Beyond the limit within its parent, or its parent was cut.
           out.truncated = true;
           continue;
         }
@@ -575,7 +590,11 @@ export async function runAggregates(
         if (role.level === 0) {
           res.count = Number(row.n);
           res.values = values;
-        } else out.groups.push({ by, count: Number(row.n), values });
+        } else {
+          const g = { by, count: Number(row.n), values };
+          out.groups.push(g);
+          places.set(g, Number(row.rn));
+        }
         index[qi]!.set(id, { values });
         continue;
       }
@@ -593,18 +612,21 @@ export async function runAggregates(
       (target.values[key] as Array<{ value: unknown; count: number }>).push({ value: (plan.normalize.get(`b${role.col}`) ?? asIs)(row[`b${role.col}`]), count: Number(row.n) });
     }
   }
+  // Level by level; within a level, by the parent's place, then by the place among its siblings.
+  for (const res of results) for (const out of [res, ...(res.facets ?? [])]) out.groups = orderLevels(out.groups, places);
   return results;
 }
 
 /**
- * Runs the parts: with a pool, each as its own statement, a few at a time (each part is one scan, so parts on separate
- * connections use separate cores); with one client, as one statement. Parameters are renumbered per statement, which
- * is safe because every placeholder is written `$n::type` and nothing else in the SQL contains a "$".
+ * Runs the parts: with a pool, each as its own statement on up to PARALLEL_PARTS connections (each part is one scan,
+ * so separate connections use separate cores), all in one exported snapshot so totals and sections agree; with one
+ * client, as one statement. Parameters are renumbered per statement, which is safe because every placeholder is
+ * written `$n::type` and nothing else in the SQL contains a "$".
  */
 async function runParts(db: pg.Pool | pg.ClientBase, parts: string[], params: unknown[]): Promise<Array<Record<string, unknown>>> {
-  const run = async (sql: string, values: unknown[]) => {
+  const run = async (c: pg.Pool | pg.ClientBase, sql: string, values: unknown[]) => {
     try {
-      return (await db.query(sql, values)).rows as Array<Record<string, unknown>>;
+      return (await c.query(sql, values)).rows as Array<Record<string, unknown>>;
     } catch (e) {
       // PostgreSQL knows fewer time zones than browsers do, and a bucket can overflow a number.
       const code = (e as { code?: string }).code;
@@ -613,7 +635,7 @@ async function runParts(db: pg.Pool | pg.ClientBase, parts: string[], params: un
     }
   };
   const isPool = typeof (db as pg.Pool).totalCount === "number";
-  if (!isPool || parts.length === 1) return run(parts.map((p) => `(${p})`).join(" UNION ALL "), params);
+  if (!isPool || parts.length === 1) return run(db, parts.map((p) => `(${p})`).join(" UNION ALL "), params);
   const statements = parts.map((sql) => {
     const used = new Map<number, number>();
     const text = sql.replace(/\$(\d+)::/g, (_, n: string) => {
@@ -623,17 +645,53 @@ async function runParts(db: pg.Pool | pg.ClientBase, parts: string[], params: un
     });
     return { text, values: [...used.keys()].map((i) => params[i - 1]) };
   });
+  const pool = db as pg.Pool;
   const out: Array<Record<string, unknown>> = [];
   let next = 0;
-  await Promise.all(
-    range(Math.min(PARALLEL_PARTS, statements.length)).map(async () => {
-      while (next < statements.length) {
-        const s = statements[next++]!;
-        out.push(...(await run(s.text, s.values)));
-      }
-    }),
-  );
+  const work = async (c: pg.PoolClient) => {
+    while (next < statements.length) {
+      const st = statements[next++]!;
+      for (const row of await run(c, st.text, st.values)) out.push(row);
+    }
+  };
+  const first = await pool.connect();
+  const others: pg.PoolClient[] = [];
+  try {
+    await first.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    const snapshot = String((await first.query("SELECT pg_export_snapshot() AS s")).rows[0].s);
+    if (!/^[0-9A-F-]+$/i.test(snapshot)) throw new Error(`unexpected snapshot id "${snapshot}"`);
+    const more = Math.min(PARALLEL_PARTS, statements.length) - 1;
+    await Promise.all([
+      work(first),
+      ...range(more).map(async () => {
+        const c = await pool.connect();
+        others.push(c);
+        await c.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+        await c.query(`SET TRANSACTION SNAPSHOT '${snapshot}'`);
+        await work(c);
+      }),
+    ]);
+  } finally {
+    for (const c of [first, ...others]) {
+      await c.query("ROLLBACK").catch(() => {});
+      c.release();
+    }
+  }
   return out;
+}
+
+function orderLevels(groups: AggregateGroup[], places: Map<AggregateGroup, number>): AggregateGroup[] {
+  const ordered: AggregateGroup[] = [];
+  let parents = new Map<string, number>([["[]", 0]]);
+  for (let level = 1; ; level++) {
+    const these = groups.filter((g) => g.by.length === level);
+    if (!these.length) break;
+    const parentOf = (g: AggregateGroup) => parents.get(JSON.stringify(g.by.slice(0, -1))) ?? Number.MAX_SAFE_INTEGER;
+    these.sort((a, b) => parentOf(a) - parentOf(b) || (places.get(a) ?? 0) - (places.get(b) ?? 0));
+    parents = new Map(these.map((g, i) => [JSON.stringify(g.by), i]));
+    ordered.push(...these);
+  }
+  return ordered;
 }
 
 /** Rows of sets that make groups come before rows that only fill them in. */
@@ -688,7 +746,30 @@ export function sectionKey(s: FacetSection): string {
 }
 
 /**
- * Counts per value for the filter panel's sections, (ADR-0048). Section i counts the records
+ * Why a section's field and bucket cannot be counted for this reader, or null: the same checks as the engine, so
+ * stored default sections can be filtered before a panel asks for them, and errors name the section.
+ */
+export function sectionProblem(view: LoadedSchema, type: string, s: { field: unknown; bucket?: unknown }): string | null {
+  if (typeof s.field !== "string" || s.field === "") return "expected a field path";
+  if (!view.types.has(type)) return `unknown entity type "${type}"`;
+  const v = validateFilter({ field: s.field, op: "is_null" }, view.schema, type);
+  if (!v.ok) return v.errors.map((e) => e.message).join("; ");
+  const t = (v.filter as ResolvedCondition).field.type;
+  const b = s.bucket;
+  if (b === undefined) {
+    if (t === "datetime") return "group date-times by a bucket (day, week, month, year)";
+    return GROUPABLE.has(t) || LIST_TYPES.has(t) ? null : `cannot group by ${t} field "${s.field}"`;
+  }
+  if (DATES.has(t)) return typeof b === "string" && (DATE_BUCKETS as readonly string[]).includes(b) ? null : `a date bucket is one of ${DATE_BUCKETS.join(", ")}`;
+  if (NUMBER_TYPES.has(t)) {
+    const w = typeof b === "object" && b !== null ? (b as { width?: unknown }).width : undefined;
+    return typeof w === "number" && Number.isFinite(w) && w > 0 ? null : 'a number bucket is { "width": n } with n > 0';
+  }
+  return "buckets apply to date, date-time and number fields";
+}
+
+/**
+ * Counts per value for the filter panel's sections (ADR-0048). Section i counts the records
  * matching `filter` and the selection of every other section, so a section's counts ignore its own ticks.
  */
 export async function facetCounts(
@@ -696,6 +777,8 @@ export async function facetCounts(
   schema: LoadedSchema,
   input: { type: string; filter?: unknown; timeZone?: string; sections: readonly FacetSection[] },
   access?: Access,
+  /** The most groups a section may ask for; the one-field form of /api/group-counts allows more. */
+  maxLimit = MAX_FACET_LIMIT,
 ): Promise<Record<string, FacetCounts>> {
   const sections = input.sections;
   if (!Array.isArray(sections) || sections.length === 0 || sections.length > MAX_SECTIONS) throw new QueryError(`expected 1 to ${MAX_SECTIONS} sections`);
@@ -704,8 +787,11 @@ export async function facetCounts(
   const dup = keys.find((k, i) => keys.indexOf(k) !== i);
   if (dup !== undefined) throw new QueryError(`section key "${dup}" is used twice`);
   for (const [i, s] of sections.entries()) {
-    if (s.limit !== undefined && (!Number.isInteger(s.limit) || s.limit < 1 || s.limit > MAX_FACET_LIMIT)) throw new QueryError(`section ${i}: limit must be 1..${MAX_FACET_LIMIT}`);
-    if (s.selection === undefined || !view.types.has(input.type)) continue;
+    if (s.limit !== undefined && (!Number.isInteger(s.limit) || s.limit < 1 || s.limit > maxLimit)) throw new QueryError(`section ${i}: limit must be 1..${maxLimit}`);
+    if (!view.types.has(input.type)) throw new QueryError(`unknown entity type "${input.type}"`);
+    const problem = sectionProblem(view, input.type, s);
+    if (problem) throw new QueryError(`section ${i}: ${problem}`);
+    if (s.selection === undefined) continue;
     // Checked on its own first, so an error names the section rather than a position in the combined filter.
     const v = validateFilter(s.selection, view.schema, input.type, { ...(input.timeZone ? { timeZone: input.timeZone } : {}) });
     if (!v.ok) throw new QueryError(`section ${i} selection: ${v.errors.map((e) => `${e.at || "/"} ${e.message}`).join("; ")}`);
@@ -746,18 +832,32 @@ export async function facetCounts(
   return Object.fromEntries(keys.map((k) => [k, out[k]!]));
 }
 
-/** Counts per value of one field (or path), ordered by value, empty last: the single-section form of facetCounts. */
+/**
+ * Counts per value of one field (or path), ordered by value, empty last: the single-section form of facetCounts, with
+ * up to MAX_GROUP_LIMIT groups; `truncated` says more were cut.
+ */
+export async function groupCountsWithLimit(
+  db: pg.Pool | pg.ClientBase,
+  schema: LoadedSchema,
+  input: { type: string; filter?: unknown; field: string; bucket?: Bucket; timeZone?: string },
+  access?: Access,
+): Promise<{ groups: GroupCount[]; truncated: boolean }> {
+  const r = await facetCounts(
+    db,
+    schema,
+    { type: input.type, ...(input.filter !== undefined ? { filter: input.filter } : {}), ...(input.timeZone ? { timeZone: input.timeZone } : {}), sections: [{ key: "f", field: input.field, ...(input.bucket !== undefined ? { bucket: input.bucket } : {}), limit: MAX_GROUP_LIMIT }] },
+    access,
+    MAX_GROUP_LIMIT,
+  );
+  return { groups: r.f!.groups, truncated: r.f!.truncated };
+}
+
+/** groupCountsWithLimit's groups alone. */
 export async function groupCounts(
   db: pg.Pool | pg.ClientBase,
   schema: LoadedSchema,
   input: { type: string; filter?: unknown; field: string; bucket?: Bucket; timeZone?: string },
   access?: Access,
 ): Promise<GroupCount[]> {
-  const r = await facetCounts(
-    db,
-    schema,
-    { type: input.type, ...(input.filter !== undefined ? { filter: input.filter } : {}), ...(input.timeZone ? { timeZone: input.timeZone } : {}), sections: [{ key: "f", field: input.field, ...(input.bucket !== undefined ? { bucket: input.bucket } : {}), limit: MAX_FACET_LIMIT }] },
-    access,
-  );
-  return r.f!.groups;
+  return (await groupCountsWithLimit(db, schema, input, access)).groups;
 }

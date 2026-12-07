@@ -3,11 +3,11 @@
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type pg from "pg";
-import { FIELD_TYPES, validateFilter } from "@coreline/shared";
+import { FIELD_TYPES } from "@coreline/shared";
 import { MetaError, type LoadedSchema, type MetaService } from "../meta/meta.ts";
 import { applyBatch, ConflictError, MAX_BATCH, StaleSchemaError, WriteError, type WriteOp } from "../data/write.ts";
 import { countRecords, MAX_LIMIT, queryRecords, QueryError, type QueryInput } from "../data/query.ts";
-import { facetCounts, groupCounts, MAX_FACET_LIMIT, MAX_SECTIONS, type FacetSection } from "../data/aggregate.ts";
+import { facetCounts, groupCountsWithLimit, MAX_FACET_LIMIT, MAX_SECTIONS, sectionKey, sectionProblem, type FacetSection } from "../data/aggregate.ts";
 import { SchemaCache } from "./schema-cache.ts";
 import { exportSchema, importSchema, planImport } from "../meta/transfer.ts";
 import { FieldJobs } from "../meta/field-jobs.ts";
@@ -156,11 +156,19 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
         // Type keys are listed only for types the reader can see (rule 3): a hidden type is not even named.
         const nav = all["ui.projectNav"];
         settings["ui.projectNav"] = { tabs: nav.tabs.filter((k) => access.schema.types.has(k)) };
-        // Default filter sections: only of visible types, and only paths the reader may use (ADR-0048).
+        // Default filter sections: only of visible types, only sections this reader can count, no repeated keys, and
+        // no empty lists, which would turn off the client's own ranking (ADR-0048).
         const sections: Record<string, unknown[]> = {};
         for (const [type, list] of Object.entries(all["ui.filterSections"])) {
           if (!access.schema.types.has(type)) continue;
-          sections[type] = list.filter((s) => validateFilter({ field: s.field, op: "is_null" }, access.schema.schema, type).ok);
+          const keys = new Set<string>();
+          const usable = list.filter((s) => {
+            const key = sectionKey(s as FacetSection);
+            if (keys.has(key) || sectionProblem(access.schema, type, s) !== null) return false;
+            keys.add(key);
+            return true;
+          });
+          if (usable.length) sections[type] = usable;
         }
         settings["ui.filterSections"] = sections;
         return { settings };
@@ -517,7 +525,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
             if (b.bucket !== undefined) throw new QueryError('"bucket" goes on each section');
             return { sections: await facetCounts(deps.pool, schema, { type: b.type, ...(b.filter !== undefined ? { filter: b.filter } : {}), ...(b.timeZone ? { timeZone: b.timeZone } : {}), sections: b.sections }, access) };
           }
-          return { groups: await groupCounts(deps.pool, schema, { type: b.type, field: b.field!, ...(b.bucket !== undefined ? { bucket: b.bucket } : {}), ...(b.filter !== undefined ? { filter: b.filter } : {}), ...(b.timeZone ? { timeZone: b.timeZone } : {}) }, access) };
+          return await groupCountsWithLimit(deps.pool, schema, { type: b.type, field: b.field!, ...(b.bucket !== undefined ? { bucket: b.bucket } : {}), ...(b.filter !== undefined ? { filter: b.filter } : {}), ...(b.timeZone ? { timeZone: b.timeZone } : {}) }, access);
         },
       );
 

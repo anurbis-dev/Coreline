@@ -62,18 +62,20 @@ Nothing new is needed for the presets: today is `in_calendar` with `day`, this w
   - `date` and `datetime` take `day`, `week` (Monday), `month` or `year`. A group's value is the first day of its period, `"YYYY-MM-DD"`. Date-times are counted in the request's `timeZone`, which defaults to UTC.
   - Number types take `{ "width": w }`. A group's value is the lower bound, `floor(v / w) * w`.
   - A `datetime` can only be grouped with a bucket; `longtext`, files and images cannot be grouped.
-- **Order and limits.** Groups come ordered by value, ascending, with empty last (or by count with `order: "count"` in the facet form). Each level is cut at `limit` groups, and `truncated` says so.
+- **Order and limits.** Groups come ordered by value, ascending, with empty last (or by count with `order: "count"`). The first level is cut at `limit` groups; a nested level at `limit` groups under each kept parent, and groups whose parent was cut are dropped. `truncated` says something was cut.
+- **Lists aggregated and grouped.** A list that is both a group level and the field of a `breakdown` or `count_distinct` is unnested twice, so a group's records still show their other elements (the "urgent" group's tasks also count their "vfx" tag).
+- **The final link of a path** is a field value like any other: a link from a visible record to a record the reader may not see is shown (as `/api/query` shows it); only fields read *through* a hidden record are empty.
 - **Values come back in the form records carry them:**
   - links as `{ type, id }`;
   - dates as `"YYYY-MM-DD"`;
   - date-times as ISO instants;
   - numbers as numbers.
-- **Parts run side by side.** Each nested `groupBy` and each facet (panel section) is its own SQL part: at project scale the cost is hashing rows into groups, not reading them, so one pass with many grouping sets is no faster than separate passes (measured), while separate parts run on separate connections, at most 4 at once per request. With a single client (inside a transaction) the parts are one `UNION ALL` statement.
+- **Parts run side by side.** Each nested `groupBy` and each facet (panel section) is its own SQL part: at project scale the cost is hashing rows into groups, not reading them, so one pass with many grouping sets is no faster than separate passes (measured), while separate parts run on separate connections, at most 4 at once per request. They share one snapshot (`pg_export_snapshot` in a read-only repeatable-read transaction), so totals and sections agree when writes happen meanwhile. With a single client (inside a transaction) the parts are one `UNION ALL` statement.
 - **No JIT.** The server's connections run with `jit = off`. Planner estimates for set-returning functions (100 rows per list) pushed these statements over `jit_above_cost`, and compiling cost 20 to 40 ms per statement for nothing; requests here are short.
 
 ### `POST /api/group-counts` (F1)
 
-- **The old form** `{ type, field, filter? }` → `{ groups }` keeps working. It now also takes `bucket` and `timeZone`, and accepts every groupable field and path.
+- **The old form** `{ type, field, filter? }` → `{ groups }` keeps working. It now also takes `bucket` and `timeZone`, accepts every groupable field and path, returns up to 5,000 groups and says `truncated` when there were more.
 - **The batch form** is `{ type, filter?, timeZone?, sections: [{ key?, field, bucket?, selection?, order?, limit? }] }` → `{ sections: { key: { groups: [{ value, count }], total, truncated } } }`.
   - `selection` is the section's own clause, the values ticked in it, as a filter.
   - Section *i* counts the records matching `filter` and the `selection` of every **other** section. That is the ShotGrid rule: a section's counts ignore its own ticks.
@@ -83,7 +85,7 @@ Nothing new is needed for the presets: today is `in_calendar` with `day`, this w
 
 ### Default sections as data (F1)
 
-The panel (docked on the right, owner's correction) shows a default set of basic fields per type, and people add and remove sections; their list is page and view config. The default set is the studio setting `ui.filterSections`: `{ "<type key>": [{ "field": "<path>", "bucket"? }] }`, at most 20 per type. Administrators edit it like other settings (ADR-0015). Every signed-in user reads it through `GET /api/ui-settings`, limited to the types and fields they may see. A type without an entry gets the client's ranking (status, links, choices, people, tags).
+The panel (docked on the right, owner's correction) shows a default set of basic fields per type, and people add and remove sections; their list is page and view config. The default set is the studio setting `ui.filterSections`: `{ "<type key>": [{ "field": "<path>", "bucket"? }] }`, at most 20 per type. Administrators edit it like other settings (ADR-0015). Every signed-in user reads it through `GET /api/ui-settings`, limited to sections they can count (visible types and fields, groupable, a bucket that fits), without repeated keys; a type left with none is left out, so the client's ranking applies. A type without an entry gets the client's ranking (status, links, choices, people, tags).
 
 ### `POST /api/aggregate` (F3)
 
@@ -103,7 +105,7 @@ Operations by field type. Anything else is refused with 400.
 | `sum`, `avg` | number types | number, null when empty |
 | `min`, `max` | number types, date, datetime, text | the value |
 | `earliest`, `latest` | date, datetime | min / max |
-| `breakdown` | status, enum, checkbox, text, entity, multi-value | `[{ value, count }]`, by value, at most 100 values per group |
+| `breakdown` | status, enum, checkbox, text, entity, multi-value | `[{ value, count }]`, most common first, at most 100 values per group |
 | `percent` | status, enum, checkbox; `values` required | share of the group's records whose value is one of `values`, 0 to 100 |
 
 Hidden records are never counted, and hidden fields cannot be aggregated or grouped (rule 3).

@@ -206,16 +206,16 @@ describe("aggregation engine", { skip: skipWithoutDb }, () => {
           "tags:count_distinct": 3,
           "entity:count_distinct": 4,
           "status:breakdown": [
-            { value: "fin", count: 1 },
             { value: "ip", count: 2 },
+            { value: "fin", count: 1 },
             { value: "rev", count: 1 },
             { value: null, count: 1 },
           ],
           "tags:breakdown": [
-            { value: "anim", count: 1 },
-            { value: "comp", count: 1 },
             { value: "urgent", count: 2 },
             { value: null, count: 2 },
+            { value: "anim", count: 1 },
+            { value: "comp", count: 1 },
           ],
           "status:percent": 40,
           approved: 40,
@@ -276,6 +276,33 @@ describe("aggregation engine", { skip: skipWithoutDb }, () => {
           { value: "ip", count: 1 },
           { value: null, count: 1 },
         ]);
+      });
+
+      test("a list grouped by and aggregated counts the records' other elements too", async () => {
+        const [r] = await runAggregates(db.pool, schema, {
+          type,
+          queries: [{ groupBy: [{ field: "tags" }], aggregates: [{ op: "count_distinct", field: "tags" }, { op: "breakdown", field: "tags" }] }],
+        });
+        const urgent = r!.groups.find((g) => g.by[0] === "urgent")!;
+        // t1 is anim + urgent, t5 is urgent: in the "urgent" group both anim and urgent appear.
+        assert.equal(urgent.values["tags:count_distinct"], 2);
+        assert.deepEqual(urgent.values["tags:breakdown"], [
+          { value: "urgent", count: 2 },
+          { value: "anim", count: 1 },
+        ]);
+        assert.equal(r!.values["tags:count_distinct"], 3);
+      });
+
+      test("nested levels are cut within their kept parents", async () => {
+        const [r] = await runAggregates(db.pool, schema, { type, queries: [{ groupBy: [{ field: "status" }, { field: "tags" }], limit: 1 }] });
+        // Level 1 keeps "fin" (first by value); level 2 keeps one group under it and none under the cut parents.
+        assert.deepEqual(
+          r!.groups.map((g) => g.by),
+          [["fin"], ["fin", null]],
+        );
+        assert.equal(r!.truncated, true);
+        const [byCount] = await runAggregates(db.pool, schema, { type, queries: [{ groupBy: [{ field: "status" }, { field: "assignees" }], limit: 1, order: "count" }] });
+        assert.deepEqual(byCount!.groups.map((g) => [g.by, g.count]), [[["ip"], 2], [["ip", person(1)], 1]]);
       });
 
       test("bad requests are refused", async () => {
