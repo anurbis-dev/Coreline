@@ -7,7 +7,7 @@
 // metadata file and offers a link to the download page.
 
 import { EventEmitter } from "node:events";
-import { basename, dirname, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join, win32 } from "node:path";
 
 /** Checks while running: often enough that a required release lands within the half hour, cheap for the server. */
 export const CHECK_EVERY_MS = 30 * 60_000;
@@ -147,8 +147,11 @@ export function macReadOnly(execPath) {
 export async function updateMode(o) {
   if (!o.packaged) return { mode: "off", reason: "development" };
   if (o.platform === "win32") {
-    // The per-user NSIS installer puts its uninstaller next to the executable; an unpacked build is a developer's.
-    return o.exists(join(dirname(o.execPath), `Uninstall ${o.productName}.exe`)) ? { mode: "auto", reason: "nsis" } : { mode: "notify", reason: "unpacked" };
+    // The per-user NSIS installer puts its uninstaller next to the executable, named after the package's file name
+    // (`Uninstall coreline-deck.exe`, older builds the product name); an unpacked build is a developer's.
+    const dir = win32.dirname(o.execPath);
+    const names = [`Uninstall ${win32.basename(o.execPath, ".exe")}.exe`, `Uninstall ${o.productName}.exe`];
+    return names.some((n) => o.exists(win32.join(dir, n))) ? { mode: "auto", reason: "nsis" } : { mode: "notify", reason: "unpacked" };
   }
   if (o.platform === "darwin") {
     // Deck replaces its own bundle from the release's zip (mac-updater.js); a read-only copy moves to Applications first.

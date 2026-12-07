@@ -24,6 +24,8 @@ test("how each install updates: in place where it can, a link elsewhere", async 
   assert.deepEqual(await updateMode({ ...base, packaged: false, platform: "win32" }), { mode: "off", reason: "development" });
   const nsis = await updateMode({ ...base, platform: "win32", exists: (p) => p.endsWith("Uninstall Coreline Deck.exe") });
   assert.deepEqual(nsis, { mode: "auto", reason: "nsis" });
+  // electron-builder names the uninstaller after the package's file name (found by the CI update check, ADR-0056).
+  assert.deepEqual(await updateMode({ ...base, platform: "win32", exists: (p) => p.endsWith("Uninstall coreline-deck.exe") }), { mode: "auto", reason: "nsis" });
   assert.deepEqual(await updateMode({ ...base, platform: "win32" }), { mode: "notify", reason: "unpacked" });
 
   // macOS replaces its own bundle, signed or not (ADR-0056); a read-only copy moves to Applications first.
