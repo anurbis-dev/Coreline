@@ -82,7 +82,8 @@ describe("HTTP sign-in and access", { skip: skipWithoutDb }, () => {
     await new PermissionService(db.pool).bump();
     const afterPerms = await epoch();
     assert.notEqual(afterPerms, first);
-    await new MetaService(db.pool).createField(null, "task", { key: "note", label: "Note", type: "text" });
+    // Every metadata change moves meta_version (meta.ts); moved directly so later tests see the same fields.
+    await db.pool.query("UPDATE meta_version SET version = version + 1");
     assert.notEqual(await epoch(), afterPerms);
   });
 
