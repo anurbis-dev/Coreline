@@ -258,7 +258,7 @@ describe("account management", { skip: skipWithoutDb }, () => {
       assert.equal(change.body.error.code, "temporary_password_expired");
 
       // A password an administrator sets, or one the person chose, does not expire.
-      assert.equal((await call(tokens.root!, "POST", `/api/admin/users/${carl.id}/password`, { password: "carl-password-3" })).status, 200);
+      assert.equal((await call(tokens.root!, "PUT", `/api/admin/users/${carl.id}/password`, { password: "carl-password-3" })).status, 200);
       assert.equal((await call(tokens.root!, "GET", `/api/admin/users/${carl.id}/account`)).body.account.password.expiresAt, null);
       assert.ok(await auth.login("carl", "carl-password-3"));
     });
