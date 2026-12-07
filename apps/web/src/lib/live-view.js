@@ -65,6 +65,8 @@ export class LiveView extends EventTarget {
   apply(msg) {
     switch (msg.t) {
       case "view":
+        // A view sent again (after a reconnect) carries changes missed meanwhile: like a delta for listeners.
+        if (this.ready) queueMicrotask(() => this.dispatchEvent(new Event(DELTA_EVENT)));
         this.ids = msg.ids;
         this.indexValid = false;
         this.unordered = false;

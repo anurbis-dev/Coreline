@@ -140,6 +140,11 @@ export class CtGrid extends HTMLElement {
   sheet = null;
 
   onChange = () => this.scheduleDraw();
+  /** Link names arrived: rows and the filter chips show them. */
+  onNames = () => {
+    this.scheduleDraw();
+    this.drawChips();
+  };
   onDelta = () => this.facetsStale();
   onLive = () => this.drawFooter();
   onLayout = () => this.buildBody();
@@ -167,18 +172,20 @@ export class CtGrid extends HTMLElement {
   }
 
   disconnectedCallback() {
+    // First: the panel must not apply pending ticks (and subscribe again) on a page that is going away.
+    this.closeFacets(false);
     this.releaseView();
     cancelAnimationFrame(this.frame);
     clearTimeout(this.searchTimer);
     clearInterval(this.thumbnailTimer);
-    links.removeEventListener(NAMES_EVENT, this.onChange);
+    links.removeEventListener(NAMES_EVENT, this.onNames);
     realtime.removeEventListener(STATE_EVENT, this.onLive);
     realtime.removeEventListener(SCHEMA_EVENT, this.onSchema);
     this.phone.removeEventListener("change", this.onLayout);
     window.removeEventListener("keydown", this.onKey);
     this.sheet?.close();
-    this.closeFacets();
     clearTimeout(this.facetsTimer);
+    this.facetsTimer = undefined;
   }
 
   /** @param {Schema} schema */
@@ -197,7 +204,7 @@ export class CtGrid extends HTMLElement {
     this.searchInput.setAttribute("aria-label", this.searchInput.placeholder);
     render(this.toolbarRight, this.searchInput, this.toolbarTools);
     render(this, h("div", { class: "ct-toolbar" }, this.toolbarLeft, this.toolbarRight), this.chipsEl, this.noticeEl, this.body, this.footer, this.batch.el);
-    links.addEventListener(NAMES_EVENT, this.onChange);
+    links.addEventListener(NAMES_EVENT, this.onNames);
     realtime.addEventListener(STATE_EVENT, this.onLive);
     realtime.addEventListener(SCHEMA_EVENT, this.onSchema);
     this.phone.addEventListener("change", this.onLayout);
@@ -443,8 +450,9 @@ export class CtGrid extends HTMLElement {
     }, 1000);
   }
 
-  closeFacets() {
-    this.facets?.destroy();
+  /** @param {boolean} [apply] false when the page goes away: Ctrl-collected ticks are dropped */
+  closeFacets(apply = true) {
+    this.facets?.destroy(apply);
     this.facets = null;
   }
 

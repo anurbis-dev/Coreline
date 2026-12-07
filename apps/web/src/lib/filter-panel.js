@@ -81,7 +81,8 @@ export function addableSections(type, saved) {
  * @returns {string[]}
  */
 export function changeSections(type, saved, change) {
-  const keys = panelSections(type, saved).map((f) => f.key);
+  // From the saved keys, not the sections shown: a section switched off in this project stays for the others.
+  const keys = Array.isArray(saved) ? [...saved] : defaultSections(type);
   if (change.add && !keys.includes(change.add)) keys.push(change.add);
   return change.remove ? keys.filter((k) => k !== change.remove) : keys;
 }

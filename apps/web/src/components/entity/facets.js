@@ -8,7 +8,7 @@
 import { t } from "../../i18n/index.js";
 import { api } from "../../lib/api.js";
 import { h, render } from "../../lib/dom.js";
-import { addableSections, panelSections } from "../../lib/filter-panel.js";
+import { addableSections, changeSections, defaultSections, panelSections } from "../../lib/filter-panel.js";
 import { countConditions, viewFilter } from "../../lib/grid-state.js";
 import { NAMES_EVENT, links } from "../../lib/links.js";
 import { choicesOf } from "../../lib/schema.js";
@@ -24,7 +24,8 @@ import { editFilter } from "../ct-filter-dialog.js";
  * @typedef {import("../../lib/grid-state.js").GridState} GridState
  * @typedef {{ schema: Schema, type: EntityType, projectId: number | null, extra?: unknown, state: () => GridState,
  *   update: (state: GridState) => void, sections?: () => string[] | null, setSections?: (keys: string[] | null) => void,
- *   onClose?: () => void, docked?: boolean }} FacetOptions
+ *   onClose?: () => void, docked?: boolean, beforeDialog?: () => void }} FacetOptions
+ *   `beforeDialog`: called before the advanced filter dialog opens (the popover closes, so Escape reaches the dialog)
  *   `sections` / `setSections`: the person's section list (page config); without them the type's defaults are shown
  *   and cannot be changed. `onClose`: a close button in the head (the docked panel).
  */
@@ -59,7 +60,7 @@ export function facetLabel(schema, f, value) {
 /**
  * The panel's content: an element that stays, with `refresh` for when the data or the filter changed elsewhere.
  * @param {FacetOptions} o
- * @returns {{ el: HTMLElement, refresh: () => void, destroy: () => void }}
+ * @returns {{ el: HTMLElement, refresh: () => void, destroy: (apply?: boolean) => void }}
  */
 export function createFacets(o) {
   /** @type {Record<string, { value: unknown, count: number }[]>} */
@@ -70,6 +71,9 @@ export function createFacets(o) {
   const limits = {};
   /** @type {Record<string, string>} */
   const searches = {};
+  /** Search boxes kept across redraws, so typing is never cut by a refresh. @type {Record<string, HTMLInputElement>} */
+  const searchBoxes = {};
+  let destroyed = false;
   /** Choices collected while Ctrl is held. @type {Record<string, unknown[]> | null} */
   let staged = null;
   let first = true;
@@ -87,7 +91,7 @@ export function createFacets(o) {
     const { [f.key]: _own, ...others } = facets;
     const filter = viewFilter({ ...rest, facets: others }, o.projectId, o.extra);
     const { groups } = await api("POST", "/group-counts", { type: o.type.key, field: f.key, ...(filter ? { filter } : {}) });
-    if (ticket !== asked[f.key]) return;
+    if (ticket !== asked[f.key] || destroyed) return;
     options[f.key] = /** @type {{ value: unknown, count: number }[]} */ (groups).map((g) => ({ value: g.value, count: g.count }));
     draw();
   };
@@ -132,17 +136,26 @@ export function createFacets(o) {
       draw();
     }
   };
+  /**
+   * Ticks of sections that are no longer shown go with them: nothing may filter the grid without being shown.
+   * @param {Set<string>} kept
+   */
+  const dropHidden = (kept) => {
+    const facets = o.state().facets ?? {};
+    const left = Object.fromEntries(Object.entries(facets).filter(([k]) => kept.has(k)));
+    if (Object.keys(left).length === Object.keys(facets).length) return;
+    o.update({ ...o.state(), facets: left });
+    reload(null);
+  };
   const removeSection = (/** @type {Field} */ f) => {
-    const keys = sections()
-      .map((x) => x.key)
-      .filter((k) => k !== f.key);
-    o.setSections?.(keys);
-    // A removed section's ticks go with it: nothing may filter the grid without being shown.
-    const { [f.key]: dropped, ...facets } = o.state().facets ?? {};
-    if (dropped?.length) {
-      o.update({ ...o.state(), facets });
-      reload(null);
-    }
+    o.setSections?.(changeSections(o.type, o.sections?.() ?? null, { remove: f.key }));
+    dropHidden(new Set(sections().map((x) => x.key)));
+    draw();
+  };
+  const resetSections = () => {
+    o.setSections?.(null);
+    dropHidden(new Set(defaultSections(o.type)));
+    reload(null);
     draw();
   };
   const openAdd = (/** @type {Element} */ anchor) => {
@@ -151,16 +164,34 @@ export function createFacets(o) {
       anchor,
       items: [
         ...(fields.length ? fields.map((f) => ({ label: f.label, onSelect: () => addSection(f) })) : [{ label: t("filter.nothingToAdd"), disabled: true }]),
-        ...(o.sections?.() ? [{ separator: true }, { label: t("filter.resetSections"), onSelect: () => (o.setSections?.(null), reload(null), draw()) }] : []),
+        ...(o.sections?.() ? [{ separator: true }, { label: t("filter.resetSections"), onSelect: resetSections }] : []),
       ],
     });
   };
   const addSection = (/** @type {Field} */ f) => {
-    o.setSections?.([...sections().map((x) => x.key), f.key]);
+    o.setSections?.(changeSections(o.type, o.sections?.() ?? null, { add: f.key }));
     opened[f.key] = true;
     void load(f).catch(() => {});
     draw();
   };
+
+  /**
+   * The section's search box: one element per section, moved into each redraw, so focus and caret stay.
+   * @param {Field} f
+   */
+  const searchBox = (f) =>
+    (searchBoxes[f.key] ??= /** @type {HTMLInputElement} */ (
+      h("input", {
+        class: "ct-input ct-facets__search",
+        type: "search",
+        placeholder: t("filter.searchValues"),
+        "aria-label": t("filter.searchIn", { field: f.label }),
+        oninput: (e) => {
+          searches[f.key] = /** @type {HTMLInputElement} */ (e.target).value;
+          draw();
+        },
+      })
+    ));
 
   /** @param {Field} f */
   const sectionBody = (f) => {
@@ -173,27 +204,9 @@ export function createFacets(o) {
     const query = (searches[f.key] ?? "").trim().toLowerCase();
     const shown = query ? named.filter((x) => x.label.toLowerCase().includes(query)) : named;
     const limit = query ? shown.length : (limits[f.key] ?? PAGE);
-    const search =
-      named.length >= SEARCH_FROM
-        ? h("input", {
-            class: "ct-input ct-facets__search",
-            type: "search",
-            value: searches[f.key] ?? "",
-            placeholder: t("filter.searchValues"),
-            "aria-label": t("filter.searchIn", { field: f.label }),
-            oninput: (e) => {
-              searches[f.key] = /** @type {HTMLInputElement} */ (e.target).value;
-              const input = /** @type {HTMLInputElement} */ (e.target);
-              const at = input.selectionStart;
-              draw();
-              // The redraw makes a new box: keep typing in it.
-              const again = /** @type {HTMLInputElement | null} */ (box.querySelector(`[data-search="${f.key}"]`));
-              again?.focus();
-              if (again && at !== null) again.setSelectionRange(at, at);
-            },
-            "data-search": f.key,
-          })
-        : null;
+    // Shown from SEARCH_FROM values, and while it holds text, so a search is never left filtering out of sight.
+    const search = named.length >= SEARCH_FROM || query ? searchBox(f) : null;
+    if (search && search.value !== (searches[f.key] ?? "")) search.value = searches[f.key] ?? "";
     return [
       search,
       ...shown.slice(0, limit).map((x) => {
@@ -223,6 +236,9 @@ export function createFacets(o) {
   };
 
   const draw = () => {
+    if (destroyed) return;
+    // Whatever had the focus inside the panel gets it back after the redraw (a search box is kept, not rebuilt).
+    const focused = box.contains(document.activeElement) ? /** @type {HTMLElement} */ (document.activeElement) : null;
     const state = o.state();
     const any = activeFilterCount(state) > 0;
     const fields = sections();
@@ -296,18 +312,20 @@ export function createFacets(o) {
           type: "button",
           class: `ct-button ct-facets__advanced${conditions ? " ct-facets__advanced--on" : ""}`,
           onclick: async () => {
+            o.beforeDialog?.();
             const filter = await editFilter({ schema: o.schema, type: o.type, filter: o.state().filter });
-            if (filter !== undefined) {
-              o.update({ ...o.state(), filter });
-              reload(null);
-              draw();
-            }
+            if (filter === undefined) return;
+            o.update({ ...o.state(), filter });
+            if (destroyed) return;
+            reload(null);
+            draw();
           },
         },
         icon("sliders"),
         conditions ? t("filter.advancedCount", { count: conditions }) : t("filter.advanced"),
       ),
     );
+    if (focused && focused.isConnected && document.activeElement !== focused) focused.focus();
   };
 
   window.addEventListener("keyup", applyStaged);
@@ -319,11 +337,14 @@ export function createFacets(o) {
       reload(null);
       draw();
     },
-    destroy: () => {
+    /** @param {boolean} [apply] false when the page is going away: Ctrl-collected ticks are dropped, not applied */
+    destroy: (apply = true) => {
       window.removeEventListener("keyup", applyStaged);
       links.removeEventListener(NAMES_EVENT, draw);
-      if (staged) o.update({ ...o.state(), facets: staged });
+      destroyed = true;
+      const pending = staged;
       staged = null;
+      if (apply && pending) o.update({ ...o.state(), facets: pending });
     },
   };
 }
@@ -333,9 +354,10 @@ export function createFacets(o) {
  * @param {FacetOptions & { anchor: HTMLElement }} o
  */
 export function openFacets(o) {
-  const facets = createFacets(o);
   /** @type {import("../../ui/popover.js").PopoverHandle | null} */
-  const handle = openPopover({
+  let handle = null;
+  const facets = createFacets({ ...o, beforeDialog: () => handle?.close() });
+  handle = openPopover({
     anchor: o.anchor,
     align: "end",
     className: "ct-pop--facets",

@@ -36,6 +36,8 @@ test("adding and removing sections", () => {
   assert.deepEqual(changeSections(type, null, { remove: "entity" }), ["status", "step", "priority", "done"]);
   assert.deepEqual(changeSections(type, ["status"], { add: "step" }), ["status", "step"]);
   assert.deepEqual(changeSections(type, ["status"], { add: "status" }), ["status"]);
+  // "stereo" is switched off in this project: changing the list here keeps it for the projects that use it.
+  assert.deepEqual(changeSections(type, ["status", "stereo", "step"], { remove: "step" }), ["status", "stereo"]);
 });
 
 test("chips sum up the ticked values and the advanced conditions", () => {
