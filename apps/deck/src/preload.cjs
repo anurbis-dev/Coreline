@@ -23,6 +23,8 @@ contextBridge.exposeInMainWorld("coreline", {
   followPrograms: () => ipcRenderer.invoke("programs"),
   /** Quits, installs the downloaded update, and starts Deck again (ADR-0053). */
   installUpdate: () => ipcRenderer.invoke("install-update"),
+  /** Opens the server's My account page in the browser, to set a new password (ADR-0054). @param {string} server */
+  openAccount: (server) => ipcRenderer.invoke("open-account", server),
   /** Opens the server's download page in the browser. */
   openDownload: () => ipcRenderer.invoke("open-download"),
   /** @param {(state: unknown) => void} listener */

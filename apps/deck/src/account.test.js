@@ -2,6 +2,7 @@
 
 import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,7 +13,7 @@ import { createTestDb, skipWithoutDb } from "../../server/src/db/testing.ts";
 import { MetaService } from "../../server/src/meta/meta.ts";
 import { importSchema } from "../../server/src/meta/transfer.ts";
 import { PipelineService } from "../../server/src/pipeline/pipeline.ts";
-import { ApiError, forgetSession, localSignInLogin, myProjects, normalizeServer, openLocalSession, openSession, readConfig, whoami, writeConfig, writeSession } from "./account.js";
+import { accountPage, ApiError, forgetSession, localSignInLogin, myProjects, normalizeServer, openLocalSession, openSession, readConfig, whoami, writeConfig, writeSession } from "./account.js";
 import { AgentProcess, agentCall, freePort } from "./agent-process.js";
 
 test("normalizeServer keeps the origin only", () => {
@@ -24,6 +25,34 @@ test("normalizeServer keeps the origin only", () => {
 test("local sign-in is not offered by a server that cannot be reached or a malformed address", async () => {
   assert.equal(await localSignInLogin("http://127.0.0.1:9"), null);
   assert.equal(await localSignInLogin("not a url"), null);
+});
+
+test("the account page is My account on the server's origin", () => {
+  assert.equal(accountPage("https://studio.example/some/path"), "https://studio.example/account");
+  assert.throws(() => accountPage("file:///etc/passwd"), ApiError);
+});
+
+test("an account that must set a new password gets password_change_required and no key (ADR-0054)", async () => {
+  /** @type {string[]} */
+  const calls = [];
+  const stub = createServer((req, res) => {
+    calls.push(`${req.method} ${req.url}`);
+    res.setHeader("content-type", "application/json");
+    if (req.url === "/api/auth/login") res.end(JSON.stringify({ token: "cts_x", user: { id: 1, login: "ann", name: "Ann" }, passwordChangeRequired: true }));
+    else res.end("{}");
+  });
+  await new Promise((resolve) => stub.listen(0, "127.0.0.1", () => resolve(null)));
+  try {
+    const port = /** @type {import("node:net").AddressInfo} */ (stub.address()).port;
+    await assert.rejects(
+      () => openSession(`http://127.0.0.1:${port}`, "ann", "temporary"),
+      (error) => error instanceof ApiError && error.code === "password_change_required",
+    );
+    // The flagged session is closed at once, and no API key is asked for.
+    assert.deepEqual(calls, ["POST /api/auth/login", "POST /api/auth/logout"]);
+  } finally {
+    await new Promise((resolve) => stub.close(() => resolve(null)));
+  }
 });
 
 describe("Deck sign-in and launch", { skip: skipWithoutDb, concurrency: 1 }, () => {
@@ -190,6 +219,19 @@ describe("Deck sign-in and launch", { skip: skipWithoutDb, concurrency: 1 }, () 
     assert.notEqual(bob.apiKey, ann.apiKey);
     await assert.rejects(() => whoami(server, ann.apiKey), (error) => error instanceof ApiError && error.status === 401);
     assert.equal((await whoami(server, bob.apiKey)).user.login, "bob");
+  });
+
+  test("a reset password is refused with password_change_required, and the new one signs in (ADR-0054)", async () => {
+    const auth = new AuthService(db.pool);
+    const { temporaryPassword } = await auth.resetPassword(ids.bob);
+    const keysBefore = (await auth.listApiKeys(ids.bob)).length;
+    await assert.rejects(() => openSession(server, "bob", temporaryPassword), (error) => error instanceof ApiError && error.code === "password_change_required");
+    assert.equal((await auth.listApiKeys(ids.bob)).length, keysBefore, "no key was created for the flagged session");
+    // What the person does on <server>/account.
+    const changed = await auth.changeOwnPassword(ids.bob, temporaryPassword, "bob-password-2", { keepSessionId: null });
+    assert.equal(changed.ok, true);
+    const session = await openSession(server, "bob", "bob-password-2");
+    assert.equal((await whoami(server, session.apiKey)).user.login, "bob");
   });
 });
 
