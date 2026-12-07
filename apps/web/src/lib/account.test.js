@@ -1,11 +1,19 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { deviceName, newPasswordError, passwordStateKey } from "./account.js";
+import { deviceName, newPasswordError, passwordStateKey, temporaryExpiry } from "./account.js";
 
 test("password state", () => {
   assert.equal(passwordStateKey({ set: false, mustChange: false, changedAt: null }), "account.passwordNotSet");
   assert.equal(passwordStateKey({ set: true, mustChange: true, changedAt: null }), "account.passwordMustChange");
   assert.equal(passwordStateKey({ set: true, mustChange: false, changedAt: "2026-12-01T00:00:00Z" }), "account.passwordSet");
+});
+
+test("a temporary password shows when it expires, or that it has (ADR-0054)", () => {
+  const now = Date.parse("2026-12-04T12:00:00Z");
+  assert.equal(temporaryExpiry({ set: true, mustChange: false, changedAt: null, expiresAt: null }, now), null);
+  assert.equal(temporaryExpiry({ set: false, mustChange: false, changedAt: null, expiresAt: "2026-12-07T12:00:00Z" }, now), null);
+  assert.deepEqual(temporaryExpiry({ set: true, mustChange: true, changedAt: null, expiresAt: "2026-12-07T12:00:00Z" }, now), { key: "account.temporaryExpires", at: "2026-12-07T12:00:00Z" });
+  assert.deepEqual(temporaryExpiry({ set: true, mustChange: true, changedAt: null, expiresAt: "2026-12-04T11:00:00Z" }, now), { key: "account.temporaryExpired", at: "2026-12-04T11:00:00Z" });
 });
 
 test("device names from a User-Agent", () => {

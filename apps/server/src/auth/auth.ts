@@ -47,6 +47,8 @@ export interface PasswordState {
   set: boolean;
   mustChange: boolean;
   changedAt: string | null;
+  /** When a temporary password (from a reset) stops working; null for passwords that do not expire. */
+  expiresAt: string | null;
 }
 
 /** An account as an administrator (or its owner) sees it; never the hash. */
@@ -68,6 +70,16 @@ export interface SignedIn {
 
 export class AuthError extends Error {}
 
+/** The right temporary password, but older than TEMPORARY_PASSWORD_HOURS: an administrator must reset it again. */
+export class TemporaryPasswordExpiredError extends Error {
+  constructor() {
+    super("this temporary password has expired; ask an administrator for a new one");
+  }
+}
+
+/** How long a temporary password from a reset works (ADR-0054). */
+export const TEMPORARY_PASSWORD_HOURS = 72;
+
 /** Key of the built-in Administrator role (ADR-0044). */
 export const ADMIN_ROLE = "admin";
 /** Journal type of account changes (ADR-0054); the entity id is the user. */
@@ -85,6 +97,18 @@ export const USER_COLUMNS = "u.*, user_is_admin(u.id) AS is_admin";
 const sha256 = (token: string) => createHash("sha256").update(token).digest();
 const newToken = (prefix: string) => `${prefix}_${randomBytes(32).toString("base64url")}`;
 const iso = (v: unknown) => (v === null || v === undefined ? null : new Date(v as string).toISOString());
+
+const isExpired = (v: unknown) => v !== null && v !== undefined && new Date(v as string).getTime() <= Date.now();
+
+/** How a users row's password stands (`has_password` selected next to the row); never the hash. */
+export function passwordState(row: Record<string, unknown>): PasswordState {
+  return {
+    set: Boolean(row.has_password),
+    mustChange: Boolean(row.must_change_password),
+    changedAt: iso(row.password_changed_at),
+    expiresAt: row.has_password ? iso(row.password_expires_at) : null,
+  };
+}
 
 export function rowToUser(r: Record<string, unknown>): User {
   return {
@@ -136,6 +160,8 @@ export interface PasswordOptions {
   keepSessionId?: number | null;
   /** How the journal names it. */
   kind?: "set" | "reset" | "changed";
+  /** The password stops working after this many hours (temporary passwords); unset: it does not expire. */
+  expiresInHours?: number;
 }
 
 export class AuthService {
@@ -191,8 +217,10 @@ export class AuthService {
     const mustChange = options.mustChange ?? false;
     return inTransaction(this.pool, async (c) => {
       await c.query(
-        "UPDATE users SET password_hash = $2, password_changed_at = now(), must_change_password = $3, updated_at = now() WHERE id = $1",
-        [userId, hash, mustChange],
+        `UPDATE users SET password_hash = $2, password_changed_at = now(), must_change_password = $3, updated_at = now(),
+           password_expires_at = CASE WHEN $4::int IS NULL THEN NULL ELSE now() + make_interval(hours => $4::int) END
+         WHERE id = $1`,
+        [userId, hash, mustChange, options.expiresInHours ?? null],
       );
       const sessionsRevoked = options.revokeSessions === false ? 0 : await deleteSessions(c, userId, options.keepSessionId ?? null);
       await journalUser(c, options.actorId ?? null, userId, "update", {
@@ -207,7 +235,7 @@ export class AuthService {
   /** A generated one-time password; the user must replace it at the next sign-in. The caller shows it once. */
   async resetPassword(userId: number, options: Omit<PasswordOptions, "mustChange" | "kind"> = {}): Promise<{ temporaryPassword: string; sessionsRevoked: number }> {
     const password = temporaryPassword();
-    const { sessionsRevoked } = await this.setPassword(userId, password, { ...options, mustChange: true, kind: "reset" });
+    const { sessionsRevoked } = await this.setPassword(userId, password, { ...options, mustChange: true, kind: "reset", expiresInHours: TEMPORARY_PASSWORD_HOURS });
     return { temporaryPassword: password, sessionsRevoked };
   }
 
@@ -244,6 +272,7 @@ export class AuthService {
     if (stored) {
       const ok = await verifyPassword(current ?? "", stored);
       if (!ok) return { ok: false };
+      if (isExpired(row.password_expires_at)) throw new TemporaryPasswordExpiredError();
     }
     if (stored && current === next) throw new AuthError("the new password must differ from the current one");
     const { sessionsRevoked } = await this.setPassword(userId, next, {
@@ -256,7 +285,10 @@ export class AuthService {
     return { ok: true, sessionsRevoked };
   }
 
-  /** Returns a new session, or null for a wrong login or password (indistinguishable to the caller). */
+  /**
+   * Returns a new session, or null for a wrong login or password (indistinguishable to the caller). The right
+   * temporary password after it expired throws TemporaryPasswordExpiredError.
+   */
   async login(login: string, password: string, meta: SessionMeta = {}): Promise<SignedIn | null> {
     const r = await this.pool.query(`SELECT ${USER_COLUMNS} FROM users u WHERE u.login = $1`, [normalizeLogin(login)]);
     const row = r.rows[0];
@@ -264,6 +296,7 @@ export class AuthService {
     // Always run one hash so an unknown login takes as long as a wrong password.
     const ok = await verifyPassword(password, stored ?? (await DUMMY_HASH_PROMISE));
     if (!row || !stored || !ok || !row.active) return null;
+    if (isExpired(row.password_expires_at)) throw new TemporaryPasswordExpiredError();
     return this.startSession(row, false, meta);
   }
 
@@ -414,7 +447,7 @@ export class AuthService {
       user: rowToUser(row),
       createdAt: iso(row.created_at)!,
       lastSignInAt: iso(row.last_sign_in_at),
-      password: { set: row.has_password as boolean, mustChange: row.must_change_password as boolean, changedAt: iso(row.password_changed_at) },
+      password: passwordState(row),
       sessions,
       apiKeys,
     };

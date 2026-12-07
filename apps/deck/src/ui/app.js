@@ -33,6 +33,7 @@ const t = createTranslator(/** @type {Record<string, string>} */ (en));
  *   followPrograms: () => Promise<void>,
  *   installUpdate: () => Promise<{ ok: boolean }>,
  *   openDownload: () => Promise<{ ok: boolean }>,
+ *   openAccount: (server: string) => Promise<{ ok: boolean }>,
  *   onState: (listener: (state: State) => void) => void,
  *   onPrograms: (listener: (update: { running: boolean, list: Program[] }) => void) => void,
  *   onSoftwareChanged: (listener: (change: { project: number | null }) => void) => void,
@@ -66,6 +67,8 @@ function h(tag, attrs, children = []) {
 function errorText(code, detail) {
   if (code === "unauthorized") return t("error.wrongCredentials");
   if (code === "too_many_attempts") return t("error.tooManyAttempts");
+  if (code === "password_change_required") return t("error.passwordChangeRequired");
+  if (code === "temporary_password_expired") return t("error.temporaryPasswordExpired");
   if (code === "network") return t("error.network");
   if (code === "agent_busy") return t("error.agentBusy");
   if (code === "agent_down") return t("error.agentDown");
@@ -179,6 +182,15 @@ function settingsSection() {
 function signInView(server) {
   const alert = h("p", { class: "alert", role: "alert" });
   alert.hidden = true;
+  // The account must set a new password first (ADR-0054): that happens on the server's My account page.
+  const changePassword = /** @type {HTMLButtonElement} */ (h("button", { type: "button", onclick: () => void api.openAccount(serverInput.value) }, [t("signIn.changePassword")]));
+  changePassword.hidden = true;
+  /** @param {StateResult} result */
+  const refused = (result) => {
+    alert.hidden = false;
+    alert.textContent = result.ok ? t("error.generic") : errorText(result.code, result.message);
+    changePassword.hidden = result.ok || result.code !== "password_change_required";
+  };
   const serverInput = /** @type {HTMLInputElement} */ (h("input", { id: "server", name: "server", type: "url", required: "true", value: server || "http://127.0.0.1:3000", autocomplete: "url" }));
   const loginInput = /** @type {HTMLInputElement} */ (h("input", { id: "login", name: "login", required: "true", autocomplete: "username" }));
   const passwordInput = /** @type {HTMLInputElement} */ (h("input", { id: "password", name: "password", type: "password", required: "true", autocomplete: "current-password" }));
@@ -206,14 +218,14 @@ function signInView(server) {
     if (!localLogin) return;
     localButton.disabled = true;
     alert.hidden = true;
+    changePassword.hidden = true;
     void api.signIn({ server: serverInput.value, local: true }).then((result) => {
       if (result.ok && result.signedIn) {
         show(result);
         return;
       }
       localButton.disabled = false;
-      alert.hidden = false;
-      alert.textContent = result.ok ? t("error.generic") : errorText(result.code, result.message);
+      refused(result);
       checkLocal();
     });
   });
@@ -223,13 +235,13 @@ function signInView(server) {
       submit.disabled = true;
       submit.textContent = t("signIn.working");
       alert.hidden = true;
+      changePassword.hidden = true;
       void api.signIn({ server: serverInput.value, login: loginInput.value, password: passwordInput.value }).then((result) => {
         if (result.ok && result.signedIn) {
           show(result);
           return;
         }
-        alert.hidden = false;
-        alert.textContent = result.ok ? t("error.generic") : errorText(result.code, result.message);
+        refused(result);
         submit.disabled = false;
         submit.textContent = t("signIn.submit");
       });
@@ -237,6 +249,7 @@ function signInView(server) {
   }, [
     h("h2", undefined, [t("signIn.title")]),
     alert,
+    changePassword,
     h("label", undefined, [t("signIn.server"), serverInput]),
     localBox,
     h("label", undefined, [t("signIn.login"), loginInput]),
