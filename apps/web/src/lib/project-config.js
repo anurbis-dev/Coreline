@@ -301,6 +301,37 @@ export function sampleValues(config, real = {}) {
 }
 
 /**
+ * Values for previewing templates on one record: the sample values, with the project's own fields and then the
+ * record's resolved values (`POST /api/paths/resolve`, its context and free keys) on top. Empty values do not
+ * replace a sample, so a template still shows where the record has a gap.
+ * @param {Parameters<typeof sampleValues>[0]} config
+ * @param {Record<string, string | number | null>} real
+ * @param {Record<string, string | number | null> | null} record
+ * @returns {Record<string, string | number>}
+ */
+export function previewValues(config, real, record) {
+  const out = sampleValues(config, real);
+  for (const [k, v] of Object.entries(record ?? {})) if (v !== null && v !== undefined && v !== "") out[k] = v;
+  return out;
+}
+
+/**
+ * Entity types an administrator can pick a record of for a template preview: those of a project that search can find
+ * (a display field), and the project itself; from the schema, never a fixed list (rule 1). Types switched off for the
+ * project are left out. Sorted by label.
+ * @param {{ entityTypes: Array<{ key: string, label: string, projectScoped: boolean, searchable: boolean,
+ *   displayField: string | null, enabled?: boolean }> }} schema
+ * @param {string} projectType the project entity type's key
+ * @returns {{ key: string, label: string }[]}
+ */
+export function previewTypes(schema, projectType) {
+  return schema.entityTypes
+    .filter((t) => (t.projectScoped || t.key === projectType) && t.searchable && t.displayField && t.enabled !== false)
+    .map((t) => ({ key: t.key, label: t.label }))
+    .sort((a, b) => a.label.localeCompare(b.label));
+}
+
+/**
  * Problems a change brings: the ones in `after` that were not in `before`, so an editor is not blamed for problems the
  * configuration already had. Problems are the shared validator's (`configProblems`), compared by their English text.
  * @template {string | { message: string }} P

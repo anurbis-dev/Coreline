@@ -19,6 +19,8 @@ import {
   newProblems,
   problemKey,
   OSES,
+  previewTypes,
+  previewValues,
   publishRow,
   ROOT_FIELDS,
   rootOf,
@@ -563,13 +565,14 @@ function preview(config, key, values) {
 
 /**
  * @param {ReturnType<typeof preview>} p
+ * @param {string | null} [record] the record the values come from; samples when null
  */
-function previewNode(p) {
-  if ("error" in p) return h("p", { class: "ct-form__error ct-config__path" }, t("config.previewError", { error: p.error }));
+function previewNode(p, record = null) {
+  if ("error" in p) return h("p", { class: "ct-form__error ct-config__path" }, t(record ? "config.previewRecordError" : "config.previewError", { error: p.error, record: record ?? "" }));
   return h(
     "div",
     { class: "ct-config__preview" },
-    h("p", { class: "ct-muted" }, t("config.previewTitle")),
+    h("p", { class: "ct-muted" }, record ? t("config.previewRecordTitle", { record }) : t("config.previewTitle")),
     h("code", { class: "ct-config__path" }, p.relative),
     p.absolute.map((a) => h("code", { class: "ct-config__path ct-muted" }, a)),
   );
@@ -645,6 +648,8 @@ function editTemplate(scope, row, used) {
     { key: "templatePublishType", label: t("config.templatePublishType"), type: "custom", element: publishType, read: () => publishType.value, hint: hint("publishType", t("config.templatePublishTypeHint")) },
     { key: "templateDescription", label: t("config.templateDescription"), type: "custom", element: description, read: () => description.value, ...(studio ? { hint: hint("description", "") } : {}) },
   ];
+  const record = recordPicker(scope);
+  fields.push({ key: "_previewRecord", label: t("config.previewOn"), type: "custom", element: record.element, read: () => null, hint: t(scope.project === null ? "config.previewRecordProjectOnly" : "config.previewRecordHint") });
   const before = problemsOf(scope.effective);
   return liveForm({
     title: row ? t("config.editTitle", { name: row.key }) : t("config.addTemplate"),
@@ -656,10 +661,102 @@ function editTemplate(scope, row, used) {
       if (naming.length) return { problems: naming };
       const { config } = candidate(scope, "templates", sectionWith(scope, "templates", key, entryFrom()));
       const problems = newProblems(before, problemsOf(config)).map(problemText);
-      return { problems, preview: problems.length ? null : previewNode(preview(config, key, sampleValues(config, scope.real))) };
+      const chosen = record.chosen();
+      return { problems, preview: problems.length ? null : previewNode(preview(config, key, previewValues(config, scope.real, chosen?.values ?? null)), chosen?.label ?? null) };
     },
     submit: () => saveEntry(scope, "templates", keyName(), entryFrom()),
   });
+}
+
+/** The project entity type's stable key (a built-in type, ADR-0031). */
+const PROJECT_TYPE = "project";
+
+/**
+ * Picks any record of the scope's project for the template preview: an entity type from the schema, then a record
+ * found by search. Its values come from `POST /api/paths/resolve` (the record's context and fields), and the edited,
+ * unsaved template is built from them here. A change is announced with a bubbling "change" event, which the dialog
+ * watches. In the studio scope there is no project to pick from, so the picker is off.
+ * @param {Scope} scope
+ * @returns {{ element: HTMLElement, chosen: () => { label: string, values: Record<string, string | number | null> } | null }}
+ */
+function recordPicker(scope) {
+  /** @type {{ label: string, values: Record<string, string | number | null> } | null} */
+  let chosen = null;
+  const element = h("div", { class: "ct-config__record" });
+  const project = scope.project;
+  if (project === null) return { element, chosen: () => null };
+  const type = h("select", { class: "ct-input", id: "ct-form-previewType", "aria-label": t("config.previewType") }, h("option", { value: "" }, t("config.previewSamplesOption")));
+  const search = h("input", { class: "ct-input", id: "ct-form-previewSearch", type: "search", autocomplete: "off", placeholder: t("config.previewSearch"), "aria-label": t("config.previewSearch"), disabled: true });
+  const results = h("div", { class: "ct-config__record-results", role: "listbox", "aria-label": t("config.previewResults") });
+  const status = h("p", { class: "ct-muted", "aria-live": "polite" });
+  element.append(type, search, results, status);
+  const announce = () => element.dispatchEvent(new Event("change", { bubbles: true }));
+  void loadSchema(project).then((schema) => {
+    for (const o of previewTypes(schema, PROJECT_TYPE)) type.append(h("option", { value: o.key }, o.label));
+  });
+  let ticket = 0;
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let timer;
+  const clear = () => {
+    chosen = null;
+    status.textContent = "";
+    render(results);
+    announce();
+  };
+  // Typing and picking must not rebuild the preview: only a chosen record does (stopPropagation keeps the events
+  // from the dialog's watcher).
+  for (const ev of ["input", "change"]) {
+    type.addEventListener(ev, (e) => e.stopPropagation());
+    search.addEventListener(ev, (e) => e.stopPropagation());
+  }
+  type.addEventListener("change", () => {
+    search.disabled = !type.value;
+    search.value = "";
+    clear();
+    if (type.value) search.focus();
+  });
+  /** @param {{ id: number, display: string }} r */
+  const pick = async (r) => {
+    const mine = ++ticket;
+    status.textContent = t("config.previewLoading");
+    try {
+      /** @type {{ values: Record<string, string | number | null> }} */
+      const resolved = await api("POST", "/paths/resolve", { type: type.value, id: r.id, project, templates: [] });
+      if (mine !== ticket) return;
+      chosen = { label: r.display || `#${r.id}`, values: resolved.values ?? {} };
+      status.textContent = t("config.previewChosen", { record: chosen.label });
+      render(results);
+      announce();
+    } catch (e) {
+      if (mine !== ticket) return;
+      chosen = null;
+      status.textContent = errorText(e);
+      announce();
+    }
+  };
+  search.addEventListener("input", () => {
+    clearTimeout(timer);
+    const q = search.value.trim();
+    const mine = ++ticket;
+    if (!q) return void render(results);
+    timer = setTimeout(async () => {
+      try {
+        /** @type {{ results: Array<{ type: string, records: Array<{ id: number, display: string }> }> }} */
+        const found = await api("GET", `/search?q=${encodeURIComponent(q)}&project=${project}&types=${encodeURIComponent(type.value)}&limit=10`);
+        if (mine !== ticket) return;
+        const records = found.results.find((g) => g.type === type.value)?.records ?? [];
+        render(
+          results,
+          records.length
+            ? records.map((r) => h("button", { type: "button", class: "ct-button ct-button--quiet", role: "option", onclick: () => void pick(r) }, r.display || `#${r.id}`))
+            : h("p", { class: "ct-muted" }, t("config.previewNoRecords")),
+        );
+      } catch (e) {
+        if (mine === ticket) render(results, h("p", { class: "ct-form__error" }, errorText(e)));
+      }
+    }, 200);
+  });
+  return { element, chosen: () => chosen };
 }
 
 // -------------------------------------------------------------------------------------------------------- publish
