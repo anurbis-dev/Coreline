@@ -348,7 +348,7 @@ export class RealtimeHub {
       client.release();
     }
     if (since !== null && seq - since > MAX_CATCH_UP_EVENTS) {
-      send(conn, { t: "reload", sub: subId, reason: "too many changes since the last update" });
+      send(conn, { t: "reload", sub: subId, code: "catch_up", reason: "too many changes since the last update" });
       return;
     }
     sub.ids = new Set(ids);
@@ -374,6 +374,9 @@ export class RealtimeHub {
     }
     // Counts the client held from before (a reconnect) or that changed since the snapshot may be out of date.
     if (sub.aggregateTypes && (since !== null || this.lastSeq > seq)) this.notifyStale(conn, sub, "aggregates_stale", [], []);
+    // Every record changed after `since` has been sent: from here the client's records agree with its `seq`, so it may
+    // keep that `seq` (ADR-0057). Until now it held ids from the snapshot but records from `since`.
+    if (since !== null && conn.subs.get(subId) === sub) send(conn, { t: "caught_up", sub: subId, seq: sub.fromSeq });
   }
 
   /**
@@ -434,7 +437,7 @@ export class RealtimeHub {
     }
     if (!ok) {
       conn.reviews.delete(sub.sub);
-      send(conn, { t: "reload", sub: sub.sub, reason: "no access to this review" });
+      send(conn, { t: "reload", sub: sub.sub, code: "access", reason: "no access to this review" });
     }
     return ok;
   }
@@ -479,7 +482,7 @@ export class RealtimeHub {
       for (const conn of this.conns) {
         conn.access = await this.deps.perms.accessFor(conn.user, schema);
         if (schemaChanged) send(conn, { t: "schema", version: schema.version });
-        for (const sub of [...conn.subs.keys(), ...conn.reviews.keys()]) send(conn, { t: "reload", sub, reason: schemaChanged ? "schema changed" : "permissions changed" });
+        for (const sub of [...conn.subs.keys(), ...conn.reviews.keys()]) send(conn, { t: "reload", sub, code: schemaChanged ? "schema" : "access", reason: schemaChanged ? "schema changed" : "permissions changed" });
         conn.subs.clear();
         conn.reviews.clear();
       }
@@ -563,7 +566,7 @@ export class RealtimeHub {
           throw e;
         });
         if (!ids) {
-          send(conn, { t: "reload", sub: sub.sub, reason: "the view can no longer be ordered" });
+          send(conn, { t: "reload", sub: sub.sub, code: "access", reason: "the view can no longer be ordered" });
           conn.subs.delete(sub.sub);
           continue;
         }

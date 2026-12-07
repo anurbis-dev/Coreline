@@ -74,6 +74,18 @@ describe("HTTP sign-in and access", { skip: skipWithoutDb }, () => {
     assert.equal((await req("GET", "/api/auth/me", { cookie })).status, 401);
   });
 
+  test("the session names the cache epoch, which moves with permissions and the schema (ADR-0057)", async () => {
+    const epoch = async () => (await req("GET", "/api/auth/me", { token: admin })).body.cacheEpoch as string;
+    const first = await epoch();
+    assert.match(first, /^test:\d+:\d+$/);
+    assert.equal(await epoch(), first, "stable while nothing changes");
+    await new PermissionService(db.pool).bump();
+    const afterPerms = await epoch();
+    assert.notEqual(afterPerms, first);
+    await new MetaService(db.pool).createField(null, "task", { key: "note", label: "Note", type: "text" });
+    assert.notEqual(await epoch(), afterPerms);
+  });
+
   test("a session cookie from before the rename keeps the person signed in, and sign-out ends it", async () => {
     const r = await req("POST", "/api/auth/login", { payload: { login: "admin", password: "admin-password" } });
     const legacy = r.setCookie![0]!.split(";")[0]!.replace(/^coreline_session=/, "cuetrack_session=");

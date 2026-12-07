@@ -14,7 +14,7 @@ Every other `GET` path outside `/api` and `/health` serves the web client (ADR-0
 | `GET /api/auth/local` | | `{ login }`: the login this request may sign in as without a password (ADR-0029), or null |
 | `POST /api/auth/local` | `{ returnToken? }` | like `/auth/login`, without a password; 404 unless `LOCAL_SIGN_IN` is set and the request comes from the same machine |
 | `POST /api/auth/logout` | | clears the session |
-| `GET /api/auth/me` | | `{ user, via, passwordChangeRequired }`; `user.mustChangePassword` is the account's flag |
+| `GET /api/auth/me` | | `{ user, via, passwordChangeRequired, cacheEpoch }`; `user.mustChangePassword` is the account's flag; `cacheEpoch` (server version, metadata version, permissions version) changes whenever data a client stored may no longer be valid (ADR-0057) |
 | `GET /api/auth/account` | | `{ account }`: the caller's own account (see below), the current session marked `current` |
 | `POST /api/auth/password` | `{ currentPassword?, newPassword, signOutOthers? }` | `{ ok, sessionsRevoked }`; `currentPassword` is required when the account has a password (400 `wrong_password`, 429 after 10 wrong ones in 15 minutes); clears "must change"; other sessions end unless `signOutOthers: false`; the calling session continues |
 | `DELETE /api/auth/sessions` | | `{ revoked }`: ends every other session of the caller |
@@ -124,7 +124,8 @@ Connect to `/api/ws` with the session cookie (same host only) or `Authorization:
 | server | `{ t: "view", sub, seq, ids }` | the view's ordered ids at `seq` (at most 100,000) |
 | server | `{ t: "delta", seq, changes: [{ sub, op: "upsert", id, record } \| { sub, op: "remove", id }] }` | apply by id; records carry only fields the user may see |
 | server | `{ t: "seq", seq }` | journal moved, nothing changed for this client |
-| server | `{ t: "reload", sub, reason }` | re-subscribe (too many changes since `since`, permissions or schema changed) |
+| server | `{ t: "reload", sub, code, reason }` | re-subscribe; `code` is `catch_up` (too many changes since `since`: records held are still visible to the user), `access` (permissions changed, the view can no longer be evaluated, or a review left the user's view) or `schema` (ADR-0057) |
+| server | `{ t: "caught_up", sub, seq }` | after a `sub` with `since`: every record changed since then has been sent, so the client's records agree with its `seq` from here (ADR-0057) |
 | server | `{ t: "schema", version }` | the schema changed; fetch `/api/schema` again |
 | client | `{ t: "unsub", sub }`, `{ t: "ping" }` | `ping` gets `{ t: "pong", seq }` |
 | server | `{ t: "columns_stale", sub, types?, ids? }` | after a delta: linked columns may have changed (records of `types`, or the view's rows `ids`), refresh visible rows with `/api/columns`. At most one per second per view: later ones are merged and sent when the second ends (ADR-0048). A view sorted through a path gets a new `view` (ids in the new order) when a record on the path changes |

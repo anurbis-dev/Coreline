@@ -215,7 +215,7 @@ export function registerAuthRoutes(api: FastifyInstance, deps: ApiDeps, guards: 
 
   api.get("/auth/me", async (req) => {
     const a = guards.signedIn(req);
-    return { user: a.user, via: a.via, passwordChangeRequired: a.passwordChangeRequired };
+    return { user: a.user, via: a.via, passwordChangeRequired: a.passwordChangeRequired, cacheEpoch: await cacheEpoch(deps) };
   });
 
   // --- My account (ADR-0054) -------------------------------------------------------------------
@@ -621,4 +621,15 @@ export function registerAuthRoutes(api: FastifyInstance, deps: ApiDeps, guards: 
       return { ok: true };
     },
   );
+}
+
+/**
+ * What a browser's stored data is valid for (ADR-0057): the server version, the metadata version (every schema and
+ * project configuration change) and the permissions version (roles, groups, memberships, accounts). A client clears
+ * its store when this differs from the one its data was stored under.
+ */
+async function cacheEpoch(deps: ApiDeps): Promise<string> {
+  const r = await deps.pool.query("SELECT (SELECT version FROM meta_version) AS meta, (SELECT version FROM permissions_version) AS perms");
+  const row = r.rows[0] as { meta: number | string | null; perms: number | string | null };
+  return `${deps.version ?? "dev"}:${row.meta ?? 0}:${row.perms ?? 0}`;
 }
