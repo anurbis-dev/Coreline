@@ -242,7 +242,7 @@ export class ViewCache {
       const values = view.columns.get(id);
       if (values && !view.staleColumns.has(id)) columns.push([id, values]);
     }
-    return { ids: view.ids, seq, records, columns };
+    return { ids: view.ids.slice(), seq, records, columns };
   }
 
   /** Ends the oldest idle views beyond their pool's limit and those idle too long. */
