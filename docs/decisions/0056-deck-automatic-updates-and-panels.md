@@ -95,6 +95,7 @@ A channel is a separate line of Deck versions; workstations on "beta" get a new 
 - A Deck can no longer stay behind on a self-updating install: a newer release reaches it at its next start, a required one within half an hour. Starting Deck with a newer release on the server costs the download and a restart before work starts (the window shows progress).
 - "Required" is a strong tool: a required release restarts Deck while programs are connected (they keep running and reconnect within seconds).
 - deb and rpm installs and unpacked builds still update outside Deck; the download page says so.
+- The CI update check found that ADR-0053's NSIS detection looked for `Uninstall Coreline Deck.exe`, while electron-builder names the uninstaller after the package file name (`Uninstall coreline-deck.exe`): installed Windows Decks had been treated as unpacked and never updated themselves. Deck now accepts both names; a Windows Deck from before this decision updates once by hand (from the download page) and by itself from then on.
 - UPIA's output format is not a published contract: Deck parses its list loosely and treats an unknown format as "trust the record". A host test with real Photoshop and Premiere is still to do (no DCC runs in CI).
 - Deck needs the workstation's id before its agent starts; it creates `device.json` itself when missing, in the agent's format.
 - The admin sees every workstation that asked for updates, with version and last user: also a simple inventory of Deck versions in the studio.
