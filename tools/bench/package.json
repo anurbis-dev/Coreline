@@ -9,7 +9,8 @@
     "generate": "node src/generate.ts",
     "bench": "node src/bench.ts",
     "m1": "node src/m1.ts",
-    "realtime": "node src/realtime.ts"
+    "realtime": "node src/realtime.ts",
+    "facets": "node src/facets.ts"
   },
   "dependencies": {
     "pg": "^8.23.1",

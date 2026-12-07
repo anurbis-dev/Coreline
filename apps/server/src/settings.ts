@@ -36,6 +36,36 @@ export function isProjectNav(v: unknown): v is ProjectNav {
   return Array.isArray(tabs) && tabs.length <= MAX_NAV_TABS && tabs.every((k) => typeof k === "string" && TYPE_KEY.test(k)) && new Set(tabs).size === tabs.length;
 }
 
+/** The Filters panel's default sections per entity type (ADR-0048): field paths, with a bucket for dates and numbers. */
+export type FilterSections = Record<string, Array<{ field: string; bucket?: string | { width: number } }>>;
+
+export const MAX_FILTER_SECTIONS = 20;
+const PATH = /^[a-z][a-z0-9_]{0,39}(:[a-z][a-z0-9_]{0,39})?(\.[a-z][a-z0-9_]{0,39}(:[a-z][a-z0-9_]{0,39})?){0,7}$/;
+
+/** Shape only; fields are checked against the schema when a reader gets them (unknown or hidden ones are left out). */
+export function isFilterSections(v: unknown): v is FilterSections {
+  if (v === null || typeof v !== "object" || Array.isArray(v)) return false;
+  return Object.entries(v).every(
+    ([type, list]) =>
+      TYPE_KEY.test(type) &&
+      Array.isArray(list) &&
+      list.length <= MAX_FILTER_SECTIONS &&
+      new Set(list.map((x) => JSON.stringify(x))).size === list.length &&
+      list.every((x) => {
+        if (x === null || typeof x !== "object" || Array.isArray(x)) return false;
+        const o = x as Record<string, unknown>;
+        if (Object.keys(o).some((k) => k !== "field" && k !== "bucket")) return false;
+        if (typeof o.field !== "string" || !PATH.test(o.field)) return false;
+        const b = o.bucket;
+        return (
+          b === undefined ||
+          ["day", "week", "month", "year"].includes(b as string) ||
+          (typeof b === "object" && b !== null && Object.keys(b).length === 1 && typeof (b as { width?: unknown }).width === "number" && (b as { width: number }).width > 0 && Number.isFinite((b as { width: number }).width))
+        );
+      }),
+  );
+}
+
 function isFeedUrl(v: unknown): boolean {
   if (typeof v !== "string" || v.length > 500) return false;
   try {
@@ -58,6 +88,8 @@ export const SETTINGS = {
   "review.noteMirror": { default: DEFAULT_NOTE_MIRROR, check: (v) => checkMirrorShape(v) === null, hint: "a note mirror configuration (ADR-0042)" },
   // An empty list shows every enabled type as a tab, by name: a server with a schema of its own works without it.
   "ui.projectNav": { default: { tabs: [] } as ProjectNav, check: isProjectNav, hint: `{ "tabs": [up to ${MAX_NAV_TABS} distinct entity type keys] }` },
+  // A type without an entry gets the client's ranking of its fields (status, links, choices, people, tags).
+  "ui.filterSections": { default: {} as FilterSections, check: isFilterSections, hint: `{ "<type>": [up to ${MAX_FILTER_SECTIONS} { "field": "<path>", "bucket"? }] }` },
   // Coreline Deck updates (ADR-0053): the channel Decks follow, where they look (null: this server), the oldest Deck
   // this server accepts (on top of the one in the code), and how many releases are kept.
   "deck.channel": { default: "stable", check: (v) => typeof v === "string" && CHANNEL_RE.test(v), hint: "a channel name (a-z, 0-9, -)" },
@@ -66,8 +98,8 @@ export const SETTINGS = {
   "deck.keepReleases": { default: 5, ...int(1, 100) },
 } satisfies Record<string, Spec>;
 
-/** Settings every signed-in user may read, because screens are drawn from them (ADR-0045). */
-export const PUBLIC_SETTINGS = ["ui.projectNav"] as const satisfies readonly SettingKey[];
+/** Settings every signed-in user may read, because screens are drawn from them (ADR-0045, ADR-0048). */
+export const PUBLIC_SETTINGS = ["ui.projectNav", "ui.filterSections"] as const satisfies readonly SettingKey[];
 
 export type SettingKey = keyof typeof SETTINGS;
 export type Settings = { [K in SettingKey]: (typeof SETTINGS)[K]["default"] };

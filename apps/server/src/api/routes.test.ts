@@ -12,7 +12,7 @@ let TOKEN = "";
 describe("HTTP API", { skip: skipWithoutDb }, () => {
   let db: TestDb;
   let app: FastifyInstance;
-  const call = async (method: "GET" | "POST", url: string, payload?: unknown, token: string | null = TOKEN) => {
+  const call = async (method: "GET" | "POST" | "PATCH", url: string, payload?: unknown, token: string | null = TOKEN) => {
     const res = await app.inject({
       method,
       url,
@@ -74,6 +74,22 @@ describe("HTTP API", { skip: skipWithoutDb }, () => {
       { value: "fin", count: 1 },
       { value: "ip", count: 1 },
     ]);
+    // The panel's sections in one round (ADR-0045): a section's counts ignore its own selection.
+    const facets = await call("POST", "/api/group-counts", { type: "shot", sections: [{ field: "status", selection: { field: "status", op: "is", value: "ip" } }, { key: "codes", field: "code" }] });
+    assert.equal(facets.status, 200, JSON.stringify(facets.body));
+    assert.deepEqual(facets.body.sections.status, { groups: [{ value: "fin", count: 1 }, { value: "ip", count: 1 }], total: 2, truncated: false });
+    assert.deepEqual(facets.body.sections.codes.groups, [{ value: "sh010", count: 1 }]);
+    assert.equal((await call("POST", "/api/group-counts", { type: "shot" })).status, 400, "field or sections");
+    assert.equal((await call("POST", "/api/group-counts", { type: "shot", field: "status" })).body.truncated, false);
+    assert.equal((await call("POST", "/api/group-counts", { type: "shot", sections: [{ field: "created_at" }] })).body.error.message, 'section 0: group date-times by a bucket (day, week, month, year)');
+    // Default sections a reader cannot count are left out, and a type left with none falls back to the client's ranking.
+    const saved = await call("PATCH", "/api/settings", {
+      "ui.filterSections": { shot: [{ field: "status" }, { field: "created_at" }, { field: "status", bucket: "week" }, { field: "nope" }], project: [{ field: "created_at" }] },
+    });
+    assert.equal(saved.status, 200, JSON.stringify(saved.body));
+    assert.deepEqual((await call("GET", "/api/ui-settings")).body.settings["ui.filterSections"], { shot: [{ field: "status" }] });
+    assert.equal((await call("POST", "/api/group-counts", { type: "shot", field: "status", sections: [{ field: "code" }] })).status, 400);
+    assert.equal((await call("POST", "/api/group-counts", { type: "shot", sections: [{ field: "code", bucket: "day" }] })).status, 400);
     assert.equal((await call("GET", `/api/records/shot/${sh010.id}`)).body.fields.code, "sh010");
     assert.equal((await call("GET", "/api/records/shot/999999")).status, 404);
 

@@ -7,7 +7,8 @@ import { createPool } from "../../../apps/server/src/db/pool.ts";
 import { migrate } from "../../../apps/server/src/db/migrate.ts";
 import { MetaService, type LoadedSchema } from "../../../apps/server/src/meta/meta.ts";
 import { applyBatch } from "../../../apps/server/src/data/write.ts";
-import { groupCounts, queryRecords, countRecords } from "../../../apps/server/src/data/query.ts";
+import { queryRecords, countRecords } from "../../../apps/server/src/data/query.ts";
+import { groupCounts } from "../../../apps/server/src/data/aggregate.ts";
 import { summarize, type Summary } from "./stats.ts";
 import { createRng, randomInt } from "./rng.ts";
 
