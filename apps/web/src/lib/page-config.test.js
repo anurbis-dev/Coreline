@@ -127,6 +127,6 @@ test("the Filters panel: closed by default, its own section list kept and cleane
   assert.equal(base.filterSections, null);
   const saved = normalizeConfig({ filters: true, filterSections: ["status", 3, "status", "step"] }, fields, "code");
   assert.equal(saved.filters, true);
-  assert.deepEqual(saved.filterSections, ["status", "step"]);
+  assert.deepEqual(saved.filterSections, [{ field: "status" }, { field: "step" }]);
   assert.equal(normalizeConfig({ filterSections: "status" }, fields, "code").filterSections, null);
 });

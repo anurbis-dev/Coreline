@@ -20,6 +20,7 @@ import { choicesOf, entityType, loadSchema } from "../lib/schema.js";
 import { clickSelection } from "../lib/selection.js";
 import { currentUser } from "../lib/session.js";
 import { THUMBNAIL_COLUMN, THUMBNAIL_KEY } from "../lib/thumbnails.js";
+import { filterSectionsOf, loadUiSettings } from "../lib/ui-settings.js";
 import { views } from "../lib/views.js";
 import { iconButton } from "../ui/controls.js";
 import { fieldText, fieldView } from "../ui/fields.js";
@@ -32,7 +33,7 @@ import { addField, editField as editFieldForm, typeLabel } from "./admin-schema.
 import { canAddToList, openAddToList } from "./entity/add-to-list.js";
 import { BatchBar } from "./entity/batch-bar.js";
 import { CardsView } from "./entity/cards-view.js";
-import { activeFilterCount, createFacets, filterButtonMenu, openFacets } from "./entity/facets.js";
+import { activeFilterCount, createFacets, filterButtonMenu, listKeys, openFacets } from "./entity/facets.js";
 import { RecordList } from "./entity/record-list.js";
 import { createRecordView } from "./entity/record-view.js";
 import { editFormat, editRules } from "./entity/rules-dialog.js";
@@ -114,6 +115,8 @@ export class CtGrid extends HTMLElement {
   toolbarTools = h("div", { class: "ct-toolbar__tools" });
   footer = h("div", { class: "ct-page__footer" });
   noticeEl = h("p", { class: "ct-page__notice", role: "status" });
+  /** The studio's default Filters panel sections per type (`ui.filterSections`). @type {Record<string, unknown[]> | null} */
+  studioSections = null;
   /** The docked Filters panel, when open. @type {ReturnType<typeof createFacets> | null} */
   facets = null;
   /** @type {ReturnType<typeof setTimeout> | undefined} */
@@ -160,8 +163,12 @@ export class CtGrid extends HTMLElement {
   connectedCallback() {
     this.projectId = this.params.project ? Number(this.params.project) : null;
     render(this, h("p", { class: "ct-page__loading ct-muted" }, t("app.loading")));
-    loadSchema(this.projectId).then(
-      (schema) => this.start(schema),
+    // The studio's default filter sections come with the screen settings (ADR-0048); without them the panel ranks fields.
+    Promise.all([loadSchema(this.projectId), loadUiSettings()]).then(
+      ([schema, ui]) => {
+        this.studioSections = filterSectionsOf(ui);
+        this.start(schema);
+      },
       (e) => render(this, h("p", { class: "ct-form__error", role: "alert" }, t(errorMessageKey(e)))),
     );
   }
@@ -385,7 +392,7 @@ export class CtGrid extends HTMLElement {
     const type = /** @type {EntityType} */ (this.type);
     this.releaseView(keepPrevious);
     const columns = this.hasThumbnail() ? [THUMBNAIL_COLUMN] : [];
-    const filter = viewFilter(this.state, this.projectId);
+    const filter = viewFilter(this.state, this.projectId, undefined, listKeys(this.schema, type));
     // A view this tab showed recently is still subscribed and current (ADR-0046): it draws at once, nothing refetched.
     const { view, release } = views.open(
       {
@@ -639,6 +646,7 @@ export class CtGrid extends HTMLElement {
       state: () => this.state,
       update: (state) => this.update(state),
       sections: () => config.filterSections,
+      studio: () => this.studioSections,
       setSections: (keys) => {
         config.filterSections = keys;
         this.saveConfig();
@@ -800,6 +808,7 @@ export class CtGrid extends HTMLElement {
           state: () => this.state,
           update: (state) => this.update(state),
           sections: () => config.filterSections,
+          studio: () => this.studioSections,
           setSections: (keys) => {
             config.filterSections = keys;
             this.saveConfig();
