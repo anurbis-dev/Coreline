@@ -249,6 +249,12 @@ if (updateSmokeOut) {
   });
   /** A downloaded update is being installed: Deck is on its way out. */
   let installing = false;
+  /**
+   * A version whose install did not start last time (Deck came back as the old version): it is not installed again by
+   * itself during this run, so a broken install never turns into a restart loop. Retry and "Restart now" still try.
+   * @type {string | null}
+   */
+  let failedInstall = null;
   /** The server a `coreline-deck://sign-in` link named, shown in the sign-in form while signed out. */
   let linkedServer = "";
   /** Resolves once the stored session is loaded; every handler waits for it. */
@@ -303,6 +309,12 @@ if (updateSmokeOut) {
     if (quitting || installing) return;
     const st = updates.state();
     if (st.status !== "ready") return;
+    if (failedInstall && st.version === failedInstall) {
+      // Work goes on with this version unless it is below the required one; the window says why.
+      if (st.gate !== "open" && st.gate !== "blocked") updates.set({ gate: st.required ? "blocked" : "open" });
+      if (!st.error) updates.set({ error: t("update.installFailed", { version: st.version }) });
+      return;
+    }
     const programs = st.gate !== "open" || st.required ? 0 : await launcher.programCount();
     if (!installNow({ gate: st.gate, required: st.required, programs }) || quitting || installing) return;
     installing = true;
@@ -445,8 +457,16 @@ if (updateSmokeOut) {
     tray?.destroy();
     // A downloaded update installs when Deck quits (ADR-0053); the updater quits the app itself. If it could not start
     // the install, the old version starts again rather than leaving the workstation without Deck.
+    const version = updates.state().version;
     if (updates.install(restart)) {
       setTimeout(() => {
+        try {
+          const file = join(app.getPath("userData"), "settings.json");
+          const current = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
+          writeFileSync(file, JSON.stringify({ ...current, failedInstall: version }, null, 2));
+        } catch {
+          // The next start tries the install again.
+        }
         if (restart) app.relaunch({ args: relaunchArgs(process.argv.slice(1)) });
         app.exit(0);
       }, 20_000).unref();
@@ -559,7 +579,9 @@ if (updateSmokeOut) {
     return { ok: state.status === "installed", state };
   });
   ipcMain.handle("retry-update", async () => {
-    await updates.retry();
+    failedInstall = null;
+    if (updates.state().status === "ready") void maybeInstall();
+    else await updates.retry();
     return { ok: true };
   });
   ipcMain.handle("launch", async (_event, body) => {
@@ -669,9 +691,13 @@ if (updateSmokeOut) {
       await autostart.set(true).catch((error) => console.warn("coreline deck: could not turn on start with the system", error));
       if (settings.autostart === undefined) await writeSettings(settingsFile, { ...settings, autostart: true });
     }
-    // Restarted after an update that ran while Deck sat in the tray: stay there.
+    // Restarted after an update that ran while Deck sat in the tray: stay there. Came back after an install that did not
+    // start: that version is not installed again by itself in this run.
     const restartHidden = settings.restartHidden === true;
-    if (settings.restartHidden !== undefined) await writeSettings(settingsFile, (({ restartHidden: _drop, ...rest }) => rest)(await readSettings(settingsFile)));
+    failedInstall = typeof settings.failedInstall === "string" && settings.failedInstall !== app.getVersion() ? settings.failedInstall : null;
+    if (settings.restartHidden !== undefined || settings.failedInstall !== undefined) {
+      await writeSettings(settingsFile, (({ restartHidden: _r, failedInstall: _f, ...rest }) => rest)(await readSettings(settingsFile)));
+    }
     // Links from the download page start Deck (ADR-0053); the installer registers the scheme, this keeps it current.
     try {
       if (app.isPackaged && !app.isDefaultProtocolClient(DECK_SCHEME)) app.setAsDefaultProtocolClient(DECK_SCHEME);
@@ -689,8 +715,8 @@ if (updateSmokeOut) {
     await ensureDevice();
     const decision = await updates.startup();
     updates.start();
-    if (decision === "install") void maybeInstall();
-    else if (decision === "open") startWork();
+    if (decision === "install") await maybeInstall();
+    if (updates.state().gate === "open") startWork();
     // "blocked": the window shows the error with Retry; retries go on, and a later download installs at once.
   });
 }

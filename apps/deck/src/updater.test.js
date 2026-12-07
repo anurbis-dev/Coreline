@@ -366,3 +366,30 @@ test("the apply smoke: the old version installs the required update, the restart
   assert.equal(await runApplySmoke({ dir, current: "0.1.0", platform: "win32", arch: "x64", mode: { mode: "notify", reason: "unpacked" }, userData, updater: () => fake }), 1);
   assert.match(JSON.parse(await readFile(join(dir, "result.json"), "utf8")).error, /cannot update itself/);
 });
+
+test("a download that stops moving fails after two minutes and is tried again, so it never holds the start (ADR-0056)", async () => {
+  const stub = await stubFeed({ platform: "win32", arch: "x64" });
+  try {
+    const timers = manualTimers();
+    let now = 0;
+    const fake = new FakeUpdater();
+    fake.checkForUpdates = async () => {
+      fake.emit("update-available", { version: SMOKE_VERSION });
+      fake.emit("download-progress", { percent: 10 });
+      return { updateInfo: { version: SMOKE_VERSION } };
+    };
+    const updates = new Updates({ current: "0.1.0", mode: "auto", platform: "win32", arch: "x64", session: () => ({ server: stub.url, apiKey: SMOKE_KEY }), updater: () => fake, schedule: timers.schedule, now: () => now });
+    const decided = updates.startup();
+    await updates.until((st) => st.gate === "updating");
+    now = 60_000;
+    timers.fire(30_000);
+    assert.equal(updates.state().status, "downloading", "one minute without progress is not a stall");
+    now = 130_000;
+    timers.fire(30_000);
+    assert.equal(await decided, "blocked", "this version is below the required one: blocked, retrying");
+    assert.equal(updates.state().error, "the download stalled");
+    assert.ok(timers.timers.some((t) => !t.cancelled && t.ms === 5_000), "a retry is scheduled");
+  } finally {
+    await stub.close();
+  }
+});

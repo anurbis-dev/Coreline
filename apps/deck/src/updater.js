@@ -15,6 +15,8 @@ export const CHECK_EVERY_MS = 30 * 60_000;
 export const STARTUP_CHECK_MS = 15_000;
 /** Waits between attempts after a network or download error, then every ten minutes. */
 export const RETRY_MS = [5_000, 15_000, 30_000, 60_000, 120_000, 300_000, 600_000];
+/** A download with no progress for this long is given up and tried again (a hung connection never holds the start). */
+export const STALL_MS = 120_000;
 const TIMEOUT_MS = 20_000;
 
 /**
@@ -294,6 +296,10 @@ export class Updates extends EventEmitter {
     this.attempt = 0;
     this.checkedFor = "";
     this.stopped = false;
+    /** When the download last moved. */
+    this.progressAt = 0;
+    /** @type {{ cancel(): void } | null} */
+    this.watchdog = null;
   }
 
   /** @returns {UpdateState} */
@@ -324,7 +330,8 @@ export class Updates extends EventEmitter {
     this.stopped = true;
     this.timer?.cancel();
     this.retryTimer?.cancel();
-    this.timer = this.retryTimer = null;
+    this.watchdog?.cancel();
+    this.timer = this.retryTimer = this.watchdog = null;
   }
 
   /** After a sign-in to another server (or as another key), checks right away. */
@@ -339,8 +346,21 @@ export class Updates extends EventEmitter {
 
   /** @param {Partial<UpdateState>} patch */
   set(patch) {
+    const was = this.current.status;
     this.current = { ...this.current, ...patch };
+    if ("percent" in patch || this.current.status !== was) this.progressAt = (this.opts.now ?? Date.now)();
+    if (this.current.status === "downloading" && !this.watchdog) this.watch();
     this.emit("change", this.state());
+  }
+
+  /** While downloading: a download that has not moved for STALL_MS fails, and the retry starts it again. */
+  watch() {
+    this.watchdog = this.schedule(() => {
+      this.watchdog = null;
+      if (this.current.status !== "downloading") return;
+      if ((this.opts.now ?? Date.now)() - this.progressAt >= STALL_MS) this.failed(new Error("the download stalled"), "download");
+      else this.watch();
+    }, 30_000);
   }
 
   /** One check; concurrent calls share it. */

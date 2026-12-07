@@ -18,7 +18,7 @@
   "update.required": "This Coreline Deck is too old for the server (it needs {minimum} or newer). Download the new version from Coreline.",
   "update.download": "Download",
   "update.retry": "Retry",
-  "update.failed": "Updating failed: {message}",
+  "update.installFailed": "Version {version} could not be installed last time.",
   "update.retrying": "Updating failed: {message} Trying again by itself.",
   "gate.checking": "Checking for a new version…",
   "gate.updating": "Updating Coreline Deck…",
