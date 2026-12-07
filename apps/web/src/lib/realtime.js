@@ -5,11 +5,12 @@ import { PASSWORD_CHANGE_EVENT, UNAUTHORIZED_EVENT } from "./api.js";
 import { onSessionChange } from "./session.js";
 
 /**
- * @typedef {{ type: string, filter?: unknown, sort?: { field: string, dir: "asc" | "desc" }[], timeZone?: string, columns?: unknown[] }} ViewSpec
+ * @typedef {{ type: string, filter?: unknown, sort?: { field: string, dir: "asc" | "desc" }[], timeZone?: string, columns?: unknown[],
+ *   aggregates?: { paths?: string[] } }} ViewSpec `aggregates`: ask for `aggregates_stale` notices (ADR-0048)
  * @typedef {{ sub: string, op: "upsert", id: number, record: any } | { sub: string, op: "remove", id: number }} Change
  * @typedef {"catch_up" | "access" | "schema"} ReloadCode why the server dropped a view (ADR-0057); unknown counts as "access"
  * @typedef {{ t: "view", seq: number, ids: number[], since?: number | null } | { t: "delta", seq: number, changes: Change[] }
- *   | { t: "columns_stale", types?: string[], ids?: number[] } | { t: "reload", code?: ReloadCode } | { t: "caught_up" }
+ *   | { t: "columns_stale", types?: string[], ids?: number[] } | { t: "aggregates_stale" } | { t: "reload", code?: ReloadCode } | { t: "caught_up" }
  *   | { t: "error", message: string }} ViewMessage
  *   `view.since`: the `seq` the subscription was sent with, when it was (its records are then current only as of that
  *   `seq` until `caught_up`)
@@ -249,6 +250,11 @@ class Realtime extends EventTarget {
       case "columns_stale": {
         const entry = this.subs.get(msg.sub);
         if (entry) entry.handler({ t: "columns_stale", ...(msg.types ? { types: msg.types } : {}), ...(msg.ids ? { ids: msg.ids } : {}) });
+        return;
+      }
+      case "aggregates_stale": {
+        // Counts over the view's type may have changed, in the view or not (ADR-0048): no data, a signal to recount.
+        this.subs.get(msg.sub)?.handler({ t: "aggregates_stale" });
         return;
       }
       case "schema":

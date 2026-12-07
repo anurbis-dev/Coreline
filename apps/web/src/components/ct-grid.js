@@ -8,7 +8,7 @@ import { GROUP_LIMIT, groupRows } from "../lib/grouping.js";
 import { fieldLabelForGroup } from "../lib/group-label.js";
 import { nextSort, readGridState, viewFilter, writeGridState } from "../lib/grid-state.js";
 import { NAMES_EVENT, links } from "../lib/links.js";
-import { CHANGE_EVENT, DELTA_EVENT } from "../lib/live-view.js";
+import { AGGREGATES_EVENT, CHANGE_EVENT, DELTA_EVENT } from "../lib/live-view.js";
 import { DENSITIES, VIEW_MODES, choiceWidth, loadConfig, saveConfig } from "../lib/page-config.js";
 import { usedFields } from "../lib/project-settings.js";
 import { STATE_EVENT, SCHEMA_EVENT, realtime } from "../lib/realtime.js";
@@ -20,6 +20,7 @@ import { choicesOf, entityType, loadSchema } from "../lib/schema.js";
 import { clickSelection } from "../lib/selection.js";
 import { currentUser } from "../lib/session.js";
 import { THUMBNAIL_COLUMN, THUMBNAIL_KEY } from "../lib/thumbnails.js";
+import { panelSections } from "../lib/filter-panel.js";
 import { filterSectionsOf, loadUiSettings } from "../lib/ui-settings.js";
 import { views } from "../lib/views.js";
 import { iconButton } from "../ui/controls.js";
@@ -380,6 +381,7 @@ export class CtGrid extends HTMLElement {
   releaseView(keep = true) {
     this.view?.removeEventListener(CHANGE_EVENT, this.onChange);
     this.view?.removeEventListener(DELTA_EVENT, this.onDelta);
+    this.view?.removeEventListener(AGGREGATES_EVENT, this.onDelta);
     this.unsubscribe?.(keep);
     this.unsubscribe = null;
   }
@@ -402,6 +404,9 @@ export class CtGrid extends HTMLElement {
         timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
         // With columns the server says when they are stale (ADR-0020).
         ...(columns.length ? { columns } : {}),
+        // The Filters panel's counts are re-run on `aggregates_stale` (ADR-0048), which also covers records outside
+        // the view and the types the sections' paths reach.
+        ...(this.docksFacets() ? { aggregates: this.aggregatePaths() } : {}),
       },
       {
         fetchRecords: async (ids) => {
@@ -416,6 +421,7 @@ export class CtGrid extends HTMLElement {
     view.addEventListener(CHANGE_EVENT, this.onChange);
     // Someone changed records of this view: the panel's counts follow, at most once a second (rule 5).
     view.addEventListener(DELTA_EVENT, this.onDelta);
+    view.addEventListener(AGGREGATES_EVENT, this.onDelta);
     this.view = view;
     this.unsubscribe = release;
     this.selected = new Set();
@@ -471,6 +477,34 @@ export class CtGrid extends HTMLElement {
   /** Whether the Filters panel is docked on this screen: a desktop page with a table or cards. */
   docksFacets() {
     return !this.phone.matches && this.config?.viewMode !== "list";
+  }
+
+  /**
+   * What the subscription asks `aggregates_stale` for: the panel's sections through links, sorted so the view's key
+   * stays the same while they do.
+   * @returns {{ paths?: string[] }}
+   */
+  aggregatePaths() {
+    const type = this.type;
+    if (!type) return {};
+    const paths = panelSections(this.schema, type, this.config?.filterSections ?? null, this.studioSections)
+      .map((s) => s.key)
+      .filter((k) => k.includes("."))
+      .sort();
+    return paths.length ? { paths } : {};
+  }
+
+  /**
+   * The person's section list changed: saved, and the subscription follows when the sections' paths did.
+   * @param {import("../lib/filter-panel.js").SectionSpec[] | null} specs
+   */
+  setFilterSections(specs) {
+    const config = this.config;
+    if (!config) return;
+    const before = JSON.stringify(this.aggregatePaths());
+    config.filterSections = specs;
+    this.saveConfig();
+    if (this.docksFacets() && JSON.stringify(this.aggregatePaths()) !== before) this.subscribe();
   }
 
   /**
@@ -647,10 +681,7 @@ export class CtGrid extends HTMLElement {
       update: (state) => this.update(state),
       sections: () => config.filterSections,
       studio: () => this.studioSections,
-      setSections: (keys) => {
-        config.filterSections = keys;
-        this.saveConfig();
-      },
+      setSections: (keys) => this.setFilterSections(keys),
       onClose: () => this.setFiltersPanel(false),
     });
     this.facets = facets;
@@ -809,10 +840,7 @@ export class CtGrid extends HTMLElement {
           update: (state) => this.update(state),
           sections: () => config.filterSections,
           studio: () => this.studioSections,
-          setSections: (keys) => {
-            config.filterSections = keys;
-            this.saveConfig();
-          },
+          setSections: (keys) => this.setFilterSections(keys),
         });
       },
     });
