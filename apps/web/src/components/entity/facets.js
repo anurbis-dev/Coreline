@@ -9,7 +9,7 @@ import { t } from "../../i18n/index.js";
 import { api } from "../../lib/api.js";
 import { h, render } from "../../lib/dom.js";
 import { addableSections, changeSections, defaultSections, panelSections } from "../../lib/filter-panel.js";
-import { countConditions, viewFilter } from "../../lib/grid-state.js";
+import { clearedFilters, countConditions, viewFilter } from "../../lib/grid-state.js";
 import { NAMES_EVENT, links } from "../../lib/links.js";
 import { choicesOf } from "../../lib/schema.js";
 import { accordion, checkItem, iconButton } from "../../ui/controls.js";
@@ -334,6 +334,8 @@ export function createFacets(o) {
   return {
     el: box,
     refresh: () => {
+      // The filter was changed from outside (cleared from the button's menu): ticks collected with Ctrl are void.
+      staged = null;
       reload(null);
       draw();
     },
@@ -369,10 +371,7 @@ export function filterButtonMenu(button, o) {
           label: t("filter.clearAllFilters"),
           icon: "x",
           disabled: activeFilterCount(state) === 0,
-          onSelect: () => {
-            const { facets: _facets, ...rest } = o.state();
-            o.update({ ...rest, filter: null });
-          },
+          onSelect: () => o.update(clearedFilters(o.state())),
         },
         {
           label: conditions ? t("filter.advancedCount", { count: conditions }) : t("filter.advanced"),
@@ -386,23 +385,52 @@ export function filterButtonMenu(button, o) {
     });
   };
   button.setAttribute("aria-description", t("filter.buttonMenuHint"));
+  button.classList.add("ct-tool--menu");
+  const below = () => {
+    const r = button.getBoundingClientRect();
+    return { x: r.left, y: r.bottom };
+  };
+  /** The last press's pointer: a touch long press is handled by the timer below, not by the browser's contextmenu. */
+  let lastPointer = "mouse";
   button.addEventListener("contextmenu", (e) => {
     e.preventDefault();
-    open({ x: e.clientX, y: e.clientY });
+    if (lastPointer !== "mouse") return;
+    // A keyboard-fired contextmenu has no useful position: the menu opens under the button.
+    open(e.clientX || e.clientY ? { x: e.clientX, y: e.clientY } : below());
+  });
+  button.addEventListener("keydown", (e) => {
+    if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
+      e.preventDefault();
+      lastPointer = "mouse";
+      open(below());
+    }
   });
   /** @type {ReturnType<typeof setTimeout> | undefined} */
   let timer;
   let pressed = false;
+  /** @type {{ x: number, y: number } | null} */
+  let start = null;
   button.addEventListener("pointerdown", (e) => {
+    lastPointer = e.pointerType;
     if (e.pointerType === "mouse") return;
     pressed = false;
-    const at = { x: e.clientX, y: e.clientY };
+    start = { x: e.clientX, y: e.clientY };
+    const at = start;
     timer = setTimeout(() => {
       pressed = true;
       open(at);
     }, LONG_PRESS);
   });
-  const cancel = () => clearTimeout(timer);
+  // A finger that moves is scrolling, not holding.
+  button.addEventListener("pointermove", (e) => {
+    if (start && Math.hypot(e.clientX - start.x, e.clientY - start.y) > 6) clearTimeout(timer);
+  });
+  const cancel = () => {
+    clearTimeout(timer);
+    start = null;
+    // The click that ends a long press comes right after; later clicks (the keyboard's included) are real.
+    if (pressed) setTimeout(() => (pressed = false), 400);
+  };
   button.addEventListener("pointerup", cancel);
   button.addEventListener("pointercancel", cancel);
   button.addEventListener("pointerleave", cancel);

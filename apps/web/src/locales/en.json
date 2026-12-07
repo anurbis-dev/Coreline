@@ -1300,5 +1300,5 @@
   "filter.noSections": "No sections. Add one below.",
   "filter.closePanel": "Close the filters",
   "filter.clearAllFilters": "Clear all filters",
-  "filter.buttonMenuHint": "Right-click or press and hold for Clear all filters"
+  "filter.buttonMenuHint": "Right-click, press and hold, or Shift+F10 for Clear all filters and the advanced filter"
 }

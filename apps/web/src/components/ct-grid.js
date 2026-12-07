@@ -781,8 +781,6 @@ export class CtGrid extends HTMLElement {
       active: filters > 0,
       haspopup: true,
       class: "ct-tool--text",
-      // On a desktop the panel docks on the right (plan F1, the owner's choice); on a phone it opens under the button.
-      ...(this.docksFacets() ? { haspopup: false } : {}),
       onclick: (e) => {
         if (this.docksFacets()) {
           this.setFiltersPanel(!config.filters);
@@ -803,6 +801,12 @@ export class CtGrid extends HTMLElement {
         });
       },
     });
+    // On a desktop the button docks the panel on the right (plan F1): its pressed state is the panel's, while the
+    // highlight still says a filter applies.
+    if (this.docksFacets()) {
+      filterButton.removeAttribute("aria-haspopup");
+      filterButton.setAttribute("aria-pressed", String(config.filters));
+    }
     // Right-click, or a long press on a touch screen: "Clear all filters" and the advanced builder.
     filterButtonMenu(filterButton, { schema: this.schema, type, state: () => this.state, update: (state) => this.updateFromOutside(state) });
     render(

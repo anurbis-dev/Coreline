@@ -3608,6 +3608,12 @@ a.ct-button {
   display: none;
 }
 
+/* A button with a press-and-hold menu (the Filter button): no text selection or callout while it is held. */
+.ct-tool--menu {
+  -webkit-touch-callout: none;
+  user-select: none;
+}
+
 /* Admin navigation: the project bar's tabs, ticked and ordered. */
 .ct-nav-editor {
   max-width: 34rem;

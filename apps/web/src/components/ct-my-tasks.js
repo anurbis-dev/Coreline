@@ -178,7 +178,7 @@ export class CtMyTasks extends HTMLElement {
     const filterButton = iconButton({
       icon: "filter",
       label: t("grid.filter"),
-      text: t("grid.filter"),
+      text: filters ? t("grid.filterCount", { count: filters }) : t("grid.filter"),
       active: filters > 0,
       haspopup: true,
       class: "ct-tool--text",
