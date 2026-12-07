@@ -20,8 +20,8 @@ A multi-user production tracking system in the spirit of ShotGrid / Flow Product
 apps/server     API, WebSocket gateway, permissions, migrations
 apps/worker     background jobs (later: media transcoding)
 apps/web        web client
-apps/agent      desktop agent (local mini-server)
-apps/desktop    artist window: sign in, projects, launch software (ADR-0033)
+apps/agent      desktop agent (local mini-server), Deck's background service
+apps/deck       Coreline Deck, the tray app: sign in, connected programs, projects, launch software (ADR-0049)
 apps/cli        coreline command-line tool (manages everything through the API)
 integrations/   plugins for integrated software (Blender add-on)
 packages/shared schema types, filter language, protocol, validators
@@ -45,6 +45,8 @@ npm test
 Without Docker (the owner's Windows machine): PostgreSQL 17 binaries in `%LOCALAPPDATA%\Programs\PostgreSQL-17`, data in `%LOCALAPPDATA%\Coreline\pgdata` (`%LOCALAPPDATA%\Cuetrack` on a machine set up before the rename: the scripts below keep using that folder until it is renamed with everything stopped, `tools/dev/local-data.ps1`; builtin `C.UTF-8` locale, trust auth on localhost, no Windows service). Start it with `pg_ctl -D %LOCALAPPDATA%\Coreline\pgdata -l %LOCALAPPDATA%\Coreline\postgres.log -w start`, set `DATABASE_URL=postgres://cuetrack@localhost:5432/cuetrack` in `.env` (the database and its user keep the name from before the rename, ADR-0035), and run the server with `node --env-file=.env apps/server/src/index.ts` (`.claude/launch.json` has it as `coreline-server`). Tests: `DATABASE_URL=postgres://cuetrack@localhost:5432/postgres npm test`. The local administrator's password is in `deploy/data/admin-password`.
 
 Double-click `start-coreline.cmd` in the repository root to start both in the background (PostgreSQL if needed, then the server with `--watch` so changes appear on reload; logs in `%LOCALAPPDATA%\Coreline\server.log`) and open http://localhost:3000; `stop-coreline.cmd` stops the server and PostgreSQL. Both call `tools\dev\start-local.ps1` (`-Stop` to stop). On the first start on a machine the script creates the database and the `admin` user (its password goes to `deploy/data/admin-password`), and the server sets up the starter schema, roles and departments (ADR-0044), and it reruns `npm install` when the checkout was moved and the workspace links point at the old folder.
+
+Double-click `start-deck.cmd` to run Coreline Deck from the sources: it starts the local server if needed (as above), installs Electron on the first run, and starts Deck in the tray; sign in with `http://127.0.0.1:3000`. Running it again opens Deck's window. It calls `tools\dev\start-deck.ps1` (`-NoServer` to start Deck only).
 
 ## Try it in GitHub Codespaces
 

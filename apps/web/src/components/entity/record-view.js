@@ -10,7 +10,9 @@ import { errorText } from "../../lib/form.js";
 import { NAMES_EVENT, links } from "../../lib/links.js";
 import { CHANGE_EVENT, LiveView } from "../../lib/live-view.js";
 import { NEW_STATUS, NOTE, noteAnchor, notesOf } from "../../lib/notes.js";
-import { pipelineOf } from "../../lib/pipeline.js";
+import { pipelineOf, tasksOf } from "../../lib/pipeline.js";
+import { DECKS_EVENT, realtime } from "../../lib/realtime.js";
+import { deckButton } from "./deck-actions.js";
 import { usedFields } from "../../lib/project-settings.js";
 import { views } from "../../lib/views.js";
 import { TAB_ACTIVITY, TAB_FIELDS, headerCandidates, linkTab, loadLayouts, moveItem, saveLayouts } from "../../lib/record-layout.js";
@@ -85,12 +87,15 @@ export class CtRecordView extends HTMLElement {
 
   connectedCallback() {
     links.addEventListener(NAMES_EVENT, this.onChange);
+    // "Open in" follows the person's Coreline Decks coming and going (ADR-0050).
+    realtime.addEventListener(DECKS_EVENT, this.onChange);
     // A project schema still loading opens the record itself (setRecord).
     if (this.props && !this.view && !needsProjectSchema(this.props.schema, this.props.projectId)) this.open();
   }
 
   disconnectedCallback() {
     links.removeEventListener(NAMES_EVENT, this.onChange);
+    realtime.removeEventListener(DECKS_EVENT, this.onChange);
     this.closeSubs();
     cancelAnimationFrame(this.frame);
   }
@@ -403,6 +408,7 @@ export class CtRecordView extends HTMLElement {
     const { type, schema } = props;
     const layout = this.currentLayout();
     const projectId = props.projectId ?? record.projectId;
+    const deckProject = type.key === "project" ? record.id : projectId;
     const tab = this.visibleTab();
     return h(
       "div",
@@ -423,6 +429,8 @@ export class CtRecordView extends HTMLElement {
           h("a", { class: "ct-record__type ct-record__type--badge", href: projectId !== null && type.projectScoped ? `/projects/${projectId}/${type.key}` : `/data/${type.key}` }, type.label),
           layout.name ? h("span", { class: "ct-record__view-name" }, `[${layout.name}]`) : null,
           h("span", { class: "ct-record__spacer" }),
+          // Every record of a project can be opened in its software (ADR-0052); only a task becomes the program's task.
+          deckProject !== null ? deckButton({ record: { type: type.key, id: record.id }, isTask: tasksOf(schema)?.type.key === type.key, projectId: deckProject }) : null,
           iconButton({ icon: "more", label: t("record.pageSettings"), haspopup: true, onclick: (e) => this.openPageMenu(/** @type {Element} */ (e.currentTarget)) }),
         ),
         h(

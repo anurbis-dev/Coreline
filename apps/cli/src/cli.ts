@@ -6,7 +6,7 @@ import { dirname } from "node:path";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { WebSocket } from "ws";
-import { PathError } from "@coreline/shared";
+import { availablePlugins, enabledPlugins, PathError, type SoftwareDef } from "@coreline/shared";
 import { envVar, makeFolders, nextWorkFile, publishFile, TargetExistsError, type ApiCall } from "@coreline/shared/node";
 
 export const EXIT = { ok: 0, usage: 1, auth: 2, notFound: 3, conflict: 4, invalid: 5, server: 6 } as const;
@@ -39,6 +39,8 @@ class CliError extends Error {
 export const USAGE = `coreline <command> [options]   (all output is JSON; add --pretty for indentation)
 
 Session      login --server URL --login NAME [--password-stdin] | login --server URL --local | logout | whoami
+My account   me [account] | me sessions | me revoke-sessions [--session ID]   (ADR-0054)
+             me password [--keep-sessions]   (stdin: the current password, then the new one, one per line; just the new one if there is none)
 API keys     keys list | keys create NAME [--expires ISO] | keys revoke ID
 Schema       schema show | schema export [--out FILE] | schema import FILE [--dry-run]
              schema add-status-list KEY --label L --statuses wtg:Waiting,ip:In progress
@@ -91,14 +93,19 @@ Review       review get TYPE ID FIELD | review export TYPE ID FIELD [--out FILE]
 Files        upload FILE [--attach TYPE:ID:FIELD --version N] [--wait]   (resumable, 8 MB chunks)
              files show ID | files limits | files members ID   (a .zip's members; ADR-0040)
 Live         watch TYPE [--filter JSON] [--sort f,-g]       (JSON lines until Ctrl+C)
-Admin        users list | users add LOGIN --name N [--email E] [--password-stdin] [--admin] [--person type:id]
-             users update ID [--name N] [--active true|false] [--admin true|false] [--password-stdin] [--person type:id|none]
+Admin        users list | users add LOGIN --name N [--email E] [--password-stdin] [--must-change] [--admin] [--person type:id]
+             users update ID [--login L] [--name N] [--email E|none] [--active true|false] [--admin true|false] [--password-stdin] [--person type:id|none]
              users access LOGIN|ID [--project ID]      (what the user may see and change, per type and field)
+             users account LOGIN|ID | users sessions LOGIN|ID | users revoke-sessions LOGIN|ID [--session ID] | users revoke-key LOGIN|ID KEY_ID
+             users set-password LOGIN|ID [--must-change] [--keep-sessions|--revoke-sessions] < password
+             users reset-password LOGIN|ID [--keep-sessions|--revoke-sessions]   (prints a one-time password; changed at next sign-in)
+             users require-password-change LOGIN|ID [--off]   (sessions end by default for others, stay for yourself; ADR-0054)
              groups list | groups add KEY --name N | groups member KEY USER_ID [--remove]
              roles list | roles set KEY --name N --rules JSON|@FILE
              roles assign KEY (--user ID | --group KEY) [--project ID] [--remove]
              roles import FILE|-                       (templates/roles.json: { "format": "coreline-roles", "roles": { KEY: { name, rules } } })
-Pipeline     pipeline show [--project ID] [--effective] | pipeline history
+Pipeline     pipeline show [--project ID] [--effective] [--version N] | pipeline history   (the project configuration, ADR-0051)
+             pipeline plugins SOFTWARE [--project ID] [--set A,B | --none | --default]   (plugins enabled for a program)
              pipeline set FILE|- [--project ID] [--expect-version N]   (studio document, or {"override": ...} for a project)
              pipeline pin --project ID [--version N|latest]   (keep a project on a studio version; latest unpins)
 Paths        paths TYPE ID [--set key=value...] [--template KEY...] [--project ID]
@@ -107,6 +114,14 @@ Paths        paths TYPE ID [--set key=value...] [--template KEY...] [--project I
              workfile TYPE ID --template KEY [--set key=value...]   (path of the next work file version on disk)
              publish FILE --record TYPE:ID --template KEY [--set key=value...] [--description TEXT]
                                                        (FILE may be a sequence: render.####.exr)
+Deck         decks                                     (your Coreline Decks online now: device, name, installed software)
+             deck launch TYPE ID [--program KEY] [--version V] [--device ID] [--entity]   (start a program on your
+                                                       workstation with that task; --entity: with any record of a
+                                                       project instead, e.g. a shot; without --device, the only Deck)
+             deck context TYPE ID [--device ID]        (make the task the active one on your workstation)
+             deck release publish DIR|FILE... [--channel stable] [--version V] [--notes TEXT] [--no-publish]
+                                                       (admin, ADR-0053: upload installers and latest*.yml, publish)
+             deck release list | deck release rollback VERSION [--channel stable]
 Settings     settings show | settings ui | settings set KEY=VALUE... | settings reset KEY...
 
 JSON values may be given inline, as @FILE, or as - for stdin. --set takes JSON values; text that is not JSON is taken as text.
@@ -222,6 +237,10 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
       return (await client(io)).call("GET", "/api/follows");
     case "projects":
       return projects(args.slice(1), io);
+    case "decks":
+      return (await client(io)).call("GET", "/api/me/decks");
+    case "deck":
+      return deck(rest, io);
     case "views":
       return views(rest, io);
     case "search": {
@@ -256,6 +275,8 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
       return paths(rest, io);
     case "users":
       return users(rest, io);
+    case "me":
+      return me(rest, io);
     case "groups":
       return groups(rest, io);
     case "roles":
@@ -281,9 +302,16 @@ async function login(rest: string[], io: Io): Promise<unknown> {
   const password = values["password-stdin"] ? (await io.readStdin()).replace(/\r?\n$/, "") : envVar(io.env, "PASSWORD");
   if (!password) throw new CliError(EXIT.usage, "give the password on stdin with --password-stdin (or CORELINE_PASSWORD)");
   const api = new Api(server, null);
-  const res = (await api.call("POST", "/api/auth/login", { login: values.login, password, returnToken: true })) as { token: string; user: unknown; expiresAt: string };
+  const res = (await api.call("POST", "/api/auth/login", { login: values.login, password, returnToken: true })) as {
+    token: string;
+    user: unknown;
+    expiresAt: string;
+    passwordChangeRequired?: boolean;
+  };
   await saveConfig(io, { server, token: res.token });
-  return { user: res.user, expiresAt: res.expiresAt, server };
+  // Until a new password is set, this session may do nothing else (ADR-0054).
+  const forced = res.passwordChangeRequired ? { passwordChangeRequired: true, note: 'set a new password with "coreline me password"' } : {};
+  return { user: res.user, expiresAt: res.expiresAt, server, ...forced };
 }
 
 async function keys(rest: string[], io: Io): Promise<unknown> {
@@ -576,10 +604,18 @@ async function query(rest: string[], io: Io): Promise<unknown> {
 async function pipeline(rest: string[], io: Io): Promise<unknown> {
   const [sub, ...more] = rest;
   const api = await client(io);
-  const { values, positionals } = parse(more, { project: { type: "string" }, effective: { type: "boolean" }, "expect-version": { type: "string" }, version: { type: "string" } });
+  const { values, positionals } = parse(more, {
+    project: { type: "string" },
+    effective: { type: "boolean" },
+    "expect-version": { type: "string" },
+    version: { type: "string" },
+    set: { type: "string" },
+    none: { type: "boolean" },
+    default: { type: "boolean" },
+  });
   const project = values.project === undefined ? null : int(values.project, "--project");
   if (sub === "show") {
-    if (project === null) return api.call("GET", "/api/pipeline");
+    if (project === null) return api.call("GET", `/api/pipeline${values.version === undefined ? "" : `?version=${int(values.version, "--version")}`}`);
     return api.call("GET", `/api/pipeline/projects/${project}${values.effective ? "/effective" : ""}`);
   }
   if (sub === "history") return api.call("GET", "/api/pipeline/history");
@@ -602,7 +638,60 @@ async function pipeline(rest: string[], io: Io): Promise<unknown> {
     if (project === null) return api.call("PUT", "/api/pipeline", { config: doc.config ?? doc, ...expected });
     return api.call("PUT", `/api/pipeline/projects/${project}`, { override: doc.override ?? doc, ...expected });
   }
-  throw new CliError(EXIT.usage, "pipeline show | history | set");
+  if (sub === "plugins") return softwarePlugins(api, project, positionals, values);
+  throw new CliError(EXIT.usage, "pipeline show | history | set | pin | plugins");
+}
+
+/**
+ * Plugins enabled for one program of the studio defaults or of a project's configuration (ADR-0051). A write to a
+ * project that has no entry of its own for the program copies the entry it uses first.
+ */
+async function softwarePlugins(
+  api: Awaited<ReturnType<typeof client>>,
+  project: number | null,
+  positionals: string[],
+  values: { set?: string; none?: boolean; default?: boolean },
+): Promise<unknown> {
+  const usage = "pipeline plugins SOFTWARE [--project ID] [--set A,B | --none | --default]";
+  const [software] = need(positionals, 1, usage);
+  if (!/^[a-z][a-z0-9_]{0,39}$/.test(software)) throw new CliError(EXIT.usage, `software key "${software}" must be lower case letters, digits, "_"`);
+  const writes = [values.set !== undefined, values.none === true, values.default === true].filter(Boolean).length;
+  if (writes > 1) throw new CliError(EXIT.usage, `use one of --set, --none, --default; usage: coreline ${usage}`);
+  let list: string[] | undefined;
+  if (values.set !== undefined) {
+    list = [...new Set(values.set.split(",").map((x) => x.trim()).filter(Boolean))];
+    if (!list.length) throw new CliError(EXIT.usage, "--set needs plugin keys; use --none to disable every plugin");
+  } else if (values.none) list = [];
+  const edit = (entry: SoftwareDef): SoftwareDef => {
+    const { plugins: _old, ...rest } = entry;
+    return list === undefined ? rest : { ...rest, plugins: list };
+  };
+  const report = (entry: SoftwareDef) => ({
+    software,
+    project,
+    plugins: enabledPlugins(software, entry),
+    default: !Array.isArray(entry.plugins),
+    available: availablePlugins(software),
+  });
+  if (project === null) {
+    const studio = (await api.call("GET", "/api/pipeline")) as { version: number | null; config: { software?: Record<string, SoftwareDef> } };
+    const entry = studio.config.software?.[software];
+    if (!entry) throw new CliError(EXIT.notFound, `software "${software}" is not in the studio configuration`);
+    if (!writes) return report(entry);
+    const config = { ...studio.config, software: { ...studio.config.software, [software]: edit(entry) } };
+    const saved = (await api.call("PUT", "/api/pipeline", { config, expectedVersion: studio.version })) as { config: { software: Record<string, SoftwareDef> } };
+    return report(saved.config.software[software]!);
+  }
+  const [own, effective] = (await Promise.all([api.call("GET", `/api/pipeline/projects/${project}`), api.call("GET", `/api/pipeline/projects/${project}/effective`)])) as [
+    { version: number | null; override: { software?: Record<string, SoftwareDef | null> } },
+    { config: { software?: Record<string, SoftwareDef> } },
+  ];
+  const entry = effective.config.software?.[software];
+  if (!entry) throw new CliError(EXIT.notFound, `project ${project} does not use software "${software}"`);
+  if (!writes) return report(entry);
+  const override = { ...own.override, software: { ...own.override.software, [software]: edit(own.override.software?.[software] ?? entry) } };
+  const saved = (await api.call("PUT", `/api/pipeline/projects/${project}`, { override, expectedVersion: own.version })) as { override: { software: Record<string, SoftwareDef> } };
+  return report(saved.override.software[software]!);
 }
 
 async function paths(rest: string[], io: Io): Promise<unknown> {
@@ -790,6 +879,97 @@ async function notifications(rest: string[], io: Io): Promise<unknown> {
     default:
       throw new CliError(EXIT.usage, "notifications [--unread] | unread | read | mute | rules | rule-set | rule-delete | import-rules");
   }
+}
+
+/** Commands to the person's Coreline Deck through the server (ADR-0050). */
+async function deck(rest: string[], io: Io): Promise<unknown> {
+  const [sub, ...more] = rest;
+  if (sub === "release") return deckRelease(more, io);
+  const { values, positionals } = parse(more, { program: { type: "string" }, version: { type: "string" }, device: { type: "string" }, entity: { type: "boolean" } });
+  const usage = "deck launch TYPE ID [--program KEY] [--version V] [--device ID] [--entity] | deck context TYPE ID [--device ID] | deck release publish|list|rollback";
+  if (sub !== "launch" && sub !== "context") throw new CliError(EXIT.usage, usage);
+  const [type, id] = need(positionals, 2, usage);
+  if (sub === "context" && (values.program !== undefined || values.version !== undefined || values.entity)) throw new CliError(EXIT.usage, "deck context takes no --program, --version or --entity");
+  const ref = { type: type!, id: int(id, "ID") };
+  const args = {
+    ...(values.entity ? { entity: ref } : { task: ref }),
+    ...(values.program !== undefined ? { program: values.program } : {}),
+    ...(values.version !== undefined ? { version: values.version } : {}),
+  };
+  const api = await client(io);
+  return api.call("POST", "/api/me/decks/commands", { kind: sub === "launch" ? "launch" : "set_context", args, ...(values.device ? { device: values.device } : {}) });
+}
+
+/** Files a Deck release may carry (ADR-0053); other files in a build folder are left out. */
+export const DECK_RELEASE_FILE = /^(latest(-mac|-linux(-arm64)?)?\.yml|.+\.(exe|dmg|zip|AppImage|deb|rpm)(\.blockmap)?)$/i;
+
+async function deckRelease(rest: string[], io: Io): Promise<unknown> {
+  const [sub, ...more] = rest;
+  const usage = "deck release publish DIR|FILE... [--channel stable] [--version V] [--notes TEXT] [--no-publish] | deck release list | deck release rollback VERSION [--channel stable]";
+  switch (sub) {
+    case "list":
+      positional(more, 0, usage);
+      return (await client(io)).call("GET", "/api/admin/deck/releases");
+    case "rollback": {
+      const { values, positionals } = parse(more, { channel: { type: "string" } });
+      const [version] = need(positionals, 1, usage);
+      const api = await client(io);
+      const channel = values.channel ?? "stable";
+      const { releases } = (await api.call("GET", "/api/admin/deck/releases")) as { releases: Array<{ version: string }> };
+      if (!releases.some((r) => r.version === version)) throw new CliError(EXIT.notFound, `release ${version} is not on the server (deck release list shows the kept ones)`);
+      return api.call("PUT", `/api/admin/deck/channels/${enc(channel)}`, { version });
+    }
+    case "publish": {
+      const { values, positionals } = parse(more, { channel: { type: "string" }, version: { type: "string" }, notes: { type: "string" }, "no-publish": { type: "boolean" } });
+      if (positionals.length === 0) throw new CliError(EXIT.usage, `usage: coreline ${usage}`);
+      if (values["no-publish"] && values.channel !== undefined) throw new CliError(EXIT.usage, "--no-publish and --channel do not go together");
+      const paths = await releaseFiles(positionals);
+      const api = await client(io);
+      // Fails fast, before any upload, for someone who is not an administrator or a server without Deck releases.
+      await api.call("GET", "/api/admin/deck/releases");
+      const files: number[] = [];
+      for (const path of paths) {
+        files.push((await uploadPath(api, path, path.toLowerCase().endsWith(".yml") ? "text/yaml" : "application/octet-stream")).id);
+      }
+      return api.call("POST", "/api/admin/deck/releases", {
+        files,
+        ...(values.version !== undefined ? { version: values.version } : {}),
+        ...(values.notes !== undefined ? { notes: values.notes } : {}),
+        ...(values["no-publish"] ? {} : { channel: values.channel ?? "stable" }),
+      });
+    }
+    default:
+      throw new CliError(EXIT.usage, `usage: coreline ${usage}`);
+  }
+}
+
+/** The release files named: folders are searched (one level, as electron-builder writes them), files are taken as given. */
+async function releaseFiles(args: string[]): Promise<string[]> {
+  const { readdir, stat } = await import("node:fs/promises");
+  const { basename, join } = await import("node:path");
+  const out: string[] = [];
+  for (const arg of args) {
+    let info;
+    try {
+      info = await stat(arg);
+    } catch {
+      throw new CliError(EXIT.usage, `${arg} does not exist`);
+    }
+    if (info.isDirectory()) {
+      // CI artifacts land in one folder per OS (deck-windows, deck-macos, deck-linux): look one level down too.
+      for (const entry of await readdir(arg, { withFileTypes: true })) {
+        if (entry.isFile() && DECK_RELEASE_FILE.test(entry.name)) out.push(join(arg, entry.name));
+        else if (entry.isDirectory())
+          for (const inner of await readdir(join(arg, entry.name), { withFileTypes: true })) if (inner.isFile() && DECK_RELEASE_FILE.test(inner.name)) out.push(join(arg, entry.name, inner.name));
+      }
+    } else if (DECK_RELEASE_FILE.test(basename(arg))) out.push(arg);
+    else throw new CliError(EXIT.usage, `${arg} is not a Deck installer, update payload, blockmap, or latest*.yml`);
+  }
+  if (out.length === 0) throw new CliError(EXIT.usage, "no Deck release files found (installers, latest*.yml, blockmaps)");
+  const names = out.map((p) => basename(p));
+  const twice = names.filter((n, i) => names.indexOf(n) !== i);
+  if (twice.length) throw new CliError(EXIT.usage, `the same file name appears twice: ${[...new Set(twice)].join(", ")}`);
+  return out;
 }
 
 async function projects(rest: string[], io: Io): Promise<unknown> {
@@ -1084,7 +1264,8 @@ async function watch(rest: string[], io: Io, print: (v: unknown) => void): Promi
       }
       // The server asks for a fresh subscription after schema or permission changes; the new view follows.
       if (msg.t === "reload") subscribe();
-      if (msg.t !== "seq") print(msg);
+      // Deck presence (ADR-0050) and pipeline notices (ADR-0052) are not part of the change stream.
+      if (msg.t !== "seq" && msg.t !== "decks" && msg.t !== "pipeline") print(msg);
     });
     ws.on("close", () => resolve());
     io.interrupted?.then(() => ws.close());
@@ -1143,12 +1324,26 @@ async function review(rest: string[], io: Io): Promise<unknown> {
 async function upload(rest: string[], io: Io): Promise<unknown> {
   const { values, positionals } = parse(rest, { attach: { type: "string" }, version: { type: "string" }, wait: { type: "boolean" }, mime: { type: "string" } });
   const [path] = need(positionals, 1, "upload FILE");
+  const api = await client(io);
+  let file = await uploadPath(api, path, values.mime ?? guessMime(path));
+  while (values.wait && file.status === "processing") {
+    await new Promise((r) => setTimeout(r, 1000));
+    file = (await api.call("GET", `/api/files/${file.id}`)) as typeof file;
+  }
+  if (values.attach) {
+    const m = /^([a-z][a-z0-9_]*):(\d+):([a-z][a-z0-9_]*)$/.exec(values.attach);
+    if (!m || !values.version) throw new CliError(EXIT.usage, "--attach TYPE:ID:FIELD needs --version N");
+    await api.call("POST", "/api/batch", { ops: [{ op: "update", type: m[1], id: Number(m[2]), version: int(values.version, "--version"), fields: { [m[3]!]: { id: file.id } } }] });
+  }
+  return file;
+}
+
+/** Uploads one file in resumable chunks and checks its SHA-256; returns the file. */
+async function uploadPath(api: Api, path: string, mime: string): Promise<{ id: number; status: string }> {
   const { open, stat } = await import("node:fs/promises");
   const { basename } = await import("node:path");
   const { createHash } = await import("node:crypto");
   const size = (await stat(path)).size;
-  const api = await client(io);
-  const mime = values.mime ?? guessMime(path);
   const created = (await api.call("POST", "/api/uploads", { name: basename(path), size, mime })) as { id: string };
   const handle = await open(path, "r");
   const hash = createHash("sha256");
@@ -1174,17 +1369,7 @@ async function upload(rest: string[], io: Io): Promise<unknown> {
   } finally {
     await handle.close();
   }
-  let file = (await api.call("POST", `/api/uploads/${created.id}/complete`, { sha256: hash.digest("hex") })) as { id: number; status: string };
-  while (values.wait && file.status === "processing") {
-    await new Promise((r) => setTimeout(r, 1000));
-    file = (await api.call("GET", `/api/files/${file.id}`)) as typeof file;
-  }
-  if (values.attach) {
-    const m = /^([a-z][a-z0-9_]*):(\d+):([a-z][a-z0-9_]*)$/.exec(values.attach);
-    if (!m || !values.version) throw new CliError(EXIT.usage, "--attach TYPE:ID:FIELD needs --version N");
-    await api.call("POST", "/api/batch", { ops: [{ op: "update", type: m[1], id: Number(m[2]), version: int(values.version, "--version"), fields: { [m[3]!]: { id: file.id } } }] });
-  }
-  return file;
+  return (await api.call("POST", `/api/uploads/${created.id}/complete`, { sha256: hash.digest("hex") })) as { id: number; status: string };
 }
 
 function guessMime(path: string): string {
@@ -1224,12 +1409,14 @@ async function users(rest: string[], io: Io): Promise<unknown> {
   const api = await client(io);
   if (sub === "list") return api.call("GET", "/api/admin/users");
   const options = {
+    login: { type: "string" },
     name: { type: "string" },
     email: { type: "string" },
     admin: { type: "string" },
     active: { type: "string" },
     person: { type: "string" },
     "password-stdin": { type: "boolean" },
+    "must-change": { type: "boolean" },
   } as const;
   if (sub === "add") {
     const { values, positionals } = parse(more, { ...options, admin: { type: "boolean" } });
@@ -1241,34 +1428,116 @@ async function users(rest: string[], io: Io): Promise<unknown> {
       ...(values.email ? { email: values.email } : {}),
       ...(values.admin ? { isAdmin: true } : {}),
       ...(values.person ? { person: refOf(values.person) } : {}),
-      ...(values["password-stdin"] ? { password: (await io.readStdin()).replace(/\r?\n$/, "") } : {}),
+      ...(values["password-stdin"] ? { password: await stdinLine(io) } : {}),
+      ...(values["must-change"] ? { mustChangePassword: true } : {}),
     });
   }
   if (sub === "update") {
     const { values, positionals } = parse(more, options);
     const [id] = need(positionals, 1, "users update ID");
     return api.call("PATCH", `/api/admin/users/${int(id, "ID")}`, {
+      ...(values.login ? { login: values.login } : {}),
       ...(values.name ? { name: values.name } : {}),
+      ...(values.email !== undefined ? { email: values.email === "none" || values.email === "" ? null : values.email } : {}),
       ...(values.active ? { active: bool(values.active, "--active") } : {}),
       ...(values.admin ? { isAdmin: bool(values.admin, "--admin") } : {}),
       ...(values.person ? { person: values.person === "none" ? null : refOf(values.person) } : {}),
-      ...(values["password-stdin"] ? { password: (await io.readStdin()).replace(/\r?\n$/, "") } : {}),
+      ...(values["password-stdin"] ? { password: await stdinLine(io) } : {}),
     });
   }
   if (sub === "access") {
     const { values, positionals } = parse(more, { project: { type: "string" } });
     const [who] = need(positionals, 1, "users access LOGIN|ID [--project ID]");
-    let id: number;
-    if (/^\d+$/.test(who)) id = Number(who);
-    else {
-      const { users } = (await api.call("GET", "/api/admin/users")) as { users: Array<{ id: number; login: string }> };
-      const found = users.find((u) => u.login.toLowerCase() === who.toLowerCase());
-      if (!found) throw new CliError(EXIT.notFound, `no user with login "${who}"`);
-      id = found.id;
-    }
+    const id = await userIdOf(api, who);
     return api.call("GET", `/api/admin/users/${id}/access${values.project ? `?project=${int(values.project, "--project")}` : ""}`);
   }
-  throw new CliError(EXIT.usage, "users list | add LOGIN --name N | update ID | access LOGIN|ID");
+  // Account management (ADR-0054).
+  if (sub === "account") {
+    const [who] = positional(more, 1, "users account LOGIN|ID");
+    return api.call("GET", `/api/admin/users/${await userIdOf(api, who)}/account`);
+  }
+  if (sub === "sessions") {
+    const [who] = positional(more, 1, "users sessions LOGIN|ID");
+    const { account } = (await api.call("GET", `/api/admin/users/${await userIdOf(api, who)}/account`)) as { account: { sessions: unknown[] } };
+    return { sessions: account.sessions };
+  }
+  if (sub === "revoke-sessions") {
+    const { values, positionals } = parse(more, { session: { type: "string" } });
+    const [who] = need(positionals, 1, "users revoke-sessions LOGIN|ID [--session ID]");
+    const id = await userIdOf(api, who);
+    return values.session
+      ? api.call("DELETE", `/api/admin/users/${id}/sessions/${int(values.session, "--session")}`)
+      : api.call("DELETE", `/api/admin/users/${id}/sessions`);
+  }
+  if (sub === "revoke-key") {
+    const [who, key] = positional(more, 2, "users revoke-key LOGIN|ID KEY_ID");
+    return api.call("DELETE", `/api/admin/users/${await userIdOf(api, who)}/api-keys/${int(key, "KEY_ID")}`);
+  }
+  const sessions = { "keep-sessions": { type: "boolean" }, "revoke-sessions": { type: "boolean" } } as const;
+  /** Sessions end by default for another user and stay for oneself; the flags decide explicitly. */
+  const revoke = (values: { "keep-sessions"?: boolean; "revoke-sessions"?: boolean }) =>
+    values["keep-sessions"] ? { revokeSessions: false } : values["revoke-sessions"] ? { revokeSessions: true } : {};
+  if (sub === "set-password") {
+    const { values, positionals } = parse(more, { ...sessions, "must-change": { type: "boolean" } });
+    const [who] = need(positionals, 1, "users set-password LOGIN|ID < password");
+    const password = await stdinLine(io);
+    if (!password) throw new CliError(EXIT.usage, "give the new password on stdin");
+    return api.call("PUT", `/api/admin/users/${await userIdOf(api, who)}/password`, { password, ...(values["must-change"] ? { mustChange: true } : {}), ...revoke(values) });
+  }
+  if (sub === "reset-password") {
+    const { values, positionals } = parse(more, sessions);
+    const [who] = need(positionals, 1, "users reset-password LOGIN|ID");
+    return api.call("POST", `/api/admin/users/${await userIdOf(api, who)}/password/reset`, revoke(values));
+  }
+  if (sub === "require-password-change") {
+    const { values, positionals } = parse(more, { off: { type: "boolean" } });
+    const [who] = need(positionals, 1, "users require-password-change LOGIN|ID [--off]");
+    return api.call("POST", `/api/admin/users/${await userIdOf(api, who)}/password/require-change`, { required: !values.off });
+  }
+  throw new CliError(
+    EXIT.usage,
+    "users list | add LOGIN --name N | update ID | access LOGIN|ID | account LOGIN|ID | sessions LOGIN|ID | revoke-sessions LOGIN|ID | revoke-key LOGIN|ID KEY_ID | set-password LOGIN|ID | reset-password LOGIN|ID | require-password-change LOGIN|ID",
+  );
+}
+
+/** A user by login or id: a login made of digits is a login first; digits that match no login are an id. */
+async function userIdOf(api: Api, who: string): Promise<number> {
+  const { users } = (await api.call("GET", "/api/admin/users")) as { users: Array<{ id: number; login: string }> };
+  const found = users.find((u) => u.login.toLowerCase() === who.toLowerCase());
+  if (found) return found.id;
+  if (/^\d+$/.test(who) && users.some((u) => u.id === Number(who))) return Number(who);
+  throw new CliError(EXIT.notFound, `no user with login or id "${who}"`);
+}
+
+/** The first line on stdin, without its line break. */
+async function stdinLine(io: Io): Promise<string> {
+  return (await io.readStdin()).split(/\r?\n/)[0] ?? "";
+}
+
+/** The signed-in user's own account (ADR-0054). */
+async function me(rest: string[], io: Io): Promise<unknown> {
+  const [sub, ...more] = rest;
+  const api = await client(io);
+  if (sub === undefined || sub === "account") return api.call("GET", "/api/auth/account");
+  if (sub === "sessions") {
+    const { account } = (await api.call("GET", "/api/auth/account")) as { account: { sessions: unknown[] } };
+    return { sessions: account.sessions };
+  }
+  if (sub === "revoke-sessions") {
+    const { values } = parse(more, { session: { type: "string" } });
+    return values.session ? api.call("DELETE", `/api/auth/sessions/${int(values.session, "--session")}`) : api.call("DELETE", "/api/auth/sessions");
+  }
+  if (sub === "password") {
+    const { values } = parse(more, { "keep-sessions": { type: "boolean" } });
+    // Two lines: the current password, then the new one. One line only for an account that has no password yet.
+    const lines = (await io.readStdin()).split(/\r?\n/);
+    if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
+    if (lines.length !== 1 && lines.length !== 2) throw new CliError(EXIT.usage, "give the current and the new password on stdin, one per line");
+    const [currentPassword, newPassword] = lines.length === 2 ? [lines[0]!, lines[1]!] : [undefined, lines[0]!];
+    if (!newPassword) throw new CliError(EXIT.usage, "the new password is empty");
+    return api.call("POST", "/api/auth/password", { ...(currentPassword !== undefined ? { currentPassword } : {}), newPassword, ...(values["keep-sessions"] ? { signOutOthers: false } : {}) });
+  }
+  throw new CliError(EXIT.usage, "me [account] | me sessions | me revoke-sessions [--session ID] | me password [--keep-sessions] (stdin: current, then new)");
 }
 
 async function groups(rest: string[], io: Io): Promise<unknown> {

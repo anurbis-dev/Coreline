@@ -29,6 +29,10 @@ import { registerSearchRoutes } from "./search-routes.ts";
 import { registerJournalRoutes } from "./journal-routes.ts";
 import { JournalError } from "../data/journal-log.ts";
 import { registerMemberRoutes } from "./member-routes.ts";
+import { registerDeckRoutes } from "./deck-routes.ts";
+import { registerDeckReleaseRoutes } from "./deck-release-routes.ts";
+import { DeckReleaseError, DeckReleases } from "../deck/releases.ts";
+import { DeckError, DeckRouter } from "../realtime/decks.ts";
 import { MemberError } from "../projects/members.ts";
 import { registerNotificationRoutes } from "./notification-routes.ts";
 import { NotificationError } from "../notifications/notifications.ts";
@@ -53,6 +57,8 @@ export interface ApiDeps {
   pipeline?: PipelineService;
   /** The server's version (set by buildApp). */
   version?: string;
+  /** Coreline Decks online, shared with the realtime hub (ADR-0050); without it no Deck is ever online. */
+  decks?: DeckRouter;
 }
 
 declare module "fastify" {
@@ -62,6 +68,18 @@ declare module "fastify" {
 }
 
 class UnauthorizedError extends Error {}
+
+/** Error code of every other call from a session that must set a new password first (ADR-0054). */
+export const PASSWORD_CHANGE_REQUIRED = "password_change_required";
+/** What such a session may still call: who am I, set the new password, sign out, sign in again. */
+const PASSWORD_CHANGE_ROUTES = new Set([
+  "GET /api/auth/me",
+  "POST /api/auth/password",
+  "POST /api/auth/logout",
+  "POST /api/auth/login",
+  "GET /api/auth/local",
+  "POST /api/auth/local",
+]);
 
 function signedIn(req: FastifyRequest): Authenticated {
   if (!req.authenticated) throw new UnauthorizedError("sign in first");
@@ -94,10 +112,14 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
   app.decorateRequest("authenticated", null);
   app.register(
     async (api) => {
-      api.addHook("onRequest", async (req) => {
+      api.addHook("onRequest", async (req, reply) => {
         const bearer = /^Bearer (.+)$/.exec(req.headers.authorization ?? "")?.[1];
         const token = bearer ?? sessionCookie(req.headers.cookie);
         req.authenticated = token ? await deps.auth.authenticate(token) : null;
+        // A session that must set a new password reaches only these routes until it does (ADR-0054).
+        if (req.authenticated?.passwordChangeRequired && !PASSWORD_CHANGE_ROUTES.has(`${req.method} ${req.url.split("?")[0]}`)) {
+          return reply.code(403).send({ error: { code: PASSWORD_CHANGE_REQUIRED, message: "set a new password first (POST /api/auth/password)" } });
+        }
       });
       api.setErrorHandler((err, _req, reply) => sendError(reply, err));
 
@@ -117,6 +139,8 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
       registerSearchRoutes(api, { pool: deps.pool, accessOf });
       registerJournalRoutes(api, { pool: deps.pool, requireAdmin });
       registerMemberRoutes(api, { pool: deps.pool, perms: deps.perms, accessOf, requireAdmin });
+      registerDeckRoutes(api, { pool: deps.pool, decks: deps.decks ?? new DeckRouter(), signedIn, accessOf });
+      registerDeckReleaseRoutes(api, { releases: new DeckReleases(deps.pool, deps.files), files: deps.files, signedIn, requireAdmin });
       registerNotificationRoutes(api, { pool: deps.pool, accessOf, requireAdmin, schema: () => schemas.get() });
       registerSchemaAdminRoutes(api, { meta: deps.meta, requireAdmin, reload: () => schemas.reload(), describe: describeSchema });
 
@@ -627,6 +651,8 @@ function sendError(reply: FastifyReply, err: unknown): FastifyReply {
     const code = { 400: "invalid", 403: "forbidden", 404: "not_found", 409: "conflict" }[err.status] ?? "invalid";
     return reply.code(err.status).send({ error: { code, message: err.message, ...(err.details ? { details: err.details } : {}) } });
   }
+  if (err instanceof DeckReleaseError) return reply.code(err.status).send({ error: { code: err.code, message: err.message, ...(err.details ? { details: err.details } : {}) } });
+  if (err instanceof DeckError) return reply.code(err.status).send({ error: { code: err.code, message: err.message, ...(err.details ? { details: err.details } : {}) } });
   if (err instanceof PathError) return reply.code(400).send({ error: { code: "invalid", message: err.message, ...(err.missing.length ? { details: { missing: err.missing } } : {}) } });
   if (err instanceof ConflictError) return reply.code(409).send({ error: { code: "conflict", message: err.message, index: err.index, current: err.current } });
   if (err instanceof WriteError) return reply.code(400).send({ error: { code: "invalid", message: err.message, index: err.index, field: err.field ?? null } });

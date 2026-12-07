@@ -49,15 +49,27 @@ class Selection:
     """The task this panel is using.
 
     Empty until `use_task`, or until `resolve` calls `context_task` once.
+    `on_change(task)` is called after the task is set, for example
+    `presence.Presence.set_task`; an error it raises is ignored.
     """
 
-    def __init__(self):
+    def __init__(self, on_change=None):
         self.task = None
         self._picked = False
+        self._on_change = on_change
+
+    def _changed(self):
+        if self._on_change is None:
+            return
+        try:
+            self._on_change(self.task)
+        except Exception:
+            pass
 
     def choose(self, entity_type, record_id):
         self.task = (entity_type, int(record_id))
         self._picked = True
+        self._changed()
 
     def resolve(self, client):
         if self._picked:
@@ -65,6 +77,7 @@ class Selection:
         task = context_task(client)
         self.task = task
         self._picked = True
+        self._changed()
         return task
 
 

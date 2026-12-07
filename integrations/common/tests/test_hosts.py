@@ -95,9 +95,34 @@ class MayaTest(StubbedImport):
         sys.modules.update(stubs)
         sys.modules.pop("coreline", None)
         self.load("userSetup", "maya/coreline/userSetup.py", {})
-        shelf = sys.modules["coreline"].install_shelf
-        self.assertEqual(deferred, [shelf])
+        self.assertEqual(deferred, [sys.modules["coreline"].startup])
         self.assertEqual(calls, [], "userSetup must not touch the UI before Maya builds it")
+
+    def test_startup_reports_an_interactive_maya_to_the_agent(self):
+        from coreline_common import presence
+
+        connected = []
+        original = presence.connect
+        presence.connect = lambda program, version=None: connected.append((program, version() if callable(version) else version))
+        self.addCleanup(setattr, presence, "connect", original)
+        batch = {"value": False}
+
+        def about(**kwargs):
+            if kwargs.get("batch"):
+                return batch["value"]
+            if kwargs.get("version"):
+                return "2025"
+            return None
+
+        stubs, _calls, _deferred = self.stubs(modified=False)
+        stubs["maya.cmds"].about = about
+        stubs["maya.cmds"].shelfLayout = lambda *args, **kwargs: False
+        maya = self.load("coreline_maya_test", "maya/coreline/__init__.py", stubs)
+        maya.startup()
+        self.assertEqual(connected, [("maya", "2025")])
+        batch["value"] = True
+        maya.startup()
+        self.assertEqual(len(connected), 1, "batch Maya does not report itself")
 
     def test_paths_and_shelf_buttons_from_before_the_rename_still_load_coreline(self):
         # ADR-0035: MAYA_SCRIPT_PATH may still name integrations/maya/cuetrack, and old shelf buttons import cuetrack.
@@ -108,7 +133,7 @@ class MayaTest(StubbedImport):
         self.load("userSetup", "maya/cuetrack/userSetup.py", {})
         coreline = sys.modules["coreline"]
         self.assertTrue(coreline.__file__.endswith(os.path.join("maya", "coreline", "__init__.py")))
-        self.assertEqual(deferred, [coreline.install_shelf])
+        self.assertEqual(deferred, [coreline.startup])
         old = self.load("cuetrack", "maya/cuetrack/__init__.py", {})
         self.assertIs(old.show, coreline.show)
         self.assertIs(old.install_shelf, coreline.install_shelf)

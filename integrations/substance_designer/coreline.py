@@ -17,12 +17,13 @@ _COMMON = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__
 if _COMMON not in sys.path:
     sys.path.append(_COMMON)
 
-from coreline_common import actions  # noqa: E402
+from coreline_common import actions, presence  # noqa: E402
 from coreline_common.client import AgentClient  # noqa: E402
 from coreline_common.host import LINK_TYPES, PUBLISH_TEMPLATE, WORK_TEMPLATE  # noqa: E402
 from coreline_common.strings import text  # noqa: E402
 
-_selection = actions.Selection()
+# Each task change is reported to the agent, for Coreline Deck's list of connected programs (ADR-0047).
+_selection = actions.Selection(on_change=presence.task_changed)
 _panel = None
 
 
@@ -274,10 +275,19 @@ class _Panel(object):
             self._fill_tasks(False)
 
 
+def _designer_version():
+    """Designer's version when its API has one (not every release does); None otherwise."""
+    import sd
+    app = sd.getContext().getSDApplication()
+    get = getattr(app, "getVersion", None)
+    return get() if callable(get) else None
+
+
 def initializeSDPlugin():
     """Designer calls this when the plugin loads."""
     global _panel
     import sd
+    presence.connect("substance_designer", _designer_version)
     ui = sd.getContext().getSDApplication().getQtForPythonUIMgr()
     dock = ui.newDockWidget(identifier="coreline.substance_designer", title=text("panel.title"))
     _panel = _Panel(dock)
@@ -290,3 +300,4 @@ def uninitializeSDPlugin():
     _panel = None
     if panel is not None:
         panel.dock.close()
+    presence.disconnect()

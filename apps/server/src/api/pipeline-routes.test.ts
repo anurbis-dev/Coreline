@@ -158,9 +158,36 @@ describe("pipeline configuration and paths", { skip: skipWithoutDb }, () => {
     assert.equal(after.body.templates[0].path, before.body.templates[0].path);
     const eff = await call("ann", "GET", `/api/pipeline/projects/${ids.project}/effective`);
     assert.deepEqual({ pinned: eff.body.pinned, studio: eff.body.versions.studio }, { pinned: true, studio: studioNow });
+    // The studio version a pinned project builds on can still be read.
+    const old = await call("ann", "GET", `/api/pipeline?version=${studioNow}`);
+    assert.equal(old.body.version, studioNow);
+    assert.ok(old.body.config.templates.shot_step, "the earlier studio document");
+    assert.equal((await call("ann", "GET", "/api/pipeline?version=99999")).status, 400);
+    // The admin screen lists studio versions to pin to, with who saved each and when; readers may not list them.
+    assert.equal((await call("ann", "GET", "/api/pipeline/history")).status, 403);
+    const history = (await call("admin", "GET", "/api/pipeline/history")).body.versions;
+    assert.ok(history.length >= 2);
+    assert.ok(history[0].version > history[1].version, "newest first");
+    assert.deepEqual({ by: history[0].createdByName, iso: !Number.isNaN(Date.parse(history[0].createdAt)) && history[0].createdAt.endsWith("Z") }, { by: "Admin", iso: true });
     // Unpinning moves the project to the latest studio version.
     assert.equal((await call("admin", "PUT", `/api/pipeline/projects/${ids.project}`, { override: {} })).status, 200);
     const latest = await call("ann", "POST", "/api/paths/resolve", { type: "task", id: ids.task, templates: ["shot_root"] });
     assert.equal(latest.body.templates[0].path, "moon/sequences/sq010/sh0100");
+  });
+
+  test("software plugins of a project configuration are validated and saved (ADR-0051)", async () => {
+    const url = `/api/pipeline/projects/${ids.project}`;
+    const version = (await call("admin", "GET", url)).body.version;
+    const unknown = await call("admin", "PUT", url, { override: { software: { blender: { plugins: ["studio_tools"] } } }, expectedVersion: version });
+    assert.equal(unknown.status, 400);
+    assert.match(unknown.body.error.details.problems.join(), /unknown plugin "studio_tools"/);
+    const noIntegration = await call("admin", "PUT", url, { override: { software: { nuke: { plugins: ["coreline"] } } }, expectedVersion: version });
+    assert.match(noIntegration.body.error.details.problems.join(), /no Coreline integration/);
+    const saved = await call("admin", "PUT", url, { override: { software: { blender: { versions: ["4.2"], plugins: [] }, maya: {} } }, expectedVersion: version });
+    assert.equal(saved.status, 200, JSON.stringify(saved.body));
+    const eff = await call("ann", "GET", `${url}/effective`);
+    assert.deepEqual(eff.body.config.software, { blender: { versions: ["4.2"], plugins: [] }, maya: {} });
+    const ev = (await db.pool.query("SELECT entity_type, entity_id, project_id FROM events ORDER BY seq DESC LIMIT 1")).rows[0];
+    assert.deepEqual(ev, { entity_type: "_pipeline", entity_id: ids.project, project_id: ids.project });
   });
 });

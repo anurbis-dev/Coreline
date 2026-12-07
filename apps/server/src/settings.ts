@@ -3,6 +3,7 @@
 import type pg from "pg";
 import { appendEvents, inTransaction, notifyEvents } from "./journal.ts";
 import { DEFAULT_NOTE_MIRROR, checkMirrorShape } from "./review/mirror-config.ts";
+import { CHANNEL_RE, SEMVER_RE } from "./deck/release-files.ts";
 
 const GiB = 1024 ** 3;
 
@@ -65,6 +66,16 @@ export function isFilterSections(v: unknown): v is FilterSections {
   );
 }
 
+function isFeedUrl(v: unknown): boolean {
+  if (typeof v !== "string" || v.length > 500) return false;
+  try {
+    const url = new URL(v.replaceAll("{channel}", "stable"));
+    return (url.protocol === "https:" || url.protocol === "http:") && !url.search && !url.hash;
+  } catch {
+    return false;
+  }
+}
+
 export const SETTINGS = {
   "uploads.maxFileSize": { default: 20 * GiB, ...int(1, 1024 * GiB) },
   "uploads.dailyBytesPerUser": { default: 200 * GiB, ...int(0, 1024 ** 5) },
@@ -79,6 +90,12 @@ export const SETTINGS = {
   "ui.projectNav": { default: { tabs: [] } as ProjectNav, check: isProjectNav, hint: `{ "tabs": [up to ${MAX_NAV_TABS} distinct entity type keys] }` },
   // A type without an entry gets the client's ranking of its fields (status, links, choices, people, tags).
   "ui.filterSections": { default: {} as FilterSections, check: isFilterSections, hint: `{ "<type>": [up to ${MAX_FILTER_SECTIONS} { "field": "<path>", "bucket"? }] }` },
+  // Coreline Deck updates (ADR-0053): the channel Decks follow, where they look (null: this server), the oldest Deck
+  // this server accepts (on top of the one in the code), and how many releases are kept.
+  "deck.channel": { default: "stable", check: (v) => typeof v === "string" && CHANNEL_RE.test(v), hint: "a channel name (a-z, 0-9, -)" },
+  "deck.updateFeed": { default: null as string | null, check: isFeedUrl, hint: "an http(s) URL of a generic update feed; {channel} is replaced" },
+  "deck.minimumVersion": { default: null as string | null, check: (v) => typeof v === "string" && SEMVER_RE.test(v), hint: "a semantic version such as 0.2.0" },
+  "deck.keepReleases": { default: 5, ...int(1, 100) },
 } satisfies Record<string, Spec>;
 
 /** Settings every signed-in user may read, because screens are drawn from them (ADR-0045, ADR-0048). */

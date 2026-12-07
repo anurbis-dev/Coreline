@@ -25,6 +25,9 @@ class FakeAgent:
             def do_PUT(self):
                 outer._serve(self)
 
+            def do_DELETE(self):
+                outer._serve(self)
+
             def log_message(self, *args):
                 pass
 

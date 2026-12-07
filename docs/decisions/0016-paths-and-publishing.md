@@ -2,6 +2,7 @@
 
 - Status: accepted
 - Date: 2026-10-27
+- Extended by: ADR-0051 (the effective configuration of a project is called "project configuration"; admin screen for its software)
 
 ## Context
 

@@ -18,6 +18,7 @@ test("returns only to same-origin paths after sign-in", () => {
   assert.equal(safeNext("/\\evil.example"), "/");
   assert.equal(safeNext("/a\\b"), "/");
   assert.equal(safeNext("/login?next=/x"), "/");
+  assert.equal(safeNext("/password?next=/x"), "/", "the forced password page never returns to itself");
 });
 
 test("the depth behind a history entry comes from its state", () => {

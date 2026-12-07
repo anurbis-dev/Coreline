@@ -2,6 +2,8 @@
 
 The agent must be running.
 
+Coreline Deck (ADR-0052) cannot load this panel when it starts Premiere Pro: UXP plugins take no path from the launching process. Install it once as below; Deck shows "Coreline plugin: install once" on the Premiere Pro tile.
+
 Upgrading from Cuetrack (ADR-0035): the plugin id is now `com.coreline.premiere`. In UDT remove the old Cuetrack entry and Add Plugin from this folder again. Until then the old panel keeps working with the agent.
 
 1. Premiere Pro 25.6 or later: Settings → Plugins → Enable developer mode, then restart.
@@ -19,3 +21,5 @@ Open and save use Premiere UXP calls that exist since 25.6: `Project.open`, `Pro
 `client.js`, `actions.js`, and `strings.js` are copies of `integrations/common`. UXP can only import files inside the plugin folder. After changing the shared files, run `npm run sync:integrations`.
 
 Tests stay the shared `node --test integrations/common/client.test.js`. This host does not add one.
+
+Connected programs (ADR-0047): while the panel is loaded, the plugin reports this Premiere (`require("uxp").host.version`) to the agent and keeps the registration alive, with the active task, so Coreline Deck lists it. UXP has no reliable unload hook, so after Premiere quits the agent drops the entry when its heartbeats stop (45 s). An agent that is not running, or one too old to know `/programs`, is not an error.

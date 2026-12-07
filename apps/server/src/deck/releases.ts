@@ -1,0 +1,324 @@
+// Coreline Deck releases (ADR-0053): files uploaded through the resumable upload flow become a release, channels
+// point at releases, and the feed serves a channel the way electron-updater's generic provider reads it. Creating,
+// publishing and pruning write `_deck` journal events in the same transaction.
+
+import { buffer } from "node:stream/consumers";
+import type pg from "pg";
+import { appendEvents, inTransaction, notifyEvents, type NewEvent } from "../journal.ts";
+import { loadSettings } from "../settings.ts";
+import type { FileService } from "../files/files.ts";
+import { CHANNEL_RE, checkRelease, compareVersions, feedUrl, INSTALLER_KINDS, isMetadata, ReleaseInputError, type FileKind } from "./release-files.ts";
+
+/** The oldest Deck this server code still serves; raised when the server drops an older Deck protocol. */
+export const MIN_DECK_VERSION = "0.1.0";
+/** Where the web client offers the installers. */
+export const DOWNLOAD_PAGE = "/deck";
+const MAX_METADATA_BYTES = 1024 * 1024;
+const LOCK_ID = 7_053_001;
+
+export class DeckReleaseError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly details: unknown;
+  constructor(status: number, code: string, message: string, details?: unknown) {
+    super(message);
+    this.status = status;
+    this.code = code;
+    this.details = details;
+  }
+}
+
+export interface ReleaseFileView {
+  name: string;
+  platform: string;
+  arch: string | null;
+  kind: FileKind;
+  size: number;
+  sha256: string;
+  fileId: number;
+}
+
+export interface ReleaseView {
+  id: number;
+  version: string;
+  notes: string;
+  createdAt: string;
+  createdBy: { id: number; name: string } | null;
+  channels: string[];
+  files: ReleaseFileView[];
+}
+
+export interface ChannelView {
+  name: string;
+  version: string;
+  updatedAt: string;
+  updatedBy: { id: number; name: string } | null;
+}
+
+export interface Located {
+  storage: string;
+  key: string;
+  size: number;
+  name: string;
+  mime: string;
+  /** Metadata changes when a channel moves; every other name always means the same bytes. */
+  immutable: boolean;
+}
+
+export class DeckReleases {
+  private readonly pool: pg.Pool;
+  private readonly files: FileService | undefined;
+
+  constructor(pool: pg.Pool, files: FileService | undefined) {
+    this.pool = pool;
+    this.files = files;
+  }
+
+  /** What a Deck needs to know before it checks for updates; public. */
+  async compat(): Promise<{ minimumVersion: string; channel: string; feed: string; downloadPage: string }> {
+    const s = await loadSettings(this.pool);
+    const configured = s["deck.minimumVersion"];
+    const minimumVersion = configured && compareVersions(configured, MIN_DECK_VERSION) > 0 ? configured : MIN_DECK_VERSION;
+    return { minimumVersion, channel: s["deck.channel"], feed: feedUrl(s["deck.updateFeed"], s["deck.channel"]), downloadPage: DOWNLOAD_PAGE };
+  }
+
+  /** Every release, newest first, and what each channel serves; administrators. */
+  async list(): Promise<{ releases: ReleaseView[]; channels: ChannelView[]; keep: number }> {
+    const [releases, channels, settings] = await Promise.all([this.releases(), this.channels(), loadSettings(this.pool)]);
+    return { releases, channels, keep: settings["deck.keepReleases"] };
+  }
+
+  /** The installers of the release a channel serves, for the download page; any signed-in user. */
+  async downloads(channel?: string): Promise<{
+    channel: string;
+    release: { version: string; notes: string; publishedAt: string; installers: Array<{ name: string; platform: string; arch: string | null; kind: FileKind; size: number; url: string }> } | null;
+  }> {
+    const name = channel ?? (await loadSettings(this.pool))["deck.channel"];
+    if (!CHANNEL_RE.test(name)) throw new DeckReleaseError(400, "invalid", `"${name}" is not a channel name`);
+    const r = await this.pool.query(
+      `SELECT r.version, r.notes, c.updated_at, d.name, d.platform, d.arch, d.kind, f.size
+         FROM deck_channels c JOIN deck_releases r ON r.id = c.release_id
+         LEFT JOIN deck_release_files d ON d.release_id = r.id AND d.kind = ANY($2::text[])
+         LEFT JOIN files f ON f.id = d.file_id
+        WHERE c.name = $1 ORDER BY d.platform, d.kind, d.name`,
+      [name, [...INSTALLER_KINDS]],
+    );
+    const first = r.rows[0];
+    if (!first) return { channel: name, release: null };
+    return {
+      channel: name,
+      release: {
+        version: first.version,
+        notes: first.notes,
+        publishedAt: new Date(first.updated_at).toISOString(),
+        installers: r.rows
+          .filter((x) => x.name)
+          .map((x) => ({ name: x.name, platform: x.platform, arch: x.arch, kind: x.kind, size: Number(x.size), url: `/api/deck/updates/${name}/${encodeURIComponent(x.name)}` })),
+      },
+    };
+  }
+
+  /**
+   * A file of the feed: update metadata from the release the channel serves; any other file by name from that release,
+   * else from any kept release (Windows reads the installed version's blockmap to download only changed blocks).
+   */
+  async locate(channel: string, name: string): Promise<Located | null> {
+    if (!CHANNEL_RE.test(channel)) return null;
+    const metadata = isMetadata(name);
+    const r = await this.pool.query(
+      `SELECT f.storage, f.key, f.size, d.name
+         FROM deck_release_files d JOIN files f ON f.id = d.file_id
+         LEFT JOIN deck_channels c ON c.release_id = d.release_id AND c.name = $1
+        WHERE d.name = $2 AND EXISTS (SELECT 1 FROM deck_channels WHERE name = $1) AND ($3::boolean = false OR c.name IS NOT NULL)
+        ORDER BY (c.name IS NOT NULL) DESC, d.release_id DESC LIMIT 1`,
+      [channel, name, metadata],
+    );
+    const row = r.rows[0];
+    if (!row) return null;
+    return {
+      storage: row.storage,
+      key: row.key,
+      size: Number(row.size),
+      name: row.name,
+      mime: metadata ? "text/yaml; charset=utf-8" : "application/octet-stream",
+      immutable: !metadata,
+    };
+  }
+
+  /**
+   * Makes a release of uploaded files (each uploaded by the actor and in no other release), optionally publishes it to
+   * a channel in the same transaction, then prunes old releases.
+   */
+  async create(actor: number, input: { version?: string; notes?: string; files: number[]; channel?: string }): Promise<{ release: ReleaseView; published: string | null; pruned: string[] }> {
+    if (!this.files) throw new DeckReleaseError(503, "unavailable", "file storage is not configured on this server");
+    if (input.channel !== undefined && !CHANNEL_RE.test(input.channel)) throw new DeckReleaseError(400, "invalid", `"${input.channel}" is not a channel name`);
+    const ids = [...new Set(input.files)];
+    if (ids.length !== input.files.length) throw new DeckReleaseError(400, "invalid", "a file is given twice");
+    const rows = (
+      await this.pool.query(
+        `SELECT f.id, f.name, f.size, f.storage, f.key, f.uploaded_by, EXISTS (SELECT 1 FROM deck_release_files d WHERE d.file_id = f.id) AS used
+           FROM files f WHERE f.id = ANY($1::bigint[])`,
+        [ids],
+      )
+    ).rows as Array<{ id: string; name: string; size: string; storage: string; key: string; uploaded_by: string | null; used: boolean }>;
+    const byId = new Map(rows.map((r) => [Number(r.id), r]));
+    const missing = ids.filter((id) => !byId.has(id));
+    if (missing.length) throw new DeckReleaseError(400, "invalid", `file ${missing.join(", ")} does not exist`, { missing });
+    for (const r of rows) {
+      if (Number(r.uploaded_by) !== actor) throw new DeckReleaseError(403, "forbidden", `file ${r.id} (${r.name}) was uploaded by someone else`);
+      if (r.used) throw new DeckReleaseError(409, "conflict", `file ${r.id} (${r.name}) is already in a release`);
+    }
+    const files = this.files;
+    const described = await Promise.all(
+      ids.map(async (id) => {
+        const r = byId.get(id)!;
+        if (!isMetadata(r.name)) return { name: r.name };
+        if (Number(r.size) > MAX_METADATA_BYTES) throw new DeckReleaseError(400, "invalid", `${r.name} is larger than ${MAX_METADATA_BYTES} bytes`);
+        return { name: r.name, metadata: (await buffer(await files.storage(r.storage).read(r.key))).toString("utf8") };
+      }),
+    );
+    let checked;
+    try {
+      checked = checkRelease({ ...(input.version !== undefined ? { version: input.version } : {}), files: described });
+    } catch (e) {
+      if (e instanceof ReleaseInputError) throw new DeckReleaseError(400, "invalid", e.message, e.details);
+      throw e;
+    }
+    const infoByName = new Map(checked.files.map((f) => [f.name, f]));
+    const { releaseId, pruned, removed } = await inTransaction(this.pool, async (c) => {
+      await c.query("SELECT pg_advisory_xact_lock($1)", [LOCK_ID]);
+      if ((await c.query("SELECT 1 FROM deck_releases WHERE version = $1", [checked.version])).rowCount)
+        throw new DeckReleaseError(409, "conflict", `release ${checked.version} already exists`);
+      const releaseId = Number(
+        (await c.query("INSERT INTO deck_releases (version, notes, created_by) VALUES ($1, $2, $3) RETURNING id", [checked.version, input.notes ?? "", actor])).rows[0].id,
+      );
+      for (const id of ids) {
+        const r = byId.get(id)!;
+        const info = infoByName.get(r.name)!;
+        await c.query("INSERT INTO deck_release_files (release_id, name, file_id, platform, arch, kind) VALUES ($1, $2, $3, $4, $5, $6)", [releaseId, r.name, id, info.platform, info.arch, info.kind]);
+      }
+      const events: NewEvent[] = [
+        {
+          entityType: "_deck",
+          entityId: releaseId,
+          op: "create",
+          projectId: null,
+          changes: { version: [null, checked.version], files: [null, checked.files.map((f) => f.name).sort()], ...(input.notes ? { notes: [null, input.notes] } : {}) },
+        },
+      ];
+      if (input.channel !== undefined) events.push(...(await this.point(c, actor, input.channel, releaseId, checked.version)));
+      const prunedNow = await this.prune(c);
+      events.push(...prunedNow.events);
+      const { last } = await appendEvents(c, actor, events);
+      await notifyEvents(c, last);
+      return { releaseId, pruned: prunedNow.versions, removed: prunedNow.objects };
+    });
+    await this.removeObjects(removed);
+    const release = (await this.releases(releaseId))[0]!;
+    return { release, published: input.channel ?? null, pruned };
+  }
+
+  /** Points a channel at a release: publishing a new one, or rolling back to an older one. */
+  async publish(actor: number, channel: string, version: string): Promise<{ channel: string; version: string; previous: string | null; pruned: string[] }> {
+    if (!CHANNEL_RE.test(channel)) throw new DeckReleaseError(400, "invalid", `"${channel}" is not a channel name`);
+    const { previous, removed, pruned } = await inTransaction(this.pool, async (c) => {
+      await c.query("SELECT pg_advisory_xact_lock($1)", [LOCK_ID]);
+      const release = (await c.query("SELECT id FROM deck_releases WHERE version = $1", [version])).rows[0];
+      if (!release) throw new DeckReleaseError(404, "not_found", `release ${version} does not exist`);
+      const before = (await c.query("SELECT r.version FROM deck_channels ch JOIN deck_releases r ON r.id = ch.release_id WHERE ch.name = $1", [channel])).rows[0]?.version ?? null;
+      const events = await this.point(c, actor, channel, Number(release.id), version);
+      if (!events.length) return { previous: before as string | null, removed: [], pruned: [] };
+      const prunedNow = await this.prune(c);
+      const { last } = await appendEvents(c, actor, [...events, ...prunedNow.events]);
+      await notifyEvents(c, last);
+      return { previous: before as string | null, removed: prunedNow.objects, pruned: prunedNow.versions };
+    });
+    await this.removeObjects(removed);
+    return { channel, version, previous, pruned };
+  }
+
+  /** Moves the channel pointer; the journal event, or none when the channel already serves that release. */
+  private async point(c: pg.ClientBase, actor: number, channel: string, releaseId: number, version: string): Promise<NewEvent[]> {
+    const before = (await c.query("SELECT ch.release_id, r.version FROM deck_channels ch JOIN deck_releases r ON r.id = ch.release_id WHERE ch.name = $1 FOR UPDATE OF ch", [channel])).rows[0];
+    if (before && Number(before.release_id) === releaseId) return [];
+    await c.query(
+      `INSERT INTO deck_channels (name, release_id, updated_by) VALUES ($1, $2, $3)
+       ON CONFLICT (name) DO UPDATE SET release_id = EXCLUDED.release_id, updated_by = EXCLUDED.updated_by, updated_at = now()`,
+      [channel, releaseId, actor],
+    );
+    return [{ entityType: "_deck", entityId: releaseId, op: "update", projectId: null, changes: { channel: [channel, channel], version: [before?.version ?? null, version] } }];
+  }
+
+  /**
+   * Keeps the newest `deck.keepReleases` releases and every release a channel serves; deletes the others with their
+   * file rows. The stored objects are returned, to be removed after the commit.
+   */
+  private async prune(c: pg.ClientBase): Promise<{ events: NewEvent[]; versions: string[]; objects: Array<{ storage: string; key: string }> }> {
+    const keep = (await loadSettings(c))["deck.keepReleases"];
+    const old = (
+      await c.query(
+        `SELECT r.id, r.version FROM deck_releases r
+          WHERE NOT EXISTS (SELECT 1 FROM deck_channels ch WHERE ch.release_id = r.id)
+            AND r.id NOT IN (SELECT id FROM deck_releases ORDER BY created_at DESC, id DESC LIMIT $1)
+          ORDER BY r.id`,
+        [keep],
+      )
+    ).rows as Array<{ id: string; version: string }>;
+    const events: NewEvent[] = [];
+    const objects: Array<{ storage: string; key: string }> = [];
+    for (const r of old) {
+      const files = (await c.query("SELECT d.name, d.file_id, f.storage, f.key, f.original_deleted_at FROM deck_release_files d JOIN files f ON f.id = d.file_id WHERE d.release_id = $1", [r.id])).rows;
+      const fileIds = files.map((f) => f.file_id);
+      const renditions = (await c.query("SELECT r.key, f.storage FROM renditions r JOIN files f ON f.id = r.file_id WHERE r.file_id = ANY($1::bigint[])", [fileIds])).rows;
+      for (const f of files) if (!f.original_deleted_at) objects.push({ storage: f.storage, key: f.key });
+      for (const x of renditions) objects.push({ storage: x.storage, key: x.key });
+      await c.query("DELETE FROM deck_releases WHERE id = $1", [r.id]);
+      await c.query("DELETE FROM files WHERE id = ANY($1::bigint[])", [fileIds]);
+      events.push({ entityType: "_deck", entityId: Number(r.id), op: "delete", projectId: null, changes: { version: [r.version, null], files: [files.map((f) => f.name).sort(), null] } });
+    }
+    return { events, versions: old.map((r) => r.version), objects };
+  }
+
+  /** Removes stored objects after the rows are gone; a failure leaves a stray object, never a link to a missing one. */
+  private async removeObjects(objects: Array<{ storage: string; key: string }>): Promise<void> {
+    if (!this.files) return;
+    for (const o of objects) {
+      try {
+        await this.files.storage(o.storage).remove(o.key);
+      } catch {
+        // A stray object costs space only.
+      }
+    }
+  }
+
+  private async releases(id?: number): Promise<ReleaseView[]> {
+    const r = await this.pool.query(
+      `SELECT r.id, r.version, r.notes, r.created_at, u.id AS user_id, u.name AS user_name,
+              coalesce((SELECT array_agg(ch.name ORDER BY ch.name) FROM deck_channels ch WHERE ch.release_id = r.id), '{}') AS channels,
+              coalesce((SELECT json_agg(json_build_object('name', d.name, 'platform', d.platform, 'arch', d.arch, 'kind', d.kind, 'size', f.size, 'sha256', f.sha256, 'fileId', f.id) ORDER BY d.platform, d.kind, d.name)
+                          FROM deck_release_files d JOIN files f ON f.id = d.file_id WHERE d.release_id = r.id), '[]') AS files
+         FROM deck_releases r LEFT JOIN users u ON u.id = r.created_by
+        WHERE ($1::bigint IS NULL OR r.id = $1)
+        ORDER BY r.created_at DESC, r.id DESC`,
+      [id ?? null],
+    );
+    return r.rows.map((x) => ({
+      id: Number(x.id),
+      version: x.version,
+      notes: x.notes,
+      createdAt: new Date(x.created_at).toISOString(),
+      createdBy: x.user_id ? { id: Number(x.user_id), name: x.user_name } : null,
+      channels: x.channels,
+      files: (x.files as ReleaseFileView[]).map((f) => ({ ...f, size: Number(f.size), fileId: Number(f.fileId) })),
+    }));
+  }
+
+  private async channels(): Promise<ChannelView[]> {
+    const r = await this.pool.query(
+      `SELECT ch.name, r.version, ch.updated_at, u.id AS user_id, u.name AS user_name
+         FROM deck_channels ch JOIN deck_releases r ON r.id = ch.release_id LEFT JOIN users u ON u.id = ch.updated_by
+        ORDER BY ch.name`,
+    );
+    return r.rows.map((x) => ({ name: x.name, version: x.version, updatedAt: new Date(x.updated_at).toISOString(), updatedBy: x.user_id ? { id: Number(x.user_id), name: x.user_name } : null }));
+  }
+}

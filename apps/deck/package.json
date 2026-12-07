@@ -1,0 +1,140 @@
+{
+  "name": "@coreline/deck",
+  "productName": "Coreline Deck",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "src/main.js",
+  "description": "Coreline Deck: the tray app that connects the software on a workstation (ADR-0047, ADR-0049)",
+  "author": "Coreline",
+  "homepage": "https://github.com/coreline",
+  "scripts": {
+    "start": "node src/launch.js",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --no-warnings=ExperimentalWarning --test --test-timeout=120000 \"src/**/*.test.js\" \"scripts/**/*.test.mjs\"",
+    "bundle:agent": "node scripts/bundle-agent.mjs",
+    "dist": "node scripts/bundle-agent.mjs && electron-builder --publish never"
+  },
+  "devDependencies": {
+    "electron": "45.0.0",
+    "electron-builder": "^26.0.0",
+    "esbuild": "^0.28.2"
+  },
+  "build": {
+    "appId": "com.coreline.deck",
+    "productName": "Coreline Deck",
+    "executableName": "coreline-deck",
+    "artifactName": "coreline-deck-${version}-${os}-${arch}.${ext}",
+    "extraMetadata": {
+      "name": "coreline-deck"
+    },
+    "directories": {
+      "output": "dist/installers",
+      "buildResources": "resources"
+    },
+    "files": [
+      "package.json",
+      "src/**/*",
+      "!src/**/*.test.js"
+    ],
+    "extraResources": [
+      {
+        "from": "dist/agent",
+        "to": "agent"
+      },
+      {
+        "from": "../../integrations",
+        "to": "integrations",
+        "filter": [
+          "**/*",
+          "!**/tests/**",
+          "!**/__pycache__/**",
+          "!**/*.test.js",
+          "!**/*.pyc"
+        ]
+      }
+    ],
+    "asar": true,
+    "npmRebuild": false,
+    "nodeGypRebuild": false,
+    "publish": [
+      {
+        "provider": "generic",
+        "url": "https://coreline.invalid/api/deck/updates/stable"
+      }
+    ],
+    "detectUpdateChannel": false,
+    "win": {
+      "target": "nsis",
+      "icon": "resources/icon.ico"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "runAfterFinish": true
+    },
+    "mac": {
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "category": "public.app-category.productivity",
+      "icon": "resources/icon.icns",
+      "identity": "-",
+      "extendInfo": {
+        "LSUIElement": true
+      }
+    },
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb",
+        "rpm"
+      ],
+      "category": "Office",
+      "icon": "resources/icon.png",
+      "maintainer": "Coreline",
+      "synopsis": "Connects the software on this workstation to Coreline"
+    },
+    "deb": {
+      "depends": [
+        "libgtk-3-0",
+        "libnotify4",
+        "libnss3",
+        "libxss1",
+        "libxtst6",
+        "xdg-utils",
+        "libatspi2.0-0",
+        "libuuid1",
+        "libsecret-1-0",
+        "libgbm1",
+        "libasound2 | libasound2t64"
+      ]
+    },
+    "rpm": {
+      "depends": [
+        "gtk3",
+        "libnotify",
+        "nss",
+        "libXScrnSaver",
+        "(libXtst or libXtst6)",
+        "xdg-utils",
+        "at-spi2-core",
+        "(libuuid or libuuid1)",
+        "mesa-libgbm",
+        "alsa-lib"
+      ]
+    },
+    "protocols": [
+      {
+        "name": "Coreline Deck",
+        "schemes": [
+          "coreline-deck"
+        ]
+      }
+    ]
+  },
+  "dependencies": {
+    "electron-updater": "6.8.11"
+  }
+}

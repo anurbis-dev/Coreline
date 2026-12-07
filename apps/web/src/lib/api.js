@@ -2,6 +2,10 @@
 
 /** Fired on `window` when a call outside /auth answers 401: the session expired or was revoked. */
 export const UNAUTHORIZED_EVENT = "ct-unauthorized";
+/** Fired on `window` when the server says this session must set a new password first (ADR-0054). */
+export const PASSWORD_CHANGE_EVENT = "ct-password-change";
+/** The error code of that answer (403). */
+export const PASSWORD_CHANGE_REQUIRED = "password_change_required";
 
 /** An error answer from the API (`{ error: { code, message } }`) or a network failure (`code` "network"). */
 export class ApiError extends Error {
@@ -44,6 +48,7 @@ export async function api(method, path, body) {
   if (res.status === 401 && !path.startsWith("/auth/")) window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
   if (!res.ok) {
     const error = data?.error ?? {};
+    if (res.status === 403 && error.code === PASSWORD_CHANGE_REQUIRED) window.dispatchEvent(new Event(PASSWORD_CHANGE_EVENT));
     throw new ApiError(res.status, String(error.code ?? "internal"), String(error.message ?? res.statusText), error.details);
   }
   return data;
@@ -60,6 +65,10 @@ export function errorMessageKey(error) {
       return "error.network";
     case "too_many_attempts":
       return "error.tooManyAttempts";
+    case "wrong_password":
+      return "error.wrongPassword";
+    case "password_change_required":
+      return "error.passwordChangeRequired";
     case "invalid":
       return "error.invalid";
     case "forbidden":

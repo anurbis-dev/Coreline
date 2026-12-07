@@ -11,4 +11,4 @@ _parent = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__
 if _parent not in sys.path:
     sys.path.insert(0, _parent)
 
-from coreline import install_shelf, show  # noqa: E402,F401
+from coreline import install_shelf, show, startup  # noqa: E402,F401

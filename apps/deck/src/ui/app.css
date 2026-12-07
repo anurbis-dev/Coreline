@@ -1,0 +1,444 @@
+/* Deck window (ADR-0049). Tokens match the web client so a later redesign can move both together. */
+
+:root {
+  --ct-bg: #f6f7f9;
+  --ct-surface: #ffffff;
+  --ct-text: #1b1f24;
+  --ct-muted: #5d6570;
+  --ct-border: #d8dce2;
+  --ct-accent: #2f6fde;
+  --ct-accent-text: #ffffff;
+  --ct-danger: #c62f2f;
+  --ct-ok: #1f7a3a;
+  --ct-warn: #9a5b00;
+  --ct-focus: #2f6fde66;
+  --ct-font: system-ui, "Segoe UI", sans-serif;
+  --ct-radius: 0.5rem;
+  --ct-touch: 2.75rem;
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ct-bg: #14171b;
+    --ct-surface: #1d2126;
+    --ct-text: #e7eaee;
+    --ct-muted: #9aa3ad;
+    --ct-border: #343a42;
+    --ct-accent: #5b8ff0;
+    --ct-accent-text: #0d1117;
+    --ct-danger: #ff7070;
+    --ct-ok: #7dcea0;
+    --ct-warn: #f0b45b;
+    --ct-focus: #5b8ff088;
+    color-scheme: dark;
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background: var(--ct-bg);
+  color: var(--ct-text);
+  font: 1rem/1.5 var(--ct-font);
+}
+
+button,
+input,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+:focus-visible {
+  outline: 3px solid var(--ct-focus);
+  outline-offset: 2px;
+}
+
+.top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+  padding: 0.5rem 1rem;
+  border-bottom: 1px solid var(--ct-border);
+  background: var(--ct-surface);
+}
+
+.top h1 {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 650;
+}
+
+.top .spacer {
+  flex: 1;
+}
+
+.who {
+  color: var(--ct-muted);
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+
+.pill {
+  font-size: 0.8125rem;
+  padding: 0.1rem 0.6rem;
+  border-radius: 999px;
+  border: 1px solid var(--ct-border);
+  color: var(--ct-muted);
+}
+
+.pill[data-status="online"] {
+  color: var(--ct-ok);
+  border-color: currentColor;
+}
+
+.pill[data-status="offline"] {
+  color: var(--ct-warn);
+  border-color: currentColor;
+}
+
+main {
+  padding: 1rem;
+  max-width: 40rem;
+  margin: 0 auto;
+  display: grid;
+  gap: 1.25rem;
+}
+
+section > h2,
+.panel h2 {
+  margin: 0 0 0.5rem;
+  font-size: 1rem;
+  font-weight: 650;
+}
+
+.panel {
+  background: var(--ct-surface);
+  border: 1px solid var(--ct-border);
+  border-radius: var(--ct-radius);
+  padding: 1rem;
+}
+
+.notices {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.notices:empty {
+  display: none;
+}
+
+.notice {
+  margin: 0;
+  padding: 0.5rem 0.75rem;
+  border-left: 3px solid var(--ct-warn);
+  background: var(--ct-surface);
+  font-size: 0.875rem;
+}
+
+.notice-update {
+  border-left-color: var(--ct-accent);
+}
+
+.notice-action {
+  margin-left: 0.25rem;
+}
+
+form {
+  display: grid;
+  gap: 0.75rem;
+  max-width: 24rem;
+}
+
+label {
+  display: grid;
+  gap: 0.25rem;
+  font-size: 0.875rem;
+}
+
+.local-sign-in {
+  display: grid;
+  gap: 0.4rem;
+  padding-bottom: 0.75rem;
+  border-bottom: 1px solid var(--ct-border);
+}
+
+.local-sign-in[hidden] {
+  display: none;
+}
+
+.local-sign-in p {
+  margin: 0;
+}
+
+label.switch {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-height: var(--ct-touch);
+  font-size: 0.9375rem;
+}
+
+label.switch input {
+  min-height: 0;
+  width: 1.25rem;
+  height: 1.25rem;
+  flex: none;
+}
+
+input,
+select {
+  min-height: var(--ct-touch);
+  padding: 0.4rem 0.7rem;
+  border: 1px solid var(--ct-border);
+  border-radius: var(--ct-radius);
+  background: var(--ct-bg);
+  min-width: 0;
+}
+
+button {
+  min-height: var(--ct-touch);
+  padding: 0.4rem 0.9rem;
+  border: 1px solid var(--ct-border);
+  border-radius: var(--ct-radius);
+  background: var(--ct-surface);
+  cursor: pointer;
+}
+
+button.primary {
+  background: var(--ct-accent);
+  border-color: var(--ct-accent);
+  color: var(--ct-accent-text);
+}
+
+button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.alert {
+  color: var(--ct-danger);
+  margin: 0;
+}
+
+.ok {
+  color: var(--ct-ok);
+  margin: 0;
+}
+
+.muted {
+  color: var(--ct-muted);
+  margin: 0;
+}
+
+.small {
+  font-size: 0.8125rem;
+}
+
+.programs {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.5rem;
+}
+
+.program {
+  display: grid;
+  gap: 0.1rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--ct-border);
+  border-radius: var(--ct-radius);
+  background: var(--ct-surface);
+}
+
+.program-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+/* The chosen project's software (ADR-0052): tiles that wrap down to one column in a narrow window. */
+.section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.25rem 0.75rem;
+  margin-bottom: 0.5rem;
+}
+
+.section-head h2 {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 650;
+}
+
+#project {
+  width: 100%;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr));
+  gap: 0.5rem;
+}
+
+.grid > p {
+  grid-column: 1 / -1;
+}
+
+.card {
+  border: 1px solid var(--ct-border);
+  border-radius: var(--ct-radius);
+  background: var(--ct-surface);
+  padding: 0.75rem;
+  display: grid;
+  gap: 0.5rem;
+  align-content: start;
+}
+
+/* Allowed by the project but not here: greyed, the reason under the name. */
+.card.unavailable {
+  background: transparent;
+  border-style: dashed;
+}
+
+.card.unavailable .tile,
+.card.unavailable h3 {
+  opacity: 0.6;
+}
+
+.card-head {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-width: 0;
+}
+
+.card-title {
+  min-width: 0;
+}
+
+.card-title p {
+  margin: 0;
+}
+
+.card h3 {
+  margin: 0;
+  font-size: 1rem;
+  overflow-wrap: anywhere;
+}
+
+/* A neutral glyph for every program: its initials. No vendor logos. */
+.tile {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  border-radius: var(--ct-radius);
+  border: 1px solid var(--ct-border);
+  background: var(--ct-bg);
+  color: var(--ct-text);
+  font-weight: 700;
+  font-size: 0.95rem;
+  letter-spacing: 0.02em;
+}
+
+.badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+}
+
+.badges:empty {
+  display: none;
+}
+
+.badge {
+  font-size: 0.75rem;
+  line-height: 1.4;
+  padding: 0.05rem 0.5rem;
+  border-radius: 999px;
+  border: 1px solid var(--ct-border);
+  color: var(--ct-muted);
+}
+
+.badge-auto {
+  color: var(--ct-accent);
+  border-color: currentColor;
+}
+
+.badge-manual {
+  color: var(--ct-warn);
+  border-color: currentColor;
+}
+
+.badge-connected {
+  color: var(--ct-ok);
+  border-color: currentColor;
+  font-weight: 600;
+}
+
+.controls select {
+  flex: 1 1 6rem;
+}
+
+.controls button {
+  flex: 1 1 auto;
+}
+
+button.quiet {
+  min-height: 2rem;
+  padding: 0.2rem 0.6rem;
+  font-size: 0.875rem;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+details.variables > summary {
+  cursor: pointer;
+  font-size: 0.875rem;
+  color: var(--ct-muted);
+}
+
+dl {
+  display: grid;
+  grid-template-columns: minmax(6rem, max-content) 1fr;
+  gap: 0.25rem 0.75rem;
+  margin: 0.5rem 0 0;
+  font-size: 0.875rem;
+}
+
+dt {
+  color: var(--ct-muted);
+  overflow-wrap: anywhere;
+}
+
+dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 380px) {
+  dl {
+    grid-template-columns: 1fr;
+  }
+
+  dd {
+    margin-bottom: 0.25rem;
+  }
+}

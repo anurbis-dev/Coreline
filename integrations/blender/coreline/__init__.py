@@ -21,13 +21,14 @@ import threading
 
 import bpy
 
-from .coreline_common import actions
+from .coreline_common import actions, presence
 from .coreline_common.client import AgentClient
 from .coreline_common.host import LINK_TYPES, PUBLISH_TEMPLATE, WORK_TEMPLATE
 from .coreline_common.strings import text
 
 # One task choice for this add-on session. Actions fill it (env, then GET /context) until Use.
-_selection = actions.Selection()
+# Each change is reported to the agent, for Coreline Deck's list of connected programs (ADR-0047).
+_selection = actions.Selection(on_change=presence.task_changed)
 # The listener thread and the operators both resolve _selection.
 _selection_lock = threading.Lock()
 # Bumped by Use under _selection_lock. An active-task result computed for an
@@ -547,6 +548,9 @@ def register():
     bpy.types.WindowManager.coreline_tasks = bpy.props.CollectionProperty(type=CORELINE_PG_task)
     bpy.types.WindowManager.coreline_task_index = bpy.props.IntProperty(name=text("panel.tasks"), default=0)
     bpy.types.WindowManager.coreline_status = bpy.props.EnumProperty(name=text("label.status"), items=_status_items)
+    # Background Blender (renders, scripts with -b) is not a program the artist works in.
+    if not getattr(bpy.app, "background", False):
+        presence.connect("blender", lambda: bpy.app.version_string)
     _start_listener()
 
 
@@ -554,6 +558,7 @@ def unregister():
     global _generation
     _generation += 1
     _stop.set()
+    presence.disconnect()
     wm_type = bpy.types.WindowManager
     for name in ("coreline_tasks", "coreline_task_index", "coreline_status"):
         if hasattr(wm_type, name):
