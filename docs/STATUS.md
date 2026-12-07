@@ -75,6 +75,10 @@ ShotGrid parity stage 2, the Filters panel (plan F1, `stage/p2-panel-…`, in pr
 - Known limit until the server's `aggregates_stale` lands: a change to a record outside the view (for example one that only a section's own ticks leave out) does not refresh the counts.
 - Next: live counts on the server's `aggregates_stale` (its PR 4); the panel saved in views with the views menu (stage 4).
 
+Stages 5 and 6 of the ShotGrid parity plan, server and CLI side (ADR-0058: step columns, status rollups, task templates; the web session builds the UI), in several PRs:
+- (1) `stage/p5-step-columns`: the studio setting `tasks.model` (which types and fields are the task, its link, step, name, status, start, end, dependencies and templates; checked against the schema on save, public through `GET /api/ui-settings` with hidden keys as null, filled by the starter setup) and the `stepTasks` column spec (the linked tasks grouped by step, with id, version and the requested fields, one query per page, permission-aware, realtime through `columns_stale`).
+- Next: (2) status rollups (`settings.rollup` on a status field, the `{ rollup }` column with a suggestion and breakdown, opt-in automation following the journal), (3) task templates (starter types, `POST /api/task-templates/apply`, auto on create in `/api/batch`, `coreline tasks apply-template`), dependency cycles refused.
+
 ## Done
 
 - Stage 0 and M1 are in `main` (PRs #1-#10): test runner (ADR-0004), 10M-record generator and benchmarks (`docs/benchmarks/`), storage decision (ADR-0001), install / backup / restore / move scripts tested in CI (ADR-0005), filter language (ADR-0006), data core with journal (ADR-0007), HTTP API (`docs/API.md`), schema export and import, background field storage moves (ADR-0008), GitHub Codespaces setup (`.devcontainer/`).

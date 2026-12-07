@@ -268,6 +268,9 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     assert.equal((await ok("admin", ["settings", "show"])).settings["uploads.maxActivePerUser"], 5);
     assert.equal((await cli("admin", ["settings", "set", "media.originals=burn"])).code, EXIT.invalid);
     assert.equal((await cli("admin", ["settings", "set"])).code, EXIT.usage);
+    // The task model (ADR-0058), checked against this schema: tasks here have a name and a status, nothing else of it.
+    assert.deepEqual((await ok("admin", ["settings", "set", 'tasks.model={"type":"task","name":"name","status":"status"}'])).settings["tasks.model"], { type: "task", name: "name", status: "status" });
+    assert.equal((await cli("admin", ["settings", "set", 'tasks.model={"type":"task","link":"status"}'])).code, EXIT.invalid);
     assert.equal((await cli("ann", ["settings", "show"])).code, EXIT.auth);
     // The project bar (ADR-0045): anyone signed in reads it; only types that reader can see are listed.
     await ok("admin", ["settings", "set", 'ui.projectNav={"tabs":["task","no_such_type"]}']);

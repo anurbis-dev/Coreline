@@ -10,7 +10,7 @@ import type { EntityTypeMeta, LoadedSchema } from "../meta/meta.ts";
 import { thumbnailSources } from "../meta/thumbnail.ts";
 import { fieldValueExpr, linkExpressions } from "../filter/compile.ts";
 import { prepare, queryRecords, QueryError, type SortKey } from "./query.ts";
-import type { StoredRecord } from "./records.ts";
+import { rowToRecord, selectColumns, type StoredRecord } from "./records.ts";
 
 export const MAX_COLUMNS = 20;
 export const MAX_COLUMN_IDS = 1000;
@@ -32,7 +32,27 @@ export interface Picture {
 
 export const THUMBNAIL_KEY = "@thumbnail";
 
+/** Step columns (ADR-0058): the records linking to the row, grouped by their step link, with some of their fields. */
+export interface StepTasksSpec {
+  /** The linked type (the task type of `tasks.model`) and its link to the row. */
+  type: string;
+  via: string;
+  /** Its link to the step; the groups are keyed by the step's id, "" for none. */
+  step: string;
+  /** Fields of each linked record to return; hidden ones are left out. */
+  fields: string[];
+  /** Only these steps (ids). */
+  steps?: number[];
+  filter?: unknown;
+  /** Most records per step and row; default 3, at most 20. */
+  limit?: number;
+}
+
+export const MAX_STEP_TASKS = 20;
+
 export type ColumnSpec =
+  /** Step columns (ADR-0058). */
+  | { key?: string; stepTasks: StepTasksSpec }
   /** The record's thumbnail from its type's sources (ADR-0028). */
   | { key?: string; thumbnail: true }
   /** A field reached through single links, written like a filter path: "entity:shot.sequence.code". */
@@ -63,6 +83,7 @@ export function columnKey(spec: ColumnSpec): string {
   if (spec.key) return spec.key;
   if ("thumbnail" in spec) return THUMBNAIL_KEY;
   if ("path" in spec) return spec.path;
+  if ("stepTasks" in spec) return `${spec.stepTasks.type}.${spec.stepTasks.via}:steps`;
   const s = spec.summary;
   return `${s.type}.${s.via}:${s.op}${s.field ? `:${s.field}` : ""}`;
 }
@@ -94,7 +115,8 @@ export function prepareColumns(
     if (spec && typeof spec === "object" && "thumbnail" in spec && spec.thumbnail === true) return thumbnailColumn(pool, schema, access, type, key, timeZone, pictures);
     if (spec && typeof spec === "object" && "path" in spec && typeof spec.path === "string") return pathColumn(pool, access, type, key, spec.path, i);
     if (spec && typeof spec === "object" && "summary" in spec && spec.summary) return summaryColumn(pool, schema, access, type, key, spec.summary, i, timeZone);
-    throw new QueryError(`column ${i}: expected { path }, { summary }, or { thumbnail: true }`);
+    if (spec && typeof spec === "object" && "stepTasks" in spec && spec.stepTasks) return stepTasksColumn(pool, schema, access, type, key, spec.stepTasks, i, timeZone);
+    throw new QueryError(`column ${i}: expected { path }, { summary }, { stepTasks }, or { thumbnail: true }`);
   });
 }
 
@@ -238,6 +260,61 @@ function summaryColumn(
         else if (s.op === "min" || s.op === "max") v = normalize(field!, v);
         else if (s.op === "list") v = (v as unknown[] | null)?.map((x) => normalize(field!, x)).sort() ?? [];
         out.set(Number(row.p), v);
+      }
+      return out;
+    },
+  };
+}
+
+/**
+ * The records linking to each row, grouped by their step link (ADR-0058): one query for the page, through the reader's
+ * permissions on the linked type, first created first and at most `limit` per step, with their id, version and the
+ * requested fields the reader may see.
+ */
+function stepTasksColumn(pool: pg.Pool, schema: LoadedSchema, access: Access, parentType: string, key: string, s: StepTasksSpec, i: number, timeZone?: string): PreparedColumn {
+  const at = `column ${i}`;
+  if (typeof s !== "object" || s === null) throw new QueryError(`${at}: stepTasks must be an object`);
+  const child = typeof s.type === "string" ? access.schema.types.get(s.type) : undefined;
+  if (!child) throw new QueryError(`${at}: unknown entity type "${String(s.type)}"`);
+  const via = typeof s.via === "string" ? child.fields.get(s.via) : undefined;
+  if (!via || via.def.type !== "entity" || !via.def.targets?.includes(parentType)) throw new QueryError(`${at}: "${s.type}.${String(s.via)}" is not a single link to "${parentType}"`);
+  const step = typeof s.step === "string" ? child.fields.get(s.step) : undefined;
+  if (!step || step.def.type !== "entity") throw new QueryError(`${at}: "${s.type}.${String(s.step)}" is not a single link`);
+  if (!Array.isArray(s.fields) || s.fields.length > 50) throw new QueryError(`${at}: fields must be a list of at most 50 field keys`);
+  for (const f of s.fields) if (typeof f !== "string" || !child.fields.has(f)) throw new QueryError(`${at}: unknown field "${String(f)}" on "${s.type}"`);
+  const limit = s.limit ?? 3;
+  if (!Number.isInteger(limit) || limit < 1 || limit > MAX_STEP_TASKS) throw new QueryError(`${at}: limit must be 1..${MAX_STEP_TASKS}`);
+  if (s.steps !== undefined && (!Array.isArray(s.steps) || s.steps.length > 200 || s.steps.some((x) => !Number.isSafeInteger(x) || x < 1))) throw new QueryError(`${at}: steps must be a list of step ids`);
+  const childMeta = schema.types.get(s.type)!;
+  // The linked records the reader may see, matching the optional filter: the same WHERE as a query.
+  const base = prepare(schema, { type: s.type, ...(s.filter !== undefined ? { filter: s.filter } : {}), ...(timeZone ? { timeZone } : {}) }, access);
+  const link = linkExpressions(schema.storage, "t", s.type, via.def);
+  const stepLink = linkExpressions(schema.storage, "t", s.type, step.def);
+  return {
+    key,
+    dependsOn: [s.type],
+    async compute(ids) {
+      const params = [...base.params, ids, parentType];
+      const idsParam = `$${base.params.length + 1}::bigint[]`;
+      const typeParam = `$${base.params.length + 2}::text`;
+      const where = [...base.where, `${link.id} = ANY(${idsParam})`, link.type ? `${link.type} = ${typeParam}` : `${typeParam} IS NOT NULL`];
+      if (s.steps) {
+        params.push(s.steps);
+        where.push(`${stepLink.id} = ANY($${params.length}::bigint[])`);
+      }
+      const r = await pool.query(
+        `SELECT * FROM (SELECT ${selectColumns(childMeta, "t")}, ${link.id} AS _parent, ${stepLink.id} AS _step,
+           row_number() OVER (PARTITION BY ${link.id}, ${stepLink.id} ORDER BY t.created_at, t.id) AS _n
+         FROM "${childMeta.table}" t WHERE ${where.join(" AND ")}) x WHERE _n <= ${limit} ORDER BY _parent, _step NULLS LAST, _n`,
+        params,
+      );
+      const out = new Map<number, unknown>(ids.map((id) => [id, {}]));
+      for (const row of r.rows) {
+        const rec = rowToRecord(childMeta, row);
+        const groups = out.get(Number(row._parent)) as Record<string, unknown[]> | undefined;
+        if (!groups) continue;
+        const g = row._step === null ? "" : String(row._step);
+        (groups[g] ??= []).push({ id: rec.id, version: rec.version, fields: Object.fromEntries(s.fields.map((f) => [f, rec.fields[f] ?? null])) });
       }
       return out;
     },

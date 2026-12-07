@@ -9,6 +9,7 @@ import { applyBatch, ConflictError, MAX_BATCH, StaleSchemaError, WriteError, typ
 import { countRecords, MAX_LIMIT, queryRecords, QueryError, type QueryInput } from "../data/query.ts";
 import { AGGREGATE_OPS, facetCounts, groupCountsWithLimit, MAX_AGGREGATES, MAX_FACET_LIMIT, MAX_GROUP_LIMIT, MAX_LEVELS, MAX_SECTIONS, runAggregates, sectionKey, sectionProblem, type FacetSection, type AggregateQuery } from "../data/aggregate.ts";
 import { SchemaCache } from "./schema-cache.ts";
+import { checkTasksModel, isTasksModel, modelFor } from "../tasks/model.ts";
 import { exportSchema, importSchema, planImport } from "../meta/transfer.ts";
 import { FieldJobs } from "../meta/field-jobs.ts";
 import { recordHistory } from "../data/history.ts";
@@ -171,6 +172,8 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
           if (usable.length) sections[type] = usable;
         }
         settings["ui.filterSections"] = sections;
+        // The task model as this reader sees it: a type or field they may not see is not named (ADR-0058).
+        settings["tasks.model"] = modelFor(all["tasks.model"], access);
         return { settings };
       });
       api.patch("/settings", { schema: { body: { type: "object", minProperties: 1, maxProperties: 50 } } }, async (req) => {
@@ -181,6 +184,12 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
         if (mirror !== undefined && mirror !== null && checkMirrorShape(mirror) === null) {
           const r = resolveMirror(await schemas.get(), mirror as NoteMirrorConfig);
           if ("problem" in r && r.problem) throw new SettingsError(`review.noteMirror: ${r.problem}`);
+        }
+        // The task model names schema keys: checked against the schema it will run on (ADR-0058).
+        const model = body["tasks.model"];
+        if (model !== undefined && model !== null && isTasksModel(model)) {
+          const problem = checkTasksModel(await schemas.get(), model);
+          if (problem) throw new SettingsError(`tasks.model: ${problem}`);
         }
         const settings = await updateSettings(deps.pool, actor, body);
         return { settings };

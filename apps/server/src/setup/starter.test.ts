@@ -8,7 +8,7 @@ import { MetaService } from "../meta/meta.ts";
 import { AuthService } from "../auth/auth.ts";
 import { PermissionService } from "../auth/permissions.ts";
 import { createTestDb, skipWithoutDb, type TestDb } from "../db/testing.ts";
-import { ensureStarterSetup, STARTER_DEPARTMENTS, STARTER_PROJECT_NAV, STARTER_FILTER_SECTIONS } from "./starter.ts";
+import { ensureStarterSetup, STARTER_DEPARTMENTS, STARTER_PROJECT_NAV, STARTER_FILTER_SECTIONS, STARTER_TASKS_MODEL } from "./starter.ts";
 
 describe("starter setup", { skip: skipWithoutDb }, () => {
   test("a server that already has a schema is left alone", async () => {
@@ -81,6 +81,8 @@ describe("starter setup", { skip: skipWithoutDb }, () => {
       assert.deepEqual(res.body.settings["ui.projectNav"], { tabs: STARTER_PROJECT_NAV });
       // The Filters panel's default sections (ADR-0048): every starter one exists in the starter schema.
       assert.deepEqual(res.body.settings["ui.filterSections"], STARTER_FILTER_SECTIONS);
+      // The starter task model (ADR-0058) fits the starter schema.
+      assert.deepEqual(res.body.settings["tasks.model"], STARTER_TASKS_MODEL);
       for (const [type, sections] of Object.entries(STARTER_FILTER_SECTIONS)) {
         const counts = await call("admin", "POST", "/api/group-counts", { type, sections });
         assert.equal(counts.status, 200, `${type}: ${JSON.stringify(counts.body)}`);
@@ -88,7 +90,7 @@ describe("starter setup", { skip: skipWithoutDb }, () => {
       // A user with no role sees no project types, so none is named to them.
       const artist = await call("artist1", "GET", "/api/ui-settings");
       assert.equal(artist.status, 200, JSON.stringify(artist.body));
-      assert.deepEqual(artist.body.settings, { "ui.projectNav": { tabs: [] }, "ui.filterSections": {} });
+      assert.deepEqual(artist.body.settings, { "ui.projectNav": { tabs: [] }, "ui.filterSections": {}, "tasks.model": null });
       // Only the public settings: limits and the note mirror stay with administrators.
       assert.equal((await call("artist1", "GET", "/api/settings")).status, 403);
       const anonymous = await app.inject({ method: "GET", url: "/api/ui-settings" });
