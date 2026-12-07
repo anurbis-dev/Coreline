@@ -349,6 +349,76 @@ export function createFacets(o) {
   };
 }
 
+/** A press this long on a touch screen opens the Filter button's menu, as a right-click does with a mouse. */
+const LONG_PRESS = 500;
+
+/**
+ * The Filter button's own menu (the owner's choice, instead of chips over the grid): "Clear all filters" and the
+ * advanced builder. Right-click opens it; on a touch screen a long press does, and the tap that ends it is not a click.
+ * @param {HTMLElement} button
+ * @param {{ schema: Schema, type: EntityType, state: () => GridState, update: (state: GridState) => void }} o
+ */
+export function filterButtonMenu(button, o) {
+  const open = (/** @type {{ x: number, y: number }} */ point) => {
+    const state = o.state();
+    const conditions = countConditions(state.filter);
+    openMenu({
+      point,
+      items: [
+        {
+          label: t("filter.clearAllFilters"),
+          icon: "x",
+          disabled: activeFilterCount(state) === 0,
+          onSelect: () => {
+            const { facets: _facets, ...rest } = o.state();
+            o.update({ ...rest, filter: null });
+          },
+        },
+        {
+          label: conditions ? t("filter.advancedCount", { count: conditions }) : t("filter.advanced"),
+          icon: "sliders",
+          onSelect: async () => {
+            const filter = await editFilter({ schema: o.schema, type: o.type, filter: o.state().filter });
+            if (filter !== undefined) o.update({ ...o.state(), filter });
+          },
+        },
+      ],
+    });
+  };
+  button.setAttribute("aria-description", t("filter.buttonMenuHint"));
+  button.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+    open({ x: e.clientX, y: e.clientY });
+  });
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let timer;
+  let pressed = false;
+  button.addEventListener("pointerdown", (e) => {
+    if (e.pointerType === "mouse") return;
+    pressed = false;
+    const at = { x: e.clientX, y: e.clientY };
+    timer = setTimeout(() => {
+      pressed = true;
+      open(at);
+    }, LONG_PRESS);
+  });
+  const cancel = () => clearTimeout(timer);
+  button.addEventListener("pointerup", cancel);
+  button.addEventListener("pointercancel", cancel);
+  button.addEventListener("pointerleave", cancel);
+  // The click that ends a long press only opened the menu.
+  button.addEventListener(
+    "click",
+    (e) => {
+      if (!pressed) return;
+      pressed = false;
+      e.stopImmediatePropagation();
+      e.preventDefault();
+    },
+    true,
+  );
+}
+
 /**
  * Opens the panel under the Filter button (phones, and pages without a docked panel).
  * @param {FacetOptions & { anchor: HTMLElement }} o
