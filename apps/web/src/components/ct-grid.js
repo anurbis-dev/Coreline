@@ -13,7 +13,8 @@ import { DENSITIES, VIEW_MODES, choiceWidth, loadConfig, saveConfig } from "../l
 import { usedFields } from "../lib/project-settings.js";
 import { STATE_EVENT, SCHEMA_EVENT, realtime } from "../lib/realtime.js";
 import { recordHref } from "../lib/record-paths.js";
-import { replaceAddress } from "../lib/router.js";
+import { keepScroll, replaceAddress, restoredScroll } from "../lib/router.js";
+import { markFirstRows } from "../lib/timing.js";
 import { saveField } from "../lib/save.js";
 import { choicesOf, entityType, loadSchema } from "../lib/schema.js";
 import { clickSelection } from "../lib/selection.js";
@@ -88,6 +89,8 @@ export class CtGrid extends HTMLElement {
   /** @type {ReturnType<typeof setInterval> | undefined} */
   thumbnailTimer = undefined;
   phone = matchMedia(PHONE);
+  /** The scroll position to give back once rows are drawn (Back, Forward, reload). @type {number | null} */
+  pendingScroll = restoredScroll();
 
   thumbs = new Thumbnails({
     type: () => this.type,
@@ -428,6 +431,7 @@ export class CtGrid extends HTMLElement {
     // Each pause in typing a search makes a view; the previous search text is not worth keeping subscribed.
     const keepPrevious = state.q === this.state.q || this.state.q === "";
     this.state = state;
+    this.pendingScroll = null;
     replaceAddress(location.pathname + writeGridState(state));
     this.subscribe(keepPrevious);
     this.table?.drawHead();
@@ -613,6 +617,8 @@ export class CtGrid extends HTMLElement {
     if (this.docksFacets() && config.filters) parts.push(...this.buildFiltersPane(config));
     else if (!this.phone.matches && (config.viewMode === "list" || config.inspector)) parts.push(...this.buildDetailPane(config));
     render(this.body, parts);
+    const scroller = this.scrollerEl();
+    scroller?.addEventListener("scroll", () => keepScroll(scroller.scrollTop), { passive: true });
     this.drawToolbar();
     this.drawFooter();
     this.drawDetail();
@@ -918,13 +924,26 @@ export class CtGrid extends HTMLElement {
     if (this.selected.size !== selectedBefore) this.batch.draw();
     this.computeGroups();
     this.table?.drawHead();
-    this.table?.win.draw();
-    this.cards?.win.draw();
-    this.list?.win.draw();
+    this.drawRows();
+    if (view.ready && view.ids.length) {
+      markFirstRows(view.hydrated ? "cache" : "network", view.ids.slice(0, 20).every((id) => view.records.has(id)));
+      const scroller = this.scrollerEl();
+      if (this.pendingScroll !== null && scroller) {
+        scroller.scrollTop = this.pendingScroll;
+        this.pendingScroll = null;
+        this.drawRows();
+      }
+    }
     const count = this.toolbarLeft.querySelector(".ct-count");
     if (count) count.textContent = view.ready ? String(view.ids.length) : "…";
     this.drawFooter();
     if (this.detail && this.inspected === null && view.ids.length) this.drawDetail();
+  }
+
+  drawRows() {
+    this.table?.win.draw();
+    this.cards?.win.draw();
+    this.list?.win.draw();
   }
 
   // --- Column menu -----------------------------------------------------------------------------

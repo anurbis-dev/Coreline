@@ -20,6 +20,7 @@ import { TAB_ACTIVITY, TAB_FIELDS, headerCandidates, linkTab, loadLayouts, moveI
 import { linkFilter, linkingFields, needsProjectSchema, recordHref } from "../../lib/record-paths.js";
 import { saveField } from "../../lib/save.js";
 import { entityType, loadSchema } from "../../lib/schema.js";
+import { keepScroll, restoredScroll } from "../../lib/router.js";
 import { currentUser } from "../../lib/session.js";
 import { THUMBNAIL_COLUMN, THUMBNAIL_KEY } from "../../lib/thumbnails.js";
 import { checkItem, chip, iconButton } from "../../ui/controls.js";
@@ -61,6 +62,10 @@ export class CtRecordView extends HTMLElement {
   /** While a field editor is open, redraws wait. */
   editing = false;
   frame = 0;
+  /** Whether this view is a page of its own, whose scroll position Back and Forward give back. */
+  keepsScroll = false;
+  /** The scroll position to give back on the first draw; undefined until asked. @type {number | null | undefined} */
+  pendingScroll = undefined;
   loadedVersion = -1;
   /** @type {any[]} */
   events = [];
@@ -387,6 +392,13 @@ export class CtRecordView extends HTMLElement {
     render(this, props.compact ? this.drawCompact(record) : this.drawFull(record));
     const after = this.querySelector(".ct-record__scroll");
     if (after) after.scrollTop = top;
+    if (after && this.keepsScroll) {
+      // Back, Forward or a reload: the position this page had, once the record is drawn.
+      if (this.pendingScroll === undefined) this.pendingScroll = restoredScroll();
+      if (this.pendingScroll !== null) after.scrollTop = this.pendingScroll;
+      this.pendingScroll = null;
+      after.addEventListener("scroll", () => keepScroll(after.scrollTop), { passive: true });
+    }
     if (typing) {
       typing.focus();
       typing.setSelectionRange(caret, caret);
