@@ -36,6 +36,13 @@ describe("server settings", { skip: skipWithoutDb }, () => {
     }
     assert.deepEqual((await updateSettings(db.pool, null, { "ui.projectNav": { tabs: ["shot", "task"] } }))["ui.projectNav"], { tabs: ["shot", "task"] });
 
+    // Default filter sections (ADR-0048): field paths with an optional bucket, per type key.
+    for (const bad of [{ task: "status" }, { Task: [] }, { task: [{ field: "Status" }] }, { task: [{ field: "status" }, { field: "status" }] }, { task: [{ field: "due", bucket: "fortnight" }] }, { task: [{ field: "bid", bucket: { width: 0 } }] }, { task: [{ field: "x", extra: 1 }] }, []]) {
+      await assert.rejects(updateSettings(db.pool, null, { "ui.filterSections": bad }), SettingsError, JSON.stringify(bad));
+    }
+    const sections = { task: [{ field: "status" }, { field: "entity:shot.sequence.code" }, { field: "due", bucket: "week" }, { field: "bid", bucket: { width: 5 } }] };
+    assert.deepEqual((await updateSettings(db.pool, null, { "ui.filterSections": sections }))["ui.filterSections"], sections);
+
     const reset = await updateSettings(db.pool, null, { "media.originals": null });
     assert.equal(reset["media.originals"], "keep");
     assert.equal((await db.pool.query("SELECT count(*) AS n FROM settings WHERE key = 'media.originals'")).rows[0].n, 0);

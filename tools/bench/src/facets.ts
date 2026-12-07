@@ -1,4 +1,4 @@
-// Facet counts and aggregates benchmark (ADR-0045): the filter panel's sections and column summaries through the
+// Facet counts and aggregates benchmark (ADR-0048): the filter panel's sections and column summaries through the
 // server's aggregation engine, on a project of 100k tasks (the budgets in docs/plans/shotgrid-parity.md, F1 and F3).
 // Usage: DATABASE_URL=... node src/facets.ts [--tasks 100000] [--out report.md]
 // The target database is wiped. Bulk data is loaded with SQL; everything measured goes through server code.
@@ -183,7 +183,7 @@ const version = (await (async () => {
 const report = [
   `# Facets and aggregates benchmark, ${new Date().toISOString().slice(0, 10)}`,
   "",
-  "`tools/bench/src/facets.ts`: schema through `MetaService`, data bulk-loaded with SQL, every measured call through the server's aggregation engine (`facetCounts`, `runAggregates`, ADR-0045). Fast-filter fields are real columns (ADR-0001); `j_*` fields are the same values in JSONB.",
+  "`tools/bench/src/facets.ts`: schema through `MetaService`, data bulk-loaded with SQL, every measured call through the server's aggregation engine (`facetCounts`, `runAggregates`, ADR-0048). Fast-filter fields are real columns (ADR-0001); `j_*` fields are the same values in JSONB.",
   "",
   `Dataset: ${projectTasks.toLocaleString("en")} tasks in the measured project (${(TASKS * 2).toLocaleString("en")} in all), ${PEOPLE} people, ${(SHOTS * 2).toLocaleString("en")} shots, ${SEQUENCES * 5} sequences. ${version}. ${RUNS} runs after ${WARMUP} warm-up runs, warm cache, times include the Node.js server code.`,
   "",

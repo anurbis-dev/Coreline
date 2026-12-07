@@ -3,6 +3,7 @@
 
 import { readFile } from "node:fs/promises";
 import type pg from "pg";
+import { validateFilter } from "@coreline/shared";
 import { PROJECT_TYPE, type MetaService } from "../meta/meta.ts";
 import { importSchema } from "../meta/transfer.ts";
 import { saveRule } from "../notifications/notifications.ts";
@@ -29,6 +30,16 @@ export const STARTER_DEPARTMENTS = [
 
 /** The starter project bar (ADR-0045), in production order; the other starter types are under "More". */
 export const STARTER_PROJECT_NAV = ["shot", "asset", "task", "version", "playlist", "note"];
+
+/** The Filters panel's starter default sections (ADR-0048): ShotGrid's quick filters for the main pages. */
+export const STARTER_FILTER_SECTIONS: Record<string, Array<{ field: string; bucket?: string }>> = {
+  shot: [{ field: "status" }, { field: "sequence" }, { field: "tags" }],
+  asset: [{ field: "status" }, { field: "asset_type" }, { field: "tags" }],
+  task: [{ field: "status" }, { field: "step" }, { field: "assignees" }, { field: "entity:shot.sequence" }, { field: "due", bucket: "week" }, { field: "tags" }],
+  version: [{ field: "status" }, { field: "artist" }, { field: "task.step" }, { field: "entity:shot.sequence" }, { field: "tags" }],
+  playlist: [{ field: "status" }, { field: "owner" }],
+  note: [{ field: "status" }, { field: "author" }, { field: "note_type" }],
+};
 
 interface RolesDocument {
   format: "coreline-roles";
@@ -74,7 +85,14 @@ export async function ensureStarterSetup(pool: pg.Pool, meta: MetaService, perms
     }
     const tabs = STARTER_PROJECT_NAV.filter((k) => schema.types.has(k));
     if (tabs.length) await updateSettings(pool, null, { "ui.projectNav": { tabs } });
-    console.log("starter setup applied: schema, notification rules, roles, departments, project bar (ADR-0044, ADR-0045)");
+    // Only sections the schema has: a template without one of these fields still starts.
+    const sections = Object.fromEntries(
+      Object.entries(STARTER_FILTER_SECTIONS)
+        .filter(([type]) => schema.types.has(type))
+        .map(([type, list]) => [type, list.filter((s) => validateFilter({ field: s.field, op: "is_null" }, schema.schema, type).ok)]),
+    );
+    if (Object.keys(sections).length) await updateSettings(pool, null, { "ui.filterSections": sections });
+    console.log("starter setup applied: schema, notification rules, roles, departments, project bar, filter sections (ADR-0044, ADR-0045, ADR-0048)");
     return true;
   } finally {
     await lock.query("SELECT pg_advisory_unlock($1)", [SETUP_LOCK]).catch(() => {});

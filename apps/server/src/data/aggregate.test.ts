@@ -1,4 +1,4 @@
-// The aggregation engine (ADR-0045): facet counts and summaries, with fields in real columns and in JSONB.
+// The aggregation engine (ADR-0048): facet counts and summaries, with fields in real columns and in JSONB.
 
 import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";

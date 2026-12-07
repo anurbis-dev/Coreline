@@ -3,7 +3,7 @@
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type pg from "pg";
-import { FIELD_TYPES } from "@coreline/shared";
+import { FIELD_TYPES, validateFilter } from "@coreline/shared";
 import { MetaError, type LoadedSchema, type MetaService } from "../meta/meta.ts";
 import { applyBatch, ConflictError, MAX_BATCH, StaleSchemaError, WriteError, type WriteOp } from "../data/write.ts";
 import { countRecords, MAX_LIMIT, queryRecords, QueryError, type QueryInput } from "../data/query.ts";
@@ -132,6 +132,13 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
         // Type keys are listed only for types the reader can see (rule 3): a hidden type is not even named.
         const nav = all["ui.projectNav"];
         settings["ui.projectNav"] = { tabs: nav.tabs.filter((k) => access.schema.types.has(k)) };
+        // Default filter sections: only of visible types, and only paths the reader may use (ADR-0048).
+        const sections: Record<string, unknown[]> = {};
+        for (const [type, list] of Object.entries(all["ui.filterSections"])) {
+          if (!access.schema.types.has(type)) continue;
+          sections[type] = list.filter((s) => validateFilter({ field: s.field, op: "is_null" }, access.schema.schema, type).ok);
+        }
+        settings["ui.filterSections"] = sections;
         return { settings };
       });
       api.patch("/settings", { schema: { body: { type: "object", minProperties: 1, maxProperties: 50 } } }, async (req) => {
@@ -439,7 +446,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
         },
       );
 
-      // Counts per value (ADR-0045): one field, or the filter panel's sections in one round.
+      // Counts per value (ADR-0048): one field, or the filter panel's sections in one round.
       const BUCKET = { anyOf: [{ type: "string", enum: ["day", "week", "month", "year"] }, { type: "object", required: ["width"], additionalProperties: false, properties: { width: { type: "number" } } }] } as const;
       api.post(
         "/group-counts",

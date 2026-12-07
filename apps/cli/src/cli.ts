@@ -513,7 +513,7 @@ async function schema(rest: string[], io: Io): Promise<unknown> {
   }
 }
 
-/** Counts per value (ADR-0045): one field or path, or the filter panel's sections with --section. */
+/** Counts per value (ADR-0048): one field or path, or the filter panel's sections with --section. */
 async function groupCounts(rest: string[], io: Io): Promise<unknown> {
   const { values, positionals } = parse(rest, { filter: { type: "string" }, bucket: { type: "string" }, tz: { type: "string" }, section: { type: "string", multiple: true } });
   const usage = "group TYPE FIELD [--bucket day|week|month|year|WIDTH] | group TYPE --section JSON...";

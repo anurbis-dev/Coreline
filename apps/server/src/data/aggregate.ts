@@ -1,4 +1,4 @@
-// Counting and summarizing records (ADR-0045): the one engine behind the filter panel's counts (/api/group-counts),
+// Counting and summarizing records (ADR-0048): the one engine behind the filter panel's counts (/api/group-counts),
 // column and group summaries (/api/aggregate), and later charts. A request is one SQL statement: each query (a panel
 // section, or a summary request) becomes GROUP BY GROUPING SETS parts joined with UNION ALL, every link hop is a left
 // join under the reader's row condition, and multi-value fields are counted per element.
@@ -118,7 +118,12 @@ function opAllows(op: AggregateOp, t: FieldType): boolean {
 /** A value read from SQL as JSON, in the form records carry it. */
 type Normalize = (v: unknown) => unknown;
 const asIs: Normalize = (v) => v ?? null;
-const instant: Normalize = (v) => (v === null || v === undefined ? null : new Date(v as string).toISOString());
+/** Date-times as ISO instants; microseconds, which a Date would drop, are kept (as the pool's parser does). */
+const instant: Normalize = (v) => {
+  if (v === null || v === undefined) return null;
+  const micro = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(\.\d{4,6})\+00:00$/.exec(v as string);
+  return micro ? `${micro[1]}${micro[2]}Z` : new Date(v as string).toISOString();
+};
 
 /**
  * A value as native SQL columns, so grouping, ordering and DISTINCT never compare JSON; it is turned into JSON once
@@ -683,7 +688,7 @@ export function sectionKey(s: FacetSection): string {
 }
 
 /**
- * Counts per value for the filter panel's sections, in one statement (ADR-0045). Section i counts the records
+ * Counts per value for the filter panel's sections, (ADR-0048). Section i counts the records
  * matching `filter` and the selection of every other section, so a section's counts ignore its own ticks.
  */
 export async function facetCounts(

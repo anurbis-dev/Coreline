@@ -181,7 +181,7 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     // Admin sees everything, including the field hidden from Ann, and paging with --all.
     const all = await ok("admin", ["query", "task", "--all", "--filter", '{"field":"cost","op":"gt","value":0}']);
     assert.equal(all.records.length, 2);
-    // Counts per value (ADR-0045): buckets, and the panel's sections, each ignoring its own selection.
+    // Counts per value (ADR-0048): buckets, and the panel's sections, each ignoring its own selection.
     assert.deepEqual((await ok("admin", ["group", "task", "cost", "--bucket", "5"])).groups, [{ value: 5, count: 2 }]);
     const sections = await ok("admin", ["group", "task", "--section", '{"field":"status","selection":{"field":"status","op":"in","value":["fin"]}}', "--section", '{"field":"assignees"}']);
     assert.deepEqual(sections.sections.status.groups.map((g: { value: string }) => g.value), ["fin", "wtg"]);

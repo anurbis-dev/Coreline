@@ -28,7 +28,7 @@ export function timestampToIso(v: string): string {
 export function createPool(connectionString: string, max = 10): pg.Pool {
   configureTypes();
   // JIT off: requests are short, and a misestimated plan (set-returning functions are guessed at 100 rows) would pay
-  // tens of milliseconds of compilation for nothing (ADR-0045).
+  // tens of milliseconds of compilation for nothing (ADR-0048).
   const pool = new pg.Pool({ connectionString, max, options: "-c TimeZone=UTC -c jit=off" });
   // An idle connection can be cut by the database (restart, failover, admin). Without a listener pg rethrows the
   // error and the process dies; with one, the pool drops that connection and opens a new one when needed.

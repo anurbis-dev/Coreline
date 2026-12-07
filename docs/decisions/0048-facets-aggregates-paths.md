@@ -56,7 +56,8 @@ Nothing new is needed for the presets: today is `in_calendar` with `day`, this w
 - **Input.** One or more *queries* over one entity type. Each has a filter (validated and compiled exactly as for `/api/query`, with the reader's row condition), up to 3 group levels, and up to 20 aggregates.
 - **Group levels and aggregate fields** are field paths in the filter syntax (`entity:shot.sequence.status`). Hops go through single links only; a multi-value field may be the last segment.
 - **Hops.** Each hop is a `LEFT JOIN LATERAL` to the linked record under the reader's row condition for that type (rule 3). A hop to a deleted or hidden record gives null, as path columns do (ADR-0020). Fields must be visible to the reader, otherwise the request is invalid.
-- **Multi-value fields** group by element (`DISTINCT` elements of the list). A record counts once in each of its values, and a record with an empty list counts once under `null`. Group sets that contain such a level are computed in their own `UNION ALL` part, so the totals and the levels above it still count each record once. Without multi-value levels, all levels are one `GROUPING SETS` pass.
+- **Multi-value fields** group by element. Lists hold no duplicates (the write path drops them), so a record counts once in each of its values, and a record with an empty list counts once under `null`. Group sets that contain such a level are computed in their own SQL part, so the totals and the levels above it still count each record once. Without multi-value levels, all levels are one `GROUPING SETS` pass.
+- **Native columns.** Values are grouped, ordered and cut on their native SQL columns (a link is two: id and type) and turned into JSON once per group. Building JSON per row (`jsonb_build_object`) and ordering JSON cost more than the grouping itself.
 - **Buckets.**
   - `date` and `datetime` take `day`, `week` (Monday), `month` or `year`. A group's value is the first day of its period, `"YYYY-MM-DD"`. Date-times are counted in the request's `timeZone`, which defaults to UTC.
   - Number types take `{ "width": w }`. A group's value is the lower bound, `floor(v / w) * w`.
@@ -67,7 +68,8 @@ Nothing new is needed for the presets: today is `in_calendar` with `day`, this w
   - dates as `"YYYY-MM-DD"`;
   - date-times as ISO instants;
   - numbers as numbers.
-- **One statement per request.** Every section and group set is a part of one SQL statement, so a panel with 10 sections costs one round trip and one connection.
+- **Parts run side by side.** Each nested `groupBy` and each facet (panel section) is its own SQL part: at project scale the cost is hashing rows into groups, not reading them, so one pass with many grouping sets is no faster than separate passes (measured), while separate parts run on separate connections, at most 4 at once per request. With a single client (inside a transaction) the parts are one `UNION ALL` statement.
+- **No JIT.** The server's connections run with `jit = off`. Planner estimates for set-returning functions (100 rows per list) pushed these statements over `jit_above_cost`, and compiling cost 20 to 40 ms per statement for nothing; requests here are short.
 
 ### `POST /api/group-counts` (F1)
 
@@ -77,6 +79,7 @@ Nothing new is needed for the presets: today is `in_calendar` with `day`, this w
   - Section *i* counts the records matching `filter` and the `selection` of every **other** section. That is the ShotGrid rule: a section's counts ignore its own ticks.
   - `total` is the number of records the section counted, each once. It is not the sum of the groups, which differs for multi-value fields.
   - At most 20 sections. `limit` defaults to 200 and is at most 1,000.
+  - Sections whose effective filter is the same are one query of the engine (facets), so their total and filter are computed once.
 
 ### Default sections as data (F1)
 
@@ -135,6 +138,6 @@ Server-side, `group-counts` and `aggregate` take paths, as described above. Clie
 ## Consequences
 
 - One code path counts for the panel, group headers, the summary row and later charts and overview widgets, so null handling, multi-value elements and hidden hops behave the same everywhere.
-- **Budgets** (ARCHITECTURE.md, the plan): 10 sections on a 100k-row project under 150 ms on fast-filter fields, and an aggregate grouped by one field on 100k tasks under 300 ms. They are measured by `tools/bench` (`npm run facets` there) and recorded in `docs/benchmarks/`. Non-indexed (JSONB) fields and paths are slower on big projects, and the picker should say so.
+- **Budgets** (ARCHITECTURE.md, the plan): 10 sections on a 100k-row project under 150 ms on fast-filter fields, and an aggregate grouped by one field on 100k tasks under 300 ms. They are measured by `tools/bench` (`npm run facets` there) and recorded in `docs/benchmarks/2026-12-02-facets.md`. Summaries pass, and so do panel counts with anything ticked. Panel counts with nothing ticked on 100k tasks do not: 191 ms p95 for 6 default sections on the 4-vCPU sandbox. The cost is PostgreSQL hashing 100k rows once per section, about as much as the engine's SQL takes, so the gap is in the work itself. The benchmark notes the next steps if such projects become common: a counts cache keyed by the journal position, fewer default sections, pre-aggregated counts. Non-indexed (JSONB) fields and paths are slower on big projects, and the picker should say so.
 - **Path sorts** cost a subquery per row and hop. They are fine at project scale, but not indexed, and a stored computed field is the way out if one is ever needed at 10M rows.
 - **The `aggregates_stale` notice is coarse:** any change of the type wakes every panel on it, at most once a second. Each wake costs one statement per client, which is acceptable for a studio's number of open panels. Revisit with per-field dependencies if it shows up in measurements.
