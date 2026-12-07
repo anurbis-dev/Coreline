@@ -47,6 +47,9 @@ test("quick filters survive the address and become conditions", () => {
     ],
   });
   assert.deepEqual(facetCondition("a", [null]), { field: "a", op: "is_null" });
+  // Checkboxes: "is" per value, "or" when both are ticked.
+  assert.deepEqual(facetCondition("done", [true]), { field: "done", op: "is", value: true });
+  assert.deepEqual(facetCondition("done", [true, false, null]), { or: [{ field: "done", op: "is", value: true }, { field: "done", op: "is", value: false }, { field: "done", op: "is_null" }] });
 });
 
 test("a page's own condition is always part of the view filter", () => {

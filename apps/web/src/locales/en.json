@@ -1237,5 +1237,21 @@
   "account.copy": "Copy",
   "account.copied": "Copied.",
   "account.copyByHand": "Copying is not available here: the password is selected, copy it by hand.",
-  "account.done": "Done"
+  "account.done": "Done",
+  "filter.searchValues": "Search values…",
+  "filter.searchIn": "Search {field} values",
+  "filter.addSection": "Add filter section",
+  "filter.removeSection": "Remove the {field} section",
+  "filter.resetSections": "Back to the default sections",
+  "filter.nothingToAdd": "Every field is already a section",
+  "filter.noSections": "No sections. Add one below.",
+  "filter.closePanel": "Close the filters",
+  "filter.editConditions": "Edit the conditions",
+  "filter.conditionsChip": {
+    "one": "{count} condition",
+    "other": "{count} conditions"
+  },
+  "filter.removeChip": "Remove this filter",
+  "filter.removeFieldChip": "Remove the {field} filter",
+  "filter.removeConditions": "Remove the conditions"
 }
