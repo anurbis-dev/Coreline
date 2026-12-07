@@ -5,14 +5,21 @@ import { setStorageOwner } from "./personal-storage.js";
 
 /**
  * @typedef {{ id: number, login: string, name: string, email: string | null, isAdmin: boolean,
- *   person: { type: string, id: number } | null }} User
+ *   person: { type: string, id: number } | null, mustChangePassword?: boolean }} User
  */
 
 /** @type {User | null} */
 let current = null;
+/** This session may only set a new password until it does (ADR-0054). */
+let changeRequired = false;
 
 export function currentUser() {
   return current;
+}
+
+/** Whether the signed-in session must set a new password before anything else (ADR-0054). */
+export function passwordChangeRequired() {
+  return changeRequired;
 }
 
 /** @type {Set<() => void>} */
@@ -27,10 +34,14 @@ export function onSessionChange(fn) {
   resets.add(fn);
 }
 
-/** @param {User | null} user */
-function setUser(user) {
+/**
+ * @param {User | null} user
+ * @param {boolean} [mustChange] the session must set a new password first
+ */
+function setUser(user, mustChange = false) {
   const changed = (current?.id ?? null) !== (user?.id ?? null);
   current = user;
+  changeRequired = Boolean(user && mustChange);
   // Personal settings follow the user before anything reloads them.
   setStorageOwner(user?.id ?? null);
   if (changed) for (const fn of resets) fn();
@@ -44,8 +55,8 @@ export function forgetSession() {
 /** Asks the server who is signed in; `null` when nobody is. Other errors are thrown. */
 export async function loadSession() {
   try {
-    const { user } = await api("GET", "/auth/me");
-    setUser(user);
+    const { user, passwordChangeRequired } = await api("GET", "/auth/me");
+    setUser(user, passwordChangeRequired);
   } catch (e) {
     if (!(e instanceof ApiError && e.status === 401)) throw e;
     setUser(null);
@@ -58,8 +69,8 @@ export async function loadSession() {
  * @param {string} password
  */
 export async function signIn(login, password) {
-  const { user } = await api("POST", "/auth/login", { login, password });
-  setUser(user);
+  const { user, passwordChangeRequired } = await api("POST", "/auth/login", { login, password });
+  setUser(user, passwordChangeRequired);
   remember(SIGNED_OUT, null);
   return /** @type {User} */ (user);
 }
@@ -69,6 +80,18 @@ export async function signOut() {
   setUser(null);
   // Local sign-in would bring the person straight back; the sign-in page waits for a click instead.
   remember(SIGNED_OUT, "1");
+}
+
+/**
+ * Replaces the signed-in user's password (POST /api/auth/password, ADR-0054); the session continues.
+ * @param {string | null} currentPassword null when the account has none yet
+ * @param {string} newPassword
+ * @param {boolean} [signOutOthers] end the account's other sessions (the server's default is yes)
+ */
+export async function changePassword(currentPassword, newPassword, signOutOthers = true) {
+  const result = await api("POST", "/auth/password", { ...(currentPassword !== null ? { currentPassword } : {}), newPassword, signOutOthers });
+  await loadSession();
+  return /** @type {{ ok: true, sessionsRevoked: number }} */ (result);
 }
 
 /** Set in this tab after signing out. */
@@ -110,8 +133,8 @@ export async function localLogin() {
 
 /** Signs in without a password from this machine (ADR-0029). */
 export async function signInLocally() {
-  const { user } = await api("POST", "/auth/local", {});
-  setUser(user);
+  const { user, passwordChangeRequired } = await api("POST", "/auth/local", {});
+  setUser(user, passwordChangeRequired);
   remember(SIGNED_OUT, null);
   return /** @type {User} */ (user);
 }

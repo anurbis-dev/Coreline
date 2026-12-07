@@ -24,6 +24,27 @@ export interface SyncOptions {
   onChange?: (change: { records: CachedRecord[]; removed: Array<{ view: string; id: number }> }) => void;
   /** Called once when the server answers 401 to the connection; sync then stops instead of retrying. */
   onUnauthorized?: () => void;
+  /**
+   * Declares this agent a Coreline Deck after each `hello` (ADR-0050), so the web can send it commands. Without it the
+   * agent is not offered any.
+   */
+  deck?: DeckDeclaration;
+  /** Runs a command from the web; its answer goes back on the same socket. */
+  onCommand?: (kind: string, args: unknown, deadline: number) => Promise<{ ok: true; result: unknown } | { ok: false; error: { code: string; message: string } }>;
+}
+
+/** The Deck protocol version this agent speaks (ADR-0050). New fields are optional, so it stays 1 (ADR-0052). */
+export const DECK_PROTOCOL = 1;
+
+/** What a Deck declares after `hello` (ADR-0050); `features` and `software` were added by ADR-0052. */
+export interface DeckDeclaration {
+  device: string;
+  name: string;
+  version: string;
+  commands: string[];
+  features?: string[];
+  /** Installed software from the last scan: keys and versions. */
+  software?: Array<{ key: string; versions: Array<string | null>; configured?: true }>;
 }
 
 type ServerRecord = { type: string; id: number; version: number; fields: Record<string, unknown> };
@@ -34,6 +55,8 @@ type Msg =
   | { t: "seq"; seq: number }
   | { t: "reload"; sub: string }
   | { t: "schema"; version: number }
+  | { t: "command"; id: string; kind: string; args: unknown; ttl?: number }
+  | { t: "pipeline"; project: number | null }
   | { t: "error"; sub?: string; message: string };
 
 export class Sync {
@@ -50,6 +73,8 @@ export class Sync {
   private readonly live = new Set<string>();
   /** Dropped copies of GET /api/schema when the server sends a schema event (ADR-0032). */
   private readonly schemaListeners = new Set<() => void>();
+  /** Told when a project's pipeline configuration changed (ADR-0052); null is the studio configuration. */
+  private readonly pipelineListeners = new Set<(project: number | null) => void>();
   connected = false;
   lastError: string | null = null;
 
@@ -70,6 +95,32 @@ export class Sync {
     };
   }
 
+  /** Called when the server says a pipeline configuration changed. Returns an unsubscribe function. */
+  whenPipeline(listener: (project: number | null) => void): () => void {
+    this.pipelineListeners.add(listener);
+    return () => {
+      this.pipelineListeners.delete(listener);
+    };
+  }
+
+  /**
+   * The installed software changed (a scan, ADR-0052): kept for the next `hello`, and declared again right away on an
+   * open connection. The server replaces a Deck's presence when the same device declares itself again.
+   */
+  setInstalled(software: NonNullable<DeckDeclaration["software"]>): void {
+    if (!this.opts.deck) return;
+    if (JSON.stringify(this.opts.deck.software) === JSON.stringify(software)) return;
+    this.opts.deck = { ...this.opts.deck, software };
+    if (this.declared && this.ws?.readyState === WebSocket.OPEN) this.sendDeck();
+  }
+
+  /** Whether `deck` went out on the current connection (after its `hello`). */
+  private declared = false;
+
+  private sendDeck(): void {
+    if (this.opts.deck) this.ws?.send(JSON.stringify({ t: "deck", protocol: DECK_PROTOCOL, ...this.opts.deck }));
+  }
+
   async stop(): Promise<void> {
     this.stopped = true;
     this.ws?.close();
@@ -82,11 +133,14 @@ export class Sync {
     let refused = false;
     this.ws = ws;
     ws.on("open", () => {
+      this.declared = false;
       this.connected = true;
       this.retryMs = 500;
     });
     ws.on("message", (data) => {
       const msg = JSON.parse(data.toString()) as Msg;
+      // A command must not wait behind a long catch-up, and a slow launch must not hold the sync back.
+      if (msg.t === "command") return void this.command(ws, msg);
       this.chain = this.chain.then(() => this.apply(msg)).catch((e: unknown) => {
         this.lastError = (e as Error).message;
       });
@@ -137,6 +191,8 @@ export class Sync {
     const cache = this.opts.cache;
     switch (msg.t) {
       case "hello":
+        this.sendDeck();
+        this.declared = true;
         this.live.clear();
         for (const v of this.opts.views) this.subscribe(v, true);
         return;
@@ -183,10 +239,36 @@ export class Sync {
         }
         return;
       }
+      case "pipeline": {
+        const project = Number.isInteger(msg.project) ? msg.project : null;
+        for (const listener of this.pipelineListeners) listener(project);
+        return;
+      }
       case "error":
         this.lastError = msg.message;
         return;
     }
+  }
+
+  /** Runs a command from the web and answers it on the socket it came on (ADR-0050). Unknown kinds are refused. */
+  private async command(ws: WebSocket, msg: Extract<Msg, { t: "command" }>): Promise<void> {
+    if (typeof msg.id !== "string") return;
+    const kind = typeof msg.kind === "string" ? msg.kind : "";
+    // The server stops waiting after `ttl`; past this moment nothing may start any more, or a click repeated after the
+    // timeout would open a second copy. A second of margin covers the trip from the server.
+    const ttl = typeof msg.ttl === "number" && msg.ttl > 0 ? msg.ttl : 10_000;
+    const deadline = Date.now() + ttl - 1000;
+    let answer: Awaited<ReturnType<NonNullable<SyncOptions["onCommand"]>>>;
+    if (!this.opts.onCommand || !this.opts.deck?.commands.includes(kind)) {
+      answer = { ok: false, error: { code: "unknown_command", message: `this Coreline Deck does not know the command "${kind}"; update it` } };
+    } else {
+      try {
+        answer = await this.opts.onCommand(kind, msg.args, deadline);
+      } catch (e) {
+        answer = { ok: false, error: { code: "failed", message: (e as Error).message } };
+      }
+    }
+    if (ws.readyState === ws.OPEN) ws.send(JSON.stringify({ t: "command_result", id: msg.id, ...answer }));
   }
 
   /** Records journal progress for live views; reports it once every configured view is live. */

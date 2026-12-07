@@ -1,7 +1,7 @@
 // One WebSocket per tab for every realtime view (docs/API.md "Realtime", ADR-0026). Reconnects with backoff and
 // re-subscribes with `since`, so after a dropped connection only the changes are sent.
 
-import { UNAUTHORIZED_EVENT } from "./api.js";
+import { PASSWORD_CHANGE_EVENT, UNAUTHORIZED_EVENT } from "./api.js";
 import { onSessionChange } from "./session.js";
 
 /**
@@ -11,6 +11,8 @@ import { onSessionChange } from "./session.js";
  *   | { t: "columns_stale", types?: string[], ids?: number[] } | { t: "reload" } | { t: "error", message: string }} ViewMessage
  * @typedef {"connecting" | "live" | "offline"} ConnectionState
  * @typedef {{ type: string, id: number, field: string }} ReviewTarget
+ * @typedef {{ key: string, versions: Array<string | null>, configured?: true }} InstalledSoftware
+ * @typedef {{ device: string, name: string, version: string, commands: string[], features?: string[], software?: InstalledSoftware[] | null, since: string }} Deck
  */
 
 /** The close code the server uses when the session behind a socket ended. */
@@ -22,6 +24,12 @@ export const STATE_EVENT = "state";
 export const SCHEMA_EVENT = "schema";
 /** Fired on `realtime` when the reader's unread notification count changed; the count is in `unread`. */
 export const UNREAD_EVENT = "unread";
+/** Fired on `realtime` when one of the reader's Coreline Decks came online or went offline (ADR-0050); see `decks`. */
+export const DECKS_EVENT = "decks";
+/** Fired on `realtime` when a project configuration was saved (ADR-0051); `detail.project` is null for the studio's. */
+export const PIPELINE_EVENT = "pipeline";
+/** Fired on `realtime` for administrators when accounts changed (ADR-0054); `detail.ids` are the users. */
+export const USERS_EVENT = "users";
 
 class Realtime extends EventTarget {
   /** @type {WebSocket | null} */
@@ -43,6 +51,9 @@ class Realtime extends EventTarget {
   unread = 0;
   /** Stay connected with no view subscribed, for the unread count in the top bar. */
   keepOpen = false;
+  /** The signed-in person's Coreline Decks online now, by device (ADR-0050). */
+  /** @type {Map<string, Deck>} */
+  decks = new Map();
 
   /**
    * Subscribes a view; `handler` gets its messages. Returns the function that ends the subscription.
@@ -57,6 +68,24 @@ class Realtime extends EventTarget {
     return () => {
       this.subs.delete(sub);
       if (this.state === "live") this.send({ t: "unsub", sub });
+    };
+  }
+
+  /**
+   * Like `subscribe`, and `resend` asks the server for the view again from the last change it sent: a fresh id list in
+   * the server's order, then the records changed since, so nothing held goes stale and nothing is fetched again.
+   * @param {ViewSpec} spec
+   * @param {(msg: ViewMessage) => void} handler
+   * @returns {{ stop: () => void, resend: () => void }}
+   */
+  watch(spec, handler) {
+    const stop = this.subscribe(spec, handler);
+    const sub = `v${this.next - 1}`;
+    return {
+      stop,
+      resend: () => {
+        if (this.state === "live" && this.subs.get(sub)?.seq != null) this.sendSub(sub);
+      },
     };
   }
 
@@ -110,6 +139,12 @@ class Realtime extends EventTarget {
           this.subs.clear();
           this.reviews.clear();
           window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
+          return;
+        }
+        // The session must set a new password first (ADR-0054): no live data until it has.
+        const me = res?.ok ? await res.json().catch(() => null) : null;
+        if (me?.passwordChangeRequired) {
+          window.dispatchEvent(new Event(PASSWORD_CHANGE_EVENT));
           return;
         }
       }
@@ -194,12 +229,32 @@ class Realtime extends EventTarget {
       case "notifications":
         this.setUnread(msg.unread);
         return;
+      case "decks":
+        this.applyDecks(msg);
+        return;
+      case "pipeline":
+        this.dispatchEvent(new CustomEvent(PIPELINE_EVENT, { detail: { project: typeof msg.project === "number" ? msg.project : null } }));
+        return;
+      case "users":
+        this.dispatchEvent(new CustomEvent(USERS_EVENT, { detail: { ids: Array.isArray(msg.ids) ? msg.ids.map(Number) : [] } }));
+        return;
       case "error": {
         const entry = msg.sub ? (this.subs.get(msg.sub) ?? this.reviews.get(msg.sub)) : undefined;
         if (entry) entry.handler({ t: "error", message: String(msg.message) });
         return;
       }
     }
+  }
+
+  /**
+   * The server's list of online Decks (after `hello`), or a change to it applied by device.
+   * @param {{ decks?: Deck[], upserted?: Deck[], removed?: string[] }} msg
+   */
+  applyDecks(msg) {
+    if (Array.isArray(msg.decks)) this.decks = new Map(msg.decks.map((d) => [d.device, d]));
+    for (const d of msg.upserted ?? []) this.decks.set(d.device, d);
+    for (const device of msg.removed ?? []) this.decks.delete(device);
+    this.dispatchEvent(new Event(DECKS_EVENT));
   }
 
   /** @param {unknown} unread */
@@ -230,6 +285,8 @@ class Realtime extends EventTarget {
   close() {
     this.subs.clear();
     this.reviews.clear();
+    // Another person may sign in next: their Decks come with the next connection's snapshot.
+    this.applyDecks({ decks: [] });
     this.keepOpen = false;
     clearTimeout(this.timer);
     const ws = this.ws;

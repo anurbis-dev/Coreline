@@ -1,4 +1,5 @@
-"""Maya startup when this folder is on MAYA_SCRIPT_PATH. Adds the Coreline shelf button.
+"""Maya startup when this folder is on MAYA_SCRIPT_PATH. Adds the Coreline shelf button and
+reports this Maya to the agent (Coreline Deck's connected programs, ADR-0047).
 
 userSetup.py runs before Maya builds its main window, so the shelf is added
 with executeDeferred, which runs once the UI exists (and not at all in batch mode).
@@ -15,4 +16,4 @@ if _parent not in sys.path:
 
 import coreline  # noqa: E402
 
-maya.utils.executeDeferred(coreline.install_shelf)
+maya.utils.executeDeferred(coreline.startup)

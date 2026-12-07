@@ -29,13 +29,17 @@ export function envVar(env, name) {
 export const DEFAULT_TIMEOUT_MS = 5000;
 export const FILE_TIMEOUT_MS = 900000;
 
-/** A failed agent call. `code` and `params` are the strings.js id, when this client wrote the message. */
+/**
+ * A failed agent call. `code` and `params` are the strings.js id, when this client wrote the message.
+ * `status` is the agent's HTTP status when it answered with an error, else null.
+ */
 export class AgentError extends Error {
-  constructor(message, code = null, params = {}) {
+  constructor(message, code = null, params = {}, status = null) {
     super(message);
     this.name = "AgentError";
     this.code = code;
     this.params = params;
+    this.status = status;
   }
 }
 
@@ -261,7 +265,8 @@ export class AgentClient {
       payload = {};
     }
     if (!response.ok) {
-      throw agentError("error.http", { method, path, message: errorText(payload, raw, response) });
+      const params = { method, path, message: errorText(payload, raw, response) };
+      throw new AgentError(text("error.http", params), "error.http", params, response.status);
     }
     return payload;
   }
@@ -317,6 +322,166 @@ export class AgentClient {
 
   setContext(entityType, recordId) {
     return this._json("PUT", "/context", { type: entityType, id: asId(recordId) });
+  }
+
+  // Connected programs (ADR-0047). `Presence` calls these; panels do not.
+
+  /** POST /programs: register this program or repeat it as the heartbeat. Answers { program, heartbeatMs, expiresMs }. */
+  registerProgram(body) {
+    return this._json("POST", "/programs", body);
+  }
+
+  /** DELETE /programs/:id when the program closes. */
+  unregisterProgram(id) {
+    return this._json("DELETE", `/programs/${encodeURIComponent(String(id))}`);
+  }
+}
+
+// Connected programs (ADR-0047) ------------------------------------------------------------------
+
+/** Used until the agent answers with its own heartbeatMs. */
+export const HEARTBEAT_MS = 15000;
+/** An agent answer outside this range is not followed. */
+export const MIN_HEARTBEAT_MS = 1000;
+export const MAX_HEARTBEAT_MS = 300000;
+/** An agent without /programs (404) is asked again rarely, in case it is updated while the program runs. */
+export const OLD_AGENT_MS = 300000;
+
+function sessionId() {
+  const crypto = globalThis.crypto;
+  if (crypto && typeof crypto.randomUUID === "function") return crypto.randomUUID().replace(/-/g, "");
+  let id = "";
+  for (let i = 0; i < 32; i++) id += Math.floor(Math.random() * 16).toString(16);
+  return id;
+}
+
+/** Text of at most 64 characters without control characters, or null. */
+function cleanVersion(value) {
+  if (value == null) return null;
+  const clean = String(value).replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 64);
+  return clean || null;
+}
+
+/** { type, id } the agent accepts (a type of 1-64 characters, a positive integer id), or null. */
+function cleanTask(task) {
+  if (!task || typeof task !== "object") return null;
+  const [type, id] = Array.isArray(task) ? task : [task.type, task.id];
+  if (!type || typeof id === "boolean" || id == null || id === "") return null;
+  const n = Number(id);
+  const text = String(type);
+  return Number.isInteger(n) && n > 0 && text === cleanVersion(text) ? { type: text, id: n } : null;
+}
+
+/**
+ * Tells the local agent that this program is running, for Coreline Deck's list of connected programs (ADR-0047).
+ * `start()` registers with POST /programs and repeats it at the interval the agent answers with; `setTask` sends a
+ * changed task at once (pass it as a `Selection`'s `onChange`); `stop()` says goodbye with DELETE /programs/:id.
+ * Nothing here throws into the panel or logs: an agent that is not running, or one from before ADR-0047 that answers
+ * 404, only makes the next attempt wait.
+ */
+export class Presence {
+  /**
+   * @param {{ program: string, version?: string | null, client?: () => Promise<AgentClient> | AgentClient,
+   *   pid?: number | null, project?: number | null, task?: unknown, minHeartbeatMs?: number }} options
+   */
+  constructor(options) {
+    this.id = sessionId();
+    this.program = options.program;
+    this.version = cleanVersion(options.version);
+    this.pid = Number.isInteger(options.pid) && options.pid > 0 ? options.pid : null;
+    // A client per call by default: the agent may start, or restart on another port, while the panel is open.
+    this._client = options.client ?? (async () => new AgentClient(await discover()));
+    this._project = Number.isInteger(options.project) && options.project > 0 ? options.project : null;
+    this._task = cleanTask(options.task);
+    this._interval = HEARTBEAT_MS;
+    this._min = options.minHeartbeatMs ?? MIN_HEARTBEAT_MS;
+    this._timer = null;
+    this._running = null;
+    this._again = false;
+    this._started = false;
+    this._stopped = false;
+    /** The last answer: true registered, false refused or unreachable, null not asked yet. */
+    this.registered = null;
+    // Whether the agent ever accepted this session: then stop() says goodbye even after a failed heartbeat.
+    this._known = false;
+  }
+
+  /** What POST /programs sends. The agent replaces the project with the task's when its cache has the task. */
+  body() {
+    const body = { id: this.id, program: this.program };
+    if (this.pid) body.pid = this.pid;
+    if (this.version) body.version = this.version;
+    if (this._task) body.task = { ...this._task };
+    if (this._project) body.project = this._project;
+    return body;
+  }
+
+  /** Registers now and keeps the registration alive. Calling it again does nothing. */
+  start() {
+    if (this._started || this._stopped) return this;
+    this._started = true;
+    this._beat();
+    return this;
+  }
+
+  /** The task the panel acts on: [type, id], { type, id }, or null. A change is sent at once. */
+  setTask(task) {
+    const next = cleanTask(task);
+    if (next?.type === this._task?.type && next?.id === this._task?.id) return;
+    this._task = next;
+    if (this._started && !this._stopped) this._beat();
+  }
+
+  /** Says goodbye to the agent. Safe to call twice. */
+  async stop() {
+    if (this._stopped) return;
+    this._stopped = true;
+    clearTimeout(this._timer);
+    this._timer = null;
+    // The last POST lands first, so it cannot register this program again after the goodbye.
+    await this._running;
+    if (!this._known) return;
+    try {
+      const client = await this._client();
+      await client.unregisterProgram(this.id);
+    } catch {
+      // The entry expires on the agent.
+    }
+  }
+
+  _beat() {
+    clearTimeout(this._timer);
+    this._timer = null;
+    if (this._running) {
+      // A change while a POST is on its way is sent right after it.
+      this._again = true;
+      return;
+    }
+    this._running = this._send().then((wait) => {
+      this._running = null;
+      if (this._stopped) return;
+      if (this._again) {
+        this._again = false;
+        this._beat();
+        return;
+      }
+      this._timer = setTimeout(() => this._beat(), wait);
+    });
+  }
+
+  async _send() {
+    try {
+      const client = await this._client();
+      const answer = await client.registerProgram(this.body());
+      this.registered = true;
+      this._known = true;
+      const every = answer && answer.heartbeatMs;
+      if (typeof every === "number" && Number.isFinite(every)) this._interval = Math.min(Math.max(every, this._min), MAX_HEARTBEAT_MS);
+      return this._interval;
+    } catch (error) {
+      this.registered = false;
+      return error instanceof AgentError && error.status === 404 ? OLD_AGENT_MS : this._interval;
+    }
   }
 }
 

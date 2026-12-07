@@ -136,6 +136,11 @@ export class CtTopbar extends HTMLElement {
   myTasks = null;
   /** @type {(() => void) | null} */
   stopTasks = null;
+  /**
+   * What the project bar was last built from; the same inputs again only move the highlight.
+   * @type {{ projectId: number, schema: unknown, ui: unknown, name: string, admin: boolean, current: unknown } | null}
+   */
+  projectDrawn = null;
   onUnread = () => this.drawCounts();
   onNames = () => void this.drawProject();
   onSchema = () => {
@@ -308,7 +313,9 @@ export class CtTopbar extends HTMLElement {
           const dark = schemeOf(loadTheme().colors) === "dark";
           return { label: t(dark ? "nav.lightTheme" : "nav.darkTheme"), icon: dark ? "sun" : "moon", onSelect: () => saveTheme(switchScheme(loadTheme())) };
         })(),
+        { label: t("account.mine"), icon: "user", onSelect: () => navigate("/account") },
         { label: t("nav.theme"), icon: "palette", onSelect: () => navigate("/settings/theme") },
+        { label: t("nav.downloadDeck"), icon: "download", onSelect: () => navigate("/deck") },
         ...(user?.isAdmin ? [{ label: t("admin.title"), icon: "shield", onSelect: () => navigate("/admin") }] : []),
         { separator: true },
         {
@@ -338,6 +345,7 @@ export class CtTopbar extends HTMLElement {
     const projectId = projectOf(path);
     if (projectId === null) {
       this.project.hidden = true;
+      this.projectDrawn = null;
       render(this.project);
       return;
     }
@@ -350,13 +358,29 @@ export class CtTopbar extends HTMLElement {
       const notes = notesOf(schema);
       const hrefOf = (/** @type {import("../lib/schema.js").EntityType} */ x) => (notes && x.key === notes.type.key ? `/projects/${projectId}/notes` : `/projects/${projectId}/${x.key}`);
       const isHere = (/** @type {string} */ href) => path === href || path.startsWith(`${href}/`);
+      // A type under "More" that is open now is named on the button, so the bar always says where you are.
+      const current = more.find((x) => isHere(hrefOf(x)));
+      const name = links.name({ type: "project", id: projectId }) ?? t("grid.project");
+      const admin = Boolean(currentUser()?.isAdmin);
+      // Moving between tabs of the same project only moves the highlight: the bar is not rebuilt, so nothing in it
+      // flickers or loses hover and focus.
+      const drawn = { projectId, schema, ui, name, admin, current };
+      const last = this.projectDrawn;
+      if (last && !this.project.hidden && Object.entries(drawn).every(([k, v]) => last[/** @type {keyof typeof last} */ (k)] === v)) {
+        for (const a of this.project.querySelectorAll("a.ct-bar__tab")) {
+          const here = isHere(a.getAttribute("href") ?? "");
+          a.classList.toggle("ct-bar__tab--active", here);
+          if (here) a.setAttribute("aria-current", "page");
+          else a.removeAttribute("aria-current");
+        }
+        return;
+      }
+      this.projectDrawn = drawn;
       const tab = (/** @type {import("../lib/schema.js").EntityType} */ x) => {
         const href = hrefOf(x);
         const here = isHere(href);
-        return h("a", { class: `ct-bar__tab${here ? " ct-bar__tab--active" : ""}`, href, "aria-current": here ? "page" : null }, x.labelPlural);
+        return h("a", { class: `ct-bar__tab${here ? " ct-bar__tab--active" : ""}`, href, "data-label": x.labelPlural, "aria-current": here ? "page" : null }, x.labelPlural);
       };
-      // A type under "More" that is open now is named on the button, so the bar always says where you are.
-      const current = more.find((x) => isHere(hrefOf(x)));
       const moreButton = more.length
         ? h(
             "button",
@@ -379,7 +403,6 @@ export class CtTopbar extends HTMLElement {
             icon("chevron-down", { class: "ct-bar__caret" }),
           )
         : null;
-      const name = links.name({ type: "project", id: projectId }) ?? t("grid.project");
       this.project.hidden = false;
       render(
         this.project,
@@ -402,7 +425,7 @@ export class CtTopbar extends HTMLElement {
           tabs.map(tab),
           moreButton,
         ),
-        currentUser()?.isAdmin ? iconButton({ icon: "settings", label: t("nav.projectSettings"), onclick: () => navigate(`/admin/projects/${projectId}`) }) : null,
+        admin ? iconButton({ icon: "settings", label: t("nav.projectSettings"), onclick: () => navigate(`/admin/projects/${projectId}`) }) : null,
       );
     } catch {
       this.project.hidden = true;

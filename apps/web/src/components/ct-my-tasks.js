@@ -5,13 +5,13 @@ import { api, errorMessageKey } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
 import { viewFilter } from "../lib/grid-state.js";
 import { NAMES_EVENT, links } from "../lib/links.js";
-import { CHANGE_EVENT, LiveView } from "../lib/live-view.js";
+import { CHANGE_EVENT } from "../lib/live-view.js";
 import { myTasksFilter, tasksOf } from "../lib/pipeline.js";
-import { realtime } from "../lib/realtime.js";
 import { recordHref } from "../lib/record-paths.js";
 import { readPersonal, writePersonal } from "../lib/personal-storage.js";
 import { loadSchema } from "../lib/schema.js";
 import { currentUser } from "../lib/session.js";
+import { views } from "../lib/views.js";
 import { chip, iconButton } from "../ui/controls.js";
 import { fieldText } from "../ui/fields.js";
 import { openSheet } from "../ui/sheet.js";
@@ -34,7 +34,7 @@ export class CtMyTasks extends HTMLElement {
   schema = null;
   /** @type {ReturnType<typeof tasksOf>} */
   tasks = null;
-  /** @type {LiveView | null} */
+  /** @type {import("../lib/live-view.js").LiveView | null} */
   view = null;
   /** @type {(() => void) | null} */
   stop = null;
@@ -61,7 +61,7 @@ export class CtMyTasks extends HTMLElement {
   }
 
   disconnectedCallback() {
-    this.stop?.();
+    this.releaseView();
     links.removeEventListener(NAMES_EVENT, this.onChange);
     cancelAnimationFrame(this.frame);
   }
@@ -124,15 +124,25 @@ export class CtMyTasks extends HTMLElement {
     this.subscribe();
   }
 
+  /** Stops drawing the current view and hands it back to the view cache (ADR-0046). */
+  releaseView() {
+    this.view?.removeEventListener(CHANGE_EVENT, this.onChange);
+    this.stop?.();
+    this.stop = null;
+  }
+
   subscribe() {
     const tasks = /** @type {NonNullable<ReturnType<typeof tasksOf>>} */ (this.tasks);
-    this.stop?.();
+    this.releaseView();
     const key = tasks.type.key;
-    const view = new LiveView(async (ids) => (await api("POST", "/query", { type: key, filter: { field: "id", op: "in", value: ids }, limit: ids.length })).records);
+    const filter = viewFilter(this.state, null, myTasksFilter());
+    const { view, release } = views.open(
+      { type: key, ...(filter ? { filter } : {}), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone },
+      { fetchRecords: async (ids) => (await api("POST", "/query", { type: key, filter: { field: "id", op: "in", value: ids }, limit: ids.length })).records },
+    );
     view.addEventListener(CHANGE_EVENT, this.onChange);
     this.view = view;
-    const filter = viewFilter(this.state, null, myTasksFilter());
-    this.stop = realtime.subscribe({ type: key, ...(filter ? { filter } : {}), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }, (msg) => view.apply(msg));
+    this.stop = release;
     this.schedule();
   }
 

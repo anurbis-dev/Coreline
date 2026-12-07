@@ -1,4 +1,4 @@
-import { AgentClient, discover } from "./client.js";
+import { AgentClient, discover, Presence } from "./client.js";
 import { Selection, activeTask, handIn, listTasks, openTask, publish, saveVersion, useTask, LINK_TYPES, PUBLISH_TEMPLATE, WORK_TEMPLATE } from "./actions.js";
 import { localize, text } from "./strings.js";
 
@@ -10,7 +10,10 @@ const messageEl = document.getElementById("message");
 // Disabled until there is an active task.
 const actionEls = ["open", "save", "publish", "status", "handin"].map((id) => document.getElementById(id));
 
-const selection = new Selection();
+// This Photoshop in Coreline Deck's connected programs (ADR-0047), with the task the panel acts on. UXP has no
+// reliable unload hook: when Photoshop quits, the agent drops the entry after three missed heartbeats.
+let presence = null;
+const selection = new Selection({ onChange: (task) => presence?.setTask(task) });
 let client = null;
 let listed = [];
 let statusField = null;
@@ -25,6 +28,15 @@ function uxpRequire(name) {
     throw new Error(text("error.api_missing", { what: "require()", app: "Photoshop UXP" }));
   }
   return req(name);
+}
+
+/** The host's version from UXP, or null. */
+function hostVersion() {
+  try {
+    return uxpRequire("uxp").host.version;
+  } catch {
+    return null;
+  }
 }
 
 function activeDocument(app) {
@@ -224,5 +236,6 @@ document.getElementById("handin").addEventListener("click", () => run(async () =
 
 localize(document);
 for (const el of actionEls) el.disabled = true;
+presence = new Presence({ program: "photoshop", version: hostVersion() }).start();
 
 run(refresh);

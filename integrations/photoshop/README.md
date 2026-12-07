@@ -2,6 +2,8 @@
 
 The agent must be running.
 
+Coreline Deck (ADR-0052) cannot load this panel when it starts Photoshop: UXP plugins take no path from the launching process. Install it once as below; Deck shows "Coreline plugin: install once" on the Photoshop tile.
+
 Upgrading from Cuetrack (ADR-0035): the plugin id is now `coreline.photoshop`. Load Plugin again from this folder's `manifest.json` and remove the old Cuetrack entry. Until then the old panel keeps working with the agent.
 
 Install:
@@ -22,3 +24,5 @@ Network access is limited to `http://127.0.0.1` and `http://localhost`, where th
 `client.js`, `actions.js`, and `strings.js` are copies of `integrations/common`. UXP can only import files inside the plugin folder. After changing the shared files, run `npm run sync:integrations`.
 
 Tests: `node --test integrations/common/client.test.js`
+
+Connected programs (ADR-0047): while the panel is loaded, the plugin reports this Photoshop (`require("uxp").host.version`) to the agent and keeps the registration alive, with the active task, so Coreline Deck lists it. UXP has no reliable unload hook, so after Photoshop quits the agent drops the entry when its heartbeats stop (45 s). An agent that is not running, or one too old to know `/programs`, is not an error.

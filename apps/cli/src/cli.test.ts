@@ -4,7 +4,7 @@ import { after, before, describe, test } from "node:test";
 import { createServer } from "node:http";
 import { text } from "node:stream/consumers";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
@@ -15,6 +15,8 @@ import { AuthService } from "../../server/src/auth/auth.ts";
 import { PermissionService } from "../../server/src/auth/permissions.ts";
 import { SchemaCache } from "../../server/src/api/schema-cache.ts";
 import { RealtimeHub } from "../../server/src/realtime/hub.ts";
+import { DeckRouter } from "../../server/src/realtime/decks.ts";
+import { WebSocket } from "ws";
 import { createTestDb, skipWithoutDb, type TestDb } from "../../server/src/db/testing.ts";
 import { EXIT, run, UPLOAD_CHUNK, USAGE } from "./cli.ts";
 import { DiskStorage, StorageRegistry } from "../../server/src/files/storage.ts";
@@ -73,10 +75,11 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     const perms = new PermissionService(db.pool);
     await auth.createUser({ login: "admin", name: "Admin", password: "admin-password", isAdmin: true });
     const files = new FileService(db.pool, new StorageRegistry([new DiskStorage(await mkdtemp(join(tmpdir(), "cli-files-")))]), "cli-test-secret-long", null);
-    app = buildApp({ checkDatabase: async () => {}, version: "test", api: { pool: db.pool, meta, auth, perms, secureCookies: false, files, localSignIn: "admin" } });
+    const decks = new DeckRouter();
+    app = buildApp({ checkDatabase: async () => {}, version: "test", api: { pool: db.pool, meta, auth, perms, secureCookies: false, files, localSignIn: "admin", decks } });
     await app.listen({ host: "127.0.0.1", port: 0 });
     server = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`;
-    hub = new RealtimeHub({ pool: db.pool, databaseUrl: db.url, schemas: new SchemaCache(db.pool, meta), auth, perms });
+    hub = new RealtimeHub({ pool: db.pool, databaseUrl: db.url, schemas: new SchemaCache(db.pool, meta), auth, perms, decks });
     await hub.start(app.server);
     dir = await mkdtemp(join(tmpdir(), "cli-"));
   });
@@ -276,6 +279,25 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     assert.equal((await ok("admin", ["pipeline", "show", "--project", String(r.project), "--effective"])).pinned, true);
     assert.equal("base" in (await ok("admin", ["pipeline", "pin", "--project", String(r.project), "--version", "latest"])).override, false);
     assert.equal((await cli("admin", ["pipeline", "pin"])).code, EXIT.usage);
+    assert.equal((await ok("ann", ["pipeline", "show", "--version", String(saved.version)])).version, saved.version);
+
+    // Plugins per program (ADR-0051): the studio default, a project's own list, back to the default.
+    const studioDoc = await ok("admin", ["pipeline", "show"]);
+    await writeFile(file, JSON.stringify({ config: { ...studioDoc.config, software: { blender: { versions: ["4.2"] }, nuke: {} } } }));
+    await ok("admin", ["pipeline", "set", file]);
+    assert.deepEqual(await ok("ann", ["pipeline", "plugins", "blender"]), { software: "blender", project: null, plugins: ["coreline"], default: true, available: ["coreline"] });
+    assert.deepEqual((await ok("ann", ["pipeline", "plugins", "nuke"])).plugins, []);
+    const p = String(r.project);
+    const none = await ok("admin", ["pipeline", "plugins", "blender", "--project", p, "--none"]);
+    assert.deepEqual([none.plugins, none.default], [[], false]);
+    const own = await ok("admin", ["pipeline", "show", "--project", p]);
+    assert.deepEqual(own.override.software.blender, { versions: ["4.2"], plugins: [] }, "the studio entry is copied with the change");
+    assert.deepEqual((await ok("admin", ["pipeline", "plugins", "blender", "--project", p, "--set", "coreline"])).plugins, ["coreline"]);
+    assert.equal((await ok("admin", ["pipeline", "plugins", "blender", "--project", p, "--default"])).default, true);
+    assert.equal((await cli("admin", ["pipeline", "plugins", "nuke", "--set", "coreline"])).code, EXIT.invalid);
+    assert.equal((await cli("admin", ["pipeline", "plugins", "maya"])).code, EXIT.notFound);
+    assert.equal((await cli("admin", ["pipeline", "plugins", "blender", "--none", "--default"])).code, EXIT.usage);
+    assert.equal((await cli("ann", ["pipeline", "plugins", "blender", "--none"])).code, EXIT.auth);
   });
 
   test("bulk edits and undo", async () => {
@@ -544,6 +566,118 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     assert.equal((await cli("admin", ["projects", "add-member", "1", "1", "--roles", "nope"])).code, EXIT.invalid);
     assert.deepEqual((await ok("admin", ["projects", "remove-member", "1", "1"])).removed, { project: 1, user: 1 });
     assert.equal((await cli("admin", ["projects", "copy-settings", "1"])).code, EXIT.usage);
+  });
+
+  test("accounts: passwords, the forced change, and sessions (ADR-0054)", async () => {
+    const carol = await ok("admin", ["users", "add", "carol", "--name", "Carol", "--email", "carol@example.com", "--password-stdin"], { stdin: "carol-password-1\n" });
+    await ok("carol", ["login", "--server", server, "--login", "carol", "--password-stdin"], { stdin: "carol-password-1" });
+    assert.equal((await ok("admin", ["users", "sessions", "carol"])).sessions.length, 1);
+
+    // A reset prints the one-time password; the old session ends and the new one may only change the password.
+    const reset = await ok("admin", ["users", "reset-password", "carol"]);
+    assert.match(reset.temporaryPassword, /^[a-z2-9]{4}(-[a-z2-9]{4}){3}$/);
+    assert.equal((await cli("carol", ["whoami"])).code, EXIT.auth);
+    const signedIn = await ok("carol", ["login", "--server", server, "--login", "carol", "--password-stdin"], { stdin: reset.temporaryPassword });
+    assert.equal(signedIn.user.mustChangePassword, true);
+    assert.equal((await cli("carol", ["schema", "show"])).code, EXIT.auth);
+    assert.equal((await cli("carol", ["me", "password"], { stdin: `wrong-password\ncarol-password-2\n` })).code, EXIT.invalid);
+    assert.deepEqual(await ok("carol", ["me", "password"], { stdin: `${reset.temporaryPassword}\ncarol-password-2\n` }), { ok: true, sessionsRevoked: 0 });
+    assert.equal((await ok("carol", ["me"])).account.password.mustChange, false);
+    await ok("carol", ["schema", "show"]);
+
+    await ok("admin", ["users", "set-password", "carol", "--must-change", "--keep-sessions"], { stdin: "carol-password-3\n" });
+    assert.equal((await ok("admin", ["users", "account", "carol"])).account.password.mustChange, true);
+    await ok("admin", ["users", "require-password-change", "carol", "--off"]);
+    assert.equal((await ok("admin", ["users", "account", String(carol.user.id)])).account.password.mustChange, false);
+    await ok("carol", ["schema", "show"]);
+
+    await ok("carol2", ["login", "--server", server, "--login", "carol", "--password-stdin"], { stdin: "carol-password-3" });
+    assert.equal((await ok("carol", ["me", "sessions"])).sessions.length, 2);
+    assert.equal((await ok("carol", ["me", "revoke-sessions"])).revoked, 1);
+    assert.equal((await cli("carol2", ["whoami"])).code, EXIT.auth);
+    assert.equal((await ok("admin", ["users", "revoke-sessions", "carol"])).revoked, 1);
+    assert.equal((await cli("carol", ["whoami"])).code, EXIT.auth);
+    assert.equal((await ok("admin", ["users", "update", String(carol.user.id), "--login", "caroline", "--email", "none"])).user.login, "caroline");
+    assert.equal((await cli("admin", ["users", "reset-password", "nobody"])).code, EXIT.notFound);
+    assert.equal((await cli("admin", ["users", "set-password", "caroline"], { stdin: "short\n" })).code, EXIT.invalid);
+  });
+
+  test("decks and commands to a Coreline Deck (ADR-0050)", async () => {
+    const task = (await ok("admin", ["query", "task", "--limit", "1"])).records[0].id;
+    assert.deepEqual((await ok("admin", ["decks"])).decks, []);
+    const offline = await cli("admin", ["deck", "launch", "task", String(task), "--program", "blender"]);
+    assert.equal(offline.code, EXIT.conflict);
+    assert.equal(offline.error.details.code, "deck_offline");
+    assert.equal((await cli("admin", ["deck", "context", "task", String(task), "--program", "x"])).code, EXIT.usage);
+    assert.equal((await cli("admin", ["deck", "open", "task", "1"])).code, EXIT.usage);
+
+    // A stand-in Deck: the admin's agent on the realtime socket, answering every command.
+    const key = (await ok("admin", ["keys", "create", "deck"])).token as string;
+    const ws = new WebSocket(server.replace(/^http/, "ws") + "/api/ws", { headers: { authorization: `Bearer ${key}` } });
+    const received: Array<Record<string, unknown>> = [];
+    ws.on("message", (d) => {
+      const m = JSON.parse(d.toString()) as Record<string, unknown>;
+      if (m.t === "hello") ws.send(JSON.stringify({ t: "deck", protocol: 1, device: "cli-test-device", name: "Workstation", version: "0.1.0", commands: ["launch", "set_context"], features: ["launch_entity"] }));
+      if (m.t !== "command") return;
+      received.push(m);
+      ws.send(JSON.stringify({ t: "command_result", id: m.id, ok: true, result: { kind: m.kind } }));
+    });
+    try {
+      for (let i = 0; (await ok("admin", ["decks"])).decks.length === 0; i++) {
+        assert.ok(i < 50, "the stand-in Deck did not come online");
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      assert.equal((await ok("admin", ["decks"])).decks[0].name, "Workstation");
+      assert.deepEqual((await ok("admin", ["deck", "launch", "task", String(task), "--program", "blender", "--device", "cli-test-device"])).result, { kind: "launch" });
+      assert.deepEqual((await ok("admin", ["deck", "context", "task", String(task)])).result, { kind: "set_context" });
+      assert.deepEqual((await ok("admin", ["deck", "launch", "task", String(task), "--entity", "--program", "maya"])).result, { kind: "launch" });
+      assert.equal((await cli("admin", ["deck", "context", "task", String(task), "--entity"])).code, EXIT.usage);
+      assert.deepEqual(received.map((m) => [m.kind, m.args]), [
+        ["launch", { task: { type: "task", id: task }, program: "blender" }],
+        ["set_context", { task: { type: "task", id: task } }],
+        ["launch", { entity: { type: "task", id: task }, program: "maya" }],
+      ]);
+      assert.equal((await cli("admin", ["deck", "context", "task", "999999"])).code, EXIT.notFound);
+    } finally {
+      ws.close();
+    }
+  });
+
+  test("deck release publish, list and rollback (ADR-0053)", async () => {
+    const build = await mkdtemp(join(tmpdir(), "deck-build-"));
+    const write = async (version: string) => {
+      const folder = join(build, version, "deck-windows");
+      await mkdir(folder, { recursive: true });
+      const exe = `coreline-deck-${version}-win-x64.exe`;
+      await writeFile(join(folder, "latest.yml"), `version: ${version}
+files:
+  - url: ${exe}
+    sha512: x
+    size: 1
+path: ${exe}
+`);
+      await writeFile(join(folder, exe), `installer ${version}`);
+      await writeFile(join(folder, `${exe}.blockmap`), "blockmap");
+      // Other build output is left out.
+      await writeFile(join(folder, "builder-debug.yml"), "x");
+      return join(build, version);
+    };
+    const first = await ok("admin", ["deck", "release", "publish", await write("0.5.0"), "--notes", "From CI"]);
+    assert.equal(first.release.version, "0.5.0");
+    assert.equal(first.published, "stable");
+    assert.deepEqual(first.release.files.map((f: { name: string }) => f.name).sort(), ["coreline-deck-0.5.0-win-x64.exe", "coreline-deck-0.5.0-win-x64.exe.blockmap", "latest.yml"]);
+    const second = await ok("admin", ["deck", "release", "publish", await write("0.6.0"), "--no-publish"]);
+    assert.equal(second.published, null);
+    assert.equal((await cli("admin", ["deck", "release", "publish", join(build, "0.6.0")])).code, EXIT.conflict, "0.6.0 exists already");
+    assert.equal((await cli("admin", ["deck", "release", "publish", join(build, "0.6.0", "deck-windows", "builder-debug.yml")])).code, EXIT.usage);
+    assert.equal((await cli("admin", ["deck", "release", "publish", build, "--no-publish", "--channel", "beta"])).code, EXIT.usage);
+
+    assert.deepEqual((await ok("admin", ["deck", "release", "rollback", "0.6.0", "--channel", "beta"])), { channel: "beta", version: "0.6.0", previous: null, pruned: [] });
+    assert.equal((await cli("admin", ["deck", "release", "rollback", "0.0.1"])).code, EXIT.notFound);
+    const list = await ok("admin", ["deck", "release", "list"]);
+    assert.deepEqual(list.channels.map((c: { name: string; version: string }) => [c.name, c.version]), [["beta", "0.6.0"], ["stable", "0.5.0"]]);
+    assert.equal((await cli("ann", ["deck", "release", "list"])).code, EXIT.auth);
+    assert.equal((await cli("admin", ["deck", "release", "frob"])).code, EXIT.usage);
   });
 
   test("watch streams live changes as JSON lines, and re-subscribes when the server asks", async () => {

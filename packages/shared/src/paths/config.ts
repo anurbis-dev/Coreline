@@ -17,6 +17,7 @@ import {
   type SoftwareDef,
   type RootDef,
 } from "./template.ts";
+import { pluginProblems } from "./software.ts";
 
 export const CONFIG_FORMAT = "cuetrack-pipeline";
 export const OSES: readonly Os[] = ["windows", "mac", "linux"];
@@ -173,6 +174,7 @@ export function validateConfig(config: PipelineConfig, schema?: Schema): string[
           if (!OSES.includes(os as Os)) problems.push(`software "${key}" has paths for unknown system "${os}"`);
           else if (!Array.isArray(list) || list.some((p) => typeof p !== "string" || !isAbsoluteFor(os as Os, p))) problems.push(`software "${key}" ${os} paths must be absolute`);
         }
+        problems.push(...pluginProblems(key, sw.plugins));
       }
   }
   if (config.publish !== undefined) {

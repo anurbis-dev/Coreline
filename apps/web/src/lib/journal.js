@@ -26,6 +26,8 @@ export const SYSTEM_TYPES = [
   { key: "_member", label: "journal.system.members" },
   { key: "_view", label: "journal.system.view" },
   { key: "_follow", label: "journal.system.follow" },
+  { key: "_deck", label: "journal.system.deck" },
+  { key: "_user", label: "journal.system.user" },
 ];
 
 /** Changes longer than this are cut, with a way to show all of it. */
@@ -201,6 +203,7 @@ export function eventLink(event, schema) {
   const { entityType: type, entityId: id, projectId } = event;
   if (type === "_schema") return "/admin/types";
   if (type === "_member" || type === "_pipeline") return projectId ? `/admin/projects/${projectId}` : null;
+  if (type === "_user") return `/admin/users/${id}`;
   const t = entityType(schema, type);
   if (!t) return null;
   if (type === "project") return `/projects/${id}`;

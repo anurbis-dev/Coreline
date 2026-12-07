@@ -11,6 +11,7 @@ const ICONS = {
   tasks: "square-check-big",
   projects: "folder-kanban",
   people: "users",
+  user: "circle-user-round",
   data: "database",
   search: "search",
   filter: "filter",
@@ -51,6 +52,7 @@ const ICONS = {
   shield: "shield",
   activity: "activity",
   message: "message-square",
+  download: "download",
 };
 
 const dir = process.argv[2];

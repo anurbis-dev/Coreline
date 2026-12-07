@@ -11,7 +11,7 @@ _COMMON = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__
 if _COMMON not in sys.path:
     sys.path.append(_COMMON)
 
-from coreline_common import actions  # noqa: E402
+from coreline_common import actions, presence  # noqa: E402
 from coreline_common.client import AgentClient  # noqa: E402
 from coreline_common.host import LINK_TYPES, PUBLISH_TEMPLATE, WORK_TEMPLATE  # noqa: E402
 from coreline_common.strings import text  # noqa: E402
@@ -26,7 +26,8 @@ DEFAULT_LINK = "shot"
 
 _WINDOW = "corelineMayaWindow"
 _SHELF = "Coreline"
-_selection = actions.Selection()
+# Each task change is reported to the agent, for Coreline Deck's list of connected programs (ADR-0047).
+_selection = actions.Selection(on_change=presence.task_changed)
 _tasks = []
 _active = {"task": None, "field": None, "statuses": []}
 _ui = {}
@@ -233,6 +234,20 @@ def show(*_args):
     else:
         _build()
     _load_tasks()
+
+
+def startup():
+    """Maya startup (userSetup.py, once the UI exists): the shelf button, and this Maya in Deck's connected programs.
+
+    Batch Maya (mayapy, renders) has no UI and does not report itself.
+    """
+    install_shelf()
+    try:
+        if cmds.about(batch=True):
+            return
+    except RuntimeError:
+        return
+    presence.connect("maya", lambda: cmds.about(version=True))
 
 
 def install_shelf():
