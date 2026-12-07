@@ -7,6 +7,7 @@ import { createTestDb, skipWithoutDb, type TestDb } from "../db/testing.ts";
 import { applyBatch, type WriteOp } from "./write.ts";
 import { queryIds, queryRecords, QueryError, type SortKey } from "./query.ts";
 import { checkDefinition } from "./views.ts";
+import { CountsCache } from "./counts-cache.ts";
 import { facetCounts, groupCounts, runAggregates, type AggregateQuery } from "./aggregate.ts";
 import { AuthService, type User } from "../auth/auth.ts";
 import { PermissionService, type Access } from "../auth/permissions.ts";
@@ -347,6 +348,50 @@ describe("aggregation engine", { skip: skipWithoutDb }, () => {
         assert.doesNotThrow(() => checkDefinition(db.pool, schema, a, type, { sort: [{ field: "entity:shot.code" }], groupBy: "entity:shot.sequence" }));
         assert.throws(() => checkDefinition(db.pool, schema, a, type, { sort: [{ field: "entity:shot.tags" }] }), /cannot sort/);
         assert.throws(() => checkDefinition(db.pool, schema, a, type, { groupBy: "entity:shot.nope" }), /unknown group field/);
+      });
+
+      test("section counts are cached until the journal shows a change they depend on", async () => {
+        const cache = new CountsCache(db.pool);
+        const sections = [{ field: "status" }, { field: "tags" }, { key: "seq", field: "entity:shot.sequence.status" }];
+        const run = (a?: Access, extra: Array<{ field: string; selection?: unknown }> = sections) => facetCounts(db.pool, schema, { type, sections: extra }, a, undefined, cache);
+        const first = await run();
+        assert.deepEqual([cache.hits, cache.misses], [0, 3]);
+        assert.deepEqual(await run(), first);
+        assert.deepEqual([cache.hits, cache.misses], [3, 3], "the same request again comes from the cache");
+
+        // Ticking a status: its own section's filter is unchanged (hit); the other two are counted again.
+        const ticked = sections.map((s) => (s.field === "status" ? { ...s, selection: { field: "status", op: "in", value: ["ip"] } } : s));
+        await run(undefined, ticked);
+        assert.deepEqual([cache.hits, cache.misses], [4, 5]);
+
+        // Another reader's rules never share entries; their counts are their own.
+        const annCounts = await run(await access("ann"));
+        assert.deepEqual(counts(annCounts.status!.groups), [["fin", 1], ["ip", 1]]);
+        assert.equal(cache.misses, 8);
+
+        // A change to a type the counts do not depend on keeps them; a change to a sequence drops only the path section.
+        const person = (await queryRecords(db.pool, schema, { type: "person", limit: 1 })).records[0]!;
+        await applyBatch(db.pool, schema, null, [{ op: "update", type: "person", id: person.id, version: person.version, fields: { name: "Ann B" } }]);
+        await run();
+        assert.deepEqual([cache.hits, cache.misses], [7, 8]);
+        const sq = (await queryRecords(db.pool, schema, { type: "sequence", limit: 1 })).records[0]!;
+        await applyBatch(db.pool, schema, null, [{ op: "update", type: "sequence", id: sq.id, version: sq.version, fields: { status: "fin" } }]);
+        const afterSeq = await run();
+        assert.deepEqual([cache.hits, cache.misses], [9, 9]);
+        assert.deepEqual(counts(afterSeq.seq!.groups), [["fin", 3], [null, 2]]);
+
+        // A change to the type itself drops every section of it, and the new counts are right.
+        const t = (await queryRecords(db.pool, schema, { type, filter: { field: "name", op: "is", value: "t3" } })).records[0]!;
+        await applyBatch(db.pool, schema, null, [{ op: "update", type, id: t.id, version: t.version, fields: { status: "ip" } }]);
+        const afterTask = await run();
+        assert.deepEqual([cache.hits, cache.misses], [9, 12]);
+        assert.deepEqual(counts(afterTask.status!.groups), [["ip", 3], ["rev", 1], [null, 1]]);
+        // Put things back for the tests that follow.
+        await applyBatch(db.pool, schema, null, [
+          { op: "update", type, id: t.id, version: t.version + 1, fields: { status: "fin" } },
+          { op: "update", type: "sequence", id: sq.id, version: sq.version + 1, fields: { status: "ip" } },
+          { op: "update", type: "person", id: person.id, version: person.version + 1, fields: { name: "Ann" } },
+        ]);
       });
 
       test("bad requests are refused", async () => {

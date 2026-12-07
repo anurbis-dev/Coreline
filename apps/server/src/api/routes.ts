@@ -7,6 +7,7 @@ import { FIELD_TYPES } from "@coreline/shared";
 import { MetaError, type LoadedSchema, type MetaService } from "../meta/meta.ts";
 import { applyBatch, ConflictError, MAX_BATCH, StaleSchemaError, WriteError, type WriteOp } from "../data/write.ts";
 import { countRecords, MAX_LIMIT, queryRecords, QueryError, type QueryInput } from "../data/query.ts";
+import { CountsCache } from "../data/counts-cache.ts";
 import { AGGREGATE_OPS, facetCounts, groupCountsWithLimit, MAX_AGGREGATES, MAX_FACET_LIMIT, MAX_GROUP_LIMIT, MAX_LEVELS, MAX_SECTIONS, runAggregates, sectionKey, sectionProblem, type FacetSection, type AggregateQuery } from "../data/aggregate.ts";
 import { SchemaCache } from "./schema-cache.ts";
 import { exportSchema, importSchema, planImport } from "../meta/transfer.ts";
@@ -106,6 +107,8 @@ const sortSchema = {
 export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
   const schemas = new SchemaCache(deps.pool, deps.meta);
   const jobs = new FieldJobs(deps.pool);
+  /** Filter panel section counts, kept until the journal shows a change they depend on (ADR-0048). */
+  const counts = new CountsCache(deps.pool);
   /** The signed-in user's access, compiled against the current schema. */
   const accessOf = async (req: FastifyRequest): Promise<Access> => deps.perms.accessFor(signedIn(req).user, await schemas.get());
 
@@ -523,7 +526,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
           const schema = await schemas.get();
           if (b.sections) {
             if (b.bucket !== undefined) throw new QueryError('"bucket" goes on each section');
-            return { sections: await facetCounts(deps.pool, schema, { type: b.type, ...(b.filter !== undefined ? { filter: b.filter } : {}), ...(b.timeZone ? { timeZone: b.timeZone } : {}), sections: b.sections }, access) };
+            return { sections: await facetCounts(deps.pool, schema, { type: b.type, ...(b.filter !== undefined ? { filter: b.filter } : {}), ...(b.timeZone ? { timeZone: b.timeZone } : {}), sections: b.sections }, access, MAX_FACET_LIMIT, counts) };
           }
           return await groupCountsWithLimit(deps.pool, schema, { type: b.type, field: b.field!, ...(b.bucket !== undefined ? { bucket: b.bucket } : {}), ...(b.filter !== undefined ? { filter: b.filter } : {}), ...(b.timeZone ? { timeZone: b.timeZone } : {}) }, access);
         },
