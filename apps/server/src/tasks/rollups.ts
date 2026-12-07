@@ -9,7 +9,7 @@ import type { SchemaCache } from "../api/schema-cache.ts";
 import { fieldValueExpr, linkExpressions } from "../filter/compile.ts";
 import type { EntityTypeMeta, LoadedSchema } from "../meta/meta.ts";
 import { prepare } from "../data/query.ts";
-import { applyBatch, ConflictError, type WriteOp } from "../data/write.ts";
+import { applyBatch, ConflictError, WriteError, type WriteOp } from "../data/write.ts";
 
 export { isRollupShape, type RollupRule } from "./rollup-rule.ts";
 import { isRollupShape, type RollupRule } from "./rollup-rule.ts";
@@ -215,35 +215,57 @@ export class RollupFollower {
       for (const v of current) if (isEntityRef(v) && v.type === parentType) parents.add(v.id);
       if (!parents.size) continue;
       const ids = [...parents];
-      const counts = await linkedCounts(this.deps.pool, schema, parentType, rule, ids);
-      const parentMeta = schema.types.get(parentType)!;
-      const rows = await this.deps.pool.query(`SELECT id, version, ${valueSelect(schema, parentMeta, field)} AS v FROM "${parentMeta.table}" t WHERE id = ANY($1::bigint[]) AND deleted_at IS NULL`, [ids]);
-      const ops: WriteOp[] = [];
-      for (const row of rows.rows) {
-        const value = suggest(rule, counts.get(Number(row.id)) ?? new Map());
-        if (value === null || value === (row.v ?? null)) continue;
-        ops.push({ op: "update", type: parentType, id: Number(row.id), version: Number(row.version), fields: { [field]: value } });
-      }
+      const ops = await this.updates(schema, parentType, field, rule, ids);
       for (let i = 0; i < ops.length; i += 200) {
         const chunk = ops.slice(i, i + 200);
         try {
           await applyBatch(this.deps.pool, schema, null, chunk);
           written += chunk.length;
         } catch (e) {
-          // Someone changed a parent meanwhile: its own event brings no recompute, so try each of the chunk alone.
-          if (!(e instanceof ConflictError)) throw e;
-          for (const op of chunk) {
-            try {
-              await applyBatch(this.deps.pool, schema, null, [op]);
-              written++;
-            } catch (err) {
-              if (!(err instanceof ConflictError)) throw err;
-            }
-          }
+          if (!(e instanceof ConflictError) && !(e instanceof WriteError)) throw e;
+          // One parent changed meanwhile, or refuses the value: each alone, so the others are written.
+          for (const op of chunk) written += await this.writeOne(schema, parentType, field, rule, op);
         }
       }
     }
     return written;
+  }
+
+  /** The updates that make these parents' fields match their suggestions, read at their current versions. */
+  private async updates(schema: LoadedSchema, parentType: string, field: string, rule: RollupRule, ids: number[]): Promise<Array<WriteOp & { id: number }>> {
+    const counts = await linkedCounts(this.deps.pool, schema, parentType, rule, ids);
+    const parentMeta = schema.types.get(parentType)!;
+    const rows = await this.deps.pool.query(`SELECT id, version, ${valueSelect(schema, parentMeta, field)} AS v FROM "${parentMeta.table}" t WHERE id = ANY($1::bigint[]) AND deleted_at IS NULL`, [ids]);
+    const ops: Array<WriteOp & { id: number }> = [];
+    for (const row of rows.rows) {
+      const value = suggest(rule, counts.get(Number(row.id)) ?? new Map());
+      if (value === null || value === (row.v ?? null)) continue;
+      ops.push({ op: "update", type: parentType, id: Number(row.id), version: Number(row.version), fields: { [field]: value } });
+    }
+    return ops;
+  }
+
+  /**
+   * One parent's update. A version conflict (someone edited the parent meanwhile, any field) reads it again and
+   * recomputes, a few times; a refused value (the field switched off in its project, ADR-0031) is logged and skipped,
+   * so one record never stops the follower.
+   */
+  private async writeOne(schema: LoadedSchema, parentType: string, field: string, rule: RollupRule, first: WriteOp & { id: number }): Promise<number> {
+    let op: (WriteOp & { id: number }) | undefined = first;
+    for (let attempt = 0; op && attempt < 3; attempt++) {
+      try {
+        await applyBatch(this.deps.pool, schema, null, [op]);
+        return 1;
+      } catch (e) {
+        if (e instanceof WriteError) {
+          console.warn(`rollup of ${parentType} ${op.id}.${field} not written: ${e.message}`);
+          return 0;
+        }
+        if (!(e instanceof ConflictError)) throw e;
+        op = (await this.updates(schema, parentType, field, rule, [op.id]))[0];
+      }
+    }
+    return 0;
   }
 }
 
@@ -253,13 +275,21 @@ interface AutoRule {
   rule: RollupRule;
 }
 
-/** Every valid rollup rule with `auto` on this schema. */
+const warned = new Set<string>();
+
+/** Every valid rollup rule with `auto` on this schema; one a later schema change broke is skipped, with a warning. */
 function autoRules(schema: LoadedSchema): AutoRule[] {
   const out: AutoRule[] = [];
   for (const t of schema.types.values())
     for (const f of t.fields.values()) {
       const r = f.settings.rollup;
-      if (isRollupShape(r) && r.auto && rollupProblem(schema, t.key, f.def, r) === null) out.push({ parentType: t.key, field: f.def.key, rule: r });
+      if (!isRollupShape(r) || !r.auto) continue;
+      const problem = rollupProblem(schema, t.key, f.def, r);
+      if (problem === null) out.push({ parentType: t.key, field: f.def.key, rule: r });
+      else if (!warned.has(`${schema.version}:${t.key}.${f.def.key}`)) {
+        warned.add(`${schema.version}:${t.key}.${f.def.key}`);
+        console.warn(`rollup of ${t.key}.${f.def.key} is off: ${problem}`);
+      }
     }
   return out;
 }

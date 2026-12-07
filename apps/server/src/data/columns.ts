@@ -278,14 +278,19 @@ function summaryColumn(
 function rollupColumn(pool: pg.Pool, schema: LoadedSchema, access: Access, type: string, key: string, field: string, i: number): PreparedColumn {
   const at = `column ${i}`;
   if (!access.schema.types.get(type)?.fields.has(field)) throw new QueryError(`${at}: unknown field "${field}" on "${type}"`);
+  const stored = schema.types.get(type)?.fields.get(field)?.settings.rollup;
+  if (stored === undefined || stored === null) throw new QueryError(`${at}: "${type}.${field}" has no rollup`);
+  // A rule a later schema change broke (a field retired, a value removed), or one over records the reader may not
+  // see, gives empty cells: the page still loads, and the admin sees the rule's problem when editing it.
   const rule = ruleOf(schema, type, field);
-  if (!rule) throw new QueryError(`${at}: "${type}.${field}" has no rollup`);
-  const child = access.schema.types.get(rule.type);
-  if (!child || !child.fields.has(rule.via) || !child.fields.has(rule.field)) throw new QueryError(`${at}: "${type}.${field}" has no rollup`);
+  const child = rule ? access.schema.types.get(rule.type) : undefined;
+  const usable = rule && child && child.fields.has(rule.via) && child.fields.has(rule.field) ? rule : null;
   return {
     key,
-    dependsOn: [rule.type],
+    dependsOn: rule ? [rule.type] : [],
     async compute(ids) {
+      if (!usable) return new Map(ids.map((id) => [id, null]));
+      const rule = usable;
       const counts = await linkedCounts(pool, schema, type, rule, ids, access);
       const out = new Map<number, unknown>();
       for (const id of ids) {

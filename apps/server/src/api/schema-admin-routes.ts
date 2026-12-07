@@ -108,17 +108,22 @@ export function registerSchemaAdminRoutes(api: FastifyInstance, ctx: Context): v
     },
     async (req) => {
       const { type, field } = req.params as { type: string; field: string };
-      const rollup = (req.body as { settings?: { rollup?: unknown } }).settings?.rollup;
+      // Administrators only, before anything about the schema is said in an error.
+      const actor = ctx.requireAdmin(req);
+      const patch = (req.body as { settings?: { rollup?: unknown; values?: Array<{ key: string }> } }).settings;
+      const rollup = patch?.rollup;
       if (rollup !== undefined && rollup !== null) {
-        // The rule names another type's fields and values: checked against the schema it will run on.
+        // The rule names another type's fields and values: checked against the schema it will run on, with this
+        // patch's own choices when it changes them too.
         const schema = await ctx.schema();
-        const def = schema.types.get(type)?.fields.get(field)?.def;
-        if (!def) throw new MetaError(`unknown field "${field}" on "${type}"`);
+        const current = schema.types.get(type)?.fields.get(field)?.def;
+        if (!current) throw new MetaError(`unknown field "${field}" on "${type}"`);
+        const def = Array.isArray(patch?.values) ? { ...current, values: patch.values.map((v) => v.key) } : current;
         if (!isRollupShape(rollup)) throw new MetaError("rollup must be { type, via, field, rules: [{ all | any: [values], then }], else?, auto? }");
         const problem = rollupProblem(schema, type, def, rollup);
         if (problem) throw new MetaError(`rollup: ${problem}`);
       }
-      await ctx.meta.updateField(ctx.requireAdmin(req), type, field, req.body as Parameters<MetaService["updateField"]>[3]);
+      await ctx.meta.updateField(actor, type, field, req.body as Parameters<MetaService["updateField"]>[3]);
       return done();
     },
   );

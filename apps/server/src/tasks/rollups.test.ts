@@ -112,6 +112,9 @@ describe("status rollups", { skip: skipWithoutDb }, () => {
       assert.equal(r.status, 400, JSON.stringify(bad));
     }
     assert.equal((await call("admin", "PATCH", "/api/schema/entity-types/shot/fields/code", { settings: { rollup: RULE } })).status, 400, "only on status and choice fields");
+    // Someone who is not an administrator learns nothing about the schema from the check.
+    const ann = await call("ann", "PATCH", "/api/schema/entity-types/shot/fields/status", { settings: { rollup: { ...RULE, type: "secret" } } });
+    assert.equal(ann.status, 403);
     assert.equal((await setRollup(RULE)).status, 200);
   });
 
