@@ -82,6 +82,7 @@ describe("linked columns", { skip: skipWithoutDb }, () => {
     ids.project = first.body.records[0].id;
     ids.sh010 = seeded.body.records[2].id;
     ids.t1 = seeded.body.records[7].id;
+    ids.sq = seeded.body.records[1].id;
   });
   after(async () => {
     await hub.stop();
@@ -172,5 +173,83 @@ describe("linked columns", { skip: skipWithoutDb }, () => {
     assert.deepEqual(stale, { t: "columns_stale", sub: "shots", types: ["task"] });
     assert.equal((await call("admin", "/api/columns", { type: "shot", ids: [ids.sh010], columns })).body.values[String(ids.sh010)].tasks, 3);
     ws.close();
+  });
+
+  test("path sorts and counts get throttled stale notices (ADR-0048)", async () => {
+    const ws = new WebSocket(`ws://${base}/api/ws`, { headers: { authorization: `Bearer ${tokens.admin}` } });
+    const inbox: Array<Record<string, any>> = [];
+    ws.on("message", (d) => inbox.push(JSON.parse(d.toString())));
+    await new Promise((r) => ws.once("open", r));
+    const waitFor = async (pred: (m: Record<string, any>) => boolean, after = 0) => {
+      for (let i = 0; i < 100; i++) {
+        const m = inbox.slice(after).find(pred);
+        if (m) return m;
+        await new Promise((r) => setTimeout(r, 30));
+      }
+      throw new Error(`no matching message in ${JSON.stringify(inbox.slice(after))}`);
+    };
+    const project = { type: "project", id: ids.project };
+    ws.send(JSON.stringify({ t: "sub", sub: "bad", type: "task", aggregates: { paths: ["entity:shot.nope"] } }));
+    assert.match((await waitFor((m) => m.t === "error" && m.sub === "bad")).message, /aggregates path/);
+    ws.send(JSON.stringify({ t: "sub", sub: "bad2", type: "task", aggregates: ["status"] }));
+    assert.match((await waitFor((m) => m.t === "error" && m.sub === "bad2")).message, /aggregates must be/);
+
+    // Tasks in progress, sorted by their shot's code; counts over every task and through shots to sequences.
+    ws.send(JSON.stringify({ t: "sub", sub: "tasks", type: "task", filter: { field: "status", op: "is", value: "ip" }, sort: [{ field: "entity:shot.code" }], aggregates: { paths: ["entity:shot.sequence.code"] } }));
+    await waitFor((m) => m.t === "view" && m.sub === "tasks");
+
+    // A task outside the view still changes the panel's counts.
+    let mark = inbox.length;
+    await call("admin", "/api/batch", { ops: [{ op: "create", type: "task", fields: { project, name: "outside", status: "fin", entity: { type: "shot", id: ids.sh010 } } }] });
+    assert.deepEqual(await waitFor((m) => m.t === "aggregates_stale", mark), { t: "aggregates_stale", sub: "tasks" });
+    assert.equal(inbox.slice(mark).some((m) => m.t === "columns_stale"), false, "the sort did not change");
+
+    // A shot's code reorders the view: the view comes again, in the new order; counts through shots are stale too.
+    const sh020 = (await call("admin", "/api/query", { type: "shot", filter: { field: "code", op: "is", value: "sh020" } })).body.records[0].id;
+    await call("admin", "/api/batch", { ops: [{ op: "create", type: "task", fields: { project, name: "second", status: "ip", entity: { type: "shot", id: sh020 } } }] });
+    const ordered = async () => (await call("admin", "/api/query", { type: "task", filter: { field: "status", op: "is", value: "ip" }, sort: [{ field: "entity:shot.code" }], limit: 1000 })).body.records.map((r: { id: number }) => r.id);
+    const before = await ordered();
+    await new Promise((r) => setTimeout(r, 1100));
+    mark = inbox.length;
+    const shot = (await call("admin", "/api/query", { type: "shot", filter: { field: "id", op: "is", value: ids.sh010 } })).body.records[0];
+    await call("admin", "/api/batch", { ops: [{ op: "update", type: "shot", id: ids.sh010, version: shot.version, fields: { code: "zz010" } }] });
+    const again = await waitFor((m) => m.t === "view" && m.sub === "tasks", mark);
+    assert.deepEqual(again.ids, await ordered());
+    assert.notDeepEqual(again.ids, before, "sh010's tasks moved to the end");
+    await waitFor((m) => m.t === "aggregates_stale", mark);
+
+    // A burst within the interval: one notice now, the rest merged into one when the second ends.
+    await new Promise((r) => setTimeout(r, 1100));
+    mark = inbox.length;
+    const started = Date.now();
+    for (const name of ["b1", "b2", "b3", "b4"]) await call("admin", "/api/batch", { ops: [{ op: "create", type: "task", fields: { project, name, status: "wtg" } }] });
+    const took = Date.now() - started;
+    await waitFor((m) => m.t === "aggregates_stale", mark);
+    await new Promise((r) => setTimeout(r, 1300));
+    // At most one notice per started second of the burst, plus the merged one at its end: fewer than one per event.
+    const notices = inbox.slice(mark).filter((m) => m.t === "aggregates_stale").length;
+    assert.ok(notices >= 2 && notices <= Math.ceil(took / 1000) + 1, `${notices} notices in ${took} ms`);
+    // The sequence is reached through a path the panel named.
+    await new Promise((r) => setTimeout(r, 1100));
+    mark = inbox.length;
+    const sq = (await call("admin", "/api/query", { type: "sequence", filter: { field: "id", op: "is", value: ids.sq } })).body.records[0];
+    await call("admin", "/api/batch", { ops: [{ op: "update", type: "sequence", id: ids.sq, version: sq.version, fields: { code: "sq010b" } }] });
+    await waitFor((m) => m.t === "aggregates_stale", mark);
+    ws.close();
+
+    // Ann may not see waiting tasks: a change to one sends her nothing; a change she may see does.
+    const annWs = new WebSocket(`ws://${base}/api/ws`, { headers: { authorization: `Bearer ${tokens.ann}` } });
+    const annBox: Array<Record<string, any>> = [];
+    annWs.on("message", (d) => annBox.push(JSON.parse(d.toString())));
+    await new Promise((r) => annWs.once("open", r));
+    annWs.send(JSON.stringify({ t: "sub", sub: "ann", type: "task", aggregates: {} }));
+    for (let i = 0; i < 100 && !annBox.some((m) => m.t === "view"); i++) await new Promise((r) => setTimeout(r, 30));
+    await call("admin", "/api/batch", { ops: [{ op: "create", type: "task", fields: { project, name: "hidden", status: "wtg" } }] });
+    await new Promise((r) => setTimeout(r, 600));
+    assert.equal(annBox.some((m) => m.t === "aggregates_stale"), false, JSON.stringify(annBox));
+    await call("admin", "/api/batch", { ops: [{ op: "create", type: "task", fields: { project, name: "shown", status: "ip" } }] });
+    for (let i = 0; i < 100 && !annBox.some((m) => m.t === "aggregates_stale"); i++) await new Promise((r) => setTimeout(r, 30));
+    assert.ok(annBox.some((m) => m.t === "aggregates_stale"));
+    annWs.close();
   });
 });

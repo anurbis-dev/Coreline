@@ -93,7 +93,7 @@ Review       review get TYPE ID FIELD | review export TYPE ID FIELD [--out FILE]
                                                        (review notes mirrored into note records, ADR-0042)
 Files        upload FILE [--attach TYPE:ID:FIELD --version N] [--wait]   (resumable, 8 MB chunks)
              files show ID | files limits | files members ID   (a .zip's members; ADR-0040)
-Live         watch TYPE [--filter JSON] [--sort f,-g]       (JSON lines until Ctrl+C)
+Live         watch TYPE [--filter JSON] [--sort f,-g] [--aggregates JSON]   (JSON lines until Ctrl+C; --aggregates '{"paths":[...]}' adds aggregates_stale)
 Admin        users list | users add LOGIN --name N [--email E] [--password-stdin] [--must-change] [--admin] [--person type:id]
              users update ID [--login L] [--name N] [--email E|none] [--active true|false] [--admin true|false] [--password-stdin] [--person type:id|none]
              users access LOGIN|ID [--project ID]      (what the user may see and change, per type and field)
@@ -1305,13 +1305,15 @@ async function writeOne(op: "create" | "update" | "delete" | "restore", rest: st
 }
 
 async function watch(rest: string[], io: Io, print: (v: unknown) => void): Promise<undefined> {
-  const { values, positionals } = parse(rest, { filter: { type: "string" }, sort: { type: "string" } });
+  const { values, positionals } = parse(rest, { filter: { type: "string" }, sort: { type: "string" }, aggregates: { type: "string" } });
   const [type] = need(positionals, 1, "watch TYPE");
+  // { "paths"?: [...] }: also print "aggregates_stale" when counts over the type go stale (ADR-0048).
+  const aggregates = values.aggregates ? await json(values.aggregates, io) : undefined;
   const { server, token } = await credentials(io);
   const ws = new WebSocket(server.replace(/^http/, "ws") + "/api/ws", { headers: { authorization: `Bearer ${token}` } });
   const filter = values.filter ? await json(values.filter, io) : undefined;
   const subscribe = () =>
-    ws.send(JSON.stringify({ t: "sub", sub: "watch", type, ...(filter !== undefined ? { filter } : {}), ...(values.sort ? { sort: sortOf(values.sort) } : {}) }));
+    ws.send(JSON.stringify({ t: "sub", sub: "watch", type, ...(filter !== undefined ? { filter } : {}), ...(values.sort ? { sort: sortOf(values.sort) } : {}), ...(aggregates !== undefined ? { aggregates } : {}) }));
   await new Promise<void>((resolve, reject) => {
     ws.on("unexpected-response", (_req, res) => reject(new CliError(res.statusCode === 401 ? EXIT.auth : EXIT.server, `server refused: HTTP ${res.statusCode}`)));
     ws.on("error", (e) => reject(new CliError(EXIT.server, e.message)));

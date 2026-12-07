@@ -112,7 +112,7 @@ Hidden records are never counted, and hidden fields cannot be aggregated or grou
 
 ### Sorting by a link path (F2)
 
-- `sort` in `/api/query`, realtime views and saved views accepts a path (`{ "field": "entity:shot.sequence.code" }`).
+- `sort` in `/api/query`, realtime views and saved views accepts a path (`{ "field": "entity:shot.sequence.code" }`); a saved view's `groupBy` may be a path too.
 - Each hop is a correlated subquery under the reader's row condition. A hidden or missing hop sorts as empty, last when ascending.
 - The final field must be sortable, as for own fields.
 - The page cursor carries the path values, so keyset paging stays exact.
@@ -123,11 +123,12 @@ Server-side, `group-counts` and `aggregate` take paths, as described above. Clie
 
 ### Realtime (rule 5)
 
-- **Path sorts.** A view sorted through a path depends on the hop types. A change there sends the existing `columns_stale { types }` notice, and the client re-sorts with fresh column values.
+- **Path sorts.** A view sorted through a path depends on the hop types. When one of their records changes, the view is sent again (`view` with the ids in the new order), because deltas carry no order; clients already take a repeated `view` as the new list.
 - **Throttled `columns_stale`.** It is sent at most once per second per subscription. The first notice goes out at once. Later ones within the second are merged (types and ids united) and sent when it ends. So a burst of task edits refreshes the page once.
 - **`aggregates_stale` (new).**
-  - A subscription can ask for it with `aggregates: { paths?: [...] }`. The server then sends `{ t: "aggregates_stale", sub }`, throttled the same way, when any record of the type, or of a type reached through the filter's or the given paths, changes.
-  - This includes records outside the view, since panel counts cover more than the current selection.
+  - A subscription can ask for it with `aggregates: { paths?: [...] }`. The server then sends `{ t: "aggregates_stale", sub }`, throttled the same way, when a record of the type, or of a type reached through the filter's or the given paths, changes.
+  - This includes records outside the view, since panel counts cover more than the current selection, but only records the reader may see now (or a record of the view that just left it): a change to a hidden record sends nothing, so the timing of notices reveals nothing about hidden records (rule 3).
+  - After a reconnect with `since`, or when changes came between the view's snapshot and the subscription, one notice is sent at once.
   - The notice carries no data. The client re-runs its `group-counts` / `aggregate` request, which applies permissions as usual.
 
 ### CLI (ADR-0012)
@@ -135,11 +136,12 @@ Server-side, `group-counts` and `aggregate` take paths, as described above. Clie
 - `coreline group TYPE FIELD [--bucket B] [--filter F] [--tz TZ]` (also `group-counts`);
 - `coreline group TYPE --section JSON ...`;
 - `coreline aggregate TYPE --agg FIELD:OP[:VALUES] ... [--group PATH[:BUCKET]] ... [--filter F]`;
-- `coreline query --sort PATH[:desc]`, which accepts paths.
+- `coreline query --sort PATH,-PATH`, which accepts paths;
+- `coreline watch TYPE --aggregates '{"paths":[...]}'`, which prints `aggregates_stale` too.
 
 ## Consequences
 
 - One code path counts for the panel, group headers, the summary row and later charts and overview widgets, so null handling, multi-value elements and hidden hops behave the same everywhere.
 - **Budgets** (ARCHITECTURE.md, the plan): 10 sections on a 100k-row project under 150 ms on fast-filter fields, and an aggregate grouped by one field on 100k tasks under 300 ms. They are measured by `tools/bench` (`npm run facets` there) and recorded in `docs/benchmarks/2026-12-02-facets.md`. Summaries pass, and so do panel counts with anything ticked. Panel counts with nothing ticked on 100k tasks do not: 191 ms p95 for 6 default sections on the 4-vCPU sandbox. The cost is PostgreSQL hashing 100k rows once per section, about as much as the engine's SQL takes, so the gap is in the work itself. The benchmark notes the next steps if such projects become common: a counts cache keyed by the journal position, fewer default sections, pre-aggregated counts. Non-indexed (JSONB) fields and paths are slower on big projects, and the picker should say so.
-- **Path sorts** cost a subquery per row and hop. They are fine at project scale, but not indexed, and a stored computed field is the way out if one is ever needed at 10M rows.
+- **Path sorts** cost a correlated subquery per row and hop, repeated in the cursor condition. They are fine at project scale (a page reads its rows through the sort, a realtime view up to 100,000 ids), but not indexed; a stored computed field is the way out if one is ever needed at 10M rows. This is the written reason under rule 6: no existing budget measures path sorts, and own-field sorts are unchanged.
 - **The `aggregates_stale` notice is coarse:** any change of the type wakes every panel on it, at most once a second. Each wake costs one statement per client, which is acceptable for a studio's number of open panels. Revisit with per-field dependencies if it shows up in measurements.

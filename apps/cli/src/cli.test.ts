@@ -198,6 +198,8 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     assert.equal((await cli("admin", ["aggregate", "task", "--agg", "cost"])).code, EXIT.usage);
     assert.equal((await cli("admin", ["aggregate", "task", "--agg", "name:sum"])).code, EXIT.invalid);
     assert.equal((await cli("admin", ["aggregate", "task", "--agg", "cost:sum:5"])).code, EXIT.invalid, "values go with percent only");
+    // Sorting through a link path (ADR-0048).
+    assert.deepEqual((await ok("admin", ["query", "task", "--sort=-project.name,name"])).records.map((r: { fields: { name: string } }) => r.fields.name), ["anim", "comp"]);
     // A path with a type hint: the operation is the last known op name.
     assert.deepEqual((await ok("admin", ["aggregate", "task", "--agg", "project:project.name:max"])).values, { "project:project.name:max": "Moon" });
     assert.equal((await cli("admin", ["group", "task", "--section", '{"field":"cost"}', "--bucket", "day"])).code, EXIT.usage);
@@ -712,7 +714,7 @@ path: ${exe}
     const check = () => {
       if (created && lines.some((l) => (l.t === "delta" && l.changes!.some((c) => c.id === created)) || (l.t === "view" && l.ids!.includes(created)))) gotNew();
     };
-    const watching = cli("admin", ["watch", "task", "--filter", '{"field":"status","op":"is","value":"wtg"}'], {
+    const watching = cli("admin", ["watch", "task", "--filter", '{"field":"status","op":"is","value":"wtg"}', "--aggregates", '{"paths":["project.name"]}'], {
       interrupted,
       onOut: (line) => {
         const m = JSON.parse(line);

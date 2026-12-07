@@ -5,7 +5,7 @@ import type { IncomingMessage, Server } from "node:http";
 import type { Duplex } from "node:stream";
 import pg from "pg";
 import { WebSocketServer, type WebSocket } from "ws";
-import { evaluateFilter, validateFilter, type EntityRecord, type ResolvedFilter } from "@coreline/shared";
+import { evaluateFilter, validateFilter, type EntityRecord, type ResolvedCondition, type ResolvedFilter } from "@coreline/shared";
 import { USER_EVENT, type AuthService, type User } from "../auth/auth.ts";
 import type { Access, PermissionService } from "../auth/permissions.ts";
 import type { SchemaCache } from "../api/schema-cache.ts";
@@ -38,8 +38,15 @@ interface Subscription {
   /** Filter or row condition goes through links: membership is decided in SQL, and linked types are watched. */
   viaSql: boolean;
   dependsOn: Set<string>;
-  /** Types whose changes can change the view's linked columns (ADR-0020); empty without columns. */
+  /** Types whose changes can change the view's linked columns (ADR-0020). */
   columnTypes: Set<string>;
+  /** Types a path sort goes through (ADR-0048): their changes reorder the view, so it is sent again, ordered. */
+  sortTypes: Set<string>;
+  timeZone: string | undefined;
+  /** With `aggregates`: types whose changes can change counts and summaries over the view's type (ADR-0048). */
+  aggregateTypes: Set<string> | null;
+  /** Notices sent at most once per interval: when the last went out, what waits, and the timer that sends it. */
+  throttle: Map<string, { last: number; types: Set<string>; ids: Set<number>; due: boolean; timer: ReturnType<typeof setTimeout> | null }>;
   ids: Set<number>;
   /** Events up to this seq are already reflected in `ids`. */
   fromSeq: number;
@@ -94,7 +101,12 @@ export interface HubDeps {
   files?: FileService;
   /** Coreline Decks online and commands to them (ADR-0050); the HTTP routes share the same router. */
   decks?: DeckRouter;
+  /** Least time between two `columns_stale` or `aggregates_stale` notices of one subscription (ADR-0048); default 1 s. */
+  staleIntervalMs?: number;
 }
+
+/** Most paths a subscription's `aggregates` may name. */
+const MAX_AGGREGATE_PATHS = 40;
 
 export class RealtimeHub {
   private readonly deps: HubDeps;
@@ -226,7 +238,7 @@ export class RealtimeHub {
   }
 
   private async onMessage(conn: Connection, raw: string): Promise<void> {
-    let msg: { t?: string; sub?: unknown; type?: unknown; id?: unknown; field?: unknown; filter?: unknown; sort?: unknown; since?: unknown; timeZone?: unknown; columns?: unknown };
+    let msg: { t?: string; sub?: unknown; type?: unknown; id?: unknown; field?: unknown; filter?: unknown; sort?: unknown; since?: unknown; timeZone?: unknown; columns?: unknown; aggregates?: unknown };
     try {
       msg = JSON.parse(raw);
     } catch {
@@ -264,7 +276,7 @@ export class RealtimeHub {
     }
     conn.reviews.delete(msg.sub);
     try {
-      await this.subscribe(conn, msg.sub, String(msg.type), msg.filter, msg.sort as SortKey[] | undefined, since, typeof msg.timeZone === "string" ? msg.timeZone : undefined, msg.columns);
+      await this.subscribe(conn, msg.sub, String(msg.type), msg.filter, msg.sort as SortKey[] | undefined, since, typeof msg.timeZone === "string" ? msg.timeZone : undefined, msg.columns, msg.aggregates);
     } catch (e) {
       if (e instanceof QueryError) return send(conn, { t: "error", sub: msg.sub, message: e.message });
       throw e;
@@ -280,6 +292,7 @@ export class RealtimeHub {
     since: number | null,
     timeZone?: string,
     columns?: unknown,
+    aggregates?: unknown,
   ) {
     const schema = await this.deps.schemas.get();
     const view = conn.access.schema.types.get(type);
@@ -297,7 +310,27 @@ export class RealtimeHub {
     // Linked columns are not sent over the socket: the client reads them with /api/columns and gets a
     // "columns_stale" notice when records they depend on change.
     const columnTypes = columns === undefined ? new Set<string>() : columnDependencies(this.deps.pool, schema, conn.access, type, columns as ColumnSpec[]);
-    const sub: Subscription = { sub: subId, type, filterInput, sort, filter, viaSql: dependsOn.size > 0, dependsOn, columnTypes, ids: new Set(), fromSeq: 0 };
+    // A path sort (ADR-0048) depends on the records it goes through: their changes reorder the view, which deltas do
+    // not carry, so the view is sent again in its new order (clients take a repeated "view" as the new list).
+    const sortTypes = new Set<string>();
+    const hopTypes = (path: unknown, what: string): string[] => {
+      const v = validateFilter({ field: path, op: "is_null" }, conn.access.schema.schema, type);
+      if (!v.ok) throw new QueryError(`${what}: ${v.errors.map((e) => e.message).join("; ")}`);
+      return (v.filter as ResolvedCondition).steps.map((s) => s.to);
+    };
+    if (Array.isArray(sort)) for (const k of sort) if (typeof k?.field === "string" && k.field.includes(".")) for (const t of hopTypes(k.field, `sort "${k.field}"`)) sortTypes.add(t);
+    // Counts and summaries over the type (filter panel, summary row) go stale when any record of the type changes, in the
+    // view or not, or a record they reach through the filter or the given paths.
+    let aggregateTypes: Set<string> | null = null;
+    if (aggregates !== undefined) {
+      const paths = (aggregates as { paths?: unknown } | null)?.paths ?? [];
+      const keys = aggregates && typeof aggregates === "object" && !Array.isArray(aggregates) ? Object.keys(aggregates) : null;
+      if (!keys || keys.some((k) => k !== "paths") || !Array.isArray(paths) || paths.length > MAX_AGGREGATE_PATHS)
+        throw new QueryError(`aggregates must be { "paths"?: [up to ${MAX_AGGREGATE_PATHS} field paths] }`);
+      aggregateTypes = new Set([type, ...dependsOn]);
+      for (const p of paths) for (const t of hopTypes(p, `aggregates path "${String(p)}"`)) aggregateTypes.add(t);
+    }
+    const sub: Subscription = { sub: subId, type, filterInput, sort, filter, viaSql: dependsOn.size > 0, dependsOn, columnTypes, sortTypes, timeZone, aggregateTypes, throttle: new Map(), ids: new Set(), fromSeq: 0 };
 
     // The id list and the journal position come from one snapshot, so they agree exactly (ADR-0010).
     const client = await this.deps.pool.connect();
@@ -339,6 +372,8 @@ export class RealtimeHub {
       sub.fromSeq = this.lastSeq;
       if (changes.length) send(conn, { t: "delta", seq: this.lastSeq, changes });
     }
+    // Counts the client held from before (a reconnect) or that changed since the snapshot may be out of date.
+    if (sub.aggregateTypes && (since !== null || this.lastSeq > seq)) this.notifyStale(conn, sub, "aggregates_stale", [], []);
   }
 
   /**
@@ -468,9 +503,22 @@ export class RealtimeHub {
       // Review deltas first: a client that keeps the batch's seq as its position already holds the review rows.
       await this.reviewBatch(conn, events, reviews);
       const changes: Change[] = [];
-      const stale: unknown[] = [];
+      const stale: Array<{ sub: Subscription; kind: "columns_stale" | "aggregates_stale"; types: string[]; ids: number[] }> = [];
+      const reorder: Subscription[] = [];
+      // Ids of changed records this reader may see, per type, computed once per connection and batch.
+      const visible = new Map<string, Promise<Set<number>>>();
+      const visibleOf = (t: string): Promise<Set<number>> => {
+        let v = visible.get(t);
+        if (!v) {
+          const changed = [...new Set((byType.get(t) ?? []).map((x) => x.id))];
+          v = conn.access.schema.types.has(t) && changed.length ? queryIds(this.deps.pool, schema, { type: t, onlyIds: changed }, conn.access).then((ids) => new Set(ids)) : Promise.resolve(new Set());
+          visible.set(t, v);
+        }
+        return v;
+      };
       for (const sub of conn.subs.values()) {
         const own = (byType.get(sub.type) ?? []).filter((x) => x.seq > sub.fromSeq).map((x) => x.id);
+        const wasInView = sub.aggregateTypes ? new Set(own.filter((id) => sub.ids.has(id))) : null;
         const linkedChanged = [...sub.dependsOn].some((t) => (byType.get(t) ?? []).some((x) => x.seq > sub.fromSeq));
         if (linkedChanged) {
           changes.push(...(await this.recomputeView(conn, sub, schema)));
@@ -482,13 +530,48 @@ export class RealtimeHub {
         if (sub.columnTypes.size) {
           const types = [...sub.columnTypes].filter((t) => (byType.get(t) ?? []).some((x) => x.seq > sub.fromSeq));
           const ownIds = [...new Set(own)].filter((id) => sub.ids.has(id));
-          if (types.length || ownIds.length) stale.push({ t: "columns_stale", sub: sub.sub, ...(types.length ? { types } : {}), ...(ownIds.length ? { ids: ownIds } : {}) });
+          if (types.length || ownIds.length) stale.push({ sub, kind: "columns_stale", types, ids: ownIds });
+        }
+        if (sub.sortTypes.size && [...sub.sortTypes].some((t) => (byType.get(t) ?? []).some((x) => x.seq > sub.fromSeq))) reorder.push(sub);
+        // Counts are stale only for changes the reader may see: a record visible now, or one of the view's that just
+        // left it. A change to a hidden record sends nothing, so notices do not reveal activity on hidden records.
+        if (sub.aggregateTypes) {
+          let seen = false;
+          for (const t of sub.aggregateTypes) {
+            const ids = (byType.get(t) ?? []).filter((x) => x.seq > sub.fromSeq).map((x) => x.id);
+            if (!ids.length) continue;
+            const v = await visibleOf(t);
+            if (ids.some((id) => v.has(id) || (t === sub.type && wasInView!.has(id)))) {
+              seen = true;
+              break;
+            }
+          }
+          if (seen) stale.push({ sub, kind: "aggregates_stale", types: [], ids: [] });
         }
         sub.fromSeq = Math.max(sub.fromSeq, lastSeq);
       }
       send(conn, changes.length ? { t: "delta", seq: lastSeq, changes } : { t: "seq", seq: lastSeq });
+      // A view sorted through a path, whose hop records changed: its ids again, in the new order.
+      for (const sub of reorder) {
+        const ids = await queryIds(
+          this.deps.pool,
+          schema,
+          { type: sub.type, ...(sub.filterInput !== undefined ? { filter: sub.filterInput } : {}), ...(sub.sort ? { sort: sub.sort } : {}), ...(sub.timeZone ? { timeZone: sub.timeZone } : {}) },
+          conn.access,
+        ).catch((e: unknown) => {
+          if (e instanceof QueryError) return null;
+          throw e;
+        });
+        if (!ids) {
+          send(conn, { t: "reload", sub: sub.sub, reason: "the view can no longer be ordered" });
+          conn.subs.delete(sub.sub);
+          continue;
+        }
+        sub.ids = new Set(ids);
+        send(conn, { t: "view", sub: sub.sub, seq: lastSeq, ids });
+      }
       // After the delta, so a client refreshing columns already holds the new rows.
-      for (const m of stale) send(conn, m as Parameters<typeof send>[1]);
+      for (const m of stale) this.notifyStale(conn, m.sub, m.kind, m.types, m.ids);
     }
     this.lastSeq = lastSeq;
   }
@@ -616,6 +699,45 @@ export class RealtimeHub {
       ...added.map((id): Change => ({ sub: sub.sub, op: "upsert", id, record: strip(records.get(id)!, view) })),
       ...removed.map((id): Change => ({ sub: sub.sub, op: "remove", id })),
     ];
+  }
+
+  /**
+   * Sends a stale notice at most once per interval per subscription (ADR-0048): the first at once, later ones merged
+   * (types and ids united) and sent when the interval ends, so a burst of edits makes one refresh, not one per event.
+   */
+  private notifyStale(conn: Connection, sub: Subscription, kind: "columns_stale" | "aggregates_stale", types: string[], ids: number[]): void {
+    const interval = this.deps.staleIntervalMs ?? 1000;
+    let st = sub.throttle.get(kind);
+    if (!st) {
+      st = { last: 0, types: new Set(), ids: new Set(), due: false, timer: null };
+      sub.throttle.set(kind, st);
+    }
+    for (const t of types) st.types.add(t);
+    for (const id of ids) st.ids.add(id);
+    st.due = true;
+    const state = st;
+    const flush = () => {
+      state.timer = null;
+      // The view may have ended or been replaced, or the socket closed, while the notice waited.
+      if (!state.due || conn.subs.get(sub.sub) !== sub || !this.conns.has(conn)) return;
+      const t = [...state.types];
+      const i = [...state.ids].filter((id) => sub.ids.has(id));
+      state.types.clear();
+      state.ids.clear();
+      state.due = false;
+      // Only a notice that goes out starts a new interval.
+      if (kind === "aggregates_stale") send(conn, { t: kind, sub: sub.sub });
+      else if (t.length || i.length) send(conn, { t: kind, sub: sub.sub, ...(t.length ? { types: t } : {}), ...(i.length ? { ids: i } : {}) });
+      else return;
+      state.last = Date.now();
+    };
+    if (state.timer) return;
+    const wait = state.last + interval - Date.now();
+    if (wait <= 0) flush();
+    else {
+      state.timer = setTimeout(flush, wait);
+      state.timer.unref?.();
+    }
   }
 
   /** Sends the new unread notification count to the connections of these users (ADR-0023). */

@@ -2,12 +2,12 @@
 // personal or shared, for one project or all. Changes are journaled as "_view" events.
 
 import type pg from "pg";
-import { validateFilter } from "@coreline/shared";
+import { validateFilter, type ResolvedCondition } from "@coreline/shared";
 import type { Access } from "../auth/permissions.ts";
 import { appendEvents, inTransaction, notifyEvents } from "../journal.ts";
 import type { LoadedSchema } from "../meta/meta.ts";
 import { prepareColumns, type ColumnSpec } from "./columns.ts";
-import type { SortKey } from "./query.ts";
+import { SORTABLE, type SortKey } from "./query.ts";
 
 export interface ViewDefinition {
   filter?: unknown;
@@ -55,8 +55,14 @@ export function checkDefinition(pool: pg.Pool, schema: LoadedSchema, access: Acc
     const v = validateFilter(d.filter, access.schema.schema, type, { me: access.user.person, myProjects: access.myProjects });
     if (!v.ok) throw new ViewError(400, `invalid filter: ${v.errors.map((e) => `${e.at || "/"} ${e.message}`).join("; ")}`);
   }
-  for (const s of d.sort ?? []) if (!t.fields.has(s.field)) throw new ViewError(400, `unknown sort field "${s.field}"`);
   if (d.sort !== undefined && (!Array.isArray(d.sort) || d.sort.length > 5)) throw new ViewError(400, "sort is a list of at most 5 keys");
+  // Sort keys and the group field may be paths through single links (ADR-0048).
+  const usable = (path: unknown) => typeof path === "string" && (t.fields.has(path) || (path.includes(".") && validateFilter({ field: path, op: "is_null" }, access.schema.schema, type).ok));
+  for (const s of d.sort ?? []) {
+    if (!usable(s?.field)) throw new ViewError(400, `unknown sort field "${String(s?.field)}"`);
+    const v = validateFilter({ field: s.field, op: "is_null" }, access.schema.schema, type);
+    if (v.ok && !SORTABLE.has((v.filter as ResolvedCondition).field.type)) throw new ViewError(400, `cannot sort by ${(v.filter as ResolvedCondition).field.type} field "${s.field}"`);
+  }
   if (d.fields !== undefined) {
     if (!Array.isArray(d.fields) || d.fields.length > 200) throw new ViewError(400, "fields is a list of at most 200 field keys");
     for (const f of d.fields) if (!t.fields.has(f)) throw new ViewError(400, `unknown field "${f}"`);
@@ -68,7 +74,7 @@ export function checkDefinition(pool: pg.Pool, schema: LoadedSchema, access: Acc
       throw new ViewError(400, (e as Error).message);
     }
   }
-  if (d.groupBy !== undefined && d.groupBy !== null && !t.fields.has(d.groupBy)) throw new ViewError(400, `unknown group field "${d.groupBy}"`);
+  if (d.groupBy !== undefined && d.groupBy !== null && !usable(d.groupBy)) throw new ViewError(400, `unknown group field "${String(d.groupBy)}"`);
   return d;
 }
 
