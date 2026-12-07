@@ -11,8 +11,6 @@
 
 /** Fired after the ids or any record changed. */
 export const CHANGE_EVENT = "change";
-/** Fired when the server sent changes made to records of the view (not when records were only fetched). */
-export const DELTA_EVENT = "delta";
 /** How many records one request fetches. */
 export const PAGE = 200;
 /** How many rows one column refresh asks for (the server takes up to 1,000). */
@@ -92,8 +90,6 @@ export class LiveView extends EventTarget {
   apply(msg) {
     switch (msg.t) {
       case "view":
-        // A view sent again (after a reconnect) carries changes missed meanwhile: like a delta for listeners.
-        if (this.ready) queueMicrotask(() => this.dispatchEvent(new Event(DELTA_EVENT)));
         this.ids = msg.ids;
         this.indexValid = false;
         this.unordered = false;
@@ -139,7 +135,6 @@ export class LiveView extends EventTarget {
             this.unverified.delete(c.id);
           }
         }
-        this.dispatchEvent(new Event(DELTA_EVENT));
         break;
       case "columns_stale": {
         // Records of other types changed: every loaded row may show something else. Otherwise only these rows.

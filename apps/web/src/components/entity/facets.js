@@ -12,10 +12,11 @@ import { t } from "../../i18n/index.js";
 import { api, errorMessageKey } from "../../lib/api.js";
 import { h, render } from "../../lib/dom.js";
 import { PATH_SEPARATOR, pathChoices, resolvePath } from "../../lib/field-paths.js";
-import { DATE_PRESETS, LIST_TYPES, bucketRange, changeSections, panelSections, sectionKind } from "../../lib/filter-panel.js";
+import { DATE_PRESETS, LIST_TYPES, bucketRange, changeSections, panelSections, sectionKind, watchSpec } from "../../lib/filter-panel.js";
 import { formatValue } from "../../lib/format.js";
 import { clearedFilters, countConditions, facetCondition, viewFilter } from "../../lib/grid-state.js";
 import { NAMES_EVENT, links } from "../../lib/links.js";
+import { realtime } from "../../lib/realtime.js";
 import { choicesOf } from "../../lib/schema.js";
 import { accordion, checkItem, iconButton } from "../../ui/controls.js";
 import { icon } from "../../ui/icons.js";
@@ -46,6 +47,8 @@ const SEARCH_FROM = 9;
 const DATE_BUCKET = "week";
 /** Sections one /group-counts request counts at most (the server's limit, ADR-0048). */
 const MAX_BATCH = 20;
+/** Counts are re-run at most this often while changes arrive (rule 5). */
+const STALE_MS = 1000;
 /** Typing in a text or range box filters after this pause. */
 const TYPING_MS = 400;
 
@@ -169,6 +172,8 @@ export function createFacets(o) {
    * @param {Section[]} [only] the sections to count; all open countable ones by default
    */
   const load = async (only) => {
+    // The counts' filter may have changed (a tick, the advanced builder): the live signal follows its paths.
+    watch();
     const open = (only ?? sections()).filter((s) => opened[s.key] && countable(s));
     if (!open.length) return;
     const tickets = Object.fromEntries(open.map((s) => [s.key, (asked[s.key] = (asked[s.key] ?? 0) + 1)]));
@@ -217,6 +222,61 @@ export function createFacets(o) {
     await Promise.all(parts.map(count));
     if (!destroyed) draw();
   };
+  /**
+   * The panel's own live signal (ADR-0048): a subscription to an empty view that asks for `aggregates_stale`
+   * (`watchSpec`), so any change the counts depend on, in the grid's view or not, re-counts the open sections. It lives
+   * as long as the panel and follows its sections and the filter the counts run under; the grid's own view is never
+   * touched. Every `view` it gets (the first, and after a reconnect or a catch-up the server gave up on) re-counts too,
+   * so nothing written meanwhile is missed. If the server refuses its paths, it falls back to watching the type alone.
+   */
+  /** @type {(() => void) | null} */
+  let unwatch = null;
+  let watched = "";
+  let typeOnly = false;
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let staleTimer;
+  let staleAgain = false;
+  /** Re-counts at once, then at most once per STALE_MS while signals keep coming (rule 5). */
+  const stale = () => {
+    if (destroyed) return;
+    if (staleTimer !== undefined) {
+      staleAgain = true;
+      return;
+    }
+    reload();
+    staleTimer = setTimeout(function tick() {
+      staleTimer = undefined;
+      if (staleAgain && !destroyed) {
+        staleAgain = false;
+        reload();
+        staleTimer = setTimeout(tick, STALE_MS);
+      }
+    }, STALE_MS);
+  };
+  const watch = () => {
+    if (destroyed) return;
+    const spec = watchSpec(o.type.key, sections().map((s) => s.key), viewFilter(o.state(), o.projectId, o.extra, isList), typeOnly);
+    const key = JSON.stringify(spec);
+    if (unwatch && key === watched) return;
+    unwatch?.();
+    watched = key;
+    let first = true;
+    unwatch = realtime.subscribe(spec, (msg) => {
+      if (msg.t === "aggregates_stale") stale();
+      else if (msg.t === "view") {
+        // The first view only confirms the subscription after the first count; later ones follow a gap.
+        if (!first) stale();
+        first = false;
+      } else if (msg.t === "error" && !typeOnly) {
+        // A path the server refuses (a field hidden since): keep the signal for the type itself.
+        typeOnly = true;
+        unwatch?.();
+        unwatch = null;
+        watch();
+      }
+    });
+  };
+
   /** After the filter or the data changed: counts load again (closed sections when opened). */
   const reload = () => {
     for (const s of sections()) if (!opened[s.key]) delete options[s.key];
@@ -281,12 +341,14 @@ export function createFacets(o) {
   const removeSection = (/** @type {Section} */ s) => {
     cancelTyping(s.key);
     o.setSections?.(changeSections(o.type, startList(), studio(), { remove: s.key }));
+    watch();
     dropHidden(new Set(sections().map((x) => x.key)));
     reload();
     draw();
   };
   const resetSections = () => {
     o.setSections?.(null);
+    watch();
     // The defaults as shown, the ranking when the studio's list resolves to nothing here.
     dropHidden(new Set(sections().map((x) => x.key)));
     reload();
@@ -295,6 +357,7 @@ export function createFacets(o) {
   /** @param {SectionSpec} spec */
   const addSection = (spec) => {
     o.setSections?.(changeSections(o.type, startList(), studio(), { add: spec }));
+    watch();
     opened[spec.field] = true;
     const added = sections().find((x) => x.key === spec.field);
     if (added) void load([added]);
@@ -578,6 +641,8 @@ export function createFacets(o) {
 
   window.addEventListener("keyup", applyStaged);
   links.addEventListener(NAMES_EVENT, draw);
+  // Subscribe before the first count, so a change written in between is still signalled.
+  watch();
   draw();
   return {
     el: box,
@@ -594,6 +659,9 @@ export function createFacets(o) {
       window.removeEventListener("keyup", applyStaged);
       links.removeEventListener(NAMES_EVENT, draw);
       for (const timer of Object.values(typing)) clearTimeout(timer);
+      clearTimeout(staleTimer);
+      unwatch?.();
+      unwatch = null;
       // Typed text not applied yet is applied now, unless the page is going away.
       if (apply) for (const run of Object.values(pending)) run();
       destroyed = true;

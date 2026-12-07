@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { DEFAULT_SECTIONS, bucketRange, changeSections, cleanSpec, defaultSections, panelSections, rangeCondition, sectionKind } from "./filter-panel.js";
+import { DEFAULT_SECTIONS, MAX_WATCH_PATHS, filterPaths, watchSpec, bucketRange, changeSections, cleanSpec, defaultSections, panelSections, rangeCondition, sectionKind } from "./filter-panel.js";
 import { facetCondition, viewFilter } from "./grid-state.js";
 
 const field = (/** @type {string} */ key, /** @type {string} */ type, extra = {}) => ({ key, label: key[0].toUpperCase() + key.slice(1), type, builtin: false, required: false, filterable: true, unique: false, description: "", ...extra });
@@ -111,4 +111,18 @@ test("ticks compile by kind: lists with contains_any, ranges OR-ed with values a
       { field: "status", op: "in", value: ["ip"] },
     ],
   });
+});
+
+test("live counts: the panel watches the type, its section paths and the paths of the filter it counts under", () => {
+  const filter = { and: [{ field: "project", op: "is", value: 1 }, { or: [{ field: "entity:shot.sequence.status", op: "in", value: ["ip"] }, { not: { field: "step.name", op: "is", value: "x" } }] }] };
+  assert.deepEqual(filterPaths(filter).sort(), ["entity:shot.sequence.status", "step.name"]);
+  assert.deepEqual(watchSpec("task", ["status", "entity:shot.sequence", "step.name"], filter), {
+    type: "task",
+    filter: { field: "id", op: "is", value: 0 },
+    aggregates: { paths: ["entity:shot.sequence", "entity:shot.sequence.status", "step.name"] },
+  });
+  assert.deepEqual(watchSpec("task", ["status"], undefined).aggregates, {});
+  assert.deepEqual(watchSpec("task", ["a.b"], undefined, true).aggregates, {}, "paths refused: the type alone");
+  const many = Array.from({ length: 50 }, (_, i) => `l${String(i).padStart(2, "0")}.x`);
+  assert.equal(watchSpec("task", many, undefined).aggregates.paths?.length, MAX_WATCH_PATHS);
 });
