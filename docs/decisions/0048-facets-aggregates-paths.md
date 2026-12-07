@@ -62,7 +62,7 @@ Nothing new is needed for the presets: today is `in_calendar` with `day`, this w
   - `date` and `datetime` take `day`, `week` (Monday), `month` or `year`. A group's value is the first day of its period, `"YYYY-MM-DD"`. Date-times are counted in the request's `timeZone`, which defaults to UTC.
   - Number types take `{ "width": w }`. A group's value is the lower bound, `floor(v / w) * w`.
   - A `datetime` can only be grouped with a bucket; `longtext`, files and images cannot be grouped.
-- **Order and limits.** Groups come ordered by value, ascending, with empty last (or by count with `order: "count"`). The first level is cut at `limit` groups; a nested level at `limit` groups under each kept parent, and groups whose parent was cut are dropped. `truncated` says something was cut.
+- **Order and limits.** Groups come ordered by value, ascending, with empty last (or by count with `order: "count"`). The first level is cut at `limit` groups; a nested level at `limit` groups under each kept parent, and groups whose parent was cut are dropped. Ordering by count works with one level only: with nested levels, the cut of children would need their parents' order in SQL, and without it every child of every parent would come back. `truncated` says something was cut.
 - **Lists aggregated and grouped.** A list that is both a group level and the field of a `breakdown` or `count_distinct` is unnested twice, so a group's records still show their other elements (the "urgent" group's tasks also count their "vfx" tag).
 - **The final link of a path** is a field value like any other: a link from a visible record to a record the reader may not see is shown (as `/api/query` shows it); only fields read *through* a hidden record are empty.
 - **Values come back in the form records carry them:**
@@ -132,8 +132,8 @@ Server-side, `group-counts` and `aggregate` take paths, as described above. Clie
 
 ### CLI (ADR-0012)
 
-- `coreline group-counts TYPE FIELD [--bucket B] [--filter F] [--time-zone TZ]`;
-- `coreline group-counts TYPE --section JSON ...`;
+- `coreline group TYPE FIELD [--bucket B] [--filter F] [--tz TZ]` (also `group-counts`);
+- `coreline group TYPE --section JSON ...`;
 - `coreline aggregate TYPE --agg FIELD:OP[:VALUES] ... [--group PATH[:BUCKET]] ... [--filter F]`;
 - `coreline query --sort PATH[:desc]`, which accepts paths.
 

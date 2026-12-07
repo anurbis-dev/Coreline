@@ -312,8 +312,10 @@ describe("aggregation engine", { skip: skipWithoutDb }, () => {
           [["fin"], ["fin", null]],
         );
         assert.equal(r!.truncated, true);
-        const [byCount] = await runAggregates(db.pool, schema, { type, queries: [{ groupBy: [{ field: "status" }, { field: "assignees" }], limit: 1, order: "count" }] });
-        assert.deepEqual(byCount!.groups.map((g) => [g.by, g.count]), [[["ip"], 2], [["ip", person(1)], 1]]);
+        // Ordered by count, nested levels could not be cut in SQL: refused rather than returned whole.
+        await assert.rejects(runAggregates(db.pool, schema, { type, queries: [{ groupBy: [{ field: "status" }, { field: "assignees" }], limit: 1, order: "count" }] }), /one group level/);
+        const [byCount] = await runAggregates(db.pool, schema, { type, queries: [{ groupBy: [{ field: "assignees" }], limit: 1, order: "count" }] });
+        assert.deepEqual(byCount!.groups.map((g) => [g.by, g.count]), [[[person(1)], 2]]);
       });
 
       test("bad requests are refused", async () => {
