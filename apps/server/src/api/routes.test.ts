@@ -82,6 +82,24 @@ describe("HTTP API", { skip: skipWithoutDb }, () => {
     assert.equal((await call("POST", "/api/group-counts", { type: "shot" })).status, 400, "field or sections");
     assert.equal((await call("POST", "/api/group-counts", { type: "shot", field: "status" })).body.truncated, false);
     assert.equal((await call("POST", "/api/group-counts", { type: "shot", sections: [{ field: "created_at" }] })).body.error.message, 'section 0: group date-times by a bucket (day, week, month, year)');
+    // Summaries (ADR-0048): totals, and per group with `groupBy`.
+    const summary = await call("POST", "/api/aggregate", {
+      type: "shot",
+      groupBy: ["status"],
+      aggregates: [{ op: "count" }, { op: "breakdown", field: "status" }, { key: "final", op: "percent", field: "status", values: ["fin"] }, { op: "max", field: "code" }],
+    });
+    assert.equal(summary.status, 200, JSON.stringify(summary.body));
+    assert.equal(summary.body.count, 2);
+    assert.deepEqual(summary.body.values, { count: 2, "status:breakdown": [{ value: "fin", count: 1 }, { value: "ip", count: 1 }], final: 50, "code:max": "sh020" });
+    assert.deepEqual(summary.body.groups.map((g: { by: unknown[]; count: number }) => [g.by, g.count]), [[["fin"], 1], [["ip"], 1]]);
+    assert.equal(summary.body.truncated, false);
+    assert.equal("groups" in (await call("POST", "/api/aggregate", { type: "shot", aggregates: [{ op: "count" }] })).body, false, "no groups without groupBy");
+    assert.equal((await call("POST", "/api/aggregate", { type: "shot", aggregates: [{ op: "median", field: "code" }] })).status, 400);
+    assert.equal((await call("POST", "/api/aggregate", { type: "shot", aggregates: [{ op: "sum", field: "code" }] })).status, 400);
+    assert.equal((await call("POST", "/api/aggregate", { type: "shot", groupBy: ["a", "b", "c", "d"], aggregates: [] })).status, 400);
+    assert.equal((await call("POST", "/api/aggregate", { type: "shot", groupBy: ["status", "code"], order: "count", aggregates: [] })).status, 400, "count order on one level only");
+    assert.equal((await call("POST", "/api/aggregate", { type: "shot", aggregates: [{ key: "__proto__", op: "count" }] })).status, 400);
+    assert.equal((await call("POST", "/api/aggregate", { type: "shot", aggregates: [{ op: "max", field: "code", values: ["x"] }] })).status, 400);
     // Default sections a reader cannot count are left out, and a type left with none falls back to the client's ranking.
     const saved = await call("PATCH", "/api/settings", {
       "ui.filterSections": { shot: [{ field: "status" }, { field: "created_at" }, { field: "status", bucket: "week" }, { field: "nope" }], project: [{ field: "created_at" }] },
