@@ -16,7 +16,9 @@ import { readPersonal, writePersonal } from "./personal-storage.js";
  * @typedef {{ field: string, dir: "asc" | "desc" }} GroupRule
  * @typedef {{ viewMode: ViewMode, columns: ColumnConfig[], formats: Record<string, ColumnFormat>, group: GroupRule[],
  *   collapsed: Record<string, boolean>, cardFields: string[], inspector: boolean, inspectorWidth: number, listWidth: number,
- *   density: Density, version: number }} PageConfig
+ *   density: Density, version: number, filters: boolean, filterSections: string[] | null }} PageConfig
+ *   `filters`: the Filters panel is docked on the right, in the inspector's place (plan F1); `filterSections`: the
+ *   person's own section list, null for the type's defaults (lib/filter-panel.js)
  */
 
 export const VIEW_MODES = /** @type {const} */ (["table", "cards", "list"]);
@@ -103,6 +105,8 @@ export function defaultConfig(fields, displayField, options = {}) {
     listWidth: 340,
     density: "compact",
     version: CONFIG_VERSION,
+    filters: false,
+    filterSections: null,
   };
 }
 
@@ -146,6 +150,8 @@ export function normalizeConfig(saved, fields, displayField, options = {}) {
     listWidth: Number(raw.listWidth) || base.listWidth,
     density: DENSITIES.includes(/** @type {Density} */ (raw.density)) ? /** @type {Density} */ (raw.density) : base.density,
     version: CONFIG_VERSION,
+    filters: Boolean(raw.filters),
+    filterSections: Array.isArray(raw.filterSections) ? [...new Set(raw.filterSections.filter((k) => typeof k === "string"))] : null,
   };
 }
 
