@@ -75,6 +75,11 @@
         white-space: pre-wrap;
         word-break: break-word;
       }
+      #notice {
+        margin: 0 0 6px;
+        padding: 6px;
+        border: 1px solid #c90;
+      }
       #message[data-ok="false"] {
         color: #ffb4b4;
       }
@@ -82,6 +87,7 @@
   </head>
   <body>
     <p id="active"></p>
+    <p id="notice" role="status" style="display: none"></p>
     <table>
       <thead>
         <tr>

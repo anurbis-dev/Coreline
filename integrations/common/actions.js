@@ -121,6 +121,43 @@ export function linkType(record, linkTypes) {
   return wanted.find((t) => found.has(t)) ?? null;
 }
 
+/** The project a record belongs to: its `project` link, the record itself for a project, or null. */
+export function projectOf(record) {
+  if (!record || typeof record !== "object") return null;
+  if (record.type === "project" && Number.isInteger(record.id)) return record.id;
+  const link = record.fields && typeof record.fields === "object" ? record.fields.project : null;
+  return link && typeof link === "object" && Number.isInteger(link.id) ? link.id : null;
+}
+
+/**
+ * Whether Coreline is switched off for a project, from the agent's GET /plugins answer (ADR-0056): the project lists
+ * the program and its enabled plugins leave "coreline" out. A project that does not list the program, an unknown
+ * project, or an answer in another shape is not "off": the panel then works as usual.
+ */
+export function corelineOff(answer) {
+  return Boolean(answer && typeof answer === "object" && answer.used === true && Array.isArray(answer.plugins) && !answer.plugins.includes("coreline"));
+}
+
+/**
+ * Coreline's state for the project at hand (ADR-0056). UXP panels are installed for every project, so a panel asks:
+ * the project of the task it acts on, else the project the agent last started this program in. Answers
+ * `{ off, project, message }`; `message` is the notice to show instead of the task actions when `off`. An agent that
+ * cannot answer (not running, or older than GET /plugins) means "not off".
+ */
+export async function corelineState(client, appKey, task) {
+  let project = null;
+  if (task && task[0] && task[1] != null) project = projectOf(await recordOf(client, [task[0], asId(task[1])]));
+  let answer;
+  try {
+    answer = await client.plugins(appKey, project);
+  } catch (error) {
+    if (error instanceof AgentError) return { off: false, project, message: "" };
+    throw error;
+  }
+  const at = answer && Number.isInteger(answer.project) ? answer.project : project;
+  return corelineOff(answer) ? { off: true, project: at, message: text("coreline.off") } : { off: false, project: at, message: "" };
+}
+
 /** [work template, publish template] for this task on this host. `{link}` becomes the linked entity type. */
 export function templatesFor(host, record) {
   let linkTypes = setting(host, "linkTypes", LINK_TYPES);
