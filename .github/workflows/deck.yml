@@ -128,7 +128,7 @@ jobs:
           next=$(node -e 'const [a,b,c]=process.argv[1].split("-")[0].split(".").map(Number);console.log(`${a}.${b}.${c+1}`)' "$old")
           echo "old $old, update $next"
           echo "DECK_UPDATE_VERSION=$next" >> "$GITHUB_ENV"
-          npx electron-builder ${{ matrix.update }} --publish never -c.extraMetadata.version="$next" -c.directories.output=dist/update
+          CORELINE_DECK_VERSION="$next" node scripts/build.mjs ${{ matrix.update }} --publish never -c.directories.output=dist/update
           ls -l dist/update
       - name: Mandatory update in the built app (old version installs the new one and restarts)
         if: runner.os != 'Linux'
