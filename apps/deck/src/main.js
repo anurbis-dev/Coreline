@@ -5,22 +5,27 @@
 
 import { app, BrowserWindow, ipcMain, Menu, nativeImage, net, protocol, safeStorage, shell, Tray } from "electron";
 import electronUpdater from "electron-updater";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import * as fsSync from "node:fs";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import * as fsp from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import { dirname, extname, join, normalize, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { accountPage, defaultConfigPath } from "./account.js";
 import { devAgentEntry } from "./agent-process.js";
 import { Autostart, HIDDEN_FLAG } from "./autostart.js";
 import { DECK_SCHEME, findDeckLink, parseDeckLink } from "./deep-link.js";
+import { loadDevice } from "./device.js";
 import { KeyStore } from "./key-store.js";
 import { Launcher } from "./launcher.js";
 import { readSettings, writeSettings } from "./settings.js";
 import { runSmoke, smokeConfig } from "./smoke.js";
 import { trayBitmap } from "./tray-icon.js";
-import { runUpdateSmoke } from "./update-smoke.js";
-import { macSignature, Updates, updateMode } from "./updater.js";
+import { finishApplySmoke, runApplySmoke, runUpdateSmoke } from "./update-smoke.js";
+import { installAppImage, installNow, macBundle, macReadOnly, relaunchArgs, Updates, updateMode } from "./updater.js";
+import { MacZipUpdater, relocate } from "./mac-updater.js";
+import { isUxpHost, Panels } from "./uxp-panels.js";
 import { createTranslator } from "./ui/i18n.js";
 import en from "./locales/en.json" with { type: "json" };
 
@@ -36,11 +41,60 @@ const smokeAt = process.argv.indexOf("--smoke");
 const smokeOut = smokeAt >= 0 ? process.argv[smokeAt + 1] : process.env.CORELINE_DECK_SMOKE;
 const updateSmokeAt = process.argv.indexOf("--smoke-updates");
 const updateSmokeOut = updateSmokeAt >= 0 ? process.argv[updateSmokeAt + 1] : undefined;
+const applySmokeAt = process.argv.indexOf("--smoke-apply-update");
+const applySmokeDir = applySmokeAt >= 0 ? process.argv[applySmokeAt + 1] : undefined;
+
+/**
+ * Runs a command and collects its output; never throws.
+ * @param {string} cmd
+ * @param {string[]} args
+ * @returns {Promise<{ code: number, stdout: string, stderr: string }>}
+ */
+function run(cmd, args) {
+  return new Promise((resolve) =>
+    execFile(cmd, args, { timeout: 120_000, windowsHide: true, maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) =>
+      resolve({ code: error ? (typeof error.code === "number" ? error.code : 1) : 0, stdout: String(stdout), stderr: String(stderr) }),
+    ),
+  );
+}
+
+/**
+ * The updater of this platform (ADR-0056): Deck's own on macOS (no Squirrel.Mac), electron-updater elsewhere, with the
+ * AppImage put in place by one rename under its own name.
+ * @returns {import("./updater.js").UpdaterLike}
+ */
+function makeUpdater() {
+  if (process.platform === "darwin") {
+    return new MacZipUpdater({
+      currentVersion: app.getVersion(),
+      arch: process.arch,
+      bundle: macBundle(process.execPath),
+      home: homedir(),
+      cacheDir: join(app.getPath("userData"), "updates"),
+      fs: /** @type {import("./mac-updater.js").Fs} */ (/** @type {unknown} */ (fsSync)),
+      run,
+      spawn: (cmd, args, opts) => spawn(cmd, args, opts),
+      quit: () => app.quit(),
+    });
+  }
+  const u = /** @type {any} */ (electronUpdater.autoUpdater);
+  if (process.platform === "linux") {
+    u.doInstall = (/** @type {{ isForceRunAfter: boolean }} */ options) =>
+      installAppImage({
+        appImage: process.env.APPIMAGE,
+        downloaded: u.installerPath,
+        run: options.isForceRunAfter,
+        args: relaunchArgs(process.argv.slice(1)),
+        env: process.env,
+        fs: fsSync,
+        spawn: (cmd, args, opts) => spawn(cmd, args, opts),
+      });
+  }
+  return u;
+}
 
 /** How this install updates (ADR-0053): in place, a link to the download page, or not at all. */
 function installMode() {
-  /** @type {(cmd: string, args: string[]) => Promise<{ code: number, stderr: string }>} */
-  const run = (cmd, args) => new Promise((resolve) => execFile(cmd, args, (error, _out, stderr) => resolve({ code: error ? 1 : 0, stderr: String(stderr) })));
   return updateMode({
     packaged: app.isPackaged,
     platform: process.platform,
@@ -56,7 +110,6 @@ function installMode() {
         return null;
       }
     },
-    macSignature: (bundle) => macSignature(run, bundle),
   });
 }
 
@@ -137,7 +190,7 @@ if (updateSmokeOut) {
       platform: process.platform,
       arch: process.arch,
       mode: await installMode(),
-      updater: () => electronUpdater.autoUpdater,
+      updater: makeUpdater,
       versions: { electron: process.versions.electron, deck: app.getVersion() },
     }).catch((error) => {
       console.error("coreline deck: update smoke failed", error);
@@ -145,23 +198,63 @@ if (updateSmokeOut) {
     });
     app.exit(code);
   });
+} else if (applySmokeDir) {
+  // The full mandatory update of this installed Deck against a stub feed (ADR-0056); the updater quits and restarts.
+  void app.whenReady().then(async () => {
+    const code = await runApplySmoke({
+      dir: applySmokeDir,
+      current: app.getVersion(),
+      platform: process.platform,
+      arch: process.arch,
+      mode: await installMode(),
+      userData: app.getPath("userData"),
+      updater: makeUpdater,
+      log: (m) => console.warn(m),
+    }).catch((error) => {
+      console.error("coreline deck: apply smoke failed", error);
+      return 1;
+    });
+    if (code >= 0) app.exit(code);
+    else setTimeout(() => app.exit(1), 60_000).unref();
+  });
 } else if (!app.requestSingleInstanceLock()) {
   // Another Deck runs for this user: it opens its window (second-instance below), this one ends.
   app.exit(0);
 } else {
   const keys = new KeyStore({ file: join(app.getPath("userData"), "api-key.bin"), safeStorage, warn: (m) => console.warn(m) });
-  const launcher = new Launcher({ configPath, keys, agent: agentOptions() });
+  // The agent waits for the start's update check (ADR-0056); the smoke check has nothing to wait for.
+  const launcher = new Launcher({ configPath, keys, agent: agentOptions(), held: !smokeOut });
   const settingsFile = join(app.getPath("userData"), "settings.json");
   const autostart = new Autostart({ loginItems: app, name: t("app.title"), comment: t("app.comment") });
+  /** This workstation, as the server knows it for update channels (ADR-0056). @type {{ id: string, name: string } | null} */
+  let device = null;
   const updates = new Updates({
     current: app.getVersion(),
     mode: "off",
     platform: process.platform,
     arch: process.arch,
-    session: () => (launcher.session ? { server: launcher.session.server, apiKey: launcher.session.apiKey } : null),
-    updater: () => electronUpdater.autoUpdater,
+    session: () => (launcher.session ? { server: launcher.session.server, apiKey: launcher.session.apiKey, device } : null),
+    updater: makeUpdater,
     log: (m) => console.warn(m),
   });
+  // The Photoshop and Premiere panels, installed by Deck (ADR-0056).
+  const panels = new Panels({
+    platform: process.platform,
+    env: process.env,
+    pluginsDir: pluginsDir(),
+    dataDir: app.getPath("userData"),
+    fs: /** @type {import("./uxp-panels.js").Fs} */ (/** @type {unknown} */ (fsp)),
+    run,
+    log: (m) => console.warn(m),
+  });
+  /** A downloaded update is being installed: Deck is on its way out. */
+  let installing = false;
+  /**
+   * A version whose install did not start last time (Deck came back as the old version): it is not installed again by
+   * itself during this run, so a broken install never turns into a restart loop. Retry and "Restart now" still try.
+   * @type {string | null}
+   */
+  let failedInstall = null;
   /** The server a `coreline-deck://sign-in` link named, shown in the sign-in form while signed out. */
   let linkedServer = "";
   /** Resolves once the stored session is loaded; every handler waits for it. */
@@ -175,7 +268,60 @@ if (updateSmokeOut) {
       server: !state.signedIn && linkedServer ? linkedServer : state.server,
       keyNotice: keys.protection ? !keys.protection.protected : false,
       update: updates.state(),
+      panels: panels.state(),
     };
+  };
+
+  /**
+   * Installs the panels a project's software needs (ADR-0056): Photoshop and Premiere, when installed here and the
+   * project enables the Coreline plugin for them. Answers the list with each panel's state on its tile.
+   * @param {any} result the agent's GET /software answer
+   */
+  const withPanels = (result) => {
+    if (!result?.ok || !Array.isArray(result.software)) return result;
+    const state = panels.state();
+    return {
+      ...result,
+      software: result.software.map((/** @type {any} */ p) => {
+        const key = p.key;
+        // A development run leaves the artist's Creative Cloud alone; the tile then says how to load the panel by hand.
+        if (!app.isPackaged || !isUxpHost(key) || !p.installed?.length || !(p.plugins ?? []).some((/** @type {{ key: string }} */ x) => x.key === "coreline")) return p;
+        // Once per start (and again after a failure); the start itself repairs what was installed before.
+        const known = state[key]?.status;
+        if (!known || known === "failed") void panels.ensure(key);
+        return { ...p, panel: state[key] ?? { status: "installing", version: null, message: null } };
+      }),
+    };
+  };
+
+  /** After the start: the last project's software, so its panels are installed before anyone opens the window. */
+  const panelsForLastProject = async () => {
+    const key = launcher.sessionKey();
+    const last = key ? (await readSettings(settingsFile)).lastProject?.[key] : undefined;
+    if (Number.isInteger(last)) withPanels(await launcher.software(last, false));
+  };
+
+  /**
+   * Installs a downloaded update when it interrupts nobody (ADR-0056): during the start, when required, or with no
+   * program connected; otherwise the 15-second poll asks again, and a quit installs it anyway.
+   */
+  const maybeInstall = async () => {
+    if (quitting || installing) return;
+    const st = updates.state();
+    if (st.status !== "ready") return;
+    if (failedInstall && st.version === failedInstall) {
+      // Work goes on with this version unless it is below the required one; the window says why.
+      if (st.gate !== "open" && st.gate !== "blocked") updates.set({ gate: st.required ? "blocked" : "open" });
+      if (!st.error) updates.set({ error: t("update.installFailed", { version: st.version }) });
+      return;
+    }
+    const programs = st.gate !== "open" || st.required ? 0 : await launcher.programCount();
+    if (!installNow({ gate: st.gate, required: st.required, programs }) || quitting || installing) return;
+    installing = true;
+    // A Deck that runs in the tray comes back in the tray; one with its window open comes back with it.
+    const visible = Boolean(win && !win.isDestroyed() && win.isVisible());
+    await writeSettings(settingsFile, { ...(await readSettings(settingsFile)), restartHidden: !visible }).catch(() => {});
+    void quit(true);
   };
 
   /** A `coreline-deck://` link from the download page: open the window with the sign-in form filled in. */
@@ -276,7 +422,7 @@ if (updateSmokeOut) {
     if (!tray || tray.isDestroyed()) return;
     const state = launcher.state();
     const update = updates.state();
-    const key = JSON.stringify([state.status, state.user?.name, state.task, update.status, update.version, update.required]);
+    const key = JSON.stringify([state.status, state.user?.name, state.task, update.status, update.version, update.required, update.gate]);
     if (key === lastTray) return;
     lastTray = key;
     tray.setImage(nativeImage.createFromBitmap(trayBitmap(32, state.status), { width: 32, height: 32, scaleFactor: 2 }));
@@ -289,7 +435,8 @@ if (updateSmokeOut) {
     ];
     if (state.task) items.push({ label: t("tray.activeTask", { name: state.task.name }), enabled: false });
     const download = update.downloadPage;
-    if (update.status === "ready" && update.version) items.push({ type: "separator" }, { label: t("tray.restartToUpdate", { version: update.version }), click: () => void quit(true) });
+    if (update.gate === "updating" && update.version) items.push({ type: "separator" }, { label: t("tray.updating", { version: update.version }), enabled: false });
+    else if (update.status === "ready" && update.version) items.push({ type: "separator" }, { label: t("tray.restartToUpdate", { version: update.version }), click: () => void quit(true) });
     else if (update.status === "available" && update.version && download) items.push({ type: "separator" }, { label: t("tray.updateAvailable", { version: update.version }), click: () => void shell.openExternal(download) });
     else if (update.required && download) items.push({ type: "separator" }, { label: t("tray.updateRequired"), click: () => void shell.openExternal(download) });
     items.push({ type: "separator" });
@@ -308,23 +455,64 @@ if (updateSmokeOut) {
     // The agent stops when its stdin closes; it is killed only if it has not exited within 5 s.
     await launcher.quit().catch(() => null);
     tray?.destroy();
-    // A downloaded update installs when Deck quits (ADR-0053); the updater quits the app itself.
+    // A downloaded update installs when Deck quits (ADR-0053); the updater quits the app itself. If it could not start
+    // the install, the old version starts again rather than leaving the workstation without Deck.
+    const version = updates.state().version;
     if (updates.install(restart)) {
-      setTimeout(() => app.exit(0), 15_000).unref();
+      setTimeout(() => {
+        try {
+          const file = join(app.getPath("userData"), "settings.json");
+          const current = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
+          writeFileSync(file, JSON.stringify({ ...current, failedInstall: version }, null, 2));
+        } catch {
+          // The next start tries the install again.
+        }
+        if (restart) app.relaunch({ args: relaunchArgs(process.argv.slice(1)) });
+        app.exit(0);
+      }, 20_000).unref();
       return;
     }
     app.exit(0);
   };
 
+  /** Reads this workstation's id once someone is signed in (the config folder exists from then on). */
+  const ensureDevice = async () => {
+    if (device || !launcher.session) return;
+    let name;
+    try {
+      const cfg = JSON.parse(readFileSync(configPath, "utf8"));
+      if (typeof cfg?.deviceName === "string") name = cfg.deviceName;
+    } catch {
+      // No config yet: the computer's name.
+    }
+    device = await loadDevice(dirname(configPath), name).catch(() => null);
+  };
+
   launcher.on("change", () => {
     updateTray();
     sendState();
-    updates.sessionChanged();
+    // A sign-in after the start checks at once; a newer version then installs while nothing is connected yet.
+    if (!launcher.held) void ensureDevice().then(() => updates.sessionChanged());
   });
-  updates.on("change", () => {
+  updates.on("change", (/** @type {import("./updater.js").UpdateState} */ st) => {
     updateTray();
     sendState();
+    if (st.status === "ready") void maybeInstall();
+    // A requirement that was lifted while the start waited: work goes on.
+    if (st.gate === "open" && launcher.held && !smokeOut) startWork();
   });
+  panels.on("change", (state) => {
+    if (win && !win.isDestroyed()) win.webContents.send("panels", state);
+  });
+
+  /** The start's update check is done: the agent starts, and the panels installed before are updated or repaired. */
+  const startWork = () => {
+    if (!launcher.held) return;
+    launcher.release();
+    if (!app.isPackaged) return;
+    void panels.repairInstalled().catch((error) => console.warn("coreline deck: panel repair failed", error));
+    void panelsForLastProject().catch(() => {});
+  };
   launcher.agent.on("ready", () => followPrograms());
 
   app.on("second-instance", (_event, argv) => {
@@ -377,7 +565,24 @@ if (updateSmokeOut) {
   });
   ipcMain.handle("software", async (_event, projectId, rescan) => {
     await booted;
-    return launcher.software(projectId, rescan === true);
+    return withPanels(await launcher.software(projectId, rescan === true));
+  });
+  // A panel that failed: try again; one Creative Cloud must install itself (no installer agent): open its package.
+  ipcMain.handle("install-panel", async (_event, key) => {
+    if (!isUxpHost(key)) return { ok: false, code: "invalid", message: "not a panel" };
+    const package_ = panels.packages[key];
+    if (panels.state()[key]?.status === "manual" && package_) {
+      const error = await shell.openPath(package_);
+      return error ? { ok: false, code: "internal", message: error } : { ok: true };
+    }
+    const state = await panels.ensure(key, { force: true });
+    return { ok: state.status === "installed", state };
+  });
+  ipcMain.handle("retry-update", async () => {
+    failedInstall = null;
+    if (updates.state().status === "ready") void maybeInstall();
+    else await updates.retry();
+    return { ok: true };
   });
   ipcMain.handle("launch", async (_event, body) => {
     await booted;
@@ -389,6 +594,7 @@ if (updateSmokeOut) {
   });
   ipcMain.handle("install-update", async () => {
     if (updates.state().status !== "ready") return { ok: false, code: "invalid", message: "no update is ready" };
+    installing = true;
     void quit(true);
     return { ok: true };
   });
@@ -420,6 +626,27 @@ if (updateSmokeOut) {
   });
 
   void app.whenReady().then(async () => {
+    // The second half of the apply smoke (ADR-0056): this is the restarted, new version.
+    if (!smokeOut) {
+      const done = await finishApplySmoke({ userData: app.getPath("userData"), version: app.getVersion(), execPath: process.execPath, argv: process.argv.slice(1) });
+      if (done !== null) {
+        app.exit(done);
+        return;
+      }
+    }
+    // Opened from the disk image or App Translocation: move to Applications and start from there (ADR-0056).
+    if (!smokeOut && app.isPackaged && process.platform === "darwin" && macReadOnly(process.execPath)) {
+      const moved = await relocate({ bundle: macBundle(process.execPath), home: homedir(), version: app.getVersion(), fs: /** @type {any} */ (fsSync), run, spawn: (cmd, args, opts) => spawn(cmd, args, opts) }).catch(
+        (error) => {
+          console.warn("coreline deck: could not move to Applications", error);
+          return false;
+        },
+      );
+      if (moved) {
+        app.exit(0);
+        return;
+      }
+    }
     if (smokeOut) {
       // The dummy key sits in agent.json, as an ADR-0033 window left it, so the start also checks its move.
       mkdirSync(dirname(configPath), { recursive: true });
@@ -431,8 +658,12 @@ if (updateSmokeOut) {
     tray.on("click", () => void openWindow());
     updateTray();
     booted = launcher.boot().catch((error) => console.error("coreline deck: start failed", error));
-    // The agent's server connection and the active task, for the tray. Localhost calls, a few per minute.
-    setInterval(() => void launcher.poll(), 15_000);
+    // The agent's server connection and the active task, for the tray, and whether a waiting update can go in now.
+    // Localhost calls, a few per minute.
+    setInterval(() => {
+      void launcher.poll();
+      void maybeInstall();
+    }, 15_000);
 
     if (smokeOut) {
       await booted;
@@ -453,11 +684,19 @@ if (updateSmokeOut) {
       return;
     }
 
-    // Start with the system is on by default for an installed Deck; a development run never registers itself.
+    // Start with the system is on by default for an installed Deck; a development run never registers itself. It is
+    // registered again at every start, so a Deck that moved (to ~/Applications, ADR-0056) starts from where it is now.
     const settings = await readSettings(settingsFile);
-    if (app.isPackaged && settings.autostart === undefined) {
+    if (app.isPackaged && settings.autostart !== false) {
       await autostart.set(true).catch((error) => console.warn("coreline deck: could not turn on start with the system", error));
-      await writeSettings(settingsFile, { ...settings, autostart: true });
+      if (settings.autostart === undefined) await writeSettings(settingsFile, { ...settings, autostart: true });
+    }
+    // Restarted after an update that ran while Deck sat in the tray: stay there. Came back after an install that did not
+    // start: that version is not installed again by itself in this run.
+    const restartHidden = settings.restartHidden === true;
+    failedInstall = typeof settings.failedInstall === "string" && settings.failedInstall !== app.getVersion() ? settings.failedInstall : null;
+    if (settings.restartHidden !== undefined || settings.failedInstall !== undefined) {
+      await writeSettings(settingsFile, (({ restartHidden: _r, failedInstall: _f, ...rest }) => rest)(await readSettings(settingsFile)));
     }
     // Links from the download page start Deck (ADR-0053); the installer registers the scheme, this keeps it current.
     try {
@@ -467,10 +706,17 @@ if (updateSmokeOut) {
     }
     const mode = await installMode();
     updates.current = { ...updates.current, mode: mode.mode, reason: mode.reason };
-    updates.start();
-    updates.sessionChanged();
-    if (openLink(pendingLink ?? findDeckLink(process.argv))) return;
     const atLogin = process.platform === "darwin" && /** @type {{ wasOpenedAtLogin?: boolean }} */ (app.getLoginItemSettings()).wasOpenedAtLogin === true;
-    if (!hidden && !atLogin) openWindow();
+    // The window opens at once and shows the update check while it runs (and the progress of an update).
+    if (!openLink(pendingLink ?? findDeckLink(process.argv)) && !hidden && !atLogin && !restartHidden) openWindow();
+    // Mandatory updates before work starts (ADR-0056): with a stored session, the start checks the server first and
+    // installs a newer version (then restarts) before the agent starts and any program connects.
+    await launcher.restored;
+    await ensureDevice();
+    const decision = await updates.startup();
+    updates.start();
+    if (decision === "install") await maybeInstall();
+    if (updates.state().gate === "open") startWork();
+    // "blocked": the window shows the error with Retry; retries go on, and a later download installs at once.
   });
 }

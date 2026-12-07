@@ -5,8 +5,12 @@ name: Deck
 # ship in the installer where the agent finds them (ADR-0052), and the agent exits once Deck
 # closes its stdin. On Linux the packages are installed and started under Xvfb on Rocky 9, Rocky 8 and Ubuntu 22.04,
 # and the AppImage is started on Rocky 8. Every one of them must pass. Each build also runs `--smoke-updates` (ADR-0053):
-# the packaged app reads an update feed from a stub server and must see the newer version. The update metadata
-# (latest*.yml) and blockmaps are uploaded with the installers; nothing is published anywhere.
+# the packaged app reads an update feed from a stub server and must see the newer version. Then the mandatory update
+# runs end to end in the built app (ADR-0056): a second build with the next patch version is the update; the installed
+# old version (the NSIS install on Windows, the app in a writable Applications folder on macOS, the AppImage on Rocky 8)
+# starts, finds that version required, downloads and verifies it, installs it and restarts as the new version
+# (`--smoke-apply-update`, scripts/apply-update-smoke.sh). The update metadata (latest*.yml) and blockmaps are uploaded
+# with the installers; nothing is published anywhere.
 
 on:
   pull_request:
@@ -45,12 +49,15 @@ jobs:
           - name: windows
             os: windows-latest
             targets: --win nsis
+            update: --win nsis
           - name: macos
             os: macos-latest
             targets: --mac dmg zip
+            update: --mac zip
           - name: linux
             os: ubuntu-22.04
             targets: --linux AppImage deb rpm
+            update: --linux AppImage
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     defaults:
@@ -73,6 +80,8 @@ jobs:
         working-directory: apps/deck
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
+          # Pull requests get the same ad-hoc macOS signature as builds of main, so the update they install starts.
+          CSC_FOR_PULL_REQUEST: "true"
         run: |
           npm run bundle:agent
           node scripts/build.mjs ${{ matrix.targets }} --publish never
@@ -108,6 +117,52 @@ jobs:
           cat "$RUNNER_TEMP/updates.json" || echo "no result written"
           { echo "### Update smoke (${{ matrix.name }}): exit $code"; echo '```json'; cat "$RUNNER_TEMP/updates.json" 2>/dev/null; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           exit $code
+      - name: Build the update (the next patch version)
+        working-directory: apps/deck
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+          CSC_FOR_PULL_REQUEST: "true"
+        run: |
+          meta=$(ls dist/installers/latest*.yml | head -n1)
+          old=$(sed -n 's/^version: *//p' "$meta" | tr -d "'\"")
+          next=$(node -e 'const [a,b,c]=process.argv[1].split("-")[0].split(".").map(Number);console.log(`${a}.${b}.${c+1}`)' "$old")
+          echo "old $old, update $next"
+          echo "DECK_UPDATE_VERSION=$next" >> "$GITHUB_ENV"
+          CORELINE_DECK_VERSION="$next" node scripts/build.mjs ${{ matrix.update }} --publish never -c.directories.output=dist/update
+          ls -l dist/update
+      - name: Mandatory update in the built app (old version installs the new one and restarts)
+        if: runner.os != 'Linux'
+        timeout-minutes: 10
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            installer=$(ls apps/deck/dist/installers/*.exe | head -n1)
+            # The per-user NSIS install, silently, as an artist's first install would be.
+            MSYS_NO_PATHCONV=1 "$installer" /S
+            programs="$(cygpath "$LOCALAPPDATA")/Programs"
+            # The installer may hand over to a second process: wait for its uninstaller, written last.
+            for _ in $(seq 60); do ls "$programs"/*/Uninstall*.exe >/dev/null 2>&1 && break; sleep 1; done
+            ls -l "$programs"/*/
+            deck=$(ls "$programs"/*/coreline-deck.exe | head -n1)
+          else
+            app=$(find apps/deck/dist/installers -maxdepth 2 -name "*.app" -type d | head -n1)
+            # A user-writable Applications folder, as Deck installs itself when /Applications is not writable.
+            mkdir -p "$RUNNER_TEMP/Applications"
+            ditto "$app" "$RUNNER_TEMP/Applications/Coreline Deck.app"
+            deck="$RUNNER_TEMP/Applications/Coreline Deck.app/Contents/MacOS/coreline-deck"
+          fi
+          code=0
+          bash apps/deck/scripts/apply-update-smoke.sh "$deck" apps/deck/dist/update "$RUNNER_TEMP/apply" || code=$?
+          { echo "### Mandatory update (${{ matrix.name }}): exit $code"; echo '```json'; cat "$RUNNER_TEMP/apply/result.json" 2>/dev/null; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          [ $code -eq 0 ] || exit $code
+          grep -q "\"version\": \"$DECK_UPDATE_VERSION\"" "$RUNNER_TEMP/apply/result.json"
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux'
+        with:
+          name: deck-linux-update
+          if-no-files-found: error
+          path: |
+            apps/deck/dist/update/*.AppImage
+            apps/deck/dist/update/latest-linux.yml
       - uses: actions/upload-artifact@v4
         with:
           name: deck-${{ matrix.name }}
@@ -145,6 +200,16 @@ jobs:
         with:
           name: deck-linux
           path: deck
+      - uses: actions/download-artifact@v4
+        if: matrix.kind == 'appimage'
+        with:
+          name: deck-linux-update
+          path: update
+      - uses: actions/checkout@v4
+        if: matrix.kind == 'appimage'
+        with:
+          sparse-checkout: apps/deck/scripts
+          path: src
       - name: Install
         run: |
           ls -l deck
@@ -185,11 +250,24 @@ jobs:
             cat updates.log
             [ -f updates.json ] && cat updates.json
           fi
+          if [ $code -eq 0 ] && [ "${{ matrix.kind }}" = appimage ]; then
+            # The mandatory update (ADR-0056): the AppImage in a folder of its own replaces itself and restarts.
+            mkdir -p "$PWD/installed"
+            cp "$deck" "$PWD/installed/"
+            installed="$PWD/installed/$(basename "$deck")"
+            chmod +x "$installed"
+            bus timeout 420 bash src/apps/deck/scripts/apply-update-smoke.sh "$installed" "$PWD/update" "$PWD/apply" --no-sandbox --disable-dev-shm-usage || code=$?
+            if [ $code -eq 0 ]; then
+              ls -l "$PWD/installed"
+              [ "$(ls "$PWD/installed" | wc -l)" -eq 1 ] || { echo "the AppImage was not replaced in place"; code=1; }
+            fi
+          fi
           {
             echo "### Smoke (${{ matrix.image }}, ${{ matrix.kind }}): exit $code"
             echo '```'
             if [ -f smoke.json ]; then cat smoke.json; else tail -n 40 run.log; fi
             [ -f updates.json ] && cat updates.json
+            [ -f apply/result.json ] && cat apply/result.json
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           exit $code

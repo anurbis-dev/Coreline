@@ -2,7 +2,9 @@
 
 The agent must be running.
 
-Coreline Deck (ADR-0052) cannot load this panel when it starts Photoshop: UXP plugins take no path from the launching process. Install it once as below; Deck shows "Coreline plugin: install once" on the Photoshop tile.
+Coreline Deck installs this panel by itself (ADR-0056): UXP plugins take no path from the launching process, so the installed Deck packs this folder into a `.ccx` and installs it through Creative Cloud's plugin installer (UPIA) when a project enables the Coreline plugin for Photoshop, updates it when Deck brings a changed panel, and installs it again when it went missing. The Photoshop tile shows the state. The panel's name in Creative Cloud is "Coreline for Photoshop"; its label in Photoshop is "Coreline".
+
+The steps below load it by hand from this folder, for development (a development run of Deck does not install panels).
 
 Upgrading from Cuetrack (ADR-0035): the plugin id is now `coreline.photoshop`. Load Plugin again from this folder's `manifest.json` and remove the old Cuetrack entry. Until then the old panel keeps working with the agent.
 
