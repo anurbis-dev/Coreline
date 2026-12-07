@@ -90,10 +90,10 @@ export const SETTINGS = {
   // An empty list shows every enabled type as a tab, by name: a server with a schema of its own works without it.
   "ui.projectNav": { default: { tabs: [] } as ProjectNav, check: isProjectNav, hint: `{ "tabs": [up to ${MAX_NAV_TABS} distinct entity type keys] }` },
   // A type without an entry gets the client's ranking of its fields (status, links, choices, people, tags).
+  "ui.filterSections": { default: {} as FilterSections, check: isFilterSections, hint: `{ "<type>": [up to ${MAX_FILTER_SECTIONS} { "field": "<path>", "bucket"? }] }` },
   // The task model (ADR-0058): which types and fields are tasks, steps, dependencies, templates; null switches those
   // features off. Checked against the schema by the settings route.
   "tasks.model": { default: null as TasksModel | null, check: isTasksModel, hint: '{ "type": "<task type>", "link"?, "step"?, "name"?, "status"?, "start"?, "end"?, "dependencies"?, "templates"?: { "type", "itemType" } }' },
-  "ui.filterSections": { default: {} as FilterSections, check: isFilterSections, hint: `{ "<type>": [up to ${MAX_FILTER_SECTIONS} { "field": "<path>", "bucket"? }] }` },
   // Coreline Deck updates (ADR-0053): the channel Decks follow, where they look (null: this server), the oldest Deck
   // this server accepts (on top of the one in the code), and how many releases are kept.
   "deck.channel": { default: "stable", check: (v) => typeof v === "string" && CHANNEL_RE.test(v), hint: "a channel name (a-z, 0-9, -)" },

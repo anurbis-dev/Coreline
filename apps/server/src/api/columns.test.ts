@@ -148,13 +148,17 @@ describe("linked columns", { skip: skipWithoutDb }, () => {
     assert.deepEqual(col(all.sh030!), {}, "a shot without tasks");
     // Ann may not see waiting tasks: the comp task of sh010 is not there for her.
     assert.deepEqual(Object.keys(col((await shots([spec], "ann")).sh010!)), [step.anim]);
+    // An unknown field is left out, as a hidden one would be: the answer does not tell them apart.
+    const odd = await shots([{ stepTasks: { ...spec.stepTasks, fields: ["status", "nope"] } }]);
+    assert.deepEqual(col(odd.sh010!)[step.anim!]![0]!.fields, { status: "ip" });
     // Only some steps, and a limit per step.
     const onlyComp = await shots([{ stepTasks: { ...spec.stepTasks, steps: [Number(step.comp)], limit: 1 } }]);
     assert.deepEqual(Object.keys(col(onlyComp.sh010!)), [step.comp]);
     for (const bad of [
       { stepTasks: { ...spec.stepTasks, via: "step" } },
       { stepTasks: { ...spec.stepTasks, step: "name" } },
-      { stepTasks: { ...spec.stepTasks, fields: ["nope"] } },
+      { stepTasks: null },
+      { stepTasks: { ...spec.stepTasks, fields: [7] } },
       { stepTasks: { ...spec.stepTasks, limit: 0 } },
       { stepTasks: { ...spec.stepTasks, type: "nope" } },
     ]) {

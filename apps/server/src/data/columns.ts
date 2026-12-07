@@ -83,7 +83,7 @@ export function columnKey(spec: ColumnSpec): string {
   if (spec.key) return spec.key;
   if ("thumbnail" in spec) return THUMBNAIL_KEY;
   if ("path" in spec) return spec.path;
-  if ("stepTasks" in spec) return `${spec.stepTasks.type}.${spec.stepTasks.via}:steps`;
+  if ("stepTasks" in spec) return spec.stepTasks && typeof spec.stepTasks === "object" ? `${String(spec.stepTasks.type)}.${String(spec.stepTasks.via)}:steps` : "stepTasks";
   const s = spec.summary;
   return `${s.type}.${s.via}:${s.op}${s.field ? `:${s.field}` : ""}`;
 }
@@ -279,9 +279,11 @@ function stepTasksColumn(pool: pg.Pool, schema: LoadedSchema, access: Access, pa
   const via = typeof s.via === "string" ? child.fields.get(s.via) : undefined;
   if (!via || via.def.type !== "entity" || !via.def.targets?.includes(parentType)) throw new QueryError(`${at}: "${s.type}.${String(s.via)}" is not a single link to "${parentType}"`);
   const step = typeof s.step === "string" ? child.fields.get(s.step) : undefined;
-  if (!step || step.def.type !== "entity") throw new QueryError(`${at}: "${s.type}.${String(s.step)}" is not a single link`);
-  if (!Array.isArray(s.fields) || s.fields.length > 50) throw new QueryError(`${at}: fields must be a list of at most 50 field keys`);
-  for (const f of s.fields) if (typeof f !== "string" || !child.fields.has(f)) throw new QueryError(`${at}: unknown field "${String(f)}" on "${s.type}"`);
+  // One target type, so a step id names one record (a link to steps or departments could repeat an id).
+  if (!step || step.def.type !== "entity" || step.def.targets?.length !== 1) throw new QueryError(`${at}: "${s.type}.${String(s.step)}" is not a single link to one type`);
+  if (!Array.isArray(s.fields) || s.fields.length > 50 || s.fields.some((f) => typeof f !== "string")) throw new QueryError(`${at}: fields must be a list of at most 50 field keys`);
+  // Fields the reader may not see, and unknown ones, are left out alike: the answer does not tell them apart.
+  const fields = s.fields.filter((f) => child.fields.has(f));
   const limit = s.limit ?? 3;
   if (!Number.isInteger(limit) || limit < 1 || limit > MAX_STEP_TASKS) throw new QueryError(`${at}: limit must be 1..${MAX_STEP_TASKS}`);
   if (s.steps !== undefined && (!Array.isArray(s.steps) || s.steps.length > 200 || s.steps.some((x) => !Number.isSafeInteger(x) || x < 1))) throw new QueryError(`${at}: steps must be a list of step ids`);
@@ -314,7 +316,7 @@ function stepTasksColumn(pool: pg.Pool, schema: LoadedSchema, access: Access, pa
         const groups = out.get(Number(row._parent)) as Record<string, unknown[]> | undefined;
         if (!groups) continue;
         const g = row._step === null ? "" : String(row._step);
-        (groups[g] ??= []).push({ id: rec.id, version: rec.version, fields: Object.fromEntries(s.fields.map((f) => [f, rec.fields[f] ?? null])) });
+        (groups[g] ??= []).push({ id: rec.id, version: rec.version, fields: Object.fromEntries(fields.map((f) => [f, rec.fields[f] ?? null])) });
       }
       return out;
     },

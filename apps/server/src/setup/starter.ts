@@ -109,7 +109,7 @@ export async function ensureStarterSetup(pool: pg.Pool, meta: MetaService, perms
     if (Object.keys(sections).length) await updateSettings(pool, null, { "ui.filterSections": sections });
     // The task model of the starter schema (ADR-0058), when the schema it was imported as still fits it.
     if (schema.types.has(STARTER_TASKS_MODEL.type) && checkTasksModel(schema, STARTER_TASKS_MODEL) === null) await updateSettings(pool, null, { "tasks.model": STARTER_TASKS_MODEL });
-    console.log("starter setup applied: schema, notification rules, roles, departments, project bar, filter sections (ADR-0044, ADR-0045, ADR-0048)");
+    console.log("starter setup applied: schema, notification rules, roles, departments, project bar, filter sections, task model (ADR-0044, ADR-0045, ADR-0048, ADR-0058)");
     return true;
   } finally {
     await lock.query("SELECT pg_advisory_unlock($1)", [SETUP_LOCK]).catch(() => {});

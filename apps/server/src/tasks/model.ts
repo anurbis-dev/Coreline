@@ -26,7 +26,11 @@ export interface TasksModel {
 const KEY = /^[a-z][a-z0-9_]{0,39}$/;
 const FIELD_KEYS = ["link", "step", "name", "status", "start", "end", "dependencies"] as const;
 
-/** The fields every template and item type must carry, with the field types allowed for each. */
+/**
+ * The fields every template and item type must carry, with the field types allowed for each: a fixed contract of the
+ * template types (ADR-0058), as publish records have one (ADR-0016). The types are named by the setting; their fields
+ * are not, so a studio's template types are made from the starter's or follow this list.
+ */
 export const TEMPLATE_FIELDS: Readonly<Record<string, readonly FieldType[]>> = {
   name: ["text"],
   entity_type: ["text"],
@@ -72,40 +76,46 @@ export function normalizeModel(m: TasksModel): TasksModel {
   };
 }
 
-/** The model as a reader sees it: null when the task type is hidden; hidden fields and template types read as null. */
+/**
+ * The model as a reader sees it: null when the task type is hidden; a key whose field the reader may not see, or which
+ * no longer fits the schema (a field retyped since the model was saved), reads as null, as do hidden template types.
+ */
 export function modelFor(model: TasksModel | null, access: Access): TasksModel | null {
   if (!model) return null;
   const m = normalizeModel(model);
-  const task = access.schema.types.get(m.type);
-  if (!task) return null;
+  if (!access.schema.types.has(m.type)) return null;
   const out = { ...m };
-  for (const k of FIELD_KEYS) if (out[k] !== null && !task.fields.has(out[k]!)) out[k] = null;
-  if (out.templates && !(access.schema.types.has(out.templates.type) && access.schema.types.has(out.templates.itemType))) out.templates = null;
+  for (const k of FIELD_KEYS) if (out[k] !== null && keyProblem(access.schema, m, k) !== null) out[k] = null;
+  if (out.templates && templateProblem(access.schema, out) !== null) out.templates = null;
   return out;
+}
+
+/** What is wrong with one field key of a model on this schema, or null. */
+function keyProblem(schema: LoadedSchema, m: TasksModel, k: (typeof FIELD_KEYS)[number]): string | null {
+  const key = m[k];
+  if (key === null) return null;
+  const task = schema.types.get(m.type);
+  if (!task) return `unknown entity type "${m.type}"`;
+  const f = task.fields.get(key);
+  if (!f) return `${k}: "${m.type}" has no field "${key}"`;
+  const types: readonly FieldType[] =
+    k === "link" || k === "step" ? ["entity"] : k === "name" ? ([...TEXT_TYPES].filter((t) => t !== "longtext") as FieldType[]) : k === "status" ? ["status", "enum"] : k === "start" || k === "end" ? ["date", "datetime"] : ["multi_entity"];
+  if (!types.includes(f.def.type)) return `${k}: "${m.type}.${key}" is a ${f.def.type} field, expected ${types.join(" or ")}`;
+  const targets = f.def.targets ?? [];
+  if (k === "step" && targets.length !== 1) return `step: "${m.type}.${key}" must link to one type`;
+  if (k === "dependencies" && !(targets.length === 1 && targets[0] === m.type)) return `dependencies: "${m.type}.${key}" must link to "${m.type}" only`;
+  return null;
 }
 
 /** What is wrong with a model on this schema, or null. */
 export function checkTasksModel(schema: LoadedSchema, model: TasksModel): string | null {
   const m = normalizeModel(model);
-  const task = schema.types.get(m.type);
-  if (!task) return `unknown entity type "${m.type}"`;
-  const field = (key: string | null, what: string, types: readonly FieldType[], extra?: (targets: readonly string[]) => string | null): string | null => {
-    if (key === null) return null;
-    const f = task.fields.get(key);
-    if (!f) return `${what}: "${m.type}" has no field "${key}"`;
-    if (!types.includes(f.def.type)) return `${what}: "${m.type}.${key}" is a ${f.def.type} field, expected ${types.join(" or ")}`;
-    return extra ? extra(f.def.targets ?? []) : null;
-  };
-  return (
-    field(m.link, "link", ["entity"]) ??
-    field(m.step, "step", ["entity"]) ??
-    field(m.name, "name", [...TEXT_TYPES].filter((t) => t !== "longtext") as FieldType[]) ??
-    field(m.status, "status", ["status", "enum"]) ??
-    field(m.start, "start", ["date", "datetime"]) ??
-    field(m.end, "end", ["date", "datetime"]) ??
-    field(m.dependencies, "dependencies", ["multi_entity"], (targets) => (targets.length === 1 && targets[0] === m.type ? null : `dependencies: "${m.type}.${m.dependencies}" must link to "${m.type}" only`)) ??
-    templateProblem(schema, m)
-  );
+  if (!schema.types.has(m.type)) return `unknown entity type "${m.type}"`;
+  for (const k of FIELD_KEYS) {
+    const problem = keyProblem(schema, m, k);
+    if (problem) return problem;
+  }
+  return templateProblem(schema, m);
 }
 
 function templateProblem(schema: LoadedSchema, m: TasksModel): string | null {

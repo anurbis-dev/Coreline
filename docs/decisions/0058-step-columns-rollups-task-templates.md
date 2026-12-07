@@ -12,7 +12,7 @@ Stages 5 and 6 of `docs/plans/shotgrid-parity.md` (B2, B3) need three things fro
 - **Task templates (B3).** A set of tasks (name, step, bid, dependencies, other defaults), chosen per type and value (`asset_type = char` → "Character"), applied when a record is created or to selected records, as one batch with undo; applying again adds only the missing tasks.
 - **Which fields mean what (B4).** The Gantt draws bars from two date fields and arrows from a dependency field; templates and step columns need the task's link, step and name fields.
 
-Rule 1 applies throughout: tasks, steps, shots and templates are entity types of the schema, not code. Nothing below may name `task`, `step`, `entity`, `start`, `due` or `upstream_tasks` in code paths; those come from data.
+Rule 1 applies throughout: tasks, steps, shots and templates are entity types of the schema, not code. Nothing below may name `task`, `step`, `entity`, `start`, `due` or `upstream_tasks` in code paths; those come from data. The one exception is the field list of the two template types, a fixed contract like the publish record's fields (ADR-0016): the setting names the template types, and those types must carry these fields.
 
 ## Options considered
 
@@ -34,15 +34,15 @@ A studio setting (ADR-0015), readable by every signed-in user through `GET /api/
 ```
 
 - Every key but `type` may be null (a studio without steps has `"step": null`; without templates, `"templates": null`).
-- Saving checks it against the schema: `link` is an entity link from the task type, `step` an entity link, `name` a text field, `status` a status or enum field, `start` / `end` date or date-time fields, `dependencies` a multi link to the task type itself, and the template types carry the fields listed below.
+- Saving checks it against the schema: `link` is an entity link from the task type, `step` an entity link to one type, `name` a text field, `status` a status or enum field, `start` / `end` date or date-time fields, `dependencies` a multi link to the task type itself, and the template types carry the fields listed below.
 - The starter setup (ADR-0044) fills it for the starter schema. An existing server sets it with `coreline settings set`.
-- A reader gets it as stored; the screens drop what the reader may not see.
+- A reader gets it filtered on the server (rule 3): null when they may not see the task type, and null for each key whose field they may not see or which no longer fits the schema (a field retyped after the model was saved); hidden template types read as null.
 
 ### Step columns: a column spec `stepTasks` (ADR-0020)
 
 `{ "key"?, "stepTasks": { "type": "task", "via": "entity", "step": "step", "fields": ["status", "assignees", "due"], "steps"?: [ids], "filter"?: {...}, "limit"?: 3 } }`
 
-- For each row: `{ "<step id>": [{ id, version, fields }], "": [...] }`, the linked records of `type` whose `via` points at the row, grouped by their `step` link (`""` for none), first created first, at most `limit` per step (default 3, at most 20). `fields` holds only the requested fields the reader may see; `id` and `version` let a cell edit the task with the usual conflict check.
+- For each row: `{ "<step id>": [{ id, version, fields }], "": [...] }`, the linked records of `type` whose `via` points at the row, grouped by their `step` link (`""` for none), first created first, at most `limit` per step (default 3, at most 20). `fields` holds only the requested fields the reader may see (hidden and unknown ones are left out alike, so the answer does not tell them apart; the step link must have one target type); `id` and `version` let a cell edit the task with the usual conflict check.
 - `steps` keeps only those steps; `filter` is any filter on the tasks.
 - One query per page, through the reader's permissions on the linked type, like other summary columns. It depends on the linked type, so realtime `columns_stale` already covers it.
 - The client fills `type`, `via` and `step` from `tasks.model`; the server takes them as given, so step columns work for any linked type, not only tasks.
