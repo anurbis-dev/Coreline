@@ -96,7 +96,8 @@ export function resolvePath(schema, typeKey, path) {
 export function pathChoices(schema, type, prefix, hops) {
   const join = (/** @type {string} */ key) => (prefix ? `${prefix}.${key}` : key);
   return usedFields(type.fields)
-    .filter((f) => !f.builtin || f.key === "project")
+    // System fields (the project a record is in, who created it) are not offered: a page is already in its project.
+    .filter((f) => !f.builtin)
     .map((field) => {
       /** @type {PathChoice} */
       const choice = { path: join(field.key), field, label: field.label };

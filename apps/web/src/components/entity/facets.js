@@ -252,7 +252,7 @@ export function createFacets(o) {
     /** @type {import("../../ui/popover.js").MenuItem[]} */
     const items = [];
     for (const c of pathChoices(o.schema, type, prefix, hops)) {
-      const usable = sectionKind(c.field) !== null && !shown.has(c.path) && !(c.field.builtin && c.field.key !== "project");
+      const usable = sectionKind(c.field) !== null && !shown.has(c.path);
       if (usable) items.push({ label: c.label, onSelect: () => addSection({ field: c.path }) });
       for (const n of c.next ?? []) {
         const name = (c.next?.length ?? 0) > 1 ? `${c.label}${PATH_SEPARATOR}${n.type.label}` : c.label;
