@@ -12,6 +12,7 @@ const t = createTranslator(/** @type {Record<string, string>} */ (en));
 /** @typedef {{ version: string | null, path: string, allowed: boolean }} Install */
 /** @typedef {{ key: string, loading: "auto" | "manual" | "unavailable" }} Plugin */
 /** @typedef {{ status: "installing" | "installed" | "failed" | "manual" | "unsupported", version: string | null, message: string | null }} Panel */
+/** @typedef {{ status: "installed" | "failed" | "manual" | "unsupported" | "timeout", version: string | null, message: string | null }} LaunchPanel */
 /** @typedef {{ key: string, label: string, versions: string[], args: string[], env: Record<string, string>, installed: Install[], configured: boolean, available: boolean, plugins?: Plugin[], panel?: Panel }} Software */
 /** @typedef {{ id: string, program: string, version: string | null, project: number | null, task: { type: string, id: number } | null }} Program */
 /** @typedef {{ id: number, login: string, name: string }} User */
@@ -28,7 +29,7 @@ const t = createTranslator(/** @type {Record<string, string>} */ (en));
  *   projects: () => Promise<{ ok: true, projects: Project[], last: number | null } | Failure>,
  *   chooseProject: (projectId: number) => Promise<{ ok: boolean }>,
  *   software: (projectId: number, rescan?: boolean) => Promise<{ ok: true, software: Software[] } | Failure>,
- *   launch: (body: { app: string, project: number, version?: string }) => Promise<{ ok: true, plugins?: Plugin[] } | Failure>,
+ *   launch: (body: { app: string, project: number, version?: string }) => Promise<{ ok: true, plugins?: Plugin[], panel?: LaunchPanel } | Failure>,
  *   settings: () => Promise<{ autostart: boolean, canAutostart: boolean }>,
  *   setAutostart: (on: boolean) => Promise<{ ok: true, autostart: boolean } | Failure>,
  *   followPrograms: () => Promise<void>,
@@ -311,6 +312,9 @@ const home = {
   /** The badge row of each drawn card, by software key: connection changes redraw only these. */
   /** @type {Map<string, { program: Software, slot: HTMLElement }>} */
   badges: new Map(),
+  /** Launch buttons waiting for an answer, by software key: their text follows the panel install (ADR-0056). */
+  /** @type {Map<string, { program: Software, button: HTMLButtonElement }>} */
+  launching: new Map(),
   note: h("p", { class: "ok", role: "status" }),
 };
 
@@ -493,6 +497,27 @@ function panelBadge(program, panel, name) {
 }
 
 /**
+ * The launch button's text while it waits: Deck may be installing the program's Coreline panel first (ADR-0056).
+ * @param {Software} program
+ */
+function launchingText(program) {
+  const status = program.panel?.status;
+  return status === "installing" || status === "failed" ? t("home.installingPanel") : t("home.launching");
+}
+
+/**
+ * Why the program started without a ready panel (ADR-0056), or "" when the panel is fine.
+ * @param {LaunchPanel | undefined} panel
+ */
+function launchPanelNote(panel) {
+  if (!panel) return "";
+  if (panel.status === "timeout") return t("home.panelLate");
+  if (panel.status === "failed") return t("home.panelFailed", { message: panel.message ?? "" });
+  if (panel.status === "manual") return t("panel.manualHint");
+  return "";
+}
+
+/**
  * The badge row of a card, remembered so connection changes can redraw it alone.
  * @param {Software} program
  * @param {number} projectId
@@ -522,10 +547,12 @@ function softwareCard(projectId, program) {
   launch.disabled = !program.available;
   launch.addEventListener("click", () => {
     launch.disabled = true;
-    launch.textContent = t("home.launching");
+    launch.textContent = launchingText(program);
+    home.launching.set(program.key, { program, button: launch });
     home.note.hidden = true;
     const version = versionSelect?.value || undefined;
     void api.launch(version ? { app: program.key, project: projectId, version } : { app: program.key, project: projectId }).then((result) => {
+      if (home.launching.get(program.key)?.button === launch) home.launching.delete(program.key);
       launch.disabled = !program.available;
       launch.textContent = t("home.launch");
       home.note.hidden = false;
@@ -534,8 +561,11 @@ function softwareCard(projectId, program) {
         home.note.textContent = `${t("home.failed", { label: program.label })} ${errorText(result.code, result.message)}`;
         return;
       }
+      const started = t("home.started", { label: program.label });
       const manual = !program.panel && (result.plugins ?? []).some((p) => p.key === "coreline" && p.loading === "manual");
-      home.note.textContent = manual ? `${t("home.started", { label: program.label })} ${t("plugin.manualHint", { label: program.label })}` : t("home.started", { label: program.label });
+      const panelNote = launchPanelNote(result.panel);
+      if (panelNote) home.note.className = "alert";
+      home.note.textContent = panelNote ? `${started} ${panelNote}` : manual ? `${started} ${t("plugin.manualHint", { label: program.label })}` : started;
     });
   });
   /** @type {string} */
@@ -621,6 +651,7 @@ api.onPanels((state) => {
     const panel = state[program.key];
     if (program.panel && panel) program.panel = panel;
   }
+  for (const { program, button } of home.launching.values()) button.textContent = launchingText(program);
   renderConnected();
 });
 // The project's configuration changed on the server: read its software again, no polling (ADR-0052).

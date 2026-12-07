@@ -25,7 +25,7 @@ import { trayBitmap } from "./tray-icon.js";
 import { finishApplySmoke, runApplySmoke, runUpdateSmoke } from "./update-smoke.js";
 import { installAppImage, installNow, macBundle, macReadOnly, relaunchArgs, Updates, updateMode } from "./updater.js";
 import { MacZipUpdater, relocate } from "./mac-updater.js";
-import { isUxpHost, Panels } from "./uxp-panels.js";
+import { isUxpHost, Panels, UXP_HOSTS } from "./uxp-panels.js";
 import { createTranslator } from "./ui/i18n.js";
 import en from "./locales/en.json" with { type: "json" };
 
@@ -247,6 +247,17 @@ if (updateSmokeOut) {
     run,
     log: (m) => console.warn(m),
   });
+  // A launch of Photoshop or Premiere into a project that enables the Coreline plugin waits for its panel (ADR-0056):
+  // the agent, which runs launches from this window and from the web alike, asks over the child channel, Deck installs
+  // the panel (or answers at once when it is installed), and the agent starts the program when Deck answers or its
+  // time limit passes. The tile shows "installing" meanwhile through the same panel state.
+  launcher.agent.answer("panel", async (request) => {
+    const key = request.app;
+    if (!isUxpHost(key)) throw new Error(`${String(key)} has no Coreline panel`);
+    // A development run leaves the artist's Creative Cloud alone; the tile says how to load the panel by hand.
+    if (!app.isPackaged) return { status: "unsupported", version: null, message: null };
+    return panels.forLaunch(key);
+  });
   /** A downloaded update is being installed: Deck is on its way out. */
   let installing = false;
   /**
@@ -276,8 +287,9 @@ if (updateSmokeOut) {
    * Installs the panels a project's software needs (ADR-0056): Photoshop and Premiere, when installed here and the
    * project enables the Coreline plugin for them. Answers the list with each panel's state on its tile.
    * @param {any} result the agent's GET /software answer
+   * @param {boolean} [retry] install again after a failure (the window does; the background pass at start does not)
    */
-  const withPanels = (result) => {
+  const withPanels = (result, retry = true) => {
     if (!result?.ok || !Array.isArray(result.software)) return result;
     const state = panels.state();
     return {
@@ -288,17 +300,38 @@ if (updateSmokeOut) {
         if (!app.isPackaged || !isUxpHost(key) || !p.installed?.length || !(p.plugins ?? []).some((/** @type {{ key: string }} */ x) => x.key === "coreline")) return p;
         // Once per start (and again after a failure); the start itself repairs what was installed before.
         const known = state[key]?.status;
-        if (!known || known === "failed") void panels.ensure(key);
+        if ((!known && !panels.queue[key]) || (retry && known === "failed")) void panels.ensure(key);
         return { ...p, panel: state[key] ?? { status: "installing", version: null, message: null } };
       }),
     };
   };
 
-  /** After the start: the last project's software, so its panels are installed before anyone opens the window. */
-  const panelsForLastProject = async () => {
+  /**
+   * After the start and after a sign-in: the software of each of the person's projects, the last one shown first, so
+   * the panels every such project needs are installed before anyone launches (ADR-0056) and a launch rarely waits.
+   * One project at a time (each is one agent call, read from the agent's cache of configurations after the first
+   * time); it stops once both panels are being handled. A failed install is not retried here: the next launch or the
+   * tile's Try again does that.
+   */
+  let panelsChecked = "";
+  const panelsForProjects = async () => {
     const key = launcher.sessionKey();
-    const last = key ? (await readSettings(settingsFile)).lastProject?.[key] : undefined;
-    if (Number.isInteger(last)) withPanels(await launcher.software(last, false));
+    if (!app.isPackaged || !key || panelsChecked === key) return;
+    panelsChecked = key;
+    const listed = await launcher.projects();
+    if (!listed.ok) {
+      panelsChecked = "";
+      return;
+    }
+    const last = (await readSettings(settingsFile)).lastProject?.[key];
+    const ids = listed.projects.map((p) => p.id).filter((id) => Number.isInteger(id));
+    const ordered = Number.isInteger(last) && ids.includes(/** @type {number} */ (last)) ? [/** @type {number} */ (last), ...ids.filter((id) => id !== last)] : ids;
+    for (const id of ordered) {
+      if (launcher.sessionKey() !== key) return;
+      const state = panels.state();
+      if (Object.keys(UXP_HOSTS).every((host) => isUxpHost(host) && (state[host] !== undefined || panels.queue[host] !== undefined))) return;
+      withPanels(await launcher.software(id, false), false);
+    }
   };
 
   /**
@@ -493,6 +526,8 @@ if (updateSmokeOut) {
     sendState();
     // A sign-in after the start checks at once; a newer version then installs while nothing is connected yet.
     if (!launcher.held) void ensureDevice().then(() => updates.sessionChanged());
+    // The person's projects may need panels (ADR-0056); once per server and user in a run.
+    if (!launcher.held && launcher.session) void panelsForProjects().catch(() => {});
   });
   updates.on("change", (/** @type {import("./updater.js").UpdateState} */ st) => {
     updateTray();
@@ -511,7 +546,7 @@ if (updateSmokeOut) {
     launcher.release();
     if (!app.isPackaged) return;
     void panels.repairInstalled().catch((error) => console.warn("coreline deck: panel repair failed", error));
-    void panelsForLastProject().catch(() => {});
+    void panelsForProjects().catch(() => {});
   };
   launcher.agent.on("ready", () => followPrograms());
 
