@@ -137,3 +137,60 @@ test("an ordinary id list keeps the records held", () => {
   view.apply({ t: "view", seq: 2, ids: [2, 1] });
   assert.deepEqual([...view.records.keys()], [1]);
 });
+
+test("a stored snapshot draws before the server answers, and the id list that follows keeps its records", () => {
+  const view = new LiveView(async () => []);
+  let changes = 0;
+  view.addEventListener("change", () => changes++);
+  view.hydrate({ ids: [3, 1, 2], records: [rec(3, 1), rec(1, 1), rec(7, 1)], columns: [[3, { t: "u3" }], [9, { t: "u9" }]] });
+  assert.equal(view.ready, true);
+  assert.equal(view.hydrated, true);
+  assert.equal(changes, 1);
+  assert.deepEqual([...view.records.keys()].sort(), [1, 3], "records outside the ids are not taken");
+  assert.deepEqual([...view.columns.keys()], [3]);
+  view.hydrate({ ids: [5], records: [], columns: [] });
+  assert.deepEqual(view.ids, [3, 1, 2], "a view that is ready is not filled again");
+  view.apply({ t: "view", seq: 9, ids: [1, 3, 4], since: 5 });
+  assert.equal(view.hydrated, false);
+  assert.deepEqual([...view.records.keys()].sort(), [1, 3]);
+});
+
+test("after a catch-up reload rows stay on screen and are fetched again by key", async () => {
+  /** @type {number[][]} */
+  const asked = [];
+  const view = new LiveView(async (ids) => {
+    asked.push(ids);
+    return ids.filter((id) => id !== 2).map((id) => rec(id, 2, "fresh"));
+  });
+  view.apply({ t: "view", seq: 1, ids: [1, 2, 3] });
+  for (const id of [1, 2, 3]) view.put(rec(id, 1));
+  view.shown = [0, 2];
+  view.apply({ t: "reload", code: "catch_up" });
+  assert.equal(view.recheck, true);
+  assert.equal(view.stale, false);
+  view.apply({ t: "view", seq: 50, ids: [1, 2, 3] });
+  assert.equal(view.records.size, 3, "nothing thrown away: no placeholder frame");
+  assert.deepEqual([...view.unverified].sort(), [1, 2, 3]);
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(asked, [[1, 2]], "the rows shown are fetched again at once");
+  assert.equal(view.records.get(1)?.fields.name, "fresh");
+  assert.equal(view.unverified.has(1), false);
+  assert.equal(view.unverified.has(2), false, "a row not sent back is not asked again on every draw");
+  assert.equal(view.unverified.has(3), true, "rows off screen wait until they are shown");
+  await view.ensure(2, 3);
+  assert.equal(view.records.get(3)?.fields.name, "fresh");
+});
+
+test("a reload for access or schema still throws records away, even during a catch-up", () => {
+  const view = new LiveView(async () => []);
+  view.apply({ t: "view", seq: 1, ids: [1] });
+  view.put(rec(1, 1));
+  view.apply({ t: "reload", code: "catch_up" });
+  view.apply({ t: "reload", code: "access" });
+  view.apply({ t: "view", seq: 2, ids: [1] });
+  assert.equal(view.records.size, 0);
+  view.put(rec(1, 1));
+  view.apply({ t: "reload" });
+  view.apply({ t: "view", seq: 3, ids: [1] });
+  assert.equal(view.records.size, 0, "a reload without a code counts as access");
+});

@@ -1,7 +1,9 @@
 // The agent as Deck's child (ADR-0047, ADR-0049; contract in apps/agent/README.md, "Child mode"). Deck starts it with
 // `--child` on Electron's own Node (ELECTRON_RUN_AS_NODE), hands the API key over as one JSON line on its stdin and
 // keeps that pipe open; the agent stops when the pipe closes, so it never outlives Deck. Its stdout carries JSON
-// events (`ready`, `unauthorized`, `error`), its stderr goes to agent.log next to the config.
+// events (`ready`, `unauthorized`, `error`, `request`), its stderr goes to agent.log next to the config. A `request` is
+// something only Deck can do for the agent (ADR-0056: install a Photoshop or Premiere panel before a launch); Deck
+// answers it with a `reply` line on the same stdin, for the kinds it named in the handshake's `answers`.
 // The helpers that find an agent by its local token remain for one job: asking an old detached agent (ADR-0033) to
 // shut down so Deck's own child can take the port.
 
@@ -278,6 +280,38 @@ export class AgentProcess extends EventEmitter {
     this.restartTimer = null;
     /** Set when the last agent reported `unauthorized`. */
     this.unauthorized = false;
+    /** @type {Map<string, (request: AgentEvent) => Promise<unknown>>} request kinds Deck answers (ADR-0056) */
+    this.handlers = new Map();
+  }
+
+  /**
+   * Answers the agent's requests of one kind (ADR-0056). Set before the agent starts: the kinds go into the handshake,
+   * and the agent asks only for those. The handler's result goes back as `{ reply, ok: true, result }`, its error as
+   * `{ reply, ok: false, error: { code, message } }`.
+   * @param {string} kind
+   * @param {(request: AgentEvent) => Promise<unknown>} handler
+   */
+  answer(kind, handler) {
+    this.handlers.set(kind, handler);
+  }
+
+  /**
+   * @param {import("node:child_process").ChildProcess} child
+   * @param {AgentEvent} event
+   */
+  reply(child, event) {
+    const id = event.id;
+    if (typeof id !== "number") return;
+    const handler = this.handlers.get(String(event.kind));
+    /** @param {Record<string, unknown>} body */
+    const send = (body) => {
+      if (child.exitCode === null && child.signalCode === null && child.stdin?.writable) child.stdin.write(`${JSON.stringify({ reply: id, ...body })}\n`);
+    };
+    if (!handler) return send({ ok: false, error: { code: "unsupported", message: `Coreline Deck does not answer "${String(event.kind)}"` } });
+    handler(event).then(
+      (result) => send({ ok: true, result: result ?? null }),
+      (error) => send({ ok: false, error: { code: "failed", message: error instanceof Error ? error.message : String(error) } }),
+    );
   }
 
   /**
@@ -336,7 +370,8 @@ export class AgentProcess extends EventEmitter {
     const started = Date.now();
     child.stdin?.on("error", () => {});
     child.stderr?.on("data", (d) => log.write(d));
-    child.stdin?.write(`${JSON.stringify({ apiKey })}\n`);
+    const answers = [...this.handlers.keys()];
+    child.stdin?.write(`${JSON.stringify(answers.length ? { apiKey, answers } : { apiKey })}\n`);
     /** @type {{ code: string, message: string } | null} */
     let failure = null;
     const split = lineSplitter();
@@ -354,6 +389,7 @@ export class AgentProcess extends EventEmitter {
           if (!event) continue;
           if (event.event === "error") failure = { code: String(event.code ?? "agent"), message: String(event.message ?? "") };
           if (event.event === "unauthorized") this.unauthorized = true;
+          if (event.event === "request") this.reply(child, event);
           if (event.event === "ready" && !settled) {
             void this.onReady(child, event).then(
               (running) => {

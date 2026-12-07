@@ -156,3 +156,25 @@ export function deckErrorKey(error) {
       return null;
   }
 }
+
+/**
+ * What to tell the person about the Photoshop or Premiere panel a launch waited for (ADR-0056 amendment): the Deck's
+ * `result.panel`. Null when there is nothing to add to "is starting" (no wait, installed, or not a panel host).
+ * @param {unknown} panel
+ * @returns {{ key: string, message: string, warn: boolean } | null}
+ */
+export function panelNote(panel) {
+  if (!panel || typeof panel !== "object") return null;
+  const p = /** @type {{ status?: unknown, message?: unknown }} */ (panel);
+  const message = typeof p.message === "string" ? p.message : "";
+  switch (p.status) {
+    case "timeout":
+      return { key: "deck.panelLate", message, warn: true };
+    case "failed":
+      return { key: "deck.panelFailed", message, warn: true };
+    case "manual":
+      return { key: "deck.panelManual", message, warn: false };
+    default:
+      return null;
+  }
+}

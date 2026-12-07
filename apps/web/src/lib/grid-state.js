@@ -1,5 +1,7 @@
 // A grid's search, filter, quick filters and sort, kept in the address so a filtered grid can be shared as a link (ADR-0026).
 
+import { rangeCondition } from "./filter-panel.js";
+
 /**
  * @typedef {{ field: string, dir: "asc" | "desc" }} SortKey
  * @typedef {{ q: string, filter: any, facets?: Record<string, unknown[]>, sort: SortKey[] }} GridState
@@ -60,17 +62,28 @@ export function writeGridState(state) {
 }
 
 /**
- * Quick filters as a condition of the filter language: any of the chosen values; null means "no value".
- * @param {string} field
+ * A section's ticks as a condition of the filter language (ADR-0048): any of the chosen values, OR-ed. Plain values
+ * match with `in` (`contains_any` on a multi-value field), checkboxes with `is`, null means "no value", and the
+ * values of date, number and text sections (presets, ranges, search text) are conditions of their own.
+ * @param {string} field a field or a path through single links
  * @param {unknown[]} values
+ * @param {boolean} [list] the field holds several values
  */
-export function facetCondition(field, values) {
-  const present = values.filter((v) => v !== null);
+export function facetCondition(field, values, list = false) {
   const parts = [];
-  // A checkbox takes "is" (ADR-0045 of the filter-language branch: "is", or an "or" of both values).
-  if (present.length && present.every((v) => typeof v === "boolean")) parts.push(...[...new Set(present)].map((v) => ({ field, op: "is", value: v })));
-  else if (present.length) parts.push({ field, op: "in", value: present });
-  if (present.length !== values.length) parts.push({ field, op: "is_null" });
+  /** @type {unknown[]} */
+  const plain = [];
+  for (const v of values) {
+    const range = rangeCondition(field, v);
+    if (range) parts.push(range);
+    else if (v !== null && (typeof v !== "object" || "id" in /** @type {object} */ (v))) plain.push(v);
+  }
+  // A checkbox takes "is" (ADR-0048: "is", or an "or" of both values).
+  if (plain.length && plain.every((v) => typeof v === "boolean")) parts.unshift(...[...new Set(plain)].map((v) => ({ field, op: "is", value: v })));
+  else if (plain.length) parts.unshift({ field, op: list ? "contains_any" : "in", value: plain });
+  if (values.includes(null)) parts.push({ field, op: "is_null" });
+  // Nothing understood (a damaged shared link): no condition, rather than an empty "or" that matches nothing.
+  if (!parts.length) return null;
   return parts.length === 1 ? parts[0] : { or: parts };
 }
 
@@ -79,16 +92,30 @@ export function facetCondition(field, values) {
  * @param {GridState} state
  * @param {number | null} projectId
  * @param {unknown} [extra] a condition the page always adds
+ * @param {(key: string) => boolean} [isList] whether a section's field holds several values
  */
-export function viewFilter(state, projectId, extra) {
+export function viewFilter(state, projectId, extra, isList) {
   const parts = [];
   if (projectId !== null) parts.push({ field: "project", op: "is", value: { type: "project", id: projectId } });
   if (extra) parts.push(extra);
   if (state.filter && countConditions(state.filter) > 0) parts.push(state.filter);
-  for (const [field, values] of Object.entries(cleanFacets(state.facets))) parts.push(facetCondition(field, values));
+  for (const [field, values] of Object.entries(cleanFacets(state.facets))) {
+    const condition = facetCondition(field, values, isList?.(field) ?? false);
+    if (condition) parts.push(condition);
+  }
   if (state.q.trim()) parts.push({ search: state.q.trim() });
   if (parts.length === 0) return undefined;
   return parts.length === 1 ? parts[0] : { and: parts };
+}
+
+/**
+ * The state with every filter cleared (ticks and advanced conditions); the search text and the sort stay.
+ * @param {GridState} state
+ * @returns {GridState}
+ */
+export function clearedFilters(state) {
+  const { facets: _facets, ...rest } = state;
+  return { ...rest, filter: null };
 }
 
 /**

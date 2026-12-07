@@ -8,18 +8,19 @@ import { GROUP_LIMIT, groupRows } from "../lib/grouping.js";
 import { fieldLabelForGroup } from "../lib/group-label.js";
 import { nextSort, readGridState, viewFilter, writeGridState } from "../lib/grid-state.js";
 import { NAMES_EVENT, links } from "../lib/links.js";
-import { filterChips } from "../lib/filter-panel.js";
 import { CHANGE_EVENT, DELTA_EVENT } from "../lib/live-view.js";
 import { DENSITIES, VIEW_MODES, choiceWidth, loadConfig, saveConfig } from "../lib/page-config.js";
 import { usedFields } from "../lib/project-settings.js";
 import { STATE_EVENT, SCHEMA_EVENT, realtime } from "../lib/realtime.js";
 import { recordHref } from "../lib/record-paths.js";
-import { replaceAddress } from "../lib/router.js";
+import { keepScroll, replaceAddress, restoredScroll } from "../lib/router.js";
+import { markFirstRows } from "../lib/timing.js";
 import { saveField } from "../lib/save.js";
 import { choicesOf, entityType, loadSchema } from "../lib/schema.js";
 import { clickSelection } from "../lib/selection.js";
 import { currentUser } from "../lib/session.js";
 import { THUMBNAIL_COLUMN, THUMBNAIL_KEY } from "../lib/thumbnails.js";
+import { filterSectionsOf, loadUiSettings } from "../lib/ui-settings.js";
 import { views } from "../lib/views.js";
 import { iconButton } from "../ui/controls.js";
 import { fieldText, fieldView } from "../ui/fields.js";
@@ -29,11 +30,10 @@ import { openSheet } from "../ui/sheet.js";
 import { splitResizer } from "../ui/split.js";
 import { showError } from "../ui/toast.js";
 import { addField, editField as editFieldForm, typeLabel } from "./admin-schema.js";
-import { editFilter } from "./ct-filter-dialog.js";
 import { canAddToList, openAddToList } from "./entity/add-to-list.js";
 import { BatchBar } from "./entity/batch-bar.js";
 import { CardsView } from "./entity/cards-view.js";
-import { activeFilterCount, createFacets, facetLabel, openFacets } from "./entity/facets.js";
+import { activeFilterCount, createFacets, filterButtonMenu, listKeys, openFacets } from "./entity/facets.js";
 import { RecordList } from "./entity/record-list.js";
 import { createRecordView } from "./entity/record-view.js";
 import { editFormat, editRules } from "./entity/rules-dialog.js";
@@ -90,6 +90,8 @@ export class CtGrid extends HTMLElement {
   /** @type {ReturnType<typeof setInterval> | undefined} */
   thumbnailTimer = undefined;
   phone = matchMedia(PHONE);
+  /** The scroll position to give back once rows are drawn (Back, Forward, reload). @type {number | null} */
+  pendingScroll = restoredScroll();
 
   thumbs = new Thumbnails({
     type: () => this.type,
@@ -113,8 +115,8 @@ export class CtGrid extends HTMLElement {
   toolbarTools = h("div", { class: "ct-toolbar__tools" });
   footer = h("div", { class: "ct-page__footer" });
   noticeEl = h("p", { class: "ct-page__notice", role: "status" });
-  /** The active filter as chips above the grid (plan F1). */
-  chipsEl = h("div", { class: "ct-filter-chips", hidden: true });
+  /** The studio's default Filters panel sections per type (`ui.filterSections`). @type {Record<string, unknown[]> | null} */
+  studioSections = null;
   /** The docked Filters panel, when open. @type {ReturnType<typeof createFacets> | null} */
   facets = null;
   /** @type {ReturnType<typeof setTimeout> | undefined} */
@@ -140,11 +142,7 @@ export class CtGrid extends HTMLElement {
   sheet = null;
 
   onChange = () => this.scheduleDraw();
-  /** Link names arrived: rows and the filter chips show them. */
-  onNames = () => {
-    this.scheduleDraw();
-    this.drawChips();
-  };
+  onNames = () => this.scheduleDraw();
   onDelta = () => this.facetsStale();
   onLive = () => this.drawFooter();
   onLayout = () => this.buildBody();
@@ -165,8 +163,12 @@ export class CtGrid extends HTMLElement {
   connectedCallback() {
     this.projectId = this.params.project ? Number(this.params.project) : null;
     render(this, h("p", { class: "ct-page__loading ct-muted" }, t("app.loading")));
-    loadSchema(this.projectId).then(
-      (schema) => this.start(schema),
+    // The studio's default filter sections come with the screen settings (ADR-0048); without them the panel ranks fields.
+    Promise.all([loadSchema(this.projectId), loadUiSettings()]).then(
+      ([schema, ui]) => {
+        this.studioSections = filterSectionsOf(ui);
+        this.start(schema);
+      },
       (e) => render(this, h("p", { class: "ct-form__error", role: "alert" }, t(errorMessageKey(e)))),
     );
   }
@@ -203,7 +205,7 @@ export class CtGrid extends HTMLElement {
     this.searchInput.placeholder = t("grid.searchIn", { type: type.labelPlural });
     this.searchInput.setAttribute("aria-label", this.searchInput.placeholder);
     render(this.toolbarRight, this.searchInput, this.toolbarTools);
-    render(this, h("div", { class: "ct-toolbar" }, this.toolbarLeft, this.toolbarRight), this.chipsEl, this.noticeEl, this.body, this.footer, this.batch.el);
+    render(this, h("div", { class: "ct-toolbar" }, this.toolbarLeft, this.toolbarRight), this.noticeEl, this.body, this.footer, this.batch.el);
     links.addEventListener(NAMES_EVENT, this.onNames);
     realtime.addEventListener(STATE_EVENT, this.onLive);
     realtime.addEventListener(SCHEMA_EVENT, this.onSchema);
@@ -390,7 +392,7 @@ export class CtGrid extends HTMLElement {
     const type = /** @type {EntityType} */ (this.type);
     this.releaseView(keepPrevious);
     const columns = this.hasThumbnail() ? [THUMBNAIL_COLUMN] : [];
-    const filter = viewFilter(this.state, this.projectId);
+    const filter = viewFilter(this.state, this.projectId, undefined, listKeys(this.schema, type));
     // A view this tab showed recently is still subscribed and current (ADR-0046): it draws at once, nothing refetched.
     const { view, release } = views.open(
       {
@@ -436,6 +438,7 @@ export class CtGrid extends HTMLElement {
     // Each pause in typing a search makes a view; the previous search text is not worth keeping subscribed.
     const keepPrevious = state.q === this.state.q || this.state.q === "";
     this.state = state;
+    this.pendingScroll = null;
     replaceAddress(location.pathname + writeGridState(state));
     this.subscribe(keepPrevious);
     this.table?.drawHead();
@@ -457,7 +460,7 @@ export class CtGrid extends HTMLElement {
   }
 
   /**
-   * The filter changed outside the panel (a chip, the search box): the panel's ticks and counts follow.
+   * The filter changed outside the panel (the Filter button's menu): the panel's ticks and counts follow.
    * @param {import("../lib/grid-state.js").GridState} state
    */
   updateFromOutside(state) {
@@ -621,6 +624,8 @@ export class CtGrid extends HTMLElement {
     if (this.docksFacets() && config.filters) parts.push(...this.buildFiltersPane(config));
     else if (!this.phone.matches && (config.viewMode === "list" || config.inspector)) parts.push(...this.buildDetailPane(config));
     render(this.body, parts);
+    const scroller = this.scrollerEl();
+    scroller?.addEventListener("scroll", () => keepScroll(scroller.scrollTop), { passive: true });
     this.drawToolbar();
     this.drawFooter();
     this.drawDetail();
@@ -641,6 +646,7 @@ export class CtGrid extends HTMLElement {
       state: () => this.state,
       update: (state) => this.update(state),
       sections: () => config.filterSections,
+      studio: () => this.studioSections,
       setSections: (keys) => {
         config.filterSections = keys;
         this.saveConfig();
@@ -665,70 +671,6 @@ export class CtGrid extends HTMLElement {
       }),
       pane,
     ];
-  }
-
-  /** The active filter as removable chips above the grid, with "Clear all". */
-  drawChips() {
-    const type = this.type;
-    if (!type) return;
-    const chips = filterChips(this.state, (k) => this.fieldOf(k) ?? undefined, (f, v) => facetLabel(this.schema, f, v));
-    this.chipsEl.hidden = chips.length === 0;
-    if (!chips.length) {
-      render(this.chipsEl);
-      return;
-    }
-    render(
-      this.chipsEl,
-      chips.map((c) =>
-        h(
-          "span",
-          { class: "ct-filter-chip" },
-          c.kind === "facet"
-            ? [h("span", { class: "ct-filter-chip__field" }, `${c.label}:`), " ", h("span", { class: "ct-filter-chip__values" }, c.values)]
-            : h(
-                "button",
-                {
-                  type: "button",
-                  class: "ct-filter-chip__open",
-                  title: t("filter.editConditions"),
-                  onclick: async () => {
-                    const filter = await editFilter({ schema: this.schema, type, filter: this.state.filter });
-                    if (filter !== undefined) this.updateFromOutside({ ...this.state, filter });
-                  },
-                },
-                t("filter.conditionsChip", { count: Number(c.values) }),
-              ),
-          h(
-            "button",
-            {
-              type: "button",
-              class: "ct-filter-chip__remove",
-              title: t("filter.removeChip"),
-              "aria-label": c.kind === "facet" ? t("filter.removeFieldChip", { field: c.label }) : t("filter.removeConditions"),
-              onclick: () => {
-                if (c.kind === "facet") {
-                  const { [c.key]: _gone, ...facets } = this.state.facets ?? {};
-                  this.updateFromOutside({ ...this.state, facets });
-                } else this.updateFromOutside({ ...this.state, filter: null });
-              },
-            },
-            icon("x", { size: 11 }),
-          ),
-        ),
-      ),
-      h(
-        "button",
-        {
-          type: "button",
-          class: "ct-link-button ct-filter-chips__clear",
-          onclick: () => {
-            const { facets: _facets, ...rest } = this.state;
-            this.updateFromOutside({ ...rest, filter: null });
-          },
-        },
-        t("filter.clearAll"),
-      ),
-    );
   }
 
   /**
@@ -794,7 +736,6 @@ export class CtGrid extends HTMLElement {
     const type = this.type;
     const config = this.config;
     if (!type || !config) return;
-    this.drawChips();
     const sortN = this.state.sort.length;
     render(
       this.toolbarLeft,
@@ -846,37 +787,46 @@ export class CtGrid extends HTMLElement {
         : null,
     );
     const filters = activeFilterCount(this.state);
+    const filterButton = iconButton({
+      icon: "filter",
+      label: t("grid.filter"),
+      text: filters ? t("grid.filterCount", { count: filters }) : t("grid.filter"),
+      // Highlighted whenever a filter applies (the owner's choice: no chips over the grid; the panel shows what is ticked).
+      active: filters > 0,
+      haspopup: true,
+      class: "ct-tool--text",
+      onclick: (e) => {
+        if (this.docksFacets()) {
+          this.setFiltersPanel(!config.filters);
+          return;
+        }
+        openFacets({
+          anchor: /** @type {HTMLElement} */ (e.currentTarget),
+          schema: this.schema,
+          type,
+          projectId: this.projectId,
+          state: () => this.state,
+          update: (state) => this.update(state),
+          sections: () => config.filterSections,
+          studio: () => this.studioSections,
+          setSections: (keys) => {
+            config.filterSections = keys;
+            this.saveConfig();
+          },
+        });
+      },
+    });
+    // On a desktop the button docks the panel on the right (plan F1): its pressed state is the panel's, while the
+    // highlight still says a filter applies.
+    if (this.docksFacets()) {
+      filterButton.removeAttribute("aria-haspopup");
+      filterButton.setAttribute("aria-pressed", String(config.filters));
+    }
+    // Right-click, or a long press on a touch screen: "Clear all filters" and the advanced builder.
+    filterButtonMenu(filterButton, { schema: this.schema, type, state: () => this.state, update: (state) => this.updateFromOutside(state) });
     render(
       this.toolbarTools,
-      iconButton({
-        icon: "filter",
-        label: t("grid.filter"),
-        text: filters ? t("grid.filterCount", { count: filters }) : t("grid.filter"),
-        active: filters > 0,
-        haspopup: true,
-        class: "ct-tool--text",
-        // On a desktop the panel docks on the right (plan F1, the owner's choice); on a phone it opens under the button.
-        ...(this.docksFacets() ? { haspopup: false, active: config.filters || filters > 0 } : {}),
-        onclick: (e) => {
-          if (this.docksFacets()) {
-            this.setFiltersPanel(!config.filters);
-            return;
-          }
-          openFacets({
-            anchor: /** @type {HTMLElement} */ (e.currentTarget),
-            schema: this.schema,
-            type,
-            projectId: this.projectId,
-            state: () => this.state,
-            update: (state) => this.update(state),
-            sections: () => config.filterSections,
-            setSections: (keys) => {
-              config.filterSections = keys;
-              this.saveConfig();
-            },
-          });
-        },
-      }),
+      filterButton,
       // Ordered lists that take this type's records (a playlist's versions; ADR-0043).
       this.schema && canAddToList(this.schema, type.key, this.projectId)
         ? iconButton({
@@ -983,13 +933,26 @@ export class CtGrid extends HTMLElement {
     if (this.selected.size !== selectedBefore) this.batch.draw();
     this.computeGroups();
     this.table?.drawHead();
-    this.table?.win.draw();
-    this.cards?.win.draw();
-    this.list?.win.draw();
+    this.drawRows();
+    if (view.ready && view.ids.length) {
+      markFirstRows(view.hydrated ? "cache" : "network", view.ids.slice(0, 20).every((id) => view.records.has(id)));
+      const scroller = this.scrollerEl();
+      if (this.pendingScroll !== null && scroller) {
+        scroller.scrollTop = this.pendingScroll;
+        this.pendingScroll = null;
+        this.drawRows();
+      }
+    }
     const count = this.toolbarLeft.querySelector(".ct-count");
     if (count) count.textContent = view.ready ? String(view.ids.length) : "…";
     this.drawFooter();
     if (this.detail && this.inspected === null && view.ids.length) this.drawDetail();
+  }
+
+  drawRows() {
+    this.table?.win.draw();
+    this.cards?.win.draw();
+    this.list?.win.draw();
   }
 
   // --- Column menu -----------------------------------------------------------------------------

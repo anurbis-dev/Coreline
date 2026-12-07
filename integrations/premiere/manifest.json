@@ -1,7 +1,7 @@
 {
   "manifestVersion": 5,
   "id": "com.coreline.premiere",
-  "name": "Coreline",
+  "name": "Coreline for Premiere Pro",
   "version": "1.0.0",
   "main": "index.html",
   "host": {

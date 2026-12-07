@@ -11,11 +11,13 @@ const t = createTranslator(/** @type {Record<string, string>} */ (en));
 /** @typedef {{ id: number, display: string | null }} Project */
 /** @typedef {{ version: string | null, path: string, allowed: boolean }} Install */
 /** @typedef {{ key: string, loading: "auto" | "manual" | "unavailable" }} Plugin */
-/** @typedef {{ key: string, label: string, versions: string[], args: string[], env: Record<string, string>, installed: Install[], configured: boolean, available: boolean, plugins?: Plugin[] }} Software */
+/** @typedef {{ status: "installing" | "installed" | "failed" | "manual" | "unsupported", version: string | null, message: string | null }} Panel */
+/** @typedef {{ status: "installed" | "failed" | "manual" | "unsupported" | "timeout", version: string | null, message: string | null }} LaunchPanel */
+/** @typedef {{ key: string, label: string, versions: string[], args: string[], env: Record<string, string>, installed: Install[], configured: boolean, available: boolean, plugins?: Plugin[], panel?: Panel }} Software */
 /** @typedef {{ id: string, program: string, version: string | null, project: number | null, task: { type: string, id: number } | null }} Program */
 /** @typedef {{ id: number, login: string, name: string }} User */
 /** @typedef {{ ok: true, signedIn: boolean, offline: boolean, status: "signedOut" | "online" | "offline", server: string, user: User | null, task: { type: string, id: number, name: string } | null, keyNotice?: boolean, update?: Update }} State */
-/** @typedef {{ status: string, version: string | null, minimum: string | null, required: boolean, downloadPage: string | null }} Update */
+/** @typedef {{ status: string, mode?: string, version: string | null, percent?: number | null, minimum: string | null, required: boolean, downloadPage: string | null, error?: string | null, gate?: "open" | "checking" | "updating" | "blocked" }} Update */
 /** @typedef {State | { ok: false, code: string, message: string }} StateResult */
 /** @typedef {{ ok: false, code: string, message: string }} Failure */
 /**
@@ -27,13 +29,16 @@ const t = createTranslator(/** @type {Record<string, string>} */ (en));
  *   projects: () => Promise<{ ok: true, projects: Project[], last: number | null } | Failure>,
  *   chooseProject: (projectId: number) => Promise<{ ok: boolean }>,
  *   software: (projectId: number, rescan?: boolean) => Promise<{ ok: true, software: Software[] } | Failure>,
- *   launch: (body: { app: string, project: number, version?: string }) => Promise<{ ok: true, plugins?: Plugin[] } | Failure>,
+ *   launch: (body: { app: string, project: number, version?: string }) => Promise<{ ok: true, plugins?: Plugin[], panel?: LaunchPanel } | Failure>,
  *   settings: () => Promise<{ autostart: boolean, canAutostart: boolean }>,
  *   setAutostart: (on: boolean) => Promise<{ ok: true, autostart: boolean } | Failure>,
  *   followPrograms: () => Promise<void>,
  *   installUpdate: () => Promise<{ ok: boolean }>,
  *   openDownload: () => Promise<{ ok: boolean }>,
  *   openAccount: (server: string) => Promise<{ ok: boolean }>,
+ *   retryUpdate: () => Promise<{ ok: boolean }>,
+ *   installPanel: (key: string) => Promise<{ ok: boolean, state?: Panel }>,
+ *   onPanels: (listener: (state: Record<string, Panel>) => void) => void,
  *   onState: (listener: (state: State) => void) => void,
  *   onPrograms: (listener: (update: { running: boolean, list: Program[] }) => void) => void,
  *   onSoftwareChanged: (listener: (change: { project: number | null }) => void) => void,
@@ -105,14 +110,19 @@ function renderChrome(state) {
 }
 
 /**
- * "Restart to update", or a link to the download page where this install cannot update itself (ADR-0053).
+ * A downloaded update that waits for a moment that interrupts nobody (with "Restart now" as a shortcut), a failure that
+ * is retried, or a link to the download page where this install cannot update itself (ADR-0053, ADR-0056).
  * @param {Update | undefined} u
  */
 function updateNotice(u) {
   if (!u) return null;
   const action = (/** @type {string} */ label, /** @type {() => void} */ onclick) => h("button", { type: "button", class: "notice-action", onclick }, [label]);
   if (u.status === "ready" && u.version) {
-    return h("p", { class: "notice notice-update" }, [t(u.required ? "update.readyRequired" : "update.ready", { version: u.version }), " ", action(t("update.restart"), () => void api.installUpdate())]);
+    if (u.required) return h("p", { class: "notice notice-update" }, [t("update.readyRequired", { version: u.version })]);
+    return h("p", { class: "notice notice-update" }, [t("update.ready", { version: u.version }), " ", action(t("update.restart"), () => void api.installUpdate())]);
+  }
+  if (u.status === "error" && u.mode === "auto" && u.error) {
+    return h("p", { class: "notice" }, [t("update.retrying", { message: u.error }), " ", action(t("update.retry"), () => void api.retryUpdate())]);
   }
   if (!u.downloadPage) return null;
   if (u.status === "available" && u.version) return h("p", { class: "notice notice-update" }, [t("update.available", { version: u.version }), " ", action(t("update.download"), () => void api.openDownload())]);
@@ -302,6 +312,9 @@ const home = {
   /** The badge row of each drawn card, by software key: connection changes redraw only these. */
   /** @type {Map<string, { program: Software, slot: HTMLElement }>} */
   badges: new Map(),
+  /** Launch buttons waiting for an answer, by software key: their text follows the panel install (ADR-0056). */
+  /** @type {Map<string, { program: Software, button: HTMLButtonElement }>} */
+  launching: new Map(),
   note: h("p", { class: "ok", role: "status" }),
 };
 
@@ -447,6 +460,10 @@ function pluginBadges(program, projectId) {
   const badges = [];
   for (const plugin of program.plugins ?? []) {
     const name = plugin.key === "coreline" ? t("plugin.coreline") : plugin.key;
+    if (plugin.key === "coreline" && program.panel && program.panel.status !== "unsupported") {
+      badges.push(...panelBadge(program, program.panel, name));
+      continue;
+    }
     const text = plugin.loading === "auto" ? name : plugin.loading === "manual" ? t("plugin.manual", { name }) : t("plugin.unavailable", { name });
     const title = plugin.loading === "auto" ? t("plugin.autoHint") : plugin.loading === "manual" ? t("plugin.manualHint", { label: program.label }) : t("plugin.unavailableHint");
     badges.push(h("span", { class: `badge badge-${plugin.loading}`, title }, [text]));
@@ -454,6 +471,50 @@ function pluginBadges(program, projectId) {
   const running = (programs?.list ?? []).filter((p) => p.program === program.key && p.project === projectId).length;
   if (running) badges.push(h("span", { class: "badge badge-connected", role: "status" }, [running > 1 ? t("plugin.connectedMany", { count: running }) : t("plugin.connected")]));
   return badges;
+}
+
+/**
+ * The Photoshop or Premiere panel that Deck installs (ADR-0056): installed, installing, failed with the reason and Try
+ * again, or Install where Creative Cloud must do it after one confirmation.
+ * @param {Software} program
+ * @param {Panel} panel
+ * @param {string} name
+ * @returns {Node[]}
+ */
+function panelBadge(program, panel, name) {
+  const retry = (/** @type {string} */ label) =>
+    h("button", { type: "button", class: "quiet badge-action", onclick: () => void api.installPanel(program.key) }, [label]);
+  switch (panel.status) {
+    case "installed":
+      return [h("span", { class: "badge badge-auto", title: t("panel.installedHint", { label: program.label, version: panel.version ?? "" }) }, [t("panel.installed", { name })])];
+    case "failed":
+      return [h("span", { class: "badge badge-failed", title: t("panel.failedHint", { message: panel.message ?? "" }) }, [t("panel.failed", { name })]), retry(t("panel.retry"))];
+    case "manual":
+      return [h("span", { class: "badge badge-manual", title: t("panel.manualHint") }, [t("panel.manual", { name })]), retry(t("panel.manualAction"))];
+    default:
+      return [h("span", { class: "badge", title: t("panel.installingHint") }, [t("panel.installing", { name })])];
+  }
+}
+
+/**
+ * The launch button's text while it waits: Deck may be installing the program's Coreline panel first (ADR-0056).
+ * @param {Software} program
+ */
+function launchingText(program) {
+  const status = program.panel?.status;
+  return status === "installing" || status === "failed" ? t("home.installingPanel") : t("home.launching");
+}
+
+/**
+ * Why the program started without a ready panel (ADR-0056), or "" when the panel is fine.
+ * @param {LaunchPanel | undefined} panel
+ */
+function launchPanelNote(panel) {
+  if (!panel) return "";
+  if (panel.status === "timeout") return t("home.panelLate");
+  if (panel.status === "failed") return t("home.panelFailed", { message: panel.message ?? "" });
+  if (panel.status === "manual") return t("panel.manualHint");
+  return "";
 }
 
 /**
@@ -486,10 +547,12 @@ function softwareCard(projectId, program) {
   launch.disabled = !program.available;
   launch.addEventListener("click", () => {
     launch.disabled = true;
-    launch.textContent = t("home.launching");
+    launch.textContent = launchingText(program);
+    home.launching.set(program.key, { program, button: launch });
     home.note.hidden = true;
     const version = versionSelect?.value || undefined;
     void api.launch(version ? { app: program.key, project: projectId, version } : { app: program.key, project: projectId }).then((result) => {
+      if (home.launching.get(program.key)?.button === launch) home.launching.delete(program.key);
       launch.disabled = !program.available;
       launch.textContent = t("home.launch");
       home.note.hidden = false;
@@ -498,8 +561,11 @@ function softwareCard(projectId, program) {
         home.note.textContent = `${t("home.failed", { label: program.label })} ${errorText(result.code, result.message)}`;
         return;
       }
-      const manual = (result.plugins ?? []).some((p) => p.key === "coreline" && p.loading === "manual");
-      home.note.textContent = manual ? `${t("home.started", { label: program.label })} ${t("plugin.manualHint", { label: program.label })}` : t("home.started", { label: program.label });
+      const started = t("home.started", { label: program.label });
+      const manual = !program.panel && (result.plugins ?? []).some((p) => p.key === "coreline" && p.loading === "manual");
+      const panelNote = launchPanelNote(result.panel);
+      if (panelNote) home.note.className = "alert";
+      home.note.textContent = panelNote ? `${started} ${panelNote}` : manual ? `${started} ${t("plugin.manualHint", { label: program.label })}` : started;
     });
   });
   /** @type {string} */
@@ -525,8 +591,44 @@ function softwareCard(projectId, program) {
   ]);
 }
 
+/**
+ * The start's update check, an update being installed, or a required update that failed (ADR-0056): the window shows
+ * only this until work can start.
+ * @param {Update} u
+ */
+function gateView(u) {
+  /** @type {Node[]} */
+  const body = [];
+  if (u.gate === "checking") body.push(h("h2", undefined, [t("gate.checking")]), h("progress", { "aria-label": t("gate.checking") }));
+  else if (u.gate === "updating") {
+    body.push(h("h2", undefined, [t("gate.updating")]));
+    if (u.version) body.push(h("p", { class: "muted" }, [t("gate.updatingVersion", { version: u.version })]));
+    const bar = /** @type {HTMLProgressElement} */ (h("progress", { max: "100", "aria-label": t("gate.updating") }));
+    if (typeof u.percent === "number" && u.percent < 100) bar.value = u.percent;
+    body.push(bar, h("p", { class: "muted small", role: "status" }, [typeof u.percent === "number" && u.percent < 100 ? t("gate.progress", { percent: u.percent }) : t("gate.verifying")]));
+  } else {
+    body.push(
+      h("h2", undefined, [t("gate.blocked")]),
+      h("p", { class: "alert", role: "alert" }, [t("gate.blockedText", { minimum: u.minimum ?? "", message: u.error ?? "" })]),
+      h("p", { class: "muted small" }, [t("gate.blockedRetry")]),
+      h("div", { class: "row" }, [
+        h("button", { type: "button", class: "primary", onclick: () => void api.retryUpdate() }, [t("update.retry")]),
+        u.downloadPage ? h("button", { type: "button", onclick: () => void api.openDownload() }, [t("gate.download")]) : "",
+      ]),
+    );
+  }
+  root.replaceChildren(h("header", { class: "top" }, [h("h1", undefined, [t("app.title")])]), h("main", undefined, [h("section", { class: "gate", "aria-live": "polite" }, body)]));
+}
+
 /** @param {State} state */
 function show(state) {
+  const gate = state.update?.gate;
+  if (gate && gate !== "open") {
+    // The next state after the gate opens draws the whole view again.
+    current = null;
+    gateView(/** @type {Update} */ (state.update));
+    return;
+  }
   const was = current;
   current = state;
   renderChrome(state);
@@ -541,6 +643,15 @@ api.onPrograms((update) => {
   programs = update;
   renderPrograms();
   // The connected badges in the grid follow the same list.
+  renderConnected();
+});
+// A panel's install state changed (ADR-0056): only the badge rows are redrawn.
+api.onPanels((state) => {
+  for (const program of home.software ?? []) {
+    const panel = state[program.key];
+    if (program.panel && panel) program.panel = panel;
+  }
+  for (const { program, button } of home.launching.values()) button.textContent = launchingText(program);
   renderConnected();
 });
 // The project's configuration changed on the server: read its software again, no polling (ADR-0052).

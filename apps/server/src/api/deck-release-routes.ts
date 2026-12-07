@@ -17,6 +17,7 @@ interface Context {
 
 const CHANNEL = { type: "string", pattern: "^[a-z][a-z0-9-]{0,31}$" } as const;
 const VERSION = { type: "string", minLength: 5, maxLength: 64 } as const;
+const DEVICE = { type: "string", pattern: "^[A-Za-z0-9_-]{8,64}$" } as const;
 /** Presigned links to an object storage live this long; a download that starts in time finishes. */
 const LINK_SECONDS = 3600;
 
@@ -26,6 +27,39 @@ export function registerDeckReleaseRoutes(api: FastifyInstance, ctx: Context): v
     reply.header("cache-control", "no-cache");
     return ctx.releases.compat();
   });
+
+  // A signed-in Deck asks which channel it follows (ADR-0056): its workstation's, its user's, else the studio's.
+  api.get(
+    "/deck/channel",
+    {
+      schema: {
+        querystring: {
+          type: "object",
+          required: ["device", "version"],
+          additionalProperties: false,
+          properties: {
+            device: DEVICE,
+            name: { type: "string", maxLength: 200 },
+            version: VERSION,
+            platform: { type: "string", pattern: "^[a-z0-9]{1,16}$" },
+            arch: { type: "string", pattern: "^[a-z0-9_]{1,16}$" },
+          },
+        },
+      },
+    },
+    async (req, reply) => {
+      const who = ctx.signedIn(req);
+      const q = req.query as { device: string; name?: string; version: string; platform?: string; arch?: string };
+      reply.header("cache-control", "no-store");
+      return ctx.releases.channelFor(who.user.id, {
+        device: q.device,
+        name: q.name?.trim() || q.device,
+        version: q.version,
+        ...(q.platform ? { platform: q.platform } : {}),
+        ...(q.arch ? { arch: q.arch } : {}),
+      });
+    },
+  );
 
   api.get("/deck/downloads", { schema: { querystring: { type: "object", additionalProperties: false, properties: { channel: CHANNEL } } } }, async (req) => {
     ctx.signedIn(req);
@@ -73,13 +107,14 @@ export function registerDeckReleaseRoutes(api: FastifyInstance, ctx: Context): v
             notes: { type: "string", maxLength: 10_000 },
             files: { type: "array", minItems: 1, maxItems: 100, items: { type: "integer", minimum: 1 } },
             channel: CHANNEL,
+            mandatory: { type: "boolean" },
           },
         },
       },
     },
     async (req, reply) => {
       const actor = ctx.requireAdmin(req);
-      const b = req.body as { version?: string; notes?: string; files: number[]; channel?: string };
+      const b = req.body as { version?: string; notes?: string; files: number[]; channel?: string; mandatory?: boolean };
       return reply.code(201).send(await ctx.releases.create(actor, b));
     },
   );
@@ -90,12 +125,40 @@ export function registerDeckReleaseRoutes(api: FastifyInstance, ctx: Context): v
     {
       schema: {
         params: { type: "object", properties: { channel: CHANNEL } },
-        body: { type: "object", required: ["version"], additionalProperties: false, properties: { version: VERSION } },
+        body: { type: "object", required: ["version"], additionalProperties: false, properties: { version: VERSION, mandatory: { type: "boolean" } } },
       },
     },
     async (req) => {
       const actor = ctx.requireAdmin(req);
-      return ctx.releases.publish(actor, (req.params as { channel: string }).channel, (req.body as { version: string }).version);
+      const b = req.body as { version: string; mandatory?: boolean };
+      return ctx.releases.publish(actor, (req.params as { channel: string }).channel, b.version, b.mandatory === true);
+    },
+  );
+
+  // Who follows which channel (ADR-0056): people and workstations put on a channel, and the workstations seen.
+  api.get("/admin/deck/assignments", async (req) => {
+    ctx.requireAdmin(req);
+    return ctx.releases.assignments();
+  });
+
+  api.put(
+    "/admin/deck/assignments",
+    {
+      schema: {
+        body: {
+          type: "object",
+          required: ["channel"],
+          additionalProperties: false,
+          properties: { user: { type: "integer", minimum: 1 }, device: DEVICE, channel: { anyOf: [CHANNEL, { type: "null" }] } },
+        },
+      },
+    },
+    async (req) => {
+      const actor = ctx.requireAdmin(req);
+      const b = req.body as { user?: number; device?: string; channel: string | null };
+      if ((b.user === undefined) === (b.device === undefined)) throw new DeckReleaseError(400, "invalid", "give either user or device");
+      const target = b.user !== undefined ? { user: b.user } : { device: b.device! };
+      return { ...target, ...(await ctx.releases.assign(actor, target, b.channel)) };
     },
   );
 }

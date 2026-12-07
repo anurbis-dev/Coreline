@@ -5,6 +5,8 @@
 /**
  * @typedef {{ type: string, id: number, version: number, projectId: number | null, fields: Record<string, any>, columns?: Record<string, any> }} RecordData
  * @typedef {import("./realtime.js").ViewMessage} ViewMessage
+ * @typedef {{ ids: number[], records: RecordData[], columns: [number, Record<string, any>][] }} ViewSnapshot what a view
+ *   held, as stored (ADR-0057)
  */
 
 /** Fired after the ids or any record changed. */
@@ -31,7 +33,7 @@ export class LiveView extends EventTarget {
   columns = new Map();
   /** @type {Set<number>} rows whose linked columns must be fetched again before they are drawn */
   staleColumns = new Set();
-  /** The rows last asked for by `ensure`, from and to (exclusive): what the client shows. */
+  /** @type {[number, number]} the rows last asked for by `ensure`, from and to (exclusive): what the client shows */
   shown = [0, 0];
   /**
    * Whether a page shows the view. A view kept warm after its page closed (ADR-0046) still applies deltas but fetches
@@ -45,6 +47,15 @@ export class LiveView extends EventTarget {
    * records held may show fields no longer visible or old values. The next id list starts from no records.
    */
   stale = false;
+  /**
+   * Set by a `reload` for too many missed changes (ADR-0057): the records held are still visible to this person but may
+   * be old. The next id list keeps them on screen and fetches them again by key (`unverified`).
+   */
+  recheck = false;
+  /** @type {Set<number>} records shown from before a catch-up reload, fetched again before they count as current */
+  unverified = new Set();
+  /** Whether the rows came from the browser's store and the server has not answered yet (ADR-0057). */
+  hydrated = false;
   /** Counts the times held records were thrown away; a fetch that started before keeps nothing. */
   epoch = 0;
   /** @type {Map<number, number>} id → position, rebuilt lazily */
@@ -61,6 +72,22 @@ export class LiveView extends EventTarget {
     this.fetchColumns = fetchColumns;
   }
 
+  /**
+   * Fills a view that has not heard from the server yet with what the browser stored (ADR-0057). The page draws it at
+   * once; the subscription that follows (with `since`) brings the id list and the records changed since.
+   * @param {ViewSnapshot} snapshot
+   */
+  hydrate(snapshot) {
+    if (this.ready) return;
+    this.ids = snapshot.ids.slice();
+    this.indexValid = false;
+    for (const r of snapshot.records) if (this.has(r.id)) this.records.set(r.id, r);
+    for (const [id, v] of snapshot.columns) if (this.records.has(id)) this.columns.set(id, v);
+    this.ready = true;
+    this.hydrated = true;
+    this.dispatchEvent(new Event(CHANGE_EVENT));
+  }
+
   /** @param {ViewMessage} msg */
   apply(msg) {
     switch (msg.t) {
@@ -70,20 +97,29 @@ export class LiveView extends EventTarget {
         this.ids = msg.ids;
         this.indexValid = false;
         this.unordered = false;
+        this.hydrated = false;
         if (this.stale) {
           this.stale = false;
+          this.recheck = false;
           this.epoch++;
           this.records.clear();
           this.columns.clear();
           this.staleColumns.clear();
+          this.unverified.clear();
+        } else if (this.recheck) {
+          // Rows stay on screen and are replaced by key as they arrive: no placeholder frame.
+          this.recheck = false;
+          this.unverified = new Set(this.records.keys());
         }
         this.ready = true;
         this.error = null;
         // Records that left the view are dropped; the rest stay, and upserts after `since` refresh them.
         for (const id of this.records.keys()) if (!this.has(id)) this.records.delete(id);
         for (const id of this.columns.keys()) if (!this.has(id)) this.columns.delete(id);
+        for (const id of this.unverified) if (!this.records.has(id)) this.unverified.delete(id);
         // After a reconnect, notices sent while offline are lost: every kept row may be stale.
         this.markColumnsStale([...this.columns.keys()]);
+        if (this.unverified.size && this.active) void this.ensure(...this.shown).catch(() => {});
         break;
       case "delta":
         for (const c of msg.changes) {
@@ -100,6 +136,7 @@ export class LiveView extends EventTarget {
             this.indexValid = false;
             this.records.delete(c.id);
             this.columns.delete(c.id);
+            this.unverified.delete(c.id);
           }
         }
         this.dispatchEvent(new Event(DELTA_EVENT));
@@ -110,7 +147,12 @@ export class LiveView extends EventTarget {
         return;
       }
       case "reload":
-        this.stale = true;
+        // Too many missed changes: what is held is still this person's to see, only old. Anything else (access or
+        // schema changed) may have made fields invisible: the records go with the next id list.
+        if (msg.code === "catch_up" && !this.stale) this.recheck = true;
+        else this.stale = true;
+        return;
+      case "caught_up":
         return;
       case "error":
         this.error = msg.message;
@@ -127,6 +169,7 @@ export class LiveView extends EventTarget {
   put(record) {
     const old = this.records.get(record.id);
     if (!old || old.version <= record.version) this.records.set(record.id, record);
+    this.unverified.delete(record.id);
     if (record.columns) {
       this.columns.set(record.id, record.columns);
       this.staleColumns.delete(record.id);
@@ -188,14 +231,18 @@ export class LiveView extends EventTarget {
   async ensure(from, to) {
     this.shown = [Math.max(0, from), to];
     void this.refreshShown().catch(() => {});
-    const want = this.ids.slice(Math.max(0, from), to).filter((id) => !this.records.has(id) && !this.loading.has(id));
+    const want = this.ids.slice(Math.max(0, from), to).filter((id) => (!this.records.has(id) || this.unverified.has(id)) && !this.loading.has(id));
     for (let i = 0; i < want.length; i += PAGE) {
       const chunk = want.slice(i, i + PAGE);
       for (const id of chunk) this.loading.add(id);
       const epoch = this.epoch;
       try {
         const records = await this.fetchRecords(chunk);
-        if (epoch === this.epoch) for (const r of records) if (this.has(r.id)) this.put(r);
+        if (epoch === this.epoch) {
+          for (const r of records) if (this.has(r.id)) this.put(r);
+          // Not sent back: not asked again on every draw.
+          for (const id of chunk) this.unverified.delete(id);
+        }
       } finally {
         for (const id of chunk) this.loading.delete(id);
       }

@@ -120,9 +120,15 @@ Deck         decks                                     (your Coreline Decks onli
                                                        workstation with that task; --entity: with any record of a
                                                        project instead, e.g. a shot; without --device, the only Deck)
              deck context TYPE ID [--device ID]        (make the task the active one on your workstation)
-             deck release publish DIR|FILE... [--channel stable] [--version V] [--notes TEXT] [--no-publish]
-                                                       (admin, ADR-0053: upload installers and latest*.yml, publish)
+             deck release publish DIR|FILE... [--channel stable] [--version V] [--notes TEXT] [--no-publish] [--mandatory]
+                                                       (admin, ADR-0053: upload installers and latest*.yml, publish;
+                                                       --mandatory: Decks below it on that channel update at once)
              deck release list | deck release rollback VERSION [--channel stable]
+             deck release promote VERSION [--from beta] [--to stable] [--mandatory]   (admin, ADR-0056: the beta
+                                                       release goes to the rest of the studio)
+             deck channels                             (admin: who is on which update channel, workstations seen)
+             deck channel set CHANNEL --user LOGIN|ID | --device ID   (admin: put a person or workstation on a channel)
+             deck channel clear --user LOGIN|ID | --device ID          (admin: back to the studio channel)
 Settings     settings show | settings ui | settings set KEY=VALUE... | settings reset KEY...
 
 JSON values may be given inline, as @FILE, or as - for stdin. --set takes JSON values; text that is not JSON is taken as text.
@@ -949,8 +955,13 @@ async function notifications(rest: string[], io: Io): Promise<unknown> {
 async function deck(rest: string[], io: Io): Promise<unknown> {
   const [sub, ...more] = rest;
   if (sub === "release") return deckRelease(more, io);
+  if (sub === "channels") {
+    positional(more, 0, "deck channels");
+    return (await client(io)).call("GET", "/api/admin/deck/assignments");
+  }
+  if (sub === "channel") return deckChannel(more, io);
   const { values, positionals } = parse(more, { program: { type: "string" }, version: { type: "string" }, device: { type: "string" }, entity: { type: "boolean" } });
-  const usage = "deck launch TYPE ID [--program KEY] [--version V] [--device ID] [--entity] | deck context TYPE ID [--device ID] | deck release publish|list|rollback";
+  const usage = "deck launch TYPE ID [--program KEY] [--version V] [--device ID] [--entity] | deck context TYPE ID [--device ID] | deck release publish|list|rollback|promote | deck channels | deck channel set|clear";
   if (sub !== "launch" && sub !== "context") throw new CliError(EXIT.usage, usage);
   const [type, id] = need(positionals, 2, usage);
   if (sub === "context" && (values.program !== undefined || values.version !== undefined || values.entity)) throw new CliError(EXIT.usage, "deck context takes no --program, --version or --entity");
@@ -964,12 +975,28 @@ async function deck(rest: string[], io: Io): Promise<unknown> {
   return api.call("POST", "/api/me/decks/commands", { kind: sub === "launch" ? "launch" : "set_context", args, ...(values.device ? { device: values.device } : {}) });
 }
 
+/** Puts a person or a workstation on an update channel, or back on the studio channel (ADR-0056). */
+async function deckChannel(rest: string[], io: Io): Promise<unknown> {
+  const [sub, ...more] = rest;
+  const usage = "deck channel set CHANNEL --user LOGIN|ID | --device ID | deck channel clear --user LOGIN|ID | --device ID";
+  const { values, positionals } = parse(more, { user: { type: "string" }, device: { type: "string" } });
+  if (sub !== "set" && sub !== "clear") throw new CliError(EXIT.usage, `usage: coreline ${usage}`);
+  let channel: string | null = null;
+  if (sub === "set") channel = need(positionals, 1, usage)[0];
+  else if (positionals.length) throw new CliError(EXIT.usage, `usage: coreline ${usage}`);
+  if ((values.user === undefined) === (values.device === undefined)) throw new CliError(EXIT.usage, "give either --user or --device");
+  const api = await client(io);
+  const target = values.user !== undefined ? { user: await actorId(api, values.user) } : { device: values.device! };
+  return api.call("PUT", "/api/admin/deck/assignments", { ...target, channel });
+}
+
 /** Files a Deck release may carry (ADR-0053); other files in a build folder are left out. */
 export const DECK_RELEASE_FILE = /^(latest(-mac|-linux(-arm64)?)?\.yml|.+\.(exe|dmg|zip|AppImage|deb|rpm)(\.blockmap)?)$/i;
 
 async function deckRelease(rest: string[], io: Io): Promise<unknown> {
   const [sub, ...more] = rest;
-  const usage = "deck release publish DIR|FILE... [--channel stable] [--version V] [--notes TEXT] [--no-publish] | deck release list | deck release rollback VERSION [--channel stable]";
+  const usage =
+    "deck release publish DIR|FILE... [--channel stable] [--version V] [--notes TEXT] [--no-publish] [--mandatory] | deck release list | deck release rollback VERSION [--channel stable] | deck release promote VERSION [--from beta] [--to stable] [--mandatory]";
   switch (sub) {
     case "list":
       positional(more, 0, usage);
@@ -983,10 +1010,31 @@ async function deckRelease(rest: string[], io: Io): Promise<unknown> {
       if (!releases.some((r) => r.version === version)) throw new CliError(EXIT.notFound, `release ${version} is not on the server (deck release list shows the kept ones)`);
       return api.call("PUT", `/api/admin/deck/channels/${enc(channel)}`, { version });
     }
+    case "promote": {
+      // The release a beta channel serves goes to the rest of the studio: one journaled publish (ADR-0056).
+      const { values, positionals } = parse(more, { from: { type: "string" }, to: { type: "string" }, mandatory: { type: "boolean" } });
+      const [version] = need(positionals, 1, usage);
+      const from = values.from ?? "beta";
+      const to = values.to ?? "stable";
+      if (from === to) throw new CliError(EXIT.usage, "--from and --to must differ");
+      const api = await client(io);
+      const { releases } = (await api.call("GET", "/api/admin/deck/releases")) as { releases: Array<{ version: string; channels: string[] }> };
+      const release = releases.find((r) => r.version === version);
+      if (!release) throw new CliError(EXIT.notFound, `release ${version} is not on the server (deck release list shows the kept ones)`);
+      if (!release.channels.includes(from)) throw new CliError(EXIT.invalid, `release ${version} is not what ${from} serves; publish it there first, or use --from`);
+      return api.call("PUT", `/api/admin/deck/channels/${enc(to)}`, { version, ...(values.mandatory ? { mandatory: true } : {}) });
+    }
     case "publish": {
-      const { values, positionals } = parse(more, { channel: { type: "string" }, version: { type: "string" }, notes: { type: "string" }, "no-publish": { type: "boolean" } });
+      const { values, positionals } = parse(more, {
+        channel: { type: "string" },
+        version: { type: "string" },
+        notes: { type: "string" },
+        "no-publish": { type: "boolean" },
+        mandatory: { type: "boolean" },
+      });
       if (positionals.length === 0) throw new CliError(EXIT.usage, `usage: coreline ${usage}`);
       if (values["no-publish"] && values.channel !== undefined) throw new CliError(EXIT.usage, "--no-publish and --channel do not go together");
+      if (values["no-publish"] && values.mandatory) throw new CliError(EXIT.usage, "--no-publish and --mandatory do not go together");
       const paths = await releaseFiles(positionals);
       const api = await client(io);
       // Fails fast, before any upload, for someone who is not an administrator or a server without Deck releases.
@@ -1000,6 +1048,7 @@ async function deckRelease(rest: string[], io: Io): Promise<unknown> {
         ...(values.version !== undefined ? { version: values.version } : {}),
         ...(values.notes !== undefined ? { notes: values.notes } : {}),
         ...(values["no-publish"] ? {} : { channel: values.channel ?? "stable" }),
+        ...(values.mandatory ? { mandatory: true } : {}),
       });
     }
     default:

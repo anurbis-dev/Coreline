@@ -6,7 +6,7 @@
 import { t } from "../../i18n/index.js";
 import { errorText } from "../../lib/form.js";
 import { navigate } from "../../lib/router.js";
-import { deckErrorKey, installedOn, loadPrograms, opensRecords, pickDeck, rememberDeck, rememberedDeck, sendToDeck } from "../../lib/decks.js";
+import { deckErrorKey, installedOn, loadPrograms, opensRecords, panelNote, pickDeck, rememberDeck, rememberedDeck, sendToDeck } from "../../lib/decks.js";
 import { h } from "../../lib/dom.js";
 import { realtime } from "../../lib/realtime.js";
 import { iconButton } from "../../ui/controls.js";
@@ -108,11 +108,15 @@ async function openDeckMenu(anchor, o) {
 async function run(deck, kind, args, label) {
   if (!deck) return;
   rememberDeck(deck.device);
-  // A first launch may take a while (the Deck looks for installed software): say that it is on its way.
-  showMessage(t("deck.sending", { device: deck.name }));
+  // A first launch may take a while (the Deck looks for installed software, or installs a Photoshop or Premiere panel
+  // for up to 20 s): the notice stays until the answer replaces it.
+  showMessage(t("deck.sending", { device: deck.name }), 0);
   try {
-    await sendToDeck({ device: deck.device, kind, args });
-    showMessage(kind === "launch" ? t("deck.launched", { program: label, device: deck.name }) : t("deck.activeSet", { device: deck.name }));
+    const { result } = await sendToDeck({ device: deck.device, kind, args });
+    if (kind !== "launch") return showMessage(t("deck.activeSet", { device: deck.name }));
+    const note = panelNote(result?.panel);
+    const params = { program: label, device: deck.name, details: note?.message ?? "" };
+    showMessage(t(note?.key ?? "deck.launched", params), note?.warn ? 10_000 : 4000);
   } catch (e) {
     const key = deckErrorKey(e);
     showError(key ? t(key, { program: label, device: deck.name, details: e instanceof Error ? e.message : "" }) : errorText(e));

@@ -1,5 +1,5 @@
 import { AgentClient, discover, Presence } from "./client.js";
-import { Selection, activeTask, handIn, listTasks, openTask, publish, saveVersion, useTask, LINK_TYPES, PUBLISH_TEMPLATE, WORK_TEMPLATE } from "./actions.js";
+import { Selection, activeTask, corelineState, handIn, listTasks, openTask, publish, saveVersion, useTask, LINK_TYPES, PUBLISH_TEMPLATE, WORK_TEMPLATE } from "./actions.js";
 import { localize, text } from "./strings.js";
 
 const activeEl = document.getElementById("active");
@@ -9,6 +9,9 @@ const descriptionEl = document.getElementById("description");
 const messageEl = document.getElementById("message");
 // Disabled until there is an active task.
 const actionEls = ["open", "save", "publish", "status", "handin"].map((id) => document.getElementById(id));
+const noticeEl = document.getElementById("notice");
+// Hidden while Coreline is switched off for the project at hand.
+const offBlocks = [...actionEls, descriptionEl];
 
 // This Photoshop in Coreline Deck's connected programs (ADR-0047), with the task the panel acts on. UXP has no
 // reliable unload hook: when Photoshop quits, the agent drops the entry after three missed heartbeats.
@@ -17,6 +20,17 @@ const selection = new Selection({ onChange: (task) => presence?.setTask(task) })
 let client = null;
 let listed = [];
 let statusField = null;
+
+/**
+ * UXP panels are installed for every project (ADR-0056): when the project at hand switches Coreline off in its
+ * project configuration, the panel says so instead of offering the task actions. The task list and Use stay, so a
+ * task of another project can be picked.
+ */
+function showCoreline(state) {
+  noticeEl.textContent = state.message || "";
+  noticeEl.style.display = state.off ? "" : "none";
+  for (const el of offBlocks) el.style.display = state.off ? "none" : "";
+}
 
 function show(message) {
   messageEl.textContent = message == null ? "" : String(message);
@@ -172,6 +186,7 @@ async function showActive() {
   }
   for (const el of actionEls) el.disabled = !result.task;
   if (result.statusMessage) show(result.statusMessage);
+  showCoreline(await corelineState(client, host.appKey, result.task));
   return result;
 }
 

@@ -5,6 +5,7 @@ import {
   Selection,
   WORK_TEMPLATE,
   activeTask,
+  corelineState,
   handIn,
   listTasks,
   openTask,
@@ -107,6 +108,9 @@ const descriptionInput = document.getElementById("description");
 const message = document.getElementById("message");
 // Disabled until there is an active task.
 const actionEls = ["open", "save-version", "publish", "status", "hand-in"].map((id) => document.getElementById(id));
+const noticeEl = document.getElementById("notice");
+// Hidden while Coreline is switched off for the project at hand: the buttons, and the labels around the inputs.
+const offBlocks = ["open", "save-version", "publish", "hand-in"].map((id) => document.getElementById(id)).concat([descriptionInput.parentElement, statusSelect.parentElement]);
 
 // This Premiere in Coreline Deck's connected programs (ADR-0047), with the task the panel acts on. UXP has no
 // reliable unload hook: when Premiere quits, the agent drops the entry after three missed heartbeats.
@@ -117,6 +121,17 @@ let tasks = [];
 let picked = -1;
 let statusField = null;
 let noAgentFile = false;
+
+/**
+ * UXP panels are installed for every project (ADR-0056): when the project at hand switches Coreline off in its
+ * project configuration, the panel says so instead of offering the task actions. The task list and Use stay, so a
+ * task of another project can be picked.
+ */
+function showCoreline(state) {
+  noticeEl.textContent = state.message || "";
+  noticeEl.style.display = state.off ? "" : "none";
+  for (const el of offBlocks) el.style.display = state.off ? "none" : "";
+}
 
 function show(result) {
   const shown = result && typeof result === "object" && "message" in result ? result.message : String(result ?? "");
@@ -181,6 +196,7 @@ async function showActive() {
   fillStatuses(result.statuses);
   for (const el of actionEls) el.disabled = !result.task;
   if (result.statusMessage) show({ ok: false, message: result.statusMessage });
+  showCoreline(await corelineState(await connect(), host.appKey, result.task));
 }
 
 async function loadTasks() {
