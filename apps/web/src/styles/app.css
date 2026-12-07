@@ -1851,6 +1851,25 @@ ct-record-view {
   margin-bottom: 0.25rem;
 }
 
+/* A date or number section's typed range: two inputs side by side. */
+.ct-facets__range {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  gap: var(--ct-space-1);
+  align-items: center;
+  margin: 0.25rem 0;
+}
+
+.ct-facets__range-input {
+  min-width: 0;
+}
+
+/* The periods or bands of a date or number section, with counts, under its presets and range. */
+.ct-facets__periods {
+  padding-top: 0.25rem;
+  border-top: 1px solid var(--ct-border);
+}
+
 .ct-facets__add {
   justify-self: start;
   padding: 0.25rem 0.375rem;
