@@ -148,6 +148,8 @@ const cache = new CountsCache(pool);
 const tickStatus = defaults.map((s) => (s.field === "status" ? { ...s, selection: { field: "status", op: "in", value: ["ip", "rev"] } } : s));
 /** Time of the tick alone in the "ticked after it loaded" case (the case's own time includes the first load). */
 const tickTimes: number[] = [];
+/** Time of the panel alone after a change to a type it does not depend on (the write is not timed). */
+const refreshTimes: number[] = [];
 let touched = 0;
 /** One journaled change to a record of a type, as an artist's edit would make. */
 async function touch(type: string): Promise<void> {
@@ -188,9 +190,11 @@ const cases: Array<[string, number | null, () => Promise<unknown>]> = [
     await facetCounts(pool, schema, { type: "task", filter: P1, sections: tickStatus }, undefined, undefined, cache);
     tickTimes.push(performance.now() - t);
   }],
-  ["Cache: default panel after a change to a person (not a dependency)", 150, async () => {
+  ["Cache: a person changed, then the default panel (two steps)", null, async () => {
     await touch("person");
+    const t = performance.now();
     await facetCounts(pool, schema, { type: "task", filter: P1, sections: defaults }, undefined, undefined, cache);
+    refreshTimes.push(performance.now() - t);
   }],
 ];
 const rows: Array<[string, number | null, Summary]> = [];
@@ -202,6 +206,11 @@ for (const [name, budget, fn] of cases) {
     const tick = summarize(tickTimes.slice(-RUNS));
     rows.push(["Cache: the status tick alone (status from the cache, 5 sections counted)", 150, tick]);
     console.log(`${"Cache: the status tick alone".padEnd(60)} p50 ${tick.p50.toFixed(1)} ms  p95 ${tick.p95.toFixed(1)} ms`);
+  }
+  if (name.startsWith("Cache: a person changed")) {
+    const refresh = summarize(refreshTimes.slice(-RUNS));
+    rows.push(["Cache: the panel alone after a change to a person (not a dependency)", 150, refresh]);
+    console.log(`${"Cache: panel after an unrelated change".padEnd(60)} p50 ${refresh.p50.toFixed(1)} ms  p95 ${refresh.p95.toFixed(1)} ms`);
   }
 }
 await pool.end();

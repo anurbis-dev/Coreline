@@ -822,7 +822,7 @@ export async function facetCounts(
   const cacheKeys: string[] = [];
   if (useCache) {
     position = await cache.position();
-    const fp = access ? cache.fingerprint(access, schema) : JSON.stringify([schema.version, "unrestricted"]);
+    const fp = access ? cache.fingerprint(access) : `unrestricted:${schema.version}`;
     missing = [];
     sections.forEach((s, i) => {
       cacheKeys[i] = JSON.stringify([fp, input.type, input.timeZone ?? "UTC", filterOf(i) ?? null, s.field, s.bucket ?? null, s.limit ?? DEFAULT_FACET_LIMIT, s.order ?? "value"]);
@@ -849,21 +849,19 @@ export async function facetCounts(
     }),
   }));
   const results = await runAggregates(db, schema, { type: input.type, ...(input.timeZone ? { timeZone: input.timeZone } : {}), queries }, access);
+  const context = { me: access?.user.person ?? null, myProjects: access?.myProjects ?? [], ...(input.timeZone ? { timeZone: input.timeZone } : {}) };
   list.forEach((g, qi) => {
     const r = results[qi]!;
+    // What the counts depend on: the type, the records the group's filter and each section's path go through, and
+    // those the reader's row conditions go through. The filter is resolved once per group.
+    const resolved = useCache && g.filter !== undefined ? validateFilter(g.filter, view.schema, input.type, context) : null;
     g.members.forEach((i, c) => {
       const f = r.facets![c]!;
       out[keys[i]!] = { groups: f.groups.map((x) => ({ value: x.by[0] ?? null, count: x.count })), total: r.count, truncated: f.truncated };
-      if (!useCache) return;
-      // What the counts depend on: the type, the records its filter and the section's path go through, and those
-      // the reader's row conditions go through.
-      const context = { me: access?.user.person ?? null, myProjects: access?.myProjects ?? [], ...(input.timeZone ? { timeZone: input.timeZone } : {}) };
-      const filter = filterOf(i);
-      const resolved = filter === undefined ? null : validateFilter(filter, view.schema, input.type, context);
+      if (!useCache || (resolved && !resolved.ok)) return;
       const path = validateFilter({ field: sections[i]!.field, op: "is_null" }, view.schema, input.type);
-      if (resolved && !resolved.ok) return;
       const deps = CountsCache.dependencies(access, [input.type], [...(resolved?.ok ? [resolved.filter] : []), ...(path.ok ? [path.filter] : [])]);
-      cache.set(cacheKeys[i]!, deps, position, out[keys[i]!]);
+      cache!.set(cacheKeys[i]!, deps, position, out[keys[i]!]);
     });
   });
   // In the order the sections were asked for.

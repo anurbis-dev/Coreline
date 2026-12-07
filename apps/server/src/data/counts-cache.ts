@@ -5,7 +5,6 @@
 import type pg from "pg";
 import type { ResolvedFilter } from "@coreline/shared";
 import type { Access } from "../auth/permissions.ts";
-import type { LoadedSchema } from "../meta/meta.ts";
 
 export interface CountsCacheOptions {
   /** How long an entry may be used at most, whatever the journal says; relative dates move within it. Default 60 s. */
@@ -27,7 +26,9 @@ export class CountsCache {
   /** The last journal position at which a record of each type changed, since `base`. */
   private readonly lastChange = new Map<string, number>();
   private readonly entries = new Map<string, { pos: number; at: number; deps: readonly string[]; value: unknown }>();
+  /** A short id per distinct rule set, so keys do not each carry a copy of the (long) rules. */
   private readonly fingerprints = new WeakMap<Access, string>();
+  private readonly ruleSets = new Map<string, string>();
   private catchingUp: Promise<number> | null = null;
   /** Lookups answered from the cache and not, since the start (tests and benchmarks read them). */
   hits = 0;
@@ -44,8 +45,15 @@ export class CountsCache {
    * new events (by primary key) when the journal moved. Entries computed now are stored at this position.
    */
   async position(): Promise<number> {
-    // One catch-up at a time; concurrent requests wait for it rather than read the same events again.
-    while (this.catchingUp) await this.catchingUp;
+    // Concurrent requests share the catch-up in flight: its position is at most a moment old, which only makes their
+    // entries look older than they are. If it fails, each request tries on its own.
+    if (this.catchingUp) {
+      try {
+        return await this.catchingUp;
+      } catch {
+        // fall through to an own attempt
+      }
+    }
     const p = this.catchUp();
     this.catchingUp = p;
     try {
@@ -58,7 +66,8 @@ export class CountsCache {
   private async catchUp(): Promise<number> {
     const seq = Number((await this.db.query("SELECT seq FROM journal_counter")).rows[0].seq);
     if (this.processed < 0 || seq - this.processed > MAX_CATCH_UP || seq < this.processed) {
-      // First use, a long gap, or a restored database: nothing cached is trusted, and changes count from here.
+      // First use, a long gap, or a restored database seen with its counter behind ours: nothing cached is trusted,
+      // and changes count from here. A restore whose counter has already passed ours is caught only by the age limit.
       this.entries.clear();
       this.lastChange.clear();
       this.processed = seq;
@@ -86,6 +95,9 @@ export class CountsCache {
       return undefined;
     }
     this.hits++;
+    // Least recently used goes first: a hit moves the entry to the back.
+    this.entries.delete(key);
+    this.entries.set(key, e);
     return e.value as T;
   }
 
@@ -101,14 +113,21 @@ export class CountsCache {
    * What decides which records and fields a reader counts: the schema version, the visible types and fields, the
    * row conditions, the reader's linked record (what `me` means) and projects. Readers with the same rules share entries.
    */
-  fingerprint(access: Access, schema: LoadedSchema): string {
-    let fp = this.fingerprints.get(access);
-    if (fp === undefined) {
+  fingerprint(access: Access): string {
+    let id = this.fingerprints.get(access);
+    if (id === undefined) {
       const types = [...access.schema.types.values()].map((t) => [t.key, [...t.fields.keys()].sort(), access.rows(t.key, "view")]);
-      fp = JSON.stringify([schema.version, access.user.person ?? null, access.myProjects, types]);
-      this.fingerprints.set(access, fp);
+      // The schema version the access was compiled against, not the caller's, so the two can never disagree.
+      const full = JSON.stringify([access.schema.version, access.user.person ?? null, access.myProjects, types]);
+      id = this.ruleSets.get(full);
+      if (id === undefined) {
+        if (this.ruleSets.size > 10_000) this.ruleSets.clear();
+        id = `r${this.ruleSets.size + 1}:${access.schema.version}`;
+        this.ruleSets.set(full, id);
+      }
+      this.fingerprints.set(access, id);
     }
-    return fp;
+    return id;
   }
 
   /** Every type whose records can change an answer about these types: path hops, and row conditions' hops, closed. */
