@@ -1,0 +1,878 @@
+// Admin panel, project configuration (ADR-0016, ADR-0051): storage roots, keys and path templates, publish settings,
+// and a project's pinning to a studio version. Each section lists the entries of the shown scope with where they come
+// from; dialogs check the edited configuration with the shared validator and preview paths with the shared template
+// engine while the administrator types. Saves send the whole document with its version; only the edited entry changes.
+
+import { mergeConfig, validateConfig } from "/shared/paths/config.ts";
+import { compileTemplate, formatTemplate } from "/shared/paths/template.ts";
+import { t } from "../i18n/index.js";
+import { api, ApiError } from "../lib/api.js";
+import { h, render } from "../lib/dom.js";
+import { formatDateTime } from "../lib/format.js";
+import { confirmAction, errorText, FormError, openForm } from "../lib/form.js";
+import {
+  configDiff,
+  ENTRY_NAME,
+  KEY_FIELDS,
+  keyFormOf,
+  keyOf,
+  newProblems,
+  OSES,
+  publishRow,
+  ROOT_FIELDS,
+  rootOf,
+  sampleValues,
+  sectionRows,
+  SOFTWARE_KEY,
+  TEMPLATE_FIELDS,
+  templateOf,
+  withBase,
+  withEntry,
+  withSection,
+} from "../lib/project-config.js";
+import { loadSchema } from "../lib/schema.js";
+import { button } from "./admin-schema.js";
+
+/**
+ * @typedef {import("../lib/project-config.js").Source} Source
+ * @typedef {import("../lib/project-config.js").Root} Root
+ * @typedef {import("../lib/project-config.js").Key} Key
+ * @typedef {import("../lib/project-config.js").Template} Template
+ * @typedef {import("../lib/project-config.js").SectionDiff} SectionDiff
+ * @typedef {{ version: number, createdBy: number | null, createdByName: string | null, createdAt: string }} StudioVersion
+ * @typedef {{ roots: Record<string, Root>, keys: Record<string, Key>, templates: Record<string, Template>,
+ *   publish?: { entityType: string }, software?: Record<string, any> }} Config
+ * @typedef {{
+ *   project: number | null,
+ *   name: string,
+ *   version: number | null,
+ *   doc: Record<string, any>,
+ *   studio: Record<string, any>,
+ *   studioVersion: number | null,
+ *   latest: { version: number | null, config: Record<string, any> },
+ *   pinned: boolean,
+ *   effective: Config,
+ *   real: Record<string, string | number | null>,
+ *   history: StudioVersion[],
+ * }} Scope
+ *   One scope as shown: for the studio, `doc` is the studio document and `studio`/`effective` are the same; for a
+ *   project, `doc` is its override, `studio` the studio version it builds on, and `effective` the two merged.
+ */
+
+/** @typedef {(done: Promise<boolean>) => void} After */
+
+/** Sections the studio document always has, even when empty. */
+const REQUIRED = new Set(["roots", "keys", "templates"]);
+
+/** @type {Record<Source, string>} */
+export const SOURCE_LABELS = { studio: "config.sourceStudio", changed: "config.sourceChanged", added: "config.sourceAdded", removed: "config.sourceRemoved" };
+
+/** @type {Record<"windows" | "mac" | "linux", string>} */
+const OS_NAMES = { windows: "config.osWindows", mac: "config.osMac", linux: "config.osLinux" };
+
+/** @type {Record<string, string>} */
+const FIELD_LABELS = {
+  windows: "config.osWindows",
+  mac: "config.osMac",
+  linux: "config.osLinux",
+  type: "config.keyType",
+  pad: "config.keyPad",
+  pattern: "config.keyPattern",
+  choices: "config.keyChoices",
+  default: "config.keyDefault",
+  placeholder: "config.keyPlaceholder",
+  path: "config.templatePath",
+  root: "config.templateRoot",
+  kind: "config.templateKind",
+  publishType: "config.templatePublishType",
+  description: "config.templateDescription",
+  entityType: "config.publishType",
+};
+
+/** @type {Record<string, string>} */
+const SECTION_LABELS = { roots: "config.roots", keys: "config.keys", templates: "config.templates", software: "config.software", publish: "config.publish" };
+
+/**
+ * Reads one scope again: the studio document, or a project's override with the studio version it builds on, the
+ * latest studio version (for pinning), and the project's own field values (for previews).
+ * @param {number | null} project
+ * @param {string} name
+ * @returns {Promise<Scope>}
+ */
+export async function loadScope(project, name) {
+  /** @type {{ version: number | null, config: Record<string, any> }} */
+  const latest = await api("GET", "/pipeline");
+  if (project === null) return { project, name, version: latest.version, doc: latest.config, studio: latest.config, studioVersion: latest.version, latest, pinned: false, effective: /** @type {Config} */ (latest.config), real: {}, history: [] };
+  /** @type {[{ version: number | null, override: Record<string, any> }, { versions: { studio: number | null }, pinned: boolean, config: Config }, { versions: StudioVersion[] }, { values?: Record<string, string | number | null> } | null]} */
+  const [own, effective, history, resolved] = await Promise.all([
+    api("GET", `/pipeline/projects/${project}`),
+    api("GET", `/pipeline/projects/${project}/effective`),
+    api("GET", "/pipeline/history"),
+    // The project's own fields make previews concrete; a configuration that cannot resolve yet just uses samples.
+    api("POST", "/paths/resolve", { type: "project", id: project, templates: [] }).catch(() => null),
+  ]);
+  const studioVersion = effective.versions.studio;
+  const studio = studioVersion === null ? {} : studioVersion === latest.version ? latest.config : (await api("GET", `/pipeline?version=${studioVersion}`)).config;
+  return {
+    project,
+    name,
+    version: own.version,
+    doc: own.override,
+    studio,
+    studioVersion,
+    latest,
+    pinned: effective.pinned,
+    effective: effective.config,
+    real: resolved?.values ?? {},
+    history: history.versions,
+  };
+}
+
+/**
+ * The document a scope would save with one section changed, and the configuration it would give.
+ * @param {Scope} scope
+ * @param {string} section
+ * @param {unknown} value the whole new section (`undefined` drops it)
+ * @returns {{ doc: Record<string, any>, config: Config }}
+ */
+function candidate(scope, section, value) {
+  const doc = withSection(scope.doc, section, value, scope.project === null && REQUIRED.has(section));
+  if (scope.project === null) return { doc, config: /** @type {Config} */ (doc) };
+  return { doc, config: /** @type {Config} */ (mergeConfig(/** @type {any} */ ({ roots: {}, keys: {}, templates: {}, ...scope.studio }), doc)) };
+}
+
+/**
+ * The section with one entry set: an entry, `null` (a project stops using a studio entry), or `undefined` (removed
+ * from the studio; for a project, back to the studio default).
+ * @param {Scope} scope
+ * @param {string} section
+ * @param {string} key
+ * @param {unknown} value
+ */
+function sectionWith(scope, section, key, value) {
+  return withEntry(scope.doc[section], key, scope.project === null && value === null ? undefined : value);
+}
+
+/**
+ * Saves a whole document of the scope with its version. A stale version comes back as the 409 conflict and invalid
+ * configurations with the validator's problems, both shown in the dialog.
+ * @param {Scope} scope
+ * @param {Record<string, any>} doc
+ */
+export async function saveDoc(scope, doc) {
+  try {
+    if (scope.project === null) await api("PUT", "/pipeline", { config: doc, expectedVersion: scope.version });
+    else await api("PUT", `/pipeline/projects/${scope.project}`, { override: doc, expectedVersion: scope.version });
+  } catch (e) {
+    const problems = e instanceof ApiError ? e.details?.problems : null;
+    if (Array.isArray(problems) && problems.length) throw new FormError(`${errorText(e)} ${problems.join("; ")}`);
+    throw e;
+  }
+}
+
+/**
+ * Saves one entry of one section (see `sectionWith`).
+ * @param {Scope} scope
+ * @param {string} section
+ * @param {string} key
+ * @param {unknown} value
+ */
+export function saveEntry(scope, section, key, value) {
+  return saveDoc(scope, candidate(scope, section, sectionWith(scope, section, key, value)).doc);
+}
+
+/**
+ * The badge saying where a project's entry comes from; nothing in the studio scope.
+ * @param {Scope} scope
+ * @param {Source} source
+ */
+export function sourceBadge(scope, source) {
+  return scope.project === null ? null : h("span", { class: source === "studio" ? "ct-badge" : "ct-badge ct-badge--on" }, t(SOURCE_LABELS[source]));
+}
+
+/**
+ * The fields a project's entry changed, as a sentence.
+ * @param {string[]} changed
+ */
+function changedText(changed) {
+  return changed.length ? t("config.changedFields", { fields: changed.map((f) => (FIELD_LABELS[f] ? t(FIELD_LABELS[f]) : f)).join(", ") }) : t("config.sameAsStudio");
+}
+
+/**
+ * Reset and remove buttons of one entry, as for programs: a project resets a changed or removed entry to the studio
+ * default; removing a studio entry in a project writes `null`, an entry only the project has is just dropped.
+ * @param {Scope} scope
+ * @param {string} section
+ * @param {{ key: string, entry: unknown, studio: unknown, source: Source }} row
+ * @param {string} label
+ * @param {After} after
+ */
+function resetRemove(scope, section, row, label, after) {
+  const inProject = scope.project !== null;
+  return [
+    row.source === "changed" || row.source === "removed"
+      ? button(t("config.reset"), () => after(confirmAction(t("config.resetTitle", { name: label }), t("config.resetEntryText"), t("config.reset"), () => saveEntry(scope, section, row.key, undefined))))
+      : null,
+    row.entry
+      ? button(
+          t("form.remove"),
+          () =>
+            after(
+              confirmAction(t("config.removeTitle", { name: label }), inProject ? t("config.removeEntryProject") : t("config.removeEntryStudio"), t("form.remove"), () =>
+                saveEntry(scope, section, row.key, inProject && row.studio ? null : undefined),
+              ),
+            ),
+          "ct-button--quiet",
+        )
+      : null,
+  ];
+}
+
+/**
+ * One list item: name, key, badges, detail lines, and actions.
+ * @param {{ name: string, code?: string | null, badges?: (Node | null)[], details: (Node | string | null)[], actions: (Node | null)[] }} parts
+ */
+function item({ name, code, badges = [], details, actions }) {
+  return h(
+    "li",
+    { class: "ct-list__item ct-admin__item" },
+    h(
+      "div",
+      { class: "ct-admin__main" },
+      h("span", { class: "ct-admin__name" }, name),
+      code ? h("code", { class: "ct-muted" }, code) : null,
+      badges,
+      details.filter((d) => d !== null && d !== "").map((d) => h("span", { class: "ct-admin__choices ct-muted ct-config__detail" }, d)),
+    ),
+    h("div", { class: "ct-admin__actions" }, actions),
+  );
+}
+
+/**
+ * A section's heading with its add button, the empty text, and the list.
+ * @param {string} title
+ * @param {Node | null} add
+ * @param {Node[]} items
+ * @param {string} empty
+ * @param {(Node | null)[]} [extra] lines between the heading and the list
+ */
+function section(title, add, items, empty, extra = []) {
+  return h(
+    "section",
+    { class: "ct-config__section" },
+    h("div", { class: "ct-admin__bar" }, h("h3", { class: "ct-admin__subtitle" }, title), add),
+    extra,
+    items.length ? h("ul", { class: "ct-list" }, items) : h("p", { class: "ct-muted" }, empty),
+  );
+}
+
+/**
+ * A text input for a dialog built from custom fields, so it can be watched while typing.
+ * @param {string} id
+ * @param {string} value
+ * @param {{ placeholder?: string, code?: boolean, list?: string }} [options]
+ */
+function textInput(id, value, { placeholder, code, list } = {}) {
+  const el = h("input", { class: code ? "ct-input ct-input--code" : "ct-input", id: `ct-form-${id}`, autocomplete: "off", spellcheck: code ? "false" : null, placeholder, list });
+  el.value = value;
+  return el;
+}
+
+/**
+ * @param {string} id
+ * @param {string} value
+ * @param {{ value: string, label: string }[]} options
+ */
+function selectInput(id, value, options) {
+  return h(
+    "select",
+    { class: "ct-input", id: `ct-form-${id}` },
+    options.map((o) => h("option", { value: o.value, selected: o.value === value }, o.label)),
+  );
+}
+
+/**
+ * A dialog that checks the edit while the administrator types: `check` returns the problems the change brings and an
+ * optional preview, shown under the fields; a submit with problems is refused before calling the server.
+ * @param {{ title: string, submitLabel: string, fields: import("../lib/form.js").FormField[],
+ *   check: (values: Record<string, any>) => { problems: string[], preview?: Node | null },
+ *   submit: (values: Record<string, any>) => Promise<unknown> }} options
+ */
+function liveForm({ title, submitLabel, fields, check, submit }) {
+  const report = h("div", { class: "ct-config__check", "aria-live": "polite" });
+  const read = () => {
+    /** @type {Record<string, any>} */
+    const values = {};
+    for (const f of fields) if (f.type === "custom") values[f.key] = f.read();
+    return values;
+  };
+  const update = () => {
+    const r = check(read());
+    render(
+      report,
+      r.problems.length ? h("ul", { class: "ct-config__problems ct-form__error" }, r.problems.map((p) => h("li", {}, p))) : h("p", { class: "ct-muted" }, t("config.noProblems")),
+      r.preview ?? null,
+    );
+    return r.problems;
+  };
+  for (const f of fields) if (f.type === "custom") for (const ev of ["input", "change"]) f.element.addEventListener(ev, update);
+  update();
+  return openForm({
+    title,
+    submitLabel,
+    fields: [...fields, { key: "_check", label: t("config.check"), type: "custom", element: report, read: () => null }],
+    submit: async (values) => {
+      if (update().length) throw new FormError(t("config.fixProblems"));
+      await submit(values);
+    },
+  });
+}
+
+/**
+ * Every problem of a configuration, as the shared validator reports it (without the schema: the server checks fields).
+ * @param {Config} config
+ */
+function problemsOf(config) {
+  return validateConfig(/** @type {any} */ (config));
+}
+
+/**
+ * The name field of an add dialog, refused when it breaks the naming rule or is taken.
+ * @param {string} value
+ * @param {RegExp} rule
+ * @param {Set<string>} used
+ * @returns {string[]}
+ */
+function nameProblems(value, rule, used) {
+  if (!value) return [t("config.nameNeeded")];
+  if (!rule.test(value)) return [t("config.badKey")];
+  if (used.has(value)) return [t("config.keyTaken", { key: value })];
+  return [];
+}
+
+// ---------------------------------------------------------------------------------------------------------- roots
+
+/**
+ * @param {Scope} scope
+ * @param {After} after
+ */
+export function rootsSection(scope, after) {
+  const rows = sectionRows(/** @type {Record<string, Root> | undefined} */ (scope.studio.roots), scope.project === null ? null : scope.doc.roots, ROOT_FIELDS);
+  const used = new Set(rows.map((r) => r.key));
+  return section(
+    t("config.roots"),
+    button(t("config.addRoot"), () => after(editRoot(scope, null, used))),
+    rows.map((row) => {
+      const shown = row.entry ?? row.studio ?? {};
+      return item({
+        name: row.key,
+        badges: [sourceBadge(scope, row.source)],
+        details: [
+          row.entry ? OSES.filter((os) => shown[os]).map((os) => t("config.osPath", { os: t(OS_NAMES[os]), path: /** @type {string} */ (shown[os]) })).join(" · ") : t("config.notUsedHere"),
+          row.source === "changed" ? changedText(row.changed) : null,
+        ],
+        actions: [row.entry ? button(t("admin.edit"), () => after(editRoot(scope, row, used))) : null, ...resetRemove(scope, "roots", row, row.key, after)],
+      });
+    }),
+    scope.project === null ? t("config.noRootsStudio") : t("config.noRootsProject"),
+    [h("p", { class: "ct-muted" }, t("config.rootsIntro"))],
+  );
+}
+
+/**
+ * @param {Scope} scope
+ * @param {import("../lib/project-config.js").Row<Root> | null} row
+ * @param {Set<string>} used
+ */
+function editRoot(scope, row, used) {
+  const name = textInput("rootName", "", { placeholder: "projects", code: true });
+  const studio = scope.project !== null ? row?.studio : null;
+  /** @param {"windows" | "mac" | "linux"} os @param {string} placeholder */
+  const pathInput = (os, placeholder) => textInput(`root-${os}`, row?.entry?.[os] ?? "", { code: true, placeholder });
+  const paths = { windows: pathInput("windows", "P:\\projects"), mac: pathInput("mac", "/Volumes/projects"), linux: pathInput("linux", "/mnt/projects") };
+  const keyOf = () => (row ? row.key : name.value.trim());
+  const entryFrom = () => rootOf({ windows: paths.windows.value, mac: paths.mac.value, linux: paths.linux.value });
+  /** @type {import("../lib/form.js").FormField[]} */
+  const fields = [
+    ...(row ? [] : [/** @type {import("../lib/form.js").FormField} */ ({ key: "rootName", label: t("config.name"), type: "custom", element: name, read: () => name.value, hint: t("config.nameHint") })]),
+    ...OSES.map((os) => /** @type {import("../lib/form.js").FormField} */ ({ key: `root-${os}`, label: t(OS_NAMES[os]), type: "custom", element: paths[os], read: () => paths[os].value, hint: studio ? t("config.studioValue", { value: studio[os] ?? t("config.empty") }) : t("config.rootPathHint") })),
+  ];
+  const before = problemsOf(scope.effective);
+  return liveForm({
+    title: row ? t("config.editTitle", { name: row.key }) : t("config.addRoot"),
+    submitLabel: row ? t("form.save") : t("admin.add"),
+    fields,
+    check: () => {
+      const key = keyOf();
+      const naming = row ? [] : nameProblems(key, ENTRY_NAME, used);
+      if (naming.length) return { problems: naming };
+      return { problems: newProblems(before, problemsOf(candidate(scope, "roots", sectionWith(scope, "roots", key, entryFrom())).config)) };
+    },
+    submit: () => saveEntry(scope, "roots", keyOf(), entryFrom()),
+  });
+}
+
+// ----------------------------------------------------------------------------------------------------------- keys
+
+/** @type {Record<string, string>} */
+const KEY_TYPES = { str: "config.keyTypeStr", int: "config.keyTypeInt", frame: "config.keyTypeFrame" };
+
+/**
+ * @param {Key} key
+ */
+function keyDetails(key) {
+  /** @type {string[]} */
+  const out = [t(KEY_TYPES[key.type] ?? key.type)];
+  if (key.pad !== undefined) out.push(t("config.keyPadValue", { pad: key.pad }));
+  if (key.choices?.length) out.push(t("config.keyChoicesValue", { choices: key.choices.join(", ") }));
+  if (key.pattern) out.push(t("config.keyPatternValue", { pattern: key.pattern }));
+  if (key.default) out.push(t("config.keyDefaultValue", { value: key.default }));
+  if (key.placeholder) out.push(t(key.placeholder === "printf" ? "config.placeholderPrintf" : "config.placeholderHash"));
+  return out.join(" · ");
+}
+
+/**
+ * @param {Scope} scope
+ * @param {After} after
+ */
+export function keysSection(scope, after) {
+  const rows = sectionRows(/** @type {Record<string, Key> | undefined} */ (scope.studio.keys), scope.project === null ? null : scope.doc.keys, KEY_FIELDS);
+  const used = new Set(rows.map((r) => r.key));
+  return section(
+    t("config.keys"),
+    button(t("config.addKey"), () => after(editKey(scope, null, used))),
+    rows.map((row) =>
+      item({
+        name: `{${row.key}}`,
+        badges: [sourceBadge(scope, row.source)],
+        details: [row.entry ? keyDetails(row.entry) : t("config.notUsedHere"), row.source === "changed" ? changedText(row.changed) : null],
+        actions: [row.entry ? button(t("admin.edit"), () => after(editKey(scope, row, used))) : null, ...resetRemove(scope, "keys", row, row.key, after)],
+      }),
+    ),
+    t("config.noKeys"),
+    [h("p", { class: "ct-muted" }, t("config.keysIntro"))],
+  );
+}
+
+/**
+ * @param {Scope} scope
+ * @param {import("../lib/project-config.js").Row<Key> | null} row
+ * @param {Set<string>} used
+ */
+function editKey(scope, row, used) {
+  const form = keyFormOf(row?.entry);
+  const name = textInput("keyName", "", { placeholder: "variant", code: true });
+  const type = selectInput("keyType", form.type, Object.entries(KEY_TYPES).map(([value, label]) => ({ value, label: t(label) })));
+  const pad = textInput("keyPad", form.pad, { placeholder: "3" });
+  const pattern = textInput("keyPattern", form.pattern, { code: true, placeholder: "^[a-z]+$" });
+  const choices = textInput("keyChoices", form.choices, { placeholder: "blend, ma" });
+  const fallback = textInput("keyDefault", form.default);
+  const placeholder = selectInput("keyPlaceholder", form.placeholder, [
+    { value: "", label: t("config.placeholderDefault") },
+    { value: "hash", label: t("config.placeholderHash") },
+    { value: "printf", label: t("config.placeholderPrintf") },
+  ]);
+  // Options of the chosen type only: int has padding; str a pattern, choices, and a default; frame padding and a placeholder.
+  /** @param {string} label @param {HTMLElement} control @param {string} hint @param {string[]} types */
+  const option = (label, control, hint, types) => {
+    const el = h("div", { class: "ct-form__field", "data-types": types.join(" ") }, h("label", { class: "ct-label", for: control.id }, label), control, h("p", { class: "ct-form__hint ct-muted" }, hint));
+    return el;
+  };
+  const options = h(
+    "div",
+    { class: "ct-form" },
+    option(t("config.keyPad"), pad, t("config.keyPadHint"), ["int", "frame"]),
+    option(t("config.keyPattern"), pattern, t("config.keyPatternHint"), ["str"]),
+    option(t("config.keyChoices"), choices, t("config.keyChoicesHint"), ["str"]),
+    option(t("config.keyDefault"), fallback, t("config.keyDefaultHint"), ["str"]),
+    option(t("config.keyPlaceholder"), placeholder, t("config.keyPlaceholderHint"), ["frame"]),
+  );
+  const syncType = () => {
+    for (const el of /** @type {NodeListOf<HTMLElement>} */ (options.querySelectorAll("[data-types]"))) el.hidden = !(el.dataset.types ?? "").split(" ").includes(type.value);
+  };
+  type.addEventListener("change", syncType);
+  syncType();
+  const keyName = () => (row ? row.key : name.value.trim());
+  const entryFrom = () => keyOf({ type: type.value, pad: pad.value, pattern: pattern.value, choices: choices.value, default: fallback.value, placeholder: placeholder.value });
+  const studio = scope.project !== null && row?.studio ? row.studio : null;
+  /** @type {import("../lib/form.js").FormField[]} */
+  const fields = [
+    ...(row ? [] : [/** @type {import("../lib/form.js").FormField} */ ({ key: "keyName", label: t("config.name"), type: "custom", element: name, read: () => name.value, hint: t("config.keyNameHint") })]),
+    { key: "keyType", label: t("config.keyType"), type: "custom", element: type, read: () => type.value, ...(studio ? { hint: t("config.studioValue", { value: keyDetails(studio) }) } : {}) },
+    { key: "options", label: t("config.keyOptions"), type: "custom", element: options, read: () => null },
+  ];
+  const before = problemsOf(scope.effective);
+  return liveForm({
+    title: row ? t("config.editTitle", { name: `{${row.key}}` }) : t("config.addKey"),
+    submitLabel: row ? t("form.save") : t("admin.add"),
+    fields,
+    check: () => {
+      const key = keyName();
+      const naming = row ? [] : nameProblems(key, SOFTWARE_KEY, used);
+      if (naming.length) return { problems: naming };
+      const r = entryFrom();
+      if (r.problem) return { problems: [t("config.badPad", { value: r.problem.value })] };
+      return { problems: newProblems(before, problemsOf(candidate(scope, "keys", sectionWith(scope, "keys", key, r.entry)).config)) };
+    },
+    submit: async () => {
+      const r = entryFrom();
+      if (r.problem) throw new FormError(t("config.badPad", { value: r.problem.value }));
+      await saveEntry(scope, "keys", keyName(), r.entry);
+    },
+  });
+}
+
+// ------------------------------------------------------------------------------------------------------ templates
+
+/**
+ * A template's path built from sample values, relative and on each system its root has a path for.
+ * @param {Config} config
+ * @param {string} key
+ * @param {Record<string, string | number>} values
+ * @returns {{ relative: string, absolute: string[] } | { error: string }}
+ */
+function preview(config, key, values) {
+  try {
+    const tpl = compileTemplate(/** @type {any} */ (config), key);
+    const relative = formatTemplate(/** @type {any} */ (config), tpl, values);
+    const root = config.roots[tpl.root] ?? {};
+    const absolute = OSES.filter((os) => root[os]).map((os) => {
+      const sep = os === "windows" ? "\\" : "/";
+      return t("config.osPath", { os: t(OS_NAMES[os]), path: `${String(root[os]).replace(/[\\/]+$/, "")}${sep}${relative.split("/").join(sep)}` });
+    });
+    return { relative, absolute };
+  } catch (e) {
+    return { error: /** @type {Error} */ (e).message };
+  }
+}
+
+/**
+ * @param {ReturnType<typeof preview>} p
+ */
+function previewNode(p) {
+  if ("error" in p) return h("p", { class: "ct-form__error ct-config__path" }, t("config.previewError", { error: p.error }));
+  return h(
+    "div",
+    { class: "ct-config__preview" },
+    h("p", { class: "ct-muted" }, t("config.previewTitle")),
+    h("code", { class: "ct-config__path" }, p.relative),
+    p.absolute.map((a) => h("code", { class: "ct-config__path ct-muted" }, a)),
+  );
+}
+
+/**
+ * @param {Scope} scope
+ * @param {After} after
+ */
+export function templatesSection(scope, after) {
+  const rows = sectionRows(/** @type {Record<string, Template> | undefined} */ (scope.studio.templates), scope.project === null ? null : scope.doc.templates, TEMPLATE_FIELDS);
+  const used = new Set(rows.map((r) => r.key));
+  const values = sampleValues(scope.effective, scope.real);
+  return section(
+    t("config.templates"),
+    button(t("config.addTemplate"), () => after(editTemplate(scope, null, used))),
+    rows.map((row) => {
+      const shown = row.entry ?? row.studio;
+      const p = row.entry ? preview(scope.effective, row.key, values) : null;
+      return item({
+        name: row.key,
+        badges: [
+          h("span", { class: "ct-badge" }, t(shown?.kind === "folder" ? "config.kindFolder" : "config.kindFile")),
+          shown?.publishType ? h("span", { class: "ct-badge" }, t("config.publishBadge", { type: shown.publishType })) : null,
+          sourceBadge(scope, row.source),
+        ],
+        details: [
+          shown ? h("code", { class: "ct-config__path" }, `${shown.root}: ${shown.path}`) : null,
+          row.entry ? null : t("config.notUsedHere"),
+          p ? ("error" in p ? h("span", { class: "ct-form__error ct-config__path" }, t("config.previewError", { error: p.error })) : h("code", { class: "ct-config__path" }, `→ ${p.relative}`)) : null,
+          shown?.description ?? null,
+          row.source === "changed" ? changedText(row.changed) : null,
+        ],
+        actions: [row.entry ? button(t("admin.edit"), () => after(editTemplate(scope, row, used))) : null, ...resetRemove(scope, "templates", row, row.key, after)],
+      });
+    }),
+    t("config.noTemplates"),
+    [
+      h("p", { class: "ct-muted" }, t("config.templatesIntro")),
+      h("p", { class: "ct-muted" }, scope.project === null ? t("config.previewSamples") : t("config.previewProject", { name: scope.name })),
+    ],
+  );
+}
+
+/**
+ * @param {Scope} scope
+ * @param {import("../lib/project-config.js").Row<Template> | null} row
+ * @param {Set<string>} used
+ */
+function editTemplate(scope, row, used) {
+  const e = row?.entry;
+  const name = textInput("templateName", "", { placeholder: "shot_comp", code: true });
+  const roots = Object.keys(scope.effective.roots);
+  const root = selectInput("templateRoot", e?.root ?? roots[0] ?? "", roots.map((r) => ({ value: r, label: r })));
+  const kind = selectInput("templateKind", e?.kind ?? "file", [
+    { value: "file", label: t("config.kindFile") },
+    { value: "folder", label: t("config.kindFolder") },
+  ]);
+  const path = textInput("templatePath", e?.path ?? "", { code: true, placeholder: "@shot_root/comp/{shot.code}_v{version}.{ext}" });
+  const publishType = textInput("templatePublishType", e?.publishType ?? "", { placeholder: "render" });
+  const description = textInput("templateDescription", e?.description ?? "");
+  const studio = scope.project !== null ? row?.studio : null;
+  /** @param {keyof Template} f */
+  const hint = (f, /** @type {string} */ fallback) => (studio ? t("config.studioValue", { value: String(studio[f] ?? "") || t("config.empty") }) : fallback);
+  const keyName = () => (row ? row.key : name.value.trim());
+  const entryFrom = () => templateOf({ path: path.value, root: root.value, kind: kind.value, publishType: publishType.value, description: description.value }, e ?? null);
+  /** @type {import("../lib/form.js").FormField[]} */
+  const fields = [
+    ...(row ? [] : [/** @type {import("../lib/form.js").FormField} */ ({ key: "templateName", label: t("config.name"), type: "custom", element: name, read: () => name.value, hint: t("config.nameHint") })]),
+    { key: "templatePath", label: t("config.templatePath"), type: "custom", element: path, read: () => path.value, hint: hint("path", t("config.templatePathHint")) },
+    { key: "templateRoot", label: t("config.templateRoot"), type: "custom", element: root, read: () => root.value, hint: hint("root", t("config.templateRootHint")) },
+    { key: "templateKind", label: t("config.templateKind"), type: "custom", element: kind, read: () => kind.value, hint: hint("kind", t("config.templateKindHint")) },
+    { key: "templatePublishType", label: t("config.templatePublishType"), type: "custom", element: publishType, read: () => publishType.value, hint: hint("publishType", t("config.templatePublishTypeHint")) },
+    { key: "templateDescription", label: t("config.templateDescription"), type: "custom", element: description, read: () => description.value, ...(studio ? { hint: hint("description", "") } : {}) },
+  ];
+  const before = problemsOf(scope.effective);
+  return liveForm({
+    title: row ? t("config.editTitle", { name: row.key }) : t("config.addTemplate"),
+    submitLabel: row ? t("form.save") : t("admin.add"),
+    fields,
+    check: () => {
+      const key = keyName();
+      const naming = row ? [] : nameProblems(key, ENTRY_NAME, used);
+      if (naming.length) return { problems: naming };
+      const { config } = candidate(scope, "templates", sectionWith(scope, "templates", key, entryFrom()));
+      const problems = newProblems(before, problemsOf(config));
+      return { problems, preview: problems.length ? null : previewNode(preview(config, key, sampleValues(config, scope.real))) };
+    },
+    submit: () => saveEntry(scope, "templates", keyName(), entryFrom()),
+  });
+}
+
+// -------------------------------------------------------------------------------------------------------- publish
+
+/**
+ * @param {Scope} scope
+ * @param {After} after
+ */
+export function publishSection(scope, after) {
+  const inProject = scope.project !== null;
+  const row = publishRow(scope.studio.publish, inProject ? scope.doc.publish : undefined, inProject);
+  /** @param {{ entityType: string } | null} value */
+  const save = (value) => saveDoc(scope, candidate(scope, "publish", value).doc);
+  const label = t("config.publish");
+  const actions = !row
+    ? [button(t("config.setPublish"), () => after(editPublish(scope, null, save)))]
+    : [
+        row.entry ? button(t("admin.edit"), () => after(editPublish(scope, row.entry, save))) : null,
+        row.source === "changed" || row.source === "removed"
+          ? button(t("config.reset"), () => after(confirmAction(t("config.resetTitle", { name: label }), t("config.resetEntryText"), t("config.reset"), () => saveDoc(scope, candidate(scope, "publish", undefined).doc))))
+          : null,
+        row.entry
+          ? button(
+              t("form.remove"),
+              () =>
+                after(
+                  confirmAction(t("config.removeTitle", { name: label }), t("config.removePublishText"), t("form.remove"), () =>
+                    // A project stops using the studio's settings with null; its own settings are just dropped.
+                    saveDoc(scope, candidate(scope, "publish", inProject && row.studio ? null : undefined).doc),
+                  ),
+                ),
+              "ct-button--quiet",
+            )
+          : null,
+      ];
+  return h(
+    "section",
+    { class: "ct-config__section" },
+    h("div", { class: "ct-admin__bar" }, h("h3", { class: "ct-admin__subtitle" }, label)),
+    h("p", { class: "ct-muted" }, t("config.publishIntro")),
+    h(
+      "ul",
+      { class: "ct-list" },
+      item({
+        name: row?.entry ? t("config.publishTo", { type: row.entry.entityType }) : row ? t("config.notUsedHere") : t("config.noPublish"),
+        badges: row ? [sourceBadge(scope, row.source)] : [],
+        details: [row?.source === "changed" ? changedText(row.changed) : null],
+        actions,
+      }),
+    ),
+  );
+}
+
+/**
+ * @param {Scope} scope
+ * @param {{ entityType: string } | null} entry
+ * @param {(value: { entityType: string }) => Promise<void>} save
+ */
+async function editPublish(scope, entry, save) {
+  const schema = await loadSchema();
+  const types = schema.entityTypes.filter((et) => et.enabled !== false);
+  const current = entry?.entityType ?? "";
+  return openForm({
+    title: t("config.publish"),
+    submitLabel: t("form.save"),
+    fields: [
+      {
+        key: "entityType",
+        label: t("config.publishType"),
+        type: "select",
+        value: current,
+        hint: t("config.publishTypeHint"),
+        options: [
+          ...(current && !types.some((et) => et.key === current) ? [{ value: current, label: current }] : []),
+          ...types.map((et) => ({ value: et.key, label: `${et.label} (${et.key})` })),
+        ],
+      },
+    ],
+    submit: (v) => save({ entityType: v.entityType }),
+  });
+}
+
+// -------------------------------------------------------------------------------------------------------- pinning
+
+/**
+ * @param {Scope} scope
+ * @param {number} version
+ */
+function versionLabel(scope, version) {
+  const v = scope.history.find((x) => x.version === version);
+  if (!v) return t("config.versionShort", { version });
+  return t("config.versionLong", { version, date: formatDateTime(v.createdAt), author: v.createdByName ?? t("config.unknownAuthor") });
+}
+
+/**
+ * What differs between two studio versions, as a list (or a line saying they are the same).
+ * @param {SectionDiff[]} diff
+ */
+export function diffNode(diff) {
+  if (!diff.length) return h("p", { class: "ct-muted" }, t("config.diffNone"));
+  /** @param {string} key @param {string[]} names */
+  const part = (key, names) => {
+    if (!names.length) return null;
+    const shown = names.slice(0, 6).join(", ");
+    return t(key, { names: names.length > 6 ? t("config.diffMore", { names: shown, count: names.length - 6 }) : shown });
+  };
+  return h(
+    "ul",
+    { class: "ct-config__diff" },
+    diff.map((d) =>
+      h(
+        "li",
+        {},
+        h("strong", {}, t(SECTION_LABELS[d.section] ?? d.section)),
+        " ",
+        d.section === "publish"
+          ? t("config.diffPublish")
+          : [part("config.diffAdded", d.added), part("config.diffRemoved", d.removed), part("config.diffChanged", d.changed)].filter(Boolean).join(" · "),
+      ),
+    ),
+  );
+}
+
+/** Earlier studio versions read for the pin dialog, by version; documents never change once saved. */
+const versionCache = new Map();
+
+/** @param {number} version */
+async function studioDoc(version) {
+  if (!versionCache.has(version)) versionCache.set(version, api("GET", `/pipeline?version=${version}`).then((r) => r.config));
+  try {
+    return await versionCache.get(version);
+  } catch (e) {
+    versionCache.delete(version);
+    throw e;
+  }
+}
+
+/**
+ * A project's pinning: which studio version it builds on, what the latest studio version would change, and the
+ * actions to pin and unpin. Nothing for the studio scope.
+ * @param {Scope} scope
+ * @param {After} after
+ */
+export function pinningSection(scope, after) {
+  if (scope.project === null) return null;
+  const latest = scope.latest.version;
+  /** @type {(Node | null)[]} */
+  const lines = [];
+  if (latest === null) lines.push(h("p", { class: "ct-muted" }, t("config.pinNoStudio")));
+  else if (scope.pinned && scope.studioVersion !== null) {
+    lines.push(h("p", {}, t("config.pinnedTo", { version: versionLabel(scope, scope.studioVersion) })));
+    if (scope.studioVersion === latest) lines.push(h("p", { class: "ct-muted" }, t("config.pinnedIsLatest")));
+    else lines.push(h("p", { class: "ct-muted" }, t("config.pinnedDiff", { version: versionLabel(scope, latest) })), diffNode(configDiff(scope.studio, scope.latest.config)));
+  } else lines.push(h("p", {}, t("config.followsLatest", { version: versionLabel(scope, latest) })));
+  return h(
+    "section",
+    { class: "ct-config__section" },
+    h(
+      "div",
+      { class: "ct-admin__bar" },
+      h("h3", { class: "ct-admin__subtitle" }, t("config.pinning")),
+      h(
+        "div",
+        { class: "ct-admin__actions" },
+        latest !== null ? button(t("config.pin"), () => after(pinDialog(scope))) : null,
+        scope.pinned ? button(t("config.unpin"), () => after(unpinDialog(scope))) : null,
+      ),
+    ),
+    lines,
+  );
+}
+
+/**
+ * Pins the project to a chosen studio version, showing what that version differs in from the latest one.
+ * @param {Scope} scope
+ */
+function pinDialog(scope) {
+  const latest = /** @type {number} */ (scope.latest.version);
+  const versions = scope.history.map((v) => v.version);
+  if (scope.studioVersion !== null && !versions.includes(scope.studioVersion)) versions.push(scope.studioVersion);
+  const select = selectInput(
+    "pinVersion",
+    String(scope.pinned ? scope.studioVersion : latest),
+    versions.map((v) => ({ value: String(v), label: v === latest ? t("config.versionLatest", { version: versionLabel(scope, v) }) : versionLabel(scope, v) })),
+  );
+  const diff = h("div", { "aria-live": "polite" });
+  const showDiff = async () => {
+    const chosen = Number(select.value);
+    if (chosen === latest) return render(diff, h("p", { class: "ct-muted" }, t("config.pinLatestText")));
+    render(diff, h("p", { class: "ct-muted" }, t("app.loading")));
+    try {
+      const doc = await studioDoc(chosen);
+      if (Number(select.value) === chosen) render(diff, h("p", { class: "ct-muted" }, t("config.pinDiffText", { version: latest })), diffNode(configDiff(doc, scope.latest.config)));
+    } catch (e) {
+      render(diff, h("p", { class: "ct-form__error" }, errorText(e)));
+    }
+  };
+  select.addEventListener("change", () => void showDiff());
+  void showDiff();
+  return openForm({
+    title: t("config.pinTitle", { name: scope.name }),
+    submitLabel: t("config.pin"),
+    fields: [
+      { key: "pinVersion", label: t("config.pinVersion"), type: "custom", element: select, read: () => Number(select.value), hint: t("config.pinHint") },
+      { key: "diff", label: t("config.pinDiff"), type: "custom", element: diff, read: () => null },
+    ],
+    submit: (v) => saveDoc(scope, withBase(scope.doc, v.pinVersion)),
+  });
+}
+
+/**
+ * Moves a pinned project to the latest studio version, after showing what changes.
+ * @param {Scope} scope
+ */
+function unpinDialog(scope) {
+  const latest = scope.latest.version ?? 0;
+  return openForm({
+    title: t("config.unpinTitle", { name: scope.name }),
+    submitLabel: t("config.unpin"),
+    fields: [
+      {
+        key: "diff",
+        label: t("config.unpinText", { version: versionLabel(scope, latest) }),
+        type: "custom",
+        element: diffNode(configDiff(scope.studio, scope.latest.config)),
+        read: () => null,
+      },
+    ],
+    submit: () => saveDoc(scope, withBase(scope.doc, null)),
+  });
+}

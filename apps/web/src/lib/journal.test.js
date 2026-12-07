@@ -117,6 +117,7 @@ test("links go to the record's page or grid, or the admin page of a system chang
   assert.equal(eventLink(event({ entityType: "_member", entityId: 2 }), schema), "/admin/projects/2");
   assert.equal(eventLink(event({ entityType: "_pipeline", entityId: 0, projectId: null }), schema), null);
   assert.equal(eventLink(event({ entityType: "_settings", projectId: null }), schema), null);
+  assert.equal(eventLink(event({ entityType: "_user", entityId: 7, projectId: null }), schema), "/admin/users/7");
   assert.equal(eventLink(event({ entityType: "camera" }), schema), null);
 });
 

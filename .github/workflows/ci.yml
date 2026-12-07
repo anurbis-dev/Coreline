@@ -11,6 +11,15 @@ on:
         type: string
         required: true
 
+# A newer push to a pull request cancels its run still in progress; runs on main and Sync Sight's runs finish (ADR-0055).
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Nothing here runs Electron (Deck's tests drive its code with Node); deck.yml builds and starts Deck.
+  ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+
 jobs:
   # Types are checked in their own job, next to the tests rather than before them.
   typecheck:
@@ -23,6 +32,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
       - run: npm ci
       - run: npm run typecheck
 
@@ -53,6 +63,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
       - name: Start an S3-compatible server for the storage adapter test (ADR-0024)
         # SeaweedFS with an identity, so requests with a wrong signature are refused as on R2 or AWS.
         # Pulled and started in the background, and awaited just before the tests, so it boots while packages install.

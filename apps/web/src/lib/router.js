@@ -40,7 +40,7 @@ export function matchPath(pattern, path) {
  */
 export function safeNext(next) {
   // Browsers read a backslash as a slash, so "/\host" would leave the origin.
-  if (!next || !next.startsWith("/") || next.startsWith("//") || next.includes("\\") || next.startsWith("/login")) return "/";
+  if (!next || !next.startsWith("/") || next.startsWith("//") || next.includes("\\") || next.startsWith("/login") || next.startsWith("/password")) return "/";
   return next;
 }
 

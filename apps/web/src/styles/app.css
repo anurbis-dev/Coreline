@@ -2487,6 +2487,28 @@ ct-record-view {
   flex: 1;
 }
 
+/* "Open in" on a project record's page (ADR-0050, ADR-0052): acts on the person's workstation through Coreline Deck. */
+.ct-record__deck--offline {
+  color: var(--ct-text-muted);
+  border-style: dashed;
+}
+
+/* On a phone the button keeps its icon only: the command still runs on the person's workstation. */
+@media (max-width: 40rem) {
+  .ct-record__deck .ct-tool__text {
+    display: none;
+  }
+}
+
+.ct-deck-hint {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ct-space-1);
+  max-width: 18rem;
+  padding: var(--ct-space-2) var(--ct-space-3);
+  font-size: var(--ct-text-sm);
+}
+
 .ct-record__type {
   font-size: var(--ct-text-xs);
   text-transform: uppercase;
@@ -3254,6 +3276,39 @@ a.ct-button {
   border-color: var(--ct-accent);
 }
 
+/* Project configuration: paths wrap anywhere so long templates fit a phone; the dialog's check lists problems. */
+.ct-input--code {
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: var(--ct-text-sm);
+}
+
+.ct-config__path {
+  display: block;
+  font-size: var(--ct-text-sm);
+  overflow-wrap: anywhere;
+}
+
+.ct-config__detail {
+  min-width: 0;
+}
+
+.ct-config__preview {
+  display: grid;
+  gap: var(--ct-space-1);
+}
+
+.ct-config__preview p {
+  margin: 0;
+}
+
+.ct-config__problems,
+.ct-config__diff {
+  margin: 0;
+  padding-left: var(--ct-space-4);
+  font-size: var(--ct-text-sm);
+  overflow-wrap: anywhere;
+}
+
 /* Project settings: the blocks stack, each with its own bar. */
 .ct-admin__block {
   margin-top: var(--ct-space-6);
@@ -3270,6 +3325,59 @@ a.ct-button {
   margin: 0;
   padding: 0;
   border: 0;
+}
+
+/* Accounts (ADR-0054): system fields as terms, the account page's sections, a secret shown once. */
+.ct-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--ct-space-1) var(--ct-space-4);
+  margin: var(--ct-space-2) 0;
+}
+
+.ct-facts dt {
+  color: var(--ct-muted);
+}
+
+.ct-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 30rem) {
+  .ct-facts {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+
+  .ct-facts dd {
+    margin-bottom: var(--ct-space-2);
+  }
+}
+
+.ct-account {
+  display: grid;
+  gap: var(--ct-space-6);
+  max-width: 48rem;
+}
+
+.ct-account__form {
+  max-width: 28rem;
+}
+
+.ct-account__actions {
+  margin: var(--ct-space-2) 0;
+}
+
+.ct-secret {
+  display: flex;
+  gap: var(--ct-space-2);
+}
+
+.ct-secret__value {
+  font-family: var(--ct-font-mono, monospace);
+  font-size: var(--ct-text-md);
+  letter-spacing: 0.05em;
 }
 
 /* Journal: a filter bar that wraps, and each event as a card with its changes underneath. */
@@ -4595,4 +4703,38 @@ ct-review {
   .ct-review__tool-text {
     display: none;
   }
+}
+
+/* Download Coreline Deck (ADR-0053) */
+ct-deck {
+  display: block;
+  max-width: 44rem;
+}
+
+.ct-deck-page__intro {
+  max-width: 40rem;
+}
+
+.ct-deck-page__download {
+  font-size: 1rem;
+  padding: 0.6rem 1.1rem;
+}
+
+.ct-deck-page__steps {
+  display: grid;
+  gap: 0.75rem;
+  padding-left: 1.25rem;
+}
+
+.ct-deck-page__steps p {
+  margin: 0 0 0.35rem;
+}
+
+.ct-deck-page__running {
+  padding: 0.5rem 0.75rem;
+  border-left: 3px solid var(--ct-accent-primary);
+}
+
+.ct-deck-page__others {
+  margin-top: 1.5rem;
 }

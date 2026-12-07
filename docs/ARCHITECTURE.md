@@ -25,7 +25,7 @@ A production tracking system that is faster than ShotGrid (especially inside int
 | Worker (`apps/worker`) | Node.js, pg-boss, later ffmpeg | Background jobs, later media transcoding |
 | File storage | Adapter layer: server disk, S3-compatible, cloud drives | Originals and web versions of files |
 | Web client (`apps/web`) | Vanilla JS (ES modules), Web Components, IndexedDB | UI, local cache, realtime |
-| Coreline Deck (`apps/deck` shell, `apps/agent` service) | Tauri 2 tray app; Node.js service with localhost API and local cache (ADR-0047) | Tray status, projects and software per project, local mini-server for plugins, module updates, file linking |
+| Coreline Deck (`apps/deck` shell, `apps/agent` service) | Electron tray app; the agent runs as its child on Electron's own Node, with a localhost API and local cache (ADR-0047, ADR-0049) | Tray status, projects and software per project, local mini-server for plugins, module updates, file linking |
 | Shared (`packages/shared`) | TypeScript | Schema types, filter language, protocol, validators |
 | Blender add-on | Python | Thin client that talks to the agent over localhost |
 
@@ -77,7 +77,7 @@ Docker Compose from day one. Development runs on a local machine; moving to a re
 
 ## Desktop agent
 
-A local daemon with a localhost API. It keeps a local cache synchronized by `seq`, launches software with project environment variables, and later updates modules and links the database with real project files. Software plugins (first: Blender, a Python add-on) stay thin and talk to the agent, so logic lives in one place.
+A local daemon with a localhost API. It keeps a local cache synchronized by `seq`, launches software with project environment variables, and later updates modules and links the database with real project files. The web client acts on the workstation only through the server: the agent declares itself a Coreline Deck on its sync socket, and the server hands it the person's commands ("Open in", "Set as active task") and returns the answer (ADR-0050). Software plugins (first: Blender, a Python add-on) stay thin and talk to the agent, so logic lives in one place.
 
 ## Performance budgets (starting hypotheses, refined in Stage 0)
 

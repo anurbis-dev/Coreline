@@ -15,6 +15,7 @@ if _COMMON not in sys.path:
     sys.path.append(_COMMON)
 
 from coreline_common import actions  # noqa: E402
+from coreline_common import presence  # noqa: E402
 from coreline_common import client  # noqa: E402
 from coreline_common.host import LINK_TYPES, PUBLISH_TEMPLATE, WORK_TEMPLATE  # noqa: E402
 from coreline_common.strings import text  # noqa: E402
@@ -88,6 +89,11 @@ class HoudiniHost(object):
         hou.hipFile.save(file_name=path)
 
 
+def _houdini_version():
+    import hou
+    return hou.applicationVersionString()
+
+
 def _cell(value):
     if value is None:
         return ""
@@ -102,7 +108,9 @@ class CorelinePanel(QtWidgets.QWidget):
         self.setObjectName("coreline")
         self.setWindowTitle(text("panel.title"))
         self.client = client.AgentClient()
-        self.selection = actions.Selection()
+        # The first panel reports this Houdini to the agent (Coreline Deck's connected programs, ADR-0047).
+        presence.connect("houdini", _houdini_version)
+        self.selection = actions.Selection(on_change=presence.task_changed)
         self.host = HoudiniHost()
         self._rows = []
         self._field = None

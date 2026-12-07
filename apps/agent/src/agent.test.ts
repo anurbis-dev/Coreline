@@ -476,6 +476,7 @@ describe("agent panel routes", () => {
           onSchema = null;
         };
       },
+      whenPipeline: () => () => {},
     } as unknown as Sync;
     const stale = { entityTypes: [{ key: "task", fields: [{ key: "name", label: "Name", type: "text" }] }] };
     const fresh = {

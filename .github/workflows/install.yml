@@ -25,6 +25,11 @@ on:
       - "!**/*.test.js"
       - "!**/*.md"
 
+# A newer push to a pull request cancels its run still in progress; runs on main finish (ADR-0055).
+concurrency:
+  group: install-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   install:
     runs-on: ubuntu-latest

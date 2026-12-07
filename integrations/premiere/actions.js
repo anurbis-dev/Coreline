@@ -50,15 +50,30 @@ export function extOf(path) {
   return dot > 0 && dot < name.length - 1 ? name.slice(dot + 1).toLowerCase() : null;
 }
 
+/**
+ * The task this panel is using. `onChange(task)` is called after the task is set, for example
+ * `Presence.setTask` (client.js); an error it throws is ignored.
+ */
 export class Selection {
-  constructor() {
+  constructor(options = {}) {
     this.task = null;
     this._picked = false;
+    this._onChange = options && typeof options.onChange === "function" ? options.onChange : null;
+  }
+
+  _changed() {
+    if (!this._onChange) return;
+    try {
+      this._onChange(this.task);
+    } catch {
+      // The panel keeps working without the listener.
+    }
   }
 
   choose(entityType, recordId) {
     this.task = [entityType, asId(recordId)];
     this._picked = true;
+    this._changed();
   }
 
   async resolve(client) {
@@ -66,6 +81,7 @@ export class Selection {
     const task = await contextTask(client);
     this.task = task;
     this._picked = true;
+    this._changed();
     return task;
   }
 }

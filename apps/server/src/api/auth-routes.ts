@@ -1,10 +1,11 @@
 // Sign-in, API keys, and administration of users, groups, and roles (ADR-0009).
 
-import type { FastifyInstance, FastifyRequest } from "fastify";
-import type { Authenticated } from "../auth/auth.ts";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { MAX_PASSWORD_LENGTH, normalizeLogin, passwordProblem } from "@coreline/shared";
+import type { Authenticated, SignedIn, User } from "../auth/auth.ts";
 import type { LoadedSchema } from "../meta/meta.ts";
 import { MIN_PASSWORD_LENGTH } from "../auth/password.ts";
-import { ADMIN_ROLE, SESSION_DAYS, USER_COLUMNS } from "../auth/auth.ts";
+import { ADMIN_ROLE, AuthError, checkedEmail, checkedLogin, journalUser, rowToUser, SESSION_DAYS, USER_COLUMNS } from "../auth/auth.ts";
 import type { ApiDeps } from "./routes.ts";
 
 export const SESSION_COOKIE = "coreline_session";
@@ -14,6 +15,9 @@ const LOGIN = { type: "string", minLength: 1, maxLength: 64 } as const;
 const KEY = { type: "string", pattern: "^[a-z][a-z0-9_]{0,39}$" } as const;
 const ID = { type: "integer", minimum: 1 } as const;
 const REF = { type: "object", required: ["type", "id"], additionalProperties: false, properties: { type: KEY, id: ID } } as const;
+const PASSWORD_INPUT = { type: "string", maxLength: MAX_PASSWORD_LENGTH } as const;
+const NEW_PASSWORD = { type: "string", minLength: MIN_PASSWORD_LENGTH, maxLength: MAX_PASSWORD_LENGTH } as const;
+const EMAIL = { type: ["string", "null"], maxLength: 320 } as const;
 
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 const LOOPBACK = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
@@ -92,6 +96,16 @@ export class LoginLimiter {
   }
 }
 
+/** The answer to a sign-in; the token only on request (scripts, Decks), browsers rely on the HttpOnly cookie. */
+function signedInBody(session: SignedIn, returnToken: boolean | undefined) {
+  return {
+    user: session.user,
+    expiresAt: session.expiresAt,
+    passwordChangeRequired: session.passwordChangeRequired,
+    ...(returnToken ? { token: session.token } : {}),
+  };
+}
+
 interface Guards {
   signedIn(req: FastifyRequest): Authenticated;
   requireAdmin(req: FastifyRequest): number;
@@ -99,8 +113,37 @@ interface Guards {
   schema(): Promise<LoadedSchema>;
 }
 
+/** An account in the administrators' list: no hash, but whether there is a password and how it stands (ADR-0054). */
+function adminUser(u: Record<string, any>) {
+  return {
+    ...rowToUser(u),
+    createdAt: new Date(u.created_at).toISOString(),
+    lastSignInAt: u.last_sign_in_at ? new Date(u.last_sign_in_at).toISOString() : null,
+    password: { set: Boolean(u.has_password), mustChange: Boolean(u.must_change_password), changedAt: u.password_changed_at ? new Date(u.password_changed_at).toISOString() : null },
+    sessions: Number(u.session_count),
+    apiKeys: Number(u.key_count),
+  };
+}
+
+/** The journal's `{ field: [before, after] }` for what an administrator changed on an account. */
+export function userDiff(before: User, after: User): Record<string, unknown> {
+  const changes: Record<string, unknown> = {};
+  for (const k of ["login", "name", "email", "active", "isAdmin"] as const) if (before[k] !== after[k]) changes[k] = [before[k], after[k]];
+  if (JSON.stringify(before.person) !== JSON.stringify(after.person)) changes.person = [before.person, after.person];
+  return changes;
+}
+
+const tooMany = (reply: FastifyReply) => reply.code(429).send({ error: { code: "too_many_attempts", message: "too many attempts, try again later" } });
+
+/** The session making the request, or null for an API key. */
+const sessionOf = (req: FastifyRequest) => req.authenticated?.sessionId ?? null;
+
 export function registerAuthRoutes(api: FastifyInstance, deps: ApiDeps, guards: Guards): void {
   const limiter = new LoginLimiter();
+  // Wrong current passwords when changing one's own: like failed sign-ins, per account.
+  const passwordLimiter = new LoginLimiter(10);
+  // Password and session actions per administrator: generous for real work, a brake on a runaway script.
+  const adminLimiter = new LoginLimiter(60);
   const attributes = (maxAgeSeconds: number) => `Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}${deps.secureCookies ? "; Secure" : ""}`;
   // Every Set-Cookie also expires the cookie of the old name, so a browser keeps one session cookie.
   const cookie = (value: string, maxAgeSeconds: number) => [
@@ -124,7 +167,7 @@ export function registerAuthRoutes(api: FastifyInstance, deps: ApiDeps, guards: 
       const body = req.body as { login: string; password: string; returnToken?: boolean };
       const keys = [`login:${body.login.trim().toLowerCase()}`, `ip:${req.ip}`];
       if (limiter.blocked(keys)) return reply.code(429).send({ error: { code: "too_many_attempts", message: "too many failed sign-ins, try again later" } });
-      const session = await deps.auth.login(body.login, body.password);
+      const session = await deps.auth.login(body.login, body.password, { userAgent: req.headers["user-agent"] });
       if (!session) {
         limiter.fail(keys);
         return reply.code(401).send({ error: { code: "unauthorized", message: "wrong login or password" } });
@@ -132,7 +175,7 @@ export function registerAuthRoutes(api: FastifyInstance, deps: ApiDeps, guards: 
       limiter.clear(keys[0]!);
       reply.header("set-cookie", cookie(session.token, SESSION_DAYS * 24 * 3600));
       // The token goes into the body only on request (scripts, the desktop agent); browsers rely on the HttpOnly cookie.
-      return { user: session.user, expiresAt: session.expiresAt, ...(body.returnToken ? { token: session.token } : {}) };
+      return signedInBody(session, body.returnToken);
     },
   );
 
@@ -144,11 +187,11 @@ export function registerAuthRoutes(api: FastifyInstance, deps: ApiDeps, guards: 
     { schema: { body: { type: ["object", "null"], additionalProperties: false, properties: { returnToken: { type: "boolean" } } } } },
     async (req, reply) => {
       const login = localLogin(req);
-      const session = login ? await deps.auth.localSession(login) : null;
+      const session = login ? await deps.auth.localSession(login, { userAgent: req.headers["user-agent"] }) : null;
       if (!session) return reply.code(404).send({ error: { code: "not_found", message: "local sign-in is not available" } });
       reply.header("set-cookie", cookie(session.token, SESSION_DAYS * 24 * 3600));
       const returnToken = (req.body as { returnToken?: boolean } | null)?.returnToken;
-      return { user: session.user, expiresAt: session.expiresAt, ...(returnToken ? { token: session.token } : {}) };
+      return signedInBody(session, returnToken);
     },
   );
 
@@ -162,7 +205,59 @@ export function registerAuthRoutes(api: FastifyInstance, deps: ApiDeps, guards: 
 
   api.get("/auth/me", async (req) => {
     const a = guards.signedIn(req);
-    return { user: a.user, via: a.via };
+    return { user: a.user, via: a.via, passwordChangeRequired: a.passwordChangeRequired };
+  });
+
+  // --- My account (ADR-0054) -------------------------------------------------------------------
+
+  api.get("/auth/account", async (req) => {
+    const a = guards.signedIn(req);
+    return { account: await deps.auth.account(a.user.id, a.sessionId) };
+  });
+
+  // The user's own new password: the current one is checked when the account has one. Wrong answers count like
+  // failed sign-ins, per account, so a stolen session cannot guess the password.
+  api.post(
+    "/auth/password",
+    {
+      schema: {
+        body: {
+          type: "object",
+          required: ["newPassword"],
+          additionalProperties: false,
+          properties: { currentPassword: PASSWORD_INPUT, newPassword: NEW_PASSWORD, signOutOthers: { type: "boolean" } },
+        },
+      },
+    },
+    async (req, reply) => {
+      const a = guards.signedIn(req);
+      const body = req.body as { currentPassword?: string; newPassword: string; signOutOthers?: boolean };
+      const keys = [`password:${a.user.id}`];
+      if (passwordLimiter.blocked(keys)) return tooMany(reply);
+      const result = await deps.auth.changeOwnPassword(a.user.id, body.currentPassword ?? null, body.newPassword, {
+        keepSessionId: a.sessionId,
+        ...(body.signOutOthers !== undefined ? { signOutOthers: body.signOutOthers } : {}),
+      });
+      if (!result.ok) {
+        passwordLimiter.fail(keys);
+        return reply.code(400).send({ error: { code: "wrong_password", message: "the current password is wrong" } });
+      }
+      passwordLimiter.clear(keys[0]!);
+      return { ok: true, sessionsRevoked: result.sessionsRevoked };
+    },
+  );
+
+  api.delete("/auth/sessions", async (req) => {
+    const a = guards.signedIn(req);
+    // Every other session: the one asking stays signed in.
+    return { revoked: await deps.auth.revokeSessions(a.user.id, { actorId: a.user.id, keepSessionId: a.sessionId }) };
+  });
+
+  api.delete("/auth/sessions/:id", { schema: { params: { type: "object", properties: { id: ID } } } }, async (req, reply) => {
+    const a = guards.signedIn(req);
+    const ok = await deps.auth.revokeSession(a.user.id, (req.params as { id: number }).id, a.user.id);
+    if (!ok) return reply.code(404).send({ error: { code: "not_found", message: "no such session" } });
+    return { ok: true };
   });
 
   api.get("/auth/api-keys", async (req) => ({ keys: await deps.auth.listApiKeys(guards.signedIn(req).user.id) }));
@@ -196,18 +291,13 @@ export function registerAuthRoutes(api: FastifyInstance, deps: ApiDeps, guards: 
 
   api.get("/admin/users", async (req) => {
     guards.requireAdmin(req);
-    const r = await deps.pool.query(`SELECT ${USER_COLUMNS} FROM users u ORDER BY u.login`);
-    return {
-      users: r.rows.map((u) => ({
-        id: u.id,
-        login: u.login,
-        name: u.name,
-        email: u.email,
-        isAdmin: u.is_admin,
-        active: u.active,
-        person: u.person_type ? { type: u.person_type, id: u.person_id } : null,
-      })),
-    };
+    const r = await deps.pool.query(
+      `SELECT ${USER_COLUMNS}, u.password_hash IS NOT NULL AS has_password,
+         (SELECT count(*) FROM sessions s WHERE s.user_id = u.id AND s.expires_at > now()) AS session_count,
+         (SELECT count(*) FROM api_keys k WHERE k.user_id = u.id AND k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > now())) AS key_count
+       FROM users u ORDER BY u.login`,
+    );
+    return { users: r.rows.map(adminUser) };
   });
 
   api.post(
@@ -221,8 +311,9 @@ export function registerAuthRoutes(api: FastifyInstance, deps: ApiDeps, guards: 
           properties: {
             login: LOGIN,
             name: { type: "string", minLength: 1, maxLength: 200 },
-            email: { type: ["string", "null"], maxLength: 320 },
-            password: { type: "string", minLength: MIN_PASSWORD_LENGTH, maxLength: 1000 },
+            email: EMAIL,
+            password: NEW_PASSWORD,
+            mustChangePassword: { type: "boolean" },
             isAdmin: { type: "boolean" },
             person: { anyOf: [REF, { type: "null" }] },
           },
@@ -230,8 +321,8 @@ export function registerAuthRoutes(api: FastifyInstance, deps: ApiDeps, guards: 
       },
     },
     async (req, reply) => {
-      guards.requireAdmin(req);
-      return reply.code(201).send({ user: await deps.auth.createUser(req.body as Parameters<ApiDeps["auth"]["createUser"]>[0]) });
+      const adminId = guards.requireAdmin(req);
+      return reply.code(201).send({ user: await deps.auth.createUser(req.body as Parameters<ApiDeps["auth"]["createUser"]>[0], adminId) });
     },
   );
 
@@ -244,10 +335,12 @@ export function registerAuthRoutes(api: FastifyInstance, deps: ApiDeps, guards: 
           type: "object",
           additionalProperties: false,
           properties: {
+            login: LOGIN,
             name: { type: "string", minLength: 1, maxLength: 200 },
+            email: EMAIL,
             active: { type: "boolean" },
             isAdmin: { type: "boolean" },
-            password: { type: "string", minLength: MIN_PASSWORD_LENGTH, maxLength: 1000 },
+            password: NEW_PASSWORD,
             person: { anyOf: [REF, { type: "null" }] },
           },
         },
@@ -256,32 +349,168 @@ export function registerAuthRoutes(api: FastifyInstance, deps: ApiDeps, guards: 
     async (req, reply) => {
       const adminId = guards.requireAdmin(req);
       const id = (req.params as { id: number }).id;
-      const b = req.body as { name?: string; active?: boolean; isAdmin?: boolean; password?: string; person?: { type: string; id: number } | null };
+      const b = req.body as { login?: string; name?: string; email?: string | null; active?: boolean; isAdmin?: boolean; password?: string; person?: { type: string; id: number } | null };
       if (id === adminId && (b.active === false || b.isAdmin === false)) {
         return reply.code(400).send({ error: { code: "invalid", message: "you cannot deactivate or demote yourself" } });
       }
       const user = await deps.auth.getUser(id);
       if (!user) return reply.code(404).send({ error: { code: "not_found", message: `user ${id} does not exist` } });
+      const login = b.login === undefined ? undefined : checkedLogin(b.login);
+      // Local sign-in names this account in .env (ADR-0029): renaming it would lock the machine's owner out.
+      if (login !== undefined && login !== user.login && deps.localSignIn && normalizeLogin(deps.localSignIn) === user.login) {
+        return reply.code(400).send({ error: { code: "invalid", message: `"${user.login}" signs in locally (LOCAL_SIGN_IN); change LOCAL_SIGN_IN first` } });
+      }
+      const email = b.email === undefined ? undefined : checkedEmail(b.email);
+      if (b.password !== undefined) {
+        // Checked before anything is written, so a weak password changes nothing.
+        const problem = passwordProblem(b.password, login ?? user.login);
+        if (problem) throw new AuthError(problem === "same_as_login" ? "password must not be the login" : "password does not meet the rule");
+      }
       // isAdmin is a shortcut for the user's own studio-wide assignment of the built-in Administrator role (ADR-0044);
       // an administrator through a group stays one. Deactivating or demoting the last administrator is refused.
-      await deps.perms.keepingAnAdmin(async (c) => {
-        await c.query(
-          `UPDATE users SET name = coalesce($2, name), active = coalesce($3, active),
-             person_type = CASE WHEN $4 THEN $5 ELSE person_type END, person_id = CASE WHEN $4 THEN $6 ELSE person_id END, updated_at = now()
-           WHERE id = $1`,
-          [id, b.name ?? null, b.active ?? null, "person" in b, b.person?.type ?? null, b.person?.id ?? null],
-        );
-        if (b.isAdmin === true) {
-          await c.query("INSERT INTO role_assignments (role_id, user_id) SELECT id, $1 FROM roles WHERE key = $2 ON CONFLICT DO NOTHING", [id, ADMIN_ROLE]);
-        } else if (b.isAdmin === false) {
-          await c.query("DELETE FROM role_assignments WHERE user_id = $1 AND project_id IS NULL AND role_id = (SELECT id FROM roles WHERE key = $2)", [id, ADMIN_ROLE]);
-        }
-      });
-      if (b.password) await deps.auth.setPassword(id, b.password);
-      if (b.active === false) await deps.pool.query("DELETE FROM sessions WHERE user_id = $1", [id]);
+      try {
+        await deps.perms.keepingAnAdmin(async (c) => {
+          const before = (await c.query(`SELECT ${USER_COLUMNS} FROM users u WHERE u.id = $1 FOR UPDATE`, [id])).rows[0];
+          await c.query(
+            `UPDATE users SET login = coalesce($7, login), name = coalesce($2, name), active = coalesce($3, active),
+               email = CASE WHEN $8 THEN $9 ELSE email END,
+               person_type = CASE WHEN $4 THEN $5 ELSE person_type END, person_id = CASE WHEN $4 THEN $6 ELSE person_id END, updated_at = now()
+             WHERE id = $1`,
+            [id, b.name ?? null, b.active ?? null, "person" in b, b.person?.type ?? null, b.person?.id ?? null, login ?? null, email !== undefined, email ?? null],
+          );
+          if (b.isAdmin === true) {
+            await c.query("INSERT INTO role_assignments (role_id, user_id) SELECT id, $1 FROM roles WHERE key = $2 ON CONFLICT DO NOTHING", [id, ADMIN_ROLE]);
+          } else if (b.isAdmin === false) {
+            await c.query("DELETE FROM role_assignments WHERE user_id = $1 AND project_id IS NULL AND role_id = (SELECT id FROM roles WHERE key = $2)", [id, ADMIN_ROLE]);
+          }
+          const after = (await c.query(`SELECT ${USER_COLUMNS} FROM users u WHERE u.id = $1`, [id])).rows[0];
+          const changes = userDiff(rowToUser(before), rowToUser(after));
+          if (b.active === false) {
+            const n = (await c.query("DELETE FROM sessions WHERE user_id = $1", [id])).rowCount ?? 0;
+            if (n) changes.sessionsRevoked = n;
+          }
+          if (Object.keys(changes).length) await journalUser(c, adminId, id, "update", changes);
+        });
+      } catch (e) {
+        if ((e as { code?: string }).code === "23505") throw new AuthError(`login "${login}" is taken`);
+        throw e;
+      }
+      // The old way to set a password; it ends the user's sessions (the administrator's own current one survives).
+      if (b.password) await deps.auth.setPassword(id, b.password, { actorId: adminId, keepSessionId: id === adminId ? sessionOf(req) : null });
       return { user: await deps.auth.getUser(id) };
     },
   );
+
+  // Everything about one account except secrets: password state, sessions, API keys (ADR-0054).
+  api.get("/admin/users/:id/account", { schema: { params: { type: "object", properties: { id: ID } } } }, async (req, reply) => {
+    guards.requireAdmin(req);
+    const id = (req.params as { id: number }).id;
+    const account = await deps.auth.account(id, id === guards.signedIn(req).user.id ? sessionOf(req) : null);
+    if (!account) return reply.code(404).send({ error: { code: "not_found", message: `user ${id} does not exist` } });
+    return { account };
+  });
+
+  /**
+   * An administrator's password action on a user: rate-limited per administrator, and the user must exist.
+   * Sessions end by default for another user; for the administrator's own account the current session always stays.
+   */
+  const passwordAction = async (req: FastifyRequest, reply: FastifyReply): Promise<{ adminId: number; id: number; keep: number | null; revokeDefault: boolean } | null> => {
+    const adminId = guards.requireAdmin(req);
+    const id = (req.params as { id: number }).id;
+    if (adminLimiter.blocked([`admin:${adminId}`])) {
+      tooMany(reply);
+      return null;
+    }
+    adminLimiter.fail([`admin:${adminId}`]);
+    if (!(await deps.auth.getUser(id))) {
+      reply.code(404).send({ error: { code: "not_found", message: `user ${id} does not exist` } });
+      return null;
+    }
+    const self = id === adminId;
+    return { adminId, id, keep: self ? sessionOf(req) : null, revokeDefault: !self };
+  };
+
+  api.put(
+    "/admin/users/:id/password",
+    {
+      schema: {
+        params: { type: "object", properties: { id: ID } },
+        body: {
+          type: "object",
+          required: ["password"],
+          additionalProperties: false,
+          properties: { password: NEW_PASSWORD, mustChange: { type: "boolean" }, revokeSessions: { type: "boolean" } },
+        },
+      },
+    },
+    async (req, reply) => {
+      const p = await passwordAction(req, reply);
+      if (!p) return reply;
+      const b = req.body as { password: string; mustChange?: boolean; revokeSessions?: boolean };
+      const r = await deps.auth.setPassword(p.id, b.password, {
+        actorId: p.adminId,
+        mustChange: b.mustChange ?? false,
+        revokeSessions: b.revokeSessions ?? p.revokeDefault,
+        keepSessionId: p.keep,
+      });
+      return { ok: true, sessionsRevoked: r.sessionsRevoked };
+    },
+  );
+
+  api.post(
+    "/admin/users/:id/password/reset",
+    {
+      schema: {
+        params: { type: "object", properties: { id: ID } },
+        body: { type: ["object", "null"], additionalProperties: false, properties: { revokeSessions: { type: "boolean" } } },
+      },
+    },
+    async (req, reply) => {
+      const p = await passwordAction(req, reply);
+      if (!p) return reply;
+      const b = (req.body ?? {}) as { revokeSessions?: boolean };
+      const r = await deps.auth.resetPassword(p.id, { actorId: p.adminId, revokeSessions: b.revokeSessions ?? p.revokeDefault, keepSessionId: p.keep });
+      // Shown once to the administrator; nothing on the way may keep a copy.
+      reply.header("cache-control", "no-store");
+      return { temporaryPassword: r.temporaryPassword, sessionsRevoked: r.sessionsRevoked };
+    },
+  );
+
+  api.post(
+    "/admin/users/:id/password/require-change",
+    {
+      schema: {
+        params: { type: "object", properties: { id: ID } },
+        body: { type: ["object", "null"], additionalProperties: false, properties: { required: { type: "boolean" } } },
+      },
+    },
+    async (req, reply) => {
+      const p = await passwordAction(req, reply);
+      if (!p) return reply;
+      const required = ((req.body ?? {}) as { required?: boolean }).required ?? true;
+      return { user: await deps.auth.requirePasswordChange(p.id, required, p.adminId) };
+    },
+  );
+
+  api.delete("/admin/users/:id/sessions", { schema: { params: { type: "object", properties: { id: ID } } } }, async (req, reply) => {
+    const p = await passwordAction(req, reply);
+    if (!p) return reply;
+    return { revoked: await deps.auth.revokeSessions(p.id, { actorId: p.adminId, keepSessionId: p.keep }) };
+  });
+
+  api.delete("/admin/users/:id/sessions/:session", { schema: { params: { type: "object", properties: { id: ID, session: ID } } } }, async (req, reply) => {
+    const adminId = guards.requireAdmin(req);
+    const { id, session } = req.params as { id: number; session: number };
+    if (!(await deps.auth.revokeSession(id, session, adminId))) return reply.code(404).send({ error: { code: "not_found", message: "no such session" } });
+    return { ok: true };
+  });
+
+  api.delete("/admin/users/:id/api-keys/:key", { schema: { params: { type: "object", properties: { id: ID, key: ID } } } }, async (req, reply) => {
+    const adminId = guards.requireAdmin(req);
+    const { id, key } = req.params as { id: number; key: number };
+    if (!(await deps.auth.revokeApiKey(id, key, adminId))) return reply.code(404).send({ error: { code: "not_found", message: "no such active API key" } });
+    return { ok: true };
+  });
 
   // "Why can X see this?": the user's compiled access as a matrix, studio-wide or inside one project.
   api.get(

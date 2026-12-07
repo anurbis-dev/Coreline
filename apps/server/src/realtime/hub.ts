@@ -6,16 +6,17 @@ import type { Duplex } from "node:stream";
 import pg from "pg";
 import { WebSocketServer, type WebSocket } from "ws";
 import { evaluateFilter, validateFilter, type EntityRecord, type ResolvedFilter } from "@coreline/shared";
-import type { AuthService, User } from "../auth/auth.ts";
+import { USER_EVENT, type AuthService, type User } from "../auth/auth.ts";
 import type { Access, PermissionService } from "../auth/permissions.ts";
 import type { SchemaCache } from "../api/schema-cache.ts";
 import { sessionCookie } from "../api/auth-routes.ts";
 import { columnDependencies, type ColumnSpec } from "../data/columns.ts";
 import { queryIds, QueryError, type SortKey } from "../data/query.ts";
 import { rowToRecord, selectColumns, type StoredRecord } from "../data/records.ts";
-import type { EntityTypeMeta, LoadedSchema } from "../meta/meta.ts";
+import { PROJECT_TYPE, type EntityTypeMeta, type LoadedSchema } from "../meta/meta.ts";
 import { unreadCount } from "../notifications/notifications.ts";
 import type { FileService } from "../files/files.ts";
+import { DeckRouter } from "./decks.ts";
 import { loadRows, loadShots, resolveTarget, reviewIdOf, ReviewError, REVIEW_EVENT, shotViews, splitRows, type SeqRange, type Target } from "../review/review.ts";
 
 export const MAX_CATCH_UP_EVENTS = 10_000;
@@ -23,6 +24,8 @@ export const MAX_SUBS_PER_CONNECTION = 50;
 /** WebSocket close code for an ended session (4000-4999 are application codes). */
 export const CLOSE_SESSION_ENDED = 4401;
 const RECHECK_MS = 60_000;
+/** Journal type of project configuration saves (ADR-0016); the entity id is the project, 0 for the studio. */
+const PIPELINE_EVENT = "_pipeline";
 const BATCH = 1000;
 
 interface Subscription {
@@ -89,6 +92,8 @@ export interface HubDeps {
   perms: PermissionService;
   /** Signed URLs for review shots; without it shots are sent without URLs. */
   files?: FileService;
+  /** Coreline Decks online and commands to them (ADR-0050); the HTTP routes share the same router. */
+  decks?: DeckRouter;
 }
 
 export class RealtimeHub {
@@ -103,9 +108,16 @@ export class RealtimeHub {
   private pumping = false;
   private closed = false;
   private recheckTimer: NodeJS.Timeout | null = null;
+  readonly decks: DeckRouter;
+  private readonly stopPresence: () => void;
 
   constructor(deps: HubDeps) {
     this.deps = deps;
+    this.decks = deps.decks ?? new DeckRouter();
+    // A Deck came online or went offline: every connection of its user hears it, as a delta by device.
+    this.stopPresence = this.decks.onPresence((userId, change) => {
+      for (const conn of this.conns) if (conn.user.id === userId) send(conn, { t: "decks", ...change });
+    });
   }
 
   async start(server: Server): Promise<void> {
@@ -132,6 +144,7 @@ export class RealtimeHub {
 
   async stop(): Promise<void> {
     this.closed = true;
+    this.stopPresence();
     if (this.recheckTimer) clearInterval(this.recheckTimer);
     for (const c of this.conns) c.ws.terminate();
     this.conns.clear();
@@ -163,18 +176,53 @@ export class RealtimeHub {
       socket.end("HTTP/1.1 401 Unauthorized\r\n\r\n");
       return;
     }
+    // A session that must set a new password first gets no live data (ADR-0054).
+    if (authenticated.passwordChangeRequired) {
+      socket.end("HTTP/1.1 403 Forbidden\r\n\r\n");
+      return;
+    }
     const schema = await this.deps.schemas.get();
     const access = await this.deps.perms.accessFor(authenticated.user, schema);
     const unread = await unreadCount(this.deps.pool, authenticated.user.id);
     this.wss.handleUpgrade(req, socket, head, (ws) => {
       const conn: Connection = { ws, token, user: authenticated.user, access, subs: new Map(), reviews: new Map() };
       this.conns.add(conn);
-      ws.on("close", () => this.conns.delete(conn));
+      const deckSocket = { send: (msg: unknown) => send(conn, msg) };
+      ws.on("close", () => {
+        this.conns.delete(conn);
+        this.decks.unregister(conn.user.id, deckSocket);
+      });
       ws.on("message", (data) => {
-        this.serialize(() => this.onMessage(conn, data.toString())).catch((e: unknown) => send(conn, { t: "error", message: (e as Error).message }));
+        const raw = data.toString();
+        // Deck messages (ADR-0050) are answered at once: a command result must not wait behind the event pump.
+        if (this.deckMessage(conn, deckSocket, raw)) return;
+        this.serialize(() => this.onMessage(conn, raw)).catch((e: unknown) => send(conn, { t: "error", message: (e as Error).message }));
       });
       send(conn, { t: "hello", seq: this.lastSeq, schemaVersion: schema.version, unread });
+      send(conn, { t: "decks", decks: this.decks.list(authenticated.user.id) });
     });
+  }
+
+  /** Handles `deck` and `command_result` from an agent (ADR-0050). False for every other message. */
+  private deckMessage(conn: Connection, socket: { send(msg: unknown): void }, raw: string): boolean {
+    if (!raw.includes('"deck"') && !raw.includes('"command_result"')) return false;
+    let msg: Record<string, unknown>;
+    try {
+      msg = JSON.parse(raw) as Record<string, unknown>;
+    } catch {
+      return false;
+    }
+    if (!msg || typeof msg !== "object") return false;
+    if (msg.t === "deck") {
+      const refused = this.decks.register(conn.user.id, socket, msg);
+      if (refused) send(conn, { t: "error", message: refused });
+      return true;
+    }
+    if (msg.t === "command_result") {
+      this.decks.result(conn.user.id, socket, msg);
+      return true;
+    }
+    return false;
   }
 
   private async onMessage(conn: Connection, raw: string): Promise<void> {
@@ -383,6 +431,8 @@ export class RealtimeHub {
 
   private async processBatch(events: BatchEvent[]): Promise<void> {
     const lastSeq = events[events.length - 1]!.seq;
+    await this.announcePipeline(events);
+    await this.announceUsers(events);
     const schemaChanged = events.some((e) => e.op === "schema");
     const permVersion = await this.permissionsVersion();
     if (schemaChanged || permVersion !== this.permVersion) {
@@ -441,6 +491,43 @@ export class RealtimeHub {
       for (const m of stale) send(conn, m as Parameters<typeof send>[1]);
     }
     this.lastSeq = lastSeq;
+  }
+
+  /**
+   * Account changes (ADR-0054): sessions are checked again at once (a revoked session, a deactivated account, or a
+   * required password change closes the socket), and administrators hear `{ t: "users", ids }` so the users list and
+   * an open account page refresh. Other readers hear nothing: accounts are administrators' business.
+   */
+  private async announceUsers(events: BatchEvent[]): Promise<void> {
+    const ids = [...new Set(events.filter((e) => e.entity_type === USER_EVENT).map((e) => Number(e.entity_id)))];
+    if (!ids.length || !this.conns.size) return;
+    await this.recheckSessions();
+    for (const conn of this.conns) if (conn.user.isAdmin) send(conn, { t: "users", ids });
+  }
+
+  /**
+   * Project configuration saves (ADR-0051): `{ t: "pipeline", project }` (null for the studio) to every connection that
+   * may read that configuration, so open screens and Decks read it again. Rare, so one visibility query per reader.
+   */
+  private async announcePipeline(events: BatchEvent[]): Promise<void> {
+    const projects = [...new Set(events.filter((e) => e.entity_type === PIPELINE_EVENT).map((e) => Number(e.entity_id)))];
+    if (!projects.length || !this.conns.size) return;
+    const schema = await this.deps.schemas.get();
+    for (const conn of this.conns) {
+      for (const project of projects) {
+        if (project === 0) {
+          send(conn, { t: "pipeline", project: null });
+          continue;
+        }
+        let visible = false;
+        try {
+          visible = (await queryIds(this.deps.pool, schema, { type: PROJECT_TYPE, onlyIds: [project] }, conn.access)).length > 0;
+        } catch {
+          // The reader cannot see projects at all.
+        }
+        if (visible) send(conn, { t: "pipeline", project });
+      }
+    }
   }
 
   /**
@@ -551,7 +638,7 @@ export class RealtimeHub {
   private async recheckSessions(): Promise<void> {
     for (const conn of [...this.conns]) {
       const a = await this.deps.auth.authenticate(conn.token);
-      if (!a) {
+      if (!a || a.passwordChangeRequired) {
         conn.ws.close(CLOSE_SESSION_ENDED, "session ended");
         this.conns.delete(conn);
       } else {
