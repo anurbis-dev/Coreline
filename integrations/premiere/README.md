@@ -2,7 +2,9 @@
 
 The agent must be running.
 
-Coreline Deck (ADR-0052) cannot load this panel when it starts Premiere Pro: UXP plugins take no path from the launching process. Install it once as below; Deck shows "Coreline plugin: install once" on the Premiere Pro tile.
+Coreline Deck installs this panel by itself (ADR-0056): UXP plugins take no path from the launching process, so the installed Deck packs this folder into a `.ccx` and installs it through Creative Cloud's plugin installer (UPIA) when a project enables the Coreline plugin for Premiere Pro, updates it when Deck brings a changed panel, and installs it again when it went missing. The Premiere Pro tile shows the state. The panel's name in Creative Cloud is "Coreline for Premiere Pro"; its label in Premiere Pro is "Coreline".
+
+The steps below load it by hand from this folder, for development (a development run of Deck does not install panels).
 
 Upgrading from Cuetrack (ADR-0035): the plugin id is now `com.coreline.premiere`. In UDT remove the old Cuetrack entry and Add Plugin from this folder again. Until then the old panel keeps working with the agent.
 
