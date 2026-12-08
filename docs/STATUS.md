@@ -99,6 +99,10 @@ Schema changes per type (ADR-0060, #156, 2026-12-08):
 - **Not checked yet:** in a browser (add a field to one type and watch other grids stay warm, then reload and read the `coreline:first-rows` source).
 - **Not covered:** a pipeline configuration save (`bumpMetaVersion` only) moves `metaVersion` but sends no `schema` notice, as before.
 
+Administrators change their own password without the current one (ADR-0054 amendment, `stage/admin-own-password`, 2026-12-08, asked by the owner):
+- The admin account page (`/admin/users/:id`) already set or reset any account's password, the administrator's own included, without the current one. Now `POST /api/auth/password` skips the current password for administrators too, so "My account" and `coreline me password` (one stdin line) work the same way; the "My account" form hides the field for them. Non-administrators still need it. Test: `account-routes.test.ts`.
+- The forced-change screen (`ct-password.js`) still asks for the current or temporary password; the server accepts the change without it for an administrator.
+
 ## Done
 
 - Stage 0 and M1 are in `main` (PRs #1-#10): test runner (ADR-0004), 10M-record generator and benchmarks (`docs/benchmarks/`), storage decision (ADR-0001), install / backup / restore / move scripts tested in CI (ADR-0005), filter language (ADR-0006), data core with journal (ADR-0007), HTTP API (`docs/API.md`), schema export and import, background field storage moves (ADR-0008), GitHub Codespaces setup (`.devcontainer/`).
