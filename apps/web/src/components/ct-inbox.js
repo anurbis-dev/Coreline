@@ -9,6 +9,7 @@ import { api, errorMessageKey } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
 import { excerpt, firstUnread, inboxPath, REASONS, step } from "../lib/inbox.js";
 import { NAMES_EVENT, links } from "../lib/links.js";
+import { notesOf } from "../lib/notes.js";
 import { UNREAD_EVENT, realtime } from "../lib/realtime.js";
 import { recordHref } from "../lib/record-paths.js";
 import { entityType, loadSchema } from "../lib/schema.js";
@@ -27,6 +28,8 @@ import { createRecordView } from "./entity/record-view.js";
 
 const PHONE = "(max-width: 40rem)";
 const PAGE = 50;
+/** Below this a load for new filters is not shown as one (docs/ui-states.md rule 9). */
+const QUIET_MS = 300;
 const REASON_LABELS = { "": "inbox.all", mention: "inbox.mentions", direct: "inbox.toMe", following: "inbox.following" };
 
 export class CtInbox extends HTMLElement {
@@ -49,12 +52,27 @@ export class CtInbox extends HTMLElement {
   failure = null;
   /** Pictures of the records notifications are about, by "type:id" (null: none). @type {Map<string, string | null>} */
   pictures = new Map();
+  /** Picture elements by URL, reused across redraws so they do not load and blink again. @type {Map<string, HTMLImageElement>} */
+  images = new Map();
+  /** A load for new filters is on its way: the rows shown are the old ones, marked busy. */
+  pending = false;
+  /** A pending load has taken longer than QUIET_MS: "Loading…" replaces the old rows. */
+  slow = false;
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  slowTimer = undefined;
+  loadingMore = false;
+  /** Whether a project name was missing when the list was drawn (only then do arriving names redraw it). */
+  waitingNames = false;
+  /** The notes type, drawn with its own icon. @type {string | null} */
+  notesType = null;
   pane = h("div", { class: "ct-split-list__pane" });
   listEl = h("ul", { class: "ct-inbox__list" });
   phone = matchMedia(PHONE);
   width = 380;
   onUnread = () => void this.load(true);
-  onNames = () => this.drawList();
+  onNames = () => {
+    if (this.waitingNames) this.drawList();
+  };
   onKey = (/** @type {KeyboardEvent} */ e) => this.triage(e);
 
   connectedCallback() {
@@ -70,12 +88,14 @@ export class CtInbox extends HTMLElement {
     realtime.removeEventListener(UNREAD_EVENT, this.onUnread);
     links.removeEventListener(NAMES_EVENT, this.onNames);
     window.removeEventListener("keydown", this.onKey);
+    clearTimeout(this.slowTimer);
   }
 
   /** @param {Schema} schema */
   start(schema) {
     if (!this.isConnected) return;
     this.schema = schema;
+    this.notesType = notesOf(schema)?.type.key ?? null;
     links.setTypes(schema.entityTypes);
     this.pane.style.width = this.phone.matches ? "100%" : `${this.width}px`;
     if (this.phone.matches) render(this, h("div", { class: "ct-split-list" }, this.pane));
@@ -130,6 +150,7 @@ export class CtInbox extends HTMLElement {
       this.failure = null;
       const first = !this.loaded;
       this.loaded = true;
+      if (!merge) this.settle();
       this.draw();
       void this.loadPictures();
       // The first unread item opens beside the list on a desktop, so the person starts reading at once.
@@ -139,7 +160,9 @@ export class CtInbox extends HTMLElement {
         if (item) this.open(item);
       }
     } catch (e) {
-      if (!this.isConnected) return;
+      // An answer for filters no longer chosen says nothing about the list on screen.
+      if (!this.isConnected || asked.reason !== this.reason || asked.unread !== this.onlyUnread) return;
+      if (!merge) this.settle();
       if (merge && this.loaded) showError(t(errorMessageKey(e)));
       else {
         this.failure = t(errorMessageKey(e));
@@ -149,16 +172,30 @@ export class CtInbox extends HTMLElement {
   }
 
   async loadMore() {
-    if (this.nextBefore === null) return;
+    if (this.nextBefore === null || this.loadingMore || this.pending) return;
+    const asked = { reason: this.reason, unread: this.onlyUnread };
+    this.loadingMore = true;
+    this.drawList();
     try {
-      const data = await api("GET", inboxPath({ reason: this.reason, unread: this.onlyUnread, before: this.nextBefore, limit: PAGE }));
-      this.items = [...this.items, ...data.notifications];
+      const data = await api("GET", inboxPath({ ...asked, before: this.nextBefore, limit: PAGE }));
+      if (!this.isConnected || asked.reason !== this.reason || asked.unread !== this.onlyUnread) return;
+      const known = new Set(this.items.map((x) => x.id));
+      this.items = [...this.items, ...data.notifications.filter((/** @type {Item} */ x) => !known.has(x.id))];
       this.nextBefore = data.nextBefore ?? null;
-      this.draw();
       void this.loadPictures();
     } catch (e) {
       showError(t(errorMessageKey(e)));
+    } finally {
+      this.loadingMore = false;
+      if (this.isConnected) this.drawList();
     }
+  }
+
+  /** A load for the chosen filters ended (with an answer or not): no longer pending. */
+  settle() {
+    this.pending = false;
+    this.slow = false;
+    clearTimeout(this.slowTimer);
   }
 
   /** The pictures of the records listed, one request per type, for those not asked yet (ADR-0028 thumbnails). */
@@ -225,7 +262,8 @@ export class CtInbox extends HTMLElement {
    * @param {KeyboardEvent} e
    */
   triage(e) {
-    if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || document.querySelector("dialog[open]")) return;
+    // Not with a dialog or a menu open: the key belongs to them, and the record under a menu must not change.
+    if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || document.querySelector("dialog[open], .ct-pop:popover-open")) return;
     const target = /** @type {Element | null} */ (e.target);
     if (target?.closest?.("input, textarea, select, [contenteditable='true']")) return;
     const key = e.key.toLowerCase();
@@ -244,6 +282,16 @@ export class CtInbox extends HTMLElement {
     }
   }
 
+  /** @param {string} url */
+  image(url) {
+    let img = this.images.get(url);
+    if (!img) {
+      img = /** @type {HTMLImageElement} */ (h("img", { src: url, alt: "", loading: "lazy", decoding: "async" }));
+      this.images.set(url, img);
+    }
+    return img;
+  }
+
   /** The items the list shows: with "unread only", the read ones leave it, except the one open. */
   visible() {
     return this.items.filter((item) => !this.onlyUnread || !item.read || item.id === this.chosen);
@@ -257,18 +305,25 @@ export class CtInbox extends HTMLElement {
     return fields.length ? t("inbox.changed", { fields: fields.join(", ") }) : t("inbox.updated", { type: type?.label ?? item.type });
   }
 
-  /** Changes the filters and loads the list for them; the open record stays. */
+  /**
+   * Changes the filters and loads the list for them; the open record stays. The old rows stay, marked busy, and give
+   * way to "Loading…" only if the answer takes longer than QUIET_MS.
+   */
   refilter() {
-    this.items = [];
-    this.nextBefore = null;
-    this.loaded = this.chosen !== null || this.loaded;
     this.failure = null;
-    this.draw(true);
+    this.pending = true;
+    this.slow = false;
+    clearTimeout(this.slowTimer);
+    this.slowTimer = setTimeout(() => {
+      if (!this.pending || !this.isConnected) return;
+      this.slow = true;
+      this.drawList();
+    }, QUIET_MS);
+    this.draw();
     void this.load(false);
   }
 
-  /** @param {boolean} [loading] the list is being loaded for new filters */
-  draw(loading = false) {
+  draw() {
     const chip = (/** @type {string} */ label, /** @type {boolean} */ on, /** @type {() => void} */ onclick) =>
       h("button", { type: "button", class: `ct-toggle-chip${on ? " ct-toggle-chip--on" : ""}`, "aria-pressed": String(on), onclick }, label);
     render(
@@ -311,13 +366,19 @@ export class CtInbox extends HTMLElement {
       ),
       this.listEl,
     );
-    this.drawList(loading);
+    this.drawList();
   }
 
-  /** @param {boolean} [loading] */
-  drawList(loading = false) {
+  drawList() {
     const schema = this.schema;
     if (!schema) return;
+    const loading = !this.loaded || this.slow;
+    // The keyboard stays on its notification across redraws.
+    const focused = /** @type {HTMLElement | null} */ (document.activeElement?.closest?.("[data-notification]") ?? null);
+    const focusId = focused && this.listEl.contains(focused) ? focused.dataset.notification : null;
+    this.waitingNames = false;
+    this.listEl.toggleAttribute("aria-busy", this.pending);
+    this.listEl.classList.toggle("ct-inbox__list--busy", this.pending && !this.slow);
     const shown = this.visible();
     const state =
       this.failure !== null
@@ -328,17 +389,24 @@ export class CtInbox extends HTMLElement {
             " ",
             h("button", { type: "button", class: "ct-link-button", onclick: () => this.refilter() }, t("inbox.retry")),
           )
-        : !this.loaded || loading
+        : loading
           ? h("li", { class: "ct-table__empty ct-muted", role: "status" }, t("app.loading"))
-          : shown.length === 0
+          : shown.length === 0 && !this.pending
             ? h("li", { class: "ct-table__empty ct-muted" }, t(this.reason || this.onlyUnread ? "inbox.emptyFiltered" : "inbox.empty"))
             : null;
     render(
       this.listEl,
       state,
-      state && (this.failure !== null || loading || !this.loaded) ? null : shown.map((item) => this.drawItem(schema, item)),
-      !state && this.nextBefore !== null ? h("li", { class: "ct-inbox__more" }, h("button", { type: "button", class: "ct-link-button", onclick: () => void this.loadMore() }, t("inbox.more"))) : null,
+      state ? null : shown.map((item) => this.drawItem(schema, item)),
+      !state && this.nextBefore !== null && !this.pending
+        ? h(
+            "li",
+            { class: "ct-inbox__more" },
+            h("button", { type: "button", class: "ct-link-button", disabled: this.loadingMore, onclick: () => void this.loadMore() }, this.loadingMore ? t("app.loading") : t("inbox.more")),
+          )
+        : null,
     );
+    if (focusId) /** @type {HTMLElement | null} */ (this.listEl.querySelector(`[data-notification="${focusId}"]`))?.focus({ preventScroll: true });
   }
 
   /**
@@ -350,6 +418,7 @@ export class CtInbox extends HTMLElement {
     const text = type ? excerpt(item.changes, type.fields) : null;
     const pic = this.pictures.get(`${item.type}:${item.recordId}`);
     const project = item.project !== null ? links.name({ type: "project", id: item.project }) : null;
+    if (item.project !== null && project === undefined) this.waitingNames = true;
     return h(
       "li",
       {
@@ -370,7 +439,7 @@ export class CtInbox extends HTMLElement {
           /** @type {HTMLElement | null} */ (this.listEl.querySelector(`[data-notification="${item.id}"]`))?.focus();
         },
       },
-      h("span", { class: "ct-inbox__pic", "aria-hidden": "true" }, pic ? h("img", { src: pic, alt: "", loading: "lazy", decoding: "async" }) : icon(item.type === "note" ? "message" : "layers")),
+      h("span", { class: "ct-inbox__pic", "aria-hidden": "true" }, pic ? this.image(pic) : icon(item.type === this.notesType ? "message" : "layers")),
       h(
         "div",
         { class: "ct-inbox__main" },

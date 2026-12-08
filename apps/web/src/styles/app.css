@@ -5120,3 +5120,9 @@ ct-deck {
     padding-inline: var(--ct-space-3);
   }
 }
+
+/* Rows of the previous filters while the new ones load (shown as "Loading…" only after 300 ms). */
+.ct-inbox__list--busy {
+  opacity: 0.55;
+  transition: opacity 0.2s;
+}

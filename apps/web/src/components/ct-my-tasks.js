@@ -59,6 +59,12 @@ export class CtMyTasks extends HTMLElement {
    * @type {import("../lib/my-tasks.js").Entry[]}
    */
   entries = [];
+  /** Tasks asked for to group them: each once, so one the server does not send back is not asked for again. */
+  asked = new Set();
+  /** Whether the rows are final: grouped, or plain because the list is too long or has no due date. */
+  grouped = false;
+  /** A failed fetch for grouping was shown; the next ones are not, until one succeeds. */
+  groupError = false;
   onChange = () => this.schedule();
 
   connectedCallback() {
@@ -97,7 +103,8 @@ export class CtMyTasks extends HTMLElement {
         return !e ? 0 : "id" in e ? e.id : -(i + 1);
       },
       isActive: (id) => this.chosen === id,
-      ready: () => Boolean(this.view?.ready),
+      // Until the tasks are grouped the list draws nothing, rather than a flat list that then jumps into groups.
+      ready: () => Boolean(this.view?.ready) && this.grouped,
       drawn: (first, last) => void this.view?.ensure(first, last + 100).catch((e) => showError(t(errorMessageKey(e)))),
       draw: (id) => this.drawRow(id),
       onClick: (id) => {
@@ -160,6 +167,8 @@ export class CtMyTasks extends HTMLElement {
     );
     view.addEventListener(CHANGE_EVENT, this.onChange);
     this.view = view;
+    this.asked.clear();
+    this.grouped = false;
     this.stop = release;
     this.schedule();
   }
@@ -201,14 +210,33 @@ export class CtMyTasks extends HTMLElement {
     const ids = view?.ids ?? [];
     if (!view || !due || ids.length > MAX_GROUPED) {
       this.entries = ids.map((id) => ({ id }));
+      this.grouped = Boolean(view?.ready);
       return;
     }
-    if (ids.some((id) => !view.records.has(id))) {
-      if (view.ready) void view.ensure(0, ids.length).catch((e) => showError(t(errorMessageKey(e))));
-      this.entries = ids.map((id) => ({ id }));
+    const missing = ids.filter((id) => !view.records.has(id) && !this.asked.has(id));
+    if (missing.length) {
+      this.entries = [];
+      this.grouped = false;
+      if (!view.ready) return;
+      for (const id of missing) this.asked.add(id);
+      void view.ensure(0, ids.length).then(
+        () => (this.groupError = false),
+        (e) => {
+          // Asked again on the next change; the error is shown once.
+          for (const id of missing) this.asked.delete(id);
+          if (!this.groupError) showError(t(errorMessageKey(e)));
+          this.groupError = true;
+        },
+      );
       return;
     }
-    this.entries = groupedEntries(ids, (id) => view.records.get(id)?.fields[due.key], calendar());
+    // A task the server did not send back (gone meanwhile) waits for its delta; it is left out until then.
+    this.entries = groupedEntries(
+      ids.filter((id) => view.records.has(id)),
+      (id) => view.records.get(id)?.fields[due.key],
+      calendar(),
+    );
+    this.grouped = true;
   }
 
   drawHead() {
@@ -260,7 +288,16 @@ export class CtMyTasks extends HTMLElement {
     if (id < 0) {
       const e = this.entries[-id - 1];
       if (!e || !("group" in e)) return [];
-      return [h("div", { class: `ct-my-tasks__group ct-my-tasks__group--${e.group}`, role: "heading", "aria-level": "2" }, t(GROUP_LABELS[e.group]), h("span", { class: "ct-count ct-num" }, String(e.count)))];
+      const heading = h("div", { class: `ct-my-tasks__group ct-my-tasks__group--${e.group}`, role: "heading", "aria-level": "2" }, t(GROUP_LABELS[e.group]), h("span", { class: "ct-count ct-num" }, String(e.count)));
+      // The list draws every row as a selectable one; a heading is not: no tab stop, not read as a row.
+      queueMicrotask(() => {
+        const row = heading.parentElement;
+        if (!row) return;
+        row.removeAttribute("tabindex");
+        row.removeAttribute("aria-selected");
+        row.setAttribute("role", "presentation");
+      });
+      return [heading];
     }
     const tasks = /** @type {NonNullable<ReturnType<typeof tasksOf>>} */ (this.tasks);
     const schema = /** @type {Schema} */ (this.schema);
