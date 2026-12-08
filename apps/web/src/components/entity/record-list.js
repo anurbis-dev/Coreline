@@ -2,6 +2,7 @@
 
 import { t } from "../../i18n/index.js";
 import { h } from "../../lib/dom.js";
+import { scrollKeeper } from "../../lib/router.js";
 import { Windowed } from "./windowed.js";
 
 const ROW = 68;
@@ -9,10 +10,14 @@ const ROW = 68;
 export class RecordList {
   /**
    * @param {{ count: () => number, idAt: (i: number) => number, draw: (id: number) => Node[], isActive: (id: number) => boolean,
-   *   ready: () => boolean, drawn: (first: number, last: number) => void, onClick: (id: number, e: MouseEvent | KeyboardEvent) => void }} o
+   *   ready: () => boolean, drawn: (first: number, last: number) => void, onClick: (id: number, e: MouseEvent | KeyboardEvent) => void,
+   *   keepsScroll?: boolean }} o `keepsScroll`: the list is the page's scroller and gives its position back on Back,
+   *   Forward and reload (a page that keeps its own scroll position leaves it off)
    */
   constructor(o) {
     this.o = o;
+    /** @type {ReturnType<typeof scrollKeeper> | null} */
+    this.keeper = null;
     this.win = new Windowed({
       count: o.count,
       height: () => ROW,
@@ -27,9 +32,14 @@ export class RecordList {
         return out;
       },
       empty: () => (o.ready() ? h("p", { class: "ct-table__empty ct-muted" }, t("grid.empty")) : null),
-      drawn: o.drawn,
+      drawn: (first, last) => {
+        o.drawn(first, last);
+        // Rows have one height, so the list is as tall as it will be once the view is ready.
+        if (this.keeper?.restore(o.ready())) this.win.schedule();
+      },
     });
     this.el = this.win.scroller;
+    if (o.keepsScroll) this.keeper = scrollKeeper(this.el);
     this.el.classList.add("ct-record-list");
     this.win.rows.addEventListener("click", (e) => {
       const target = /** @type {Element} */ (e.target);

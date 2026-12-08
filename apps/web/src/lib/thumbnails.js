@@ -92,9 +92,10 @@ export function sameSources(a, b) {
 /**
  * Uploads a file in chunks (docs/API.md "Files") and returns its id once it is stored.
  * @param {File} file
+ * @param {(fraction: number) => void} [onProgress] called after each chunk with the share of bytes sent, 0 to 1
  * @returns {Promise<number>}
  */
-export async function uploadFile(file) {
+export async function uploadFile(file, onProgress) {
   const upload = await api("POST", "/uploads", { name: file.name, size: file.size, mime: file.type || "application/octet-stream" });
   const size = Number(upload.chunkSize);
   for (let start = 0; start < file.size; start += size) {
@@ -111,21 +112,8 @@ export async function uploadFile(file) {
       const error = (await res.json().catch(() => null))?.error ?? {};
       throw new ApiError(res.status, String(error.code ?? "internal"), String(error.message ?? res.statusText));
     }
+    onProgress?.((end + 1) / file.size);
   }
   const done = await api("POST", `/uploads/${upload.id}/complete`, {});
   return Number(done.id);
-}
-
-/**
- * Waits until the media worker has finished a file (renditions made), at most `ms`.
- * @param {number} fileId
- * @param {number} [ms]
- */
-export async function waitForProcessing(fileId, ms = 60_000) {
-  const until = Date.now() + ms;
-  while (Date.now() < until) {
-    const f = await api("GET", `/files/${fileId}`).catch(() => null);
-    if (!f || f.status !== "processing") return;
-    await new Promise((r) => setTimeout(r, 2000));
-  }
 }

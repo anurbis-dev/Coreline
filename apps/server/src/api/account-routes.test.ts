@@ -331,6 +331,20 @@ describe("account management", { skip: skipWithoutDb }, () => {
       assert.equal(last, 429);
     });
 
+    test("an administrator changes their own password without the current one; others still need it", async () => {
+      const changed = await call(tokens.root!, "POST", "/api/auth/password", { newPassword: "root-password-2", signOutOthers: false });
+      assert.equal(changed.status, 200);
+      assert.ok(await auth.login("root", "root-password-2"));
+      assert.ok(await auth.authenticate(tokens.root!), "the session making the change stays");
+      // A wrong current password from an administrator is ignored, not counted.
+      assert.equal((await call(tokens.root!, "POST", "/api/auth/password", { currentPassword: "nonsense", newPassword: "root-password" })).status, 200);
+      assert.ok(await auth.login("root", "root-password"));
+      const last = (await userEvents(ids.root)).at(-1)!;
+      assert.equal(last.changes.password, "changed");
+      // Not an administrator: the current password is still required.
+      assert.equal((await call(tokens.bob!, "POST", "/api/auth/password", { newPassword: "bob-password-9" })).body.error.code, "wrong_password");
+    });
+
     test("an administrator cannot deactivate or demote themselves", async () => {
       assert.equal((await call(tokens.root!, "PATCH", `/api/admin/users/${ids.root}`, { active: false })).status, 400);
       assert.equal((await call(tokens.root!, "PATCH", `/api/admin/users/${ids.root}`, { isAdmin: false })).status, 400);

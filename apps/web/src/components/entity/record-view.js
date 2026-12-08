@@ -80,9 +80,6 @@ export class CtRecordView extends HTMLElement {
       const record = this.record();
       return record ? this.save(record, field, value) : false;
     },
-    refresh: async (id) => {
-      await this.view?.refreshColumns([id]);
-    },
   });
   /** @type {import("../../ui/fields.js").FieldContext | null} */
   ctx = null;

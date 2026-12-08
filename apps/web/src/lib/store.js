@@ -6,18 +6,20 @@
 
 /**
  * @typedef {import("./live-view.js").RecordData} RecordData
- * @typedef {{ ids: number[], seq: number, records: RecordData[], columns: [number, Record<string, any>][] }} StoredView
+ * @typedef {{ ids: number[], seq: number, records: RecordData[], columns: [number, Record<string, any>][], types?: string[] | null }} StoredView
+ *   `types`: every entity type the view reads, as the server said (ADR-0060); missing on views stored before it
  * @typedef {StoredView & { key: string, columnsAt: number }} ViewRow
  * @typedef {{ views: string[], docs: string[], at: number }} PageEntry
- * @typedef {{ views: Record<string, { bytes: number, at: number }>, docs: Record<string, number>, pages: Record<string, PageEntry> }} Index
- * @typedef {{ userId: number, epoch: string | null }} Owner
+ * @typedef {{ views: Record<string, { bytes: number, at: number, types?: string[] | null }>, docs: Record<string, number>, pages: Record<string, PageEntry> }} Index
+ * @typedef {{ typeVersions: Record<string, number>, metaVersion: number | null }} Versions the server's schema versions (ADR-0060)
+ * @typedef {{ userId: number, epoch: string | null, typeVersions?: Record<string, number>, metaVersion?: number | null }} Owner
  * @typedef {{ owner: Owner | null, index: Index | null, views: Map<string, ViewRow>, docs: Map<string, any> }} BootRead
  * @typedef {{
  *   idb?: IDBFactory | null,
  *   name?: string,
  *   now?: () => number,
  *   idle?: (fn: () => void) => void,
- *   fetchEpoch?: () => Promise<{ userId: number, epoch: string } | null>,
+ *   fetchEpoch?: () => Promise<{ userId: number, epoch: string, versions?: Versions | null } | null>,
  *   bootWaitMs?: number,
  *   flushEveryMs?: number,
  * }} StoreOptions
@@ -41,7 +43,8 @@ const MAX_PAGES = 60;
 /** Signed picture URLs last at least five hours; older stored ones are not drawn. */
 export const COLUMNS_MAX_AGE = 3 * 3600_000;
 /** Documents every page may need: read with every page open. */
-const ALWAYS_DOCS = ["schema:", "names"];
+// The top bar's project list and studio UI settings are on every page too.
+const ALWAYS_DOCS = ["schema:", "names", "projects", "ui-settings"];
 
 /** @returns {Index} */
 const emptyIndex = () => ({ views: {}, docs: {}, pages: {} });
@@ -87,6 +90,10 @@ export class Store {
   epoch = null;
   /** @type {Owner | null} what `adopt` was last asked for */
   target = null;
+  /** The server's schema versions this tab's stored data agrees with (ADR-0060). @type {Versions | null} */
+  versions = null;
+  /** @type {Set<(types: Set<string>) => void>} */
+  dropListeners = new Set();
   /** Bumped whenever stored data is thrown away: work started before stores nothing. */
   generation = 0;
   /** What the page-open read found, usable once validated. */
@@ -140,6 +147,15 @@ export class Store {
 
   cleared() {
     for (const fn of this.clearListeners) fn();
+  }
+
+  /**
+   * Calls `fn` with the entity types whose stored data was dropped after a schema change (ADR-0060), so holders of
+   * data of those types in memory drop it too.
+   * @param {(types: Set<string>) => void} fn
+   */
+  onDropTypes(fn) {
+    this.dropListeners.add(fn);
   }
 
   /** Whether stored data may be used and written now. */
@@ -242,12 +258,15 @@ export class Store {
    * anything else is cleared before it can be read. Waits for the page-open read for a short while only.
    * @param {number} userId
    * @param {string | null} epoch null when not known yet (after signing in); it is then asked for
+   * @param {Versions | null} [versions] the server's schema versions: stored data of types whose version moved is
+   *   dropped before anything is drawn (ADR-0060)
    */
-  async adopt(userId, epoch) {
+  async adopt(userId, epoch, versions = null) {
     if (this.disabled) return;
     // The same person again (a second call for one sign-in, or no epoch to compare): nothing to do.
     if (this.target && this.target.userId === userId && (epoch === null || epoch === this.target.epoch)) return;
     this.target = { userId, epoch };
+    this.versions = versions;
     this.generation++;
     this.views.clear();
     this.docs.clear();
@@ -271,6 +290,7 @@ export class Store {
       }
       epoch = fresh.epoch;
       this.target = { userId, epoch };
+      if (fresh.versions) versions = this.versions = fresh.versions;
     }
     const known = /** @type {BootRead | null | undefined} */ (inTime);
     if (known && known.owner?.userId === userId && known.owner.epoch === epoch) {
@@ -278,7 +298,14 @@ export class Store {
       this.index = known.index ?? emptyIndex();
       this.views = known.views;
       this.docs = known.docs;
-      this.writable = Promise.resolve();
+      // Schema changes since the data was stored: their types go before the first frame, in memory now and on disk
+      // before the next write.
+      const stale = staleTypes(known.owner, versions);
+      if (stale) {
+        this.forgetInMemory(stale);
+        const owner = { userId, epoch, ...versions };
+        this.writable = this.purge(stale, owner).catch(() => this.fail());
+      } else this.writable = Promise.resolve();
       return;
     }
     // Read too late, or someone else's, or another epoch: nothing is drawn from it. In the background, check the
@@ -289,8 +316,10 @@ export class Store {
       if (generation !== this.generation) return;
       if (read && read.owner?.userId === userId && read.owner.epoch === owned) {
         this.index = read.index ?? emptyIndex();
+        const stale = staleTypes(read.owner, versions);
+        if (stale) await this.purge(stale, { userId, epoch: owned, ...versions });
       } else {
-        await this.clear({ userId, epoch: owned });
+        await this.clear({ userId, epoch: owned, ...(versions ?? {}) });
         this.index = emptyIndex();
       }
       if (generation === this.generation && !this.disabled) this.epoch = owned;
@@ -347,7 +376,8 @@ export class Store {
         // Another notice came meanwhile: its own round asks again.
         if (this.invalidateTimer !== undefined || this.userId !== userId) return;
         if (!fresh || fresh.userId !== userId) return;
-        await this.writeOwner({ userId, epoch: fresh.epoch });
+        if (fresh.versions) this.versions = fresh.versions;
+        await this.writeOwner({ userId, epoch: fresh.epoch, ...(this.versions ?? {}) });
         if (this.userId === userId && this.invalidateTimer === undefined && generation === this.generation) this.epoch = fresh.epoch;
       } catch {
         this.fail();
@@ -380,6 +410,86 @@ export class Store {
     const tx = db.transaction(["meta"], "readwrite");
     tx.objectStore("meta").put(owner, "owner");
     await finished(tx);
+  }
+
+  // --- Schema changes per type (ADR-0060) ----------------------------------------------------------
+
+  /**
+   * The schema changed on the server for some types (a `schema` notice that names them): what views of those types
+   * stored is dropped, in memory at once and on disk before the next write; every other view stays stored.
+   * @param {string[]} types the touched entity types
+   * @param {Versions} versions the server's versions after the change
+   */
+  dropTypes(types, versions) {
+    if (this.disabled || this.userId === null) return;
+    const touched = new Set(types);
+    this.versions = versions;
+    // Answers that started before (link names, a schema) are not stored; views waiting to be written are checked.
+    this.generation++;
+    this.dirtyDocs.clear();
+    for (const [key, snapshot] of [...this.dirtyViews]) {
+      const s = snapshot();
+      if (!s || meets(s.types, touched)) this.dirtyViews.delete(key);
+    }
+    this.forgetInMemory(touched);
+    const userId = this.userId;
+    const epoch = this.epoch;
+    if (epoch === null) return;
+    const run = () => this.purge(touched, { userId, epoch, ...versions });
+    this.writable = this.writable.then(run, run).catch(() => this.fail());
+  }
+
+  /**
+   * Drops what the page-open read holds for the touched types, and tells listeners.
+   * @param {Set<string>} touched
+   */
+  forgetInMemory(touched) {
+    for (const [key, row] of [...this.views]) if (meets(row.types, touched)) this.views.delete(key);
+    for (const key of [...this.docs.keys()]) {
+      if (staleDoc(key, touched)) this.docs.delete(key);
+      else if (key === "names") this.docs.set(key, withoutNames(this.docs.get(key), touched));
+    }
+    for (const key of Object.keys(this.index.views)) if (meets(this.index.views[key]?.types, touched)) delete this.index.views[key];
+    for (const fn of this.dropListeners) fn(touched);
+  }
+
+  /**
+   * Removes the touched types' views and documents from the database and records the new versions, in one
+   * transaction, unless the database belongs to someone else or another epoch now.
+   * @param {Set<string>} touched
+   * @param {Owner} owner
+   */
+  async purge(touched, owner) {
+    const db = await this.open();
+    if (!db) return;
+    const tx = db.transaction(STORES, "readwrite");
+    const meta = tx.objectStore("meta");
+    const ownerReq = meta.get("owner");
+    const indexReq = meta.get("index");
+    const namesReq = tx.objectStore("docs").get("names");
+    namesReq.onsuccess = () => {
+      const stored = /** @type {Owner | undefined} */ (ownerReq.result);
+      if (!stored || stored.userId !== owner.userId || stored.epoch !== owner.epoch) {
+        tx.abort();
+        return;
+      }
+      const index = /** @type {Index} */ (indexReq.result ?? emptyIndex());
+      for (const [key, v] of Object.entries(index.views)) {
+        if (!meets(v.types, touched)) continue;
+        tx.objectStore("views").delete(key);
+        delete index.views[key];
+      }
+      for (const key of Object.keys(index.docs)) {
+        if (!staleDoc(key, touched)) continue;
+        tx.objectStore("docs").delete(key);
+        delete index.docs[key];
+      }
+      if (namesReq.result !== undefined) tx.objectStore("docs").put(withoutNames(namesReq.result, touched), "names");
+      meta.put(index, "index");
+      meta.put(owner, "owner");
+      this.index = index;
+    };
+    await finished(tx).catch(() => {});
   }
 
   // --- Views -------------------------------------------------------------------------------------
@@ -432,7 +542,7 @@ export class Store {
    */
   usable(row) {
     const fresh = this.now() - row.columnsAt < COLUMNS_MAX_AGE;
-    return { ids: row.ids, seq: row.seq, records: row.records, columns: fresh ? row.columns : [] };
+    return { ids: row.ids, seq: row.seq, records: row.records, columns: fresh ? row.columns : [], types: row.types ?? null };
   }
 
   /**
@@ -549,7 +659,7 @@ export class Store {
       if (this.discarded.has(key)) views.set(key, null);
       if (!s) continue;
       if (s.ids.length > MAX_IDS) views.set(key, null);
-      else views.set(key, { key, ids: s.ids, seq: s.seq, records: s.records.slice(0, RECORDS_PER_VIEW), columns: s.columns, columnsAt: this.now() });
+      else views.set(key, { key, ids: s.ids, seq: s.seq, records: s.records.slice(0, RECORDS_PER_VIEW), columns: s.columns, columnsAt: this.now(), types: s.types ?? null });
     }
     const docs = new Map(this.dirtyDocs);
     const touched = new Set(this.touched);
@@ -583,7 +693,7 @@ export class Store {
             continue;
           }
           tx.objectStore("views").put(row, key);
-          index.views[key] = { bytes: JSON.stringify(row).length, at: now };
+          index.views[key] = { bytes: JSON.stringify(row).length, at: now, types: row.types ?? null };
         }
         for (const [key, value] of docs) {
           tx.objectStore("docs").put(value, key);
@@ -680,4 +790,84 @@ function defaultIdle(fn) {
 
 function currentAddress() {
   return typeof location === "undefined" ? "" : location.pathname + location.search;
+}
+
+/**
+ * A small answer drawn from the store at once and checked with the server behind it (ADR-0057 amendment): `held` is
+ * the stored copy of this person at this epoch, if any; `fresh` is the server's answer, stored when it differs.
+ * For answers the epoch does not cover in full (the top bar's projects and UI settings), so a stored copy is never
+ * the last word.
+ * @template T
+ * @param {Store} store
+ * @param {string} key a document key the page-open read always loads (`ALWAYS_DOCS` in store.js)
+ * @param {() => Promise<T>} request
+ * @param {boolean} [useHeld] false after this client changed the answer itself: the stored copy is known to be old
+ * @returns {{ held: T | undefined, fresh: Promise<T> }}
+ */
+export function storedThenFresh(store, key, request, useHeld = true) {
+  const held = useHeld ? store.doc(key) : undefined;
+  const generation = store.generation;
+  store.touch(key);
+  const fresh = request().then((value) => {
+    if (!sameValue(value, held)) store.putDoc(key, value, generation);
+    return value;
+  });
+  return { held, fresh };
+}
+
+/**
+ * Whether two JSON answers are the same.
+ * @param {unknown} a
+ * @param {unknown} b
+ */
+export function sameValue(a, b) {
+  return a === b || (a !== undefined && b !== undefined && JSON.stringify(a) === JSON.stringify(b));
+}
+
+/**
+ * Whether a view that reads `types` is concerned by a schema change of `touched`; a view that does not say what it
+ * reads (stored before ADR-0060) always is.
+ * @param {string[] | null | undefined} types
+ * @param {Set<string>} touched
+ */
+export function meets(types, touched) {
+  return !Array.isArray(types) || types.some((t) => touched.has(t));
+}
+
+/**
+ * A stored document a schema change of `touched` makes old: every schema, and the record documents of those types.
+ * @param {string} key
+ * @param {Set<string>} touched
+ */
+function staleDoc(key, touched) {
+  if (key.startsWith("schema:")) return true;
+  const m = /^record:([^:]+):/.exec(key);
+  return Boolean(m && touched.has(/** @type {string} */ (m[1])));
+}
+
+/**
+ * Link names ("type:id" → name) without those of the touched types (their display field may have changed).
+ * @param {unknown} names
+ * @param {Set<string>} touched
+ */
+function withoutNames(names, touched) {
+  if (!names || typeof names !== "object") return names;
+  return Object.fromEntries(Object.entries(names).filter(([key]) => !touched.has(key.slice(0, key.indexOf(":")))));
+}
+
+/**
+ * The types whose stored data is older than the server's schema (ADR-0060), or null when nothing moved. A different
+ * metadata version alone gives an empty set: only the stored schema documents go.
+ * @param {Owner | null | undefined} owner what the data was stored under
+ * @param {Versions | null | undefined} versions the server's versions now
+ * @returns {Set<string> | null}
+ */
+export function staleTypes(owner, versions) {
+  if (!versions) return null;
+  const before = owner?.typeVersions ?? {};
+  const now = versions.typeVersions;
+  const out = new Set();
+  for (const t of new Set([...Object.keys(before), ...Object.keys(now)])) if (before[t] !== now[t]) out.add(t);
+  if (out.size || owner?.metaVersion !== versions.metaVersion) return out;
+  return null;
 }

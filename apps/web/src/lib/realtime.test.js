@@ -62,7 +62,7 @@ test("a view subscribed from stored records sends since, is told which since its
   realtime.receive({ t: "hello", seq: 100, unread: 0 });
   assert.deepEqual(sent.filter((m) => m.sub === sub).at(-1), { t: "sub", sub, type: "shot", since: 30 });
   realtime.receive({ t: "view", sub, seq: 100, ids: [1] });
-  assert.deepEqual(got.at(-1), { t: "view", seq: 100, ids: [1], since: 30 });
+  assert.deepEqual(got.at(-1), { t: "view", seq: 100, ids: [1], since: 30, types: null });
   realtime.receive({ t: "caught_up", sub, seq: 100 });
   assert.deepEqual(got.at(-1), { t: "caught_up" });
   realtime.receive({ t: "reload", sub, code: "catch_up", reason: "x" });

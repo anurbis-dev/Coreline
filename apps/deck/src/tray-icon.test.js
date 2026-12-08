@@ -19,7 +19,7 @@ test("each status has its own icon: transparent corners, status color, a white m
   for (const size of [16, 32]) {
     /** @type {Set<string>} */
     const seen = new Set();
-    for (const status of /** @type {const} */ (["online", "offline", "signedOut"])) {
+    for (const status of /** @type {const} */ (["online", "connecting", "offline", "signedOut"])) {
       const buf = trayBitmap(size, status);
       assert.equal(buf.length, size * size * 4);
       assert.equal(pixel(buf, size, 0, 0).a, 0, "a rounded corner is transparent");
@@ -32,6 +32,6 @@ test("each status has its own icon: transparent corners, status color, a white m
       assert.ok((mark.r ?? 0) > 200 && (mark.g ?? 0) > 200 && (mark.b ?? 0) > 200, JSON.stringify(mark));
       seen.add(buf.toString("base64"));
     }
-    assert.equal(seen.size, 3);
+    assert.equal(seen.size, 4);
   }
 });

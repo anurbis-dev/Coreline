@@ -24,8 +24,10 @@ function cleanSections(raw) {
  * @typedef {import("./schema.js").Field} Field
  * @typedef {"table" | "cards" | "list"} ViewMode
  * @typedef {"compact" | "comfortable" | "media"} Density
- * @typedef {{ phone?: boolean, widthOf?: (field: Field) => number | undefined }} ConfigOptions `widthOf` gives a
- *   field's default width when it depends on the schema (a status column as wide as its longest label)
+ * @typedef {{ phone?: boolean, widthOf?: (field: Field) => number | undefined, pathField?: (key: string) => Field | undefined }} ConfigOptions
+ *   `widthOf` gives a field's default width when it depends on the schema (a status column as wide as its longest
+ *   label); `pathField` reads a column key that is a path through links (plan F2, ADR-0020): such columns are kept
+ *   while the path can be followed
  * @typedef {{ key: string, width: number, pinned: boolean, visible: boolean }} ColumnConfig
  * @typedef {{ wrap?: boolean, bg?: string, text?: string }} ColumnFormat
  * @typedef {{ field: string, dir: "asc" | "desc" }} GroupRule
@@ -137,7 +139,12 @@ export function normalizeConfig(saved, fields, displayField, options = {}) {
   const base = defaultConfig(fields, displayField, options);
   if (!saved || typeof saved !== "object") return base;
   const raw = /** @type {Partial<PageConfig>} */ (saved);
-  const known = new Map(fields.map((f) => [f.key, f]));
+  const own = new Map(fields.map((f) => [f.key, f]));
+  // A key with a dot is a path through links: known while the reader can follow it.
+  const known = {
+    get: (/** @type {string} */ k) => own.get(k) ?? (typeof k === "string" && k.includes(".") ? options.pathField?.(k) : undefined),
+    has: (/** @type {string} */ k) => known.get(k) !== undefined,
+  };
   /** @type {ColumnConfig[]} */
   const columns = [];
   const seen = new Set();

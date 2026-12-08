@@ -9,8 +9,15 @@ export const views = new ViewCache((spec, handler, since) => realtime.watch(spec
 
 // Signing out or in closes the connection with every subscription; nothing of the last person's data is kept.
 onSessionChange(() => views.forgetAll());
-realtime.addEventListener(SCHEMA_EVENT, () => {
-  // Stored views and the stored schema may name fields that changed: nothing stored is drawn again (ADR-0057).
+realtime.addEventListener(SCHEMA_EVENT, (e) => {
+  const { types, versions } = /** @type {CustomEvent<{ types: string[] | null, versions: import("./store.js").Versions | null }>} */ (e).detail ?? { types: null, versions: null };
+  if (types && versions) {
+    // Only views that read a touched type are old (ADR-0060); the server reloads those that are open.
+    store.dropTypes(types, versions);
+    views.schemaChanged(types);
+    return;
+  }
+  // An older server does not say: stored views and the stored schema may name fields that changed (ADR-0057).
   store.invalidate();
   views.schemaChanged();
 });

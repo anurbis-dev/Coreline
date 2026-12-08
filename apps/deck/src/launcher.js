@@ -30,7 +30,7 @@ export const DEFAULT_PORT = 7801;
  * @typedef {{ server: string, apiKey: string, apiKeyId: number | null, user: User }} Session
  * @typedef {import("./agent-process.js").Running} Running
  * @typedef {{ ok: false, code: string, message: string }} Failure
- * @typedef {"signedOut" | "online" | "offline"} Status
+ * @typedef {"signedOut" | "connecting" | "online" | "offline"} Status
  * @typedef {{ type: string, id: number, name: string }} ActiveTask
  * @typedef {{ load(): Promise<string | null>, save(key: string): Promise<void>, clear(): Promise<void> }} Keys
  */
@@ -53,6 +53,27 @@ const notSignedIn = () => new ApiError(401, "unauthorized", "not signed in");
 function storedUser(user) {
   if (!user || !Number.isInteger(user.id) || typeof user.login !== "string") return null;
   return { id: user.id, login: user.login, name: typeof user.name === "string" ? user.name : user.login };
+}
+
+/** How long Deck says "Connecting" before "Offline" while nothing has shown the server to be unreachable. */
+export const CONNECT_GRACE_MS = 15_000;
+/** How often the agent's connection is read while Deck is connecting: localhost calls. */
+const CONNECT_POLL_MS = 1_000;
+
+/**
+ * The status the window and the tray show. "Offline" only when the server is shown to be unreachable (Deck's own
+ * call failed) or the agent has not connected within the grace time; before that, "Connecting": at the start the
+ * update check, the agent start and its first connection take a few seconds.
+ * @param {{ signedIn: boolean, running: boolean, connected: boolean, offline: boolean, held: boolean, connectingSince: number | null, now: number }} s
+ * @returns {Status}
+ */
+export function connectionStatus(s) {
+  if (!s.signedIn) return "signedOut";
+  if (s.running && s.connected) return "online";
+  if (s.offline) return "offline";
+  if (s.held) return "connecting";
+  if (s.connectingSince !== null && s.now - s.connectingSince < CONNECT_GRACE_MS) return "connecting";
+  return "offline";
 }
 
 /**
@@ -79,6 +100,10 @@ export class Launcher extends EventEmitter {
     this.offline = false;
     /** Whether the agent's sync connection to the server is up (GET /status), for the tray. */
     this.connected = false;
+    /** Since when the agent is expected to connect (start, sign-in, a lost connection); null when not waiting. @type {number | null} */
+    this.connectingSince = null;
+    /** @type {ReturnType<typeof setInterval> | null} */
+    this.connectTimer = null;
     /** @type {ActiveTask | null} */
     this.task = null;
     /** Sign-in, sign-out, and agent starts run one at a time, so two of them never start or stop the agent together. */
@@ -90,6 +115,8 @@ export class Launcher extends EventEmitter {
       this.emit("change");
     });
     this.agent.on("exit", () => {
+      // A crashed agent is started again: it reconnects within the grace time or shows "Offline".
+      if (this.connected && this.session) this.beginConnecting();
       this.connected = false;
       this.emit("change");
     });
@@ -110,8 +137,39 @@ export class Launcher extends EventEmitter {
 
   /** @returns {Status} */
   status() {
-    if (!this.session) return "signedOut";
-    return this.agent.running && this.connected ? "online" : "offline";
+    return connectionStatus({
+      signedIn: this.session !== null,
+      running: this.agent.running !== null,
+      connected: this.connected,
+      offline: this.offline,
+      held: this.held,
+      connectingSince: this.connectingSince,
+      now: Date.now(),
+    });
+  }
+
+  /**
+   * The agent is expected to connect now: its connection is read every second until it is up or the grace time ends,
+   * so "Online" shows as soon as it connects and "Offline" once the grace time is over.
+   */
+  beginConnecting() {
+    this.connectingSince = Date.now();
+    if (this.connectTimer) return;
+    this.connectTimer = setInterval(() => {
+      void this.poll().then(({ connected }) => {
+        const since = this.connectingSince;
+        if (!connected && since !== null && Date.now() - since < CONNECT_GRACE_MS && this.session) return;
+        this.stopConnecting();
+        // From "Connecting" to "Offline" nothing else changes, so the window and the tray are told here.
+        this.emit("change");
+      });
+    }, CONNECT_POLL_MS);
+    this.connectTimer.unref?.();
+  }
+
+  stopConnecting() {
+    if (this.connectTimer) clearInterval(this.connectTimer);
+    this.connectTimer = null;
   }
 
   state() {
@@ -163,6 +221,7 @@ export class Launcher extends EventEmitter {
 
   /** Starts the agent in the background; a failure is shown when a project's software is opened, which tries again. */
   startAgent() {
+    this.beginConnecting();
     void this.serial(() => this.ensureAgent()).catch(() => {});
   }
 
@@ -275,6 +334,7 @@ export class Launcher extends EventEmitter {
         await writeSession(path, opened);
         this.session = opened;
         this.offline = false;
+        this.beginConnecting();
         try {
           await this.ensureAgent();
         } catch {
@@ -403,6 +463,9 @@ export class Launcher extends EventEmitter {
       }
     }
     const changed = connected !== this.connected || JSON.stringify(task) !== JSON.stringify(this.task);
+    // A lost connection: "Connecting" while the agent reconnects, "Offline" only if it does not within the grace time.
+    if (this.connected && !connected && this.session) this.beginConnecting();
+    if (connected) this.connectingSince = null;
     this.connected = connected;
     this.task = task;
     if (changed) this.emit("change");
@@ -428,6 +491,7 @@ export class Launcher extends EventEmitter {
 
   /** Stops the agent for Deck's quit. */
   async quit() {
+    this.stopConnecting();
     return this.serial(() => this.agent.stop());
   }
 }

@@ -582,10 +582,12 @@ export class Updates extends EventEmitter {
   /**
    * Starts the downloaded installer; Deck has stopped its agent by then. Returns false when there is nothing to install.
    * @param {boolean} restart start Deck again afterwards
+   * @param {boolean} [silent] false shows the installer's progress (Windows), so the person sees the update through
+   *   to the restart; a Deck working in the tray installs silently
    */
-  install(restart) {
+  install(restart, silent = true) {
     if (this.current.status !== "ready" || !this.updater) return false;
-    this.updater.quitAndInstall(true, restart);
+    this.updater.quitAndInstall(silent, restart);
     return true;
   }
 }

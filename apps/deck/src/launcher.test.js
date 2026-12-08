@@ -20,12 +20,25 @@ import { RealtimeHub } from "../../server/src/realtime/hub.ts";
 import { keyIdentity, ownerHash as agentOwnerHash, userDataDir as agentDataDir, userIdentity } from "../../agent/src/data-dir.ts";
 import { api, ApiError, openSession, ownerHash, readConfig, userDataDir, whoami, writeConfig, writeSession } from "./account.js";
 import { AgentProcess, agentCall, freePort } from "./agent-process.js";
-import { Launcher } from "./launcher.js";
+import { CONNECT_GRACE_MS, connectionStatus, Launcher } from "./launcher.js";
 
 test("Deck and the agent agree on the data folder and the owner of a user", () => {
   const configPath = join(tmpdir(), "x", "agent.json");
   assert.equal(userDataDir(configPath, "http://127.0.0.1:3000/", 7), agentDataDir(dirname(configPath), "http://127.0.0.1:3000", userIdentity(7)));
   assert.equal(ownerHash("http://127.0.0.1:3000/", 7), agentOwnerHash("http://127.0.0.1:3000", userIdentity(7)));
+});
+
+test("Deck says Connecting until the agent connects, and Offline only when the server is unreachable or the grace time is over", () => {
+  const base = { signedIn: true, running: true, connected: false, offline: false, held: false, connectingSince: 1_000, now: 1_000 };
+  assert.equal(connectionStatus({ ...base, signedIn: false }), "signedOut");
+  assert.equal(connectionStatus({ ...base, connected: true }), "online");
+  assert.equal(connectionStatus(base), "connecting", "the agent has just started");
+  assert.equal(connectionStatus({ ...base, running: false, held: true, connectingSince: null }), "connecting", "the start's update check");
+  assert.equal(connectionStatus({ ...base, now: 1_000 + CONNECT_GRACE_MS - 1 }), "connecting");
+  assert.equal(connectionStatus({ ...base, now: 1_000 + CONNECT_GRACE_MS }), "offline", "the grace time is over");
+  assert.equal(connectionStatus({ ...base, offline: true }), "offline", "Deck's own call could not reach the server");
+  assert.equal(connectionStatus({ ...base, offline: true, connected: true }), "online", "the agent's connection wins");
+  assert.equal(connectionStatus({ ...base, connectingSince: null }), "offline", "nothing is expected to connect");
 });
 
 /** @param {string} path */

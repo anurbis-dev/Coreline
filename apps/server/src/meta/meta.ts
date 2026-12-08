@@ -196,7 +196,7 @@ export class MetaService {
           s.hidden ?? false,
         ]);
       }
-      await schemaEvent(c, actorId, { status_list: [null, input] });
+      await schemaEvent(c, actorId, { status_list: [null, input] }, await statusListUsers(c, input.key));
     });
   }
 
@@ -243,7 +243,7 @@ export class MetaService {
       await schemaEvent(c, actorId, {
         entity_type: [null, { ...created, projectScoped }],
         ...(thumbnail ? { field: [null, { entityType: input.key, key: "thumbnail", label: "Thumbnail", type: "image", settings: {} }] } : {}),
-      });
+      }, [input.key]);
     });
   }
 
@@ -289,7 +289,7 @@ export class MetaService {
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
         [entityType, input.key, input.label, input.type, settings, input.required ?? false, filterable, column ? "column" : "json", column, position, input.description ?? "", input.projectDefault ?? true],
       );
-      await schemaEvent(c, actorId, { field: [null, { entityType, ...input, settings }] });
+      await schemaEvent(c, actorId, { field: [null, { entityType, ...input, settings }] }, [entityType]);
     });
 
     // Concurrent builds cannot run inside a transaction and do not block writes on large tables.
@@ -323,7 +323,7 @@ export class MetaService {
       if ("thumbnail" in patch) cols.push(["thumbnail", patch.thumbnail === null ? null : JSON.stringify(patch.thumbnail)]);
       if (!cols.length) throw new MetaError("nothing to change");
       await c.query(`UPDATE entity_types SET ${cols.map(([k], i) => `${k} = $${i + 2}`).join(", ")}, updated_at = now() WHERE key = $1`, [key, ...cols.map(([, v]) => v)]);
-      await schemaEvent(c, actorId, { entity_type: [{ key, label: t.label }, { key, ...patch }] });
+      await schemaEvent(c, actorId, { entity_type: [{ key, label: t.label }, { key, ...patch }] }, [key]);
     });
   }
 
@@ -333,7 +333,7 @@ export class MetaService {
       const t = await this.liveType(c, key);
       if (key === PROJECT_TYPE || t.core) throw new MetaError(`"${key}" is a base type and cannot be retired`);
       await c.query("UPDATE entity_types SET deleted_at = now(), updated_at = now() WHERE key = $1", [key]);
-      await schemaEvent(c, actorId, { entity_type: [{ key }, null], retired: true });
+      await schemaEvent(c, actorId, { entity_type: [{ key }, null], retired: true }, [key]);
     });
   }
 
@@ -341,7 +341,7 @@ export class MetaService {
     await inTransaction(this.pool, async (c) => {
       const r = await c.query("UPDATE entity_types SET deleted_at = NULL, updated_at = now() WHERE key = $1 AND deleted_at IS NOT NULL", [key]);
       if (!r.rowCount) throw new MetaError(`"${key}" is not a retired entity type`);
-      await schemaEvent(c, actorId, { entity_type: [null, { key }], restored: true });
+      await schemaEvent(c, actorId, { entity_type: [null, { key }], restored: true }, [key]);
     });
   }
 
@@ -391,7 +391,7 @@ export class MetaService {
         key,
         ...sets.map(([, v]) => v),
       ]);
-      await schemaEvent(c, actorId, { field: [{ entityType, key, label: f.label, required: f.required, unique: f.is_unique, settings: f.settings }, { entityType, key, ...patch, settings }] });
+      await schemaEvent(c, actorId, { field: [{ entityType, key, label: f.label, required: f.required, unique: f.is_unique, settings: f.settings }, { entityType, key, ...patch, settings }] }, [entityType]);
     });
     // Index builds and drops run outside the transaction so they do not block writes on large tables.
     if (uniqueDdl) await this.pool.query(uniqueDdl);
@@ -405,7 +405,7 @@ export class MetaService {
       if (!r.rowCount) throw new MetaError(`unknown field "${key}" on "${entityType}"`);
       const t = await c.query("SELECT display_field FROM entity_types WHERE key = $1", [entityType]);
       if (t.rows[0].display_field === key) await c.query("UPDATE entity_types SET display_field = NULL WHERE key = $1", [entityType]);
-      await schemaEvent(c, actorId, { field: [{ entityType, key }, null], retired: true });
+      await schemaEvent(c, actorId, { field: [{ entityType, key }, null], retired: true }, [entityType]);
     });
   }
 
@@ -424,7 +424,7 @@ export class MetaService {
           throw new MetaError(`"${key}" cannot be restored: its ${e.message}; make that value available again first (unhide it or restore its type)`);
         }
       }
-      await schemaEvent(c, actorId, { field: [null, { entityType, key }], restored: true });
+      await schemaEvent(c, actorId, { field: [null, { entityType, key }], restored: true }, [entityType]);
     });
   }
 
@@ -438,7 +438,7 @@ export class MetaService {
       if (new Set(keys).size !== keys.length) throw new MetaError("a field is listed twice");
       const order = [...keys, ...all.filter((k) => !keys.includes(k))];
       for (const [i, k] of order.entries()) await c.query("UPDATE fields SET position = $3 WHERE entity_type = $1 AND key = $2", [entityType, k, i]);
-      await schemaEvent(c, actorId, { field_order: [all, order], entityType });
+      await schemaEvent(c, actorId, { field_order: [all, order], entityType }, [entityType]);
     });
   }
 
@@ -468,7 +468,7 @@ export class MetaService {
           );
         }
       }
-      await schemaEvent(c, actorId, { status_list: [{ key, label: l.rows[0].label, statuses: before }, { key, ...patch }] });
+      await schemaEvent(c, actorId, { status_list: [{ key, label: l.rows[0].label, statuses: before }, { key, ...patch }] }, await statusListUsers(c, key));
     });
   }
 
@@ -488,7 +488,7 @@ export class MetaService {
             [projectId, type, enabled],
           );
       }
-      await schemaEvent(c, actorId, { project_entity_types: [null, { project: projectId, ...changes }] });
+      await schemaEvent(c, actorId, { project_entity_types: [null, { project: projectId, ...changes }] }, Object.keys(changes));
     });
   }
 
@@ -523,7 +523,7 @@ export class MetaService {
             [projectId, type, field, enabled],
           );
       }
-      await schemaEvent(c, actorId, { project_fields: [null, { project: projectId, ...changes }] });
+      await schemaEvent(c, actorId, { project_fields: [null, { project: projectId, ...changes }] }, [...new Set(parsed.map((x) => x.type))]);
     });
   }
 
@@ -855,9 +855,21 @@ function indexName(table: string, column: string): string {
   return `${full.slice(0, 40)}_${h.toString(36)}`;
 }
 
-export async function schemaEvent(c: pg.ClientBase, actorId: number | null, changes: Record<string, unknown>): Promise<void> {
+/**
+ * Journals a metadata change: moves meta_version, moves the version of every entity type the change touches (ADR-0060:
+ * clients drop only what views of those types stored), and writes the "schema" event, all in the caller's transaction.
+ * @param types the entity types whose fields, statuses or switches changed, or "all" when that cannot be told
+ */
+export async function schemaEvent(c: pg.ClientBase, actorId: number | null, changes: Record<string, unknown>, types: readonly string[] | "all"): Promise<void> {
   const version = await bumpMetaVersion(c);
-  const { last } = await appendEvents(c, actorId, [{ entityType: "_schema", entityId: version, op: "schema", projectId: null, changes }]);
+  if (types === "all") await c.query("INSERT INTO schema_type_versions (entity_type, version) SELECT key, $1 FROM entity_types ON CONFLICT (entity_type) DO UPDATE SET version = EXCLUDED.version", [version]);
+  else if (types.length)
+    await c.query(
+      "INSERT INTO schema_type_versions (entity_type, version) SELECT unnest($1::text[]), $2 ON CONFLICT (entity_type) DO UPDATE SET version = EXCLUDED.version",
+      [[...new Set(types)], version],
+    );
+  // The touched types go with the event, so the realtime hub tells clients exactly which types this version moved.
+  const { last } = await appendEvents(c, actorId, [{ entityType: "_schema", entityId: version, op: "schema", projectId: null, changes: { ...changes, types: types === "all" ? "all" : [...new Set(types)] } }]);
   await notifyEvents(c, last);
 }
 
@@ -869,4 +881,16 @@ export async function schemaEvent(c: pg.ClientBase, actorId: number | null, chan
 export async function bumpMetaVersion(c: pg.ClientBase): Promise<number> {
   const v = await c.query("UPDATE meta_version SET version = version + 1 RETURNING version");
   return Number(v.rows[0].version);
+}
+
+/** The entity types with a status field on a status list, retired fields included (they can come back). */
+async function statusListUsers(c: pg.ClientBase, list: string): Promise<string[]> {
+  const r = await c.query("SELECT DISTINCT entity_type FROM fields WHERE type = 'status' AND settings->>'statusList' = $1", [list]);
+  return r.rows.map((row) => row.entity_type as string);
+}
+
+/** Every entity type's schema version (ADR-0060): the metadata version of the last change that touched it. */
+export async function schemaTypeVersions(c: pg.Pool | pg.ClientBase): Promise<Record<string, number>> {
+  const r = await c.query("SELECT entity_type, version FROM schema_type_versions ORDER BY entity_type");
+  return Object.fromEntries(r.rows.map((row) => [row.entity_type as string, Number(row.version)]));
 }

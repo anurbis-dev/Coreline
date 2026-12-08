@@ -40,7 +40,8 @@
   "grid.thumbnail": "Thumbnail",
   "grid.addThumbnail": "Add a thumbnail",
   "grid.replaceThumbnail": "Replace the thumbnail",
-  "grid.uploading": "Uploading…",
+  "grid.uploadingPercent": "Uploading {n}%",
+  "grid.processing": "Processing…",
   "grid.tooLarge": "The file is larger than this server accepts.",
   "filter.title": "Filter",
   "filter.match": "Match",
@@ -1272,6 +1273,7 @@
   "account.confirmPassword": "New password again",
   "account.currentPassword": "Current password",
   "account.currentOrTemporary": "Current or temporary password",
+  "account.adminNoCurrent": "As an administrator you set a new password without the current one.",
   "account.noPasswordYet": "This account has no password yet: set one to sign in from other devices.",
   "account.changePassword": "Change password",
   "account.setPassword": "Set password",
@@ -1343,5 +1345,8 @@
   "filter.truncated": "More values than shown: search to find the others.",
   "filter.clearAllFilters": "Clear all filters",
   "filter.buttonMenuHint": "Right-click, press and hold, or Shift+F10 for Clear all filters and the advanced filter",
-  "filter.rangeSeparator": "–"
+  "filter.rangeSeparator": "–",
+  "grid.addLinkedField": "Add a linked field",
+  "grid.noLinkedFields": "No linked fields to add",
+  "grid.linkedFieldsFull": "At most {max} linked columns: hide one to add another"
 }

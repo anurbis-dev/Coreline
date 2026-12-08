@@ -182,6 +182,11 @@ export class TableView {
   drawValue(field, record) {
     const { page } = this;
     if (field.key === THUMBNAIL_KEY) return page.thumbs.draw(record.id, page.view?.columns.get(record.id)?.[THUMBNAIL_KEY]);
+    // A column through links (plan F2): the value fetched with the row, shown read-only.
+    if (field.key.includes(".")) {
+      const value = page.view?.columns.get(record.id)?.[field.key];
+      return fieldView(field, { ...record, fields: { [field.key]: value } }, { ...page.fieldCtx, save: undefined });
+    }
     if (field.key === page.type?.displayField) {
       const subtitle = this.twoLines() ? page.subtitle(record) : "";
       return h("div", { class: "ct-table__title-box" }, h("a", { class: "ct-table__title", href: page.titleHref(record) }, fieldText(page.schema, field, record.fields[field.key]) || `#${record.id}`), subtitle ? h("div", { class: "ct-table__subtitle" }, subtitle) : null);
