@@ -9,7 +9,7 @@ import { formatValue } from "../lib/format.js";
 import { NAMES_EVENT, links } from "../lib/links.js";
 import { CHANGE_EVENT } from "../lib/live-view.js";
 import { DEFAULT_SHOWN, NEW_STATUS, NOTE, notesOf, topicsFilter } from "../lib/notes.js";
-import { navigate } from "../lib/router.js";
+import { navigate, scrollKeeper } from "../lib/router.js";
 import { loadSchema } from "../lib/schema.js";
 import { currentUser } from "../lib/session.js";
 import { views } from "../lib/views.js";
@@ -57,6 +57,8 @@ export class CtNotes extends HTMLElement {
   unsubscribe = null;
   shown = new Set(DEFAULT_SHOWN);
   list = h("ul", { class: "ct-notes__list", "aria-live": "polite" });
+  /** Back, Forward and reload give the list its scroll position back (ADR-0057). @type {ReturnType<typeof scrollKeeper> | null} */
+  keeper = null;
   filters = h("div", { class: "ct-notes__filters", role: "group" });
   message = h("p", { class: "ct-form__error", role: "alert" });
   count = h("span", { class: "ct-count ct-num" }, "…");
@@ -109,6 +111,7 @@ export class CtNotes extends HTMLElement {
       ),
       h("div", { class: "ct-notes__body" }, this.message, this.list),
     );
+    this.keeper = scrollKeeper(/** @type {HTMLElement} */ (this.querySelector(".ct-notes__body")));
     links.addEventListener(NAMES_EVENT, this.onChange);
     this.drawFilters();
     this.subscribe();
@@ -130,6 +133,7 @@ export class CtNotes extends HTMLElement {
               onclick: () => {
                 if (this.shown.has(s.key)) this.shown.delete(s.key);
                 else this.shown.add(s.key);
+                this.keeper?.cancel();
                 this.drawFilters();
                 this.subscribe();
               },
@@ -190,6 +194,8 @@ export class CtNotes extends HTMLElement {
         );
       }),
     );
+    // Notes differ in height and a placeholder is shorter than its note: the position waits until every note is drawn.
+    if (view.ids.slice(0, LIMIT).every((id) => view.records.has(id))) this.keeper?.restore(true);
   }
 
   async newNote() {
