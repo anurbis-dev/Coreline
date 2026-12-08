@@ -27,7 +27,7 @@ const CLOSE_SESSION_ENDED = 4401;
 export const STATE_EVENT = "state";
 /**
  * Fired on `realtime` when the schema changed on the server, a CustomEvent whose `detail` is `{ types, versions }`:
- * the entity types the change touched and the server's versions after it (ADR-0058), both null from an older server.
+ * the entity types the change touched and the server's versions after it (ADR-0060), both null from an older server.
  */
 export const SCHEMA_EVENT = "schema";
 /** Fired on `realtime` when the reader's unread notification count changed; the count is in `unread`. */

@@ -856,7 +856,7 @@ function indexName(table: string, column: string): string {
 }
 
 /**
- * Journals a metadata change: moves meta_version, moves the version of every entity type the change touches (ADR-0058:
+ * Journals a metadata change: moves meta_version, moves the version of every entity type the change touches (ADR-0060:
  * clients drop only what views of those types stored), and writes the "schema" event, all in the caller's transaction.
  * @param types the entity types whose fields, statuses or switches changed, or "all" when that cannot be told
  */
@@ -889,7 +889,7 @@ async function statusListUsers(c: pg.ClientBase, list: string): Promise<string[]
   return r.rows.map((row) => row.entity_type as string);
 }
 
-/** Every entity type's schema version (ADR-0058): the metadata version of the last change that touched it. */
+/** Every entity type's schema version (ADR-0060): the metadata version of the last change that touched it. */
 export async function schemaTypeVersions(c: pg.Pool | pg.ClientBase): Promise<Record<string, number>> {
   const r = await c.query("SELECT entity_type, version FROM schema_type_versions ORDER BY entity_type");
   return Object.fromEntries(r.rows.map((row) => [row.entity_type as string, Number(row.version)]));

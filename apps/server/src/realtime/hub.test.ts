@@ -325,7 +325,7 @@ describe("realtime views", { skip: skipWithoutDb }, () => {
     ann.close();
   });
 
-  test("a schema change reloads only the views that read a touched type (ADR-0058)", async () => {
+  test("a schema change reloads only the views that read a touched type (ADR-0060)", async () => {
     const c = await connect("admin");
     c.send({ t: "sub", sub: "shots", type: "shot" });
     c.send({ t: "sub", sub: "via", type: "task", filter: { field: "entity.code", op: "is", value: "sh010" } });

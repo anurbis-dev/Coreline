@@ -387,12 +387,14 @@ test("answers compare by value", () => {
   assert.equal(sameValue({ a: [1, 2] }, { a: [1, 2] }), true);
   assert.equal(sameValue({ a: [1, 2] }, { a: [2, 1] }), false);
   assert.equal(sameValue(undefined, {}), false);
-/** Schema versions as `/auth/me` names them (ADR-0058). */
+});
+
+/** Schema versions as `/auth/me` names them (ADR-0060). */
 const versions = (/** @type {Record<string, number>} */ typeVersions, metaVersion = 10) => ({ typeVersions, metaVersion });
 
 /**
  * Stores, for user 1 at epoch e1 and the given versions: a task view reading task and shot, a note view, a view
- * from before ADR-0058 (no types), the schema, a record page's activity, and link names of both types.
+ * from before ADR-0060 (no types), the schema, a record page's activity, and link names of both types.
  * @param {ReturnType<typeof fakeIndexedDB>} idb
  * @param {import("./store.js").Versions} at
  */
@@ -412,7 +414,7 @@ async function seededTyped(idb, at) {
   await settle(store);
 }
 
-test("a reload after a schema change drops only what views of the touched types stored (ADR-0058)", async () => {
+test("a reload after a schema change drops only what views of the touched types stored (ADR-0060)", async () => {
   const idb = fakeIndexedDB();
   await seededTyped(idb, versions({ task: 1, shot: 1, note: 1 }));
   const store = makeStore(idb);

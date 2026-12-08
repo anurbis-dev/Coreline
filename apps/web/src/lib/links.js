@@ -79,7 +79,7 @@ class LinkNames extends EventTarget {
 
   /** Forgets every name, for another person or after their access changed. */
   /**
-   * Forgets the names of some types (their display field may have changed, ADR-0058); they are asked for again.
+   * Forgets the names of some types (their display field may have changed, ADR-0060); they are asked for again.
    * @param {Set<string>} types
    */
   forgetTypes(types) {

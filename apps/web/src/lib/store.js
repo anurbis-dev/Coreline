@@ -7,11 +7,11 @@
 /**
  * @typedef {import("./live-view.js").RecordData} RecordData
  * @typedef {{ ids: number[], seq: number, records: RecordData[], columns: [number, Record<string, any>][], types?: string[] | null }} StoredView
- *   `types`: every entity type the view reads, as the server said (ADR-0058); missing on views stored before it
+ *   `types`: every entity type the view reads, as the server said (ADR-0060); missing on views stored before it
  * @typedef {StoredView & { key: string, columnsAt: number }} ViewRow
  * @typedef {{ views: string[], docs: string[], at: number }} PageEntry
  * @typedef {{ views: Record<string, { bytes: number, at: number, types?: string[] | null }>, docs: Record<string, number>, pages: Record<string, PageEntry> }} Index
- * @typedef {{ typeVersions: Record<string, number>, metaVersion: number | null }} Versions the server's schema versions (ADR-0058)
+ * @typedef {{ typeVersions: Record<string, number>, metaVersion: number | null }} Versions the server's schema versions (ADR-0060)
  * @typedef {{ userId: number, epoch: string | null, typeVersions?: Record<string, number>, metaVersion?: number | null }} Owner
  * @typedef {{ owner: Owner | null, index: Index | null, views: Map<string, ViewRow>, docs: Map<string, any> }} BootRead
  * @typedef {{
@@ -90,7 +90,7 @@ export class Store {
   epoch = null;
   /** @type {Owner | null} what `adopt` was last asked for */
   target = null;
-  /** The server's schema versions this tab's stored data agrees with (ADR-0058). @type {Versions | null} */
+  /** The server's schema versions this tab's stored data agrees with (ADR-0060). @type {Versions | null} */
   versions = null;
   /** @type {Set<(types: Set<string>) => void>} */
   dropListeners = new Set();
@@ -150,7 +150,7 @@ export class Store {
   }
 
   /**
-   * Calls `fn` with the entity types whose stored data was dropped after a schema change (ADR-0058), so holders of
+   * Calls `fn` with the entity types whose stored data was dropped after a schema change (ADR-0060), so holders of
    * data of those types in memory drop it too.
    * @param {(types: Set<string>) => void} fn
    */
@@ -259,7 +259,7 @@ export class Store {
    * @param {number} userId
    * @param {string | null} epoch null when not known yet (after signing in); it is then asked for
    * @param {Versions | null} [versions] the server's schema versions: stored data of types whose version moved is
-   *   dropped before anything is drawn (ADR-0058)
+   *   dropped before anything is drawn (ADR-0060)
    */
   async adopt(userId, epoch, versions = null) {
     if (this.disabled) return;
@@ -412,7 +412,7 @@ export class Store {
     await finished(tx);
   }
 
-  // --- Schema changes per type (ADR-0058) ----------------------------------------------------------
+  // --- Schema changes per type (ADR-0060) ----------------------------------------------------------
 
   /**
    * The schema changed on the server for some types (a `schema` notice that names them): what views of those types
@@ -826,7 +826,7 @@ export function sameValue(a, b) {
 
 /**
  * Whether a view that reads `types` is concerned by a schema change of `touched`; a view that does not say what it
- * reads (stored before ADR-0058) always is.
+ * reads (stored before ADR-0060) always is.
  * @param {string[] | null | undefined} types
  * @param {Set<string>} touched
  */
@@ -856,7 +856,7 @@ function withoutNames(names, touched) {
 }
 
 /**
- * The types whose stored data is older than the server's schema (ADR-0058), or null when nothing moved. A different
+ * The types whose stored data is older than the server's schema (ADR-0060), or null when nothing moved. A different
  * metadata version alone gives an empty set: only the stored schema documents go.
  * @param {Owner | null | undefined} owner what the data was stored under
  * @param {Versions | null | undefined} versions the server's versions now

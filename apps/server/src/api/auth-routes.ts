@@ -625,7 +625,7 @@ export function registerAuthRoutes(api: FastifyInstance, deps: ApiDeps, guards: 
 }
 
 /**
- * What a browser's stored data is valid for (ADR-0057, ADR-0058): the epoch is the server version and the permissions
+ * What a browser's stored data is valid for (ADR-0057, ADR-0060): the epoch is the server version and the permissions
  * version (roles, groups, memberships, accounts), and a client clears its whole store when it differs. Schema changes
  * are told per type instead: `typeVersions` moves for the types a change touched, so a client drops only what views of
  * those types stored, and `metaVersion` moves with every metadata change, for the stored schema documents.

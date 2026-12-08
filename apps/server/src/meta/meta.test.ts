@@ -88,7 +88,7 @@ describe("metadata service", { skip: skipWithoutDb }, () => {
     assert.equal(Number(ev.rows[0].actor_id), 2);
   });
 
-  test("every kind of metadata write moves the versions of exactly the types it touches (ADR-0058)", async () => {
+  test("every kind of metadata write moves the versions of exactly the types it touches (ADR-0060)", async () => {
     /** Runs a write and returns the types whose version moved. */
     const moved = async (write: () => Promise<unknown>) => {
       const before = await schemaTypeVersions(db.pool);

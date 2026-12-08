@@ -41,7 +41,7 @@ interface Subscription {
   /** Types whose changes can change the view's linked columns (ADR-0020). */
   columnTypes: Set<string>;
   /**
-   * Every type the view reads (ADR-0058): its own, the filter's and row condition's paths, linked columns, path sorts
+   * Every type the view reads (ADR-0060): its own, the filter's and row condition's paths, linked columns, path sorts
    * and aggregates. A schema change of one of them reloads the view; other schema changes leave it live.
    */
   types: Set<string>;
@@ -92,7 +92,7 @@ interface Connection {
   reviews: Map<string, ReviewSub>;
 }
 
-/** `types`: for a "schema" event, the entity types it touched (ADR-0058), or "all"; null for older events. */
+/** `types`: for a "schema" event, the entity types it touched (ADR-0060), or "all"; null for older events. */
 type BatchEvent = { seq: number; entity_type: string; entity_id: number; op: string; types?: string[] | "all" | null };
 
 type Change = { sub: string; op: "upsert"; id: number; record: StoredRecord } | { sub: string; op: "remove"; id: number };
@@ -121,7 +121,7 @@ export class RealtimeHub {
   private listener: pg.Client | null = null;
   private lastSeq = 0;
   private permVersion = 0;
-  /** Each entity type's schema version (ADR-0058), moved by the schema events this hub has processed. */
+  /** Each entity type's schema version (ADR-0060), moved by the schema events this hub has processed. */
   private typeVersions: Record<string, number> = {};
   /** Serializes the event pump and subscription setup. */
   private chain: Promise<unknown> = Promise.resolve();
@@ -489,7 +489,7 @@ export class RealtimeHub {
     if (schemaChanged || permsChanged) {
       this.permVersion = permVersion;
       const schema = schemaChanged ? await this.deps.schemas.reload() : await this.deps.schemas.get();
-      // The types the batch's schema events touched (ADR-0058); null when one does not say (written before ADR-0058).
+      // The types the batch's schema events touched (ADR-0060); null when one does not say (written before ADR-0060).
       const touched = schemaChanged ? this.applySchemaEvents(events, schema) : new Set<string>();
       // Without the types, the map is read again from the table, which every schema write keeps.
       if (touched === null) this.typeVersions = await schemaTypeVersions(this.deps.pool);
@@ -624,7 +624,7 @@ export class RealtimeHub {
    */
   /**
    * Moves `typeVersions` by the batch's schema events, in journal order, and returns the types they touched; null when
-   * an event does not name its types (journaled before ADR-0058). "all" touches every type of the schema.
+   * an event does not name its types (journaled before ADR-0060). "all" touches every type of the schema.
    */
   private applySchemaEvents(events: BatchEvent[], schema: LoadedSchema): Set<string> | null {
     const touched = new Set<string>();

@@ -5,7 +5,7 @@ import { api } from "./api.js";
 import { sameValue, Store, storedThenFresh as storedThenFreshIn } from "./store.js";
 
 /**
- * The schema versions `GET /api/auth/me` names (ADR-0058), or null from an older server.
+ * The schema versions `GET /api/auth/me` names (ADR-0060), or null from an older server.
  * @param {any} me
  * @returns {import("./store.js").Versions | null}
  */

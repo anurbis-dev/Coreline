@@ -1,4 +1,4 @@
--- Per-type schema versions (ADR-0058): every metadata write moves the version of the entity types it touches, in the
+-- Per-type schema versions (ADR-0060): every metadata write moves the version of the entity types it touches, in the
 -- same transaction as its "schema" event, so clients drop only what those types' views stored. Only adds a table.
 
 CREATE TABLE schema_type_versions (

@@ -25,7 +25,7 @@ import { onSessionChange } from "./session.js";
 const cache = new Map();
 
 realtime.addEventListener(SCHEMA_EVENT, () => {
-  // Loaded again on the next ask. The stored schema documents go with the store's drop (views.js, ADR-0058), which
+  // Loaded again on the next ask. The stored schema documents go with the store's drop (views.js, ADR-0060), which
   // runs before any page asks again: listeners run in order and views.js is loaded before any page.
   cache.clear();
 });

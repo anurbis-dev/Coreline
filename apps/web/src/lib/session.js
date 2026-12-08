@@ -64,7 +64,7 @@ export async function loadSession() {
     const { user, passwordChangeRequired, cacheEpoch } = me;
     const epoch = typeof cacheEpoch === "string" && cacheEpoch ? cacheEpoch : null;
     // The first page draws from the store only once it is known to be this person's, at this epoch, without what
-    // schema changes since then made old (ADR-0058).
+    // schema changes since then made old (ADR-0060).
     if (user) await store.adopt(user.id, epoch, versionsOf(me));
     setUser(user, passwordChangeRequired, epoch);
   } catch (e) {

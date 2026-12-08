@@ -54,7 +54,7 @@ Schema       schema show | schema export [--out FILE] | schema import FILE [--dr
              schema order-fields TYPE f1,f2,... | update-status-list KEY [--label L] [--statuses JSON]
              schema project-types PROJECT_ID [--set type=true|false|default...] | schema show [--project ID]
              schema project-fields PROJECT_ID [--set type.field=on|off|default...]   (ADR-0031; without --set: the project's fields)
-             schema versions   (ADR-0058: the metadata version and each type's schema version; clients drop what moved)
+             schema versions   (ADR-0060: the metadata version and each type's schema version; clients drop what moved)
 Records      query TYPE [--filter JSON] [--sort f,-g] [--limit N] [--all] [--deleted] [--columns JSON] [--tz ZONE]
              get TYPE ID | history TYPE ID [--limit N] | count TYPE [--filter JSON] [--tz ZONE] | group TYPE FIELD [--bucket B] [--filter JSON] [--tz ZONE]
              group TYPE --section JSON... [--filter JSON] [--tz ZONE]

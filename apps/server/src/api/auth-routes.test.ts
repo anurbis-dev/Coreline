@@ -74,7 +74,7 @@ describe("HTTP sign-in and access", { skip: skipWithoutDb }, () => {
     assert.equal((await req("GET", "/api/auth/me", { cookie })).status, 401);
   });
 
-  test("the session names the cache epoch (server and permissions) and the schema versions per type (ADR-0057, ADR-0058)", async () => {
+  test("the session names the cache epoch (server and permissions) and the schema versions per type (ADR-0057, ADR-0060)", async () => {
     const me = async () => (await req("GET", "/api/auth/me", { token: admin })).body as { cacheEpoch: string; metaVersion: number; typeVersions: Record<string, number> };
     const first = await me();
     assert.match(first.cacheEpoch, /^test:\d+$/);

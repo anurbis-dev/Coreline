@@ -1,4 +1,4 @@
-# ADR-0058: Schema changes invalidate per type
+# ADR-0060: Schema changes invalidate per type
 
 - Status: accepted
 - Date: 2026-12-07
@@ -24,7 +24,7 @@ A field added to `asset` cannot change a view of `note` records. Being precise o
 
 ### Server
 
-- Migration `0023_schema_type_versions.sql`: `schema_type_versions (entity_type text primary key, version bigint not null)`, filled with every existing type at the current `meta_version`.
+- Migration `0024_schema_type_versions.sql`: `schema_type_versions (entity_type text primary key, version bigint not null)`, filled with every existing type at the current `meta_version`.
 - `schemaEvent(c, actorId, changes, types)` takes the touched types, or `"all"`, and sets their version to the new `meta_version` (inserting rows for new types) in the same transaction as the event. The parameter is required, so a new metadata write cannot forget it. Which writes touch which types:
   - a field (create, update, retire, restore, order) → its entity type;
   - an entity type (create, update, retire, restore) → that type;

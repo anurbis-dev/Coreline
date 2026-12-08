@@ -12,7 +12,7 @@ onSessionChange(() => views.forgetAll());
 realtime.addEventListener(SCHEMA_EVENT, (e) => {
   const { types, versions } = /** @type {CustomEvent<{ types: string[] | null, versions: import("./store.js").Versions | null }>} */ (e).detail ?? { types: null, versions: null };
   if (types && versions) {
-    // Only views that read a touched type are old (ADR-0058); the server reloads those that are open.
+    // Only views that read a touched type are old (ADR-0060); the server reloads those that are open.
     store.dropTypes(types, versions);
     views.schemaChanged(types);
     return;

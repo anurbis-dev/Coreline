@@ -32,7 +32,7 @@ import { RECORDS_PER_VIEW } from "./store.js";
  * @typedef {"page" | "record"} Pool which idle limit a view counts against: a page's list, or one record's parts
  * @typedef {{ key: string, view: LiveView, stop: () => void, resend: () => void, users: number, idleSince: number, eager: number, pool: Pool, generation: number,
  *   safe: number | "live" | null, seqOf: () => number | null, types: string[] | null }} Entry
- *   `types`: the entity types the view reads, as the server said (ADR-0058); null while not known
+ *   `types`: the entity types the view reads, as the server said (ADR-0060); null while not known
  *   `safe`: the `seq` the view's records agree with, for storing it: a number while a `since` subscription catches up,
  *   "live" once they follow every change (then the connection's last `seq`), null while they may not be stored
  */
@@ -68,7 +68,7 @@ export class ViewCache {
   entries = new Map();
   /** @type {ReturnType<typeof setInterval> | undefined} */
   sweeper = undefined;
-  /** A view whose `generation` differs (a schema change it reads, ADR-0058) is not kept once released. */
+  /** A view whose `generation` differs (a schema change it reads, ADR-0060) is not kept once released. */
   generation = 0;
 
   /**
@@ -174,7 +174,7 @@ export class ViewCache {
       if (msg.t === "reload") {
         created.safe = null;
         // Access changed: nothing stored may be shown again (rule 3). A schema change already dropped what it made old
-        // (the `schema` notice comes first, ADR-0058); a catch-up only makes this view old.
+        // (the `schema` notice comes first, ADR-0060); a catch-up only makes this view old.
         if (msg.code !== "catch_up" && msg.code !== "schema") this.persist?.invalidate();
         // What an idle view holds may no longer be visible to this person, so it is not kept. A shown view refetches
         // its rows from the next id list (LiveView.stale), or keeps them on screen after a catch-up (LiveView.recheck).
@@ -274,7 +274,7 @@ export class ViewCache {
 
   /** After a schema change: ends every view nobody shows, and views shown now end when their page lets them go. */
   /**
-   * The schema changed: idle views are ended and shown ones are not kept once released. With `types` (ADR-0058),
+   * The schema changed: idle views are ended and shown ones are not kept once released. With `types` (ADR-0060),
    * only the views that read a touched type, or that do not say what they read.
    * @param {string[]} [types]
    */

@@ -434,7 +434,7 @@ test("a stored view not read with the page is read before subscribing", async ()
   cache.forgetAll();
 });
 
-test("a schema change ends only the idle views that read a touched type (ADR-0058)", () => {
+test("a schema change ends only the idle views that read a touched type (ADR-0060)", () => {
   const rt = fakeRealtime();
   const persist = fakePersist();
   const cache = new ViewCache(rt.subscribe.bind(rt), { persist });
