@@ -103,6 +103,11 @@ Administrators change their own password without the current one (ADR-0054 amend
 - The admin account page (`/admin/users/:id`) already set or reset any account's password, the administrator's own included, without the current one. Now `POST /api/auth/password` skips the current password for administrators too, so "My account" and `coreline me password` (one stdin line) work the same way; the "My account" form hides the field for them. Non-administrators still need it. Test: `account-routes.test.ts`.
 - The forced-change screen (`ct-password.js`) still asks for the current or temporary password; the server accepts the change without it for an administrator.
 
+Pictures update live (ADR-0061, `stage/live-thumbnails`, 2026-12-08, the owner reported that an uploaded user picture needed a page reload):
+- Cause: the hub sent `columns_stale` only when a view's linked columns depended on other types. A thumbnail read only from the record's own field (person, step, project: types without configured sources) never got a notice. A picture the browser cannot show (TIFF, EXR, HEIC, or over 10 MB) also got no signal when the worker finished its previews.
+- Fix: a view with any linked column now gets its own changed rows in `columns_stale`. The worker sends `pg_notify('files', id)` after making renditions, and the hub finds the records holding the file (one query per type with file fields) and sends them the same notice. The protocol is unchanged. Test: `apps/server/src/api/thumbnails.test.ts` (last test).
+- The agent test "each server and user has its own data folder" fails on this Windows PC on main too; it is unrelated to this change. Running all server tests in parallel on the owner's PC (with the local server up) hits connection limits; `--test-concurrency=4` passes (535).
+
 ## Done
 
 - Stage 0 and M1 are in `main` (PRs #1-#10): test runner (ADR-0004), 10M-record generator and benchmarks (`docs/benchmarks/`), storage decision (ADR-0001), install / backup / restore / move scripts tested in CI (ADR-0005), filter language (ADR-0006), data core with journal (ADR-0007), HTTP API (`docs/API.md`), schema export and import, background field storage moves (ADR-0008), GitHub Codespaces setup (`.devcontainer/`).

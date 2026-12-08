@@ -199,6 +199,8 @@ export async function processFile(pool: pg.Pool, storages: StorageRegistry, file
       );
     }
     await pool.query("UPDATE files SET status = 'ready', skipped = NULL, error = NULL, processed_at = now(), updated_at = now() WHERE id = $1", [fileId]);
+    // Pictures shown from this file change with its previews: open views refresh them (ADR-0061).
+    if (renditions.length) await pool.query("SELECT pg_notify('files', $1)", [String(fileId)]);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

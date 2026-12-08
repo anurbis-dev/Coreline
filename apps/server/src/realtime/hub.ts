@@ -5,7 +5,7 @@ import type { IncomingMessage, Server } from "node:http";
 import type { Duplex } from "node:stream";
 import pg from "pg";
 import { WebSocketServer, type WebSocket } from "ws";
-import { evaluateFilter, validateFilter, type EntityRecord, type ResolvedCondition, type ResolvedFilter } from "@coreline/shared";
+import { FILE_TYPES, evaluateFilter, validateFilter, type EntityRecord, type ResolvedCondition, type ResolvedFilter } from "@coreline/shared";
 import { USER_EVENT, type AuthService, type User } from "../auth/auth.ts";
 import type { Access, PermissionService } from "../auth/permissions.ts";
 import type { SchemaCache } from "../api/schema-cache.ts";
@@ -38,6 +38,8 @@ interface Subscription {
   /** Filter or row condition goes through links: membership is decided in SQL, and linked types are watched. */
   viaSql: boolean;
   dependsOn: Set<string>;
+  /** Whether the view asked for linked columns: its own records' changes can change them too (a thumbnail field). */
+  columns: boolean;
   /** Types whose changes can change the view's linked columns (ADR-0020). */
   columnTypes: Set<string>;
   /**
@@ -148,6 +150,7 @@ export class RealtimeHub {
     await this.listener.connect();
     this.listener.on("notification", (n) => {
       if (n.channel === "notifications") void this.serialize(() => this.pushUnread(n.payload ?? "*")).catch(() => {});
+      else if (n.channel === "files") this.fileReady(Number(n.payload));
       else this.schedulePump();
     });
     this.listener.on("error", () => {
@@ -155,6 +158,7 @@ export class RealtimeHub {
     });
     await this.listener.query("LISTEN events");
     await this.listener.query("LISTEN notifications");
+    await this.listener.query("LISTEN files");
     this.recheckTimer = setInterval(() => void this.serialize(() => this.recheckSessions()).catch(() => {}), RECHECK_MS);
     this.recheckTimer.unref();
     server.on("upgrade", (req, socket, head) => {
@@ -342,7 +346,7 @@ export class RealtimeHub {
       for (const p of paths) for (const t of hopTypes(p, `aggregates path "${String(p)}"`)) aggregateTypes.add(t);
     }
     const types = new Set([type, ...dependsOn, ...columnTypes, ...sortTypes, ...(aggregateTypes ?? [])]);
-    const sub: Subscription = { sub: subId, type, filterInput, sort, filter, viaSql: dependsOn.size > 0, dependsOn, columnTypes, types, sortTypes, timeZone, aggregateTypes, throttle: new Map(), ids: new Set(), fromSeq: 0 };
+    const sub: Subscription = { sub: subId, type, filterInput, sort, filter, viaSql: dependsOn.size > 0, dependsOn, columns: columns !== undefined, columnTypes, types, sortTypes, timeZone, aggregateTypes, throttle: new Map(), ids: new Set(), fromSeq: 0 };
 
     // The id list and the journal position come from one snapshot, so they agree exactly (ADR-0010).
     const client = await this.deps.pool.connect();
@@ -454,6 +458,51 @@ export class RealtimeHub {
     return ok;
   }
 
+  // --- Processed files -------------------------------------------------------------------------
+
+  /** Files the media worker finished since the last pass (ADR-0061), handled together. */
+  private readyFiles = new Set<number>();
+
+  private fileReady(id: number): void {
+    if (!Number.isSafeInteger(id) || id <= 0 || this.closed) return;
+    const first = !this.readyFiles.size;
+    this.readyFiles.add(id);
+    if (first) void this.serialize(() => this.filesReady()).catch(() => {});
+  }
+
+  /**
+   * A file got its previews: the pictures of records that hold it change although no record did. Views with linked
+   * columns get the same "columns_stale" notice a change of those records would give.
+   */
+  private async filesReady(): Promise<void> {
+    const files = [...this.readyFiles].map(String);
+    this.readyFiles.clear();
+    if (!files.length || !this.conns.size) return;
+    const schema = await this.deps.schemas.get();
+    const holders = new Map<string, Set<number>>();
+    for (const type of schema.types.values()) {
+      const refs: string[] = [];
+      const params: unknown[] = [files];
+      for (const f of type.fields.values()) {
+        if (f.builtin || !FILE_TYPES.has(f.def.type)) continue;
+        if (f.storage.kind === "column") refs.push(`"${f.storage.column}"->>'id'`);
+        else refs.push(`data->$${params.push(f.storage.key)}::text->>'id'`);
+      }
+      if (!refs.length) continue;
+      const r = await this.deps.pool.query(`SELECT id FROM "${type.table}" WHERE deleted_at IS NULL AND (${refs.map((x) => `${x} = ANY($1::text[])`).join(" OR ")})`, params);
+      if (r.rows.length) holders.set(type.key, new Set(r.rows.map((x) => Number(x.id))));
+    }
+    if (!holders.size) return;
+    for (const conn of this.conns) {
+      for (const sub of conn.subs.values()) {
+        if (!sub.columns) continue;
+        const types = [...sub.columnTypes].filter((t) => holders.has(t));
+        const own = [...(holders.get(sub.type) ?? [])].filter((id) => sub.ids.has(id));
+        if (types.length || own.length) this.notifyStale(conn, sub, "columns_stale", types, own);
+      }
+    }
+  }
+
   // --- Event pump ------------------------------------------------------------------------------
 
   private schedulePump(): void {
@@ -557,7 +606,7 @@ export class RealtimeHub {
           if (sub.viaSql) changes.push(...(await this.refreshMembership(conn, sub, schema, ids)));
           else changes.push(...this.evaluateInMemory(conn, sub, ids, records.get(sub.type) ?? new Map()));
         }
-        if (sub.columnTypes.size) {
+        if (sub.columns) {
           const types = [...sub.columnTypes].filter((t) => (byType.get(t) ?? []).some((x) => x.seq > sub.fromSeq));
           const ownIds = [...new Set(own)].filter((id) => sub.ids.has(id));
           if (types.length || ownIds.length) stale.push({ sub, kind: "columns_stale", types, ids: ownIds });

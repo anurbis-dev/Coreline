@@ -115,17 +115,3 @@ export async function uploadFile(file) {
   const done = await api("POST", `/uploads/${upload.id}/complete`, {});
   return Number(done.id);
 }
-
-/**
- * Waits until the media worker has finished a file (renditions made), at most `ms`.
- * @param {number} fileId
- * @param {number} [ms]
- */
-export async function waitForProcessing(fileId, ms = 60_000) {
-  const until = Date.now() + ms;
-  while (Date.now() < until) {
-    const f = await api("GET", `/files/${fileId}`).catch(() => null);
-    if (!f || f.status !== "processing") return;
-    await new Promise((r) => setTimeout(r, 2000));
-  }
-}

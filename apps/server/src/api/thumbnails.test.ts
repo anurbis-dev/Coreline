@@ -3,7 +3,11 @@ import assert from "node:assert/strict";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { AddressInfo } from "node:net";
 import type { FastifyInstance } from "fastify";
+import { WebSocket } from "ws";
+import { RealtimeHub } from "../realtime/hub.ts";
+import { SchemaCache } from "./schema-cache.ts";
 import { buildApp } from "../app.ts";
 import { MetaService } from "../meta/meta.ts";
 import { AuthService } from "../auth/auth.ts";
@@ -19,6 +23,7 @@ describe("thumbnails (ADR-0028)", { skip: skipWithoutDb }, () => {
   let app: FastifyInstance;
   let meta: MetaService;
   let perms: PermissionService;
+  let auth: AuthService;
   const tokens: Record<string, string> = {};
   const ids: Record<string, number> = {};
 
@@ -54,7 +59,7 @@ describe("thumbnails (ADR-0028)", { skip: skipWithoutDb }, () => {
     await meta.createEntityType(null, { key: "version", label: "Version", thumbnailField: false });
     await meta.createField(null, "version", { key: "entity", label: "Link", type: "entity", settings: { targets: ["shot"] } });
     await meta.createField(null, "version", { key: "media", label: "Media", type: "file" });
-    const auth = new AuthService(db.pool);
+    auth = new AuthService(db.pool);
     perms = new PermissionService(db.pool);
     await auth.createUser({ login: "admin", name: "Admin", password: "admin-password", isAdmin: true });
     await auth.createUser({ login: "ann", name: "Ann", password: "ann-password-1" });
@@ -155,5 +160,58 @@ describe("thumbnails (ADR-0028)", { skip: skipWithoutDb }, () => {
     const doc = await exportSchema(db.pool);
     assert.deepEqual(doc.entityTypes.find((t) => t.key === "task")!.thumbnail, [{ field: "thumbnail" }, { path: "entity.thumbnail" }, { link: "entity" }]);
     assert.equal(doc.entityTypes.find((t) => t.key === "shot")!.thumbnail?.length, 2);
+  });
+
+  test("a picture from the record's own field shows live: on upload and when its previews are made (ADR-0061)", async () => {
+    // A type whose thumbnail is only its own field (as people are): its linked column depends on no other type.
+    await meta.createEntityType(null, { key: "crew", label: "Crew" });
+    await app.listen({ host: "127.0.0.1", port: 0 });
+    const hub = new RealtimeHub({ pool: db.pool, databaseUrl: db.url, schemas: new SchemaCache(db.pool, meta), auth, perms, staleIntervalMs: 0 });
+    await hub.start(app.server);
+    const ws = new WebSocket(`ws://127.0.0.1:${(app.server.address() as AddressInfo).port}/api/ws`, { headers: { authorization: `Bearer ${tokens.admin}` } });
+    try {
+      const inbox: Array<Record<string, any>> = [];
+      ws.on("message", (d) => inbox.push(JSON.parse(d.toString())));
+      await new Promise((r) => ws.once("open", r));
+      const waitFor = async (pred: (m: Record<string, any>) => boolean, after: number) => {
+        for (let i = 0; i < 100; i++) {
+          const m = inbox.slice(after).find(pred);
+          if (m) return m;
+          await new Promise((r) => setTimeout(r, 30));
+        }
+        throw new Error(`no matching message in ${JSON.stringify(inbox.slice(after))}`);
+      };
+      const ann = await create("crew", {});
+      const bob = await create("crew", {});
+      ws.send(JSON.stringify({ t: "sub", sub: "crew", type: "crew", columns: [{ thumbnail: true }] }));
+      await waitFor((m) => m.t === "view" && m.sub === "crew", 0);
+
+      // An upload sets the field: the row's picture is stale although no other type changed.
+      let mark = inbox.length;
+      const png = await file("ann.png", "image/png", 5000);
+      const r = await call("admin", "POST", "/api/batch", { ops: [{ op: "update", type: "crew", id: ann, version: 1, fields: { thumbnail: png } }] });
+      assert.equal(r.status, 200, JSON.stringify(r.body));
+      assert.deepEqual(await waitFor((m) => m.t === "columns_stale", mark), { t: "columns_stale", sub: "crew", ids: [ann] });
+
+      // A picture browsers cannot show appears once the media worker has made its previews, which it announces.
+      const tif = await file("bob.tif", "image/tiff", 5000);
+      await call("admin", "POST", "/api/batch", { ops: [{ op: "update", type: "crew", id: bob, version: 1, fields: { thumbnail: tif } }] });
+      await waitFor((m) => m.t === "columns_stale" && m.ids?.includes(bob), mark);
+      assert.equal((await thumbs("admin", "crew"))[bob], null, "no picture before the previews");
+      await db.pool.query("INSERT INTO renditions (file_id, kind, key, mime, size, width, height) VALUES ($1, 'thumb', 'bob/thumb', 'image/webp', 1, 200, 100)", [tif.id]);
+      mark = inbox.length;
+      await db.pool.query("SELECT pg_notify('files', $1)", [String(tif.id)]);
+      assert.deepEqual(await waitFor((m) => m.t === "columns_stale", mark), { t: "columns_stale", sub: "crew", ids: [bob] });
+      assert.match((await thumbs("admin", "crew"))[bob].url, /\/thumb\?/);
+
+      // A file no record of the view holds sends nothing.
+      mark = inbox.length;
+      await db.pool.query("SELECT pg_notify('files', $1)", [String(png.id + 1000)]);
+      await new Promise((r) => setTimeout(r, 300));
+      assert.equal(inbox.slice(mark).some((m) => m.t === "columns_stale"), false);
+    } finally {
+      ws.close();
+      await hub.stop();
+    }
   });
 });
