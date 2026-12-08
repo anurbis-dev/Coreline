@@ -8,8 +8,9 @@ import { GROUP_LIMIT, groupRows } from "../lib/grouping.js";
 import { fieldLabelForGroup } from "../lib/group-label.js";
 import { nextSort, readGridState, viewFilter, writeGridState } from "../lib/grid-state.js";
 import { NAMES_EVENT, links } from "../lib/links.js";
+import { PATH_SEPARATOR, pathChoices, resolvePath } from "../lib/field-paths.js";
 import { CHANGE_EVENT } from "../lib/live-view.js";
-import { DENSITIES, VIEW_MODES, choiceWidth, loadConfig, saveConfig } from "../lib/page-config.js";
+import { DENSITIES, VIEW_MODES, choiceWidth, defaultWidth, loadConfig, saveConfig } from "../lib/page-config.js";
 import { usedFields } from "../lib/project-settings.js";
 import { STATE_EVENT, SCHEMA_EVENT, realtime } from "../lib/realtime.js";
 import { recordHref } from "../lib/record-paths.js";
@@ -54,6 +55,13 @@ const GRID_IMAGES = imageCache();
  */
 
 const PHONE = "(max-width: 40rem)";
+/** A column or group key with a dot is a path through links (plan F2). @param {string} key */
+const isPathKey = (key) => key.includes(".");
+/** Linked columns one view may ask for (the server's limit, ADR-0020). */
+const MAX_COLUMNS = 20;
+/** Field types a column through links does not show (no value to read in a cell). */
+const NOT_COLUMN = new Set(["longtext", "file", "image"]);
+
 const MODE_ICONS = { table: "table", cards: "cards", list: "list" };
 const MODE_LABELS = { table: "grid.viewTable", cards: "grid.viewCards", list: "grid.viewList" };
 const DENSITY_LABELS = { compact: "grid.densityCompact", comfortable: "grid.densityComfortable", media: "grid.densityMedia" };
@@ -115,6 +123,14 @@ export class CtGrid extends HTMLElement {
   toolbarTools = h("div", { class: "ct-toolbar__tools" });
   footer = h("div", { class: "ct-page__footer" });
   noticeEl = h("p", { class: "ct-page__notice", role: "status" });
+  /** Resolved columns through links, per schema. @type {{ schema: unknown, fields: Map<string, Field | null> }} */
+  pathCache = { schema: null, fields: new Map() };
+  /** The column specs the live view was opened with (JSON). */
+  subscribedColumns = "";
+  /** The view whose missing column values were asked for, so grouping asks once per view. @type {unknown} */
+  columnsAsked = null;
+  /** Default width of a choice column, from the schema. @type {(f: Field) => number | undefined} */
+  widthOf = () => undefined;
   /** The studio's default Filters panel sections per type (`ui.filterSections`). @type {Record<string, unknown[]> | null} */
   studioSections = null;
   /** The docked Filters panel, when open. @type {ReturnType<typeof createFacets> | null} */
@@ -234,16 +250,18 @@ export class CtGrid extends HTMLElement {
         this.scheduleDraw();
       },
     };
-    const before = this.hasThumbnail();
+    // Choice columns as wide as their longest label, hidden ones too (records may still hold them), so a status
+    // pill is read whole; a column through links gets the same.
+    this.widthOf = (/** @type {Field} */ f) => (f.type === "status" || f.type === "enum" ? choiceWidth(choicesOf(schema, f).map((c) => c.label ?? c.key)) : undefined);
     this.config = loadConfig(type.key, this.columnFields(), type.displayField, {
+      pathField: (key) => this.pathField(key),
       phone: this.phone.matches,
-      // Choice columns as wide as their longest label, hidden ones too (records may still hold them), so a status
-      // pill is read whole.
-      widthOf: (f) => (f.type === "status" || f.type === "enum" ? choiceWidth(choicesOf(schema, f).map((c) => c.label ?? c.key)) : undefined),
+      widthOf: this.widthOf,
     });
     if (firstTime) return;
     this.buildBody();
-    if (before !== this.hasThumbnail()) this.subscribe();
+    // Compared with what the live view was opened with: the schema may have made a path readable or not.
+    if (this.subscribedColumns !== this.columnsKey()) this.subscribe();
   }
 
   /**
@@ -263,7 +281,69 @@ export class CtGrid extends HTMLElement {
   /** @param {string} key */
   fieldOf(key) {
     if (key === THUMBNAIL_KEY) return this.columnFields().find((f) => f.key === key);
+    if (isPathKey(key)) return this.pathField(key);
     return this.type?.fields.find((f) => f.key === key);
+  }
+
+  /**
+   * A column through links (plan F2, ADR-0020): the field at the end of the path, under the path's key and label.
+   * Read-only here; its values come with the rows (`columns`).
+   * @param {string} key
+   * @returns {Field | undefined}
+   */
+  pathField(key) {
+    const type = this.type;
+    if (!type || !this.schema) return undefined;
+    // Cells look their field up on every draw: resolved once per schema.
+    if (this.pathCache.schema !== this.schema) this.pathCache = { schema: this.schema, fields: new Map() };
+    const cached = this.pathCache.fields.get(key);
+    if (cached !== undefined) return cached ?? undefined;
+    const p = resolvePath(this.schema, type.key, key);
+    /** @type {Field | null} */
+    const field = p && p.hops > 0 ? { ...p.field, key, label: p.label, builtin: false, editable: false, description: p.field.description || p.label } : null;
+    this.pathCache.fields.set(key, field);
+    return field ?? undefined;
+  }
+
+  /**
+   * What the view fetches besides the records: thumbnails when shown, and the values of the columns and groups
+   * through links (ADR-0020 path columns).
+   * @returns {object[]}
+   */
+  columnSpecs() {
+    const config = this.config;
+    if (!config) return [];
+    /** @type {object[]} */
+    const specs = this.hasThumbnail() ? [THUMBNAIL_COLUMN] : [];
+    // Columns through links are drawn by the table only; groups too (other modes do not group).
+    if (config.viewMode !== "table") return specs;
+    const keys = new Set([...config.group.map((g) => g.field).filter(isPathKey), ...config.columns.filter((c) => c.visible && isPathKey(c.key)).map((c) => c.key)]);
+    // Groups first: they must be fetched; columns past the server's limit are left empty rather than failing the view.
+    for (const key of keys) if (specs.length < MAX_COLUMNS && this.pathField(key)) specs.push({ key, path: key });
+    return specs;
+  }
+
+  /** The column specs as one value, to tell whether the view must be subscribed again. */
+  columnsKey() {
+    return JSON.stringify(this.columnSpecs());
+  }
+
+  /**
+   * Adds a column through links at the end, shown, or shows it again when it is there.
+   * @param {string} path
+   */
+  addPathColumn(path) {
+    const config = this.config;
+    const field = this.pathField(path);
+    if (!config || !field) return;
+    const before = this.columnsKey();
+    const existing = config.columns.find((c) => c.key === path);
+    if (existing) existing.visible = true;
+    else config.columns.push({ key: path, width: defaultWidth(field, false, { widthOf: this.widthOf }), pinned: false, visible: true });
+    this.saveConfig();
+    this.table?.drawHead();
+    if (before !== this.columnsKey()) this.subscribe();
+    else this.scheduleDraw();
   }
 
   /** Whether thumbnails are shown, so the view has to fetch them. */
@@ -336,13 +416,26 @@ export class CtGrid extends HTMLElement {
       void view.ensure(0, view.ids.length).catch(() => {});
       return;
     }
+    // Grouping through links needs every row's column values (rows restored from storage may have none yet).
+    if (config.group.some((g) => isPathKey(g.field))) {
+      const missing = view.ids.filter((id) => !view.columns.has(id));
+      if (missing.length) {
+        this.noticeEl.textContent = t("grid.groupLoading");
+        if (this.columnsAsked !== view) {
+          this.columnsAsked = view;
+          void view.refreshColumns(missing).catch(() => {});
+        }
+        return;
+      }
+    }
     this.noticeEl.textContent = "";
     this.groups = groupRows(
       view.ids,
       config.group,
       (id, key) => {
         const field = this.fieldOf(key);
-        const value = view.records.get(id)?.fields[key];
+        // A group through links reads the row's column value (fetched with the records, ADR-0020).
+        const value = isPathKey(key) ? view.columns.get(id)?.[key] : view.records.get(id)?.fields[key];
         return field ? fieldLabelForGroup(value, fieldText(this.schema, field, value), t("filter.noValue")) : { key: "", label: "" };
       },
       config.collapsed,
@@ -385,7 +478,8 @@ export class CtGrid extends HTMLElement {
   subscribe(keepPrevious = true) {
     const type = /** @type {EntityType} */ (this.type);
     this.releaseView(keepPrevious);
-    const columns = this.hasThumbnail() ? [THUMBNAIL_COLUMN] : [];
+    const columns = this.columnSpecs();
+    this.subscribedColumns = JSON.stringify(columns);
     const filter = viewFilter(this.state, this.projectId, undefined, listKeys(this.schema, type));
     // A view this tab showed recently is still subscribed and current (ADR-0046): it draws at once, nothing refetched.
     const { view, release } = views.open(
@@ -414,7 +508,7 @@ export class CtGrid extends HTMLElement {
     this.batch.draw();
     // Signed picture URLs last five hours or more; fetching them hourly keeps an open grid's pictures working.
     clearInterval(this.thumbnailTimer);
-    if (columns.length) this.thumbnailTimer = setInterval(() => view.markColumnsStale([...view.columns.keys()]), 3600_000);
+    if (this.hasThumbnail()) this.thumbnailTimer = setInterval(() => view.markColumnsStale([...view.columns.keys()]), 3600_000);
     const scroller = this.scrollerEl();
     if (scroller) scroller.scrollTop = 0;
     this.drawToolbar();
@@ -857,11 +951,11 @@ export class CtGrid extends HTMLElement {
   setViewMode(mode) {
     const config = this.config;
     if (!config) return;
-    const before = this.hasThumbnail();
+    const before = this.columnsKey();
     config.viewMode = mode;
     this.saveConfig();
     this.buildBody();
-    if (before !== this.hasThumbnail()) this.subscribe();
+    if (before !== this.columnsKey()) this.subscribe();
   }
 
   /** @param {import("../lib/page-config.js").Density} density */
@@ -881,9 +975,15 @@ export class CtGrid extends HTMLElement {
   setGroup(group) {
     const config = this.config;
     if (!config) return;
+    const before = this.columnsKey();
     config.group = group;
     config.collapsed = {};
     this.saveConfig();
+    // Grouping through a link needs that path's values with the rows.
+    if (before !== this.columnsKey()) {
+      this.subscribe();
+      return;
+    }
     this.drawToolbar();
     this.scheduleDraw();
   }
@@ -958,6 +1058,8 @@ export class CtGrid extends HTMLElement {
             { separator: true },
           ]
         : []),
+      // Fields of linked records as columns (plan F2): the same nested picker as the filter sections.
+      { label: t("grid.addLinkedField"), icon: "plus", submenu: () => this.linkedFieldItems(type, "", 0) },
       { heading: t("grid.toggleColumns") },
       ...config.columns.map((c) => {
         const field = this.fieldOf(c.key);
@@ -967,16 +1069,40 @@ export class CtGrid extends HTMLElement {
           checked: c.visible,
           keepOpen: true,
           onSelect: () => {
-            const before = this.hasThumbnail();
+            const before = this.columnsKey();
             c.visible = !c.visible;
             this.saveConfig();
             this.table?.drawHead();
-            if (before !== this.hasThumbnail()) this.subscribe();
+            if (before !== this.columnsKey()) this.subscribe();
             else this.scheduleDraw();
           },
         };
       }),
     ];
+  }
+
+  /**
+   * The nested picker for a column through links: at each level the fields of the linked type (only through a link:
+   * the type's own fields are in the list below), and the way further into its links, up to MAX_HOPS.
+   * @param {EntityType} type
+   * @param {string} prefix
+   * @param {number} hops
+   * @returns {import("../ui/popover.js").MenuItem[]}
+   */
+  linkedFieldItems(type, prefix, hops) {
+    // The server fetches at most MAX_COLUMNS linked columns per view (thumbnails included).
+    if (this.columnSpecs().length >= MAX_COLUMNS) return [{ label: t("grid.linkedFieldsFull", { max: MAX_COLUMNS }), disabled: true }];
+    const shown = new Set((this.config?.columns ?? []).filter((c) => c.visible).map((c) => c.key));
+    /** @type {import("../ui/popover.js").MenuItem[]} */
+    const items = [];
+    for (const c of pathChoices(this.schema, type, prefix, hops)) {
+      if (hops > 0 && !NOT_COLUMN.has(c.field.type) && !shown.has(c.path)) items.push({ label: c.label, hint: typeLabel(c.field.type), onSelect: () => this.addPathColumn(c.path) });
+      for (const n of c.next ?? []) {
+        const name = (c.next?.length ?? 0) > 1 ? `${c.label}${PATH_SEPARATOR}${n.type.label}` : c.label;
+        items.push({ label: `${name}${PATH_SEPARATOR}…`, submenu: () => this.linkedFieldItems(n.type, n.path, hops + 1) });
+      }
+    }
+    return items.length ? items : [{ label: t("grid.noLinkedFields"), disabled: true }];
   }
 
   /**
@@ -990,8 +1116,12 @@ export class CtGrid extends HTMLElement {
     const field = this.fieldOf(key);
     const col = config?.columns.find((c) => c.key === key);
     if (!config || !type || !field || !col) return;
-    const sortable = this.columnFields().filter((f) => f.type !== "thumbnail" && !["multi_entity", "tags", "multi_enum", "file", "image"].includes(f.type));
-    const groupable = this.columnFields().filter((f) => f.type !== "thumbnail" && !["longtext", "file", "image"].includes(f.type));
+    // Columns through links sort on the server (ADR-0048 path sort) and group from their fetched values.
+    // Visible ones, and any a sort or a group names (it may be hidden), so the dialogs show the rule as it is.
+    const pathKeys = new Set([...config.columns.filter((c) => c.visible && isPathKey(c.key)).map((c) => c.key), ...this.state.sort.map((r) => r.field).filter(isPathKey), ...config.group.map((g) => g.field).filter(isPathKey)]);
+    const pathColumns = [...pathKeys].map((k) => this.pathField(k)).filter((f) => f !== undefined);
+    const sortable = [...this.columnFields(), ...pathColumns].filter((f) => f.type !== "thumbnail" && !["multi_entity", "tags", "multi_enum", "file", "image"].includes(f.type));
+    const groupable = [...this.columnFields(), ...pathColumns].filter((f) => f.type !== "thumbnail" && !["longtext", "file", "image"].includes(f.type));
     const admin = currentUser()?.isAdmin;
     openMenu({
       point,
@@ -1009,7 +1139,7 @@ export class CtGrid extends HTMLElement {
             this.scheduleDraw();
           },
         },
-        ...(admin && !field.builtin && field.type !== "thumbnail" ? [{ label: t("grid.configureField"), icon: "sliders", onSelect: () => void editFieldForm(this.schema, type, field) }] : []),
+        ...(admin && !field.builtin && field.type !== "thumbnail" && !isPathKey(key) ? [{ label: t("grid.configureField"), icon: "sliders", onSelect: () => void editFieldForm(this.schema, type, field) }] : []),
         {
           label: t("grid.advancedSort"),
           icon: "sort",
