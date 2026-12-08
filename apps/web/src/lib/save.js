@@ -4,6 +4,8 @@
 import { t } from "../i18n/index.js";
 import { showError, showMessage, showUndo } from "../ui/toast.js";
 import { ApiError, api } from "./api.js";
+import { choicesOf, loadSchema } from "./schema.js";
+import { askTimeLog, CANCELLED } from "./time-log.js";
 
 /**
  * @typedef {import("./live-view.js").RecordData} RecordData
@@ -39,6 +41,16 @@ function saveErrorText(e) {
  */
 export async function saveField(record, field, value, onSaved) {
   const before = record.fields[field.key] ?? null;
+  // Submitting work (a status of `tasks.model.timeLogs.askOn`) asks for the time spent first (ADR-0059).
+  let log = null;
+  try {
+    const label = choicesOf(await loadSchema(record.projectId), field).find((c) => c.key === value)?.label ?? String(value);
+    log = await askTimeLog(record, field.key, value, label);
+  } catch {
+    // Without the settings or the schema the change is saved as asked, without the question.
+  }
+  if (log === CANCELLED) return false;
+  if (log) return saveWithLog(record, field, value, log, onSaved);
   try {
     const saved = await update(record.type, record.id, record.version, { [field.key]: value });
     if (saved) onSaved?.(saved);
@@ -46,6 +58,33 @@ export async function saveField(record, field, value, onSaved) {
       // Written with the version just saved, so a newer change by someone else is not overwritten.
       const undone = saved ? await update(record.type, record.id, saved.version, { [field.key]: before }) : undefined;
       if (undone) onSaved?.(undone);
+    });
+    return true;
+  } catch (e) {
+    showError(saveErrorText(e));
+    return false;
+  }
+}
+
+/**
+ * The change and its time log in one batch (ADR-0059); undo takes back both, by the batch's transaction (ADR-0017).
+ * @param {RecordData} record
+ * @param {Field} field
+ * @param {unknown} value
+ * @param {object} log the time log's create operation
+ * @param {(record: RecordData) => void} [onSaved]
+ */
+async function saveWithLog(record, field, value, log, onSaved) {
+  try {
+    const res = await api("POST", "/batch", {
+      ops: [{ op: "update", type: record.type, id: record.id, version: record.version, fields: { [field.key]: value } }, log],
+      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    });
+    const saved = res.records?.[0];
+    if (saved) onSaved?.(saved);
+    const tx = res.seq?.first;
+    showUndo(t("timeLog.saved", { field: field.label }), async () => {
+      if (tx !== undefined && tx !== null) await api("POST", "/undo", { tx });
     });
     return true;
   } catch (e) {

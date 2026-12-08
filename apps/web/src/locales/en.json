@@ -1414,5 +1414,12 @@
   "overview.widget.versions": "Latest versions",
   "overview.widget.notes": "Open notes",
   "overview.widget.activity": "Activity",
-  "overview.widget.team": "Team"
+  "overview.widget.team": "Team",
+  "timeLog.title": "How long did this take?",
+  "timeLog.save": "Set {status}",
+  "timeLog.time": "Time spent",
+  "timeLog.timeHint": "For example 1h30m, 45m or 90 (minutes). Leave empty to change the status without logging time.",
+  "timeLog.note": "Note",
+  "timeLog.invalid": "Enter a time of at least a minute, like 1h30m, 45m or 90.",
+  "timeLog.saved": "Changed {field} and logged the time"
 }
