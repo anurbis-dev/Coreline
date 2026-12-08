@@ -13,7 +13,7 @@ import { sessionCookie } from "../api/auth-routes.ts";
 import { columnDependencies, type ColumnSpec } from "../data/columns.ts";
 import { queryIds, QueryError, type SortKey } from "../data/query.ts";
 import { rowToRecord, selectColumns, type StoredRecord } from "../data/records.ts";
-import { PROJECT_TYPE, type EntityTypeMeta, type LoadedSchema } from "../meta/meta.ts";
+import { PROJECT_TYPE, schemaTypeVersions, type EntityTypeMeta, type LoadedSchema } from "../meta/meta.ts";
 import { unreadCount } from "../notifications/notifications.ts";
 import type { FileService } from "../files/files.ts";
 import { DeckRouter } from "./decks.ts";
@@ -40,6 +40,11 @@ interface Subscription {
   dependsOn: Set<string>;
   /** Types whose changes can change the view's linked columns (ADR-0020). */
   columnTypes: Set<string>;
+  /**
+   * Every type the view reads (ADR-0060): its own, the filter's and row condition's paths, linked columns, path sorts
+   * and aggregates. A schema change of one of them reloads the view; other schema changes leave it live.
+   */
+  types: Set<string>;
   /** Types a path sort goes through (ADR-0048): their changes reorder the view, so it is sent again, ordered. */
   sortTypes: Set<string>;
   timeZone: string | undefined;
@@ -87,7 +92,8 @@ interface Connection {
   reviews: Map<string, ReviewSub>;
 }
 
-type BatchEvent = { seq: number; entity_type: string; entity_id: number; op: string };
+/** `types`: for a "schema" event, the entity types it touched (ADR-0060), or "all"; null for older events. */
+type BatchEvent = { seq: number; entity_type: string; entity_id: number; op: string; types?: string[] | "all" | null };
 
 type Change = { sub: string; op: "upsert"; id: number; record: StoredRecord } | { sub: string; op: "remove"; id: number };
 
@@ -115,6 +121,8 @@ export class RealtimeHub {
   private listener: pg.Client | null = null;
   private lastSeq = 0;
   private permVersion = 0;
+  /** Each entity type's schema version (ADR-0060), moved by the schema events this hub has processed. */
+  private typeVersions: Record<string, number> = {};
   /** Serializes the event pump and subscription setup. */
   private chain: Promise<unknown> = Promise.resolve();
   private pumping = false;
@@ -135,6 +143,7 @@ export class RealtimeHub {
   async start(server: Server): Promise<void> {
     this.lastSeq = await this.counter();
     this.permVersion = await this.permissionsVersion();
+    this.typeVersions = await schemaTypeVersions(this.deps.pool);
     this.listener = new pg.Client({ connectionString: this.deps.databaseUrl });
     await this.listener.connect();
     this.listener.on("notification", (n) => {
@@ -332,7 +341,8 @@ export class RealtimeHub {
       aggregateTypes = new Set([type, ...dependsOn]);
       for (const p of paths) for (const t of hopTypes(p, `aggregates path "${String(p)}"`)) aggregateTypes.add(t);
     }
-    const sub: Subscription = { sub: subId, type, filterInput, sort, filter, viaSql: dependsOn.size > 0, dependsOn, columnTypes, sortTypes, timeZone, aggregateTypes, throttle: new Map(), ids: new Set(), fromSeq: 0 };
+    const types = new Set([type, ...dependsOn, ...columnTypes, ...sortTypes, ...(aggregateTypes ?? [])]);
+    const sub: Subscription = { sub: subId, type, filterInput, sort, filter, viaSql: dependsOn.size > 0, dependsOn, columnTypes, types, sortTypes, timeZone, aggregateTypes, throttle: new Map(), ids: new Set(), fromSeq: 0 };
 
     // The id list and the journal position come from one snapshot, so they agree exactly (ADR-0010).
     const client = await this.deps.pool.connect();
@@ -356,7 +366,7 @@ export class RealtimeHub {
     sub.ids = new Set(ids);
     sub.fromSeq = seq;
     conn.subs.set(subId, sub);
-    send(conn, { t: "view", sub: subId, seq, ids });
+    send(conn, { t: "view", sub: subId, seq, ids, types: [...types] });
 
     // Records in the view that changed after the client's last update: send them so it refetches nothing.
     if (since !== null && since < seq) {
@@ -460,7 +470,7 @@ export class RealtimeHub {
   private async pump(): Promise<void> {
     for (;;) {
       const r = await this.deps.pool.query(
-        "SELECT seq, entity_type, entity_id, op FROM events WHERE seq > $1 ORDER BY seq LIMIT $2",
+        "SELECT seq, entity_type, entity_id, op, CASE WHEN op = 'schema' THEN changes->'types' END AS types FROM events WHERE seq > $1 ORDER BY seq LIMIT $2",
         [this.lastSeq, BATCH],
       );
       if (r.rowCount === 0) return;
@@ -475,21 +485,36 @@ export class RealtimeHub {
     await this.announceUsers(events);
     const schemaChanged = events.some((e) => e.op === "schema");
     const permVersion = await this.permissionsVersion();
-    if (schemaChanged || permVersion !== this.permVersion) {
-      // Schema or permissions moved: every view may be different; clients re-subscribe (and refetch the schema).
+    const permsChanged = permVersion !== this.permVersion;
+    if (schemaChanged || permsChanged) {
       this.permVersion = permVersion;
       const schema = schemaChanged ? await this.deps.schemas.reload() : await this.deps.schemas.get();
+      // The types the batch's schema events touched (ADR-0060); null when one does not say (written before ADR-0060).
+      const touched = schemaChanged ? this.applySchemaEvents(events, schema) : new Set<string>();
+      // Without the types, the map is read again from the table, which every schema write keeps.
+      if (touched === null) this.typeVersions = await schemaTypeVersions(this.deps.pool);
       // Admin changes (deactivation, admin flag, person link) also bump the permissions version.
       await this.recheckSessions();
       for (const conn of this.conns) {
         conn.access = await this.deps.perms.accessFor(conn.user, schema);
-        if (schemaChanged) send(conn, { t: "schema", version: schema.version });
-        for (const sub of [...conn.subs.keys(), ...conn.reviews.keys()]) send(conn, { t: "reload", sub, code: schemaChanged ? "schema" : "access", reason: schemaChanged ? "schema changed" : "permissions changed" });
-        conn.subs.clear();
-        conn.reviews.clear();
+        if (schemaChanged) send(conn, { t: "schema", version: schema.version, ...(touched ? { types: [...touched], typeVersions: this.typeVersions } : {}) });
+        // Permissions moved, or a schema change that does not say what it touched: every view may be different, and
+        // clients subscribe again. Otherwise only the views that read a touched type.
+        const all = permsChanged || touched === null;
+        const code = permsChanged ? "access" : "schema";
+        const reason = permsChanged ? "permissions changed" : "schema changed";
+        for (const sub of [...conn.subs.values()]) {
+          if (!all && ![...sub.types].some((t) => touched!.has(t))) continue;
+          send(conn, { t: "reload", sub: sub.sub, code, reason });
+          conn.subs.delete(sub.sub);
+        }
+        for (const review of [...conn.reviews.values()]) {
+          if (!all && !touched!.has(review.target.type) && ![...review.dependsOn].some((t) => touched!.has(t))) continue;
+          send(conn, { t: "reload", sub: review.sub, code, reason });
+          conn.reviews.delete(review.sub);
+        }
       }
-      this.lastSeq = lastSeq;
-      return;
+      // Views left live take the batch's record changes below, as usual.
     }
 
     const schema = await this.deps.schemas.get();
@@ -573,7 +598,7 @@ export class RealtimeHub {
           continue;
         }
         sub.ids = new Set(ids);
-        send(conn, { t: "view", sub: sub.sub, seq: lastSeq, ids });
+        send(conn, { t: "view", sub: sub.sub, seq: lastSeq, ids, types: [...sub.types] });
       }
       // After the delta, so a client refreshing columns already holds the new rows.
       for (const m of stale) this.notifyStale(conn, m.sub, m.kind, m.types, m.ids);
@@ -597,6 +622,30 @@ export class RealtimeHub {
    * Project configuration saves (ADR-0051): `{ t: "pipeline", project }` (null for the studio) to every connection that
    * may read that configuration, so open screens and Decks read it again. Rare, so one visibility query per reader.
    */
+  /**
+   * Moves `typeVersions` by the batch's schema events, in journal order, and returns the types they touched; null when
+   * an event does not name its types (journaled before ADR-0060). "all" touches every type of the schema.
+   */
+  private applySchemaEvents(events: BatchEvent[], schema: LoadedSchema): Set<string> | null {
+    const touched = new Set<string>();
+    let known = true;
+    for (const e of events) {
+      if (e.op !== "schema") continue;
+      const types = e.types === "all" ? [...new Set([...schema.types.keys(), ...Object.keys(this.typeVersions)])] : Array.isArray(e.types) ? e.types : null;
+      if (!types) {
+        known = false;
+        continue;
+      }
+      const version = Number(e.entity_id);
+      this.typeVersions = { ...this.typeVersions };
+      for (const t of types) {
+        this.typeVersions[t] = version;
+        touched.add(t);
+      }
+    }
+    return known ? touched : null;
+  }
+
   private async announcePipeline(events: BatchEvent[]): Promise<void> {
     const projects = [...new Set(events.filter((e) => e.entity_type === PIPELINE_EVENT).map((e) => Number(e.entity_id)))];
     if (!projects.length || !this.conns.size) return;

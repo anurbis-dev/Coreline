@@ -19,7 +19,7 @@ type Msg = { t: string; [k: string]: unknown };
 /** A test client that queues server messages and waits for the next one matching a predicate. */
 class Client {
   readonly ws: WebSocket;
-  private readonly inbox: Msg[] = [];
+  readonly inbox: Msg[] = [];
   private waiters: Array<{ pred: (m: Msg) => boolean; resolve: (m: Msg) => void }> = [];
 
   constructor(url: string, token: string) {
@@ -323,5 +323,33 @@ describe("realtime views", { skip: skipWithoutDb }, () => {
     assert.equal(reload.sub, "mine");
     assert.equal(reload.code, "access");
     ann.close();
+  });
+
+  test("a schema change reloads only the views that read a touched type (ADR-0060)", async () => {
+    const c = await connect("admin");
+    c.send({ t: "sub", sub: "shots", type: "shot" });
+    c.send({ t: "sub", sub: "via", type: "task", filter: { field: "entity.code", op: "is", value: "sh010" } });
+    c.send({ t: "sub", sub: "people", type: "person" });
+    const views = new Map<string, Msg>();
+    while (views.size < 3) {
+      const v = await c.next((m) => m.t === "view" && !views.has(m.sub as string));
+      views.set(v.sub as string, v);
+    }
+    assert.deepEqual(views.get("via")!.types, ["task", "shot"], "the view tells which types it reads");
+    assert.deepEqual(views.get("people")!.types, ["person"]);
+    const meta = new MetaService(db.pool);
+    await meta.createField(null, "shot", { key: "lens", label: "Lens", type: "text" });
+    schema = await meta.load();
+    const notice = await c.next((m) => m.t === "schema");
+    assert.deepEqual(notice.types, ["shot"]);
+    assert.equal(typeof (notice.typeVersions as Record<string, number>).shot, "number");
+    const reloaded = new Set<string>();
+    while (reloaded.size < 2) reloaded.add((await c.next((m) => m.t === "reload" && !reloaded.has(m.sub as string))).sub as string);
+    assert.deepEqual([...reloaded].sort(), ["shots", "via"]);
+    // The person view stayed live: it gets the next person as a delta, and it was never asked to reload.
+    const w = await write([{ op: "create", type: "person", fields: {} }]);
+    assert.deepEqual(changesOf(await c.delta("people"), "people").map((x) => [x.op, x.id]), [["upsert", w.records[0]!.id]]);
+    assert.equal(c.inbox.some((m) => m.t === "reload" && m.sub === "people"), false);
+    c.close();
   });
 });

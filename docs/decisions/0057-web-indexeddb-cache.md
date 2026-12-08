@@ -72,7 +72,7 @@ b. **Validate with the session request the app already makes** (chosen): `GET /a
 - Protocol: `caught_up` and `reload.code` are additive (docs/API.md). Other clients (agent, CLI) may ignore them.
 - A server upgrade clears every browser's store once (the version is in the epoch).
 - Each tab writes at most one transaction every 2 seconds while deltas arrive; measure on a busy project and lengthen the interval if writes show in profiles.
-- Not covered yet: offline reading, and invalidating one type instead of everything on a schema change.
+- Not covered yet: offline reading. Schema changes drop only the touched types since ADR-0060, which also takes the metadata version out of the epoch.
 
 ## Amendment (2026-12-07): the top bar and more scroll positions
 

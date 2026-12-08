@@ -1,6 +1,6 @@
 import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { MetaError, MetaService } from "./meta.ts";
+import { MetaError, MetaService, schemaTypeVersions } from "./meta.ts";
 import { createTestDb, skipWithoutDb, type TestDb } from "../db/testing.ts";
 
 describe("metadata service", { skip: skipWithoutDb }, () => {
@@ -86,6 +86,31 @@ describe("metadata service", { skip: skipWithoutDb }, () => {
     assert.equal(ev.rowCount, 1);
     assert.equal(ev.rows[0].op, "schema");
     assert.equal(Number(ev.rows[0].actor_id), 2);
+  });
+
+  test("every kind of metadata write moves the versions of exactly the types it touches (ADR-0060)", async () => {
+    /** Runs a write and returns the types whose version moved. */
+    const moved = async (write: () => Promise<unknown>) => {
+      const before = await schemaTypeVersions(db.pool);
+      await write();
+      const after = await schemaTypeVersions(db.pool);
+      return Object.keys(after).filter((t) => after[t] !== before[t]).sort();
+    };
+    assert.deepEqual(await moved(() => meta.createEntityType(1, { key: "prop", label: "Prop" })), ["prop"]);
+    assert.deepEqual(await moved(() => meta.updateEntityType(1, "prop", { label: "Props item" })), ["prop"]);
+    assert.deepEqual(await moved(() => meta.createField(1, "prop", { key: "size", label: "Size", type: "number" })), ["prop"]);
+    assert.deepEqual(await moved(() => meta.updateField(1, "prop", "size", { label: "Size (cm)" })), ["prop"]);
+    assert.deepEqual(await moved(() => meta.orderFields(1, "prop", ["size", "thumbnail"])), ["prop"]);
+    assert.deepEqual(await moved(() => meta.retireField(1, "prop", "size")), ["prop"]);
+    assert.deepEqual(await moved(() => meta.restoreField(1, "prop", "size")), ["prop"]);
+    assert.deepEqual(await moved(() => meta.updateStatusList(1, "task_status", { label: "Task states" })), ["task"], "the types with a status field on the list");
+    assert.deepEqual(await moved(() => meta.createStatusList(1, { key: "unused_list", label: "Unused", statuses: [{ key: "a", label: "A" }] })), [], "nothing uses a new list");
+    const projects = (await db.pool.query("SELECT table_name FROM entity_types WHERE key = 'project'")).rows[0].table_name as string;
+    const project = Number((await db.pool.query(`INSERT INTO "${projects}" (data) VALUES ('{}') RETURNING id`)).rows[0].id);
+    assert.deepEqual(await moved(() => meta.setProjectEntityTypes(1, project, { prop: false })), ["prop"]);
+    assert.deepEqual(await moved(() => meta.setProjectFields(1, project, { "prop.size": false })), ["prop"]);
+    assert.deepEqual(await moved(() => meta.retireEntityType(1, "prop")), ["prop"]);
+    assert.deepEqual(await moved(() => meta.restoreEntityType(1, "prop")), ["prop"]);
   });
 
   test("rejects invalid definitions without side effects", async () => {

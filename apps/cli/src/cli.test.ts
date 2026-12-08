@@ -111,6 +111,8 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     await ok("admin", ["schema", "add-field", "person", "name", "--label", "Name", "--type", "text"]);
     await ok("admin", ["schema", "add-type", "task", "--label", "Task", "--plural", "Tasks"]);
     await ok("admin", ["schema", "add-field", "task", "name", "--label", "Name", "--type", "text", "--required"]);
+    const versions = (await ok("admin", ["schema", "versions"])) as { metaVersion: number; typeVersions: Record<string, number> };
+    assert.equal(versions.typeVersions.task, versions.metaVersion, "the last change touched task");
     await ok("admin", ["schema", "add-field", "task", "status", "--label", "Status", "--type", "status", "--filterable", "--settings", '{"statusList":"task_status"}']);
     await ok("admin", ["schema", "add-field", "task", "assignees", "--label", "Assignees", "--type", "multi_entity", "--settings", '{"targets":["person"]}']);
     await ok("admin", ["schema", "add-field", "task", "cost", "--label", "Cost", "--type", "number"]);
