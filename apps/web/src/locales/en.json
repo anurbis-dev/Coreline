@@ -1368,5 +1368,14 @@
   "summary.op.count_empty": "Empty",
   "summary.part": "{label}: {count}",
   "summary.error": "!",
-  "summary.full": "At most {count} summaries"
+  "summary.full": "At most {count} summaries",
+  "steps.menu": "Pipeline steps",
+  "steps.title": "Steps as columns",
+  "steps.column": "Pipeline step",
+  "steps.showAll": "Show all steps",
+  "steps.hideAll": "Hide all steps",
+  "steps.cellFields": "Task fields in step cells",
+  "steps.create": "Create the {step} task",
+  "steps.creating": "Creating…",
+  "steps.created": "{step} task created"
 }

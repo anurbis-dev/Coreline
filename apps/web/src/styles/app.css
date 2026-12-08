@@ -2130,6 +2130,57 @@ ct-record-view {
   line-height: 1.3;
 }
 
+/* Pipeline step cells (plan B2): a row's tasks of a step, one line each. */
+.ct-step-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ct-step-cell__task {
+  display: flex;
+  gap: var(--ct-space-2);
+  align-items: center;
+  min-width: 0;
+}
+
+.ct-step-cell__field {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ct-step-cell__add {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.5rem;
+  height: 1.5rem;
+  padding: 0 0.25rem;
+  font: inherit;
+  font-size: 0.75rem;
+  color: var(--ct-text-muted);
+  cursor: pointer;
+  background: none;
+  border: 1px dashed var(--ct-border-secondary);
+  border-radius: var(--ct-radius);
+  opacity: 0;
+}
+
+.ct-table__row:hover .ct-step-cell__add,
+.ct-step-cell__add:focus-visible,
+.ct-step-cell__add[aria-busy="true"] {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .ct-step-cell__add {
+    opacity: 1;
+  }
+}
+
 /* The summary row (plan F3): the table's grid, stuck to the bottom of the scroller. */
 .ct-table__foot {
   position: sticky;

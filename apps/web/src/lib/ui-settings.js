@@ -36,6 +36,39 @@ export function projectNavOf(settings) {
   return nav && Array.isArray(nav.tabs) && nav.tabs.every((k) => typeof k === "string") ? { tabs: /** @type {string[]} */ (nav.tabs) } : null;
 }
 
+/** The key of the task model on the server (ADR-0058). */
+export const TASKS_MODEL = "tasks.model";
+
+/**
+ * @typedef {{ type: string, link: string | null, step: string | null, name: string | null, status: string | null,
+ *   start: string | null, end: string | null, dependencies: string | null,
+ *   templates: { type: string, itemType: string } | null }} TasksModel which types and fields are the task model
+ *   (ADR-0058); a key the reader may not see, or that no longer fits the schema, is null
+ */
+
+/**
+ * The task model as this reader gets it, or null when the studio has none or the reader may not see tasks.
+ * @param {UiSettings} settings
+ * @returns {TasksModel | null}
+ */
+export function tasksModelOf(settings) {
+  const m = /** @type {Record<string, unknown> | null | undefined} */ (settings[TASKS_MODEL]);
+  if (!m || typeof m !== "object" || typeof m.type !== "string") return null;
+  const key = (/** @type {string} */ k) => (typeof m[k] === "string" ? /** @type {string} */ (m[k]) : null);
+  const tpl = /** @type {{ type?: unknown, itemType?: unknown } | null} */ (m.templates);
+  return {
+    type: m.type,
+    link: key("link"),
+    step: key("step"),
+    name: key("name"),
+    status: key("status"),
+    start: key("start"),
+    end: key("end"),
+    dependencies: key("dependencies"),
+    templates: tpl && typeof tpl.type === "string" && typeof tpl.itemType === "string" ? { type: tpl.type, itemType: tpl.itemType } : null,
+  };
+}
+
 /** @type {Promise<UiSettings> | null} */
 let loaded = null;
 /** Whether the stored copy may be drawn: not after this client changed the settings. */
