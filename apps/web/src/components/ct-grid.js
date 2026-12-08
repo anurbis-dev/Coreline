@@ -21,6 +21,8 @@ import { choicesOf, entityType, loadSchema } from "../lib/schema.js";
 import { clickSelection } from "../lib/selection.js";
 import { currentUser } from "../lib/session.js";
 import { THUMBNAIL_COLUMN, THUMBNAIL_KEY } from "../lib/thumbnails.js";
+import { createStaleWatch } from "../lib/stale-watch.js";
+import { MAX_SUMMARIES, MAX_SUMMARY_LEVELS, aggregateSpecs, groupPath, groupsComparable, summaryOps } from "../lib/summaries.js";
 import { filterSectionsOf, loadUiSettings } from "../lib/ui-settings.js";
 import { views } from "../lib/views.js";
 import { iconButton } from "../ui/controls.js";
@@ -57,6 +59,33 @@ const GRID_IMAGES = imageCache();
 const PHONE = "(max-width: 40rem)";
 /** A column or group key with a dot is a path through links (plan F2). @param {string} key */
 const isPathKey = (key) => key.includes(".");
+/**
+ * A breakdown summary as a thin bar of the choices' colors, widths by count, each part titled with its label and count.
+ * @param {Schema} schema
+ * @param {Field} field
+ * @param {{ value: unknown, count: number }[]} parts
+ */
+function breakdownBar(schema, field, parts) {
+  const total = parts.reduce((n, p) => n + p.count, 0);
+  const choices = choicesOf(schema, field);
+  const bar = h("span", { class: "ct-breakdown", role: "img" });
+  /** @type {string[]} */
+  const names = [];
+  for (const p of parts) {
+    const choice = choices.find((c) => c.key === p.value);
+    const label = p.value === null || p.value === undefined ? t("filter.noValue") : field.type === "checkbox" ? t(p.value ? "filter.yes" : "filter.no") : (choice?.label ?? String(p.value));
+    const name = t("summary.part", { label, count: p.count });
+    names.push(name);
+    const seg = h("span", { class: "ct-breakdown__part", title: name });
+    seg.style.flexGrow = String(p.count);
+    if (choice?.color) seg.style.background = choice.color;
+    bar.append(seg);
+  }
+  bar.setAttribute("aria-label", names.join(", "));
+  bar.title = `${names.join("\n")}\n${t("summary.total", { count: total })}`;
+  return bar;
+}
+
 /** Linked columns one view may ask for (the server's limit, ADR-0020). */
 const MAX_COLUMNS = 20;
 /** Field types a column through links does not show (no value to read in a cell). */
@@ -130,6 +159,11 @@ export class CtGrid extends HTMLElement {
   columnsAsked = null;
   /** Default width of a choice column, from the schema. @type {(f: Field) => number | undefined} */
   widthOf = () => undefined;
+  /** The columns' summaries as the server last gave them (plan F3). @type {{ count: number, values: Record<string, unknown>, groups: Map<string, Record<string, unknown>>, error: string | null } | null} */
+  summary = null;
+  summaryTicket = 0;
+  /** @type {ReturnType<typeof createStaleWatch> | null} */
+  summaryWatch = null;
   /** The studio's default Filters panel sections per type (`ui.filterSections`). @type {Record<string, unknown[]> | null} */
   studioSections = null;
   /** The docked Filters panel, when open. @type {ReturnType<typeof createFacets> | null} */
@@ -188,6 +222,8 @@ export class CtGrid extends HTMLElement {
   disconnectedCallback() {
     // First: the panel must not apply pending ticks (and subscribe again) on a page that is going away.
     this.closeFacets(false);
+    this.summaryWatch?.stop();
+    this.summaryWatch = null;
     this.releaseView();
     cancelAnimationFrame(this.frame);
     clearTimeout(this.searchTimer);
@@ -261,6 +297,8 @@ export class CtGrid extends HTMLElement {
     this.buildBody();
     // Compared with what the live view was opened with: the schema may have made a path readable or not.
     if (this.subscribedColumns !== this.columnsKey()) this.subscribe();
+    // A field's type or access may have changed what its summary can be.
+    else this.loadSummaries();
   }
 
   /**
@@ -598,6 +636,116 @@ export class CtGrid extends HTMLElement {
     if (scroller) scroller.scrollTop = 0;
     this.drawToolbar();
     this.scheduleDraw();
+    // The filter may have changed: the summaries cover what it matches now.
+    this.loadSummaries();
+  }
+
+  // --- Summaries (plan F3) ------------------------------------------------------------------------------
+
+  /**
+   * Asks the server for the columns' summaries over every record the filter matches, and per group when the grid
+   * is grouped in a way the server groups too. Keeps them live through `aggregates_stale`.
+   */
+  loadSummaries() {
+    const config = this.config;
+    const type = this.type;
+    if (!config || !type) return;
+    const aggregates = config.viewMode === "table" ? aggregateSpecs(config.summaries, (k) => this.fieldOf(k)) : [];
+    if (!aggregates.length) {
+      this.summaryTicket++;
+      this.summary = null;
+      this.summaryWatch?.stop();
+      this.summaryWatch = null;
+      this.table?.drawFoot();
+      this.scheduleDraw();
+      return;
+    }
+    const filter = viewFilter(this.state, this.projectId, undefined, listKeys(this.schema, type));
+    const levels = config.group.map((g) => g.field);
+    // Deeper groupings than the server takes get totals only.
+    const grouped = levels.length > 0 && levels.length <= MAX_SUMMARY_LEVELS && groupsComparable(levels.map((k) => this.fieldOf(k)));
+    this.summaryWatch ??= createStaleWatch(() => this.loadSummaries());
+    this.summaryWatch.set(type.key, [...aggregates.map((a) => a.key), ...levels].filter(isPathKey), filter);
+    const ticket = ++this.summaryTicket;
+    const body = {
+      type: type.key,
+      ...(filter ? { filter } : {}),
+      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      aggregates,
+      ...(grouped ? { groupBy: levels, limit: 5000 } : {}),
+    };
+    api("POST", "/aggregate", body).then(
+      (/** @type {{ count: number, values: Record<string, unknown>, groups?: { by: unknown[], count: number, values: Record<string, unknown> }[] }} */ res) => {
+        if (ticket !== this.summaryTicket) return;
+        /** @type {Map<string, Record<string, unknown>>} */
+        const groups = new Map();
+        for (const g of res.groups ?? []) groups.set(groupPath(levels, g.by), g.values);
+        this.summary = { count: res.count, values: res.values, groups, error: null };
+        this.table?.drawFoot();
+        this.scheduleDraw();
+      },
+      (e) => {
+        if (ticket !== this.summaryTicket) return;
+        this.summary = { count: 0, values: {}, groups: new Map(), error: t(errorMessageKey(e)) };
+        this.table?.drawFoot();
+        this.scheduleDraw();
+      },
+    );
+  }
+
+  /**
+   * A summary value as a cell shows it: a status breakdown as a bar of status colors (counts on hover), counts as
+   * numbers, the rest in the field's own format.
+   * @param {string} key the column key
+   * @param {unknown} value
+   * @returns {Node | string}
+   */
+  summaryNode(key, value) {
+    const field = this.fieldOf(key);
+    const op = this.config?.summaries[key]?.op;
+    if (!field || !op || value === undefined) return "";
+    if (op === "breakdown" && Array.isArray(value)) return breakdownBar(this.schema, field, /** @type {{ value: unknown, count: number }[]} */ (value));
+    if (value === null) return h("span", { class: "ct-muted" }, "—");
+    if (op === "count_value" || op === "count_empty" || op === "count_distinct") return h("span", { class: "ct-num" }, new Intl.NumberFormat().format(Number(value)));
+    return h("span", { class: "ct-num" }, fieldText(this.schema, field, value));
+  }
+
+  /**
+   * Sets or clears a column's summary.
+   * @param {string} key
+   * @param {string | null} op
+   */
+  setSummary(key, op) {
+    const config = this.config;
+    if (!config) return;
+    if (op) config.summaries[key] = { op };
+    else delete config.summaries[key];
+    // The old value is not drawn in the new operation's format while the new one loads.
+    if (this.summary) {
+      delete this.summary.values[key];
+      for (const values of this.summary.groups.values()) delete values[key];
+      this.table?.drawFoot();
+      this.scheduleDraw();
+    }
+    this.saveConfig();
+    this.loadSummaries();
+  }
+
+  /**
+   * The summary menu of a column: the operations its field allows, and none.
+   * @param {string} key
+   * @returns {import("../ui/popover.js").MenuItem[]}
+   */
+  summaryItems(key) {
+    const field = this.fieldOf(key);
+    if (!field) return [];
+    const current = this.config?.summaries[key]?.op ?? null;
+    // A new summary past what one request takes is not offered.
+    const full = current === null && Object.keys(this.config?.summaries ?? {}).length >= MAX_SUMMARIES;
+    return [
+      { label: t("summary.none"), active: current === null, onSelect: () => this.setSummary(key, null) },
+      ...summaryOps(field).map((op) => ({ label: t(`summary.op.${op}`), active: op === current, disabled: full, ...(full ? { hint: t("summary.full", { count: MAX_SUMMARIES }) } : {}), onSelect: () => this.setSummary(key, op) })),
+    ];
   }
 
   scrollerEl() {
@@ -1041,6 +1189,8 @@ export class CtGrid extends HTMLElement {
     this.saveConfig();
     this.buildBody();
     if (before !== this.columnsKey()) this.subscribe();
+    // Summaries are drawn by the table only.
+    else this.loadSummaries();
   }
 
   /** @param {import("../lib/page-config.js").Density} density */
@@ -1071,6 +1221,8 @@ export class CtGrid extends HTMLElement {
     }
     this.drawToolbar();
     this.scheduleDraw();
+    // Group headers show the summaries per group.
+    this.loadSummaries();
   }
 
   drawFooter() {
@@ -1212,6 +1364,7 @@ export class CtGrid extends HTMLElement {
       point,
       items: [
         { heading: `${field.label}${field.type === "thumbnail" ? "" : ` (${typeLabel(field.type)})`}` },
+        ...(field.type !== "thumbnail" && summaryOps(field).length ? [{ label: t("summary.title"), icon: "sum", hint: config.summaries[key] ? t(`summary.op.${config.summaries[key].op}`) : "", submenu: () => this.summaryItems(key) }] : []),
         { label: t("grid.fields"), icon: "columns", hint: `${config.columns.filter((c) => c.visible).length}/${config.columns.length}`, submenu: () => this.fieldItems() },
         {
           label: t("grid.togglePin"),

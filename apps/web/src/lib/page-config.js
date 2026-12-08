@@ -4,6 +4,7 @@
 // fields drop out, new ones appear hidden.
 
 import { cleanSpec } from "./filter-panel.js";
+import { cleanSummaries, groupKey } from "./summaries.js";
 import { readPersonal, writePersonal } from "./personal-storage.js";
 
 /**
@@ -33,7 +34,9 @@ function cleanSections(raw) {
  * @typedef {{ field: string, dir: "asc" | "desc" }} GroupRule
  * @typedef {{ viewMode: ViewMode, columns: ColumnConfig[], formats: Record<string, ColumnFormat>, group: GroupRule[],
  *   collapsed: Record<string, boolean>, cardFields: string[], inspector: boolean, inspectorWidth: number, listWidth: number,
- *   density: Density, version: number, filters: boolean, filterSections: import("./filter-panel.js").SectionSpec[] | null }} PageConfig
+ *   density: Density, version: number, filters: boolean, filterSections: import("./filter-panel.js").SectionSpec[] | null,
+ *   summaries: Record<string, import("./summaries.js").Summary> }} PageConfig `summaries`: a column's summary in the
+ *   footer row and the group headers (plan F3), by column key
  *   `filters`: the Filters panel is docked on the right, in the inspector's place (plan F1); `filterSections`: the
  *   person's own section list, null for the type's defaults (lib/filter-panel.js)
  */
@@ -124,6 +127,7 @@ export function defaultConfig(fields, displayField, options = {}) {
     version: CONFIG_VERSION,
     filters: false,
     filterSections: null,
+    summaries: {},
   };
 }
 
@@ -165,7 +169,7 @@ export function normalizeConfig(saved, fields, displayField, options = {}) {
     columns: columns.length ? columns : base.columns,
     formats: raw.formats && typeof raw.formats === "object" ? raw.formats : {},
     group: Array.isArray(raw.group) ? raw.group.filter((g) => known.has(g?.field)).map((g) => ({ field: g.field, dir: g.dir === "desc" ? "desc" : "asc" })) : [],
-    collapsed: raw.collapsed && typeof raw.collapsed === "object" ? raw.collapsed : {},
+    collapsed: raw.collapsed && typeof raw.collapsed === "object" ? migrateCollapsed(raw.collapsed) : {},
     cardFields: Array.isArray(raw.cardFields) ? raw.cardFields.filter((k) => known.has(k)) : base.cardFields,
     inspector: raw.inspector === undefined ? base.inspector : Boolean(raw.inspector),
     inspectorWidth: Number(raw.inspectorWidth) || base.inspectorWidth,
@@ -175,6 +179,7 @@ export function normalizeConfig(saved, fields, displayField, options = {}) {
     filters: Boolean(raw.filters),
     // Sections are `{ field, bucket? }` (ADR-0048); a field key stored before paths reads as `{ field }`.
     filterSections: Array.isArray(raw.filterSections) ? cleanSections(raw.filterSections) : null,
+    summaries: cleanSummaries(raw.summaries),
   };
 }
 
@@ -315,4 +320,26 @@ export function configToStore(stored, config) {
     group: sameHere ? storedGroup.map((g) => ({ field: g.field, dir: g.dir === "desc" ? "desc" : "asc" })) : config.group,
     cardFields,
   };
+}
+
+/**
+ * Collapsed group paths saved before group keys were `groupKey`s (links were their JSON, now `type:id`), rewritten so
+ * the groups stay collapsed; a path that cannot be read stays as it is and simply matches no group.
+ * @param {Record<string, boolean>} collapsed
+ * @returns {Record<string, boolean>}
+ */
+export function migrateCollapsed(collapsed) {
+  /** @type {Record<string, boolean>} */
+  const out = {};
+  for (const [path, value] of Object.entries(collapsed)) {
+    const next = path.replace(/=([[{].*?[\]}])(?=\/[^/=]+=|$)/g, (whole, json) => {
+      try {
+        return `=${groupKey(JSON.parse(json))}`;
+      } catch {
+        return whole;
+      }
+    });
+    out[next] = value;
+  }
+  return out;
 }
