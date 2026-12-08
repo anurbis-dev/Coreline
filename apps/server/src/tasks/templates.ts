@@ -7,7 +7,8 @@ import { evaluateFilter, isEntityRef, validateFilter, type EntityRef, type Resol
 import type { Access } from "../auth/permissions.ts";
 import type { LoadedSchema } from "../meta/meta.ts";
 import { queryRecords, QueryError } from "../data/query.ts";
-import { applyBatch, type WriteOp } from "../data/write.ts";
+import { applyBatch, type BatchExtension, type WriteOp } from "../data/write.ts";
+import { PermissionError } from "../auth/permissions.ts";
 import type { StoredRecord } from "../data/records.ts";
 import { loadSettings } from "../settings.ts";
 import { checkTasksModel, normalizeModel, TEMPLATE_ITEM_FIELDS, type TasksModel } from "./model.ts";
@@ -52,15 +53,11 @@ export async function templateModel(db: pg.Pool | pg.ClientBase, schema: LoadedS
  * Every live template with its items, read as configuration (like notification rules): who may apply them is decided
  * by the writes they make, under the caller's permissions.
  */
-export async function loadTemplates(db: pg.Pool, schema: LoadedSchema, model: NonNullable<Awaited<ReturnType<typeof templateModel>>>): Promise<Template[]> {
-  const tmpl = await queryRecords(db, schema, { type: model.templates.type, limit: 1000, sort: [{ field: "id" }] });
+export async function loadTemplates(db: pg.Pool, schema: LoadedSchema, model: NonNullable<Awaited<ReturnType<typeof templateModel>>>, only?: { auto: true; types: string[] }): Promise<Template[]> {
+  const filter = only ? { and: [{ field: "auto", op: "is", value: true }, { field: "entity_type", op: "in", value: only.types }] } : undefined;
+  const tmpl = { records: await allRecords(db, schema, { type: model.templates.type, ...(filter ? { filter } : {}) }) };
   if (!tmpl.records.length) return [];
-  const items = await queryRecords(db, schema, {
-    type: model.templates.itemType,
-    filter: { field: "template", op: "in", value: tmpl.records.map((t) => ({ type: model.templates.type, id: t.id })) },
-    limit: 1000,
-    sort: [{ field: "id" }],
-  });
+  const items = { records: await allRecords(db, schema, { type: model.templates.itemType, filter: { field: "template", op: "in", value: tmpl.records.map((t) => ({ type: model.templates.type, id: t.id })) } }) };
   const task = schema.types.get(model.type)!;
   const item = schema.types.get(model.templates.itemType)!;
   // Copied fields: an item field that the task has too, with the same type, other than the template's own fields.
@@ -108,6 +105,18 @@ export async function loadTemplates(db: pg.Pool, schema: LoadedSchema, model: No
   });
 }
 
+/** Every matching record, page by page, read as configuration. */
+async function allRecords(db: pg.Pool, schema: LoadedSchema, q: { type: string; filter?: unknown }): Promise<StoredRecord[]> {
+  const out: StoredRecord[] = [];
+  let cursor: string | null = null;
+  do {
+    const page: Awaited<ReturnType<typeof queryRecords>> = await queryRecords(db, schema, { ...q, limit: 1000, cursor } as Parameters<typeof queryRecords>[2]);
+    out.push(...page.records);
+    cursor = page.nextCursor;
+  } while (cursor);
+  return out;
+}
+
 /** The templates that apply to a record: its type, its project (or every project), and a condition it meets. */
 export function templatesFor(templates: readonly Template[], type: string, fields: Record<string, unknown>, projectId: number | null): Template[] {
   return templates.filter(
@@ -134,7 +143,6 @@ export function planTasks(
 ): WriteOp[] {
   const slot = (name: string, step: EntityRef | null) => `${name}\u0000${step?.id ?? ""}`;
   const known = new Map<string, { type: string; id: number } | { type: string; ref: string }>(existing.map((t) => [`${t.name}\u0000${t.step ?? ""}`, { type: model.type, id: t.id }]));
-  const ops: Array<WriteOp & { op: "create" }> = [];
   const byItem = new Map<number, { type: string; id: number } | { type: string; ref: string }>();
   const pending: Array<{ op: WriteOp & { op: "create" }; item: TemplateItem }> = [];
   for (const t of templates)
@@ -150,16 +158,33 @@ export function planTasks(
       if (model.step && item.step) fields[model.step] = item.step;
       if (record.project !== undefined && record.project !== null) fields.project = record.project;
       const op = { op: "create" as const, type: model.type, ref, fields };
-      ops.push(op);
       pending.push({ op, item });
       known.set(k, { type: model.type, ref });
       byItem.set(item.id, { type: model.type, ref });
     }
-  if (model.dependencies)
-    for (const { op, item } of pending) {
-      const up = item.upstream.map((id) => byItem.get(id)).filter((x): x is NonNullable<typeof x> => x !== undefined);
-      if (up.length) op.fields[model.dependencies] = up;
+  // Upstream tasks are created first (a ref must be defined before it is used), whatever the items' order; an upstream
+  // item that closes a loop among the items is dropped rather than refusing the template.
+  const pendingById = new Map(pending.map((p) => [p.item.id, p]));
+  const ops: WriteOp[] = [];
+  const state = new Map<number, "visiting" | "done">();
+  const visit = (p: (typeof pending)[number]) => {
+    state.set(p.item.id, "visiting");
+    const up: Array<{ type: string; id: number } | { type: string; ref: string }> = [];
+    for (const id of p.item.upstream) {
+      const dep = pendingById.get(id);
+      if (dep) {
+        const s = state.get(id);
+        if (s === "visiting") continue;
+        if (!s) visit(dep);
+      }
+      const target = byItem.get(id);
+      if (target && !up.some((u) => JSON.stringify(u) === JSON.stringify(target))) up.push(target);
     }
+    if (model.dependencies && up.length) p.op.fields[model.dependencies] = up;
+    state.set(p.item.id, "done");
+    ops.push(p.op);
+  };
+  for (const p of pending) if (!state.has(p.item.id)) visit(p);
   return ops;
 }
 
@@ -208,7 +233,9 @@ export async function applyTemplates(
   const ids = [...new Set(input.ids)];
   // The records must be visible to the caller; the rest are reported, not touched.
   const visible = await queryRecords(pool, schema, { type: input.type, filter: { field: "id", op: "in", value: ids }, limit: ids.length }, access);
-  const records = new Map<number, StoredRecord>(visible.records.map((r) => [r.id, r]));
+  // Conditions see every field, as on create: which templates apply does not depend on who applies them.
+  const full = visible.records.length ? await queryRecords(pool, schema, { type: input.type, filter: { field: "id", op: "in", value: visible.records.map((r) => r.id) }, limit: ids.length }) : { records: [] };
+  const records = new Map<number, StoredRecord>(full.records.map((r) => [r.id, r]));
   const templates = await loadTemplates(pool, schema, model);
   let chosen: Template | null = null;
   if (input.template !== undefined) {
@@ -241,40 +268,66 @@ export async function applyTemplates(
   return { tx: res.seq?.first ?? null, created: ops.length, skipped };
 }
 
-/**
- * The `auto` templates of the records a batch creates (ADR-0058), as more operations in the same batch: the records and
- * their tasks commit, fail and undo together. A record whose tasks the caller may not create gets none, and says so.
- */
-export async function withAutoTemplates(pool: pg.Pool, schema: LoadedSchema, access: Access, ops: readonly WriteOp[]): Promise<{ ops: WriteOp[]; created: number; skipped: Array<{ index: number; reason: string }> }> {
-  const creates = ops.map((op, index) => ({ op, index })).filter((x): x is { op: WriteOp & { op: "create" }; index: number } => x.op.op === "create");
-  if (!creates.length) return { ops: [...ops], created: 0, skipped: [] };
-  const model = await templateModel(pool, schema);
-  if (!model) return { ops: [...ops], created: 0, skipped: [] };
-  const auto = (await loadTemplates(pool, schema, model)).filter((t) => t.auto && !t.problem);
-  if (!auto.some((t) => creates.some((c) => c.op.type === t.entityType))) return { ops: [...ops], created: 0, skipped: [] };
-  const out: WriteOp[] = [...ops];
-  const extra: WriteOp[] = [];
-  const skipped: Array<{ index: number; reason: string }> = [];
-  const canCreate = access.rows(model.type, "create") !== "deny";
-  for (const { op, index } of creates) {
-    const project = op.fields.project;
-    // A project created in the same batch has no id yet: only templates for every project apply.
-    const projectId = isEntityRef(project) ? project.id : null;
-    const list = templatesFor(auto, op.type, op.fields, projectId);
-    if (!list.length) continue;
-    if (!canCreate) {
-      skipped.push({ index, reason: `you may not create ${model.type} records` });
-      continue;
-    }
-    const ref = op.ref ?? `auto:${index}`;
-    if (!op.ref) out[index] = { ...op, ref };
-    const planned = planTasks(model, { link: { type: op.type, ref }, project, key: `n${index}` }, list, []);
-    const denied = planned.flatMap((p) => Object.keys((p as { fields: Record<string, unknown> }).fields)).find((k) => k !== "project" && !access.canEditField(model.type, k));
-    if (denied) {
-      skipped.push({ index, reason: `field "${denied}" of ${model.type} is not editable for you` });
-      continue;
-    }
-    extra.push(...planned);
-  }
-  return { ops: [...out, ...extra], created: extra.length, skipped };
+/** What the auto templates did to a batch: tasks created, and records that got none, with the reason. */
+export interface AutoReport {
+  created: number;
+  skipped: Array<{ index: number; reason: string }>;
 }
+
+/**
+ * The `auto` templates of the records a batch creates (ADR-0058), as a batch extension: their tasks are written in the
+ * same transaction after the records, so they commit and undo together, and conditions see the stored record (defaults
+ * included). When the caller may not create the tasks, the records are still created and the report says why. Null
+ * when no auto template can apply.
+ */
+export async function autoTemplates(pool: pg.Pool, schema: LoadedSchema, access: Access, ops: readonly WriteOp[]): Promise<{ extension: BatchExtension; report: AutoReport } | null> {
+  const types = new Set(ops.filter((op) => op.op === "create").map((op) => op.type));
+  if (!types.size) return null;
+  const model = await templateModel(pool, schema);
+  if (!model) return null;
+  // Only the auto templates of the created types: a create batch pays one small query when none apply.
+  const auto = (await loadTemplates(pool, schema, model, { auto: true, types: [...types] })).filter((t) => t.auto && !t.problem && types.has(t.entityType));
+  if (!auto.length) return null;
+  const report: AutoReport = { created: 0, skipped: [] };
+  let planned: number[] = [];
+  const skipAll = (reason: string) => {
+    report.skipped.push(...planned.map((index) => ({ index, reason })));
+    report.created = 0;
+  };
+  const extension: BatchExtension = {
+    async plan(_client, results) {
+      const more: WriteOp[] = [];
+      planned = [];
+      const denied: number[] = [];
+      for (const [index, op] of ops.entries()) {
+        const r = results[index];
+        if (op.op !== "create" || !r) continue;
+        const list = templatesFor(auto, op.type, r.record.fields, r.record.projectId);
+        if (!list.length) continue;
+        if (access.rows(model.type, "create") === "deny") {
+          denied.push(index);
+          continue;
+        }
+        const tasks = planTasks(model, { link: { type: op.type, id: r.record.id }, project: r.record.projectId === null ? undefined : { type: "project", id: r.record.projectId }, key: `n${index}` }, list, []);
+        if (!tasks.length) continue;
+        planned.push(index);
+        more.push(...tasks);
+      }
+      report.skipped.push(...denied.map((index) => ({ index, reason: `you may not create ${model.type} records` })));
+      if (more.length > MAX_APPLY_TASKS) {
+        skipAll(`more than ${MAX_APPLY_TASKS} tasks at once: apply the templates to these records afterwards`);
+        return [];
+      }
+      return more;
+    },
+    applied(count) {
+      report.created = count;
+    },
+    failed(e) {
+      // Without the detail for non-administrators: it may name a field they cannot see.
+      skipAll(e instanceof PermissionError ? `you may not create these ${model.type} records` : access.admin ? `the tasks could not be created: ${e.message}` : "the tasks could not be created");
+    },
+  };
+  return { extension, report };
+}
+

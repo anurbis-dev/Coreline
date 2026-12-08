@@ -86,7 +86,7 @@ export async function applyBatch(
   actorId: number | null,
   ops: readonly WriteOp[],
   access?: Access,
-  options: { maxOps?: number; timeZone?: string } = {},
+  options: { maxOps?: number; timeZone?: string; extend?: BatchExtension } = {},
 ): Promise<WriteResult> {
   if (ops.length === 0) return { seq: null, records: [] };
   const maxOps = options.maxOps ?? MAX_BATCH;
@@ -106,10 +106,31 @@ export async function applyBatch(
     // A task may not end up upstream of itself (ADR-0058), whatever path wrote its dependencies.
     const cycle = await dependencyCycle(client, schema, ops, results.map((r) => r.record.id));
     if (cycle) throw new WriteError(cycle.index, "these dependencies would make a cycle: a task would wait for itself", cycle.field);
+    let allOps: readonly WriteOp[] = ops;
+    let all = results;
+    const more = options.extend ? await options.extend.plan(client, results) : [];
+    if (more.length) {
+      // Derived writes (ADR-0058: tasks of "apply on create" templates) commit with the batch, but when they are refused
+      // the batch's own operations still go through, and the extension is told why.
+      await client.query("SAVEPOINT batch_extension");
+      try {
+        const extra = await applyOpsIn(client, schema, actorId, more, access, { timeZone, current: { index: 0 } });
+        const loop = await dependencyCycle(client, schema, more, extra.map((r) => r.record.id));
+        if (loop) throw new WriteError(loop.index, "these dependencies would make a cycle: a task would wait for itself", loop.field);
+        await client.query("RELEASE SAVEPOINT batch_extension");
+        allOps = [...ops, ...more];
+        all = [...results, ...extra];
+        options.extend!.applied?.(extra.length);
+      } catch (e) {
+        if (!(e instanceof WriteError) && !(e instanceof PermissionError)) throw e;
+        await client.query("ROLLBACK TO SAVEPOINT batch_extension");
+        options.extend!.failed?.(e);
+      }
+    }
     const events = new EventBuffer();
-    for (const r of results) if (r.event) events.add(r.event);
+    for (const r of all) if (r.event) events.add(r.event);
     // Notes mirrored from a review send their state and replies back to it in this transaction (ADR-0042).
-    await noteWriteHook(client, schema, access, actorId, ops, results, events);
+    await noteWriteHook(client, schema, access, actorId, allOps, all, events);
     const seq = await events.flush(client, actorId);
     await client.query("COMMIT");
     return { seq, records: results.map((r) => r.visible) };
@@ -122,6 +143,16 @@ export async function applyBatch(
   } finally {
     client.release();
   }
+}
+
+/**
+ * More operations derived from a batch's results, written in the same transaction after them (ADR-0058). They run under
+ * a savepoint: when they are refused (permissions, validation, a dependency cycle) only they are dropped.
+ */
+export interface BatchExtension {
+  plan(client: pg.ClientBase, results: readonly OpResult[]): Promise<WriteOp[]>;
+  applied?(count: number): void;
+  failed?(error: WriteError | PermissionError): void;
 }
 
 /** One operation's outcome: the stored record, the copy the user may see, and its event (null: nothing changed). */

@@ -45,8 +45,17 @@ describe("task templates", { skip: skipWithoutDb }, () => {
       ...["project", "step", "task"].map((t) => ({ entityType: t, ops: ["view"] as const })),
     ]);
     await perms.assignRole("asset_maker", { userId: ann.id });
+    // Bob may create tasks, but may neither see nor set their bid.
+    const bob = await auth.createUser({ login: "bob", name: "Bob", password: "bob-password-1" });
+    const taskFields = ["entity", "name", "step", "project", "status", "upstream_tasks"];
+    await perms.saveRole("task_maker", "Task maker", [
+      { entityType: "asset", ops: ["view", "create", "edit"] },
+      { entityType: "task", ops: ["view", "create", "edit"], fields: { view: taskFields, edit: taskFields } },
+      ...["project", "step"].map((t) => ({ entityType: t, ops: ["view"] as const })),
+    ]);
+    await perms.assignRole("task_maker", { userId: bob.id });
     app = buildApp({ checkDatabase: async () => {}, version: "test", api: { pool: db.pool, meta, auth, perms, secureCookies: false } });
-    for (const [who, pw] of [["admin", "admin-password"], ["ann", "ann-password-1"]] as const) tokens[who] = (await auth.login(who, pw))!.token;
+    for (const [who, pw] of [["admin", "admin-password"], ["ann", "ann-password-1"], ["bob", "bob-password-1"]] as const) tokens[who] = (await auth.login(who, pw))!.token;
 
     // Templates are off until the task model names them.
     const off = await call("admin", "POST", "/api/batch", { ops: [{ op: "create", type: "project", fields: { name: "Off", code: "off" } }] });
@@ -146,6 +155,47 @@ describe("task templates", { skip: skipWithoutDb }, () => {
     assert.equal(byAnn.status, 200, JSON.stringify(byAnn.body));
     assert.deepEqual(byAnn.body.templates, { created: 0, skipped: [{ index: 0, reason: "you may not create task records" }] });
     assert.deepEqual(await tasksOf(byAnn.body.records[0].id), []);
+    // Bob may create tasks but not set their bid: the asset is created, the tasks are not, and the hidden field is not named.
+    const byBob = await call("bob", "POST", "/api/batch", { ops: [{ op: "create", type: "asset", fields: { project: { type: "project", id: ids.project }, code: "bob_char", asset_type: "char" } }] });
+    assert.equal(byBob.status, 200, JSON.stringify(byBob.body));
+    assert.deepEqual(byBob.body.templates, { created: 0, skipped: [{ index: 0, reason: "the tasks could not be created" }] });
+    assert.doesNotMatch(JSON.stringify(byBob.body), /bid/);
+    assert.deepEqual(await tasksOf(byBob.body.records[0].id), []);
+  });
+
+  test("conditions see the stored record, defaults included", async () => {
+    const def = await call("admin", "PATCH", "/api/schema/entity-types/asset/fields/asset_type", { settings: { default: "char" } });
+    assert.equal(def.status, 200, JSON.stringify(def.body));
+    try {
+      const created = await call("admin", "POST", "/api/batch", { ops: [{ op: "create", type: "asset", fields: { project: { type: "project", id: ids.project }, code: "defaulted" } }] });
+      assert.equal(created.status, 200, JSON.stringify(created.body));
+      assert.deepEqual(created.body.templates, { created: 3, skipped: [] });
+    } finally {
+      await call("admin", "PATCH", "/api/schema/entity-types/asset/fields/asset_type", { settings: { default: null } });
+    }
+  });
+
+  test("upstream items come first, whatever their order; a loop among items is dropped", async () => {
+    const made = await call("admin", "POST", "/api/batch", {
+      ops: [
+        { op: "create", type: "task_template", ref: "t", fields: { name: "Backwards", entity_type: "asset" } },
+        { op: "create", type: "task_template_item", ref: "late", fields: { template: { type: "task_template", ref: "t" }, name: "late", order: 2 } },
+        { op: "create", type: "task_template_item", ref: "early", fields: { template: { type: "task_template", ref: "t" }, name: "early", order: 1, upstream: [{ type: "task_template_item", ref: "late" }] } },
+        { op: "create", type: "asset", fields: { project: { type: "project", id: ids.project }, code: "backwards", asset_type: "env" } },
+      ],
+    });
+    assert.equal(made.status, 200, JSON.stringify(made.body));
+    const [t, late, early, asset] = made.body.records.map((r: { id: number }) => r.id);
+    // A loop: late also waits for early.
+    const lateRec = made.body.records[1];
+    assert.equal((await call("admin", "POST", "/api/batch", { ops: [{ op: "update", type: "task_template_item", id: late, version: lateRec.version, fields: { upstream: [{ type: "task_template_item", id: early }] } }] })).status, 200);
+    const r = await apply({ type: "asset", ids: [asset], template: t });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.equal(r.body.created, 2);
+    const tasks = await tasksOf(asset);
+    const byName = Object.fromEntries(tasks.map((x) => [x.fields.name, x]));
+    const links = [byName.early!.fields.upstream_tasks, byName.late!.fields.upstream_tasks];
+    assert.equal(links.filter((l) => Array.isArray(l) && l.length).length, 1, "one direction of the loop is kept");
   });
 
   test("dependencies may not form a cycle, whatever path writes them", async () => {
@@ -162,6 +212,18 @@ describe("task templates", { skip: skipWithoutDb }, () => {
     // A chain without a loop is fine.
     const fine = await call("admin", "POST", "/api/batch", { ops: [{ op: "update", type: "task", id: lookdev.id, version: lookdev.version, fields: { upstream_tasks: [{ type: "task", id: model.id }] } }] });
     assert.equal(fine.status, 200, JSON.stringify(fine.body));
+
+    // A loop through a deleted task (lookdev → model → extra → lookdev, made while lookdev was deleted) is closed by
+    // restoring it, or by undoing its delete: both refused.
+    const extra = await call("admin", "POST", "/api/batch", { ops: [{ op: "create", type: "task", fields: { project: { type: "project", id: ids.project }, entity: { type: "asset", id: ids.box }, name: "extra", upstream_tasks: [{ type: "task", id: lookdev.id }] } }] });
+    assert.equal(extra.status, 200, JSON.stringify(extra.body));
+    const del = await call("admin", "POST", "/api/batch", { ops: [{ op: "delete", type: "task", id: lookdev.id, version: fine.body.records[0].version }] });
+    assert.equal(del.status, 200);
+    const m = (await tasksOf(ids.box!)).find((t) => t.id === model.id)!;
+    const half = await call("admin", "POST", "/api/batch", { ops: [{ op: "update", type: "task", id: model.id, version: m.version, fields: { upstream_tasks: [{ type: "task", id: extra.body.records[0].id }] } }] });
+    assert.equal(half.status, 200, JSON.stringify(half.body));
+    assert.equal((await call("admin", "POST", "/api/undo", { tx: del.body.seq.first })).status, 400);
+    assert.equal((await call("admin", "POST", "/api/batch", { ops: [{ op: "restore", type: "task", id: lookdev.id, version: del.body.records[0].version }] })).status, 400);
   });
 
   test("off without templates in the task model", async () => {

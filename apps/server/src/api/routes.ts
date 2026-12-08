@@ -11,7 +11,7 @@ import { CountsCache } from "../data/counts-cache.ts";
 import { AGGREGATE_OPS, facetCounts, groupCountsWithLimit, MAX_AGGREGATES, MAX_FACET_LIMIT, MAX_GROUP_LIMIT, MAX_LEVELS, MAX_SECTIONS, runAggregates, sectionKey, sectionProblem, type FacetSection, type AggregateQuery } from "../data/aggregate.ts";
 import { SchemaCache } from "./schema-cache.ts";
 import { checkTasksModel, isTasksModel, modelFor } from "../tasks/model.ts";
-import { applyTemplates, MAX_APPLY_RECORDS, MAX_APPLY_TASKS, withAutoTemplates } from "../tasks/templates.ts";
+import { applyTemplates, autoTemplates, MAX_APPLY_RECORDS } from "../tasks/templates.ts";
 import { exportSchema, importSchema, planImport } from "../meta/transfer.ts";
 import { FieldJobs } from "../meta/field-jobs.ts";
 import { recordHistory } from "../data/history.ts";
@@ -427,9 +427,9 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
           // New records get the tasks of their "apply on create" templates in the same batch (ADR-0058).
           const run = async (schema: LoadedSchema) => {
             const access = await deps.perms.accessFor(actor, schema);
-            const auto = await withAutoTemplates(deps.pool, schema, access, ops);
-            const result = await applyBatch(deps.pool, schema, actor.id, auto.ops, access, { ...options, maxOps: MAX_BATCH + MAX_APPLY_TASKS });
-            return auto.created || auto.skipped.length ? { ...result, templates: { created: auto.created, skipped: auto.skipped } } : result;
+            const auto = await autoTemplates(deps.pool, schema, access, ops);
+            const result = await applyBatch(deps.pool, schema, actor.id, ops, access, auto ? { ...options, extend: auto.extension } : options);
+            return auto && (auto.report.created || auto.report.skipped.length) ? { ...result, templates: auto.report } : result;
           };
           try {
             return await run(await schemas.get());
@@ -460,8 +460,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
         },
         async (req) => {
           const b = req.body as { type: string; ids: number[]; template?: number };
-          const schema = await schemas.get();
-          return applyTemplates(deps.pool, schema, await accessOf(req), b);
+          return withSchemaRetry(req, (schema, access) => applyTemplates(deps.pool, schema, access, b));
         },
       );
 

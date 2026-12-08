@@ -14,10 +14,11 @@ import { isTasksModel } from "./model.ts";
  */
 export async function dependencyCycle(c: pg.ClientBase, schema: LoadedSchema, ops: readonly WriteOp[], ids: readonly number[]): Promise<{ index: number; field: string } | null> {
   const selfLinks = (op: WriteOp): string[] => {
-    if (op.op !== "create" && op.op !== "update") return [];
+    if (op.op === "delete") return [];
     const type = schema.types.get(op.type);
     if (!type) return [];
-    const keys = [...Object.keys(op.fields), ...Object.keys((op.op === "update" && op.compute) || {})];
+    // A restore (undo of a delete included) brings back every link the record had.
+    const keys = op.op === "restore" ? [...type.fields.keys()] : [...Object.keys(op.fields), ...Object.keys((op.op === "update" && op.compute) || {})];
     return keys.filter((k) => {
       const f = type.fields.get(k)?.def;
       return f?.type === "multi_entity" && f.targets?.length === 1 && f.targets[0] === op.type;
@@ -31,6 +32,10 @@ export async function dependencyCycle(c: pg.ClientBase, schema: LoadedSchema, op
   const def = type?.fields.get(model.dependencies)?.def;
   if (!type || !def || def.type !== "multi_entity") return null;
   const list = fieldValueExpr(schema.storage, "t", type.key, def).expr;
+  if (!ops.some((op) => op.type === model.type && selfLinks(op).includes(model.dependencies!))) return null;
+  // One dependency writer at a time per task type, so two transactions cannot each close half of a cycle unseen; the
+  // walk below runs after the lock, so it sees what the previous writer committed.
+  await c.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`coreline:dependencies:${type.key}`]);
   for (const [index, op] of ops.entries()) {
     if (op.type !== model.type || !selfLinks(op).includes(model.dependencies)) continue;
     const id = ids[index];

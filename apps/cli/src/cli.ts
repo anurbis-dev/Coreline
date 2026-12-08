@@ -643,16 +643,20 @@ async function tasks(rest: string[], io: Io): Promise<unknown> {
     const [type] = parse(more, {}).positionals;
     const model = ((await api.call("GET", "/api/ui-settings")) as { settings: { "tasks.model": { templates: { type: string; itemType: string } | null } | null } }).settings["tasks.model"];
     if (!model?.templates) throw new CliError(EXIT.invalid, "task templates are off: set tasks.model with templates (ADR-0058)");
-    const templates = (await api.call("POST", "/api/query", {
-      type: model.templates.type,
-      ...(type ? { filter: { field: "entity_type", op: "is", value: type } } : {}),
-      sort: [{ field: "name" }],
-      limit: 1000,
-    })) as { records: Array<{ id: number; fields: Record<string, unknown> }> };
+    type Row = { id: number; fields: Record<string, unknown> };
+    const all = async (body: Record<string, unknown>): Promise<Row[]> => {
+      const out: Row[] = [];
+      let cursor: string | null = null;
+      do {
+        const page = (await api.call("POST", "/api/query", { ...body, limit: 1000, ...(cursor ? { cursor } : {}) })) as { records: Row[]; nextCursor: string | null };
+        out.push(...page.records);
+        cursor = page.nextCursor;
+      } while (cursor);
+      return out;
+    };
+    const templates = { records: await all({ type: model.templates.type, ...(type ? { filter: { field: "entity_type", op: "is", value: type } } : {}), sort: [{ field: "name" }] }) };
     const ids = templates.records.map((t) => ({ type: model.templates!.type, id: t.id }));
-    const items = ids.length
-      ? ((await api.call("POST", "/api/query", { type: model.templates.itemType, filter: { field: "template", op: "in", value: ids }, sort: [{ field: "order" }], limit: 1000 })) as { records: Array<{ id: number; fields: Record<string, unknown> }> }).records
-      : [];
+    const items = ids.length ? await all({ type: model.templates.itemType, filter: { field: "template", op: "in", value: ids }, sort: [{ field: "order" }] }) : [];
     return {
       templates: templates.records.map((t) => ({
         id: t.id,

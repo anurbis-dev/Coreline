@@ -77,11 +77,11 @@ Template records live in two types named by `tasks.model.templates` (the starter
 
 Templates are read as configuration (like the task model), whatever the caller may see of the template types; the tasks are written with the caller's rights.
 
-**On create:** `POST /api/batch` applies the `auto` templates of each created record in the same transaction, after the record's own operations, so the record and its tasks commit or fail together and undo together. When the caller may not create tasks, the record is created without them and the answer says so (`templates: { skipped }`); a template never widens what a user may do.
+**On create:** `POST /api/batch` applies the `auto` templates of each created record in the same transaction, after the record's own operations (a batch extension in `applyBatch`), so the record and its tasks commit and undo together, and conditions see the stored record with its defaults. The tasks run under a savepoint: when they are refused (the caller may not create tasks or set one of their fields, a validation error, more than 5,000 tasks), only they are rolled back, the record is created, and the answer says so (`templates: { skipped }`, without naming fields for non-administrators); a template never widens what a user may do.
 
 ### Dependencies
 
-`tasks.model.dependencies` names the dependency field, a multi link from the task type to itself. Writes to it refuse a cycle (a task that would end up upstream of itself), checked under the batch's row locks; the Gantt (B4) draws arrows from it.
+`tasks.model.dependencies` names the dependency field, a multi link from the task type to itself. Writes to it refuse a cycle (a task that would end up upstream of itself through live tasks), checked in the write transaction after the batch's changes, restores and undo included; a transaction advisory lock per task type makes dependency writers take turns, so two concurrent writes cannot each close half a cycle. The Gantt (B4) draws arrows from it.
 
 ### CLI (ADR-0012)
 
