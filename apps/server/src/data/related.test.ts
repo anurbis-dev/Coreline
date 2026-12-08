@@ -48,6 +48,8 @@ describe("related records", { skip: skipWithoutDb }, () => {
       ["note", "n_version", { project: p, body: "fix the arm", about: { type: "version", ref: "v1" } }],
       ["note", "n_shot", { project: p, body: "shot note", about: { type: "shot", ref: "sh010" } }],
       ["note", "n_other", { project: p, body: "elsewhere", about: { type: "shot", ref: "sh020" } }],
+      // Another shot's task that waits for sh010's: a dependency, not a part of sh010.
+      ["task", "comp", { project: p, name: "comp", entity: { type: "shot", ref: "sh020" }, upstream_tasks: [{ type: "task", ref: "anim" }] }],
     ];
     const r = await call("admin", "POST", "/api/batch", { ops: plan.map(([type, ref, fields]) => ({ op: "create", type, ref, fields })) });
     assert.equal(r.status, 200, JSON.stringify(r.body));
@@ -66,6 +68,7 @@ describe("related records", { skip: skipWithoutDb }, () => {
     assert.equal(two.status, 200, JSON.stringify(two.body));
     assert.deepEqual(names(two.body.records), ["anim", "n_shot", "n_version", "v1"]);
     assert.equal(two.body.truncated, false);
+    assert.ok(!names(two.body.records).includes("comp"), "dependencies and the project link are not followed");
     const one = await call("admin", "POST", "/api/related", { type: "shot", id: ids.sh010, depth: 1 });
     assert.deepEqual(names(one.body.records), ["anim", "n_shot", "v1"]);
     // The notes roll-up: only notes, found through the walk.
@@ -104,5 +107,18 @@ describe("related records", { skip: skipWithoutDb }, () => {
     // Through read-many, as the record page would ask.
     const many = await call("admin", "POST", "/api/read-many", { requests: [{ key: "a", read: "activity", body: { type: "shot", id: ids.sh010, related: true, limit: 2 } }] });
     assert.equal(many.body.results.a.body.events.length, 2);
+    assert.equal(rolled.body.truncated, false);
+
+    // Deleted records keep their history in the feed: a deleted version, and a deleted shot's own page.
+    const v1 = (await call("admin", "POST", "/api/query", { type: "version", filter: { field: "id", op: "is", value: ids.v1 } })).body.records[0];
+    assert.equal((await call("admin", "POST", "/api/batch", { ops: [{ op: "delete", type: "version", id: v1.id, version: v1.version }] })).status, 200);
+    const afterDelete = await call("admin", "GET", `/api/activity?type=shot&id=${ids.sh010}&related=true`);
+    assert.equal(afterDelete.body.events[0].op, "delete");
+    assert.equal(afterDelete.body.events[0].id, ids.v1);
+    assert.ok(afterDelete.body.events.some((e: { type: string; id: number }) => e.type === "note" && e.id === ids.n_version), "the note about the deleted version too");
+    const sh = (await call("admin", "POST", "/api/query", { type: "shot", filter: { field: "id", op: "is", value: ids.sh020 } })).body.records[0];
+    assert.equal((await call("admin", "POST", "/api/batch", { ops: [{ op: "delete", type: "shot", id: sh.id, version: sh.version }] })).status, 200);
+    const gone = await call("admin", "GET", `/api/activity?type=shot&id=${ids.sh020}&related=true`);
+    assert.deepEqual(gone.body.events.filter((e: { type: string }) => e.type === "shot").map((e: { op: string }) => e.op), ["delete", "create"]);
   });
 });

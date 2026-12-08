@@ -27,31 +27,42 @@ export async function activity(
   pool: pg.Pool,
   access: Access,
   input: { project?: number; type?: string; id?: number; related?: boolean; before?: number; limit?: number },
-): Promise<{ events: ActivityEvent[]; nextBefore: number | null }> {
+): Promise<{ events: ActivityEvent[]; nextBefore: number | null; truncated?: boolean }> {
   const limit = Math.min(Math.max(input.limit ?? 50, 1), 200);
   // With `related`, the record's own events and those of the records linking to it (ADR-0062), as one feed.
-  let records: { types: string[]; ids: number[] } | null = null;
+  let records: { types: string[]; ids: number[]; truncated: boolean } | null = null;
   if (input.related) {
     if (!input.type || !input.id) throw new QueryError("related needs type and id");
-    const rel = await relatedRecords(pool, access, { type: input.type, id: input.id });
-    if (!rel) return { events: [], nextBefore: null };
+    // Deleted records count: a deleted version's history, and a deleted shot's own page, stay readable.
+    const rel = await relatedRecords(pool, access, { type: input.type, id: input.id, includeDeleted: true });
+    if (!rel) return { events: [], nextBefore: null, truncated: false };
     const all = [{ type: input.type, id: input.id }, ...rel.records];
-    records = { types: all.map((r) => r.type), ids: all.map((r) => r.id) };
+    records = { types: all.map((r) => r.type), ids: all.map((r) => r.id), truncated: rel.truncated };
   }
   const out: ActivityEvent[] = [];
   let before = input.before ?? null;
   let exhausted = false;
   for (let b = 0; b < MAX_BATCHES && out.length < limit; b++) {
-    const r = await pool.query(
-      `SELECT e.seq, e.tx_seq, e.created_at, e.op, e.entity_type, e.entity_id, e.project_id, e.changes, u.id AS uid, u.login, u.name
-       FROM events e LEFT JOIN users u ON u.id = e.actor_id
-       WHERE e.entity_type NOT LIKE '\\_%'
-         AND ($1::bigint IS NULL OR e.project_id = $1) AND ($2::text IS NULL OR e.entity_type = $2) AND ($3::bigint IS NULL OR e.entity_id = $3)
-         AND ($4::bigint IS NULL OR e.seq < $4)
-         AND ($5::text[] IS NULL OR (e.entity_type, e.entity_id) IN (SELECT * FROM unnest($5::text[], $6::bigint[])))
-       ORDER BY e.seq DESC LIMIT ${BATCH}`,
-      [input.project ?? null, records ? null : (input.type ?? null), records ? null : (input.id ?? null), before, records?.types ?? null, records?.ids ?? null],
-    );
+    const r = records
+      ? // A join on the listed records, so the planner uses the (entity_type, entity_id, seq) index per record.
+        await pool.query(
+          `SELECT e.seq, e.tx_seq, e.created_at, e.op, e.entity_type, e.entity_id, e.project_id, e.changes, u.id AS uid, u.login, u.name
+           FROM unnest($2::text[], $3::bigint[]) AS x(t, i)
+           JOIN events e ON e.entity_type = x.t AND e.entity_id = x.i
+           LEFT JOIN users u ON u.id = e.actor_id
+           WHERE ($1::bigint IS NULL OR e.seq < $1) AND ($4::bigint IS NULL OR e.project_id = $4)
+           ORDER BY e.seq DESC LIMIT ${BATCH}`,
+          [before, records.types, records.ids, input.project ?? null],
+        )
+      : await pool.query(
+          `SELECT e.seq, e.tx_seq, e.created_at, e.op, e.entity_type, e.entity_id, e.project_id, e.changes, u.id AS uid, u.login, u.name
+           FROM events e LEFT JOIN users u ON u.id = e.actor_id
+           WHERE e.entity_type NOT LIKE '\\_%'
+             AND ($1::bigint IS NULL OR e.project_id = $1) AND ($2::text IS NULL OR e.entity_type = $2) AND ($3::bigint IS NULL OR e.entity_id = $3)
+             AND ($4::bigint IS NULL OR e.seq < $4)
+           ORDER BY e.seq DESC LIMIT ${BATCH}`,
+          [input.project ?? null, input.type ?? null, input.id ?? null, before],
+        );
     if (!r.rowCount) {
       exhausted = true;
       break;
@@ -95,5 +106,5 @@ export async function activity(
     }
   }
   // Where to continue: right after the last event looked at (also when a long run of hidden events was skipped).
-  return { events: out, nextBefore: exhausted ? null : before };
+  return { events: out, nextBefore: exhausted ? null : before, ...(records ? { truncated: records.truncated } : {}) };
 }

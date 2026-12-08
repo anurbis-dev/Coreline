@@ -836,8 +836,9 @@ describe("coreline tasks on the starter setup (ADR-0059)", { skip: skipWithoutDb
   });
 
   test("records related to a task, and its rolled-up activity (ADR-0062)", async () => {
-    assert.deepEqual((await cli(["related", "task", String(ids.a)])).records.map((r: { type: string }) => r.type).sort(), ["task", "time_log", "time_log"]);
-    assert.deepEqual((await cli(["related", "task", String(ids.a), "--types", "task"])).records, [{ type: "task", id: ids.b }]);
+    // Its time logs; task b waits for it, but a dependency is not a part of the task.
+    assert.deepEqual((await cli(["related", "task", String(ids.a)])).records.map((r: { type: string }) => r.type), ["time_log", "time_log"]);
+    assert.deepEqual((await cli(["related", "task", String(ids.a), "--types", "task"])).records, []);
     const feed = await cli(["activity", "--type", "task", "--id", String(ids.a), "--related"]);
     assert.ok(feed.events.some((e: { type: string }) => e.type === "time_log"));
   });

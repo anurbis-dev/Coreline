@@ -120,7 +120,12 @@ function columnOk(schema: Schema, type: string, c: unknown): boolean {
  */
 function bodyOk(schema: Schema, read: ReadKind, b: Obj): boolean {
   if (read === "members") return only(b, ["project"]);
-  if (read === "activity") return only(b, ["project", "type", "id", "related", "before", "limit"]) && (b.type === undefined || (typeof b.type === "string" && schema.types.has(b.type)));
+  if (read === "activity")
+    return (
+      only(b, ["project", "type", "id", "related", "before", "limit"]) &&
+      (b.type === undefined || (typeof b.type === "string" && schema.types.has(b.type))) &&
+      (b.related === undefined || b.related === false || (b.related === true && b.type !== undefined && typeof b.id === "number"))
+    );
   const type = b.type;
   if (typeof type !== "string" || !schema.types.has(type) || !filterOk(schema, type, b.filter)) return false;
   const cols = (v: unknown) => v === undefined || (Array.isArray(v) && v.every((c) => columnOk(schema, type, c)));
