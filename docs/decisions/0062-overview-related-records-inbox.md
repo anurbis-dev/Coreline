@@ -30,7 +30,7 @@ Option 2 for the overview, and 3(b) for related records.
 
 ### `POST /api/read-many`
 
-`{ "requests": [{ "key": "steps", "read": "aggregate", "body": { ... } }, ...] }`:
+`{ "project"?: 7, "timeZone"?: "Europe/Berlin", "requests": [{ "key": "steps", "read": "aggregate", "body": { ... } }, ...] }`:
 
 - At most 20 requests, with unique keys.
 - `read` is one of `query`, `count`, `aggregate`, `group-counts`, `columns`, `activity`, `members`.
@@ -38,6 +38,12 @@ Option 2 for the overview, and 3(b) for related records.
   - `members` takes `{ project }`.
 - Every request runs through the existing route in the same process, as the same user: same validation, permissions, limits and errors. The answer is `{ "results": { "<key>": { "status": 200, "body": ... } } }`.
 - One failing request does not fail the others. Requests run in parallel, at most 4 at a time.
+- With `project`, the server limits each read to that project:
+  - activity and members get it as their parameter;
+  - a read on a project-scoped type gets `project is <id>` added to its filter with `and`;
+  - studio-wide types and `columns` stay as they are.
+- With `timeZone`, reads that count relative dates use that zone unless their body names one.
+- Clients and the CLI do not repeat this logic.
 
 ### The overview as data: `ui.overview`
 
@@ -49,11 +55,12 @@ A public setting (ADR-0015), edited by administrators:
   "projects": { "<project id>": { "widgets": [ ... ] } } }
 ```
 
+- A widget may have a `titleKey` instead of a `title`: a key of the client's string table (rule 7). The starter's widgets use `overview.widget.<key>`.
 - A widget has a `key` and a `display`: `progress`, `breakdown`, `list`, `strip`, `activity`, `team`, or a key the client may add later, which the client skips when it does not know it. It also has the `read` and `body` it loads, an optional `type` and `filter` (what a click opens in the grid), and an optional `title`, shown untranslated: an administrator's text, like a view name.
-- The client adds the current project to each read: `project` for activity and members, and an `and` with `project is <id>` on filters.
+- The client loads a project's widgets with one `read-many` that carries `project` and the viewer's `timeZone`.
 - `projects` overrides the list for one project. Without an override a project uses `widgets`.
 - At most 20 widgets per list. The shape is checked when saved, and type keys are not checked against the schema, like `ui.projectNav`.
-- A reader gets only the widgets whose `type` (and `body.type`) they may see and whose `filter` is valid on their schema. A hidden type or field is never named (rule 3).
+- A reader gets only the widgets whose types and field paths they may see: filters, sorts, groupings, aggregates and column specs, each walked by its known shape. A body key the server does not know hides the widget. A reader also gets only the overrides of projects they may see. A hidden type, field or project is never named (rule 3).
 - The starter setup fills a default list for the starter schema: progress by step, shots by status, assets by status, overdue tasks, tasks due this week, latest versions, open notes, activity, and the team. An existing server sets it with `coreline settings set`.
 
 ### Related records: `POST /api/related`

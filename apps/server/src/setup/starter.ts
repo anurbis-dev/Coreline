@@ -59,30 +59,35 @@ export const STARTER_TASKS_MODEL: TasksModel = {
 };
 
 const OPEN_TASK = { field: "status", op: "not_in", value: ["apr", "fin", "omt"] };
+// Due before today, however long ago: not from today on (the far end only bounds the relative range).
+const OVERDUE = { and: [{ field: "due", op: "is_not_null" }, { field: "due", op: "not_in_next", value: { n: 100, unit: "year" } }, OPEN_TASK] };
 
-/** The overview of a new server's projects (ADR-0062): the starter schema's keys, as data, editable like any setting. */
+/**
+ * The overview of a new server's projects (ADR-0062): the starter schema's keys, as data, editable like any setting.
+ * Titles are keys of the web client's string table (rule 7); an administrator's own widgets use `title`.
+ */
 export const STARTER_OVERVIEW: OverviewSetting = {
   widgets: [
-    { key: "steps", title: "Progress by step", display: "progress", read: "aggregate", type: "task", body: { type: "task", groupBy: [{ field: "step" }], aggregates: [{ field: "status", op: "breakdown" }] } },
-    { key: "shots", title: "Shots by status", display: "breakdown", read: "group-counts", type: "shot", body: { type: "shot", field: "status" } },
-    { key: "assets", title: "Assets by status", display: "breakdown", read: "group-counts", type: "asset", body: { type: "asset", field: "status" } },
+    { key: "steps", titleKey: "overview.widget.steps", display: "progress", read: "aggregate", type: "task", body: { type: "task", groupBy: [{ field: "step" }], aggregates: [{ field: "status", op: "breakdown" }] } },
+    { key: "shots", titleKey: "overview.widget.shots", display: "breakdown", read: "group-counts", type: "shot", body: { type: "shot", field: "status" } },
+    { key: "assets", titleKey: "overview.widget.assets", display: "breakdown", read: "group-counts", type: "asset", body: { type: "asset", field: "status" } },
     {
       key: "overdue",
-      title: "Overdue tasks",
+      titleKey: "overview.widget.overdue",
       display: "list",
       read: "query",
       type: "task",
-      filter: { and: [{ field: "due", op: "in_last", value: { n: 1, unit: "year" } }, { field: "due", op: "not_in_calendar", value: { unit: "day" } }, OPEN_TASK] },
+      filter: OVERDUE,
       body: {
         type: "task",
-        filter: { and: [{ field: "due", op: "in_last", value: { n: 1, unit: "year" } }, { field: "due", op: "not_in_calendar", value: { unit: "day" } }, OPEN_TASK] },
+        filter: OVERDUE,
         sort: [{ field: "due" }],
         limit: 20,
       },
     },
     {
       key: "due_this_week",
-      title: "Due this week",
+      titleKey: "overview.widget.due_this_week",
       display: "list",
       read: "query",
       type: "task",
@@ -91,7 +96,7 @@ export const STARTER_OVERVIEW: OverviewSetting = {
     },
     {
       key: "versions",
-      title: "Latest versions",
+      titleKey: "overview.widget.versions",
       display: "strip",
       read: "query",
       type: "version",
@@ -99,15 +104,15 @@ export const STARTER_OVERVIEW: OverviewSetting = {
     },
     {
       key: "notes",
-      title: "Open notes",
+      titleKey: "overview.widget.notes",
       display: "list",
       read: "query",
       type: "note",
       filter: { field: "status", op: "in", value: ["open", "in_progress"] },
       body: { type: "note", filter: { field: "status", op: "in", value: ["open", "in_progress"] }, sort: [{ field: "id", dir: "desc" }], limit: 20 },
     },
-    { key: "activity", title: "Activity", display: "activity", read: "activity", body: { limit: 30 } },
-    { key: "team", title: "Team", display: "team", read: "members", body: {} },
+    { key: "activity", titleKey: "overview.widget.activity", display: "activity", read: "activity", body: { limit: 30 } },
+    { key: "team", titleKey: "overview.widget.team", display: "team", read: "members", body: {} },
   ],
   projects: {},
 };

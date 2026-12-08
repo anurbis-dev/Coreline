@@ -655,19 +655,15 @@ async function overview(rest: string[], io: Io): Promise<unknown> {
   const [idText] = positional(rest, 1, "overview PROJECT");
   const project = int(idText!, "PROJECT");
   const api = await client(io);
-  type Widget = { key: string; read: string; body: Record<string, unknown>; title?: string; display: string; type?: string; filter?: unknown };
+  type Widget = { key: string; read: string; body: Record<string, unknown>; title?: string; titleKey?: string; display: string; type?: string; filter?: unknown };
   const setting = ((await api.call("GET", "/api/ui-settings")) as { settings: { "ui.overview": { widgets: Widget[]; projects: Record<string, { widgets: Widget[] }> } } }).settings["ui.overview"];
   const widgets = setting.projects[String(project)]?.widgets ?? setting.widgets;
   if (!widgets.length) return { widgets: [] };
-  // As the web client does: every read limited to this project.
-  const own = { field: "project", op: "is", value: { type: "project", id: project } };
-  const requests = widgets.map((w) => ({
-    key: w.key,
-    read: w.read,
-    body: w.read === "activity" || w.read === "members" ? { ...w.body, project } : { ...w.body, filter: w.body.filter ? { and: [w.body.filter, own] } : own },
-  }));
-  const { results } = (await api.call("POST", "/api/read-many", { requests })) as { results: Record<string, { status: number; body: unknown }> };
-  return { widgets: widgets.map((w) => ({ key: w.key, title: w.title ?? null, display: w.display, type: w.type ?? null, filter: w.filter ?? null, status: results[w.key]?.status ?? null, data: results[w.key]?.body ?? null })) };
+  // The server limits each read to the project and counts relative dates in this machine's zone.
+  const requests = widgets.map((w) => ({ key: w.key, read: w.read, body: w.body }));
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const { results } = (await api.call("POST", "/api/read-many", { project, ...(timeZone ? { timeZone } : {}), requests })) as { results: Record<string, { status: number; body: unknown }> };
+  return { widgets: widgets.map((w) => ({ key: w.key, title: w.title ?? w.titleKey ?? null, display: w.display, type: w.type ?? null, filter: w.filter ?? null, status: results[w.key]?.status ?? null, data: results[w.key]?.body ?? null })) };
 }
 
 interface TaskModelView {

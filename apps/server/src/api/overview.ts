@@ -17,7 +17,10 @@ export interface Widget {
   display: string;
   read: ReadKind;
   body: Record<string, unknown>;
+  /** An administrator's title, shown as is. */
   title?: string;
+  /** A title from the client's string table (i18n), for built-in widgets such as the starter's. */
+  titleKey?: string;
   /** What a click opens in the grid. */
   type?: string;
   filter?: unknown;
@@ -33,13 +36,14 @@ export const EMPTY_OVERVIEW: OverviewSetting = { widgets: [], projects: {} };
 function isWidget(v: unknown): v is Widget {
   if (v === null || typeof v !== "object" || Array.isArray(v)) return false;
   const o = v as Record<string, unknown>;
-  const allowed = new Set(["key", "display", "read", "body", "title", "type", "filter"]);
+  const allowed = new Set(["key", "display", "read", "body", "title", "titleKey", "type", "filter"]);
   if (Object.keys(o).some((k) => !allowed.has(k))) return false;
   if (typeof o.key !== "string" || !KEY.test(o.key)) return false;
   if (typeof o.display !== "string" || !KEY.test(o.display)) return false;
   if (!(READS as readonly unknown[]).includes(o.read)) return false;
   if (o.body === null || typeof o.body !== "object" || Array.isArray(o.body) || JSON.stringify(o.body).length > MAX_BODY) return false;
   if (o.title !== undefined && (typeof o.title !== "string" || o.title.length > 80)) return false;
+  if (o.titleKey !== undefined && (typeof o.titleKey !== "string" || !/^[a-z][a-zA-Z0-9_.]{0,79}$/.test(o.titleKey))) return false;
   if (o.type !== undefined && (typeof o.type !== "string" || !KEY.test(o.type))) return false;
   if (o.filter !== undefined && o.filter !== null && (typeof o.filter !== "object" || JSON.stringify(o.filter).length > MAX_BODY)) return false;
   return true;
@@ -62,47 +66,133 @@ export function isOverview(v: unknown): v is OverviewSetting {
   );
 }
 
-/** Every `field` value and `fields` entry in a read body: the field paths it names. */
-function namedFields(v: unknown, out: string[] = []): string[] {
-  if (Array.isArray(v)) for (const x of v) namedFields(x, out);
-  else if (v && typeof v === "object")
-    for (const [k, x] of Object.entries(v)) {
-      // Filters are checked whole, by the filter validator.
-      if (k === "filter") continue;
-      if ((k === "field" || k === "path") && typeof x === "string") {
-        out.push(x);
-      } else if (k === "fields" && Array.isArray(x)) {
-        for (const f of x) if (typeof f === "string") out.push(f);
-      } else {
-        namedFields(x, out);
-      }
-    }
-  return out;
+type Schema = Access["schema"];
+type Obj = Record<string, unknown>;
+
+const isObj = (v: unknown): v is Obj => v !== null && typeof v === "object" && !Array.isArray(v);
+const only = (o: Obj, keys: readonly string[]) => Object.keys(o).every((k) => keys.includes(k));
+
+/** Whether a field path (through links, as in filters) is visible on a type to this reader. */
+function pathOk(schema: Schema, type: string, path: unknown): boolean {
+  return typeof path === "string" && validateFilter({ field: path, op: "is_null" }, schema.schema, type).ok;
+}
+function filterOk(schema: Schema, type: string, filter: unknown): boolean {
+  return filter === undefined || filter === null || validateFilter(filter, schema.schema, type).ok;
+}
+function sortOk(schema: Schema, type: string, sort: unknown): boolean {
+  return sort === undefined || (Array.isArray(sort) && sort.every((k) => isObj(k) && only(k, ["field", "dir"]) && pathOk(schema, type, k.field)));
 }
 
-/** Whether this reader may see everything a widget names: its types, its filters and the field paths of its read. */
+/** A column spec (ADR-0020, ADR-0028, ADR-0058) names only what the reader may see; an unknown shape is not shown. */
+function columnOk(schema: Schema, type: string, c: unknown): boolean {
+  if (!isObj(c)) return false;
+  const { key: _key, ...spec } = c;
+  const [kind, ...more] = Object.keys(spec);
+  if (!kind || more.length) return false;
+  const v = spec[kind];
+  if (kind === "thumbnail") return v === true;
+  if (kind === "path" || kind === "rollup") return pathOk(schema, type, v);
+  if (!isObj(v) || typeof v.type !== "string" || !schema.types.has(v.type)) return false;
+  const child = v.type;
+  if (kind === "summary")
+    return (
+      only(v, ["type", "via", "op", "field", "filter", "sort"]) &&
+      pathOk(schema, child, v.via) &&
+      (v.field === undefined || pathOk(schema, child, v.field)) &&
+      filterOk(schema, child, v.filter) &&
+      sortOk(schema, child, v.sort)
+    );
+  if (kind === "stepTasks")
+    return (
+      only(v, ["type", "via", "step", "fields", "steps", "filter", "limit"]) &&
+      pathOk(schema, child, v.via) &&
+      pathOk(schema, child, v.step) &&
+      Array.isArray(v.fields) &&
+      v.fields.every((f) => pathOk(schema, child, f)) &&
+      filterOk(schema, child, v.filter)
+    );
+  return false;
+}
+
+/**
+ * Whether a read's body names only types and fields this reader may see. Each read's body is walked by its known
+ * shape; a key this code does not know makes the widget not shown, so nothing new can slip through (rule 3).
+ */
+function bodyOk(schema: Schema, read: ReadKind, b: Obj): boolean {
+  if (read === "members") return only(b, ["project"]);
+  if (read === "activity") return only(b, ["project", "type", "id", "before", "limit"]) && (b.type === undefined || (typeof b.type === "string" && schema.types.has(b.type)));
+  const type = b.type;
+  if (typeof type !== "string" || !schema.types.has(type) || !filterOk(schema, type, b.filter)) return false;
+  const cols = (v: unknown) => v === undefined || (Array.isArray(v) && v.every((c) => columnOk(schema, type, c)));
+  switch (read) {
+    case "count":
+      return only(b, ["type", "filter", "timeZone"]);
+    case "query":
+      return only(b, ["type", "filter", "sort", "limit", "cursor", "includeDeleted", "timeZone", "columns"]) && sortOk(schema, type, b.sort) && cols(b.columns);
+    case "columns":
+      return only(b, ["type", "ids", "columns", "timeZone"]) && cols(b.columns);
+    case "group-counts":
+      return (
+        only(b, ["type", "field", "bucket", "filter", "timeZone", "sections"]) &&
+        (b.field === undefined || pathOk(schema, type, b.field)) &&
+        (b.sections === undefined ||
+          (Array.isArray(b.sections) &&
+            b.sections.every((x) => isObj(x) && only(x, ["key", "field", "bucket", "selection", "order", "limit"]) && pathOk(schema, type, x.field) && filterOk(schema, type, x.selection))))
+      );
+    case "aggregate":
+      return (
+        only(b, ["type", "filter", "timeZone", "groupBy", "aggregates", "limit", "order"]) &&
+        (b.groupBy === undefined || (Array.isArray(b.groupBy) && b.groupBy.every((g) => (typeof g === "string" ? pathOk(schema, type, g) : isObj(g) && pathOk(schema, type, g.field))))) &&
+        Array.isArray(b.aggregates) &&
+        b.aggregates.every((a) => isObj(a) && (a.field === undefined || pathOk(schema, type, a.field)))
+      );
+  }
+  return false;
+}
+
+/** Whether this reader may see everything a widget names: its types, filters and field paths. */
 function widgetVisible(access: Access, w: Widget): boolean {
   const schema = access.schema;
-  const bodyType = typeof w.body.type === "string" ? w.body.type : undefined;
-  for (const t of [w.type, bodyType]) if (t !== undefined && !schema.types.has(t)) return false;
-  const valid = (type: string | undefined, filter: unknown) => filter === undefined || filter === null || (type !== undefined && validateFilter(filter, schema.schema, type).ok);
-  if (!valid(w.type, w.filter) || !valid(bodyType, w.body.filter)) return false;
-  const fields = namedFields(w.body);
-  if (fields.length && !bodyType) return false;
-  return fields.every((path) => validateFilter({ field: path, op: "is_null" }, schema.schema, bodyType!).ok);
+  if (w.type !== undefined && (!schema.types.has(w.type) || !filterOk(schema, w.type, w.filter))) return false;
+  if (w.type === undefined && w.filter !== undefined && w.filter !== null) return false;
+  return bodyOk(schema, w.read, w.body);
 }
 
-/** The overview as this reader sees it: widgets naming a type or field they may not see are left out (rule 3). */
-export function overviewFor(setting: OverviewSetting, access: Access): OverviewSetting {
+/**
+ * The overview as this reader sees it (rule 3): widgets naming a type or field they may not see are left out, and
+ * so are the overrides of projects they may not see (`visibleProjects`: their ids).
+ */
+export function overviewFor(setting: OverviewSetting, access: Access, visibleProjects: ReadonlySet<number>): OverviewSetting {
   const keep = (list: Widget[]) => list.filter((w) => widgetVisible(access, w));
-  return { widgets: keep(setting.widgets), projects: Object.fromEntries(Object.entries(setting.projects).map(([id, p]) => [id, { widgets: keep(p.widgets) }])) };
+  return {
+    widgets: keep(setting.widgets),
+    projects: Object.fromEntries(Object.entries(setting.projects).filter(([id]) => visibleProjects.has(Number(id))).map(([id, p]) => [id, { widgets: keep(p.widgets) }])),
+  };
+}
+
+/**
+ * A read in a project's context (ADR-0062), as `read-many` applies `project` and `timeZone`: activity and members get
+ * the project; a read on a project-scoped type gets `project is <id>` and-ed into its filter; reads that count dates
+ * get the time zone unless they name one.
+ */
+export function inContext(schema: Schema, read: ReadKind, body: Obj, ctx: { project?: number; timeZone?: string }): Obj {
+  const out: Obj = { ...body };
+  if (ctx.project !== undefined) {
+    if (read === "activity" || read === "members") out.project ??= ctx.project;
+    else if (read !== "columns" && typeof out.type === "string" && schema.types.get(out.type)?.projectScoped) {
+      const own = { field: "project", op: "is", value: { type: "project", id: ctx.project } };
+      out.filter = out.filter ? { and: [out.filter, own] } : own;
+    }
+  }
+  if (ctx.timeZone && read !== "activity" && read !== "members") out.timeZone ??= ctx.timeZone;
+  return out;
 }
 
 /** The HTTP request that runs a read through its own route. */
 export function readRequest(read: ReadKind, body: Record<string, unknown>): { method: "GET" | "POST"; url: string; payload?: Record<string, unknown> } {
   if (read === "activity") {
     const q = new URLSearchParams();
-    for (const k of ["project", "type", "id", "related", "before", "limit"]) if (body[k] !== undefined && body[k] !== null) q.set(k, String(body[k]));
+    for (const k of ["project", "type", "id", "before", "limit"]) if (body[k] !== undefined && body[k] !== null) q.set(k, String(body[k]));
     return { method: "GET", url: `/api/activity?${q}` };
   }
   if (read === "members") return { method: "GET", url: `/api/projects/${encodeURIComponent(String(body.project ?? ""))}/members` };
