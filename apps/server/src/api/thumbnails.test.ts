@@ -195,10 +195,12 @@ describe("thumbnails (ADR-0028)", { skip: skipWithoutDb }, () => {
 
       // A picture browsers cannot show appears once the media worker has made its previews, which it announces.
       const tif = await file("bob.tif", "image/tiff", 5000);
+      await db.pool.query("UPDATE files SET status = 'processing' WHERE id = $1", [tif.id]);
       await call("admin", "POST", "/api/batch", { ops: [{ op: "update", type: "crew", id: bob, version: 1, fields: { thumbnail: tif } }] });
       await waitFor((m) => m.t === "columns_stale" && m.ids?.includes(bob), mark);
-      assert.equal((await thumbs("admin", "crew"))[bob], null, "no picture before the previews");
+      assert.deepEqual((await thumbs("admin", "crew"))[bob], { file: tif.id, processing: true }, "progress until the previews");
       await db.pool.query("INSERT INTO renditions (file_id, kind, key, mime, size, width, height) VALUES ($1, 'thumb', 'bob/thumb', 'image/webp', 1, 200, 100)", [tif.id]);
+      await db.pool.query("UPDATE files SET status = 'ready' WHERE id = $1", [tif.id]);
       mark = inbox.length;
       await db.pool.query("SELECT pg_notify('files', $1)", [String(tif.id)]);
       assert.deepEqual(await waitFor((m) => m.t === "columns_stale", mark), { t: "columns_stale", sub: "crew", ids: [bob] });

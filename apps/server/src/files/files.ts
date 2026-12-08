@@ -7,6 +7,7 @@ import type pg from "pg";
 import { findMember, isZip, memberType, openMember, readZipIndex, ZipError, type ZipMember } from "./zip.ts";
 import type { StorageRegistry } from "./storage.ts";
 import { loadSettings } from "../settings.ts";
+import type { Picture } from "../data/columns.ts";
 
 export const MAX_CHUNK = 64 * 1024 ** 2;
 export const UPLOAD_HOURS = 24;
@@ -288,13 +289,14 @@ export class FileService {
 
   /**
    * A small picture per file for thumbnails (ADR-0028): the thumb rendition, a video's poster, an image's web
-   * rendition, or the original when browsers show it and it is small. Files with none of these are left out.
+   * rendition, or the original when browsers show it and it is small. A file the media worker is still processing
+   * and that has none of these yet is marked `processing` (ADR-0061); other files without one are left out.
    */
-  async pictures(fileIds: number[], baseUrl = ""): Promise<Map<number, { url: string; width: number | null; height: number | null }>> {
-    const out = new Map<number, { url: string; width: number | null; height: number | null }>();
+  async pictures(fileIds: number[], baseUrl = ""): Promise<Map<number, Picture>> {
+    const out = new Map<number, Picture>();
     if (!fileIds.length) return out;
     const r = await this.pool.query(
-      `SELECT f.id, f.mime, f.size, f.width, f.height, f.original_deleted_at, r.kind, r.mime AS r_mime, r.width AS r_width, r.height AS r_height
+      `SELECT f.id, f.mime, f.size, f.width, f.height, f.status, f.original_deleted_at, r.kind, r.mime AS r_mime, r.width AS r_width, r.height AS r_height
          FROM files f LEFT JOIN renditions r ON r.file_id = f.id AND r.kind IN ('thumb', 'poster', 'web')
         WHERE f.id = ANY($1::bigint[])`,
       [fileIds],
@@ -303,8 +305,10 @@ export class FileService {
     const exp = (Math.floor(Date.now() / 1000 / 3600) + 1) * 3600 + URL_SECONDS - 3600;
     const rank = (kind: string) => PICTURE_KINDS.indexOf(kind);
     const best = new Map<number, { kind: string; width: number | null; height: number | null }>();
+    const processing = new Set<number>();
     for (const row of r.rows) {
       const id = Number(row.id);
+      if (row.status === "processing") processing.add(id);
       const options: Array<{ kind: string; width: number | null; height: number | null }> = [];
       if (row.kind && String(row.r_mime).startsWith("image/")) options.push({ kind: row.kind, width: row.r_width, height: row.r_height });
       if (!row.original_deleted_at && BROWSER_IMAGES.has(row.mime) && Number(row.size) <= MAX_ORIGINAL_PICTURE) options.push({ kind: "original", width: row.width, height: row.height });
@@ -314,6 +318,7 @@ export class FileService {
       }
     }
     for (const [id, b] of best) out.set(id, { url: `${baseUrl}/api/media/${id}/${b.kind}?exp=${exp}&sig=${this.sign(id, b.kind, exp)}`, width: b.width, height: b.height });
+    for (const id of processing) if (!out.has(id)) out.set(id, { processing: true });
     return out;
   }
 
