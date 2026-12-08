@@ -77,7 +77,8 @@ ShotGrid parity stage 2, the Filters panel (plan F1, `stage/p2-panel-…`, in pr
 - Next: the panel saved in views with the views menu (stage 4).
 ShotGrid parity stage 3, linked (deep) fields (plan F2, `stage/p3-…`, in progress):
 - **(1) Columns through links (`stage/p3-path-columns`)**: the Fields menu has "Add a linked field", the same nested picker as the filter sections (`pathChoices`, up to 3 hops, polymorphic links per type). A column through links is a page config column keyed by its path (`normalizeConfig` keeps it while `pathField` can follow it), labelled "Link ▸ Shot ▸ Sequence", read-only, its values fetched with the rows as ADR-0020 path columns (`columnSpecs`: thumbnails plus visible path columns plus groups through paths; the view is subscribed again only when that set changes). A header click sorts by the path on the server (ADR-0048 path sort, live re-order); grouping by a path reads the fetched values, with "(no value)" for rows the path does not reach. Screenshots: `docs/plans/shotgrid-parity/p3/`.
-- Next in stage 3: editing the linked record from its cell (with the version check); then stage 4, column summaries (`/api/aggregate`) and the views menu.
+- **(2) Editing the linked record from its cell (`stage/p3-path-edit`)**: a cell through links is editable when the reader may edit the field at the end of the path (a choice chip opens its menu, other types on double-click). Saving follows the path hop by hop with `GET /api/records` (the reader's permissions), then saves that record with its current version (a change made meanwhile is refused as a conflict, undo offered as usual); the row's column value is fetched again. A link that no longer leads anywhere says so and saves nothing.
+- Next: stage 4, column summaries (`/api/aggregate`) and the views menu.
 
 
 Stages 5 and 6 of the ShotGrid parity plan, server and CLI side (ADR-0058: step columns, status rollups, task templates; the web session builds the UI), in several PRs:

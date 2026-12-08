@@ -8,7 +8,7 @@ import { GROUP_LIMIT, groupRows } from "../lib/grouping.js";
 import { fieldLabelForGroup } from "../lib/group-label.js";
 import { nextSort, readGridState, viewFilter, writeGridState } from "../lib/grid-state.js";
 import { NAMES_EVENT, links } from "../lib/links.js";
-import { PATH_SEPARATOR, pathChoices, resolvePath } from "../lib/field-paths.js";
+import { PATH_SEPARATOR, parsePath, pathChoices, resolvePath } from "../lib/field-paths.js";
 import { CHANGE_EVENT } from "../lib/live-view.js";
 import { DENSITIES, VIEW_MODES, choiceWidth, defaultWidth, loadConfig, saveConfig } from "../lib/page-config.js";
 import { usedFields } from "../lib/project-settings.js";
@@ -24,7 +24,7 @@ import { THUMBNAIL_COLUMN, THUMBNAIL_KEY } from "../lib/thumbnails.js";
 import { filterSectionsOf, loadUiSettings } from "../lib/ui-settings.js";
 import { views } from "../lib/views.js";
 import { iconButton } from "../ui/controls.js";
-import { fieldText, fieldView } from "../ui/fields.js";
+import { fieldText, fieldView, isEditable } from "../ui/fields.js";
 import { icon } from "../ui/icons.js";
 import { openMenu } from "../ui/popover.js";
 import { openSheet } from "../ui/sheet.js";
@@ -303,6 +303,63 @@ export class CtGrid extends HTMLElement {
     const field = p && p.hops > 0 ? { ...p.field, key, label: p.label, builtin: false, editable: false, description: p.field.description || p.label } : null;
     this.pathCache.fields.set(key, field);
     return field ?? undefined;
+  }
+
+  /**
+   * Editing a cell through links (plan F2): the field at the end of the path, a record holding the cell's value, and
+   * a context whose save finds the linked record and saves it there, with that record's version. Null when the
+   * reader may not edit that field.
+   * @param {RecordData} row
+   * @param {string} key
+   * @returns {{ field: Field, record: RecordData, ctx: import("../ui/fields.js").FieldContext } | null}
+   */
+  pathEdit(row, key) {
+    const type = this.type;
+    const shown = this.pathField(key);
+    if (!type || !shown) return null;
+    const target = resolvePath(this.schema, type.key, key)?.field;
+    if (!target || !isEditable(target)) return null;
+    const value = this.view?.columns.get(row.id)?.[key];
+    return {
+      field: { ...shown, editable: true },
+      record: { ...row, fields: { [key]: value } },
+      ctx: { ...this.fieldCtx, save: (_record, _field, next) => this.savePath(row, key, target, next) },
+    };
+  }
+
+  /**
+   * Saves a value on the record a path leads to. The path is followed hop by hop with the reader's permissions
+   * (GET /api/records), so the save carries that record's current version; a change made meanwhile is refused as a
+   * conflict. The row's column value is fetched again afterwards (the realtime notice follows too).
+   * @param {RecordData} row
+   * @param {string} key
+   * @param {Field} field the field at the end of the path
+   * @param {unknown} value
+   */
+  async savePath(row, key, field, value) {
+    this.editing = false;
+    /** @type {RecordData | null} */
+    let current = row;
+    const segments = parsePath(key);
+    try {
+      for (const seg of segments.slice(0, -1)) {
+        const ref = /** @type {{ type: string, id: number } | null | undefined} */ (current?.fields[seg.key]);
+        if (!ref || typeof ref !== "object" || (seg.type && ref.type !== seg.type)) {
+          current = null;
+          break;
+        }
+        current = await api("GET", `/records/${ref.type}/${ref.id}`);
+      }
+    } catch {
+      current = null;
+    }
+    if (!current) {
+      showError(t("grid.linkedMissing"));
+      return false;
+    }
+    const saved = await saveField(current, field, value);
+    if (saved) void this.view?.refreshColumns([row.id]).catch(() => {});
+    return saved;
   }
 
   /**
