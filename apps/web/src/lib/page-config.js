@@ -4,6 +4,7 @@
 // fields drop out, new ones appear hidden.
 
 import { cleanSpec } from "./filter-panel.js";
+import { cleanSummaries } from "./summaries.js";
 import { readPersonal, writePersonal } from "./personal-storage.js";
 
 /**
@@ -33,7 +34,9 @@ function cleanSections(raw) {
  * @typedef {{ field: string, dir: "asc" | "desc" }} GroupRule
  * @typedef {{ viewMode: ViewMode, columns: ColumnConfig[], formats: Record<string, ColumnFormat>, group: GroupRule[],
  *   collapsed: Record<string, boolean>, cardFields: string[], inspector: boolean, inspectorWidth: number, listWidth: number,
- *   density: Density, version: number, filters: boolean, filterSections: import("./filter-panel.js").SectionSpec[] | null }} PageConfig
+ *   density: Density, version: number, filters: boolean, filterSections: import("./filter-panel.js").SectionSpec[] | null,
+ *   summaries: Record<string, import("./summaries.js").Summary> }} PageConfig `summaries`: a column's summary in the
+ *   footer row and the group headers (plan F3), by column key
  *   `filters`: the Filters panel is docked on the right, in the inspector's place (plan F1); `filterSections`: the
  *   person's own section list, null for the type's defaults (lib/filter-panel.js)
  */
@@ -124,6 +127,7 @@ export function defaultConfig(fields, displayField, options = {}) {
     version: CONFIG_VERSION,
     filters: false,
     filterSections: null,
+    summaries: {},
   };
 }
 
@@ -175,6 +179,7 @@ export function normalizeConfig(saved, fields, displayField, options = {}) {
     filters: Boolean(raw.filters),
     // Sections are `{ field, bucket? }` (ADR-0048); a field key stored before paths reads as `{ field }`.
     filterSections: Array.isArray(raw.filterSections) ? cleanSections(raw.filterSections) : null,
+    summaries: cleanSummaries(raw.summaries),
   };
 }
 

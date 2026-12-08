@@ -1348,5 +1348,18 @@
   "filter.rangeSeparator": "–",
   "grid.addLinkedField": "Add a linked field",
   "grid.noLinkedFields": "No linked fields to add",
-  "grid.linkedFieldsFull": "At most {max} linked columns: hide one to add another"
+  "grid.linkedFieldsFull": "At most {max} linked columns: hide one to add another",
+  "summary.title": "Summary",
+  "summary.none": "None",
+  "summary.total": "{count} records",
+  "summary.op.sum": "Sum",
+  "summary.op.avg": "Average",
+  "summary.op.min": "Minimum",
+  "summary.op.max": "Maximum",
+  "summary.op.earliest": "Earliest",
+  "summary.op.latest": "Latest",
+  "summary.op.breakdown": "Breakdown",
+  "summary.op.count_distinct": "Distinct values",
+  "summary.op.count_value": "With a value",
+  "summary.op.count_empty": "Empty"
 }
