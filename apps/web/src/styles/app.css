@@ -5076,3 +5076,279 @@ ct-deck {
 .ct-deck-page__others {
   margin-top: 1.5rem;
 }
+
+/* --- Project overview (ADR-0062, plan B1) -------------------------------------------------- */
+
+.ct-overview {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--ct-space-4);
+}
+
+.ct-overview__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(22rem, 1fr));
+  gap: var(--ct-space-4);
+  align-items: start;
+  max-width: 120rem;
+  margin-inline: auto;
+}
+
+.ct-overview__card {
+  display: grid;
+  gap: var(--ct-space-3);
+  min-width: 0;
+  padding: var(--ct-space-4);
+  background: var(--ct-surface);
+  border: 1px solid var(--ct-border);
+  border-radius: var(--ct-radius);
+}
+
+/* Wide displays take two columns where there is room for two (2 × 22rem, gaps and padding): never an extra column
+   that would make the page scroll sideways. */
+@media (min-width: 48rem) {
+  .ct-overview__card--progress,
+  .ct-overview__card--strip {
+    grid-column: span 2;
+  }
+}
+
+.ct-overview__head {
+  display: flex;
+  gap: var(--ct-space-2);
+  align-items: baseline;
+}
+
+.ct-overview__title {
+  margin: 0;
+  font-size: var(--ct-text-md);
+  font-weight: 600;
+}
+
+.ct-overview__link {
+  color: inherit;
+  text-decoration: none;
+}
+
+.ct-overview__link:hover,
+.ct-overview__link:focus-visible {
+  color: var(--ct-accent-highlight);
+  text-decoration: underline;
+}
+
+.ct-overview__state {
+  margin: 0;
+}
+
+.ct-overview__bar {
+  display: flex;
+  gap: 2px;
+  height: 0.75rem;
+  overflow: hidden;
+  border-radius: 999px;
+}
+
+.ct-overview__part {
+  min-width: 3px;
+  background: var(--ct-text-muted);
+}
+
+a.ct-overview__part:hover,
+a.ct-overview__part:focus-visible {
+  filter: brightness(1.25);
+  outline: none;
+}
+
+.ct-overview__legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ct-space-1) var(--ct-space-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--ct-text-sm);
+}
+
+.ct-overview__legend li {
+  display: inline-flex;
+  gap: var(--ct-space-1);
+  align-items: center;
+}
+
+.ct-overview__dot {
+  width: 0.625rem;
+  height: 0.625rem;
+  border-radius: 999px;
+  background: var(--ct-text-muted);
+}
+
+.ct-overview__rows,
+.ct-overview__items,
+.ct-overview__events,
+.ct-overview__team {
+  display: grid;
+  gap: var(--ct-space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ct-overview__row {
+  display: grid;
+  grid-template-columns: minmax(6rem, 12rem) 1fr 3rem;
+  gap: var(--ct-space-3);
+  align-items: center;
+  font-size: var(--ct-text-sm);
+}
+
+.ct-overview__row-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ct-overview__row-count {
+  text-align: end;
+}
+
+.ct-overview__item {
+  display: flex;
+  gap: var(--ct-space-2);
+  align-items: center;
+  min-width: 0;
+  font-size: var(--ct-text-sm);
+}
+
+.ct-overview__item-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ct-overview__item-date {
+  flex: none;
+}
+
+.ct-overview__more {
+  font-size: var(--ct-text-sm);
+}
+
+.ct-overview__strip {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 10rem;
+  gap: var(--ct-space-3);
+  margin: 0;
+  padding: 0 0 var(--ct-space-1);
+  overflow-x: auto;
+  list-style: none;
+}
+
+.ct-overview__tile-link {
+  display: grid;
+  gap: var(--ct-space-1);
+  color: inherit;
+  text-decoration: none;
+  font-size: var(--ct-text-sm);
+}
+
+.ct-overview__pic {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  background: var(--ct-bg-elevated);
+  border-radius: calc(var(--ct-radius) / 2);
+  color: var(--ct-text-muted);
+}
+
+.ct-overview__pic img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.ct-overview__tile-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ct-overview__event {
+  display: flex;
+  gap: var(--ct-space-2);
+  justify-content: space-between;
+  font-size: var(--ct-text-sm);
+}
+
+.ct-overview__event time {
+  flex: none;
+}
+
+.ct-overview__member {
+  display: flex;
+  gap: var(--ct-space-2);
+  align-items: center;
+  font-size: var(--ct-text-sm);
+}
+
+.ct-overview__avatar {
+  display: grid;
+  place-items: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  flex: none;
+  border-radius: 999px;
+  background: var(--ct-bg-elevated);
+  font-size: var(--ct-text-xs);
+  font-weight: 600;
+}
+
+/* A phone: one column, full width cards; the lists of rows keep a readable label. */
+@media (max-width: 40rem) {
+  .ct-overview {
+    padding: var(--ct-space-2);
+  }
+
+  .ct-overview__grid {
+    grid-template-columns: 1fr;
+  }
+
+  .ct-overview__row {
+    grid-template-columns: minmax(5rem, 8rem) 1fr 2.5rem;
+  }
+
+  .ct-overview__item-name,
+  .ct-overview__item a,
+  .ct-overview__event a {
+    min-height: var(--ct-touch);
+    display: inline-flex;
+    align-items: center;
+  }
+}
+
+/* Long lists scroll inside their card, so one busy widget does not stretch the row it is in. */
+.ct-overview__items,
+.ct-overview__events,
+.ct-overview__team {
+  max-height: 22rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.ct-overview__item a,
+.ct-overview__event a {
+  color: var(--ct-text);
+  text-decoration: none;
+}
+
+.ct-overview__item a:hover,
+.ct-overview__item a:focus-visible,
+.ct-overview__event a:hover,
+.ct-overview__event a:focus-visible {
+  color: var(--ct-accent-highlight);
+  text-decoration: underline;
+}

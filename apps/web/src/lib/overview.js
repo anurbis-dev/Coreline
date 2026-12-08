@@ -1,0 +1,134 @@
+// The project overview (ADR-0062, plan B1), the pure part: which widgets a project shows, the one request that loads
+// them, where a click leads, and the shapes the displays read from the answers.
+
+/**
+ * @typedef {{ key: string, display: string, read: string, body: Record<string, unknown>, title?: string, titleKey?: string,
+ *   type?: string, filter?: unknown }} Widget
+ * @typedef {{ widgets: Widget[], projects: Record<string, { widgets: Widget[] }> }} OverviewSetting
+ * @typedef {{ status: number, body: any }} ReadResult
+ */
+
+/** The key of the overview setting on the server. */
+export const OVERVIEW = 'ui.overview';
+
+/** Displays this client draws; a widget with another one is skipped (a newer server may know more). */
+export const DISPLAYS = ["progress", "breakdown", "list", "strip", "activity", "team"];
+
+/**
+ * The widgets of a project: its own list when the setting has one, else the studio's; only displays this client knows.
+ * @param {Record<string, unknown>} settings the reader's UI settings
+ * @param {number} projectId
+ * @returns {Widget[]}
+ */
+export function widgetsOf(settings, projectId) {
+  const v = /** @type {Partial<OverviewSetting> | null | undefined} */ (settings[OVERVIEW]);
+  if (!v || typeof v !== "object" || !Array.isArray(v.widgets)) return [];
+  const own = v.projects && typeof v.projects === "object" ? v.projects[String(projectId)]?.widgets : undefined;
+  const list = Array.isArray(own) ? own : v.widgets;
+  return list.filter((w) => w && typeof w.key === "string" && DISPLAYS.includes(w.display) && w.body && typeof w.body === "object");
+}
+
+/**
+ * The single `read-many` body that loads a project's widgets; the server limits each read to the project and counts
+ * relative dates in the viewer's zone (ADR-0062).
+ * @param {Widget[]} widgets
+ * @param {number} projectId
+ * @param {string} [timeZone]
+ */
+export function readManyBody(widgets, projectId, timeZone) {
+  return { project: projectId, ...(timeZone ? { timeZone } : {}), requests: widgets.map((w) => ({ key: w.key, read: w.read, body: w.body })) };
+}
+
+/**
+ * Where a click on a widget leads: the grid of its type in this project, filtered as the widget says (the grid keeps
+ * its filter in the address, ADR-0026), or null when the widget names no type. Notes have a page of their own, which
+ * keeps its own status filter (ADR-0027).
+ * @param {Widget} w
+ * @param {number} projectId
+ * @param {{ extra?: unknown, notesType?: string | null }} [opts] a condition and-ed in, such as one bar's value
+ * @returns {string | null}
+ */
+export function gridHref(w, projectId, opts = {}) {
+  if (!w.type) return null;
+  if (opts.notesType && w.type === opts.notesType) return `/projects/${projectId}/notes`;
+  const parts = [w.filter, opts.extra].filter((x) => x !== undefined && x !== null);
+  const filter = parts.length === 0 ? null : parts.length === 1 ? parts[0] : { and: parts };
+  const base = `/projects/${projectId}/${encodeURIComponent(w.type)}`;
+  return filter ? `${base}?f=${encodeURIComponent(JSON.stringify(filter))}` : base;
+}
+
+/**
+ * A record's own page: notes on the notes page, the project on its overview, project types under the project, others
+ * under /data.
+ * @param {{ type: string, id: number }} ref
+ * @param {number} projectId
+ * @param {{ projectScoped: boolean } | null | undefined} type the record's type in the schema
+ * @param {string | null} [notesType]
+ */
+export function recordHref(ref, projectId, type, notesType = null) {
+  if (ref.type === "project") return `/projects/${ref.id}`;
+  if (notesType && ref.type === notesType) return `/projects/${projectId}/notes/${ref.id}`;
+  const path = `${encodeURIComponent(ref.type)}/${ref.id}`;
+  return type?.projectScoped === false ? `/data/${path}` : `/projects/${projectId}/${path}`;
+}
+
+/**
+ * The rows of a progress widget: one per group of an aggregate with a breakdown, each with its parts and total.
+ * @param {any} body the aggregate's answer
+ * @returns {{ by: unknown, parts: { value: unknown, count: number }[], total: number }[]}
+ */
+export function progressRows(body) {
+  const groups = Array.isArray(body?.groups) ? body.groups : [];
+  return groups.map((/** @type {any} */ g) => {
+    const values = g?.values && typeof g.values === "object" ? g.values : {};
+    const breakdown = Object.values(values).find((v) => Array.isArray(v));
+    /** @type {{ value: unknown, count: number }[]} */
+    const parts = Array.isArray(breakdown) ? breakdown.filter((p) => p && typeof p.count === "number") : [];
+    return { by: Array.isArray(g.by) ? g.by[0] : null, parts, total: parts.reduce((n, p) => n + p.count, typeof g.count === "number" && !parts.length ? g.count : 0) };
+  });
+}
+
+/**
+ * The parts of a breakdown widget from a group-counts answer, largest first.
+ * @param {any} body
+ * @returns {{ value: unknown, count: number }[]}
+ */
+export function breakdownParts(body) {
+  const groups = Array.isArray(body?.groups) ? body.groups : [];
+  return groups.filter((/** @type {any} */ g) => g && typeof g.count === "number").map((/** @type {any} */ g) => ({ value: g.value, count: g.count }));
+}
+
+/**
+ * The share of parts whose value is one of `done`, rounded to a whole percent; null with nothing counted.
+ * @param {{ value: unknown, count: number }[]} parts
+ * @param {readonly unknown[]} done
+ */
+export function donePercent(parts, done) {
+  const total = parts.reduce((n, p) => n + p.count, 0);
+  if (!total) return null;
+  return Math.round((100 * parts.filter((p) => done.includes(p.value)).reduce((n, p) => n + p.count, 0)) / total);
+}
+
+/**
+ * Which widgets a change to records of `type` makes stale: those that read the type, and the activity feed and the
+ * team (which have no change signal of their own; members change seldom).
+ * @param {Widget[]} widgets
+ * @param {string} type
+ * @returns {string[]} widget keys
+ */
+export function staleWidgets(widgets, type) {
+  return widgets.filter((w) => w.read === "activity" || w.read === "members" || w.body.type === type).map((w) => w.key);
+}
+
+/**
+ * The entity types to watch for changes: those the widgets read, and with an activity widget every project type the
+ * reader can see, since a change to any of them is news in the feed.
+ * @param {Widget[]} widgets
+ * @param {{ key: string, projectScoped: boolean, enabled?: boolean }[]} [types] the project's schema types
+ * @returns {string[]}
+ */
+export function watchedTypes(widgets, types = []) {
+  const read = widgets.map((w) => w.body.type).filter((x) => typeof x === "string");
+  const feed = widgets.some((w) => w.read === "activity") ? types.filter((x) => x.projectScoped && x.enabled !== false).map((x) => x.key) : [];
+  return [...new Set([...read, ...feed])].sort();
+}
