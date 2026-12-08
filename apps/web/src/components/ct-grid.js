@@ -108,9 +108,6 @@ export class CtGrid extends HTMLElement {
       const record = this.view?.records.get(id);
       return record ? this.save(record, field, value) : false;
     },
-    refresh: async (id) => {
-      await this.view?.refreshColumns([id]);
-    },
   }, GRID_IMAGES);
 
   /** @type {import("../ui/fields.js").FieldContext} */

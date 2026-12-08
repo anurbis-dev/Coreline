@@ -5,7 +5,7 @@ import { t } from "../../i18n/index.js";
 import { ApiError, errorMessageKey } from "../../lib/api.js";
 import { h } from "../../lib/dom.js";
 import { LruMap } from "../../lib/lru.js";
-import { uploadField, uploadFile, waitForProcessing } from "../../lib/thumbnails.js";
+import { uploadField, uploadFile } from "../../lib/thumbnails.js";
 import { showError } from "../../ui/toast.js";
 
 /**
@@ -27,7 +27,7 @@ export class Thumbnails {
   uploading = new Set();
 
   /**
-   * @param {{ type: () => EntityType | null, redraw: () => void, setField: (id: number, field: Field, value: unknown) => Promise<boolean>, refresh: (id: number) => Promise<void> }} o
+   * @param {{ type: () => EntityType | null, redraw: () => void, setField: (id: number, field: Field, value: unknown) => Promise<boolean> }} o
    * @param {LruMap<string, HTMLImageElement>} [images] decoded pictures by type, record and URL; pages that are never
    *   on screen together pass one shared map, so a page opened again shows its pictures at once instead of loading them
    */
@@ -102,11 +102,8 @@ export class Thumbnails {
       this.o.redraw();
       try {
         const fileId = await uploadFile(file);
-        if (!(await this.o.setField(id, field, { id: fileId }))) return;
-        this.uploading.delete(id);
-        this.o.redraw();
-        await waitForProcessing(fileId);
-        await this.o.refresh(id);
+        // The view's "columns_stale" notices bring the new picture, and again once its previews are made (ADR-0061).
+        await this.o.setField(id, field, { id: fileId });
       } catch (e) {
         showError(e instanceof ApiError && e.status === 413 ? t("grid.tooLarge") : t(errorMessageKey(e)));
       } finally {
