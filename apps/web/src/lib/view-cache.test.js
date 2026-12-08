@@ -400,13 +400,13 @@ test("a view is not stored before its id list, after a reload, or with records f
   cache.forgetAll();
 });
 
-test("an idle view dropped by a reload clears the store too, and half-typed searches are discarded", () => {
+test("an idle view dropped by an access reload clears the store too, and half-typed searches are discarded", () => {
   const rt = fakeRealtime();
   const persist = fakePersist();
   const cache = new ViewCache(rt.subscribe.bind(rt), { persist });
   cache.open({ type: "task" }, source).release();
   rt.sendAll({ t: "view", seq: 1, ids: [] });
-  rt.sendAll({ t: "reload", code: "schema" });
+  rt.sendAll({ t: "reload", code: "access" });
   assert.equal(persist.invalidated, 1);
   assert.equal(rt.subs.size, 0);
   cache.open({ type: "task", filter: "sea" }, source).release(false);
@@ -431,5 +431,24 @@ test("a stored view not read with the page is read before subscribing", async ()
   cache.open({ type: "shot" }, source).release(false);
   await new Promise((r) => setTimeout(r, 0));
   assert.equal([...rt.subs.values()].some((s) => s.spec.type === "shot"), false);
+  cache.forgetAll();
+});
+
+test("a schema change ends only the idle views that read a touched type (ADR-0058)", () => {
+  const rt = fakeRealtime();
+  const persist = fakePersist();
+  const cache = new ViewCache(rt.subscribe.bind(rt), { persist });
+  cache.open({ type: "task" }, source).release();
+  cache.open({ type: "note" }, source).release();
+  cache.open({ type: "shot" }, source).release();
+  const typesOf = /** @type {Record<string, string[] | undefined>} */ ({ task: ["task", "shot"], note: ["note"] });
+  for (const s of rt.subs.values()) s.handler({ t: "view", seq: 1, ids: [], ...(typesOf[s.spec.type] ? { types: typesOf[s.spec.type] } : {}) });
+  cache.schemaChanged(["shot"]);
+  assert.deepEqual([...rt.subs.values()].map((s) => s.spec.type), ["note"], "task reads shot; the shot view's types are unknown");
+  // A schema reload does not clear the store: the schema notice already dropped what it made old.
+  const open = cache.open({ type: "note" }, source);
+  rt.sendAll({ t: "reload", code: "schema" });
+  assert.equal(persist.invalidated, 0);
+  open.release();
   cache.forgetAll();
 });

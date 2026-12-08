@@ -78,6 +78,14 @@ class LinkNames extends EventTarget {
   }
 
   /** Forgets every name, for another person or after their access changed. */
+  /**
+   * Forgets the names of some types (their display field may have changed, ADR-0058); they are asked for again.
+   * @param {Set<string>} types
+   */
+  forgetTypes(types) {
+    for (const key of [...this.names.keys()]) if (types.has(key.slice(0, key.indexOf(":")))) this.names.delete(key);
+  }
+
   clear() {
     this.names.clear();
     this.queue.clear();
@@ -129,3 +137,4 @@ export const links = new LinkNames();
 
 onSessionChange(() => links.clear());
 store.onClear(() => links.clear());
+store.onDropTypes((types) => links.forgetTypes(types));

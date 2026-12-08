@@ -4,11 +4,22 @@
 import { api } from "./api.js";
 import { sameValue, Store, storedThenFresh as storedThenFreshIn } from "./store.js";
 
+/**
+ * The schema versions `GET /api/auth/me` names (ADR-0058), or null from an older server.
+ * @param {any} me
+ * @returns {import("./store.js").Versions | null}
+ */
+export function versionsOf(me) {
+  const typeVersions = me?.typeVersions;
+  if (!typeVersions || typeof typeVersions !== "object") return null;
+  return { typeVersions, metaVersion: typeof me.metaVersion === "number" ? me.metaVersion : null };
+}
+
 export const store = new Store({
   fetchEpoch: async () => {
     const me = await api("GET", "/auth/me");
     const epoch = typeof me?.cacheEpoch === "string" && me.cacheEpoch ? me.cacheEpoch : null;
-    return me?.user && epoch ? { userId: Number(me.user.id), epoch } : null;
+    return me?.user && epoch ? { userId: Number(me.user.id), epoch, versions: versionsOf(me) } : null;
   },
 });
 

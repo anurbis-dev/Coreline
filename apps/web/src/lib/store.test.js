@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { COLUMNS_MAX_AGE, DB_NAME, MAX_IDS, MAX_VIEWS, RECORDS_PER_VIEW, Store, sameValue, storedThenFresh } from "./store.js";
+import { COLUMNS_MAX_AGE, DB_NAME, MAX_IDS, MAX_VIEWS, RECORDS_PER_VIEW, Store, meets, sameValue, staleTypes, storedThenFresh } from "./store.js";
 
 // --- A small in-memory IndexedDB: enough of the API for the store (open with upgrade, transactions that commit when
 // their last request is handled, abort, get/put/delete/clear). Values are cloned like the real thing does.
@@ -387,4 +387,85 @@ test("answers compare by value", () => {
   assert.equal(sameValue({ a: [1, 2] }, { a: [1, 2] }), true);
   assert.equal(sameValue({ a: [1, 2] }, { a: [2, 1] }), false);
   assert.equal(sameValue(undefined, {}), false);
+/** Schema versions as `/auth/me` names them (ADR-0058). */
+const versions = (/** @type {Record<string, number>} */ typeVersions, metaVersion = 10) => ({ typeVersions, metaVersion });
+
+/**
+ * Stores, for user 1 at epoch e1 and the given versions: a task view reading task and shot, a note view, a view
+ * from before ADR-0058 (no types), the schema, a record page's activity, and link names of both types.
+ * @param {ReturnType<typeof fakeIndexedDB>} idb
+ * @param {import("./store.js").Versions} at
+ */
+async function seededTyped(idb, at) {
+  const store = makeStore(idb);
+  store.begin("/p");
+  await store.adopt(1, "e1", at);
+  await settle(store);
+  for (const [key, types] of /** @type {const} */ ([["tasks", ["task", "shot"]], ["notes", ["note"]], ["old", null]])) {
+    store.opened("views", key, "/p");
+    store.save(key, () => ({ ids: [1], seq: 5, records: [rec(1)], columns: [], types }));
+  }
+  store.putDoc("schema:", { version: 10 }, store.generation);
+  store.putDoc("record:shot:3", { events: [] }, store.generation);
+  store.putDoc("record:note:4", { events: [] }, store.generation);
+  store.putDoc("names", { "shot:3": "sh010", "note:4": "Hello" }, store.generation);
+  await settle(store);
+}
+
+test("a reload after a schema change drops only what views of the touched types stored (ADR-0058)", async () => {
+  const idb = fakeIndexedDB();
+  await seededTyped(idb, versions({ task: 1, shot: 1, note: 1 }));
+  const store = makeStore(idb);
+  store.begin("/p");
+  /** @type {Set<string>[]} */
+  const dropped = [];
+  store.onDropTypes((t) => dropped.push(t));
+  await store.adopt(1, "e1", versions({ task: 1, shot: 2, note: 1 }, 11));
+  assert.equal(store.trusted, true, "the same epoch: the store stays");
+  assert.equal(store.take("tasks"), undefined, "reads shot");
+  assert.equal(store.take("old"), undefined, "does not say what it reads");
+  assert.deepEqual(store.take("notes")?.ids, [1], "untouched: drawn from the store");
+  assert.equal(store.doc("schema:"), undefined, "every schema document goes");
+  assert.deepEqual(store.doc("names"), { "note:4": "Hello" });
+  assert.deepEqual([...dropped[0] ?? []], ["shot"]);
+  await settle(store);
+
+  // On disk too, and the new versions are recorded: the next reload drops nothing more.
+  const again = makeStore(idb);
+  again.begin("/p");
+  await again.adopt(1, "e1", versions({ task: 1, shot: 2, note: 1 }, 11));
+  assert.equal(await again.read("tasks"), undefined);
+  assert.equal(await again.readDoc("record:shot:3"), undefined);
+  assert.deepEqual(await again.readDoc("record:note:4"), { events: [] });
+  assert.deepEqual((await again.read("notes"))?.ids, [1]);
+});
+
+test("a schema notice drops the touched types at once, and a view of them waiting to be written is not stored", async () => {
+  const idb = fakeIndexedDB();
+  await seededTyped(idb, versions({ task: 1, shot: 1, note: 1 }));
+  const store = makeStore(idb);
+  store.begin("/p");
+  await store.adopt(1, "e1", versions({ task: 1, shot: 1, note: 1 }));
+  assert.ok(store.has("notes") && store.has("tasks"));
+  store.save("tasks", () => ({ ids: [1, 2], seq: 6, records: [], columns: [], types: ["task", "shot"] }));
+  store.dropTypes(["task"], versions({ task: 2, shot: 1, note: 1 }, 11));
+  assert.equal(store.has("tasks"), false);
+  assert.equal(store.has("notes"), true);
+  await settle(store);
+  const next = makeStore(idb);
+  next.begin("/p");
+  await next.adopt(1, "e1", versions({ task: 2, shot: 1, note: 1 }, 11));
+  assert.equal(next.take("tasks"), undefined);
+  assert.deepEqual(next.take("notes")?.ids, [1]);
+  assert.deepEqual(next.doc("names"), { "shot:3": "sh010", "note:4": "Hello" }, "no names of task were stored");
+});
+
+test("stale types: versions that moved, types on one side only, and the metadata version alone", () => {
+  const owner = { userId: 1, epoch: "e1", typeVersions: { task: 1, shot: 1 }, metaVersion: 10 };
+  assert.equal(staleTypes(owner, versions({ task: 1, shot: 1 })), null);
+  assert.equal(staleTypes(owner, null), null, "an older server says nothing");
+  assert.deepEqual([...(staleTypes(owner, versions({ task: 1, shot: 2, asset: 3 })) ?? [])].sort(), ["asset", "shot"]);
+  assert.deepEqual([...(staleTypes(owner, versions({ task: 1, shot: 1 }, 11)) ?? ["x"])], [], "only the schema documents");
+  assert.equal(meets(null, new Set(["task"])), true);
+  assert.equal(meets(["note"], new Set(["task"])), false);
 });

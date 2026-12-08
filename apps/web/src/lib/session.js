@@ -1,7 +1,7 @@
 // The signed-in user, shared by the shell and the pages.
 
 import { ApiError, api } from "./api.js";
-import { store } from "./local-store.js";
+import { store, versionsOf } from "./local-store.js";
 import { setStorageOwner } from "./personal-storage.js";
 
 /**
@@ -60,10 +60,12 @@ export function forgetSession() {
 /** Asks the server who is signed in; `null` when nobody is. Other errors are thrown. */
 export async function loadSession() {
   try {
-    const { user, passwordChangeRequired, cacheEpoch } = await api("GET", "/auth/me");
+    const me = await api("GET", "/auth/me");
+    const { user, passwordChangeRequired, cacheEpoch } = me;
     const epoch = typeof cacheEpoch === "string" && cacheEpoch ? cacheEpoch : null;
-    // The first page draws from the store only once it is known to be this person's, at this epoch.
-    if (user) await store.adopt(user.id, epoch);
+    // The first page draws from the store only once it is known to be this person's, at this epoch, without what
+    // schema changes since then made old (ADR-0058).
+    if (user) await store.adopt(user.id, epoch, versionsOf(me));
     setUser(user, passwordChangeRequired, epoch);
   } catch (e) {
     if (!(e instanceof ApiError && e.status === 401)) throw e;
