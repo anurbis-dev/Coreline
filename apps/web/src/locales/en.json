@@ -1343,5 +1343,7 @@
   "filter.truncated": "More values than shown: search to find the others.",
   "filter.clearAllFilters": "Clear all filters",
   "filter.buttonMenuHint": "Right-click, press and hold, or Shift+F10 for Clear all filters and the advanced filter",
-  "filter.rangeSeparator": "–"
+  "filter.rangeSeparator": "–",
+  "grid.addLinkedField": "Add a linked field",
+  "grid.noLinkedFields": "No linked fields to add"
 }

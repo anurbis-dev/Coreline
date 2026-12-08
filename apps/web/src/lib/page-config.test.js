@@ -130,3 +130,18 @@ test("the Filters panel: closed by default, its own section list kept and cleane
   assert.deepEqual(saved.filterSections, [{ field: "status" }, { field: "step" }]);
   assert.equal(normalizeConfig({ filterSections: "status" }, fields, "code").filterSections, null);
 });
+
+test("columns and groups through links are kept while the path can be followed (plan F2)", () => {
+  const seq = { ...field("entity:shot.sequence", "entity"), label: "Link ▸ Shot ▸ Sequence" };
+  const pathField = (/** @type {string} */ k) => (k === "entity:shot.sequence" ? seq : undefined);
+  const saved = {
+    columns: [{ key: "code", width: 190, visible: true }, { key: "entity:shot.sequence", width: 150, visible: true }, { key: "entity:gone.x", width: 99, visible: true }],
+    group: [{ field: "entity:shot.sequence", dir: "asc" }, { field: "entity:gone.x" }],
+    version: CONFIG_VERSION,
+  };
+  const config = normalizeConfig(saved, fields, "code", { pathField });
+  assert.deepEqual(config.columns.filter((c) => c.key.includes(".")).map((c) => [c.key, c.width, c.visible]), [["entity:shot.sequence", 150, true]]);
+  assert.deepEqual(config.group, [{ field: "entity:shot.sequence", dir: "asc" }]);
+  // Without a resolver (a page that cannot follow paths) they drop out.
+  assert.equal(normalizeConfig(saved, fields, "code").columns.some((c) => c.key.includes(".")), false);
+});
