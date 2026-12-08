@@ -75,7 +75,7 @@ Projects     projects mine | projects members PROJECT_ID
              projects add-member PROJECT_ID USER_ID [--roles r1,r2]   (roles replace the user's roles in the project)
              projects remove-member PROJECT_ID USER_ID
              projects copy-settings PROJECT_ID --from PROJECT_ID [--members]
-Notifications notifications [--unread] [--limit N] [--before ID] | notifications unread
+Notifications notifications [--unread] [--reason mention|direct|following] [--limit N] [--before ID] | notifications unread
              notifications read (ID,ID... | --all) | notifications mute KEY,KEY...|none   ("follow" mutes followed records)
              notifications rules | notifications rule-set KEY --json JSON|@FILE | notifications rule-delete KEY
              notifications import-rules FILE|-         (templates/notification-rules.json: { "rules": { KEY: rule } })
@@ -87,7 +87,8 @@ Views        views list TYPE [--project ID] | views show ID | views delete ID
              views create TYPE --name N [--project ID] [--shared true|false] --definition JSON|@FILE
              views update ID [--name N] [--shared true|false] [--project ID|none] [--definition JSON] [--version N]
 Search       search TEXT [--project ID] [--types a,b] [--limit N]
-Activity     activity [--project ID] [--type T --id N] [--before SEQ] [--limit N]
+Activity     activity [--project ID] [--type T --id N [--related]] [--before SEQ] [--limit N]   (--related: with its tasks, versions, notes, ADR-0062)
+             related TYPE ID [--depth 1|2] [--types a,b]   (records linking to it, and to those; ADR-0062)
 Overview     overview PROJECT                          (ADR-0062: the project's overview widgets with their data, one request)
              read-many FILE|-                          ({ "requests": [{ "key", "read": query|count|aggregate|group-counts|columns|activity|members, "body" }] })
 Journal      journal [--actor LOGIN|ID] [--type T [--id N]] [--project ID] [--op OP] [--from ISO] [--to ISO]
@@ -271,14 +272,25 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
       return (await client(io)).call("GET", `/api/search?${params}`);
     }
     case "activity": {
-      const { values } = parse(rest, { project: { type: "string" }, type: { type: "string" }, id: { type: "string" }, before: { type: "string" }, limit: { type: "string" } });
+      const { values } = parse(rest, { project: { type: "string" }, type: { type: "string" }, id: { type: "string" }, related: { type: "boolean" }, before: { type: "string" }, limit: { type: "string" } });
       const params = new URLSearchParams();
       for (const k of ["project", "id", "before", "limit"] as const) if (values[k]) params.set(k, String(int(values[k]!, `--${k}`)));
       if (values.type) params.set("type", values.type);
+      if (values.related) params.set("related", "true");
       return (await client(io)).call("GET", `/api/activity?${params}`);
     }
     case "journal":
       return journal(rest, io);
+    case "related": {
+      const { values, positionals } = parse(rest, { depth: { type: "string" }, types: { type: "string" } });
+      const [type, id] = need(positionals, 2, "related TYPE ID [--depth 1|2] [--types a,b]");
+      return (await client(io)).call("POST", "/api/related", {
+        type,
+        id: int(id!, "ID"),
+        ...(values.depth ? { depth: int(values.depth, "--depth") } : {}),
+        ...(values.types ? { types: values.types.split(",").filter(Boolean) } : {}),
+      });
+    }
     case "read-many": {
       const [source] = positional(rest, 1, "read-many FILE|-");
       const doc = await json(source === "-" ? "-" : `@${source}`, io);
@@ -1056,17 +1068,24 @@ async function notifications(rest: string[], io: Io): Promise<unknown> {
     limit: { type: "string" },
     before: { type: "string" },
     json: { type: "string" },
+    reason: { type: "string" },
   });
   const [sub, ...more] = positionals;
   switch (sub) {
     case undefined: {
       const q = new URLSearchParams();
       if (values.unread) q.set("unread", "true");
+      // The server checks the value (400 for an unknown one); an empty one is refused here, not read as "all".
+      if (values.reason !== undefined) {
+        if (!values.reason) throw new CliError(EXIT.usage, "--reason is mention, direct or following");
+        q.set("reason", values.reason);
+      }
       if (values.limit) q.set("limit", String(int(values.limit, "--limit")));
       if (values.before) q.set("before", String(int(values.before, "--before")));
       return api.call("GET", `/api/notifications${q.size ? `?${q}` : ""}`);
     }
     case "unread":
+      if (values.reason !== undefined) throw new CliError(EXIT.usage, "--reason goes with the list: coreline notifications --reason KIND");
       return api.call("GET", "/api/notifications/unread");
     case "read": {
       if (values.all) return api.call("POST", "/api/notifications/read", { all: true });

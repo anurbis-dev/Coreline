@@ -143,6 +143,42 @@ describe("notifications", { skip: skipWithoutDb }, () => {
     await readAll("bob");
   });
 
+  test("the Inbox filters by the kind of reason (ADR-0062)", async () => {
+    const list = async (reason: string) => {
+      const r = await call("bob", "GET", `/api/notifications?reason=${reason}`);
+      assert.equal(r.status, 200, JSON.stringify(r.body));
+      return r.body.notifications.map((n: { reasons: string[]; display: string }) => `${n.reasons.join("+")}:${n.display}`);
+    };
+    assert.deepEqual(await list("mention"), ["note_mention:hi"]);
+    assert.deepEqual(await list("direct"), ["note_cc:cc", "task_assigned:anim"]);
+    assert.deepEqual(await list("following"), []);
+    assert.equal((await call("bob", "GET", "/api/notifications")).body.notifications.length, 3, "all of them without a reason");
+    assert.equal((await call("bob", "GET", "/api/notifications?reason=nope")).status, 400);
+    assert.equal((await call("bob", "GET", "/api/notifications?reason=")).body.notifications.length, 3, "empty means all");
+    // A notification keeps the filter it was written under: deleting its rule does not move it.
+    const ccRule = (await call("admin", "GET", "/api/notification-rules")).body.rules.find((r: { key: string }) => r.key === "note_cc");
+    assert.equal((await call("admin", "DELETE", "/api/notification-rules/note_cc")).status, 204);
+    try {
+      assert.deepEqual(await list("direct"), ["note_cc:cc", "task_assigned:anim"]);
+    } finally {
+      const { key: _k, ...rule } = ccRule;
+      assert.equal((await call("admin", "PUT", "/api/notification-rules/note_cc", rule)).status, 200);
+    }
+    // Migration 0025 fills the categories of notifications written before it the way the notifier writes them now.
+    const live = (await db.pool.query("SELECT id, categories FROM notifications ORDER BY id")).rows;
+    assert.ok(live.length > 0);
+    const sql = await readFile(new URL("../../migrations/0025_notification_categories.sql", import.meta.url), "utf8");
+    const update = sql.slice(sql.indexOf("UPDATE notifications"), sql.indexOf(");", sql.indexOf("UPDATE notifications")) + 2);
+    await db.pool.query("UPDATE notifications SET categories = '{}'");
+    await db.pool.query(update);
+    assert.deepEqual((await db.pool.query("SELECT id, categories FROM notifications ORDER BY id")).rows, live);
+    // "follow" names followed records; no rule may take it.
+    assert.equal((await call("admin", "PUT", "/api/notification-rules/follow", { label: "x", kind: "mention", entityType: "note", field: "body" })).status, 400);
+    // Ann watched her task's status (a watch_field rule): that is "following".
+    const ann = await call("ann", "GET", "/api/notifications?reason=following");
+    assert.deepEqual(ann.body.notifications.map((n: { reasons: string[] }) => n.reasons), [["task_status"]]);
+  });
+
   test("people are told only about records and fields they can see", async () => {
     await updateTask("admin", ids.secret!, { assignees: [{ type: "person", id: ids.bobP }, { type: "person", id: ids.annP }] });
     assert.deepEqual(await inbox("bob"), [], "Bob cannot see the secret task");
@@ -201,6 +237,6 @@ describe("notifications", { skip: skipWithoutDb }, () => {
     await updateTask("bob", ids.anim!, { status: "ip" });
     assert.deepEqual(await inbox("ann"), ["task_status:anim"], "nothing new");
     const journal = await db.pool.query("SELECT count(*)::int AS n FROM events WHERE entity_type = '_notification_rule'");
-    assert.equal(journal.rows[0].n, 8, "6 created, 1 changed, 1 deleted");
+    assert.equal(journal.rows[0].n, 10, "6 created, 1 changed, 1 deleted, and note_cc deleted and saved again by the Inbox test");
   });
 });

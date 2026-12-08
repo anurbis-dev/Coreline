@@ -7,6 +7,7 @@ import type { LoadedSchema } from "../meta/meta.ts";
 import {
   deleteRule,
   follow,
+  INBOX_REASONS,
   listFollows,
   listNotifications,
   listRules,
@@ -36,11 +37,11 @@ export function registerNotificationRoutes(api: FastifyInstance, ctx: Context): 
       schema: {
         querystring: {
           type: "object",
-          properties: { unread: { type: "boolean" }, before: { type: "integer", minimum: 1 }, limit: { type: "integer", minimum: 1, maximum: 200 } },
+          properties: { unread: { type: "boolean" }, before: { type: "integer", minimum: 1 }, limit: { type: "integer", minimum: 1, maximum: 200 }, reason: { enum: ["", ...INBOX_REASONS] } },
         },
       },
     },
-    async (req) => listNotifications(ctx.pool, await ctx.accessOf(req), req.query as { unread?: boolean; before?: number; limit?: number }),
+    async (req) => listNotifications(ctx.pool, await ctx.accessOf(req), req.query as Parameters<typeof listNotifications>[2]),
   );
 
   api.get("/notifications/unread", async (req) => ({ unread: await unreadCount(ctx.pool, (await ctx.accessOf(req)).user.id) }));

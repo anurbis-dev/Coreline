@@ -9,7 +9,7 @@ import type { SchemaCache } from "../api/schema-cache.ts";
 import { queryRecords } from "../data/query.ts";
 import { rowToRecord, selectColumns } from "../data/records.ts";
 import type { LoadedSchema } from "../meta/meta.ts";
-import { announce, FOLLOW_REASON, listRules, type NotificationRule } from "./notifications.ts";
+import { announce, FOLLOW_REASON, inboxCategory, listRules, type NotificationRule } from "./notifications.ts";
 
 const BATCH = 1000;
 const POLL_MS = 30_000;
@@ -136,9 +136,9 @@ export class Notifier {
       const rows = events.length ? await this.notificationsFor(c, events) : [];
       if (rows.length) {
         await c.query(
-          `INSERT INTO notifications (user_id, seq, reasons, entity_type, entity_id, project_id)
-           SELECT x.user_id, x.seq, x.reasons, x.entity_type, x.entity_id, x.project_id
-           FROM jsonb_to_recordset($1::jsonb) AS x(user_id bigint, seq bigint, reasons text[], entity_type text, entity_id bigint, project_id bigint)
+          `INSERT INTO notifications (user_id, seq, reasons, categories, entity_type, entity_id, project_id)
+           SELECT x.user_id, x.seq, x.reasons, x.categories, x.entity_type, x.entity_id, x.project_id
+           FROM jsonb_to_recordset($1::jsonb) AS x(user_id bigint, seq bigint, reasons text[], categories text[], entity_type text, entity_id bigint, project_id bigint)
            ON CONFLICT (user_id, seq) DO NOTHING`,
           [JSON.stringify(rows)],
         );
@@ -220,7 +220,10 @@ export class Notifier {
     const userIds = [...new Set([...candidates.values()].map((x) => x.userId))];
     const muted = new Set((await c.query("SELECT user_id, rule_key FROM notification_mutes WHERE user_id = ANY($1::bigint[])", [userIds])).rows.map((m) => `${m.user_id}:${m.rule_key}`));
     const users = new Map((await c.query(`SELECT ${USER_COLUMNS} FROM users u WHERE u.id = ANY($1::bigint[]) AND u.active`, [userIds])).rows.map((u) => [Number(u.id), rowToUser(u)]));
-    const out: Array<{ user_id: number; seq: number; reasons: string[]; entity_type: string; entity_id: number; project_id: number | null }> = [];
+    const out: Array<{ user_id: number; seq: number; reasons: string[]; categories: string[]; entity_type: string; entity_id: number; project_id: number | null }> = [];
+    // The Inbox filter of each reason, fixed now (ADR-0062): a rule changed later does not move old notifications.
+    const kindOf = new Map(rules.map((r) => [r.key, r.kind]));
+    const categoriesOf = (reasons: string[]) => [...new Set(reasons.map((r) => (r === FOLLOW_REASON ? ("following" as const) : inboxCategory(kindOf.get(r)))).filter((x): x is NonNullable<typeof x> => x !== null))].sort();
     const byUser = new Map<number, Candidate[]>();
     for (const cand of candidates.values()) byUser.set(cand.userId, [...(byUser.get(cand.userId) ?? []), cand]);
     for (const [userId, list] of byUser) {
@@ -236,7 +239,7 @@ export class Notifier {
         if ([...cand.fields].some((f) => !fields.has(f))) continue;
         // A follower is not told about a change to fields they cannot see.
         if (cand.fields.size === 0 && e.op === "update" && !Object.keys(e.changes).some((f) => fields.has(f))) continue;
-        out.push({ user_id: userId, seq: e.seq, reasons: reasons.sort(), entity_type: e.type, entity_id: e.id, project_id: e.projectId });
+        out.push({ user_id: userId, seq: e.seq, reasons: reasons.sort(), categories: categoriesOf(reasons), entity_type: e.type, entity_id: e.id, project_id: e.projectId });
       }
     }
     return out;

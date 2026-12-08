@@ -5,6 +5,7 @@ import type pg from "pg";
 import type { Access } from "../auth/permissions.ts";
 import { globalSearch } from "../data/search.ts";
 import { activity } from "../data/activity.ts";
+import { relatedRecords } from "../data/related.ts";
 
 interface Context {
   pool: pg.Pool;
@@ -41,9 +42,30 @@ export function registerSearchRoutes(api: FastifyInstance, ctx: Context): void {
     "/activity",
     {
       schema: {
-        querystring: { type: "object", properties: { project: ID, type: KEY, id: ID, before: ID, limit: { type: "integer", minimum: 1, maximum: 200 } } },
+        querystring: { type: "object", properties: { project: ID, type: KEY, id: ID, related: { type: "boolean" }, before: ID, limit: { type: "integer", minimum: 1, maximum: 200 } } },
       },
     },
     async (req) => activity(ctx.pool, await ctx.accessOf(req), req.query as Parameters<typeof activity>[2]),
+  );
+
+  // Records linking to a record, and to those (ADR-0062): the record page's rolled-up tabs, activity and notes.
+  api.post(
+    "/related",
+    {
+      schema: {
+        body: {
+          type: "object",
+          required: ["type", "id"],
+          additionalProperties: false,
+          properties: { type: KEY, id: ID, depth: { type: "integer", minimum: 1, maximum: 2 }, types: { type: "array", maxItems: 50, items: KEY } },
+        },
+      },
+    },
+    async (req, reply) => {
+      const b = req.body as { type: string; id: number; depth?: number; types?: string[] };
+      const r = await relatedRecords(ctx.pool, await ctx.accessOf(req), b);
+      if (!r) return reply.code(404).send({ error: { code: "not_found", message: `${b.type} ${b.id} not found` } });
+      return r;
+    },
   );
 }

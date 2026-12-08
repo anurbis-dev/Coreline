@@ -68,11 +68,12 @@ A public setting (ADR-0015), edited by administrators:
 `{ type, id, depth?: 1 | 2, types?: [type keys] }` → `{ records: [{ type, id }], truncated }`.
 
 - These are the records that link to the record through any `entity` or `multi_entity` field (depth 1), and the records that link to those (depth 2, the default). For a shot: its tasks and versions, and the notes about them.
-- Only records the reader may see, through fields they may see; the walk does not pass through hidden records.
+- The built-in project link is not followed, and neither are links between records of one type (task dependencies, note replies). Otherwise a shot would reach other shots' tasks through dependencies, and a project would reach everything.
+- Only records the reader may see, through fields they may see; the walk does not pass through hidden records. Only ids are read, one query per link field and level.
 - `types` limits the answer, but not the walk.
 - At most 2,000 records. `truncated` says when the cap was reached.
 
-`GET /api/activity?type=&id=&related=1` returns the record's own events and the events of its related records, newest first. It uses the same walk and the same permissions, and the cap applies to the walk.
+`GET /api/activity?type=&id=&related=true` returns the record's own events and the events of its related records, newest first. It uses the same walk and the same permissions, and deleted records count, so a deleted version's history and a deleted shot's own page stay readable. The cap applies to the walk, and the feed says `truncated` when it was reached. The events are read with a join on the listed records, so the journal's (type, id, seq) index is used.
 
 The notes roll-up is client-side: related records with `types: ["note"]`, or a `/api/query` on notes with `in` over the related records' links. No copy is stored (as with thumbnails, ADR-0028).
 
@@ -83,7 +84,9 @@ The notes roll-up is client-side: related records with `types: ["note"]`, or a `
 - `mention` keeps notifications from `mention` rules.
 - `direct` keeps those from `link_added` rules (assigned, addressed, copied).
 - `following` keeps `follow` and `watch_field`.
-- No `reason` returns all. A notification with several reasons matches each of them.
+- No `reason`, or an empty one, returns all. A notification with several reasons matches each of them.
+- The notifier stores each notification's categories when it writes it (migration 0025, `notifications.categories`, with a partial index per category). Changing or deleting a rule later does not move old notifications between filters. The migration fills older notifications from the rules as they are then.
+- The rule key `follow` is reserved, because it is the reason of followed records.
 
 ### CLI (ADR-0012)
 
@@ -91,7 +94,7 @@ The notes roll-up is client-side: related records with `types: ["note"]`, or a `
 - `coreline overview PROJECT`: the project's widgets with their loaded data.
 - `coreline related TYPE ID [--depth 1|2] [--types a,b]`.
 - `coreline activity ... --related`.
-- `coreline notifications list --reason mention|direct|following`.
+- `coreline notifications --reason mention|direct|following`.
 
 ## Consequences
 
