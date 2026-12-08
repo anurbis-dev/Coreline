@@ -61,7 +61,9 @@ The task model setting gains one key:
 
 - `type` is the time log type. `task` is a single link from it to the task type, `person` a single link, `date` a date field, `duration` a duration or number field (seconds for duration), and `description` an optional text field for a note.
 - `askOn` lists values of `tasks.model.status`. When a user sets a task to one of them, the client asks for the time spent and creates a time log in the same batch as the status change. The server only checks that the values exist.
-- `timeLogs` may be null. A reader sees it null when they may not see the time log type or one of its fields.
+- `timeLogs` may be null. The time log type must be project-scoped exactly when the task type is.
+- A reader sees `timeLogs` as null when they may not see the time log type or one of its required fields, or the status when `askOn` is not empty. A hidden note field reads as `description: null`.
+- A `timeLogs` that no longer fits the schema switches off only time logs. Templates and the other features keep working.
 
 Totals are not stored. The task grid uses the summary column `{ summary: { type: "time_log", via: "task", op: "sum", field: "duration" } }` (ADR-0020, realtime through `columns_stale`). Reports use `/api/aggregate` (`time_log`, `duration:sum` grouped by `task`, `person` or `date:week`).
 

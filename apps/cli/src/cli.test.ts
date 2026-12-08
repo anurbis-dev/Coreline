@@ -40,7 +40,7 @@ test("coreline and its deprecated second name cuetrack run the same CLI", () => 
 
 test("durations for time logs (ADR-0059)", () => {
   assert.deepEqual(["5400", "1h30m", "90m", "1.5h", "45s", "1h 2m 3s"].map(parseDuration), [5400, 5400, 5400, 5400, 45, 3723]);
-  for (const bad of ["", "h", "1d", "-5", "abc"]) assert.throws(() => parseDuration(bad));
+  for (const bad of ["", "h", "1d", "-5", "abc", "0", "0m", "0.3"]) assert.throws(() => parseDuration(bad));
 });
 
 describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {

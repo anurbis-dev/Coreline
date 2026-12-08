@@ -649,10 +649,15 @@ interface TaskModelView {
 /** Seconds from "1h30m", "90m", "45s", "2.5h" or a plain number of seconds. */
 export function parseDuration(text: string): number {
   const t = text.trim();
-  if (/^\d+(\.\d+)?$/.test(t)) return Math.round(Number(t));
+  if (/^\d+(\.\d+)?$/.test(t)) {
+    if (Math.round(Number(t)) < 1) throw new CliError(EXIT.usage, `"${text}" is less than a second`);
+    return Math.round(Number(t));
+  }
   const m = /^(?:(\d+(?:\.\d+)?)h)?\s*(?:(\d+(?:\.\d+)?)m)?\s*(?:(\d+)s)?$/.exec(t);
   if (!t || !m || !(m[1] || m[2] || m[3])) throw new CliError(EXIT.usage, `"${text}" is not a duration: use 1h30m, 90m, 45s or seconds`);
-  return Math.round(Number(m[1] ?? 0) * 3600 + Number(m[2] ?? 0) * 60 + Number(m[3] ?? 0));
+  const seconds = Math.round(Number(m[1] ?? 0) * 3600 + Number(m[2] ?? 0) * 60 + Number(m[3] ?? 0));
+  if (seconds < 1) throw new CliError(EXIT.usage, `"${text}" is less than a second`);
+  return seconds;
 }
 
 /** Task templates (ADR-0058): list them, or apply them to records as one batch with undo. */
@@ -693,12 +698,15 @@ async function tasks(rest: string[], io: Io): Promise<unknown> {
     if (sub === "time") {
       const ids = parse(more, {}).positionals.map((x) => int(x, "TASK"));
       if (!ids.length) throw new CliError(EXIT.usage, `usage: coreline ${usage}`);
+      if (ids.length > 5000) throw new CliError(EXIT.usage, "at most 5000 tasks at once");
       const r = (await api.call("POST", "/api/aggregate", {
         type: tl.type,
         filter: { field: tl.task, op: "in", value: ids.map((id) => ({ type: model.type, id })) },
         aggregates: [{ field: tl.duration, op: "sum" }],
         groupBy: [{ field: tl.task }],
-      })) as { groups: Array<{ by: Array<{ id: number } | null>; values: Record<string, number | null> }> };
+        limit: ids.length,
+      })) as { groups: Array<{ by: Array<{ id: number } | null>; values: Record<string, number | null> }>; truncated?: boolean };
+      if (r.truncated) throw new CliError(EXIT.invalid, "the totals were cut short; ask for fewer tasks");
       const total = new Map(r.groups.map((g) => [g.by[0]?.id, Object.values(g.values)[0] ?? 0]));
       return { tasks: ids.map((id) => ({ id, [tl.duration]: total.get(id) ?? 0 })) };
     }
@@ -707,13 +715,12 @@ async function tasks(rest: string[], io: Io): Promise<unknown> {
     const taskId = int(taskText!, "TASK");
     const seconds = parseDuration(durationText!);
     const task = (await api.call("GET", `/api/records/${model.type}/${taskId}`)) as { projectId: number | null };
-    const me = ((await api.call("GET", "/api/auth/me")) as { user: { person: { type: string; id: number } | null } }).user.person;
     if (values.note !== undefined && !tl.description) throw new CliError(EXIT.invalid, "--note needs tasks.model.timeLogs.description");
     const fields: Record<string, unknown> = {
       ...(task.projectId !== null ? { project: { type: "project", id: task.projectId } } : {}),
       [tl.task]: { type: model.type, id: taskId },
       [tl.duration]: seconds,
-      ...(me ? { [tl.person]: me } : {}),
+      // The person is left to the field's default ({ me } in the starter), so a role that may not set it still logs.
       ...(values.date !== undefined ? { [tl.date]: values.date } : {}),
       ...(values.note !== undefined ? { [tl.description!]: values.note } : {}),
     };

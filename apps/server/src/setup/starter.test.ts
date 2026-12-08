@@ -9,6 +9,7 @@ import { AuthService } from "../auth/auth.ts";
 import { PermissionService } from "../auth/permissions.ts";
 import { createTestDb, skipWithoutDb, type TestDb } from "../db/testing.ts";
 import { ensureStarterSetup, STARTER_DEPARTMENTS, STARTER_PROJECT_NAV, STARTER_FILTER_SECTIONS, STARTER_TASKS_MODEL } from "./starter.ts";
+import { checkTasksModel } from "../tasks/model.ts";
 
 describe("starter setup", { skip: skipWithoutDb }, () => {
   test("a server that already has a schema is left alone", async () => {
@@ -172,6 +173,16 @@ describe("starter setup", { skip: skipWithoutDb }, () => {
       assert.equal(await bad({ task: "person" }), 400, "the task link must link to tasks");
       assert.equal(await bad({ type: "nothing" }), 400);
       assert.equal(await bad({ extra: "x" }), 400);
+      // Without a status, time logs work as long as nothing asks on a status.
+      const noStatus = { ...STARTER_TASKS_MODEL, status: null, timeLogs: { ...STARTER_TASKS_MODEL.timeLogs!, askOn: [] } };
+      assert.equal((await call("admin", "PATCH", "/api/settings", { "tasks.model": noStatus })).status, 200);
+      assert.deepEqual((await call("ann", "GET", "/api/ui-settings")).body.settings["tasks.model"].timeLogs, noStatus.timeLogs);
+      assert.equal((await call("admin", "PATCH", "/api/settings", { "tasks.model": STARTER_TASKS_MODEL })).status, 200);
+      // A time log key gone stale switches off only time logs, not templates.
+      const schema = await meta.load();
+      const stale = { ...STARTER_TASKS_MODEL, timeLogs: { ...STARTER_TASKS_MODEL.timeLogs!, askOn: ["gone"] } };
+      assert.match(checkTasksModel(schema, stale) ?? "", /askOn/);
+      assert.equal(checkTasksModel(schema, stale, { timeLogs: false }), null);
     });
   });
 });

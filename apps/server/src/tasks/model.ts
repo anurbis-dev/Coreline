@@ -116,8 +116,9 @@ export function modelFor(model: TasksModel | null, access: Access): TasksModel |
   const out = { ...m };
   for (const k of FIELD_KEYS) if (out[k] !== null && keyProblem(access.schema, m, k) !== null) out[k] = null;
   if (out.templates && templateProblem(access.schema, out) !== null) out.templates = null;
-  // Hidden time log types or fields, like a status the reader may not see, read as no time logs.
-  if (out.timeLogs && (out.status === null || timeLogProblem(access.schema, out) !== null)) out.timeLogs = null;
+  // A hidden note field reads as no note; a hidden time log type or field, or a hidden status to ask on, as no time logs.
+  if (out.timeLogs?.description && !access.schema.types.get(out.timeLogs.type)?.fields.has(out.timeLogs.description)) out.timeLogs = { ...out.timeLogs, description: null };
+  if (out.timeLogs && ((out.status === null && out.timeLogs.askOn.length > 0) || timeLogProblem(access.schema, out) !== null)) out.timeLogs = null;
   return out;
 }
 
@@ -139,14 +140,15 @@ function keyProblem(schema: LoadedSchema, m: TasksModel, k: (typeof FIELD_KEYS)[
 }
 
 /** What is wrong with a model on this schema, or null. */
-export function checkTasksModel(schema: LoadedSchema, model: TasksModel): string | null {
+export function checkTasksModel(schema: LoadedSchema, model: TasksModel, parts: { timeLogs?: boolean } = {}): string | null {
   const m = normalizeModel(model);
   if (!schema.types.has(m.type)) return `unknown entity type "${m.type}"`;
   for (const k of FIELD_KEYS) {
     const problem = keyProblem(schema, m, k);
     if (problem) return problem;
   }
-  return templateProblem(schema, m) ?? timeLogProblem(schema, m);
+  // Features that do not use time logs pass `timeLogs: false`, so a time log key gone stale switches off only time logs.
+  return templateProblem(schema, m) ?? (parts.timeLogs === false ? null : timeLogProblem(schema, m));
 }
 
 function timeLogProblem(schema: LoadedSchema, m: TasksModel): string | null {
@@ -165,6 +167,7 @@ function timeLogProblem(schema: LoadedSchema, m: TasksModel): string | null {
     if (!f) return `timeLogs.description: "${tl.type}" has no field "${tl.description}"`;
     if (!TEXT_TYPES.has(f.def.type)) return `timeLogs.description: "${tl.type}.${tl.description}" is a ${f.def.type} field, expected a text field`;
   }
+  if (t.projectScoped !== schema.types.get(m.type)!.projectScoped) return `timeLogs: "${tl.type}" and "${m.type}" must both be project-scoped or both not`;
   if (!t.fields.get(tl.task)!.def.targets?.includes(m.type)) return `timeLogs.task: "${tl.type}.${tl.task}" must link to "${m.type}"`;
   if (tl.askOn.length) {
     const status = m.status ? schema.types.get(m.type)?.fields.get(m.status)?.def : undefined;

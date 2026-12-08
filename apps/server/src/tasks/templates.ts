@@ -45,7 +45,7 @@ export async function templateModel(db: pg.Pool | pg.ClientBase, schema: LoadedS
   const stored = (await loadSettings(db))["tasks.model"];
   if (!stored) return null;
   const m = normalizeModel(stored);
-  if (!m.link || !m.name || !m.templates || checkTasksModel(schema, m) !== null) return null;
+  if (!m.link || !m.name || !m.templates || checkTasksModel(schema, m, { timeLogs: false }) !== null) return null;
   return m as TasksModel & { link: string; name: string; templates: NonNullable<TasksModel["templates"]> };
 }
 
