@@ -60,6 +60,7 @@ Records      query TYPE [--filter JSON] [--sort f,-g] [--limit N] [--all] [--del
              aggregate TYPE --agg FIELD:OP[:V1,V2]|count... [--group PATH[:BUCKET]...] [--filter JSON] [--tz ZONE] [--limit N] [--order value|count]
              create TYPE --set k=v... [--tz ZONE] | update TYPE ID --version N --set k=v... | delete TYPE ID --version N
              restore TYPE ID --version N | batch FILE|-
+Tasks        tasks templates [TYPE] | tasks apply-template TYPE --ids 1,2,3 [--template ID]   (ADR-0058; undo with the printed tx)
 Bulk         bulk TYPE (--ids 1,2,3 | --filter JSON) [--set k=v...] [--add field=N...] [--append field=JSON...]
                   [--remove field=JSON...] [--expect COUNT]      (one transaction; prints its tx for undo)
                   [--move field=JSON...] [--before field=JSON...]   (ADR-0043: place appended / moved list items)
@@ -232,6 +233,8 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
       return bulk(rest, io);
     case "links":
       return links(rest, io);
+    case "tasks":
+      return tasks(rest, io);
     case "storage":
       return storage(args.slice(1), io);
     case "notifications":
@@ -629,6 +632,50 @@ async function aggregate(rest: string[], io: Io): Promise<unknown> {
     ...(values.limit ? { limit: int(values.limit, "--limit") } : {}),
     ...(values.order ? { order: values.order } : {}),
   });
+}
+
+/** Task templates (ADR-0058): list them, or apply them to records as one batch with undo. */
+async function tasks(rest: string[], io: Io): Promise<unknown> {
+  const [sub, ...more] = rest;
+  const usage = "tasks templates [TYPE] | tasks apply-template TYPE --ids 1,2,3 [--template ID]";
+  const api = await client(io);
+  if (sub === "templates") {
+    const [type] = parse(more, {}).positionals;
+    const model = ((await api.call("GET", "/api/ui-settings")) as { settings: { "tasks.model": { templates: { type: string; itemType: string } | null } | null } }).settings["tasks.model"];
+    if (!model?.templates) throw new CliError(EXIT.invalid, "task templates are off: set tasks.model with templates (ADR-0058)");
+    type Row = { id: number; fields: Record<string, unknown> };
+    const all = async (body: Record<string, unknown>): Promise<Row[]> => {
+      const out: Row[] = [];
+      let cursor: string | null = null;
+      do {
+        const page = (await api.call("POST", "/api/query", { ...body, limit: 1000, ...(cursor ? { cursor } : {}) })) as { records: Row[]; nextCursor: string | null };
+        out.push(...page.records);
+        cursor = page.nextCursor;
+      } while (cursor);
+      return out;
+    };
+    const templates = { records: await all({ type: model.templates.type, ...(type ? { filter: { field: "entity_type", op: "is", value: type } } : {}), sort: [{ field: "name" }] }) };
+    const ids = templates.records.map((t) => ({ type: model.templates!.type, id: t.id }));
+    const items = ids.length ? await all({ type: model.templates.itemType, filter: { field: "template", op: "in", value: ids }, sort: [{ field: "order" }] }) : [];
+    return {
+      templates: templates.records.map((t) => ({
+        id: t.id,
+        ...t.fields,
+        items: items.filter((i) => (i.fields.template as { id?: number } | null)?.id === t.id).map((i) => ({ id: i.id, ...i.fields })),
+      })),
+    };
+  }
+  if (sub === "apply-template") {
+    const { values, positionals } = parse(more, { ids: { type: "string" }, template: { type: "string" } });
+    const [type] = need(positionals, 1, usage);
+    if (!values.ids) throw new CliError(EXIT.usage, `usage: coreline ${usage}`);
+    return api.call("POST", "/api/task-templates/apply", {
+      type,
+      ids: values.ids.split(",").map((x) => int(x.trim(), "--ids")),
+      ...(values.template ? { template: int(values.template, "--template") } : {}),
+    });
+  }
+  throw new CliError(EXIT.usage, `usage: coreline ${usage}`);
 }
 
 /** A bucket: a date period name, or a number width. */

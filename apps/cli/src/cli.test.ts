@@ -198,6 +198,11 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     assert.equal((await cli("admin", ["aggregate", "task", "--agg", "cost"])).code, EXIT.usage);
     assert.equal((await cli("admin", ["aggregate", "task", "--agg", "name:sum"])).code, EXIT.invalid);
     assert.equal((await cli("admin", ["aggregate", "task", "--agg", "cost:sum:5"])).code, EXIT.invalid, "values go with percent only");
+    // Task templates (ADR-0058): off until tasks.model names them; the server's tests cover applying.
+    assert.equal((await cli("admin", ["tasks"])).code, EXIT.usage);
+    assert.equal((await cli("admin", ["tasks", "apply-template", "task"])).code, EXIT.usage);
+    assert.equal((await cli("admin", ["tasks", "templates"])).code, EXIT.invalid);
+    assert.equal((await cli("admin", ["tasks", "apply-template", "task", "--ids", "1"])).code, EXIT.invalid);
     // Sorting through a link path (ADR-0048).
     assert.deepEqual((await ok("admin", ["query", "task", "--sort=-project.name,name"])).records.map((r: { fields: { name: string } }) => r.fields.name), ["anim", "comp"]);
     // A path with a type hint: the operation is the last known op name.

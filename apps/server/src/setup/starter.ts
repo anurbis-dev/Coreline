@@ -52,7 +52,7 @@ export const STARTER_TASKS_MODEL: TasksModel = {
   start: "start",
   end: "due",
   dependencies: "upstream_tasks",
-  templates: null,
+  templates: { type: "task_template", itemType: "task_template_item" },
 };
 
 interface RolesDocument {

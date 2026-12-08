@@ -916,6 +916,163 @@
       ]
     },
     {
+      "key": "task_template",
+      "label": "Task Template",
+      "labelPlural": "Task Templates",
+      "projectScoped": false,
+      "fields": [
+        {
+          "key": "name",
+          "label": "Name",
+          "type": "text",
+          "required": true,
+          "filterable": true,
+          "settings": {}
+        },
+        {
+          "key": "entity_type",
+          "label": "Applies to",
+          "type": "text",
+          "required": false,
+          "filterable": true,
+          "settings": {}
+        },
+        {
+          "key": "condition",
+          "label": "Condition",
+          "type": "longtext",
+          "required": false,
+          "filterable": false,
+          "settings": {}
+        },
+        {
+          "key": "auto",
+          "label": "Apply on create",
+          "type": "checkbox",
+          "required": false,
+          "filterable": false,
+          "settings": {
+            "default": false
+          }
+        },
+        {
+          "key": "projects",
+          "label": "Projects",
+          "type": "multi_entity",
+          "required": false,
+          "filterable": false,
+          "settings": {
+            "targets": [
+              "project"
+            ]
+          }
+        },
+        {
+          "key": "description",
+          "label": "Description",
+          "type": "longtext",
+          "required": false,
+          "filterable": false,
+          "settings": {}
+        }
+      ]
+    },
+    {
+      "key": "task_template_item",
+      "label": "Task Template Item",
+      "labelPlural": "Task Template Items",
+      "projectScoped": false,
+      "fields": [
+        {
+          "key": "template",
+          "label": "Template",
+          "type": "entity",
+          "required": true,
+          "filterable": true,
+          "settings": {
+            "targets": [
+              "task_template"
+            ]
+          }
+        },
+        {
+          "key": "name",
+          "label": "Task name",
+          "type": "text",
+          "required": true,
+          "filterable": false,
+          "settings": {}
+        },
+        {
+          "key": "step",
+          "label": "Pipeline step",
+          "type": "entity",
+          "required": false,
+          "filterable": false,
+          "settings": {
+            "targets": [
+              "step"
+            ]
+          }
+        },
+        {
+          "key": "upstream",
+          "label": "Depends on",
+          "type": "multi_entity",
+          "required": false,
+          "filterable": false,
+          "settings": {
+            "targets": [
+              "task_template_item"
+            ]
+          }
+        },
+        {
+          "key": "order",
+          "label": "Order",
+          "type": "number",
+          "required": false,
+          "filterable": false,
+          "settings": {}
+        },
+        {
+          "key": "bid",
+          "label": "Bid (days)",
+          "type": "number",
+          "required": false,
+          "filterable": false,
+          "settings": {}
+        },
+        {
+          "key": "priority",
+          "label": "Priority",
+          "type": "enum",
+          "required": false,
+          "filterable": true,
+          "settings": {
+            "values": [
+              {
+                "key": "low",
+                "label": "Low"
+              },
+              {
+                "key": "normal",
+                "label": "Normal"
+              },
+              {
+                "key": "high",
+                "label": "High"
+              },
+              {
+                "key": "urgent",
+                "label": "Urgent"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
       "key": "version",
       "label": "Version",
       "labelPlural": "Versions",
