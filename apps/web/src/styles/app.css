@@ -5009,10 +5009,13 @@ ct-deck {
   border-radius: var(--ct-radius);
 }
 
-/* Wide displays take two columns where there is room. */
-.ct-overview__card--progress,
-.ct-overview__card--strip {
-  grid-column: span 2;
+/* Wide displays take two columns where there is room for two (2 × 22rem, gaps and padding): never an extra column
+   that would make the page scroll sideways. */
+@media (min-width: 48rem) {
+  .ct-overview__card--progress,
+  .ct-overview__card--strip {
+    grid-column: span 2;
+  }
 }
 
 .ct-overview__head {
@@ -5216,11 +5219,6 @@ a.ct-overview__part:focus-visible {
 
   .ct-overview__grid {
     grid-template-columns: 1fr;
-  }
-
-  .ct-overview__card--progress,
-  .ct-overview__card--strip {
-    grid-column: auto;
   }
 
   .ct-overview__row {

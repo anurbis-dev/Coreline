@@ -41,18 +41,35 @@ export function readManyBody(widgets, projectId, timeZone) {
 
 /**
  * Where a click on a widget leads: the grid of its type in this project, filtered as the widget says (the grid keeps
- * its filter in the address, ADR-0026), or null when the widget names no type.
+ * its filter in the address, ADR-0026), or null when the widget names no type. Notes have a page of their own, which
+ * keeps its own status filter (ADR-0027).
  * @param {Widget} w
  * @param {number} projectId
- * @param {{ extra?: unknown }} [opts] a condition and-ed in, such as one bar's value
+ * @param {{ extra?: unknown, notesType?: string | null }} [opts] a condition and-ed in, such as one bar's value
  * @returns {string | null}
  */
 export function gridHref(w, projectId, opts = {}) {
   if (!w.type) return null;
+  if (opts.notesType && w.type === opts.notesType) return `/projects/${projectId}/notes`;
   const parts = [w.filter, opts.extra].filter((x) => x !== undefined && x !== null);
   const filter = parts.length === 0 ? null : parts.length === 1 ? parts[0] : { and: parts };
   const base = `/projects/${projectId}/${encodeURIComponent(w.type)}`;
   return filter ? `${base}?f=${encodeURIComponent(JSON.stringify(filter))}` : base;
+}
+
+/**
+ * A record's own page: notes on the notes page, the project on its overview, project types under the project, others
+ * under /data.
+ * @param {{ type: string, id: number }} ref
+ * @param {number} projectId
+ * @param {{ projectScoped: boolean } | null | undefined} type the record's type in the schema
+ * @param {string | null} [notesType]
+ */
+export function recordHref(ref, projectId, type, notesType = null) {
+  if (ref.type === "project") return `/projects/${ref.id}`;
+  if (notesType && ref.type === notesType) return `/projects/${projectId}/notes/${ref.id}`;
+  const path = `${encodeURIComponent(ref.type)}/${ref.id}`;
+  return type?.projectScoped === false ? `/data/${path}` : `/projects/${projectId}/${path}`;
 }
 
 /**
@@ -93,20 +110,25 @@ export function donePercent(parts, done) {
 }
 
 /**
- * Which widgets a change to records of `type` makes stale: those that read the type, and the activity feed.
+ * Which widgets a change to records of `type` makes stale: those that read the type, and the activity feed and the
+ * team (which have no change signal of their own; members change seldom).
  * @param {Widget[]} widgets
  * @param {string} type
  * @returns {string[]} widget keys
  */
 export function staleWidgets(widgets, type) {
-  return widgets.filter((w) => w.read === "activity" || w.body.type === type).map((w) => w.key);
+  return widgets.filter((w) => w.read === "activity" || w.read === "members" || w.body.type === type).map((w) => w.key);
 }
 
 /**
- * The entity types the widgets read, to watch for changes.
+ * The entity types to watch for changes: those the widgets read, and with an activity widget every project type the
+ * reader can see, since a change to any of them is news in the feed.
  * @param {Widget[]} widgets
+ * @param {{ key: string, projectScoped: boolean, enabled?: boolean }[]} [types] the project's schema types
  * @returns {string[]}
  */
-export function watchedTypes(widgets) {
-  return [...new Set(widgets.map((w) => w.body.type).filter((x) => typeof x === "string"))].sort();
+export function watchedTypes(widgets, types = []) {
+  const read = widgets.map((w) => w.body.type).filter((x) => typeof x === "string");
+  const feed = widgets.some((w) => w.read === "activity") ? types.filter((x) => x.projectScoped && x.enabled !== false).map((x) => x.key) : [];
+  return [...new Set([...read, ...feed])].sort();
 }

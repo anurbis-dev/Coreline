@@ -9,7 +9,7 @@ import { h, render } from "../lib/dom.js";
 import { formatValue } from "../lib/format.js";
 import { NAMES_EVENT, links } from "../lib/links.js";
 import { notesOf } from "../lib/notes.js";
-import { breakdownParts, gridHref, progressRows, readManyBody, staleWidgets, watchedTypes, widgetsOf } from "../lib/overview.js";
+import { breakdownParts, gridHref, progressRows, readManyBody, recordHref, staleWidgets, watchedTypes, widgetsOf } from "../lib/overview.js";
 import { landingType } from "../lib/project-nav.js";
 import { realtime } from "../lib/realtime.js";
 import { navigate } from "../lib/router.js";
@@ -48,7 +48,18 @@ export class CtProject extends HTMLElement {
   timer = undefined;
   loading = false;
   status = h("span", { class: "ct-overview__status ct-muted", role: "status", "aria-live": "polite" });
-  onNames = () => this.drawAll();
+  /** The notes type, whose records open on the notes pages (ADR-0027). @type {string | null} */
+  notesType = null;
+  /** Cards drawn with a link name still unknown: only they are redrawn when names arrive. */
+  waitingNames = new Set();
+  /** The card being drawn, for `waitingNames`. @type {string | null} */
+  drawing = null;
+  onNames = () => {
+    this.setTitle();
+    const keys = [...this.waitingNames];
+    this.waitingNames.clear();
+    for (const w of this.widgets) if (keys.includes(w.key)) this.draw(w);
+  };
 
   get projectId() {
     return Number(this.params.project);
@@ -64,14 +75,26 @@ export class CtProject extends HTMLElement {
         if (!widgets.length) return this.enterFirstTab(schema, ui);
         this.start(schema, widgets);
       },
-      (e) => render(this, h("p", { class: "ct-page__loading ct-form__error", role: "alert" }, t(errorMessageKey(e)))),
+      (e) =>
+        render(
+          this,
+          h(
+            "p",
+            { class: "ct-page__loading ct-form__error", role: "alert" },
+            t(errorMessageKey(e)),
+            " ",
+            h("button", { type: "button", class: "ct-button ct-button--quiet", onclick: () => this.isConnected && this.connectedCallback() }, t("overview.retry")),
+          ),
+        ),
     );
   }
 
   disconnectedCallback() {
     for (const stop of this.unwatch) stop();
     this.unwatch = [];
+    this.stale.clear();
     clearTimeout(this.timer);
+    this.timer = undefined;
     links.removeEventListener(NAMES_EVENT, this.onNames);
   }
 
@@ -103,8 +126,8 @@ export class CtProject extends HTMLElement {
     this.widgets = widgets;
     links.setTypes(schema.entityTypes);
     links.addEventListener(NAMES_EVENT, this.onNames);
-    const name = links.name({ type: "project", id: this.projectId });
-    document.title = `${t("overview.title")} · ${name ?? t("app.name")}`;
+    this.notesType = notesOf(schema)?.type.key ?? null;
+    this.setTitle();
     const grid = h("div", { class: "ct-overview__grid" });
     for (const w of widgets) {
       const card = h("section", { class: `ct-overview__card ct-overview__card--${w.display}`, "aria-busy": "true" });
@@ -125,8 +148,15 @@ export class CtProject extends HTMLElement {
     this.watch();
   }
 
+  /** The tab's title, with the project's name once it is known. */
+  setTitle() {
+    const name = links.name({ type: "project", id: this.projectId });
+    document.title = `${t("overview.title")} · ${name ?? t("app.name")}`;
+  }
+
   /**
-   * Loads some widgets (all at first) in one request; a known answer stays on screen while it is refreshed.
+   * Loads some widgets (all at first) in one request; a known answer stays on screen while it is refreshed, and a card
+   * is redrawn only when its answer changed (focus and pictures stay).
    * @param {string[]} keys
    */
   async load(keys) {
@@ -146,25 +176,36 @@ export class CtProject extends HTMLElement {
       if (!this.isConnected) return;
       for (const w of list) {
         const r = results?.[w.key];
-        this.results.set(w.key, r && typeof r.status === "number" ? r : { status: 500, body: null });
-        this.draw(w);
+        const next = r && typeof r.status === "number" ? r : { status: 500, body: null };
+        const before = this.results.get(w.key);
+        this.results.set(w.key, next);
+        if (!before || JSON.stringify(before) !== JSON.stringify(next)) this.draw(w);
       }
       this.status.textContent = "";
     } catch (e) {
       if (!this.isConnected) return;
-      // Cards with an answer keep it; cards still empty say what went wrong and offer to try again.
-      for (const w of list) if (!this.results.has(w.key)) this.drawFailure(w, t(errorMessageKey(e)));
+      // Cards with an answer keep it; cards still empty say what went wrong and offer to try again (status 0: the
+      // request itself failed, kept so a redraw shows it again, not "Loading…").
+      for (const w of list)
+        if (!this.results.has(w.key) || this.results.get(w.key)?.status === 0) {
+          this.results.set(w.key, { status: 0, body: { message: t(errorMessageKey(e)) } });
+          this.draw(w);
+        }
       this.status.textContent = first ? "" : t("overview.updateFailed");
     } finally {
       clearTimeout(quiet);
       this.loading = false;
-      if (this.stale.size) this.schedule();
+      if (this.isConnected && this.stale.size) this.schedule();
     }
   }
 
-  /** One subscription per type the widgets read, each to an empty view that only asks for `aggregates_stale`. */
+  /**
+   * One subscription per type the widgets read (and, for the activity feed, per project type), each to an empty view
+   * that only asks for `aggregates_stale`. The signal is studio-wide: a change in another project refreshes too, at
+   * most every REFRESH_MS; scoping it to the project needs a server change (ADR-0062 follow-up).
+   */
   watch() {
-    for (const type of watchedTypes(this.widgets)) {
+    for (const type of watchedTypes(this.widgets, this.schema?.entityTypes ?? [])) {
       let first = true;
       const stop = realtime.subscribe({ type, filter: { field: "id", op: "is", value: 0 }, aggregates: {} }, (msg) => {
         if (msg.t === "aggregates_stale") this.markStale(staleWidgets(this.widgets, type));
@@ -184,8 +225,19 @@ export class CtProject extends HTMLElement {
     this.schedule();
   }
 
+  /**
+   * Try again on a failed card: it shows "Loading…" at once, and loads now (or right after the load running).
+   * @param {Widget} w
+   */
+  retry(w) {
+    this.results.delete(w.key);
+    this.draw(w);
+    if (this.loading) this.stale.add(w.key);
+    else void this.load([w.key]);
+  }
+
   schedule() {
-    if (this.timer !== undefined) return;
+    if (this.timer !== undefined || !this.isConnected) return;
     this.timer = setTimeout(() => {
       this.timer = undefined;
       const keys = [...this.stale];
@@ -209,7 +261,7 @@ export class CtProject extends HTMLElement {
    * @param {string | number | null} [count]
    */
   header(w, count = null) {
-    const href = gridHref(w, this.projectId);
+    const href = gridHref(w, this.projectId, { notesType: this.notesType });
     const title = this.titleOf(w);
     return h(
       "header",
@@ -225,15 +277,29 @@ export class CtProject extends HTMLElement {
     if (!card) return;
     const r = this.results.get(w.key);
     if (!r) {
-      render(card, this.header(w), h("p", { class: "ct-muted ct-overview__state" }, t("app.loading")));
+      card.setAttribute("aria-busy", "true");
+      render(card, this.header(w), h("p", { class: "ct-muted ct-overview__state", role: "status" }, t("app.loading")));
       return;
     }
     card.removeAttribute("aria-busy");
     if (r.status !== 200) {
-      this.drawFailure(w, r.status === 403 ? t("overview.forbidden") : t("overview.failed"));
+      this.drawFailure(w, r.status === 0 ? String(r.body?.message ?? t("overview.failed")) : r.status === 403 ? t("overview.forbidden") : t("overview.failed"));
       return;
     }
-    const body = r.body;
+    this.drawing = w.key;
+    try {
+      this.drawBody(w, card, r.body);
+    } finally {
+      this.drawing = null;
+    }
+  }
+
+  /**
+   * @param {Widget} w
+   * @param {HTMLElement} card
+   * @param {any} body
+   */
+  drawBody(w, card, body) {
     switch (w.display) {
       case "progress":
         return render(card, ...this.progress(w, body));
@@ -266,7 +332,7 @@ export class CtProject extends HTMLElement {
         { class: "ct-overview__state ct-form__error", role: "alert" },
         message,
         " ",
-        h("button", { type: "button", class: "ct-button ct-button--quiet", onclick: () => void this.load([w.key]) }, t("overview.retry")),
+        h("button", { type: "button", class: "ct-button ct-button--quiet", onclick: () => this.retry(w) }, t("overview.retry")),
       ),
     );
   }
@@ -293,7 +359,11 @@ export class CtProject extends HTMLElement {
    */
   label(field, value) {
     if (value === null || value === undefined) return { text: t("filter.noValue"), color: null };
-    if (value && typeof value === "object" && "type" in value && "id" in value) return { text: links.name(/** @type {{ type: string, id: number }} */ (value)) ?? "…", color: null };
+    if (value && typeof value === "object" && "type" in value && "id" in value) {
+      const name = links.name(/** @type {{ type: string, id: number }} */ (value));
+      if (name === undefined && this.drawing) this.waitingNames.add(this.drawing);
+      return { text: name ?? "…", color: null };
+    }
     if (field && this.schema) {
       const choice = choicesOf(this.schema, field).find((c) => c.key === value);
       if (choice) return { text: choice.label ?? String(value), color: choice.color ?? null };
@@ -319,7 +389,7 @@ export class CtProject extends HTMLElement {
       const name = t("summary.part", { label: text, count: p.count });
       names.push(name);
       const cond = field ? (p.value === null ? { field: field.key, op: "is_null" } : { field: field.key, op: "is", value: p.value }) : null;
-      const href = gridHref(w, this.projectId, { extra: scope && cond ? { and: [scope, cond] } : (cond ?? scope) });
+      const href = gridHref(w, this.projectId, { extra: scope && cond ? { and: [scope, cond] } : (cond ?? scope), notesType: this.notesType });
       const seg = h(href ? "a" : "span", { class: "ct-overview__part", title: name, ...(href ? { href, "aria-label": name } : {}) });
       seg.style.flexGrow = String(p.count);
       if (color) seg.style.background = color;
@@ -418,7 +488,8 @@ export class CtProject extends HTMLElement {
     const status = type.fields.find((f) => f.type === "status");
     const date = type.fields.find((f) => (f.type === "date" || f.type === "datetime") && Array.isArray(w.body.sort) && w.body.sort.some((/** @type {any} */ s) => s?.field === f.key));
     const link = type.fields.find((f) => f.type === "entity" && !["project"].includes(f.key) && f.targets?.some((x) => x !== "project" && x !== "person"));
-    const more = body?.nextCursor ? h("a", { class: "ct-overview__more", href: gridHref(w, this.projectId) ?? "#" }, t("overview.more")) : null;
+    const all = gridHref(w, this.projectId, { notesType: this.notesType });
+    const more = body?.nextCursor && all ? h("a", { class: "ct-overview__more", href: all }, t("overview.more")) : null;
     return [
       this.header(w, body?.nextCursor ? `${records.length}+` : records.length),
       h(
@@ -426,11 +497,11 @@ export class CtProject extends HTMLElement {
         { class: "ct-overview__items" },
         records.map((/** @type {any} */ r) => {
           const name = type.displayField ? String(r.fields[type.displayField] ?? "") : `#${r.id}`;
-          const owner = link && r.fields[link.key] ? links.name(r.fields[link.key]) : null;
+          const owner = link && r.fields[link.key] ? this.label(null, r.fields[link.key]).text : null;
           return h(
             "li",
             { class: "ct-overview__item" },
-            h("a", { href: `/projects/${this.projectId}/${type.key}/${r.id}`, class: "ct-overview__item-name" }, owner ? `${owner} · ${name || `#${r.id}`}` : name || `#${r.id}`),
+            h("a", { href: recordHref({ type: type.key, id: r.id }, this.projectId, type, this.notesType), class: "ct-overview__item-name" }, owner ? `${owner} · ${name || `#${r.id}`}` : name || `#${r.id}`),
             status && r.fields[status.key] !== undefined ? this.chip(status, r.fields[status.key]) : null,
             date && r.fields[date.key] ? h("span", { class: "ct-num ct-muted ct-overview__item-date" }, formatValue(date, r.fields[date.key])) : null,
           );
@@ -475,7 +546,7 @@ export class CtProject extends HTMLElement {
             { class: "ct-overview__tile" },
             h(
               "a",
-              { href: `/projects/${this.projectId}/${type.key}/${r.id}`, class: "ct-overview__tile-link" },
+              { href: recordHref({ type: type.key, id: r.id }, this.projectId, type, this.notesType), class: "ct-overview__tile-link" },
               h(
                 "span",
                 { class: "ct-overview__pic" },
@@ -508,7 +579,7 @@ export class CtProject extends HTMLElement {
           const what = type ? type.label : e.type;
           const name = e.display ?? `#${e.id}`;
           const key = e.op === "create" ? "overview.eventCreated" : e.op === "delete" ? "overview.eventDeleted" : e.op === "restore" ? "overview.eventRestored" : "overview.eventUpdated";
-          const target = e.op === "delete" ? h("span", {}, name) : h("a", { href: `/projects/${this.projectId}/${e.type}/${e.id}` }, name);
+          const target = e.op === "delete" || !type ? h("span", {}, name) : h("a", { href: recordHref({ type: e.type, id: e.id }, this.projectId, type, this.notesType) }, name);
           return h(
             "li",
             { class: "ct-overview__event" },
@@ -539,7 +610,6 @@ export class CtProject extends HTMLElement {
             { class: "ct-overview__member" },
             h("span", { class: "ct-overview__avatar", "aria-hidden": "true" }, initials(String(m.user?.name ?? m.user?.login ?? "?"))),
             h("span", {}, String(m.user?.name ?? m.user?.login ?? "")),
-            Array.isArray(m.roles) && m.roles.length ? h("span", { class: "ct-muted" }, m.roles.map((/** @type {any} */ r) => (typeof r === "string" ? r : (r?.name ?? r?.key ?? ""))).join(", ")) : null,
           ),
         ),
       ),

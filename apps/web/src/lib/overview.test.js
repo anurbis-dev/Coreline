@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { breakdownParts, donePercent, gridHref, progressRows, readManyBody, staleWidgets, watchedTypes, widgetsOf } from "./overview.js";
+import { breakdownParts, donePercent, gridHref, progressRows, readManyBody, recordHref, staleWidgets, watchedTypes, widgetsOf } from "./overview.js";
 
 /** @type {import("./overview.js").Widget[]} */
 const W = [
@@ -41,4 +41,16 @@ test("answers read into rows and parts", () => {
 test("which widgets a change makes stale, and what to watch", () => {
   assert.deepEqual(staleWidgets(W, "shot"), ["shots", "activity"]);
   assert.deepEqual(watchedTypes(W), ["shot", "task"]);
+  // The feed: every project type the reader sees.
+  const types = [{ key: "playlist", projectScoped: true }, { key: "person", projectScoped: false }, { key: "episode", projectScoped: true, enabled: false }];
+  assert.deepEqual(watchedTypes(W, types), ["playlist", "shot", "task"]);
+  assert.deepEqual(watchedTypes([W[0]], types), ["task"]);
+});
+
+test("record pages: notes on their page, the project on its overview, studio types under /data", () => {
+  assert.equal(recordHref({ type: "note", id: 4 }, 7, { projectScoped: true }, "note"), "/projects/7/notes/4");
+  assert.equal(recordHref({ type: "project", id: 7 }, 7, { projectScoped: false }), "/projects/7");
+  assert.equal(recordHref({ type: "shot", id: 9 }, 7, { projectScoped: true }), "/projects/7/shot/9");
+  assert.equal(recordHref({ type: "person", id: 2 }, 7, { projectScoped: false }), "/data/person/2");
+  assert.equal(gridHref({ key: "n", display: "list", read: "query", type: "note", body: {} }, 7, { notesType: "note" }), "/projects/7/notes");
 });
