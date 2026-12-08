@@ -34,13 +34,14 @@ Option 2 in both cases.
 
 - `start` and `end` are written to the fields `tasks.model.start` and `tasks.model.end`. A key that is left out is unchanged; `null` clears the field.
 - With `shift: "dependents"`, every task that waits for this one moves by the same amount: directly or through other tasks, earlier or later, by the field `tasks.model.dependencies`. The amount is how far the end moved, or the start when the task has no end before or after. Durations and the lags between the moved tasks stay as they were, and empty dates stay empty.
-- Date fields move by whole days, rounded. Date-time fields move by the exact amount.
+- One amount for every date. It is whole days (rounded the same way in both directions) when either field is a date, and exact when both are date-times. A duration never changes.
 - Days are calendar days. No working calendar exists yet, so weekends are not skipped. A later calendar setting can change this, and nothing else in this design depends on it.
 - The walk runs under the caller's permissions:
   - A task the caller cannot see is neither moved nor followed.
   - A dependent the caller sees but may not edit refuses the whole move, with the answer a batch gives for it (409, the record is outside what they may edit).
-  - A dependent that changed while the move was planned gives 409, as a batch does.
-  - At most 2,000 dependents.
+  - A dependent that changed while the move was planned gives 409, as a batch does. A missing or hidden task gives 409 too, and a dependent date field the caller may not set gives 403.
+  - A task that starts waiting for one of the moved tasks while the move is being planned would be left behind. So the walk runs again inside the transaction, under the dependency writers' advisory lock (ADR-0058), and any difference gives 409.
+  - At most 2,000 moved tasks, and 10,000 walked.
 - Everything is one `applyBatch`: one transaction, journaled, undone with `POST /api/undo { tx }`. The answer is `{ tx, record, shifted }`.
 - Without `start` and `end` in `tasks.model`, the route answers 400. The same happens when the caller cannot see those fields, and for `shift: "dependents"` without `dependencies`.
 

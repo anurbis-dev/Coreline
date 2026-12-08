@@ -12,6 +12,8 @@ import { PermissionService } from "../auth/permissions.ts";
 import { importSchema } from "../meta/transfer.ts";
 import { createTestDb, skipWithoutDb, type TestDb } from "../db/testing.ts";
 import { STARTER_TASKS_MODEL } from "../setup/starter.ts";
+import { scheduleTask } from "./schedule.ts";
+import { ConflictError } from "../data/write.ts";
 
 const templates = new URL("../../../../templates/", import.meta.url);
 
@@ -20,6 +22,7 @@ describe("task scheduling", { skip: skipWithoutDb }, () => {
   let app: FastifyInstance;
   const tokens: Record<string, string> = {};
   const ids: Record<string, number> = {};
+  let adminUser: Awaited<ReturnType<AuthService["createUser"]>>;
   const call = async (who: string, method: "GET" | "POST" | "PATCH", url: string, json?: unknown) => {
     const res = await app.inject({ method, url, headers: { authorization: `Bearer ${tokens[who]}` }, ...(json !== undefined ? { payload: json as object } : {}) });
     return { status: res.statusCode, body: res.json() as Record<string, any> };
@@ -38,7 +41,7 @@ describe("task scheduling", { skip: skipWithoutDb }, () => {
     await importSchema(db.pool, meta, null, JSON.parse(await readFile(new URL("production-schema.json", templates), "utf8")));
     const auth = new AuthService(db.pool);
     const perms = new PermissionService(db.pool);
-    await auth.createUser({ login: "admin", name: "Admin", password: "admin-password", isAdmin: true });
+    adminUser = await auth.createUser({ login: "admin", name: "Admin", password: "admin-password", isAdmin: true });
     // Ann sees every task but "hidden", and may edit every task but "locked".
     const ann = await auth.createUser({ login: "ann", name: "Ann", password: "ann-password-1" });
     await perms.saveRole("scheduler", "Scheduler", [
@@ -127,12 +130,36 @@ describe("task scheduling", { skip: skipWithoutDb }, () => {
     assert.deepEqual(await dates("a"), [["2027-01-04", "2027-01-09"]], "nothing moved");
   });
 
+  test("a task that starts waiting while the move is planned refuses it", async () => {
+    const meta = new MetaService(db.pool);
+    const schema = await meta.load();
+    const access = await new PermissionService(db.pool).accessFor(adminUser as never, schema);
+    const d = await get("d");
+    let linked = false;
+    // The write starts after the walk: link a new dependent to d just then, from another connection.
+    const pool = {
+      query: db.pool.query.bind(db.pool),
+      connect: async () => {
+        if (!linked) {
+          linked = true;
+          const r = await call("admin", "POST", "/api/batch", { ops: [{ op: "create", type: "task", fields: { project: { type: "project", id: d.fields.project?.id ?? null }, name: "late", start: "2027-01-06", due: "2027-01-07", upstream_tasks: [{ type: "task", id: d.id }] } }] });
+          assert.equal(r.status, 200, JSON.stringify(r.body));
+        }
+        return db.pool.connect();
+      },
+    } as unknown as typeof db.pool;
+    const c = await get("c");
+    await call("admin", "POST", "/api/batch", { ops: [{ op: "update", type: "task", id: c.id, version: c.version, fields: { upstream_tasks: [{ type: "task", id: d.id }] } }] });
+    await assert.rejects(scheduleTask(pool, schema, access, { id: d.id, version: d.version, end: "2027-01-06", shift: "dependents" }), ConflictError);
+    assert.deepEqual(await dates("d"), [["2027-01-04", "2027-01-05"]], "nothing moved");
+  });
+
   test("bad requests", async () => {
     const a = await get("a");
     assert.equal((await call("admin", "POST", "/api/tasks/schedule", { id: a.id, version: a.version - 1, end: "2027-01-10" })).status, 409);
     assert.equal((await call("admin", "POST", "/api/tasks/schedule", { id: a.id, version: a.version })).status, 400, "nothing to change");
     assert.equal((await call("admin", "POST", "/api/tasks/schedule", { id: a.id, version: a.version, end: "soon" })).status, 400);
-    assert.equal((await call("admin", "POST", "/api/tasks/schedule", { id: 999999, version: 1, end: "2027-01-10" })).status, 400);
+    assert.equal((await call("admin", "POST", "/api/tasks/schedule", { id: 999999, version: 1, end: "2027-01-10" })).status, 409, "as a batch answers for a missing record");
     assert.equal((await call("admin", "PATCH", "/api/settings", { "tasks.model": { ...STARTER_TASKS_MODEL, end: null } })).status, 200);
     try {
       assert.equal((await call("admin", "POST", "/api/tasks/schedule", { id: a.id, version: a.version, start: "2027-01-05" })).status, 400);
