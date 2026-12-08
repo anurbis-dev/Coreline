@@ -410,7 +410,14 @@ export class CtGrid extends HTMLElement {
     };
     // Choice columns as wide as their longest label, hidden ones too (records may still hold them), so a status
     // pill is read whole; a column through links gets the same.
-    this.widthOf = (/** @type {Field} */ f) => (f.type === "status" || f.type === "enum" ? choiceWidth(choicesOf(schema, f).map((c) => c.label ?? c.key)) : undefined);
+    const taskStatus = this.stepModel?.status ?? null;
+    this.widthOf = (/** @type {Field} */ f) =>
+      f.type === "status" || f.type === "enum"
+        ? choiceWidth(choicesOf(schema, f).map((c) => c.label ?? c.key))
+        : // A step column holds the task's status pill (plan B2).
+          f.type === "step_tasks" && taskStatus
+          ? choiceWidth(choicesOf(schema, taskStatus).map((c) => c.label ?? c.key))
+          : undefined;
     this.config = loadConfig(type.key, this.columnFields(), type.displayField, {
       pathField: (key) => this.pathField(key),
       phone: this.phone.matches,
@@ -1597,8 +1604,11 @@ export class CtGrid extends HTMLElement {
       const fields = { [sm.link.key]: { type: type.key, id: row.id }, [sm.step.key]: { type: sm.stepType, id: step.id } };
       if (sm.name) fields[sm.name.key] = step.label;
       if (sm.type.projectScoped && row.projectId !== null) fields.project = { type: "project", id: row.projectId };
-      const res = /** @type {{ tx?: number }} */ (await api("POST", "/batch", { ops: [{ op: "create", type: sm.type.key, fields }] }));
-      if (res.tx !== undefined && res.tx !== null) showUndo(t("steps.created", { step: step.label }), () => api("POST", "/undo", { tx: res.tx }));
+      const res = /** @type {{ records: { id: number, version: number }[] }} */ (await api("POST", "/batch", { ops: [{ op: "create", type: sm.type.key, fields }] }));
+      const made = res.records[0];
+      // Undone by deleting the new task with its version (a change made to it since is not deleted; journaled, so
+      // it can be restored).
+      if (made) showUndo(t("steps.created", { step: step.label }), () => api("POST", "/batch", { ops: [{ op: "delete", type: sm.type.key, id: made.id, version: made.version }] }));
       await this.view?.refreshColumns([row.id]).catch(() => {});
     } catch (e) {
       showError(e);

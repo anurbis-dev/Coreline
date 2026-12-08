@@ -2192,6 +2192,11 @@ ct-record-view {
   white-space: nowrap;
 }
 
+/* The first field (the status) keeps its pill whole; the others give way. */
+.ct-step-cell__field:first-child {
+  flex: none;
+}
+
 .ct-step-cell__add {
   display: inline-flex;
   align-items: center;

@@ -70,7 +70,7 @@ export const MIN_COLUMN_WIDTH = 44;
 
 /** Default widths by field type, in pixels. @type {Record<string, number>} */
 const WIDTHS = { thumbnail: 92, checkbox: 64, number: 84, percent: 84, duration: 84, currency: 100, timecode: 110, date: 110, datetime: 150, status: 130, enum: 110, color: 100, longtext: 240, multi_entity: 170, tags: 140, multi_enum: 140, file: 64, image: 64, entity: 150 };
-const HIDDEN_BY_DEFAULT = new Set(["longtext", "file", "image"]);
+const HIDDEN_BY_DEFAULT = new Set(["step_tasks", "longtext", "file", "image"]);
 
 /**
  * @param {Field} field
