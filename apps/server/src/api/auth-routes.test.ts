@@ -74,17 +74,23 @@ describe("HTTP sign-in and access", { skip: skipWithoutDb }, () => {
     assert.equal((await req("GET", "/api/auth/me", { cookie })).status, 401);
   });
 
-  test("the session names the cache epoch, which moves with permissions and the schema (ADR-0057)", async () => {
-    const epoch = async () => (await req("GET", "/api/auth/me", { token: admin })).body.cacheEpoch as string;
-    const first = await epoch();
-    assert.match(first, /^test:\d+:\d+$/);
-    assert.equal(await epoch(), first, "stable while nothing changes");
+  test("the session names the cache epoch (server and permissions) and the schema versions per type (ADR-0057, ADR-0058)", async () => {
+    const me = async () => (await req("GET", "/api/auth/me", { token: admin })).body as { cacheEpoch: string; metaVersion: number; typeVersions: Record<string, number> };
+    const first = await me();
+    assert.match(first.cacheEpoch, /^test:\d+$/);
+    assert.equal((await me()).cacheEpoch, first.cacheEpoch, "stable while nothing changes");
+    assert.equal(typeof first.typeVersions.task, "number");
     await new PermissionService(db.pool).bump();
-    const afterPerms = await epoch();
-    assert.notEqual(afterPerms, first);
-    // Every metadata change moves meta_version (meta.ts); moved directly so later tests see the same fields.
-    await db.pool.query("UPDATE meta_version SET version = version + 1");
-    assert.notEqual(await epoch(), afterPerms);
+    const afterPerms = await me();
+    assert.notEqual(afterPerms.cacheEpoch, first.cacheEpoch);
+    // A schema change moves the touched types and the metadata version, not the epoch.
+    const r = await req("PATCH", "/api/schema/entity-types/task", { token: admin, payload: { description: "Work items" } });
+    assert.equal(r.status < 300, true, JSON.stringify(r.body));
+    const afterSchema = await me();
+    assert.equal(afterSchema.cacheEpoch, afterPerms.cacheEpoch);
+    assert.ok(afterSchema.metaVersion > afterPerms.metaVersion);
+    assert.ok(afterSchema.typeVersions.task! > afterPerms.typeVersions.task!);
+    for (const [type, v] of Object.entries(afterPerms.typeVersions)) if (type !== "task") assert.equal(afterSchema.typeVersions[type], v, type);
   });
 
   test("a session cookie from before the rename keeps the person signed in, and sign-out ends it", async () => {

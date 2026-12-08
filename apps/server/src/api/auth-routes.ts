@@ -4,6 +4,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { MAX_PASSWORD_LENGTH, normalizeLogin, passwordProblem } from "@coreline/shared";
 import type { Authenticated, SignedIn, User } from "../auth/auth.ts";
 import type { LoadedSchema } from "../meta/meta.ts";
+import { schemaTypeVersions } from "../meta/meta.ts";
 import { MIN_PASSWORD_LENGTH } from "../auth/password.ts";
 import { ADMIN_ROLE, AuthError, checkedEmail, checkedLogin, journalUser, passwordState, rowToUser, SESSION_DAYS, TemporaryPasswordExpiredError, USER_COLUMNS } from "../auth/auth.ts";
 import type { ApiDeps } from "./routes.ts";
@@ -215,7 +216,7 @@ export function registerAuthRoutes(api: FastifyInstance, deps: ApiDeps, guards: 
 
   api.get("/auth/me", async (req) => {
     const a = guards.signedIn(req);
-    return { user: a.user, via: a.via, passwordChangeRequired: a.passwordChangeRequired, cacheEpoch: await cacheEpoch(deps) };
+    return { user: a.user, via: a.via, passwordChangeRequired: a.passwordChangeRequired, ...(await cacheState(deps)) };
   });
 
   // --- My account (ADR-0054) -------------------------------------------------------------------
@@ -624,12 +625,13 @@ export function registerAuthRoutes(api: FastifyInstance, deps: ApiDeps, guards: 
 }
 
 /**
- * What a browser's stored data is valid for (ADR-0057): the server version, the metadata version (every schema and
- * project configuration change) and the permissions version (roles, groups, memberships, accounts). A client clears
- * its store when this differs from the one its data was stored under.
+ * What a browser's stored data is valid for (ADR-0057, ADR-0058): the epoch is the server version and the permissions
+ * version (roles, groups, memberships, accounts), and a client clears its whole store when it differs. Schema changes
+ * are told per type instead: `typeVersions` moves for the types a change touched, so a client drops only what views of
+ * those types stored, and `metaVersion` moves with every metadata change, for the stored schema documents.
  */
-async function cacheEpoch(deps: ApiDeps): Promise<string> {
+async function cacheState(deps: ApiDeps): Promise<{ cacheEpoch: string; metaVersion: number; typeVersions: Record<string, number> }> {
   const r = await deps.pool.query("SELECT (SELECT version FROM meta_version) AS meta, (SELECT version FROM permissions_version) AS perms");
   const row = r.rows[0] as { meta: number | string | null; perms: number | string | null };
-  return `${deps.version ?? "dev"}:${row.meta ?? 0}:${row.perms ?? 0}`;
+  return { cacheEpoch: `${deps.version ?? "dev"}:${row.perms ?? 0}`, metaVersion: Number(row.meta ?? 0), typeVersions: await schemaTypeVersions(deps.pool) };
 }

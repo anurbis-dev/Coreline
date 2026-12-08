@@ -54,6 +54,7 @@ Schema       schema show | schema export [--out FILE] | schema import FILE [--dr
              schema order-fields TYPE f1,f2,... | update-status-list KEY [--label L] [--statuses JSON]
              schema project-types PROJECT_ID [--set type=true|false|default...] | schema show [--project ID]
              schema project-fields PROJECT_ID [--set type.field=on|off|default...]   (ADR-0031; without --set: the project's fields)
+             schema versions   (ADR-0058: the metadata version and each type's schema version; clients drop what moved)
 Records      query TYPE [--filter JSON] [--sort f,-g] [--limit N] [--all] [--deleted] [--columns JSON] [--tz ZONE]
              get TYPE ID | history TYPE ID [--limit N] | count TYPE [--filter JSON] [--tz ZONE] | group TYPE FIELD [--bucket B] [--filter JSON] [--tz ZONE]
              group TYPE --section JSON... [--filter JSON] [--tz ZONE]
@@ -347,6 +348,10 @@ async function schema(rest: string[], io: Io): Promise<unknown> {
   const [sub, ...more] = rest;
   const api = await client(io);
   switch (sub) {
+    case "versions": {
+      const me = (await api.call("GET", "/api/auth/me")) as { metaVersion?: number; typeVersions?: Record<string, number> };
+      return { metaVersion: me.metaVersion ?? null, typeVersions: me.typeVersions ?? {} };
+    }
     case "show": {
       const { values } = parse(more, { project: { type: "string" } });
       return api.call("GET", `/api/schema${values.project ? `?project=${int(values.project, "--project")}` : ""}`);
