@@ -92,3 +92,11 @@ test("a view whose shared keys were changed elsewhere opens as they say, not as 
   assert.deepEqual(back.config.group, [{ field: "status", dir: "asc" }]);
   assert.deepEqual(back.config.summaries, config.summaries, "the rest of the layout still applies");
 });
+
+test("a linked column removed elsewhere, or fields reordered, count as changed shared keys", () => {
+  const d = toDefinition(config, state, () => false);
+  const keys = (/** @type {any} */ back) => back.config.columns.filter((/** @type {any} */ c) => c.visible).map((/** @type {any} */ c) => c.key);
+  assert.deepEqual(keys(fromDefinition({ ...d, columns: [] }, config, "", () => false)), ["@thumbnail", "name", "status"]);
+  assert.deepEqual(keys(fromDefinition({ ...d, fields: ["status", "name"] }, config, "", () => false)), ["@thumbnail", "status", "name", "entity:shot.sequence"]);
+  assert.deepEqual(keys(fromDefinition({ ...d, columns: [{ key: "n", summary: {} }, ...(d.columns ?? [])] }, config, "", () => false)), ["@thumbnail", "name", "entity:shot.sequence", "status"], "other column kinds are not the page's");
+});

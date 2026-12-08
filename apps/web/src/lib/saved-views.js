@@ -17,7 +17,8 @@ import { THUMBNAIL_KEY } from "./thumbnails.js";
  * @typedef {{ filter?: unknown, sort?: { field: string, dir: "asc" | "desc" }[], fields?: string[], columns?: { key: string, path: string }[],
  *   groupBy?: string | { field: string, dir: "asc" | "desc" }[] | null, layout?: Record<string, unknown> }} ViewDefinition
  * @typedef {{ id: number, entityType: string, project: number | null, owner: { id: number, name: string }, shared: boolean,
- *   name: string, definition: ViewDefinition, version: number, updatedAt: string, editable: boolean }} SavedView
+ *   name: string, definition: ViewDefinition, version: number, updatedAt: string, editable: boolean, fits?: boolean }} SavedView
+ *   `fits` false: the view's filter goes through fields hidden from the reader, who cannot use it
  */
 
 /** The page config keys a view carries. */
@@ -96,12 +97,14 @@ export function fromDefinition(definition, current, q, isList) {
   // Columns: the layout's when it shows the definition's fields and linked columns.
   const columns = /** @type {import("./page-config.js").ColumnConfig[]} */ (Array.isArray(current.columns) ? current.columns : []);
   const fields = Array.isArray(definition.fields) ? definition.fields : [];
-  const linked = Array.isArray(definition.columns) ? definition.columns.map((c) => c.path) : [];
-  const layoutShown = Array.isArray(layout.columns) ? /** @type {{ key: string }[]} */ (layout.columns).map((c) => c?.key) : null;
+  // Linked columns by path; other column kinds (summaries, steps) are not the page's columns.
+  const linked = Array.isArray(definition.columns) ? definition.columns.map((c) => c?.path).filter((p) => typeof p === "string") : [];
+  const layoutShown = Array.isArray(layout.columns) ? /** @type {{ key?: unknown }[]} */ (layout.columns).map((c) => c?.key).filter(/** @returns {k is string} */ (k) => typeof k === "string" && k !== THUMBNAIL_KEY) : null;
+  // In order, both ways: the own fields as the definition lists them, the linked columns up to the server's limit.
   const columnsAgree =
     layoutShown !== null &&
-    stable([...fields].sort()) === stable(layoutShown.filter((k) => typeof k === "string" && !k.includes(".") && k !== THUMBNAIL_KEY).sort()) &&
-    linked.every((k) => layoutShown.includes(k));
+    stable(layoutShown.filter((k) => !k.includes("."))) === stable(fields) &&
+    stable(layoutShown.filter((k) => k.includes(".")).slice(0, MAX_VIEW_LINKED)) === stable(linked);
   if (!columnsAgree) {
     const shown = [...fields, ...linked];
     const byKey = new Map(columns.map((c) => [c.key, c]));

@@ -76,4 +76,8 @@ The web page's views menu (ShotGrid parity plan, point 10 and F3) saves more tha
 - **The definition's own keys stay what every client understands.** `filter` is the whole filter: the advanced conditions and the ticks compiled together, without the search text. `fields` and `columns` are the shown columns in order. A client that does not know `layout` (the agent, the CLI, an overview widget) gets the same records the page shows.
 - **Personal parts stay out of views:** the inspector, pane widths, collapsed groups, and whether the panel is open.
 - **Not in this amendment:** a project default view chosen by the administrator. It comes with role layouts (plan B9).
+- **What a reader gets.** A view as a reader gets it leaves out the fields, linked columns, sort keys, group levels and layout parts that name fields the reader cannot see.
+  - When the filter goes through such a field, it is not sent at all. The view then says `fits: false`, and the menu lists it disabled ("Uses fields you cannot see"). A filter cut down would show other records under the same name.
+  - Column kinds other than paths (summaries, steps) are kept, as before.
+- **Journal.** Saving a definition journals the old and new definitions, as deleting already did, so a change can be traced and undone by hand. That is at most about 64 KB per save. Views are saved by hand, so this is accepted.
 - **CLI:** `coreline views create|update --definition` takes `layout` as part of the JSON, and `views show` prints it.

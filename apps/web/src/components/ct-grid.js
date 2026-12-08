@@ -280,33 +280,52 @@ export class CtGrid extends HTMLElement {
     this.buildBody();
     this.subscribe();
     // The views, for the menu and the view's name.
-    if (this.viewsMenu.views === null) void this.viewsMenu.load().catch(() => {});
+    if (this.viewsMenu.views === null) {
+      const waited = this.state.view !== undefined;
+      void this.viewsMenu.load().then(
+        () => {
+          // The first try failed: the view the address names is opened now.
+          if (waited && this.openLinkedView()) {
+            this.buildBody();
+            this.subscribe();
+          }
+        },
+        (e) => {
+          if (waited) showError(e);
+        },
+      );
+    }
   }
 
   /**
    * A page opened with `?v=`: the view's layout, unless this page's layout already came from it (then it keeps the
    * changes not saved yet), and the view's filter and sort unless the address carries its own. A view that is gone
-   * (deleted, no longer shared) is left.
+   * (deleted, no longer shared, or it does not fit this reader) is left.
+   * @returns {boolean} whether the page changed
    */
   openLinkedView() {
     const id = this.state.view;
-    if (id === undefined || this.viewsMenu.views === null || !this.config) return;
+    if (id === undefined || this.viewsMenu.views === null || !this.config) return false;
     const view = this.viewsMenu.active();
-    if (!view) {
+    if (!view || view.fits === false) {
       const { view: _gone, ...rest } = this.state;
       this.state = rest;
       replaceAddress(location.pathname + writeGridState(rest));
-      return;
+      this.viewsMenu.draw();
+      return true;
     }
-    if (this.config.fromView === id) return;
     const read = this.readView(view.definition);
-    if (!read) return;
-    this.config = { ...read.config, fromView: id };
-    this.saveConfig();
+    if (!read) return false;
+    if (this.config.fromView !== id) {
+      this.config = { ...read.config, fromView: id };
+      this.saveConfig();
+    }
     const url = this.state;
     const own = url.filter !== null || (url.facets !== undefined && Object.keys(url.facets).length > 0);
     this.state = { ...(own ? { ...url } : { ...read.state, q: url.q }), sort: url.sort.length ? url.sort : read.state.sort, view: id };
-    replaceAddress(location.pathname + writeGridState(this.state));    this.viewsMenu.draw();
+    replaceAddress(location.pathname + writeGridState(this.state));
+    this.viewsMenu.draw();
+    return true;
   }
 
   /** The page as a saved view's definition. */

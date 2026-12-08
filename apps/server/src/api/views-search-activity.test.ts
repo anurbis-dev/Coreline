@@ -135,6 +135,13 @@ describe("saved views, global search, activity", { skip: skipWithoutDb }, () => 
     assert.deepEqual(bobsView.layout.summaries, {});
     assert.deepEqual(bobsView.layout.filterSections, [{ field: "status" }, "entity"]);
     assert.deepEqual((await call("ann", "GET", `/api/views/${paged.body.id}`)).body.definition.layout.summaries, layout.summaries, "the author still sees all");
+    assert.equal((await call("bob", "GET", `/api/views/${paged.body.id}`)).body.fits, true);
+    // A filter through a field the reader cannot see is not sent to them at all.
+    const hidden = await call("ann", "POST", "/api/views", { entityType: "task", name: "Secret", shared: true, definition: { filter: { field: "entity:shot.code", op: "contains", value: "secret" }, columns: [{ key: "n", path: "entity:shot.code" }] } });
+    assert.equal(hidden.status, 201, JSON.stringify(hidden.body));
+    const bobsHidden = (await call("bob", "GET", `/api/views/${hidden.body.id}`)).body;
+    assert.deepEqual([bobsHidden.fits, bobsHidden.definition.filter, bobsHidden.definition.columns], [false, undefined, []]);
+    assert.equal(JSON.stringify(bobsHidden).includes("secret"), false);
 
     assert.equal((await call("bob", "DELETE", `/api/views/${v.id}`)).status, 403);
     assert.equal((await call("ann", "DELETE", `/api/views/${v.id}`)).status, 204);

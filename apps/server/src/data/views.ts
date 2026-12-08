@@ -45,6 +45,11 @@ export interface SavedView {
   updatedAt: string;
   /** Whether the reader may change it (its owner, or an administrator). */
   editable: boolean;
+  /**
+   * False when the view's filter names a field the reader cannot see: the filter is not sent to them (rule 3), and
+   * the view cannot be used by them.
+   */
+  fits: boolean;
 }
 
 export class ViewError extends Error {
@@ -155,16 +160,18 @@ function keepKeys(o: unknown, keep: (key: string) => boolean): unknown {
 
 /**
  * A view's definition as one reader gets it: fields, columns, sort keys, group levels and layout parts the reader
- * cannot see are left out (rule 3), so a shared view does not tell a reader the keys of fields hidden from them. The
- * filter stays whole: a reader it does not fit gets an error when using the view, as before.
+ * cannot see are left out (rule 3), so a shared view does not tell a reader the keys of fields hidden from them. A
+ * filter that names such a field is not sent at all (`fits` false): a filter cut down would show other records.
  */
-function readerDefinition(d: ViewDefinition, access: Access, type: string): ViewDefinition {
-  if (typeof d !== "object" || d === null) return d;
+function readerDefinition(d: ViewDefinition, access: Access, type: string): { definition: ViewDefinition; fits: boolean } {
+  if (typeof d !== "object" || d === null) return { definition: d, fits: true };
   const usable = usableFor(access, type);
+  const valid = (filter: unknown) => filter === undefined || filter === null || validateFilter(filter, access.schema.schema, type, { me: access.user.person, myProjects: access.myProjects }).ok;
   const own = (k: unknown) => k === "@thumbnail" || usable(k);
   const out: ViewDefinition = { ...d };
   if (Array.isArray(d.fields)) out.fields = d.fields.filter(usable);
-  if (Array.isArray(d.columns)) out.columns = d.columns.filter((c) => usable((c as { path?: unknown }).path));
+  // Path columns by their path; other kinds (summaries, steps, rollups) are checked when the view's rows are read.
+  if (Array.isArray(d.columns)) out.columns = d.columns.filter((c) => (c as { path?: unknown }).path === undefined || usable((c as { path?: unknown }).path));
   if (Array.isArray(d.sort)) out.sort = d.sort.filter((s) => usable(s?.field));
   if (Array.isArray(d.groupBy)) out.groupBy = d.groupBy.filter((g) => usable(g?.field));
   else if (typeof d.groupBy === "string" && !usable(d.groupBy)) out.groupBy = null;
@@ -179,10 +186,19 @@ function readerDefinition(d: ViewDefinition, access: Access, type: string): View
     if (Array.isArray(l.sort)) l.sort = l.sort.filter(item("field"));
     out.layout = l;
   }
-  return out;
+  const fits = valid(d.filter) && valid((d.layout as Record<string, unknown> | undefined)?.filter);
+  if (!fits) {
+    delete out.filter;
+    if (out.layout) {
+      const { filter: _filter, facets: _facets, ...rest } = out.layout;
+      out.layout = rest;
+    }
+  }
+  return { definition: out, fits };
 }
 
 function rowToView(r: Record<string, any>, access: Access): SavedView {
+  const read = access.schema.types.has(r.entity_type) ? readerDefinition(r.definition, access, r.entity_type) : { definition: r.definition, fits: true };
   return {
     id: Number(r.id),
     entityType: r.entity_type,
@@ -190,7 +206,8 @@ function rowToView(r: Record<string, any>, access: Access): SavedView {
     owner: { id: Number(r.owner_id), name: r.owner_name },
     shared: r.shared,
     name: r.name,
-    definition: access.schema.types.has(r.entity_type) ? readerDefinition(r.definition, access, r.entity_type) : r.definition,
+    definition: read.definition,
+    fits: read.fits,
     version: r.version,
     updatedAt: String(r.updated_at),
     editable: access.admin || Number(r.owner_id) === access.user.id,

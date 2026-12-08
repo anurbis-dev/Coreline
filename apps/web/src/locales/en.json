@@ -1389,5 +1389,7 @@
   "views.deleteText": "Delete the view \"{name}\"? People it is shared with lose it too.",
   "views.deleteSubmit": "Delete",
   "views.leave": "Leave this view",
-  "views.name": "Name"
+  "views.name": "Name",
+  "views.loading": "…",
+  "views.unfit": "Uses fields you cannot see"
 }

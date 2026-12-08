@@ -77,7 +77,7 @@ export class ViewsMenu {
     const view = this.active();
     const changed = view !== null && this.changed();
     const id = this.host.viewId();
-    const name = view ? view.name : id !== undefined && this.loading ? "…" : t("views.title");
+    const name = view ? view.name : id !== undefined && this.loading ? t("views.loading") : t("views.title");
     this.button.title = changed ? t("views.changedHint") : t("views.menu");
     this.button.setAttribute("aria-busy", String(this.loading));
     this.button.classList.toggle("ct-views-button--active", view !== null);
@@ -87,7 +87,7 @@ export class ViewsMenu {
   /** Opens the menu with the views as the server has them now. */
   async open() {
     // A click while the list is first asked for does nothing more: the button says it is busy.
-    if (this.loading) return;
+    if (this.loading && this.views === null) return;
     if (this.views === null) {
       try {
         await this.load();
@@ -107,12 +107,16 @@ export class ViewsMenu {
     const changed = this.changed();
     const editable = view?.editable === true;
     /** @type {(v: SavedView) => import("../../ui/popover.js").MenuItem} */
-    const item = (v) => ({
-      label: v.name,
-      active: v.id === view?.id,
-      ...(v.owner.id !== me ? { hint: v.owner.name } : v.shared ? { hint: t("views.sharedMark") } : {}),
-      onSelect: () => this.host.apply(v),
-    });
+    const item = (v) =>
+      v.fits === false
+        ? // Its filter goes through fields hidden from this reader: listed, not usable.
+          { label: v.name, disabled: true, hint: t("views.unfit") }
+        : {
+            label: v.name,
+            active: v.id === view?.id,
+            ...(v.owner.id !== me ? { hint: v.owner.name } : v.shared ? { hint: t("views.sharedMark") } : {}),
+            onSelect: () => this.host.apply(v),
+          };
     const mine = views.filter((v) => v.owner.id === me);
     const others = views.filter((v) => v.owner.id !== me);
     openMenu({
