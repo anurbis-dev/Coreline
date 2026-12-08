@@ -3,28 +3,40 @@
 // client needs to know comes from the setting; no type or field is named here.
 
 import { t } from "../i18n/index.js";
-import { FormError, openForm } from "./form.js";
-import { loadUiSettings } from "./ui-settings.js";
+import { errorText, FormError, openForm } from "./form.js";
 
 /**
  * @typedef {{ type: string, task: string, person: string, date: string, duration: string, description?: string | null, askOn: string[] }} TimeLogs
  * @typedef {{ type: string, status: string | null, timeLogs?: TimeLogs | null }} TasksModel
  */
 
+/** More than this in one log is refused: a day's work is logged per day. */
+export const MAX_SECONDS = 24 * 3600;
+
 /**
- * Seconds from "1h30m", "90m", "45s", "1.5h" or a plain number of minutes; null for an empty text.
+ * Seconds from what people type: "1h30m", "1h30", "1:30", "1.5h", "45m", "90s", or a plain number of minutes; null
+ * for an empty text.
  * @param {string} text
  * @returns {number | null}
- * @throws {Error} when the text is not a duration of at least a minute
+ * @throws {Error} when the text is not a duration from one minute to a day
  */
 export function parseDuration(text) {
-  const s = text.trim().toLowerCase();
+  const s = text.trim().toLowerCase().replace(/,/g, ".");
   if (!s) return null;
+  /** @type {number} */
+  let seconds = NaN;
+  const clock = /^(\d+):([0-5]\d)$/.exec(s);
+  const units = /^(?:(\d+(?:\.\d+)?)\s*h)?\s*(?:(\d+(?:\.\d+)?)\s*(m|min)?)?\s*(?:(\d+)\s*s)?$/.exec(s);
   // A bare number is minutes: what people type when asked how long something took.
-  const plain = /^\d+(?:[.,]\d+)?$/.test(s) ? Number(s.replace(",", ".")) * 60 : null;
-  const m = plain === null ? /^(?:(\d+(?:[.,]\d+)?)\s*h)?\s*(?:(\d+(?:[.,]\d+)?)\s*m(?:in)?)?$/.exec(s) : null;
-  const seconds = plain ?? (m && (m[1] || m[2]) ? Number((m[1] ?? "0").replace(",", ".")) * 3600 + Number((m[2] ?? "0").replace(",", ".")) * 60 : NaN);
-  if (!Number.isFinite(seconds) || seconds < 60) throw new Error("not a duration");
+  const onlySeconds = /^(\d+)\s*s$/.exec(s);
+  if (/^\d+(?:\.\d+)?$/.test(s)) seconds = Number(s) * 60;
+  else if (onlySeconds) seconds = Number(onlySeconds[1]);
+  else if (clock) seconds = Number(clock[1]) * 3600 + Number(clock[2]) * 60;
+  else if (units && (units[1] || units[2] || units[4])) {
+    // "1h30": minutes after hours need no unit.
+    seconds = Number(units[1] ?? 0) * 3600 + Number(units[2] ?? 0) * 60 + Number(units[4] ?? 0);
+  }
+  if (!Number.isFinite(seconds) || seconds < 60 || seconds > MAX_SECONDS) throw new Error("not a duration");
   return Math.round(seconds);
 }
 
@@ -58,30 +70,23 @@ export function timeLogOp(tl, task, taskType, seconds, note) {
   return { op: "create", type: tl.type, fields };
 }
 
-/** Asked and cancelled: the status is not changed either. */
-export const CANCELLED = Symbol("cancelled");
-
 /**
- * Asks for the time spent when this change calls for it (a dialog: the time, an optional note; empty time saves the
- * change without a log; Cancel changes nothing).
+ * Asks for the time spent (a dialog: the time, an optional note) and saves through `save`, inside the dialog: it stays
+ * open while saving, and a refused save shows its error there with what was typed kept. An empty time saves the
+ * change without a log. Resolves true when saved, false when cancelled (nothing changes then).
  * @param {{ type: string, id: number, projectId: number | null }} record
- * @param {string} fieldKey
- * @param {unknown} value
+ * @param {TimeLogs} tl
+ * @param {string} taskType
  * @param {string} statusLabel the new status as shown
- * @returns {Promise<object | null | typeof CANCELLED>} the create operation to add to the batch, null for none
+ * @param {(log: object | null) => Promise<void>} save
+ * @returns {Promise<boolean>}
  */
-export async function askTimeLog(record, fieldKey, value, statusLabel) {
-  const settings = await loadUiSettings();
-  const model = /** @type {TasksModel | null} */ (settings['tasks.model'] ?? null);
-  const tl = asksForTime(model, record, fieldKey, value);
-  if (!tl || !model) return null;
-  /** @type {object | null} */
-  let op = null;
-  const done = await openForm({
+export function askTimeLog(record, tl, taskType, statusLabel, save) {
+  return openForm({
     title: t("timeLog.title"),
     submitLabel: t("timeLog.save", { status: statusLabel }),
     fields: [
-      { key: "time", label: t("timeLog.time"), hint: t("timeLog.timeHint"), type: "text", placeholder: "1h30m" },
+      { key: "time", label: t("timeLog.time"), hint: t("timeLog.timeHint"), type: "text", placeholder: t("timeLog.timePlaceholder") },
       ...(tl.description ? [{ key: "note", label: t("timeLog.note"), type: /** @type {"text"} */ ("text") }] : []),
     ],
     submit: async (values) => {
@@ -91,8 +96,11 @@ export async function askTimeLog(record, fieldKey, value, statusLabel) {
       } catch {
         throw new FormError(t("timeLog.invalid"));
       }
-      op = seconds === null ? null : timeLogOp(tl, record, model.type, seconds, String(values.note ?? ""));
+      try {
+        await save(seconds === null ? null : timeLogOp(tl, record, taskType, seconds, String(values.note ?? "")));
+      } catch (e) {
+        throw new FormError(errorText(e));
+      }
     },
   });
-  return done ? op : CANCELLED;
 }

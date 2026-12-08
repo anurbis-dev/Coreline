@@ -14,7 +14,11 @@ test("durations people type", () => {
   assert.equal(parseDuration("1,5 h"), 5400);
   assert.equal(parseDuration("45m"), 2700);
   assert.equal(parseDuration("2 h 15 min"), 8100);
-  for (const bad of ["abc", "0", "30s", "-5", "h"]) assert.throws(() => parseDuration(bad), bad);
+  assert.equal(parseDuration("1h30"), 5400, "minutes after hours need no unit");
+  assert.equal(parseDuration("1:30"), 5400);
+  assert.equal(parseDuration("90s"), 90);
+  assert.equal(parseDuration("24h"), 86400);
+  for (const bad of ["abc", "0", "30s", "-5", "h", "25h", "5400"]) assert.throws(() => parseDuration(bad), bad);
 });
 
 test("only a task's status set to an askOn value asks", () => {
