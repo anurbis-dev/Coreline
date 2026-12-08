@@ -11,9 +11,10 @@
 import { countConditions, viewFilter } from "./grid-state.js";
 import { THUMBNAIL_KEY } from "./thumbnails.js";
 import { stepIdOf } from "./step-columns.js";
+import { rollupFieldOf } from "./rollups.js";
 
 /** A column key that is a field of the type: not a path, the thumbnail or a step column. @param {string} key */
-const ownField = (key) => !key.includes(".") && key !== THUMBNAIL_KEY && stepIdOf(key) === null;
+const ownField = (key) => !key.includes(".") && key !== THUMBNAIL_KEY && stepIdOf(key) === null && rollupFieldOf(key) === null;
 
 /**
  * @typedef {import("./page-config.js").PageConfig} PageConfig

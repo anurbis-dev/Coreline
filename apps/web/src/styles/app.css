@@ -2226,6 +2226,46 @@ ct-record-view {
   }
 }
 
+/* A rollup suggestion (plan B2): the linked records as a bar, a count, the suggested value. */
+.ct-rollup-cell {
+  display: flex;
+  flex: 1;
+  gap: var(--ct-space-2);
+  align-items: center;
+  min-width: 0;
+}
+
+.ct-rollup-cell .ct-breakdown {
+  flex: 0 1 4rem;
+  min-width: 2rem;
+}
+
+.ct-rollup-cell__value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ct-rollup-cell__apply {
+  display: inline-flex;
+  flex: none;
+  gap: 0.25rem;
+  align-items: center;
+  max-width: 100%;
+  padding: 0 0.35rem;
+  font: inherit;
+  font-size: 0.75rem;
+  color: var(--ct-accent);
+  cursor: pointer;
+  background: none;
+  border: 1px solid var(--ct-accent);
+  border-radius: var(--ct-radius);
+}
+
+.ct-rollup-cell__apply:hover {
+  background: var(--ct-hover-bg);
+}
+
 /* The summary row (plan F3): the table's grid, stuck to the bottom of the scroller. */
 .ct-table__foot {
   position: sticky;

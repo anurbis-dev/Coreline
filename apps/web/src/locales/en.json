@@ -1424,5 +1424,12 @@
   "overview.widget.versions": "Latest versions",
   "overview.widget.notes": "Open notes",
   "overview.widget.activity": "Activity",
-  "overview.widget.team": "Team"
+  "overview.widget.team": "Team",
+  "rollup.column": "{field} (from {type})",
+  "rollup.columnType": "Rollup suggestion",
+  "rollup.none": "No {type}",
+  "rollup.countHint": "{done} of {total} {type} done ({values})",
+  "rollup.apply": "Set {field} to {value}",
+  "rollup.differs": "Suggested; {field} differs",
+  "rollup.same": "{field} already matches"
 }

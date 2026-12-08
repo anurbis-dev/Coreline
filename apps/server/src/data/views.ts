@@ -115,6 +115,11 @@ export function checkDefinition(pool: pg.Pool, schema: LoadedSchema, access: Acc
  * The page's own columns, which are not fields: the thumbnail, and a pipeline step's tasks (`@step:<id>`, ADR-0058),
  * whose tasks are read through the reader's permissions when the view is drawn.
  */
+/** The field a column key names: a rollup suggestion's column (`@rollup:<field>`, ADR-0058) names its field. */
+function rollupTarget(key: unknown): unknown {
+  return typeof key === "string" && key.startsWith("@rollup:") ? key.slice("@rollup:".length) : key;
+}
+
 function pageColumn(key: unknown): boolean {
   return key === "@thumbnail" || (typeof key === "string" && /^@step:[1-9]\d{0,17}$/.test(key));
 }
@@ -139,8 +144,9 @@ function checkLayout(layout: unknown, usable: (path: unknown) => boolean, validF
     // Sections stored before paths are plain field keys.
     for (const item of list) {
       const name = typeof item === "string" ? item : (item as { field?: unknown; key?: unknown } | null)?.[key === "columns" ? "key" : "field"];
-      // Step columns are columns of the page only.
-      if (!(key === "columns" && pageColumn(name))) named.push(name);
+      // Step columns are columns of the page only; a rollup column names its field.
+      if (key === "columns" && pageColumn(name)) continue;
+      named.push(key === "columns" ? rollupTarget(name) : name);
     }
   }
   if (l.sort !== undefined) {
@@ -191,7 +197,7 @@ function readerDefinition(d: ViewDefinition, access: Access, type: string): { de
     const l: Record<string, unknown> = { ...d.layout };
     for (const key of ["summaries", "formats", "facets"]) if (l[key] !== undefined) l[key] = keepKeys(l[key], own);
     const item = (key: string) => (x: unknown) => own(typeof x === "string" ? x : (x as Record<string, unknown> | null)?.[key]);
-    if (Array.isArray(l.columns)) l.columns = l.columns.filter((x) => pageColumn((x as Record<string, unknown> | null)?.key) || item("key")(x));
+    if (Array.isArray(l.columns)) l.columns = l.columns.filter((x) => pageColumn((x as Record<string, unknown> | null)?.key) || own(rollupTarget((x as Record<string, unknown> | null)?.key)));
     if (Array.isArray(l.filterSections)) l.filterSections = l.filterSections.filter(item("field"));
     if (Array.isArray(l.group)) l.group = l.group.filter(item("field"));
     if (Array.isArray(l.cardFields)) l.cardFields = l.cardFields.filter(own);
