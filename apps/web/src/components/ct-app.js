@@ -25,7 +25,7 @@ const ROUTES = [
   { path: "/my-tasks", tag: "ct-my-tasks", wide: true },
   { path: "/settings/theme", tag: "ct-theme-studio" },
   { path: "/deck", tag: "ct-deck" },
-  { path: "/projects/:project", tag: "ct-project" },
+  { path: "/projects/:project", tag: "ct-project", wide: true },
   { path: "/projects/:project/notes", tag: "ct-notes", wide: true },
   { path: "/projects/:project/notes/:note", tag: "ct-note" },
   { path: "/projects/:project/:type", tag: "ct-grid", wide: true },
