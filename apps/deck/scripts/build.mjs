@@ -1,7 +1,7 @@
 // Builds the Coreline Deck installers with electron-builder, versioned as the Coreline release (ADR-0053): the root
 // package.json `version` is the one source of truth, which the server also reports, so each server release ships a
-// matching Deck. CORELINE_DECK_VERSION overrides it (publish-deck.cmd adds a local time stamp:
-// 0.1.0-local.20261203153000). Every argument goes to electron-builder.
+// matching Deck. CORELINE_DECK_VERSION overrides it (publish-deck.cmd builds a time-stamped prerelease of the next patch:
+// 0.1.1-local.20261203153000). Every argument goes to electron-builder.
 //
 //   node scripts/build.mjs --win nsis --publish never
 

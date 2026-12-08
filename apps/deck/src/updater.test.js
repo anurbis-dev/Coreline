@@ -199,8 +199,8 @@ test("in place: the updater gets the server's feed and key, downloads, and insta
     assert.equal(fake.autoInstallOnAppQuit, false);
     assert.equal(state.status, "ready");
     assert.equal(state.version, SMOKE_VERSION);
-    assert.equal(updates.install(true), true);
-    assert.deepEqual(fake.installs, [[true, true]]);
+    assert.equal(updates.install(true, false), true);
+    assert.deepEqual(fake.installs, [[false, true]], "the installer's progress is shown");
     // While an update waits for a restart, later checks only refresh compatibility.
     await updates.check();
     assert.equal(updates.state().status, "ready");

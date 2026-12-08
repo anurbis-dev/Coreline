@@ -33,6 +33,7 @@ Coreline is a multi-user production tracking system (a faster, realtime, fully c
 7. **All UI strings go through the i18n layer** (English is the primary language). No hardcoded user-facing text.
 8. **Mobile and touch are first-class.** Every client feature must work on a phone-sized screen.
 9. **Storage is behind adapters.** The database holds file references and path templates, never assumes a specific storage.
+10. **UI states are honest and visible.** Every client change follows `docs/ui-states.md`: an error only when confirmed (waiting is "Connecting…", not "Offline"), long operations stay visible to the end, every state of a view is designed.
 
 ## How to work on a task
 

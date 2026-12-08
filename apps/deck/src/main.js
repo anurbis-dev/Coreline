@@ -469,7 +469,7 @@ if (updateSmokeOut) {
     if (state.task) items.push({ label: t("tray.activeTask", { name: state.task.name }), enabled: false });
     const download = update.downloadPage;
     if (update.gate === "updating" && update.version) items.push({ type: "separator" }, { label: t("tray.updating", { version: update.version }), enabled: false });
-    else if (update.status === "ready" && update.version) items.push({ type: "separator" }, { label: t("tray.restartToUpdate", { version: update.version }), click: () => void quit(true) });
+    else if (update.status === "ready" && update.version) items.push({ type: "separator" }, { label: t("tray.restartToUpdate", { version: update.version }), click: () => void quit(true, true) });
     else if (update.status === "available" && update.version && download) items.push({ type: "separator" }, { label: t("tray.updateAvailable", { version: update.version }), click: () => void shell.openExternal(download) });
     else if (update.required && download) items.push({ type: "separator" }, { label: t("tray.updateRequired"), click: () => void shell.openExternal(download) });
     items.push({ type: "separator" });
@@ -479,19 +479,32 @@ if (updateSmokeOut) {
   };
 
   /** @param {boolean} [restart] start the downloaded update and Deck again afterwards */
-  const quit = async (restart = false) => {
+  /**
+   * @param {boolean} [restart] start Deck again (after an update)
+   * @param {boolean} [showInstall] show the update through to the restart; by default when the window is open
+   */
+  const quit = async (restart = false, showInstall) => {
     if (quitting) return;
     quitting = true;
     updates.stop();
     feed?.close();
-    closeWindow();
+    const updating = restart && updates.state().status === "ready";
+    const show = updating && (showInstall ?? Boolean(win && !win.isDestroyed() && win.isVisible()));
+    if (show) {
+      // The window stays on "Installing version …" until the installer takes over with its own progress window, and
+      // Deck opens again when it is done: the person sees the update from start to end (the updater closes the window).
+      updates.set({ gate: "updating" });
+      openWindow();
+    } else {
+      closeWindow();
+    }
     // The agent stops when its stdin closes; it is killed only if it has not exited within 5 s.
     await launcher.quit().catch(() => null);
     tray?.destroy();
     // A downloaded update installs when Deck quits (ADR-0053); the updater quits the app itself. If it could not start
     // the install, the old version starts again rather than leaving the workstation without Deck.
     const version = updates.state().version;
-    if (updates.install(restart)) {
+    if (updates.install(restart, !show)) {
       setTimeout(() => {
         try {
           const file = join(app.getPath("userData"), "settings.json");

@@ -1,11 +1,13 @@
 // Tray icons drawn in code, one per status: the Coreline mark (a "C" on a rounded square, resources/source.svg) in
 // the status color. No image files to ship or keep in step, and the same pixels on every OS.
 
-/** @typedef {"signedOut" | "online" | "offline"} Status */
+/** @typedef {import("./launcher.js").Status} Status */
 
 /** Background color per status, as [r, g, b]. */
 export const STATUS_COLORS = /** @type {Record<Status, [number, number, number]>} */ ({
   online: [0x2f, 0x6f, 0xde],
+  // Online's blue, lighter: on the way to online, not a problem yet.
+  connecting: [0x7f, 0xa3, 0xe0],
   offline: [0xc2, 0x7c, 0x0e],
   signedOut: [0x6b, 0x72, 0x80],
 });

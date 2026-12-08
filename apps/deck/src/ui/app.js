@@ -16,7 +16,7 @@ const t = createTranslator(/** @type {Record<string, string>} */ (en));
 /** @typedef {{ key: string, label: string, versions: string[], args: string[], env: Record<string, string>, installed: Install[], configured: boolean, available: boolean, plugins?: Plugin[], panel?: Panel }} Software */
 /** @typedef {{ id: string, program: string, version: string | null, project: number | null, task: { type: string, id: number } | null }} Program */
 /** @typedef {{ id: number, login: string, name: string }} User */
-/** @typedef {{ ok: true, signedIn: boolean, offline: boolean, status: "signedOut" | "online" | "offline", server: string, user: User | null, task: { type: string, id: number, name: string } | null, keyNotice?: boolean, update?: Update }} State */
+/** @typedef {{ ok: true, signedIn: boolean, offline: boolean, status: "signedOut" | "connecting" | "online" | "offline", server: string, user: User | null, task: { type: string, id: number, name: string } | null, keyNotice?: boolean, update?: Update }} State */
 /** @typedef {{ status: string, mode?: string, version: string | null, percent?: number | null, minimum: string | null, required: boolean, downloadPage: string | null, error?: string | null, gate?: "open" | "checking" | "updating" | "blocked" }} Update */
 /** @typedef {State | { ok: false, code: string, message: string }} StateResult */
 /** @typedef {{ ok: false, code: string, message: string }} Failure */
@@ -604,8 +604,10 @@ function gateView(u) {
     body.push(h("h2", undefined, [t("gate.updating")]));
     if (u.version) body.push(h("p", { class: "muted" }, [t("gate.updatingVersion", { version: u.version })]));
     const bar = /** @type {HTMLProgressElement} */ (h("progress", { max: "100", "aria-label": t("gate.updating") }));
-    if (typeof u.percent === "number" && u.percent < 100) bar.value = u.percent;
-    body.push(bar, h("p", { class: "muted small", role: "status" }, [typeof u.percent === "number" && u.percent < 100 ? t("gate.progress", { percent: u.percent }) : t("gate.verifying")]));
+    const downloading = u.status !== "ready" && typeof u.percent === "number" && u.percent < 100;
+    if (downloading) bar.value = /** @type {number} */ (u.percent);
+    const step = u.status === "ready" ? t("gate.installing") : downloading ? t("gate.progress", { percent: /** @type {number} */ (u.percent) }) : t("gate.verifying");
+    body.push(bar, h("p", { class: "muted small", role: "status" }, [step]));
   } else {
     body.push(
       h("h2", undefined, [t("gate.blocked")]),
