@@ -84,7 +84,9 @@ The notes roll-up is client-side: related records with `types: ["note"]`, or a `
 - `mention` keeps notifications from `mention` rules.
 - `direct` keeps those from `link_added` rules (assigned, addressed, copied).
 - `following` keeps `follow` and `watch_field`.
-- No `reason` returns all. A notification with several reasons matches each of them.
+- No `reason`, or an empty one, returns all. A notification with several reasons matches each of them.
+- The notifier stores each notification's categories when it writes it (migration 0025, `notifications.categories`, with a partial index per category). Changing or deleting a rule later does not move old notifications between filters. The migration fills older notifications from the rules as they are then.
+- The rule key `follow` is reserved, because it is the reason of followed records.
 
 ### CLI (ADR-0012)
 
@@ -92,7 +94,7 @@ The notes roll-up is client-side: related records with `types: ["note"]`, or a `
 - `coreline overview PROJECT`: the project's widgets with their loaded data.
 - `coreline related TYPE ID [--depth 1|2] [--types a,b]`.
 - `coreline activity ... --related`.
-- `coreline notifications list --reason mention|direct|following`.
+- `coreline notifications --reason mention|direct|following`.
 
 ## Consequences
 

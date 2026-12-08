@@ -37,7 +37,7 @@ export function registerNotificationRoutes(api: FastifyInstance, ctx: Context): 
       schema: {
         querystring: {
           type: "object",
-          properties: { unread: { type: "boolean" }, before: { type: "integer", minimum: 1 }, limit: { type: "integer", minimum: 1, maximum: 200 }, reason: { enum: [...INBOX_REASONS] } },
+          properties: { unread: { type: "boolean" }, before: { type: "integer", minimum: 1 }, limit: { type: "integer", minimum: 1, maximum: 200 }, reason: { enum: ["", ...INBOX_REASONS] } },
         },
       },
     },

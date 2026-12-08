@@ -328,7 +328,7 @@ Filters and role rules accept `{ "myProjects": true }` as the value of `in` / `n
 
 | Method and path | Body | Returns |
 |---|---|---|
-| `GET /api/notifications?unread=&reason=&before=&limit=` | | `{ notifications: [{ id, seq, at, read, reasons, op, type, recordId, display, project, actor, changes }], unread, nextBefore }`, newest first, as the reader may see them; `reason` (ADR-0062, the Inbox filters): `mention` (from `mention` rules), `direct` (from `link_added` rules: assigned, addressed, copied) or `following` (`follow` and `watch_field` rules); a notification with several reasons matches each, one whose rule was deleted only the unfiltered list |
+| `GET /api/notifications?unread=&reason=&before=&limit=` | | `{ notifications: [{ id, seq, at, read, reasons, op, type, recordId, display, project, actor, changes }], unread, nextBefore }`, newest first, as the reader may see them; `reason` (ADR-0062, the Inbox filters): `mention` (from `mention` rules), `direct` (from `link_added` rules: assigned, addressed, copied) or `following` (`follow` and `watch_field` rules), empty for all. Each notification keeps the categories of its reasons as they were when it was written, so changing or deleting a rule does not move old notifications; one with several reasons matches each. The rule key `follow` is reserved |
 | `GET /api/notifications/unread` | | `{ unread }` |
 | `POST /api/notifications/read` | `{ ids? , all? }` | `{ unread }` |
 | `GET /api/notification-rules` | | `{ rules: [{ key, label, kind, entityType, field, notify, values, enabled }], muted }` |

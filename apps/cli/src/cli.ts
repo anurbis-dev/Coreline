@@ -1075,8 +1075,9 @@ async function notifications(rest: string[], io: Io): Promise<unknown> {
     case undefined: {
       const q = new URLSearchParams();
       if (values.unread) q.set("unread", "true");
-      if (values.reason) {
-        if (!["mention", "direct", "following"].includes(values.reason)) throw new CliError(EXIT.usage, "--reason is mention, direct or following");
+      // The server checks the value (400 for an unknown one); an empty one is refused here, not read as "all".
+      if (values.reason !== undefined) {
+        if (!values.reason) throw new CliError(EXIT.usage, "--reason is mention, direct or following");
         q.set("reason", values.reason);
       }
       if (values.limit) q.set("limit", String(int(values.limit, "--limit")));
@@ -1084,6 +1085,7 @@ async function notifications(rest: string[], io: Io): Promise<unknown> {
       return api.call("GET", `/api/notifications${q.size ? `?${q}` : ""}`);
     }
     case "unread":
+      if (values.reason !== undefined) throw new CliError(EXIT.usage, "--reason goes with the list: coreline notifications --reason KIND");
       return api.call("GET", "/api/notifications/unread");
     case "read": {
       if (values.all) return api.call("POST", "/api/notifications/read", { all: true });
