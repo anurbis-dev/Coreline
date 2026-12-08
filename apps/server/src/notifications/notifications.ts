@@ -92,6 +92,8 @@ export async function saveRule(
   input: { label: string; kind: RuleKind; entityType: string; field: string; notify?: string[]; values?: unknown[] | null; enabled?: boolean },
 ): Promise<NotificationRule> {
   const rule = { label: input.label, kind: input.kind, entityType: input.entityType, field: input.field, notify: input.notify ?? [], values: input.values ?? null, enabled: input.enabled ?? true };
+  // "follow" is the reason of followed records; a rule of that name would be taken for them.
+  if (key === FOLLOW_REASON) throw new NotificationError(400, `"${FOLLOW_REASON}" is reserved for followed records`);
   checkRule(schema, rule);
   return inTransaction(pool, async (c) => {
     const before = await c.query("SELECT * FROM notification_rules WHERE key = $1 FOR UPDATE", [key]);
@@ -189,6 +191,16 @@ export interface Notification {
   changes: Record<string, unknown>;
 }
 
+/** Inbox filters (ADR-0062): mentions; links added to me (assigned, addressed, copied); records I follow or watch. */
+export const INBOX_REASONS = ["mention", "direct", "following"] as const;
+export type InboxReason = (typeof INBOX_REASONS)[number];
+const CATEGORY_OF: Record<RuleKind, InboxReason> = { mention: "mention", link_added: "direct", watch_field: "following" };
+
+/** The Inbox filter a rule kind's notifications go under; null for an unknown kind. */
+export function inboxCategory(kind: RuleKind | undefined): InboxReason | null {
+  return kind ? CATEGORY_OF[kind] : null;
+}
+
 export async function unreadCount(db: pg.Pool | pg.ClientBase, userId: number): Promise<number> {
   return Number((await db.query("SELECT count(*) AS n FROM notifications WHERE user_id = $1 AND read_at IS NULL", [userId])).rows[0].n);
 }
@@ -196,13 +208,17 @@ export async function unreadCount(db: pg.Pool | pg.ClientBase, userId: number): 
 export async function listNotifications(
   pool: pg.Pool,
   access: Access,
-  input: { unread?: boolean; before?: number; limit?: number },
+  input: { unread?: boolean; before?: number; limit?: number; reason?: InboxReason | "" },
 ): Promise<{ notifications: Notification[]; unread: number; nextBefore: number | null }> {
   const limit = Math.min(Math.max(input.limit ?? 50, 1), 200);
+  // The Inbox's filters (ADR-0062), by the categories stored with each notification. The value is one of three fixed
+  // words, written into the SQL so the planner picks that filter's partial index.
+  const category = input.reason && (INBOX_REASONS as readonly string[]).includes(input.reason) ? input.reason : null;
   const r = await pool.query(
     `SELECT n.id, n.seq, n.reasons, n.entity_type, n.entity_id, n.project_id, n.created_at, n.read_at, e.op, e.changes, u.id AS uid, u.login, u.name
      FROM notifications n JOIN events e ON e.seq = n.seq LEFT JOIN users u ON u.id = e.actor_id
      WHERE n.user_id = $1 AND ($2::boolean IS NOT TRUE OR n.read_at IS NULL) AND ($3::bigint IS NULL OR n.id < $3)
+       ${category ? `AND n.categories && '{${category}}'` : ""}
      ORDER BY n.id DESC LIMIT $4`,
     [access.user.id, input.unread ?? false, input.before ?? null, limit],
   );

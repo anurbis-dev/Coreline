@@ -212,6 +212,10 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     assert.equal((await cli("admin", ["tasks", "apply-template", "task"])).code, EXIT.usage);
     assert.equal((await cli("admin", ["tasks", "templates"])).code, EXIT.invalid);
     assert.equal((await cli("admin", ["tasks", "apply-template", "task", "--ids", "1"])).code, EXIT.invalid);
+    // Inbox filters (ADR-0062).
+    assert.equal((await cli("admin", ["notifications", "--reason", "mention"])).code, 0);
+    assert.equal((await cli("admin", ["notifications", "--reason", "everything"])).code, EXIT.invalid, "the server refuses it");
+    assert.equal((await cli("admin", ["notifications", "--reason", ""])).code, EXIT.usage);
     // Time logs (ADR-0059): off without the model.
     assert.equal((await cli("admin", ["tasks", "log", "1", "1h"])).code, EXIT.invalid);
     assert.equal((await cli("admin", ["tasks", "time", "1"])).code, EXIT.invalid);
