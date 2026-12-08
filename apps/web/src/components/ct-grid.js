@@ -10,7 +10,8 @@ import { nextSort, readGridState, viewFilter, writeGridState } from "../lib/grid
 import { NAMES_EVENT, links } from "../lib/links.js";
 import { PATH_SEPARATOR, followPath, pathChoices, pathStarts, resolvePath } from "../lib/field-paths.js";
 import { CHANGE_EVENT } from "../lib/live-view.js";
-import { DENSITIES, VIEW_MODES, choiceWidth, defaultWidth, loadConfig, saveConfig } from "../lib/page-config.js";
+import { DENSITIES, VIEW_MODES, choiceWidth, defaultWidth, loadConfig, normalizeConfig, saveConfig } from "../lib/page-config.js";
+import { fromDefinition, toDefinition } from "../lib/saved-views.js";
 import { usedFields } from "../lib/project-settings.js";
 import { STATE_EVENT, SCHEMA_EVENT, realtime } from "../lib/realtime.js";
 import { recordHref } from "../lib/record-paths.js";
@@ -37,6 +38,7 @@ import { canAddToList, openAddToList } from "./entity/add-to-list.js";
 import { BatchBar } from "./entity/batch-bar.js";
 import { CardsView } from "./entity/cards-view.js";
 import { activeFilterCount, createFacets, filterButtonMenu, listKeys, openFacets } from "./entity/facets.js";
+import { ViewsMenu } from "./entity/views-menu.js";
 import { RecordList } from "./entity/record-list.js";
 import { createRecordView } from "./entity/record-view.js";
 import { editFormat, editRules } from "./entity/rules-dialog.js";
@@ -177,6 +179,18 @@ export class CtGrid extends HTMLElement {
     },
   });
   batch = new BatchBar(this);
+  /** Saved views (ADR-0021, plan point 10). */
+  viewsMenu = new ViewsMenu({
+    typeKey: () => this.type?.key ?? null,
+    projectId: () => this.projectId,
+    viewId: () => this.state.view,
+    definition: () => this.viewDefinition(),
+    normalized: (definition) => {
+      const read = this.readView(definition);
+      return read && this.type ? toDefinition(read.config, read.state, listKeys(this.schema, this.type)) : null;
+    },
+    apply: (view) => this.applyView(view),
+  });
   /** @type {TableView | null} */
   table = null;
   /** @type {CardsView | null} */
@@ -259,6 +273,50 @@ export class CtGrid extends HTMLElement {
     window.addEventListener("keydown", this.onKey);
     this.buildBody();
     this.subscribe();
+    // The page's view's name; a page opened from a view that is gone leaves it.
+    void this.viewsMenu.load().catch(() => {});
+  }
+
+  /** The page as a saved view's definition. */
+  viewDefinition() {
+    return this.config && this.type ? toDefinition(this.config, this.state, listKeys(this.schema, this.type)) : null;
+  }
+
+  /**
+   * A view's definition as this page would load it: what the schema no longer has drops out, fields added since
+   * are offered hidden.
+   * @param {import("../lib/saved-views.js").ViewDefinition} definition
+   */
+  readView(definition) {
+    const type = this.type;
+    if (!type || !this.config) return null;
+    const read = fromDefinition(definition, this.config, this.state.q);
+    // A phone keeps its own view mode: a desktop view's table does not fit it.
+    if (this.phone.matches) read.config.viewMode = this.config.viewMode;
+    return {
+      config: normalizeConfig(read.config, this.columnFields(), type.displayField, { pathField: (key) => this.pathField(key), phone: this.phone.matches, widthOf: this.widthOf }),
+      state: read.state,
+    };
+  }
+
+  /**
+   * Opens a saved view: its filter, ticks, sort and layout replace the page's (the search text stays). With null the
+   * page leaves its view and stays as it is.
+   * @param {import("../lib/saved-views.js").SavedView | null} view
+   */
+  applyView(view) {
+    if (!view) {
+      const { view: _left, ...rest } = this.state;
+      this.update(rest);
+      return;
+    }
+    const read = this.readView(view.definition);
+    if (!read) return;
+    this.config = read.config;
+    this.saveConfig();
+    this.closeFacets(false);
+    this.buildBody();
+    this.update({ ...read.state, view: view.id });
   }
 
   /**
@@ -761,6 +819,7 @@ export class CtGrid extends HTMLElement {
     replaceAddress(location.pathname + writeGridState(state));
     this.subscribe(keepPrevious);
     this.table?.drawHead();
+    this.viewsMenu.draw();
   }
 
   /** @param {boolean} [apply] false when the page goes away: Ctrl-collected ticks are dropped */
@@ -798,6 +857,7 @@ export class CtGrid extends HTMLElement {
 
   saveConfig() {
     if (this.type && this.config) saveConfig(this.type.key, this.config);
+    this.viewsMenu.draw();
   }
 
   /** @param {string} key */
@@ -1076,6 +1136,7 @@ export class CtGrid extends HTMLElement {
           }),
       }),
       h("h1", { class: "ct-toolbar__title", tabindex: "-1" }, type.labelPlural),
+      this.viewsMenu.button,
       h("span", { class: "ct-count ct-num" }, this.view?.ready ? this.view.ids.length : "…"),
       config.group.length
         ? h(

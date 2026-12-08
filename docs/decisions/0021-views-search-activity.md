@@ -58,3 +58,22 @@ The owner also asked that administrators can exclude entity types from global se
 - Grid state is shareable without copying filters by hand. Shared views stay safe, because they never widen what a reader sees.
 - A search over 10 searchable types costs 10 small indexed queries in parallel. Types whose display field is not filterable fall back to a scan; the admin panel should suggest making display fields filterable.
 - The feed checks visibility against the records' current state. A record the reader can no longer see takes its history with it, which is the safer choice.
+
+## Amendment (2026-12-08): views carry the page layout
+
+The web page's views menu (ShotGrid parity plan, point 10 and F3) saves more than a filter. It also saves the Filters panel's sections and ticks, column summaries, several group levels, and column widths and pins.
+
+- **`groupBy`** also takes a list of up to 3 `{ field, dir }` levels. Each field is checked like a sort key (own field, or a path through single links). A single field string still works.
+- **`layout`** is a new definition key: an object of at most 32 KB that the server stores as given. Only the web page reads it. Its keys today:
+  - `viewMode`, `columns`, `formats`, `group`, `cardFields`, `density`, `filterSections`, `summaries`;
+  - `filter`: the advanced conditions alone;
+  - `facets`: the panel's ticks.
+- **What the server checks in `layout`:**
+  - every field it names must be visible to the author, so a view cannot carry the key of a field its author cannot see (rule 3). That covers summary keys, section fields, group fields, column keys (`@thumbnail` is the page's own) and tick fields;
+  - `layout.filter` must be valid.
+
+  The rest is the client's concern: it cleans everything it loads (`normalizeConfig`), and parts the schema no longer has drop out.
+- **The definition's own keys stay what every client understands.** `filter` is the whole filter: the advanced conditions and the ticks compiled together, without the search text. `fields` and `columns` are the shown columns in order. A client that does not know `layout` (the agent, the CLI, an overview widget) gets the same records the page shows.
+- **Personal parts stay out of views:** the inspector, pane widths, collapsed groups, and whether the panel is open.
+- **Not in this amendment:** a project default view chosen by the administrator. It comes with role layouts (plan B9).
+- **CLI:** `coreline views create|update --definition` takes `layout` as part of the JSON, and `views show` prints it.
