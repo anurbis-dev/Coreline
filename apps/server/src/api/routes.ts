@@ -12,6 +12,7 @@ import { AGGREGATE_OPS, facetCounts, groupCountsWithLimit, MAX_AGGREGATES, MAX_F
 import { SchemaCache } from "./schema-cache.ts";
 import { checkTasksModel, isTasksModel, modelFor } from "../tasks/model.ts";
 import { applyTemplates, autoTemplates, MAX_APPLY_RECORDS } from "../tasks/templates.ts";
+import { scheduleTask, type ScheduleInput } from "../tasks/schedule.ts";
 import { exportSchema, importSchema, planImport } from "../meta/transfer.ts";
 import { FieldJobs } from "../meta/field-jobs.ts";
 import { recordHistory } from "../data/history.ts";
@@ -462,6 +463,29 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
           const b = req.body as { type: string; ids: number[]; template?: number };
           return withSchemaRetry(req, (schema, access) => applyTemplates(deps.pool, schema, access, b));
         },
+      );
+
+      // Moving a task on the Gantt, with the tasks that wait for it on request, as one batch with undo (ADR-0059).
+      const dateValue = { anyOf: [{ type: "string", maxLength: 40 }, { type: "null" }] };
+      api.post(
+        "/tasks/schedule",
+        {
+          schema: {
+            body: {
+              type: "object",
+              required: ["id", "version"],
+              additionalProperties: false,
+              properties: {
+                id: { type: "integer", minimum: 1 },
+                version: { type: "integer", minimum: 1 },
+                start: dateValue,
+                end: dateValue,
+                shift: { enum: ["none", "dependents"] },
+              },
+            },
+          },
+        },
+        async (req) => withSchemaRetry(req, (schema, access) => scheduleTask(deps.pool, schema, access, req.body as ScheduleInput)),
       );
 
       const queryBody = {

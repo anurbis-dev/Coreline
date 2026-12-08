@@ -61,6 +61,7 @@ Records      query TYPE [--filter JSON] [--sort f,-g] [--limit N] [--all] [--del
              create TYPE --set k=v... [--tz ZONE] | update TYPE ID --version N --set k=v... | delete TYPE ID --version N
              restore TYPE ID --version N | batch FILE|-
 Tasks        tasks templates [TYPE] | tasks apply-template TYPE --ids 1,2,3 [--template ID]   (ADR-0058; undo with the printed tx)
+             tasks schedule ID [--start D] [--end D] [--shift] [--version V]   (ADR-0059; --shift moves the tasks that wait for it)
 Bulk         bulk TYPE (--ids 1,2,3 | --filter JSON) [--set k=v...] [--add field=N...] [--append field=JSON...]
                   [--remove field=JSON...] [--expect COUNT]      (one transaction; prints its tx for undo)
                   [--move field=JSON...] [--before field=JSON...]   (ADR-0043: place appended / moved list items)
@@ -637,7 +638,7 @@ async function aggregate(rest: string[], io: Io): Promise<unknown> {
 /** Task templates (ADR-0058): list them, or apply them to records as one batch with undo. */
 async function tasks(rest: string[], io: Io): Promise<unknown> {
   const [sub, ...more] = rest;
-  const usage = "tasks templates [TYPE] | tasks apply-template TYPE --ids 1,2,3 [--template ID]";
+  const usage = "tasks templates [TYPE] | tasks apply-template TYPE --ids 1,2,3 [--template ID] | tasks schedule ID [--start D] [--end D] [--shift] [--version V]";
   const api = await client(io);
   if (sub === "templates") {
     const [type] = parse(more, {}).positionals;
@@ -664,6 +665,27 @@ async function tasks(rest: string[], io: Io): Promise<unknown> {
         items: items.filter((i) => (i.fields.template as { id?: number } | null)?.id === t.id).map((i) => ({ id: i.id, ...i.fields })),
       })),
     };
+  }
+  if (sub === "schedule") {
+    const { values, positionals } = parse(more, { start: { type: "string" }, end: { type: "string" }, shift: { type: "boolean" }, version: { type: "string" } });
+    const [idText] = need(positionals, 1, usage);
+    const id = int(idText!, "ID");
+    if (values.start === undefined && values.end === undefined) throw new CliError(EXIT.usage, `usage: coreline ${usage}`);
+    let version = values.version !== undefined ? int(values.version, "--version") : undefined;
+    if (version === undefined) {
+      // The current version: read the task through the task type the model names.
+      const model = ((await api.call("GET", "/api/ui-settings")) as { settings: { "tasks.model": { type: string } | null } }).settings["tasks.model"];
+      if (!model) throw new CliError(EXIT.invalid, "scheduling is off: set tasks.model with start and end (ADR-0059)");
+      version = ((await api.call("GET", `/api/records/${model.type}/${id}`)) as { version: number }).version;
+    }
+    const date = (v: string) => (v === "none" ? null : v);
+    return api.call("POST", "/api/tasks/schedule", {
+      id,
+      version,
+      ...(values.start !== undefined ? { start: date(values.start) } : {}),
+      ...(values.end !== undefined ? { end: date(values.end) } : {}),
+      ...(values.shift ? { shift: "dependents" } : {}),
+    });
   }
   if (sub === "apply-template") {
     const { values, positionals } = parse(more, { ids: { type: "string" }, template: { type: "string" } });
