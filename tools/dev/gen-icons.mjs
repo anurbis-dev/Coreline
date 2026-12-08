@@ -39,6 +39,8 @@ const ICONS = {
   sun: "sun",
   moon: "moon",
   sum: "sigma",
+  bookmark: "bookmark",
+  pencil: "pencil",
   x: "x",
   undo: "rotate-ccw",
   trash: "trash-2",

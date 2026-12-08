@@ -97,6 +97,53 @@ describe("saved views, global search, activity", { skip: skipWithoutDb }, () => 
       assert.equal((await call("ann", "POST", "/api/views", { entityType: "task", name: "bad", definition: bad })).status, 400, JSON.stringify(bad));
     assert.equal((await call("bob", "POST", "/api/views", { entityType: "shot", name: "x", definition: {} })).status, 400, "Bob cannot see shots");
 
+    // Several group levels and the page layout (ADR-0021 amendment).
+    const layout = {
+      viewMode: "table",
+      columns: [{ key: "@thumbnail", width: 62, pinned: true, visible: true }, { key: "name", width: 200, pinned: true, visible: true }, { key: "@step:3", width: 120, pinned: false, visible: true }],
+      summaries: { "entity:shot.code": { op: "count_distinct" } },
+      filterSections: [{ field: "status" }, "entity"],
+      group: [{ field: "status", dir: "asc" }],
+      facets: { status: ["ip"] },
+      filter: { field: "name", op: "contains", value: "lay" },
+    };
+    const paged = await call("ann", "POST", "/api/views", { entityType: "task", name: "Layout", definition: { groupBy: [{ field: "status", dir: "desc" }, { field: "entity:shot.code", dir: "asc" }], layout } });
+    assert.equal(paged.status, 201, JSON.stringify(paged.body));
+    assert.deepEqual((await call("ann", "GET", `/api/views/${paged.body.id}`)).body.definition.layout, layout, "stored as given");
+    const badLayouts = [
+      { layout: [] },
+      { layout: { summaries: { nope: { op: "sum" } } } },
+      { layout: { filterSections: [{ field: "nope.x" }] } },
+      { layout: { group: [{ field: "nope" }] } },
+      { layout: { columns: [{ key: "nope" }] } },
+      { layout: { columns: [{ key: "@step:x" }] } },
+      { layout: { facets: { nope: ["x"] } } },
+      { layout: { filter: { field: "nope", op: "is", value: 1 } } },
+      { layout: { big: "x".repeat(33 * 1024) } },
+      { layout: { formats: { nope: { wrap: true } } } },
+      { layout: { cardFields: ["nope"] } },
+      { layout: { sort: [{ field: "nope", dir: "asc" }] } },
+      { groupBy: [{ field: "status", dir: "up" }] },
+      { groupBy: [{ field: "status", dir: "asc" }, { field: "name", dir: "asc" }, { field: "entity", dir: "asc" }, { field: "step", dir: "asc" }] },
+    ];
+    for (const bad of badLayouts) assert.equal((await call("ann", "POST", "/api/views", { entityType: "task", name: "bad", definition: bad })).status, 400, JSON.stringify(bad).slice(0, 80));
+    // A field the author cannot see may not be named in the layout either (rule 3).
+    assert.equal((await call("bob", "POST", "/api/views", { entityType: "task", name: "x", definition: { layout: { summaries: { "entity:shot.code": { op: "count_distinct" } } } } })).status, 400, "Bob cannot see shots");
+    // Shared, the view tells a reader nothing about fields hidden from them.
+    assert.equal((await call("ann", "PATCH", `/api/views/${paged.body.id}`, { shared: true })).status, 200);
+    const bobsView = (await call("bob", "GET", `/api/views/${paged.body.id}`)).body.definition;
+    assert.deepEqual(bobsView.groupBy, [{ field: "status", dir: "desc" }]);
+    assert.deepEqual(bobsView.layout.summaries, {});
+    assert.deepEqual(bobsView.layout.filterSections, [{ field: "status" }, "entity"]);
+    assert.deepEqual((await call("ann", "GET", `/api/views/${paged.body.id}`)).body.definition.layout.summaries, layout.summaries, "the author still sees all");
+    assert.equal((await call("bob", "GET", `/api/views/${paged.body.id}`)).body.fits, true);
+    // A filter through a field the reader cannot see is not sent to them at all.
+    const hidden = await call("ann", "POST", "/api/views", { entityType: "task", name: "Secret", shared: true, definition: { filter: { field: "entity:shot.code", op: "contains", value: "secret" }, columns: [{ key: "n", path: "entity:shot.code" }] } });
+    assert.equal(hidden.status, 201, JSON.stringify(hidden.body));
+    const bobsHidden = (await call("bob", "GET", `/api/views/${hidden.body.id}`)).body;
+    assert.deepEqual([bobsHidden.fits, bobsHidden.definition.filter, bobsHidden.definition.columns], [false, undefined, []]);
+    assert.equal(JSON.stringify(bobsHidden).includes("secret"), false);
+
     assert.equal((await call("bob", "DELETE", `/api/views/${v.id}`)).status, 403);
     assert.equal((await call("ann", "DELETE", `/api/views/${v.id}`)).status, 204);
     assert.equal((await call("ann", "GET", `/api/views/${v.id}`)).status, 404);

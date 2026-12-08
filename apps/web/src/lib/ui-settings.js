@@ -37,7 +37,7 @@ export function projectNavOf(settings) {
 }
 
 /** The key of the task model on the server (ADR-0058). */
-export const TASKS_MODEL = "tasks.model";
+export const TASKS_MODEL = 'tasks.model';
 
 /**
  * @typedef {{ type: string, link: string | null, step: string | null, name: string | null, status: string | null,

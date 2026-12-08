@@ -10,7 +10,8 @@ import { nextSort, readGridState, viewFilter, writeGridState } from "../lib/grid
 import { NAMES_EVENT, links } from "../lib/links.js";
 import { PATH_SEPARATOR, followPath, pathChoices, pathStarts, resolvePath } from "../lib/field-paths.js";
 import { CHANGE_EVENT } from "../lib/live-view.js";
-import { DENSITIES, VIEW_MODES, choiceWidth, defaultWidth, loadConfig, saveConfig } from "../lib/page-config.js";
+import { DENSITIES, VIEW_MODES, choiceWidth, defaultWidth, loadConfig, normalizeConfig, saveConfig } from "../lib/page-config.js";
+import { fromDefinition, toDefinition } from "../lib/saved-views.js";
 import { usedFields } from "../lib/project-settings.js";
 import { STATE_EVENT, SCHEMA_EVENT, realtime } from "../lib/realtime.js";
 import { recordHref } from "../lib/record-paths.js";
@@ -38,6 +39,7 @@ import { canAddToList, openAddToList } from "./entity/add-to-list.js";
 import { BatchBar } from "./entity/batch-bar.js";
 import { CardsView } from "./entity/cards-view.js";
 import { activeFilterCount, createFacets, filterButtonMenu, listKeys, openFacets } from "./entity/facets.js";
+import { ViewsMenu } from "./entity/views-menu.js";
 import { RecordList } from "./entity/record-list.js";
 import { createRecordView } from "./entity/record-view.js";
 import { editFormat, editRules } from "./entity/rules-dialog.js";
@@ -184,6 +186,22 @@ export class CtGrid extends HTMLElement {
     },
   });
   batch = new BatchBar(this);
+  /** Saved views (ADR-0021, plan point 10). */
+  viewsMenu = new ViewsMenu({
+    typeKey: () => this.type?.key ?? this.params.type ?? null,
+    projectId: () => this.projectId,
+    viewId: () => this.state.view,
+    definition: () => this.viewDefinition(),
+    normalized: (definition) => {
+      const read = this.readView(definition);
+      if (!read || !this.type) return null;
+      const normal = toDefinition(read.config, read.state, listKeys(this.schema, this.type));
+      // As `viewDefinition` saves it on a phone.
+      if (this.phone.matches && normal.layout) normal.layout.viewMode = definition.layout?.viewMode ?? "table";
+      return normal;
+    },
+    apply: (view) => this.applyView(view),
+  });
   /** @type {TableView | null} */
   table = null;
   /** @type {CardsView | null} */
@@ -217,7 +235,8 @@ export class CtGrid extends HTMLElement {
     this.projectId = this.params.project ? Number(this.params.project) : null;
     render(this, h("p", { class: "ct-page__loading ct-muted" }, t("app.loading")));
     // The studio's default filter sections come with the screen settings (ADR-0048); without them the panel ranks fields.
-    Promise.all([loadSchema(this.projectId), loadUiSettings()]).then(
+    // A page opened from a saved view (`?v=`) waits for it, so it draws the view, not the person's last layout.
+    Promise.all([loadSchema(this.projectId), loadUiSettings(), this.state.view === undefined ? null : this.viewsMenu.load().catch(() => {})]).then(
       async ([schema, ui]) => {
         this.studioSections = filterSectionsOf(ui);
         await this.loadSteps(schema, tasksModelOf(ui));
@@ -254,6 +273,7 @@ export class CtGrid extends HTMLElement {
       return;
     }
     this.adoptSchema(schema);
+    this.openLinkedView();
     document.title = `${type.labelPlural} · ${t("app.name")}`;
     this.searchInput.value = this.state.q;
     this.searchInput.placeholder = t("grid.searchIn", { type: type.labelPlural });
@@ -267,6 +287,101 @@ export class CtGrid extends HTMLElement {
     window.addEventListener("keydown", this.onKey);
     this.buildBody();
     this.subscribe();
+    // The views, for the menu and the view's name.
+    if (this.viewsMenu.views === null) {
+      const waited = this.state.view !== undefined;
+      void this.viewsMenu.load().then(
+        () => {
+          // The first try failed: the view the address names is opened now.
+          if (waited && this.openLinkedView()) {
+            this.buildBody();
+            this.subscribe();
+          }
+        },
+        (e) => {
+          if (waited) showError(e);
+        },
+      );
+    }
+  }
+
+  /**
+   * A page opened with `?v=`: the view's layout, unless this page's layout already came from it (then it keeps the
+   * changes not saved yet), and the view's filter and sort unless the address carries its own. A view that is gone
+   * (deleted, no longer shared, or it does not fit this reader) is left.
+   * @returns {boolean} whether the page changed
+   */
+  openLinkedView() {
+    const id = this.state.view;
+    if (id === undefined || this.viewsMenu.views === null || !this.config) return false;
+    const view = this.viewsMenu.active();
+    if (!view || view.fits === false) {
+      const { view: _gone, ...rest } = this.state;
+      this.state = rest;
+      replaceAddress(location.pathname + writeGridState(rest));
+      this.viewsMenu.draw();
+      return true;
+    }
+    const read = this.readView(view.definition);
+    if (!read) return false;
+    if (this.config.fromView !== id) {
+      this.config = { ...read.config, fromView: id };
+      this.saveConfig();
+    }
+    const url = this.state;
+    const own = url.filter !== null || (url.facets !== undefined && Object.keys(url.facets).length > 0);
+    this.state = { ...(own ? { ...url } : { ...read.state, q: url.q }), sort: url.sort.length ? url.sort : read.state.sort, view: id };
+    replaceAddress(location.pathname + writeGridState(this.state));
+    this.viewsMenu.draw();
+    return true;
+  }
+
+  /** The page as a saved view's definition. */
+  viewDefinition() {
+    if (!this.config || !this.type) return null;
+    const definition = toDefinition(this.config, this.state, listKeys(this.schema, this.type));
+    // A phone shows its own view mode; the view keeps the one it was saved with on a larger screen.
+    if (this.phone.matches && definition.layout) definition.layout.viewMode = this.viewsMenu.active()?.definition.layout?.viewMode ?? "table";
+    return definition;
+  }
+
+  /**
+   * A view's definition as this page would load it: what the schema no longer has drops out, fields added since
+   * are offered hidden.
+   * @param {import("../lib/saved-views.js").ViewDefinition} definition
+   */
+  readView(definition) {
+    const type = this.type;
+    if (!type || !this.config) return null;
+    const read = fromDefinition(definition, this.config, this.state.q, listKeys(this.schema, type));
+    // A phone keeps its own view mode: a desktop view's table does not fit it.
+    if (this.phone.matches) read.config.viewMode = this.config.viewMode;
+    return {
+      config: normalizeConfig(read.config, this.columnFields(), type.displayField, { pathField: (key) => this.pathField(key), phone: this.phone.matches, widthOf: this.widthOf }),
+      state: read.state,
+    };
+  }
+
+  /**
+   * Opens a saved view: its filter, ticks, sort and layout replace the page's (the search text stays). With null the
+   * page leaves its view and stays as it is.
+   * @param {import("../lib/saved-views.js").SavedView | null} view
+   */
+  applyView(view) {
+    if (!view) {
+      const { view: _left, ...rest } = this.state;
+      if (this.config) this.config.fromView = null;
+      this.saveConfig();
+      this.update(rest);
+      return;
+    }
+    const read = this.readView(view.definition);
+    if (!read) return;
+    this.config = { ...read.config, fromView: view.id };
+    this.saveConfig();
+    this.closeFacets(false);
+    this.buildBody();
+    this.update({ ...read.state, view: view.id });
   }
 
   /**
@@ -800,6 +915,7 @@ export class CtGrid extends HTMLElement {
     replaceAddress(location.pathname + writeGridState(state));
     this.subscribe(keepPrevious);
     this.table?.drawHead();
+    this.viewsMenu.draw();
   }
 
   /** @param {boolean} [apply] false when the page goes away: Ctrl-collected ticks are dropped */
@@ -837,6 +953,7 @@ export class CtGrid extends HTMLElement {
 
   saveConfig() {
     if (this.type && this.config) saveConfig(this.type.key, this.config);
+    this.viewsMenu.draw();
   }
 
   /** @param {string} key */
@@ -1115,6 +1232,7 @@ export class CtGrid extends HTMLElement {
           }),
       }),
       h("h1", { class: "ct-toolbar__title", tabindex: "-1" }, type.labelPlural),
+      this.viewsMenu.button,
       h("span", { class: "ct-count ct-num" }, this.view?.ready ? this.view.ids.length : "…"),
       config.group.length
         ? h(

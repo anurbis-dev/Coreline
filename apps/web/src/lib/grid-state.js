@@ -4,7 +4,8 @@ import { rangeCondition } from "./filter-panel.js";
 
 /**
  * @typedef {{ field: string, dir: "asc" | "desc" }} SortKey
- * @typedef {{ q: string, filter: any, facets?: Record<string, unknown[]>, sort: SortKey[] }} GridState
+ * @typedef {{ q: string, filter: any, facets?: Record<string, unknown[]>, sort: SortKey[], view?: number }} GridState
+ *   `view`: the saved view the page was opened from (ADR-0021), kept while the page is changed from it
  */
 
 /**
@@ -19,7 +20,8 @@ export function readGridState(search) {
     .filter(Boolean)
     .map((s) => (s.startsWith("-") ? { field: s.slice(1), dir: "desc" } : { field: s, dir: "asc" }));
   const facets = cleanFacets(parseJson(params.get("fc")));
-  return { q: params.get("q") ?? "", filter: parseJson(params.get("f")), ...(Object.keys(facets).length ? { facets } : {}), sort };
+  const view = Number(params.get("v"));
+  return { q: params.get("q") ?? "", filter: parseJson(params.get("f")), ...(Object.keys(facets).length ? { facets } : {}), sort, ...(Number.isInteger(view) && view > 0 ? { view } : {}) };
 }
 
 /** @param {string | null} text */
@@ -52,6 +54,7 @@ function cleanFacets(raw) {
  */
 export function writeGridState(state) {
   const params = new URLSearchParams();
+  if (state.view) params.set("v", String(state.view));
   if (state.q.trim()) params.set("q", state.q);
   if (state.filter && countConditions(state.filter) > 0) params.set("f", JSON.stringify(state.filter));
   const facets = cleanFacets(state.facets);

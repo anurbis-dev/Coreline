@@ -2130,6 +2130,46 @@ ct-record-view {
   line-height: 1.3;
 }
 
+/* The views menu button next to the page title (ADR-0021). */
+.ct-views-button {
+  display: inline-flex;
+  gap: 0.35rem;
+  align-items: center;
+  max-width: 16rem;
+  min-height: 1.75rem;
+  padding: 0 var(--ct-space-2);
+  font: inherit;
+  color: var(--ct-text-muted);
+  cursor: pointer;
+  background: none;
+  border: 1px solid transparent;
+  border-radius: var(--ct-radius);
+}
+
+.ct-views-button:hover {
+  color: var(--ct-text);
+  background: var(--ct-hover-bg);
+}
+
+.ct-views-button--active {
+  color: var(--ct-text);
+  border-color: var(--ct-border-secondary);
+}
+
+.ct-views-button__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ct-views-button__dot {
+  flex: none;
+  width: 0.45rem;
+  height: 0.45rem;
+  background: var(--ct-accent);
+  border-radius: 50%;
+}
+
 /* Pipeline step cells (plan B2): a row's tasks of a step, one line each. */
 .ct-step-cell {
   display: flex;
