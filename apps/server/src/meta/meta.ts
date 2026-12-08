@@ -6,6 +6,7 @@ import { FIELD_TYPES, LIST_TYPES, NUMBER_TYPES, PUBLISH_FIELDS, TEXT_TYPES, chec
 import type { FieldStorage, StorageResolver } from "../filter/compile.ts";
 import { appendEvents, inTransaction, notifyEvents } from "../journal.ts";
 import { checkThumbnailSources, thumbnailSources, type ThumbnailSource } from "./thumbnail.ts";
+import { isRollupShape } from "../tasks/rollup-rule.ts";
 
 export const KEY_RE = /^[a-z][a-z0-9_]{0,39}$/;
 /** Field keys taken by built-in fields and system columns. */
@@ -726,6 +727,11 @@ async function mergeSettings(c: pg.ClientBase, f: { type: FieldType; settings: R
     } else if (k === "currency" && f.type === "currency") {
       if (!(typeof v === "string" && /^[A-Z]{3}$/.test(v))) throw new MetaError('currency must be a code like "USD"');
       out.currency = v;
+    } else if (k === "rollup" && (f.type === "status" || f.type === "enum")) {
+      // The shape here; the schema (the linked type, its fields and values) is checked by the caller (ADR-0058).
+      if (v === null) delete out.rollup;
+      else if (!isRollupShape(v)) throw new MetaError("rollup must be { type, via, field, rules: [{ all | any: [values], then }], else?, auto? }");
+      else out.rollup = v;
     } else if (k === "fps" && f.type === "timecode") {
       if (!(typeof v === "number" && v > 0 && v <= 240)) throw new MetaError("fps must be above 0 and at most 240");
       out.fps = v;

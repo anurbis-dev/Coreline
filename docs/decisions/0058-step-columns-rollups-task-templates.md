@@ -59,7 +59,7 @@ A status or enum field may carry `settings.rollup`:
 
 - The first rule that holds gives the suggestion: `all` holds when every linked record's value is in the list (and there is at least one), `any` when at least one is; `else` applies otherwise; with no linked records, no suggestion.
 - **Suggestion:** a column spec `{ "rollup": "<field>" }` gives per row `{ value, breakdown: [{ value, count }], total }`, computed over the linked records the reader may see.
-- **Automation (`auto: true`):** after a change to a linked record (its value, its link, a create, delete or restore), the server recomputes the rollup of the parents involved and writes the field where it differs, as an ordinary journaled update by the server (actor null), one transaction per batch of parents. The rollup sees every linked record, not one reader's subset, since the written value is shared. It runs in the server process that holds an advisory lock, following the journal, so several server processes do not write twice. A parent edited by hand keeps its value until the next linked change.
+- **Automation (`auto: true`):** after a change to a linked record (its value, its link, a create, delete or restore), the server recomputes the rollup of the parents involved and writes the field where it differs, as an ordinary journaled update by the server (actor null), one transaction per batch of parents. The rollup sees every linked record, not one reader's subset, since the written value is shared. It follows the journal from a cursor row (`rollup_cursor`) locked with `FOR UPDATE SKIP LOCKED` while a batch runs, like the notifier's, so several server processes never write twice. A version conflict (the parent edited meanwhile) reads the parent again and recomputes; a refused value (the field switched off in the parent's project) is logged and skipped, so one record never stops the follower. A rule a later schema change broke is skipped with a warning, and its column gives empty cells. A parent edited by hand keeps its value until the next linked change. Turning `auto` on writes nothing by itself: records roll up on their linked records' next change (the follower starts at the journal position of the migration that adds its cursor, and moves on whether or not a rule is automatic).
 
 ### Task templates: two entity types and one batch
 
@@ -75,11 +75,13 @@ Template records live in two types named by `tasks.model.templates` (the starter
 - A created task gets the record's project, the link to the record, the item's step, name and copied fields; `dependencies` gets the tasks (new or existing) of the item's `upstream` items on the same record.
 - Everything is one `applyBatch` with the caller's permissions: one transaction, journaled, undone with `POST /api/undo { tx }` (ADR-0017). At most 500 records and 5,000 tasks per call. The answer is `{ tx, created, skipped: [{ id, reason }] }`.
 
-**On create:** `POST /api/batch` applies the `auto` templates of each created record in the same transaction, after the record's own operations, so the record and its tasks commit or fail together and undo together. When the caller may not create tasks, the record is created without them and the answer says so (`templates: { skipped }`); a template never widens what a user may do.
+Templates are read as configuration (like the task model), whatever the caller may see of the template types; the tasks are written with the caller's rights.
+
+**On create:** `POST /api/batch` applies the `auto` templates of each created record in the same transaction, after the record's own operations (a batch extension in `applyBatch`), so the record and its tasks commit and undo together, and conditions see the stored record with its defaults. The tasks run under a savepoint: when they are refused (the caller may not create tasks or set one of their fields, a validation error, more than 5,000 tasks), only they are rolled back, the record is created, and the answer says so (`templates: { skipped }`, without naming fields for non-administrators); a template never widens what a user may do.
 
 ### Dependencies
 
-`tasks.model.dependencies` names the dependency field, a multi link from the task type to itself. Writes to it refuse a cycle (a task that would end up upstream of itself), checked under the batch's row locks; the Gantt (B4) draws arrows from it.
+`tasks.model.dependencies` names the dependency field, a multi link from the task type to itself. Writes to it refuse a cycle (a task that would end up upstream of itself through live tasks), checked in the write transaction after the batch's changes, restores and undo included; a transaction advisory lock per task type makes dependency writers take turns, so two concurrent writes cannot each close half a cycle. The Gantt (B4) draws arrows from it.
 
 ### CLI (ADR-0012)
 

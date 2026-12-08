@@ -11,6 +11,7 @@ import { CountsCache } from "../data/counts-cache.ts";
 import { AGGREGATE_OPS, facetCounts, groupCountsWithLimit, MAX_AGGREGATES, MAX_FACET_LIMIT, MAX_GROUP_LIMIT, MAX_LEVELS, MAX_SECTIONS, runAggregates, sectionKey, sectionProblem, type FacetSection, type AggregateQuery } from "../data/aggregate.ts";
 import { SchemaCache } from "./schema-cache.ts";
 import { checkTasksModel, isTasksModel, modelFor } from "../tasks/model.ts";
+import { applyTemplates, autoTemplates, MAX_APPLY_RECORDS } from "../tasks/templates.ts";
 import { exportSchema, importSchema, planImport } from "../meta/transfer.ts";
 import { FieldJobs } from "../meta/field-jobs.ts";
 import { recordHistory } from "../data/history.ts";
@@ -146,7 +147,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
       registerDeckRoutes(api, { pool: deps.pool, decks: deps.decks ?? new DeckRouter(), signedIn, accessOf });
       registerDeckReleaseRoutes(api, { releases: new DeckReleases(deps.pool, deps.files), files: deps.files, signedIn, requireAdmin });
       registerNotificationRoutes(api, { pool: deps.pool, accessOf, requireAdmin, schema: () => schemas.get() });
-      registerSchemaAdminRoutes(api, { meta: deps.meta, requireAdmin, reload: () => schemas.reload(), describe: describeSchema });
+      registerSchemaAdminRoutes(api, { meta: deps.meta, requireAdmin, schema: () => schemas.get(), reload: () => schemas.reload(), describe: describeSchema });
 
       // Server settings (ADR-0015): administrators only; `null` resets a key to its default.
       api.get("/settings", async (req) => {
@@ -423,15 +424,43 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
           // Batches are optimistic: changes to existing records name the version they were made against.
           const unversioned = ops.findIndex((o) => o.op !== "create" && !Number.isInteger((o as { version?: unknown }).version));
           if (unversioned >= 0) throw new WriteError(unversioned, "version is required (bulk edits without versions go through /api/bulk/update)");
+          // New records get the tasks of their "apply on create" templates in the same batch (ADR-0058).
+          const run = async (schema: LoadedSchema) => {
+            const access = await deps.perms.accessFor(actor, schema);
+            const auto = await autoTemplates(deps.pool, schema, access, ops);
+            const result = await applyBatch(deps.pool, schema, actor.id, ops, access, auto ? { ...options, extend: auto.extension } : options);
+            return auto && (auto.report.created || auto.report.skipped.length) ? { ...result, templates: auto.report } : result;
+          };
           try {
-            const schema = await schemas.get();
-            return await applyBatch(deps.pool, schema, actor.id, ops, await deps.perms.accessFor(actor, schema), options);
+            return await run(await schemas.get());
           } catch (e) {
             // Another server changed the schema between our check and the write: reload once and retry.
             if (!(e instanceof StaleSchemaError)) throw e;
-            const schema = await schemas.reload();
-            return applyBatch(deps.pool, schema, actor.id, ops, await deps.perms.accessFor(actor, schema), options);
+            return run(await schemas.reload());
           }
+        },
+      );
+
+      // Task templates applied to existing records, as one batch with undo (ADR-0058).
+      api.post(
+        "/task-templates/apply",
+        {
+          schema: {
+            body: {
+              type: "object",
+              required: ["type", "ids"],
+              additionalProperties: false,
+              properties: {
+                type: KEY,
+                ids: { type: "array", minItems: 1, maxItems: MAX_APPLY_RECORDS, items: { type: "integer", minimum: 1 } },
+                template: { type: "integer", minimum: 1 },
+              },
+            },
+          },
+        },
+        async (req) => {
+          const b = req.body as { type: string; ids: number[]; template?: number };
+          return withSchemaRetry(req, (schema, access) => applyTemplates(deps.pool, schema, access, b));
         },
       );
 
