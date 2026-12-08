@@ -5020,3 +5020,103 @@ ct-deck {
 .ct-deck-page__others {
   margin-top: 1.5rem;
 }
+
+/* --- My Tasks groups (plan A4) --------------------------------------------------------------- */
+
+/* A group heading takes a list row (rows have one height): its label sits at the bottom, the space above parts groups. */
+.ct-record-row:has(> .ct-my-tasks__group) {
+  display: flex;
+  align-items: flex-end;
+  padding-bottom: var(--ct-space-1);
+  background: transparent;
+  border-bottom: 1px solid var(--ct-border);
+  cursor: default;
+  pointer-events: none;
+}
+
+.ct-my-tasks__group {
+  display: flex;
+  gap: var(--ct-space-2);
+  align-items: center;
+  font-size: var(--ct-text-xs);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ct-muted);
+}
+
+.ct-my-tasks__group--overdue {
+  color: var(--ct-danger);
+}
+
+/* --- Inbox filters and items (plan A4) ------------------------------------------------------ */
+
+.ct-inbox__head {
+  flex-wrap: wrap;
+  row-gap: var(--ct-space-2);
+  padding-block: var(--ct-space-2);
+}
+
+.ct-inbox__head .ct-inbox__tabs {
+  flex-basis: 100%;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.ct-inbox__sep {
+  width: 1px;
+  height: 1.25rem;
+  margin-inline: var(--ct-space-1);
+  background: var(--ct-border-secondary);
+}
+
+.ct-inbox__item {
+  display: flex;
+  gap: var(--ct-space-3);
+  align-items: flex-start;
+}
+
+.ct-inbox__pic {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 4rem;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border-radius: calc(var(--ct-radius) / 2);
+  background: var(--ct-bg-elevated);
+  color: var(--ct-text-muted);
+}
+
+.ct-inbox__pic img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.ct-inbox__main {
+  flex: 1;
+  min-width: 0;
+}
+
+.ct-inbox__excerpt {
+  display: -webkit-box;
+  margin-top: var(--ct-space-1);
+  overflow: hidden;
+  font-size: var(--ct-text-sm);
+  color: var(--ct-text);
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.ct-inbox__project {
+  margin-top: 0.125rem;
+  font-size: var(--ct-text-xs);
+}
+
+@media (pointer: coarse) {
+  .ct-inbox__tabs .ct-toggle-chip {
+    min-height: var(--ct-touch);
+    padding-inline: var(--ct-space-3);
+  }
+}

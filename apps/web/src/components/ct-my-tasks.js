@@ -6,6 +6,7 @@ import { h, render } from "../lib/dom.js";
 import { viewFilter } from "../lib/grid-state.js";
 import { NAMES_EVENT, links } from "../lib/links.js";
 import { CHANGE_EVENT } from "../lib/live-view.js";
+import { calendar, groupedEntries } from "../lib/my-tasks.js";
 import { myTasksFilter, tasksOf } from "../lib/pipeline.js";
 import { recordHref } from "../lib/record-paths.js";
 import { readPersonal, writePersonal } from "../lib/personal-storage.js";
@@ -28,6 +29,9 @@ import { createRecordView } from "./entity/record-view.js";
 
 const PHONE = "(max-width: 40rem)";
 const WIDTH_KEY = "coreline-my-tasks-width";
+/** Up to this many tasks are grouped by due date (all of them are loaded for it); more are listed as they come. */
+const MAX_GROUPED = 2000;
+const GROUP_LABELS = { overdue: "myTasks.groupOverdue", today: "myTasks.groupToday", week: "myTasks.groupWeek", later: "myTasks.groupLater", none: "myTasks.groupNone" };
 
 export class CtMyTasks extends HTMLElement {
   /** @type {Schema | null} */
@@ -49,6 +53,12 @@ export class CtMyTasks extends HTMLElement {
   head = h("div", { class: "ct-split-list__head" });
   frame = 0;
   phone = matchMedia(PHONE);
+  /**
+   * The list's rows: group headings (plan A4: Overdue, Today, This week, Later, No date) and tasks. A heading's row id
+   * is negative, so it is never chosen.
+   * @type {import("../lib/my-tasks.js").Entry[]}
+   */
+  entries = [];
   onChange = () => this.schedule();
 
   connectedCallback() {
@@ -81,13 +91,18 @@ export class CtMyTasks extends HTMLElement {
       return;
     }
     const list = new RecordList({
-      count: () => this.view?.ids.length ?? 0,
-      idAt: (i) => /** @type {number} */ (this.view?.ids[i]),
+      count: () => this.entries.length,
+      idAt: (i) => {
+        const e = this.entries[i];
+        return !e ? 0 : "id" in e ? e.id : -(i + 1);
+      },
       isActive: (id) => this.chosen === id,
       ready: () => Boolean(this.view?.ready),
       drawn: (first, last) => void this.view?.ensure(first, last + 100).catch((e) => showError(t(errorMessageKey(e)))),
       draw: (id) => this.drawRow(id),
-      onClick: (id) => this.choose(id),
+      onClick: (id) => {
+        if (id > 0) this.choose(id);
+      },
       keepsScroll: true,
     });
     this.list = list;
@@ -137,8 +152,10 @@ export class CtMyTasks extends HTMLElement {
     this.releaseView();
     const key = tasks.type.key;
     const filter = viewFilter(this.state, null, myTasksFilter(), this.tasks ? listKeys(/** @type {Schema} */ (this.schema), this.tasks.type) : undefined);
+    // Soonest due first, so each group lists its most urgent tasks at the top.
+    const sort = tasks.due ? [{ field: tasks.due.key, dir: /** @type {"asc"} */ ("asc") }] : undefined;
     const { view, release } = views.open(
-      { type: key, ...(filter ? { filter } : {}), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone },
+      { type: key, ...(filter ? { filter } : {}), ...(sort ? { sort } : {}), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone },
       { fetchRecords: async (ids) => (await api("POST", "/query", { type: key, filter: { field: "id", op: "in", value: ids }, limit: ids.length })).records },
     );
     view.addEventListener(CHANGE_EVENT, this.onChange);
@@ -165,11 +182,33 @@ export class CtMyTasks extends HTMLElement {
   schedule() {
     cancelAnimationFrame(this.frame);
     this.frame = requestAnimationFrame(() => {
+      this.group();
       this.drawHead();
       this.list?.win.draw();
-      const first = this.view?.ids[0];
-      if (this.chosen === null && first !== undefined && this.view?.records.has(first) && this.detail) this.choose(first);
+      const first = this.entries.find((e) => "id" in e && this.view?.records.has(e.id));
+      const firstId = first && "id" in first ? first.id : undefined;
+      if (this.chosen === null && firstId !== undefined && this.detail) this.choose(firstId);
     });
+  }
+
+  /**
+   * The rows: grouped by due date once every task is loaded (they are fetched for it, up to MAX_GROUPED); until then,
+   * and for longer lists, the tasks in the view's order.
+   */
+  group() {
+    const view = this.view;
+    const due = this.tasks?.due;
+    const ids = view?.ids ?? [];
+    if (!view || !due || ids.length > MAX_GROUPED) {
+      this.entries = ids.map((id) => ({ id }));
+      return;
+    }
+    if (ids.some((id) => !view.records.has(id))) {
+      if (view.ready) void view.ensure(0, ids.length).catch((e) => showError(t(errorMessageKey(e))));
+      this.entries = ids.map((id) => ({ id }));
+      return;
+    }
+    this.entries = groupedEntries(ids, (id) => view.records.get(id)?.fields[due.key], calendar());
   }
 
   drawHead() {
@@ -218,6 +257,11 @@ export class CtMyTasks extends HTMLElement {
 
   /** @param {number} id */
   drawRow(id) {
+    if (id < 0) {
+      const e = this.entries[-id - 1];
+      if (!e || !("group" in e)) return [];
+      return [h("div", { class: `ct-my-tasks__group ct-my-tasks__group--${e.group}`, role: "heading", "aria-level": "2" }, t(GROUP_LABELS[e.group]), h("span", { class: "ct-count ct-num" }, String(e.count)))];
+    }
     const tasks = /** @type {NonNullable<ReturnType<typeof tasksOf>>} */ (this.tasks);
     const schema = /** @type {Schema} */ (this.schema);
     const r = this.view?.records.get(id);

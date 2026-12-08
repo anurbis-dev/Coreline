@@ -1391,5 +1391,16 @@
   "views.leave": "Leave this view",
   "views.name": "Name",
   "views.loading": "…",
-  "views.unfit": "Uses fields you cannot see"
+  "views.unfit": "Uses fields you cannot see",
+  "myTasks.groupOverdue": "Overdue",
+  "myTasks.groupToday": "Today",
+  "myTasks.groupWeek": "This week",
+  "myTasks.groupLater": "Later",
+  "myTasks.groupNone": "No due date",
+  "inbox.mentions": "Mentions",
+  "inbox.toMe": "To me",
+  "inbox.following": "Following",
+  "inbox.filters": "Show",
+  "inbox.emptyFiltered": "Nothing here with these filters.",
+  "inbox.retry": "Try again"
 }
