@@ -56,7 +56,7 @@ export class ViewsMenu {
     return Boolean(view && now && saved && viewChanged(saved, now));
   }
 
-  /** Asks the server for the views; the page's view is left when it is gone (deleted, or no longer shared). */
+  /** Asks the server for the views of the page's type and project. */
   async load() {
     const type = this.host.typeKey();
     if (!type) return;
@@ -66,7 +66,6 @@ export class ViewsMenu {
     try {
       const res = /** @type {{ views: SavedView[] }} */ (await api("GET", `/views?type=${encodeURIComponent(type)}${project === null ? "" : `&project=${project}`}`));
       this.views = res.views;
-      if (this.host.viewId() !== undefined && !this.active()) this.host.apply(null);
     } finally {
       this.loading = false;
       this.draw();
@@ -87,11 +86,19 @@ export class ViewsMenu {
 
   /** Opens the menu with the views as the server has them now. */
   async open() {
-    try {
-      await this.load();
-    } catch (e) {
-      // The list cannot be read: the menu still offers to save the page as a view.
-      showError(e);
+    // A click while the list is first asked for does nothing more: the button says it is busy.
+    if (this.loading) return;
+    if (this.views === null) {
+      try {
+        await this.load();
+      } catch (e) {
+        // The list cannot be read: the menu still offers to save the page as a view.
+        showError(e);
+      }
+    } else {
+      // Opened at once from the list read before (after the menu is drawn: the refresh redraws the button, and the
+      // popover tells a closing press on it by its parts).
+      queueMicrotask(() => this.refresh());
     }
     const me = currentUser()?.id;
     /** @type {SavedView[]} */
@@ -128,6 +135,16 @@ export class ViewsMenu {
         ...(view ? [{ label: t("views.leave"), icon: "x", onSelect: () => this.host.apply(null) }] : []),
       ],
     });
+  }
+
+  /** Asks for the list again for the next time (a view renamed, shared or deleted meanwhile); a page whose view is gone leaves it. */
+  refresh() {
+    void this.load().then(
+      () => {
+        if (this.host.viewId() !== undefined && !this.active()) this.host.apply(null);
+      },
+      () => {},
+    );
   }
 
   /** @param {SavedView} view */

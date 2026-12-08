@@ -57,6 +57,15 @@ export class ViewError extends Error {
 
 const MAX_VIEWS_PER_USER = 500;
 
+/**
+ * Whether a field key, or a path through single links (ADR-0048), names a field the reader can see.
+ * @returns a check for one key or path
+ */
+function usableFor(access: Access, type: string): (path: unknown) => boolean {
+  const t = access.schema.types.get(type);
+  return (path) => typeof path === "string" && t !== undefined && (t.fields.has(path) || (path.includes(".") && validateFilter({ field: path, op: "is_null" }, access.schema.schema, type).ok));
+}
+
 /** Checks a definition against what its author may see; a reader with less access gets errors when using it. */
 export function checkDefinition(pool: pg.Pool, schema: LoadedSchema, access: Access, type: string, d: ViewDefinition): ViewDefinition {
   const t = access.schema.types.get(type);
@@ -69,8 +78,7 @@ export function checkDefinition(pool: pg.Pool, schema: LoadedSchema, access: Acc
     if (!v.ok) throw new ViewError(400, `invalid filter: ${v.errors.map((e) => `${e.at || "/"} ${e.message}`).join("; ")}`);
   }
   if (d.sort !== undefined && (!Array.isArray(d.sort) || d.sort.length > 5)) throw new ViewError(400, "sort is a list of at most 5 keys");
-  // Sort keys and the group field may be paths through single links (ADR-0048).
-  const usable = (path: unknown) => typeof path === "string" && (t.fields.has(path) || (path.includes(".") && validateFilter({ field: path, op: "is_null" }, access.schema.schema, type).ok));
+  const usable = usableFor(access, type);
   for (const s of d.sort ?? []) {
     if (!usable(s?.field)) throw new ViewError(400, `unknown sort field "${String(s?.field)}"`);
     const v = validateFilter({ field: s.field, op: "is_null" }, access.schema.schema, type);
@@ -118,6 +126,18 @@ function checkLayout(layout: unknown, usable: (path: unknown) => boolean, validF
     // Sections stored before paths are plain field keys.
     for (const item of list) named.push(typeof item === "string" ? item : (item as { field?: unknown; key?: unknown } | null)?.[key === "columns" ? "key" : "field"]);
   }
+  if (l.sort !== undefined) {
+    if (!Array.isArray(l.sort)) throw new ViewError(400, "layout.sort must be a list");
+    named.push(...l.sort.map((x) => (x as { field?: unknown } | null)?.field));
+  }
+  if (l.formats !== undefined) {
+    if (typeof l.formats !== "object" || l.formats === null || Array.isArray(l.formats)) throw new ViewError(400, "layout.formats must be an object");
+    named.push(...Object.keys(l.formats));
+  }
+  if (l.cardFields !== undefined) {
+    if (!Array.isArray(l.cardFields)) throw new ViewError(400, "layout.cardFields must be a list");
+    named.push(...l.cardFields);
+  }
   if (l.facets !== undefined) {
     if (typeof l.facets !== "object" || l.facets === null || Array.isArray(l.facets)) throw new ViewError(400, "layout.facets must be an object");
     named.push(...Object.keys(l.facets));
@@ -125,6 +145,41 @@ function checkLayout(layout: unknown, usable: (path: unknown) => boolean, validF
   // The thumbnail column is the page's own, not a field.
   for (const path of named) if (path !== "@thumbnail" && !usable(path)) throw new ViewError(400, `unknown field in layout "${String(path)}"`);
   if (l.filter !== undefined && l.filter !== null && !validFilter(l.filter)) throw new ViewError(400, "invalid filter in layout");
+}
+
+/** The keys of an object whose names pass a check. */
+function keepKeys(o: unknown, keep: (key: string) => boolean): unknown {
+  if (typeof o !== "object" || o === null || Array.isArray(o)) return o;
+  return Object.fromEntries(Object.entries(o).filter(([k]) => keep(k)));
+}
+
+/**
+ * A view's definition as one reader gets it: fields, columns, sort keys, group levels and layout parts the reader
+ * cannot see are left out (rule 3), so a shared view does not tell a reader the keys of fields hidden from them. The
+ * filter stays whole: a reader it does not fit gets an error when using the view, as before.
+ */
+function readerDefinition(d: ViewDefinition, access: Access, type: string): ViewDefinition {
+  if (typeof d !== "object" || d === null) return d;
+  const usable = usableFor(access, type);
+  const own = (k: unknown) => k === "@thumbnail" || usable(k);
+  const out: ViewDefinition = { ...d };
+  if (Array.isArray(d.fields)) out.fields = d.fields.filter(usable);
+  if (Array.isArray(d.columns)) out.columns = d.columns.filter((c) => usable((c as { path?: unknown }).path));
+  if (Array.isArray(d.sort)) out.sort = d.sort.filter((s) => usable(s?.field));
+  if (Array.isArray(d.groupBy)) out.groupBy = d.groupBy.filter((g) => usable(g?.field));
+  else if (typeof d.groupBy === "string" && !usable(d.groupBy)) out.groupBy = null;
+  if (d.layout && typeof d.layout === "object") {
+    const l: Record<string, unknown> = { ...d.layout };
+    for (const key of ["summaries", "formats", "facets"]) if (l[key] !== undefined) l[key] = keepKeys(l[key], own);
+    const item = (key: string) => (x: unknown) => own(typeof x === "string" ? x : (x as Record<string, unknown> | null)?.[key]);
+    if (Array.isArray(l.columns)) l.columns = l.columns.filter(item("key"));
+    if (Array.isArray(l.filterSections)) l.filterSections = l.filterSections.filter(item("field"));
+    if (Array.isArray(l.group)) l.group = l.group.filter(item("field"));
+    if (Array.isArray(l.cardFields)) l.cardFields = l.cardFields.filter(own);
+    if (Array.isArray(l.sort)) l.sort = l.sort.filter(item("field"));
+    out.layout = l;
+  }
+  return out;
 }
 
 function rowToView(r: Record<string, any>, access: Access): SavedView {
@@ -135,7 +190,7 @@ function rowToView(r: Record<string, any>, access: Access): SavedView {
     owner: { id: Number(r.owner_id), name: r.owner_name },
     shared: r.shared,
     name: r.name,
-    definition: r.definition,
+    definition: access.schema.types.has(r.entity_type) ? readerDefinition(r.definition, access, r.entity_type) : r.definition,
     version: r.version,
     updatedAt: String(r.updated_at),
     editable: access.admin || Number(r.owner_id) === access.user.id,
@@ -210,7 +265,10 @@ export async function updateView(
       [id, patch.name?.trim() ?? row.name, patch.shared ?? row.shared, patch.project === undefined ? row.project_id : patch.project, JSON.stringify(definition)],
     );
     await journal(c, access.user.id, id, row.project_id === null ? null : Number(row.project_id), {
-      view: [{ name: row.name, shared: row.shared }, { name: patch.name ?? row.name, shared: patch.shared ?? row.shared }],
+      view: [
+        { name: row.name, shared: row.shared, ...(patch.definition ? { definition: row.definition } : {}) },
+        { name: patch.name ?? row.name, shared: patch.shared ?? row.shared, ...(patch.definition ? { definition } : {}) },
+      ],
     });
     return rowToView((await c.query(`${SELECT} WHERE v.id = $1`, [id])).rows[0], access);
   });

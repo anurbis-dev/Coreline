@@ -119,12 +119,22 @@ describe("saved views, global search, activity", { skip: skipWithoutDb }, () => 
       { layout: { facets: { nope: ["x"] } } },
       { layout: { filter: { field: "nope", op: "is", value: 1 } } },
       { layout: { big: "x".repeat(33 * 1024) } },
+      { layout: { formats: { nope: { wrap: true } } } },
+      { layout: { cardFields: ["nope"] } },
+      { layout: { sort: [{ field: "nope", dir: "asc" }] } },
       { groupBy: [{ field: "status", dir: "up" }] },
       { groupBy: [{ field: "status", dir: "asc" }, { field: "name", dir: "asc" }, { field: "entity", dir: "asc" }, { field: "step", dir: "asc" }] },
     ];
     for (const bad of badLayouts) assert.equal((await call("ann", "POST", "/api/views", { entityType: "task", name: "bad", definition: bad })).status, 400, JSON.stringify(bad).slice(0, 80));
     // A field the author cannot see may not be named in the layout either (rule 3).
     assert.equal((await call("bob", "POST", "/api/views", { entityType: "task", name: "x", definition: { layout: { summaries: { "entity:shot.code": { op: "count_distinct" } } } } })).status, 400, "Bob cannot see shots");
+    // Shared, the view tells a reader nothing about fields hidden from them.
+    assert.equal((await call("ann", "PATCH", `/api/views/${paged.body.id}`, { shared: true })).status, 200);
+    const bobsView = (await call("bob", "GET", `/api/views/${paged.body.id}`)).body.definition;
+    assert.deepEqual(bobsView.groupBy, [{ field: "status", dir: "desc" }]);
+    assert.deepEqual(bobsView.layout.summaries, {});
+    assert.deepEqual(bobsView.layout.filterSections, [{ field: "status" }, "entity"]);
+    assert.deepEqual((await call("ann", "GET", `/api/views/${paged.body.id}`)).body.definition.layout.summaries, layout.summaries, "the author still sees all");
 
     assert.equal((await call("bob", "DELETE", `/api/views/${v.id}`)).status, 403);
     assert.equal((await call("ann", "DELETE", `/api/views/${v.id}`)).status, 204);
