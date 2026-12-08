@@ -38,6 +38,7 @@ const ICONS = {
   palette: "palette",
   sun: "sun",
   moon: "moon",
+  sum: "sigma",
   x: "x",
   undo: "rotate-ccw",
   trash: "trash-2",

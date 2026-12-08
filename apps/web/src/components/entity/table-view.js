@@ -8,6 +8,7 @@ import { DENSITY_ROWS, MIN_COLUMN_WIDTH, INDEX_WIDTH, moveColumn, pinnedOffsets,
 import { THUMBNAIL_KEY } from "../../lib/thumbnails.js";
 import { editField, fieldText, fieldView, isEditable } from "../../ui/fields.js";
 import { icon } from "../../ui/icons.js";
+import { openMenu } from "../../ui/popover.js";
 import { Windowed } from "./windowed.js";
 
 /**
@@ -23,6 +24,8 @@ const LONG_PRESS = 500;
 
 export class TableView {
   head = h("div", { class: "ct-table__head", role: "row" });
+  /** The summary row (plan F3), under the rows and sticky at the bottom. */
+  foot = h("div", { class: "ct-table__foot", role: "row", hidden: true });
   /** @type {ColumnConfig[]} */
   drawn = [];
   /** @type {Map<string, number>} */
@@ -45,6 +48,7 @@ export class TableView {
     this.win.scroller.setAttribute("role", "grid");
     this.win.scroller.setAttribute("data-pan", "");
     this.win.scroller.prepend(this.head);
+    this.win.scroller.append(this.foot);
     this.el = this.win.scroller;
     const rows = this.win.rows;
     rows.addEventListener("click", (e) => this.onClick(e));
@@ -86,6 +90,7 @@ export class TableView {
     this.layoutColumns();
     this.el.style.setProperty("--ct-table-row", `${this.rowHeight()}px`);
     this.el.dataset.density = config.density;
+    this.drawFoot();
     const sort = page.state.sort;
     render(
       this.head,
@@ -127,6 +132,47 @@ export class TableView {
         );
         if (left !== undefined) cell.style.left = `${left}px`;
         cell.addEventListener("pointerdown", (e) => this.onHeadPointerDown(e, col.key, field));
+        return cell;
+      }),
+    );
+  }
+
+  /**
+   * The summary row: per column its summary over every record the filter matches, the count under the row numbers;
+   * a cell opens the column's summary menu. Hidden while no column has a summary.
+   */
+  drawFoot() {
+    const { page } = this;
+    const config = page.config;
+    const summary = page.summary;
+    const any = config && Object.keys(config.summaries).length > 0 && summary !== null;
+    this.foot.hidden = !any;
+    if (!any || !config || !summary) {
+      render(this.foot);
+      return;
+    }
+    render(
+      this.foot,
+      h("div", { class: "ct-table__cell ct-table__cell--index ct-table__cell--pinned ct-num", role: "rowheader", title: summary.error ?? t("summary.total", { count: summary.count }) }, summary.error ? t("summary.error") : String(summary.count)),
+      this.drawn.map((col, i) => {
+        const left = this.offsets.get(col.key);
+        const last = col.pinned && !this.drawn[i + 1]?.pinned;
+        const cell = h(
+          "button",
+          {
+            type: "button",
+            class: `ct-table__cell ct-table__foot-cell${col.pinned ? " ct-table__cell--pinned" : ""}${last ? " ct-table__cell--pin-end" : ""}`,
+            role: "gridcell",
+            title: t("summary.title"),
+            "aria-haspopup": "menu",
+            onclick: (e) => {
+              const items = page.summaryItems(col.key);
+              if (items.length) openMenu({ anchor: /** @type {Element} */ (e.currentTarget), items });
+            },
+          },
+          col.key in config.summaries ? page.summaryNode(col.key, summary.values[col.key]) : "",
+        );
+        if (left !== undefined) cell.style.left = `${left}px`;
         return cell;
       }),
     );
@@ -197,6 +243,21 @@ export class TableView {
     return fieldView(field, record, page.fieldCtx);
   }
 
+  /**
+   * A group's summaries, after its count: each summarized column's label and value for that group.
+   * @param {import("../../lib/grouping.js").GroupRow} row
+   */
+  groupSummaries(row) {
+    const { page } = this;
+    const values = page.summary?.groups.get(row.path);
+    const summaries = page.config?.summaries ?? {};
+    if (!values) return null;
+    const parts = this.drawn
+      .filter((c) => c.key in summaries)
+      .map((c) => h("span", { class: "ct-table__group-summary" }, h("span", { class: "ct-muted" }, `${page.fieldOf(c.key)?.label ?? c.key} `), page.summaryNode(c.key, values[c.key])));
+    return parts.length ? h("span", { class: "ct-table__group-summaries" }, parts) : null;
+  }
+
   /** @param {import("../../lib/grouping.js").GroupRow} row */
   drawGroup(row) {
     const { page } = this;
@@ -207,6 +268,7 @@ export class TableView {
       h("span", { class: "ct-table__group-field" }, `${page.fieldOf(row.field)?.label ?? row.field}:`),
       h("span", { class: "ct-table__group-value" }, row.label),
       h("span", { class: "ct-table__group-count" }, `(${row.count})`),
+      this.groupSummaries(row),
     );
     box.style.paddingLeft = `${12 + row.depth * 18}px`;
     return h(
