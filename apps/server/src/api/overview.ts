@@ -120,7 +120,7 @@ function columnOk(schema: Schema, type: string, c: unknown): boolean {
  */
 function bodyOk(schema: Schema, read: ReadKind, b: Obj): boolean {
   if (read === "members") return only(b, ["project"]);
-  if (read === "activity") return only(b, ["project", "type", "id", "before", "limit"]) && (b.type === undefined || (typeof b.type === "string" && schema.types.has(b.type)));
+  if (read === "activity") return only(b, ["project", "type", "id", "related", "before", "limit"]) && (b.type === undefined || (typeof b.type === "string" && schema.types.has(b.type)));
   const type = b.type;
   if (typeof type !== "string" || !schema.types.has(type) || !filterOk(schema, type, b.filter)) return false;
   const cols = (v: unknown) => v === undefined || (Array.isArray(v) && v.every((c) => columnOk(schema, type, c)));
@@ -192,7 +192,7 @@ export function inContext(schema: Schema, read: ReadKind, body: Obj, ctx: { proj
 export function readRequest(read: ReadKind, body: Record<string, unknown>): { method: "GET" | "POST"; url: string; payload?: Record<string, unknown> } {
   if (read === "activity") {
     const q = new URLSearchParams();
-    for (const k of ["project", "type", "id", "before", "limit"]) if (body[k] !== undefined && body[k] !== null) q.set(k, String(body[k]));
+    for (const k of ["project", "type", "id", "related", "before", "limit"]) if (body[k] !== undefined && body[k] !== null) q.set(k, String(body[k]));
     return { method: "GET", url: `/api/activity?${q}` };
   }
   if (read === "members") return { method: "GET", url: `/api/projects/${encodeURIComponent(String(body.project ?? ""))}/members` };

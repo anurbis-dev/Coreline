@@ -835,6 +835,13 @@ describe("coreline tasks on the starter setup (ADR-0059)", { skip: skipWithoutDb
     assert.deepEqual((await cli(["read-many", file])).results, { n: { status: 200, body: { count: 2 } } });
   });
 
+  test("records related to a task, and its rolled-up activity (ADR-0062)", async () => {
+    assert.deepEqual((await cli(["related", "task", String(ids.a)])).records.map((r: { type: string }) => r.type).sort(), ["task", "time_log", "time_log"]);
+    assert.deepEqual((await cli(["related", "task", String(ids.a), "--types", "task"])).records, [{ type: "task", id: ids.b }]);
+    const feed = await cli(["activity", "--type", "task", "--id", String(ids.a), "--related"]);
+    assert.ok(feed.events.some((e: { type: string }) => e.type === "time_log"));
+  });
+
   test("move a task with the one that waits for it", async () => {
     const r = await cli(["tasks", "schedule", String(ids.a), "--end", "2027-01-10", "--shift"]);
     assert.equal(r.shifted, 1);

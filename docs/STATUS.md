@@ -94,7 +94,8 @@ Gantt scheduling and time logs, server and CLI side (ADR-0059; the web session b
 
 Project overview, record page and inbox, server and CLI side (ADR-0062; stages 7 to 9; the web session builds the pages), in three PRs:
 - (1) `stage/p8-overview-data`: `POST /api/read-many` (up to 20 reads through their own routes as the same user, results per key, one failing read leaves the others) and the public setting `ui.overview` (widgets as data: a read, a display, the grid filter a click opens; per-project lists; filtered per reader so no hidden type or field is named; `apps/server/src/api/overview.ts`), filled by the starter setup; CLI `coreline overview PROJECT`, `coreline read-many FILE`.
-- Next: (2) `POST /api/related` and `GET /api/activity?related=1` (rolled-up activity and notes on the record page), (3) `GET /api/notifications?reason=mention|direct|following` (Inbox filters).
+- (2) `stage/p8-related`: `POST /api/related` (`apps/server/src/data/related.ts`: the live records linking to a record, and to those, through visible fields and records, at most 2,000) and `GET /api/activity?type=&id=&related=true` (the record's events and its related records' as one feed); the notes roll-up is `related` with `types: ["note"]`; CLI `coreline related`, `coreline activity --related`. Events of related records deleted since are not in the rolled-up feed (the walk follows live records).
+- Next: (3) `GET /api/notifications?reason=mention|direct|following` (Inbox filters).
 
 Schema changes per type (ADR-0060, #156, 2026-12-08):
 - **Server.** Migration `0024_schema_type_versions`. `schemaEvent(c, actor, changes, types)` takes the touched types or `"all"` (required): it moves their versions in the same transaction, and the event carries `changes.types`.

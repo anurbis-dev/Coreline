@@ -3,7 +3,8 @@
 
 import type pg from "pg";
 import type { Access } from "../auth/permissions.ts";
-import { queryRecords } from "./query.ts";
+import { queryRecords, QueryError } from "./query.ts";
+import { relatedRecords } from "./related.ts";
 
 export interface ActivityEvent {
   seq: number;
@@ -25,9 +26,18 @@ const MAX_BATCHES = 10;
 export async function activity(
   pool: pg.Pool,
   access: Access,
-  input: { project?: number; type?: string; id?: number; before?: number; limit?: number },
+  input: { project?: number; type?: string; id?: number; related?: boolean; before?: number; limit?: number },
 ): Promise<{ events: ActivityEvent[]; nextBefore: number | null }> {
   const limit = Math.min(Math.max(input.limit ?? 50, 1), 200);
+  // With `related`, the record's own events and those of the records linking to it (ADR-0062), as one feed.
+  let records: { types: string[]; ids: number[] } | null = null;
+  if (input.related) {
+    if (!input.type || !input.id) throw new QueryError("related needs type and id");
+    const rel = await relatedRecords(pool, access, { type: input.type, id: input.id });
+    if (!rel) return { events: [], nextBefore: null };
+    const all = [{ type: input.type, id: input.id }, ...rel.records];
+    records = { types: all.map((r) => r.type), ids: all.map((r) => r.id) };
+  }
   const out: ActivityEvent[] = [];
   let before = input.before ?? null;
   let exhausted = false;
@@ -38,8 +48,9 @@ export async function activity(
        WHERE e.entity_type NOT LIKE '\\_%'
          AND ($1::bigint IS NULL OR e.project_id = $1) AND ($2::text IS NULL OR e.entity_type = $2) AND ($3::bigint IS NULL OR e.entity_id = $3)
          AND ($4::bigint IS NULL OR e.seq < $4)
+         AND ($5::text[] IS NULL OR (e.entity_type, e.entity_id) IN (SELECT * FROM unnest($5::text[], $6::bigint[])))
        ORDER BY e.seq DESC LIMIT ${BATCH}`,
-      [input.project ?? null, input.type ?? null, input.id ?? null, before],
+      [input.project ?? null, records ? null : (input.type ?? null), records ? null : (input.id ?? null), before, records?.types ?? null, records?.ids ?? null],
     );
     if (!r.rowCount) {
       exhausted = true;

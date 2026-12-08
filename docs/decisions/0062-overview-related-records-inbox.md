@@ -72,7 +72,7 @@ A public setting (ADR-0015), edited by administrators:
 - `types` limits the answer, but not the walk.
 - At most 2,000 records. `truncated` says when the cap was reached.
 
-`GET /api/activity?type=&id=&related=1` returns the record's own events and the events of its related records, newest first. It uses the same walk and the same permissions, and the cap applies to the walk.
+`GET /api/activity?type=&id=&related=true` returns the record's own events and the events of its related records, newest first. It uses the same walk and the same permissions, and the cap applies to the walk.
 
 The notes roll-up is client-side: related records with `types: ["note"]`, or a `/api/query` on notes with `in` over the related records' links. No copy is stored (as with thumbnails, ADR-0028).
 
