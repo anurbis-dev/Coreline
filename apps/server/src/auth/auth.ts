@@ -263,12 +263,14 @@ export class AuthService {
     userId: number,
     current: string | null,
     next: string,
-    options: { keepSessionId: number | null; signOutOthers?: boolean },
+    options: { keepSessionId: number | null; signOutOthers?: boolean; skipCurrent?: boolean },
   ): Promise<{ ok: false } | { ok: true; sessionsRevoked: number }> {
     const r = await this.pool.query(`SELECT ${USER_COLUMNS} FROM users u WHERE u.id = $1 AND u.active`, [userId]);
     const row = r.rows[0];
     if (!row) throw new AuthError("no such active user");
-    const stored: string | null = row.password_hash ?? null;
+    // Administrators can already set any account's password, their own included, without it (ADR-0054), so the
+    // current one proves nothing for them and is not asked.
+    const stored: string | null = options.skipCurrent ? null : (row.password_hash ?? null);
     if (stored) {
       const ok = await verifyPassword(current ?? "", stored);
       if (!ok) return { ok: false };

@@ -9,7 +9,7 @@ import { onSessionChange } from "./session.js";
  *   aggregates?: { paths?: string[] } }} ViewSpec `aggregates`: ask for `aggregates_stale` notices (ADR-0048)
  * @typedef {{ sub: string, op: "upsert", id: number, record: any } | { sub: string, op: "remove", id: number }} Change
  * @typedef {"catch_up" | "access" | "schema"} ReloadCode why the server dropped a view (ADR-0057); unknown counts as "access"
- * @typedef {{ t: "view", seq: number, ids: number[], since?: number | null } | { t: "delta", seq: number, changes: Change[] }
+ * @typedef {{ t: "view", seq: number, ids: number[], since?: number | null, types?: string[] | null } | { t: "delta", seq: number, changes: Change[] }
  *   | { t: "columns_stale", types?: string[], ids?: number[] } | { t: "aggregates_stale" } | { t: "reload", code?: ReloadCode } | { t: "caught_up" }
  *   | { t: "error", message: string }} ViewMessage
  *   `view.since`: the `seq` the subscription was sent with, when it was (its records are then current only as of that
@@ -25,7 +25,10 @@ const CLOSE_SESSION_ENDED = 4401;
 
 /** Fired on `realtime` with the connection state in `detail`. */
 export const STATE_EVENT = "state";
-/** Fired on `realtime` when the schema changed on the server. */
+/**
+ * Fired on `realtime` when the schema changed on the server, a CustomEvent whose `detail` is `{ types, versions }`:
+ * the entity types the change touched and the server's versions after it (ADR-0060), both null from an older server.
+ */
 export const SCHEMA_EVENT = "schema";
 /** Fired on `realtime` when the reader's unread notification count changed; the count is in `unread`. */
 export const UNREAD_EVENT = "unread";
@@ -205,7 +208,7 @@ class Realtime extends EventTarget {
         if (!entry) return;
         entry.seq = msg.seq;
         entry.awaiting = false;
-        entry.handler({ t: "view", seq: msg.seq, ids: msg.ids, since: entry.sentSince });
+        entry.handler({ t: "view", seq: msg.seq, ids: msg.ids, since: entry.sentSince, types: Array.isArray(msg.types) ? msg.types : null });
         return;
       }
       case "caught_up": {
@@ -257,9 +260,12 @@ class Realtime extends EventTarget {
         this.subs.get(msg.sub)?.handler({ t: "aggregates_stale" });
         return;
       }
-      case "schema":
-        this.dispatchEvent(new Event(SCHEMA_EVENT));
+      case "schema": {
+        const typed = Array.isArray(msg.types) && msg.typeVersions && typeof msg.typeVersions === "object";
+        const detail = typed ? { types: msg.types, versions: { typeVersions: msg.typeVersions, metaVersion: typeof msg.version === "number" ? msg.version : null } } : { types: null, versions: null };
+        this.dispatchEvent(new CustomEvent(SCHEMA_EVENT, { detail }));
         return;
+      }
       case "notifications":
         this.setUnread(msg.unread);
         return;

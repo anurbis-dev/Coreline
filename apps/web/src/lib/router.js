@@ -93,6 +93,7 @@ export function restoredScroll() {
  * @param {number} top
  */
 export function keepScroll(top) {
+  if (typeof history === "undefined") return;
   const key = keyOf(history.state);
   if (!key) return;
   scrolls.set(key, top);
@@ -100,6 +101,43 @@ export function keepScroll(top) {
   scrollTimer = setTimeout(() => {
     if (keyOf(history.state) === key) history.replaceState({ ...history.state, ctScroll: top }, "");
   }, 300);
+}
+
+/**
+ * Gives a scrolling element of a page its position back on Back, Forward and reload, and keeps it while the person
+ * scrolls (ADR-0057). Rows usually arrive after the element is placed, so the page calls `restore` after each draw:
+ * the position is applied once the content is tall enough for it, or once `complete` says nothing more is coming.
+ * A scroll by the person before that cancels it, as does `cancel` (a new filter starts at the top).
+ * @param {HTMLElement} el
+ * @param {number | null} [start] the position to give back; by default the one this history entry kept
+ */
+export function scrollKeeper(el, start = restoredScroll()) {
+  let pending = start;
+  el.addEventListener(
+    "scroll",
+    () => {
+      pending = null;
+      keepScroll(el.scrollTop);
+    },
+    { passive: true },
+  );
+  return {
+    /**
+     * @param {boolean} complete everything the page will draw for now is drawn
+     * @returns {boolean} whether the position was applied by this call
+     */
+    restore(complete) {
+      if (pending === null) return false;
+      if (!complete && el.scrollHeight < pending + el.clientHeight) return false;
+      const top = pending;
+      pending = null;
+      el.scrollTop = top;
+      return true;
+    },
+    cancel() {
+      pending = null;
+    },
+  };
 }
 
 /**

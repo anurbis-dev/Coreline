@@ -4,6 +4,7 @@
 
 import { t } from "../i18n/index.js";
 import { api } from "../lib/api.js";
+import { sameValue, store, storedThenFresh } from "../lib/local-store.js";
 import { h, render } from "../lib/dom.js";
 import { NAMES_EVENT, links } from "../lib/links.js";
 import { CHANGE_EVENT, LiveView } from "../lib/live-view.js";
@@ -16,7 +17,7 @@ import { addRecent, cleanRecent, projectTabs, switcherProjects } from "../lib/pr
 import { readPersonal, writePersonal } from "../lib/personal-storage.js";
 import { loadSchema } from "../lib/schema.js";
 import { loadTheme, saveTheme, schemeOf, switchScheme } from "../lib/theme.js";
-import { loadUiSettings, projectNavOf } from "../lib/ui-settings.js";
+import { loadUiSettings, projectNavOf, uiSettings } from "../lib/ui-settings.js";
 import { currentUser, onSessionChange, signOut } from "../lib/session.js";
 import { iconButton } from "../ui/controls.js";
 import { icon } from "../ui/icons.js";
@@ -24,14 +25,43 @@ import { openMenu, openPopover } from "../ui/popover.js";
 
 /** @type {Promise<{ id: number, display: string }[]> | null} */
 let projects = null;
+/** Whether the stored list may be drawn: not once members changed (here or, as the server said, elsewhere). */
+let storedUsable = true;
 onSessionChange(() => (projects = null));
 
+/**
+ * "My projects": after a reload the stored list at once, checked with the server behind it (ADR-0057 amendment); a
+ * different answer replaces it and redraws the count.
+ */
 function loadProjects() {
-  if (!projects) {
-    projects = api("GET", "/me/projects").then((/** @type {{ projects: { id: number, display: string }[] }} */ d) => d.projects);
-    projects.catch(() => (projects = null));
+  if (projects) return projects;
+  const { held, fresh } = storedThenFresh("projects", async () => /** @type {{ id: number, display: string }[]} */ ((await api("GET", "/me/projects")).projects), storedUsable);
+  if (Array.isArray(held)) {
+    const mine = Promise.resolve(/** @type {{ id: number, display: string }[]} */ (held));
+    projects = mine;
+    fresh.then(
+      (list) => {
+        if (projects === mine) storedUsable = true;
+        if (projects !== mine || sameValue(list, held)) return;
+        projects = Promise.resolve(list);
+        for (const bar of topbars) void bar.drawProjectCount();
+      },
+      () => {},
+    );
+    return mine;
   }
-  return projects;
+  const mine = fresh;
+  projects = mine;
+  mine.then(
+    () => {
+      // The server's answer is stored now: later reloads may draw it.
+      if (projects === mine) storedUsable = true;
+    },
+    () => {
+      if (projects === mine) projects = null;
+    },
+  );
+  return mine;
 }
 
 /** How many projects the switcher lists besides the recent ones; "All projects" opens the full list. */
@@ -61,11 +91,17 @@ async function switchableProjects(recent) {
 /** The top bars on the page, so a membership change can redraw their project count. @type {Set<CtTopbar>} */
 const topbars = new Set();
 
-/** Loads "my projects" again and redraws their count, after this client changed a project's members. */
+/**
+ * Loads "my projects" again and redraws their count: after this client changed a project's members, and when the
+ * server says permissions changed (the store is cleared then), so a membership change made elsewhere shows too.
+ */
 export function refreshProjects() {
   projects = null;
+  storedUsable = false;
+  if (!currentUser()) return;
   for (const bar of topbars) void bar.drawProjectCount();
 }
+store.onClear(refreshProjects);
 
 /** The project a path is inside, if any. @param {string} path */
 function projectOf(path) {
@@ -143,6 +179,7 @@ export class CtTopbar extends HTMLElement {
   projectDrawn = null;
   onUnread = () => this.drawCounts();
   onNames = () => void this.drawProject();
+  onUiSettings = () => void this.drawProject();
   onSchema = () => {
     loadSchema().then(
       (schema) => this.drawGlobal(schema),
@@ -157,6 +194,7 @@ export class CtTopbar extends HTMLElement {
     realtime.addEventListener(UNREAD_EVENT, this.onUnread);
     links.addEventListener(NAMES_EVENT, this.onNames);
     realtime.addEventListener(SCHEMA_EVENT, this.onSchema);
+    uiSettings.addEventListener("change", this.onUiSettings);
     realtime.keepOpen = true;
     realtime.connect();
     void this.start();
@@ -167,6 +205,7 @@ export class CtTopbar extends HTMLElement {
     realtime.removeEventListener(UNREAD_EVENT, this.onUnread);
     links.removeEventListener(NAMES_EVENT, this.onNames);
     realtime.removeEventListener(SCHEMA_EVENT, this.onSchema);
+    uiSettings.removeEventListener("change", this.onUiSettings);
     this.stopTasks?.();
     this.stopTasks = null;
   }

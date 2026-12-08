@@ -258,6 +258,6 @@ describe("per-project field switches", { skip: skipWithoutDb }, () => {
     assert.equal(await version(), again + 1);
     assert.equal((await fieldIn("shot", "stereo", 3, other)).enabled, true);
     const event = (await db.pool.query("SELECT changes FROM events WHERE entity_type = '_schema' ORDER BY seq DESC LIMIT 1")).rows[0].changes;
-    assert.deepEqual(event, { project_fields: [null, { project: 3, copiedFrom: 2 }] });
+    assert.deepEqual(event, { project_fields: [null, { project: 3, copiedFrom: 2 }], types: "all" });
   });
 });

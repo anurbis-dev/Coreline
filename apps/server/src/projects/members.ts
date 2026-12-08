@@ -143,7 +143,7 @@ export async function copyProjectSettings(
       await schemaEvent(c, actorId, {
         ...(typesChanged ? { project_entity_types: [null, { project: to, copiedFrom: from }] } : {}),
         ...(fieldsChanged ? { project_fields: [null, { project: to, copiedFrom: from }] } : {}),
-      });
+      }, "all");
     let members = 0;
     if (options.members) {
       const m = await c.query(

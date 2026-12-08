@@ -30,5 +30,5 @@ test("every translation key used in the source is in en.json", () => {
 });
 
 test("every status has a label", () => {
-  for (const status of ["online", "offline", "signedOut"]) assert.equal(typeof en[`status.${status}`], "string", status);
+  for (const status of ["online", "connecting", "offline", "signedOut"]) assert.equal(typeof en[`status.${status}`], "string", status);
 });

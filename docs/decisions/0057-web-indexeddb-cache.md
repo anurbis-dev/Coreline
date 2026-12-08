@@ -72,4 +72,10 @@ b. **Validate with the session request the app already makes** (chosen): `GET /a
 - Protocol: `caught_up` and `reload.code` are additive (docs/API.md). Other clients (agent, CLI) may ignore them.
 - A server upgrade clears every browser's store once (the version is in the epoch).
 - Each tab writes at most one transaction every 2 seconds while deltas arrive; measure on a busy project and lengthen the interval if writes show in profiles.
-- Not covered yet: the top bar's project list and settings (`/me/projects`, `/ui-settings`) still load from the network, offline reading, and invalidating one type instead of everything on a schema change.
+- Not covered yet: offline reading. Schema changes drop only the touched types since ADR-0060, which also takes the metadata version out of the epoch.
+
+## Amendment (2026-12-07): the top bar and more scroll positions
+
+- **Top bar from the store.** "My projects" (`/me/projects`) and the studio UI settings (`/ui-settings`) are stored as the documents `projects` and `ui-settings` and read by every page-open read, next to `schema:` and `names`. The top bar draws them in the first frame and asks the server behind them (`storedThenFresh` in `store.js`). The epoch does not cover these answers in full, because a UI setting is not a metadata change, so the stored copy is never the last word. A different answer replaces it, is stored, and redraws the bar (the project count, or the project bar through the `uiSettings` `change` event). After this client changed members or settings itself, the stored copy is skipped until the server answers again.
+- **Membership changes made elsewhere.** A permission change clears the store (`reload` with `access`), and the clear now also reloads "my projects", so the top bar's count follows a membership change made in another client.
+- **Scroll position in My tasks and the notes list.** Both use `scrollKeeper` (`router.js`), with the same history-entry storage as the grid and the record page. The position is applied once the content is tall enough, or once it is complete for lists whose rows differ in height (notes). A scroll by the person, or a new filter, cancels it.

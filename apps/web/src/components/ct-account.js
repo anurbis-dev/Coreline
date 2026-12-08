@@ -65,12 +65,15 @@ export class CtAccount extends HTMLElement {
   }
 
   /**
-   * Current password (when there is one), the new one twice, and whether to sign out elsewhere.
+   * Current password (when there is one and the user is not an administrator), the new one twice, and whether to
+   * sign out elsewhere.
    * @param {Account} account
    * @param {() => void} done
    */
   passwordForm(account, done) {
     const hasPassword = account.password.set;
+    // Administrators set any password without the current one, their own included (ADR-0054); the server agrees.
+    const askCurrent = hasPassword && !account.user.isAdmin;
     const current = h("input", { class: "ct-input", id: "ct-account-current", type: "password", autocomplete: "current-password", maxlength: 1000 });
     const fresh = newPasswordInputs(account.user.login, "ct-account");
     const others = h("input", { type: "checkbox", checked: true });
@@ -79,9 +82,9 @@ export class CtAccount extends HTMLElement {
     const form = h(
       "form",
       { class: "ct-form ct-account__form", novalidate: true },
-      hasPassword
+      askCurrent
         ? h("div", { class: "ct-form__field" }, h("label", { class: "ct-label", for: current.id }, t("account.currentPassword")), current)
-        : h("p", { class: "ct-muted" }, t("account.noPasswordYet")),
+        : h("p", { class: "ct-muted" }, t(hasPassword ? "account.adminNoCurrent" : "account.noPasswordYet")),
       ...fresh.elements,
       h("label", { class: "ct-check" }, others, t("account.signOutOthersToo")),
       message,
@@ -92,7 +95,7 @@ export class CtAccount extends HTMLElement {
       message.textContent = "";
       let password;
       try {
-        if (hasPassword && !current.value) throw new FormError(t("error.required"));
+        if (askCurrent && !current.value) throw new FormError(t("error.required"));
         password = fresh.read();
       } catch (err) {
         message.textContent = err instanceof FormError ? err.message : t("error.unknown");
@@ -100,7 +103,7 @@ export class CtAccount extends HTMLElement {
       }
       submit.disabled = true;
       try {
-        await changePassword(hasPassword ? current.value : null, password, others.checked);
+        await changePassword(askCurrent ? current.value : null, password, others.checked);
         showMessage(t("account.passwordUpdated"));
         done();
       } catch (err) {

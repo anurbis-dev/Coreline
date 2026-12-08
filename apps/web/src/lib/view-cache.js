@@ -31,7 +31,8 @@ import { RECORDS_PER_VIEW } from "./store.js";
  * }} ViewSource how a view gets its records; `eager` loads that many first rows after every message
  * @typedef {"page" | "record"} Pool which idle limit a view counts against: a page's list, or one record's parts
  * @typedef {{ key: string, view: LiveView, stop: () => void, resend: () => void, users: number, idleSince: number, eager: number, pool: Pool, generation: number,
- *   safe: number | "live" | null, seqOf: () => number | null }} Entry
+ *   safe: number | "live" | null, seqOf: () => number | null, types: string[] | null }} Entry
+ *   `types`: the entity types the view reads, as the server said (ADR-0060); null while not known
  *   `safe`: the `seq` the view's records agree with, for storing it: a number while a `since` subscription catches up,
  *   "live" once they follow every change (then the connection's last `seq`), null while they may not be stored
  */
@@ -67,7 +68,7 @@ export class ViewCache {
   entries = new Map();
   /** @type {ReturnType<typeof setInterval> | undefined} */
   sweeper = undefined;
-  /** Bumped on every schema change; a view from an older schema is not kept once released. */
+  /** A view whose `generation` differs (a schema change it reads, ADR-0060) is not kept once released. */
   generation = 0;
 
   /**
@@ -166,13 +167,15 @@ export class ViewCache {
       generation: this.generation,
       safe: null,
       seqOf: () => handle?.seq?.() ?? null,
+      types: null,
     };
     /** @param {ViewMessage} msg */
     const handler = (msg) => {
       if (msg.t === "reload") {
         created.safe = null;
-        // Access or schema changed: nothing stored may be shown again (rule 3). A catch-up only makes this view old.
-        if (msg.code !== "catch_up") this.persist?.invalidate();
+        // Access changed: nothing stored may be shown again (rule 3). A schema change already dropped what it made old
+        // (the `schema` notice comes first, ADR-0060); a catch-up only makes this view old.
+        if (msg.code !== "catch_up" && msg.code !== "schema") this.persist?.invalidate();
         // What an idle view holds may no longer be visible to this person, so it is not kept. A shown view refetches
         // its rows from the next id list (LiveView.stale), or keeps them on screen after a catch-up (LiveView.recheck).
         if (created.users === 0) {
@@ -180,6 +183,7 @@ export class ViewCache {
           return;
         }
       } else if (msg.t === "view") {
+        if (msg.types !== undefined) created.types = msg.types;
         // After a `since` subscription the ids are new but the records are those of `since` until the catch-up ends.
         created.safe = msg.since == null ? "live" : msg.since;
       } else if (msg.t === "caught_up" && typeof created.safe === "number") {
@@ -196,6 +200,7 @@ export class ViewCache {
     if (persist) view.addEventListener(CHANGE_EVENT, () => persist.save(key, () => this.snapshot(created)));
     const stored = persist?.take(key);
     if (stored) {
+      created.types = stored.types ?? null;
       view.hydrate(stored);
       created.safe = stored.seq;
       start(stored.seq);
@@ -204,6 +209,7 @@ export class ViewCache {
       persist.read(key).then(
         (found) => {
           if (found && !view.ready && !ended) {
+            created.types = found.types ?? null;
             view.hydrate(found);
             created.safe = found.seq;
             start(found.seq);
@@ -242,7 +248,7 @@ export class ViewCache {
       const values = view.columns.get(id);
       if (values && !view.staleColumns.has(id)) columns.push([id, values]);
     }
-    return { ids: view.ids.slice(), seq, records, columns };
+    return { ids: view.ids.slice(), seq, records, columns, types: entry.types };
   }
 
   /** Ends the oldest idle views beyond their pool's limit and those idle too long. */
@@ -267,9 +273,18 @@ export class ViewCache {
   }
 
   /** After a schema change: ends every view nobody shows, and views shown now end when their page lets them go. */
-  schemaChanged() {
-    this.generation++;
-    for (const e of [...this.entries.values()]) if (e.users === 0) this.drop(e);
+  /**
+   * The schema changed: idle views are ended and shown ones are not kept once released. With `types` (ADR-0060),
+   * only the views that read a touched type, or that do not say what they read.
+   * @param {string[]} [types]
+   */
+  schemaChanged(types) {
+    const touched = types ? new Set(types) : null;
+    for (const e of [...this.entries.values()]) {
+      if (touched && Array.isArray(e.types) && !e.types.some((t) => touched.has(t))) continue;
+      e.generation = -1;
+      if (e.users === 0) this.drop(e);
+    }
     this.trim();
   }
 

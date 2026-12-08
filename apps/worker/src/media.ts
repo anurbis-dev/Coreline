@@ -184,6 +184,7 @@ export async function processFile(pool: pg.Pool, storages: StorageRegistry, file
       (p.kind === "video" && s["media.maxProcessDuration"] > 0 && (p.duration ?? 0) > s["media.maxProcessDuration"]);
     if (tooLarge && p.kind !== "other") {
       await pool.query("UPDATE files SET status = 'ready', skipped = 'too_large', error = NULL, processed_at = now(), updated_at = now() WHERE id = $1", [fileId]);
+      await announce(pool, fileId);
       return;
     }
     const renditions = p.kind === "video" ? await makeVideoRenditions(input, dir, p) : p.kind === "image" ? await makeImageRenditions(input, dir, p) : [];
@@ -199,6 +200,7 @@ export async function processFile(pool: pg.Pool, storages: StorageRegistry, file
       );
     }
     await pool.query("UPDATE files SET status = 'ready', skipped = NULL, error = NULL, processed_at = now(), updated_at = now() WHERE id = $1", [fileId]);
+    await announce(pool, fileId);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -206,4 +208,13 @@ export async function processFile(pool: pg.Pool, storages: StorageRegistry, file
 
 export async function markFailed(pool: pg.Pool, fileId: number, error: string): Promise<void> {
   await pool.query("UPDATE files SET status = 'failed', error = $2, updated_at = now() WHERE id = $1", [fileId, error.slice(0, 2000)]);
+  await announce(pool, fileId);
+}
+
+/**
+ * Tells open views that a file is no longer being processed (ADR-0061): pictures shown from it change, from a progress
+ * mark to its preview, or to nothing when it has none.
+ */
+async function announce(pool: pg.Pool, fileId: number): Promise<void> {
+  await pool.query("SELECT pg_notify('files', $1)", [String(fileId)]);
 }
