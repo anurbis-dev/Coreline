@@ -56,10 +56,10 @@ The Gantt reads tasks with `/api/query`. It asks for the bars in a window with `
 The task model setting gains one key:
 
 ```json
-"timeLogs": { "type": "time_log", "task": "task", "person": "person", "date": "date", "duration": "duration", "askOn": ["rev"] }
+"timeLogs": { "type": "time_log", "task": "task", "person": "person", "date": "date", "duration": "duration", "description": "description", "askOn": ["rev"] }
 ```
 
-- `type` is the time log type. `task` is a single link from it to the task type, `person` a single link, `date` a date field, and `duration` a duration or number field (seconds for duration).
+- `type` is the time log type. `task` is a single link from it to the task type, `person` a single link, `date` a date field, `duration` a duration or number field (seconds for duration), and `description` an optional text field for a note.
 - `askOn` lists values of `tasks.model.status`. When a user sets a task to one of them, the client asks for the time spent and creates a time log in the same batch as the status change. The server only checks that the values exist.
 - `timeLogs` may be null. A reader sees it null when they may not see the time log type or one of its fields.
 

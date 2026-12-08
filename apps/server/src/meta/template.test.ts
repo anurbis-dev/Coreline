@@ -15,6 +15,9 @@ const readPreviousTemplate = () => readJson("./fixtures/production-schema-0044.j
 const ADDED_LISTS: string[] = [];
 const ADDED_TYPES: string[] = ["task_template", "task_template_item"]; // ADR-0058
 const ADDED_FIELDS: string[] = [];
+// Types switched on in new projects since: an import adds, it does not change an existing type's switch, so an upgraded
+// server keeps it off until an administrator turns it on.
+const SWITCHED_ON: string[] = ["time_log"]; // ADR-0059
 
 /** Status lists and types by key, fields in order; types are exported in creation order, which differs after an upgrade. */
 async function shape(db: TestDb) {
@@ -63,7 +66,7 @@ describe("production schema template", { skip: skipWithoutDb }, () => {
     assert.equal(field("playlist", "status").settings.default, "open");
 
     const timeLog = type("time_log");
-    assert.equal(timeLog.projectDefault, false, "time logs are off in new projects");
+    assert.equal(timeLog.projectDefault, undefined, "time logs are on in new projects (ADR-0059)");
     assert.equal(timeLog.searchable, false);
     assert.equal(field("time_log", "duration").type, "duration");
     assert.deepEqual(field("time_log", "date").settings, { default: { today: true } });
@@ -104,6 +107,11 @@ describe("production schema template", { skip: skipWithoutDb }, () => {
     assert.deepEqual([...plan.fields].sort(), [...ADDED_FIELDS, ...newTypeFields].sort());
 
     // The upgraded server ends up with the same schema (settings included), in the same field order, as a fresh one.
-    assert.deepEqual(await shape(upgraded), await shape(db));
+    const upgradedShape = await shape(upgraded);
+    for (const key of SWITCHED_ON) {
+      assert.equal(upgradedShape.entityTypes[key]!.projectDefault, false);
+      delete upgradedShape.entityTypes[key]!.projectDefault;
+    }
+    assert.deepEqual(upgradedShape, await shape(db));
   });
 });

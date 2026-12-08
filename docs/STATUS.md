@@ -84,7 +84,8 @@ Stages 5 and 6 of the ShotGrid parity plan, server and CLI side (ADR-0058: step 
 
 Gantt scheduling and time logs, server and CLI side (ADR-0059; the web session builds the Gantt panel), in two PRs:
 - (1) `stage/p7-gantt-schedule`: `POST /api/tasks/schedule` (`apps/server/src/tasks/schedule.ts`): moves a task's start and end and, with `shift: "dependents"`, every task that waits for it by the same amount (calendar days, permission-aware walk, one batch with undo); CLI `coreline tasks schedule`. The timeline uses `/api/query` as it is.
-- Next: (2) time logs: `tasks.model.timeLogs` (type, task, person, date, duration, `askOn` statuses), starter `time_log` on in new projects with `{ me }` / `{ today }` defaults and role rules, CLI `coreline tasks log` and `tasks time`.
+- (2) `stage/p7-time-logs`: `tasks.model.timeLogs` (type, task, person, date, duration, optional description, `askOn` task statuses; checked against the schema, null for readers who cannot see it), filled by the starter setup with `askOn: ["rev"]`; starter `time_log` on in new projects; leads and artists may create, edit and delete their own logs (`templates/roles.json`); totals through the existing summary column and `/api/aggregate`; CLI `coreline tasks log TASK DURATION` and `coreline tasks time TASK...`. On an existing server: turn `time_log` on per project or in the admin panel, set `tasks.model.timeLogs` with `coreline settings set`, and add the role rule (`coreline roles import templates/roles.json` replaces the starter roles).
+- Next: the web session builds the Gantt panel (`/api/tasks/schedule`, dependencies dragged edge to edge) and the "time spent" prompt on `askOn` statuses.
 
 ## Done
 

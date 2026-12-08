@@ -18,7 +18,9 @@ import { RealtimeHub } from "../../server/src/realtime/hub.ts";
 import { DeckRouter } from "../../server/src/realtime/decks.ts";
 import { WebSocket } from "ws";
 import { createTestDb, skipWithoutDb, type TestDb } from "../../server/src/db/testing.ts";
-import { EXIT, run, UPLOAD_CHUNK, USAGE } from "./cli.ts";
+import { ensureStarterSetup } from "../../server/src/setup/starter.ts";
+import { applyBatch } from "../../server/src/data/write.ts";
+import { EXIT, parseDuration, run, UPLOAD_CHUNK, USAGE } from "./cli.ts";
 import { DiskStorage, StorageRegistry } from "../../server/src/files/storage.ts";
 import { FileService } from "../../server/src/files/files.ts";
 import { makeZip } from "../../server/src/files/zip-testing.ts";
@@ -34,6 +36,11 @@ test("coreline and its deprecated second name cuetrack run the same CLI", () => 
   const help = (bin: string) => execFileSync(process.execPath, [fileURLToPath(new URL(`../bin/${bin}.js`, import.meta.url)), "help"], { encoding: "utf8", env });
   assert.equal(help("coreline"), USAGE + "\n");
   assert.equal(help("cuetrack"), USAGE + "\n");
+});
+
+test("durations for time logs (ADR-0059)", () => {
+  assert.deepEqual(["5400", "1h30m", "90m", "1.5h", "45s", "1h 2m 3s"].map(parseDuration), [5400, 5400, 5400, 5400, 45, 3723]);
+  for (const bad of ["", "h", "1d", "-5", "abc"]) assert.throws(() => parseDuration(bad));
 });
 
 describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
@@ -203,6 +210,9 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     assert.equal((await cli("admin", ["tasks", "apply-template", "task"])).code, EXIT.usage);
     assert.equal((await cli("admin", ["tasks", "templates"])).code, EXIT.invalid);
     assert.equal((await cli("admin", ["tasks", "apply-template", "task", "--ids", "1"])).code, EXIT.invalid);
+    // Time logs (ADR-0059): off without the model.
+    assert.equal((await cli("admin", ["tasks", "log", "1", "1h"])).code, EXIT.invalid);
+    assert.equal((await cli("admin", ["tasks", "time", "1"])).code, EXIT.invalid);
     // Scheduling (ADR-0059): off without the model; the server's tests cover moving.
     assert.equal((await cli("admin", ["tasks", "schedule", "1"])).code, EXIT.usage);
     assert.equal((await cli("admin", ["tasks", "schedule", "1", "--end", "2027-01-01"])).code, EXIT.invalid);
@@ -757,5 +767,66 @@ path: ${exe}
     const delta = lines.find((l) => l.t === "delta");
     if (delta) assert.equal(delta.changes!.find((c) => c.id === created)!.record!.fields.name, "live");
     else assert.ok(lines.some((l) => l.t === "reload"), "a fresh view only after a reload");
+  });
+});
+
+describe("coreline tasks on the starter setup (ADR-0059)", { skip: skipWithoutDb }, () => {
+  let db: TestDb;
+  let app: FastifyInstance;
+  let dir = "";
+  const ids: Record<string, number> = {};
+  const cli = async (args: string[]) => {
+    const out: string[] = [];
+    const err: string[] = [];
+    const code = await run(args, { out: (t) => out.push(t), err: (t) => err.push(t), readStdin: async () => "admin-password\n", env: {}, configPath: join(dir, "admin.json") });
+    assert.equal(code, 0, `${args.join(" ")}: ${err.join("")}`);
+    return JSON.parse(out[0]!);
+  };
+
+  before(async () => {
+    db = await createTestDb();
+    const meta = new MetaService(db.pool);
+    await meta.ensureBuiltins();
+    const perms = new PermissionService(db.pool);
+    await ensureStarterSetup(db.pool, meta, perms);
+    const schema = await meta.load();
+    const p = { type: "project", ref: "p" };
+    const seeded = await applyBatch(db.pool, schema, null, [
+      { op: "create", type: "person", fields: { name: "Admin" } },
+      { op: "create", type: "project", ref: "p", fields: { name: "Moon", code: "moon" } },
+      { op: "create", type: "task", ref: "a", fields: { project: p, name: "a", start: "2027-01-04", due: "2027-01-08" } },
+      { op: "create", type: "task", fields: { project: p, name: "b", start: "2027-01-11", due: "2027-01-15", upstream_tasks: [{ type: "task", ref: "a" }] } },
+    ]);
+    for (const [i, k] of ["person", "project", "a", "b"].entries()) ids[k] = seeded.records[i]!.id;
+    const auth = new AuthService(db.pool);
+    await auth.createUser({ login: "admin", name: "Admin", password: "admin-password", isAdmin: true, person: { type: "person", id: ids.person! } });
+    app = buildApp({ checkDatabase: async () => {}, version: "test", api: { pool: db.pool, meta, auth, perms, secureCookies: false } });
+    await app.listen({ host: "127.0.0.1", port: 0 });
+    dir = await mkdtemp(join(tmpdir(), "cli-tasks-"));
+    await cli(["login", "--server", `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`, "--login", "admin", "--password-stdin"]);
+  });
+  after(async () => {
+    await app.close();
+    await db.drop();
+  });
+
+  test("log time on tasks and read the totals", async () => {
+    const logged = await cli(["tasks", "log", String(ids.a), "1h30m", "--note", "blocking", "--date", "2027-01-05"]);
+    assert.deepEqual(
+      { person: logged.records[0].fields.person, duration: logged.records[0].fields.duration, date: logged.records[0].fields.date, note: logged.records[0].fields.description, project: logged.records[0].projectId },
+      { person: { type: "person", id: ids.person }, duration: 5400, date: "2027-01-05", note: "blocking", project: ids.project },
+    );
+    await cli(["tasks", "log", String(ids.a), "30m"]);
+    assert.deepEqual((await cli(["tasks", "time", String(ids.a), String(ids.b)])).tasks, [
+      { id: ids.a, duration: 7200 },
+      { id: ids.b, duration: 0 },
+    ]);
+  });
+
+  test("move a task with the one that waits for it", async () => {
+    const r = await cli(["tasks", "schedule", String(ids.a), "--end", "2027-01-10", "--shift"]);
+    assert.equal(r.shifted, 1);
+    const b = await cli(["query", "task", "--filter", JSON.stringify({ field: "id", op: "is", value: ids.b })]);
+    assert.deepEqual([b.records[0].fields.start, b.records[0].fields.due], ["2027-01-13", "2027-01-17"]);
   });
 });

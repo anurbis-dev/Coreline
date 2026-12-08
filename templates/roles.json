@@ -155,6 +155,32 @@
           }
         },
         {
+          "entityType": "time_log",
+          "ops": [
+            "create",
+            "edit",
+            "delete"
+          ],
+          "where": {
+            "and": [
+              {
+                "field": "project",
+                "op": "in",
+                "value": {
+                  "myProjects": true
+                }
+              },
+              {
+                "field": "person",
+                "op": "is",
+                "value": {
+                  "me": true
+                }
+              }
+            ]
+          }
+        },
+        {
           "entityType": "person",
           "ops": [
             "view"
@@ -294,6 +320,32 @@
             "value": {
               "myProjects": true
             }
+          }
+        },
+        {
+          "entityType": "time_log",
+          "ops": [
+            "create",
+            "edit",
+            "delete"
+          ],
+          "where": {
+            "and": [
+              {
+                "field": "project",
+                "op": "in",
+                "value": {
+                  "myProjects": true
+                }
+              },
+              {
+                "field": "person",
+                "op": "is",
+                "value": {
+                  "me": true
+                }
+              }
+            ]
           }
         },
         {
