@@ -112,3 +112,21 @@ test("a view waiting for its id list keeps its seq, so a reconnect meanwhile ask
   watched.stop();
   clearInterval(realtime.pinger);
 });
+
+test("aggregates_stale reaches its subscription, which asked for it (ADR-0048)", () => {
+  /** @type {any[]} */
+  const got = [];
+  /** @type {any[]} */
+  const sent = [];
+  realtime.connect = () => {};
+  realtime.send = (/** @type {any} */ m) => void sent.push(m);
+  const stop = realtime.subscribe({ type: "task", filter: { field: "id", op: "is", value: 0 }, aggregates: { paths: ["entity:shot.sequence"] } }, (m) => got.push(m));
+  const sub = [...realtime.subs.keys()].at(-1);
+  realtime.receive({ t: "hello", unread: 0 });
+  assert.deepEqual(sent.find((m) => m.t === "sub" && m.sub === sub)?.aggregates, { paths: ["entity:shot.sequence"] });
+  realtime.receive({ t: "aggregates_stale", sub });
+  realtime.receive({ t: "aggregates_stale", sub: "v9999" });
+  assert.deepEqual(got.filter((m) => m.t === "aggregates_stale"), [{ t: "aggregates_stale" }]);
+  stop();
+  clearInterval(realtime.pinger);
+});
