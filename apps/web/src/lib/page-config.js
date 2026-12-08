@@ -35,8 +35,9 @@ function cleanSections(raw) {
  * @typedef {{ viewMode: ViewMode, columns: ColumnConfig[], formats: Record<string, ColumnFormat>, group: GroupRule[],
  *   collapsed: Record<string, boolean>, cardFields: string[], inspector: boolean, inspectorWidth: number, listWidth: number,
  *   density: Density, version: number, filters: boolean, filterSections: import("./filter-panel.js").SectionSpec[] | null,
- *   summaries: Record<string, import("./summaries.js").Summary> }} PageConfig `summaries`: a column's summary in the
- *   footer row and the group headers (plan F3), by column key
+ *   summaries: Record<string, import("./summaries.js").Summary>, fromView: number | null }} PageConfig `summaries`: a
+ *   column's summary in the footer row and the group headers (plan F3), by column key; `fromView`: the saved view this
+ *   layout was last taken from (ADR-0021), so a page opened from that view again keeps its unsaved changes
  *   `filters`: the Filters panel is docked on the right, in the inspector's place (plan F1); `filterSections`: the
  *   person's own section list, null for the type's defaults (lib/filter-panel.js)
  */
@@ -128,6 +129,7 @@ export function defaultConfig(fields, displayField, options = {}) {
     filters: false,
     filterSections: null,
     summaries: {},
+    fromView: null,
   };
 }
 
@@ -180,6 +182,7 @@ export function normalizeConfig(saved, fields, displayField, options = {}) {
     // Sections are `{ field, bucket? }` (ADR-0048); a field key stored before paths reads as `{ field }`.
     filterSections: Array.isArray(raw.filterSections) ? cleanSections(raw.filterSections) : null,
     summaries: cleanSummaries(raw.summaries),
+    fromView: Number.isInteger(raw.fromView) && Number(raw.fromView) > 0 ? Number(raw.fromView) : null,
   };
 }
 

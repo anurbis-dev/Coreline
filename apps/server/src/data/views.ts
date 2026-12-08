@@ -16,9 +16,22 @@ export interface ViewDefinition {
   fields?: string[];
   /** Columns from linked records (ADR-0020). */
   columns?: ColumnSpec[];
-  /** A field rows are grouped by. */
-  groupBy?: string | null;
+  /** What rows are grouped by: one field, or up to 3 levels with their direction (paths allowed, ADR-0048). */
+  groupBy?: string | GroupLevel[] | null;
+  /**
+   * What only the web page reads (ADR-0021 amendment): panel sections, ticks, summaries, column widths and pins,
+   * view mode, density. Stored as given, at most 32 KB; the fields it names are checked against the author's access.
+   */
+  layout?: Record<string, unknown>;
 }
+
+export interface GroupLevel {
+  field: string;
+  dir: "asc" | "desc";
+}
+
+const MAX_GROUP_LEVELS = 3;
+const MAX_LAYOUT_BYTES = 32 * 1024;
 
 export interface SavedView {
   id: number;
@@ -32,6 +45,11 @@ export interface SavedView {
   updatedAt: string;
   /** Whether the reader may change it (its owner, or an administrator). */
   editable: boolean;
+  /**
+   * False when the view's filter names a field the reader cannot see: the filter is not sent to them (rule 3), and
+   * the view cannot be used by them.
+   */
+  fits: boolean;
 }
 
 export class ViewError extends Error {
@@ -44,20 +62,28 @@ export class ViewError extends Error {
 
 const MAX_VIEWS_PER_USER = 500;
 
+/**
+ * Whether a field key, or a path through single links (ADR-0048), names a field the reader can see.
+ * @returns a check for one key or path
+ */
+function usableFor(access: Access, type: string): (path: unknown) => boolean {
+  const t = access.schema.types.get(type);
+  return (path) => typeof path === "string" && t !== undefined && (t.fields.has(path) || (path.includes(".") && validateFilter({ field: path, op: "is_null" }, access.schema.schema, type).ok));
+}
+
 /** Checks a definition against what its author may see; a reader with less access gets errors when using it. */
 export function checkDefinition(pool: pg.Pool, schema: LoadedSchema, access: Access, type: string, d: ViewDefinition): ViewDefinition {
   const t = access.schema.types.get(type);
   if (!t) throw new ViewError(400, `unknown entity type "${type}"`);
   if (typeof d !== "object" || d === null || Array.isArray(d)) throw new ViewError(400, "definition must be an object");
-  const extra = Object.keys(d).filter((k) => !["filter", "sort", "fields", "columns", "groupBy"].includes(k));
+  const extra = Object.keys(d).filter((k) => !["filter", "sort", "fields", "columns", "groupBy", "layout"].includes(k));
   if (extra.length) throw new ViewError(400, `unknown definition keys: ${extra.join(", ")}`);
   if (d.filter !== undefined) {
     const v = validateFilter(d.filter, access.schema.schema, type, { me: access.user.person, myProjects: access.myProjects });
     if (!v.ok) throw new ViewError(400, `invalid filter: ${v.errors.map((e) => `${e.at || "/"} ${e.message}`).join("; ")}`);
   }
   if (d.sort !== undefined && (!Array.isArray(d.sort) || d.sort.length > 5)) throw new ViewError(400, "sort is a list of at most 5 keys");
-  // Sort keys and the group field may be paths through single links (ADR-0048).
-  const usable = (path: unknown) => typeof path === "string" && (t.fields.has(path) || (path.includes(".") && validateFilter({ field: path, op: "is_null" }, access.schema.schema, type).ok));
+  const usable = usableFor(access, type);
   for (const s of d.sort ?? []) {
     if (!usable(s?.field)) throw new ViewError(400, `unknown sort field "${String(s?.field)}"`);
     const v = validateFilter({ field: s.field, op: "is_null" }, access.schema.schema, type);
@@ -74,11 +100,105 @@ export function checkDefinition(pool: pg.Pool, schema: LoadedSchema, access: Acc
       throw new ViewError(400, (e as Error).message);
     }
   }
-  if (d.groupBy !== undefined && d.groupBy !== null && !usable(d.groupBy)) throw new ViewError(400, `unknown group field "${String(d.groupBy)}"`);
+  if (Array.isArray(d.groupBy)) {
+    if (d.groupBy.length > MAX_GROUP_LEVELS) throw new ViewError(400, `groupBy is at most ${MAX_GROUP_LEVELS} levels`);
+    for (const g of d.groupBy) {
+      if (!g || typeof g !== "object" || !usable(g.field)) throw new ViewError(400, `unknown group field "${String(g?.field)}"`);
+      if (g.dir !== "asc" && g.dir !== "desc") throw new ViewError(400, `group direction must be "asc" or "desc"`);
+    }
+  } else if (d.groupBy !== undefined && d.groupBy !== null && !usable(d.groupBy)) throw new ViewError(400, `unknown group field "${String(d.groupBy)}"`);
+  if (d.layout !== undefined) checkLayout(d.layout, usable, (filter) => validateFilter(filter, access.schema.schema, type, { me: access.user.person, myProjects: access.myProjects }).ok);
   return d;
 }
 
+/**
+ * The page layout of a view: an object of at most 32 KB. The fields it names (summaries, panel sections, group levels,
+ * column keys) must be ones the author can see (rule 3), and its own filter must be valid; the rest is the client's.
+ */
+function checkLayout(layout: unknown, usable: (path: unknown) => boolean, validFilter: (filter: unknown) => boolean): void {
+  if (typeof layout !== "object" || layout === null || Array.isArray(layout)) throw new ViewError(400, "layout must be an object");
+  if (Buffer.byteLength(JSON.stringify(layout)) > MAX_LAYOUT_BYTES) throw new ViewError(400, `layout is at most ${MAX_LAYOUT_BYTES} bytes`);
+  const l = layout as Record<string, unknown>;
+  const named: unknown[] = [];
+  if (l.summaries !== undefined) {
+    if (typeof l.summaries !== "object" || l.summaries === null || Array.isArray(l.summaries)) throw new ViewError(400, "layout.summaries must be an object");
+    named.push(...Object.keys(l.summaries));
+  }
+  for (const key of ["filterSections", "group", "columns"] as const) {
+    const list = l[key];
+    if (list === undefined || list === null) continue;
+    if (!Array.isArray(list)) throw new ViewError(400, `layout.${key} must be a list`);
+    // Sections stored before paths are plain field keys.
+    for (const item of list) named.push(typeof item === "string" ? item : (item as { field?: unknown; key?: unknown } | null)?.[key === "columns" ? "key" : "field"]);
+  }
+  if (l.sort !== undefined) {
+    if (!Array.isArray(l.sort)) throw new ViewError(400, "layout.sort must be a list");
+    named.push(...l.sort.map((x) => (x as { field?: unknown } | null)?.field));
+  }
+  if (l.formats !== undefined) {
+    if (typeof l.formats !== "object" || l.formats === null || Array.isArray(l.formats)) throw new ViewError(400, "layout.formats must be an object");
+    named.push(...Object.keys(l.formats));
+  }
+  if (l.cardFields !== undefined) {
+    if (!Array.isArray(l.cardFields)) throw new ViewError(400, "layout.cardFields must be a list");
+    named.push(...l.cardFields);
+  }
+  if (l.facets !== undefined) {
+    if (typeof l.facets !== "object" || l.facets === null || Array.isArray(l.facets)) throw new ViewError(400, "layout.facets must be an object");
+    named.push(...Object.keys(l.facets));
+  }
+  // The thumbnail column is the page's own, not a field.
+  for (const path of named) if (path !== "@thumbnail" && !usable(path)) throw new ViewError(400, `unknown field in layout "${String(path)}"`);
+  if (l.filter !== undefined && l.filter !== null && !validFilter(l.filter)) throw new ViewError(400, "invalid filter in layout");
+}
+
+/** The keys of an object whose names pass a check. */
+function keepKeys(o: unknown, keep: (key: string) => boolean): unknown {
+  if (typeof o !== "object" || o === null || Array.isArray(o)) return o;
+  return Object.fromEntries(Object.entries(o).filter(([k]) => keep(k)));
+}
+
+/**
+ * A view's definition as one reader gets it: fields, columns, sort keys, group levels and layout parts the reader
+ * cannot see are left out (rule 3), so a shared view does not tell a reader the keys of fields hidden from them. A
+ * filter that names such a field is not sent at all (`fits` false): a filter cut down would show other records.
+ */
+function readerDefinition(d: ViewDefinition, access: Access, type: string): { definition: ViewDefinition; fits: boolean } {
+  if (typeof d !== "object" || d === null) return { definition: d, fits: true };
+  const usable = usableFor(access, type);
+  const valid = (filter: unknown) => filter === undefined || filter === null || validateFilter(filter, access.schema.schema, type, { me: access.user.person, myProjects: access.myProjects }).ok;
+  const own = (k: unknown) => k === "@thumbnail" || usable(k);
+  const out: ViewDefinition = { ...d };
+  if (Array.isArray(d.fields)) out.fields = d.fields.filter(usable);
+  // Path columns by their path; other kinds (summaries, steps, rollups) are checked when the view's rows are read.
+  if (Array.isArray(d.columns)) out.columns = d.columns.filter((c) => (c as { path?: unknown }).path === undefined || usable((c as { path?: unknown }).path));
+  if (Array.isArray(d.sort)) out.sort = d.sort.filter((s) => usable(s?.field));
+  if (Array.isArray(d.groupBy)) out.groupBy = d.groupBy.filter((g) => usable(g?.field));
+  else if (typeof d.groupBy === "string" && !usable(d.groupBy)) out.groupBy = null;
+  if (d.layout && typeof d.layout === "object") {
+    const l: Record<string, unknown> = { ...d.layout };
+    for (const key of ["summaries", "formats", "facets"]) if (l[key] !== undefined) l[key] = keepKeys(l[key], own);
+    const item = (key: string) => (x: unknown) => own(typeof x === "string" ? x : (x as Record<string, unknown> | null)?.[key]);
+    if (Array.isArray(l.columns)) l.columns = l.columns.filter(item("key"));
+    if (Array.isArray(l.filterSections)) l.filterSections = l.filterSections.filter(item("field"));
+    if (Array.isArray(l.group)) l.group = l.group.filter(item("field"));
+    if (Array.isArray(l.cardFields)) l.cardFields = l.cardFields.filter(own);
+    if (Array.isArray(l.sort)) l.sort = l.sort.filter(item("field"));
+    out.layout = l;
+  }
+  const fits = valid(d.filter) && valid((d.layout as Record<string, unknown> | undefined)?.filter);
+  if (!fits) {
+    delete out.filter;
+    if (out.layout) {
+      const { filter: _filter, facets: _facets, ...rest } = out.layout;
+      out.layout = rest;
+    }
+  }
+  return { definition: out, fits };
+}
+
 function rowToView(r: Record<string, any>, access: Access): SavedView {
+  const read = access.schema.types.has(r.entity_type) ? readerDefinition(r.definition, access, r.entity_type) : { definition: r.definition, fits: true };
   return {
     id: Number(r.id),
     entityType: r.entity_type,
@@ -86,7 +206,8 @@ function rowToView(r: Record<string, any>, access: Access): SavedView {
     owner: { id: Number(r.owner_id), name: r.owner_name },
     shared: r.shared,
     name: r.name,
-    definition: r.definition,
+    definition: read.definition,
+    fits: read.fits,
     version: r.version,
     updatedAt: String(r.updated_at),
     editable: access.admin || Number(r.owner_id) === access.user.id,
@@ -161,7 +282,10 @@ export async function updateView(
       [id, patch.name?.trim() ?? row.name, patch.shared ?? row.shared, patch.project === undefined ? row.project_id : patch.project, JSON.stringify(definition)],
     );
     await journal(c, access.user.id, id, row.project_id === null ? null : Number(row.project_id), {
-      view: [{ name: row.name, shared: row.shared }, { name: patch.name ?? row.name, shared: patch.shared ?? row.shared }],
+      view: [
+        { name: row.name, shared: row.shared, ...(patch.definition ? { definition: row.definition } : {}) },
+        { name: patch.name ?? row.name, shared: patch.shared ?? row.shared, ...(patch.definition ? { definition } : {}) },
+      ],
     });
     return rowToView((await c.query(`${SELECT} WHERE v.id = $1`, [id])).rows[0], access);
   });
