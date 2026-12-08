@@ -1273,7 +1273,7 @@
   "account.currentPassword": "Current password",
   "account.currentOrTemporary": "Current or temporary password",
   "account.adminNoCurrent": "As an administrator you set a new password without the current one.",
-  "account.noPasswordYet":"This account has no password yet: set one to sign in from other devices.",
+  "account.noPasswordYet": "This account has no password yet: set one to sign in from other devices.",
   "account.changePassword": "Change password",
   "account.setPassword": "Set password",
   "account.setNewPassword": "Set a new password",
