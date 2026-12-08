@@ -13,6 +13,10 @@ import { SchemaCache } from "./schema-cache.ts";
 import { checkTasksModel, isTasksModel, modelFor } from "../tasks/model.ts";
 import { applyTemplates, autoTemplates, MAX_APPLY_RECORDS } from "../tasks/templates.ts";
 import { scheduleTask, type ScheduleInput } from "../tasks/schedule.ts";
+import { overviewFor, READS, readRequest, type ReadKind } from "./overview.ts";
+
+const MAX_READS = 20;
+const READ_PARALLEL = 4;
 import { exportSchema, importSchema, planImport } from "../meta/transfer.ts";
 import { FieldJobs } from "../meta/field-jobs.ts";
 import { recordHistory } from "../data/history.ts";
@@ -179,6 +183,8 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
         settings["ui.filterSections"] = sections;
         // The task model as this reader sees it: a type or field they may not see is not named (ADR-0058).
         settings["tasks.model"] = modelFor(all["tasks.model"], access);
+        // Overview widgets naming a type or field the reader may not see are left out (ADR-0062).
+        settings["ui.overview"] = overviewFor(all["ui.overview"], access);
         return { settings };
       });
       api.patch("/settings", { schema: { body: { type: "object", minProperties: 1, maxProperties: 50 } } }, async (req) => {
@@ -439,6 +445,56 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
             if (!(e instanceof StaleSchemaError)) throw e;
             return run(await schemas.reload());
           }
+        },
+      );
+
+      // Several reads in one request (ADR-0062): each runs through its own route as the same user, so validation,
+      // permissions and limits are exactly those of the route; one failing read does not fail the others.
+      api.post(
+        "/read-many",
+        {
+          schema: {
+            body: {
+              type: "object",
+              required: ["requests"],
+              additionalProperties: false,
+              properties: {
+                requests: {
+                  type: "array",
+                  minItems: 1,
+                  maxItems: MAX_READS,
+                  items: {
+                    type: "object",
+                    required: ["key", "read", "body"],
+                    additionalProperties: false,
+                    properties: { key: { type: "string", minLength: 1, maxLength: 40 }, read: { enum: [...READS] }, body: { type: "object" } },
+                  },
+                },
+              },
+            },
+          },
+        },
+        async (req) => {
+          signedIn(req);
+          const requests = (req.body as { requests: Array<{ key: string; read: ReadKind; body: Record<string, unknown> }> }).requests;
+          if (new Set(requests.map((r) => r.key)).size !== requests.length) throw new QueryError("request keys must be unique");
+          const headers: Record<string, string> = {};
+          for (const h of ["authorization", "cookie", "x-forwarded-for", "user-agent"] as const) {
+            const v = req.headers[h];
+            if (typeof v === "string") headers[h] = v;
+          }
+          const results: Record<string, { status: number; body: unknown }> = {};
+          let next = 0;
+          const worker = async () => {
+            while (next < requests.length) {
+              const r = requests[next++]!;
+              const { method, url, payload } = readRequest(r.read, r.body);
+              const res = await req.server.inject({ method, url, headers, ...(payload ? { payload } : {}) });
+              results[r.key] = { status: res.statusCode, body: res.body ? (JSON.parse(res.body) as unknown) : null };
+            }
+          };
+          await Promise.all(Array.from({ length: Math.min(READ_PARALLEL, requests.length) }, worker));
+          return { results };
         },
       );
 

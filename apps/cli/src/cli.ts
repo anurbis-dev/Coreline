@@ -88,6 +88,8 @@ Views        views list TYPE [--project ID] | views show ID | views delete ID
              views update ID [--name N] [--shared true|false] [--project ID|none] [--definition JSON] [--version N]
 Search       search TEXT [--project ID] [--types a,b] [--limit N]
 Activity     activity [--project ID] [--type T --id N] [--before SEQ] [--limit N]
+Overview     overview PROJECT                          (ADR-0062: the project's overview widgets with their data, one request)
+             read-many FILE|-                          ({ "requests": [{ "key", "read": query|count|aggregate|group-counts|columns|activity|members, "body" }] })
 Journal      journal [--actor LOGIN|ID] [--type T [--id N]] [--project ID] [--op OP] [--from ISO] [--to ISO]
                      [--limit N] [--before CURSOR]   (admin; every event as stored, newest first; T may be _schema,
                      _settings...; CURSOR is the "next" of the previous page)
@@ -277,6 +279,13 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
     }
     case "journal":
       return journal(rest, io);
+    case "read-many": {
+      const [source] = positional(rest, 1, "read-many FILE|-");
+      const doc = await json(source === "-" ? "-" : `@${source}`, io);
+      return (await client(io)).call("POST", "/api/read-many", Array.isArray(doc) ? { requests: doc } : doc);
+    }
+    case "overview":
+      return overview(rest, io);
     case "undo": {
       const { values, positionals } = parse(rest, { partial: { type: "boolean" } });
       const [tx] = need(positionals, 1, "undo TX [--partial]");
@@ -639,6 +648,26 @@ async function aggregate(rest: string[], io: Io): Promise<unknown> {
     ...(values.limit ? { limit: int(values.limit, "--limit") } : {}),
     ...(values.order ? { order: values.order } : {}),
   });
+}
+
+/** A project's overview (ADR-0062): its widgets, each with the data its read returns, loaded in one request. */
+async function overview(rest: string[], io: Io): Promise<unknown> {
+  const [idText] = positional(rest, 1, "overview PROJECT");
+  const project = int(idText!, "PROJECT");
+  const api = await client(io);
+  type Widget = { key: string; read: string; body: Record<string, unknown>; title?: string; display: string; type?: string; filter?: unknown };
+  const setting = ((await api.call("GET", "/api/ui-settings")) as { settings: { "ui.overview": { widgets: Widget[]; projects: Record<string, { widgets: Widget[] }> } } }).settings["ui.overview"];
+  const widgets = setting.projects[String(project)]?.widgets ?? setting.widgets;
+  if (!widgets.length) return { widgets: [] };
+  // As the web client does: every read limited to this project.
+  const own = { field: "project", op: "is", value: { type: "project", id: project } };
+  const requests = widgets.map((w) => ({
+    key: w.key,
+    read: w.read,
+    body: w.read === "activity" || w.read === "members" ? { ...w.body, project } : { ...w.body, filter: w.body.filter ? { and: [w.body.filter, own] } : own },
+  }));
+  const { results } = (await api.call("POST", "/api/read-many", { requests })) as { results: Record<string, { status: number; body: unknown }> };
+  return { widgets: widgets.map((w) => ({ key: w.key, title: w.title ?? null, display: w.display, type: w.type ?? null, filter: w.filter ?? null, status: results[w.key]?.status ?? null, data: results[w.key]?.body ?? null })) };
 }
 
 interface TaskModelView {
