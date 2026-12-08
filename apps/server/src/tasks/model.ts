@@ -21,6 +21,33 @@ export interface TasksModel {
   dependencies: string | null;
   /** The template types (fields fixed by ADR-0058), or null without templates. */
   templates: { type: string; itemType: string } | null;
+  /** Time logs (ADR-0059): their type and fields, and the task statuses that ask for the time spent. */
+  timeLogs?: TimeLogsModel | null;
+}
+
+export interface TimeLogsModel {
+  type: string;
+  /** Link from a time log to its task. */
+  task: string;
+  person: string;
+  date: string;
+  /** Seconds (a duration field) or a plain number. */
+  duration: string;
+  /** Optional text field for a note. */
+  description?: string | null;
+  /** Values of `status`: setting a task to one of them asks for the time spent. */
+  askOn: string[];
+}
+
+const TIME_LOG_KEYS = ["task", "person", "date", "duration"] as const;
+
+function isTimeLogs(v: unknown): v is TimeLogsModel {
+  if (v === null || typeof v !== "object" || Array.isArray(v)) return false;
+  const o = v as Record<string, unknown>;
+  if (Object.keys(o).some((k) => k !== "type" && k !== "askOn" && k !== "description" && !(TIME_LOG_KEYS as readonly string[]).includes(k))) return false;
+  if (o.description !== undefined && o.description !== null && (typeof o.description !== "string" || !KEY.test(o.description))) return false;
+  if (![o.type, ...TIME_LOG_KEYS.map((k) => o[k])].every((x) => typeof x === "string" && KEY.test(x))) return false;
+  return Array.isArray(o.askOn) && o.askOn.length <= 20 && o.askOn.every((x) => typeof x === "string" && x.length > 0 && x.length <= 40);
 }
 
 const KEY = /^[a-z][a-z0-9_]{0,39}$/;
@@ -50,10 +77,11 @@ export const TEMPLATE_ITEM_FIELDS: Readonly<Record<string, readonly FieldType[]>
 export function isTasksModel(v: unknown): v is TasksModel {
   if (v === null || typeof v !== "object" || Array.isArray(v)) return false;
   const o = v as Record<string, unknown>;
-  const allowed = new Set(["type", ...FIELD_KEYS, "templates"]);
+  const allowed = new Set(["type", ...FIELD_KEYS, "templates", "timeLogs"]);
   if (Object.keys(o).some((k) => !allowed.has(k))) return false;
   if (typeof o.type !== "string" || !KEY.test(o.type)) return false;
   for (const k of FIELD_KEYS) if (o[k] !== undefined && o[k] !== null && (typeof o[k] !== "string" || !KEY.test(o[k] as string))) return false;
+  if (o.timeLogs !== undefined && o.timeLogs !== null && !isTimeLogs(o.timeLogs)) return false;
   const t = o.templates;
   if (t === undefined || t === null) return true;
   if (typeof t !== "object" || Array.isArray(t)) return false;
@@ -73,6 +101,7 @@ export function normalizeModel(m: TasksModel): TasksModel {
     end: m.end ?? null,
     dependencies: m.dependencies ?? null,
     templates: m.templates ?? null,
+    timeLogs: m.timeLogs ?? null,
   };
 }
 
@@ -87,6 +116,9 @@ export function modelFor(model: TasksModel | null, access: Access): TasksModel |
   const out = { ...m };
   for (const k of FIELD_KEYS) if (out[k] !== null && keyProblem(access.schema, m, k) !== null) out[k] = null;
   if (out.templates && templateProblem(access.schema, out) !== null) out.templates = null;
+  // A hidden note field reads as no note; a hidden time log type or field, or a hidden status to ask on, as no time logs.
+  if (out.timeLogs?.description && !access.schema.types.get(out.timeLogs.type)?.fields.has(out.timeLogs.description)) out.timeLogs = { ...out.timeLogs, description: null };
+  if (out.timeLogs && ((out.status === null && out.timeLogs.askOn.length > 0) || timeLogProblem(access.schema, out) !== null)) out.timeLogs = null;
   return out;
 }
 
@@ -108,14 +140,41 @@ function keyProblem(schema: LoadedSchema, m: TasksModel, k: (typeof FIELD_KEYS)[
 }
 
 /** What is wrong with a model on this schema, or null. */
-export function checkTasksModel(schema: LoadedSchema, model: TasksModel): string | null {
+export function checkTasksModel(schema: LoadedSchema, model: TasksModel, parts: { timeLogs?: boolean } = {}): string | null {
   const m = normalizeModel(model);
   if (!schema.types.has(m.type)) return `unknown entity type "${m.type}"`;
   for (const k of FIELD_KEYS) {
     const problem = keyProblem(schema, m, k);
     if (problem) return problem;
   }
-  return templateProblem(schema, m);
+  // Features that do not use time logs pass `timeLogs: false`, so a time log key gone stale switches off only time logs.
+  return templateProblem(schema, m) ?? (parts.timeLogs === false ? null : timeLogProblem(schema, m));
+}
+
+function timeLogProblem(schema: LoadedSchema, m: TasksModel): string | null {
+  const tl = m.timeLogs;
+  if (!tl) return null;
+  const t = schema.types.get(tl.type);
+  if (!t) return `timeLogs: unknown entity type "${tl.type}"`;
+  const expect: Record<(typeof TIME_LOG_KEYS)[number], readonly FieldType[]> = { task: ["entity"], person: ["entity"], date: ["date"], duration: ["duration", "number"] };
+  for (const k of TIME_LOG_KEYS) {
+    const f = t.fields.get(tl[k]);
+    if (!f) return `timeLogs.${k}: "${tl.type}" has no field "${tl[k]}"`;
+    if (!expect[k].includes(f.def.type)) return `timeLogs.${k}: "${tl.type}.${tl[k]}" is a ${f.def.type} field, expected ${expect[k].join(" or ")}`;
+  }
+  if (tl.description) {
+    const f = t.fields.get(tl.description);
+    if (!f) return `timeLogs.description: "${tl.type}" has no field "${tl.description}"`;
+    if (!TEXT_TYPES.has(f.def.type)) return `timeLogs.description: "${tl.type}.${tl.description}" is a ${f.def.type} field, expected a text field`;
+  }
+  if (t.projectScoped !== schema.types.get(m.type)!.projectScoped) return `timeLogs: "${tl.type}" and "${m.type}" must both be project-scoped or both not`;
+  if (!t.fields.get(tl.task)!.def.targets?.includes(m.type)) return `timeLogs.task: "${tl.type}.${tl.task}" must link to "${m.type}"`;
+  if (tl.askOn.length) {
+    const status = m.status ? schema.types.get(m.type)?.fields.get(m.status)?.def : undefined;
+    if (!status) return "timeLogs.askOn needs tasks.model.status";
+    for (const v of tl.askOn) if (!status.values?.includes(v)) return `timeLogs.askOn: "${v}" is not a value of "${m.type}.${m.status}"`;
+  }
+  return null;
 }
 
 function templateProblem(schema: LoadedSchema, m: TasksModel): string | null {

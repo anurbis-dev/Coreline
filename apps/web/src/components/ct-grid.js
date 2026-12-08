@@ -2,13 +2,13 @@
 // projects directory. It holds the state; the table, cards, list, inspector and bars are parts in components/entity.
 
 import { t } from "../i18n/index.js";
-import { api, errorMessageKey } from "../lib/api.js";
+import { ApiError, api, errorMessageKey } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
 import { GROUP_LIMIT, groupRows } from "../lib/grouping.js";
 import { fieldLabelForGroup } from "../lib/group-label.js";
 import { nextSort, readGridState, viewFilter, writeGridState } from "../lib/grid-state.js";
 import { NAMES_EVENT, links } from "../lib/links.js";
-import { PATH_SEPARATOR, pathChoices, resolvePath } from "../lib/field-paths.js";
+import { PATH_SEPARATOR, followPath, pathChoices, pathStarts, resolvePath } from "../lib/field-paths.js";
 import { CHANGE_EVENT } from "../lib/live-view.js";
 import { DENSITIES, VIEW_MODES, choiceWidth, defaultWidth, loadConfig, saveConfig } from "../lib/page-config.js";
 import { usedFields } from "../lib/project-settings.js";
@@ -26,7 +26,7 @@ import { MAX_SUMMARIES, MAX_SUMMARY_LEVELS, aggregateSpecs, groupPath, groupsCom
 import { filterSectionsOf, loadUiSettings } from "../lib/ui-settings.js";
 import { views } from "../lib/views.js";
 import { iconButton } from "../ui/controls.js";
-import { fieldText, fieldView } from "../ui/fields.js";
+import { fieldText, fieldView, isEditable } from "../ui/fields.js";
 import { icon } from "../ui/icons.js";
 import { openMenu } from "../ui/popover.js";
 import { openSheet } from "../ui/sheet.js";
@@ -149,8 +149,10 @@ export class CtGrid extends HTMLElement {
   toolbarTools = h("div", { class: "ct-toolbar__tools" });
   footer = h("div", { class: "ct-page__footer" });
   noticeEl = h("p", { class: "ct-page__notice", role: "status" });
-  /** Resolved columns through links, per schema. @type {{ schema: unknown, fields: Map<string, Field | null> }} */
-  pathCache = { schema: null, fields: new Map() };
+  /** Resolved columns through links, per schema. @type {{ schema: unknown, fields: Map<string, Field | null>, targets: Map<string, Field | null> }} */
+  pathCache = { schema: null, fields: new Map(), targets: new Map() };
+  /** Path cells being saved, `row:key`, so a second pick waits for the first. */
+  pathSaving = new Set();
   /** The column specs the live view was opened with (JSON). */
   subscribedColumns = "";
   /** The view whose missing column values were asked for, so grouping asks once per view. @type {unknown} */
@@ -330,7 +332,7 @@ export class CtGrid extends HTMLElement {
     const type = this.type;
     if (!type || !this.schema) return undefined;
     // Cells look their field up on every draw: resolved once per schema.
-    if (this.pathCache.schema !== this.schema) this.pathCache = { schema: this.schema, fields: new Map() };
+    if (this.pathCache.schema !== this.schema) this.pathCache = { schema: this.schema, fields: new Map(), targets: new Map() };
     const cached = this.pathCache.fields.get(key);
     if (cached !== undefined) return cached ?? undefined;
     const p = resolvePath(this.schema, type.key, key);
@@ -338,6 +340,92 @@ export class CtGrid extends HTMLElement {
     const field = p && p.hops > 0 ? { ...p.field, key, label: p.label, builtin: false, editable: false, description: p.field.description || p.label } : null;
     this.pathCache.fields.set(key, field);
     return field ?? undefined;
+  }
+
+  /**
+   * Editing a cell through links (plan F2): the field at the end of the path, a record holding the cell's value, and
+   * a context whose save finds the linked record and saves it there. Null when the reader may not edit that field,
+   * when the row's values are not loaded yet, or when the row's link does not lead where the path goes.
+   * @param {RecordData} row
+   * @param {string} key
+   * @returns {{ field: Field, record: RecordData, ctx: import("../ui/fields.js").FieldContext } | null}
+   */
+  pathEdit(row, key) {
+    const shown = this.pathField(key);
+    const target = this.pathTarget(key);
+    if (!shown || !target || !isEditable(target)) return null;
+    const columns = this.view?.columns.get(row.id);
+    if (!columns || !pathStarts(row, key)) return null;
+    return {
+      field: { ...shown, editable: true },
+      // The linked record may be in another project: its links are offered as the server decides, not by this page.
+      record: { ...row, projectId: null, fields: { [key]: columns[key] } },
+      ctx: { ...this.fieldCtx, projectId: null, save: (_record, _field, next) => this.savePath(row, key, target, columns[key], next) },
+    };
+  }
+
+  /**
+   * The real field at the end of a path, with the owner type's settings (editability, choices), cached per schema.
+   * @param {string} key
+   * @returns {Field | undefined}
+   */
+  pathTarget(key) {
+    if (!this.pathField(key)) return undefined;
+    const cached = this.pathCache.targets.get(key);
+    if (cached !== undefined) return cached ?? undefined;
+    const type = /** @type {EntityType} */ (this.type);
+    const target = resolvePath(this.schema, type.key, key)?.field ?? null;
+    this.pathCache.targets.set(key, target);
+    return target ?? undefined;
+  }
+
+  /**
+   * Saves a value on the record a path leads to. The path is followed hop by hop with the reader's permissions
+   * (GET /api/records); a link that no longer leads to a live record saves nothing. The value shown must still be the
+   * linked record's value, else someone changed it meanwhile and the save is refused as a conflict; then it is saved
+   * with that record's version, so a change in between is refused too. Undo is offered as usual.
+   * @param {RecordData} row
+   * @param {string} key
+   * @param {Field} field the field at the end of the path
+   * @param {unknown} shown the value the cell showed
+   * @param {unknown} value
+   */
+  async savePath(row, key, field, shown, value) {
+    this.editing = false;
+    const busy = `${row.id}:${key}`;
+    if (this.pathSaving.has(busy)) return false;
+    this.pathSaving.add(busy);
+    try {
+      /** @type {RecordData | null} */
+      let owner;
+      try {
+        owner = /** @type {RecordData | null} */ (await followPath(row, key, (t, id) => api("GET", `/records/${t}/${id}`)));
+      } catch (e) {
+        showError(e instanceof ApiError && e.status === 404 ? t("grid.linkedMissing") : t(errorMessageKey(e)));
+        return false;
+      }
+      if (!owner) {
+        showError(t("grid.linkedMissing"));
+        return false;
+      }
+      if (JSON.stringify(owner.fields[field.key] ?? null) !== JSON.stringify(shown ?? null)) {
+        showError(t("grid.conflict"));
+        void this.view?.refreshColumns([row.id]).catch(() => {});
+        return false;
+      }
+      // The toast names the path ("Link ▸ Shot ▸ Status"), so it is clear another record changed.
+      const label = this.pathField(key)?.label ?? field.label;
+      const saved = await saveField(owner, { ...field, label }, value);
+      if (saved) {
+        const columns = this.view?.columns.get(row.id);
+        if (columns) columns[key] = value;
+        this.scheduleDraw();
+        void this.view?.refreshColumns([row.id]).catch(() => {});
+      }
+      return saved;
+    } finally {
+      this.pathSaving.delete(busy);
+    }
   }
 
   /**

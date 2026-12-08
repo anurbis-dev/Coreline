@@ -9,6 +9,7 @@ import { AuthService } from "../auth/auth.ts";
 import { PermissionService } from "../auth/permissions.ts";
 import { createTestDb, skipWithoutDb, type TestDb } from "../db/testing.ts";
 import { ensureStarterSetup, STARTER_DEPARTMENTS, STARTER_PROJECT_NAV, STARTER_FILTER_SECTIONS, STARTER_TASKS_MODEL } from "./starter.ts";
+import { checkTasksModel } from "../tasks/model.ts";
 
 describe("starter setup", { skip: skipWithoutDb }, () => {
   test("a server that already has a schema is left alone", async () => {
@@ -32,7 +33,7 @@ describe("starter setup", { skip: skipWithoutDb }, () => {
     let perms: PermissionService;
     const tokens: Record<string, string> = {};
 
-    const call = async (who: string, method: "GET" | "POST", url: string, json?: unknown) => {
+    const call = async (who: string, method: "GET" | "POST" | "PATCH", url: string, json?: unknown) => {
       const res = await app.inject({ method, url, headers: { authorization: `Bearer ${tokens[who]}` }, ...(json !== undefined ? { payload: json as object } : {}) });
       return { status: res.statusCode, body: res.body ? (res.json() as Record<string, any>) : {} };
     };
@@ -147,6 +148,41 @@ describe("starter setup", { skip: skipWithoutDb }, () => {
       assert.equal((await update("version", id(7), { description: "no" })).status, 409);
       // Departments and people are readable.
       assert.equal((await call("ann", "POST", "/api/query", { type: "department" })).body.records.length, STARTER_DEPARTMENTS.length);
+
+      // Time logs (ADR-0059): on in a new project; Ann logs her own time (person and date default), not Bob's.
+      assert.deepEqual((await call("ann", "GET", "/api/ui-settings")).body.settings["tasks.model"].timeLogs, STARTER_TASKS_MODEL.timeLogs);
+      const log = await call("ann", "POST", "/api/batch", { ops: [{ op: "create", type: "time_log", fields: { project: { type: "project", id: id(2) }, task: { type: "task", id: id(4) }, duration: 5400 } }] });
+      assert.equal(log.status, 200, JSON.stringify(log.body));
+      assert.deepEqual(log.body.records[0].fields.person, { type: "person", id: id(0) });
+      assert.equal(typeof log.body.records[0].fields.date, "string");
+      const forBob = await call("ann", "POST", "/api/batch", { ops: [{ op: "create", type: "time_log", fields: { project: { type: "project", id: id(2) }, task: { type: "task", id: id(4) }, person: { type: "person", id: id(1) }, duration: 60 } }] });
+      assert.equal(forBob.status, 403, JSON.stringify(forBob.body));
+      assert.equal((await update("time_log", log.body.records[0].id, { duration: 3600 })).status, 200, "her own log she may fix");
+      // The logged total on the task, through the summary column (ADR-0020).
+      const total = await call("ann", "POST", "/api/query", {
+        type: "task",
+        filter: { field: "id", op: "is", value: id(4) },
+        columns: [{ key: "logged", summary: { type: "time_log", via: "task", op: "sum", field: "duration" } }],
+      });
+      assert.equal(total.body.records[0].columns.logged, 3600);
+      // The setting is checked against the schema.
+      const bad = async (timeLogs: Record<string, unknown>) =>
+        (await call("admin", "PATCH", "/api/settings", { "tasks.model": { ...STARTER_TASKS_MODEL, timeLogs: { ...STARTER_TASKS_MODEL.timeLogs, ...timeLogs } } })).status;
+      assert.equal(await bad({ askOn: ["nope"] }), 400, "a status the task does not have");
+      assert.equal(await bad({ duration: "date" }), 400, "a date is not a duration");
+      assert.equal(await bad({ task: "person" }), 400, "the task link must link to tasks");
+      assert.equal(await bad({ type: "nothing" }), 400);
+      assert.equal(await bad({ extra: "x" }), 400);
+      // Without a status, time logs work as long as nothing asks on a status.
+      const noStatus = { ...STARTER_TASKS_MODEL, status: null, timeLogs: { ...STARTER_TASKS_MODEL.timeLogs!, askOn: [] } };
+      assert.equal((await call("admin", "PATCH", "/api/settings", { "tasks.model": noStatus })).status, 200);
+      assert.deepEqual((await call("ann", "GET", "/api/ui-settings")).body.settings["tasks.model"].timeLogs, noStatus.timeLogs);
+      assert.equal((await call("admin", "PATCH", "/api/settings", { "tasks.model": STARTER_TASKS_MODEL })).status, 200);
+      // A time log key gone stale switches off only time logs, not templates.
+      const schema = await meta.load();
+      const stale = { ...STARTER_TASKS_MODEL, timeLogs: { ...STARTER_TASKS_MODEL.timeLogs!, askOn: ["gone"] } };
+      assert.match(checkTasksModel(schema, stale) ?? "", /askOn/);
+      assert.equal(checkTasksModel(schema, stale, { timeLogs: false }), null);
     });
   });
 });

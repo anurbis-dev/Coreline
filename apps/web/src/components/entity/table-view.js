@@ -228,8 +228,11 @@ export class TableView {
   drawValue(field, record) {
     const { page } = this;
     if (field.key === THUMBNAIL_KEY) return page.thumbs.draw(record.id, page.view?.columns.get(record.id)?.[THUMBNAIL_KEY]);
-    // A column through links (plan F2): the value fetched with the row, shown read-only.
+    // A column through links (plan F2): the value fetched with the row; editable when the reader may edit the
+    // field at the end of the path, and then saved on the linked record.
     if (field.key.includes(".")) {
+      const edit = page.pathEdit(record, field.key);
+      if (edit) return fieldView(edit.field, edit.record, edit.ctx);
       const value = page.view?.columns.get(record.id)?.[field.key];
       return fieldView(field, { ...record, fields: { [field.key]: value } }, { ...page.fieldCtx, save: undefined });
     }
@@ -306,9 +309,16 @@ export class TableView {
     const cell = /** @type {HTMLElement | null} */ (target.closest("[data-field]"));
     const row = /** @type {HTMLElement | null} */ (target.closest("[data-id]"));
     if (!cell || !row) return;
-    const field = this.page.fieldOf(cell.dataset.field ?? "");
+    const key = cell.dataset.field ?? "";
+    const field = this.page.fieldOf(key);
     const record = this.page.view?.records.get(Number(row.dataset.id));
-    if (!field || !record || !isEditable(field) || field.key === THUMBNAIL_KEY) return;
+    if (!field || !record || field.key === THUMBNAIL_KEY) return;
+    if (key.includes(".")) {
+      const edit = this.page.pathEdit(record, key);
+      if (edit) editField(cell, edit.field, edit.record, edit.ctx);
+      return;
+    }
+    if (!isEditable(field)) return;
     editField(cell, field, record, this.page.fieldCtx);
   }
 

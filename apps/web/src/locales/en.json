@@ -1349,6 +1349,7 @@
   "grid.addLinkedField": "Add a linked field",
   "grid.noLinkedFields": "No linked fields to add",
   "grid.linkedFieldsFull": "At most {max} linked columns: hide one to add another",
+  "grid.linkedMissing": "The linked record cannot be reached any more: nothing was saved.",
   "summary.title": "Summary",
   "summary.none": "None",
   "summary.total": {

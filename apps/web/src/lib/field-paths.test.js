@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parsePath, pathChoices, resolvePath } from "./field-paths.js";
+import { followPath, parsePath, pathChoices, pathStarts, resolvePath } from "./field-paths.js";
 
 const field = (/** @type {string} */ key, /** @type {string} */ type, extra = {}) => ({ key, label: key[0].toUpperCase() + key.slice(1), type, builtin: false, required: false, filterable: true, unique: false, description: "", ...extra });
 const schema = /** @type {any} */ ({
@@ -48,4 +48,27 @@ test("the picker offers fields, and the way into linked types", () => {
   assert.deepEqual(deeper.map((c) => c.path), ["entity:shot.code", "entity:shot.sequence"]);
   // No further than the hop limit.
   assert.equal(pathChoices(schema, schema.entityTypes[1], "x.y.z", 3).find((c) => c.field.key === "sequence")?.next, undefined);
+});
+
+test("following a path reads each linked record, and stops at an empty, wrong or deleted link", async () => {
+  /** @type {Record<string, any>} */
+  const db = {
+    "shot:1": { type: "shot", id: 1, version: 3, fields: { sequence: { type: "sequence", id: 7 } } },
+    "sequence:7": { type: "sequence", id: 7, version: 9, fields: { status: "ip" } },
+    "shot:2": { type: "shot", id: 2, version: 1, fields: { sequence: { type: "sequence", id: 8 } } },
+    "sequence:8": { type: "sequence", id: 8, version: 2, deleted: true, fields: {} },
+  };
+  /** @type {string[]} */
+  const asked = [];
+  const fetch = async (/** @type {string} */ t, /** @type {number} */ id) => (asked.push(`${t}:${id}`), db[`${t}:${id}`]);
+  const task = (/** @type {any} */ entity) => ({ type: "task", id: 1, version: 1, fields: { entity } });
+  assert.equal((await followPath(task({ type: "shot", id: 1 }), "entity:shot.sequence.status", fetch))?.id, 7);
+  assert.deepEqual(asked, ["shot:1", "sequence:7"]);
+  assert.equal((await followPath(task({ type: "shot", id: 1 }), "entity:shot.status", fetch))?.version, 3);
+  assert.equal(await followPath(task(null), "entity:shot.status", fetch), null, "empty link");
+  assert.equal(await followPath(task({ type: "asset", id: 1 }), "entity:shot.status", fetch), null, "another type");
+  assert.equal(await followPath(task({ type: "shot", id: 2 }), "entity:shot.sequence.status", fetch), null, "deleted on the way");
+  assert.equal(pathStarts(task({ type: "shot", id: 1 }), "entity:shot.status"), true);
+  assert.equal(pathStarts(task({ type: "asset", id: 1 }), "entity:shot.status"), false);
+  assert.equal(pathStarts(task(null), "entity:shot.status"), false);
 });

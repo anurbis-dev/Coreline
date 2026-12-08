@@ -63,6 +63,7 @@ Records      query TYPE [--filter JSON] [--sort f,-g] [--limit N] [--all] [--del
              restore TYPE ID --version N | batch FILE|-
 Tasks        tasks templates [TYPE] | tasks apply-template TYPE --ids 1,2,3 [--template ID]   (ADR-0058; undo with the printed tx)
              tasks schedule ID [--start D] [--end D] [--shift] [--version V]   (ADR-0059; --shift moves the tasks that wait for it)
+             tasks log TASK DURATION [--date D] [--note TEXT] | tasks time TASK...   (ADR-0059; DURATION like 1h30m, 90m, 5400)
 Bulk         bulk TYPE (--ids 1,2,3 | --filter JSON) [--set k=v...] [--add field=N...] [--append field=JSON...]
                   [--remove field=JSON...] [--expect COUNT]      (one transaction; prints its tx for undo)
                   [--move field=JSON...] [--before field=JSON...]   (ADR-0043: place appended / moved list items)
@@ -640,10 +641,29 @@ async function aggregate(rest: string[], io: Io): Promise<unknown> {
   });
 }
 
+interface TaskModelView {
+  type: string;
+  timeLogs: { type: string; task: string; person: string; date: string; duration: string; description?: string | null; askOn: string[] } | null;
+}
+
+/** Seconds from "1h30m", "90m", "45s", "2.5h" or a plain number of seconds. */
+export function parseDuration(text: string): number {
+  const t = text.trim();
+  if (/^\d+(\.\d+)?$/.test(t)) {
+    if (Math.round(Number(t)) < 1) throw new CliError(EXIT.usage, `"${text}" is less than a second`);
+    return Math.round(Number(t));
+  }
+  const m = /^(?:(\d+(?:\.\d+)?)h)?\s*(?:(\d+(?:\.\d+)?)m)?\s*(?:(\d+)s)?$/.exec(t);
+  if (!t || !m || !(m[1] || m[2] || m[3])) throw new CliError(EXIT.usage, `"${text}" is not a duration: use 1h30m, 90m, 45s or seconds`);
+  const seconds = Math.round(Number(m[1] ?? 0) * 3600 + Number(m[2] ?? 0) * 60 + Number(m[3] ?? 0));
+  if (seconds < 1) throw new CliError(EXIT.usage, `"${text}" is less than a second`);
+  return seconds;
+}
+
 /** Task templates (ADR-0058): list them, or apply them to records as one batch with undo. */
 async function tasks(rest: string[], io: Io): Promise<unknown> {
   const [sub, ...more] = rest;
-  const usage = "tasks templates [TYPE] | tasks apply-template TYPE --ids 1,2,3 [--template ID] | tasks schedule ID [--start D] [--end D] [--shift] [--version V]";
+  const usage = "tasks templates [TYPE] | tasks apply-template TYPE --ids 1,2,3 [--template ID] | tasks schedule ID [--start D] [--end D] [--shift] [--version V] | tasks log TASK DURATION [--date D] [--note TEXT] | tasks time TASK...";
   const api = await client(io);
   if (sub === "templates") {
     const [type] = parse(more, {}).positionals;
@@ -670,6 +690,41 @@ async function tasks(rest: string[], io: Io): Promise<unknown> {
         items: items.filter((i) => (i.fields.template as { id?: number } | null)?.id === t.id).map((i) => ({ id: i.id, ...i.fields })),
       })),
     };
+  }
+  if (sub === "log" || sub === "time") {
+    const model = ((await api.call("GET", "/api/ui-settings")) as { settings: { "tasks.model": TaskModelView | null } }).settings["tasks.model"];
+    const tl = model?.timeLogs;
+    if (!model || !tl) throw new CliError(EXIT.invalid, "time logs are off: set tasks.model with timeLogs (ADR-0059)");
+    if (sub === "time") {
+      const ids = parse(more, {}).positionals.map((x) => int(x, "TASK"));
+      if (!ids.length) throw new CliError(EXIT.usage, `usage: coreline ${usage}`);
+      if (ids.length > 5000) throw new CliError(EXIT.usage, "at most 5000 tasks at once");
+      const r = (await api.call("POST", "/api/aggregate", {
+        type: tl.type,
+        filter: { field: tl.task, op: "in", value: ids.map((id) => ({ type: model.type, id })) },
+        aggregates: [{ field: tl.duration, op: "sum" }],
+        groupBy: [{ field: tl.task }],
+        limit: ids.length,
+      })) as { groups: Array<{ by: Array<{ id: number } | null>; values: Record<string, number | null> }>; truncated?: boolean };
+      if (r.truncated) throw new CliError(EXIT.invalid, "the totals were cut short; ask for fewer tasks");
+      const total = new Map(r.groups.map((g) => [g.by[0]?.id, Object.values(g.values)[0] ?? 0]));
+      return { tasks: ids.map((id) => ({ id, [tl.duration]: total.get(id) ?? 0 })) };
+    }
+    const { values, positionals } = parse(more, { date: { type: "string" }, note: { type: "string" } });
+    const [taskText, durationText] = need(positionals, 2, usage);
+    const taskId = int(taskText!, "TASK");
+    const seconds = parseDuration(durationText!);
+    const task = (await api.call("GET", `/api/records/${model.type}/${taskId}`)) as { projectId: number | null };
+    if (values.note !== undefined && !tl.description) throw new CliError(EXIT.invalid, "--note needs tasks.model.timeLogs.description");
+    const fields: Record<string, unknown> = {
+      ...(task.projectId !== null ? { project: { type: "project", id: task.projectId } } : {}),
+      [tl.task]: { type: model.type, id: taskId },
+      [tl.duration]: seconds,
+      // The person is left to the field's default ({ me } in the starter), so a role that may not set it still logs.
+      ...(values.date !== undefined ? { [tl.date]: values.date } : {}),
+      ...(values.note !== undefined ? { [tl.description!]: values.note } : {}),
+    };
+    return api.call("POST", "/api/batch", { ops: [{ op: "create", type: tl.type, fields }] });
   }
   if (sub === "schedule") {
     const { values, positionals } = parse(more, { start: { type: "string" }, end: { type: "string" }, shift: { type: "boolean" }, version: { type: "string" } });
