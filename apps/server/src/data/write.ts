@@ -86,7 +86,13 @@ export async function applyBatch(
   actorId: number | null,
   ops: readonly WriteOp[],
   access?: Access,
-  options: { maxOps?: number; timeZone?: string; extend?: BatchExtension } = {},
+  options: {
+    maxOps?: number;
+    timeZone?: string;
+    extend?: BatchExtension;
+    /** Runs in the transaction after the operations; throwing rolls the batch back (ADR-0059: the plan still holds). */
+    verify?: (client: pg.ClientBase) => Promise<void>;
+  } = {},
 ): Promise<WriteResult> {
   if (ops.length === 0) return { seq: null, records: [] };
   const maxOps = options.maxOps ?? MAX_BATCH;
@@ -106,6 +112,7 @@ export async function applyBatch(
     // A task may not end up upstream of itself (ADR-0058), whatever path wrote its dependencies.
     const cycle = await dependencyCycle(client, schema, ops, results.map((r) => r.record.id));
     if (cycle) throw new WriteError(cycle.index, "these dependencies would make a cycle: a task would wait for itself", cycle.field);
+    if (options.verify) await options.verify(client);
     let allOps: readonly WriteOp[] = ops;
     let all = results;
     const more = options.extend ? await options.extend.plan(client, results) : [];

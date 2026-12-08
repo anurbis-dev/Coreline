@@ -203,6 +203,10 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     assert.equal((await cli("admin", ["tasks", "apply-template", "task"])).code, EXIT.usage);
     assert.equal((await cli("admin", ["tasks", "templates"])).code, EXIT.invalid);
     assert.equal((await cli("admin", ["tasks", "apply-template", "task", "--ids", "1"])).code, EXIT.invalid);
+    // Scheduling (ADR-0059): off without the model; the server's tests cover moving.
+    assert.equal((await cli("admin", ["tasks", "schedule", "1"])).code, EXIT.usage);
+    assert.equal((await cli("admin", ["tasks", "schedule", "1", "--end", "2027-01-01"])).code, EXIT.invalid);
+    assert.equal((await cli("admin", ["tasks", "schedule", "1", "--end", "2027-01-01", "--version", "1"])).code, EXIT.invalid);
     // Sorting through a link path (ADR-0048).
     assert.deepEqual((await ok("admin", ["query", "task", "--sort=-project.name,name"])).records.map((r: { fields: { name: string } }) => r.fields.name), ["anim", "comp"]);
     // A path with a type hint: the operation is the last known op name.
