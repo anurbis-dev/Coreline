@@ -12,6 +12,8 @@ test("the state survives a trip through the address", () => {
   assert.deepEqual(readGridState(search), state);
   assert.equal(writeGridState({ q: " ", filter: { and: [] }, sort: [] }), "");
   assert.deepEqual(readGridState("?f=%7Bbroken"), { q: "", filter: null, sort: [] });
+  assert.deepEqual(readGridState(writeGridState({ q: "", filter: null, sort: [], view: 12 })), { q: "", filter: null, sort: [], view: 12 }, "the saved view");
+  assert.deepEqual(readGridState("?v=abc"), { q: "", filter: null, sort: [] });
 });
 
 test("the view filter adds the project and the search text", () => {
