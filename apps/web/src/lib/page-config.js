@@ -4,7 +4,7 @@
 // fields drop out, new ones appear hidden.
 
 import { cleanSpec } from "./filter-panel.js";
-import { cleanSummaries } from "./summaries.js";
+import { cleanSummaries, groupKey } from "./summaries.js";
 import { readPersonal, writePersonal } from "./personal-storage.js";
 
 /**
@@ -169,7 +169,7 @@ export function normalizeConfig(saved, fields, displayField, options = {}) {
     columns: columns.length ? columns : base.columns,
     formats: raw.formats && typeof raw.formats === "object" ? raw.formats : {},
     group: Array.isArray(raw.group) ? raw.group.filter((g) => known.has(g?.field)).map((g) => ({ field: g.field, dir: g.dir === "desc" ? "desc" : "asc" })) : [],
-    collapsed: raw.collapsed && typeof raw.collapsed === "object" ? raw.collapsed : {},
+    collapsed: raw.collapsed && typeof raw.collapsed === "object" ? migrateCollapsed(raw.collapsed) : {},
     cardFields: Array.isArray(raw.cardFields) ? raw.cardFields.filter((k) => known.has(k)) : base.cardFields,
     inspector: raw.inspector === undefined ? base.inspector : Boolean(raw.inspector),
     inspectorWidth: Number(raw.inspectorWidth) || base.inspectorWidth,
@@ -320,4 +320,26 @@ export function configToStore(stored, config) {
     group: sameHere ? storedGroup.map((g) => ({ field: g.field, dir: g.dir === "desc" ? "desc" : "asc" })) : config.group,
     cardFields,
   };
+}
+
+/**
+ * Collapsed group paths saved before group keys were `groupKey`s (links were their JSON, now `type:id`), rewritten so
+ * the groups stay collapsed; a path that cannot be read stays as it is and simply matches no group.
+ * @param {Record<string, boolean>} collapsed
+ * @returns {Record<string, boolean>}
+ */
+export function migrateCollapsed(collapsed) {
+  /** @type {Record<string, boolean>} */
+  const out = {};
+  for (const [path, value] of Object.entries(collapsed)) {
+    const next = path.replace(/=([[{].*?[\]}])(?=\/[^/=]+=|$)/g, (whole, json) => {
+      try {
+        return `=${groupKey(JSON.parse(json))}`;
+      } catch {
+        return whole;
+      }
+    });
+    out[next] = value;
+  }
+  return out;
 }

@@ -1351,7 +1351,10 @@
   "grid.linkedFieldsFull": "At most {max} linked columns: hide one to add another",
   "summary.title": "Summary",
   "summary.none": "None",
-  "summary.total": "{count} records",
+  "summary.total": {
+    "one": "{count} record",
+    "other": "{count} records"
+  },
   "summary.op.sum": "Sum",
   "summary.op.avg": "Average",
   "summary.op.min": "Minimum",
@@ -1361,5 +1364,8 @@
   "summary.op.breakdown": "Breakdown",
   "summary.op.count_distinct": "Distinct values",
   "summary.op.count_value": "With a value",
-  "summary.op.count_empty": "Empty"
+  "summary.op.count_empty": "Empty",
+  "summary.part": "{label}: {count}",
+  "summary.error": "!",
+  "summary.full": "At most {count} summaries"
 }

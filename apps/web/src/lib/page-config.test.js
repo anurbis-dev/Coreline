@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { CONFIG_VERSION, DENSITY_ROWS, INDEX_WIDTH, choiceWidth, configToStore, defaultConfig, keepUnofferedColumns, moveColumn, normalizeConfig, pinnedOffsets, thumbnailWidth, visibleColumns } from "./page-config.js";
+import { CONFIG_VERSION, DENSITY_ROWS, INDEX_WIDTH, choiceWidth, configToStore, defaultConfig, keepUnofferedColumns, migrateCollapsed, moveColumn, normalizeConfig, pinnedOffsets, thumbnailWidth, visibleColumns } from "./page-config.js";
 
 const field = (key, type = "text", builtin = false) => ({ key, label: key, type, builtin, required: false, filterable: false, unique: false, description: "" });
 const fields = [field("id", "number", true), field("@thumbnail", "thumbnail"), field("code"), field("status", "status"), field("description", "longtext"), field("cut_in", "number")];
@@ -144,4 +144,12 @@ test("columns and groups through links are kept while the path can be followed (
   assert.deepEqual(config.group, [{ field: "entity:shot.sequence", dir: "asc" }]);
   // Without a resolver (a page that cannot follow paths) they drop out.
   assert.equal(normalizeConfig(saved, fields, "code").columns.some((c) => c.key.includes(".")), false);
+});
+
+test("collapsed groups saved with the old link keys stay collapsed", () => {
+  assert.deepEqual(migrateCollapsed({ '/step={"type":"step","id":4}/status=ip': true, "/status=fin": true, '/assignees=[{"type":"person","id":2}]': true }), {
+    "/step=step:4/status=ip": true,
+    "/status=fin": true,
+    '/assignees=["person:2"]': true,
+  });
 });

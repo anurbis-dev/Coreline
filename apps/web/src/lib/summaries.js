@@ -8,10 +8,15 @@
  * @typedef {{ key: string, op: string, field?: string }} AggregateSpec
  */
 
-const NUMBER_TYPES = new Set(["number", "percent", "duration", "currency"]);
+/** The server's limits on one /api/aggregate request (ADR-0048). */
+export const MAX_SUMMARIES = 20;
+export const MAX_SUMMARY_LEVELS = 3;
+
+// The shared package's type families (packages/shared/src/schema.ts; summaries.test.js keeps them equal).
+export const NUMBER_TYPES = new Set(["number", "percent", "duration", "currency", "timecode"]);
 const DATE_TYPES = new Set(["date", "datetime"]);
 const CHOICE_TYPES = new Set(["status", "enum", "checkbox"]);
-const DISTINCT_TYPES = new Set(["entity", "multi_entity", "tags", "multi_enum", "text", "url", "email"]);
+const DISTINCT_TYPES = new Set(["entity", "multi_entity", "tags", "multi_enum", "text", "url", "email", "color"]);
 /** Field types that cannot be summarized (no value to count or compare). */
 const NONE = new Set(["longtext", "file", "image", "thumbnail"]);
 
@@ -47,7 +52,7 @@ export function aggregateSpecs(summaries, fieldOf) {
     if (!field || !s || !summaryOps(field).includes(s.op)) continue;
     out.push({ key, op: s.op, field: key });
   }
-  return out;
+  return out.slice(0, MAX_SUMMARIES);
 }
 
 /**

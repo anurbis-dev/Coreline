@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { aggregateSpecs, cleanSummaries, groupKey, groupPath, groupsComparable, summaryOps } from "./summaries.js";
+import { NUMBER_TYPES as SHARED_NUMBER_TYPES } from "../../../../packages/shared/src/schema.ts";
+import { NUMBER_TYPES, aggregateSpecs, cleanSummaries, groupKey, groupPath, groupsComparable, summaryOps } from "./summaries.js";
 
 const field = (/** @type {string} */ key, /** @type {string} */ type) => /** @type {any} */ ({ key, label: key, type, builtin: false, required: false, filterable: true, unique: false, description: "" });
 
@@ -10,6 +11,8 @@ test("operations follow the field type", () => {
   assert.deepEqual(summaryOps(field("status", "status")), ["breakdown", "count_value", "count_empty"]);
   assert.deepEqual(summaryOps(field("assignees", "multi_entity")), ["count_distinct", "count_value", "count_empty"]);
   assert.deepEqual(summaryOps(field("notes", "longtext")), []);
+  assert.deepEqual(summaryOps(field("cut", "timecode")).slice(0, 4), ["sum", "avg", "min", "max"]);
+  assert.deepEqual([...NUMBER_TYPES].sort(), [...SHARED_NUMBER_TYPES].sort(), "the shared number types");
 });
 
 test("the request asks only for summaries their field still allows, keyed by column", () => {

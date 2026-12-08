@@ -153,7 +153,7 @@ export class TableView {
     }
     render(
       this.foot,
-      h("div", { class: "ct-table__cell ct-table__cell--index ct-table__cell--pinned ct-num", role: "rowheader", title: summary.error ?? t("summary.total", { count: summary.count }) }, summary.error ? "!" : String(summary.count)),
+      h("div", { class: "ct-table__cell ct-table__cell--index ct-table__cell--pinned ct-num", role: "rowheader", title: summary.error ?? t("summary.total", { count: summary.count }) }, summary.error ? t("summary.error") : String(summary.count)),
       this.drawn.map((col, i) => {
         const left = this.offsets.get(col.key);
         const last = col.pinned && !this.drawn[i + 1]?.pinned;

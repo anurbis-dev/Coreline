@@ -22,7 +22,7 @@ import { clickSelection } from "../lib/selection.js";
 import { currentUser } from "../lib/session.js";
 import { THUMBNAIL_COLUMN, THUMBNAIL_KEY } from "../lib/thumbnails.js";
 import { createStaleWatch } from "../lib/stale-watch.js";
-import { aggregateSpecs, groupKey, groupPath, groupsComparable, summaryOps } from "../lib/summaries.js";
+import { MAX_SUMMARIES, MAX_SUMMARY_LEVELS, aggregateSpecs, groupPath, groupsComparable, summaryOps } from "../lib/summaries.js";
 import { filterSectionsOf, loadUiSettings } from "../lib/ui-settings.js";
 import { views } from "../lib/views.js";
 import { iconButton } from "../ui/controls.js";
@@ -74,8 +74,9 @@ function breakdownBar(schema, field, parts) {
   for (const p of parts) {
     const choice = choices.find((c) => c.key === p.value);
     const label = p.value === null || p.value === undefined ? t("filter.noValue") : field.type === "checkbox" ? t(p.value ? "filter.yes" : "filter.no") : (choice?.label ?? String(p.value));
-    names.push(`${label}: ${p.count}`);
-    const seg = h("span", { class: "ct-breakdown__part", title: `${label}: ${p.count}` });
+    const name = t("summary.part", { label, count: p.count });
+    names.push(name);
+    const seg = h("span", { class: "ct-breakdown__part", title: name });
     seg.style.flexGrow = String(p.count);
     if (choice?.color) seg.style.background = choice.color;
     bar.append(seg);
@@ -294,6 +295,8 @@ export class CtGrid extends HTMLElement {
     this.buildBody();
     // Compared with what the live view was opened with: the schema may have made a path readable or not.
     if (this.subscribedColumns !== this.columnsKey()) this.subscribe();
+    // A field's type or access may have changed what its summary can be.
+    else this.loadSummaries();
   }
 
   /**
@@ -468,8 +471,7 @@ export class CtGrid extends HTMLElement {
         const field = this.fieldOf(key);
         // A group through links reads the row's column value (fetched with the records, ADR-0020).
         const value = isPathKey(key) ? view.columns.get(id)?.[key] : view.records.get(id)?.fields[key];
-        // Keys as `groupKey` makes them, so the server's per-group summaries find their group rows (plan F3).
-        return field ? { ...fieldLabelForGroup(value, fieldText(this.schema, field, value), t("filter.noValue")), key: groupKey(value) } : { key: "", label: "" };
+        return field ? fieldLabelForGroup(value, fieldText(this.schema, field, value), t("filter.noValue")) : { key: "", label: "" };
       },
       config.collapsed,
     );
@@ -562,15 +564,18 @@ export class CtGrid extends HTMLElement {
     if (!config || !type) return;
     const aggregates = config.viewMode === "table" ? aggregateSpecs(config.summaries, (k) => this.fieldOf(k)) : [];
     if (!aggregates.length) {
+      this.summaryTicket++;
       this.summary = null;
       this.summaryWatch?.stop();
       this.summaryWatch = null;
       this.table?.drawFoot();
+      this.scheduleDraw();
       return;
     }
     const filter = viewFilter(this.state, this.projectId, undefined, listKeys(this.schema, type));
     const levels = config.group.map((g) => g.field);
-    const grouped = levels.length > 0 && groupsComparable(levels.map((k) => this.fieldOf(k)));
+    // Deeper groupings than the server takes get totals only.
+    const grouped = levels.length > 0 && levels.length <= MAX_SUMMARY_LEVELS && groupsComparable(levels.map((k) => this.fieldOf(k)));
     this.summaryWatch ??= createStaleWatch(() => this.loadSummaries());
     this.summaryWatch.set(type.key, [...aggregates.map((a) => a.key), ...levels].filter(isPathKey), filter);
     const ticket = ++this.summaryTicket;
@@ -595,6 +600,7 @@ export class CtGrid extends HTMLElement {
         if (ticket !== this.summaryTicket) return;
         this.summary = { count: 0, values: {}, groups: new Map(), error: t(errorMessageKey(e)) };
         this.table?.drawFoot();
+        this.scheduleDraw();
       },
     );
   }
@@ -613,7 +619,6 @@ export class CtGrid extends HTMLElement {
     if (op === "breakdown" && Array.isArray(value)) return breakdownBar(this.schema, field, /** @type {{ value: unknown, count: number }[]} */ (value));
     if (value === null) return h("span", { class: "ct-muted" }, "—");
     if (op === "count_value" || op === "count_empty" || op === "count_distinct") return h("span", { class: "ct-num" }, new Intl.NumberFormat().format(Number(value)));
-    if (op === "avg") return h("span", { class: "ct-num" }, new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(Number(value)));
     return h("span", { class: "ct-num" }, fieldText(this.schema, field, value));
   }
 
@@ -627,6 +632,13 @@ export class CtGrid extends HTMLElement {
     if (!config) return;
     if (op) config.summaries[key] = { op };
     else delete config.summaries[key];
+    // The old value is not drawn in the new operation's format while the new one loads.
+    if (this.summary) {
+      delete this.summary.values[key];
+      for (const values of this.summary.groups.values()) delete values[key];
+      this.table?.drawFoot();
+      this.scheduleDraw();
+    }
     this.saveConfig();
     this.loadSummaries();
   }
@@ -640,9 +652,11 @@ export class CtGrid extends HTMLElement {
     const field = this.fieldOf(key);
     if (!field) return [];
     const current = this.config?.summaries[key]?.op ?? null;
+    // A new summary past what one request takes is not offered.
+    const full = current === null && Object.keys(this.config?.summaries ?? {}).length >= MAX_SUMMARIES;
     return [
       { label: t("summary.none"), active: current === null, onSelect: () => this.setSummary(key, null) },
-      ...summaryOps(field).map((op) => ({ label: t(`summary.op.${op}`), active: op === current, onSelect: () => this.setSummary(key, op) })),
+      ...summaryOps(field).map((op) => ({ label: t(`summary.op.${op}`), active: op === current, disabled: full, ...(full ? { hint: t("summary.full", { count: MAX_SUMMARIES }) } : {}), onSelect: () => this.setSummary(key, op) })),
     ];
   }
 
