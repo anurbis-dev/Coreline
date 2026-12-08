@@ -1414,5 +1414,16 @@
   "overview.widget.versions": "Latest versions",
   "overview.widget.notes": "Open notes",
   "overview.widget.activity": "Activity",
-  "overview.widget.team": "Team"
+  "overview.widget.team": "Team",
+  "myTasks.groupOverdue": "Overdue",
+  "myTasks.groupToday": "Today",
+  "myTasks.groupWeek": "This week",
+  "myTasks.groupLater": "Later",
+  "myTasks.groupNone": "No due date",
+  "inbox.mentions": "Mentions",
+  "inbox.toMe": "To me",
+  "inbox.following": "Following",
+  "inbox.filters": "Show",
+  "inbox.emptyFiltered": "Nothing here with these filters.",
+  "inbox.retry": "Try again"
 }
