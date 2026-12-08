@@ -111,3 +111,42 @@ export function pathChoices(schema, type, prefix, hops) {
       return choice;
     });
 }
+
+/**
+ * @typedef {{ type: string, id: number, version: number, deleted?: boolean, fields: Record<string, unknown> }} HopRecord
+ */
+
+/**
+ * Follows a path from a record to the record that holds its last field, hop by hop. `fetch` reads one record with
+ * the reader's permissions (GET /api/records). Returns null when a link is empty, of another type than the path
+ * names, or leads to a deleted record (the server's path columns stop there too); errors from `fetch` propagate.
+ * @param {HopRecord} start
+ * @param {string} path
+ * @param {(type: string, id: number) => Promise<HopRecord>} fetch
+ * @returns {Promise<HopRecord | null>}
+ */
+export async function followPath(start, path, fetch) {
+  /** @type {HopRecord} */
+  let current = start;
+  for (const seg of parsePath(path).slice(0, -1)) {
+    const ref = /** @type {{ type?: unknown, id?: unknown } | null | undefined} */ (current.fields[seg.key]);
+    if (!ref || typeof ref !== "object" || typeof ref.type !== "string" || typeof ref.id !== "number") return null;
+    if (seg.type && ref.type !== seg.type) return null;
+    current = await fetch(ref.type, ref.id);
+    if (!current || current.deleted) return null;
+  }
+  return current;
+}
+
+/**
+ * Whether a row's first link on a path leads anywhere (of the type the path names): a cell the path cannot reach
+ * from this row is not offered for editing.
+ * @param {{ fields: Record<string, unknown> }} row
+ * @param {string} path
+ */
+export function pathStarts(row, path) {
+  const [first] = parsePath(path);
+  if (!first) return false;
+  const ref = /** @type {{ type?: unknown } | null | undefined} */ (row.fields[first.key]);
+  return Boolean(ref) && typeof ref === "object" && (!first.type || ref?.type === first.type);
+}
