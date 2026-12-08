@@ -1718,7 +1718,8 @@ async function me(rest: string[], io: Io): Promise<unknown> {
   }
   if (sub === "password") {
     const { values } = parse(more, { "keep-sessions": { type: "boolean" } });
-    // Two lines: the current password, then the new one. One line only for an account that has no password yet.
+    // Two lines: the current password, then the new one. One line only for an account that has no password yet,
+    // or for an administrator, who sets a new password without the current one (ADR-0054).
     const lines = (await io.readStdin()).split(/\r?\n/);
     if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
     if (lines.length !== 1 && lines.length !== 2) throw new CliError(EXIT.usage, "give the current and the new password on stdin, one per line");

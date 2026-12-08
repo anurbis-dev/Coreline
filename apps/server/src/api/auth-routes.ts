@@ -226,7 +226,8 @@ export function registerAuthRoutes(api: FastifyInstance, deps: ApiDeps, guards: 
     return { account: await deps.auth.account(a.user.id, a.sessionId) };
   });
 
-  // The user's own new password: the current one is checked when the account has one. Wrong answers count like
+  // The user's own new password: the current one is checked when the account has one and the user is not an
+  // administrator (an administrator can set any password from the admin routes anyway). Wrong answers count like
   // failed sign-ins, per account, so a stolen session cannot guess the password.
   api.post(
     "/auth/password",
@@ -249,6 +250,7 @@ export function registerAuthRoutes(api: FastifyInstance, deps: ApiDeps, guards: 
       try {
         result = await deps.auth.changeOwnPassword(a.user.id, body.currentPassword ?? null, body.newPassword, {
           keepSessionId: a.sessionId,
+          skipCurrent: a.user.isAdmin,
           ...(body.signOutOthers !== undefined ? { signOutOthers: body.signOutOthers } : {}),
         });
       } catch (e) {
