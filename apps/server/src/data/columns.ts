@@ -20,16 +20,15 @@ const LIST_LIMIT = 100;
 export const SUMMARY_OPS = ["count", "count_distinct", "sum", "avg", "min", "max", "breakdown", "list", "latest"] as const;
 export type SummaryOp = (typeof SUMMARY_OPS)[number];
 
-/** Small pictures for files, with signed URLs; files without one are left out. */
+/**
+ * Small pictures for files, with signed URLs. A file still being processed with no picture yet is marked as such,
+ * so clients show progress (ADR-0061); other files without one are left out.
+ */
 export interface PictureSource {
   pictures(fileIds: number[]): Promise<Map<number, Picture>>;
 }
 
-export interface Picture {
-  url: string;
-  width: number | null;
-  height: number | null;
-}
+export type Picture = { url: string; width: number | null; height: number | null } | { processing: true };
 
 export const THUMBNAIL_KEY = "@thumbnail";
 

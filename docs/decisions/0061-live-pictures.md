@@ -20,7 +20,9 @@ A picture uploaded into a record's thumbnail (a person's photo, for example) did
 
 Option 3. The protocol is unchanged: `columns_stale` is sent in more cases, with the same shape, throttling (ADR-0048) and visibility rules. Own-row ids are only the view's rows, and types are only the view's column types.
 
-The hub matches a processed file to records with one query per entity type that has file or image fields (`field->>'id' = ANY(...)`), batching files that arrive while a pass runs. The worker notifies only when it made renditions, because only then can the picture change.
+The hub matches a processed file to records with one query per entity type that has file or image fields (`field->>'id' = ANY(...)`), batching files that arrive while a pass runs. The worker notifies when a file's processing ends (see the amendment below).
+
+Amendment (2026-12-08): while previews are being made, people see that work is in progress. A file that is still processing and has no picture yet gives `{ file, processing: true }` in the thumbnail column. Clients show a moving bar labelled "Processing…" there, and a filling bar with a percentage while the upload itself runs. Because the mark depends on the file's status, the worker announces every end of processing, not just a successful preview: ready with previews, ready without any (not an image or video, or too large to process), and failed. Otherwise the mark would stay on screen forever.
 
 ## Consequences
 

@@ -16,6 +16,23 @@ import { showError } from "../../ui/toast.js";
 /** Decoded pictures kept: a few screens of rows. Scrolling through 100,000 records must not keep them all. */
 const MAX_IMAGES = 400;
 
+/**
+ * A progress mark that fits the thumbnail box: a label over a bar, filled to `fraction`, or moving while the end is
+ * unknown (null).
+ * @param {string} label
+ * @param {number | null} fraction
+ */
+export function progress(label, fraction) {
+  const fill = h("i", { class: "ct-thumbnail__fill" });
+  if (fraction !== null) fill.style.width = `${Math.round(Math.min(1, Math.max(0, fraction)) * 100)}%`;
+  return h(
+    "span",
+    { class: "ct-thumbnail__busy", role: "status" },
+    h("span", { class: "ct-thumbnail__label" }, label),
+    h("span", { class: `ct-thumbnail__bar${fraction === null ? " ct-thumbnail__bar--unknown" : ""}`, "aria-hidden": "true" }, fill),
+  );
+}
+
 /** A new map of decoded pictures, the most recently drawn kept. @returns {LruMap<string, HTMLImageElement>} */
 export function imageCache() {
   return new LruMap(MAX_IMAGES);
@@ -23,8 +40,8 @@ export function imageCache() {
 
 /** Keeps decoded pictures and upload state across redraws. */
 export class Thumbnails {
-  /** @type {Set<number>} */
-  uploading = new Set();
+  /** Records whose picture is being uploaded, with the share sent so far. @type {Map<number, number>} */
+  uploading = new Map();
 
   /**
    * @param {{ type: () => EntityType | null, redraw: () => void, setField: (id: number, field: Field, value: unknown) => Promise<boolean> }} o
@@ -42,13 +59,21 @@ export class Thumbnails {
 
   /**
    * @param {number} id
-   * @param {{ url: string } | null | undefined} pic
+   * @param {{ url?: string, processing?: boolean } | null | undefined} pic the view's thumbnail column: a picture, or a
+   *   file the media worker is still making previews of (ADR-0061)
    * @param {string} [className]
    * @returns {HTMLElement}
    */
   draw(id, pic, className = "") {
-    const busy = this.uploading.has(id);
-    const content = busy ? h("span", { class: "ct-thumbnail__busy" }, t("grid.uploading")) : pic ? this.image(id, pic.url) : h("span", { class: "ct-thumbnail__empty", "aria-hidden": "true" });
+    const sent = this.uploading.get(id);
+    const busy = sent !== undefined;
+    const content = busy
+      ? progress(t("grid.uploadingPercent", { n: Math.round(sent * 100) }), sent)
+      : pic?.url
+        ? this.image(id, pic.url)
+        : pic?.processing
+          ? progress(t("grid.processing"), null)
+          : h("span", { class: "ct-thumbnail__empty", "aria-hidden": "true" });
     const type = this.o.type();
     const field = type ? uploadField(type) : null;
     if (!field || busy) return h("span", { class: `ct-thumbnail ${className}` }, content);
@@ -98,10 +123,13 @@ export class Thumbnails {
       const file = input.files?.[0];
       input.remove();
       if (!file) return;
-      this.uploading.add(id);
+      this.uploading.set(id, 0);
       this.o.redraw();
       try {
-        const fileId = await uploadFile(file);
+        const fileId = await uploadFile(file, (fraction) => {
+          this.uploading.set(id, fraction);
+          this.o.redraw();
+        });
         // The view's "columns_stale" notices bring the new picture, and again once its previews are made (ADR-0061).
         await this.o.setField(id, field, { id: fileId });
       } catch (e) {
