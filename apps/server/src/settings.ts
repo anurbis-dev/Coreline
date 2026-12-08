@@ -93,7 +93,7 @@ export const SETTINGS = {
   "ui.filterSections": { default: {} as FilterSections, check: isFilterSections, hint: `{ "<type>": [up to ${MAX_FILTER_SECTIONS} { "field": "<path>", "bucket"? }] }` },
   // The task model (ADR-0058): which types and fields are tasks, steps, dependencies, templates; null switches those
   // features off. Checked against the schema by the settings route.
-  "tasks.model": { default: null as TasksModel | null, check: isTasksModel, hint: '{ "type": "<task type>", "link"?, "step"?, "name"?, "status"?, "start"?, "end"?, "dependencies"?, "templates"?: { "type", "itemType" } }' },
+  "tasks.model": { default: null as TasksModel | null, check: isTasksModel, hint: '{ "type": "<task type>", "link"?, "step"?, "name"?, "status"?, "start"?, "end"?, "dependencies"?, "templates"?: { "type", "itemType" }, "timeLogs"?: { "type", "task", "person", "date", "duration", "description"?, "askOn": [statuses] } }' },
   // Coreline Deck updates (ADR-0053): the channel Decks follow, where they look (null: this server), the oldest Deck
   // this server accepts (on top of the one in the code), and how many releases are kept.
   "deck.channel": { default: "stable", check: (v) => typeof v === "string" && CHANNEL_RE.test(v), hint: "a channel name (a-z, 0-9, -)" },
