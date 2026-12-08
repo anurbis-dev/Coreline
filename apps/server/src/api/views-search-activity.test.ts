@@ -117,6 +117,8 @@ describe("saved views, global search, activity", { skip: skipWithoutDb }, () => 
       { layout: { group: [{ field: "nope" }] } },
       { layout: { columns: [{ key: "nope" }] } },
       { layout: { columns: [{ key: "@step:x" }] } },
+      { layout: { summaries: { "@step:3": { op: "count_value" } } } },
+      { layout: { group: [{ field: "@step:3", dir: "asc" }] } },
       { layout: { facets: { nope: ["x"] } } },
       { layout: { filter: { field: "nope", op: "is", value: 1 } } },
       { layout: { big: "x".repeat(33 * 1024) } },

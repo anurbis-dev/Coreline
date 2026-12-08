@@ -100,3 +100,11 @@ test("a linked column removed elsewhere, or fields reordered, count as changed s
   assert.deepEqual(keys(fromDefinition({ ...d, fields: ["status", "name"] }, config, "", () => false)), ["@thumbnail", "status", "name", "entity:shot.sequence"]);
   assert.deepEqual(keys(fromDefinition({ ...d, columns: [{ key: "n", summary: {} }, ...(d.columns ?? [])] }, config, "", () => false)), ["@thumbnail", "name", "entity:shot.sequence", "status"], "other column kinds are not the page's");
 });
+
+test("step columns are the page's own: not fields of the definition, kept by the layout", () => {
+  const withSteps = { ...config, columns: [...config.columns, { key: "@step:3", width: 140, pinned: false, visible: true }] };
+  const d = toDefinition(withSteps, state, () => false);
+  assert.deepEqual(d.fields, ["name", "status"]);
+  const back = fromDefinition(d, withSteps, "", () => false);
+  assert.ok(/** @type {any[]} */ (back.config.columns).some((c) => c.key === "@step:3" && c.visible), "the layout is used");
+});

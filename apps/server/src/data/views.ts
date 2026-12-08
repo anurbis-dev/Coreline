@@ -137,7 +137,11 @@ function checkLayout(layout: unknown, usable: (path: unknown) => boolean, validF
     if (list === undefined || list === null) continue;
     if (!Array.isArray(list)) throw new ViewError(400, `layout.${key} must be a list`);
     // Sections stored before paths are plain field keys.
-    for (const item of list) named.push(typeof item === "string" ? item : (item as { field?: unknown; key?: unknown } | null)?.[key === "columns" ? "key" : "field"]);
+    for (const item of list) {
+      const name = typeof item === "string" ? item : (item as { field?: unknown; key?: unknown } | null)?.[key === "columns" ? "key" : "field"];
+      // Step columns are columns of the page only.
+      if (!(key === "columns" && pageColumn(name))) named.push(name);
+    }
   }
   if (l.sort !== undefined) {
     if (!Array.isArray(l.sort)) throw new ViewError(400, "layout.sort must be a list");
@@ -156,7 +160,7 @@ function checkLayout(layout: unknown, usable: (path: unknown) => boolean, validF
     named.push(...Object.keys(l.facets));
   }
   // The thumbnail column is the page's own, not a field.
-  for (const path of named) if (!pageColumn(path) && !usable(path)) throw new ViewError(400, `unknown field in layout "${String(path)}"`);
+  for (const path of named) if (path !== "@thumbnail" && !usable(path)) throw new ViewError(400, `unknown field in layout "${String(path)}"`);
   if (l.filter !== undefined && l.filter !== null && !validFilter(l.filter)) throw new ViewError(400, "invalid filter in layout");
 }
 
@@ -175,7 +179,7 @@ function readerDefinition(d: ViewDefinition, access: Access, type: string): { de
   if (typeof d !== "object" || d === null) return { definition: d, fits: true };
   const usable = usableFor(access, type);
   const valid = (filter: unknown) => filter === undefined || filter === null || validateFilter(filter, access.schema.schema, type, { me: access.user.person, myProjects: access.myProjects }).ok;
-  const own = (k: unknown) => pageColumn(k) || usable(k);
+  const own = (k: unknown) => k === "@thumbnail" || usable(k);
   const out: ViewDefinition = { ...d };
   if (Array.isArray(d.fields)) out.fields = d.fields.filter(usable);
   // Path columns by their path; other kinds (summaries, steps, rollups) are checked when the view's rows are read.
@@ -187,7 +191,7 @@ function readerDefinition(d: ViewDefinition, access: Access, type: string): { de
     const l: Record<string, unknown> = { ...d.layout };
     for (const key of ["summaries", "formats", "facets"]) if (l[key] !== undefined) l[key] = keepKeys(l[key], own);
     const item = (key: string) => (x: unknown) => own(typeof x === "string" ? x : (x as Record<string, unknown> | null)?.[key]);
-    if (Array.isArray(l.columns)) l.columns = l.columns.filter(item("key"));
+    if (Array.isArray(l.columns)) l.columns = l.columns.filter((x) => pageColumn((x as Record<string, unknown> | null)?.key) || item("key")(x));
     if (Array.isArray(l.filterSections)) l.filterSections = l.filterSections.filter(item("field"));
     if (Array.isArray(l.group)) l.group = l.group.filter(item("field"));
     if (Array.isArray(l.cardFields)) l.cardFields = l.cardFields.filter(own);

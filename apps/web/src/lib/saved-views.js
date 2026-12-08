@@ -10,6 +10,10 @@
 
 import { countConditions, viewFilter } from "./grid-state.js";
 import { THUMBNAIL_KEY } from "./thumbnails.js";
+import { stepIdOf } from "./step-columns.js";
+
+/** A column key that is a field of the type: not a path, the thumbnail or a step column. @param {string} key */
+const ownField = (key) => !key.includes(".") && key !== THUMBNAIL_KEY && stepIdOf(key) === null;
 
 /**
  * @typedef {import("./page-config.js").PageConfig} PageConfig
@@ -52,7 +56,7 @@ export function toDefinition(config, state, isList) {
   return {
     ...(filter ? { filter } : {}),
     sort: sort.slice(0, MAX_VIEW_SORT),
-    fields: shown.filter((c) => !c.key.includes(".") && c.key !== THUMBNAIL_KEY).map((c) => c.key),
+    fields: shown.filter((c) => ownField(c.key)).map((c) => c.key),
     columns: shown
       .filter((c) => c.key.includes("."))
       .slice(0, MAX_VIEW_LINKED)
@@ -103,7 +107,7 @@ export function fromDefinition(definition, current, q, isList) {
   // In order, both ways: the own fields as the definition lists them, the linked columns up to the server's limit.
   const columnsAgree =
     layoutShown !== null &&
-    stable(layoutShown.filter((k) => !k.includes("."))) === stable(fields) &&
+    stable(layoutShown.filter(ownField)) === stable(fields) &&
     stable(layoutShown.filter((k) => k.includes(".")).slice(0, MAX_VIEW_LINKED)) === stable(linked);
   if (!columnsAgree) {
     const shown = [...fields, ...linked];

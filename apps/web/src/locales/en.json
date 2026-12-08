@@ -1400,5 +1400,6 @@
   "steps.cellFields": "Task fields in step cells",
   "steps.create": "Create the {step} task",
   "steps.creating": "Creating…",
-  "steps.created": "{step} task created"
+  "steps.created": "{step} task created",
+  "steps.unavailable": "The pipeline steps could not be read: step columns are not shown"
 }
