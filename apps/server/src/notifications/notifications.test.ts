@@ -143,6 +143,22 @@ describe("notifications", { skip: skipWithoutDb }, () => {
     await readAll("bob");
   });
 
+  test("the Inbox filters by the kind of reason (ADR-0062)", async () => {
+    const list = async (reason: string) => {
+      const r = await call("bob", "GET", `/api/notifications?reason=${reason}`);
+      assert.equal(r.status, 200, JSON.stringify(r.body));
+      return r.body.notifications.map((n: { reasons: string[]; display: string }) => `${n.reasons.join("+")}:${n.display}`);
+    };
+    assert.deepEqual(await list("mention"), ["note_mention:hi"]);
+    assert.deepEqual(await list("direct"), ["note_cc:cc", "task_assigned:anim"]);
+    assert.deepEqual(await list("following"), []);
+    assert.equal((await call("bob", "GET", "/api/notifications")).body.notifications.length, 3, "all of them without a reason");
+    assert.equal((await call("bob", "GET", "/api/notifications?reason=nope")).status, 400);
+    // Ann watched her task's status (a watch_field rule): that is "following".
+    const ann = await call("ann", "GET", "/api/notifications?reason=following");
+    assert.deepEqual(ann.body.notifications.map((n: { reasons: string[] }) => n.reasons), [["task_status"]]);
+  });
+
   test("people are told only about records and fields they can see", async () => {
     await updateTask("admin", ids.secret!, { assignees: [{ type: "person", id: ids.bobP }, { type: "person", id: ids.annP }] });
     assert.deepEqual(await inbox("bob"), [], "Bob cannot see the secret task");

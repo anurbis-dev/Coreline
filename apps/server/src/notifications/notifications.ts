@@ -189,6 +189,11 @@ export interface Notification {
   changes: Record<string, unknown>;
 }
 
+/** Inbox filters (ADR-0062): mentions; links added to me (assigned, addressed, copied); records I follow or watch. */
+export const INBOX_REASONS = ["mention", "direct", "following"] as const;
+export type InboxReason = (typeof INBOX_REASONS)[number];
+const REASON_KINDS: Record<InboxReason, string[]> = { mention: ["mention"], direct: ["link_added"], following: ["watch_field"] };
+
 export async function unreadCount(db: pg.Pool | pg.ClientBase, userId: number): Promise<number> {
   return Number((await db.query("SELECT count(*) AS n FROM notifications WHERE user_id = $1 AND read_at IS NULL", [userId])).rows[0].n);
 }
@@ -196,15 +201,23 @@ export async function unreadCount(db: pg.Pool | pg.ClientBase, userId: number): 
 export async function listNotifications(
   pool: pg.Pool,
   access: Access,
-  input: { unread?: boolean; before?: number; limit?: number },
+  input: { unread?: boolean; before?: number; limit?: number; reason?: InboxReason },
 ): Promise<{ notifications: Notification[]; unread: number; nextBefore: number | null }> {
   const limit = Math.min(Math.max(input.limit ?? 50, 1), 200);
+  // The Inbox's filters (ADR-0062) by the kind of rule behind a reason; a reason whose rule is gone counts only in "all".
+  let reasons: string[] | null = null;
+  if (input.reason) {
+    const kinds = REASON_KINDS[input.reason];
+    const keys = (await pool.query("SELECT key FROM notification_rules WHERE kind = ANY($1::text[])", [kinds])).rows.map((x) => String(x.key));
+    reasons = input.reason === "following" ? [...keys, "follow"] : keys;
+  }
   const r = await pool.query(
     `SELECT n.id, n.seq, n.reasons, n.entity_type, n.entity_id, n.project_id, n.created_at, n.read_at, e.op, e.changes, u.id AS uid, u.login, u.name
      FROM notifications n JOIN events e ON e.seq = n.seq LEFT JOIN users u ON u.id = e.actor_id
      WHERE n.user_id = $1 AND ($2::boolean IS NOT TRUE OR n.read_at IS NULL) AND ($3::bigint IS NULL OR n.id < $3)
+       AND ($5::text[] IS NULL OR n.reasons && $5::text[])
      ORDER BY n.id DESC LIMIT $4`,
-    [access.user.id, input.unread ?? false, input.before ?? null, limit],
+    [access.user.id, input.unread ?? false, input.before ?? null, limit, reasons],
   );
   const visible = await visibleRecords(pool, access, r.rows.map((x) => ({ type: x.entity_type, id: Number(x.entity_id) })));
   const notifications: Notification[] = [];

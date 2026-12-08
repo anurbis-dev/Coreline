@@ -75,7 +75,7 @@ Projects     projects mine | projects members PROJECT_ID
              projects add-member PROJECT_ID USER_ID [--roles r1,r2]   (roles replace the user's roles in the project)
              projects remove-member PROJECT_ID USER_ID
              projects copy-settings PROJECT_ID --from PROJECT_ID [--members]
-Notifications notifications [--unread] [--limit N] [--before ID] | notifications unread
+Notifications notifications [--unread] [--reason mention|direct|following] [--limit N] [--before ID] | notifications unread
              notifications read (ID,ID... | --all) | notifications mute KEY,KEY...|none   ("follow" mutes followed records)
              notifications rules | notifications rule-set KEY --json JSON|@FILE | notifications rule-delete KEY
              notifications import-rules FILE|-         (templates/notification-rules.json: { "rules": { KEY: rule } })
@@ -1068,12 +1068,17 @@ async function notifications(rest: string[], io: Io): Promise<unknown> {
     limit: { type: "string" },
     before: { type: "string" },
     json: { type: "string" },
+    reason: { type: "string" },
   });
   const [sub, ...more] = positionals;
   switch (sub) {
     case undefined: {
       const q = new URLSearchParams();
       if (values.unread) q.set("unread", "true");
+      if (values.reason) {
+        if (!["mention", "direct", "following"].includes(values.reason)) throw new CliError(EXIT.usage, "--reason is mention, direct or following");
+        q.set("reason", values.reason);
+      }
       if (values.limit) q.set("limit", String(int(values.limit, "--limit")));
       if (values.before) q.set("before", String(int(values.before, "--before")));
       return api.call("GET", `/api/notifications${q.size ? `?${q}` : ""}`);
