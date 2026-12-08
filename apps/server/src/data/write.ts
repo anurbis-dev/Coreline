@@ -5,6 +5,7 @@ import type pg from "pg";
 import { FILE_TYPES, LIST_TYPES, NUMBER_TYPES, dynamicDefault, isEntityRef, isEmptyFieldValue, normalizeFieldValue, resolveFieldDefault, type EntityRef, type ResolvedFilter } from "@coreline/shared";
 import { EventBuffer, type NewEvent } from "../journal.ts";
 import { lockMirroredReviews, noteWriteHook } from "../review/mirror.ts";
+import { dependencyCycle } from "../tasks/dependencies.ts";
 import { PROJECT_TYPE, type EntityTypeMeta, type LoadedSchema } from "../meta/meta.ts";
 import { canonical, rowToRecord, selectColumns, type StoredRecord } from "./records.ts";
 import { PermissionError, type Access, type Op } from "../auth/permissions.ts";
@@ -102,6 +103,9 @@ export async function applyBatch(
     await client.query("BEGIN");
     await lockMirroredReviews(client, ops);
     const results = await applyOpsIn(client, schema, actorId, ops, access, { timeZone, current });
+    // A task may not end up upstream of itself (ADR-0058), whatever path wrote its dependencies.
+    const cycle = await dependencyCycle(client, schema, ops, results.map((r) => r.record.id));
+    if (cycle) throw new WriteError(cycle.index, "these dependencies would make a cycle: a task would wait for itself", cycle.field);
     const events = new EventBuffer();
     for (const r of results) if (r.event) events.add(r.event);
     // Notes mirrored from a review send their state and replies back to it in this transaction (ADR-0042).

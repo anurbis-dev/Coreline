@@ -75,6 +75,8 @@ Template records live in two types named by `tasks.model.templates` (the starter
 - A created task gets the record's project, the link to the record, the item's step, name and copied fields; `dependencies` gets the tasks (new or existing) of the item's `upstream` items on the same record.
 - Everything is one `applyBatch` with the caller's permissions: one transaction, journaled, undone with `POST /api/undo { tx }` (ADR-0017). At most 500 records and 5,000 tasks per call. The answer is `{ tx, created, skipped: [{ id, reason }] }`.
 
+Templates are read as configuration (like the task model), whatever the caller may see of the template types; the tasks are written with the caller's rights.
+
 **On create:** `POST /api/batch` applies the `auto` templates of each created record in the same transaction, after the record's own operations, so the record and its tasks commit or fail together and undo together. When the caller may not create tasks, the record is created without them and the answer says so (`templates: { skipped }`); a template never widens what a user may do.
 
 ### Dependencies

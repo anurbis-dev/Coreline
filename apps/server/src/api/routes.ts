@@ -11,6 +11,7 @@ import { CountsCache } from "../data/counts-cache.ts";
 import { AGGREGATE_OPS, facetCounts, groupCountsWithLimit, MAX_AGGREGATES, MAX_FACET_LIMIT, MAX_GROUP_LIMIT, MAX_LEVELS, MAX_SECTIONS, runAggregates, sectionKey, sectionProblem, type FacetSection, type AggregateQuery } from "../data/aggregate.ts";
 import { SchemaCache } from "./schema-cache.ts";
 import { checkTasksModel, isTasksModel, modelFor } from "../tasks/model.ts";
+import { applyTemplates, MAX_APPLY_RECORDS, MAX_APPLY_TASKS, withAutoTemplates } from "../tasks/templates.ts";
 import { exportSchema, importSchema, planImport } from "../meta/transfer.ts";
 import { FieldJobs } from "../meta/field-jobs.ts";
 import { recordHistory } from "../data/history.ts";
@@ -423,15 +424,44 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
           // Batches are optimistic: changes to existing records name the version they were made against.
           const unversioned = ops.findIndex((o) => o.op !== "create" && !Number.isInteger((o as { version?: unknown }).version));
           if (unversioned >= 0) throw new WriteError(unversioned, "version is required (bulk edits without versions go through /api/bulk/update)");
+          // New records get the tasks of their "apply on create" templates in the same batch (ADR-0058).
+          const run = async (schema: LoadedSchema) => {
+            const access = await deps.perms.accessFor(actor, schema);
+            const auto = await withAutoTemplates(deps.pool, schema, access, ops);
+            const result = await applyBatch(deps.pool, schema, actor.id, auto.ops, access, { ...options, maxOps: MAX_BATCH + MAX_APPLY_TASKS });
+            return auto.created || auto.skipped.length ? { ...result, templates: { created: auto.created, skipped: auto.skipped } } : result;
+          };
           try {
-            const schema = await schemas.get();
-            return await applyBatch(deps.pool, schema, actor.id, ops, await deps.perms.accessFor(actor, schema), options);
+            return await run(await schemas.get());
           } catch (e) {
             // Another server changed the schema between our check and the write: reload once and retry.
             if (!(e instanceof StaleSchemaError)) throw e;
-            const schema = await schemas.reload();
-            return applyBatch(deps.pool, schema, actor.id, ops, await deps.perms.accessFor(actor, schema), options);
+            return run(await schemas.reload());
           }
+        },
+      );
+
+      // Task templates applied to existing records, as one batch with undo (ADR-0058).
+      api.post(
+        "/task-templates/apply",
+        {
+          schema: {
+            body: {
+              type: "object",
+              required: ["type", "ids"],
+              additionalProperties: false,
+              properties: {
+                type: KEY,
+                ids: { type: "array", minItems: 1, maxItems: MAX_APPLY_RECORDS, items: { type: "integer", minimum: 1 } },
+                template: { type: "integer", minimum: 1 },
+              },
+            },
+          },
+        },
+        async (req) => {
+          const b = req.body as { type: string; ids: number[]; template?: number };
+          const schema = await schemas.get();
+          return applyTemplates(deps.pool, schema, await accessOf(req), b);
         },
       );
 

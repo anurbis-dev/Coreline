@@ -13,7 +13,7 @@ const readTemplate = () => readJson("../../../../templates/production-schema.jso
 // A later edit lists its additions in ADDED_* and keeps new fields at the end of each type.
 const readPreviousTemplate = () => readJson("./fixtures/production-schema-0044.json");
 const ADDED_LISTS: string[] = [];
-const ADDED_TYPES: string[] = [];
+const ADDED_TYPES: string[] = ["task_template", "task_template_item"]; // ADR-0058
 const ADDED_FIELDS: string[] = [];
 
 /** Status lists and types by key, fields in order; types are exported in creation order, which differs after an upgrade. */
