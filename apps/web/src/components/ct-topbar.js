@@ -14,6 +14,7 @@ import { SCHEMA_EVENT, UNREAD_EVENT, realtime } from "../lib/realtime.js";
 import { recordHref } from "../lib/record-paths.js";
 import { navigate } from "../lib/router.js";
 import { addRecent, cleanRecent, projectTabs, switcherProjects } from "../lib/project-nav.js";
+import { widgetsOf } from "../lib/overview.js";
 import { readPersonal, writePersonal } from "../lib/personal-storage.js";
 import { loadSchema } from "../lib/schema.js";
 import { loadTheme, saveTheme, schemeOf, switchScheme } from "../lib/theme.js";
@@ -174,7 +175,7 @@ export class CtTopbar extends HTMLElement {
   stopTasks = null;
   /**
    * What the project bar was last built from; the same inputs again only move the highlight.
-   * @type {{ projectId: number, schema: unknown, ui: unknown, name: string, admin: boolean, current: unknown } | null}
+   * @type {{ projectId: number, schema: unknown, ui: unknown, name: string, admin: boolean, current: unknown, overviewHref: string | null } | null}
    */
   projectDrawn = null;
   onUnread = () => this.drawCounts();
@@ -396,14 +397,16 @@ export class CtTopbar extends HTMLElement {
       rememberProject(projectId);
       const notes = notesOf(schema);
       const hrefOf = (/** @type {import("../lib/schema.js").EntityType} */ x) => (notes && x.key === notes.type.key ? `/projects/${projectId}/notes` : `/projects/${projectId}/${x.key}`);
-      const isHere = (/** @type {string} */ href) => path === href || path.startsWith(`${href}/`);
+      // The overview is the project's own address: it is "here" only there, not on every page under it (ADR-0062).
+      const overviewHref = widgetsOf(ui, projectId).length ? `/projects/${projectId}` : null;
+      const isHere = (/** @type {string} */ href) => path === href || (href !== overviewHref && path.startsWith(`${href}/`));
       // A type under "More" that is open now is named on the button, so the bar always says where you are.
       const current = more.find((x) => isHere(hrefOf(x)));
       const name = links.name({ type: "project", id: projectId }) ?? t("grid.project");
       const admin = Boolean(currentUser()?.isAdmin);
       // Moving between tabs of the same project only moves the highlight: the bar is not rebuilt, so nothing in it
       // flickers or loses hover and focus.
-      const drawn = { projectId, schema, ui, name, admin, current };
+      const drawn = { projectId, schema, ui, name, admin, current, overviewHref };
       const last = this.projectDrawn;
       if (last && !this.project.hidden && Object.entries(drawn).every(([k, v]) => last[/** @type {keyof typeof last} */ (k)] === v)) {
         for (const a of this.project.querySelectorAll("a.ct-bar__tab")) {
@@ -461,6 +464,13 @@ export class CtTopbar extends HTMLElement {
             h("span", { class: "ct-bar__project-text" }, name),
             icon("chevron-down", { class: "ct-bar__caret" }),
           ),
+          overviewHref
+            ? h(
+                "a",
+                { class: `ct-bar__tab${isHere(overviewHref) ? " ct-bar__tab--active" : ""}`, href: overviewHref, "data-label": t("overview.title"), "aria-current": isHere(overviewHref) ? "page" : null },
+                t("overview.title"),
+              )
+            : null,
           tabs.map(tab),
           moreButton,
         ),
