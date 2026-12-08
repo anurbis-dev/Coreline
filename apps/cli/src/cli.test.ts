@@ -825,6 +825,16 @@ describe("coreline tasks on the starter setup (ADR-0059)", { skip: skipWithoutDb
     ]);
   });
 
+  test("a project's overview and several reads in one request (ADR-0062)", async () => {
+    const o = await cli(["overview", String(ids.project)]);
+    assert.ok(o.widgets.length >= 5);
+    for (const w of o.widgets) assert.equal(w.status, 200, `${w.key}: ${JSON.stringify(w.data)}`);
+    assert.deepEqual(o.widgets.find((w: { key: string }) => w.key === "steps").data.groups.length, 1);
+    const file = join(dir, "reads.json");
+    await writeFile(file, JSON.stringify({ requests: [{ key: "n", read: "count", body: { type: "task" } }] }));
+    assert.deepEqual((await cli(["read-many", file])).results, { n: { status: 200, body: { count: 2 } } });
+  });
+
   test("move a task with the one that waits for it", async () => {
     const r = await cli(["tasks", "schedule", String(ids.a), "--end", "2027-01-10", "--shift"]);
     assert.equal(r.shifted, 1);

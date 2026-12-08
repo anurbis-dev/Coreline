@@ -12,6 +12,7 @@ import { applyBatch } from "../data/write.ts";
 import { updateSettings } from "../settings.ts";
 import { sectionProblem } from "../data/aggregate.ts";
 import { checkTasksModel, type TasksModel } from "../tasks/model.ts";
+import type { OverviewSetting } from "../api/overview.ts";
 
 export const TEMPLATES_DIR = new URL("../../../../templates/", import.meta.url);
 
@@ -55,6 +56,65 @@ export const STARTER_TASKS_MODEL: TasksModel = {
   templates: { type: "task_template", itemType: "task_template_item" },
   // Submitting for review asks for the time spent (ADR-0059).
   timeLogs: { type: "time_log", task: "task", person: "person", date: "date", duration: "duration", description: "description", askOn: ["rev"] },
+};
+
+const OPEN_TASK = { field: "status", op: "not_in", value: ["apr", "fin", "omt"] };
+// Due before today, however long ago: not from today on (the far end only bounds the relative range).
+const OVERDUE = { and: [{ field: "due", op: "is_not_null" }, { field: "due", op: "not_in_next", value: { n: 100, unit: "year" } }, OPEN_TASK] };
+
+/**
+ * The overview of a new server's projects (ADR-0062): the starter schema's keys, as data, editable like any setting.
+ * Titles are keys of the web client's string table (rule 7); an administrator's own widgets use `title`.
+ */
+export const STARTER_OVERVIEW: OverviewSetting = {
+  widgets: [
+    { key: "steps", titleKey: "overview.widget.steps", display: "progress", read: "aggregate", type: "task", body: { type: "task", groupBy: [{ field: "step" }], aggregates: [{ field: "status", op: "breakdown" }] } },
+    { key: "shots", titleKey: "overview.widget.shots", display: "breakdown", read: "group-counts", type: "shot", body: { type: "shot", field: "status" } },
+    { key: "assets", titleKey: "overview.widget.assets", display: "breakdown", read: "group-counts", type: "asset", body: { type: "asset", field: "status" } },
+    {
+      key: "overdue",
+      titleKey: "overview.widget.overdue",
+      display: "list",
+      read: "query",
+      type: "task",
+      filter: OVERDUE,
+      body: {
+        type: "task",
+        filter: OVERDUE,
+        sort: [{ field: "due" }],
+        limit: 20,
+      },
+    },
+    {
+      key: "due_this_week",
+      titleKey: "overview.widget.due_this_week",
+      display: "list",
+      read: "query",
+      type: "task",
+      filter: { and: [{ field: "due", op: "in_calendar", value: { unit: "week" } }, OPEN_TASK] },
+      body: { type: "task", filter: { and: [{ field: "due", op: "in_calendar", value: { unit: "week" } }, OPEN_TASK] }, sort: [{ field: "due" }], limit: 20 },
+    },
+    {
+      key: "versions",
+      titleKey: "overview.widget.versions",
+      display: "strip",
+      read: "query",
+      type: "version",
+      body: { type: "version", sort: [{ field: "id", dir: "desc" }], limit: 12, columns: [{ key: "thumb", thumbnail: true }] },
+    },
+    {
+      key: "notes",
+      titleKey: "overview.widget.notes",
+      display: "list",
+      read: "query",
+      type: "note",
+      filter: { field: "status", op: "in", value: ["open", "in_progress"] },
+      body: { type: "note", filter: { field: "status", op: "in", value: ["open", "in_progress"] }, sort: [{ field: "id", dir: "desc" }], limit: 20 },
+    },
+    { key: "activity", titleKey: "overview.widget.activity", display: "activity", read: "activity", body: { limit: 30 } },
+    { key: "team", titleKey: "overview.widget.team", display: "team", read: "members", body: {} },
+  ],
+  projects: {},
 };
 
 interface RolesDocument {
@@ -111,7 +171,8 @@ export async function ensureStarterSetup(pool: pg.Pool, meta: MetaService, perms
     if (Object.keys(sections).length) await updateSettings(pool, null, { "ui.filterSections": sections });
     // The task model of the starter schema (ADR-0058), when the schema it was imported as still fits it.
     if (schema.types.has(STARTER_TASKS_MODEL.type) && checkTasksModel(schema, STARTER_TASKS_MODEL) === null) await updateSettings(pool, null, { "tasks.model": STARTER_TASKS_MODEL });
-    console.log("starter setup applied: schema, notification rules, roles, departments, project bar, filter sections, task model (ADR-0044, ADR-0045, ADR-0048, ADR-0058)");
+    await updateSettings(pool, null, { "ui.overview": STARTER_OVERVIEW });
+    console.log("starter setup applied: schema, notification rules, roles, departments, project bar, filter sections, task model, overview (ADR-0044, ADR-0045, ADR-0048, ADR-0058, ADR-0062)");
     return true;
   } finally {
     await lock.query("SELECT pg_advisory_unlock($1)", [SETUP_LOCK]).catch(() => {});

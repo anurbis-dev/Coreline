@@ -4,7 +4,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type pg from "pg";
 import { FIELD_TYPES } from "@coreline/shared";
-import { MetaError, type LoadedSchema, type MetaService } from "../meta/meta.ts";
+import { MetaError, PROJECT_TYPE, type LoadedSchema, type MetaService } from "../meta/meta.ts";
 import { applyBatch, ConflictError, MAX_BATCH, StaleSchemaError, WriteError, type WriteOp } from "../data/write.ts";
 import { countRecords, MAX_LIMIT, queryRecords, QueryError, type QueryInput } from "../data/query.ts";
 import { CountsCache } from "../data/counts-cache.ts";
@@ -13,6 +13,10 @@ import { SchemaCache } from "./schema-cache.ts";
 import { checkTasksModel, isTasksModel, modelFor } from "../tasks/model.ts";
 import { applyTemplates, autoTemplates, MAX_APPLY_RECORDS } from "../tasks/templates.ts";
 import { scheduleTask, type ScheduleInput } from "../tasks/schedule.ts";
+import { inContext, overviewFor, READS, readRequest, type ReadKind } from "./overview.ts";
+
+const MAX_READS = 20;
+const READ_PARALLEL = 4;
 import { exportSchema, importSchema, planImport } from "../meta/transfer.ts";
 import { FieldJobs } from "../meta/field-jobs.ts";
 import { recordHistory } from "../data/history.ts";
@@ -179,6 +183,12 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
         settings["ui.filterSections"] = sections;
         // The task model as this reader sees it: a type or field they may not see is not named (ADR-0058).
         settings["tasks.model"] = modelFor(all["tasks.model"], access);
+        // Overview widgets naming a type or field the reader may not see are left out (ADR-0062).
+        const overrides = Object.keys(all["ui.overview"].projects).map(Number);
+        const seen = overrides.length
+          ? (await queryRecords(deps.pool, access.schema, { type: PROJECT_TYPE, filter: { field: "id", op: "in", value: overrides }, limit: Math.min(overrides.length, MAX_LIMIT) }, access)).records.map((r) => r.id)
+          : [];
+        settings["ui.overview"] = overviewFor(all["ui.overview"], access, new Set(seen));
         return { settings };
       });
       api.patch("/settings", { schema: { body: { type: "object", minProperties: 1, maxProperties: 50 } } }, async (req) => {
@@ -439,6 +449,61 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
             if (!(e instanceof StaleSchemaError)) throw e;
             return run(await schemas.reload());
           }
+        },
+      );
+
+      // Several reads in one request (ADR-0062): each runs through its own route as the same user, so validation,
+      // permissions and limits are exactly those of the route; one failing read does not fail the others.
+      api.post(
+        "/read-many",
+        {
+          schema: {
+            body: {
+              type: "object",
+              required: ["requests"],
+              additionalProperties: false,
+              properties: {
+                // The project the reads are about, and the zone relative dates count in (ADR-0062: applied per read).
+                project: { type: "integer", minimum: 1 },
+                timeZone: TIME_ZONE,
+                requests: {
+                  type: "array",
+                  minItems: 1,
+                  maxItems: MAX_READS,
+                  items: {
+                    type: "object",
+                    required: ["key", "read", "body"],
+                    additionalProperties: false,
+                    properties: { key: KEY, read: { enum: [...READS] }, body: { type: "object" } },
+                  },
+                },
+              },
+            },
+          },
+        },
+        async (req) => {
+          const access = await accessOf(req);
+          const b = req.body as { project?: number; timeZone?: string; requests: Array<{ key: string; read: ReadKind; body: Record<string, unknown> }> };
+          const requests = b.requests;
+          const ctx = { ...(b.project !== undefined ? { project: b.project } : {}), ...(b.timeZone ? { timeZone: b.timeZone } : {}) };
+          if (new Set(requests.map((r) => r.key)).size !== requests.length) throw new QueryError("request keys must be unique");
+          const headers: Record<string, string> = {};
+          for (const h of ["authorization", "cookie", "x-forwarded-for", "user-agent"] as const) {
+            const v = req.headers[h];
+            if (typeof v === "string") headers[h] = v;
+          }
+          const results: Record<string, { status: number; body: unknown }> = Object.create(null);
+          let next = 0;
+          const worker = async () => {
+            while (next < requests.length) {
+              const r = requests[next++]!;
+              const { method, url, payload } = readRequest(r.read, inContext(access.schema, r.read, r.body, ctx));
+              const res = await req.server.inject({ method, url, headers, ...(payload ? { payload } : {}) });
+              results[r.key] = { status: res.statusCode, body: res.body ? (JSON.parse(res.body) as unknown) : null };
+            }
+          };
+          await Promise.all(Array.from({ length: Math.min(READ_PARALLEL, requests.length) }, worker));
+          return { results };
         },
       );
 

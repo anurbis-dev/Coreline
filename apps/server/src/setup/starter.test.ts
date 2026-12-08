@@ -8,7 +8,7 @@ import { MetaService } from "../meta/meta.ts";
 import { AuthService } from "../auth/auth.ts";
 import { PermissionService } from "../auth/permissions.ts";
 import { createTestDb, skipWithoutDb, type TestDb } from "../db/testing.ts";
-import { ensureStarterSetup, STARTER_DEPARTMENTS, STARTER_PROJECT_NAV, STARTER_FILTER_SECTIONS, STARTER_TASKS_MODEL } from "./starter.ts";
+import { ensureStarterSetup, STARTER_DEPARTMENTS, STARTER_PROJECT_NAV, STARTER_FILTER_SECTIONS, STARTER_OVERVIEW, STARTER_TASKS_MODEL } from "./starter.ts";
 import { checkTasksModel } from "../tasks/model.ts";
 
 describe("starter setup", { skip: skipWithoutDb }, () => {
@@ -91,7 +91,9 @@ describe("starter setup", { skip: skipWithoutDb }, () => {
       // A user with no role sees no project types, so none is named to them.
       const artist = await call("artist1", "GET", "/api/ui-settings");
       assert.equal(artist.status, 200, JSON.stringify(artist.body));
-      assert.deepEqual(artist.body.settings, { "ui.projectNav": { tabs: [] }, "ui.filterSections": {}, "tasks.model": null });
+      // Overview widgets of types they cannot see yet are left out; the project-wide ones (activity, team) stay.
+      const projectWide = { widgets: STARTER_OVERVIEW.widgets.filter((w) => w.key === "activity" || w.key === "team"), projects: {} };
+      assert.deepEqual(artist.body.settings, { "ui.projectNav": { tabs: [] }, "ui.filterSections": {}, "tasks.model": null, "ui.overview": projectWide });
       // Only the public settings: limits and the note mirror stay with administrators.
       assert.equal((await call("artist1", "GET", "/api/settings")).status, 403);
       const anonymous = await app.inject({ method: "GET", url: "/api/ui-settings" });
