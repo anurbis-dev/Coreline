@@ -87,7 +87,8 @@ Views        views list TYPE [--project ID] | views show ID | views delete ID
              views create TYPE --name N [--project ID] [--shared true|false] --definition JSON|@FILE
              views update ID [--name N] [--shared true|false] [--project ID|none] [--definition JSON] [--version N]
 Search       search TEXT [--project ID] [--types a,b] [--limit N]
-Activity     activity [--project ID] [--type T --id N] [--before SEQ] [--limit N]
+Activity     activity [--project ID] [--type T --id N [--related]] [--before SEQ] [--limit N]   (--related: with its tasks, versions, notes, ADR-0062)
+             related TYPE ID [--depth 1|2] [--types a,b]   (records linking to it, and to those; ADR-0062)
 Overview     overview PROJECT                          (ADR-0062: the project's overview widgets with their data, one request)
              read-many FILE|-                          ({ "requests": [{ "key", "read": query|count|aggregate|group-counts|columns|activity|members, "body" }] })
 Journal      journal [--actor LOGIN|ID] [--type T [--id N]] [--project ID] [--op OP] [--from ISO] [--to ISO]
@@ -271,14 +272,25 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
       return (await client(io)).call("GET", `/api/search?${params}`);
     }
     case "activity": {
-      const { values } = parse(rest, { project: { type: "string" }, type: { type: "string" }, id: { type: "string" }, before: { type: "string" }, limit: { type: "string" } });
+      const { values } = parse(rest, { project: { type: "string" }, type: { type: "string" }, id: { type: "string" }, related: { type: "boolean" }, before: { type: "string" }, limit: { type: "string" } });
       const params = new URLSearchParams();
       for (const k of ["project", "id", "before", "limit"] as const) if (values[k]) params.set(k, String(int(values[k]!, `--${k}`)));
       if (values.type) params.set("type", values.type);
+      if (values.related) params.set("related", "true");
       return (await client(io)).call("GET", `/api/activity?${params}`);
     }
     case "journal":
       return journal(rest, io);
+    case "related": {
+      const { values, positionals } = parse(rest, { depth: { type: "string" }, types: { type: "string" } });
+      const [type, id] = need(positionals, 2, "related TYPE ID [--depth 1|2] [--types a,b]");
+      return (await client(io)).call("POST", "/api/related", {
+        type,
+        id: int(id!, "ID"),
+        ...(values.depth ? { depth: int(values.depth, "--depth") } : {}),
+        ...(values.types ? { types: values.types.split(",").filter(Boolean) } : {}),
+      });
+    }
     case "read-many": {
       const [source] = positional(rest, 1, "read-many FILE|-");
       const doc = await json(source === "-" ? "-" : `@${source}`, io);
