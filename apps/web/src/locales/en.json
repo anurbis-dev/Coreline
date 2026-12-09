@@ -1431,5 +1431,10 @@
   "rollup.countHint": "{done} of {total} {type} done ({values})",
   "rollup.apply": "Set {field} to {value}",
   "rollup.differs": "Suggested; {field} differs",
-  "rollup.same": "{field} already matches"
+  "rollup.same": "{field} already matches",
+  "rollup.unavailable": "Rule unavailable",
+  "rollup.unavailableHint": "The rollup rule no longer fits the schema; an administrator can fix it in the field's settings",
+  "rollup.applying": "Saving…",
+  "grid.notFetched": "Not loaded",
+  "grid.notFetchedHint": "This page shows more linked columns than one view can fetch; hide one to load this one"
 }
