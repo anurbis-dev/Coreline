@@ -18,7 +18,7 @@ const DATE_TYPES = new Set(["date", "datetime"]);
 const CHOICE_TYPES = new Set(["status", "enum", "checkbox"]);
 const DISTINCT_TYPES = new Set(["entity", "multi_entity", "tags", "multi_enum", "text", "url", "email", "color"]);
 /** Field types that cannot be summarized (no value to count or compare). */
-const NONE = new Set(["longtext", "file", "image", "thumbnail"]);
+const NONE = new Set(["longtext", "file", "image", "thumbnail", "step_tasks"]);
 
 /**
  * The operations a column offers, in menu order (the plan's F3 table). Every field can count records with or without

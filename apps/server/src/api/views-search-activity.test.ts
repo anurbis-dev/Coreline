@@ -100,7 +100,7 @@ describe("saved views, global search, activity", { skip: skipWithoutDb }, () => 
     // Several group levels and the page layout (ADR-0021 amendment).
     const layout = {
       viewMode: "table",
-      columns: [{ key: "@thumbnail", width: 62, pinned: true, visible: true }, { key: "name", width: 200, pinned: true, visible: true }],
+      columns: [{ key: "@thumbnail", width: 62, pinned: true, visible: true }, { key: "name", width: 200, pinned: true, visible: true }, { key: "@step:3", width: 120, pinned: false, visible: true }],
       summaries: { "entity:shot.code": { op: "count_distinct" } },
       filterSections: [{ field: "status" }, "entity"],
       group: [{ field: "status", dir: "asc" }],
@@ -116,6 +116,9 @@ describe("saved views, global search, activity", { skip: skipWithoutDb }, () => 
       { layout: { filterSections: [{ field: "nope.x" }] } },
       { layout: { group: [{ field: "nope" }] } },
       { layout: { columns: [{ key: "nope" }] } },
+      { layout: { columns: [{ key: "@step:x" }] } },
+      { layout: { summaries: { "@step:3": { op: "count_value" } } } },
+      { layout: { group: [{ field: "@step:3", dir: "asc" }] } },
       { layout: { facets: { nope: ["x"] } } },
       { layout: { filter: { field: "nope", op: "is", value: 1 } } },
       { layout: { big: "x".repeat(33 * 1024) } },

@@ -24,7 +24,9 @@ import { currentUser } from "../lib/session.js";
 import { THUMBNAIL_COLUMN, THUMBNAIL_KEY } from "../lib/thumbnails.js";
 import { createStaleWatch } from "../lib/stale-watch.js";
 import { MAX_SUMMARIES, MAX_SUMMARY_LEVELS, aggregateSpecs, groupPath, groupsComparable, summaryOps } from "../lib/summaries.js";
-import { filterSectionsOf, loadUiSettings } from "../lib/ui-settings.js";
+import { filterSectionsOf, loadUiSettings, tasksModelOf } from "../lib/ui-settings.js";
+import { sameValue, storedThenFresh } from "../lib/local-store.js";
+import { STEP_PREFIX, cellFields, orderSteps, stepField, stepIdOf, stepModelOf, stepTasksSpec, tasksAt } from "../lib/step-columns.js";
 import { views } from "../lib/views.js";
 import { iconButton } from "../ui/controls.js";
 import { fieldText, fieldView, isEditable } from "../ui/fields.js";
@@ -32,7 +34,7 @@ import { icon } from "../ui/icons.js";
 import { openMenu } from "../ui/popover.js";
 import { openSheet } from "../ui/sheet.js";
 import { splitResizer } from "../ui/split.js";
-import { showError } from "../ui/toast.js";
+import { showError, showUndo } from "../ui/toast.js";
 import { addField, editField as editFieldForm, typeLabel } from "./admin-schema.js";
 import { canAddToList, openAddToList } from "./entity/add-to-list.js";
 import { BatchBar } from "./entity/batch-bar.js";
@@ -168,6 +170,12 @@ export class CtGrid extends HTMLElement {
   summaryWatch = null;
   /** The studio's default Filters panel sections per type (`ui.filterSections`). @type {Record<string, unknown[]> | null} */
   studioSections = null;
+  /** @type {import("../lib/step-columns.js").StepModel | null} the task model when this type has step columns (ADR-0058) */
+  stepModel = null;
+  /** @type {import("../lib/step-columns.js").Step[]} the pipeline steps, in order */
+  steps = [];
+  /** Step cells creating a task now, by `row:step`. */
+  stepCreating = new Set();
   /** The docked Filters panel, when open. @type {ReturnType<typeof createFacets> | null} */
   facets = null;
   searchInput = h("input", {
@@ -232,6 +240,7 @@ export class CtGrid extends HTMLElement {
     Promise.all([loadSchema(this.projectId), loadUiSettings(), this.state.view === undefined ? null : this.viewsMenu.load().catch(() => {})]).then(
       ([schema, ui]) => {
         this.studioSections = filterSectionsOf(ui);
+        this.loadSteps(schema, tasksModelOf(ui));
         this.start(schema);
       },
       (e) => render(this, h("p", { class: "ct-form__error", role: "alert" }, t(errorMessageKey(e)))),
@@ -402,7 +411,14 @@ export class CtGrid extends HTMLElement {
     };
     // Choice columns as wide as their longest label, hidden ones too (records may still hold them), so a status
     // pill is read whole; a column through links gets the same.
-    this.widthOf = (/** @type {Field} */ f) => (f.type === "status" || f.type === "enum" ? choiceWidth(choicesOf(schema, f).map((c) => c.label ?? c.key)) : undefined);
+    const taskStatus = this.stepModel?.status ?? null;
+    this.widthOf = (/** @type {Field} */ f) =>
+      f.type === "status" || f.type === "enum"
+        ? choiceWidth(choicesOf(schema, f).map((c) => c.label ?? c.key))
+        : // A step column holds the task's status pill (plan B2).
+          f.type === "step_tasks" && taskStatus
+          ? choiceWidth(choicesOf(schema, taskStatus).map((c) => c.label ?? c.key))
+          : undefined;
     this.config = loadConfig(type.key, this.columnFields(), type.displayField, {
       pathField: (key) => this.pathField(key),
       phone: this.phone.matches,
@@ -417,13 +433,47 @@ export class CtGrid extends HTMLElement {
   }
 
   /**
+   * The pipeline steps, when this page's type has step columns (plan B2). The steps read before are used at once (so
+   * the person's step columns are drawn with the page), then read again behind it; steps never read before arrive
+   * after the first draw, and the page takes them like a schema change. Steps that cannot be read leave the page
+   * without step columns (the person's choice stays stored), and say so unless the reader may not see steps.
+   * @param {Schema} schema
+   * @param {import("../lib/ui-settings.js").TasksModel | null} model
+   */
+  loadSteps(schema, model) {
+    const sm = stepModelOf(schema, model, this.params.type ?? "");
+    const stepType = sm ? entityType(schema, sm.stepType) : null;
+    if (!sm || !stepType) return;
+    const take = (/** @type {{ id: number, fields: Record<string, unknown> }[]} */ records) => {
+      this.steps = orderSteps(stepType, records);
+      this.stepModel = sm;
+    };
+    const { held, fresh } = storedThenFresh(`steps:${stepType.key}`, async () =>
+      /** @type {{ id: number, fields: Record<string, unknown> }[]} */ ((await api("POST", "/query", { type: stepType.key, limit: 200 })).records).map((r) => ({ id: r.id, fields: r.fields })),
+    );
+    if (Array.isArray(held)) take(held);
+    fresh.then(
+      (records) => {
+        if (!this.isConnected || (Array.isArray(held) && sameValue(records, held))) return;
+        take(records);
+        if (this.type) this.adoptSchema(this.schema);
+      },
+      (e) => {
+        if (Array.isArray(held) || !this.isConnected) return;
+        if (!(e instanceof ApiError && (e.status === 403 || e.status === 404))) showError(t("steps.unavailable"));
+      },
+    );
+  }
+
+  /**
    * The fields a column can show: the thumbnail when the type has sources, then the type's fields. In a project,
    * fields it switched off are left out (ADR-0031); a saved column choice that names them just skips them.
    * @returns {Field[]}
    */
   columnFields() {
     const type = /** @type {EntityType} */ (this.type);
-    const fields = usedFields(type.fields).filter((f) => !(f.key === "project" && this.projectId !== null));
+    // Step columns after the type's own fields, hidden until chosen (plan B2).
+    const fields = [...usedFields(type.fields).filter((f) => !(f.key === "project" && this.projectId !== null)), ...(this.stepModel ? this.steps.map(stepField) : [])];
     if (!type.thumbnailSources?.length) return fields;
     /** @type {Field} */
     const thumbnail = { key: THUMBNAIL_KEY, label: t("grid.thumbnail"), type: "thumbnail", required: false, filterable: false, unique: false, builtin: false, description: "" };
@@ -433,6 +483,10 @@ export class CtGrid extends HTMLElement {
   /** @param {string} key */
   fieldOf(key) {
     if (key === THUMBNAIL_KEY) return this.columnFields().find((f) => f.key === key);
+    if (key.startsWith(STEP_PREFIX)) {
+      const step = this.steps.find((s) => s.id === stepIdOf(key));
+      return this.stepModel && step ? stepField(step) : undefined;
+    }
     if (isPathKey(key)) return this.pathField(key);
     return this.type?.fields.find((f) => f.key === key);
   }
@@ -558,6 +612,13 @@ export class CtGrid extends HTMLElement {
     const keys = new Set([...config.group.map((g) => g.field).filter(isPathKey), ...config.columns.filter((c) => c.visible && isPathKey(c.key)).map((c) => c.key)]);
     // Groups first: they must be fetched; columns past the server's limit are left empty rather than failing the view.
     for (const key of keys) if (specs.length < MAX_COLUMNS && this.pathField(key)) specs.push({ key, path: key });
+    // Every shown step column in one spec (ADR-0058).
+    const sm = this.stepModel;
+    if (sm && specs.length < MAX_COLUMNS) {
+      const ids = config.columns.filter((c) => c.visible).map((c) => stepIdOf(c.key)).filter((id) => id !== null);
+      const spec = stepTasksSpec(sm, ids, cellFields(sm, config.stepFields));
+      if (spec) specs.push(spec);
+    }
     return specs;
   }
 
@@ -1415,8 +1476,9 @@ export class CtGrid extends HTMLElement {
         : []),
       // Fields of linked records as columns (plan F2): the same nested picker as the filter sections.
       { label: t("grid.addLinkedField"), icon: "plus", submenu: () => this.linkedFieldItems(type, "", 0) },
+      ...(this.stepModel ? [{ label: t("steps.menu"), icon: "layers", hint: `${config.columns.filter((c) => c.visible && stepIdOf(c.key) !== null).length}/${this.steps.length}`, submenu: () => this.stepItems() }] : []),
       { heading: t("grid.toggleColumns") },
-      ...config.columns.map((c) => {
+      ...config.columns.filter((c) => stepIdOf(c.key) === null).map((c) => {
         const field = this.fieldOf(c.key);
         return {
           label: field?.label ?? c.key,
@@ -1434,6 +1496,157 @@ export class CtGrid extends HTMLElement {
         };
       }),
     ];
+  }
+
+  /**
+   * The step columns menu (plan B2): each step as a column to show or hide, and the task fields its cells show.
+   * @returns {import("../ui/popover.js").MenuItem[]}
+   */
+  stepItems() {
+    const config = /** @type {PageConfig} */ (this.config);
+    const sm = this.stepModel;
+    if (!sm) return [];
+    const shown = () => cellFields(sm, config.stepFields).map((f) => f.key);
+    const change = (/** @type {() => void} */ apply) => {
+      const before = this.columnsKey();
+      apply();
+      this.saveConfig();
+      this.table?.drawHead();
+      if (before !== this.columnsKey()) this.subscribe();
+      else this.scheduleDraw();
+    };
+    const stepColumns = () => config.columns.filter((c) => stepIdOf(c.key) !== null);
+    const all = stepColumns().every((c) => c.visible);
+    return [
+      // Closes the menu: the step boxes below would show the state from before.
+      {
+        label: all ? t("steps.hideAll") : t("steps.showAll"),
+        onSelect: () =>
+          change(() => {
+            const show = !stepColumns().every((c) => c.visible);
+            for (const c of stepColumns()) c.visible = show;
+          }),
+      },
+      { heading: t("steps.title") },
+      ...this.steps.map((step) => {
+        const c = config.columns.find((x) => x.key === `${STEP_PREFIX}${step.id}`);
+        return { label: step.label, checked: Boolean(c?.visible), keepOpen: true, onSelect: () => change(() => c && (c.visible = !c.visible)) };
+      }),
+      { heading: t("steps.cellFields") },
+      ...sm.type.fields
+        .filter((f) => f.enabled !== false && !f.builtin && ![sm.link.key, sm.step.key, sm.name?.key].includes(f.key) && !["longtext", "file", "image", "thumbnail"].includes(f.type))
+        .map((f) => ({
+          label: f.label,
+          checked: shown().includes(f.key),
+          keepOpen: true,
+          onSelect: () =>
+            change(() => {
+              // Read at the click: several boxes are ticked with the menu open.
+              const now = shown();
+              const next = now.includes(f.key) ? now.filter((k) => k !== f.key) : [...now, f.key];
+              config.stepFields = next.length ? next : null;
+            }),
+        })),
+    ];
+  }
+
+  /**
+   * A step cell (plan B2): the row's tasks of that step, each with the cell fields, editable on the task with its
+   * version; an empty cell offers to create the task. A placeholder while the row's tasks are not loaded.
+   * @param {RecordData} row
+   * @param {string} key
+   * @returns {Node}
+   */
+  stepCell(row, key) {
+    const sm = this.stepModel;
+    const stepId = stepIdOf(key);
+    const step = this.steps.find((s) => s.id === stepId);
+    if (!sm || !step || stepId === null) return h("span");
+    const tasks = tasksAt(this.view?.columns.get(row.id), stepId);
+    if (tasks === null) return h("span", { class: "ct-table__placeholder" });
+    if (!tasks.length) {
+      const busy = this.stepCreating.has(`${row.id}:${stepId}`);
+      return h(
+        "button",
+        {
+          type: "button",
+          class: "ct-step-cell__add",
+          title: t("steps.create", { step: step.label }),
+          "aria-label": t("steps.create", { step: step.label }),
+          disabled: busy,
+          "aria-busy": String(busy),
+          onclick: () => void this.createStepTask(row, step),
+        },
+        busy ? t("steps.creating") : icon("plus", { size: 12 }),
+      );
+    }
+    const fields = cellFields(sm, this.config?.stepFields ?? null);
+    return h(
+      "div",
+      { class: "ct-step-cell" },
+      tasks.map((task) => {
+        // The task is in the row's project: its links and pickers are of that project.
+        const record = { type: sm.type.key, id: task.id, version: task.version, projectId: row.projectId, fields: task.fields };
+        const ctx = {
+          ...this.fieldCtx,
+          projectId: row.projectId,
+          save: async (/** @type {any} */ _r, /** @type {Field} */ field, /** @type {unknown} */ value) => {
+            this.editing = false;
+            // The saved version (and undo's) is kept, so the next edit before the refresh is not refused.
+            const keep = (/** @type {{ version: number }} */ saved) => {
+              task.version = saved.version;
+              record.version = saved.version;
+            };
+            const ok = await saveField(record, { ...field, label: `${step.label} ▸ ${field.label}` }, value, keep);
+            if (ok) {
+              task.fields = { ...task.fields, [field.key]: value };
+              this.scheduleDraw();
+              void this.view?.refreshColumns([row.id]).catch(() => {});
+            }
+            return ok;
+          },
+        };
+        const name = sm.name ? task.fields[sm.name.key] : null;
+        return h(
+          "div",
+          { class: "ct-step-cell__task", title: typeof name === "string" && name ? name : step.label },
+          fields.map((f) => h("span", { class: "ct-step-cell__field" }, fieldView(f, record, ctx))),
+        );
+      }),
+    );
+  }
+
+  /**
+   * Creates the task of a row and step: linked to the row, of the step, named after the step, in the row's project.
+   * Undo is offered; the cell shows it is busy until the row's tasks are read again.
+   * @param {RecordData} row
+   * @param {import("../lib/step-columns.js").Step} step
+   */
+  async createStepTask(row, step) {
+    const sm = this.stepModel;
+    const type = this.type;
+    if (!sm || !type) return;
+    const busy = `${row.id}:${step.id}`;
+    if (this.stepCreating.has(busy)) return;
+    this.stepCreating.add(busy);
+    this.scheduleDraw();
+    try {
+      /** @type {Record<string, unknown>} */
+      const fields = { [sm.link.key]: { type: type.key, id: row.id }, [sm.step.key]: { type: sm.stepType, id: step.id } };
+      if (sm.name) fields[sm.name.key] = step.label;
+      if (sm.type.projectScoped && row.projectId !== null) fields.project = { type: "project", id: row.projectId };
+      const res = /** @type {{ records: { id: number, version: number }[] }} */ (await api("POST", "/batch", { ops: [{ op: "create", type: sm.type.key, fields }] }));
+      const made = res.records[0];
+      // Undone by deleting the new task with its version (a change made to it since is not deleted; journaled, so
+      // it can be restored).
+      if (made) showUndo(t("steps.created", { step: step.label }), () => api("POST", "/batch", { ops: [{ op: "delete", type: sm.type.key, id: made.id, version: made.version }] }));
+      await this.view?.refreshColumns([row.id]).catch(() => {});
+    } catch (e) {
+      showError(e);
+    } finally {
+      this.stepCreating.delete(busy);
+      this.scheduleDraw();
+    }
   }
 
   /**
@@ -1475,13 +1688,13 @@ export class CtGrid extends HTMLElement {
     // Visible ones, and any a sort or a group names (it may be hidden), so the dialogs show the rule as it is.
     const pathKeys = new Set([...config.columns.filter((c) => c.visible && isPathKey(c.key)).map((c) => c.key), ...this.state.sort.map((r) => r.field).filter(isPathKey), ...config.group.map((g) => g.field).filter(isPathKey)]);
     const pathColumns = [...pathKeys].map((k) => this.pathField(k)).filter((f) => f !== undefined);
-    const sortable = [...this.columnFields(), ...pathColumns].filter((f) => f.type !== "thumbnail" && !["multi_entity", "tags", "multi_enum", "file", "image"].includes(f.type));
-    const groupable = [...this.columnFields(), ...pathColumns].filter((f) => f.type !== "thumbnail" && !["longtext", "file", "image"].includes(f.type));
+    const sortable = [...this.columnFields(), ...pathColumns].filter((f) => f.type !== "thumbnail" && !["multi_entity", "tags", "multi_enum", "file", "image", "step_tasks"].includes(f.type));
+    const groupable = [...this.columnFields(), ...pathColumns].filter((f) => f.type !== "thumbnail" && !["longtext", "file", "image", "step_tasks"].includes(f.type));
     const admin = currentUser()?.isAdmin;
     openMenu({
       point,
       items: [
-        { heading: `${field.label}${field.type === "thumbnail" ? "" : ` (${typeLabel(field.type)})`}` },
+        { heading: `${field.label}${field.type === "thumbnail" ? "" : ` (${field.type === "step_tasks" ? t("steps.column") : typeLabel(field.type)})`}` },
         ...(field.type !== "thumbnail" && summaryOps(field).length ? [{ label: t("summary.title"), icon: "sum", hint: config.summaries[key] ? t(`summary.op.${config.summaries[key].op}`) : "", submenu: () => this.summaryItems(key) }] : []),
         { label: t("grid.fields"), icon: "columns", hint: `${config.columns.filter((c) => c.visible).length}/${config.columns.length}`, submenu: () => this.fieldItems() },
         {
@@ -1495,7 +1708,7 @@ export class CtGrid extends HTMLElement {
             this.scheduleDraw();
           },
         },
-        ...(admin && !field.builtin && field.type !== "thumbnail" && !isPathKey(key) ? [{ label: t("grid.configureField"), icon: "sliders", onSelect: () => void editFieldForm(this.schema, type, field) }] : []),
+        ...(admin && !field.builtin && field.type !== "thumbnail" && field.type !== "step_tasks" && !isPathKey(key) ? [{ label: t("grid.configureField"), icon: "sliders", onSelect: () => void editFieldForm(this.schema, type, field) }] : []),
         {
           label: t("grid.advancedSort"),
           icon: "sort",
