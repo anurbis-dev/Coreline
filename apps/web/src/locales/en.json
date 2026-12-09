@@ -1436,5 +1436,16 @@
   "rollup.unavailableHint": "The rollup rule no longer fits the schema; an administrator can fix it in the field's settings",
   "rollup.applying": "Saving…",
   "grid.notFetched": "Not loaded",
-  "grid.notFetchedHint": "This page shows more linked columns than one view can fetch; hide one to load this one"
+  "grid.notFetchedHint": "This page shows more linked columns than one view can fetch; hide one to load this one",
+  "myTasks.groupOverdue": "Overdue",
+  "myTasks.groupToday": "Today",
+  "myTasks.groupWeek": "This week",
+  "myTasks.groupLater": "Later",
+  "myTasks.groupNone": "No due date",
+  "inbox.mentions": "Mentions",
+  "inbox.toMe": "To me",
+  "inbox.following": "Following",
+  "inbox.filters": "Show",
+  "inbox.emptyFiltered": "Nothing here with these filters.",
+  "inbox.retry": "Try again"
 }
