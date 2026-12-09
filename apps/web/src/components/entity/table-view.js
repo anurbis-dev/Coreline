@@ -19,7 +19,7 @@ import { Windowed } from "./windowed.js";
  */
 
 const NUMERIC = new Set(["number", "percent", "currency", "duration", "timecode"]);
-const NOT_SORTABLE = new Set(["multi_entity", "tags", "multi_enum", "file", "image", "thumbnail", "step_tasks"]);
+const NOT_SORTABLE = new Set(["multi_entity", "tags", "multi_enum", "file", "image", "thumbnail", "step_tasks", "rollup"]);
 const LONG_PRESS = 500;
 
 export class TableView {
@@ -230,6 +230,8 @@ export class TableView {
     if (field.key === THUMBNAIL_KEY) return page.thumbs.draw(record.id, page.view?.columns.get(record.id)?.[THUMBNAIL_KEY]);
     // A pipeline step column (plan B2): the row's tasks of that step.
     if (field.type === "step_tasks") return page.stepCell(record, field.key);
+    // A field's rollup suggestion (plan B2).
+    if (field.type === "rollup") return page.rollupCell(record, field.key);
     // A column through links (plan F2): the value fetched with the row; editable when the reader may edit the
     // field at the end of the path, and then saved on the linked record.
     if (field.key.includes(".")) {
@@ -314,7 +316,7 @@ export class TableView {
     const key = cell.dataset.field ?? "";
     const field = this.page.fieldOf(key);
     const record = this.page.view?.records.get(Number(row.dataset.id));
-    if (!field || !record || field.key === THUMBNAIL_KEY || field.type === "step_tasks") return;
+    if (!field || !record || field.key === THUMBNAIL_KEY || field.type === "step_tasks" || field.type === "rollup") return;
     if (key.includes(".")) {
       const edit = this.page.pathEdit(record, key);
       if (edit) editField(cell, edit.field, edit.record, edit.ctx);
