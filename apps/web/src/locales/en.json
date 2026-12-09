@@ -1435,5 +1435,13 @@
   "inbox.following": "Following",
   "inbox.filters": "Show",
   "inbox.emptyFiltered": "Nothing here with these filters.",
-  "inbox.retry": "Try again"
+  "inbox.retry": "Try again",
+  "timeLog.title": "How long did this take?",
+  "timeLog.save": "Set {status}",
+  "timeLog.time": "Time spent",
+  "timeLog.timeHint": "For example 1h30m, 45m, 1:30 or 90 (minutes), up to a day. Leave empty to change the status without logging time.",
+  "timeLog.note": "Note",
+  "timeLog.invalid": "Enter a time from a minute to a day, like 1h30m, 45m or 90.",
+  "timeLog.saved": "Changed {field} and logged the time",
+  "timeLog.timePlaceholder": "1h30m"
 }
