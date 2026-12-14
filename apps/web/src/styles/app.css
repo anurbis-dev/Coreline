@@ -5499,6 +5499,36 @@ a.ct-overview__part:focus-visible {
   transition: opacity 0.2s;
 }
 
+/* --- Record page: the fields beside the tabs (plan A3) --------------------------------------- */
+
+.ct-record__main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(18rem, 28%, 26rem);
+  flex: 1;
+  min-height: 0;
+}
+
+.ct-record__main > .ct-record__body {
+  min-width: 0;
+}
+
+.ct-record__aside {
+  min-height: 0;
+  overflow: auto;
+  padding: var(--ct-space-4);
+  background: var(--ct-bg-secondary);
+  border-left: 1px solid var(--ct-border);
+}
+
+.ct-record__aside .ct-record__panel-title {
+  margin: 0 0 var(--ct-space-3);
+}
+
+.ct-record__item-about {
+  margin: 0 0 0.125rem;
+  font-size: var(--ct-text-xs);
+}
+
 /* Task templates admin (plan B3): a template per row, and its tasks as an editable list. */
 .ct-templates__row {
   display: flex;

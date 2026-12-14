@@ -100,7 +100,7 @@ Review       review get TYPE ID FIELD | review export TYPE ID FIELD [--out FILE]
                                                        (review notes mirrored into note records, ADR-0042)
 Files        upload FILE [--attach TYPE:ID:FIELD --version N] [--wait]   (resumable, 8 MB chunks)
              files show ID | files limits | files members ID   (a .zip's members; ADR-0040)
-Live         watch TYPE [--filter JSON] [--sort f,-g] [--aggregates JSON]   (JSON lines until Ctrl+C; --aggregates '{"paths":[...]}' adds aggregates_stale)
+Live         watch TYPE [--filter JSON] [--sort f,-g] [--aggregates JSON]   (JSON lines until Ctrl+C; --aggregates '{"paths":[...],"project":ID}' adds aggregates_stale, "project" for one project's)
 Admin        users list | users add LOGIN --name N [--email E] [--password-stdin] [--must-change] [--admin] [--person type:id]
              users update ID [--login L] [--name N] [--email E|none] [--active true|false] [--admin true|false] [--password-stdin] [--person type:id|none]
              users access LOGIN|ID [--project ID]      (what the user may see and change, per type and field)
