@@ -6,6 +6,7 @@ import type { Authenticated, SignedIn, User } from "../auth/auth.ts";
 import type { LoadedSchema } from "../meta/meta.ts";
 import { schemaTypeVersions } from "../meta/meta.ts";
 import { MIN_PASSWORD_LENGTH } from "../auth/password.ts";
+import { ROLE_ABILITIES } from "../auth/permissions.ts";
 import { ADMIN_ROLE, AuthError, checkedEmail, checkedLogin, journalUser, passwordState, rowToUser, SESSION_DAYS, TemporaryPasswordExpiredError, USER_COLUMNS } from "../auth/auth.ts";
 import type { ApiDeps } from "./routes.ts";
 
@@ -578,19 +579,29 @@ export function registerAuthRoutes(api: FastifyInstance, deps: ApiDeps, guards: 
 
   api.put(
     "/admin/roles/:key",
-    { schema: { params: { type: "object", properties: { key: KEY } }, body: { type: "object", required: ["name", "rules"], additionalProperties: false, properties: { name: { type: "string", minLength: 1, maxLength: 200 }, rules: { type: "array" } } } } },
+    {
+      schema: {
+        params: { type: "object", properties: { key: KEY } },
+        body: {
+          type: "object",
+          required: ["name", "rules"],
+          additionalProperties: false,
+          properties: { name: { type: "string", minLength: 1, maxLength: 200 }, rules: { type: "array" }, abilities: { type: "array", maxItems: 20, items: { enum: [...ROLE_ABILITIES] } } },
+        },
+      },
+    },
     async (req) => {
       guards.requireAdmin(req);
       const { key } = req.params as { key: string };
-      const { name, rules } = req.body as { name: string; rules: unknown };
-      await deps.perms.saveRole(key, name, rules);
+      const { name, rules, abilities } = req.body as { name: string; rules: unknown; abilities?: unknown };
+      await deps.perms.saveRole(key, name, rules, abilities);
       return { ok: true };
     },
   );
 
   api.get("/admin/roles", async (req) => {
     guards.requireAdmin(req);
-    const roles = await deps.pool.query("SELECT key, name, rules, builtin FROM roles ORDER BY builtin DESC, key");
+    const roles = await deps.pool.query("SELECT key, name, rules, abilities, builtin FROM roles ORDER BY builtin DESC, key");
     const assignments = await deps.pool.query(
       `SELECT r.key AS role, ra.user_id, g.key AS group_key, ra.project_id FROM role_assignments ra
        JOIN roles r ON r.id = ra.role_id LEFT JOIN groups g ON g.id = ra.group_id ORDER BY r.key, ra.id`,

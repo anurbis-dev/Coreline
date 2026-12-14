@@ -89,6 +89,7 @@ Storage      storage status | storage check NAME | storage move --to NAME [--fro
 Views        views list TYPE [--project ID] | views show ID | views delete ID
              views create TYPE --name N [--project ID] [--shared true|false] --definition JSON|@FILE
              views update ID [--name N] [--shared true|false] [--project ID|none] [--definition JSON] [--version N]
+             views default list|set|clear|check TYPE [--project ID] [--role KEY] [--view ID] [--user ID]   (ADR-0065)
 Search       search TEXT [--project ID] [--types a,b] [--limit N]
 Activity     activity [--project ID] [--type T --id N [--related]] [--before SEQ] [--limit N]   (--related: with its tasks, versions, notes, ADR-0062)
              related TYPE ID [--depth 1|2] [--types a,b]   (records linking to it, and to those; ADR-0062)
@@ -112,7 +113,7 @@ Admin        users list | users add LOGIN --name N [--email E] [--password-stdin
              users reset-password LOGIN|ID [--keep-sessions|--revoke-sessions]   (prints a one-time password; changed at next sign-in)
              users require-password-change LOGIN|ID [--off]   (sessions end by default for others, stay for yourself; ADR-0054)
              groups list | groups add KEY --name N | groups member KEY USER_ID [--remove]
-             roles list | roles set KEY --name N --rules JSON|@FILE
+             roles list | roles set KEY --name N --rules JSON|@FILE [--abilities project_views|none]
              roles assign KEY (--user ID | --group KEY) [--project ID] [--remove]
              roles import FILE|-                       (templates/roles.json: { "format": "coreline-roles", "roles": { KEY: { name, rules } } })
 Pipeline     pipeline show [--project ID] [--effective] [--version N] | pipeline history   (the project configuration, ADR-0051)
@@ -1360,8 +1361,13 @@ async function views(rest: string[], io: Io): Promise<unknown> {
     shared: { type: "string" },
     definition: { type: "string" },
     version: { type: "string" },
+    view: { type: "string" },
+    role: { type: "string" },
+    user: { type: "string" },
   });
   switch (sub) {
+    case "default":
+      return viewDefaults(api, positionals, values);
     case "list": {
       const [type] = need(positionals, 1, "views list TYPE [--project ID]");
       return api.call("GET", `/api/views?type=${type}${values.project ? `&project=${int(values.project, "--project")}` : ""}`);
@@ -1397,7 +1403,35 @@ async function views(rest: string[], io: Io): Promise<unknown> {
       return { deleted: Number(id) };
     }
     default:
-      throw new CliError(EXIT.usage, "views list | show | create | update | delete");
+      throw new CliError(EXIT.usage, "views list | show | create | update | delete | default");
+  }
+}
+
+/** Default views per project and role (ADR-0065): `views default list|set|clear|check TYPE ...`. */
+async function viewDefaults(
+  api: Awaited<ReturnType<typeof client>>,
+  positionals: string[],
+  values: { project?: string; view?: string; role?: string; user?: string },
+): Promise<unknown> {
+  const [action, type] = positionals;
+  const usage = "views default list|set|clear|check TYPE [--project ID] [--role KEY] [--view ID] [--user ID]";
+  if (!action || !type) throw new CliError(EXIT.usage, usage);
+  const project = values.project ? int(values.project, "--project") : null;
+  const at = `type=${enc(type)}${project === null ? "" : `&project=${project}`}`;
+  switch (action) {
+    case "list":
+      return api.call("GET", `/api/view-defaults?${at}`);
+    case "set":
+    case "clear": {
+      if (action === "set" && !values.view) throw new CliError(EXIT.usage, "views default set needs --view ID");
+      const view = action === "set" ? int(values.view!, "--view") : null;
+      return api.call("PUT", "/api/view-defaults", { entityType: type, project, role: values.role ?? null, view });
+    }
+    case "check":
+      if (!values.user) throw new CliError(EXIT.usage, "views default check needs --user ID");
+      return api.call("GET", `/api/view-defaults/check?${at}&user=${int(values.user, "--user")}`);
+    default:
+      throw new CliError(EXIT.usage, usage);
   }
 }
 
@@ -1914,10 +1948,12 @@ async function roles(rest: string[], io: Io): Promise<unknown> {
   const api = await client(io);
   if (sub === "list") return api.call("GET", "/api/admin/roles");
   if (sub === "set") {
-    const { values, positionals } = parse(more, { name: { type: "string" }, rules: { type: "string" } });
-    const [key] = need(positionals, 1, "roles set KEY --name N --rules JSON");
+    const { values, positionals } = parse(more, { name: { type: "string" }, rules: { type: "string" }, abilities: { type: "string" } });
+    const [key] = need(positionals, 1, "roles set KEY --name N --rules JSON [--abilities a,b|none]");
     if (!values.name || !values.rules) throw new CliError(EXIT.usage, "--name and --rules are required");
-    return api.call("PUT", `/api/admin/roles/${enc(key)}`, { name: values.name, rules: await json(values.rules, io) });
+    // Abilities left out keep the role's (ADR-0065); "none" clears them.
+    const abilities = values.abilities === undefined ? {} : { abilities: values.abilities === "none" ? [] : values.abilities.split(",").map((a) => a.trim()).filter(Boolean) };
+    return api.call("PUT", `/api/admin/roles/${enc(key)}`, { name: values.name, rules: await json(values.rules, io), ...abilities });
   }
   if (sub === "assign") {
     const { values, positionals } = parse(more, { user: { type: "string" }, group: { type: "string" }, project: { type: "string" }, remove: { type: "boolean" } });
@@ -1932,11 +1968,11 @@ async function roles(rest: string[], io: Io): Promise<unknown> {
   if (sub === "import") {
     // Creates or replaces each role in the file; the built-in Administrator cannot be in it (ADR-0044).
     const [file] = need(more, 1, "roles import FILE");
-    const doc = (await json(file === "-" ? "-" : `@${file}`, io)) as { format?: string; roles?: Record<string, { name?: string; rules?: unknown }> };
+    const doc = (await json(file === "-" ? "-" : `@${file}`, io)) as { format?: string; roles?: Record<string, { name?: string; rules?: unknown; abilities?: unknown }> };
     if (doc.format !== "coreline-roles" || !doc.roles || typeof doc.roles !== "object") throw new CliError(EXIT.usage, 'the file needs { "format": "coreline-roles", "roles": { KEY: { name, rules } } }');
     const saved: string[] = [];
     for (const [key, role] of Object.entries(doc.roles)) {
-      await api.call("PUT", `/api/admin/roles/${enc(key)}`, { name: role.name, rules: role.rules });
+      await api.call("PUT", `/api/admin/roles/${enc(key)}`, { name: role.name, rules: role.rules, ...(role.abilities === undefined ? {} : { abilities: role.abilities }) });
       saved.push(key);
     }
     return { saved };

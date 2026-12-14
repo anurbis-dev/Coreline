@@ -4,6 +4,9 @@
   "roles": {
     "producer": {
       "name": "Producer / Coordinator",
+      "abilities": [
+        "project_views"
+      ],
       "rules": [
         {
           "entityType": "project",

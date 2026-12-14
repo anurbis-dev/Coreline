@@ -35,6 +35,17 @@ export interface RoleRule {
 
 export class PermissionError extends Error {}
 
+/** Abilities a role grants besides record rules (ADR-0065). `project_views`: set default views. */
+export const ROLE_ABILITIES = ["project_views"] as const;
+export type RoleAbility = (typeof ROLE_ABILITIES)[number];
+
+/** Checks a role's abilities before they are saved. */
+export function checkAbilities(abilities: unknown): RoleAbility[] {
+  if (!Array.isArray(abilities)) throw new PermissionError("abilities must be a list");
+  for (const a of abilities) if (!(ROLE_ABILITIES as readonly unknown[]).includes(a)) throw new PermissionError(`unknown ability "${String(a)}": known are ${ROLE_ABILITIES.join(", ")}`);
+  return [...new Set(abilities as RoleAbility[])];
+}
+
 /** What one user may do, compiled against one schema version. */
 export interface Access {
   user: User;
@@ -416,13 +427,16 @@ export class PermissionService {
     });
   }
 
-  async saveRole(key: string, name: string, rules: unknown): Promise<void> {
+  /** Creates or changes a role; abilities left out keep what the role has (none for a new role). */
+  async saveRole(key: string, name: string, rules: unknown, abilities?: unknown): Promise<void> {
     const builtin = await this.pool.query("SELECT 1 FROM roles WHERE key = $1 AND builtin", [key]);
     if (builtin.rowCount) throw new PermissionError(`"${key}" is a built-in role and cannot be changed`);
     const checked = checkRules(rules);
+    const able = abilities === undefined ? null : checkAbilities(abilities);
     await this.pool.query(
-      `INSERT INTO roles (key, name, rules) VALUES ($1, $2, $3) ON CONFLICT (key) DO UPDATE SET name = EXCLUDED.name, rules = EXCLUDED.rules`,
-      [key, name, JSON.stringify(checked)],
+      `INSERT INTO roles (key, name, rules, abilities) VALUES ($1, $2, $3, coalesce($4::text[], '{}'))
+       ON CONFLICT (key) DO UPDATE SET name = EXCLUDED.name, rules = EXCLUDED.rules, abilities = coalesce($4::text[], roles.abilities)`,
+      [key, name, JSON.stringify(checked), able],
     );
     await this.bump();
   }

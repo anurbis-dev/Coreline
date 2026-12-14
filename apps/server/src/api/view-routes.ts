@@ -4,12 +4,15 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import type pg from "pg";
 import type { Access } from "../auth/permissions.ts";
 import type { LoadedSchema } from "../meta/meta.ts";
-import { createView, deleteView, getView, listViews, updateView, type ViewDefinition } from "../data/views.ts";
+import { createView, deleteView, getView, listViews, updateView, ViewError, type ViewDefinition } from "../data/views.ts";
+import { checkDefault, listDefaults, resolveDefault, setDefault } from "../data/view-defaults.ts";
 
 interface Context {
   pool: pg.Pool;
   accessOf(req: FastifyRequest): Promise<Access>;
   schema(): Promise<LoadedSchema>;
+  /** Another user's access, for "view as user" (ADR-0065); null when there is no such active user. */
+  accessOfUser(id: number): Promise<Access | null>;
 }
 
 const KEY = { type: "string", pattern: "^[a-z][a-z0-9_]{0,39}$" } as const;
@@ -23,7 +26,50 @@ export function registerViewRoutes(api: FastifyInstance, ctx: Context): void {
     { schema: { querystring: { type: "object", required: ["type"], properties: { type: KEY, project: ID } } } },
     async (req) => {
       const q = req.query as { type: string; project?: number };
-      return { views: await listViews(ctx.pool, await ctx.accessOf(req), q.type, q.project ?? null) };
+      const access = await ctx.accessOf(req);
+      const views = await listViews(ctx.pool, access, q.type, q.project ?? null);
+      // The default view this reader gets on the page (ADR-0065).
+      return { views, default: (await resolveDefault(ctx.pool, access, q.type, q.project ?? null)).chosen };
+    },
+  );
+
+  // Default views per project and role (ADR-0065): for administrators and holders of the project_views ability.
+  api.get(
+    "/view-defaults",
+    { schema: { querystring: { type: "object", required: ["type"], properties: { type: KEY, project: ID } } } },
+    async (req) => {
+      const q = req.query as { type: string; project?: number };
+      return listDefaults(ctx.pool, await ctx.accessOf(req), q.type, q.project ?? null);
+    },
+  );
+
+  api.put(
+    "/view-defaults",
+    {
+      schema: {
+        body: {
+          type: "object",
+          required: ["entityType", "view"],
+          additionalProperties: false,
+          properties: { entityType: KEY, project: { anyOf: [ID, { type: "null" }] }, role: { anyOf: [KEY, { type: "null" }] }, view: { anyOf: [ID, { type: "null" }] } },
+        },
+      },
+    },
+    async (req) => {
+      const b = req.body as { entityType: string; project?: number | null; role?: string | null; view: number | null };
+      return setDefault(ctx.pool, await ctx.accessOf(req), { entityType: b.entityType, project: b.project ?? null, role: b.role ?? null }, b.view);
+    },
+  );
+
+  api.get(
+    "/view-defaults/check",
+    { schema: { querystring: { type: "object", required: ["type", "user"], properties: { type: KEY, project: ID, user: ID } } } },
+    async (req) => {
+      const q = req.query as { type: string; project?: number; user: number };
+      const access = await ctx.accessOf(req);
+      const target = await ctx.accessOfUser(q.user);
+      if (!target) throw new ViewError(404, `user ${q.user} does not exist`);
+      return checkDefault(ctx.pool, access, target, q.type, q.project ?? null);
     },
   );
 

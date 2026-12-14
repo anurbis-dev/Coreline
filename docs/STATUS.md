@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-08
+Last updated: 2026-12-14
 
 ## Current stage
 
@@ -150,6 +150,21 @@ Import (ADR-0063, stage 11 of `docs/plans/shotgrid-parity.md`, `stage/p11-import
 - CLI: `coreline import TYPE FILE|- [--map] [--match] [--project] [--dry-run]`, `--edl --fps N`.
 - Web (`stage/p11-import-web`): `/projects/:project/:type/import` and `/data/:type/import` (`components/ct-import.js`, `lib/import-map.js`). Choose a CSV or EDL file (EDL: frame rate, first frame, handles), map each column to a field (found by key or label; an EDL's name goes to the display field), pick the field that finds existing records, Check (the server's dry run: counts, problems by row and column, every change before → after), then Import, with Undo on the page and in the toast. Import stays off until a check of exactly this mapping passed. Checked in a browser at desktop and phone widths on the demo data. The grid's toolbar has no Import button yet: the grid session adds it with `importPath(type, project)` from `ct-import.js`.
 - Next in stage 11: project templates, charts on the overview, the rollup rule editor.
+
+Default views per project and role (ADR-0065, plan B9, `stage/p12-role-layouts`, 2026-12-14; server and CLI, the web menu is the next PR):
+- **Data.** Migration `0026_view_defaults`: `view_defaults` slots, each one entity type and one project (or studio-wide) and one role (or everyone), pointing to one shared view. A deleted view frees its slots by cascade. `roles.abilities` is a `text[]`; `project_views` lets the holder set slots where the role is held (studio-wide assignment: every project and the studio-wide slots). Administrators always may. The starter `producer` role has it (fresh servers only).
+- **Resolution** (`apps/server/src/data/view-defaults.ts`). The order: the project's slots before studio-wide ones, a role's slot before everyone's, roles by key. A view that is not shared, belongs to another project, or does not fit the reader (ADR-0021) is skipped. `GET /api/views` now also returns `default: { view, name, role, project } | null`.
+- **Managing.**
+  - `GET /api/view-defaults?type&project` lists the slots and the roles to choose from.
+  - `PUT /api/view-defaults { entityType, project, role, view|null }` sets or clears a slot. It is journaled as `_view` events with `changes.default`.
+  - `GET /api/view-defaults/check?type&project&user` is "view as user": the winning view for that person, the skipped candidates with reasons, and the fields hidden from them.
+  - `PUT /api/admin/roles/:key` takes `abilities` (left out: kept).
+- **CLI.** `coreline views default list|set|clear|check`, `coreline roles set ... --abilities project_views|none`, and `abilities` in `roles import` files.
+- **Next (web).**
+  - The grid opens the default view when the address names no view and the person has no stored layout for the type.
+  - The views menu marks the default and offers "Open default view".
+  - Managers get "Set as default for…", the slots list, and "Check as a person…".
+  - The role dialog gets a "May set default views" checkbox.
 
 ## Done
 
