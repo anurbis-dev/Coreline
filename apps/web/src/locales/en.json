@@ -1551,5 +1551,22 @@
   "import.nothingToDo": "Every row already matches its record: there is nothing to import.",
   "import.switchedOff": "This type is switched off in this project.",
   "import.firstProblems": "The first {count} problems are listed.",
-  "import.rowsCounted": "Row 1 is the first row after the header."
+  "import.rowsCounted": "Row 1 is the first row after the header.",
+  "gantt.title": "Schedule",
+  "gantt.zoomIn": "Zoom in",
+  "gantt.zoomOut": "Zoom out",
+  "gantt.today": "Today",
+  "gantt.shift": "Move waiting tasks too",
+  "gantt.shiftHint": "When a task moves, the tasks that wait for it move by the same amount",
+  "gantt.close": "Close the schedule",
+  "gantt.moved": "Task moved",
+  "gantt.movedWith": {
+    "one": "Task moved, and {count} task waiting for it",
+    "other": "Task moved, and {count} tasks waiting for it"
+  },
+  "gantt.earlyHint": "{task} starts before a task it waits for ends",
+  "gantt.linkHint": "Drag to another task to make it wait for this one",
+  "gantt.waitsFor": "Waits for",
+  "gantt.waitsForNothing": "Waits for no task",
+  "gantt.stopWaiting": "Stop waiting for {task}"
 }

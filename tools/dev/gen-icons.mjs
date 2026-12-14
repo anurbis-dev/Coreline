@@ -41,6 +41,8 @@ const ICONS = {
   sum: "sigma",
   bookmark: "bookmark",
   pencil: "pencil",
+  minus: "minus",
+  gantt: "chart-gantt",
   x: "x",
   undo: "rotate-ccw",
   trash: "trash-2",
