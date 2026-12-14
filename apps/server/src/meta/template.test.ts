@@ -13,7 +13,7 @@ const readTemplate = () => readJson("../../../../templates/production-schema.jso
 // A later edit lists its additions in ADDED_* and keeps new fields at the end of each type.
 const readPreviousTemplate = () => readJson("./fixtures/production-schema-0044.json");
 const ADDED_LISTS: string[] = [];
-const ADDED_TYPES: string[] = ["task_template", "task_template_item"]; // ADR-0058
+const ADDED_TYPES: string[] = ["task_template", "task_template_item", "booking"]; // ADR-0058, ADR-0064
 const ADDED_FIELDS: string[] = [];
 // Types switched on in new projects since: an import adds, it does not change an existing type's switch, so an upgraded
 // server keeps it off until an administrator turns it on.
