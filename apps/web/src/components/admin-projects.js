@@ -7,7 +7,7 @@ import { h, render } from "../lib/dom.js";
 import { confirmAction, errorText, openForm } from "../lib/form.js";
 import { effectiveEnabled, fieldEffectiveEnabled, fieldSwitchState, fieldsPatch, nonMembers, sameRoles, switchState, switchableFields, typesPatch } from "../lib/project-settings.js";
 import { navigate } from "../lib/router.js";
-import { forgetSchema, loadSchema } from "../lib/schema.js";
+import { choicesOf, forgetSchema, loadSchema } from "../lib/schema.js";
 import { showUndo } from "../ui/toast.js";
 import { button, reload } from "./admin-schema.js";
 import { refreshProjects } from "./ct-topbar.js";
@@ -67,6 +67,25 @@ function copyChoices(fresh) {
   ];
 }
 
+/** Field types the new-project form can ask for. */
+const ASKABLE = new Set(["text", "longtext", "url", "email", "number", "percent", "currency", "date", "checkbox", "enum", "status"]);
+
+/**
+ * A form field for one of the project type's fields.
+ * @param {import("../lib/schema.js").Schema} schema
+ * @param {import("../lib/schema.js").Field} f
+ * @param {boolean} required
+ * @returns {import("../lib/form.js").FormField}
+ */
+function askField(schema, f, required) {
+  const key = `field:${f.key}`;
+  if (f.type === "checkbox") return { key, label: f.label, type: "checkbox" };
+  if (f.type === "enum" || f.type === "status")
+    return { key, label: f.label, type: "select", required, options: choicesOf(schema, f).filter((c) => !c.hidden).map((c) => ({ value: c.key, label: c.label ?? c.key })) };
+  if (f.type === "number" || f.type === "percent" || f.type === "currency") return { key, label: f.label, type: "number", required };
+  return { key, label: f.label, type: "text", required, ...(f.type === "date" ? { placeholder: "2026-12-31" } : {}) };
+}
+
 /** @param {Record<string, any>} v */
 const copyBody = (v) => ({ members: Boolean(v.members), views: Boolean(v.views), overview: Boolean(v.overview), taskTemplates: Boolean(v.taskTemplates) });
 
@@ -78,8 +97,11 @@ const copyBody = (v) => ({ members: Boolean(v.members), views: Boolean(v.views),
 async function newFromTemplate(projects) {
   const schema = await loadSchema();
   const type = schema.entityTypes.find((x) => x.key === PROJECT_TYPE);
-  // The display field and any other required text field the create needs; the rest keep their defaults.
-  const own = (type?.fields ?? []).filter((f) => !f.builtin && f.editable !== false && f.type === "text" && (f.key === type?.displayField || f.required));
+  // The display field and every required field without a default, of the kinds a form can ask for; the rest keep
+  // their defaults, and the server names anything still missing.
+  const own = (type?.fields ?? []).filter(
+    (f) => !f.builtin && f.editable !== false && ASKABLE.has(f.type) && (f.key === type?.displayField || (f.required && f.settings?.default === undefined)),
+  );
   /** @type {{ id: number, tx?: number } | null} */
   let made = null;
   const ok = await openForm({
@@ -87,11 +109,11 @@ async function newFromTemplate(projects) {
     submitLabel: t("admin.create"),
     fields: [
       { key: "from", label: t("admin.template"), type: "select", required: true, hint: t("admin.templateHint"), options: projects.map((p) => ({ value: String(p.id), label: p.name })) },
-      ...own.map((f) => ({ key: `field:${f.key}`, label: f.label, type: /** @type {const} */ ("text"), required: f.required || f.key === type?.displayField })),
+      ...own.map((f) => askField(schema, f, f.required || f.key === type?.displayField)),
       ...copyChoices(true),
     ],
     submit: async (v) => {
-      const fields = Object.fromEntries(own.map((f) => [f.key, String(v[`field:${f.key}`] ?? "").trim()]).filter(([, x]) => x !== ""));
+      const fields = Object.fromEntries(own.map((f) => [f.key, typeof v[`field:${f.key}`] === "string" ? v[`field:${f.key}`].trim() : v[`field:${f.key}`]]).filter(([, x]) => x !== "" && x !== null && x !== undefined));
       /** @type {{ project: { id: number }, tx?: number }} */
       const r = await api("POST", "/projects/from-template", { from: Number(v.from), fields, ...copyBody(v) });
       made = { id: r.project.id, ...(r.tx !== undefined ? { tx: r.tx } : {}) };

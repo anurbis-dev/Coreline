@@ -4,14 +4,16 @@
 import type pg from "pg";
 import type { Access } from "../auth/permissions.ts";
 import type { PermissionService } from "../auth/permissions.ts";
-import { appendEvents, inTransaction, notifyEvents } from "../journal.ts";
-import { PROJECT_TYPE, bumpMetaVersion, schemaEvent, tableFor } from "../meta/meta.ts";
+import { appendEvents, EventBuffer, inTransaction, notifyEvents, type NewEvent } from "../journal.ts";
+import { PROJECT_TYPE, bumpMetaVersion, schemaChange, tableFor } from "../meta/meta.ts";
 import { queryRecords } from "../data/query.ts";
 import { applyBatch, type WriteOp } from "../data/write.ts";
 import type { StoredRecord } from "../data/records.ts";
 import type { LoadedSchema } from "../meta/meta.ts";
 import { loadSettings, updateSettingsIn } from "../settings.ts";
-import { isEntityRef } from "@coreline/shared";
+import { templateModel } from "../tasks/templates.ts";
+import { MAX_VIEWS_PER_USER } from "../data/views.ts";
+import { isEntityRef, type EntityRef } from "@coreline/shared";
 
 /** The task template field listing the projects a template is for (fixed by ADR-0058). */
 const TEMPLATE_PROJECTS = "projects";
@@ -150,17 +152,29 @@ export async function copyProjectSettings(
   options: CopyOptions = {},
 ): Promise<CopyResult & { tx?: number }> {
   if (to === from) throw new MemberError(400, "a project cannot copy itself");
-  const ops = options.taskTemplates ? await templateOps(pool, schema, { type: "project", id: to }, from) : [];
+  await projectExists(pool, to);
+  await projectExists(pool, from);
+  const ops = options.taskTemplates ? await templateOps(pool, schema, { type: PROJECT_TYPE, id: to }, from) : [];
   let result: CopyResult | null = null;
   let tx: number | undefined;
   if (ops.length) {
     const r = await applyBatch(pool, schema, access.user.id, ops, access, {
-      verify: async (c) => {
-        result = await copyIn(c, access.user.id, to, from, options);
+      maxOps: ops.length,
+      lockMeta: true,
+      verify: async (c, _records, journal) => {
+        result = await copyIn(c, access.user.id, to, from, options, journal);
       },
     });
     tx = r.seq?.first;
-  } else result = await inTransaction(pool, (c) => copyIn(c, access.user.id, to, from, options));
+  } else
+    result = await inTransaction(pool, async (c) => {
+      const journal: NewEvent[] = [];
+      const copied = await copyIn(c, access.user.id, to, from, options, journal);
+      const events = new EventBuffer();
+      for (const e of journal) events.add(e);
+      await events.flush(c, access.user.id);
+      return copied;
+    });
   await perms.bump();
   return { ...(result as unknown as CopyResult), taskTemplates: ops.length, ...(tx !== undefined ? { tx } : {}) };
 }
@@ -179,11 +193,13 @@ export async function projectFromTemplate(
   options: CopyOptions = {},
 ): Promise<{ project: StoredRecord; copied: CopyResult; tx: number | undefined }> {
   await projectExists(pool, from);
-  const templates = options.taskTemplates ? await templateOps(pool, schema, { type: "project", ref: "new" }, from) : [];
+  const templates = options.taskTemplates ? await templateOps(pool, schema, { type: PROJECT_TYPE, ref: "new" }, from) : [];
   let copied: CopyResult | null = null;
   const r = await applyBatch(pool, schema, access.user.id, [{ op: "create", type: PROJECT_TYPE, ref: "new", fields }, ...templates], access, {
-    verify: async (c, records) => {
-      copied = await copyIn(c, access.user.id, records[0]!.id, from, options);
+    maxOps: 1 + templates.length,
+    lockMeta: true,
+    verify: async (c, records, journal) => {
+      copied = await copyIn(c, access.user.id, records[0]!.id, from, options, journal);
     },
   });
   await perms.bump();
@@ -192,10 +208,12 @@ export async function projectFromTemplate(
 
 /** Updates that add `project` to the task templates limited to projects that include `from` (ADR-0058). */
 async function templateOps(pool: pg.Pool, schema: LoadedSchema, project: { type: string; id: number } | { type: string; ref: string }, from: number): Promise<WriteOp[]> {
-  const model = (await loadSettings(pool))["tasks.model"];
-  const type = model?.templates?.type;
-  if (!type || !schema.types.has(type)) return [];
+  // Only a model that fits the schema as it is: a retired or retyped field names nothing to write.
+  const model = await templateModel(pool, schema);
+  if (!model) return [];
+  const type = model.templates.type;
   const ops: WriteOp[] = [];
+  const found: Array<{ id: number; version: number; current: EntityRef[] }> = [];
   let cursor: string | null = null;
   do {
     // Templates are configuration: read whatever the caller may see of them, as task templates are (ADR-0058).
@@ -206,17 +224,28 @@ async function templateOps(pool: pg.Pool, schema: LoadedSchema, project: { type:
       cursor,
     });
     for (const rec of page.records) {
-      const current = Array.isArray(rec.fields[TEMPLATE_PROJECTS]) ? (rec.fields[TEMPLATE_PROJECTS] as unknown[]) : [];
-      if ("id" in project && current.some((x) => isEntityRef(x) && x.id === project.id)) continue;
-      ops.push({ op: "update", type, id: rec.id, version: rec.version, fields: { [TEMPLATE_PROJECTS]: [...current, project] } });
+      const current = (Array.isArray(rec.fields[TEMPLATE_PROJECTS]) ? (rec.fields[TEMPLATE_PROJECTS] as unknown[]) : []).filter(isEntityRef);
+      if ("id" in project && current.some((x) => x.id === project.id)) continue;
+      found.push({ id: rec.id, version: rec.version, current });
     }
     cursor = page.nextCursor;
   } while (cursor);
+  // A deleted project's link stays on a template; writing the list again would be refused for it, so it is dropped.
+  const linked = [...new Set(found.flatMap((f) => f.current.map((x) => x.id)))];
+  const live = new Set(
+    linked.length ? (await pool.query(`SELECT id FROM "${tableFor(PROJECT_TYPE)}" WHERE id = ANY($1::bigint[]) AND deleted_at IS NULL`, [linked])).rows.map((r) => Number(r.id)) : [],
+  );
+  for (const f of found) ops.push({ op: "update", type, id: f.id, version: f.version, fields: { [TEMPLATE_PROJECTS]: [...f.current.filter((x) => live.has(x.id)), project] } });
   return ops;
 }
 
-/** The copy itself, in the caller's transaction. */
-async function copyIn(c: pg.ClientBase, actorId: number, to: number, from: number, options: CopyOptions): Promise<CopyResult> {
+/**
+ * The copy itself, in the caller's transaction. Locks in one order, metadata before settings, so two copies or a copy
+ * and a settings save cannot deadlock; its events go to `journal`, appended last by the caller (ADR-0007).
+ */
+async function copyIn(c: pg.ClientBase, actorId: number, to: number, from: number, options: CopyOptions, journal: NewEvent[]): Promise<CopyResult> {
+  await c.query("SELECT 1 FROM meta_version FOR UPDATE");
+  if (options.overview) await c.query("LOCK TABLE settings IN SHARE ROW EXCLUSIVE MODE");
   await projectExists(c, to);
   await projectExists(c, from);
   const o = await c.query("SELECT doc FROM pipeline_configs WHERE project_id = $1 ORDER BY id DESC LIMIT 1", [from]);
@@ -225,8 +254,7 @@ async function copyIn(c: pg.ClientBase, actorId: number, to: number, from: numbe
     const ins = await c.query("INSERT INTO pipeline_configs (project_id, doc, created_by) VALUES ($1, $2, $3) RETURNING id", [to, o.rows[0].doc, actorId]);
     // The copied override may name another publish type, whose fields are then always used (ADR-0031).
     await bumpMetaVersion(c);
-    const { last } = await appendEvents(c, actorId, [{ entityType: "_pipeline", entityId: to, op: "update", projectId: to, changes: { version: [null, Number(ins.rows[0].id)], copiedFrom: from } }]);
-    await notifyEvents(c, last);
+    journal.push({ entityType: "_pipeline", entityId: to, op: "update", projectId: to, changes: { version: [null, Number(ins.rows[0].id)], copiedFrom: from } });
     pipeline = true;
   }
   const dropped = await c.query("DELETE FROM project_entity_types WHERE project_id = $1", [to]);
@@ -238,10 +266,12 @@ async function copyIn(c: pg.ClientBase, actorId: number, to: number, from: numbe
   const typesChanged = Boolean(dropped.rowCount || types.rowCount);
   const fieldsChanged = Boolean(droppedFields.rowCount || fields.rowCount);
   if (typesChanged || fieldsChanged)
-    await schemaEvent(c, actorId, {
-      ...(typesChanged ? { project_entity_types: [null, { project: to, copiedFrom: from }] } : {}),
-      ...(fieldsChanged ? { project_fields: [null, { project: to, copiedFrom: from }] } : {}),
-    }, "all");
+    journal.push(
+      await schemaChange(c, {
+        ...(typesChanged ? { project_entity_types: [null, { project: to, copiedFrom: from }] } : {}),
+        ...(fieldsChanged ? { project_fields: [null, { project: to, copiedFrom: from }] } : {}),
+      }),
+    );
   let members = 0;
   if (options.members) {
     const m = await c.query(
@@ -257,6 +287,9 @@ async function copyIn(c: pg.ClientBase, actorId: number, to: number, from: numbe
   }
   let views = 0;
   if (options.views) {
+    const n = await c.query("SELECT count(*)::int AS n FROM saved_views WHERE owner_id = $1", [actorId]);
+    const add = await c.query("SELECT count(*)::int AS n FROM saved_views WHERE project_id = $1 AND shared", [from]);
+    if (n.rows[0].n + add.rows[0].n > MAX_VIEWS_PER_USER) throw new MemberError(400, `the copied views would take you past ${MAX_VIEWS_PER_USER} views; delete some first`);
     // Shared views only: a person's own views stay theirs. Copying twice adds them twice, as copying by hand would.
     const v = await c.query(
       `INSERT INTO saved_views (entity_type, project_id, owner_id, shared, name, definition)
@@ -265,27 +298,19 @@ async function copyIn(c: pg.ClientBase, actorId: number, to: number, from: numbe
       [to, from, actorId],
     );
     views = v.rowCount ?? 0;
-    if (views) {
-      const { last } = await appendEvents(
-        c,
-        actorId,
-        v.rows.map((row) => ({ entityType: "_view", entityId: Number(row.id), op: "update" as const, projectId: to, changes: { view: [null, { name: row.name, shared: true, copiedFrom: from }] } })),
-      );
-      await notifyEvents(c, last);
-    }
+    for (const row of v.rows) journal.push({ entityType: "_view", entityId: Number(row.id), op: "update", projectId: to, changes: { view: [null, { name: row.name, shared: true, copiedFrom: from }] } });
   }
   let overview = false;
   if (options.overview) {
-    await c.query("LOCK TABLE settings IN SHARE ROW EXCLUSIVE MODE");
     const current = (await loadSettings(c))["ui.overview"];
     const own = current.projects[String(from)];
     // A source without its own list shows the studio's, as the new project then does too.
     if (own) {
-      await updateSettingsIn(c, actorId, { "ui.overview": { ...current, projects: { ...current.projects, [String(to)]: own } } });
+      await updateSettingsIn(c, actorId, { "ui.overview": { ...current, projects: { ...current.projects, [String(to)]: own } } }, journal);
       overview = true;
     }
   }
   const counts = { pipeline, entityTypes: types.rowCount ?? 0, fields: fields.rowCount ?? 0, members, views, overview };
-  await journal(c, actorId, to, { copied_settings: [null, { from, ...counts }] });
+  journal.push({ entityType: "_member", entityId: to, op: "update", projectId: to, changes: { copied_settings: [null, { from, ...counts }] } });
   return { ...counts, taskTemplates: 0 };
 }

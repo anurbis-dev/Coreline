@@ -60,7 +60,7 @@ export class ViewError extends Error {
   }
 }
 
-const MAX_VIEWS_PER_USER = 500;
+export const MAX_VIEWS_PER_USER = 500;
 
 /**
  * Whether a field key, or a path through single links (ADR-0048), names a field the reader can see.

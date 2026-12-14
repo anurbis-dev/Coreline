@@ -1,7 +1,7 @@
 // Server-wide settings edited by administrators (ADR-0015). Defaults live here; the table holds overrides.
 
 import type pg from "pg";
-import { appendEvents, inTransaction, notifyEvents } from "./journal.ts";
+import { appendEvents, inTransaction, notifyEvents, type NewEvent } from "./journal.ts";
 import { DEFAULT_NOTE_MIRROR, checkMirrorShape } from "./review/mirror-config.ts";
 import { isTasksModel, type TasksModel } from "./tasks/model.ts";
 import { EMPTY_OVERVIEW, isOverview, MAX_WIDGETS, type OverviewSetting } from "./api/overview.ts";
@@ -143,8 +143,11 @@ export async function updateSettings(pool: pg.Pool, actorId: number | null, chan
   return inTransaction(pool, (c) => updateSettingsIn(c, actorId, changes));
 }
 
-/** `updateSettings` inside a transaction the caller holds (ADR-0063: a project copy writes its overview with the rest). */
-export async function updateSettingsIn(c: pg.ClientBase, actorId: number | null, changes: Record<string, unknown>): Promise<Settings> {
+/**
+ * `updateSettings` inside a transaction the caller holds (ADR-0063: a project copy writes its overview with the rest).
+ * With `journal`, the event is put there for the caller to append last (ADR-0007) instead of appended here.
+ */
+export async function updateSettingsIn(c: pg.ClientBase, actorId: number | null, changes: Record<string, unknown>, journal?: NewEvent[]): Promise<Settings> {
   const keys = Object.keys(changes);
   for (const key of keys) {
     const spec = (SETTINGS as Record<string, Spec>)[key];
@@ -166,8 +169,12 @@ export async function updateSettingsIn(c: pg.ClientBase, actorId: number | null,
   const after = await loadSettings(c);
   const diff = Object.fromEntries(keys.filter((k) => canonical(before[k as SettingKey]) !== canonical(after[k as SettingKey])).map((k) => [k, [before[k as SettingKey], after[k as SettingKey]]]));
   if (Object.keys(diff).length) {
-    const { last } = await appendEvents(c, actorId, [{ entityType: "_settings", entityId: 0, op: "update", projectId: null, changes: diff }]);
-    await notifyEvents(c, last);
+    const event: NewEvent = { entityType: "_settings", entityId: 0, op: "update", projectId: null, changes: diff };
+    if (journal) journal.push(event);
+    else {
+      const { last } = await appendEvents(c, actorId, [event]);
+      await notifyEvents(c, last);
+    }
   }
   return after;
 }

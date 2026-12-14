@@ -5,6 +5,7 @@ import type pg from "pg";
 import type { Access, PermissionService } from "../auth/permissions.ts";
 import { copyProjectSettings, listMembers, myProjects, projectFromTemplate, removeMember, setMember, type CopyOptions } from "../projects/members.ts";
 import type { LoadedSchema } from "../meta/meta.ts";
+import { StaleSchemaError } from "../data/write.ts";
 
 interface Context {
   pool: pg.Pool;
@@ -12,6 +13,17 @@ interface Context {
   accessOf(req: FastifyRequest): Promise<Access>;
   requireAdmin(req: FastifyRequest): number;
   schema(): Promise<LoadedSchema>;
+  reload(): Promise<LoadedSchema>;
+}
+
+/** Runs a write once more on a fresh schema when the schema moved under it, as /api/batch does. */
+async function withFreshSchema<T>(ctx: Context, fn: (schema: LoadedSchema) => Promise<T>): Promise<T> {
+  try {
+    return await fn(await ctx.schema());
+  } catch (e) {
+    if (!(e instanceof StaleSchemaError)) throw e;
+    return fn(await ctx.reload());
+  }
 }
 
 /** What a copy takes besides the pipeline and switches (ADR-0022, ADR-0063); each is off unless asked. */
@@ -61,7 +73,8 @@ export function registerMemberRoutes(api: FastifyInstance, ctx: Context): void {
     async (req) => {
       ctx.requireAdmin(req);
       const b = req.body as { from: number } & CopyOptions;
-      return copyProjectSettings(ctx.pool, ctx.perms, await ctx.schema(), await ctx.accessOf(req), (req.params as { id: number }).id, b.from, copyOptions(b));
+      // Access is read again with the schema: after a reload it is built on the new one.
+      return withFreshSchema(ctx, async (schema) => copyProjectSettings(ctx.pool, ctx.perms, schema, await ctx.accessOf(req), (req.params as { id: number }).id, b.from, copyOptions(b)));
     },
   );
 
@@ -76,7 +89,7 @@ export function registerMemberRoutes(api: FastifyInstance, ctx: Context): void {
     async (req) => {
       ctx.requireAdmin(req);
       const b = req.body as { from: number; fields: Record<string, unknown> } & CopyOptions;
-      return projectFromTemplate(ctx.pool, ctx.perms, await ctx.schema(), await ctx.accessOf(req), b.from, b.fields, copyOptions(b));
+      return withFreshSchema(ctx, async (schema) => projectFromTemplate(ctx.pool, ctx.perms, schema, await ctx.accessOf(req), b.from, b.fields, copyOptions(b)));
     },
   );
 }

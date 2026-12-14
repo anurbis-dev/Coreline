@@ -158,7 +158,8 @@ describe("project members", { skip: skipWithoutDb }, () => {
     assert.deepEqual([again.status, again.body.taskTemplates, again.body.views], [200, 0, 0]);
 
     // One Undo takes back the project and the templates' change.
-    assert.equal((await call("admin", "POST", "/api/undo", { tx: made.body.tx })).status, 200);
+    const undone = await call("admin", "POST", "/api/undo", { tx: made.body.tx });
+    assert.equal(undone.status, 200, JSON.stringify(undone.body));
     assert.equal((await call("admin", "GET", `/api/records/project/${phobos}`)).body.deleted, true);
     assert.deepEqual(await projectsOf(moonOnly), [moon]);
 
@@ -167,5 +168,16 @@ describe("project members", { skip: skipWithoutDb }, () => {
     const bad = await call("admin", "POST", "/api/projects/from-template", { from: moon, fields: { name: "Deimos", code: "deimos", nope: 1 } });
     assert.equal(bad.status, 400);
     assert.equal((await call("admin", "POST", "/api/count", { type: "project" })).body.count, before);
+
+    // A deleted project's link left on a template does not stop the next copy; it is dropped from the list.
+    const deimos = await call("admin", "POST", "/api/projects/from-template", { from: moon, fields: { name: "Deimos", code: "deimos" }, taskTemplates: true });
+    assert.equal(deimos.status, 200, JSON.stringify(deimos.body));
+    const gone = await call("admin", "POST", "/api/batch", { ops: [{ op: "delete", type: "project", id: deimos.body.project.id, version: deimos.body.project.version }] });
+    assert.equal(gone.status, 200, JSON.stringify(gone.body));
+    const titan = await call("admin", "POST", "/api/projects/from-template", { from: moon, fields: { name: "Titan", code: "titan" }, taskTemplates: true, overview: true, views: true });
+    assert.equal(titan.status, 200, JSON.stringify(titan.body));
+    assert.deepEqual(await projectsOf(moonOnly), [moon, titan.body.project.id]);
+    // A missing target is still "not found", whatever is asked.
+    assert.equal((await call("admin", "POST", "/api/projects/999999/copy-settings", { from: moon, taskTemplates: true })).status, 404);
   });
 });
