@@ -77,6 +77,17 @@ A public setting (ADR-0015), edited by administrators:
 
 The notes roll-up is client-side: related records with `types: ["note"]`, or a `/api/query` on notes with `in` over the related records' links. No copy is stored (as with thumbnails, ADR-0028).
 
+### Project-scoped change notices
+
+A subscription's `aggregates` (ADR-0048) may name a project: `{ "paths"?: [...], "project": 7 }`. Then `aggregates_stale` is sent only for changes of records in that project, of records moved out of it (an update's old project), or of records of no project (studio-wide types such as steps, whose names a widget shows). The overview watches its types with it, and so does the record page for the types that link to the record, so work in other projects refreshes neither. The rest of the notice is unchanged: the reader's permissions, at most one per second per view.
+
+### The record page
+
+- From 900 px wide (the element's own width, so the Inbox and My Tasks panes follow), the fields sit in a panel beside the tabs.
+- The Activity tab asks `activity?related=true`. Each rolled-up item is headed by the record it is about.
+- Notes are a live view whose filter takes in the related records the notes can point at. A note on a version shows on its shot and task.
+- A new linking record, such as a version made later, widens the list through the project-scoped notices above.
+
 ### Inbox filters
 
 `GET /api/notifications?reason=mention|direct|following`:
