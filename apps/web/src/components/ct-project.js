@@ -201,13 +201,13 @@ export class CtProject extends HTMLElement {
 
   /**
    * One subscription per type the widgets read (and, for the activity feed, per project type), each to an empty view
-   * that only asks for `aggregates_stale`. The signal is studio-wide: a change in another project refreshes too, at
-   * most every REFRESH_MS; scoping it to the project needs a server change (ADR-0062 follow-up).
+   * that only asks for `aggregates_stale` about this project (`aggregates.project`): work in other projects does not
+   * refresh it.
    */
   watch() {
     for (const type of watchedTypes(this.widgets, this.schema?.entityTypes ?? [])) {
       let first = true;
-      const stop = realtime.subscribe({ type, filter: { field: "id", op: "is", value: 0 }, aggregates: {} }, (msg) => {
+      const stop = realtime.subscribe({ type, filter: { field: "id", op: "is", value: 0 }, aggregates: { project: this.projectId } }, (msg) => {
         if (msg.t === "aggregates_stale") this.markStale(staleWidgets(this.widgets, type));
         else if (msg.t === "view") {
           // The first view confirms the subscription; later ones follow a reconnect, when changes may have been missed.
