@@ -6,7 +6,8 @@ import { onSessionChange } from "./session.js";
 
 /**
  * @typedef {{ type: string, filter?: unknown, sort?: { field: string, dir: "asc" | "desc" }[], timeZone?: string, columns?: unknown[],
- *   aggregates?: { paths?: string[] } }} ViewSpec `aggregates`: ask for `aggregates_stale` notices (ADR-0048)
+ *   aggregates?: { paths?: string[], project?: number } }} ViewSpec `aggregates`: ask for `aggregates_stale` notices
+ *   (ADR-0048), only about one project's records (and studio-wide ones) with `project` (ADR-0062)
  * @typedef {{ sub: string, op: "upsert", id: number, record: any } | { sub: string, op: "remove", id: number }} Change
  * @typedef {"catch_up" | "access" | "schema"} ReloadCode why the server dropped a view (ADR-0057); unknown counts as "access"
  * @typedef {{ t: "view", seq: number, ids: number[], since?: number | null, types?: string[] | null } | { t: "delta", seq: number, changes: Change[] }

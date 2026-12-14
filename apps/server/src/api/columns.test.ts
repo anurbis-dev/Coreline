@@ -307,5 +307,24 @@ describe("linked columns", { skip: skipWithoutDb }, () => {
     for (let i = 0; i < 100 && !annBox.some((m) => m.t === "aggregates_stale"); i++) await new Promise((r) => setTimeout(r, 30));
     assert.ok(annBox.some((m) => m.t === "aggregates_stale"));
     annWs.close();
+
+    // Scoped to a project (ADR-0062, the project overview): work in another project sends nothing.
+    const other = (await call("admin", "/api/batch", { ops: [{ op: "create", type: "project", fields: { name: "Other", code: "other" } }] })).body.records[0].id as number;
+    const scoped = new WebSocket(`ws://${base}/api/ws`, { headers: { authorization: `Bearer ${tokens.admin}` } });
+    const box: Array<Record<string, any>> = [];
+    scoped.on("message", (d) => box.push(JSON.parse(d.toString())));
+    await new Promise((r) => scoped.once("open", r));
+    scoped.send(JSON.stringify({ t: "sub", sub: "p", type: "task", filter: { field: "id", op: "is", value: 0 }, aggregates: { project: other } }));
+    for (let i = 0; i < 100 && !box.some((m) => m.t === "view"); i++) await new Promise((r) => setTimeout(r, 30));
+    await call("admin", "/api/batch", { ops: [{ op: "create", type: "task", fields: { project, name: "elsewhere", status: "ip" } }] });
+    await new Promise((r) => setTimeout(r, 600));
+    assert.equal(box.some((m) => m.t === "aggregates_stale"), false, "a change in another project");
+    await call("admin", "/api/batch", { ops: [{ op: "create", type: "task", fields: { project: { type: "project", id: other }, name: "here", status: "ip" } }] });
+    for (let i = 0; i < 100 && !box.some((m) => m.t === "aggregates_stale"); i++) await new Promise((r) => setTimeout(r, 30));
+    assert.ok(box.some((m) => m.t === "aggregates_stale"), "a change in the project");
+    scoped.send(JSON.stringify({ t: "sub", sub: "bad", type: "task", aggregates: { project: "x" } }));
+    for (let i = 0; i < 100 && !box.some((m) => m.t === "error"); i++) await new Promise((r) => setTimeout(r, 30));
+    assert.ok(box.some((m) => m.t === "error"), "a project is an id");
+    scoped.close();
   });
 });

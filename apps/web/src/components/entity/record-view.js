@@ -19,6 +19,7 @@ import { views } from "../../lib/views.js";
 import { TAB_ACTIVITY, TAB_FIELDS, headerCandidates, linkTab, loadLayouts, moveItem, saveLayouts } from "../../lib/record-layout.js";
 import { linkFilter, linkingFields, needsProjectSchema, recordHref } from "../../lib/record-paths.js";
 import { saveField } from "../../lib/save.js";
+import { isRolledUp, noteRollupFilter, SIDE_PANEL_MIN } from "../../lib/record-rollup.js";
 import { entityType, loadSchema } from "../../lib/schema.js";
 import { keepScroll, restoredScroll } from "../../lib/router.js";
 import { currentUser } from "../../lib/session.js";
@@ -87,8 +88,35 @@ export class CtRecordView extends HTMLElement {
   layoutName = h("input", { class: "ct-input ct-record__editor-name", type: "text", placeholder: t("record.saveViewAs"), "aria-label": t("record.saveViewAs") });
 
   onChange = () => this.schedule();
+  /**
+   * The records that link to this one (ADR-0062 `related`, one level: a shot's tasks and versions); their notes show
+   * here too. @type {{ type: string, id: number }[]}
+   */
+  related = [];
+  /** @type {(() => void) | null} */
+  notesStop = null;
+  /** The page is wide enough for the fields beside the tabs (plan A3); follows the element's own width. */
+  wide = false;
+  resize = new ResizeObserver(() => {
+    const wide = this.clientWidth >= SIDE_PANEL_MIN;
+    if (wide !== this.wide) {
+      this.wide = wide;
+      this.schedule();
+    }
+  });
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  rollupTimer = undefined;
+  /** Something under the record changed (its tasks, the notes): the rolled-up feed loads again, at most every 2 s. */
+  onRollupChange = () => {
+    if (this.rollupTimer !== undefined || this.props?.compact) return;
+    this.rollupTimer = setTimeout(() => {
+      this.rollupTimer = undefined;
+      void this.loadActivity();
+    }, 2000);
+  };
 
   connectedCallback() {
+    this.resize.observe(this);
     links.addEventListener(NAMES_EVENT, this.onChange);
     // "Open in" follows the person's Coreline Decks coming and going (ADR-0050).
     realtime.addEventListener(DECKS_EVENT, this.onChange);
@@ -97,6 +125,9 @@ export class CtRecordView extends HTMLElement {
   }
 
   disconnectedCallback() {
+    this.resize.disconnect();
+    clearTimeout(this.rollupTimer);
+    this.rollupTimer = undefined;
     links.removeEventListener(NAMES_EVENT, this.onChange);
     realtime.removeEventListener(DECKS_EVENT, this.onChange);
     this.closeSubs();
@@ -108,7 +139,12 @@ export class CtRecordView extends HTMLElement {
     this.subs = [];
     this.linkedSub?.();
     this.linkedSub = null;
-    for (const v of [this.view, this.tasks, this.notes, this.linked]) v?.removeEventListener(CHANGE_EVENT, this.onChange);
+    this.notesStop?.();
+    this.notesStop = null;
+    for (const v of [this.view, this.tasks, this.notes, this.linked]) {
+      v?.removeEventListener(CHANGE_EVENT, this.onChange);
+      v?.removeEventListener(CHANGE_EVENT, this.onRollupChange);
+    }
     this.view = null;
     this.tasks = null;
     this.notes = null;
@@ -207,17 +243,52 @@ export class CtRecordView extends HTMLElement {
       const watched = this.watch(pipeline.type.key, { field: pipeline.entity.key, op: "is", value: { type: type.key, id } });
       this.tasks = watched.view;
       this.subs.push(watched.stop);
+      if (!props.compact) watched.view.addEventListener(CHANGE_EVENT, this.onRollupChange);
     }
-    const notes = notesOf(schema);
-    const anchor = notes && noteAnchor(notes, type.key);
-    if (notes && anchor && !props.compact) {
-      const watched = this.watch(notes.type.key, { field: anchor.key, op: "is", value: { type: type.key, id } });
-      this.notes = watched.view;
-      this.subs.push(watched.stop);
+    this.related = [];
+    if (!props.compact) {
+      this.watchNotes();
+      void this.loadRelated();
     }
     if (!props.compact) void this.loadCounts();
     this.openTab(this.visibleTab());
     this.schedule();
+  }
+
+  /**
+   * The notes shown with the record, live: those about it and, once known, those about the records linking to it (a
+   * note on a version shows on its shot and task; ADR-0062, plan A3). A query, not a copy.
+   */
+  watchNotes() {
+    const props = /** @type {RecordProps} */ (this.props);
+    const notes = notesOf(props.schema);
+    const anchor = notes && noteAnchor(notes, props.type.key);
+    if (!notes || !anchor) return;
+    this.notesStop?.();
+    this.notes?.removeEventListener(CHANGE_EVENT, this.onChange);
+    this.notes?.removeEventListener(CHANGE_EVENT, this.onRollupChange);
+    const watched = this.watch(notes.type.key, noteRollupFilter(anchor, { type: props.type.key, id: props.id }, this.related));
+    watched.view.addEventListener(CHANGE_EVENT, this.onRollupChange);
+    this.notes = watched.view;
+    this.notesStop = watched.stop;
+  }
+
+  /** The records linking to this one; with them the notes widen to theirs. */
+  async loadRelated() {
+    const props = this.props;
+    if (!props) return;
+    try {
+      const { records } = await api("POST", "/related", { type: props.type.key, id: props.id, depth: 1 });
+      if (this.props !== props || !Array.isArray(records)) return;
+      const before = JSON.stringify(this.related);
+      this.related = records;
+      if (JSON.stringify(records) !== before) {
+        this.watchNotes();
+        this.schedule();
+      }
+    } catch {
+      // Without them the page shows the record's own notes; the feed still rolls up on the server.
+    }
   }
 
   /**
@@ -320,7 +391,8 @@ export class CtRecordView extends HTMLElement {
     if (!props) return;
     const generation = store.generation;
     try {
-      const { events } = await api("GET", `/activity?type=${encodeURIComponent(props.type.key)}&id=${props.id}&limit=30`);
+      // The record's own events and those of its tasks, versions and notes (ADR-0062), as one feed.
+      const { events } = await api("GET", `/activity?type=${encodeURIComponent(props.type.key)}&id=${props.id}&related=true&limit=40`);
       if (this.props === props) {
         this.events = events;
         this.keepExtras(generation);
@@ -455,7 +527,11 @@ export class CtRecordView extends HTMLElement {
     const layout = this.currentLayout();
     const projectId = props.projectId ?? record.projectId;
     const deckProject = type.key === "project" ? record.id : projectId;
-    const tab = this.visibleTab();
+    // Wide: the fields sit in a panel beside the tabs (plan A3), so "All fields" is not a tab of its own there.
+    const tabs = this.wide ? layout.tabs.filter((key) => key !== TAB_FIELDS) : layout.tabs;
+    const visible = this.visibleTab();
+    const tab = tabs.includes(visible) ? visible : (tabs[0] ?? TAB_ACTIVITY);
+    const body = h("div", { class: "ct-record__scroll ct-record__body", role: "tabpanel" }, this.drawTab(record, tab, schema));
     return h(
       "div",
       { class: "ct-record" },
@@ -492,12 +568,19 @@ export class CtRecordView extends HTMLElement {
           h(
             "div",
             { class: "ct-record__tabs", role: "tablist", "data-pan": "" },
-            layout.tabs.map((key) => h("button", { type: "button", role: "tab", class: `ct-record__tab${key === tab ? " ct-record__tab--active" : ""}`, "aria-selected": String(key === tab), onclick: () => this.openTab(key) }, this.tabLabel(key), this.tabBadge(key))),
+            tabs.map((key) => h("button", { type: "button", role: "tab", class: `ct-record__tab${key === tab ? " ct-record__tab--active" : ""}`, "aria-selected": String(key === tab), onclick: () => this.openTab(key) }, this.tabLabel(key), this.tabBadge(key))),
           ),
           this.drawPipeline(),
         ),
       ),
-      h("div", { class: "ct-record__scroll ct-record__body", role: "tabpanel" }, this.drawTab(record, tab, schema)),
+      this.wide
+        ? h(
+            "div",
+            { class: "ct-record__main" },
+            body,
+            h("aside", { class: "ct-record__aside", "aria-label": t("record.fields") }, h("h2", { class: "ct-record__panel-title" }, t("record.fields")), this.drawFields(record, false)),
+          )
+        : body,
     );
   }
 
@@ -682,15 +765,22 @@ export class CtRecordView extends HTMLElement {
       const authorName = author ? (links.name(author) ?? "…") : t("record.unknownAuthor");
       const project = props.projectId ?? note.projectId;
       const subject = String(note.fields[NOTE.subject] ?? "");
+      // A note about one of the records under this one says which.
+      const anchor = noteAnchor(notesInfo, props.type.key);
+      const target = anchor ? note.fields[anchor.key] : null;
+      const targetType = target && isRolledUp({ type: props.type.key, id: props.id }, target) ? entityType(schema, target.type) : null;
       items.push({
         at: String(note.fields.created_at ?? ""),
         node: this.activityItem(authorName, String(note.fields.created_at ?? ""), [
+          targetType ? this.aboutLine(targetType, target, null, note.projectId) : null,
           project !== null ? h("a", { class: "ct-record__note-subject", href: `/projects/${project}/notes/${note.id}` }, subject) : h("span", { class: "ct-record__note-subject" }, subject),
           h("p", { class: "ct-record__note-body" }, String(note.fields[NOTE.body] ?? "")),
         ]),
       });
     }
     for (const event of this.events) {
+      // A note shown above is not listed again as "created a note".
+      if (event.op === "create" && notesInfo && event.type === notesInfo.type.key && this.notes?.records.has(event.id)) continue;
       items.push({ at: String(event.at), node: this.activityItem(event.actor?.name ?? t("record.unknownAuthor"), String(event.at), this.describeEvent(event, schema)) });
     }
     items.sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
@@ -734,7 +824,7 @@ export class CtRecordView extends HTMLElement {
   /**
    * @param {string} who
    * @param {string} at
-   * @param {Node | Node[]} body
+   * @param {Node | (Node | null)[]} body
    */
   activityItem(who, at, body) {
     const initials = who
@@ -757,7 +847,42 @@ export class CtRecordView extends HTMLElement {
    * @returns {Node[]}
    */
   describeEvent(event, schema) {
-    const type = /** @type {RecordProps} */ (this.props).type;
+    const props = /** @type {RecordProps} */ (this.props);
+    // An event of a record under this one (its task, version, note; ADR-0062) says which record it is about.
+    const own = !isRolledUp({ type: props.type.key, id: props.id }, { type: event.type, id: event.id });
+    const type = own ? props.type : entityType(schema, event.type);
+    if (!type) return [];
+    const about = own ? null : this.aboutLine(type, { type: event.type, id: event.id }, event.display, event.project, event.op === "delete");
+    const lines = this.eventLines(event, schema, type);
+    return about ? [about, ...lines] : lines;
+  }
+
+  /**
+   * "Version sh010_anim_v002", linked to its page: what a rolled-up item is about.
+   * @param {EntityType} type
+   * @param {{ type: string, id: number }} ref
+   * @param {string | null | undefined} name
+   * @param {number | null | undefined} project
+   * @param {boolean} [gone] deleted: no link
+   */
+  aboutLine(type, ref, name, project, gone = false) {
+    const schema = /** @type {RecordProps} */ (this.props).schema;
+    const label = name || links.name(ref) || `#${ref.id}`;
+    return h(
+      "p",
+      { class: "ct-record__item-about ct-muted" },
+      `${type.label} `,
+      gone ? h("span", {}, label) : h("a", { class: "ct-link", href: recordHref(schema, ref, project ?? this.props?.projectId ?? null) }, label),
+    );
+  }
+
+  /**
+   * @param {any} event
+   * @param {Schema} schema
+   * @param {EntityType} type the type of the event's record
+   * @returns {Node[]}
+   */
+  eventLines(event, schema, type) {
     if (event.op === "create") return [h("p", { class: "ct-record__item-text" }, t("record.created", { type: type.label }))];
     if (event.op === "delete") return [h("p", { class: "ct-record__item-text" }, t("record.deleted", { type: type.label }))];
     if (event.op === "restore") return [h("p", { class: "ct-record__item-text" }, t("record.restored", { type: type.label }))];
