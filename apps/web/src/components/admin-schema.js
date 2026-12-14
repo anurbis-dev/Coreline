@@ -3,6 +3,7 @@
 import { t } from "../i18n/index.js";
 import { api } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
+import { rollupEditor } from "./admin-rollup.js";
 import { choicesEditor, confirmAction, errorText, openForm, FormError } from "../lib/form.js";
 import { filterableBlock, JOB_POLL_MS, jobRunning, jobsByField, jobText } from "../lib/admin-settings.js";
 import { choicesOf, forgetSchema, loadSchema } from "../lib/schema.js";
@@ -802,6 +803,11 @@ export function editField(schema, type, field) {
   } else if (field.type === "timecode") {
     extra.push({ key: "fps", label: t("admin.fps"), type: "number", value: field.settings?.fps ?? 24 });
   }
+  // A status or choice field's value suggested from its linked records (ADR-0058).
+  if (field.type === "status" || field.type === "enum") {
+    const rollup = rollupEditor(schema, type, field, () => choices());
+    extra.push({ key: "rollup", label: t("rollup.section"), type: "custom", element: rollup.element, read: rollup.read });
+  }
   const before = field.settings?.default;
   const defaultField = defaultInput(schema, field.type, before, { choices: () => choices(), targets: () => field.targets ?? [] });
   if (defaultField) extra.push(defaultField);
@@ -820,6 +826,8 @@ export function editField(schema, type, field) {
       // Sent only when changed, so an unchanged default is not checked again; null removes it.
       const value = defaultFrom(field.type, v.default);
       if (defaultField && !sameDefault(value, before)) settings.default = value;
+      // Sent only when changed; null removes the rule.
+      if (v.rollup !== undefined) settings.rollup = v.rollup;
       return api("PATCH", `/schema/entity-types/${type.key}/fields/${field.key}`, {
         label: v.label,
         description: v.description,
