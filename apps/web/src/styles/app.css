@@ -1697,6 +1697,7 @@ textarea.ct-field__input {
 ct-grid,
 ct-record,
 ct-inbox,
+ct-import,
 ct-my-tasks {
   display: flex;
   flex: 1;
@@ -5707,3 +5708,156 @@ a.ct-overview__part:focus-visible {
   opacity: 1;
 }
 
+
+/* --- Import (ADR-0063) ----------------------------------------------------------------------------------- */
+
+.ct-import__body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--ct-space-4) max(var(--ct-space-4), env(safe-area-inset-right)) var(--ct-space-8) max(var(--ct-space-4), env(safe-area-inset-left));
+}
+
+.ct-import__section {
+  max-width: 56rem;
+  margin: 0 auto var(--ct-space-6);
+}
+
+.ct-import__heading {
+  margin: 0 0 var(--ct-space-2);
+  font-size: var(--ct-text-lg);
+}
+
+.ct-import__choose {
+  position: relative;
+  overflow: hidden;
+}
+
+.ct-import__file {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.ct-import__file-name {
+  overflow-wrap: anywhere;
+}
+
+.ct-import__edl {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ct-space-3);
+}
+
+.ct-import__edl .ct-input {
+  width: 8rem;
+}
+
+.ct-import__map,
+.ct-import__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ct-import__map-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(10rem, 16rem);
+  gap: var(--ct-space-3);
+  align-items: center;
+  padding: var(--ct-space-2) 0;
+  border-bottom: 1px solid var(--ct-border);
+}
+
+.ct-import__map-source {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.ct-import__map-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.ct-import__map-samples {
+  overflow: hidden;
+  font-size: var(--ct-text-xs);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.ct-import__match {
+  margin-top: var(--ct-space-4);
+  max-width: 24rem;
+}
+
+.ct-import__buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ct-space-2);
+}
+
+.ct-import__busy {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ct-space-1);
+  margin-top: var(--ct-space-3);
+}
+
+.ct-import__bar {
+  display: block;
+  max-width: 16rem;
+}
+
+.ct-import__list > li {
+  padding: var(--ct-space-1) 0;
+  border-bottom: 1px solid var(--ct-border);
+  overflow-wrap: anywhere;
+}
+
+.ct-import__where {
+  margin-right: var(--ct-space-2);
+  color: var(--ct-text-secondary);
+}
+
+.ct-import__change {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ct-space-1) var(--ct-space-2);
+  align-items: baseline;
+}
+
+.ct-import__op {
+  padding: 0 var(--ct-space-1);
+  font-size: var(--ct-text-xs);
+  border-radius: 3px;
+  background: var(--ct-bg-secondary);
+}
+
+.ct-import__op--create {
+  color: var(--ct-accent-highlight);
+}
+
+.ct-import__fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--ct-space-3);
+}
+
+@media (max-width: 40rem) {
+  .ct-import__map-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--ct-space-1);
+  }
+}
+
+.ct-import__choose {
+  margin-block: var(--ct-space-2);
+}
+
+.ct-import__note:empty,
+.ct-import__section > .ct-form__error:empty {
+  display: none;
+}
