@@ -14,6 +14,23 @@ export const TEMPLATE_FIELDS = /** @type {const} */ ({ name: "name", entityType:
 export const MAX_APPLY = 500;
 
 /**
+ * The template type for records of a type, or null: the task model names template types, the reader may see them,
+ * and the task's link points at this type.
+ * @param {import("./schema.js").Schema} schema
+ * @param {import("./ui-settings.js").TasksModel | null} model
+ * @param {string} typeKey
+ * @returns {string | null}
+ */
+export function templateTypeFor(schema, model, typeKey) {
+  if (!model?.templates || !model.link) return null;
+  const task = schema.entityTypes.find((t) => t.key === model.type && t.enabled !== false);
+  const link = task?.fields.find((f) => f.key === model.link);
+  const targets = link?.targets ?? link?.settings?.targets ?? [];
+  const templates = schema.entityTypes.find((t) => t.key === model.templates?.type && t.enabled !== false);
+  return task && templates && targets.includes(typeKey) ? templates.key : null;
+}
+
+/**
  * Template records as choices.
  * @param {{ id: number, fields: Record<string, unknown> }[]} records
  * @returns {TemplateChoice[]}

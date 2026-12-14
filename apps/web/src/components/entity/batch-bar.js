@@ -9,6 +9,7 @@ import { saveBulk } from "../../lib/save.js";
 import { choicesOf } from "../../lib/schema.js";
 import { fieldInput, isEditable, openLinkPicker, readInput } from "../../ui/fields.js";
 import { openMenu } from "../../ui/popover.js";
+import { MAX_APPLY } from "../../lib/task-templates.js";
 
 /** @typedef {import("../ct-grid.js").CtGrid} Page */
 
@@ -65,6 +66,21 @@ export class BatchBar {
             .map((c) => h("option", { value: c.key }, c.label ?? c.key)),
         ),
       ),
+      // Task templates for the selection (plan B3): only missing tasks are created, with undo.
+      page.templates?.length
+        ? h(
+            "button",
+            {
+              type: "button",
+              class: "ct-button",
+              "aria-haspopup": "menu",
+              disabled: count > MAX_APPLY || [...page.selected].some((id) => page.applying.has(id)),
+              title: count > MAX_APPLY ? t("templates.tooMany", { max: MAX_APPLY }) : "",
+              onclick: (e) => void openMenu({ anchor: /** @type {Element} */ (e.currentTarget), items: page.templateItems([...page.selected]) }),
+            },
+            [...page.selected].some((id) => page.applying.has(id)) ? t("templates.applying") : t("templates.apply"),
+          )
+        : null,
       others.length
         ? h(
             "button",
