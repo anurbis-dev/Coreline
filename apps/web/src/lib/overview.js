@@ -12,7 +12,7 @@
 export const OVERVIEW = 'ui.overview';
 
 /** Displays this client draws; a widget with another one is skipped (a newer server may know more). */
-export const DISPLAYS = ["progress", "breakdown", "list", "strip", "activity", "team"];
+export const DISPLAYS = ["progress", "breakdown", "list", "strip", "activity", "team", "bar", "pie", "line"];
 
 /**
  * The widgets of a project: its own list when the setting has one, else the studio's; only displays this client knows.
@@ -26,6 +26,20 @@ export function widgetsOf(settings, projectId) {
   const own = v.projects && typeof v.projects === "object" ? v.projects[String(projectId)]?.widgets : undefined;
   const list = Array.isArray(own) ? own : v.widgets;
   return list.filter((w) => w && typeof w.key === "string" && DISPLAYS.includes(w.display) && w.body && typeof w.body === "object");
+}
+
+/**
+ * The list an administrator edits on a project's overview (ADR-0063): the project's own list, or a copy of the
+ * studio's when it has none yet. Every widget is kept, including displays this client does not draw.
+ * @param {Record<string, unknown>} settings
+ * @param {number} projectId
+ * @returns {{ widgets: Widget[], own: boolean }}
+ */
+export function editableWidgets(settings, projectId) {
+  const v = /** @type {Partial<OverviewSetting> | null | undefined} */ (settings[OVERVIEW]);
+  const own = v?.projects && typeof v.projects === "object" ? v.projects[String(projectId)]?.widgets : undefined;
+  if (Array.isArray(own)) return { widgets: own, own: true };
+  return { widgets: Array.isArray(v?.widgets) ? v.widgets : [], own: false };
 }
 
 /**

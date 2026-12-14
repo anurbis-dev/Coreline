@@ -866,6 +866,15 @@ describe("coreline tasks on the starter setup (ADR-0059)", { skip: skipWithoutDb
     const file = join(dir, "reads.json");
     await writeFile(file, JSON.stringify({ requests: [{ key: "n", read: "count", body: { type: "task" } }] }));
     assert.deepEqual((await cli(["read-many", file])).results, { n: { status: 200, body: { count: 2 } } });
+    // A project's own list (ADR-0063): a chart, then back to the studio's list.
+    const chart = { key: "by_status", display: "pie", read: "aggregate", type: "task", body: { type: "task", groupBy: ["status"], aggregates: [{ key: "m", op: "count" }] } };
+    const own = join(dir, "overview.json");
+    await writeFile(own, JSON.stringify([chart]));
+    await cli(["overview", String(ids.project), "--set", own]);
+    const charted = await cli(["overview", String(ids.project)]);
+    assert.deepEqual(charted.widgets.map((w: { key: string; status: number }) => [w.key, w.status]), [["by_status", 200]]);
+    await cli(["overview", String(ids.project), "--reset"]);
+    assert.ok((await cli(["overview", String(ids.project)])).widgets.length >= 5);
   });
 
   test("records related to a task, and its rolled-up activity (ADR-0062)", async () => {

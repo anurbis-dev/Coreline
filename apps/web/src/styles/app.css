@@ -2,6 +2,15 @@
 
 /* Color tokens (ADR-0034). These are the default theme; lib/theme.js overrides them on <html> with the person's theme. */
 :root {
+  /* Chart series (ADR-0063): validated categorical slots, in this fixed order. */
+  --ct-series-1: #338ced;
+  --ct-series-2: #e76624;
+  --ct-series-3: #00a888;
+  --ct-series-4: #d28e05;
+  --ct-series-5: #e24d8b;
+  --ct-series-6: #0aac23;
+  --ct-series-7: #9887ef;
+  --ct-series-8: #eb6263;
   --ct-bg-primary: #090a0f;
   --ct-bg-secondary: #0d0f15;
   --ct-bg-elevated: #12151f;
@@ -5707,3 +5716,162 @@ a.ct-overview__part:focus-visible {
   opacity: 1;
 }
 
+/* Charts on the overview (ADR-0063). */
+.ct-overview__remove {
+  margin-left: auto;
+  opacity: 0.6;
+}
+
+.ct-overview__remove:hover,
+.ct-overview__remove:focus-visible {
+  opacity: 1;
+}
+
+.ct-chart-form {
+  display: grid;
+  gap: var(--ct-space-3);
+}
+
+.ct-chart__bars {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ct-chart__bar {
+  display: grid;
+  grid-template-columns: minmax(5rem, 35%) 1fr auto;
+  gap: var(--ct-space-2);
+  align-items: center;
+  padding: 2px 0;
+  color: inherit;
+  text-decoration: none;
+}
+
+a.ct-chart__bar:hover .ct-chart__fill,
+a.ct-chart__bar:focus-visible .ct-chart__fill {
+  filter: brightness(1.25);
+}
+
+.ct-chart__bar-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ct-chart__track {
+  display: block;
+  height: 0.75rem;
+}
+
+.ct-chart__fill {
+  display: block;
+  height: 100%;
+  min-width: 2px;
+  border-radius: 0 4px 4px 0;
+}
+
+.ct-chart__value {
+  min-width: 2.5rem;
+  text-align: right;
+}
+
+.ct-chart__note {
+  margin: var(--ct-space-2) 0 0;
+  font-size: var(--ct-text-sm);
+}
+
+.ct-chart__pie-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ct-space-4);
+  align-items: center;
+}
+
+.ct-chart__pie {
+  flex: none;
+  width: 8rem;
+  height: 8rem;
+}
+
+.ct-chart__slice {
+  stroke: var(--ct-bg-elevated);
+  stroke-width: 0.03;
+}
+
+a:hover > .ct-chart__slice,
+a:focus-visible > .ct-chart__slice {
+  filter: brightness(1.25);
+}
+
+.ct-chart__legend {
+  flex: 1 1 10rem;
+  flex-direction: column;
+  flex-wrap: nowrap;
+}
+
+.ct-chart__legend-link {
+  display: inline-flex;
+  gap: var(--ct-space-1);
+  align-items: center;
+  color: inherit;
+  text-decoration: none;
+}
+
+.ct-chart__legend-link:hover {
+  text-decoration: underline;
+}
+
+.ct-chart__line-wrap {
+  display: grid;
+  gap: var(--ct-space-1);
+}
+
+.ct-chart__line {
+  width: 100%;
+  height: 10rem;
+  overflow: visible;
+}
+
+.ct-chart__axis {
+  stroke: var(--ct-border);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+
+.ct-chart__stroke {
+  fill: none;
+  stroke: var(--ct-series-1);
+  stroke-width: 2;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.ct-chart__marks {
+  fill: none;
+  stroke: var(--ct-series-1);
+  stroke-width: 8;
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.ct-chart__hit {
+  fill: transparent;
+}
+
+a:hover > .ct-chart__hit,
+a:focus-visible > .ct-chart__hit {
+  fill: color-mix(in srgb, var(--ct-series-1) 15%, transparent);
+}
+
+.ct-chart__max {
+  font-size: var(--ct-text-sm);
+}
+
+.ct-chart__dates {
+  display: flex;
+  justify-content: space-between;
+  font-size: var(--ct-text-sm);
+}

@@ -98,6 +98,8 @@ New displays: `bar`, `pie` and `line`, each with `read: "aggregate"` and one `gr
 
 On the overview, administrators can add a chart. They choose the type, the field to group by, the measure and a title, and the chart is saved in the project's own overview list, which starts as a copy of the studio's. They can also remove a widget from that list. Every bar and slice opens the grid filtered to its value.
 
+Saving goes through `PUT /api/projects/:id/overview { widgets | null }`, which changes only that project's entry of `ui.overview` under the settings lock, so two administrators editing different projects do not overwrite each other (a whole-setting `PATCH /api/settings` would). `null` returns the project to the studio's list. A chart's shape (aggregate, one grouping, one count, sum or average) is checked when the setting is saved; its fields are checked per reader as for every widget. The client draws bars (choices in their list order, else largest first, at most 30), a ring (the largest 7 slices and "Other") and a line over the buckets (empty buckets count 0 for counts and sums; points of a date field open the grid limited to their bucket; date-time buckets do not, since their edges are in the viewer's zone). Colors: a choice's own color, else a fixed order of validated series colors (`--ct-series-1..8`).
+
 ### Rollup rules in the admin panel
 
 The field editor of a status or choice field gets a "Status from linked records" section. It edits `settings.rollup` (ADR-0058): the linked type and its link, the field to read, the rules, the fallback, and automatic writing. The API checks it as before.

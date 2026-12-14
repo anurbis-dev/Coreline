@@ -148,7 +148,8 @@ Import (ADR-0063, stage 11 of `docs/plans/shotgrid-parity.md`, `stage/p11-import
 - Shared: `parseCsv` (separator guessed), `parseEdl` and `edlRows` (CMX 3600, drop frame, clip names, locators; cut in and out from a start frame with handles).
 - CLI: `coreline import TYPE FILE|- [--map] [--match] [--project] [--dry-run]`, `--edl --fps N`.
 - Project templates (`stage/p11-project-templates`): copy-settings also takes shared views, the project's own overview, and task templates limited to the source; `POST /api/projects/from-template` creates a project and copies into it in one transaction (one Undo); `coreline projects new --from`; admin "New project from…" and the extended "Copy settings" dialog. Checked in a browser (create, then Undo from the toast).
-- Next in stage 11: charts on the overview, the rollup rule editor.
+- Charts on the overview (`stage/p11-charts`, on top of the templates branch): displays `bar`, `pie`, `line` read `aggregate` with one grouping and one count, sum or average (checked when `ui.overview` is saved). Administrators add a chart ("Add chart" on the overview: records, chart type, field, bucket for a line, measure, title) and remove widgets (×); both save the project's own list through `PUT /api/projects/:id/overview` (a copy of the studio's list at first; `null` goes back to it, "Use the studio's overview"). Bars, slices and points (date fields) open the grid filtered to their value. CLI `coreline overview PROJECT --set FILE|- | --reset`. Checked in a browser (add three charts, click a bar, remove, phone width).
+- Next in stage 11: the rollup rule editor.
 
 ## Done
 

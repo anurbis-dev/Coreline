@@ -9,13 +9,17 @@ import { h, render } from "../lib/dom.js";
 import { formatValue } from "../lib/format.js";
 import { NAMES_EVENT, links } from "../lib/links.js";
 import { notesOf } from "../lib/notes.js";
-import { breakdownParts, gridHref, progressRows, readManyBody, recordHref, staleWidgets, watchedTypes, widgetsOf } from "../lib/overview.js";
+import { chartPoints, chartSpec, chartWidget, linePath, linePoints, newKey, pieSlices, pointFilter } from "../lib/charts.js";
+import { openForm, confirmAction } from "../lib/form.js";
+import { breakdownParts, editableWidgets, gridHref, progressRows, readManyBody, recordHref, staleWidgets, watchedTypes, widgetsOf } from "../lib/overview.js";
 import { landingType } from "../lib/project-nav.js";
 import { realtime } from "../lib/realtime.js";
 import { navigate } from "../lib/router.js";
 import { choicesOf, entityType, loadSchema } from "../lib/schema.js";
 import { currentUser } from "../lib/session.js";
-import { loadUiSettings, projectNavOf } from "../lib/ui-settings.js";
+import { forgetUiSettings, loadUiSettings, projectNavOf } from "../lib/ui-settings.js";
+import { showMessage } from "../ui/toast.js";
+import { chartEditor } from "./overview-chart-form.js";
 import { icon } from "../ui/icons.js";
 
 /**
@@ -28,6 +32,8 @@ import { icon } from "../ui/icons.js";
 const REFRESH_MS = 1500;
 /** Below this a refresh is not shown as one: no "Updating…" that blinks (docs/ui-states.md, rule 9). */
 const QUIET_MS = 300;
+/** Chart colors in a fixed order (validated categorical slots); a choice's own color comes first. */
+const SERIES = 8;
 
 export class CtProject extends HTMLElement {
   /** @type {{ project?: string }} */
@@ -36,6 +42,8 @@ export class CtProject extends HTMLElement {
   schema = null;
   /** @type {Widget[]} */
   widgets = [];
+  /** The UI settings the page was drawn from, for editing the project's list. @type {Record<string, unknown>} */
+  ui = {};
   /** @type {Map<string, ReadResult>} */
   results = new Map();
   /** @type {Map<string, HTMLElement>} */
@@ -71,6 +79,7 @@ export class CtProject extends HTMLElement {
     Promise.all([loadSchema(id), loadUiSettings()]).then(
       ([schema, ui]) => {
         if (!this.isConnected) return;
+        this.ui = ui;
         const widgets = widgetsOf(ui, id);
         if (!widgets.length) return this.enterFirstTab(schema, ui);
         this.start(schema, widgets);
@@ -96,6 +105,80 @@ export class CtProject extends HTMLElement {
     clearTimeout(this.timer);
     this.timer = undefined;
     links.removeEventListener(NAMES_EVENT, this.onNames);
+  }
+
+  /** Draws the page again from fresh settings, after this client changed the project's list. */
+  reload() {
+    this.disconnectedCallback();
+    this.results.clear();
+    this.cards.clear();
+    this.waitingNames.clear();
+    forgetUiSettings();
+    this.connectedCallback();
+  }
+
+  /** Administrators edit the project's own list here (ADR-0063). */
+  get canEdit() {
+    return Boolean(currentUser()?.isAdmin);
+  }
+
+  /**
+   * Saves the project's own list (`null`: the studio's again) and draws the page from it.
+   * @param {Widget[] | null} widgets
+   */
+  async saveList(widgets) {
+    await api("PUT", `/projects/${this.projectId}/overview`, { widgets });
+    if (this.isConnected) this.reload();
+  }
+
+  /** The "Add chart" form: the chart is added to the project's own list, which starts as a copy of the studio's. */
+  addChart() {
+    if (!this.schema) return;
+    const types = this.schema.entityTypes.filter((x) => x.projectScoped && x.enabled !== false);
+    const editor = chartEditor(types);
+    const { widgets } = editableWidgets(this.ui, this.projectId);
+    void openForm({
+      title: t("chart.add"),
+      submitLabel: t("chart.addSubmit"),
+      fields: [
+        { key: "chart", label: t("chart.what"), type: "custom", element: editor.element, read: editor.read },
+        { key: "title", label: t("chart.title"), type: "text", placeholder: t("chart.titleHint") },
+      ],
+      submit: async (v) => {
+        const choice = { ...v.chart, title: String(v.title ?? "") };
+        if (widgets.length >= 20) throw new Error(t("chart.tooMany"));
+        await this.saveList([...widgets, chartWidget(choice, newKey(widgets, choice.title || "chart"))]);
+      },
+    });
+  }
+
+  /**
+   * Removes a widget from the project's own list (made from the studio's when the project has none).
+   * @param {Widget} w
+   */
+  removeWidget(w) {
+    const { widgets } = editableWidgets(this.ui, this.projectId);
+    void confirmAction(t("chart.remove"), t("chart.removeText", { title: this.titleOf(w) }), t("chart.removeSubmit"), () => this.saveList(widgets.filter((x) => x.key !== w.key)));
+  }
+
+  /** Back to the studio's list: the project's own list is dropped. */
+  useStudioList() {
+    void confirmAction(t("chart.studio"), t("chart.studioText"), t("chart.studioSubmit"), async () => {
+      await this.saveList(null);
+      showMessage(t("chart.studioDone"));
+    });
+  }
+
+  /** The administrator's buttons above the widgets. */
+  editActions() {
+    if (!this.canEdit) return null;
+    const own = editableWidgets(this.ui, this.projectId).own;
+    return h(
+      "div",
+      { class: "ct-toolbar__right" },
+      own ? h("button", { type: "button", class: "ct-button ct-button--quiet", onclick: () => this.useStudioList() }, t("chart.studio")) : null,
+      h("button", { type: "button", class: "ct-button", onclick: () => this.addChart() }, icon("plus"), t("chart.add")),
+    );
   }
 
   /**
@@ -140,6 +223,7 @@ export class CtProject extends HTMLElement {
         "div",
         { class: "ct-toolbar" },
         h("div", { class: "ct-toolbar__left" }, h("h1", { class: "ct-toolbar__title", tabindex: "-1" }, t("overview.title")), this.status),
+        this.editActions(),
       ),
       h("div", { class: "ct-overview" }, grid),
     );
@@ -268,6 +352,13 @@ export class CtProject extends HTMLElement {
       { class: "ct-overview__head" },
       h("h2", { class: "ct-overview__title" }, href ? h("a", { href, class: "ct-overview__link" }, title) : title),
       count !== null ? h("span", { class: "ct-count ct-num" }, String(count)) : null,
+      this.canEdit
+        ? h(
+            "button",
+            { type: "button", class: "ct-tool ct-overview__remove", title: t("chart.remove"), "aria-label": t("chart.removeNamed", { title: this.titleOf(w) }), onclick: () => this.removeWidget(w) },
+            icon("x"),
+          )
+        : null,
     );
   }
 
@@ -313,6 +404,12 @@ export class CtProject extends HTMLElement {
         return render(card, ...this.activity(w, body));
       case "team":
         return render(card, ...this.team(w, body));
+      case "bar":
+        return render(card, ...this.barChart(w, body));
+      case "pie":
+        return render(card, ...this.pieChart(w, body));
+      case "line":
+        return render(card, ...this.lineChart(w, body));
     }
   }
 
@@ -401,8 +498,10 @@ export class CtProject extends HTMLElement {
 
   /**
    * Parts in the order of the field's choices (a status list reads left to right as work moves on), others after.
+   * @template {{ value: unknown }} P
    * @param {import("../lib/schema.js").Field | null} field
-   * @param {{ value: unknown, count: number }[]} parts
+   * @param {P[]} parts
+   * @returns {P[]}
    */
   ordered(field, parts) {
     if (!field || !this.schema) return parts;
@@ -615,6 +714,193 @@ export class CtProject extends HTMLElement {
       ),
     ];
   }
+
+  /**
+   * A chart's field, measure and how its values read (ADR-0063).
+   * @param {Widget} w
+   */
+  chartOf(w) {
+    const spec = chartSpec(w);
+    const type = /** @type {string | undefined} */ (w.body.type);
+    const measure = spec.measure ? this.fieldOf(type, spec.measure) : null;
+    /** @param {number | null} n */
+    const show = (n) => (n === null ? "–" : measure ? formatValue(measure, spec.op === "avg" ? Math.round(n * 100) / 100 : n) : String(n));
+    return { spec, field: this.fieldOf(type, spec.field), show };
+  }
+
+  /**
+   * The link one bar, slice or point opens: the grid filtered to its value, or null.
+   * @param {Widget} w
+   * @param {import("../lib/schema.js").Field | null} field
+   * @param {unknown} value
+   * @param {string | null} [bucket]
+   */
+  pointHref(w, field, value, bucket = null) {
+    const cond = pointFilter(field, value, { bucket });
+    return cond ? gridHref(w, this.projectId, { extra: cond, notesType: this.notesType }) : null;
+  }
+
+  /**
+   * A value's color: its choice's own, else the next slot of the series palette.
+   * @param {string | null} color
+   * @param {number} i
+   */
+  seriesColor(color, i) {
+    return color ?? `var(--ct-series-${(i % SERIES) + 1})`;
+  }
+
+  /**
+   * Bars, one per value, largest first (choices in their list order); each opens the grid filtered to its value.
+   * @param {Widget} w
+   * @param {any} body
+   */
+  barChart(w, body) {
+    const { spec, field, show } = this.chartOf(w);
+    const points = chartPoints(body, w);
+    if (!points.length) return this.empty(w);
+    const ordered = field && this.schema && choicesOf(this.schema, field).length ? this.ordered(field, points) : points;
+    const max = Math.max(0, ...ordered.map((p) => p.n ?? 0));
+    return [
+      this.header(w, spec.op === "count" ? ordered.reduce((n, p) => n + (p.n ?? 0), 0) : null),
+      h(
+        "ul",
+        { class: "ct-chart__bars" },
+        ordered.map((p) => {
+          const { text, color } = this.label(field, p.value);
+          const fill = h("span", { class: "ct-chart__fill" });
+          fill.style.width = `${max > 0 && p.n !== null ? Math.max(0, (100 * p.n) / max) : 0}%`;
+          fill.style.background = color ?? "var(--ct-series-1)";
+          const href = this.pointHref(w, field, p.value);
+          const name = t("chart.point", { label: text, value: show(p.n) });
+          return h(
+            "li",
+            { class: "ct-chart__bar-row" },
+            h(href ? "a" : "span", { class: "ct-chart__bar", title: name, "aria-label": name, ...(href ? { href } : {}) }, h("span", { class: "ct-chart__bar-label" }, text), h("span", { class: "ct-chart__track" }, fill), h("span", { class: "ct-num ct-chart__value" }, show(p.n))),
+          );
+        }),
+      ),
+      body?.truncated ? h("p", { class: "ct-muted ct-chart__note" }, t("chart.truncated")) : null,
+    ];
+  }
+
+  /**
+   * A ring of slices, the largest first, the rest as one; a legend names each with its share.
+   * @param {Widget} w
+   * @param {any} body
+   */
+  pieChart(w, body) {
+    const { spec, field, show } = this.chartOf(w);
+    const slices = pieSlices(chartPoints(body, w));
+    if (!slices.length) return this.empty(w);
+    const total = slices.reduce((n, p) => n + (p.n ?? 0), 0);
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", "-1.1 -1.1 2.2 2.2");
+    svg.setAttribute("class", "ct-chart__pie");
+    svg.setAttribute("aria-hidden", "true");
+    const legend = h("ul", { class: "ct-overview__legend ct-chart__legend" });
+    let angle = -Math.PI / 2;
+    for (const [i, p] of slices.entries()) {
+      const share = (p.n ?? 0) / total;
+      const { text, color } = p.value === undefined ? { text: t("chart.other"), color: "var(--ct-text-muted)" } : this.label(field, p.value);
+      const fillColor = p.value === undefined ? /** @type {string} */ (color) : this.seriesColor(color, i);
+      const href = this.pointHref(w, field, p.value);
+      const name = t("chart.slice", { label: text, value: show(p.n), percent: Math.round(share * 100) });
+      const shape = slicePath(ns, angle, angle + share * 2 * Math.PI);
+      shape.setAttribute("fill", fillColor);
+      shape.setAttribute("class", "ct-chart__slice");
+      const tip = document.createElementNS(ns, "title");
+      tip.textContent = name;
+      shape.append(tip);
+      if (href) {
+        const a = document.createElementNS(ns, "a");
+        a.setAttribute("href", href);
+        a.append(shape);
+        svg.append(a);
+      } else svg.append(shape);
+      angle += share * 2 * Math.PI;
+      const dot = h("span", { class: "ct-overview__dot", "aria-hidden": "true" });
+      dot.style.background = fillColor;
+      const label = [dot, text, " ", h("span", { class: "ct-num ct-muted" }, `${show(p.n)} · ${Math.round(share * 100)}%`)];
+      legend.append(h("li", {}, href ? h("a", { href, class: "ct-chart__legend-link", "aria-label": name }, ...label) : h("span", { "aria-label": name }, ...label)));
+    }
+    return [this.header(w, spec.op === "count" ? total : null), h("div", { class: "ct-chart__pie-wrap" }, svg, legend)];
+  }
+
+  /**
+   * A line over the date buckets; each point opens the grid filtered to its bucket (date fields), and a table under
+   * it gives the numbers to screen readers.
+   * @param {Widget} w
+   * @param {any} body
+   */
+  lineChart(w, body) {
+    const { spec, field, show } = this.chartOf(w);
+    const points = linePoints(chartPoints(body, w), spec.bucket ?? "week", spec.op);
+    if (!points.length) return this.empty(w);
+    const max = Math.max(0, ...points.map((p) => p.n ?? 0));
+    const W = 600;
+    const H = 160;
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+    svg.setAttribute("preserveAspectRatio", "none");
+    svg.setAttribute("class", "ct-chart__line");
+    svg.setAttribute("aria-hidden", "true");
+    const base = document.createElementNS(ns, "path");
+    base.setAttribute("d", `M0 ${H}H${W}`);
+    base.setAttribute("class", "ct-chart__axis");
+    const path = document.createElementNS(ns, "path");
+    path.setAttribute("d", linePath(points, W, H - 4, max) || "");
+    path.setAttribute("transform", "translate(0 2)");
+    path.setAttribute("class", "ct-chart__stroke");
+    // Markers on the points: zero-length strokes with round caps keep their size in the stretched box.
+    const marks = document.createElementNS(ns, "path");
+    marks.setAttribute("d", linePath(points, W, H - 4, max).replace(/[ML]([\d.]+) ([\d.]+)/g, "M$1 $2h0"));
+    marks.setAttribute("transform", "translate(0 2)");
+    marks.setAttribute("class", "ct-chart__marks");
+    svg.append(base, path, marks);
+    // Hit targets: one column per point, wider than the mark.
+    const step = points.length > 1 ? W / (points.length - 1) : W;
+    for (const [i, p] of points.entries()) {
+      const x = points.length > 1 ? i * step : W / 2;
+      const dateText = typeof p.value === "string" ? formatDay(p.value) : "";
+      const name = t("chart.point", { label: dateText, value: show(p.n) });
+      const col = document.createElementNS(ns, "rect");
+      col.setAttribute("x", String(Math.max(0, x - step / 2)));
+      col.setAttribute("width", String(step));
+      col.setAttribute("y", "0");
+      col.setAttribute("height", String(H));
+      col.setAttribute("class", "ct-chart__hit");
+      const tip = document.createElementNS(ns, "title");
+      tip.textContent = name;
+      col.append(tip);
+      const href = typeof p.n === "number" && p.n > 0 ? this.pointHref(w, field, p.value, spec.bucket) : null;
+      if (href) {
+        const a = document.createElementNS(ns, "a");
+        a.setAttribute("href", href);
+        a.append(col);
+        svg.append(a);
+      } else svg.append(col);
+    }
+    const first = points[0];
+    const last = points[points.length - 1];
+    return [
+      this.header(w, spec.op === "count" ? points.reduce((n, p) => n + (p.n ?? 0), 0) : null),
+      h(
+        "div",
+        { class: "ct-chart__line-wrap" },
+        h("span", { class: "ct-num ct-muted ct-chart__max" }, show(max)),
+        svg,
+        h("div", { class: "ct-chart__dates ct-num ct-muted" }, h("span", {}, typeof first?.value === "string" ? formatDay(first.value) : ""), h("span", {}, typeof last?.value === "string" && last !== first ? formatDay(last.value) : "")),
+      ),
+      h(
+        "table",
+        { class: "ct-visually-hidden" },
+        h("caption", {}, this.titleOf(w)),
+        h("tbody", {}, points.map((p) => h("tr", {}, h("th", { scope: "row" }, typeof p.value === "string" ? formatDay(p.value) : ""), h("td", {}, show(p.n))))),
+      ),
+    ];
+  }
 }
 
 /** @param {string} name */
@@ -625,4 +911,29 @@ function initials(name) {
     .slice(0, 2)
     .map((p) => p[0]?.toUpperCase() ?? "")
     .join("");
+}
+
+/**
+ * One slice of a ring between two angles (radians, clockwise from the top).
+ * @param {string} ns
+ * @param {number} from
+ * @param {number} to
+ */
+function slicePath(ns, from, to) {
+  if (to - from >= 2 * Math.PI - 1e-6) {
+    const ring = document.createElementNS(ns, "path");
+    ring.setAttribute("d", "M0 -1A1 1 0 1 1 0 1A1 1 0 1 1 0 -1ZM0 -0.6A0.6 0.6 0 1 0 0 0.6A0.6 0.6 0 1 0 0 -0.6Z");
+    ring.setAttribute("fill-rule", "evenodd");
+    return ring;
+  }
+  const big = to - from > Math.PI ? 1 : 0;
+  const p = (/** @type {number} */ r, /** @type {number} */ a) => `${(r * Math.cos(a)).toFixed(4)} ${(r * Math.sin(a)).toFixed(4)}`;
+  const path = document.createElementNS(ns, "path");
+  path.setAttribute("d", `M${p(1, from)}A1 1 0 ${big} 1 ${p(1, to)}L${p(0.6, to)}A0.6 0.6 0 ${big} 0 ${p(0.6, from)}Z`);
+  return path;
+}
+
+/** @param {string} day `YYYY-MM-DD` */
+function formatDay(day) {
+  return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeZone: "UTC" }).format(new Date(`${day}T00:00:00Z`));
 }

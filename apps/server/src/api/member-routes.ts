@@ -3,9 +3,10 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type pg from "pg";
 import type { Access, PermissionService } from "../auth/permissions.ts";
-import { copyProjectSettings, listMembers, myProjects, projectFromTemplate, removeMember, setMember, type CopyOptions } from "../projects/members.ts";
+import { copyProjectSettings, listMembers, myProjects, projectFromTemplate, removeMember, setMember, setProjectOverview, type CopyOptions } from "../projects/members.ts";
 import type { LoadedSchema } from "../meta/meta.ts";
 import { StaleSchemaError } from "../data/write.ts";
+import type { Widget } from "./overview.ts";
 
 interface Context {
   pool: pg.Pool;
@@ -90,6 +91,22 @@ export function registerMemberRoutes(api: FastifyInstance, ctx: Context): void {
       ctx.requireAdmin(req);
       const b = req.body as { from: number; fields: Record<string, unknown> } & CopyOptions;
       return withFreshSchema(ctx, async (schema) => projectFromTemplate(ctx.pool, ctx.perms, schema, await ctx.accessOf(req), b.from, b.fields, copyOptions(b)));
+    },
+  );
+
+  // A project's own overview list (ADR-0063): the charts and widgets an administrator added or removed there.
+  api.put(
+    "/projects/:id/overview",
+    {
+      schema: {
+        params: { type: "object", properties: { id: ID } },
+        body: { type: "object", required: ["widgets"], additionalProperties: false, properties: { widgets: { type: ["array", "null"], items: { type: "object" } } } },
+      },
+    },
+    async (req) => {
+      const actor = ctx.requireAdmin(req);
+      const { widgets } = req.body as { widgets: Widget[] | null };
+      return setProjectOverview(ctx.pool, actor, (req.params as { id: number }).id, widgets);
     },
   );
 }

@@ -99,7 +99,7 @@ export const SETTINGS = {
   "ui.overview": {
     default: EMPTY_OVERVIEW as OverviewSetting,
     check: isOverview,
-    hint: `{ "widgets": [up to ${MAX_WIDGETS} { "key", "display", "read": query|count|aggregate|group-counts|columns|activity|members, "body", "title"?, "type"?, "filter"? }], "projects": { "<id>": { "widgets": [...] } } }`,
+    hint: `{ "widgets": [up to ${MAX_WIDGETS} { "key", "display", "read": query|count|aggregate|group-counts|columns|activity|members, "body", "title"?, "type"?, "filter"? }], "projects": { "<id>": { "widgets": [...] } } }; a bar, pie or line chart reads aggregate with one groupBy and one count, sum or avg`,
   },
   // Coreline Deck updates (ADR-0053): the channel Decks follow, where they look (null: this server), the oldest Deck
   // this server accepts (on top of the one in the code), and how many releases are kept.
