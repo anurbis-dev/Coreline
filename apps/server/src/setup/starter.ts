@@ -12,6 +12,7 @@ import { applyBatch } from "../data/write.ts";
 import { updateSettings } from "../settings.ts";
 import { sectionProblem } from "../data/aggregate.ts";
 import { checkTasksModel, type TasksModel } from "../tasks/model.ts";
+import { checkWorkloadModel, type WorkloadModel } from "../people/workload-model.ts";
 import type { OverviewSetting } from "../api/overview.ts";
 
 export const TEMPLATES_DIR = new URL("../../../../templates/", import.meta.url);
@@ -41,6 +42,15 @@ export const STARTER_FILTER_SECTIONS: Record<string, Array<{ field: string; buck
   version: [{ field: "status" }, { field: "artist" }, { field: "task.step" }, { field: "entity:shot.sequence" }, { field: "tags" }],
   playlist: [{ field: "status" }, { field: "owner" }],
   note: [{ field: "status" }, { field: "author" }, { field: "note_type" }],
+};
+
+/** The starter schema's workload model (ADR-0064): people by department, tasks by bid in days, bookings. */
+export const STARTER_WORKLOAD_MODEL: WorkloadModel = {
+  person: "person",
+  group: "department",
+  tasks: { assignees: "assignees", bid: "bid", closed: ["fin", "omt"] },
+  bookings: { type: "booking", person: "person", project: "on_project", kind: "kind", leave: ["leave"], from: "from", to: "to", percent: "percent" },
+  hoursPerDay: 8,
 };
 
 /** The starter schema's task model (ADR-0058). */
@@ -172,7 +182,9 @@ export async function ensureStarterSetup(pool: pg.Pool, meta: MetaService, perms
     // The task model of the starter schema (ADR-0058), when the schema it was imported as still fits it.
     if (schema.types.has(STARTER_TASKS_MODEL.type) && checkTasksModel(schema, STARTER_TASKS_MODEL) === null) await updateSettings(pool, null, { "tasks.model": STARTER_TASKS_MODEL });
     await updateSettings(pool, null, { "ui.overview": STARTER_OVERVIEW });
-    console.log("starter setup applied: schema, notification rules, roles, departments, project bar, filter sections, task model, overview (ADR-0044, ADR-0045, ADR-0048, ADR-0058, ADR-0062)");
+    // The workload model of the starter schema (ADR-0064), when the schema and the task model fit it.
+    if (schema.types.has(STARTER_WORKLOAD_MODEL.person) && checkWorkloadModel(schema, STARTER_WORKLOAD_MODEL, STARTER_TASKS_MODEL) === null) await updateSettings(pool, null, { "workload.model": STARTER_WORKLOAD_MODEL });
+    console.log("starter setup applied: schema, notification rules, roles, departments, project bar, filter sections, task model, overview, workload (ADR-0044, ADR-0045, ADR-0048, ADR-0058, ADR-0062, ADR-0064)");
     return true;
   } finally {
     await lock.query("SELECT pg_advisory_unlock($1)", [SETUP_LOCK]).catch(() => {});

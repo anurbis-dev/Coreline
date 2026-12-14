@@ -18,7 +18,7 @@ import { widgetsOf } from "../lib/overview.js";
 import { readPersonal, writePersonal } from "../lib/personal-storage.js";
 import { loadSchema } from "../lib/schema.js";
 import { loadTheme, saveTheme, schemeOf, switchScheme } from "../lib/theme.js";
-import { loadUiSettings, projectNavOf, uiSettings } from "../lib/ui-settings.js";
+import { loadUiSettings, projectNavOf, uiSettings, workloadModelOf } from "../lib/ui-settings.js";
 import { currentUser, onSessionChange, signOut } from "../lib/session.js";
 import { iconButton } from "../ui/controls.js";
 import { icon } from "../ui/icons.js";
@@ -180,7 +180,17 @@ export class CtTopbar extends HTMLElement {
   projectDrawn = null;
   onUnread = () => this.drawCounts();
   onNames = () => void this.drawProject();
-  onUiSettings = () => void this.drawProject();
+  /** Whether the reader has the workload page. */
+  workload = false;
+  onUiSettings = () => {
+    void this.drawProject();
+    void loadUiSettings().then((ui) => {
+      const on = workloadModelOf(ui) !== null;
+      if (on === this.workload) return;
+      this.workload = on;
+      void loadSchema().then((schema) => this.drawGlobal(schema), () => this.drawGlobal());
+    });
+  };
   onSchema = () => {
     loadSchema().then(
       (schema) => this.drawGlobal(schema),
@@ -214,7 +224,9 @@ export class CtTopbar extends HTMLElement {
   async start() {
     this.drawGlobal();
     try {
-      const [mine, schema] = await Promise.all([loadProjects(), loadSchema()]);
+      const [mine, schema, ui] = await Promise.all([loadProjects(), loadSchema(), loadUiSettings()]);
+      // The workload link, when the reader gets a workload model (ADR-0064).
+      this.workload = workloadModelOf(ui) !== null;
       this.showProjectCount(mine.length);
       if (tasksOf(schema) && currentUser()?.person) {
         // A live view of ids only: the count stays right without fetching any record.
@@ -276,6 +288,7 @@ export class CtTopbar extends HTMLElement {
           has("task") ? this.navLink("/my-tasks", "tasks", t("nav.myTasks"), this.tasksBadge) : null,
           has("project") ? this.navLink("/projects", "projects", t("nav.projects"), this.projectsBadge) : null,
           has("person") ? this.navLink("/data/person", "people", t("nav.people")) : null,
+          this.workload ? this.navLink("/workload", "activity", t("nav.workload")) : null,
           studio.length
             ? h(
                 "button",
