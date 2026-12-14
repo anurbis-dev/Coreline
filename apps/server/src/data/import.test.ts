@@ -11,7 +11,20 @@ import { MetaService } from "../meta/meta.ts";
 import { AuthService } from "../auth/auth.ts";
 import { PermissionService } from "../auth/permissions.ts";
 import { importSchema } from "../meta/transfer.ts";
+import { parseDateTime, parseNumber, timecodeFrames } from "./import.ts";
 import { createTestDb, skipWithoutDb, type TestDb } from "../db/testing.ts";
+
+test("numbers, dates and times, timecodes as spreadsheets write them", () => {
+  assert.deepEqual(["1001", "1.5", "1,5", "1 001", "1,001.5", "1.001,5", "-2", "1,001,000", "1e3"].map(parseNumber), [1001, 1.5, 1.5, 1001, 1001.5, 1001.5, -2, 1001000, 1000]);
+  for (const bad of ["1,001", "x", "1.2.3", "", "1,5,6"]) assert.equal(parseNumber(bad), null, bad);
+  assert.equal(parseDateTime("2026-12-31T09:00:00Z", undefined), "2026-12-31T09:00:00.000Z");
+  assert.equal(parseDateTime("2026-12-31T09:00+03:00", undefined), "2026-12-31T06:00:00.000Z");
+  assert.equal(parseDateTime("2026-12-31 09:00", "Europe/Moscow"), "2026-12-31T06:00:00.000Z");
+  assert.equal(parseDateTime("2026-07-01T09:00", "Europe/Berlin"), "2026-07-01T07:00:00.000Z", "summer time");
+  assert.equal(parseDateTime("2026-12-31T09:00", undefined), null, "no zone at all");
+  assert.equal(parseDateTime("2026-02-30T09:00Z", undefined), null);
+  assert.deepEqual([timecodeFrames("1001", 24), timecodeFrames("01:00:00:00", 24), timecodeFrames("00:10:00;00", 29.97), timecodeFrames("1:00", 24)], [1001, 86400, 17982, null]);
+});
 
 const templates = new URL("../../../../templates/", import.meta.url);
 
@@ -129,22 +142,37 @@ describe("import", { skip: skipWithoutDb }, () => {
     assert.deepEqual(
       r.body.errors.map((e: { row: number; column?: number }) => [e.row, e.column ?? null]),
       [
-        [0, 1],
-        [0, 2],
-        [0, 3],
-        [1, 1],
-        [4, 0],
+        [1, 2],
+        [1, 3],
+        [1, 4],
+        [2, 2],
+        [4, 1],
+        [5, 1],
       ],
     );
     assert.match(r.body.errors[3].message, /2 records are named "twin"/);
+    assert.match(r.body.errors[4].message, /row 3 has the same Code/, "two new rows with one match value would be duplicates");
     assert.deepEqual((await shots()).map((s: { code: string }) => s.code), ["sh010", "sh020"]);
     // The batch's own checks run in the dry run too: a record without its required field names its row.
     const missing = await call("admin", "POST", "/api/import", { type: "shot", project, columns: ["code", "cut_in"], rows: [["sh070", "1"], ["", "2"]], dryRun: true });
-    assert.deepEqual(missing.body.errors.map((e: { row: number }) => e.row), [1]);
+    assert.deepEqual(missing.body.errors.map((e: { row: number }) => e.row), [2]);
+    assert.doesNotMatch(missing.body.errors[0].message, /^[:,]/);
     // Bad requests: an unknown field, a file field, a project-scoped type without a project.
     assert.equal((await call("admin", "POST", "/api/import", { type: "shot", project, columns: ["nope"], rows: [] })).status, 400);
     assert.equal((await call("admin", "POST", "/api/import", { type: "version", project, columns: ["media"], rows: [] })).status, 400);
     assert.equal((await call("admin", "POST", "/api/import", { type: "shot", columns: ["code"], rows: [["x"]] })).status, 400);
+  });
+
+  test("choices by label, several links by name, and a second import of them changes nothing", async () => {
+    const assets = await call("admin", "POST", "/api/import", { type: "asset", project, columns: ["code", "asset_type"], rows: [["chair", "Prop"], ["table", "prop"], ["hero", "char"]] });
+    assert.equal(assets.status, 200, JSON.stringify(assets.body));
+    assert.deepEqual(assets.body.rows.map((x: { changes: { asset_type: unknown[] } }) => x.changes.asset_type[1]), ["prop", "prop", "char"]);
+    assert.equal((await call("admin", "POST", "/api/import", { type: "asset", project, columns: ["code", "asset_type"], rows: [["lamp", "Nope"]], dryRun: true })).body.errors[0].column, 2);
+    const body = { type: "shot", project, columns: ["code", "assets"], rows: [["sh010", "chair; table"]], match: "code" };
+    const first = await call("admin", "POST", "/api/import", body);
+    assert.deepEqual([first.body.updates, first.body.errors], [1, []]);
+    const again = await call("admin", "POST", "/api/import", { ...body, dryRun: true });
+    assert.deepEqual([again.body.updates, again.body.unchanged], [0, 1]);
   });
 
   test("never beyond the caller's rights", async () => {

@@ -13,7 +13,7 @@ export interface EdlEvent {
   sourceOut: string;
   recordIn: string;
   recordOut: string;
-  /** From "* FROM CLIP NAME:". */
+  /** From "* FROM CLIP NAME:" (on a dissolve or wipe, the incoming clip's "* TO CLIP NAME:"). */
   clipName: string | null;
   /** Names of locators ("* LOC: tc color name") on the event. */
   locators: string[];
@@ -30,7 +30,11 @@ export interface Edl {
 const TC = "(\\d{2}:\\d{2}:\\d{2}[:;.]\\d{2})";
 const EVENT = new RegExp(`^(\\d{1,6})\\s+(\\S+)\\s+(\\S+)\\s+(\\S+)(?:\\s+(\\d{1,4}))?\\s+${TC}\\s+${TC}\\s+${TC}\\s+${TC}\\s*$`);
 
-/** Reads a CMX 3600 EDL. Lines it does not know are left out; an event's comments follow it. */
+/**
+ * Reads a CMX 3600 EDL. Lines it does not know are left out; an event's comments follow it. A dissolve or wipe is
+ * written as two lines with one event number: the outgoing clip (zero length) and the incoming one. They are one
+ * event here, the incoming clip's.
+ */
 export function parseEdl(text: string): Edl {
   const edl: Edl = { title: null, dropFrame: false, events: [] };
   let last: EdlEvent | null = null;
@@ -49,6 +53,15 @@ export function parseEdl(text: string): Edl {
     }
     const m = EVENT.exec(line);
     if (m) {
+      // The second line of a transition replaces the outgoing clip's line: same number, same track.
+      if (m[4] !== "C") {
+        for (let i = edl.events.length - 1; i >= 0 && edl.events[i]!.number === m[1]; i--) {
+          if (edl.events[i]!.track === m[3]) {
+            edl.events.splice(i, 1);
+            break;
+          }
+        }
+      }
       last = {
         number: m[1]!,
         reel: m[2]!,
@@ -67,9 +80,12 @@ export function parseEdl(text: string): Edl {
     }
     if (line.startsWith("*") && last) {
       const c = line.replace(/^\*\s*/, "");
-      const clip = /^FROM CLIP NAME:\s*(.*)$/i.exec(c);
+      const clip = /^(?:FROM|TO) CLIP NAME:\s*(.*)$/i.exec(c);
       const loc = /^LOC:\s*\d{2}:\d{2}:\d{2}[:;.]\d{2}\s+(\S+)\s+(.*)$/i.exec(c);
-      if (clip) last.clipName = clip[1]!.trim() || null;
+      // A cut is named by "FROM CLIP NAME"; a transition's line by "TO CLIP NAME" (its "FROM" is the outgoing clip).
+      if (clip) {
+        if (/^TO/i.test(c) === (last.transition !== "C")) last.clipName = clip[1]!.trim() || null;
+      }
       else if (loc) last.locators.push(loc[2]!.trim());
       else last.comments.push(c);
     }
@@ -101,12 +117,12 @@ export type EdlColumn = (typeof EDL_COLUMNS)[number];
  * A table of an edit's picture events, as text to map and import: order in the edit, name (a locator's name, else the
  * clip name without its extension, else the reel), duration, source and record frames, and a cut counted from
  * `startFrame` with `handles` before and after (head in, cut in, cut out, tail out).
- * @param options.tracks which tracks count; default the picture ("V…")
+ * @param options.tracks which tracks count; default the picture ("V…", "B" for picture and sound, "AA/V")
  */
 export function edlRows(edl: Edl, options: { fps: number; startFrame?: number; handles?: number; tracks?: (track: string) => boolean }): { columns: readonly EdlColumn[]; rows: string[][] } {
   const start = options.startFrame ?? 1001;
   const handles = options.handles ?? 0;
-  const picture = options.tracks ?? ((t: string) => /^(AA\/)?V/i.test(t));
+  const picture = options.tracks ?? ((t: string) => /^((AA\/)?V|B$)/i.test(t));
   const rows: string[][] = [];
   let order = 0;
   for (const e of edl.events) {

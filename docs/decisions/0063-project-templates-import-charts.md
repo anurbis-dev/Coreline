@@ -40,11 +40,11 @@ For charts:
 - **Columns.** `columns` maps each column of `rows` to a field of `type`, or `null` to skip it. At most 5,000 rows.
 - **Converting a cell** (`apps/server/src/data/import.ts`). Each cell is converted for its field type, as the reader sees the field:
   - text: as is;
-  - number, percent, currency: a decimal number, with `,` or `.` as the separator;
+  - number, percent, currency: a decimal number, with `,` or `.` as the decimal point and spaces or the other mark for thousands; a lone `1,001` is refused rather than guessed;
   - duration: seconds, or `1h30m`;
-  - timecode: frames, or `HH:MM:SS:FF` at the field's fps;
+  - timecode: frames, or `HH:MM:SS:FF` at the field's fps (`;` before the frames: drop frame, as in an EDL);
   - date: `YYYY-MM-DD`;
-  - date-time: ISO 8601;
+  - date-time: ISO 8601 with an offset, or without one read in the request's `timeZone` (the CLI sends the computer's);
   - checkbox: yes/no, true/false, 1/0, x;
   - choice and status: the key or the label, ignoring case;
   - several choices and tags: a list separated by `,` or `;`;
@@ -53,7 +53,7 @@ For charts:
 
   Files and pictures are not importable. A cell that cannot be converted is an error for that row and column.
 - **Empty cells.** An empty cell sets nothing: on an update the field keeps its value, on a create it gets its default.
-- **Updating with `match`.** With a `match` field (its column must be mapped), a row whose value equals that field of one live record of the type in the project updates that record. Two matching records make the row an error. Rows with no match create a record. Without `match`, every row creates one.
+- **Updating with `match`.** With a `match` field (its column must be mapped), a row whose value equals that field of one live record of the type in the project updates that record. Two matching records make the row an error. Rows with no match create a record; two such rows with one value are an error, not two records. Without `match`, every row creates one. Rows and columns are counted from 1 in the answer; blank rows are skipped.
 - **Rows that change nothing.** An update that would leave every field as it is counts as unchanged and is not written.
 - **The answer:** `{ creates, updates, unchanged, errors: [{ row, column?, message }], rows: [{ row, op: "create" | "update" | "unchanged", id?, changes }] }`.
   - `rows` lists the first 500 rows. For an update, `changes` maps each changed field to `[before, after]`.
@@ -69,7 +69,8 @@ For charts:
 - the title;
 - `FCM` (drop or non-drop frame);
 - events with their reel, track, transition, and source and record in and out timecodes;
-- the clip name, from `* FROM CLIP NAME:` or the first comment.
+- the clip name, from `* FROM CLIP NAME:` (on a dissolve or wipe, `* TO CLIP NAME:`);
+- a dissolve's or wipe's two lines (the outgoing clip at zero length, then the incoming one, with one event number) as one event, the incoming clip's.
 
 `edlRows(edl, { fps, startFrame, handles })` turns the events into a table: order, name, duration, source and record in and out in frames, and cut in and out counted from `startFrame` with `handles`. The web import page and the CLI map that table like a CSV file and send it to `/api/import`, usually with `match` on the shot's code. Importing an edit again therefore updates the cut, and the dry run shows the changes field by field (B8's "diff").
 

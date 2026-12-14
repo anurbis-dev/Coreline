@@ -359,8 +359,8 @@ async function importFile(rest: string[], io: Io): Promise<unknown> {
     header = [...table.columns];
     rows = table.rows;
   } else {
+    // Blank lines stay, so the server's row numbers are the file's data rows (row 1: the line after the header).
     [header = [], ...rows] = parseCsv(text);
-    rows = rows.filter((r) => r.some((c) => c.trim() !== ""));
   }
   let columns: Array<string | null> = header.map((h) => h.trim() || null);
   if (values.map) {
@@ -381,7 +381,8 @@ async function importFile(rest: string[], io: Io): Promise<unknown> {
     ...(values.project ? { project: int(values.project, "--project") } : {}),
     ...(values.match ? { match: values.match } : {}),
     ...(values["dry-run"] ? { dryRun: true } : {}),
-    ...(values.tz ? { timeZone: values.tz } : {}),
+    // Date-times without an offset are read in this computer's zone unless --tz says otherwise.
+    timeZone: values.tz ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
   });
 }
 

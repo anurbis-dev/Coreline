@@ -3,12 +3,12 @@
 // dry run makes the same checks, the batch included, and writes nothing.
 
 import type pg from "pg";
-import { isEntityRef, type EntityRef, type FieldDef } from "@coreline/shared";
+import { isEntityRef, tcToFrames, type EntityRef, type FieldDef } from "@coreline/shared";
 import type { Access } from "../auth/permissions.ts";
 import type { EntityTypeMeta, FieldMeta, LoadedSchema } from "../meta/meta.ts";
 import { queryRecords, QueryError } from "./query.ts";
 import { applyBatch, ConflictError, WriteError, type WriteOp } from "./write.ts";
-import type { StoredRecord } from "./records.ts";
+import { canonical, type StoredRecord } from "./records.ts";
 
 export const MAX_IMPORT_ROWS = 5000;
 /** Rows described in the answer; the counts cover all of them. */
@@ -60,13 +60,53 @@ function duration(s: string): number | null {
   return Number(m[1] ?? 0) * 3600 + Number(m[2] ?? 0) * 60 + Number(m[3] ?? 0);
 }
 
-/** Frames from "1001" or "HH:MM:SS:FF" (";" before the frames for drop frame is read the same) at `fps`. */
+/** Frames from "1001" or "HH:MM:SS:FF" at `fps`; ";" before the frames is drop frame, as in an EDL (shared `tcToFrames`). */
 export function timecodeFrames(s: string, fps: number): number | null {
   if (/^\d+$/.test(s)) return Number(s);
-  const m = /^(\d{1,2}):(\d{2}):(\d{2})[:;.](\d{2})$/.exec(s);
+  const tc = /^\d:/.test(s) ? `0${s}` : s;
+  return /^\d{2}:\d{2}:\d{2}[:;.]\d{2}$/.test(tc) ? tcToFrames(tc, fps) : null;
+}
+
+/**
+ * A number as spreadsheets write it: "1001", "1.5", "1,5", "1 001", "1,001.5", "1.001,5". A lone comma followed by
+ * exactly three digits ("1,001") could be either a thousands or a decimal separator, so it is refused, not guessed.
+ */
+export function parseNumber(text: string): number | null {
+  const s = text.replace(/[\s\u00a0']/g, "");
+  let n: string;
+  if (s.includes(",") && s.includes(".")) n = s.lastIndexOf(",") > s.lastIndexOf(".") ? s.replace(/\./g, "").replace(",", ".") : s.replace(/,/g, "");
+  else if (s.includes(",")) {
+    if ((s.match(/,/g) ?? []).length > 1) n = /^-?\d{1,3}(,\d{3})+$/.test(s) ? s.replace(/,/g, "") : "x";
+    else n = /,\d{3}$/.test(s) ? "x" : s.replace(",", ".");
+  } else n = s;
+  if (!/^[-+]?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?$/i.test(n)) return null;
+  const v = Number(n);
+  return Number.isFinite(v) ? v : null;
+}
+
+/** An ISO date and time to an instant: with its own offset, else read in `timeZone`; null without either. */
+export function parseDateTime(s: string, timeZone: string | undefined): string | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?(Z|[+-]\d{2}:?\d{2})?$/i.exec(s);
   if (!m) return null;
-  const rate = Math.round(fps);
-  return ((Number(m[1]) * 60 + Number(m[2])) * 60 + Number(m[3])) * rate + Number(m[4]);
+  const [y, mo, d, h, mi, sec] = [1, 2, 3, 4, 5, 6].map((i) => Number(m[i] ?? 0)) as [number, number, number, number, number, number];
+  const ms = Number((m[7] ?? "0").padEnd(3, "0"));
+  const wall = Date.UTC(y, mo - 1, d, h, mi, sec, ms);
+  const back = new Date(wall);
+  if (back.getUTCMonth() !== mo - 1 || back.getUTCDate() !== d || h > 23 || mi > 59 || sec > 59) return null;
+  if (m[8]) {
+    if (/^z$/i.test(m[8])) return back.toISOString();
+    const off = /^([+-])(\d{2}):?(\d{2})$/.exec(m[8])!;
+    return new Date(wall - (off[1] === "-" ? -1 : 1) * (Number(off[2]) * 60 + Number(off[3])) * 60000).toISOString();
+  }
+  if (!timeZone) return null;
+  // The zone's offset at that wall time: guess, then correct by what the zone shows (twice, for offset changes).
+  const fmt = new Intl.DateTimeFormat("en-GB", { timeZone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
+  let t = wall;
+  for (let i = 0; i < 2; i++) {
+    const p = Object.fromEntries(fmt.formatToParts(new Date(t)).map((x) => [x.type, Number(x.value)]));
+    t -= Date.UTC(p.year!, p.month! - 1, p.day!, p.hour!, p.minute!, p.second!, ms) - wall;
+  }
+  return new Date(t).toISOString();
 }
 
 const list = (s: string) =>
@@ -75,10 +115,10 @@ const list = (s: string) =>
     .map((x) => x.trim())
     .filter(Boolean);
 
-/** Choices of a choice or status field: key and label. */
+/** Choices of a choice or status field: key and label (enum and multi_enum keep them in `settings.values`). */
 function choicesOf(schema: LoadedSchema, f: FieldMeta): Array<{ key: string; label: string }> {
   if (f.def.type === "status") return (schema.statusLists.get(String(f.settings.statusList)) ?? { statuses: [] }).statuses.map((s) => ({ key: s.key, label: s.label }));
-  const raw = Array.isArray(f.settings.choices) ? (f.settings.choices as Array<{ key?: unknown; label?: unknown }>) : [];
+  const raw = Array.isArray(f.settings.values) ? (f.settings.values as Array<{ key?: unknown; label?: unknown }>) : [];
   return raw.filter((c) => typeof c?.key === "string").map((c) => ({ key: String(c.key), label: String(c.label ?? c.key) }));
 }
 
@@ -89,7 +129,7 @@ function choice(schema: LoadedSchema, f: FieldMeta, s: string): string | null {
 }
 
 /** Converts one cell for a field; links are only parsed here (`{ link }`), resolved later in bulk. */
-function convert(schema: LoadedSchema, f: FieldMeta, text: string): Cell {
+function convert(schema: LoadedSchema, f: FieldMeta, text: string, timeZone: string | undefined): Cell {
   const s = text.trim();
   const def: FieldDef = f.def;
   switch (def.type) {
@@ -102,8 +142,8 @@ function convert(schema: LoadedSchema, f: FieldMeta, text: string): Cell {
     case "number":
     case "percent":
     case "currency": {
-      const n = Number(s.replace(/\s/g, "").replace(",", "."));
-      return Number.isFinite(n) ? ok(n) : fail(`"${s}" is not a number`);
+      const n = parseNumber(s);
+      return n !== null ? ok(n) : fail(/^-?\d+,\d{3}$/.test(s.replace(/\s/g, "")) ? `"${s}" could be a thousand or a fraction: write it without the comma, or with a point` : `"${s}" is not a number`);
     }
     case "duration": {
       const n = duration(s);
@@ -115,8 +155,11 @@ function convert(schema: LoadedSchema, f: FieldMeta, text: string): Cell {
     }
     case "date":
       return /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(`${s}T00:00:00Z`)) ? ok(s) : fail(`"${s}" is not a date like 2026-12-31`);
-    case "datetime":
-      return Number.isNaN(Date.parse(s)) || !/^\d{4}-\d{2}-\d{2}T/.test(s) ? fail(`"${s}" is not a date and time like 2026-12-31T09:00:00Z`) : ok(new Date(s).toISOString());
+    case "datetime": {
+      const iso = parseDateTime(s, timeZone);
+      if (iso) return ok(iso);
+      return fail(/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/i.test(s) ? `"${s}" has no time zone: add one (Z, +03:00) or import with a time zone` : `"${s}" is not a date and time like 2026-12-31T09:00:00Z`);
+    }
     case "checkbox": {
       const v = s.toLowerCase();
       if (["yes", "true", "1", "x", "y"].includes(v)) return ok(true);
@@ -152,9 +195,10 @@ function parseLink(s: string, targets: readonly string[]): { type: string | null
   return id ? { type, id: Number(id[1]) } : { type, name: rest };
 }
 
+/** Equal stored values: references by type and id, objects whatever their key order (jsonb keeps its own). */
 const same = (a: unknown, b: unknown): boolean => {
   if (isEntityRef(a) && isEntityRef(b)) return a.type === b.type && a.id === b.id;
-  return JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+  return canonical(a ?? null) === canonical(b ?? null);
 };
 
 export async function importRecords(pool: pg.Pool, schema: LoadedSchema, access: Access, input: ImportInput): Promise<ImportResult> {
@@ -185,9 +229,9 @@ export async function importRecords(pool: pg.Pool, schema: LoadedSchema, access:
     fields.forEach((f, c) => {
       const text = cells[c] ?? "";
       if (!f || !text.trim()) return;
-      const cell = convert(schema, f, text);
+      const cell = convert(schema, f, text, input.timeZone);
       if (cell.ok) out[f.def.key] = cell.value;
-      else errors.push({ row: r, column: c, message: cell.message });
+      else errors.push({ row: r + 1, column: c + 1, message: cell.message });
     });
     return out;
   });
@@ -207,7 +251,7 @@ export async function importRecords(pool: pg.Pool, schema: LoadedSchema, access:
       do {
         const page: Awaited<ReturnType<typeof queryRecords>> = await queryRecords(pool, view, { type: type.key, filter, limit: 1000, cursor }, access);
         for (const rec of page.records) {
-          const k = JSON.stringify(rec.fields[mf.def.key] ?? null);
+          const k = canonical(rec.fields[mf.def.key] ?? null);
           existing.set(k, [...(existing.get(k) ?? []), rec]);
         }
         cursor = page.nextCursor;
@@ -219,21 +263,34 @@ export async function importRecords(pool: pg.Pool, schema: LoadedSchema, access:
   const ops: WriteOp[] = [];
   const opRow: number[] = [];
   const failed = new Set(errors.map((e) => e.row));
-  converted.forEach((values, r) => {
-    if (failed.has(r)) return;
+  // Rows that would create a record with the same match value: the second would be a duplicate.
+  const creating = new Map<string, number>();
+  converted.forEach((values, i) => {
+    const r = i + 1;
+    // A blank line (a spreadsheet's trailing rows) is no record.
+    if (failed.has(r) || (input.rows[i] ?? []).every((c) => !c.trim())) return;
     let target: StoredRecord | null = null;
     if (matchCol >= 0) {
       const mf = fields[matchCol]!;
       if (values[mf.def.key] === undefined) {
-        errors.push({ row: r, column: matchCol, message: `${mf.label} is empty: the row cannot be matched` });
+        errors.push({ row: r, column: matchCol + 1, message: `${mf.label} is empty: the row cannot be matched` });
         return;
       }
-      const found = existing.get(JSON.stringify(values[mf.def.key])) ?? [];
+      const key = canonical(values[mf.def.key]);
+      const found = existing.get(key) ?? [];
       if (found.length > 1) {
-        errors.push({ row: r, column: matchCol, message: `${found.length} records have this ${mf.label}` });
+        errors.push({ row: r, column: matchCol + 1, message: `${found.length} records have this ${mf.label}` });
         return;
       }
       target = found[0] ?? null;
+      if (!target) {
+        const first = creating.get(key);
+        if (first !== undefined) {
+          errors.push({ row: r, column: matchCol + 1, message: `row ${first} has the same ${mf.label}` });
+          return;
+        }
+        creating.set(key, r);
+      }
     }
     if (target) {
       const changes: Record<string, [unknown, unknown]> = {};
@@ -256,7 +313,7 @@ export async function importRecords(pool: pg.Pool, schema: LoadedSchema, access:
   for (const row of rows) {
     if (row.op !== "update" || row.id === undefined) continue;
     const before = seen.get(row.id);
-    if (before !== undefined) errors.push({ row: row.row, message: `this row updates the same record as row ${before + 1}` });
+    if (before !== undefined) errors.push({ row: row.row, message: `this row updates the same record as row ${before}` });
     else seen.set(row.id, row.row);
   }
 
@@ -275,8 +332,8 @@ export async function importRecords(pool: pg.Pool, schema: LoadedSchema, access:
     return result(input.dryRun ? undefined : (res.seq?.first ?? undefined));
   } catch (e) {
     if (e instanceof WriteError || e instanceof ConflictError) {
-      const row = opRow[e.index] ?? 0;
-      errors.push({ row, message: e instanceof ConflictError ? "the record changed meanwhile; check again" : e.message.replace(/^operation \d+(, )?/, "") });
+      const row = opRow[e.index] ?? 1;
+      errors.push({ row, message: e instanceof ConflictError ? "the record changed meanwhile; check again" : e.message.replace(/^operation \d+(, |: )?/, "") });
       return result();
     }
     throw e;
@@ -316,9 +373,10 @@ async function resolveLinks(
   const byName = new Map<string, Map<string, number[]>>();
   for (const [t, names] of wanted) {
     const target = view.types.get(t);
+    // Names are looked up only among types the caller may read, and records of a project only within one.
+    if (!target?.displayField || access.rows(t, "view") === "deny" || (target.projectScoped && project === null)) continue;
     const map = new Map<string, number[]>();
     byName.set(t, map);
-    if (!target?.displayField) continue;
     const all = [...names];
     for (let i = 0; i < all.length; i += 1000) {
       const filter = {
@@ -344,15 +402,18 @@ async function resolveLinks(
         const types = it.type ? [it.type] : (f.def.targets ?? []);
         if (it.id !== undefined) {
           if (types.length !== 1) {
-            errors.push({ row: r, column: c, message: `#${it.id}: name the type, like ${types[0]}:#${it.id}` });
+            errors.push({ row: r + 1, column: c + 1, message: `#${it.id}: name the type, like ${types[0]}:#${it.id}` });
             continue;
           }
           refs.push({ type: types[0]!, id: it.id });
           continue;
         }
-        const hits = types.flatMap((t) => (byName.get(t)?.get(it.name!) ?? []).map((id) => ({ type: t, id })));
+        const named = types.filter((t) => byName.has(t));
+        const hits = named.flatMap((t) => (byName.get(t)!.get(it.name!) ?? []).map((id) => ({ type: t, id })));
         if (hits.length === 1) refs.push(hits[0]!);
-        else errors.push({ row: r, column: c, message: hits.length ? `${hits.length} records are named "${it.name}"` : `no record named "${it.name}"` });
+        else if (!hits.length && !named.length && types.some((t) => view.types.get(t)?.projectScoped && project === null))
+          errors.push({ row: r + 1, column: c + 1, message: `"${it.name}" is in a project: give it as ${types[0]}:#id` });
+        else errors.push({ row: r + 1, column: c + 1, message: hits.length ? `${hits.length} records are named "${it.name}"` : `no record named "${it.name}"` });
       }
       values[f.def.key] = f.def.type === "entity" ? (refs[0] ?? null) : refs;
     }

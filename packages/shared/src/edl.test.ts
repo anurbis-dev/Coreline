@@ -46,3 +46,19 @@ test("a table of picture events: names, durations, the cut from the start frame 
   assert.deepEqual([at(rows[0]!, "head_in"), at(rows[0]!, "cut_in"), at(rows[0]!, "cut_out"), at(rows[0]!, "tail_out")], ["1001", "1009", "1056", "1064"]);
   assert.equal(at(rows[0]!, "source_in"), String(86400 + 240));
 });
+
+test("a dissolve's two lines are one event, the incoming clip's; track B is picture", () => {
+  const e = parseEdl(`FCM: NON-DROP FRAME
+001  A001 V     C        01:00:00:00 01:00:02:00 01:00:00:00 01:00:02:00
+* FROM CLIP NAME: sh010.mov
+002  A001 V     C        01:00:02:00 01:00:02:00 01:00:02:00 01:00:02:00
+002  A002 V     D    012 02:00:00:00 02:00:02:00 01:00:02:00 01:00:04:00
+* FROM CLIP NAME: sh010.mov
+* TO CLIP NAME: sh020.mov
+003  A003 B     C        03:00:00:00 03:00:01:00 01:00:04:00 01:00:05:00
+* FROM CLIP NAME: sh030.mov
+`);
+  assert.deepEqual(e.events.map((x) => [x.number, x.reel, x.clipName]), [["001", "A001", "sh010.mov"], ["002", "A002", "sh020.mov"], ["003", "A003", "sh030.mov"]]);
+  const { rows } = edlRows(e, { fps: 24 });
+  assert.deepEqual(rows.map((r) => [r[0], r[1], r[4]]), [["1", "sh010", "48"], ["2", "sh020", "48"], ["3", "sh030", "24"]]);
+});
