@@ -591,10 +591,10 @@ export function registerAuthRoutes(api: FastifyInstance, deps: ApiDeps, guards: 
       },
     },
     async (req) => {
-      guards.requireAdmin(req);
+      const adminId = guards.requireAdmin(req);
       const { key } = req.params as { key: string };
       const { name, rules, abilities } = req.body as { name: string; rules: unknown; abilities?: unknown };
-      await deps.perms.saveRole(key, name, rules, abilities);
+      await deps.perms.saveRole(key, name, rules, abilities, adminId);
       return { ok: true };
     },
   );

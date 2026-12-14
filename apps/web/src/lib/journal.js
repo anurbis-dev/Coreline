@@ -28,6 +28,7 @@ export const SYSTEM_TYPES = [
   { key: "_follow", label: "journal.system.follow" },
   { key: "_deck", label: "journal.system.deck" },
   { key: "_user", label: "journal.system.user" },
+  { key: "_role", label: "journal.system.role" },
 ];
 
 /** Changes longer than this are cut, with a way to show all of it. */

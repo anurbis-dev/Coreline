@@ -108,6 +108,12 @@ describe("default views per project and role (ADR-0065)", { skip: skipWithoutDb 
     assert.equal((await put("ann", { project: ids.p1, role: null, view: ids.comp })).status, 403);
     assert.equal((await call("ann", "GET", `/api/view-defaults?type=task&project=${ids.p1}`)).status, 403);
     assert.equal((await call("ann", "GET", `/api/view-defaults/check?type=task&project=${ids.p1}&user=${users.bob}`)).status, 403);
+    // Refused before the person is looked up: a missing person reads the same.
+    assert.equal((await call("ann", "GET", `/api/view-defaults/check?type=task&project=${ids.p1}&user=999999`)).status, 403);
+    // A project lead checks only people of the project: Bob, until he is a member of project 1.
+    assert.equal((await call("cat", "GET", `/api/view-defaults/check?type=task&project=${ids.p1}&user=${users.bob}`)).status, 404);
+    await db.pool.query("INSERT INTO project_members (project_id, user_id) VALUES ($1, $2)", [ids.p1, users.bob]);
+    assert.equal((await call("cat", "GET", `/api/view-defaults/check?type=task&project=${ids.p1}&user=${users.bob}`)).status, 200);
     // Cat leads project 1 only.
     assert.equal((await put("cat", { project: ids.p1, role: null, view: ids.comp })).status, 200);
     assert.equal((await put("cat", { project: ids.p2, role: null, view: ids.sun })).status, 403);
@@ -160,13 +166,23 @@ describe("default views per project and role (ADR-0065)", { skip: skipWithoutDb 
     assert.equal((await defaultOf("ann", ids.p1!)).view, ids.all);
   });
 
-  test("role abilities are checked, listed, and kept when a role is saved without them", async () => {
+  test("the Administrator role held in one project may set that project's defaults", async () => {
+    await perms.assignRole("admin", { userId: users.ann! }, ids.p2);
+    assert.equal((await put("ann", { project: ids.p2, role: null, view: ids.sun })).status, 200);
+    assert.equal((await put("ann", { project: ids.p1, role: null, view: ids.all })).status, 403);
+    await perms.unassignRole("admin", { userId: users.ann! }, ids.p2);
+  });
+
+  test("role abilities are checked, listed, journaled, and kept when a role is saved without them", async () => {
     assert.equal((await call("admin", "PUT", "/api/admin/roles/lead", { name: "Lead", rules: [{ entityType: "*", ops: ["view"] }], abilities: ["fly"] })).status, 400);
     assert.equal((await call("admin", "PUT", "/api/admin/roles/lead", { name: "Lead 2", rules: [{ entityType: "*", ops: ["view"] }] })).status, 200);
     const roles = (await call("admin", "GET", "/api/admin/roles")).body.roles;
     assert.deepEqual(roles.find((r: { key: string }) => r.key === "lead").abilities, ["project_views"]);
     assert.deepEqual(roles.find((r: { key: string }) => r.key === "editor").abilities, []);
+    const mark = Number((await db.pool.query("SELECT max(seq) AS s FROM events")).rows[0].s);
     assert.equal((await call("admin", "PUT", "/api/admin/roles/lead", { name: "Lead", rules: [{ entityType: "*", ops: ["view"] }], abilities: [] })).status, 200);
+    const events = (await db.pool.query("SELECT entity_type, actor_id, changes FROM events WHERE seq > $1", [mark])).rows;
+    assert.deepEqual(events.map((e) => [e.entity_type, Number(e.actor_id), e.changes]), [["_role", users.admin, { abilities: [["project_views"], []] }]]);
     assert.equal((await put("cat", { project: ids.p1, role: null, view: ids.all })).status, 403);
   });
 });

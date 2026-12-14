@@ -115,7 +115,7 @@ Admin        users list | users add LOGIN --name N [--email E] [--password-stdin
              groups list | groups add KEY --name N | groups member KEY USER_ID [--remove]
              roles list | roles set KEY --name N --rules JSON|@FILE [--abilities project_views|none]
              roles assign KEY (--user ID | --group KEY) [--project ID] [--remove]
-             roles import FILE|-                       (templates/roles.json: { "format": "coreline-roles", "roles": { KEY: { name, rules } } })
+             roles import FILE|-                       (templates/roles.json: { "format": "coreline-roles", "roles": { KEY: { name, rules, abilities? } } })
 Pipeline     pipeline show [--project ID] [--effective] [--version N] | pipeline history   (the project configuration, ADR-0051)
              pipeline plugins SOFTWARE [--project ID] [--set A,B | --none | --default]   (plugins enabled for a program)
              pipeline set FILE|- [--project ID] [--expect-version N]   (studio document, or {"override": ...} for a project)
@@ -1969,7 +1969,7 @@ async function roles(rest: string[], io: Io): Promise<unknown> {
     // Creates or replaces each role in the file; the built-in Administrator cannot be in it (ADR-0044).
     const [file] = need(more, 1, "roles import FILE");
     const doc = (await json(file === "-" ? "-" : `@${file}`, io)) as { format?: string; roles?: Record<string, { name?: string; rules?: unknown; abilities?: unknown }> };
-    if (doc.format !== "coreline-roles" || !doc.roles || typeof doc.roles !== "object") throw new CliError(EXIT.usage, 'the file needs { "format": "coreline-roles", "roles": { KEY: { name, rules } } }');
+    if (doc.format !== "coreline-roles" || !doc.roles || typeof doc.roles !== "object") throw new CliError(EXIT.usage, 'the file needs { "format": "coreline-roles", "roles": { KEY: { name, rules, abilities? } } }');
     const saved: string[] = [];
     for (const [key, role] of Object.entries(doc.roles)) {
       await api.call("PUT", `/api/admin/roles/${enc(key)}`, { name: role.name, rules: role.rules, ...(role.abilities === undefined ? {} : { abilities: role.abilities }) });

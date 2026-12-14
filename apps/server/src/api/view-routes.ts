@@ -5,7 +5,7 @@ import type pg from "pg";
 import type { Access } from "../auth/permissions.ts";
 import type { LoadedSchema } from "../meta/meta.ts";
 import { createView, deleteView, getView, listViews, updateView, ViewError, type ViewDefinition } from "../data/views.ts";
-import { checkDefault, listDefaults, resolveDefault, setDefault } from "../data/view-defaults.ts";
+import { checkDefault, listDefaults, mayCheckUser, requireManage, resolveDefault, setDefault } from "../data/view-defaults.ts";
 
 interface Context {
   pool: pg.Pool;
@@ -67,9 +67,13 @@ export function registerViewRoutes(api: FastifyInstance, ctx: Context): void {
     async (req) => {
       const q = req.query as { type: string; project?: number; user: number };
       const access = await ctx.accessOf(req);
-      const target = await ctx.accessOfUser(q.user);
+      const project = q.project ?? null;
+      // Refused before the person is looked up, and a person out of the checker's reach reads as missing: the check
+      // must not tell who exists.
+      await requireManage(ctx.pool, access, project);
+      const target = (await mayCheckUser(ctx.pool, access, project, q.user)) ? await ctx.accessOfUser(q.user) : null;
       if (!target) throw new ViewError(404, `user ${q.user} does not exist`);
-      return checkDefault(ctx.pool, access, target, q.type, q.project ?? null);
+      return checkDefault(ctx.pool, access, target, q.type, project);
     },
   );
 

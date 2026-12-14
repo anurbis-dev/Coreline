@@ -3,6 +3,7 @@
 // "project_views" role ability (and administrators) set slots; "view as user" resolves the default for someone else.
 
 import type pg from "pg";
+import { ADMIN_ROLE } from "../auth/auth.ts";
 import type { Access } from "../auth/permissions.ts";
 import { appendEvents, inTransaction, notifyEvents } from "../journal.ts";
 import { readerDefinition, rowToView, ViewError, type ViewDefinition } from "./views.ts";
@@ -30,7 +31,11 @@ export interface ReaderDefault {
 
 export type SkipReason = "unshared" | "project" | "unfit";
 
-/** Candidates in order: this project before studio-wide, a role before everyone, roles by key. */
+/**
+ * Candidates in order: this project before studio-wide, a role before everyone, roles by key. A role counts when the
+ * reader holds it studio-wide or in this project, directly or through a group. One query: the views menu reads it on
+ * every open (two small index lookups on top of the view list).
+ */
 const CANDIDATES = `
   SELECT d.project_id AS slot_project, r.key AS role_key, v.*, u.name AS owner_name
   FROM view_defaults d
@@ -38,19 +43,11 @@ const CANDIDATES = `
   JOIN users u ON u.id = v.owner_id
   LEFT JOIN roles r ON r.id = d.role_id
   WHERE d.entity_type = $1 AND (d.project_id IS NULL OR d.project_id = $2::bigint)
-    AND (d.role_id IS NULL OR d.role_id = ANY($3::bigint[]))
+    AND (d.role_id IS NULL OR d.role_id IN (
+      SELECT ra.role_id FROM role_assignments ra
+      WHERE (ra.user_id = $3 OR ra.group_id IN (SELECT group_id FROM group_members WHERE user_id = $3))
+        AND (ra.project_id IS NULL OR ra.project_id = $2::bigint)))
   ORDER BY d.project_id IS NULL, d.role_id IS NULL, r.key`;
-
-/** The roles a user holds in a project (studio-wide ones plus that project's), directly or through groups. */
-async function roleIds(db: pg.Pool | pg.ClientBase, userId: number, project: number | null): Promise<number[]> {
-  const r = await db.query(
-    `SELECT DISTINCT ra.role_id FROM role_assignments ra
-     WHERE (ra.user_id = $1 OR ra.group_id IN (SELECT group_id FROM group_members WHERE user_id = $1))
-       AND (ra.project_id IS NULL OR ra.project_id = $2::bigint)`,
-    [userId, project],
-  );
-  return r.rows.map((x) => Number(x.role_id));
-}
 
 /**
  * The default view a reader gets on a page of a type (in a project, or outside projects), and the candidates skipped
@@ -64,7 +61,7 @@ export async function resolveDefault(
 ): Promise<{ chosen: ReaderDefault | null; skipped: Array<{ view: number; name: string | null; role: string | null; project: number | null; reason: SkipReason }>; definition: ViewDefinition | null }> {
   const skipped: Array<{ view: number; name: string | null; role: string | null; project: number | null; reason: SkipReason }> = [];
   if (!access.schema.types.has(type)) return { chosen: null, skipped, definition: null };
-  const rows = (await pool.query(CANDIDATES, [type, project, await roleIds(pool, access.user.id, project)])).rows;
+  const rows = (await pool.query(CANDIDATES, [type, project, access.user.id])).rows;
   for (const row of rows) {
     const slot = { role: (row.role_key as string | null) ?? null, project: row.slot_project === null ? null : Number(row.slot_project) };
     const id = Number(row.id);
@@ -87,21 +84,24 @@ export async function resolveDefault(
   return { chosen: null, skipped, definition: null };
 }
 
-/** Whether a user may set the default views of a project (null: the studio-wide slots). */
+/**
+ * Whether a user may set the default views of a project (null: the studio-wide slots): an administrator, a holder of
+ * the ability there, or a holder of the built-in Administrator role in that project (full access there, ADR-0044).
+ */
 export async function mayManageDefaults(db: pg.Pool | pg.ClientBase, access: Access, project: number | null): Promise<boolean> {
   if (access.admin || access.user.isAdmin) return true;
   const r = await db.query(
     `SELECT 1 FROM role_assignments ra JOIN roles r ON r.id = ra.role_id
-     WHERE $3 = ANY(r.abilities)
+     WHERE ($3 = ANY(r.abilities) OR r.key = $4)
        AND (ra.user_id = $1 OR ra.group_id IN (SELECT group_id FROM group_members WHERE user_id = $1))
        AND (ra.project_id IS NULL OR ra.project_id = $2::bigint)
      LIMIT 1`,
-    [access.user.id, project, PROJECT_VIEWS],
+    [access.user.id, project, PROJECT_VIEWS, ADMIN_ROLE],
   );
   return (r.rowCount ?? 0) > 0;
 }
 
-async function requireManage(db: pg.Pool | pg.ClientBase, access: Access, project: number | null): Promise<void> {
+export async function requireManage(db: pg.Pool | pg.ClientBase, access: Access, project: number | null): Promise<void> {
   if (!(await mayManageDefaults(db, access, project)))
     throw new ViewError(403, project === null ? "setting studio-wide default views needs the project_views ability studio-wide" : "setting this project's default views needs the project_views ability");
 }
@@ -159,7 +159,8 @@ export async function setDefault(pool: pg.Pool, access: Access, slot: DefaultSlo
       roleId = Number(role.rows[0].id);
     }
     if (view !== null) {
-      const v = (await c.query("SELECT entity_type, project_id, shared, owner_id FROM saved_views WHERE id = $1", [view])).rows[0];
+      // Locked against a delete meanwhile, which would fail the insert below on its foreign key.
+      const v = (await c.query("SELECT entity_type, project_id, shared, owner_id FROM saved_views WHERE id = $1 FOR KEY SHARE", [view])).rows[0];
       // Someone else's private view does not exist for this person.
       if (!v || (!v.shared && Number(v.owner_id) !== access.user.id)) throw new ViewError(404, `view ${view} does not exist`);
       if (!v.shared) throw new ViewError(400, "only a shared view can be a default: share it first");
@@ -187,6 +188,24 @@ export async function setDefault(pool: pg.Pool, access: Access, slot: DefaultSlo
     await notifyEvents(c, last);
     return { slot, view };
   });
+}
+
+/**
+ * Whether someone may be checked by this person: anyone for an administrator or a studio-wide manager; otherwise only
+ * people of the project (members, or holders of a role assigned in it), so a project lead cannot look up the studio.
+ */
+export async function mayCheckUser(db: pg.Pool | pg.ClientBase, access: Access, project: number | null, userId: number): Promise<boolean> {
+  if (access.admin || access.user.isAdmin || (await mayManageDefaults(db, access, null))) return true;
+  if (project === null) return false;
+  const r = await db.query(
+    `SELECT 1 FROM project_members WHERE project_id = $1 AND user_id = $2
+     UNION ALL
+     SELECT 1 FROM role_assignments ra
+     WHERE ra.project_id = $1 AND (ra.user_id = $2 OR ra.group_id IN (SELECT group_id FROM group_members WHERE user_id = $2))
+     LIMIT 1`,
+    [project, userId],
+  );
+  return (r.rowCount ?? 0) > 0;
 }
 
 /** Field keys a definition shows: its own fields and its linked columns' paths. */

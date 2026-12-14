@@ -55,7 +55,7 @@ Option 2, plus a list of abilities on roles.
 - **`roles.abilities`** is a `text[]` that defaults to empty. Known abilities live in code (`ROLE_ABILITIES`). The only one today is `project_views`: the holder may set default views.
   - With a studio-wide assignment, that covers every project and the studio-wide slots.
   - With a project assignment, it covers that project's slots only.
-  - Administrators may always set defaults.
+  - Administrators may always set defaults. So may a holder of the built-in Administrator role assigned in one project, for that project (it has full access there, ADR-0044).
 - Both changes are additive and need no backfill. The usual backup before migrating applies.
 
 ### Which view a reader gets
@@ -76,7 +76,7 @@ A candidate is skipped when the reader cannot use its view:
 
 The first usable candidate wins. A reader gets the view cut down to the fields they can see, as with any shared view.
 
-`GET /api/views` returns the result as `default: { view, role, project } | null` next to `views`.
+`GET /api/views` returns the result as `default: { view, name, role, project } | null` next to `views`. That costs one more query per call: the candidates and the reader's roles are read in one statement over two small indexes (`view_defaults_slot`, the role assignments of one user), well inside the 100 ms read budget.
 
 ### Setting and listing (people who may manage)
 
@@ -89,7 +89,9 @@ The first usable candidate wins. A reader gets the view cut down to the fields t
 
 ### "View as user"
 
-`GET /api/view-defaults/check?type&project&user=ID` is for people who may manage that project's defaults. It resolves the default for the given person with *their* access and returns:
+`GET /api/view-defaults/check?type&project&user=ID` is for people who may manage that project's defaults. A manager of one project may check only people of that project: its members, or holders of a role assigned in it. Administrators and studio-wide managers may check anyone. Anyone else reads as a missing user (404), and a caller who may not manage gets 403 before any lookup, so the check does not tell who exists.
+
+It resolves the default for the given person with *their* access and returns:
 
 - the winning view and slot;
 - the candidates skipped for them, each with its reason (`unshared`, `project`, `unfit`);
@@ -113,6 +115,10 @@ Otherwise the person's layout wins, as asked. The views menu marks the default v
 - `coreline views default clear TYPE [--project ID] [--role KEY]`
 - `coreline views default check TYPE --user ID [--project ID]`
 - `coreline roles set KEY ... --abilities project_views`
+
+### Journal of role abilities
+
+A role save that changes its abilities is journaled as a `_role` event with `changes.abilities: [before, after]`, in the same transaction. Saving role rules was not journaled before this ADR (it bumps the permissions version only). That older gap is left as it is here: only the new column is journaled.
 
 ## Consequences
 
