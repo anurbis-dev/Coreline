@@ -144,7 +144,8 @@ export function draftOps(draft, before, types) {
   const itemFields = (item, i) => ({
     [ITEM.template]: templateRef,
     [ITEM.name]: item.name.trim(),
-    [ITEM.step]: item.step && types.step ? { type: types.step, id: item.step } : null,
+    // Without a step type the editor shows no steps: the items keep theirs.
+    ...(types.step ? { [ITEM.step]: item.step ? { type: types.step, id: item.step } : null } : {}),
     [ITEM.order]: i + 1,
     ...item.extra,
     [ITEM.upstream]: item.upstream.map(refOf).filter((r) => r !== null),

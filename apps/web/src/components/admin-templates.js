@@ -61,12 +61,13 @@ export async function renderTemplates(el) {
   }
   const link = taskType.fields.find((f) => f.key === model.link);
   const forTypes = (link?.targets ?? link?.settings?.targets ?? []).map((k) => entityType(schema, k)).filter((x) => x !== undefined);
-  const stepField = taskType.fields.find((f) => f.key === model.step);
-  const stepType = entityType(schema, stepField?.targets?.[0] ?? stepField?.settings?.targets?.[0] ?? "");
+  // Steps are what the item's own step field links to (it may accept fewer types than the task's).
+  const itemStep = model.step ? itemType.fields.find((f) => f.key === ITEM.step) : undefined;
+  const stepType = entityType(schema, itemStep?.targets?.[0] ?? itemStep?.settings?.targets?.[0] ?? "");
   const [templates, items, stepRecords, projects] = await Promise.all([
     queryAll({ type: templateType.key, sort: [{ field: TEMPLATE.name, dir: "asc" }] }, MAX_TEMPLATES),
     queryAll({ type: itemType.key }, MAX_ITEMS),
-    stepType ? api("POST", "/query", { type: stepType.key, limit: 200 }).then((r) => r.records) : Promise.resolve([]),
+    stepType ? queryAll({ type: stepType.key }, 2000) : Promise.resolve([]),
     queryAll({ type: "project" }, 1000),
   ]);
   const steps = stepType ? orderSteps(stepType, stepRecords) : [];
@@ -74,19 +75,29 @@ export async function renderTemplates(el) {
   const typeLabel = (/** @type {string} */ key) => entityType(schema, key)?.label ?? key;
   const projectName = (/** @type {Rec} */ p) => String(p.fields.name ?? p.fields.code ?? `#${p.id}`);
   const itemsOf = (/** @type {number} */ id) => items.filter((i) => Number(/** @type {any} */ (i.fields[ITEM.template])?.id) === id);
+  const itemsCut = items.length >= MAX_ITEMS;
+  // Editing and deleting read a template's own items, whatever the list above could hold.
+  const itemsFor = (/** @type {number} */ id) => queryAll({ type: itemType.key, filter: { field: ITEM.template, op: "is", value: { type: templateType.key, id } } }, MAX_ITEMS);
   const reload = () => void renderTemplates(el).catch((e) => render(el, title, h("p", { class: "ct-form__error", role: "alert" }, errorText(e))));
   const types = { template: templateType.key, item: itemType.key, step: stepType?.key ?? null };
 
   /** @param {Rec | null} template @param {string} forType */
   const edit = async (template, forType) => {
-    const before = template ? draftOf(template, itemsOf(template.id), copied, forType) : null;
+    const before = template ? draftOf(template, await itemsFor(template.id), copied, forType) : null;
     const draft = before ? structuredClone(before) : draftOf(null, [], copied, forType);
     const editor = itemsEditor(draft, steps, copied, schema);
     const saved = await openForm({
       title: template ? t("templateAdmin.edit", { name: draft.name }) : t("templateAdmin.new"),
       fields: [
         { key: "name", label: t("templateAdmin.name"), type: "text", required: true, value: draft.name },
-        { key: "entityType", label: t("templateAdmin.for"), type: "select", value: draft.entityType, options: forTypes.map((x) => ({ value: x.key, label: x.label })) },
+        // The template's own type stays offered, even when the task no longer links to it.
+        {
+          key: "entityType",
+          label: t("templateAdmin.for"),
+          type: "select",
+          value: draft.entityType,
+          options: [...forTypes.map((x) => ({ value: x.key, label: x.label })), ...(draft.entityType && !forTypes.some((x) => x.key === draft.entityType) ? [{ value: draft.entityType, label: typeLabel(draft.entityType) }] : [])],
+        },
         { key: "auto", label: t("templateAdmin.auto"), type: "checkbox", value: draft.auto },
         { key: "projects", label: t("templateAdmin.projects"), type: "checks", value: draft.projects.map(String), options: projects.map((p) => ({ value: String(p.id), label: projectName(p) })) },
         { key: "condition", label: t("templateAdmin.condition"), type: "textarea", code: true, value: draft.condition, hint: t("templateAdmin.conditionHint") },
@@ -94,9 +105,11 @@ export async function renderTemplates(el) {
       ],
       submit: async (values) => {
         draft.name = String(values.name ?? "");
-        draft.entityType = String(values.entityType ?? forType);
+        draft.entityType = String(values.entityType || forType);
         draft.auto = Boolean(values.auto);
-        draft.projects = /** @type {string[]} */ (values.projects ?? []).map(Number);
+        // Projects the list could not show stay as they were.
+        const unlisted = draft.projects.filter((id) => !projects.some((p) => p.id === id));
+        draft.projects = [.../** @type {string[]} */ (values.projects ?? []).map(Number), ...unlisted];
         draft.condition = String(values.condition ?? "");
         const problems = draftProblems(draft);
         if (problems.length) throw new FormError(problems.map((p) => t(p.key, p.params)).join(" "));
@@ -109,21 +122,24 @@ export async function renderTemplates(el) {
   /** @param {Rec} template */
   const remove = (template) =>
     void confirmAction(t("templateAdmin.delete"), t("templateAdmin.deleteText", { name: String(template.fields[TEMPLATE.name] ?? "") }), t("templateAdmin.deleteSubmit"), async () => {
-      const ops = [...itemsOf(template.id).map((i) => ({ op: "delete", type: itemType.key, id: i.id, version: i.version })), { op: "delete", type: templateType.key, id: template.id, version: template.version }];
+      const own = await itemsFor(template.id);
+      const ops = [...own.map((i) => ({ op: "delete", type: itemType.key, id: i.id, version: i.version })), { op: "delete", type: templateType.key, id: template.id, version: template.version }];
       await api("POST", "/batch", { ops });
     }).then((done) => done && reload());
 
   const add = (/** @type {Event} */ e) => {
+    if (!forTypes.length) return;
     if (forTypes.length === 1 && forTypes[0]) void edit(null, forTypes[0].key);
     else void openMenu({ anchor: /** @type {Element} */ (e.currentTarget), items: forTypes.map((x) => ({ label: x.label, onSelect: () => void edit(null, x.key) })) });
   };
 
   render(
     el,
-    h("div", { class: "ct-admin__bar" }, h("h2", { class: "ct-section-title" }, t("admin.templates")), h("span", { class: "ct-admin__actions" }, h("button", { type: "button", class: "ct-button ct-button--primary", onclick: add }, t("templateAdmin.new")))),
+    h("div", { class: "ct-admin__bar" }, h("h2", { class: "ct-section-title" }, t("admin.templates")), h("span", { class: "ct-admin__actions" }, h("button", { type: "button", class: "ct-button ct-button--primary", onclick: add, disabled: !forTypes.length, title: forTypes.length ? "" : t("templateAdmin.noTypes") }, t("templateAdmin.new")))),
     h("p", { class: "ct-muted" }, t("templateAdmin.intro")),
     templates.length === 0 ? h("p", { class: "ct-muted" }, t("templateAdmin.none")) : null,
     templates.length >= MAX_TEMPLATES ? h("p", { class: "ct-muted" }, t("templates.cut", { max: MAX_TEMPLATES })) : null,
+    itemsCut ? h("p", { class: "ct-muted" }, t("templateAdmin.itemsCut", { max: MAX_ITEMS })) : null,
     h(
       "ul",
       { class: "ct-list ct-templates" },
@@ -138,7 +154,7 @@ export async function renderTemplates(el) {
             "div",
             { class: "ct-templates__main" },
             h("strong", {}, String(tpl.fields[TEMPLATE.name] ?? `#${tpl.id}`)),
-            h("span", { class: "ct-muted" }, ` · ${typeLabel(forKey)}`),
+            h("span", { class: "ct-muted" }, t("templateAdmin.forType", { type: typeLabel(forKey) })),
             tpl.fields[TEMPLATE.auto] === true ? h("span", { class: "ct-badge" }, t("templates.auto")) : null,
             h("div", { class: "ct-muted ct-templates__items" }, list.length ? list.map((i) => i.name).join(" · ") : t("templateAdmin.noItems")),
             h("div", { class: "ct-muted ct-templates__projects" }, ids.length ? ids.map((id) => projects.find((p) => p.id === id)).filter((p) => p !== undefined).map(projectName).join(", ") : t("templateAdmin.allProjects")),
@@ -162,6 +178,14 @@ function itemsEditor(draft, steps, copied, schema) {
   const list = h("ol", { class: "ct-template-items" });
   const element = h("div", { class: "ct-template-items__box" }, list);
   let next = 0;
+  /** @param {string[]} names */
+  const afterLabel = (names) => (names.length ? t("templateAdmin.afterList", { items: names.join(", ") }) : t("templateAdmin.afterNone"));
+  const afterLabels = () => {
+    for (const b of list.querySelectorAll(".ct-template-items__after")) {
+      const item = draft.items.find((x) => x.key === /** @type {HTMLElement} */ (b).dataset.item);
+      if (item) b.textContent = afterLabel(draft.items.filter((x) => item.upstream.includes(x.key)).map((x) => x.name || t("templateAdmin.unnamed")));
+    }
+  };
   const draw = () => {
     render(
       list,
@@ -171,13 +195,25 @@ function itemsEditor(draft, steps, copied, schema) {
           "li",
           { class: "ct-template-items__row" },
           h("span", { class: "ct-num ct-muted ct-template-items__n" }, String(i + 1)),
-          h("input", { class: "ct-input", "aria-label": t("templateAdmin.itemName"), placeholder: t("templateAdmin.itemName"), value: item.name, oninput: (e) => (item.name = /** @type {HTMLInputElement} */ (e.target).value) }),
+          h("input", {
+            class: "ct-input",
+            "aria-label": t("templateAdmin.itemName"),
+            placeholder: t("templateAdmin.itemName"),
+            value: item.name,
+            oninput: (e) => {
+              item.name = /** @type {HTMLInputElement} */ (e.target).value;
+              // The "after" buttons that name it follow as it is typed (redrawing the list would lose the next click).
+              afterLabels();
+            },
+          }),
           steps.length
             ? h(
                 "select",
                 { class: "ct-input", "aria-label": t("templateAdmin.step"), onchange: (e) => (item.step = Number(/** @type {HTMLSelectElement} */ (e.target).value) || null) },
                 h("option", { value: "", selected: item.step === null }, t("templateAdmin.noStep")),
                 steps.map((s) => h("option", { value: String(s.id), selected: s.id === item.step }, s.label)),
+                // A step the list does not hold is kept and shown.
+                item.step !== null && !steps.some((s) => s.id === item.step) ? h("option", { value: String(item.step), selected: true }, `#${item.step}`) : null,
               )
             : null,
           copied.map((f) => extraInput(f, item, schema)),
@@ -186,6 +222,7 @@ function itemsEditor(draft, steps, copied, schema) {
             {
               type: "button",
               class: "ct-button ct-template-items__after",
+              "data-item": item.key,
               title: t("templateAdmin.afterHint"),
               disabled: draft.items.length < 2,
               onclick: (e) =>
@@ -205,7 +242,7 @@ function itemsEditor(draft, steps, copied, schema) {
                   ],
                 }),
             },
-            after.length ? t("templateAdmin.afterList", { items: after.join(", ") }) : t("templateAdmin.afterNone"),
+            afterLabel(after),
           ),
           iconButton({ icon: "arrow-up", label: t("admin.navUp"), onclick: () => move(i, -1) }),
           iconButton({ icon: "arrow-down", label: t("admin.navDown"), onclick: () => move(i, 1) }),
@@ -226,7 +263,8 @@ function itemsEditor(draft, steps, copied, schema) {
         button(t("templateAdmin.addItem"), () => {
           draft.items.push({ key: `n${next++}`, id: null, version: null, name: "", step: null, upstream: [], extra: Object.fromEntries(copied.map((c) => [c.key, null])) });
           draw();
-          /** @type {HTMLInputElement | null} */ (list.querySelector(".ct-template-items__row:last-of-type input"))?.focus();
+          const rows = list.querySelectorAll(".ct-template-items__row");
+          /** @type {HTMLInputElement | null} */ (rows[rows.length - 1]?.querySelector("input") ?? null)?.focus();
         }),
       ),
     );
@@ -257,8 +295,8 @@ function extraInput(f, item, schema) {
     return h(
       "select",
       { class: "ct-input", "aria-label": f.label, title: f.label, onchange: (e) => set(/** @type {HTMLSelectElement} */ (e.target).value || null) },
-      h("option", { value: "", selected: value === null }, `${f.label}: —`),
-      choicesOf(schema, f).map((c) => h("option", { value: c.key, selected: c.key === value }, `${f.label}: ${c.label ?? c.key}`)),
+      h("option", { value: "", selected: value === null }, t("templateAdmin.fieldEmpty", { field: f.label })),
+      choicesOf(schema, f).map((c) => h("option", { value: c.key, selected: c.key === value }, t("templateAdmin.fieldValue", { field: f.label, value: c.label ?? c.key }))),
     );
   if (f.type === "checkbox") return h("label", { class: "ct-check" }, h("input", { type: "checkbox", checked: value === true, onchange: (e) => set(/** @type {HTMLInputElement} */ (e.target).checked) }), f.label);
   const numeric = ["number", "percent", "duration", "currency"].includes(f.type);

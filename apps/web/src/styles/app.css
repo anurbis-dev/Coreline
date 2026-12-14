@@ -5544,8 +5544,9 @@ a.ct-overview__part:focus-visible {
   text-align: right;
 }
 
-.ct-template-items__extra {
+.ct-template-items__row > .ct-template-items__extra {
   flex: 0 1 6rem;
+  min-width: 4rem;
 }
 
 .ct-template-items__after {

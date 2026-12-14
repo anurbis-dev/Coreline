@@ -1520,5 +1520,10 @@
   "templateAdmin.needName": "The template needs a name.",
   "templateAdmin.needItemName": "Task {n} needs a name.",
   "templateAdmin.badCondition": "The condition is not a filter (a JSON object).",
-  "templateAdmin.cycle": "The tasks wait for each other in a circle."
+  "templateAdmin.cycle": "The tasks wait for each other in a circle.",
+  "templateAdmin.forType": " · {type}",
+  "templateAdmin.fieldEmpty": "{field}: —",
+  "templateAdmin.fieldValue": "{field}: {value}",
+  "templateAdmin.noTypes": "The task links to no type: templates have nothing to apply to",
+  "templateAdmin.itemsCut": "Only the first {max} tasks are listed here; the editor reads a template's tasks in full"
 }

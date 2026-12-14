@@ -71,4 +71,6 @@ test("an existing template: updates with versions, removed items deleted, links 
     ["delete", 10, 4],
   ]);
   assert.deepEqual(ops[2].fields.upstream, [{ type: "item", ref: "item-n1" }]);
+  const noSteps = /** @type {any[]} */ (draftOps(d, before, { ...types, step: null }));
+  assert.equal("step" in noSteps[2].fields, false, "without a step type, items keep their steps");
 });
