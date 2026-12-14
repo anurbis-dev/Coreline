@@ -5529,6 +5529,184 @@ a.ct-overview__part:focus-visible {
   font-size: var(--ct-text-xs);
 }
 
+/* The Gantt panel of the tasks page (plan B4): rows at the table's height, bars by date, arrows for dependencies. */
+.ct-gantt {
+  position: relative;
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--ct-bg);
+  border-left: 1px solid var(--ct-border);
+}
+
+/* The controls float over the right end of the scale, so the rows start where the table's rows do. */
+.ct-gantt__bar {
+  position: absolute;
+  top: 0;
+  right: 0;
+  z-index: 3;
+  display: flex;
+  gap: var(--ct-space-1);
+  align-items: center;
+  box-sizing: border-box;
+  padding: 0 var(--ct-space-2);
+  background: var(--ct-bg-secondary);
+  border-bottom: 1px solid var(--ct-border);
+  border-left: 1px solid var(--ct-border);
+}
+
+.ct-gantt__title {
+  font-weight: 600;
+}
+
+.ct-gantt__spacer {
+  width: var(--ct-space-1);
+}
+
+.ct-gantt__shift {
+  font-size: 0.8125rem;
+}
+
+.ct-gantt__scroller {
+  position: relative;
+  flex: 1;
+  overflow: auto;
+  background-image: linear-gradient(to right, var(--ct-accent) 0 2px, transparent 2px);
+  background-repeat: no-repeat;
+  background-position: var(--ct-gantt-today) 0;
+  background-attachment: local;
+}
+
+.ct-gantt__head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--ct-bg-secondary);
+  border-bottom: 1px solid var(--ct-border);
+}
+
+.ct-gantt__month,
+.ct-gantt__day {
+  position: absolute;
+  overflow: hidden;
+  font-size: 0.6875rem;
+  white-space: nowrap;
+}
+
+.ct-gantt__month {
+  top: 2px;
+  padding-left: 4px;
+  font-weight: 600;
+  border-left: 1px solid var(--ct-border-secondary);
+}
+
+.ct-gantt__day {
+  bottom: 2px;
+  color: var(--ct-text-muted);
+  text-align: center;
+}
+
+.ct-gantt__scroller .ct-window__rows {
+  position: relative;
+}
+
+.ct-gantt__row {
+  position: relative;
+  height: var(--ct-table-row, 32px);
+  box-sizing: border-box;
+  border-bottom: 1px solid var(--ct-border);
+}
+
+.ct-gantt__row--group {
+  background: var(--ct-bg-secondary);
+}
+
+.ct-gantt__row--selected {
+  background: var(--ct-hover-bg);
+}
+
+.ct-gantt__arrows {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 1;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.ct-gantt__arrow {
+  fill: none;
+  stroke: var(--ct-text-muted);
+  stroke-width: 1.5;
+}
+
+.ct-gantt__arrow--drawing {
+  stroke: var(--ct-accent);
+  stroke-dasharray: 4 3;
+}
+
+.ct-gantt__task {
+  position: absolute;
+  top: 20%;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  height: 60%;
+  min-width: 6px;
+  box-sizing: border-box;
+  color: var(--ct-text);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  background: color-mix(in srgb, var(--ct-gantt-color, var(--ct-accent)) 35%, transparent);
+  border: 1px solid var(--ct-gantt-color, var(--ct-accent));
+  border-radius: 4px;
+}
+
+.ct-gantt__task--early {
+  outline: 2px solid var(--ct-danger, #eb5757);
+  outline-offset: 1px;
+}
+
+.ct-gantt__task--saving {
+  opacity: 0.6;
+}
+
+.ct-gantt__label {
+  flex: 1;
+  min-width: 0;
+  padding: 0 4px;
+  overflow: hidden;
+  font-size: 0.75rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ct-gantt__handle {
+  flex: none;
+  width: 6px;
+  height: 100%;
+  cursor: ew-resize;
+}
+
+.ct-gantt__link {
+  position: absolute;
+  right: -7px;
+  width: 9px;
+  height: 9px;
+  cursor: crosshair;
+  background: var(--ct-bg);
+  border: 2px solid var(--ct-gantt-color, var(--ct-accent));
+  border-radius: 50%;
+  opacity: 0;
+}
+
+.ct-gantt__task:hover .ct-gantt__link {
+  opacity: 1;
+}
+
 /* Task templates admin (plan B3): a template per row, and its tasks as an editable list. */
 .ct-templates__row {
   display: flex;

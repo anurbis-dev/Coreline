@@ -1525,5 +1525,22 @@
   "templateAdmin.fieldEmpty": "{field}: —",
   "templateAdmin.fieldValue": "{field}: {value}",
   "templateAdmin.noTypes": "The task links to no type: templates have nothing to apply to",
-  "templateAdmin.itemsCut": "Only the first {max} tasks are listed here; the editor reads a template's tasks in full"
+  "templateAdmin.itemsCut": "Only the first {max} tasks are listed here; the editor reads a template's tasks in full",
+  "gantt.title": "Schedule",
+  "gantt.zoomIn": "Zoom in",
+  "gantt.zoomOut": "Zoom out",
+  "gantt.today": "Today",
+  "gantt.shift": "Move waiting tasks too",
+  "gantt.shiftHint": "When a task moves, the tasks that wait for it move by the same amount",
+  "gantt.close": "Close the schedule",
+  "gantt.moved": "Task moved",
+  "gantt.movedWith": {
+    "one": "Task moved, and {count} task waiting for it",
+    "other": "Task moved, and {count} tasks waiting for it"
+  },
+  "gantt.earlyHint": "{task} starts before a task it waits for ends",
+  "gantt.linkHint": "Drag to another task to make it wait for this one",
+  "gantt.waitsFor": "Waits for",
+  "gantt.waitsForNothing": "Waits for no task",
+  "gantt.stopWaiting": "Stop waiting for {task}"
 }

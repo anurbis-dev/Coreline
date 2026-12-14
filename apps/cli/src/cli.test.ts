@@ -361,6 +361,28 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     assert.equal(undone.undone, r.changed);
   });
 
+  test("CSV and EDL import (ADR-0063)", async () => {
+    await ok("admin", ["schema", "add-type", "plate", "--label", "Plate", "--global"]);
+    await ok("admin", ["schema", "add-field", "plate", "code", "--label", "Code", "--type", "text"]);
+    await ok("admin", ["schema", "add-field", "plate", "cut_in", "--label", "Cut in", "--type", "number"]);
+    const csv = 'Code;Cut In;Note\npl010;1001;"x; y"\npl020;1009;\n';
+    const dry = await ok("admin", ["import", "plate", "-", "--map", "code=code,cut in=cut_in", "--dry-run"], { stdin: csv });
+    assert.deepEqual([dry.creates, dry.errors, dry.tx], [2, [], undefined]);
+    assert.equal((await ok("admin", ["query", "plate"])).records.length, 0);
+    const done = await ok("admin", ["import", "plate", "-", "--map", "code=code,cut in=cut_in"], { stdin: csv });
+    assert.equal(done.creates, 2);
+    // Without --map the header names the fields; --match updates what is there.
+    const again = await ok("admin", ["import", "plate", "-", "--match", "code"], { stdin: "code,cut_in\npl010,995\npl020,1009\n" });
+    assert.deepEqual([again.updates, again.unchanged, again.creates], [1, 1, 0]);
+    const edl = "TITLE: cut\nFCM: NON-DROP FRAME\n001  A001 V C 01:00:00:00 01:00:02:00 00:00:00:00 00:00:02:00\n* FROM CLIP NAME: pl030\n";
+    const cut = await ok("admin", ["import", "plate", "-", "--edl", "--fps", "24", "--map", "name=code,cut_in=cut_in", "--match", "code"], { stdin: edl });
+    assert.equal(cut.creates, 1);
+    assert.deepEqual(cut.rows[0].changes.cut_in, [null, 1001]);
+    await ok("admin", ["undo", String(cut.tx)]);
+    assert.equal((await cli("admin", ["import", "plate", "-", "--edl", "--map", "name=code"], { stdin: edl })).code, EXIT.usage);
+    assert.equal((await cli("admin", ["import", "plate", "-", "--map", "nope=code"], { stdin: csv })).code, EXIT.usage);
+  });
+
   test("ordered lists of links (ADR-0043)", async () => {
     await ok("admin", ["schema", "add-type", "reel", "--label", "Reel", "--global"]);
     await ok("admin", ["schema", "add-field", "reel", "code", "--label", "Code", "--type", "text"]);
