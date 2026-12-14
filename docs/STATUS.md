@@ -147,7 +147,8 @@ Import (ADR-0063, stage 11 of `docs/plans/shotgrid-parity.md`, `stage/p11-import
 - `POST /api/import { type, project?, columns, rows, match?, dryRun? }` (`apps/server/src/data/import.ts`): cells converted per field type on the server, links by `#id` or display value, `match` updates records found by a key field, unchanged rows skipped, one batch with an undo `tx`; a dry run runs the same batch and rolls back (`applyBatch` option `dryRun`).
 - Shared: `parseCsv` (separator guessed), `parseEdl` and `edlRows` (CMX 3600, drop frame, clip names, locators; cut in and out from a start frame with handles).
 - CLI: `coreline import TYPE FILE|- [--map] [--match] [--project] [--dry-run]`, `--edl --fps N`.
-- Next in stage 11: the web import page (mapping, preview, dry run), project templates, charts on the overview, the rollup rule editor.
+- Project templates (`stage/p11-project-templates`): copy-settings also takes shared views, the project's own overview, and task templates limited to the source; `POST /api/projects/from-template` creates a project and copies into it in one transaction (one Undo); `coreline projects new --from`; admin "New project from…" and the extended "Copy settings" dialog. Checked in a browser (create, then Undo from the toast).
+- Next in stage 11: charts on the overview, the rollup rule editor.
 
 ## Done
 

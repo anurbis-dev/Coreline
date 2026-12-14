@@ -3,14 +3,20 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type pg from "pg";
 import type { Access, PermissionService } from "../auth/permissions.ts";
-import { copyProjectSettings, listMembers, myProjects, removeMember, setMember } from "../projects/members.ts";
+import { copyProjectSettings, listMembers, myProjects, projectFromTemplate, removeMember, setMember, type CopyOptions } from "../projects/members.ts";
+import type { LoadedSchema } from "../meta/meta.ts";
 
 interface Context {
   pool: pg.Pool;
   perms: PermissionService;
   accessOf(req: FastifyRequest): Promise<Access>;
   requireAdmin(req: FastifyRequest): number;
+  schema(): Promise<LoadedSchema>;
 }
+
+/** What a copy takes besides the pipeline and switches (ADR-0022, ADR-0063); each is off unless asked. */
+const COPY_OPTIONS = { members: { type: "boolean" }, views: { type: "boolean" }, overview: { type: "boolean" }, taskTemplates: { type: "boolean" } } as const;
+const copyOptions = (b: CopyOptions): CopyOptions => ({ members: b.members ?? false, views: b.views ?? false, overview: b.overview ?? false, taskTemplates: b.taskTemplates ?? false });
 
 const ID = { type: "integer", minimum: 1 } as const;
 const MEMBER_PARAMS = { type: "object", properties: { id: ID, userId: ID } } as const;
@@ -49,12 +55,28 @@ export function registerMemberRoutes(api: FastifyInstance, ctx: Context): void {
     {
       schema: {
         params: { type: "object", properties: { id: ID } },
-        body: { type: "object", required: ["from"], additionalProperties: false, properties: { from: ID, members: { type: "boolean" } } },
+        body: { type: "object", required: ["from"], additionalProperties: false, properties: { from: ID, ...COPY_OPTIONS } },
       },
     },
     async (req) => {
-      const b = req.body as { from: number; members?: boolean };
-      return copyProjectSettings(ctx.pool, ctx.perms, ctx.requireAdmin(req), (req.params as { id: number }).id, b.from, { members: b.members ?? false });
+      ctx.requireAdmin(req);
+      const b = req.body as { from: number } & CopyOptions;
+      return copyProjectSettings(ctx.pool, ctx.perms, await ctx.schema(), await ctx.accessOf(req), (req.params as { id: number }).id, b.from, copyOptions(b));
+    },
+  );
+
+  // A new project from another one (ADR-0063): created and filled in one transaction, undone as one.
+  api.post(
+    "/projects/from-template",
+    {
+      schema: {
+        body: { type: "object", required: ["from", "fields"], additionalProperties: false, properties: { from: ID, fields: { type: "object" }, ...COPY_OPTIONS } },
+      },
+    },
+    async (req) => {
+      ctx.requireAdmin(req);
+      const b = req.body as { from: number; fields: Record<string, unknown> } & CopyOptions;
+      return projectFromTemplate(ctx.pool, ctx.perms, await ctx.schema(), await ctx.accessOf(req), b.from, b.fields, copyOptions(b));
     },
   );
 }

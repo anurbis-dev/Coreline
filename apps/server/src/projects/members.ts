@@ -7,6 +7,14 @@ import type { PermissionService } from "../auth/permissions.ts";
 import { appendEvents, inTransaction, notifyEvents } from "../journal.ts";
 import { PROJECT_TYPE, bumpMetaVersion, schemaEvent, tableFor } from "../meta/meta.ts";
 import { queryRecords } from "../data/query.ts";
+import { applyBatch, type WriteOp } from "../data/write.ts";
+import type { StoredRecord } from "../data/records.ts";
+import type { LoadedSchema } from "../meta/meta.ts";
+import { loadSettings, updateSettingsIn } from "../settings.ts";
+import { isEntityRef } from "@coreline/shared";
+
+/** The task template field listing the projects a template is for (fixed by ADR-0058). */
+const TEMPLATE_PROJECTS = "projects";
 
 export class MemberError extends Error {
   readonly status: number;
@@ -105,61 +113,179 @@ export async function myProjects(pool: pg.Pool, access: Access): Promise<Array<{
   return r.records.map((rec) => ({ id: rec.id, display: t.displayField ? ((rec.fields[t.displayField] as string | null) ?? null) : null, fields: rec.fields }));
 }
 
+export interface CopyOptions {
+  /** The members and their project roles. */
+  members?: boolean;
+  /** Shared saved views of the source, copied for the target and owned by the caller. */
+  views?: boolean;
+  /** The source's own overview list (`ui.overview.projects`), when it has one. */
+  overview?: boolean;
+  /** Task templates limited to the source's projects also apply to the target (journaled record updates). */
+  taskTemplates?: boolean;
+}
+
+export interface CopyResult {
+  pipeline: boolean;
+  entityTypes: number;
+  fields: number;
+  members: number;
+  views: number;
+  overview: boolean;
+  taskTemplates: number;
+}
+
 /**
- * Starts a project from another one's settings: its pipeline configuration override (path templates, software,
- * pinning), its entity type and field switches (ADR-0031), and optionally its members with their project roles.
+ * Starts a project from another one's settings (ADR-0022, ADR-0063): its pipeline configuration override (path
+ * templates, software, pinning), its entity type and field switches (ADR-0031), and as chosen its members with their
+ * project roles, shared views, overview and task templates. One transaction: the task templates' updates are a batch
+ * whose transaction also holds the rest.
  */
 export async function copyProjectSettings(
   pool: pg.Pool,
   perms: PermissionService,
-  actorId: number | null,
+  schema: LoadedSchema,
+  access: Access,
   to: number,
   from: number,
-  options: { members?: boolean } = {},
-): Promise<{ pipeline: boolean; entityTypes: number; fields: number; members: number }> {
+  options: CopyOptions = {},
+): Promise<CopyResult & { tx?: number }> {
   if (to === from) throw new MemberError(400, "a project cannot copy itself");
-  const result = await inTransaction(pool, async (c) => {
-    await projectExists(c, to);
-    await projectExists(c, from);
-    const o = await c.query("SELECT doc FROM pipeline_configs WHERE project_id = $1 ORDER BY id DESC LIMIT 1", [from]);
-    let pipeline = false;
-    if (o.rowCount) {
-      const ins = await c.query("INSERT INTO pipeline_configs (project_id, doc, created_by) VALUES ($1, $2, $3) RETURNING id", [to, o.rows[0].doc, actorId]);
-      // The copied override may name another publish type, whose fields are then always used (ADR-0031).
-      await bumpMetaVersion(c);
-      const { last } = await appendEvents(c, actorId, [{ entityType: "_pipeline", entityId: to, op: "update", projectId: to, changes: { version: [null, Number(ins.rows[0].id)], copiedFrom: from } }]);
-      await notifyEvents(c, last);
-      pipeline = true;
-    }
-    const dropped = await c.query("DELETE FROM project_entity_types WHERE project_id = $1", [to]);
-    const types = await c.query("INSERT INTO project_entity_types (project_id, entity_type, enabled) SELECT $1, entity_type, enabled FROM project_entity_types WHERE project_id = $2", [to, from]);
-    const droppedFields = await c.query("DELETE FROM project_fields WHERE project_id = $1", [to]);
-    const fields = await c.query("INSERT INTO project_fields (project_id, entity_type, field, enabled) SELECT $1, entity_type, field, enabled FROM project_fields WHERE project_id = $2", [to, from]);
-    // Type and field switches are part of the schema clients load (and of the server's cached schema): a schema event
-    // makes them reload it, also when the source has no switches and the target's were only dropped.
-    const typesChanged = Boolean(dropped.rowCount || types.rowCount);
-    const fieldsChanged = Boolean(droppedFields.rowCount || fields.rowCount);
-    if (typesChanged || fieldsChanged)
-      await schemaEvent(c, actorId, {
-        ...(typesChanged ? { project_entity_types: [null, { project: to, copiedFrom: from }] } : {}),
-        ...(fieldsChanged ? { project_fields: [null, { project: to, copiedFrom: from }] } : {}),
-      }, "all");
-    let members = 0;
-    if (options.members) {
-      const m = await c.query(
-        "INSERT INTO project_members (project_id, user_id, added_by) SELECT $1, user_id, $3 FROM project_members WHERE project_id = $2 ON CONFLICT DO NOTHING",
-        [to, from, actorId],
-      );
-      members = m.rowCount ?? 0;
-      await c.query(
-        `INSERT INTO role_assignments (role_id, user_id, group_id, project_id)
-         SELECT role_id, user_id, group_id, $1 FROM role_assignments WHERE project_id = $2 ON CONFLICT DO NOTHING`,
-        [to, from],
-      );
-    }
-    await journal(c, actorId, to, { copied_settings: [null, { from, pipeline, entityTypes: types.rowCount ?? 0, fields: fields.rowCount ?? 0, members }] });
-    return { pipeline, entityTypes: types.rowCount ?? 0, fields: fields.rowCount ?? 0, members };
+  const ops = options.taskTemplates ? await templateOps(pool, schema, { type: "project", id: to }, from) : [];
+  let result: CopyResult | null = null;
+  let tx: number | undefined;
+  if (ops.length) {
+    const r = await applyBatch(pool, schema, access.user.id, ops, access, {
+      verify: async (c) => {
+        result = await copyIn(c, access.user.id, to, from, options);
+      },
+    });
+    tx = r.seq?.first;
+  } else result = await inTransaction(pool, (c) => copyIn(c, access.user.id, to, from, options));
+  await perms.bump();
+  return { ...(result as unknown as CopyResult), taskTemplates: ops.length, ...(tx !== undefined ? { tx } : {}) };
+}
+
+/**
+ * A new project from another one (ADR-0063): created through the normal batch (journaled, defaults applied, undoable
+ * as one transaction) with the chosen settings copied in the same transaction, so a failed copy leaves no project.
+ */
+export async function projectFromTemplate(
+  pool: pg.Pool,
+  perms: PermissionService,
+  schema: LoadedSchema,
+  access: Access,
+  from: number,
+  fields: Record<string, unknown>,
+  options: CopyOptions = {},
+): Promise<{ project: StoredRecord; copied: CopyResult; tx: number | undefined }> {
+  await projectExists(pool, from);
+  const templates = options.taskTemplates ? await templateOps(pool, schema, { type: "project", ref: "new" }, from) : [];
+  let copied: CopyResult | null = null;
+  const r = await applyBatch(pool, schema, access.user.id, [{ op: "create", type: PROJECT_TYPE, ref: "new", fields }, ...templates], access, {
+    verify: async (c, records) => {
+      copied = await copyIn(c, access.user.id, records[0]!.id, from, options);
+    },
   });
   await perms.bump();
-  return result;
+  return { project: r.records[0]!, copied: { ...(copied as unknown as CopyResult), taskTemplates: templates.length }, tx: r.seq?.first };
+}
+
+/** Updates that add `project` to the task templates limited to projects that include `from` (ADR-0058). */
+async function templateOps(pool: pg.Pool, schema: LoadedSchema, project: { type: string; id: number } | { type: string; ref: string }, from: number): Promise<WriteOp[]> {
+  const model = (await loadSettings(pool))["tasks.model"];
+  const type = model?.templates?.type;
+  if (!type || !schema.types.has(type)) return [];
+  const ops: WriteOp[] = [];
+  let cursor: string | null = null;
+  do {
+    // Templates are configuration: read whatever the caller may see of them, as task templates are (ADR-0058).
+    const page: Awaited<ReturnType<typeof queryRecords>> = await queryRecords(pool, schema, {
+      type,
+      filter: { field: TEMPLATE_PROJECTS, op: "contains", value: { type: PROJECT_TYPE, id: from } },
+      limit: 1000,
+      cursor,
+    });
+    for (const rec of page.records) {
+      const current = Array.isArray(rec.fields[TEMPLATE_PROJECTS]) ? (rec.fields[TEMPLATE_PROJECTS] as unknown[]) : [];
+      if ("id" in project && current.some((x) => isEntityRef(x) && x.id === project.id)) continue;
+      ops.push({ op: "update", type, id: rec.id, version: rec.version, fields: { [TEMPLATE_PROJECTS]: [...current, project] } });
+    }
+    cursor = page.nextCursor;
+  } while (cursor);
+  return ops;
+}
+
+/** The copy itself, in the caller's transaction. */
+async function copyIn(c: pg.ClientBase, actorId: number, to: number, from: number, options: CopyOptions): Promise<CopyResult> {
+  await projectExists(c, to);
+  await projectExists(c, from);
+  const o = await c.query("SELECT doc FROM pipeline_configs WHERE project_id = $1 ORDER BY id DESC LIMIT 1", [from]);
+  let pipeline = false;
+  if (o.rowCount) {
+    const ins = await c.query("INSERT INTO pipeline_configs (project_id, doc, created_by) VALUES ($1, $2, $3) RETURNING id", [to, o.rows[0].doc, actorId]);
+    // The copied override may name another publish type, whose fields are then always used (ADR-0031).
+    await bumpMetaVersion(c);
+    const { last } = await appendEvents(c, actorId, [{ entityType: "_pipeline", entityId: to, op: "update", projectId: to, changes: { version: [null, Number(ins.rows[0].id)], copiedFrom: from } }]);
+    await notifyEvents(c, last);
+    pipeline = true;
+  }
+  const dropped = await c.query("DELETE FROM project_entity_types WHERE project_id = $1", [to]);
+  const types = await c.query("INSERT INTO project_entity_types (project_id, entity_type, enabled) SELECT $1, entity_type, enabled FROM project_entity_types WHERE project_id = $2", [to, from]);
+  const droppedFields = await c.query("DELETE FROM project_fields WHERE project_id = $1", [to]);
+  const fields = await c.query("INSERT INTO project_fields (project_id, entity_type, field, enabled) SELECT $1, entity_type, field, enabled FROM project_fields WHERE project_id = $2", [to, from]);
+  // Type and field switches are part of the schema clients load (and of the server's cached schema): a schema event
+  // makes them reload it, also when the source has no switches and the target's were only dropped.
+  const typesChanged = Boolean(dropped.rowCount || types.rowCount);
+  const fieldsChanged = Boolean(droppedFields.rowCount || fields.rowCount);
+  if (typesChanged || fieldsChanged)
+    await schemaEvent(c, actorId, {
+      ...(typesChanged ? { project_entity_types: [null, { project: to, copiedFrom: from }] } : {}),
+      ...(fieldsChanged ? { project_fields: [null, { project: to, copiedFrom: from }] } : {}),
+    }, "all");
+  let members = 0;
+  if (options.members) {
+    const m = await c.query(
+      "INSERT INTO project_members (project_id, user_id, added_by) SELECT $1, user_id, $3 FROM project_members WHERE project_id = $2 ON CONFLICT DO NOTHING",
+      [to, from, actorId],
+    );
+    members = m.rowCount ?? 0;
+    await c.query(
+      `INSERT INTO role_assignments (role_id, user_id, group_id, project_id)
+       SELECT role_id, user_id, group_id, $1 FROM role_assignments WHERE project_id = $2 ON CONFLICT DO NOTHING`,
+      [to, from],
+    );
+  }
+  let views = 0;
+  if (options.views) {
+    // Shared views only: a person's own views stay theirs. Copying twice adds them twice, as copying by hand would.
+    const v = await c.query(
+      `INSERT INTO saved_views (entity_type, project_id, owner_id, shared, name, definition)
+       SELECT entity_type, $1, $3, true, name, definition FROM saved_views WHERE project_id = $2 AND shared ORDER BY id
+       RETURNING id, name`,
+      [to, from, actorId],
+    );
+    views = v.rowCount ?? 0;
+    if (views) {
+      const { last } = await appendEvents(
+        c,
+        actorId,
+        v.rows.map((row) => ({ entityType: "_view", entityId: Number(row.id), op: "update" as const, projectId: to, changes: { view: [null, { name: row.name, shared: true, copiedFrom: from }] } })),
+      );
+      await notifyEvents(c, last);
+    }
+  }
+  let overview = false;
+  if (options.overview) {
+    await c.query("LOCK TABLE settings IN SHARE ROW EXCLUSIVE MODE");
+    const current = (await loadSettings(c))["ui.overview"];
+    const own = current.projects[String(from)];
+    // A source without its own list shows the studio's, as the new project then does too.
+    if (own) {
+      await updateSettingsIn(c, actorId, { "ui.overview": { ...current, projects: { ...current.projects, [String(to)]: own } } });
+      overview = true;
+    }
+  }
+  const counts = { pipeline, entityTypes: types.rowCount ?? 0, fields: fields.rowCount ?? 0, members, views, overview };
+  await journal(c, actorId, to, { copied_settings: [null, { from, ...counts }] });
+  return { ...counts, taskTemplates: 0 };
 }

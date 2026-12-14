@@ -140,25 +140,34 @@ export async function updateSettings(pool: pg.Pool, actorId: number | null, chan
     if (!spec) throw new SettingsError(`unknown setting "${key}"`);
     if (changes[key] !== null && !spec.check(changes[key])) throw new SettingsError(`${key} must be ${spec.hint}${key === "review.noteMirror" ? `: ${checkMirrorShape(changes[key])}` : ""}`);
   }
-  return inTransaction(pool, async (c) => {
-    // One writer at a time, so the before/after values in the journal are exact.
-    await c.query("LOCK TABLE settings IN SHARE ROW EXCLUSIVE MODE");
-    const before = await loadSettings(c);
-    for (const key of keys) {
-      if (changes[key] === null) await c.query("DELETE FROM settings WHERE key = $1", [key]);
-      else
-        await c.query(
-          `INSERT INTO settings (key, value, updated_by) VALUES ($1, $2, $3)
-           ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = now()`,
-          [key, JSON.stringify(changes[key]), actorId],
-        );
-    }
-    const after = await loadSettings(c);
-    const diff = Object.fromEntries(keys.filter((k) => canonical(before[k as SettingKey]) !== canonical(after[k as SettingKey])).map((k) => [k, [before[k as SettingKey], after[k as SettingKey]]]));
-    if (Object.keys(diff).length) {
-      const { last } = await appendEvents(c, actorId, [{ entityType: "_settings", entityId: 0, op: "update", projectId: null, changes: diff }]);
-      await notifyEvents(c, last);
-    }
-    return after;
-  });
+  return inTransaction(pool, (c) => updateSettingsIn(c, actorId, changes));
+}
+
+/** `updateSettings` inside a transaction the caller holds (ADR-0063: a project copy writes its overview with the rest). */
+export async function updateSettingsIn(c: pg.ClientBase, actorId: number | null, changes: Record<string, unknown>): Promise<Settings> {
+  const keys = Object.keys(changes);
+  for (const key of keys) {
+    const spec = (SETTINGS as Record<string, Spec>)[key];
+    if (!spec) throw new SettingsError(`unknown setting "${key}"`);
+    if (changes[key] !== null && !spec.check(changes[key])) throw new SettingsError(`${key} must be ${spec.hint}`);
+  }
+  // One writer at a time, so the before/after values in the journal are exact.
+  await c.query("LOCK TABLE settings IN SHARE ROW EXCLUSIVE MODE");
+  const before = await loadSettings(c);
+  for (const key of keys) {
+    if (changes[key] === null) await c.query("DELETE FROM settings WHERE key = $1", [key]);
+    else
+      await c.query(
+        `INSERT INTO settings (key, value, updated_by) VALUES ($1, $2, $3)
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = now()`,
+        [key, JSON.stringify(changes[key]), actorId],
+      );
+  }
+  const after = await loadSettings(c);
+  const diff = Object.fromEntries(keys.filter((k) => canonical(before[k as SettingKey]) !== canonical(after[k as SettingKey])).map((k) => [k, [before[k as SettingKey], after[k as SettingKey]]]));
+  if (Object.keys(diff).length) {
+    const { last } = await appendEvents(c, actorId, [{ entityType: "_settings", entityId: 0, op: "update", projectId: null, changes: diff }]);
+    await notifyEvents(c, last);
+  }
+  return after;
 }

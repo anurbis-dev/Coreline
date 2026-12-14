@@ -636,6 +636,13 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     assert.equal((await cli("admin", ["projects", "add-member", "1", "1", "--roles", "nope"])).code, EXIT.invalid);
     assert.deepEqual((await ok("admin", ["projects", "remove-member", "1", "1"])).removed, { project: 1, user: 1 });
     assert.equal((await cli("admin", ["projects", "copy-settings", "1"])).code, EXIT.usage);
+    // A new project from a template (ADR-0063): created and copied in one transaction, undone as one.
+    const phobos = await ok("admin", ["projects", "new", "--from", "1", "--set", "name=Phobos", "--members", "--views"]);
+    assert.equal(phobos.project.fields.name, "Phobos");
+    assert.equal(phobos.copied.views, 0);
+    assert.ok(phobos.tx);
+    await ok("admin", ["undo", String(phobos.tx)]);
+    assert.equal((await cli("admin", ["projects", "new", "--set", "name=X"])).code, EXIT.usage);
   });
 
   test("accounts: passwords, the forced change, and sessions (ADR-0054)", async () => {

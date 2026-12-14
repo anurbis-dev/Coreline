@@ -8,6 +8,7 @@ import { AuthService } from "../auth/auth.ts";
 import { PermissionService } from "../auth/permissions.ts";
 import { importSchema } from "../meta/transfer.ts";
 import { createTestDb, skipWithoutDb, type TestDb } from "../db/testing.ts";
+import { STARTER_TASKS_MODEL } from "../setup/starter.ts";
 
 const templates = new URL("../../../../templates/", import.meta.url);
 
@@ -17,7 +18,7 @@ describe("project members", { skip: skipWithoutDb }, () => {
   const tokens: Record<string, string> = {};
   const ids: Record<string, number> = {};
 
-  const call = async (who: string, method: "GET" | "POST" | "PUT" | "DELETE", url: string, json?: unknown) => {
+  const call = async (who: string, method: "GET" | "POST" | "PUT" | "DELETE" | "PATCH", url: string, json?: unknown) => {
     const res = await app.inject({ method, url, headers: { authorization: `Bearer ${tokens[who]}` }, ...(json !== undefined ? { payload: json as object } : {}) });
     return { status: res.statusCode, body: res.body ? (res.json() as Record<string, any>) : {} };
   };
@@ -121,5 +122,50 @@ describe("project members", { skip: skipWithoutDb }, () => {
     assert.equal(copied.body.entityTypes, 0);
     assert.equal((await episodeIn(sun)).enabledOverride, null, "the dropped switch is gone from the schema clients and the server use");
     assert.equal((await call("admin", "POST", "/api/batch", { ops: [{ op: "create", type: "episode", fields: { project: { type: "project", id: sun } } }] })).status, 400, "back to the type's default: off");
+  });
+  test("a template project: views, overview and task templates copied; a new project from it in one transaction", async () => {
+    const moon = ids.moon!;
+    const widget = { key: "w", title: "Shots", display: "breakdown", read: "group-counts", type: "shot", body: { type: "shot", field: "status" } };
+    assert.equal((await call("admin", "PATCH", "/api/settings", { "tasks.model": STARTER_TASKS_MODEL, "ui.overview": { widgets: [], projects: { [moon]: { widgets: [widget] } } } })).status, 200);
+    const shared = await call("admin", "POST", "/api/views", { entityType: "shot", project: moon, name: "Hero shots", shared: true, definition: {} });
+    assert.equal(shared.status, 201, JSON.stringify(shared.body));
+    assert.equal((await call("admin", "POST", "/api/views", { entityType: "shot", project: moon, name: "Mine", definition: {} })).status, 201);
+    const tmpl = await call("admin", "POST", "/api/batch", {
+      ops: [
+        { op: "create", type: "task_template", fields: { name: "Moon only", entity_type: "shot", projects: [{ type: "project", id: moon }] } },
+        { op: "create", type: "task_template", fields: { name: "Everywhere", entity_type: "shot" } },
+      ],
+    });
+    assert.equal(tmpl.status, 200, JSON.stringify(tmpl.body));
+    const [moonOnly, everywhere] = tmpl.body.records.map((r: { id: number }) => r.id);
+    const projectsOf = async (id: number) => ((await call("admin", "GET", `/api/records/task_template/${id}`)).body.fields.projects ?? []).map((x: { id: number }) => x.id);
+
+    // Only an administrator; the new project's own fields are checked as any create.
+    assert.equal((await call("ann", "POST", "/api/projects/from-template", { from: moon, fields: { name: "X", code: "x" } })).status, 403);
+    assert.equal((await call("admin", "POST", "/api/projects/from-template", { from: 999999, fields: { name: "X", code: "x" } })).status, 404);
+    const made = await call("admin", "POST", "/api/projects/from-template", { from: moon, fields: { name: "Phobos", code: "phobos" }, views: true, overview: true, taskTemplates: true, members: true });
+    assert.equal(made.status, 200, JSON.stringify(made.body));
+    const phobos = made.body.project.id;
+    assert.deepEqual([made.body.copied.views, made.body.copied.overview, made.body.copied.taskTemplates, made.body.copied.members], [1, true, 1, 1]);
+    assert.ok(made.body.tx);
+    assert.deepEqual((await call("admin", "GET", `/api/views?type=shot&project=${phobos}`)).body.views.filter((v: { project: number | null }) => v.project === phobos).map((v: { name: string; shared: boolean }) => [v.name, v.shared]), [["Hero shots", true]]);
+    assert.deepEqual((await call("admin", "GET", "/api/settings")).body.settings["ui.overview"].projects[phobos], { widgets: [widget] });
+    assert.deepEqual(await projectsOf(moonOnly), [moon, phobos]);
+    assert.deepEqual(await projectsOf(everywhere), [], "a template for every project stays so");
+
+    // Copying again into an existing project does not add it to a template twice.
+    const again = await call("admin", "POST", `/api/projects/${phobos}/copy-settings`, { from: moon, taskTemplates: true });
+    assert.deepEqual([again.status, again.body.taskTemplates, again.body.views], [200, 0, 0]);
+
+    // One Undo takes back the project and the templates' change.
+    assert.equal((await call("admin", "POST", "/api/undo", { tx: made.body.tx })).status, 200);
+    assert.equal((await call("admin", "GET", `/api/records/project/${phobos}`)).body.deleted, true);
+    assert.deepEqual(await projectsOf(moonOnly), [moon]);
+
+    // A copy that fails leaves no project behind.
+    const before = (await call("admin", "POST", "/api/count", { type: "project" })).body.count;
+    const bad = await call("admin", "POST", "/api/projects/from-template", { from: moon, fields: { name: "Deimos", code: "deimos", nope: 1 } });
+    assert.equal(bad.status, 400);
+    assert.equal((await call("admin", "POST", "/api/count", { type: "project" })).body.count, before);
   });
 });

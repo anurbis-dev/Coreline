@@ -84,10 +84,10 @@ For charts:
   Each option is off unless asked, as `members` already is. All of it happens in one transaction with the existing copy.
 - **`POST /api/projects/from-template { from, fields, members?, views?, overview?, taskTemplates? }`** (administrators):
   - It creates the project from `fields` through the normal batch, so the create is journaled, the project's defaults apply, and it can be undone.
-  - It then copies the settings.
-  - If the copy fails, the new project is deleted again, so no half-made project is left.
+  - It copies the settings in the same transaction (the batch's `verify` hook now gets the written records), so a failed copy leaves no project, and the create and the templates' update are one Undo. Undo deletes the project; the copied settings rows (views, overview entry, switches) stay with the deleted project and come back if it is restored.
   - The answer is `{ project, copied }`.
 - **CLI:** `coreline projects new --from ID --set name=... --set code=... [--members] [--views] [--overview] [--task-templates]`.
+- **Web:** "New project from…" on the admin Projects list (the display field and other required text fields, and what to copy; Undo in the toast), and the same choices in "Copy settings".
 
 ### Charts: overview widgets
 

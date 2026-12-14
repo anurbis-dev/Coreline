@@ -90,8 +90,11 @@ export async function applyBatch(
     maxOps?: number;
     timeZone?: string;
     extend?: BatchExtension;
-    /** Runs in the transaction after the operations; throwing rolls the batch back (ADR-0059: the plan still holds). */
-    verify?: (client: pg.ClientBase) => Promise<void>;
+    /**
+     * Runs in the transaction after the operations, with the records they wrote; throwing rolls the batch back
+     * (ADR-0059: the plan still holds; ADR-0063: a new project's settings are copied with its create).
+     */
+    verify?: (client: pg.ClientBase, records: StoredRecord[]) => Promise<void>;
     /** Every check and write is made, then rolled back (ADR-0063: an import's dry run); `seq` is null. */
     dryRun?: boolean;
   } = {},
@@ -114,7 +117,7 @@ export async function applyBatch(
     // A task may not end up upstream of itself (ADR-0058), whatever path wrote its dependencies.
     const cycle = await dependencyCycle(client, schema, ops, results.map((r) => r.record.id));
     if (cycle) throw new WriteError(cycle.index, "these dependencies would make a cycle: a task would wait for itself", cycle.field);
-    if (options.verify) await options.verify(client);
+    if (options.verify) await options.verify(client, results.map((r) => r.record));
     let allOps: readonly WriteOp[] = ops;
     let all = results;
     const more = options.extend ? await options.extend.plan(client, results) : [];

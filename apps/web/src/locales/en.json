@@ -345,7 +345,7 @@
   "admin.removeMemberTitle": "Remove {name}?",
   "admin.removeMemberText": "They lose their roles in this project and no longer see it in their projects. Nothing else is deleted.",
   "admin.copySettings": "Copy settings from another project",
-  "admin.copySettingsIntro": "Takes another project's pipeline settings and entity type and field switches, and optionally its members with their roles. Records are not copied.",
+  "admin.copySettingsIntro": "Takes another project's pipeline settings and entity type and field switches, and as chosen its shared views, overview, task templates, and members with their roles. Records are not copied.",
   "admin.copySettingsTo": "Copy settings into {name}",
   "admin.copyFrom": "Source project",
   "admin.copyFromHint": "The switches set in this project are replaced by the source's; existing members are kept.",
@@ -1486,5 +1486,23 @@
     "one": "Applying templates to {count} record…",
     "other": "Applying templates to {count} records…"
   },
-  "templates.cut": "Only the first {max} templates are listed"
+  "templates.cut": "Only the first {max} templates are listed",
+  "admin.newFromTemplate": "New project from…",
+  "admin.create": "Create",
+  "admin.template": "Template project",
+  "admin.templateHint": "Any project can be a template: its settings are copied, its records are not.",
+  "admin.copyViews": "Shared saved views",
+  "admin.copyOverview": "The overview, when the project has its own",
+  "admin.copyTaskTemplates": "Task templates limited to that project",
+  "admin.projectCreated": "Project created",
+  "admin.copiedViews": {
+    "one": "{count} shared view copied.",
+    "other": "{count} shared views copied."
+  },
+  "admin.copiedOverview": "The overview was copied.",
+  "admin.copiedNoOverview": "The source uses the studio overview, so there was none to copy.",
+  "admin.copiedTaskTemplates": {
+    "one": "{count} task template now applies here too.",
+    "other": "{count} task templates now apply here too."
+  }
 }
