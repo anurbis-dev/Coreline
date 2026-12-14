@@ -4,6 +4,9 @@
 import { t } from "../i18n/index.js";
 import { showError, showMessage, showUndo } from "../ui/toast.js";
 import { ApiError, api } from "./api.js";
+import { choicesOf, loadSchema } from "./schema.js";
+import { askTimeLog, asksForTime } from "./time-log.js";
+import { loadUiSettings } from "./ui-settings.js";
 
 /**
  * @typedef {import("./live-view.js").RecordData} RecordData
@@ -38,6 +41,25 @@ function saveErrorText(e) {
  * @returns {Promise<boolean>} whether the change was saved
  */
 export async function saveField(record, field, value, onSaved) {
+  // Submitting work (a status of `tasks.model.timeLogs.askOn`) asks for the time spent first (ADR-0059). The setting
+  // is held already; other saves do not wait for anything.
+  const settings = await loadUiSettings().catch(() => /** @type {Record<string, unknown>} */ ({}));
+  const model = /** @type {import("./time-log.js").TasksModel | null} */ (settings['tasks.model'] ?? null);
+  const tl = asksForTime(model, record, field.key, value);
+  if (tl && model) {
+    /** @type {import("./schema.js").Schema | null} */
+    let schema = null;
+    try {
+      schema = await loadSchema(record.projectId);
+    } catch {
+      // Without the schema the question is still asked, with the status as stored.
+    }
+    // Where time logs are off (a project that has not switched the type on), the status is saved without asking.
+    if (schema?.entityTypes.find((x) => x.key === tl.type)?.enabled !== false) {
+      const label = (schema && choicesOf(schema, field).find((c) => c.key === value)?.label) ?? String(value);
+      return askTimeLog(record, tl, model.type, label, (log) => saveFromDialog(record, field, value, log, onSaved));
+    }
+  }
   const before = record.fields[field.key] ?? null;
   try {
     const saved = await update(record.type, record.id, record.version, { [field.key]: value });
@@ -52,6 +74,35 @@ export async function saveField(record, field, value, onSaved) {
     showError(saveErrorText(e));
     return false;
   }
+}
+
+/**
+ * The status change from the time dialog, with its time log when one was given, in one batch (ADR-0059); undo takes
+ * back both, by the batch's transaction (ADR-0017). The dialog may have been open a while: the record's current version
+ * is read just before, so a change to another field meanwhile is not a conflict. Throws for the dialog to show.
+ * @param {RecordData} record
+ * @param {Field} field
+ * @param {unknown} value
+ * @param {object | null} log the time log's create operation
+ * @param {(record: RecordData) => void} [onSaved]
+ */
+async function saveFromDialog(record, field, value, log, onSaved) {
+  const current = (await api("POST", "/query", { type: record.type, filter: { field: "id", op: "is", value: record.id }, limit: 1 })).records?.[0];
+  if (!current) throw new ApiError(409, "conflict", "the record is gone");
+  const res = await api("POST", "/batch", {
+    ops: [{ op: "update", type: record.type, id: record.id, version: current.version, fields: { [field.key]: value } }, ...(log ? [log] : [])],
+    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+  });
+  const saved = res.records?.[0];
+  if (saved) onSaved?.(saved);
+  const tx = res.seq?.first;
+  showUndo(t(log ? "timeLog.saved" : "undo.fieldChanged", { field: field.label }), async () => {
+    if (tx === undefined || tx === null) return;
+    await api("POST", "/undo", { tx });
+    // The record as it is after the undo, shown at once (the delta follows).
+    const back = (await api("POST", "/query", { type: record.type, filter: { field: "id", op: "is", value: record.id }, limit: 1 })).records?.[0];
+    if (back) onSaved?.(back);
+  });
 }
 
 /**
