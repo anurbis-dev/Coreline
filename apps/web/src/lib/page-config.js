@@ -35,10 +35,13 @@ function cleanSections(raw) {
  * @typedef {{ viewMode: ViewMode, columns: ColumnConfig[], formats: Record<string, ColumnFormat>, group: GroupRule[],
  *   collapsed: Record<string, boolean>, cardFields: string[], inspector: boolean, inspectorWidth: number, listWidth: number,
  *   density: Density, version: number, filters: boolean, filterSections: import("./filter-panel.js").SectionSpec[] | null,
- *   summaries: Record<string, import("./summaries.js").Summary>, fromView: number | null, stepFields: string[] | null }}
+ *   summaries: Record<string, import("./summaries.js").Summary>, fromView: number | null, stepFields: string[] | null,
+ *   gantt: boolean, ganttDay: number, ganttShift: boolean, ganttWidth: number }}
  *   PageConfig `summaries`: a column's summary in the footer row and the group headers (plan F3), by column key;
  *   `fromView`: the saved view this layout was last taken from (ADR-0021), so a page opened from that view again keeps
- *   its unsaved changes; `stepFields`: the task fields a step column's cells show (plan B2), null for the status
+ *   its unsaved changes; `stepFields`: the task fields a step column's cells show (plan B2), null for the status;
+ *   `gantt`, `ganttDay`, `ganttShift`, `ganttWidth`: the tasks page's Gantt panel (plan B4) is open, its day width, whether a
+ *   move takes the tasks waiting along, its width
  *   `filters`: the Filters panel is docked on the right, in the inspector's place (plan F1); `filterSections`: the
  *   person's own section list, null for the type's defaults (lib/filter-panel.js)
  */
@@ -132,6 +135,10 @@ export function defaultConfig(fields, displayField, options = {}) {
     summaries: {},
     fromView: null,
     stepFields: null,
+    gantt: false,
+    ganttDay: 16,
+    ganttShift: false,
+    ganttWidth: 560,
   };
 }
 
@@ -185,6 +192,10 @@ export function normalizeConfig(saved, fields, displayField, options = {}) {
     filterSections: Array.isArray(raw.filterSections) ? cleanSections(raw.filterSections) : null,
     summaries: cleanSummaries(raw.summaries),
     fromView: Number.isInteger(raw.fromView) && Number(raw.fromView) > 0 ? Number(raw.fromView) : null,
+    gantt: Boolean(raw.gantt),
+    ganttDay: [4, 8, 16, 28, 44].includes(Number(raw.ganttDay)) ? Number(raw.ganttDay) : 16,
+    ganttShift: Boolean(raw.ganttShift),
+    ganttWidth: Number(raw.ganttWidth) || 560,
     stepFields: Array.isArray(raw.stepFields) && raw.stepFields.every((k) => typeof k === "string") && raw.stepFields.length ? raw.stepFields : null,
   };
 }

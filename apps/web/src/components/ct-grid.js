@@ -28,6 +28,9 @@ import { filterSectionsOf, loadUiSettings, tasksModelOf } from "../lib/ui-settin
 import { sameValue, storedThenFresh } from "../lib/local-store.js";
 import { MAX_TEMPLATES, templateTypeFor, templatesHere } from "../lib/task-templates.js";
 import { applyTemplates, loadTemplates } from "./entity/templates.js";
+import { GanttPane } from "./entity/gantt-pane.js";
+import { importPath } from "./ct-import.js";
+import { ganttModelOf } from "../lib/gantt.js";
 import { ROLLUP_PREFIX, doneCount, doneValues, rollupAt, rollupField, rollupFieldOf, rollupsOf } from "../lib/rollups.js";
 import { STEP_PREFIX, cellFields, orderSteps, stepField, stepIdOf, stepModelOf, stepTasksSpec, tasksAt } from "../lib/step-columns.js";
 import { views } from "../lib/views.js";
@@ -183,6 +186,12 @@ export class CtGrid extends HTMLElement {
   templatesCut = false;
   /** @type {string | null} the template type, when this page's type has templates */
   templateType = null;
+  /** @type {import("../lib/gantt.js").GanttModel | null} the task model's dates, on the task type's page (plan B4) */
+  ganttModel = null;
+  /** @type {GanttPane | null} */
+  gantt = null;
+  /** @type {import("../lib/ui-settings.js").TasksModel | null} */
+  tasksModel = null;
   /** Rows whose templates are being applied now. */
   applying = new Set();
   /** Step cells creating a task now, by `row:step`. */
@@ -257,6 +266,8 @@ export class CtGrid extends HTMLElement {
         this.studioSections = filterSectionsOf(ui);
         this.loadSteps(schema, tasksModelOf(ui));
         this.loadTemplateList(schema, tasksModelOf(ui));
+        this.tasksModel = tasksModelOf(ui);
+        this.ganttModel = ganttModelOf(schema, this.tasksModel, this.params.type ?? "");
         this.start(schema);
       },
       (e) => render(this, h("p", { class: "ct-form__error", role: "alert" }, t(errorMessageKey(e)))),
@@ -444,6 +455,8 @@ export class CtGrid extends HTMLElement {
       widthOf: this.widthOf,
     });
     if (firstTime) return;
+    // The Gantt follows the schema's date and dependency fields.
+    this.ganttModel = ganttModelOf(schema, this.tasksModel, type.key);
     this.buildBody();
     // Compared with what the live view was opened with: the schema may have made a path readable or not.
     if (this.subscribedColumns !== this.columnsKey()) this.subscribe();
@@ -1081,7 +1094,10 @@ export class CtGrid extends HTMLElement {
     const config = this.config;
     if (!config) return;
     config.filters = on;
-    if (on) config.inspector = false;
+    if (on) {
+      config.inspector = false;
+      config.gantt = false;
+    }
     this.saveConfig();
     this.buildBody();
   }
@@ -1183,6 +1199,7 @@ export class CtGrid extends HTMLElement {
     this.cards = null;
     this.list = null;
     this.detail = null;
+    this.gantt = null;
     const parts = [];
     if (config.viewMode === "table") {
       this.table = new TableView(this);
@@ -1222,15 +1239,64 @@ export class CtGrid extends HTMLElement {
       }
     }
     this.closeFacets();
-    if (this.docksFacets() && config.filters) parts.push(...this.buildFiltersPane(config));
+    if (this.hasGantt() && config.gantt) parts.push(...this.buildGanttPane(config));
+    else if (this.docksFacets() && config.filters) parts.push(...this.buildFiltersPane(config));
     else if (!this.phone.matches && (config.viewMode === "list" || config.inspector)) parts.push(...this.buildDetailPane(config));
     render(this.body, parts);
     const scroller = this.scrollerEl();
     scroller?.addEventListener("scroll", () => keepScroll(scroller.scrollTop), { passive: true });
+    // The Gantt's rows follow the table's scroll.
+    if (this.gantt && this.table) this.table.el.addEventListener("scroll", () => this.gantt?.syncFrom(), { passive: true });
     this.drawToolbar();
     this.drawFooter();
     this.drawDetail();
     this.scheduleDraw();
+  }
+
+  /** Whether the Gantt panel can be shown: the task type's page, a table, a desktop screen. */
+  hasGantt() {
+    return this.ganttModel !== null && this.config?.viewMode === "table" && !this.phone.matches;
+  }
+
+  /**
+   * Shows or hides the Gantt panel; like the Filters panel and the inspector, one on the right at a time.
+   * @param {boolean} on
+   */
+  setGantt(on) {
+    const config = this.config;
+    if (!config) return;
+    config.gantt = on;
+    if (on) {
+      config.filters = false;
+      config.inspector = false;
+    }
+    this.saveConfig();
+    this.buildBody();
+  }
+
+  /**
+   * The Gantt panel (plan B4), on the right of the table, its rows scrolled with the table's.
+   * @param {PageConfig} config
+   */
+  buildGanttPane(config) {
+    const gantt = new GanttPane(this, /** @type {import("../lib/gantt.js").GanttModel} */ (this.ganttModel));
+    this.gantt = gantt;
+    gantt.el.style.width = `${config.ganttWidth}px`;
+    return [
+      splitResizer({
+        label: t("grid.resizePanel"),
+        invert: true,
+        get: () => config.ganttWidth,
+        set: (w) => {
+          config.ganttWidth = w;
+          gantt.el.style.width = `${w}px`;
+        },
+        done: () => this.saveConfig(),
+        min: 320,
+        max: 1600,
+      }),
+      gantt.el,
+    ];
   }
 
   /**
@@ -1455,6 +1521,19 @@ export class CtGrid extends HTMLElement {
             items: this.fieldItems(),
           }),
       }),
+      // Import records into this type from a CSV or an edit list (ADR-0063).
+      !this.phone.matches
+        ? h("a", { class: "ct-tool", href: importPath(type.key, this.projectId), title: t("grid.import"), "aria-label": t("grid.import") }, icon("list-plus"))
+        : null,
+      // The Gantt panel of the tasks page (plan B4).
+      this.hasGantt()
+        ? iconButton({
+            icon: "gantt",
+            label: t("gantt.title"),
+            active: config.gantt,
+            onclick: () => this.setGantt(!config.gantt),
+          })
+        : null,
       !this.phone.matches && config.viewMode !== "list"
         ? iconButton({
             icon: config.inspector ? "panel-close" : "panel-open",
@@ -1463,7 +1542,10 @@ export class CtGrid extends HTMLElement {
             onclick: () => {
               config.inspector = !config.inspector;
               // One panel on the right at a time: the inspector takes the Filters panel's place.
-              if (config.inspector) config.filters = false;
+              if (config.inspector) {
+                config.filters = false;
+                config.gantt = false;
+              }
               this.saveConfig();
               this.buildBody();
             },
@@ -1565,6 +1647,7 @@ export class CtGrid extends HTMLElement {
 
   drawRows() {
     this.table?.win.draw();
+    this.gantt?.draw();
     this.cards?.win.draw();
     this.list?.win.draw();
   }
