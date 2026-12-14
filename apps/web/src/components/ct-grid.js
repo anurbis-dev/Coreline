@@ -26,7 +26,7 @@ import { createStaleWatch } from "../lib/stale-watch.js";
 import { MAX_SUMMARIES, MAX_SUMMARY_LEVELS, aggregateSpecs, groupPath, groupsComparable, summaryOps } from "../lib/summaries.js";
 import { filterSectionsOf, loadUiSettings, tasksModelOf } from "../lib/ui-settings.js";
 import { sameValue, storedThenFresh } from "../lib/local-store.js";
-import { MAX_APPLY, templateTypeFor } from "../lib/task-templates.js";
+import { MAX_TEMPLATES, templateTypeFor, templatesHere } from "../lib/task-templates.js";
 import { applyTemplates, loadTemplates } from "./entity/templates.js";
 import { ROLLUP_PREFIX, doneCount, doneValues, rollupAt, rollupField, rollupFieldOf, rollupsOf } from "../lib/rollups.js";
 import { STEP_PREFIX, cellFields, orderSteps, stepField, stepIdOf, stepModelOf, stepTasksSpec, tasksAt } from "../lib/step-columns.js";
@@ -37,7 +37,7 @@ import { icon } from "../ui/icons.js";
 import { openMenu } from "../ui/popover.js";
 import { openSheet } from "../ui/sheet.js";
 import { splitResizer } from "../ui/split.js";
-import { showError, showUndo } from "../ui/toast.js";
+import { showError, showMessage, showUndo } from "../ui/toast.js";
 import { addField, editField as editFieldForm, typeLabel } from "./admin-schema.js";
 import { canAddToList, openAddToList } from "./entity/add-to-list.js";
 import { BatchBar } from "./entity/batch-bar.js";
@@ -179,6 +179,10 @@ export class CtGrid extends HTMLElement {
   steps = [];
   /** @type {import("../lib/task-templates.js").TemplateChoice[] | null} this type's task templates; null: none or not read */
   templates = null;
+  /** Whether more templates exist than were read. */
+  templatesCut = false;
+  /** @type {string | null} the template type, when this page's type has templates */
+  templateType = null;
   /** Rows whose templates are being applied now. */
   applying = new Set();
   /** Step cells creating a task now, by `row:step`. */
@@ -487,12 +491,19 @@ export class CtGrid extends HTMLElement {
    * @param {import("../lib/ui-settings.js").TasksModel | null} model
    */
   loadTemplateList(schema, model) {
-    const templateType = templateTypeFor(schema, model, this.params.type ?? "");
+    this.templateType = templateTypeFor(schema, model, this.params.type ?? "");
+    this.refreshTemplates();
+  }
+
+  /** Reads the templates again (after the page opens, and whenever a menu offers them), for this project. */
+  refreshTemplates() {
+    const templateType = this.templateType;
     if (!templateType) return;
     loadTemplates(templateType, this.params.type ?? "").then(
       (list) => {
         if (!this.isConnected) return;
-        this.templates = list;
+        this.templates = templatesHere(list, this.projectId);
+        this.templatesCut = list.length >= MAX_TEMPLATES;
         this.batch.draw();
       },
       () => {},
@@ -507,18 +518,31 @@ export class CtGrid extends HTMLElement {
    */
   async applyTemplatesTo(ids, template) {
     const type = this.type;
-    if (!type || !ids.length || ids.some((id) => this.applying.has(id))) return;
-    for (const id of ids) this.applying.add(id);
+    // Records already being applied are left to that run; if all are, say so.
+    const free = ids.filter((id) => !this.applying.has(id));
+    if (!type || !ids.length) return;
+    if (!free.length) {
+      showMessage(t("templates.busy"));
+      return;
+    }
+    for (const id of free) this.applying.add(id);
     this.batch.draw();
+    this.drawFooter();
     this.scheduleDraw();
     try {
-      await applyTemplates(type.key, ids, template);
-      void this.view?.refreshColumns(ids).catch(() => {});
+      await applyTemplates(type.key, free, template);
+      // The rows shown read their tasks again before they are free (the others when they are shown).
+      const view = this.view;
+      if (view) {
+        for (const id of free) view.staleColumns.add(id);
+        await view.refreshShown().catch(() => {});
+      }
     } catch (e) {
       showError(e);
     } finally {
-      for (const id of ids) this.applying.delete(id);
+      for (const id of free) this.applying.delete(id);
       this.batch.draw();
+      this.drawFooter();
       this.scheduleDraw();
     }
   }
@@ -530,10 +554,13 @@ export class CtGrid extends HTMLElement {
    */
   templateItems(ids) {
     const list = this.templates ?? [];
+    // The list is read again for the next time (a template added or removed meanwhile).
+    queueMicrotask(() => this.refreshTemplates());
     return [
       { label: t("templates.matching"), hint: t("templates.matchingHint"), onSelect: () => void this.applyTemplatesTo(ids) },
       ...(list.length ? [{ heading: t("templates.title") }] : []),
       ...list.map((tpl) => ({ label: tpl.name, ...(tpl.auto ? { hint: t("templates.auto") } : {}), onSelect: () => void this.applyTemplatesTo(ids, tpl.id) })),
+      ...(this.templatesCut ? [{ label: t("templates.cut", { max: MAX_TEMPLATES }), disabled: true }] : []),
     ];
   }
 
@@ -1499,6 +1526,8 @@ export class CtGrid extends HTMLElement {
       h("span", {}, t("grid.selected"), " ", h("strong", { class: "ct-page__footer-accent" }, this.selected.size)),
       h("span", { class: "ct-page__live", "data-state": state, role: "status" }, t(state === "live" ? "grid.live" : state === "connecting" ? "grid.connecting" : "grid.offline")),
       view?.error ? h("span", { class: "ct-page__footer-error", role: "alert" }, t("grid.viewError")) : null,
+      // Templates being applied stay visible to the end, whatever is selected meanwhile.
+      this.applying.size ? h("span", { role: "status" }, t("templates.applyingCount", { count: this.applying.size })) : null,
     );
   }
 
@@ -1654,7 +1683,8 @@ export class CtGrid extends HTMLElement {
     if (tasks === null && columns) return h("span", { class: "ct-muted", title: t("grid.notFetchedHint") }, t("grid.notFetched"));
     if (tasks === null) return h("span", { class: "ct-table__placeholder" });
     if (!tasks.length) {
-      const busy = this.stepCreating.has(`${row.id}:${stepId}`);
+      // Busy while this task is created, or while templates are applied to the row.
+      const busy = this.stepCreating.has(`${row.id}:${stepId}`) || this.applying.has(row.id);
       return h(
         "button",
         {

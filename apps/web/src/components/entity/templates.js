@@ -3,7 +3,7 @@
 
 import { t } from "../../i18n/index.js";
 import { api } from "../../lib/api.js";
-import { TEMPLATE_FIELDS, applySummary, templatesOf } from "../../lib/task-templates.js";
+import { MAX_TEMPLATES, TEMPLATE_FIELDS, applySummary, templatesOf } from "../../lib/task-templates.js";
 import { showMessage, showUndo } from "../../ui/toast.js";
 
 /**
@@ -23,7 +23,7 @@ export async function loadTemplates(templateType, typeKey) {
     type: templateType,
     filter: { field: TEMPLATE_FIELDS.entityType, op: "is", value: typeKey },
     sort: [{ field: TEMPLATE_FIELDS.name, dir: "asc" }],
-    limit: 200,
+    limit: MAX_TEMPLATES,
   });
   return templatesOf(records);
 }

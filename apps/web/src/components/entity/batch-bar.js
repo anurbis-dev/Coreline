@@ -74,11 +74,11 @@ export class BatchBar {
               type: "button",
               class: "ct-button",
               "aria-haspopup": "menu",
-              disabled: count > MAX_APPLY || [...page.selected].some((id) => page.applying.has(id)),
+              disabled: count > MAX_APPLY || [...page.selected].every((id) => page.applying.has(id)),
               title: count > MAX_APPLY ? t("templates.tooMany", { max: MAX_APPLY }) : "",
               onclick: (e) => void openMenu({ anchor: /** @type {Element} */ (e.currentTarget), items: page.templateItems([...page.selected]) }),
             },
-            [...page.selected].some((id) => page.applying.has(id)) ? t("templates.applying") : t("templates.apply"),
+            page.applying.size ? t("templates.applying") : t("templates.apply"),
           )
         : null,
       others.length
