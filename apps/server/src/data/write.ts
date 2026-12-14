@@ -92,6 +92,8 @@ export async function applyBatch(
     extend?: BatchExtension;
     /** Runs in the transaction after the operations; throwing rolls the batch back (ADR-0059: the plan still holds). */
     verify?: (client: pg.ClientBase) => Promise<void>;
+    /** Every check and write is made, then rolled back (ADR-0063: an import's dry run); `seq` is null. */
+    dryRun?: boolean;
   } = {},
 ): Promise<WriteResult> {
   if (ops.length === 0) return { seq: null, records: [] };
@@ -139,6 +141,10 @@ export async function applyBatch(
     // Notes mirrored from a review send their state and replies back to it in this transaction (ADR-0042).
     await noteWriteHook(client, schema, access, actorId, allOps, all, events);
     const seq = await events.flush(client, actorId);
+    if (options.dryRun) {
+      await client.query("ROLLBACK");
+      return { seq: null, records: results.map((r) => r.visible) };
+    }
     await client.query("COMMIT");
     return { seq, records: results.map((r) => r.visible) };
   } catch (e) {

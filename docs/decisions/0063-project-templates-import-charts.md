@@ -1,0 +1,107 @@
+# ADR-0063: Project templates, import, and charts
+
+- Status: accepted
+- Date: 2026-12-14
+
+## Context
+
+Stage 11 of `docs/plans/shotgrid-parity.md` covers plan items B8 and B7.
+
+- **New project from a template.** ADR-0022 already copies a project's pipeline override, its type and field switches, and optionally its members and their roles. A studio also sets these per project, and a new project should start from them:
+  - saved views;
+  - overview widgets (`ui.overview`, ADR-0062);
+  - the task templates that apply to the project (ADR-0058).
+- **Import.** Records come from spreadsheets: shots, assets and people from CSV. Shots and their cut also come from an edit decision list (EDL, CMX 3600). An import must be checked before it writes anything, and it must land as one transaction that can be undone (ADR-0017). Importing again must update what is already there rather than duplicate it.
+- **Charts (B7).** Bar, pie and over-time charts of a field, saved, and shown on the overview.
+
+Rule 1 applies throughout: nothing here names a starter type or field.
+
+## Options considered
+
+1. **Import on the client**, as `/api/batch` calls of up to 1,000 operations. Values in a file are text (a status label, a date, a linked record's name), and each client would need its own conversion and name lookup. A large file would also become several transactions, so one Undo would not take it all back.
+2. **An import endpoint** that takes the mapped table as text, converts every cell on the server with the schema it already has, finds the records to update by a key column, and writes one batch. A dry run makes exactly the same checks and writes nothing. Chosen.
+
+For templates:
+
+1. **A separate "template" record type.** It would duplicate every project setting in a second shape.
+2. **Any project is a template.** Copying is extended to the remaining per-project settings, and "new project from …" creates a project and copies into it. Chosen. A studio keeps a project such as "Template: feature" as its template, and the project picker can show it first.
+
+For charts:
+
+1. **A separate reports page with its own storage.**
+2. **Charts as overview widgets** (`display: "bar" | "pie" | "line"`) on the existing `aggregate` read. They are saved in `ui.overview`, the studio's list or a project's own, and are clickable into the grid like every widget. Chosen.
+
+## Decision
+
+### Import: `POST /api/import`
+
+`{ type, project?, columns: [field key | null], rows: [[text, ...]], match?: field key, dryRun? }`:
+
+- **Columns.** `columns` maps each column of `rows` to a field of `type`, or `null` to skip it. At most 5,000 rows.
+- **Converting a cell** (`apps/server/src/data/import.ts`). Each cell is converted for its field type, as the reader sees the field:
+  - text: as is;
+  - number, percent, currency: a decimal number, with `,` or `.` as the separator;
+  - duration: seconds, or `1h30m`;
+  - timecode: frames, or `HH:MM:SS:FF` at the field's fps;
+  - date: `YYYY-MM-DD`;
+  - date-time: ISO 8601;
+  - checkbox: yes/no, true/false, 1/0, x;
+  - choice and status: the key or the label, ignoring case;
+  - several choices and tags: a list separated by `,` or `;`;
+  - link: `#id`, or the display value of a record of the target type, in the project for project-scoped targets;
+  - several links: a list.
+
+  Files and pictures are not importable. A cell that cannot be converted is an error for that row and column.
+- **Empty cells.** An empty cell sets nothing: on an update the field keeps its value, on a create it gets its default.
+- **Updating with `match`.** With a `match` field (its column must be mapped), a row whose value equals that field of one live record of the type in the project updates that record. Two matching records make the row an error. Rows with no match create a record. Without `match`, every row creates one.
+- **Rows that change nothing.** An update that would leave every field as it is counts as unchanged and is not written.
+- **The answer:** `{ creates, updates, unchanged, errors: [{ row, column?, message }], rows: [{ row, op: "create" | "update" | "unchanged", id?, changes }] }`.
+  - `rows` lists the first 500 rows. For an update, `changes` maps each changed field to `[before, after]`.
+  - Without `dryRun`, and with no errors, everything is written as one `applyBatch` (at most 5,000 operations) with the caller's permissions, and the answer adds `tx` for Undo.
+  - With errors nothing is written.
+  - The dry run also runs the batch, inside a transaction that is rolled back (`applyBatch` `dryRun`), so permission and validation errors are found before anything is written. Those errors name the row of the operation that failed.
+- **CLI:** `coreline import TYPE FILE|- [--map col=field,...] [--match field] [--project ID] [--dry-run]`. Without `--map` the header row names the fields; with it, unmapped columns are skipped. `--edl --fps N [--start F] [--handles N]` reads an EDL through `edlRows` instead. CSV parsing (`parseCsv`, separator guessed from `,` `;` tab) is in the shared package for the web page too.
+
+### EDL: a parser in the shared package
+
+`packages/shared/src/edl.ts` reads a CMX 3600 EDL:
+
+- the title;
+- `FCM` (drop or non-drop frame);
+- events with their reel, track, transition, and source and record in and out timecodes;
+- the clip name, from `* FROM CLIP NAME:` or the first comment.
+
+`edlRows(edl, { fps, startFrame, handles })` turns the events into a table: order, name, duration, source and record in and out in frames, and cut in and out counted from `startFrame` with `handles`. The web import page and the CLI map that table like a CSV file and send it to `/api/import`, usually with `match` on the shot's code. Importing an edit again therefore updates the cut, and the dry run shows the changes field by field (B8's "diff").
+
+### Project templates: more to copy, and "new project from"
+
+- **`POST /api/projects/:id/copy-settings`** gains three options:
+  - `views`: the source project's shared saved views are copied to the target, owned by the caller.
+  - `overview`: the source's overview list in `ui.overview.projects` is copied to the target.
+  - `taskTemplates`: task templates whose `projects` include the source also get the target, as journaled updates.
+
+  Each option is off unless asked, as `members` already is. All of it happens in one transaction with the existing copy.
+- **`POST /api/projects/from-template { from, fields, members?, views?, overview?, taskTemplates? }`** (administrators):
+  - It creates the project from `fields` through the normal batch, so the create is journaled, the project's defaults apply, and it can be undone.
+  - It then copies the settings.
+  - If the copy fails, the new project is deleted again, so no half-made project is left.
+  - The answer is `{ project, copied }`.
+- **CLI:** `coreline projects new --from ID --set name=... --set code=... [--members] [--views] [--overview] [--task-templates]`.
+
+### Charts: overview widgets
+
+New displays: `bar`, `pie` and `line`, each with `read: "aggregate"` and one `groupBy`. For `line`, the grouping is a date field with a bucket (day, week or month), and the series runs over the buckets. The measure is the aggregate's first value: `count`, or `sum` / `avg` of a number field.
+
+On the overview, administrators can add a chart. They choose the type, the field to group by, the measure and a title, and the chart is saved in the project's own overview list, which starts as a copy of the studio's. They can also remove a widget from that list. Every bar and slice opens the grid filtered to its value.
+
+### Rollup rules in the admin panel
+
+The field editor of a status or choice field gets a "Status from linked records" section. It edits `settings.rollup` (ADR-0058): the linked type and its link, the field to read, the rules, the fallback, and automatic writing. The API checks it as before.
+
+## Consequences
+
+- One import path for CSV, EDL and the CLI, with the server's checks and one Undo.
+- Name lookup can be ambiguous. Two records with the same display value make the row an error rather than a guess.
+- A template is just a project, so copying from a live project works too.
+- Charts reuse the overview's loading, permissions and live refresh. Burn-down charts from the journal are not done; they need journal aggregates (later).
+- CSV and XLSX export from grids stays with the grid work.

@@ -139,6 +139,12 @@ Deck start and update fixes (`apps/deck`, 2026-12-08, reported by the owner):
 - Status "Connecting…" (`connectionStatus` in `launcher.js`): during the start's update check, the agent start and its first connection, and for 15 s after a lost connection, Deck shows "Connecting…" (light blue tray icon) and polls the agent every second. "Offline" and the "Cannot reach the server" notice appear only when Deck's own call to the server failed or the agent has not connected within 15 s.
 - Not checked in a built installer yet: run `publish-deck.cmd` and watch an update.
 
+Import (ADR-0063, stage 11 of `docs/plans/shotgrid-parity.md`, `stage/p11-import`, 2026-12-14, server and CLI; the web page is the next PR):
+- `POST /api/import { type, project?, columns, rows, match?, dryRun? }` (`apps/server/src/data/import.ts`): cells converted per field type on the server, links by `#id` or display value, `match` updates records found by a key field, unchanged rows skipped, one batch with an undo `tx`; a dry run runs the same batch and rolls back (`applyBatch` option `dryRun`).
+- Shared: `parseCsv` (separator guessed), `parseEdl` and `edlRows` (CMX 3600, drop frame, clip names, locators; cut in and out from a start frame with handles).
+- CLI: `coreline import TYPE FILE|- [--map] [--match] [--project] [--dry-run]`, `--edl --fps N`.
+- Next in stage 11: the web import page (mapping, preview, dry run), project templates, charts on the overview, the rollup rule editor.
+
 ## Done
 
 - Stage 0 and M1 are in `main` (PRs #1-#10): test runner (ADR-0004), 10M-record generator and benchmarks (`docs/benchmarks/`), storage decision (ADR-0001), install / backup / restore / move scripts tested in CI (ADR-0005), filter language (ADR-0006), data core with journal (ADR-0007), HTTP API (`docs/API.md`), schema export and import, background field storage moves (ADR-0008), GitHub Codespaces setup (`.devcontainer/`).

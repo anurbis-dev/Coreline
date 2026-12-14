@@ -13,6 +13,7 @@ import { SchemaCache } from "./schema-cache.ts";
 import { checkTasksModel, isTasksModel, modelFor } from "../tasks/model.ts";
 import { applyTemplates, autoTemplates, MAX_APPLY_RECORDS } from "../tasks/templates.ts";
 import { scheduleTask, type ScheduleInput } from "../tasks/schedule.ts";
+import { importRecords, MAX_IMPORT_ROWS, type ImportInput } from "../data/import.ts";
 import { inContext, overviewFor, READS, readRequest, type ReadKind } from "./overview.ts";
 
 const MAX_READS = 20;
@@ -505,6 +506,31 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
           await Promise.all(Array.from({ length: Math.min(READ_PARALLEL, requests.length) }, worker));
           return { results };
         },
+      );
+
+      // Import (ADR-0063): a table of text mapped to fields, converted and matched on the server, one batch with undo.
+      api.post(
+        "/import",
+        {
+          bodyLimit: 32 * 1024 * 1024,
+          schema: {
+            body: {
+              type: "object",
+              required: ["type", "columns", "rows"],
+              additionalProperties: false,
+              properties: {
+                type: KEY,
+                project: { type: "integer", minimum: 1 },
+                columns: { type: "array", minItems: 1, maxItems: 200, items: { anyOf: [KEY, { type: "null" }] } },
+                rows: { type: "array", maxItems: MAX_IMPORT_ROWS, items: { type: "array", maxItems: 200, items: { type: "string", maxLength: 100000 } } },
+                match: KEY,
+                dryRun: { type: "boolean" },
+                timeZone: TIME_ZONE,
+              },
+            },
+          },
+        },
+        async (req) => withSchemaRetry(req, (schema, access) => importRecords(deps.pool, schema, access, req.body as ImportInput)),
       );
 
       // Task templates applied to existing records, as one batch with undo (ADR-0058).
