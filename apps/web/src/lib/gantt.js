@@ -1,0 +1,158 @@
+// The Gantt panel of the tasks page (plan B4, ADR-0059), the pure part: which fields are the bar's dates and the
+// dependencies (from `tasks.model`, rule 1), dates as day positions and back, bars, the change a drag makes, and the
+// warnings for tasks that start before what they wait for ends.
+//
+// Positions are in days since 1970-01-01 (UTC). A date field's value is a whole day; the end date is the bar's last
+// day, so the bar ends at the next day's start. A date-time is exact.
+
+/**
+ * @typedef {import("./schema.js").Schema} Schema
+ * @typedef {import("./schema.js").Field} Field
+ * @typedef {import("./schema.js").EntityType} EntityType
+ * @typedef {{ type: EntityType, start: Field, end: Field, dependencies: Field | null, name: Field | null, status: Field | null }} GanttModel
+ * @typedef {{ from: number, to: number, start: boolean, end: boolean, inverted?: boolean }} Bar `from`/`to` in days;
+ *   `start`/`end`: whether that date is set (a bar with one date is one day long); `inverted`: the start is after the
+ *   end (drawn between them, not dragged)
+ * @typedef {"move" | "start" | "end"} DragMode
+ */
+
+const DAY = 86_400_000;
+
+/**
+ * The task model as the Gantt needs it, on the task type's page; null elsewhere, or without start and end fields.
+ * @param {Schema} schema
+ * @param {import("./ui-settings.js").TasksModel | null} model
+ * @param {string} typeKey
+ * @returns {GanttModel | null}
+ */
+export function ganttModelOf(schema, model, typeKey) {
+  if (!model || model.type !== typeKey || !model.start || !model.end) return null;
+  const type = schema.entityTypes.find((t) => t.key === typeKey && t.enabled !== false);
+  const field = (/** @type {string | null} */ key) => (key ? (type?.fields.find((f) => f.key === key && f.enabled !== false) ?? null) : null);
+  const start = field(model.start);
+  const end = field(model.end);
+  const dated = (/** @type {Field | null} */ f) => f !== null && (f.type === "date" || f.type === "datetime");
+  if (!type || !dated(start) || !dated(end)) return null;
+  return { type, start: /** @type {Field} */ (start), end: /** @type {Field} */ (end), dependencies: field(model.dependencies), name: field(model.name), status: field(model.status) };
+}
+
+/**
+ * A date or date-time value as a day position; null for no value or one that cannot be read.
+ * @param {unknown} value
+ * @param {string} fieldType
+ * @returns {number | null}
+ */
+export function dayOf(value, fieldType) {
+  if (typeof value !== "string" || !value) return null;
+  if (fieldType === "date") {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+    return m ? Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) / DAY : null;
+  }
+  const ms = Date.parse(value);
+  return Number.isNaN(ms) ? null : ms / DAY;
+}
+
+/**
+ * A day position as a value of the field's type: a date is the day it falls in, a date-time the exact instant.
+ * @param {number} day
+ * @param {string} fieldType
+ */
+export function valueOf(day, fieldType) {
+  const d = new Date(Math.round(day * DAY));
+  return fieldType === "date" ? d.toISOString().slice(0, 10) : d.toISOString();
+}
+
+/**
+ * A task's bar, or null when it has neither date.
+ * @param {Record<string, unknown>} fields
+ * @param {GanttModel} gm
+ * @returns {Bar | null}
+ */
+export function barOf(fields, gm) {
+  const s = dayOf(fields[gm.start.key], gm.start.type);
+  const e0 = dayOf(fields[gm.end.key], gm.end.type);
+  // A date end is the last day: the bar reaches the end of it.
+  const e = e0 === null ? null : gm.end.type === "date" ? e0 + 1 : e0;
+  if (s === null && e === null) return null;
+  if (s !== null && e !== null) {
+    const startEnd = s + (gm.start.type === "date" ? 1 : 0);
+    return { from: Math.min(s, e), to: Math.max(e, startEnd), start: true, end: true, ...(startEnd > e ? { inverted: true } : {}) };
+  }
+  if (s !== null) return { from: s, to: s + 1, start: true, end: false };
+  return { from: /** @type {number} */ (e) - 1, to: /** @type {number} */ (e), start: false, end: true };
+}
+
+/**
+ * The dates a drag gives: the bar moved, or one of its ends moved, by a number of days (whole days when either field
+ * is a date). Only dates the task has, or the one end dragged, are written; an end never passes the other.
+ * @param {Bar} bar
+ * @param {GanttModel} gm
+ * @param {DragMode} mode
+ * @param {number} days
+ * @returns {{ start?: string, end?: string } | null} null when nothing changes
+ */
+export function dragDates(bar, gm, mode, days) {
+  const whole = gm.start.type === "date" || gm.end.type === "date";
+  const by = whole ? Math.round(days) : days;
+  // A start after the end is fixed in the table first: a drag would write dates nobody chose.
+  if (by === 0 || bar.inverted) return null;
+  const endValue = (/** @type {number} */ to) => valueOf(gm.end.type === "date" ? to - 1 : to, gm.end.type);
+  /** @type {{ start?: string, end?: string }} */
+  const out = {};
+  if (mode === "move") {
+    if (bar.start) out.start = valueOf(bar.from + by, gm.start.type);
+    if (bar.end) out.end = endValue(bar.to + by);
+    if (!bar.start && !bar.end) return null;
+  } else if (mode === "start") {
+    const from = Math.min(bar.from + by, bar.to - (whole ? 1 : 0));
+    if (from === bar.from) return null;
+    out.start = valueOf(from, gm.start.type);
+  } else {
+    const to = Math.max(bar.to + by, bar.from + (whole ? 1 : 0));
+    if (to === bar.to) return null;
+    out.end = endValue(to);
+  }
+  return out;
+}
+
+/**
+ * The tasks a task waits for, from its dependency field.
+ * @param {Record<string, unknown>} fields
+ * @param {GanttModel} gm
+ * @returns {number[]}
+ */
+export function upstreamOf(fields, gm) {
+  if (!gm.dependencies) return [];
+  const v = fields[gm.dependencies.key];
+  return Array.isArray(v) ? v.map((r) => Number(/** @type {{ id?: unknown }} */ (r)?.id)).filter((id) => Number.isInteger(id)) : [];
+}
+
+/**
+ * Whether a task starts before a task it waits for ends.
+ * @param {Bar} bar
+ * @param {Bar} upstream
+ */
+export function startsTooEarly(bar, upstream) {
+  return bar.from < upstream.to - 1e-9;
+}
+
+/**
+ * The days the timeline shows: from some weeks before today to some months after, widened to the bars given (with
+ * some room around them), so every task can be reached.
+ * @param {number} today a day position
+ * @param {Bar[]} [bars]
+ */
+export function defaultRange(today, bars = []) {
+  let from = Math.floor(today) - 42;
+  let to = from + 365;
+  for (const b of bars) {
+    from = Math.min(from, Math.floor(b.from) - 14);
+    to = Math.max(to, Math.ceil(b.to) + 30);
+  }
+  return { from, to };
+}
+
+/** Today as a day position, in the viewer's time zone (a date field's day). @param {Date} [now] */
+export function todayDay(now = new Date()) {
+  return Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) / DAY;
+}
