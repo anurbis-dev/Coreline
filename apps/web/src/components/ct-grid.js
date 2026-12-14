@@ -26,6 +26,8 @@ import { createStaleWatch } from "../lib/stale-watch.js";
 import { MAX_SUMMARIES, MAX_SUMMARY_LEVELS, aggregateSpecs, groupPath, groupsComparable, summaryOps } from "../lib/summaries.js";
 import { filterSectionsOf, loadUiSettings, tasksModelOf } from "../lib/ui-settings.js";
 import { sameValue, storedThenFresh } from "../lib/local-store.js";
+import { MAX_TEMPLATES, templateTypeFor, templatesHere } from "../lib/task-templates.js";
+import { applyTemplates, loadTemplates } from "./entity/templates.js";
 import { ROLLUP_PREFIX, doneCount, doneValues, rollupAt, rollupField, rollupFieldOf, rollupsOf } from "../lib/rollups.js";
 import { STEP_PREFIX, cellFields, orderSteps, stepField, stepIdOf, stepModelOf, stepTasksSpec, tasksAt } from "../lib/step-columns.js";
 import { views } from "../lib/views.js";
@@ -35,7 +37,7 @@ import { icon } from "../ui/icons.js";
 import { openMenu } from "../ui/popover.js";
 import { openSheet } from "../ui/sheet.js";
 import { splitResizer } from "../ui/split.js";
-import { showError, showUndo } from "../ui/toast.js";
+import { showError, showMessage, showUndo } from "../ui/toast.js";
 import { addField, editField as editFieldForm, typeLabel } from "./admin-schema.js";
 import { canAddToList, openAddToList } from "./entity/add-to-list.js";
 import { BatchBar } from "./entity/batch-bar.js";
@@ -175,6 +177,14 @@ export class CtGrid extends HTMLElement {
   stepModel = null;
   /** @type {import("../lib/step-columns.js").Step[]} the pipeline steps, in order */
   steps = [];
+  /** @type {import("../lib/task-templates.js").TemplateChoice[] | null} this type's task templates; null: none or not read */
+  templates = null;
+  /** Whether more templates exist than were read. */
+  templatesCut = false;
+  /** @type {string | null} the template type, when this page's type has templates */
+  templateType = null;
+  /** Rows whose templates are being applied now. */
+  applying = new Set();
   /** Step cells creating a task now, by `row:step`. */
   stepCreating = new Set();
   /** Rollup cells applying their suggestion now, by `row:key`. */
@@ -246,6 +256,7 @@ export class CtGrid extends HTMLElement {
       ([schema, ui]) => {
         this.studioSections = filterSectionsOf(ui);
         this.loadSteps(schema, tasksModelOf(ui));
+        this.loadTemplateList(schema, tasksModelOf(ui));
         this.start(schema);
       },
       (e) => render(this, h("p", { class: "ct-form__error", role: "alert" }, t(errorMessageKey(e)))),
@@ -471,6 +482,86 @@ export class CtGrid extends HTMLElement {
         if (!(e instanceof ApiError && (e.status === 403 || e.status === 404))) showError(t("steps.unavailable"));
       },
     );
+  }
+
+  /**
+   * The task templates of this page's type (plan B3), read behind the page: the batch bar and empty step cells offer
+   * them. Templates that cannot be read are simply not offered.
+   * @param {Schema} schema
+   * @param {import("../lib/ui-settings.js").TasksModel | null} model
+   */
+  loadTemplateList(schema, model) {
+    this.templateType = templateTypeFor(schema, model, this.params.type ?? "");
+    this.refreshTemplates();
+  }
+
+  /** Reads the templates again (after the page opens, and whenever a menu offers them), for this project. */
+  refreshTemplates() {
+    const templateType = this.templateType;
+    if (!templateType) return;
+    loadTemplates(templateType, this.params.type ?? "").then(
+      (list) => {
+        if (!this.isConnected) return;
+        this.templates = templatesHere(list, this.projectId);
+        this.templatesCut = list.length >= MAX_TEMPLATES;
+        this.batch.draw();
+      },
+      () => {},
+    );
+  }
+
+  /**
+   * Applies task templates to records (the named one, or each record's matching ones): only missing tasks are created,
+   * as one transaction with undo. The rows are busy meanwhile; their step columns follow the new tasks live.
+   * @param {number[]} ids
+   * @param {number} [template]
+   */
+  async applyTemplatesTo(ids, template) {
+    const type = this.type;
+    // Records already being applied are left to that run; if all are, say so.
+    const free = ids.filter((id) => !this.applying.has(id));
+    if (!type || !ids.length) return;
+    if (!free.length) {
+      showMessage(t("templates.busy"));
+      return;
+    }
+    for (const id of free) this.applying.add(id);
+    this.batch.draw();
+    this.drawFooter();
+    this.scheduleDraw();
+    try {
+      await applyTemplates(type.key, free, template);
+      // The rows shown read their tasks again before they are free (the others when they are shown).
+      const view = this.view;
+      if (view) {
+        for (const id of free) view.staleColumns.add(id);
+        await view.refreshShown().catch(() => {});
+      }
+    } catch (e) {
+      showError(e);
+    } finally {
+      for (const id of free) this.applying.delete(id);
+      this.batch.draw();
+      this.drawFooter();
+      this.scheduleDraw();
+    }
+  }
+
+  /**
+   * The template choices for records: each record's matching templates, then each template by name.
+   * @param {number[]} ids
+   * @returns {import("../ui/popover.js").MenuItem[]}
+   */
+  templateItems(ids) {
+    const list = this.templates ?? [];
+    // The list is read again for the next time (a template added or removed meanwhile).
+    queueMicrotask(() => this.refreshTemplates());
+    return [
+      { label: t("templates.matching"), hint: t("templates.matchingHint"), onSelect: () => void this.applyTemplatesTo(ids) },
+      ...(list.length ? [{ heading: t("templates.title") }] : []),
+      ...list.map((tpl) => ({ label: tpl.name, ...(tpl.auto ? { hint: t("templates.auto") } : {}), onSelect: () => void this.applyTemplatesTo(ids, tpl.id) })),
+      ...(this.templatesCut ? [{ label: t("templates.cut", { max: MAX_TEMPLATES }), disabled: true }] : []),
+    ];
   }
 
   /**
@@ -1435,6 +1526,8 @@ export class CtGrid extends HTMLElement {
       h("span", {}, t("grid.selected"), " ", h("strong", { class: "ct-page__footer-accent" }, this.selected.size)),
       h("span", { class: "ct-page__live", "data-state": state, role: "status" }, t(state === "live" ? "grid.live" : state === "connecting" ? "grid.connecting" : "grid.offline")),
       view?.error ? h("span", { class: "ct-page__footer-error", role: "alert" }, t("grid.viewError")) : null,
+      // Templates being applied stay visible to the end, whatever is selected meanwhile.
+      this.applying.size ? h("span", { role: "status" }, t("templates.applyingCount", { count: this.applying.size })) : null,
     );
   }
 
@@ -1590,7 +1683,8 @@ export class CtGrid extends HTMLElement {
     if (tasks === null && columns) return h("span", { class: "ct-muted", title: t("grid.notFetchedHint") }, t("grid.notFetched"));
     if (tasks === null) return h("span", { class: "ct-table__placeholder" });
     if (!tasks.length) {
-      const busy = this.stepCreating.has(`${row.id}:${stepId}`);
+      // Busy while this task is created, or while templates are applied to the row.
+      const busy = this.stepCreating.has(`${row.id}:${stepId}`) || this.applying.has(row.id);
       return h(
         "button",
         {
@@ -1600,7 +1694,22 @@ export class CtGrid extends HTMLElement {
           "aria-label": t("steps.create", { step: step.label }),
           disabled: busy,
           "aria-busy": String(busy),
-          onclick: () => void this.createStepTask(row, step),
+          onclick: (/** @type {Event} */ e) => {
+            // With templates, the cell offers them beside a single task (plan B3).
+            if (!this.templates?.length) {
+              void this.createStepTask(row, step);
+              return;
+            }
+            void openMenu({
+              anchor: /** @type {Element} */ (e.currentTarget),
+              items: [
+                { label: t("steps.create", { step: step.label }), icon: "plus", onSelect: () => void this.createStepTask(row, step) },
+                { separator: true },
+                { heading: t("templates.applyTo", { record: this.type?.label ?? "" }) },
+                ...this.templateItems([row.id]),
+              ],
+            });
+          },
         },
         busy ? t("steps.creating") : icon("plus", { size: 12 }),
       );

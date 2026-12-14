@@ -1455,5 +1455,36 @@
   "timeLog.note": "Note",
   "timeLog.invalid": "Enter a time from a minute to a day, like 1h30m, 45m or 90.",
   "timeLog.saved": "Changed {field} and logged the time",
-  "timeLog.timePlaceholder": "1h30m"
+  "timeLog.timePlaceholder": "1h30m",
+  "templates.title": "Templates",
+  "templates.apply": "Apply task templates",
+  "templates.applying": "Applying templates…",
+  "templates.applyTo": "Apply task templates to this {record}",
+  "templates.matching": "Matching templates",
+  "templates.matchingHint": "by type, project and condition",
+  "templates.auto": "on create",
+  "templates.applied": {
+    "one": "{count} task created",
+    "other": "{count} tasks created"
+  },
+  "templates.nothingMissing": "Nothing missing: every task of the templates is there",
+  "templates.tooMany": "At most {max} records at a time",
+  "templates.appliedSome": {
+    "one": "{count} task created; {skipped} records had no template",
+    "other": "{count} tasks created; {skipped} records had no template"
+  },
+  "templates.noneApply": {
+    "one": "No template applies to this record",
+    "other": "No template applies to these {count} records"
+  },
+  "templates.nothingMissingSome": {
+    "one": "Nothing created: the others are complete, {count} record had no template",
+    "other": "Nothing created: the others are complete, {count} records had no template"
+  },
+  "templates.busy": "Templates are already being applied to these records",
+  "templates.applyingCount": {
+    "one": "Applying templates to {count} record…",
+    "other": "Applying templates to {count} records…"
+  },
+  "templates.cut": "Only the first {max} templates are listed"
 }
