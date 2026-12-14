@@ -6,7 +6,7 @@ import { dirname } from "node:path";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { WebSocket } from "ws";
-import { availablePlugins, enabledPlugins, PathError, type SoftwareDef } from "@coreline/shared";
+import { availablePlugins, edlRows, enabledPlugins, parseCsv, parseEdl, PathError, type SoftwareDef } from "@coreline/shared";
 import { envVar, makeFolders, nextWorkFile, publishFile, TargetExistsError, type ApiCall } from "@coreline/shared/node";
 
 export const EXIT = { ok: 0, usage: 1, auth: 2, notFound: 3, conflict: 4, invalid: 5, server: 6 } as const;
@@ -68,6 +68,9 @@ Bulk         bulk TYPE (--ids 1,2,3 | --filter JSON) [--set k=v...] [--add field
                   [--remove field=JSON...] [--expect COUNT]      (one transaction; prints its tx for undo)
                   [--move field=JSON...] [--before field=JSON...]   (ADR-0043: place appended / moved list items)
              undo TX [--partial]
+Import       import TYPE FILE|- [--map COLUMN=field,...] [--match FIELD] [--project ID] [--dry-run] [--tz ZONE]   (ADR-0063; CSV with a header row)
+             import TYPE FILE.edl --edl --fps N [--start FRAME] [--handles N] --map name=code,cut_in=cut_in,... (EDL columns: order, name, reel,
+                  clip, duration, source_in, source_out, record_in, record_out, head_in, cut_in, cut_out, tail_out; undo with the printed tx)
 Lists        links TYPE ID FIELD                          (an ordered list field, e.g. a playlist's versions; ADR-0043)
              links TYPE ID FIELD --add REF... [--before REF] | --add-filter JSON [--sort f,-g] [--before REF]
              links TYPE ID FIELD --move REF... [--before REF] | --remove REF...   (REF: ID or TYPE:ID)
@@ -303,6 +306,8 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
       const [tx] = need(positionals, 1, "undo TX [--partial]");
       return (await client(io)).call("POST", "/api/undo", { tx: int(tx, "TX"), partial: values.partial ?? false });
     }
+    case "import":
+      return importFile(rest, io);
     case "folders":
     case "workfile":
     case "publish":
@@ -323,6 +328,63 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
 }
 
 // --- Commands -------------------------------------------------------------------------------------
+
+/** CSV or EDL rows into POST /api/import (ADR-0063). Without --map a CSV header names the fields itself. */
+async function importFile(rest: string[], io: Io): Promise<unknown> {
+  const { values, positionals } = parse(rest, {
+    map: { type: "string" },
+    match: { type: "string" },
+    project: { type: "string" },
+    "dry-run": { type: "boolean" },
+    tz: { type: "string" },
+    edl: { type: "boolean" },
+    fps: { type: "string" },
+    start: { type: "string" },
+    handles: { type: "string" },
+  });
+  const [type, file] = need(positionals, 2, "import TYPE FILE|- [--map COLUMN=field,...] [--match FIELD] [--project ID] [--dry-run]");
+  const text = file === "-" ? await io.readStdin() : await readFile(file!, "utf8");
+  let header: string[];
+  let rows: string[][];
+  if (values.edl) {
+    if (!values.fps) throw new CliError(EXIT.usage, "--edl needs --fps");
+    const fps = Number(values.fps);
+    if (!(fps > 0)) throw new CliError(EXIT.usage, "--fps must be a positive number");
+    const table = edlRows(parseEdl(text), {
+      fps,
+      ...(values.start ? { startFrame: int(values.start, "--start") } : {}),
+      ...(values.handles ? { handles: int(values.handles, "--handles") } : {}),
+    });
+    if (!values.map) throw new CliError(EXIT.usage, "--edl needs --map, e.g. --map name=code,order=cut_order,cut_in=cut_in,cut_out=cut_out");
+    header = [...table.columns];
+    rows = table.rows;
+  } else {
+    // Blank lines stay, so the server's row numbers are the file's data rows (row 1: the line after the header).
+    [header = [], ...rows] = parseCsv(text);
+  }
+  let columns: Array<string | null> = header.map((h) => h.trim() || null);
+  if (values.map) {
+    const map = new Map<string, string>();
+    for (const pair of values.map.split(",")) {
+      const at = pair.lastIndexOf("=");
+      if (at <= 0 || at === pair.length - 1) throw new CliError(EXIT.usage, `--map wants COLUMN=field, got "${pair}"`);
+      map.set(pair.slice(0, at).trim().toLowerCase(), pair.slice(at + 1).trim());
+    }
+    const known = new Set(header.map((h) => h.trim().toLowerCase()));
+    for (const name of map.keys()) if (!known.has(name)) throw new CliError(EXIT.usage, `--map names column "${name}", which the file does not have`);
+    columns = header.map((h) => map.get(h.trim().toLowerCase()) ?? null);
+  }
+  return (await client(io)).call("POST", "/api/import", {
+    type,
+    columns,
+    rows,
+    ...(values.project ? { project: int(values.project, "--project") } : {}),
+    ...(values.match ? { match: values.match } : {}),
+    ...(values["dry-run"] ? { dryRun: true } : {}),
+    // Date-times without an offset are read in this computer's zone unless --tz says otherwise.
+    timeZone: values.tz ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
+  });
+}
 
 async function login(rest: string[], io: Io): Promise<unknown> {
   const { values } = parse(rest, { server: { type: "string" }, login: { type: "string" }, "password-stdin": { type: "boolean" }, local: { type: "boolean" } });
