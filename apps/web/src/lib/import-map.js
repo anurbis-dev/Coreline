@@ -18,7 +18,7 @@ export const isEdl = (name) => /\.edl$/i.test(name);
 
 /**
  * A parsed CSV as a table: its first row is the header. Trailing blank lines are no rows; blank lines between rows
- * stay, so the server's row numbers match the file's.
+ * stay, so the server's row N is the Nth row after the header (a spreadsheet's row N + 1).
  * @param {string[][]} cells
  * @returns {Table}
  */
@@ -58,9 +58,12 @@ export function autoMap(header, type, edl = false) {
   const used = new Set();
   return header.map((h) => {
     const n = norm(h);
+    if (!n) return null;
     const wanted = edl && n === "name" && type.displayField ? type.displayField : null;
-    const f = fields.find((x) => !used.has(x.key) && (x.key === wanted || norm(x.key) === n || norm(x.label) === n));
-    if (!f || !n) return null;
+    const free = fields.filter((x) => !used.has(x.key));
+    // An EDL's name first, then a field's key, then its label: "code" is the field code even after one labelled Code.
+    const f = free.find((x) => x.key === wanted) ?? free.find((x) => norm(x.key) === n) ?? free.find((x) => norm(x.label) === n);
+    if (!f) return null;
     used.add(f.key);
     return f.key;
   });

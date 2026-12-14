@@ -22,6 +22,9 @@ import { hideToast, showUndo } from "../ui/toast.js";
  * @typedef {{ creates: number, updates: number, unchanged: number, errors: { row: number, column?: number, message: string }[], rows: ImportRow[], tx?: number }} ImportResult
  */
 
+/** Problems listed at once; the count says how many there are. */
+const MAX_ERRORS_SHOWN = 200;
+
 /**
  * The import page's address for a type, in a project or studio-wide.
  * @param {string} type
@@ -52,6 +55,8 @@ export class CtImport extends HTMLElement {
   busy = "";
   /** @type {ImportResult | null} */
   done = null;
+  /** Transactions being undone or undone: the page's Undo and the toast's are one. @type {Set<number>} */
+  undoing = new Set();
   body = h("div", { class: "ct-import__body" });
   message = h("p", { class: "ct-form__error", role: "alert" });
   note = h("p", { class: "ct-import__note", role: "status" });
@@ -89,6 +94,10 @@ export class CtImport extends HTMLElement {
     );
     if (!this.type) {
       render(this.body, h("p", {}, t("import.unknownType")));
+      return;
+    }
+    if (this.type.enabled === false) {
+      render(this.body, h("p", {}, t("import.switchedOff")));
       return;
     }
     if (this.type.projectScoped && this.projectId === null) {
@@ -166,7 +175,8 @@ export class CtImport extends HTMLElement {
       ),
       this.table ? this.mapping() : null,
       this.table ? this.actions() : null,
-      this.done ? this.doneView() : this.checked ? this.resultView(this.checked.result) : null,
+      // A check is shown only for exactly what it checked: a changed mapping or file makes it a new question.
+      this.done ? this.doneView() : this.checked?.key === this.key() ? this.resultView(this.checked.result) : null,
     );
   }
 
@@ -188,11 +198,17 @@ export class CtImport extends HTMLElement {
           step: key === "fps" ? "any" : "1",
           value: String(this.edl[key]),
           onchange: (/** @type {Event} */ e) => {
-            const v = Number(/** @type {HTMLInputElement} */ (e.target).value);
-            if (!(v >= min) || (key === "fps" && v <= 0)) return;
+            const input = /** @type {HTMLInputElement} */ (e.target);
+            const v = input.value.trim() === "" ? NaN : Number(input.value);
+            // A value the table cannot use goes back to the one in use, so the field never shows what is not applied.
+            if (!(v >= min) || (key === "fps" && v <= 0) || (key !== "fps" && !Number.isInteger(v))) {
+              input.value = String(this.edl[key]);
+              return;
+            }
             this.edl = { ...this.edl, [key]: v };
             this.readFile();
             this.checked = null;
+            this.done = null;
             this.draw();
           },
         }),
@@ -298,7 +314,7 @@ export class CtImport extends HTMLElement {
         timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       });
       if (!this.isConnected) return;
-      if (dryRun || result.errors.length || result.tx === undefined) this.checked = { key, result };
+      if (dryRun || result.errors.length || result.tx === undefined) this.checked = key === this.key() ? { key, result } : null;
       else {
         this.done = result;
         this.checked = null;
@@ -307,6 +323,8 @@ export class CtImport extends HTMLElement {
       }
     } catch (e) {
       this.message.textContent = errorText(e);
+      // An import that failed on the way back may have been written: check again before importing again.
+      if (!dryRun) this.checked = null;
     } finally {
       this.busy = "";
       if (this.isConnected) this.draw();
@@ -315,7 +333,14 @@ export class CtImport extends HTMLElement {
 
   /** @param {number} tx */
   async undo(tx) {
-    await api("POST", "/undo", { tx });
+    if (this.undoing.has(tx)) return;
+    this.undoing.add(tx);
+    try {
+      await api("POST", "/undo", { tx });
+    } catch (e) {
+      this.undoing.delete(tx);
+      throw e;
+    }
     // The toast's Undo and the page's are the same transaction: once undone, neither is offered again.
     hideToast();
     if (!this.isConnected) return;
@@ -336,7 +361,7 @@ export class CtImport extends HTMLElement {
           h(
             "ul",
             { class: "ct-import__list" },
-            result.errors.slice(0, 200).map((e) =>
+            result.errors.slice(0, MAX_ERRORS_SHOWN).map((e) =>
               h(
                 "li",
                 {},
@@ -346,17 +371,20 @@ export class CtImport extends HTMLElement {
               ),
             ),
           ),
+          result.errors.length > MAX_ERRORS_SHOWN ? h("p", { class: "ct-muted" }, t("import.firstProblems", { count: MAX_ERRORS_SHOWN })) : null,
         )
       : null;
     const changes = result.rows.filter((r) => r.op !== "unchanged");
+    const total = result.creates + result.updates + result.unchanged;
     return h(
       "section",
       { class: "ct-import__section" },
       h("h2", { class: "ct-import__heading" }, t(result.errors.length ? "import.resultHeadingErrors" : "import.resultHeading")),
       summary,
+      h("p", { class: "ct-form__hint ct-muted" }, t("import.rowsCounted")),
       errors,
       changes.length ? h("ul", { class: "ct-import__list ct-import__changes" }, changes.map((r) => this.changeItem(r))) : null,
-      result.rows.length < result.creates + result.updates + result.unchanged ? h("p", { class: "ct-muted" }, t("import.firstRows", { count: result.rows.length })) : null,
+      result.rows.length < total ? h("p", { class: "ct-muted" }, t("import.firstRows", { count: result.rows.length })) : null,
     );
   }
 

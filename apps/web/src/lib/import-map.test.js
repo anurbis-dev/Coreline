@@ -25,6 +25,9 @@ test("columns find their fields by key or label, each once; an EDL's name is the
   assert.deepEqual(autoMap(["Shot Code", "cut in", "STATUS", "status", "Thumbnail", "", "Notes"], shot), ["code", "cut_in", "status", null, null, null, null]);
   assert.deepEqual(autoMap(["order", "name", "cut_in"], shot, true), [null, "code", "cut_in"]);
   assert.equal(defaultMatch(["code", null], shot), "code");
+  // A key beats an earlier field's label.
+  const named = { ...shot, fields: [field({ key: "name", label: "Code" }), ...shot.fields] };
+  assert.deepEqual(autoMap(["code", "Code"], named), ["code", "name"]);
   assert.equal(defaultMatch([null, "cut_in"], shot), "");
 });
 

@@ -1533,7 +1533,7 @@
   },
   "import.rowN": "Row {row}",
   "import.rowColumn": "Row {row}, {column}:",
-  "import.firstRows": "The first {count} rows are shown.",
+  "import.firstRows": "Changes are listed for the first {count} rows.",
   "import.op.create": "New",
   "import.op.update": "Update",
   "import.op.unchanged": "Same",
@@ -1548,5 +1548,8 @@
   "import.undone": "The import was undone.",
   "import.resultHeadingErrors": "Problems to fix",
   "import.fixFirst": "Fix the problems in the file or the mapping, then check again.",
-  "import.nothingToDo": "Every row already matches its record: there is nothing to import."
+  "import.nothingToDo": "Every row already matches its record: there is nothing to import.",
+  "import.switchedOff": "This type is switched off in this project.",
+  "import.firstProblems": "The first {count} problems are listed.",
+  "import.rowsCounted": "Row 1 is the first row after the header."
 }

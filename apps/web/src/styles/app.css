@@ -1697,6 +1697,7 @@ textarea.ct-field__input {
 ct-grid,
 ct-record,
 ct-inbox,
+ct-import,
 ct-my-tasks {
   display: flex;
   flex: 1;
