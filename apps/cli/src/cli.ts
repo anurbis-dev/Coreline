@@ -762,7 +762,6 @@ export function parseDuration(text: string): number {
   return seconds;
 }
 
-/** Task templates (ADR-0058): list them, or apply them to records as one batch with undo. */
 /** The workload grid (ADR-0064): people × weeks from task bids, dates and bookings, from today's week by default. */
 async function workload(rest: string[], io: Io): Promise<unknown> {
   const { values, positionals } = parse(rest, { from: { type: "string" }, weeks: { type: "string" }, project: { type: "string" }, people: { type: "string" }, group: { type: "string" }, tz: { type: "string" } });
@@ -779,6 +778,7 @@ async function workload(rest: string[], io: Io): Promise<unknown> {
   });
 }
 
+/** Task templates (ADR-0058): list them, or apply them to records as one batch with undo. */
 async function tasks(rest: string[], io: Io): Promise<unknown> {
   const [sub, ...more] = rest;
   const usage = "tasks templates [TYPE] | tasks apply-template TYPE --ids 1,2,3 [--template ID] | tasks schedule ID [--start D] [--end D] [--shift] [--version V] | tasks log TASK DURATION [--date D] [--note TEXT] | tasks time TASK...";

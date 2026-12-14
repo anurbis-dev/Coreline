@@ -7,7 +7,7 @@ import { t } from "../i18n/index.js";
 import { api, errorMessageKey } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
 import { recordHref } from "../lib/record-paths.js";
-import { loadSchema } from "../lib/schema.js";
+import { choicesOf, loadSchema } from "../lib/schema.js";
 import { createStaleWatch } from "../lib/stale-watch.js";
 import { loadUiSettings, tasksModelOf, workloadModelOf } from "../lib/ui-settings.js";
 import { addWeeks, cellLevel, groupPeople, mondayOf, today } from "../lib/workload.js";
@@ -23,6 +23,16 @@ import { openPopover } from "../ui/popover.js";
 
 const WEEK_CHOICES = [4, 8, 12, 26];
 
+/**
+ * A value of the page's address, when it has the expected form.
+ * @param {string} key
+ * @param {RegExp} form
+ */
+function readParam(key, form) {
+  const v = new URLSearchParams(location.search).get(key);
+  return v !== null && form.test(v) ? v : null;
+}
+
 export class CtWorkload extends HTMLElement {
   /** @type {{ project?: string }} */
   params = {};
@@ -32,10 +42,11 @@ export class CtWorkload extends HTMLElement {
   model = null;
   /** @type {import("../lib/ui-settings.js").TasksModel | null} */
   tasks = null;
-  from = mondayOf(today());
-  weeks = 8;
+  // The week, the number of weeks and the group are kept in the address, so they survive choosing a project.
+  from = mondayOf(readParam("from", /^\d{4}-\d{2}-\d{2}$/) ?? today());
+  weeks = WEEK_CHOICES.includes(Number(readParam("weeks", /^\d+$/))) ? Number(readParam("weeks", /^\d+$/)) : 8;
   /** @type {number | null} */
-  group = null;
+  group = readParam("group", /^\d+$/) ? Number(readParam("group", /^\d+$/)) : null;
   /** @type {Grid | null} */
   grid = null;
   /** @type {string | null} */
@@ -146,11 +157,13 @@ export class CtWorkload extends HTMLElement {
           "aria-label": t("workload.project"),
           onchange: (e) => {
             const v = /** @type {HTMLSelectElement} */ (e.target).value;
-            navigate(v ? `/projects/${v}/workload` : "/workload");
+            navigate(`${v ? `/projects/${v}/workload` : "/workload"}${this.query()}`);
           },
         },
         h("option", { value: "", selected: this.projectId === null }, t("workload.allProjects")),
         this.projects.map((p) => h("option", { value: String(p.id), selected: p.id === this.projectId }, p.name)),
+        // This page's project while the list is not read (or cannot be).
+        this.projectId !== null && !this.projects.some((p) => p.id === this.projectId) ? h("option", { value: String(this.projectId), selected: true }, t("workload.thisProject")) : null,
       ),
       this.groups.size
         ? h(
@@ -171,8 +184,15 @@ export class CtWorkload extends HTMLElement {
     );
   }
 
+  /** The page's choices as an address query. */
+  query() {
+    const q = new URLSearchParams({ from: this.from, weeks: String(this.weeks), ...(this.group !== null ? { group: String(this.group) } : {}) });
+    return `?${q}`;
+  }
+
   /** Reads the grid; a newer request wins over an older one still on its way. */
   load() {
+    history.replaceState(history.state, "", `${location.pathname}${this.query()}`);
     const ticket = ++this.ticket;
     this.loading = true;
     this.drawStatus();
@@ -302,6 +322,13 @@ export class CtWorkload extends HTMLElement {
           : Promise.resolve({ records: [] }),
       ]);
       const byId = new Map(tasks.records.map((/** @type {any} */ r) => [r.id, r]));
+      // A booking's kind by its label in the schema.
+      const kindField = b?.kind ? schema.entityTypes.find((x) => x.key === b.type)?.fields.find((f) => f.key === b.kind) : undefined;
+      const kindLabel = (/** @type {any} */ r) => {
+        const v = kindField ? r.fields[kindField.key] : null;
+        if (!kindField || v === null || v === undefined) return "";
+        return choicesOf(schema, kindField).find((c) => c.key === v)?.label ?? String(v);
+      };
       const name = (/** @type {any} */ r, /** @type {string} */ typeKey) => {
         const display = schema.entityTypes.find((x) => x.key === typeKey)?.displayField ?? tm.name;
         return String((display ? r.fields[display] : null) ?? `#${r.id}`);
@@ -335,7 +362,7 @@ export class CtWorkload extends HTMLElement {
                   h(
                     "li",
                     {},
-                    h("a", { href: recordHref(schema, { type: b?.type ?? "", id: r.id }) }, `${b?.kind ? String(r.fields[b.kind] ?? "") : ""} ${r.fields[b?.from ?? ""] ?? ""} – ${r.fields[b?.to ?? ""] ?? ""}`.trim()),
+                    h("a", { href: recordHref(schema, { type: b?.type ?? "", id: r.id }) }, t("workload.bookingLine", { kind: kindLabel(r), from: String(r.fields[b?.from ?? ""] ?? ""), to: String(r.fields[b?.to ?? ""] ?? "") })),
                     b?.percent && r.fields[b.percent] !== null && r.fields[b.percent] !== undefined ? h("span", { class: "ct-num ct-muted" }, `${r.fields[b.percent]}%`) : null,
                   ),
                 ),

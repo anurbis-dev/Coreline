@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { computeWorkload, dayOfDate, mondayOf, isWorkday } from "./workload.ts";
+import { computeWorkload, dayOfDate, mondayOf, isWorkday, workdaysBetween } from "./workload.ts";
 
 const mon = dayOfDate("2027-01-04");
 const ann = { id: 1, name: "Ann", group: null };
@@ -36,4 +36,18 @@ test("leave lowers capacity; bookings are planned load; overbooking", () => {
   assert.equal(w.over, true);
   const free = computeWorkload(mon, 1, [ann], [], [{ person: 1, leave: true, from: mon, to: mon + 6, share: 1 }]).people[0]!.weeks[0]!;
   assert.deepEqual([free.capacity, free.load, free.over], [0, 0, false], "a week of leave with nothing to do is not over");
+});
+
+test("working days are counted however long the task; its days in the range get their share", () => {
+  assert.equal(workdaysBetween(mon, mon + 6), 5);
+  assert.equal(workdaysBetween(mon + 5, mon + 6), 0);
+  assert.equal(workdaysBetween(mon, mon + 13), 10);
+  const from = dayOfDate("2023-01-02");
+  const to = dayOfDate("2027-12-31");
+  const g = computeWorkload(mon, 1, [ann], [{ id: 1, assignees: [1], bid: workdaysBetween(from, to), start: from, end: to }], []);
+  assert.equal(g.people[0]!.weeks[0]!.taskDays, 5, "a day a day, years in");
+  const weekend = computeWorkload(mon, 1, [ann], [{ id: 2, assignees: [1], bid: 2, start: mon + 5, end: mon + 6 }], []);
+  assert.equal(weekend.people[0]!.weeks[0]!.taskDays, 2, "a weekend task counts on its days");
+  const noBid = computeWorkload(mon, 1, [ann], [{ id: 3, assignees: [1], bid: null, start: mon, end: mon + 2 }], []);
+  assert.deepEqual([noBid.people[0]!.weeks[0]!.taskDays, noBid.people[0]!.unscheduled.count], [0, 0], "dated without a bid: no load, not unscheduled");
 });

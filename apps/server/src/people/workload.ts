@@ -25,6 +25,15 @@ export const mondayOf = (day: number) => day - ((weekday(day) + 6) % 7);
 export const dayOfDate = (iso: string) => Math.floor(Date.parse(`${iso.slice(0, 10)}T00:00:00Z`) / DAY);
 export const dateOfDay = (day: number) => new Date(day * DAY).toISOString().slice(0, 10);
 
+/** Working days (Monday to Friday) from `from` to `to`, both included, counted without walking the days. */
+export function workdaysBetween(from: number, to: number): number {
+  if (to < from) return 0;
+  const days = to - from + 1;
+  let count = Math.floor(days / 7) * 5;
+  for (let d = from + Math.floor(days / 7) * 7; d <= to; d++) if (isWorkday(d)) count++;
+  return count;
+}
+
 export interface WorkTask {
   id: number;
   assignees: number[];
@@ -81,7 +90,8 @@ export function computeWorkload(firstMonday: number, weeks: number, people: Work
   for (const t of tasks) {
     const who = t.assignees.filter((id) => index.has(id));
     if (!who.length) continue;
-    if (t.bid === null || t.bid <= 0 || (t.start === null && t.end === null)) {
+    // Without dates: unscheduled, whatever the week shown. With dates but no bid: no load to place.
+    if (t.start === null && t.end === null) {
       for (const id of who) {
         const u = unscheduled[index.get(id)!]!;
         u.count++;
@@ -89,16 +99,17 @@ export function computeWorkload(firstMonday: number, weeks: number, people: Work
       }
       continue;
     }
+    if (t.bid === null || t.bid <= 0) continue;
     const from = Math.min(t.start ?? t.end!, t.end ?? t.start!);
     const to = Math.max(t.start ?? t.end!, t.end ?? t.start!);
     if (to < firstMonday || from > rangeEnd) continue;
-    // Working days of the task; a task on a weekend only counts on its days as they are.
-    let days: number[] = [];
-    for (let d = from; d <= to && days.length <= 366 * 2; d++) if (isWorkday(d)) days.push(d);
-    if (!days.length) days = [from];
-    const perDay = t.bid / days.length / t.assignees.length;
-    for (const d of days) {
-      if (d < firstMonday || d > rangeEnd) continue;
+    // The bid is spread over all the task's working days (counted, however long the task); only the days in the
+    // range are walked. A task only on a weekend counts on its days as they are.
+    const total = workdaysBetween(from, to);
+    const weekendOnly = total === 0;
+    const perDay = t.bid / (weekendOnly ? to - from + 1 : total) / t.assignees.length;
+    for (let d = Math.max(from, firstMonday); d <= Math.min(to, rangeEnd); d++) {
+      if (!weekendOnly && !isWorkday(d)) continue;
       const w = Math.floor((d - firstMonday) / 7);
       for (const id of who) {
         const cell = grid[index.get(id)!]![w]!;
@@ -211,18 +222,22 @@ export async function readWorkload(pool: pg.Pool, schema: LoadedSchema, access: 
   const refs = people.map((p) => ({ type: model.person, id: p.id }));
 
   // Tasks of those people that overlap the range, and those without dates (unscheduled).
+  // Date-times are read in the reader's time zone: their bounds are a day wider than the range in UTC, and the days
+  // outside it are clipped when the grid is computed.
   const value = (key: string, day: number, end: boolean) => {
     const f = taskType.fields.get(key)!.def;
     if (f.type === "date") return dateOfDay(day);
-    return new Date((day + (end ? 1 : 0)) * DAY).toISOString();
+    return new Date((day + (end ? 2 : -1)) * DAY).toISOString();
   };
   const assigneesDef = taskType.fields.get(model.tasks.assignees)!.def;
   const assigned = assigneesDef.type === "multi_entity" ? { field: model.tasks.assignees, op: "contains_any", value: refs } : { field: model.tasks.assignees, op: "in", value: refs };
   const s = tm.start;
   const e = tm.end;
+  const closed = model.tasks.closed.length && tm.status && taskType.fields.has(tm.status) ? [{ not: { field: tm.status, op: "in", value: model.tasks.closed } }] : [];
   const taskFilter = {
     and: [
       assigned,
+      ...closed,
       ...(input.project !== undefined && taskType.projectScoped ? [{ field: "project", op: "is", value: { type: "project", id: input.project } }] : []),
       {
         or: [
@@ -278,7 +293,9 @@ export async function readWorkload(pool: pg.Pool, schema: LoadedSchema, access: 
         return b.project ? refIds(r.fields[b.project]).includes(input.project) : bookingType.projectScoped ? r.projectId === input.project : true;
       })
       .map((r) => {
-        const pct = b.percent ? Number(r.fields[b.percent]) : 100;
+        // An empty percent is the whole day, as without the field.
+        const raw = b.percent ? r.fields[b.percent] : null;
+        const pct = raw === null || raw === undefined || raw === "" ? 100 : Number(raw);
         const from = dayOfValue(r.fields[b.from], timeZone);
         const to = dayOfValue(r.fields[b.to], timeZone);
         return { person: refIds(r.fields[b.person])[0] ?? 0, leave: isLeave(r), from: from ?? to ?? 0, to: to ?? from ?? -1, share: Number.isFinite(pct) ? Math.max(0, Math.min(100, pct)) / 100 : 1 };

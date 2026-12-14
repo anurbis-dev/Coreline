@@ -48,7 +48,7 @@ export const STARTER_FILTER_SECTIONS: Record<string, Array<{ field: string; buck
 export const STARTER_WORKLOAD_MODEL: WorkloadModel = {
   person: "person",
   group: "department",
-  tasks: { assignees: "assignees", bid: "bid" },
+  tasks: { assignees: "assignees", bid: "bid", closed: ["fin", "omt"] },
   bookings: { type: "booking", person: "person", project: "on_project", kind: "kind", leave: ["leave"], from: "from", to: "to", percent: "percent" },
   hoursPerDay: 8,
 };

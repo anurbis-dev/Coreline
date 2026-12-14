@@ -188,6 +188,10 @@ describe("starter setup", { skip: skipWithoutDb }, () => {
       // Ann sees her own bookings and load; the model is checked when saved.
       assert.equal((await call("ann", "POST", "/api/workload", { from: "2027-01-04", weeks: 1, people: [id(0)] })).body.people[0].weeks[0].leave, 1);
       assert.equal((await call("admin", "PATCH", "/api/settings", { "workload.model": { person: "person", tasks: { assignees: "status", bid: "bid" } } })).status, 400, "assignees must link to people");
+      // A closed task no longer counts.
+      assert.equal((await admin("task", id(4), { status: "fin" })).status, 200);
+      assert.equal((await call("admin", "POST", "/api/workload", { from: "2027-01-04", weeks: 1, people: [id(0)] })).body.people[0].weeks[0].taskDays, 0);
+      assert.equal((await call("admin", "PATCH", "/api/settings", { "workload.model": { ...STARTER_WORKLOAD_MODEL, tasks: { ...STARTER_WORKLOAD_MODEL.tasks, closed: ["nope"] } } })).status, 400, "closed values are statuses");
       // The setting is checked against the schema.
       const bad = async (timeLogs: Record<string, unknown>) =>
         (await call("admin", "PATCH", "/api/settings", { "tasks.model": { ...STARTER_TASKS_MODEL, timeLogs: { ...STARTER_TASKS_MODEL.timeLogs, ...timeLogs } } })).status;

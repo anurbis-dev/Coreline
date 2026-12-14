@@ -1516,5 +1516,7 @@
   "workload.detailTitle": "{person}, week of {week}",
   "workload.noTasks": "No tasks this week.",
   "workload.bookings": "Bookings",
-  "workload.days": "{days} d"
+  "workload.days": "{days} d",
+  "workload.thisProject": "This project",
+  "workload.bookingLine": "{kind} {from} – {to}"
 }

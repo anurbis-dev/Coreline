@@ -33,6 +33,8 @@ export interface WorkloadModel {
     assignees: string;
     /** Days (a number field) or seconds (a duration field). */
     bid: string;
+    /** Values of tasks.model.status whose tasks no longer count (done, omitted). */
+    closed: string[];
   };
   bookings: BookingsModel | null;
   /** Hours in a working day, for duration bids. */
@@ -52,7 +54,8 @@ export function isWorkloadModel(v: unknown): v is WorkloadModel {
   if (!isKey(o.person) || !keyOrNull(o.group)) return false;
   if (o.hoursPerDay !== undefined && !(typeof o.hoursPerDay === "number" && o.hoursPerDay > 0 && o.hoursPerDay <= 24)) return false;
   const t = o.tasks as Record<string, unknown> | null;
-  if (!t || typeof t !== "object" || Array.isArray(t) || Object.keys(t).some((k) => k !== "assignees" && k !== "bid") || !isKey(t.assignees) || !isKey(t.bid)) return false;
+  if (!t || typeof t !== "object" || Array.isArray(t) || Object.keys(t).some((k) => k !== "assignees" && k !== "bid" && k !== "closed") || !isKey(t.assignees) || !isKey(t.bid)) return false;
+  if (t.closed !== undefined && !(Array.isArray(t.closed) && t.closed.length <= 20 && t.closed.every((x) => typeof x === "string" && CHOICE.test(x)))) return false;
   const b = o.bookings as Record<string, unknown> | null | undefined;
   if (b === undefined || b === null) return true;
   if (typeof b !== "object" || Array.isArray(b)) return false;
@@ -67,7 +70,7 @@ export function normalizeWorkload(m: WorkloadModel): WorkloadModel {
   return {
     person: m.person,
     group: m.group ?? null,
-    tasks: { assignees: m.tasks.assignees, bid: m.tasks.bid },
+    tasks: { assignees: m.tasks.assignees, bid: m.tasks.bid, closed: m.tasks.closed ?? [] },
     bookings: b ? { type: b.type, person: b.person, project: b.project ?? null, kind: b.kind ?? null, leave: b.leave ?? [], from: b.from, to: b.to, percent: b.percent ?? null } : null,
     hoursPerDay: m.hoursPerDay ?? 8,
   };
@@ -89,6 +92,12 @@ function fieldOf(types: Types, type: string, key: string, expect: readonly Field
 function coreProblem(types: Types, m: WorkloadModel, tasks: TasksModel | null): string | null {
   if (!types.get(m.person)) return `unknown entity type "${m.person}"`;
   if (!tasks || !types.get(tasks.type)) return "the workload needs tasks.model";
+  if (!tasks.start || !tasks.end) return "the workload needs tasks.model.start and tasks.model.end";
+  if (m.tasks.closed.length) {
+    const status = tasks.status ? types.get(tasks.type)?.fields.get(tasks.status)?.def : undefined;
+    if (!status) return "tasks.closed needs tasks.model.status";
+    for (const v of m.tasks.closed) if (!status.values?.includes(v)) return `tasks.closed: "${v}" is not a value of "${tasks.type}.${tasks.status}"`;
+  }
   if (m.group) {
     const g = fieldOf(types, m.person, m.group, ["entity"], "group");
     if ("problem" in g) return g.problem;

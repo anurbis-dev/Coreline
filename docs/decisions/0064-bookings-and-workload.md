@@ -48,7 +48,7 @@ A studio setting, public to signed-in users like `tasks.model` (screens are draw
 
 ```json
 { "person": "person", "group": "department",
-  "tasks": { "assignees": "assignees", "bid": "bid" },
+  "tasks": { "assignees": "assignees", "bid": "bid", "closed": ["fin", "omt"] },
   "bookings": { "type": "booking", "person": "person", "project": "on_project", "kind": "kind", "leave": ["leave"],
                 "from": "from", "to": "to", "percent": "percent" },
   "hoursPerDay": 8 }
@@ -59,12 +59,13 @@ A studio setting, public to signed-in users like `tasks.model` (screens are draw
 - `tasks`:
   - the task type, start and end come from `tasks.model`;
   - `assignees` is a link or multi link from the task to the person type;
-  - `bid` is a number field (days) or a duration field (seconds, counted at `hoursPerDay` per day).
+  - `bid` is a number field (days) or a duration field (seconds, counted at `hoursPerDay` per day);
+  - `closed` lists values of `tasks.model.status` whose tasks no longer count (done, omitted). Without a status in the task model they are skipped.
 - `bookings`:
   - may be null;
   - `kind` and `leave` say which bookings take time away (leave);
   - without `kind`, a booking with no project is leave.
-- **Checked against the schema when saved**, as `tasks.model` is (field types, link targets).
+- **Checked against the schema when saved**, as `tasks.model` is (field types, link targets, closed values). A change to `tasks.model` alone is checked against the stored workload model too.
 - **What a reader gets:** the setting filtered on the server. It is null when they may not see the person type or the task type. `bookings` is null when they may not see the booking type or one of its required fields.
 
 ### Computing the grid: `POST /api/workload`
@@ -81,7 +82,8 @@ A studio setting, public to signed-in users like `tasks.model` (screens are draw
   - date-time ends are read in `timeZone`.
   - A task's bid is spread evenly over the working days from its start to its end, and shared equally between its assignees.
   - A task with only one date counts on that day.
-  - A task without dates, or without a bid, is listed as **unscheduled** per person and counted outside the weeks.
+  - A task without dates is listed as **unscheduled** per person, outside the weeks, whatever weeks are shown. A dated task without a bid adds no load.
+  - Date-time bounds are a day wider than the range in UTC, and days outside the range are clipped after they are read in `timeZone`.
 - **Bookings:**
   - those the reader may see, for the rows' people, overlapping the range;
   - project bookings in a project when `project` is given; leave always.
@@ -103,7 +105,7 @@ A studio setting, public to signed-in users like `tasks.model` (screens are draw
 
 ### Web
 
-A **Workload** page, studio-wide from the People menu, and per project from the project bar's "More":
+A **Workload** page: studio-wide at `/workload`, from a top-bar link next to People, shown when the reader gets the model; and one project's at `/projects/:id/workload`, chosen with the page's project filter. A project-bar entry can come with the project bar's configuration. The week, number of weeks and group are kept in the address. The page has:
 
 - people as rows, grouped by `group`;
 - weeks as columns, with the start week and number of weeks chosen on the page;

@@ -211,12 +211,18 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
           const problem = checkTasksModel(await schemas.get(), model);
           if (problem) throw new SettingsError(`tasks.model: ${problem}`);
         }
-        // The workload model names schema keys and needs the task model (ADR-0064).
-        const workload = body["workload.model"];
-        if (workload !== undefined && workload !== null && isWorkloadModel(workload)) {
-          const tasks = body["tasks.model"] !== undefined ? (body["tasks.model"] as TasksModel | null) : (await loadSettings(deps.pool))["tasks.model"];
-          const problem = checkWorkloadModel(await schemas.get(), workload, tasks);
-          if (problem) throw new SettingsError(`workload.model: ${problem}`);
+        // The workload model names schema keys and needs the task model (ADR-0064): checked when either changes.
+        if (body["workload.model"] !== undefined || body["tasks.model"] !== undefined) {
+          const stored = await loadSettings(deps.pool);
+          const workload = body["workload.model"] !== undefined ? body["workload.model"] : stored["workload.model"];
+          const tasks = body["tasks.model"] !== undefined ? (body["tasks.model"] as TasksModel | null) : stored["tasks.model"];
+          if (workload !== null && workload !== undefined && isWorkloadModel(workload)) {
+            // A task model changed alone is checked against the stored workload's fields; its closed statuses are skipped
+            // where the task model no longer has a status (the grid then counts every task).
+            const checked = body["workload.model"] !== undefined ? workload : { ...workload, tasks: { ...workload.tasks, closed: [] } };
+            const problem = checkWorkloadModel(await schemas.get(), checked, tasks);
+            if (problem) throw new SettingsError(`workload.model: ${problem}`);
+          }
         }
         const settings = await updateSettings(deps.pool, actor, body);
         return { settings };
