@@ -90,8 +90,18 @@ export async function applyBatch(
     maxOps?: number;
     timeZone?: string;
     extend?: BatchExtension;
-    /** Runs in the transaction after the operations; throwing rolls the batch back (ADR-0059: the plan still holds). */
-    verify?: (client: pg.ClientBase) => Promise<void>;
+    /**
+     * Runs in the transaction after the operations, with the records they wrote; throwing rolls the batch back
+     * (ADR-0059: the plan still holds; ADR-0063: a new project's settings are copied with its create). Events it puts
+     * in `journal` are appended after the batch's own, as a journal transaction of their own (so Undo of the batch is
+     * not refused for them): appendEvents stays the last statement (ADR-0007).
+     */
+    verify?: (client: pg.ClientBase, records: StoredRecord[], journal: NewEvent[]) => Promise<void>;
+    /**
+     * Takes meta_version FOR UPDATE at the start instead of FOR SHARE, for a batch whose `verify` changes metadata
+     * (ADR-0063: a copy's switches): upgrading a share lock later would deadlock against another such batch.
+     */
+    lockMeta?: boolean;
     /** Every check and write is made, then rolled back (ADR-0063: an import's dry run); `seq` is null. */
     dryRun?: boolean;
   } = {},
@@ -109,12 +119,14 @@ export async function applyBatch(
   const current = { index: 0 };
   try {
     await client.query("BEGIN");
+    if (options.lockMeta) await client.query("SELECT 1 FROM meta_version FOR UPDATE");
     await lockMirroredReviews(client, ops);
     const results = await applyOpsIn(client, schema, actorId, ops, access, { timeZone, current });
     // A task may not end up upstream of itself (ADR-0058), whatever path wrote its dependencies.
     const cycle = await dependencyCycle(client, schema, ops, results.map((r) => r.record.id));
     if (cycle) throw new WriteError(cycle.index, "these dependencies would make a cycle: a task would wait for itself", cycle.field);
-    if (options.verify) await options.verify(client);
+    const verified: NewEvent[] = [];
+    if (options.verify) await options.verify(client, results.map((r) => r.record), verified);
     let allOps: readonly WriteOp[] = ops;
     let all = results;
     const more = options.extend ? await options.extend.plan(client, results) : [];
@@ -141,6 +153,13 @@ export async function applyBatch(
     // Notes mirrored from a review send their state and replies back to it in this transaction (ADR-0042).
     await noteWriteHook(client, schema, access, actorId, allOps, all, events);
     const seq = await events.flush(client, actorId);
+    // The hook's own events (settings, schema) are a journal transaction of their own, committed with the batch: an
+    // Undo of the batch's records then is not refused for changes it cannot take back.
+    if (verified.length) {
+      const own = new EventBuffer();
+      for (const e of verified) own.add(e);
+      await own.flush(client, actorId);
+    }
     if (options.dryRun) {
       await client.query("ROLLBACK");
       return { seq: null, records: results.map((r) => r.visible) };

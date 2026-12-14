@@ -151,7 +151,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
       registerViewRoutes(api, { pool: deps.pool, accessOf, schema: () => schemas.get() });
       registerSearchRoutes(api, { pool: deps.pool, accessOf });
       registerJournalRoutes(api, { pool: deps.pool, requireAdmin });
-      registerMemberRoutes(api, { pool: deps.pool, perms: deps.perms, accessOf, requireAdmin });
+      registerMemberRoutes(api, { pool: deps.pool, perms: deps.perms, accessOf, requireAdmin, schema: () => schemas.get(), reload: () => schemas.reload() });
       registerDeckRoutes(api, { pool: deps.pool, decks: deps.decks ?? new DeckRouter(), signedIn, accessOf });
       registerDeckReleaseRoutes(api, { releases: new DeckReleases(deps.pool, deps.files), files: deps.files, signedIn, requireAdmin });
       registerNotificationRoutes(api, { pool: deps.pool, accessOf, requireAdmin, schema: () => schemas.get() });

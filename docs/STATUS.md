@@ -149,7 +149,8 @@ Import (ADR-0063, stage 11 of `docs/plans/shotgrid-parity.md`, `stage/p11-import
 - Shared: `parseCsv` (separator guessed), `parseEdl` and `edlRows` (CMX 3600, drop frame, clip names, locators; cut in and out from a start frame with handles).
 - CLI: `coreline import TYPE FILE|- [--map] [--match] [--project] [--dry-run]`, `--edl --fps N`.
 - Web (`stage/p11-import-web`): `/projects/:project/:type/import` and `/data/:type/import` (`components/ct-import.js`, `lib/import-map.js`). Choose a CSV or EDL file (EDL: frame rate, first frame, handles), map each column to a field (found by key or label; an EDL's name goes to the display field), pick the field that finds existing records, Check (the server's dry run: counts, problems by row and column, every change before → after), then Import, with Undo on the page and in the toast. Import stays off until a check of exactly this mapping passed. Checked in a browser at desktop and phone widths on the demo data. The grid's toolbar has no Import button yet: the grid session adds it with `importPath(type, project)` from `ct-import.js`.
-- Next in stage 11: project templates, charts on the overview, the rollup rule editor.
+- Project templates (`stage/p11-project-templates`): copy-settings also takes shared views, the project's own overview, and task templates limited to the source; `POST /api/projects/from-template` creates a project and copies into it in one transaction (one Undo); `coreline projects new --from`; admin "New project from…" and the extended "Copy settings" dialog. Checked in a browser (create, then Undo from the toast).
+- Next in stage 11: charts on the overview, the rollup rule editor.
 
 ## Done
 
