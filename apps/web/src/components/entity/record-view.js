@@ -106,14 +106,33 @@ export class CtRecordView extends HTMLElement {
   });
   /** @type {ReturnType<typeof setTimeout> | undefined} */
   rollupTimer = undefined;
+  /**
+   * Changes under the record count only once its first feed is in: the views' own first loads are not news, and the
+   * page makes one walk, not three, when it opens.
+   */
+  rollupArmed = false;
+  /** Whether the records under this one may have changed too (a new version): `related` is asked again. */
+  relatedStale = false;
   /** Something under the record changed (its tasks, the notes): the rolled-up feed loads again, at most every 2 s. */
   onRollupChange = () => {
-    if (this.rollupTimer !== undefined || this.props?.compact) return;
+    if (!this.rollupArmed || this.rollupTimer !== undefined || this.props?.compact) return;
     this.rollupTimer = setTimeout(() => {
       this.rollupTimer = undefined;
+      if (this.relatedStale) {
+        this.relatedStale = false;
+        void this.loadRelated();
+      }
       void this.loadActivity();
     }, 2000);
   };
+  /** A record of a type linking to this one changed in the project (a version made): its list may have grown. */
+  onLinkedStale = () => {
+    this.relatedStale = true;
+    this.onRollupChange();
+  };
+  /** The notes view that replaces the shown one once it has loaded, so the notes on screen never blink away. */
+  /** @type {{ view: LiveView, stop: () => void } | null} */
+  notesNext = null;
 
   connectedCallback() {
     this.resize.observe(this);
@@ -141,6 +160,9 @@ export class CtRecordView extends HTMLElement {
     this.linkedSub = null;
     this.notesStop?.();
     this.notesStop = null;
+    this.notesNext?.stop();
+    this.notesNext = null;
+    this.rollupArmed = false;
     for (const v of [this.view, this.tasks, this.notes, this.linked]) {
       v?.removeEventListener(CHANGE_EVENT, this.onChange);
       v?.removeEventListener(CHANGE_EVENT, this.onRollupChange);
@@ -249,6 +271,7 @@ export class CtRecordView extends HTMLElement {
     if (!props.compact) {
       this.watchNotes();
       void this.loadRelated();
+      this.watchLinked();
     }
     if (!props.compact) void this.loadCounts();
     this.openTab(this.visibleTab());
@@ -264,13 +287,51 @@ export class CtRecordView extends HTMLElement {
     const notes = notesOf(props.schema);
     const anchor = notes && noteAnchor(notes, props.type.key);
     if (!notes || !anchor) return;
-    this.notesStop?.();
-    this.notes?.removeEventListener(CHANGE_EVENT, this.onChange);
-    this.notes?.removeEventListener(CHANGE_EVENT, this.onRollupChange);
     const watched = this.watch(notes.type.key, noteRollupFilter(anchor, { type: props.type.key, id: props.id }, this.related));
     watched.view.addEventListener(CHANGE_EVENT, this.onRollupChange);
-    this.notes = watched.view;
-    this.notesStop = watched.stop;
+    if (!this.notes) {
+      this.notes = watched.view;
+      this.notesStop = watched.stop;
+      return;
+    }
+    // A wider filter: the notes shown stay until the new view has loaded, then it takes their place.
+    this.notesNext?.stop();
+    this.notesNext = watched;
+    const swap = () => {
+      if (this.notesNext !== watched) return watched.view.removeEventListener(CHANGE_EVENT, swap);
+      if (!watched.view.ready) return;
+      watched.view.removeEventListener(CHANGE_EVENT, swap);
+      this.notesStop?.();
+      this.notes?.removeEventListener(CHANGE_EVENT, this.onChange);
+      this.notes?.removeEventListener(CHANGE_EVENT, this.onRollupChange);
+      this.notes = watched.view;
+      this.notesStop = watched.stop;
+      this.notesNext = null;
+      this.schedule();
+    };
+    watched.view.addEventListener(CHANGE_EVENT, swap);
+    swap();
+  }
+
+  /**
+   * The types linking to this record (versions, time logs), watched in its project for changes: a new one is not yet
+   * in `related`, so the list and the notes widen when one appears (rule 5).
+   */
+  watchLinked() {
+    const props = /** @type {RecordProps} */ (this.props);
+    const project = props.projectId ?? this.record()?.projectId ?? null;
+    const types = [...new Set(this.linkTabs().map((x) => x.type.key))];
+    for (const type of types) {
+      let first = true;
+      const stop = realtime.subscribe({ type, filter: { field: "id", op: "is", value: 0 }, aggregates: project !== null ? { project } : {} }, (msg) => {
+        if (msg.t === "aggregates_stale") this.onLinkedStale();
+        else if (msg.t === "view") {
+          if (!first) this.onLinkedStale();
+          first = false;
+        }
+      });
+      this.subs.push(stop);
+    }
   }
 
   /** The records linking to this one; with them the notes widen to theirs. */
@@ -279,7 +340,8 @@ export class CtRecordView extends HTMLElement {
     if (!props) return;
     try {
       const { records } = await api("POST", "/related", { type: props.type.key, id: props.id, depth: 1 });
-      if (this.props !== props || !Array.isArray(records)) return;
+      // Left meanwhile (closeSubs drops the view): no new subscription for a page that is gone.
+      if (this.props !== props || !this.view || !this.isConnected || !Array.isArray(records)) return;
       const before = JSON.stringify(this.related);
       this.related = records;
       if (JSON.stringify(records) !== before) {
@@ -400,7 +462,16 @@ export class CtRecordView extends HTMLElement {
       }
     } catch {
       // The feed is an extra; the rest of the page stands without it.
+    } finally {
+      // From here, changes under the record reload the feed.
+      if (this.props === props) this.rollupArmed = true;
     }
+  }
+
+  /** The feed's events as shown: a note listed with the notes is not listed again as "created a note". */
+  shownEvents() {
+    const notesInfo = this.props ? notesOf(this.props.schema) : null;
+    return this.events.filter((e) => !(e.op === "create" && notesInfo && e.type === notesInfo.type.key && this.notes?.records.has(e.id)));
   }
 
   record() {
@@ -531,6 +602,8 @@ export class CtRecordView extends HTMLElement {
     const tabs = this.wide ? layout.tabs.filter((key) => key !== TAB_FIELDS) : layout.tabs;
     const visible = this.visibleTab();
     const tab = tabs.includes(visible) ? visible : (tabs[0] ?? TAB_ACTIVITY);
+    // The tab shown instead (wide, "All fields" is the side panel) is opened for real, so a linked one loads its list.
+    if (tab !== this.tab) queueMicrotask(() => this.props === props && this.tab !== tab && this.openTab(tab));
     const body = h("div", { class: "ct-record__scroll ct-record__body", role: "tabpanel" }, this.drawTab(record, tab, schema));
     return h(
       "div",
@@ -599,7 +672,7 @@ export class CtRecordView extends HTMLElement {
   tabBadge(key) {
     // The open linked tab has a live view: its size is the count, kept for when another tab is chosen.
     if (key === this.tab && this.linked?.ready) this.counts[key] = this.linked.ids.length;
-    const count = key === TAB_ACTIVITY ? (this.notes?.ids.length ?? 0) + this.events.length : this.counts[key];
+    const count = key === TAB_ACTIVITY ? (this.notes?.ids.length ?? 0) + this.shownEvents().length : this.counts[key];
     return count === undefined ? null : h("span", { class: "ct-record__tab-count ct-num" }, count);
   }
 
@@ -778,9 +851,7 @@ export class CtRecordView extends HTMLElement {
         ]),
       });
     }
-    for (const event of this.events) {
-      // A note shown above is not listed again as "created a note".
-      if (event.op === "create" && notesInfo && event.type === notesInfo.type.key && this.notes?.records.has(event.id)) continue;
+    for (const event of this.shownEvents()) {
       items.push({ at: String(event.at), node: this.activityItem(event.actor?.name ?? t("record.unknownAuthor"), String(event.at), this.describeEvent(event, schema)) });
     }
     items.sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));

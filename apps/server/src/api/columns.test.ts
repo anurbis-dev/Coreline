@@ -322,6 +322,13 @@ describe("linked columns", { skip: skipWithoutDb }, () => {
     await call("admin", "/api/batch", { ops: [{ op: "create", type: "task", fields: { project: { type: "project", id: other }, name: "here", status: "ip" } }] });
     for (let i = 0; i < 100 && !box.some((m) => m.t === "aggregates_stale"); i++) await new Promise((r) => setTimeout(r, 30));
     assert.ok(box.some((m) => m.t === "aggregates_stale"), "a change in the project");
+    // A task moved out of the project changes its counts too.
+    await new Promise((r) => setTimeout(r, 1100));
+    const mark2 = box.length;
+    const here = (await call("admin", "/api/query", { type: "task", filter: { field: "name", op: "is", value: "here" } })).body.records[0];
+    await call("admin", "/api/batch", { ops: [{ op: "update", type: "task", id: here.id, version: here.version, fields: { project } }] });
+    for (let i = 0; i < 100 && !box.slice(mark2).some((m) => m.t === "aggregates_stale"); i++) await new Promise((r) => setTimeout(r, 30));
+    assert.ok(box.slice(mark2).some((m) => m.t === "aggregates_stale"), "a task moved out of the project");
     scoped.send(JSON.stringify({ t: "sub", sub: "bad", type: "task", aggregates: { project: "x" } }));
     for (let i = 0; i < 100 && !box.some((m) => m.t === "error"); i++) await new Promise((r) => setTimeout(r, 30));
     assert.ok(box.some((m) => m.t === "error"), "a project is an id");

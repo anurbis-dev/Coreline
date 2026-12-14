@@ -100,7 +100,16 @@ interface Connection {
 }
 
 /** `types`: for a "schema" event, the entity types it touched (ADR-0060), or "all"; null for older events. */
-type BatchEvent = { seq: number; entity_type: string; entity_id: number; project_id: number | string | null; op: string; types?: string[] | "all" | null };
+type BatchEvent = {
+  seq: number;
+  entity_type: string;
+  entity_id: number;
+  project_id: number | string | null;
+  /** The project a record was moved out of, on an update that moved it (its `project` change's old value). */
+  old_project_id?: number | string | null;
+  op: string;
+  types?: string[] | "all" | null;
+};
 
 type Change = { sub: string; op: "upsert"; id: number; record: StoredRecord } | { sub: string; op: "remove"; id: number };
 
@@ -533,7 +542,9 @@ export class RealtimeHub {
   private async pump(): Promise<void> {
     for (;;) {
       const r = await this.deps.pool.query(
-        "SELECT seq, entity_type, entity_id, project_id, op, CASE WHEN op = 'schema' THEN changes->'types' END AS types FROM events WHERE seq > $1 ORDER BY seq LIMIT $2",
+        `SELECT seq, entity_type, entity_id, project_id, op, CASE WHEN op = 'schema' THEN changes->'types' END AS types,
+           CASE WHEN op = 'update' THEN changes->'project'->0->>'id' END AS old_project_id
+         FROM events WHERE seq > $1 ORDER BY seq LIMIT $2`,
         [this.lastSeq, BATCH],
       );
       if (r.rowCount === 0) return;
@@ -581,9 +592,10 @@ export class RealtimeHub {
     }
 
     const schema = await this.deps.schemas.get();
-    const byType = new Map<string, Array<{ seq: number; id: number; project: number | null }>>();
+    const byType = new Map<string, Array<{ seq: number; id: number; project: number | null; oldProject: number | null }>>();
+    const num = (v: number | string | null | undefined) => (v === null || v === undefined ? null : Number(v));
     for (const e of events)
-      byType.set(e.entity_type, [...(byType.get(e.entity_type) ?? []), { seq: e.seq, id: e.entity_id, project: e.project_id === null || e.project_id === undefined ? null : Number(e.project_id) }]);
+      byType.set(e.entity_type, [...(byType.get(e.entity_type) ?? []), { seq: e.seq, id: e.entity_id, project: num(e.project_id), oldProject: num(e.old_project_id) }]);
     const records = new Map<string, Map<number, StoredRecord>>();
     for (const [type, list] of byType) {
       const meta = schema.types.get(type);
@@ -633,7 +645,8 @@ export class RealtimeHub {
           let seen = false;
           for (const t of sub.aggregateTypes) {
             const ids = (byType.get(t) ?? [])
-              .filter((x) => x.seq > sub.fromSeq && (sub.aggregateProject === null || x.project === null || x.project === sub.aggregateProject))
+              // A record moved out of the project changes its counts too.
+              .filter((x) => x.seq > sub.fromSeq && (sub.aggregateProject === null || x.project === null || x.project === sub.aggregateProject || x.oldProject === sub.aggregateProject))
               .map((x) => x.id);
             if (!ids.length) continue;
             const v = await visibleOf(t);
