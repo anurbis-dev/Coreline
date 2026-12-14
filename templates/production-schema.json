@@ -1675,6 +1675,93 @@
         }
       ],
       "searchable": false
+    },
+    {
+      "key": "booking",
+      "label": "Booking",
+      "labelPlural": "Bookings",
+      "projectScoped": false,
+      "fields": [
+        {
+          "key": "person",
+          "label": "Person",
+          "type": "entity",
+          "required": true,
+          "filterable": true,
+          "settings": {
+            "targets": [
+              "person"
+            ]
+          }
+        },
+        {
+          "key": "on_project",
+          "label": "Project",
+          "type": "entity",
+          "required": false,
+          "filterable": true,
+          "settings": {
+            "targets": [
+              "project"
+            ]
+          }
+        },
+        {
+          "key": "kind",
+          "label": "Kind",
+          "type": "enum",
+          "required": true,
+          "filterable": true,
+          "settings": {
+            "values": [
+              {
+                "key": "project",
+                "label": "Project"
+              },
+              {
+                "key": "leave",
+                "label": "Leave"
+              }
+            ],
+            "default": "project"
+          }
+        },
+        {
+          "key": "from",
+          "label": "From",
+          "type": "date",
+          "required": true,
+          "filterable": true,
+          "settings": {}
+        },
+        {
+          "key": "to",
+          "label": "To",
+          "type": "date",
+          "required": true,
+          "filterable": true,
+          "settings": {}
+        },
+        {
+          "key": "percent",
+          "label": "Percent",
+          "type": "number",
+          "required": false,
+          "filterable": true,
+          "settings": {
+            "default": 100
+          }
+        },
+        {
+          "key": "note",
+          "label": "Note",
+          "type": "text",
+          "required": false,
+          "filterable": false,
+          "settings": {}
+        }
+      ],
+      "searchable": false
     }
   ]
 }

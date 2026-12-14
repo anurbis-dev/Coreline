@@ -8,7 +8,7 @@ import { MetaService } from "../meta/meta.ts";
 import { AuthService } from "../auth/auth.ts";
 import { PermissionService } from "../auth/permissions.ts";
 import { createTestDb, skipWithoutDb, type TestDb } from "../db/testing.ts";
-import { ensureStarterSetup, STARTER_DEPARTMENTS, STARTER_PROJECT_NAV, STARTER_FILTER_SECTIONS, STARTER_OVERVIEW, STARTER_TASKS_MODEL } from "./starter.ts";
+import { ensureStarterSetup, STARTER_DEPARTMENTS, STARTER_PROJECT_NAV, STARTER_FILTER_SECTIONS, STARTER_OVERVIEW, STARTER_TASKS_MODEL, STARTER_WORKLOAD_MODEL } from "./starter.ts";
 import { checkTasksModel } from "../tasks/model.ts";
 
 describe("starter setup", { skip: skipWithoutDb }, () => {
@@ -84,6 +84,8 @@ describe("starter setup", { skip: skipWithoutDb }, () => {
       assert.deepEqual(res.body.settings["ui.filterSections"], STARTER_FILTER_SECTIONS);
       // The starter task model (ADR-0058) fits the starter schema.
       assert.deepEqual(res.body.settings["tasks.model"], STARTER_TASKS_MODEL);
+      // The starter workload model (ADR-0064) fits it too.
+      assert.deepEqual(res.body.settings["workload.model"], STARTER_WORKLOAD_MODEL);
       for (const [type, sections] of Object.entries(STARTER_FILTER_SECTIONS)) {
         const counts = await call("admin", "POST", "/api/group-counts", { type, sections });
         assert.equal(counts.status, 200, `${type}: ${JSON.stringify(counts.body)}`);
@@ -93,7 +95,7 @@ describe("starter setup", { skip: skipWithoutDb }, () => {
       assert.equal(artist.status, 200, JSON.stringify(artist.body));
       // Overview widgets of types they cannot see yet are left out; the project-wide ones (activity, team) stay.
       const projectWide = { widgets: STARTER_OVERVIEW.widgets.filter((w) => w.key === "activity" || w.key === "team"), projects: {} };
-      assert.deepEqual(artist.body.settings, { "ui.projectNav": { tabs: [] }, "ui.filterSections": {}, "tasks.model": null, "ui.overview": projectWide });
+      assert.deepEqual(artist.body.settings, { "ui.projectNav": { tabs: [] }, "ui.filterSections": {}, "tasks.model": null, "ui.overview": projectWide, "workload.model": null });
       // Only the public settings: limits and the note mirror stay with administrators.
       assert.equal((await call("artist1", "GET", "/api/settings")).status, 403);
       const anonymous = await app.inject({ method: "GET", url: "/api/ui-settings" });
@@ -167,6 +169,25 @@ describe("starter setup", { skip: skipWithoutDb }, () => {
         columns: [{ key: "logged", summary: { type: "time_log", via: "task", op: "sum", field: "duration" } }],
       });
       assert.equal(total.body.records[0].columns.logged, 3600);
+
+      // Workload (ADR-0064): Ann's task (4 days bid over Mon 2027-01-04 .. Thu 2027-01-07) and a day of leave.
+      const admin = async (type: string, rid: number, fields: Record<string, unknown>) => {
+        const version = (await call("admin", "GET", `/api/records/${type}/${rid}`)).body.version;
+        return call("admin", "POST", "/api/batch", { ops: [{ op: "update", type, id: rid, version, fields }] });
+      };
+      assert.equal((await admin("task", id(4), { assignees: [{ type: "person", id: id(0) }], bid: 4, start: "2027-01-04", due: "2027-01-07" })).status, 200);
+      const leave = await call("admin", "POST", "/api/batch", { ops: [{ op: "create", type: "booking", fields: { person: { type: "person", id: id(0) }, kind: "leave", from: "2027-01-08", to: "2027-01-08" } }] });
+      assert.equal(leave.status, 200, JSON.stringify(leave.body));
+      const grid = await call("admin", "POST", "/api/workload", { from: "2027-01-06", weeks: 2, people: [id(0)] });
+      assert.equal(grid.status, 200, JSON.stringify(grid.body));
+      assert.deepEqual(grid.body.weeks, ["2027-01-04", "2027-01-11"], "weeks start on Monday");
+      const week = grid.body.people[0].weeks[0];
+      assert.deepEqual([week.taskDays, week.leave, week.capacity, week.load, week.over], [4, 1, 4, 1, false]);
+      assert.deepEqual(week.tasks, [{ id: id(4), days: 4 }]);
+      assert.equal(grid.body.people[0].weeks[1].taskDays, 0);
+      // Ann sees her own bookings and load; the model is checked when saved.
+      assert.equal((await call("ann", "POST", "/api/workload", { from: "2027-01-04", weeks: 1, people: [id(0)] })).body.people[0].weeks[0].leave, 1);
+      assert.equal((await call("admin", "PATCH", "/api/settings", { "workload.model": { person: "person", tasks: { assignees: "status", bid: "bid" } } })).status, 400, "assignees must link to people");
       // The setting is checked against the schema.
       const bad = async (timeLogs: Record<string, unknown>) =>
         (await call("admin", "PATCH", "/api/settings", { "tasks.model": { ...STARTER_TASKS_MODEL, timeLogs: { ...STARTER_TASKS_MODEL.timeLogs, ...timeLogs } } })).status;
