@@ -10,7 +10,9 @@ import { countRecords, MAX_LIMIT, queryRecords, QueryError, type QueryInput } fr
 import { CountsCache } from "../data/counts-cache.ts";
 import { AGGREGATE_OPS, facetCounts, groupCountsWithLimit, MAX_AGGREGATES, MAX_FACET_LIMIT, MAX_GROUP_LIMIT, MAX_LEVELS, MAX_SECTIONS, runAggregates, sectionKey, sectionProblem, type FacetSection, type AggregateQuery } from "../data/aggregate.ts";
 import { SchemaCache } from "./schema-cache.ts";
-import { checkTasksModel, isTasksModel, modelFor } from "../tasks/model.ts";
+import { checkTasksModel, isTasksModel, modelFor, type TasksModel } from "../tasks/model.ts";
+import { checkWorkloadModel, isWorkloadModel, workloadFor } from "../people/workload-model.ts";
+import { MAX_PEOPLE, MAX_WEEKS, readWorkload } from "../people/workload.ts";
 import { applyTemplates, autoTemplates, MAX_APPLY_RECORDS } from "../tasks/templates.ts";
 import { scheduleTask, type ScheduleInput } from "../tasks/schedule.ts";
 import { importRecords, MAX_IMPORT_ROWS, type ImportInput } from "../data/import.ts";
@@ -184,6 +186,8 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
         settings["ui.filterSections"] = sections;
         // The task model as this reader sees it: a type or field they may not see is not named (ADR-0058).
         settings["tasks.model"] = modelFor(all["tasks.model"], access);
+        // The workload model as this reader sees it (ADR-0064).
+        settings["workload.model"] = workloadFor(all["workload.model"], all["tasks.model"], access);
         // Overview widgets naming a type or field the reader may not see are left out (ADR-0062).
         const overrides = Object.keys(all["ui.overview"].projects).map(Number);
         const seen = overrides.length
@@ -206,6 +210,19 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
         if (model !== undefined && model !== null && isTasksModel(model)) {
           const problem = checkTasksModel(await schemas.get(), model);
           if (problem) throw new SettingsError(`tasks.model: ${problem}`);
+        }
+        // The workload model names schema keys and needs the task model (ADR-0064): checked when either changes.
+        if (body["workload.model"] !== undefined || body["tasks.model"] !== undefined) {
+          const stored = await loadSettings(deps.pool);
+          const workload = body["workload.model"] !== undefined ? body["workload.model"] : stored["workload.model"];
+          const tasks = body["tasks.model"] !== undefined ? (body["tasks.model"] as TasksModel | null) : stored["tasks.model"];
+          if (workload !== null && workload !== undefined && isWorkloadModel(workload)) {
+            // A task model changed alone is checked against the stored workload's fields; its closed statuses are skipped
+            // where the task model no longer has a status (the grid then counts every task).
+            const checked = body["workload.model"] !== undefined ? workload : { ...workload, tasks: { ...workload.tasks, closed: [] } };
+            const problem = checkWorkloadModel(await schemas.get(), checked, tasks);
+            if (problem) throw new SettingsError(`workload.model: ${problem}`);
+          }
         }
         const settings = await updateSettings(deps.pool, actor, body);
         return { settings };
@@ -554,6 +571,33 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
           const b = req.body as { type: string; ids: number[]; template?: number };
           return withSchemaRetry(req, (schema, access) => applyTemplates(deps.pool, schema, access, b));
         },
+      );
+
+      // The workload grid (ADR-0064): people × weeks from task bids, dates and bookings, under the reader's permissions.
+      api.post(
+        "/workload",
+        {
+          schema: {
+            body: {
+              type: "object",
+              required: ["from", "weeks"],
+              additionalProperties: false,
+              properties: {
+                from: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$" },
+                weeks: { type: "integer", minimum: 1, maximum: MAX_WEEKS },
+                project: { type: "integer", minimum: 1 },
+                people: { type: "array", maxItems: MAX_PEOPLE, items: { type: "integer", minimum: 1 } },
+                group: { type: "integer", minimum: 1 },
+                timeZone: TIME_ZONE,
+              },
+            },
+          },
+        },
+        async (req) =>
+          withSchemaRetry(req, async (schema, access) => {
+            const all = await loadSettings(deps.pool);
+            return readWorkload(deps.pool, schema, access, { model: all["workload.model"], tasks: all["tasks.model"] }, req.body as Parameters<typeof readWorkload>[4]);
+          }),
       );
 
       // Moving a task on the Gantt, with the tasks that wait for it on request, as one batch with undo (ADR-0059).
