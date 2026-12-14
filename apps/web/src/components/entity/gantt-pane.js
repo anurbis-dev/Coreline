@@ -36,9 +36,9 @@ export class GanttPane {
   head = h("div", { class: "ct-gantt__head", "aria-hidden": "true" });
   /** Tasks being saved, with the dates they are drawn at meanwhile. @type {Map<number, { start?: string, end?: string }>} */
   pending = new Map();
-  /** Set while this pane moves the table's scroll, so the echo is ignored. */
-  syncing = false;
   range = defaultRange(todayDay());
+  /** The zoom and range the scale was last drawn for. */
+  headKey = "";
   /** Whether the timeline was scrolled to today, which waits for the pane's width. */
   placed = false;
 
@@ -83,21 +83,46 @@ export class GanttPane {
     return (day - this.range.from) * this.dayWidth();
   }
 
-  /** Scrolls with the table: the table's scroll sets this pane's, and this pane's the table's. */
+  /**
+   * Scrolls with the table: the table's scroll sets this pane's, and this pane's the table's. A scroll that already
+   * matches is not written back, so the two never echo each other.
+   */
   syncFrom() {
     const table = this.page.table?.el;
-    if (!table || this.syncing) return;
-    this.syncing = true;
-    this.win.scroller.scrollTop = table.scrollTop;
-    requestAnimationFrame(() => (this.syncing = false));
+    if (table && Math.abs(this.win.scroller.scrollTop - table.scrollTop) >= 1) this.win.scroller.scrollTop = table.scrollTop;
   }
 
   followTable() {
     const table = this.page.table?.el;
-    if (!table || this.syncing) return;
-    this.syncing = true;
-    table.scrollTop = this.win.scroller.scrollTop;
-    requestAnimationFrame(() => (this.syncing = false));
+    if (table && Math.abs(table.scrollTop - this.win.scroller.scrollTop) >= 1) table.scrollTop = this.win.scroller.scrollTop;
+  }
+
+  /** As much scroll room below the rows as the table has (its summary row, its scrollbar), so the last rows line up. */
+  matchHeight() {
+    const table = this.page.table?.el;
+    if (!table) return;
+    const spacer = this.win.spacer;
+    const current = parseFloat(spacer.style.marginBottom) || 0;
+    const diff = table.scrollHeight - table.clientHeight - (this.win.scroller.scrollHeight - this.win.scroller.clientHeight);
+    const next = Math.max(0, current + diff);
+    if (Math.abs(next - current) >= 1) spacer.style.marginBottom = `${next}px`;
+  }
+
+  /** Widens the timeline to the bars of the loaded tasks, keeping the days in view where they are. */
+  fitRange() {
+    const records = this.page.view?.records;
+    if (!records) return;
+    /** @type {Bar[]} */
+    const bars = [];
+    for (const r of records.values()) {
+      const b = barOf(r.fields, this.gm);
+      if (b) bars.push(b);
+    }
+    const next = defaultRange(todayDay(), bars);
+    if (next.from === this.range.from && next.to === this.range.to) return;
+    const shift = (this.range.from - next.from) * this.dayWidth();
+    this.range = next;
+    if (this.placed) this.win.scroller.scrollLeft += shift;
   }
 
   /** The pane's own bar: zoom, today, whether waiting tasks move too, close. */
@@ -152,6 +177,7 @@ export class GanttPane {
 
   /** Redraws the scale and the rows. */
   draw() {
+    this.fitRange();
     const width = (this.range.to - this.range.from) * this.dayWidth();
     this.win.spacer.style.width = `${width}px`;
     this.head.style.width = `${width}px`;
@@ -162,8 +188,14 @@ export class GanttPane {
     this.el.style.setProperty("--ct-gantt-day", `${this.dayWidth()}px`);
     this.el.style.setProperty("--ct-table-row", `${this.rowHeight()}px`);
     this.el.style.setProperty("--ct-gantt-today", `${this.x(todayDay())}px`);
-    this.drawHead();
+    // The scale changes only with the zoom and the range.
+    const headKey = `${this.dayWidth()}:${this.range.from}:${this.range.to}`;
+    if (headKey !== this.headKey) {
+      this.headKey = headKey;
+      this.drawHead();
+    }
     this.win.draw();
+    this.matchHeight();
     this.syncFrom();
     // Today a quarter of the way in, the first time the pane has a width.
     if (!this.placed && this.win.scroller.clientWidth > 0) {
@@ -247,7 +279,7 @@ export class GanttPane {
       const upBar = up ? barOf({ ...up.fields, ...this.pendingFields(up) }, gm) : null;
       return upBar !== null && startsTooEarly(bar, upBar);
     });
-    const status = page.type?.fields.find((f) => f.type === "status");
+    const status = gm.status ?? page.type?.fields.find((f) => f.type === "status");
     const color = status ? choicesOf(page.schema, status).find((c) => c.key === fields[status.key])?.color : undefined;
     const el = h(
       "div",
@@ -308,7 +340,8 @@ export class GanttPane {
     if (!barEl) return;
     const id = Number(barEl.dataset.task);
     const record = this.page.view?.records.get(id);
-    if (!record || this.pending.has(id)) return;
+    // Not while a cell is being edited (the table keeps its editor), nor while this task is saved.
+    if (!record || this.pending.has(id) || this.page.editing) return;
     const mode = /** @type {HTMLElement | null} */ (target.closest("[data-mode]"))?.dataset.mode ?? "move";
     e.preventDefault();
     barEl.setPointerCapture(e.pointerId);
@@ -344,15 +377,15 @@ export class GanttPane {
       barEl.removeEventListener("pointerup", up);
       barEl.removeEventListener("pointercancel", up);
       this.page.editing = false;
+      // What arrived during the drag is drawn now, in the table too.
+      this.page.scheduleDraw();
       const dx = u.clientX - startX;
       if (Math.abs(dx) < CLICK) {
         if (u.type === "pointerup") this.page.onRowClick(record.id, u);
-        this.draw();
         return;
       }
       const dates = u.type === "pointerup" ? dragDates(bar, this.gm, mode, dx / this.dayWidth()) : null;
       if (dates) void this.schedule(record, dates);
-      else this.draw();
     };
     barEl.addEventListener("pointermove", move);
     barEl.addEventListener("pointerup", up);
@@ -373,12 +406,16 @@ export class GanttPane {
     const line = document.createElementNS(SVG, "path");
     line.setAttribute("class", "ct-gantt__arrow ct-gantt__arrow--drawing");
     this.svg.append(line);
+    // Rows are not redrawn meanwhile: the line and the bar holding the pointer stay.
+    this.page.editing = true;
     const move = (/** @type {PointerEvent} */ m) => line.setAttribute("d", `M${x1},${y1} L${m.clientX - rows.left},${m.clientY - rows.top}`);
     const up = (/** @type {PointerEvent} */ u) => {
       barEl.removeEventListener("pointermove", move);
       barEl.removeEventListener("pointerup", up);
       barEl.removeEventListener("pointercancel", up);
       line.remove();
+      this.page.editing = false;
+      this.page.scheduleDraw();
       if (u.type !== "pointerup") return;
       const under = /** @type {HTMLElement | null} */ (document.elementFromPoint(u.clientX, u.clientY)?.closest("[data-task]") ?? null);
       const targetId = Number(under?.dataset.task);
@@ -400,9 +437,11 @@ export class GanttPane {
     this.pending.set(record.id, dates);
     this.draw();
     try {
-      const res = /** @type {{ tx: number | null, shifted: number }} */ (
+      const res = /** @type {{ tx: number | null, shifted: number, record: RecordData }} */ (
         await api("POST", "/tasks/schedule", { id: record.id, version: record.version, ...dates, shift: this.page.config?.ganttShift && this.gm.dependencies ? "dependents" : "none" })
       );
+      // The saved task (its dates and version) is drawn at once; tasks moved with it arrive live.
+      if (res.record) this.page.view?.put(res.record);
       const tx = res.tx;
       const message = res.shifted ? t("gantt.movedWith", { count: res.shifted }) : t("gantt.moved");
       if (tx !== null && tx !== undefined) showUndo(message, () => api("POST", "/undo", { tx }));
@@ -415,6 +454,15 @@ export class GanttPane {
   }
 
   /**
+   * A task saved from the pane, taken into the view at once (its version for the next change, its arrows).
+   * @param {RecordData} saved
+   */
+  took(saved) {
+    this.page.view?.put(saved);
+    this.page.scheduleDraw();
+  }
+
+  /**
    * Makes `target` wait for `source` (the dependency field; the server refuses a loop).
    * @param {RecordData} target
    * @param {RecordData} source
@@ -424,7 +472,7 @@ export class GanttPane {
     if (!deps) return;
     const now = upstreamOf(target.fields, this.gm);
     if (now.includes(source.id)) return;
-    await saveField(target, deps, [...(Array.isArray(target.fields[deps.key]) ? target.fields[deps.key] : []), { type: this.gm.type.key, id: source.id }]);
+    await saveField(target, deps, [...(Array.isArray(target.fields[deps.key]) ? target.fields[deps.key] : []), { type: this.gm.type.key, id: source.id }], (saved) => this.took(saved));
   }
 
   /**
@@ -453,7 +501,7 @@ export class GanttPane {
               label: t("gantt.stopWaiting", { task: nameOf(id) }),
               onSelect: () => {
                 const list = Array.isArray(record.fields[deps.key]) ? /** @type {{ id: number }[]} */ (record.fields[deps.key]) : [];
-                void saveField(record, deps, list.filter((r) => Number(r?.id) !== id));
+                void saveField(record, deps, list.filter((r) => Number(r?.id) !== id), (saved) => this.took(saved));
               },
             })),
           ]

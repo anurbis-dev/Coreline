@@ -86,3 +86,9 @@ Starter changes, for new servers:
 - Scheduling is deliberately simple: shift by the same amount, calendar days. Constraint scheduling and working calendars stay future work. When a calendar setting exists, the shift counts working days, and this ADR is updated.
 - Time logs stay ordinary records, so they can be filtered, grouped, exported and undone like everything else.
 - Existing servers get the starter changes only by hand: import the schema, set `tasks.model.timeLogs`, and add the role rules. `docs/STATUS.md` says how.
+
+## Amendment (2026-12-14): the web panel and phones
+
+- The Gantt panel docks beside the table on a desktop screen. Its rows are the table's rows, so they need the table beside them.
+- A phone shows no Gantt for now. The owner said the phone is not a priority for this stage. On a phone, people change task dates in the table, the list or the record page, which are all served by the same `/api/batch`.
+- A phone timeline would be a read-only strip in a sheet or on the record page. It is listed in `docs/STATUS.md` as later work.

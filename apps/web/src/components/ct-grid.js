@@ -189,6 +189,8 @@ export class CtGrid extends HTMLElement {
   ganttModel = null;
   /** @type {GanttPane | null} */
   gantt = null;
+  /** @type {import("../lib/ui-settings.js").TasksModel | null} */
+  tasksModel = null;
   /** Rows whose templates are being applied now. */
   applying = new Set();
   /** Step cells creating a task now, by `row:step`. */
@@ -263,7 +265,8 @@ export class CtGrid extends HTMLElement {
         this.studioSections = filterSectionsOf(ui);
         this.loadSteps(schema, tasksModelOf(ui));
         this.loadTemplateList(schema, tasksModelOf(ui));
-        this.ganttModel = ganttModelOf(schema, tasksModelOf(ui), this.params.type ?? "");
+        this.tasksModel = tasksModelOf(ui);
+        this.ganttModel = ganttModelOf(schema, this.tasksModel, this.params.type ?? "");
         this.start(schema);
       },
       (e) => render(this, h("p", { class: "ct-form__error", role: "alert" }, t(errorMessageKey(e)))),
@@ -451,6 +454,8 @@ export class CtGrid extends HTMLElement {
       widthOf: this.widthOf,
     });
     if (firstTime) return;
+    // The Gantt follows the schema's date and dependency fields.
+    this.ganttModel = ganttModelOf(schema, this.tasksModel, type.key);
     this.buildBody();
     // Compared with what the live view was opened with: the schema may have made a path readable or not.
     if (this.subscribedColumns !== this.columnsKey()) this.subscribe();

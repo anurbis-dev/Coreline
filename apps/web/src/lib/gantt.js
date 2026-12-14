@@ -9,9 +9,10 @@
  * @typedef {import("./schema.js").Schema} Schema
  * @typedef {import("./schema.js").Field} Field
  * @typedef {import("./schema.js").EntityType} EntityType
- * @typedef {{ type: EntityType, start: Field, end: Field, dependencies: Field | null, name: Field | null }} GanttModel
- * @typedef {{ from: number, to: number, start: boolean, end: boolean }} Bar `from`/`to` in days; `start`/`end`: whether
- *   that date is set (a bar with one date is one day long)
+ * @typedef {{ type: EntityType, start: Field, end: Field, dependencies: Field | null, name: Field | null, status: Field | null }} GanttModel
+ * @typedef {{ from: number, to: number, start: boolean, end: boolean, inverted?: boolean }} Bar `from`/`to` in days;
+ *   `start`/`end`: whether that date is set (a bar with one date is one day long); `inverted`: the start is after the
+ *   end (drawn between them, not dragged)
  * @typedef {"move" | "start" | "end"} DragMode
  */
 
@@ -32,7 +33,7 @@ export function ganttModelOf(schema, model, typeKey) {
   const end = field(model.end);
   const dated = (/** @type {Field | null} */ f) => f !== null && (f.type === "date" || f.type === "datetime");
   if (!type || !dated(start) || !dated(end)) return null;
-  return { type, start: /** @type {Field} */ (start), end: /** @type {Field} */ (end), dependencies: field(model.dependencies), name: field(model.name) };
+  return { type, start: /** @type {Field} */ (start), end: /** @type {Field} */ (end), dependencies: field(model.dependencies), name: field(model.name), status: field(model.status) };
 }
 
 /**
@@ -73,7 +74,10 @@ export function barOf(fields, gm) {
   // A date end is the last day: the bar reaches the end of it.
   const e = e0 === null ? null : gm.end.type === "date" ? e0 + 1 : e0;
   if (s === null && e === null) return null;
-  if (s !== null && e !== null) return { from: Math.min(s, e), to: Math.max(e, s + (gm.start.type === "date" ? 1 : 0)), start: true, end: true };
+  if (s !== null && e !== null) {
+    const startEnd = s + (gm.start.type === "date" ? 1 : 0);
+    return { from: Math.min(s, e), to: Math.max(e, startEnd), start: true, end: true, ...(startEnd > e ? { inverted: true } : {}) };
+  }
   if (s !== null) return { from: s, to: s + 1, start: true, end: false };
   return { from: /** @type {number} */ (e) - 1, to: /** @type {number} */ (e), start: false, end: true };
 }
@@ -90,7 +94,8 @@ export function barOf(fields, gm) {
 export function dragDates(bar, gm, mode, days) {
   const whole = gm.start.type === "date" || gm.end.type === "date";
   const by = whole ? Math.round(days) : days;
-  if (by === 0) return null;
+  // A start after the end is fixed in the table first: a drag would write dates nobody chose.
+  if (by === 0 || bar.inverted) return null;
   const endValue = (/** @type {number} */ to) => valueOf(gm.end.type === "date" ? to - 1 : to, gm.end.type);
   /** @type {{ start?: string, end?: string }} */
   const out = {};
@@ -132,12 +137,19 @@ export function startsTooEarly(bar, upstream) {
 }
 
 /**
- * The days a window of the timeline shows by default: from some weeks before today to some months after.
+ * The days the timeline shows: from some weeks before today to some months after, widened to the bars given (with
+ * some room around them), so every task can be reached.
  * @param {number} today a day position
+ * @param {Bar[]} [bars]
  */
-export function defaultRange(today) {
-  const from = Math.floor(today) - 42;
-  return { from, to: from + 365 };
+export function defaultRange(today, bars = []) {
+  let from = Math.floor(today) - 42;
+  let to = from + 365;
+  for (const b of bars) {
+    from = Math.min(from, Math.floor(b.from) - 14);
+    to = Math.max(to, Math.ceil(b.to) + 30);
+  }
+  return { from, to };
 }
 
 /** Today as a day position, in the viewer's time zone (a date field's day). @param {Date} [now] */

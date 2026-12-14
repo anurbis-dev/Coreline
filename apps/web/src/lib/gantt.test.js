@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { barOf, dayOf, dragDates, ganttModelOf, startsTooEarly, upstreamOf, valueOf } from "./gantt.js";
+import { barOf, dayOf, defaultRange, dragDates, ganttModelOf, startsTooEarly, upstreamOf, valueOf } from "./gantt.js";
 
 const f = (/** @type {string} */ key, /** @type {string} */ type) => ({ key, label: key, type, required: false, filterable: true, unique: false, builtin: false, description: "" });
 const task = { key: "task", fields: [f("name", "text"), f("start", "date"), f("due", "date"), f("upstream_tasks", "multi_entity")] };
@@ -36,8 +36,18 @@ test("drags: move both dates, resize one end, never past the other", () => {
   assert.deepEqual(dragDates(bar, gm, "end", -9), { end: "2026-12-07" }, "at least one day");
   assert.deepEqual(dragDates(bar, gm, "start", 9), { start: "2026-12-09" });
   assert.equal(dragDates(bar, gm, "move", 0.3), null);
+  const inverted = /** @type {any} */ (barOf({ start: "2026-12-10", due: "2026-12-07" }, gm));
+  assert.equal(inverted.inverted, true);
+  assert.equal(dragDates(inverted, gm, "move", 1), null, "a start after the end is not dragged");
   const onlyStart = /** @type {any} */ (barOf({ start: "2026-12-07" }, gm));
   assert.deepEqual(dragDates(onlyStart, gm, "move", 1), { start: "2026-12-08" }, "an empty date stays empty");
+});
+
+test("the timeline reaches every bar", () => {
+  const r = defaultRange(20000, [{ from: 19000, to: 19003, start: true, end: true }, { from: 21000, to: 21002, start: true, end: true }]);
+  assert.equal(r.from, 19000 - 14);
+  assert.equal(r.to, 21002 + 30);
+  assert.deepEqual(defaultRange(20000), { from: 20000 - 42, to: 20000 - 42 + 365 });
 });
 
 test("dependencies and early starts", () => {
