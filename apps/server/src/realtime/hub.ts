@@ -52,6 +52,11 @@ interface Subscription {
   timeZone: string | undefined;
   /** With `aggregates`: types whose changes can change counts and summaries over the view's type (ADR-0048). */
   aggregateTypes: Set<string> | null;
+  /**
+   * With `aggregates.project` (ADR-0062): only changes of records in this project, or of no project (studio-wide types
+   * such as steps), make the counts stale; a project overview is not refreshed by work in other projects.
+   */
+  aggregateProject: number | null;
   /** Notices sent at most once per interval: when the last went out, what waits, and the timer that sends it. */
   throttle: Map<string, { last: number; types: Set<string>; ids: Set<number>; due: boolean; timer: ReturnType<typeof setTimeout> | null }>;
   ids: Set<number>;
@@ -95,7 +100,16 @@ interface Connection {
 }
 
 /** `types`: for a "schema" event, the entity types it touched (ADR-0060), or "all"; null for older events. */
-type BatchEvent = { seq: number; entity_type: string; entity_id: number; op: string; types?: string[] | "all" | null };
+type BatchEvent = {
+  seq: number;
+  entity_type: string;
+  entity_id: number;
+  project_id: number | string | null;
+  /** The project a record was moved out of, on an update that moved it (its `project` change's old value). */
+  old_project_id?: number | string | null;
+  op: string;
+  types?: string[] | "all" | null;
+};
 
 type Change = { sub: string; op: "upsert"; id: number; record: StoredRecord } | { sub: string; op: "remove"; id: number };
 
@@ -337,16 +351,25 @@ export class RealtimeHub {
     // Counts and summaries over the type (filter panel, summary row) go stale when any record of the type changes, in the
     // view or not, or a record they reach through the filter or the given paths.
     let aggregateTypes: Set<string> | null = null;
+    let aggregateProject: number | null = null;
     if (aggregates !== undefined) {
       const paths = (aggregates as { paths?: unknown } | null)?.paths ?? [];
       const keys = aggregates && typeof aggregates === "object" && !Array.isArray(aggregates) ? Object.keys(aggregates) : null;
-      if (!keys || keys.some((k) => k !== "paths") || !Array.isArray(paths) || paths.length > MAX_AGGREGATE_PATHS)
-        throw new QueryError(`aggregates must be { "paths"?: [up to ${MAX_AGGREGATE_PATHS} field paths] }`);
+      const project = (aggregates as { project?: unknown } | null)?.project;
+      if (
+        !keys ||
+        keys.some((k) => k !== "paths" && k !== "project") ||
+        !Array.isArray(paths) ||
+        paths.length > MAX_AGGREGATE_PATHS ||
+        (project !== undefined && !(Number.isSafeInteger(project) && (project as number) > 0))
+      )
+        throw new QueryError(`aggregates must be { "paths"?: [up to ${MAX_AGGREGATE_PATHS} field paths], "project"?: id }`);
+      aggregateProject = project === undefined ? null : (project as number);
       aggregateTypes = new Set([type, ...dependsOn]);
       for (const p of paths) for (const t of hopTypes(p, `aggregates path "${String(p)}"`)) aggregateTypes.add(t);
     }
     const types = new Set([type, ...dependsOn, ...columnTypes, ...sortTypes, ...(aggregateTypes ?? [])]);
-    const sub: Subscription = { sub: subId, type, filterInput, sort, filter, viaSql: dependsOn.size > 0, dependsOn, columns: columns !== undefined, columnTypes, types, sortTypes, timeZone, aggregateTypes, throttle: new Map(), ids: new Set(), fromSeq: 0 };
+    const sub: Subscription = { sub: subId, type, filterInput, sort, filter, viaSql: dependsOn.size > 0, dependsOn, columns: columns !== undefined, columnTypes, types, sortTypes, timeZone, aggregateTypes, aggregateProject, throttle: new Map(), ids: new Set(), fromSeq: 0 };
 
     // The id list and the journal position come from one snapshot, so they agree exactly (ADR-0010).
     const client = await this.deps.pool.connect();
@@ -519,7 +542,9 @@ export class RealtimeHub {
   private async pump(): Promise<void> {
     for (;;) {
       const r = await this.deps.pool.query(
-        "SELECT seq, entity_type, entity_id, op, CASE WHEN op = 'schema' THEN changes->'types' END AS types FROM events WHERE seq > $1 ORDER BY seq LIMIT $2",
+        `SELECT seq, entity_type, entity_id, project_id, op, CASE WHEN op = 'schema' THEN changes->'types' END AS types,
+           CASE WHEN op = 'update' THEN changes->'project'->0->>'id' END AS old_project_id
+         FROM events WHERE seq > $1 ORDER BY seq LIMIT $2`,
         [this.lastSeq, BATCH],
       );
       if (r.rowCount === 0) return;
@@ -567,8 +592,10 @@ export class RealtimeHub {
     }
 
     const schema = await this.deps.schemas.get();
-    const byType = new Map<string, Array<{ seq: number; id: number }>>();
-    for (const e of events) byType.set(e.entity_type, [...(byType.get(e.entity_type) ?? []), { seq: e.seq, id: e.entity_id }]);
+    const byType = new Map<string, Array<{ seq: number; id: number; project: number | null; oldProject: number | null }>>();
+    const num = (v: number | string | null | undefined) => (v === null || v === undefined ? null : Number(v));
+    for (const e of events)
+      byType.set(e.entity_type, [...(byType.get(e.entity_type) ?? []), { seq: e.seq, id: e.entity_id, project: num(e.project_id), oldProject: num(e.old_project_id) }]);
     const records = new Map<string, Map<number, StoredRecord>>();
     for (const [type, list] of byType) {
       const meta = schema.types.get(type);
@@ -617,7 +644,10 @@ export class RealtimeHub {
         if (sub.aggregateTypes) {
           let seen = false;
           for (const t of sub.aggregateTypes) {
-            const ids = (byType.get(t) ?? []).filter((x) => x.seq > sub.fromSeq).map((x) => x.id);
+            const ids = (byType.get(t) ?? [])
+              // A record moved out of the project changes its counts too.
+              .filter((x) => x.seq > sub.fromSeq && (sub.aggregateProject === null || x.project === null || x.project === sub.aggregateProject || x.oldProject === sub.aggregateProject))
+              .map((x) => x.id);
             if (!ids.length) continue;
             const v = await visibleOf(t);
             if (ids.some((id) => v.has(id) || (t === sub.type && wasInView!.has(id)))) {
