@@ -10,6 +10,7 @@ import { renderGroups, renderRoles, renderUserAccount, renderUsers } from "./adm
 import { renderProjectConfig } from "./admin-config.js";
 import { renderJournal } from "./admin-journal.js";
 import { renderNavigation } from "./admin-navigation.js";
+import { renderTemplates } from "./admin-templates.js";
 import { renderProjectSettings, renderProjects } from "./admin-projects.js";
 import { renderNotificationRules } from "./admin-notifications.js";
 import { renderFields, renderStatusLists, renderTypes } from "./admin-schema.js";
@@ -23,6 +24,7 @@ export const ADMIN_SECTIONS = [
   { key: "projects", label: "admin.projects", draw: renderProjects },
   { key: "config", label: "admin.projectConfig", draw: renderProjectConfig },
   { key: "navigation", label: "admin.navigation", draw: renderNavigation },
+  { key: "templates", label: "admin.templates", draw: renderTemplates },
   { key: "users", label: "admin.users", draw: renderUsers },
   { key: "groups", label: "admin.groups", draw: renderGroups },
   { key: "roles", label: "admin.roles", draw: renderRoles },
