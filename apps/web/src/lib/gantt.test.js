@@ -1,0 +1,51 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { barOf, dayOf, dragDates, ganttModelOf, startsTooEarly, upstreamOf, valueOf } from "./gantt.js";
+
+const f = (/** @type {string} */ key, /** @type {string} */ type) => ({ key, label: key, type, required: false, filterable: true, unique: false, builtin: false, description: "" });
+const task = { key: "task", fields: [f("name", "text"), f("start", "date"), f("due", "date"), f("upstream_tasks", "multi_entity")] };
+const schema = /** @type {any} */ ({ entityTypes: [task] });
+const model = /** @type {any} */ ({ type: "task", start: "start", end: "due", dependencies: "upstream_tasks", name: "name" });
+const gm = /** @type {any} */ (ganttModelOf(schema, model, "task"));
+
+test("the model: on the task page with date fields", () => {
+  assert.equal(gm.start.key, "start");
+  assert.equal(ganttModelOf(schema, model, "shot"), null);
+  assert.equal(ganttModelOf(schema, { ...model, end: null }, "task"), null);
+});
+
+test("dates as days and back", () => {
+  const d = dayOf("2026-12-07", "date");
+  assert.equal(valueOf(/** @type {number} */ (d), "date"), "2026-12-07");
+  assert.equal(dayOf("nope", "date"), null);
+  assert.equal(valueOf(/** @type {number} */ (dayOf("2026-12-07T12:00:00.000Z", "datetime")), "datetime"), "2026-12-07T12:00:00.000Z");
+});
+
+test("bars: an end date reaches the end of its day; one date gives one day", () => {
+  const s = /** @type {number} */ (dayOf("2026-12-07", "date"));
+  assert.deepEqual(barOf({ start: "2026-12-07", due: "2026-12-09" }, gm), { from: s, to: s + 3, start: true, end: true });
+  assert.deepEqual(barOf({ start: "2026-12-07" }, gm), { from: s, to: s + 1, start: true, end: false });
+  assert.deepEqual(barOf({ due: "2026-12-07" }, gm), { from: s, to: s + 1, start: false, end: true });
+  assert.equal(barOf({}, gm), null);
+});
+
+test("drags: move both dates, resize one end, never past the other", () => {
+  const bar = /** @type {any} */ (barOf({ start: "2026-12-07", due: "2026-12-09" }, gm));
+  assert.deepEqual(dragDates(bar, gm, "move", 2.4), { start: "2026-12-09", end: "2026-12-11" });
+  assert.deepEqual(dragDates(bar, gm, "end", -1), { end: "2026-12-08" });
+  assert.deepEqual(dragDates(bar, gm, "end", -9), { end: "2026-12-07" }, "at least one day");
+  assert.deepEqual(dragDates(bar, gm, "start", 9), { start: "2026-12-09" });
+  assert.equal(dragDates(bar, gm, "move", 0.3), null);
+  const onlyStart = /** @type {any} */ (barOf({ start: "2026-12-07" }, gm));
+  assert.deepEqual(dragDates(onlyStart, gm, "move", 1), { start: "2026-12-08" }, "an empty date stays empty");
+});
+
+test("dependencies and early starts", () => {
+  assert.deepEqual(upstreamOf({ upstream_tasks: [{ type: "task", id: 3 }, { type: "task", id: 4 }] }, gm), [3, 4]);
+  assert.deepEqual(upstreamOf({}, gm), []);
+  const a = /** @type {any} */ (barOf({ start: "2026-12-07", due: "2026-12-09" }, gm));
+  const b = /** @type {any} */ (barOf({ start: "2026-12-10", due: "2026-12-12" }, gm));
+  const c = /** @type {any} */ (barOf({ start: "2026-12-09", due: "2026-12-12" }, gm));
+  assert.equal(startsTooEarly(b, a), false);
+  assert.equal(startsTooEarly(c, a), true);
+});

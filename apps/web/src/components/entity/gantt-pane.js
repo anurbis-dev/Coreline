@@ -1,0 +1,456 @@
+// The Gantt panel of the tasks page (plan B4, ADR-0059), docked on the right like the inspector. Its rows are the
+// grid's rows, in the grid's order and grouping (the Filters panel and the sort apply), drawn with the table's row
+// height and scrolled with it. A bar is a task's start to its end; dragging it moves the task, dragging an end
+// resizes it (`POST /api/tasks/schedule`, optionally moving the tasks that wait for it, one transaction with undo).
+// Dragging from the dot at a bar's end to another bar makes that task wait for this one (the dependency field of
+// `tasks.model`); a bar's menu removes a dependency. Arrows show dependencies between rows drawn, and a bar that
+// starts before what it waits for ends is marked.
+
+import { t } from "../../i18n/index.js";
+import { api } from "../../lib/api.js";
+import { h, render } from "../../lib/dom.js";
+import { barOf, defaultRange, dragDates, startsTooEarly, todayDay, upstreamOf } from "../../lib/gantt.js";
+import { saveField } from "../../lib/save.js";
+import { choicesOf } from "../../lib/schema.js";
+import { iconButton } from "../../ui/controls.js";
+import { openMenu } from "../../ui/popover.js";
+import { showError, showUndo } from "../../ui/toast.js";
+import { Windowed } from "./windowed.js";
+
+/**
+ * @typedef {import("../ct-grid.js").CtGrid} Page
+ * @typedef {import("../../lib/gantt.js").GanttModel} GanttModel
+ * @typedef {import("../../lib/gantt.js").Bar} Bar
+ * @typedef {import("../../lib/live-view.js").RecordData} RecordData
+ */
+
+const SVG = "http://www.w3.org/2000/svg";
+/** Day widths, in pixels, from the widest zoom out to the closest zoom in. */
+export const ZOOMS = [4, 8, 16, 28, 44];
+/** A drag shorter than this many pixels is a click. */
+const CLICK = 4;
+
+export class GanttPane {
+  el = h("aside", { class: "ct-gantt", "aria-label": t("gantt.title") });
+  bar = h("div", { class: "ct-gantt__bar" });
+  head = h("div", { class: "ct-gantt__head", "aria-hidden": "true" });
+  /** Tasks being saved, with the dates they are drawn at meanwhile. @type {Map<number, { start?: string, end?: string }>} */
+  pending = new Map();
+  /** Set while this pane moves the table's scroll, so the echo is ignored. */
+  syncing = false;
+  range = defaultRange(todayDay());
+
+  /**
+   * @param {Page} page
+   * @param {GanttModel} gm
+   */
+  constructor(page, gm) {
+    this.page = page;
+    this.gm = gm;
+    this.win = new Windowed({
+      count: () => page.rowCount(),
+      height: () => this.rowHeight(),
+      draw: (first, last) => this.drawRows(first, last),
+      paused: () => page.editing,
+    });
+    this.win.headHeight = () => this.head.offsetHeight;
+    this.win.scroller.classList.add("ct-gantt__scroller");
+    this.win.scroller.prepend(this.head);
+    this.svg = document.createElementNS(SVG, "svg");
+    this.svg.classList.add("ct-gantt__arrows");
+    this.svg.setAttribute("aria-hidden", "true");
+    this.win.rows.append(this.svg);
+    this.el.append(this.bar, this.win.scroller);
+    this.win.scroller.addEventListener("scroll", () => this.followTable(), { passive: true });
+    this.win.rows.addEventListener("pointerdown", (e) => this.onPointerDown(e));
+    this.win.rows.addEventListener("contextmenu", (e) => this.onContextMenu(e));
+    this.drawBar();
+    // Today a quarter of the way in, once the pane has its width.
+    requestAnimationFrame(() => {
+      this.win.scroller.scrollLeft = Math.max(0, (todayDay() - this.range.from) * this.dayWidth() - this.win.scroller.clientWidth / 4);
+    });
+  }
+
+  /** The table's row height, so rows line up. */
+  rowHeight() {
+    return this.page.table?.rowHeight() ?? 32;
+  }
+
+  dayWidth() {
+    return this.page.config?.ganttDay ?? 16;
+  }
+
+  /** @param {number} day */
+  x(day) {
+    return (day - this.range.from) * this.dayWidth();
+  }
+
+  /** Scrolls with the table: the table's scroll sets this pane's, and this pane's the table's. */
+  syncFrom() {
+    const table = this.page.table?.el;
+    if (!table || this.syncing) return;
+    this.syncing = true;
+    this.win.scroller.scrollTop = table.scrollTop;
+    requestAnimationFrame(() => (this.syncing = false));
+  }
+
+  followTable() {
+    const table = this.page.table?.el;
+    if (!table || this.syncing) return;
+    this.syncing = true;
+    table.scrollTop = this.win.scroller.scrollTop;
+    requestAnimationFrame(() => (this.syncing = false));
+  }
+
+  /** The pane's own bar: zoom, today, whether waiting tasks move too, close. */
+  drawBar() {
+    const config = this.page.config;
+    if (!config) return;
+    const zoom = ZOOMS.indexOf(this.dayWidth());
+    render(
+      this.bar,
+      h("span", { class: "ct-gantt__title" }, t("gantt.title")),
+      iconButton({ icon: "minus", label: t("gantt.zoomOut"), onclick: () => this.setZoom(Math.max(0, zoom - 1)) }),
+      iconButton({ icon: "plus", label: t("gantt.zoomIn"), onclick: () => this.setZoom(Math.min(ZOOMS.length - 1, zoom + 1)) }),
+      h("button", { type: "button", class: "ct-button ct-gantt__today", onclick: () => this.scrollToDay(todayDay()) }, t("gantt.today")),
+      this.gm.dependencies
+        ? h(
+            "label",
+            { class: "ct-check ct-gantt__shift", title: t("gantt.shiftHint") },
+            h("input", {
+              type: "checkbox",
+              checked: config.ganttShift,
+              onchange: (e) => {
+                config.ganttShift = /** @type {HTMLInputElement} */ (e.target).checked;
+                this.page.saveConfig();
+              },
+            }),
+            t("gantt.shift"),
+          )
+        : null,
+      h("span", { class: "ct-gantt__spacer" }),
+      iconButton({ icon: "x", label: t("gantt.close"), onclick: () => this.page.setGantt(false) }),
+    );
+  }
+
+  /** @param {number} index */
+  setZoom(index) {
+    const config = this.page.config;
+    const w = ZOOMS[index];
+    if (!config || w === undefined || w === this.dayWidth()) return;
+    // The day in the middle stays in the middle.
+    const middle = this.range.from + (this.win.scroller.scrollLeft + this.win.scroller.clientWidth / 2) / this.dayWidth();
+    config.ganttDay = w;
+    this.page.saveConfig();
+    this.drawBar();
+    this.draw();
+    this.win.scroller.scrollLeft = Math.max(0, this.x(middle) - this.win.scroller.clientWidth / 2);
+  }
+
+  /** @param {number} day */
+  scrollToDay(day) {
+    this.win.scroller.scrollTo({ left: Math.max(0, this.x(day) - this.win.scroller.clientWidth / 4), behavior: "smooth" });
+  }
+
+  /** Redraws the scale and the rows. */
+  draw() {
+    const width = (this.range.to - this.range.from) * this.dayWidth();
+    this.win.spacer.style.width = `${width}px`;
+    this.head.style.width = `${width}px`;
+    this.head.style.height = `${this.page.table?.head.offsetHeight ?? 32}px`;
+    this.el.style.setProperty("--ct-gantt-day", `${this.dayWidth()}px`);
+    this.el.style.setProperty("--ct-gantt-today", `${this.x(todayDay())}px`);
+    this.drawHead();
+    this.win.draw();
+    this.syncFrom();
+  }
+
+  /** The scale: months, and days or weeks under them by zoom. */
+  drawHead() {
+    const w = this.dayWidth();
+    const step = w >= 16 ? 1 : 7;
+    /** @type {Node[]} */
+    const marks = [];
+    const fmtMonth = new Intl.DateTimeFormat(undefined, { month: "short", year: "numeric", timeZone: "UTC" });
+    for (let d = this.range.from; d < this.range.to; d++) {
+      const date = new Date(d * 86_400_000);
+      if (date.getUTCDate() === 1 || d === this.range.from) marks.push(h("span", { class: "ct-gantt__month", style: `left:${this.x(d)}px` }, fmtMonth.format(date)));
+      // Weeks start on Monday.
+      if (step === 1 || date.getUTCDay() === 1) marks.push(h("span", { class: "ct-gantt__day", style: `left:${this.x(d)}px;width:${step * w}px` }, String(date.getUTCDate())));
+    }
+    render(this.head, marks);
+  }
+
+  /**
+   * The rows from `first` to `last`: groups as bands, tasks with their bars; arrows between the bars drawn.
+   * @param {number} first
+   * @param {number} last
+   */
+  drawRows(first, last) {
+    const { page, gm } = this;
+    const height = this.rowHeight();
+    /** @type {Map<number, { y: number, bar: Bar }>} */
+    const placed = new Map();
+    /** @type {Node[]} */
+    const rows = [];
+    for (let i = first; i < last; i++) {
+      const row = page.rowAt(i);
+      if (row.kind === "group") {
+        rows.push(h("div", { class: "ct-gantt__row ct-gantt__row--group" }));
+        continue;
+      }
+      const record = page.view?.records.get(row.id);
+      const fields = record ? { ...record.fields, ...this.pendingFields(record) } : null;
+      const bar = fields ? barOf(fields, gm) : null;
+      if (bar && record) placed.set(record.id, { y: (i - first) * height + height / 2, bar });
+      rows.push(
+        h(
+          "div",
+          { class: `ct-gantt__row${page.selected.has(row.id) ? " ct-gantt__row--selected" : ""}`, "data-id": row.id },
+          bar && record && fields ? this.drawBarOf(record, fields, bar) : null,
+        ),
+      );
+    }
+    this.drawArrows(placed, (last - first) * height);
+    return [this.svg, ...rows];
+  }
+
+  /**
+   * A task's dates as drawn while it is saved.
+   * @param {RecordData} record
+   */
+  pendingFields(record) {
+    const p = this.pending.get(record.id);
+    if (!p) return {};
+    return { ...(p.start !== undefined ? { [this.gm.start.key]: p.start } : {}), ...(p.end !== undefined ? { [this.gm.end.key]: p.end } : {}) };
+  }
+
+  /**
+   * @param {RecordData} record
+   * @param {Record<string, unknown>} fields
+   * @param {Bar} bar
+   */
+  drawBarOf(record, fields, bar) {
+    const { gm, page } = this;
+    const name = gm.name ? fields[gm.name.key] : null;
+    const label = typeof name === "string" && name ? name : `#${record.id}`;
+    // Marked when it starts before a task it waits for ends (both on this page).
+    const early = upstreamOf(fields, gm).some((id) => {
+      const up = page.view?.records.get(id);
+      const upBar = up ? barOf({ ...up.fields, ...this.pendingFields(up) }, gm) : null;
+      return upBar !== null && startsTooEarly(bar, upBar);
+    });
+    const status = page.type?.fields.find((f) => f.type === "status");
+    const color = status ? choicesOf(page.schema, status).find((c) => c.key === fields[status.key])?.color : undefined;
+    const el = h(
+      "div",
+      {
+        class: `ct-gantt__task${early ? " ct-gantt__task--early" : ""}${this.pending.has(record.id) ? " ct-gantt__task--saving" : ""}`,
+        "data-task": record.id,
+        title: early ? t("gantt.earlyHint", { task: label }) : label,
+        style: `left:${this.x(bar.from)}px;width:${Math.max(6, (bar.to - bar.from) * this.dayWidth())}px`,
+      },
+      h("span", { class: "ct-gantt__handle ct-gantt__handle--start", "data-mode": "start" }),
+      h("span", { class: "ct-gantt__label" }, label),
+      h("span", { class: "ct-gantt__handle ct-gantt__handle--end", "data-mode": "end" }),
+      gm.dependencies ? h("span", { class: "ct-gantt__link", "data-mode": "link", title: t("gantt.linkHint") }) : null,
+    );
+    if (color) el.style.setProperty("--ct-gantt-color", color);
+    return el;
+  }
+
+  /**
+   * Arrows from the end of each task waited for to the start of the task waiting, for the rows drawn.
+   * @param {Map<number, { y: number, bar: Bar }>} placed
+   * @param {number} height
+   */
+  drawArrows(placed, height) {
+    const { gm, page } = this;
+    const width = (this.range.to - this.range.from) * this.dayWidth();
+    this.svg.setAttribute("width", String(width));
+    this.svg.setAttribute("height", String(height));
+    /** @type {string[]} */
+    const paths = [];
+    for (const [id, to] of placed) {
+      const record = page.view?.records.get(id);
+      if (!record) continue;
+      for (const upId of upstreamOf(record.fields, gm)) {
+        const from = placed.get(upId);
+        if (!from) continue;
+        const x1 = this.x(from.bar.to);
+        const x2 = this.x(to.bar.from);
+        const bend = Math.max(x1 + 6, Math.min(x2 - 6, x1 + 12));
+        paths.push(`M${x1},${from.y} H${bend} V${to.y} H${x2}`);
+      }
+    }
+    this.svg.replaceChildren(
+      ...paths.map((d) => {
+        const p = document.createElementNS(SVG, "path");
+        p.setAttribute("d", d);
+        p.setAttribute("class", "ct-gantt__arrow");
+        return p;
+      }),
+    );
+  }
+
+  /** @param {PointerEvent} e */
+  onPointerDown(e) {
+    if (e.button !== 0) return;
+    const target = /** @type {HTMLElement} */ (e.target);
+    const barEl = /** @type {HTMLElement | null} */ (target.closest("[data-task]"));
+    if (!barEl) return;
+    const id = Number(barEl.dataset.task);
+    const record = this.page.view?.records.get(id);
+    if (!record || this.pending.has(id)) return;
+    const mode = /** @type {HTMLElement | null} */ (target.closest("[data-mode]"))?.dataset.mode ?? "move";
+    e.preventDefault();
+    barEl.setPointerCapture(e.pointerId);
+    if (mode === "link") this.dragLink(e, barEl, record);
+    else this.dragBar(e, barEl, record, /** @type {import("../../lib/gantt.js").DragMode} */ (mode));
+  }
+
+  /**
+   * Moves or resizes a bar with the pointer; on release, saves the new dates. A short drag is a click: it selects the
+   * row as the table does.
+   * @param {PointerEvent} e
+   * @param {HTMLElement} barEl
+   * @param {RecordData} record
+   * @param {import("../../lib/gantt.js").DragMode} mode
+   */
+  dragBar(e, barEl, record, mode) {
+    const bar = barOf(record.fields, this.gm);
+    if (!bar) return;
+    const startX = e.clientX;
+    const left = this.x(bar.from);
+    const width = (bar.to - bar.from) * this.dayWidth();
+    this.page.editing = true;
+    const move = (/** @type {PointerEvent} */ m) => {
+      const dx = m.clientX - startX;
+      if (mode === "move") barEl.style.left = `${left + dx}px`;
+      else if (mode === "start") {
+        barEl.style.left = `${Math.min(left + dx, left + width - 6)}px`;
+        barEl.style.width = `${Math.max(6, width - dx)}px`;
+      } else barEl.style.width = `${Math.max(6, width + dx)}px`;
+    };
+    const up = (/** @type {PointerEvent} */ u) => {
+      barEl.removeEventListener("pointermove", move);
+      barEl.removeEventListener("pointerup", up);
+      barEl.removeEventListener("pointercancel", up);
+      this.page.editing = false;
+      const dx = u.clientX - startX;
+      if (Math.abs(dx) < CLICK) {
+        if (u.type === "pointerup") this.page.onRowClick(record.id, u);
+        this.draw();
+        return;
+      }
+      const dates = u.type === "pointerup" ? dragDates(bar, this.gm, mode, dx / this.dayWidth()) : null;
+      if (dates) void this.schedule(record, dates);
+      else this.draw();
+    };
+    barEl.addEventListener("pointermove", move);
+    barEl.addEventListener("pointerup", up);
+    barEl.addEventListener("pointercancel", up);
+  }
+
+  /**
+   * Draws a line from a bar's dot to the pointer; released over another bar, that task waits for this one.
+   * @param {PointerEvent} e
+   * @param {HTMLElement} barEl
+   * @param {RecordData} source
+   */
+  dragLink(e, barEl, source) {
+    const rows = this.win.rows.getBoundingClientRect();
+    const dot = /** @type {HTMLElement} */ (e.target).getBoundingClientRect();
+    const x1 = dot.left + dot.width / 2 - rows.left;
+    const y1 = dot.top + dot.height / 2 - rows.top;
+    const line = document.createElementNS(SVG, "path");
+    line.setAttribute("class", "ct-gantt__arrow ct-gantt__arrow--drawing");
+    this.svg.append(line);
+    const move = (/** @type {PointerEvent} */ m) => line.setAttribute("d", `M${x1},${y1} L${m.clientX - rows.left},${m.clientY - rows.top}`);
+    const up = (/** @type {PointerEvent} */ u) => {
+      barEl.removeEventListener("pointermove", move);
+      barEl.removeEventListener("pointerup", up);
+      barEl.removeEventListener("pointercancel", up);
+      line.remove();
+      if (u.type !== "pointerup") return;
+      const under = /** @type {HTMLElement | null} */ (document.elementFromPoint(u.clientX, u.clientY)?.closest("[data-task]") ?? null);
+      const targetId = Number(under?.dataset.task);
+      const target = this.page.view?.records.get(targetId);
+      if (!target || target.id === source.id) return;
+      void this.addDependency(target, source);
+    };
+    barEl.addEventListener("pointermove", move);
+    barEl.addEventListener("pointerup", up);
+    barEl.addEventListener("pointercancel", up);
+  }
+
+  /**
+   * Saves a drag: the task's new dates, and the tasks waiting for it when the pane says so; the toast offers undo.
+   * @param {RecordData} record
+   * @param {{ start?: string, end?: string }} dates
+   */
+  async schedule(record, dates) {
+    this.pending.set(record.id, dates);
+    this.draw();
+    try {
+      const res = /** @type {{ tx: number | null, shifted: number }} */ (
+        await api("POST", "/tasks/schedule", { id: record.id, version: record.version, ...dates, shift: this.page.config?.ganttShift && this.gm.dependencies ? "dependents" : "none" })
+      );
+      const tx = res.tx;
+      const message = res.shifted ? t("gantt.movedWith", { count: res.shifted }) : t("gantt.moved");
+      if (tx !== null && tx !== undefined) showUndo(message, () => api("POST", "/undo", { tx }));
+    } catch (e) {
+      showError(e);
+    } finally {
+      this.pending.delete(record.id);
+      this.draw();
+    }
+  }
+
+  /**
+   * Makes `target` wait for `source` (the dependency field; the server refuses a loop).
+   * @param {RecordData} target
+   * @param {RecordData} source
+   */
+  async addDependency(target, source) {
+    const deps = this.gm.dependencies;
+    if (!deps) return;
+    const now = upstreamOf(target.fields, this.gm);
+    if (now.includes(source.id)) return;
+    await saveField(target, deps, [...(Array.isArray(target.fields[deps.key]) ? target.fields[deps.key] : []), { type: this.gm.type.key, id: source.id }]);
+  }
+
+  /**
+   * A bar's menu: the tasks it waits for, each to stop waiting for.
+   * @param {MouseEvent} e
+   */
+  onContextMenu(e) {
+    const barEl = /** @type {HTMLElement | null} */ (/** @type {HTMLElement} */ (e.target).closest("[data-task]"));
+    const deps = this.gm.dependencies;
+    if (!barEl || !deps) return;
+    const record = this.page.view?.records.get(Number(barEl.dataset.task));
+    if (!record) return;
+    e.preventDefault();
+    const ups = upstreamOf(record.fields, this.gm);
+    const nameOf = (/** @type {number} */ id) => {
+      const r = this.page.view?.records.get(id);
+      const n = r && this.gm.name ? r.fields[this.gm.name.key] : null;
+      return typeof n === "string" && n ? n : `#${id}`;
+    };
+    void openMenu({
+      point: { x: e.clientX, y: e.clientY },
+      items: ups.length
+        ? [
+            { heading: t("gantt.waitsFor") },
+            ...ups.map((id) => ({
+              label: t("gantt.stopWaiting", { task: nameOf(id) }),
+              onSelect: () => {
+                const list = Array.isArray(record.fields[deps.key]) ? /** @type {{ id: number }[]} */ (record.fields[deps.key]) : [];
+                void saveField(record, deps, list.filter((r) => Number(r?.id) !== id));
+              },
+            })),
+          ]
+        : [{ heading: t("gantt.waitsForNothing") }],
+    });
+  }
+}
