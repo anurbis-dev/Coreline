@@ -5528,3 +5528,182 @@ a.ct-overview__part:focus-visible {
   margin: 0 0 0.125rem;
   font-size: var(--ct-text-xs);
 }
+
+/* The workload page (ADR-0064): people × weeks, the load as a bar, overbooked weeks in red. */
+.ct-workload {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ct-space-3);
+  padding: var(--ct-space-4);
+}
+
+.ct-workload__top {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ct-space-3);
+  align-items: center;
+  justify-content: space-between;
+}
+
+.ct-workload__controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ct-space-2);
+  align-items: center;
+}
+
+.ct-workload__controls .ct-input {
+  width: auto;
+}
+
+.ct-workload__status {
+  min-height: 1.25rem;
+  margin: 0;
+}
+
+.ct-workload__body {
+  overflow-x: auto;
+}
+
+.ct-workload__grid {
+  display: flex;
+  flex-direction: column;
+  min-width: max-content;
+}
+
+.ct-workload__row {
+  display: grid;
+  align-items: stretch;
+  border-bottom: 1px solid var(--ct-border);
+}
+
+.ct-workload__row--head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  font-size: 0.75rem;
+  color: var(--ct-text-muted);
+  background: var(--ct-bg);
+}
+
+.ct-workload__name {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  padding: var(--ct-space-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: var(--ct-bg);
+}
+
+.ct-workload__week {
+  padding: var(--ct-space-2) var(--ct-space-1);
+  text-align: center;
+}
+
+.ct-workload__week--now {
+  font-weight: 600;
+  color: var(--ct-accent);
+}
+
+.ct-workload__group {
+  position: sticky;
+  left: 0;
+  padding: var(--ct-space-2);
+  font-size: 0.75rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  background: var(--ct-bg-secondary);
+}
+
+.ct-workload__cell {
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  min-height: 2.25rem;
+  padding: 0 0 0.2rem;
+  margin: 2px;
+  overflow: hidden;
+  font: inherit;
+  cursor: pointer;
+  background: var(--ct-bg-secondary);
+  border: 1px solid transparent;
+  border-radius: var(--ct-radius);
+}
+
+.ct-workload__cell:hover {
+  border-color: var(--ct-border-secondary);
+}
+
+.ct-workload__bar {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: 100%;
+  background: color-mix(in srgb, var(--ct-accent) 30%, transparent);
+}
+
+.ct-workload__cell--light .ct-workload__bar {
+  background: color-mix(in srgb, var(--ct-accent) 18%, transparent);
+}
+
+.ct-workload__cell--full .ct-workload__bar {
+  background: color-mix(in srgb, #f2c94c 45%, transparent);
+}
+
+.ct-workload__cell--over {
+  border-color: #eb5757;
+}
+
+.ct-workload__cell--over .ct-workload__bar {
+  background: color-mix(in srgb, #eb5757 45%, transparent);
+}
+
+.ct-workload__cell--leave {
+  background-image: repeating-linear-gradient(135deg, transparent 0 6px, color-mix(in srgb, var(--ct-text-muted) 18%, transparent) 6px 8px);
+}
+
+.ct-workload__pct {
+  position: relative;
+  font-size: 0.75rem;
+}
+
+.ct-workload__unscheduled {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.75rem;
+}
+
+.ct-workload__detail {
+  max-width: 22rem;
+  padding: var(--ct-space-3);
+}
+
+.ct-workload__detail-title {
+  margin: 0 0 var(--ct-space-1);
+  font-size: 0.9375rem;
+}
+
+.ct-workload__detail-sub {
+  margin: var(--ct-space-3) 0 var(--ct-space-1);
+  font-size: 0.8125rem;
+}
+
+.ct-workload__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ct-space-1);
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.ct-workload__list li {
+  display: flex;
+  gap: var(--ct-space-3);
+  justify-content: space-between;
+}
+

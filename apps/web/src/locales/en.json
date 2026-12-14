@@ -1486,5 +1486,35 @@
     "one": "Applying templates to {count} record…",
     "other": "Applying templates to {count} records…"
   },
-  "templates.cut": "Only the first {max} templates are listed"
+  "templates.cut": "Only the first {max} templates are listed",
+  "nav.workload": "Workload",
+  "workload.title": "Workload",
+  "workload.off": "The workload is off: it needs the workload.model and tasks.model settings (coreline settings set workload.model=…), and you need to see people and tasks.",
+  "workload.earlier": "Earlier weeks",
+  "workload.later": "Later weeks",
+  "workload.thisWeek": "This week",
+  "workload.weeks": "Weeks shown",
+  "workload.weekCount": {
+    "one": "{count} week",
+    "other": "{count} weeks"
+  },
+  "workload.project": "Project",
+  "workload.allProjects": "All projects",
+  "workload.group": "Group",
+  "workload.allGroups": "Everyone",
+  "workload.noGroup": "No group",
+  "workload.person": "Person",
+  "workload.loading": "Updating…",
+  "workload.failed": "Could not read the workload: {error}",
+  "workload.truncated": "Only part of the studio is shown: narrow it to a project or group to see everyone",
+  "workload.nobody": "Nobody to show.",
+  "workload.unscheduled": "No dates",
+  "workload.unscheduledHint": "Tasks without dates or without a bid",
+  "workload.unscheduledCount": "{count} · {days} d",
+  "workload.cellHint": "Tasks {tasks} d · booked {booked} d · leave {leave} d · capacity {capacity} d",
+  "workload.onLeave": "Leave",
+  "workload.detailTitle": "{person}, week of {week}",
+  "workload.noTasks": "No tasks this week.",
+  "workload.bookings": "Bookings",
+  "workload.days": "{days} d"
 }
