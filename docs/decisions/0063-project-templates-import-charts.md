@@ -74,6 +74,10 @@ For charts:
 
 `edlRows(edl, { fps, startFrame, handles })` turns the events into a table: order, name, duration, source and record in and out in frames, and cut in and out counted from `startFrame` with `handles`. The web import page and the CLI map that table like a CSV file and send it to `/api/import`, usually with `match` on the shot's code. Importing an edit again therefore updates the cut, and the dry run shows the changes field by field (B8's "diff").
 
+### The import page
+
+`/projects/:project/:type/import` and `/data/:type/import`. The page reads the file in the browser with the shared parsers and maps each column to a field (found by key or label). It sends a dry run first, and enables Import only after a check of exactly that mapping has passed. A grid links to it with `importPath(type, project)`.
+
 ### Project templates: more to copy, and "new project from"
 
 - **`POST /api/projects/:id/copy-settings`** gains three options:
