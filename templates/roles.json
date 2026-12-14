@@ -55,6 +55,15 @@
           "ops": [
             "view"
           ]
+        },
+        {
+          "entityType": "booking",
+          "ops": [
+            "view",
+            "create",
+            "edit",
+            "delete"
+          ]
         }
       ]
     },
@@ -197,6 +206,12 @@
         },
         {
           "entityType": "department",
+          "ops": [
+            "view"
+          ]
+        },
+        {
+          "entityType": "booking",
           "ops": [
             "view"
           ]
@@ -368,6 +383,19 @@
           "ops": [
             "view"
           ]
+        },
+        {
+          "entityType": "booking",
+          "ops": [
+            "view"
+          ],
+          "where": {
+            "field": "person",
+            "op": "is",
+            "value": {
+              "me": true
+            }
+          }
         }
       ]
     }

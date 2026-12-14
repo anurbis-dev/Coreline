@@ -223,6 +223,9 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     assert.equal((await cli("admin", ["tasks", "schedule", "1"])).code, EXIT.usage);
     assert.equal((await cli("admin", ["tasks", "schedule", "1", "--end", "2027-01-01"])).code, EXIT.invalid);
     assert.equal((await cli("admin", ["tasks", "schedule", "1", "--end", "2027-01-01", "--version", "1"])).code, EXIT.invalid);
+    // Workload (ADR-0064): off without the model; usage checked locally; the server's tests cover the grid.
+    assert.equal((await cli("admin", ["workload", "--weeks", "4"])).code, EXIT.invalid);
+    assert.equal((await cli("admin", ["workload", "--from", "next week"])).code, EXIT.usage);
     // Sorting through a link path (ADR-0048).
     assert.deepEqual((await ok("admin", ["query", "task", "--sort=-project.name,name"])).records.map((r: { fields: { name: string } }) => r.fields.name), ["anim", "comp"]);
     // A path with a type hint: the operation is the last known op name.
@@ -644,6 +647,13 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     assert.equal((await cli("admin", ["projects", "add-member", "1", "1", "--roles", "nope"])).code, EXIT.invalid);
     assert.deepEqual((await ok("admin", ["projects", "remove-member", "1", "1"])).removed, { project: 1, user: 1 });
     assert.equal((await cli("admin", ["projects", "copy-settings", "1"])).code, EXIT.usage);
+    // A new project from a template (ADR-0063): created and copied in one transaction, undone as one.
+    const phobos = await ok("admin", ["projects", "new", "--from", "1", "--set", "name=Phobos", "--members", "--views"]);
+    assert.equal(phobos.project.fields.name, "Phobos");
+    assert.equal(phobos.copied.views, 0);
+    assert.ok(phobos.tx);
+    await ok("admin", ["undo", String(phobos.tx)]);
+    assert.equal((await cli("admin", ["projects", "new", "--set", "name=X"])).code, EXIT.usage);
   });
 
   test("accounts: passwords, the forced change, and sessions (ADR-0054)", async () => {

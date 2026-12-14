@@ -1,8 +1,9 @@
 // Server-wide settings edited by administrators (ADR-0015). Defaults live here; the table holds overrides.
 
 import type pg from "pg";
-import { appendEvents, inTransaction, notifyEvents } from "./journal.ts";
+import { appendEvents, inTransaction, notifyEvents, type NewEvent } from "./journal.ts";
 import { DEFAULT_NOTE_MIRROR, checkMirrorShape } from "./review/mirror-config.ts";
+import { isWorkloadModel, type WorkloadModel } from "./people/workload-model.ts";
 import { isTasksModel, type TasksModel } from "./tasks/model.ts";
 import { EMPTY_OVERVIEW, isOverview, MAX_WIDGETS, type OverviewSetting } from "./api/overview.ts";
 import { CHANNEL_RE, SEMVER_RE } from "./deck/release-files.ts";
@@ -95,6 +96,13 @@ export const SETTINGS = {
   // The task model (ADR-0058): which types and fields are tasks, steps, dependencies, templates; null switches those
   // features off. Checked against the schema by the settings route.
   "tasks.model": { default: null as TasksModel | null, check: isTasksModel, hint: '{ "type": "<task type>", "link"?, "step"?, "name"?, "status"?, "start"?, "end"?, "dependencies"?, "templates"?: { "type", "itemType" }, "timeLogs"?: { "type", "task", "person", "date", "duration", "description"?, "askOn": [statuses] } }' },
+  // The workload model (ADR-0064): the person type, the task fields that assign and bid, the booking type and fields;
+  // null switches the workload off. Checked against the schema by the settings route.
+  "workload.model": {
+    default: null as WorkloadModel | null,
+    check: isWorkloadModel,
+    hint: '{ "person": "<type>", "group"?, "tasks": { "assignees", "bid" }, "bookings"?: { "type", "person", "project"?, "kind"?, "leave"?: [values], "from", "to", "percent"? }, "hoursPerDay"? }',
+  },
   // The project overview (ADR-0062): widgets as data, each an existing read and a display; per-project overrides.
   "ui.overview": {
     default: EMPTY_OVERVIEW as OverviewSetting,
@@ -110,7 +118,7 @@ export const SETTINGS = {
 } satisfies Record<string, Spec>;
 
 /** Settings every signed-in user may read, because screens are drawn from them (ADR-0045, ADR-0048). */
-export const PUBLIC_SETTINGS = ["ui.projectNav", "ui.filterSections", "tasks.model", "ui.overview"] as const satisfies readonly SettingKey[];
+export const PUBLIC_SETTINGS = ["ui.projectNav", "ui.filterSections", "tasks.model", "ui.overview", "workload.model"] as const satisfies readonly SettingKey[];
 
 export type SettingKey = keyof typeof SETTINGS;
 export type Settings = { [K in SettingKey]: (typeof SETTINGS)[K]["default"] };
@@ -140,25 +148,41 @@ export async function updateSettings(pool: pg.Pool, actorId: number | null, chan
     if (!spec) throw new SettingsError(`unknown setting "${key}"`);
     if (changes[key] !== null && !spec.check(changes[key])) throw new SettingsError(`${key} must be ${spec.hint}${key === "review.noteMirror" ? `: ${checkMirrorShape(changes[key])}` : ""}`);
   }
-  return inTransaction(pool, async (c) => {
-    // One writer at a time, so the before/after values in the journal are exact.
-    await c.query("LOCK TABLE settings IN SHARE ROW EXCLUSIVE MODE");
-    const before = await loadSettings(c);
-    for (const key of keys) {
-      if (changes[key] === null) await c.query("DELETE FROM settings WHERE key = $1", [key]);
-      else
-        await c.query(
-          `INSERT INTO settings (key, value, updated_by) VALUES ($1, $2, $3)
-           ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = now()`,
-          [key, JSON.stringify(changes[key]), actorId],
-        );
-    }
-    const after = await loadSettings(c);
-    const diff = Object.fromEntries(keys.filter((k) => canonical(before[k as SettingKey]) !== canonical(after[k as SettingKey])).map((k) => [k, [before[k as SettingKey], after[k as SettingKey]]]));
-    if (Object.keys(diff).length) {
-      const { last } = await appendEvents(c, actorId, [{ entityType: "_settings", entityId: 0, op: "update", projectId: null, changes: diff }]);
+  return inTransaction(pool, (c) => updateSettingsIn(c, actorId, changes));
+}
+
+/**
+ * `updateSettings` inside a transaction the caller holds (ADR-0063: a project copy writes its overview with the rest).
+ * With `journal`, the event is put there for the caller to append last (ADR-0007) instead of appended here.
+ */
+export async function updateSettingsIn(c: pg.ClientBase, actorId: number | null, changes: Record<string, unknown>, journal?: NewEvent[]): Promise<Settings> {
+  const keys = Object.keys(changes);
+  for (const key of keys) {
+    const spec = (SETTINGS as Record<string, Spec>)[key];
+    if (!spec) throw new SettingsError(`unknown setting "${key}"`);
+    if (changes[key] !== null && !spec.check(changes[key])) throw new SettingsError(`${key} must be ${spec.hint}`);
+  }
+  // One writer at a time, so the before/after values in the journal are exact.
+  await c.query("LOCK TABLE settings IN SHARE ROW EXCLUSIVE MODE");
+  const before = await loadSettings(c);
+  for (const key of keys) {
+    if (changes[key] === null) await c.query("DELETE FROM settings WHERE key = $1", [key]);
+    else
+      await c.query(
+        `INSERT INTO settings (key, value, updated_by) VALUES ($1, $2, $3)
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = now()`,
+        [key, JSON.stringify(changes[key]), actorId],
+      );
+  }
+  const after = await loadSettings(c);
+  const diff = Object.fromEntries(keys.filter((k) => canonical(before[k as SettingKey]) !== canonical(after[k as SettingKey])).map((k) => [k, [before[k as SettingKey], after[k as SettingKey]]]));
+  if (Object.keys(diff).length) {
+    const event: NewEvent = { entityType: "_settings", entityId: 0, op: "update", projectId: null, changes: diff };
+    if (journal) journal.push(event);
+    else {
+      const { last } = await appendEvents(c, actorId, [event]);
       await notifyEvents(c, last);
     }
-    return after;
-  });
+  }
+  return after;
 }

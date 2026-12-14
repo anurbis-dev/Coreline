@@ -64,6 +64,7 @@ Records      query TYPE [--filter JSON] [--sort f,-g] [--limit N] [--all] [--del
 Tasks        tasks templates [TYPE] | tasks apply-template TYPE --ids 1,2,3 [--template ID]   (ADR-0058; undo with the printed tx)
              tasks schedule ID [--start D] [--end D] [--shift] [--version V]   (ADR-0059; --shift moves the tasks that wait for it)
              tasks log TASK DURATION [--date D] [--note TEXT] | tasks time TASK...   (ADR-0059; DURATION like 1h30m, 90m, 5400)
+Workload     workload [--from DATE] [--weeks N] [--project ID] [--people 1,2] [--group ID] [--tz ZONE]   (ADR-0064; people × weeks)
 Bulk         bulk TYPE (--ids 1,2,3 | --filter JSON) [--set k=v...] [--add field=N...] [--append field=JSON...]
                   [--remove field=JSON...] [--expect COUNT]      (one transaction; prints its tx for undo)
                   [--move field=JSON...] [--before field=JSON...]   (ADR-0043: place appended / moved list items)
@@ -77,7 +78,9 @@ Lists        links TYPE ID FIELD                          (an ordered list field
 Projects     projects mine | projects members PROJECT_ID
              projects add-member PROJECT_ID USER_ID [--roles r1,r2]   (roles replace the user's roles in the project)
              projects remove-member PROJECT_ID USER_ID
-             projects copy-settings PROJECT_ID --from PROJECT_ID [--members]
+             projects copy-settings PROJECT_ID --from PROJECT_ID [--members] [--views] [--overview] [--task-templates]
+             projects new --from PROJECT_ID --set name=... [--set k=v...] [--members] [--views] [--overview] [--task-templates]
+                  (ADR-0063: created and filled in one transaction; undo with the printed tx)
 Notifications notifications [--unread] [--reason mention|direct|following] [--limit N] [--before ID] | notifications unread
              notifications read (ID,ID... | --all) | notifications mute KEY,KEY...|none   ("follow" mutes followed records)
              notifications rules | notifications rule-set KEY --json JSON|@FILE | notifications rule-delete KEY
@@ -245,6 +248,8 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
       return links(rest, io);
     case "tasks":
       return tasks(rest, io);
+    case "workload":
+      return workload(rest, io);
     case "storage":
       return storage(args.slice(1), io);
     case "notifications":
@@ -758,6 +763,22 @@ export function parseDuration(text: string): number {
   const seconds = Math.round(Number(m[1] ?? 0) * 3600 + Number(m[2] ?? 0) * 60 + Number(m[3] ?? 0));
   if (seconds < 1) throw new CliError(EXIT.usage, `"${text}" is less than a second`);
   return seconds;
+}
+
+/** The workload grid (ADR-0064): people × weeks from task bids, dates and bookings, from today's week by default. */
+async function workload(rest: string[], io: Io): Promise<unknown> {
+  const { values, positionals } = parse(rest, { from: { type: "string" }, weeks: { type: "string" }, project: { type: "string" }, people: { type: "string" }, group: { type: "string" }, tz: { type: "string" } });
+  if (positionals.length) throw new CliError(EXIT.usage, "usage: coreline workload [--from DATE] [--weeks N] [--project ID] [--people 1,2] [--group ID] [--tz ZONE]");
+  if (values.from !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(values.from)) throw new CliError(EXIT.usage, "--from is a date: YYYY-MM-DD");
+  const api = await client(io);
+  return api.call("POST", "/api/workload", {
+    from: values.from ?? new Date().toISOString().slice(0, 10),
+    weeks: values.weeks === undefined ? 8 : int(values.weeks, "--weeks"),
+    ...(values.project !== undefined ? { project: int(values.project, "--project") } : {}),
+    ...(values.people !== undefined ? { people: values.people.split(",").map((x) => int(x.trim(), "--people")) } : {}),
+    ...(values.group !== undefined ? { group: int(values.group, "--group") } : {}),
+    ...(values.tz !== undefined ? { timeZone: values.tz } : {}),
+  });
 }
 
 /** Task templates (ADR-0058): list them, or apply them to records as one batch with undo. */
@@ -1324,7 +1345,17 @@ async function releaseFiles(args: string[]): Promise<string[]> {
 async function projects(rest: string[], io: Io): Promise<unknown> {
   const [sub, ...more] = rest;
   const api = await client(io);
-  const { values, positionals } = parse(more, { roles: { type: "string" }, from: { type: "string" }, members: { type: "boolean" } });
+  const { values, positionals } = parse(more, {
+    roles: { type: "string" },
+    from: { type: "string" },
+    members: { type: "boolean" },
+    views: { type: "boolean" },
+    overview: { type: "boolean" },
+    "task-templates": { type: "boolean" },
+    set: { type: "string", multiple: true },
+  });
+  // What a copy takes besides the pipeline and type and field switches (ADR-0022, ADR-0063).
+  const copy = { members: values.members ?? false, views: values.views ?? false, overview: values.overview ?? false, taskTemplates: values["task-templates"] ?? false };
   switch (sub) {
     case "mine":
       return api.call("GET", "/api/me/projects");
@@ -1343,12 +1374,22 @@ async function projects(rest: string[], io: Io): Promise<unknown> {
       return { removed: { project: Number(id), user: Number(user) } };
     }
     case "copy-settings": {
-      const [id] = need(positionals, 1, "projects copy-settings PROJECT_ID --from PROJECT_ID [--members]");
+      const [id] = need(positionals, 1, "projects copy-settings PROJECT_ID --from PROJECT_ID [--members] [--views] [--overview] [--task-templates]");
       if (!values.from) throw new CliError(EXIT.usage, "projects copy-settings needs --from");
-      return api.call("POST", `/api/projects/${int(id, "PROJECT_ID")}/copy-settings`, { from: int(values.from, "--from"), members: values.members ?? false });
+      return api.call("POST", `/api/projects/${int(id, "PROJECT_ID")}/copy-settings`, { from: int(values.from, "--from"), ...copy });
+    }
+    case "new": {
+      if (!values.from) throw new CliError(EXIT.usage, "projects new needs --from PROJECT_ID (the template)");
+      const fields: Record<string, unknown> = {};
+      for (const pair of values.set ?? []) {
+        const i = pair.indexOf("=");
+        if (i <= 0) throw new CliError(EXIT.usage, `--set expects key=value, got "${pair}"`);
+        fields[pair.slice(0, i)] = jsonOrText(pair.slice(i + 1));
+      }
+      return api.call("POST", "/api/projects/from-template", { from: int(values.from, "--from"), fields, ...copy });
     }
     default:
-      throw new CliError(EXIT.usage, "projects mine | members | add-member | remove-member | copy-settings");
+      throw new CliError(EXIT.usage, "projects mine | members | add-member | remove-member | copy-settings | new");
   }
 }
 

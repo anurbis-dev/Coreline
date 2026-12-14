@@ -69,6 +69,26 @@ export function tasksModelOf(settings) {
   };
 }
 
+/** The key of the workload model on the server (ADR-0064). */
+export const WORKLOAD_MODEL = 'workload.model';
+
+/**
+ * @typedef {{ person: string, group: string | null, tasks: { assignees: string, bid: string },
+ *   bookings: { type: string, person: string, project: string | null, kind: string | null, leave: string[], from: string,
+ *   to: string, percent: string | null } | null, hoursPerDay: number }} WorkloadModel
+ */
+
+/**
+ * The workload model as this reader gets it, or null when the studio has none or the reader may not use it.
+ * @param {UiSettings} settings
+ * @returns {WorkloadModel | null}
+ */
+export function workloadModelOf(settings) {
+  const m = /** @type {any} */ (settings[WORKLOAD_MODEL]);
+  if (!m || typeof m !== "object" || typeof m.person !== "string" || !m.tasks || typeof m.tasks.assignees !== "string") return null;
+  return /** @type {WorkloadModel} */ (m);
+}
+
 /** @type {Promise<UiSettings> | null} */
 let loaded = null;
 /** Whether the stored copy may be drawn: not after this client changed the settings. */

@@ -29,6 +29,7 @@ import { sameValue, storedThenFresh } from "../lib/local-store.js";
 import { MAX_TEMPLATES, templateTypeFor, templatesHere } from "../lib/task-templates.js";
 import { applyTemplates, loadTemplates } from "./entity/templates.js";
 import { GanttPane } from "./entity/gantt-pane.js";
+import { importPath } from "./ct-import.js";
 import { ganttModelOf } from "../lib/gantt.js";
 import { ROLLUP_PREFIX, doneCount, doneValues, rollupAt, rollupField, rollupFieldOf, rollupsOf } from "../lib/rollups.js";
 import { STEP_PREFIX, cellFields, orderSteps, stepField, stepIdOf, stepModelOf, stepTasksSpec, tasksAt } from "../lib/step-columns.js";
@@ -1520,6 +1521,10 @@ export class CtGrid extends HTMLElement {
             items: this.fieldItems(),
           }),
       }),
+      // Import records into this type from a CSV or an edit list (ADR-0063).
+      !this.phone.matches
+        ? h("a", { class: "ct-tool", href: importPath(type.key, this.projectId), title: t("grid.import"), "aria-label": t("grid.import") }, icon("list-plus"))
+        : null,
       // The Gantt panel of the tasks page (plan B4).
       this.hasGantt()
         ? iconButton({
