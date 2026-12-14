@@ -5708,6 +5708,62 @@ a.ct-overview__part:focus-visible {
   opacity: 1;
 }
 
+/* Task templates admin (plan B3): a template per row, and its tasks as an editable list. */
+.ct-templates__row {
+  display: flex;
+  gap: var(--ct-space-3);
+  align-items: flex-start;
+  justify-content: space-between;
+}
+
+.ct-templates__main {
+  min-width: 0;
+}
+
+.ct-templates__items,
+.ct-templates__projects {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ct-template-items {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ct-space-2);
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.ct-template-items__row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ct-space-2);
+  align-items: center;
+}
+
+.ct-template-items__row > .ct-input {
+  flex: 1 1 8rem;
+  min-width: 6rem;
+}
+
+.ct-template-items__n {
+  width: 1.5rem;
+  text-align: right;
+}
+
+.ct-template-items__row > .ct-template-items__extra {
+  flex: 0 1 6rem;
+  min-width: 4rem;
+}
+
+.ct-template-items__after {
+  max-width: 14rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 /* --- Import (ADR-0063) ----------------------------------------------------------------------------------- */
 
