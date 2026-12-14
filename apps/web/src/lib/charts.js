@@ -75,7 +75,8 @@ export function chartWidget(c, key) {
     read: "aggregate",
     type: c.type,
     ...(title ? { title: title.slice(0, 80) } : {}),
-    body: { type: c.type, groupBy: [group], aggregates: [measure], ...(c.display === "line" ? {} : { order: "count", limit: c.display === "bar" ? BAR_LIMIT : 100 }) },
+    // Counted values come largest first from the server; sums and averages are sorted here, from every group.
+    body: { type: c.type, groupBy: [group], aggregates: [measure], ...(c.display === "line" ? {} : c.op === "count" ? { order: "count", limit: c.display === "bar" ? BAR_LIMIT : 100 } : { limit: 1000 }) },
   };
 }
 

@@ -1557,5 +1557,6 @@
   "chart.point": "{label}: {value}",
   "chart.slice": "{label}: {value} ({percent}%)",
   "chart.other": "Other",
-  "chart.truncated": "Only the largest values are shown."
+  "chart.truncated": "Only the largest values are shown.",
+  "chart.noWidgets": "This project's overview has no widgets. Add a chart, or use the studio's overview."
 }

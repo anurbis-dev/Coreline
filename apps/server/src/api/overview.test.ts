@@ -160,6 +160,10 @@ describe("project overview", { skip: skipWithoutDb }, () => {
       { ...bar, body: { ...bar.body, aggregates: [{ key: "m", op: "breakdown", field: "status" }] } },
       { ...bar, body: { ...bar.body, aggregates: [{ key: "m", op: "sum" }] } },
       { ...bar, body: { ...bar.body, aggregates: [{ key: "m", op: "count" }, { key: "n", op: "count" }] } },
+      { ...bar, body: { ...bar.body, groupBy: [{ field: "created_at", bucket: "week" }] } },
+      { ...line, body: { ...line.body, groupBy: ["status"] } },
+      { ...line, body: { ...line.body, groupBy: [{ field: "created_at" }] } },
+      { ...bar, display: "pie", body: { ...bar.body, aggregates: [{ key: "m", op: "avg", field: "cut_in" }] } },
     ])
       assert.equal((await put([wrong])).status, 400, JSON.stringify(wrong.body));
     assert.equal((await put([bar], 999999)).status, 404);

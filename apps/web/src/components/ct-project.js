@@ -9,9 +9,9 @@ import { h, render } from "../lib/dom.js";
 import { formatValue } from "../lib/format.js";
 import { NAMES_EVENT, links } from "../lib/links.js";
 import { notesOf } from "../lib/notes.js";
-import { chartPoints, chartSpec, chartWidget, linePath, linePoints, newKey, pieSlices, pointFilter } from "../lib/charts.js";
-import { openForm, confirmAction } from "../lib/form.js";
-import { breakdownParts, editableWidgets, gridHref, progressRows, readManyBody, recordHref, staleWidgets, watchedTypes, widgetsOf } from "../lib/overview.js";
+import { BAR_LIMIT, chartPoints, chartSpec, chartWidget, linePath, linePoints, newKey, pieSlices, pointFilter } from "../lib/charts.js";
+import { confirmAction, FormError, openForm } from "../lib/form.js";
+import { MAX_WIDGETS, breakdownParts, editableWidgets, gridHref, progressRows, readManyBody, recordHref, staleWidgets, watchedTypes, widgetsOf } from "../lib/overview.js";
 import { landingType } from "../lib/project-nav.js";
 import { realtime } from "../lib/realtime.js";
 import { navigate } from "../lib/router.js";
@@ -42,6 +42,8 @@ export class CtProject extends HTMLElement {
   schema = null;
   /** @type {Widget[]} */
   widgets = [];
+  /** Counts page draws, so a load answering for an earlier one is dropped. */
+  generation = 0;
   /** The UI settings the page was drawn from, for editing the project's list. @type {Record<string, unknown>} */
   ui = {};
   /** @type {Map<string, ReadResult>} */
@@ -81,7 +83,9 @@ export class CtProject extends HTMLElement {
         if (!this.isConnected) return;
         this.ui = ui;
         const widgets = widgetsOf(ui, id);
-        if (!widgets.length) return this.enterFirstTab(schema, ui);
+        // An administrator who emptied the project's own list still gets its page, to add a chart or go back to the
+        // studio's list; everyone else enters the first tab.
+        if (!widgets.length && !(this.canEdit && editableWidgets(ui, id).own)) return this.enterFirstTab(schema, ui);
         this.start(schema, widgets);
       },
       (e) =>
@@ -99,6 +103,9 @@ export class CtProject extends HTMLElement {
   }
 
   disconnectedCallback() {
+    // Answers of loads still running belong to the page drawn before: they are dropped.
+    this.generation++;
+    this.loading = false;
     for (const stop of this.unwatch) stop();
     this.unwatch = [];
     this.stale.clear();
@@ -122,6 +129,12 @@ export class CtProject extends HTMLElement {
     return Boolean(currentUser()?.isAdmin);
   }
 
+  /** The list to edit, from the server's settings now: a stored copy may miss another administrator's change. */
+  async freshList() {
+    const settings = /** @type {Record<string, unknown>} */ ((await api("GET", "/ui-settings")).settings ?? {});
+    return editableWidgets(settings, this.projectId).widgets;
+  }
+
   /**
    * Saves the project's own list (`null`: the studio's again) and draws the page from it.
    * @param {Widget[] | null} widgets
@@ -136,7 +149,6 @@ export class CtProject extends HTMLElement {
     if (!this.schema) return;
     const types = this.schema.entityTypes.filter((x) => x.projectScoped && x.enabled !== false);
     const editor = chartEditor(types);
-    const { widgets } = editableWidgets(this.ui, this.projectId);
     void openForm({
       title: t("chart.add"),
       submitLabel: t("chart.addSubmit"),
@@ -146,7 +158,8 @@ export class CtProject extends HTMLElement {
       ],
       submit: async (v) => {
         const choice = { ...v.chart, title: String(v.title ?? "") };
-        if (widgets.length >= 20) throw new Error(t("chart.tooMany"));
+        const widgets = await this.freshList();
+        if (widgets.length >= MAX_WIDGETS) throw new FormError(t("chart.tooMany"));
         await this.saveList([...widgets, chartWidget(choice, newKey(widgets, choice.title || "chart"))]);
       },
     });
@@ -157,8 +170,7 @@ export class CtProject extends HTMLElement {
    * @param {Widget} w
    */
   removeWidget(w) {
-    const { widgets } = editableWidgets(this.ui, this.projectId);
-    void confirmAction(t("chart.remove"), t("chart.removeText", { title: this.titleOf(w) }), t("chart.removeSubmit"), () => this.saveList(widgets.filter((x) => x.key !== w.key)));
+    void confirmAction(t("chart.remove"), t("chart.removeText", { title: this.titleOf(w) }), t("chart.removeSubmit"), async () => this.saveList((await this.freshList()).filter((x) => x.key !== w.key)));
   }
 
   /** Back to the studio's list: the project's own list is dropped. */
@@ -225,10 +237,10 @@ export class CtProject extends HTMLElement {
         h("div", { class: "ct-toolbar__left" }, h("h1", { class: "ct-toolbar__title", tabindex: "-1" }, t("overview.title")), this.status),
         this.editActions(),
       ),
-      h("div", { class: "ct-overview" }, grid),
+      h("div", { class: "ct-overview" }, widgets.length ? grid : h("p", { class: "ct-muted" }, t("chart.noWidgets"))),
     );
     this.drawAll();
-    void this.load(widgets.map((w) => w.key));
+    if (widgets.length) void this.load(widgets.map((w) => w.key));
     this.watch();
   }
 
@@ -248,6 +260,7 @@ export class CtProject extends HTMLElement {
       for (const k of keys) this.stale.add(k);
       return;
     }
+    const generation = this.generation;
     this.loading = true;
     const first = this.results.size === 0;
     const quiet = setTimeout(() => {
@@ -257,7 +270,7 @@ export class CtProject extends HTMLElement {
     try {
       const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
       const { results } = await api("POST", "/read-many", readManyBody(list, this.projectId, zone));
-      if (!this.isConnected) return;
+      if (!this.isConnected || generation !== this.generation) return;
       for (const w of list) {
         const r = results?.[w.key];
         const next = r && typeof r.status === "number" ? r : { status: 500, body: null };
@@ -267,7 +280,7 @@ export class CtProject extends HTMLElement {
       }
       this.status.textContent = "";
     } catch (e) {
-      if (!this.isConnected) return;
+      if (!this.isConnected || generation !== this.generation) return;
       // Cards with an answer keep it; cards still empty say what went wrong and offer to try again (status 0: the
       // request itself failed, kept so a redraw shows it again, not "Loading…").
       for (const w of list)
@@ -278,8 +291,10 @@ export class CtProject extends HTMLElement {
       this.status.textContent = first ? "" : t("overview.updateFailed");
     } finally {
       clearTimeout(quiet);
-      this.loading = false;
-      if (this.isConnected && this.stale.size) this.schedule();
+      if (generation === this.generation) {
+        this.loading = false;
+        if (this.isConnected && this.stale.size) this.schedule();
+      }
     }
   }
 
@@ -729,6 +744,15 @@ export class CtProject extends HTMLElement {
   }
 
   /**
+   * The number of records a counting chart covers, each once (a list field counts a record under each of its values).
+   * @param {{ op: string }} spec
+   * @param {any} body
+   */
+  recordCount(spec, body) {
+    return spec.op === "count" && typeof body?.count === "number" ? body.count : null;
+  }
+
+  /**
    * The link one bar, slice or point opens: the grid filtered to its value, or null.
    * @param {Widget} w
    * @param {import("../lib/schema.js").Field | null} field
@@ -736,6 +760,8 @@ export class CtProject extends HTMLElement {
    * @param {string | null} [bucket]
    */
   pointHref(w, field, value, bucket = null) {
+    // The notes page keeps its own filter (ADR-0027): a part of a notes chart has no page of its own.
+    if (this.notesType && w.type === this.notesType) return null;
     const cond = pointFilter(field, value, { bucket });
     return cond ? gridHref(w, this.projectId, { extra: cond, notesType: this.notesType }) : null;
   }
@@ -758,10 +784,16 @@ export class CtProject extends HTMLElement {
     const { spec, field, show } = this.chartOf(w);
     const points = chartPoints(body, w);
     if (!points.length) return this.empty(w);
-    const ordered = field && this.schema && choicesOf(this.schema, field).length ? this.ordered(field, points) : points;
+    // Choices in their list order; other values largest first (counts come sorted, sums and averages are sorted
+    // here), at most BAR_LIMIT.
+    const choices = Boolean(field && this.schema && choicesOf(this.schema, field).length);
+    const sorted = spec.op === "count" ? points : [...points].sort((a, b) => (b.n ?? -Infinity) - (a.n ?? -Infinity));
+    const kept = sorted.slice(0, BAR_LIMIT);
+    const ordered = choices ? this.ordered(field, kept) : kept;
+    const cut = Boolean(body?.truncated) || sorted.length > kept.length;
     const max = Math.max(0, ...ordered.map((p) => p.n ?? 0));
     return [
-      this.header(w, spec.op === "count" ? ordered.reduce((n, p) => n + (p.n ?? 0), 0) : null),
+      this.header(w, this.recordCount(spec, body)),
       h(
         "ul",
         { class: "ct-chart__bars" },
@@ -779,7 +811,7 @@ export class CtProject extends HTMLElement {
           );
         }),
       ),
-      body?.truncated ? h("p", { class: "ct-muted ct-chart__note" }, t("chart.truncated")) : null,
+      cut ? h("p", { class: "ct-muted ct-chart__note" }, t("chart.truncated")) : null,
     ];
   }
 
@@ -824,7 +856,7 @@ export class CtProject extends HTMLElement {
       const label = [dot, text, " ", h("span", { class: "ct-num ct-muted" }, `${show(p.n)} · ${Math.round(share * 100)}%`)];
       legend.append(h("li", {}, href ? h("a", { href, class: "ct-chart__legend-link", "aria-label": name }, ...label) : h("span", { "aria-label": name }, ...label)));
     }
-    return [this.header(w, spec.op === "count" ? total : null), h("div", { class: "ct-chart__pie-wrap" }, svg, legend)];
+    return [this.header(w, this.recordCount(spec, body)), h("div", { class: "ct-chart__pie-wrap" }, svg, legend)];
   }
 
   /**
@@ -885,7 +917,7 @@ export class CtProject extends HTMLElement {
     const first = points[0];
     const last = points[points.length - 1];
     return [
-      this.header(w, spec.op === "count" ? points.reduce((n, p) => n + (p.n ?? 0), 0) : null),
+      this.header(w, this.recordCount(spec, body)),
       h(
         "div",
         { class: "ct-chart__line-wrap" },

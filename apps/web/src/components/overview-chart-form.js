@@ -61,7 +61,8 @@ export function chartEditor(types) {
     fill(field, groups.map((f) => ({ value: f.key, label: f.label })));
     const numbers = measureFields(fields);
     fill(measure, numbers.map((f) => ({ value: f.key, label: f.label })));
-    fill(op, CHART_OPS.filter((o) => o === "count" || numbers.length).map((o) => ({ value: o, label: t(`chart.op.${o}`) })));
+    // A pie shows shares, which an average has not.
+    fill(op, CHART_OPS.filter((o) => o === "count" || (numbers.length && !(o === "avg" && display.value === "pie"))).map((o) => ({ value: o, label: t(`chart.op.${o}`) })));
     bucketRow.hidden = !line;
     measureRow.hidden = op.value === "count";
     none.textContent = groups.length ? "" : t(line ? "chart.noDates" : "chart.noGroups");

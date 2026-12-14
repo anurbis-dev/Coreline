@@ -23,6 +23,7 @@ test("a chart widget, and its choices read back", () => {
   assert.deepEqual(bar, { key: "chart", display: "bar", read: "aggregate", type: "shot", title: "By status", body: { type: "shot", groupBy: ["status"], aggregates: [{ key: "m", op: "count" }], order: "count", limit: 30 } });
   const line = chartWidget({ display: "line", type: "shot", field: "due", bucket: "month", op: "sum", measure: "cost" }, "c2");
   assert.deepEqual(line.body, { type: "shot", groupBy: [{ field: "due", bucket: "month" }], aggregates: [{ key: "m", op: "sum", field: "cost" }] });
+  assert.deepEqual(chartWidget({ display: "bar", type: "shot", field: "status", op: "sum", measure: "cost" }, "c3").body, { type: "shot", groupBy: ["status"], aggregates: [{ key: "m", op: "sum", field: "cost" }], limit: 1000 });
   assert.equal(line.title, undefined);
   assert.deepEqual(chartSpec(line), { field: "due", bucket: "month", op: "sum", measure: "cost" });
   assert.deepEqual(chartSpec(bar), { field: "status", bucket: null, op: "count", measure: null });

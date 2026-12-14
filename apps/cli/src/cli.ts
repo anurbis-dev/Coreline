@@ -737,7 +737,9 @@ async function overview(rest: string[], io: Io): Promise<unknown> {
   if (values.set !== undefined && values.reset) throw new CliError(EXIT.usage, "--set and --reset do not go together");
   if (values.set !== undefined) {
     const doc = await json(values.set === "-" ? "-" : `@${values.set}`, io);
-    return api.call("PUT", `/api/projects/${project}/overview`, { widgets: Array.isArray(doc) ? doc : (doc as { widgets?: unknown }).widgets });
+    const widgets = Array.isArray(doc) ? doc : doc !== null && typeof doc === "object" && "widgets" in doc ? (doc as { widgets: unknown }).widgets : undefined;
+    if (widgets === undefined) throw new CliError(EXIT.usage, "--set takes a JSON array of widgets or { \"widgets\": [...] }");
+    return api.call("PUT", `/api/projects/${project}/overview`, { widgets });
   }
   if (values.reset) return api.call("PUT", `/api/projects/${project}/overview`, { widgets: null });
   type Widget = { key: string; read: string; body: Record<string, unknown>; title?: string; titleKey?: string; display: string; type?: string; filter?: unknown };

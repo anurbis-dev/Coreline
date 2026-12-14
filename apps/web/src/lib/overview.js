@@ -11,6 +11,9 @@
 /** The key of the overview setting on the server. */
 export const OVERVIEW = 'ui.overview';
 
+/** Widgets in one list, as the server allows. */
+export const MAX_WIDGETS = 20;
+
 /** Displays this client draws; a widget with another one is skipped (a newer server may know more). */
 export const DISPLAYS = ["progress", "breakdown", "list", "strip", "activity", "team", "bar", "pie", "line"];
 
