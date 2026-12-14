@@ -26,6 +26,7 @@ import { createStaleWatch } from "../lib/stale-watch.js";
 import { MAX_SUMMARIES, MAX_SUMMARY_LEVELS, aggregateSpecs, groupPath, groupsComparable, summaryOps } from "../lib/summaries.js";
 import { filterSectionsOf, loadUiSettings, tasksModelOf } from "../lib/ui-settings.js";
 import { sameValue, storedThenFresh } from "../lib/local-store.js";
+import { ROLLUP_PREFIX, doneCount, doneValues, rollupAt, rollupField, rollupFieldOf, rollupsOf } from "../lib/rollups.js";
 import { STEP_PREFIX, cellFields, orderSteps, stepField, stepIdOf, stepModelOf, stepTasksSpec, tasksAt } from "../lib/step-columns.js";
 import { views } from "../lib/views.js";
 import { iconButton } from "../ui/controls.js";
@@ -176,6 +177,10 @@ export class CtGrid extends HTMLElement {
   steps = [];
   /** Step cells creating a task now, by `row:step`. */
   stepCreating = new Set();
+  /** Rollup cells applying their suggestion now, by `row:key`. */
+  rollupApplying = new Set();
+  /** @type {{ schema: Schema | null, list: ReturnType<typeof rollupsOf> }} the type's rollups, read once per schema */
+  rollupCache = { schema: null, list: [] };
   /** The docked Filters panel, when open. @type {ReturnType<typeof createFacets> | null} */
   facets = null;
   searchInput = h("input", {
@@ -418,7 +423,10 @@ export class CtGrid extends HTMLElement {
         : // A step column holds the task's status pill (plan B2).
           f.type === "step_tasks" && taskStatus
           ? choiceWidth(choicesOf(schema, taskStatus).map((c) => c.label ?? c.key))
-          : undefined;
+          : // A rollup column: the bar and the count, then the suggested value.
+            f.type === "rollup"
+            ? this.rollupWidth(f.key)
+            : undefined;
     this.config = loadConfig(type.key, this.columnFields(), type.displayField, {
       pathField: (key) => this.pathField(key),
       phone: this.phone.matches,
@@ -473,7 +481,12 @@ export class CtGrid extends HTMLElement {
   columnFields() {
     const type = /** @type {EntityType} */ (this.type);
     // Step columns after the type's own fields, hidden until chosen (plan B2).
-    const fields = [...usedFields(type.fields).filter((f) => !(f.key === "project" && this.projectId !== null)), ...(this.stepModel ? this.steps.map(stepField) : [])];
+    const fields = [
+      ...usedFields(type.fields).filter((f) => !(f.key === "project" && this.projectId !== null)),
+      ...(this.stepModel ? this.steps.map(stepField) : []),
+      // A field's rollup suggestion beside it (plan B2), hidden until chosen.
+      ...this.rollups().map((r) => rollupField(r.field, r.linked, t)),
+    ];
     if (!type.thumbnailSources?.length) return fields;
     /** @type {Field} */
     const thumbnail = { key: THUMBNAIL_KEY, label: t("grid.thumbnail"), type: "thumbnail", required: false, filterable: false, unique: false, builtin: false, description: "" };
@@ -483,6 +496,10 @@ export class CtGrid extends HTMLElement {
   /** @param {string} key */
   fieldOf(key) {
     if (key === THUMBNAIL_KEY) return this.columnFields().find((f) => f.key === key);
+    if (key.startsWith(ROLLUP_PREFIX)) {
+      const r = this.rollupOf(key);
+      return r ? rollupField(r.field, r.linked, t) : undefined;
+    }
     if (key.startsWith(STEP_PREFIX)) {
       const step = this.steps.find((s) => s.id === stepIdOf(key));
       return this.stepModel && step ? stepField(step) : undefined;
@@ -618,6 +635,11 @@ export class CtGrid extends HTMLElement {
       const ids = config.columns.filter((c) => c.visible).map((c) => stepIdOf(c.key)).filter((id) => id !== null);
       const spec = stepTasksSpec(sm, ids, cellFields(sm, config.stepFields));
       if (spec) specs.push(spec);
+    }
+    // Rollup suggestions of the shown rollup columns (ADR-0058); past the limit they say so in their cells.
+    for (const c of config.columns) {
+      const field = rollupFieldOf(c.key);
+      if (c.visible && field && specs.length < MAX_COLUMNS && this.fieldOf(c.key)) specs.push({ key: c.key, rollup: field });
     }
     return specs;
   }
@@ -1482,7 +1504,7 @@ export class CtGrid extends HTMLElement {
         const field = this.fieldOf(c.key);
         return {
           label: field?.label ?? c.key,
-          hint: !field || field.type === "thumbnail" ? "" : typeLabel(field.type),
+          hint: !field || field.type === "thumbnail" ? "" : field.type === "rollup" ? t("rollup.columnType") : typeLabel(field.type),
           checked: c.visible,
           keepOpen: true,
           onSelect: () => {
@@ -1562,7 +1584,10 @@ export class CtGrid extends HTMLElement {
     const stepId = stepIdOf(key);
     const step = this.steps.find((s) => s.id === stepId);
     if (!sm || !step || stepId === null) return h("span");
-    const tasks = tasksAt(this.view?.columns.get(row.id), stepId);
+    const columns = this.view?.columns.get(row.id);
+    const tasks = tasksAt(columns, stepId);
+    // The row's columns came without the steps: past the limit of columns per page.
+    if (tasks === null && columns) return h("span", { class: "ct-muted", title: t("grid.notFetchedHint") }, t("grid.notFetched"));
     if (tasks === null) return h("span", { class: "ct-table__placeholder" });
     if (!tasks.length) {
       const busy = this.stepCreating.has(`${row.id}:${stepId}`);
@@ -1614,6 +1639,104 @@ export class CtGrid extends HTMLElement {
         );
       }),
     );
+  }
+
+  /** The type's fields with a rollup the reader can follow, read once per schema. */
+  rollups() {
+    if (!this.type) return [];
+    if (this.rollupCache.schema !== this.schema) this.rollupCache = { schema: this.schema, list: rollupsOf(this.schema, this.type) };
+    return this.rollupCache.list;
+  }
+
+  /** @param {string} key a rollup column's key */
+  rollupOf(key) {
+    const field = rollupFieldOf(key);
+    return this.rollups().find((x) => x.field.key === field);
+  }
+
+  /**
+   * A rollup column's default width: the bar and the count, then the field's longest value.
+   * @param {string} key
+   */
+  rollupWidth(key) {
+    const field = this.type?.fields.find((f) => f.key === rollupFieldOf(key));
+    return field ? choiceWidth(choicesOf(this.schema, field).map((c) => c.label ?? c.key)) + 100 : undefined;
+  }
+
+  /**
+   * A rollup cell (plan B2): the linked records' values as a bar, how many have the suggested value, and the value
+   * the rule suggests; when it differs from the field's value and the reader may edit the field, a button applies
+   * it (saved with the row's version, undo as usual). Nothing is written otherwise.
+   * @param {RecordData} row
+   * @param {string} key
+   * @returns {Node}
+   */
+  rollupCell(row, key) {
+    const r = this.rollupOf(key);
+    if (!r) return h("span");
+    const columns = this.view?.columns.get(row.id);
+    // The row's columns came without this one: past the limit of columns per page.
+    if (columns && !(key in columns)) return h("span", { class: "ct-muted", title: t("grid.notFetchedHint") }, t("grid.notFetched"));
+    const value = rollupAt(columns, key);
+    if (value === undefined) return h("span", { class: "ct-table__placeholder" });
+    // The server gives nothing when the rule no longer fits the schema (a value or field removed since).
+    if (value === null) return h("span", { class: "ct-muted", title: t("rollup.unavailableHint") }, t("rollup.unavailable"));
+    if (value.total === 0) return h("span", { class: "ct-muted" }, t("rollup.none", { type: r.linked.labelPlural.toLowerCase() }));
+    const suggested = value.value;
+    const choice = suggested === null ? undefined : choicesOf(this.schema, r.field).find((c) => c.key === suggested);
+    const label = suggested === null ? "" : (choice?.label ?? suggested);
+    const differs = suggested !== null && row.fields[r.field.key] !== suggested;
+    const canApply = differs && isEditable(r.field);
+    const busy = this.rollupApplying.has(`${row.id}:${key}`);
+    const done = doneCount(value, r.rule);
+    const doneLabels = doneValues(r.rule).map((k) => choicesOf(this.schema, r.source).find((c) => c.key === k)?.label ?? k);
+    return h(
+      "div",
+      { class: "ct-rollup-cell" },
+      breakdownBar(this.schema, r.source, value.breakdown),
+      h("span", { class: "ct-num ct-muted", title: t("rollup.countHint", { done, total: value.total, values: doneLabels.join(", "), type: r.linked.labelPlural.toLowerCase() }) }, `${done}/${value.total}`),
+      suggested === null
+        ? null
+        : canApply
+          ? h(
+              "button",
+              {
+                type: "button",
+                class: "ct-rollup-cell__apply",
+                title: t("rollup.apply", { field: r.field.label, value: label }),
+                disabled: busy,
+                "aria-busy": String(busy),
+                onclick: () => void this.applyRollup(row, key, r.field, suggested),
+              },
+              icon("check", { size: 12 }),
+              busy ? t("rollup.applying") : label,
+            )
+          : h("span", { class: differs ? "ct-rollup-cell__value" : "ct-rollup-cell__value ct-muted", title: differs ? t("rollup.differs", { field: r.field.label }) : t("rollup.same", { field: r.field.label }) }, label),
+    );
+  }
+
+  /**
+   * Writes a rollup's suggestion into its field, once at a time per cell; the row takes the saved version, so a
+   * next edit is not refused as a conflict.
+   * @param {RecordData} row
+   * @param {string} key
+   * @param {Field} field
+   * @param {string} value
+   */
+  async applyRollup(row, key, field, value) {
+    const busy = `${row.id}:${key}`;
+    if (this.rollupApplying.has(busy)) return;
+    this.rollupApplying.add(busy);
+    this.scheduleDraw();
+    try {
+      await saveField(row, field, value, (saved) => {
+        row.version = saved.version;
+        row.fields = { ...row.fields, ...saved.fields };
+      });
+    } finally {
+      this.rollupApplying.delete(busy);
+      this.scheduleDraw();
+    }
   }
 
   /**
@@ -1688,13 +1811,13 @@ export class CtGrid extends HTMLElement {
     // Visible ones, and any a sort or a group names (it may be hidden), so the dialogs show the rule as it is.
     const pathKeys = new Set([...config.columns.filter((c) => c.visible && isPathKey(c.key)).map((c) => c.key), ...this.state.sort.map((r) => r.field).filter(isPathKey), ...config.group.map((g) => g.field).filter(isPathKey)]);
     const pathColumns = [...pathKeys].map((k) => this.pathField(k)).filter((f) => f !== undefined);
-    const sortable = [...this.columnFields(), ...pathColumns].filter((f) => f.type !== "thumbnail" && !["multi_entity", "tags", "multi_enum", "file", "image", "step_tasks"].includes(f.type));
-    const groupable = [...this.columnFields(), ...pathColumns].filter((f) => f.type !== "thumbnail" && !["longtext", "file", "image", "step_tasks"].includes(f.type));
+    const sortable = [...this.columnFields(), ...pathColumns].filter((f) => f.type !== "thumbnail" && !["multi_entity", "tags", "multi_enum", "file", "image", "step_tasks", "rollup"].includes(f.type));
+    const groupable = [...this.columnFields(), ...pathColumns].filter((f) => f.type !== "thumbnail" && !["longtext", "file", "image", "step_tasks", "rollup"].includes(f.type));
     const admin = currentUser()?.isAdmin;
     openMenu({
       point,
       items: [
-        { heading: `${field.label}${field.type === "thumbnail" ? "" : ` (${field.type === "step_tasks" ? t("steps.column") : typeLabel(field.type)})`}` },
+        { heading: `${field.label}${field.type === "thumbnail" ? "" : ` (${field.type === "step_tasks" ? t("steps.column") : field.type === "rollup" ? t("rollup.columnType") : typeLabel(field.type)})`}` },
         ...(field.type !== "thumbnail" && summaryOps(field).length ? [{ label: t("summary.title"), icon: "sum", hint: config.summaries[key] ? t(`summary.op.${config.summaries[key].op}`) : "", submenu: () => this.summaryItems(key) }] : []),
         { label: t("grid.fields"), icon: "columns", hint: `${config.columns.filter((c) => c.visible).length}/${config.columns.length}`, submenu: () => this.fieldItems() },
         {
@@ -1708,7 +1831,7 @@ export class CtGrid extends HTMLElement {
             this.scheduleDraw();
           },
         },
-        ...(admin && !field.builtin && field.type !== "thumbnail" && field.type !== "step_tasks" && !isPathKey(key) ? [{ label: t("grid.configureField"), icon: "sliders", onSelect: () => void editFieldForm(this.schema, type, field) }] : []),
+        ...(admin && !field.builtin && field.type !== "thumbnail" && field.type !== "step_tasks" && field.type !== "rollup" && !isPathKey(key) ? [{ label: t("grid.configureField"), icon: "sliders", onSelect: () => void editFieldForm(this.schema, type, field) }] : []),
         {
           label: t("grid.advancedSort"),
           icon: "sort",
