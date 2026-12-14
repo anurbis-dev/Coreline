@@ -39,6 +39,8 @@ export class GanttPane {
   /** Set while this pane moves the table's scroll, so the echo is ignored. */
   syncing = false;
   range = defaultRange(todayDay());
+  /** Whether the timeline was scrolled to today, which waits for the pane's width. */
+  placed = false;
 
   /**
    * @param {Page} page
@@ -65,10 +67,6 @@ export class GanttPane {
     this.win.rows.addEventListener("pointerdown", (e) => this.onPointerDown(e));
     this.win.rows.addEventListener("contextmenu", (e) => this.onContextMenu(e));
     this.drawBar();
-    // Today a quarter of the way in, once the pane has its width.
-    requestAnimationFrame(() => {
-      this.win.scroller.scrollLeft = Math.max(0, (todayDay() - this.range.from) * this.dayWidth() - this.win.scroller.clientWidth / 4);
-    });
   }
 
   /** The table's row height, so rows line up. */
@@ -157,12 +155,21 @@ export class GanttPane {
     const width = (this.range.to - this.range.from) * this.dayWidth();
     this.win.spacer.style.width = `${width}px`;
     this.head.style.width = `${width}px`;
-    this.head.style.height = `${this.page.table?.head.offsetHeight ?? 32}px`;
+    // The scale is as tall as the table's head, so rows line up; the pane's controls sit over its right end.
+    const headHeight = `${this.page.table?.head.offsetHeight ?? 32}px`;
+    this.head.style.height = headHeight;
+    this.bar.style.height = headHeight;
     this.el.style.setProperty("--ct-gantt-day", `${this.dayWidth()}px`);
+    this.el.style.setProperty("--ct-table-row", `${this.rowHeight()}px`);
     this.el.style.setProperty("--ct-gantt-today", `${this.x(todayDay())}px`);
     this.drawHead();
     this.win.draw();
     this.syncFrom();
+    // Today a quarter of the way in, the first time the pane has a width.
+    if (!this.placed && this.win.scroller.clientWidth > 0) {
+      this.placed = true;
+      this.win.scroller.scrollLeft = Math.max(0, this.x(todayDay()) - this.win.scroller.clientWidth / 4);
+    }
   }
 
   /** The scale: months, and days or weeks under them by zoom. */
