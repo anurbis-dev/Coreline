@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { breakdownParts, donePercent, gridHref, progressRows, readManyBody, recordHref, staleWidgets, watchedTypes, widgetsOf } from "./overview.js";
+import { breakdownParts, donePercent, editableWidgets, gridHref, progressRows, readManyBody, recordHref, staleWidgets, watchedTypes, widgetsOf } from "./overview.js";
 
 /** @type {import("./overview.js").Widget[]} */
 const W = [
@@ -53,4 +53,12 @@ test("record pages: notes on their page, the project on its overview, studio typ
   assert.equal(recordHref({ type: "shot", id: 9 }, 7, { projectScoped: true }), "/projects/7/shot/9");
   assert.equal(recordHref({ type: "person", id: 2 }, 7, { projectScoped: false }), "/data/person/2");
   assert.equal(gridHref({ key: "n", display: "list", read: "query", type: "note", body: {} }, 7, { notesType: "note" }), "/projects/7/notes");
+});
+
+test("the list an administrator edits: the project's own, or a copy of the studio's with every display", () => {
+  const odd = { key: "odd", display: "future", read: "count", body: { type: "shot" } };
+  const settings = { "ui.overview": { widgets: [...W, odd], projects: { 7: { widgets: [odd] } } } };
+  assert.deepEqual(editableWidgets(settings, 7), { widgets: [odd], own: true });
+  assert.deepEqual(editableWidgets(settings, 8), { widgets: [...W, odd], own: false });
+  assert.deepEqual(editableWidgets({}, 8), { widgets: [], own: false });
 });

@@ -17,7 +17,7 @@ describe("project overview", { skip: skipWithoutDb }, () => {
   let app: FastifyInstance;
   const tokens: Record<string, string> = {};
   let project = 0;
-  const call = async (who: string | null, method: "GET" | "POST" | "PATCH", url: string, json?: unknown) => {
+  const call = async (who: string | null, method: "GET" | "POST" | "PATCH" | "PUT", url: string, json?: unknown) => {
     const res = await app.inject({ method, url, headers: who ? { authorization: `Bearer ${tokens[who]}` } : {}, ...(json !== undefined ? { payload: json as object } : {}) });
     return { status: res.statusCode, body: res.body ? (res.json() as Record<string, any>) : {} };
   };
@@ -146,5 +146,49 @@ describe("project overview", { skip: skipWithoutDb }, () => {
     const custom = { widgets: STARTER_OVERVIEW.widgets, projects: { [String(project)]: { widgets: [STARTER_OVERVIEW.widgets[1]] } } };
     assert.equal(await bad(custom), 200);
     assert.deepEqual((await call("admin", "GET", "/api/ui-settings")).body.settings["ui.overview"].projects[String(project)].widgets, [STARTER_OVERVIEW.widgets[1]]);
+  });
+
+  test("charts: aggregate widgets with one grouping and one measure, saved in a project's own list", async () => {
+    const bar: Widget = { key: "by_status", display: "bar", read: "aggregate", type: "shot", title: "Shots by status", body: { type: "shot", groupBy: ["status"], aggregates: [{ key: "m", op: "count" }], order: "count", limit: 20 } };
+    const line: Widget = { key: "made", display: "line", read: "aggregate", type: "shot", body: { type: "shot", groupBy: [{ field: "created_at", bucket: "week" }], aggregates: [{ key: "m", op: "count" }] } };
+    const put = (widgets: unknown, id = project) => call("admin", "PUT", `/api/projects/${id}/overview`, { widgets });
+    // The shape of a chart is checked when saved.
+    for (const wrong of [
+      { ...bar, read: "group-counts" },
+      { ...bar, body: { ...bar.body, groupBy: ["status", "code"] } },
+      { ...bar, body: { ...bar.body, groupBy: [] } },
+      { ...bar, body: { ...bar.body, aggregates: [{ key: "m", op: "breakdown", field: "status" }] } },
+      { ...bar, body: { ...bar.body, aggregates: [{ key: "m", op: "sum" }] } },
+      { ...bar, body: { ...bar.body, aggregates: [{ key: "m", op: "count" }, { key: "n", op: "count" }] } },
+      { ...bar, body: { ...bar.body, groupBy: [{ field: "created_at", bucket: "week" }] } },
+      { ...line, body: { ...line.body, groupBy: ["status"] } },
+      { ...line, body: { ...line.body, groupBy: [{ field: "created_at" }] } },
+      { ...bar, display: "pie", body: { ...bar.body, aggregates: [{ key: "m", op: "avg", field: "cut_in" }] } },
+    ])
+      assert.equal((await put([wrong])).status, 400, JSON.stringify(wrong.body));
+    assert.equal((await put([bar], 999999)).status, 404);
+    assert.equal((await call("ann", "PUT", `/api/projects/${project}/overview`, { widgets: [bar] })).status, 403);
+    // Another project's own list is kept: only this project's entry changes.
+    const before = (await call("admin", "GET", "/api/ui-settings")).body.settings["ui.overview"];
+    const other = Object.keys(before.projects).find((id) => id !== String(project));
+    const saved = await put([bar, line]);
+    assert.equal(saved.status, 200, JSON.stringify(saved.body));
+    const after = (await call("admin", "GET", "/api/ui-settings")).body.settings["ui.overview"];
+    assert.deepEqual(after.projects[String(project)].widgets, [bar, line]);
+    assert.deepEqual(after.widgets, before.widgets, "the studio's list is untouched");
+    if (other) assert.deepEqual(after.projects[other], before.projects[other]);
+    // Both load through the aggregate read.
+    const r = await call("admin", "POST", "/api/read-many", { project, timeZone: "Europe/Berlin", requests: asRequests([bar, line]) });
+    assert.equal(r.body.results.by_status.status, 200, JSON.stringify(r.body.results.by_status.body));
+    assert.deepEqual(r.body.results.by_status.body.groups.map((g: any) => [g.by, g.values.m]), [[["wtg"], 1]]);
+    assert.equal(r.body.results.made.status, 200, JSON.stringify(r.body.results.made.body));
+    assert.equal(r.body.results.made.body.groups.length, 1);
+    // A chart on a field the reader may not see is not shown to them (Ann does not see shot status).
+    assert.deepEqual((await call("ann", "GET", "/api/ui-settings")).body.settings["ui.overview"].projects[String(project)]?.widgets.map((w: Widget) => w.key), ["made"]);
+    // The change is journaled; null returns the project to the studio's list.
+    assert.equal((await put(null)).status, 200);
+    assert.equal((await call("admin", "GET", "/api/ui-settings")).body.settings["ui.overview"].projects[String(project)], undefined);
+    const journal = await db.pool.query("SELECT count(*)::int AS n FROM events WHERE entity_type = '_settings'");
+    assert.ok(journal.rows[0].n >= 2);
   });
 });
