@@ -94,6 +94,9 @@ describe("uploads and media delivery", { skip: skipWithoutDb }, () => {
     const full = await call(null, "GET", path.pathname + path.search);
     assert.equal(full.status, 200);
     assert.ok(Buffer.compare(full.raw, data) === 0);
+    // Opened as a page, a file never runs a script (ADR-0067).
+    assert.match(String(full.headers["content-security-policy"]), /^sandbox; default-src 'none'/);
+    assert.equal(full.headers["x-content-type-options"], "nosniff");
     const part = await call(null, "GET", path.pathname + path.search, { headers: { range: "bytes=1000-1999" } });
     assert.equal(part.status, 206);
     assert.equal(part.headers["content-range"], `bytes 1000-1999/${data.length}`);

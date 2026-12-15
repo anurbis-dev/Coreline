@@ -394,6 +394,27 @@ describe("aggregation engine", { skip: skipWithoutDb }, () => {
         ]);
       });
 
+      test("lists counted per distinct list give the per-record counts", async () => {
+        // Count-only queries over a list count rows per distinct list first; a query with another aggregate counts per
+        // record. Both must give the same groups: lists, a list through a link hop, two list levels, and a cut by count.
+        const cases: AggregateQuery[] = [
+          { groupBy: [{ field: "tags" }] },
+          { groupBy: [{ field: "assignees" }] },
+          { groupBy: [{ field: "kinds" }] },
+          { groupBy: [{ field: "entity:shot.tags" }] },
+          { groupBy: [{ field: "entity:shot.sequence" }] },
+          { groupBy: [{ field: "tags" }, { field: "assignees" }] },
+          { groupBy: [{ field: "status" }, { field: "kinds" }] },
+          { groupBy: [{ field: "assignees" }], order: "count", limit: 2 },
+        ];
+        const shape = (r: { groups: Array<{ by: unknown[]; count: number }>; count: number; truncated: boolean }) => ({ groups: r.groups.map((g) => [g.by, g.count]), count: r.count, truncated: r.truncated });
+        for (const q of cases) {
+          const [pre] = await runAggregates(db.pool, schema, { type, queries: [q] });
+          const [perRecord] = await runAggregates(db.pool, schema, { type, queries: [{ ...q, aggregates: [{ op: "count" }] }] });
+          assert.deepEqual(shape(pre!), shape(perRecord!), JSON.stringify(q));
+        }
+      });
+
       test("bad requests are refused", async () => {
         const bad: AggregateQuery[] = [
           { aggregates: [{ op: "sum", field: "name" }] },

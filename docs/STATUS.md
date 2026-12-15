@@ -154,6 +154,10 @@ Import (ADR-0063, stage 11 of `docs/plans/shotgrid-parity.md`, `stage/p11-import
 - Rollup rule editor (`stage/p11-rollup-editor`): the field form of a status or choice field has "Status from linked records": linked records and their field, ordered rules (any / all of checked values, then a value), otherwise, automatic writing; saves `settings.rollup` through the existing PATCH (sent only when changed, null when switched off). Checked in a browser (set, save, reopen, switch off; phone width).
 - Stage 11 of docs/plans/shotgrid-parity.md is complete with this PR.
 
+Notes pages (ADR-0067, stage 12 A5 of `docs/plans/shotgrid-parity.md`, 2026-12-15, web):
+- Note cards (`stage/p12-note-cards`): the notes list and the note page show what a note links to, read from the note type's fields (`lib/note-cards.js`, `components/note-card.js`): the first link's thumbnail, clickable chips for about and playlist, To and Cc as chips, and attachments (pictures inline, small on cards when they scroll into view, large on the page; other files with their size). The whole card opens the note; the links inside open their records. `/api/media` now sends a sandbox CSP, so an opened SVG or HTML attachment cannot run a script. Checked in a browser (list, note page, chip and card clicks, a failed file read retried, phone width).
+- Next: the composer (@mentions, uploads, several links, pasted screenshots).
+
 Review and screening (ADR-0066, stage 12 A6 of `docs/plans/shotgrid-parity.md`, 2026-12-15, web; Sight's files untouched):
 - Status from the player (`stage/p12-review-status`): the review and screening bar shows the reviewed record's status as the grid's chip (`lib/review-status.js`, `ui/fields.js`). The menu is the status list; it saves through `saveField` with the record's version and offers Undo; it is read-only without edit rights in the project, and live through a subscription to the record. Checked in a browser on the demo (change, a remote change shows, screening items, a deleted record drops the chip, phone width: no overflow, the chip shortens with an ellipsis).
 - Compare default (`stage/p12-compare-previous`): compare already opened on the previous take (ADR-0043); it now finds it past takes without a file (the earlier takes are asked for with `is_not_null` on the reviewed file field). Checked in a browser (review and screening; v006 opens beside v002 past three takes without a file; a first take falls back to the newest other take).
@@ -405,3 +409,19 @@ ShotGrid parity stage 13, the admin panel (plan A7, small PRs):
   - **Workload model form:** the person type and its group; the task fields that assign and bid; the statuses that no longer count; hours per day; bookings (type, person, dates, project, kind, leave kinds, share of the day).
   - **Choices.** Each slot offers only the fields the server would take (`lib/model-forms.js`, tested against the server's rules). An empty required slot is marked before anything is sent. A refusal from the server is shown next to the slot it names (for example `templates.type: …`).
   - **Screenshots:** `docs/plans/shotgrid-parity/p13/admin-settings-before.png` and `admin-models*.png`.
+
+Performance, cold filter-panel counts (`stage/p14-perf-counts`, 2026-12-15; `docs/benchmarks/2026-12-15-counts.md`):
+- **Cause.** On 100k tasks a cold default panel spent its time in three places:
+  - unnesting every task's list row by row (assignees, tags: 100–140 ms each, though there are only ~300 distinct lists);
+  - a `dense_rank()` that cut nothing (~30 ms on the 12,500-shot link);
+  - status and step reading the table instead of their index: every part selected `t.id` and carried the other sections' link hops.
+
+  The 4 parallel parts also competed with PostgreSQL's own parallel workers, and the longest part started last.
+- **Fix (`apps/server/src/data/aggregate.ts`).**
+  - Count-only queries count rows per distinct list before unnesting.
+  - No `dense_rank()` where nothing is cut.
+  - Each part reads only its own columns and hops, so status and step use index-only scans.
+  - The costliest parts run first, with `max_parallel_workers_per_gather = 0` while parts run side by side.
+- **Result.** Default panel, nothing ticked: 154.5 → 128.3 ms p95, under the 150 ms budget. Cold through the cache: 157.7 → 128.6 ms. The status tick alone: 100.6 → 61.6 ms.
+- **Still over:** 10 heavy sections, 259 → 194 ms.
+- **Workload (ADR-0064), first measurement** (`tools/bench/src/workload.ts`, `npm run workload -w @coreline/bench`). It is 1.2–1.5 s p95 for 300 people over 12–26 weeks, and truncated: the 20,000-task read limit cuts the grid. One department takes 243 ms. Next: compute the load in SQL behind the same endpoint (ADR-0064 option 2 / amendment).
