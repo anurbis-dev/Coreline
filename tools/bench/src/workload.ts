@@ -66,7 +66,7 @@ await step("schema via MetaService", async () => {
   await meta.createEntityType(null, { key: "booking", label: "Booking", projectScoped: false });
   await f("booking", "person", "entity", { targets: ["person"] });
   await f("booking", "on_project", "entity", { targets: ["project"] });
-  await f("booking", "kind", "enum", { values: [{ key: "project" }, { key: "leave" }] });
+  await f("booking", "kind", "enum", { values: [{ key: "project", label: "Project" }, { key: "leave", label: "Leave" }] });
   await f("booking", "from", "date");
   await f("booking", "to", "date");
   await f("booking", "percent", "number");
@@ -75,8 +75,8 @@ await step("schema via MetaService", async () => {
 await step(`bulk load ${(TASKS * 2).toLocaleString("en")} tasks`, async () => {
   await pool.query("SELECT setseed(0.42)");
   await pool.query(`INSERT INTO e_project (id, data) SELECT i, jsonb_build_object('name', 'P' || i) FROM generate_series(1, 5) i`);
-  await pool.query(`INSERT INTO e_department (id, f_name) SELECT i, 'Dept ' || i FROM generate_series(1, ${DEPARTMENTS}) i`);
-  await pool.query(`INSERT INTO e_person (id, f_name, f_department_id) SELECT i, 'Person ' || lpad(i::text, 3, '0'), 1 + (i % ${DEPARTMENTS}) FROM generate_series(1, ${PEOPLE}) i`);
+  await pool.query(`INSERT INTO e_department (id, data) SELECT i, jsonb_build_object('name', 'Dept ' || i) FROM generate_series(1, ${DEPARTMENTS}) i`);
+  await pool.query(`INSERT INTO e_person (id, data, f_department_id) SELECT i, jsonb_build_object('name', 'Person ' || lpad(i::text, 3, '0')), 1 + (i % ${DEPARTMENTS}) FROM generate_series(1, ${PEOPLE}) i`);
   // Tasks over the year 2026, 1 to 15 days long; one in ten without dates; one in ten with two assignees.
   await pool.query(`INSERT INTO e_task (id, project_id, created_at, updated_at, f_name, f_status, f_start, f_due, f_assignees, f_bid)
     SELECT i, CASE WHEN i <= ${TASKS} THEN 1 ELSE 2 + (i % 4) END, now(), now(), 'task_' || i,
