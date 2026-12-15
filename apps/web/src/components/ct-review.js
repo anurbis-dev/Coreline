@@ -11,7 +11,7 @@ import { api } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
 import { readPersonal, writePersonal } from "../lib/personal-storage.js";
 import { noteParam } from "../lib/notes.js";
-import { realtime } from "../lib/realtime.js";
+import { realtime, SCHEMA_EVENT } from "../lib/realtime.js";
 import { newerRecord, statusFieldOf } from "../lib/review-status.js";
 import { saveField } from "../lib/save.js";
 import { fieldView } from "../ui/fields.js";
@@ -20,7 +20,7 @@ import { itemsOf, mediaFieldOf, parseRef, sameRef, screenHref, stepFrom } from "
 import { recordHref } from "../lib/record-paths.js";
 import { createReview3d, pickMainModel } from "../lib/review-3d.js";
 import { createCorelineStore, extOf, isReviewFile, mediaKind, parseAssetId, reviewAssetId } from "../lib/review-store.js";
-import { entityType, loadSchema } from "../lib/schema.js";
+import { entityType, forgetSchema, loadSchema } from "../lib/schema.js";
 import { currentUser, onSessionChange } from "../lib/session.js";
 import { uploadFile } from "../lib/thumbnails.js";
 import { goBack, navigate, replaceAddress } from "../lib/router.js";
@@ -423,29 +423,66 @@ export class CtReview extends HTMLElement {
    * @param {number} token
    */
   async showStatus(slot, type, id, record, token) {
-    // The project's schema: whether the field is in use there, and whether the reader's project roles may edit it.
-    const schema = await loadSchema(record.projectId ?? undefined).catch(() => null);
-    if (token !== this.token || !schema) return;
-    const field = /** @type {import("../lib/schema.js").Field | null} */ (statusFieldOf(entityType(schema, type)));
-    if (!field) return;
     let current = record;
+    /** @type {import("../lib/schema.js").Schema | null} */
+    let schema = null;
+    /** @type {import("../lib/schema.js").Field | null} */
+    let field = null;
+    let gone = false;
     const draw = () => {
       if (token !== this.token) return;
-      render(slot, fieldView(field, current, { schema, projectId: current.projectId ?? null, save: (r, f, v) => saveField(r, f, v, onSaved) }));
+      if (gone || !schema || !field) return render(slot);
+      const ctx = { schema, projectId: current.projectId ?? null, save: (/** @type {any} */ r, /** @type {any} */ f, /** @type {unknown} */ v) => (token === this.token && !gone ? saveField(r, f, v, onSaved) : Promise.resolve(false)) };
+      render(slot, fieldView(field, current, ctx));
     };
     const onSaved = (/** @type {any} */ saved) => {
-      current = newerRecord(current, saved);
+      if (saved?.deleted) gone = true;
+      else {
+        gone = false;
+        current = newerRecord(current, saved);
+      }
       draw();
     };
-    draw();
-    let first = true;
+    // The project's schema: whether the field is in use there, and whether the reader's project roles may edit it.
+    // Read again after a schema or permission change, so the chip follows what the reader may do now.
+    const readSchema = async () => {
+      const next = await loadSchema(current.projectId ?? undefined).catch(() => null);
+      if (token !== this.token) return;
+      schema = next;
+      field = next ? /** @type {import("../lib/schema.js").Field | null} */ (statusFieldOf(entityType(next, type))) : null;
+      draw();
+    };
+    const refetch = () =>
+      api("GET", `/records/${type}/${id}`).then(onSaved, () => {
+        gone = true;
+        draw();
+      });
+    await readSchema();
+    if (token !== this.token) return;
+    const onSchema = () => void readSchema();
+    realtime.addEventListener(SCHEMA_EVENT, onSchema);
+    this.cleanups.push(() => realtime.removeEventListener(SCHEMA_EVENT, onSchema));
     const stop = realtime.subscribe({ type, filter: { field: "id", op: "is", value: id } }, (msg) => {
       if (token !== this.token) return;
-      if (msg.t === "delta") for (const c of msg.changes) if (c.op === "upsert") onSaved(c.record);
-      // A view after the first follows a reconnect: changes may have been missed.
-      if (msg.t === "view") {
-        if (!first) void api("GET", `/records/${type}/${id}`).then(onSaved, () => {});
-        first = false;
+      if (msg.t === "delta") {
+        for (const c of msg.changes) {
+          if (c.op === "remove") {
+            gone = true;
+            draw();
+          } else onSaved(c.record);
+        }
+      } else if (msg.t === "view") {
+        // Every view, the first included: a change between the record's read and the subscription is not missed.
+        if (!msg.ids.includes(id)) {
+          gone = true;
+          draw();
+        } else {
+          gone = false;
+          void refetch();
+        }
+      } else if (msg.t === "reload") {
+        forgetSchema();
+        void readSchema();
       }
     });
     this.cleanups.push(stop);
@@ -794,6 +831,8 @@ export class CtReview extends HTMLElement {
     if (user) {
       const { light } = sharedFor(user);
       for (const b of light.querySelectorAll(".ct-review__bar .an-btn, .ct-review__compare")) /** @type {HTMLElement} */ (b).hidden = true;
+      // The leaving item's status goes too: nothing on screen may change it while the next item is read.
+      light.querySelector(".ct-review__status")?.replaceChildren();
       light.querySelector(".ct-review__stage")?.replaceChildren(h("p", { class: "ct-muted ct-review__message", role: "status" }, t("app.loading")));
       for (const el of light.querySelectorAll(".vbar")) el.remove();
     }

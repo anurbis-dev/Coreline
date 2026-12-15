@@ -6268,9 +6268,22 @@ a:focus-visible > .ct-chart__hit {
 /* The reviewed record's status in the review bar (ADR-0066). */
 .ct-review__status {
   display: inline-flex;
-  flex: none;
+  flex: 0 1 auto;
   align-items: center;
+  min-width: 0;
   margin-left: var(--ct-space-2);
+}
+
+.ct-review__status .ct-chip {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (pointer: coarse) {
+  .ct-review__status .ct-chip {
+    min-height: var(--ct-touch);
+  }
 }
 
 .ct-review__status:empty {

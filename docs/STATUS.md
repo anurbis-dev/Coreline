@@ -154,7 +154,7 @@ Import (ADR-0063, stage 11 of `docs/plans/shotgrid-parity.md`, `stage/p11-import
 - Next in stage 11: the rollup rule editor.
 
 Review and screening (ADR-0066, stage 12 A6 of `docs/plans/shotgrid-parity.md`, 2026-12-15, web; Sight's files untouched):
-- Status from the player (`stage/p12-review-status`): the review and screening bar shows the reviewed record's status as the grid's chip (`lib/review-status.js`, `ui/fields.js`). The menu is the status list; it saves through `saveField` with the record's version and offers Undo; it is read-only without edit rights in the project, and live through a subscription to the record. Checked in a browser on the demo (change, a remote change shows, screening items).
+- Status from the player (`stage/p12-review-status`): the review and screening bar shows the reviewed record's status as the grid's chip (`lib/review-status.js`, `ui/fields.js`). The menu is the status list; it saves through `saveField` with the record's version and offers Undo; it is read-only without edit rights in the project, and live through a subscription to the record. Checked in a browser on the demo (change, a remote change shows, screening items, a deleted record drops the chip, phone width: no overflow, the chip shortens with an ellipsis).
 - Next: compare defaults to the previous version, dailies notes per item, the session notes summary.
 
 Default views per project and role (ADR-0065, plan B9, `stage/p12-role-layouts`, 2026-12-14; server and CLI, the web menu is the next PR):
