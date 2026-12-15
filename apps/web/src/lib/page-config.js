@@ -256,6 +256,14 @@ export function loadConfig(typeKey, fields, displayField, options) {
 }
 
 /**
+ * Whether the person has a layout of their own stored for a type: then a default view (ADR-0065) does not replace it.
+ * @param {string} typeKey
+ */
+export function hasStoredConfig(typeKey) {
+  return readStored(typeKey) !== null;
+}
+
+/**
  * The stored value for a type, as parsed JSON, or null.
  * @param {string} typeKey
  * @returns {any}

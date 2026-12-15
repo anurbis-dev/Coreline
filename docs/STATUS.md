@@ -161,12 +161,15 @@ Default views per project and role (ADR-0065, plan B9, `stage/p12-role-layouts`,
   - `GET /api/view-defaults/check?type&project&user` is "view as user": the winning view for that person, the skipped candidates with reasons, and the fields hidden from them.
   - `PUT /api/admin/roles/:key` takes `abilities` (left out: kept).
 - **CLI.** `coreline views default list|set|clear|check`, `coreline roles set ... --abilities project_views|none`, and `abilities` in `roles import` files.
-- **Next (web).**
-  - The grid opens the default view when the address names no view and the person has no stored layout for the type.
-  - The views menu marks the default and offers "Open default view".
-  - Managers get "Set as default for…", the slots list, and "Check as a person…".
-  - The role dialog gets a "May set default views" checkbox.
-  - Not covered: a new project made from a template (ADR-0063) copies the shared views but not their default slots.
+- **Web (`stage/p12-role-layouts-web`).**
+  - **The grid** (`ct-grid.js`) opens the reader's default view when the address names no view and the person has no layout stored for the type (`hasStoredConfig` in `lib/page-config.js`). The page then waits for the views list, as it does for `?v=`.
+  - **The views menu** (`entity/views-menu.js`) marks the default view "Default" and offers "Open default view" when it is not the open one.
+  - **People who may set defaults** (`canSetDefaults` in `GET /api/views`) also get:
+    - "Set as default…": a role or everyone; for a view of all projects on a project page, this project or all projects;
+    - "Default views…" (`entity/view-defaults.js`): the page's slots with Clear, and "View as a person", which offers the project's members (every account for an administrator outside projects).
+  - **Admin roles:** a "May set default views" checkbox in the role dialog, and a badge on the role.
+  - **Screenshots:** `docs/plans/shotgrid-parity/p12/role-views-*.png`. Checked at 1440×900 and on a phone (iPhone 13).
+- **Project templates.** A new project from a template (ADR-0063) also copies the source project's default slots. Each slot points to the copied view, or to the same studio-wide view, and the copies are journaled.
 
 ## Done
 

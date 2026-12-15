@@ -291,14 +291,43 @@ async function copyIn(c: pg.ClientBase, actorId: number, to: number, from: numbe
     const add = await c.query("SELECT count(*)::int AS n FROM saved_views WHERE project_id = $1 AND shared", [from]);
     if (n.rows[0].n + add.rows[0].n > MAX_VIEWS_PER_USER) throw new MemberError(400, `the copied views would take you past ${MAX_VIEWS_PER_USER} views; delete some first`);
     // Shared views only: a person's own views stay theirs. Copying twice adds them twice, as copying by hand would.
-    const v = await c.query(
-      `INSERT INTO saved_views (entity_type, project_id, owner_id, shared, name, definition)
-       SELECT entity_type, $1, $3, true, name, definition FROM saved_views WHERE project_id = $2 AND shared ORDER BY id
-       RETURNING id, name`,
-      [to, from, actorId],
+    const source = await c.query("SELECT id, entity_type, name, definition FROM saved_views WHERE project_id = $1 AND shared ORDER BY id", [from]);
+    /** Source view id → its copy, for the default slots below. */
+    const copies = new Map<number, number>();
+    for (const row of source.rows) {
+      const r = await c.query("INSERT INTO saved_views (entity_type, project_id, owner_id, shared, name, definition) VALUES ($1, $2, $3, true, $4, $5) RETURNING id", [
+        row.entity_type,
+        to,
+        actorId,
+        row.name,
+        JSON.stringify(row.definition),
+      ]);
+      const id = Number(r.rows[0].id);
+      copies.set(Number(row.id), id);
+      journal.push({ entityType: "_view", entityId: id, op: "update", projectId: to, changes: { view: [null, { name: row.name, shared: true, copiedFrom: from }] } });
+    }
+    views = copies.size;
+    // The source's default slots (ADR-0065): to the copied view, or to the same studio-wide view; a slot the new
+    // project already has stays.
+    const slots = await c.query(
+      `SELECT d.entity_type, d.role_id, r.key AS role_key, d.view_id, v.project_id AS view_project, v.shared
+       FROM view_defaults d JOIN saved_views v ON v.id = d.view_id LEFT JOIN roles r ON r.id = d.role_id
+       WHERE d.project_id = $1 ORDER BY d.id`,
+      [from],
     );
-    views = v.rowCount ?? 0;
-    for (const row of v.rows) journal.push({ entityType: "_view", entityId: Number(row.id), op: "update", projectId: to, changes: { view: [null, { name: row.name, shared: true, copiedFrom: from }] } });
+    for (const slot of slots.rows) {
+      const view = slot.view_project === null ? (slot.shared ? Number(slot.view_id) : undefined) : copies.get(Number(slot.view_id));
+      if (view === undefined) continue;
+      const added = await c.query("INSERT INTO view_defaults (entity_type, project_id, role_id, view_id, set_by) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING", [
+        slot.entity_type,
+        to,
+        slot.role_id,
+        view,
+        actorId,
+      ]);
+      if (added.rowCount)
+        journal.push({ entityType: "_view", entityId: view, op: "update", projectId: to, changes: { default: [null, { entityType: slot.entity_type, project: to, role: slot.role_key ?? null }] } });
+    }
   }
   let overview = false;
   if (options.overview) {

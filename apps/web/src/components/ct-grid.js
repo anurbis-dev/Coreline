@@ -10,7 +10,7 @@ import { nextSort, readGridState, viewFilter, writeGridState } from "../lib/grid
 import { NAMES_EVENT, links } from "../lib/links.js";
 import { PATH_SEPARATOR, followPath, pathChoices, pathStarts, resolvePath } from "../lib/field-paths.js";
 import { CHANGE_EVENT } from "../lib/live-view.js";
-import { DENSITIES, VIEW_MODES, choiceWidth, defaultWidth, loadConfig, normalizeConfig, saveConfig } from "../lib/page-config.js";
+import { DENSITIES, VIEW_MODES, choiceWidth, defaultWidth, hasStoredConfig, loadConfig, normalizeConfig, saveConfig } from "../lib/page-config.js";
 import { fromDefinition, toDefinition } from "../lib/saved-views.js";
 import { usedFields } from "../lib/project-settings.js";
 import { STATE_EVENT, SCHEMA_EVENT, realtime } from "../lib/realtime.js";
@@ -226,7 +226,13 @@ export class CtGrid extends HTMLElement {
       return normal;
     },
     apply: (view) => this.applyView(view),
+    fieldLabel: (key) => (key.includes(".") ? this.pathField(key)?.label : this.type?.fields.find((f) => f.key === key)?.label) ?? key,
   });
+  /**
+   * Whether the person had a layout of their own for this type when the page opened; without one the page opens the
+   * default view for their role (ADR-0065).
+   */
+  ownLayout = true;
   /** @type {TableView | null} */
   table = null;
   /** @type {CardsView | null} */
@@ -260,8 +266,11 @@ export class CtGrid extends HTMLElement {
     this.projectId = this.params.project ? Number(this.params.project) : null;
     render(this, h("p", { class: "ct-page__loading ct-muted" }, t("app.loading")));
     // The studio's default filter sections come with the screen settings (ADR-0048); without them the panel ranks fields.
-    // A page opened from a saved view (`?v=`) waits for it, so it draws the view, not the person's last layout.
-    Promise.all([loadSchema(this.projectId), loadUiSettings(), this.state.view === undefined ? null : this.viewsMenu.load().catch(() => {})]).then(
+    // A page opened from a saved view (`?v=`) waits for it, so it draws the view, not the person's last layout; so does
+    // a page whose person has no layout of their own, which opens their default view if there is one (ADR-0065).
+    this.ownLayout = hasStoredConfig(this.params.type ?? "");
+    const waitViews = this.state.view !== undefined || !this.ownLayout;
+    Promise.all([loadSchema(this.projectId), loadUiSettings(), waitViews ? this.viewsMenu.load().catch(() => {}) : null]).then(
       ([schema, ui]) => {
         this.studioSections = filterSectionsOf(ui);
         this.loadSteps(schema, tasksModelOf(ui));
@@ -317,7 +326,7 @@ export class CtGrid extends HTMLElement {
     this.subscribe();
     // The views, for the menu and the view's name.
     if (this.viewsMenu.views === null) {
-      const waited = this.state.view !== undefined;
+      const waited = this.state.view !== undefined || !this.ownLayout;
       void this.viewsMenu.load().then(
         () => {
           // The first try failed: the view the address names is opened now.
@@ -340,6 +349,7 @@ export class CtGrid extends HTMLElement {
    * @returns {boolean} whether the page changed
    */
   openLinkedView() {
+    this.takeDefaultView();
     const id = this.state.view;
     if (id === undefined || this.viewsMenu.views === null || !this.config) return false;
     const view = this.viewsMenu.active();
@@ -362,6 +372,16 @@ export class CtGrid extends HTMLElement {
     replaceAddress(location.pathname + writeGridState(this.state));
     this.viewsMenu.draw();
     return true;
+  }
+
+  /**
+   * A page opened without `?v=` by a person with no layout of their own for the type takes their default view, once.
+   */
+  takeDefaultView() {
+    const chosen = this.viewsMenu.defaultView;
+    if (this.ownLayout || this.state.view !== undefined || !chosen || this.viewsMenu.views === null) return;
+    this.ownLayout = true;
+    this.state = { ...this.state, view: chosen.view };
   }
 
   /** The page as a saved view's definition. */

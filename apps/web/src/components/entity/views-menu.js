@@ -12,6 +12,7 @@ import { currentUser } from "../../lib/session.js";
 import { icon } from "../../ui/icons.js";
 import { openMenu } from "../../ui/popover.js";
 import { showError } from "../../ui/toast.js";
+import { openDefaults, setAsDefault } from "./view-defaults.js";
 
 /**
  * @typedef {import("../../lib/saved-views.js").SavedView} SavedView
@@ -23,14 +24,20 @@ import { showError } from "../../ui/toast.js";
  *   definition: () => ViewDefinition | null,
  *   normalized: (definition: ViewDefinition) => ViewDefinition | null,
  *   apply: (view: SavedView | null) => void,
+ *   fieldLabel: (key: string) => string,
  * }} ViewsHost the page the menu works for: its saved view, its state as a definition, a definition as the page
  *   would load it (so a view does not look changed only because the schema added a field since), and applying a view
- *   (null: leave the view, the page stays as it is)
+ *   (null: leave the view, the page stays as it is), and a field's label for the default views check
+ * @typedef {{ view: number, name: string, role: string | null, project: number | null }} ReaderDefault
  */
 
 export class ViewsMenu {
   /** @type {SavedView[] | null} the views of this type and project; null until loaded */
   views = null;
+  /** @type {ReaderDefault | null} the view this reader gets by default on the page (ADR-0065) */
+  defaultView = null;
+  /** Whether the reader may set the page's default views. */
+  canSetDefaults = false;
   /** The views are being asked for: the button says so. */
   loading = false;
   button = h("button", { type: "button", class: "ct-views-button", "aria-haspopup": "menu" });
@@ -64,8 +71,12 @@ export class ViewsMenu {
     this.loading = true;
     this.draw();
     try {
-      const res = /** @type {{ views: SavedView[] }} */ (await api("GET", `/views?type=${encodeURIComponent(type)}${project === null ? "" : `&project=${project}`}`));
+      const res = /** @type {{ views: SavedView[], default?: ReaderDefault | null, canSetDefaults?: boolean }} */ (
+        await api("GET", `/views?type=${encodeURIComponent(type)}${project === null ? "" : `&project=${project}`}`)
+      );
       this.views = res.views;
+      this.defaultView = res.default ?? null;
+      this.canSetDefaults = res.canSetDefaults === true;
     } finally {
       this.loading = false;
       this.draw();
@@ -114,9 +125,13 @@ export class ViewsMenu {
         : {
             label: v.name,
             active: v.id === view?.id,
-            ...(v.owner.id !== me ? { hint: v.owner.name } : v.shared ? { hint: t("views.sharedMark") } : {}),
+            ...(v.id === this.defaultView?.view ? { hint: t("views.defaultMark") } : v.owner.id !== me ? { hint: v.owner.name } : v.shared ? { hint: t("views.sharedMark") } : {}),
             onSelect: () => this.host.apply(v),
           };
+    // The reader's default view, when it is not the one open (ADR-0065).
+    const fallback = this.defaultView && this.defaultView.view !== view?.id ? (views.find((v) => v.id === this.defaultView?.view && v.fits !== false) ?? null) : null;
+    const type = this.host.typeKey();
+    const project = this.host.projectId();
     const mine = views.filter((v) => v.owner.id === me);
     const others = views.filter((v) => v.owner.id !== me);
     openMenu({
@@ -137,6 +152,14 @@ export class ViewsMenu {
             ]
           : []),
         ...(view ? [{ label: t("views.leave"), icon: "x", onSelect: () => this.host.apply(null) }] : []),
+        ...(fallback ? [{ label: t("views.openDefault"), icon: "layout", onSelect: () => this.host.apply(fallback) }] : []),
+        ...(this.canSetDefaults && type
+          ? [
+              { separator: true },
+              ...(view?.shared ? [{ label: t("views.setDefault"), icon: "pin", onSelect: () => void this.setDefault(type, project, view) }] : []),
+              { label: t("views.defaults"), icon: "settings", onSelect: () => openDefaults({ type, project, fieldLabel: this.host.fieldLabel, onChange: () => this.refresh() }) },
+            ]
+          : []),
       ],
     });
   }
@@ -149,6 +172,19 @@ export class ViewsMenu {
       },
       () => {},
     );
+  }
+
+  /**
+   * @param {string} type
+   * @param {number | null} project
+   * @param {SavedView} view
+   */
+  async setDefault(type, project, view) {
+    try {
+      if (await setAsDefault({ type, project, view })) this.refresh();
+    } catch (e) {
+      showError(e);
+    }
   }
 
   /** @param {SavedView} view */

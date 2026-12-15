@@ -106,6 +106,9 @@ describe("default views per project and role (ADR-0065)", { skip: skipWithoutDb 
 
   test("only administrators and holders of project_views may set or list slots, where they hold it", async () => {
     assert.equal((await put("ann", { project: ids.p1, role: null, view: ids.comp })).status, 403);
+    assert.equal((await call("ann", "GET", `/api/views?type=task&project=${ids.p1}`)).body.canSetDefaults, false);
+    assert.equal((await call("cat", "GET", `/api/views?type=task&project=${ids.p1}`)).body.canSetDefaults, true);
+    assert.equal((await call("cat", "GET", `/api/views?type=task&project=${ids.p2}`)).body.canSetDefaults, false);
     assert.equal((await call("ann", "GET", `/api/view-defaults?type=task&project=${ids.p1}`)).status, 403);
     assert.equal((await call("ann", "GET", `/api/view-defaults/check?type=task&project=${ids.p1}&user=${users.bob}`)).status, 403);
     // Refused before the person is looked up: a missing person reads the same.
