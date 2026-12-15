@@ -1844,5 +1844,22 @@
   "rollup.needThen": "Each rule needs the value it gives.",
   "rollup.tooMany": "At most {count} rules.",
   "rollup.tooManyValues": "A rule looks for at most {count} values.",
-  "rollup.broken": "The stored rule reads {link} and its field \"{field}\", which are no longer offered (retired or changed). It is kept as it is unless you edit it here."
+  "rollup.broken": "The stored rule reads {link} and its field \"{field}\", which are no longer offered (retired or changed). It is kept as it is unless you edit it here.",
+  "dailies.toggle": "Dailies",
+  "dailies.toggleTitle": "Dailies: a note per item under the player, saved as you type",
+  "dailies.label": "Dailies note",
+  "dailies.placeholder": "Your note on this item for this session. It is saved as you type.",
+  "dailies.subject": "Dailies · {list} · {date}",
+  "dailies.saving": "Saving…",
+  "dailies.saved": "Saved",
+  "dailies.notSaved": "Not saved.",
+  "dailies.retry": "Try again",
+  "dailies.cannotLink": "Notes cannot be linked to this type, so there is no dailies note here.",
+  "dailies.noPerson": "Your account has no person record, so notes cannot name you as their author.",
+  "dailies.loadFailed": "The note could not be loaded.",
+  "dailies.noAuthorField": "Notes in this project have no author field, so dailies notes cannot be told apart by person.",
+  "dailies.conflict": "This note was changed elsewhere; the box shows your text.",
+  "dailies.keepMine": "Keep mine",
+  "dailies.keptOpen": "Some dailies notes are not saved yet. The box stays open: go back to an item marked “Not saved” and try again.",
+  "dailies.lostOnLeave": "A dailies note could not be saved before the screening closed."
 }

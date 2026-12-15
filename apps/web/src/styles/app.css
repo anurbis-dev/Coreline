@@ -6584,3 +6584,50 @@ a:focus-visible > .ct-chart__hit {
   width: 100%;
   margin-bottom: var(--ct-space-1);
 }
+
+/* The dailies note box under the screening's player (ADR-0066). */
+.ct-dailies {
+  display: grid;
+  flex: none;
+  gap: var(--ct-space-1);
+  padding: var(--ct-space-2) var(--ct-space-3);
+  background: var(--ct-bg-header);
+  border-top: 1px solid var(--ct-border);
+}
+
+.ct-dailies__head {
+  display: flex;
+  gap: var(--ct-space-2);
+  align-items: baseline;
+  min-width: 0;
+  font-size: var(--ct-text-sm);
+}
+
+.ct-dailies__label {
+  font-weight: 600;
+}
+
+.ct-dailies__item {
+  overflow: hidden;
+  color: var(--ct-text-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ct-dailies__state {
+  display: inline-flex;
+  flex: none;
+  gap: var(--ct-space-1);
+  align-items: baseline;
+}
+
+.ct-dailies__text {
+  width: 100%;
+  min-height: 4.5rem;
+  resize: vertical;
+}
+
+.ct-screen__dailies.on {
+  color: var(--ct-accent-highlight);
+}
+

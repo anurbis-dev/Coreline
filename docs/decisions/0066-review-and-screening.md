@@ -48,7 +48,24 @@ The first take of a thing has no previous take and opens beside the newest other
 
 ### Dailies mode (PR 3)
 
-Planned: on a screening, a note box per item under the player. The note is an ordinary note record linked to that version, saved as the user types (debounced) and when the item changes. One note per author, item and session.
+A "Dailies" button in the screening bar shows a note box under the player. The choice is one personal value (`coreline-screen-dailies`).
+
+The note is an ordinary note record (ADR-0027), so the notes pages, the inbox and permissions treat it like any other:
+- it links to the item through `about`, to the playlist through the note type's other link to the list's type (`noteAnchor`: `note.playlist` in the starter), and to the author (the user's person);
+- its subject is "Dailies · <list> · <date>", where the date is the session's local date when the screening opened;
+- it goes in the list's project, or the item's project when the list is studio-wide.
+
+One note per author, item and session:
+- The note is found again by its links and the day it was made (`created_at` within the session's local day), not by its subject. The subject is text in the reader's language and names the list as it was called then (`lib/dailies.js`). Without a link to the list, the subject is matched too, since it is the only thing that tells two lists apart.
+- Before the first save the note is looked for again, so a note made meanwhile in another tab (or by a save whose answer was lost) is used, not doubled.
+
+Saving:
+- The text is saved 0.8 s after typing stops, when the box loses focus, when the tab is hidden, before the screening moves to another item, and when the box is hidden.
+- The first save creates the note (status open); later ones update its body with the version held.
+- Text that could not be saved is never dropped. Moving on keeps it with its item, and it comes back marked "Not saved" with "Try again". Hiding the box keeps it open until everything is saved. Closing the screening with unsaved text says so.
+- The box follows its note live (rule 5). A change made elsewhere shows when nothing was typed here. If something was typed, the box says the note changed elsewhere and writes only when the author chooses "Keep mine". A deleted note makes the next save create a new one.
+
+The box says why it cannot work when the note type has no link to the item's type, notes have no author field in the project, or the user has no person record. It is not Sight's annotator: drawings and frame notes stay on the review's own notes panel.
 
 ### Session summary (PR 4)
 
