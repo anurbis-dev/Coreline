@@ -6471,3 +6471,48 @@ a:focus-visible > .ct-chart__hit {
 .ct-dialog--wide {
   width: min(60rem, calc(100vw - 2 * var(--ct-space-4)));
 }
+
+/* Admin lists (plan A7): a search box above each long list, and denser rows with a mouse. */
+.ct-admin__search {
+  display: flex;
+  align-items: center;
+  gap: var(--ct-space-2);
+  max-width: 28rem;
+  margin: var(--ct-space-2) 0 0;
+  color: var(--ct-muted);
+}
+
+.ct-admin__search .ct-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.ct-admin__search-count {
+  min-width: 4rem;
+  font-size: var(--ct-text-sm);
+  white-space: nowrap;
+}
+
+.ct-admin__search + .ct-list {
+  margin-top: var(--ct-space-2);
+}
+
+.ct-list[data-searched] [data-reorder] {
+  visibility: hidden;
+}
+
+.ct-list__item + .ct-list__item.ct-list__item--first {
+  border-top: 0;
+}
+
+@media (pointer: fine) {
+  .ct-admin__body .ct-list__item:not(.ct-list__item--link) {
+    min-height: 0;
+    padding: var(--ct-space-1) var(--ct-space-3);
+  }
+
+  .ct-admin__body .ct-list__item .ct-button {
+    min-height: 1.5rem;
+    padding-block: 0;
+  }
+}
