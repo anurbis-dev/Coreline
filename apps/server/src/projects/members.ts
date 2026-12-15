@@ -2,6 +2,7 @@
 // settings to a new one. Membership changes are journaled as "_member" events and refresh compiled permissions.
 
 import type pg from "pg";
+import { DEFAULTS_LOCK } from "../data/view-defaults.ts";
 import type { Access } from "../auth/permissions.ts";
 import type { PermissionService } from "../auth/permissions.ts";
 import { appendEvents, EventBuffer, inTransaction, notifyEvents, type NewEvent } from "../journal.ts";
@@ -308,7 +309,8 @@ async function copyIn(c: pg.ClientBase, actorId: number, to: number, from: numbe
     }
     views = copies.size;
     // The source's default slots (ADR-0065): to the copied view, or to the same studio-wide view; a slot the new
-    // project already has stays.
+    // project already has stays. Under the lock that setting a slot takes, so the two never race on one slot.
+    await c.query("SELECT pg_advisory_xact_lock($1)", [DEFAULTS_LOCK]);
     const slots = await c.query(
       `SELECT d.entity_type, d.role_id, r.key AS role_key, d.view_id, v.project_id AS view_project, v.shared
        FROM view_defaults d JOIN saved_views v ON v.id = d.view_id LEFT JOIN roles r ON r.id = d.role_id

@@ -155,7 +155,10 @@ export function openDefaults(o) {
                                   await drawSlots();
                                 } catch (err) {
                                   b.disabled = false;
-                                  b.after(h("span", { class: "ct-form__error", role: "alert" }, errorText(err)));
+                                  // One message per row: a second failure replaces the first.
+                                  const cell = /** @type {HTMLElement} */ (b.parentElement);
+                                  cell.querySelector(".ct-form__error")?.remove();
+                                  cell.append(h("span", { class: "ct-form__error", role: "alert" }, errorText(err)));
                                 }
                               },
                             },
@@ -239,6 +242,7 @@ async function drawCheck(box, o, roles) {
   };
   render(
     box,
+    h("p", { class: "ct-muted" }, t(o.project === null ? "viewDefaults.checkPeopleAll" : "viewDefaults.checkPeopleMembers")),
     h("div", { class: "ct-view-defaults__picker" }, select, h("button", { type: "button", class: "ct-button", onclick: () => void run() }, icon("user", { size: 14 }), t("viewDefaults.check"))),
     result,
   );

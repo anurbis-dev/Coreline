@@ -31,6 +31,19 @@ import { openDefaults, setAsDefault } from "./view-defaults.js";
  * @typedef {{ view: number, name: string, role: string | null, project: number | null }} ReaderDefault
  */
 
+/**
+ * A menu item's hint: who owns the view (or that the reader shared it), with "Default" in front for the reader's default.
+ * @param {SavedView} v
+ * @param {number | undefined} me
+ * @param {boolean} isDefault
+ * @returns {{ hint?: string }}
+ */
+function viewHint(v, me, isDefault) {
+  const owner = v.owner.id !== me ? v.owner.name : v.shared ? t("views.sharedMark") : null;
+  const parts = [isDefault ? t("views.defaultMark") : null, owner].filter((x) => x !== null);
+  return parts.length ? { hint: parts.join(" · ") } : {};
+}
+
 export class ViewsMenu {
   /** @type {SavedView[] | null} the views of this type and project; null until loaded */
   views = null;
@@ -125,7 +138,7 @@ export class ViewsMenu {
         : {
             label: v.name,
             active: v.id === view?.id,
-            ...(v.id === this.defaultView?.view ? { hint: t("views.defaultMark") } : v.owner.id !== me ? { hint: v.owner.name } : v.shared ? { hint: t("views.sharedMark") } : {}),
+            ...viewHint(v, me, v.id === this.defaultView?.view),
             onSelect: () => this.host.apply(v),
           };
     // The reader's default view, when it is not the one open (ADR-0065).

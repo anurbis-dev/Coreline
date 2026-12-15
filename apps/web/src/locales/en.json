@@ -1421,6 +1421,8 @@
   "viewDefaults.checking": "Checking…",
   "viewDefaults.checkNobody": "Checking people needs a project page, or administrator rights here.",
   "viewDefaults.checkNoMembers": "This project has no members to check.",
+  "viewDefaults.checkPeopleMembers": "Lists the project's members.",
+  "viewDefaults.checkPeopleAll": "Lists every active account.",
   "viewDefaults.typeHidden": "{name} cannot see this type at all.",
   "viewDefaults.gets": "{name} gets \"{view}\" (for {role}, {scope}).",
   "viewDefaults.getsNone": "{name} gets no default view: the page opens with their own layout or the standard one.",

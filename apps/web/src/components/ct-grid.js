@@ -326,7 +326,8 @@ export class CtGrid extends HTMLElement {
     this.subscribe();
     // The views, for the menu and the view's name.
     if (this.viewsMenu.views === null) {
-      const waited = this.state.view !== undefined || !this.ownLayout;
+      const named = this.state.view !== undefined;
+      const waited = named || !this.ownLayout;
       void this.viewsMenu.load().then(
         () => {
           // The first try failed: the view the address names is opened now.
@@ -336,7 +337,7 @@ export class CtGrid extends HTMLElement {
           }
         },
         (e) => {
-          if (waited) showError(e);
+          if (named) showError(e);
         },
       );
     }
@@ -349,7 +350,7 @@ export class CtGrid extends HTMLElement {
    * @returns {boolean} whether the page changed
    */
   openLinkedView() {
-    this.takeDefaultView();
+    const defaulted = this.takeDefaultView();
     const id = this.state.view;
     if (id === undefined || this.viewsMenu.views === null || !this.config) return false;
     const view = this.viewsMenu.active();
@@ -364,7 +365,7 @@ export class CtGrid extends HTMLElement {
     if (!read) return false;
     if (this.config.fromView !== id) {
       this.config = { ...read.config, fromView: id };
-      this.saveConfig();
+      this.saveConfig(defaulted);
     }
     const url = this.state;
     const own = url.filter !== null || (url.facets !== undefined && Object.keys(url.facets).length > 0);
@@ -376,12 +377,15 @@ export class CtGrid extends HTMLElement {
 
   /**
    * A page opened without `?v=` by a person with no layout of their own for the type takes their default view, once.
+   * Their default is read on every open, per project, until they change the layout themselves (`fromDefault`).
+   * @returns {boolean} whether it did
    */
   takeDefaultView() {
     const chosen = this.viewsMenu.defaultView;
-    if (this.ownLayout || this.state.view !== undefined || !chosen || this.viewsMenu.views === null) return;
+    if (this.ownLayout || this.state.view !== undefined || !chosen || this.viewsMenu.views === null) return false;
     this.ownLayout = true;
     this.state = { ...this.state, view: chosen.view };
+    return true;
   }
 
   /** The page as a saved view's definition. */
@@ -1122,7 +1126,12 @@ export class CtGrid extends HTMLElement {
     this.buildBody();
   }
 
-  saveConfig() {
+  /**
+   * Stores the layout. Any save but the one applying a default view makes it the person's own (ADR-0065).
+   * @param {boolean} [fromDefault]
+   */
+  saveConfig(fromDefault = false) {
+    if (this.config) this.config.fromDefault = fromDefault;
     if (this.type && this.config) saveConfig(this.type.key, this.config);
     this.viewsMenu.draw();
   }
