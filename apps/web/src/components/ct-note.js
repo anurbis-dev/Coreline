@@ -13,6 +13,8 @@ import { realtime } from "../lib/realtime.js";
 import { loadSchema } from "../lib/schema.js";
 import { currentUser } from "../lib/session.js";
 import { byline } from "./ct-notes.js";
+import { noteLinks } from "../lib/note-cards.js";
+import { MEDIA_EVENT, NoteMedia, attachments, cardThumb, linkChips } from "./note-card.js";
 
 /**
  * @typedef {NonNullable<ReturnType<typeof notesOf>>} Notes
@@ -38,6 +40,10 @@ export class CtNote extends HTMLElement {
   /** The review a mirrored note comes from (ADR-0042), once known; null for other notes. */
   /** @type {{ type: string, id: number, field: string, row: string, reply: string | null } | null} */
   source = null;
+  /** Thumbnails of linked records and attachments' addresses (ADR-0067). */
+  media = new NoteMedia();
+  /** @type {import("../lib/schema.js").Schema | null} */
+  schema = null;
   frame = 0;
   onChange = () => {
     cancelAnimationFrame(this.frame);
@@ -60,6 +66,7 @@ export class CtNote extends HTMLElement {
       (schema) => {
         if (!this.isConnected) return;
         links.setTypes(schema.entityTypes);
+        this.schema = schema;
         this.notes = notesOf(schema);
         if (!this.notes) return render(this, h("p", {}, t("notes.unavailable")));
         this.start();
@@ -72,6 +79,8 @@ export class CtNote extends HTMLElement {
     for (const u of this.unsubscribes) u();
     this.unsubscribes = [];
     links.removeEventListener(NAMES_EVENT, this.onChange);
+    this.media.removeEventListener(MEDIA_EVENT, this.onChange);
+    this.media.disconnect();
   }
 
   start() {
@@ -110,6 +119,7 @@ export class CtNote extends HTMLElement {
     );
     for (const view of [this.topic, this.thread]) view.addEventListener(CHANGE_EVENT, this.onChange);
     links.addEventListener(NAMES_EVENT, this.onChange);
+    this.media.addEventListener(MEDIA_EVENT, this.onChange);
     this.unsubscribes = [
       realtime.subscribe({ type: NOTE.type, filter: { field: "id", op: "is", value: this.noteId } }, (msg) => this.topic.apply(msg)),
       realtime.subscribe({ type: NOTE.type, filter: { field: NOTE.replyTo, op: "is", value: ref }, sort: [{ field: "created_at", dir: "asc" }] }, (msg) => this.thread.apply(msg)),
@@ -144,12 +154,17 @@ export class CtNote extends HTMLElement {
     if (!note) return;
     const subject = String(note.fields[NOTE.subject] || t("notes.noSubject"));
     document.title = `${subject} · ${t("app.name")}`;
-    const about = note.fields[NOTE.about];
     const body = notes.type.fields.find((f) => f.key === NOTE.body);
+    const schema = /** @type {import("../lib/schema.js").Schema} */ (this.schema);
+    // What the note links to (ADR-0067): the record it is about with its thumbnail, other links, To and Cc, attachments.
+    const l = noteLinks(notes.type.fields, note.fields);
+    this.media.wantThumbs([l]);
     // Rebuilt only when something shown changed, so an open status picker is not replaced under the finger.
-    const aboutName = about ? links.name(about) ?? "…" : "";
+    const names = [...l.links.map((x) => x.ref), ...l.people.flatMap((x) => x.refs)].map((r) => links.name(r) ?? "");
+    const first = l.links[0]?.ref;
+    const media = [first ? this.media.thumb(first) : null, ...l.files.map((f) => Boolean(this.media.files.get(`${NOTE.type}:${note.id}:${f.field.key}:${f.file.id}`)))];
     const src = this.source;
-    const key = JSON.stringify([note.version, byline(note), aboutName, src]);
+    const key = JSON.stringify([note.version, byline(note), names, media, src]);
     if (this.head.dataset.key !== key) {
       this.head.dataset.key = key;
       render(
@@ -164,10 +179,11 @@ export class CtNote extends HTMLElement {
             notes.statuses.filter((s) => !s.hidden || s.key === note.fields[NOTE.status]).map((s) => h("option", { value: s.key, selected: s.key === note.fields[NOTE.status] }, s.label ?? s.key)),
           ),
           h("span", { class: "ct-muted" }, byline(note)),
-          about ? h("span", { class: "ct-muted" }, t("notes.aboutRecord", { name: aboutName })) : null,
           src ? h("a", { class: "ct-button ct-note__review", href: reviewHref(src) }, t("notes.openReview")) : null,
         ),
+        l.links.length || l.people.length ? h("div", { class: "ct-note__links" }, l.links.length ? cardThumb(schema, this.media, l, this.projectId) : null, linkChips(schema, l, this.projectId)) : null,
         h("p", { class: "ct-note__body" }, body ? formatValue(body, note.fields[NOTE.body]) : ""),
+        attachments(this.media, { type: NOTE.type, id: note.id }, l, { large: true }),
       );
     }
     if (!this.thread.ready) return;
@@ -178,7 +194,14 @@ export class CtNote extends HTMLElement {
         : this.thread.ids.map((id) => {
             const reply = /** @type {Note | undefined} */ (this.thread.records.get(id));
             if (!reply) return h("li", { class: "ct-note__reply-item" }, h("span", { class: "ct-grid__placeholder" }));
-            return h("li", { class: "ct-note__reply-item" }, h("p", { class: "ct-note__byline ct-muted" }, byline(reply)), h("p", { class: "ct-note__body" }, String(reply.fields[NOTE.body] ?? "")));
+            const rl = noteLinks(notes.type.fields, reply.fields);
+            return h(
+              "li",
+              { class: "ct-note__reply-item" },
+              h("p", { class: "ct-note__byline ct-muted" }, byline(reply)),
+              h("p", { class: "ct-note__body" }, String(reply.fields[NOTE.body] ?? "")),
+              attachments(this.media, { type: NOTE.type, id: reply.id }, rl, { large: true }),
+            );
           }),
     );
   }
