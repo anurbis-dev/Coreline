@@ -408,3 +408,13 @@ ShotGrid parity stage 13, the admin panel (plan A7, small PRs):
   - **Workload model form:** the person type and its group; the task fields that assign and bid; the statuses that no longer count; hours per day; bookings (type, person, dates, project, kind, leave kinds, share of the day).
   - **Choices.** Each slot offers only the fields the server would take (`lib/model-forms.js`, tested against the server's rules). An empty required slot is marked before anything is sent. A refusal from the server is shown next to the slot it names (for example `templates.type: …`).
   - **Screenshots:** `docs/plans/shotgrid-parity/p13/admin-settings-before.png` and `admin-models*.png`.
+
+Performance, the workload read (`stage/p14-perf-workload`, 2026-12-15; ADR-0064 amendment, `docs/benchmarks/2026-12-15-workload.md`):
+- **Before.** 300 people over 12 weeks: 1.3 s p95, and truncated at 20,000 tasks.
+- **Fix in `readWorkload` (`apps/server/src/people/workload.ts`):**
+  - one statement reads five values per task under the same `prepare` (no record pages), rows as arrays, up to 200,000 tasks;
+  - a list of people is matched by an array overlap of assignee ids, not the filter language's "contains any" (4 s alone); everyone is not narrowed in SQL;
+  - weeks take their share without walking every day.
+- **After (p95):** 300 people over 12 weeks 256 ms; a 100k-task project 153 ms; one department 121 ms. None is truncated.
+- **Still over 150 ms:** whole-studio grids, because each cell lists its tasks. The next step changes the response (sums from SQL, a cell's tasks when opened) and is the owner's call.
+

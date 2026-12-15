@@ -120,3 +120,35 @@ Desktop first. On a phone the grid scrolls sideways with the names pinned.
 - The load is computed on every read. Measured on the benchmark data (`tools/bench`), it must stay within the read budget of `docs/ARCHITECTURE.md`. If it does not, the stored weekly rows of option 2 come behind the same endpoint.
 - Leave and bookings are ordinary records: filtered, grouped, exported, journaled and undone like everything else.
 - Not done: working calendars and holidays, part-time capacity per person (a field on the person could feed `capacity` later), hours instead of days in the grid.
+
+## Amendment (2026-12-15): how the grid reads its tasks
+
+Measured for the first time on the benchmark (`tools/bench/src/workload.ts`: 100k tasks in a project, 200k in all, 300 people, 3,000 bookings; `docs/benchmarks/2026-12-15-workload.md`), the per-read computation was far outside the read budget. 300 people over 12 weeks took 1.3 s p95. It was also wrong at that scale: the grid read at most 20,000 tasks, and 12 weeks of such a studio overlap about 45,000, so the response came back `truncated`.
+
+The causes, and what changes:
+
+- **Whole records, page by page.** The tasks were read through `/api/query`'s code: every field, permissions per field, in pages of 1,000, to use five values of each.
+  - Now one statement reads only id, assignee ids, bid, start and end (day numbers) under the same `prepare` (filter and the reader's row conditions). A field hidden from the reader reads as none, as before.
+  - Rows come as arrays.
+  - The limit is 200,000 tasks (`MAX_TASKS`); bookings keep 20,000 (`MAX_BOOKINGS`).
+- **"Assigned to any of these 300 people" in the filter language.** It tests every person against every row: 4 s on its own.
+  - With a list of people (a group, or people asked for), the assignee ids are compared with one array overlap per row, links to other types left out.
+  - Without one (everyone the reader sees), the tasks are not narrowed in SQL at all; the grid already drops other people's shares.
+- **Walking every day of every task.** Each week in range now takes its share by the working days it holds, counted without walking the days (bookings the same).
+
+What stays: the endpoint, its request and its response, the rules of ADR-0064 (Monday weeks, working days, shares, leave), and computing on every read. Results after the change (p95):
+
+| Request | Before | After |
+|---|---|---|
+| 300 people, 12 weeks | 1,324 ms (truncated) | 256 ms |
+| 300 people, 26 weeks | 1,536 ms (truncated) | 388 ms |
+| 100k-task project, 12 weeks | 1,409 ms (truncated) | 153 ms |
+| One department, 12 weeks | 243 ms | 121 ms |
+| 300 people, 4 weeks | 1,371 ms (truncated) | 169 ms |
+
+**Still over 150 ms: a whole studio's grid.** What is left is proportional to the tasks in range, because each cell lists its tasks (up to 50). The next step, if this view must be faster, changes the response:
+
+- the cells' sums come from one SQL aggregation;
+- a cell's tasks are read when it is opened.
+
+That is a product choice (the cell popover would wait for its tasks), so it is not taken here. Stored weekly rows (option 2) are not needed yet.

@@ -4,7 +4,8 @@
 import type pg from "pg";
 import type { Access } from "../auth/permissions.ts";
 import type { LoadedSchema } from "../meta/meta.ts";
-import { queryRecords, QueryError } from "../data/query.ts";
+import { prepare, queryRecords, QueryError } from "../data/query.ts";
+import { fieldValueExpr, linkExpressions } from "../filter/compile.ts";
 import type { StoredRecord } from "../data/records.ts";
 import type { TasksModel } from "../tasks/model.ts";
 import { workloadFor, type WorkloadModel } from "./workload-model.ts";
@@ -12,7 +13,10 @@ import { workloadFor, type WorkloadModel } from "./workload-model.ts";
 const DAY = 86_400_000;
 export const MAX_WEEKS = 26;
 export const MAX_PEOPLE = 500;
-export const MAX_TASKS = 20_000;
+/** Tasks read for one grid: five plain values each, so a large project's weeks fit (ADR-0064 amendment). */
+export const MAX_TASKS = 200_000;
+/** Bookings read for one grid. */
+export const MAX_BOOKINGS = 20_000;
 /** Tasks listed per cell. */
 export const MAX_CELL_TASKS = 50;
 const PAGE = 1000;
@@ -103,29 +107,37 @@ export function computeWorkload(firstMonday: number, weeks: number, people: Work
     const from = Math.min(t.start ?? t.end!, t.end ?? t.start!);
     const to = Math.max(t.start ?? t.end!, t.end ?? t.start!);
     if (to < firstMonday || from > rangeEnd) continue;
-    // The bid is spread over all the task's working days (counted, however long the task); only the days in the
-    // range are walked. A task only on a weekend counts on its days as they are.
+    // The bid is spread over all the task's working days (counted, however long the task); in the range, each week
+    // takes its share by the working days it holds, counted without walking the days. A task only on a weekend counts
+    // on its days as they are.
     const total = workdaysBetween(from, to);
     const weekendOnly = total === 0;
     const perDay = t.bid / (weekendOnly ? to - from + 1 : total) / t.assignees.length;
-    for (let d = Math.max(from, firstMonday); d <= Math.min(to, rangeEnd); d++) {
-      if (!weekendOnly && !isWorkday(d)) continue;
-      const w = Math.floor((d - firstMonday) / 7);
+    const lo = Math.max(from, firstMonday);
+    const hi = Math.min(to, rangeEnd);
+    for (let w = Math.floor((lo - firstMonday) / 7); w <= Math.floor((hi - firstMonday) / 7); w++) {
+      const ws = Math.max(lo, firstMonday + w * 7);
+      const we = Math.min(hi, firstMonday + w * 7 + 6);
+      const days = weekendOnly ? we - ws + 1 : workdaysBetween(ws, we);
+      if (days <= 0) continue;
+      const share = perDay * days;
       for (const id of who) {
         const cell = grid[index.get(id)!]![w]!;
-        cell.taskDays += perDay;
-        cell.tasks.set(t.id, (cell.tasks.get(t.id) ?? 0) + perDay);
+        cell.taskDays += share;
+        cell.tasks.set(t.id, (cell.tasks.get(t.id) ?? 0) + share);
       }
     }
   }
   for (const b of bookings) {
     const i = index.get(b.person);
     if (i === undefined) continue;
-    for (let d = Math.max(b.from, firstMonday); d <= Math.min(b.to, rangeEnd); d++) {
-      if (!isWorkday(d)) continue;
-      const cell = grid[i]![Math.floor((d - firstMonday) / 7)]!;
-      if (b.leave) cell.leave += b.share;
-      else cell.booked += b.share;
+    const lo = Math.max(b.from, firstMonday);
+    const hi = Math.min(b.to, rangeEnd);
+    for (let w = Math.floor((lo - firstMonday) / 7); lo <= hi && w <= Math.floor((hi - firstMonday) / 7); w++) {
+      const days = workdaysBetween(Math.max(lo, firstMonday + w * 7), Math.min(hi, firstMonday + w * 7 + 6));
+      const cell = grid[i]![w]!;
+      if (b.leave) cell.leave += b.share * days;
+      else cell.booked += b.share * days;
     }
   }
   return {
@@ -189,6 +201,74 @@ function dayOfValue(value: unknown, timeZone: string): number | null {
 const refIds = (v: unknown): number[] =>
   (Array.isArray(v) ? v : v ? [v] : []).map((r) => Number((r as { id?: unknown })?.id)).filter((id) => Number.isInteger(id));
 
+/**
+ * The tasks of a grid as the five values the grid needs (id, assignees, bid, start and end as day numbers), in one
+ * statement under the reader's permissions: the same filter and row conditions as /api/query, without reading whole
+ * records page by page. A field the reader may not see reads as none. With a list of people (a group, or people asked
+ * for), only their tasks are read: the assignee ids overlap the people's (an array overlap per row; the filter
+ * language's "contains any" of hundreds of people tested each one against every row). Without one (everyone the reader
+ * sees), the assignees come back as stored and the grid drops other people's shares.
+ */
+async function readTasks(
+  pool: pg.Pool,
+  schema: LoadedSchema,
+  access: Access,
+  input: { type: string; filter: unknown; timeZone: string; assignees: string; bid: string; start: string; end: string; people: number[] | null; personType: string },
+  max: number,
+): Promise<{ tasks: WorkTask[]; cut: boolean; bidType: string | null }> {
+  const { type, where, params } = prepare(schema, { type: input.type, filter: input.filter, timeZone: input.timeZone }, access);
+  const visible = access.schema.types.get(input.type)!.fields;
+  const def = (key: string) => (visible.has(key) ? (schema.types.get(input.type)?.fields.get(key)?.def ?? null) : null);
+  const param = (value: unknown, cast: string) => {
+    params.push(value);
+    return `$${params.length}::${cast}`;
+  };
+  // Added only when a date-time needs it: an unused parameter is refused by PostgreSQL.
+  let tz: string | null = null;
+  const zone = () => (tz ??= param(input.timeZone, "text"));
+  const valueOf = (d: NonNullable<ReturnType<typeof def>>) => fieldValueExpr(schema.storage, "t", type.key, d).expr;
+  const dayOf = (key: string) => {
+    const d = def(key);
+    if (!d) return "NULL::int";
+    return d.type === "datetime" ? `((${valueOf(d)} AT TIME ZONE ${zone()})::date - DATE '1970-01-01')` : `((${valueOf(d)})::date - DATE '1970-01-01')`;
+  };
+  const a = def(input.assignees);
+  const list = a ? valueOf(a) : "";
+  if (!a) return { tasks: [], cut: false, bidType: null };
+  // Only links to the person type count: a link field may also point at other types, with the same ids.
+  let typeParam: string | null = null;
+  const personType = () => (typeParam ??= param(input.personType, "text"));
+  const link = a.type === "multi_entity" ? null : linkExpressions(schema.storage, "t", type.key, a);
+  const assigneeIds = () =>
+    link
+    ? `CASE WHEN ${link.type ? `${link.type} = ${personType()}` : "TRUE"} THEN ARRAY[${link.id}] ELSE '{}'::bigint[] END`
+    : `ARRAY(SELECT (e->>'id')::bigint FROM jsonb_array_elements(CASE WHEN jsonb_typeof(${list}) = 'array' THEN ${list} ELSE '[]'::jsonb END) e WHERE e->>'type' = ${personType()})`;
+  const b = def(input.bid);
+  const bid = b ? `(${valueOf(b)})::float8` : "NULL::float8";
+  const cols = (a: string) => `t.id, ${a} AS a, ${bid} AS b, ${dayOf(input.start)} AS s, ${dayOf(input.end)} AS e`;
+  const from = `FROM "${type.table}" t ${where.length ? `WHERE ${where.join(" AND ")}` : ""}`;
+  // Everyone: the stored list, or the link's id and type, read in JavaScript.
+  const stored = link ? `jsonb_build_array(jsonb_build_object('id', ${link.id}, 'type', ${link.type ?? personType()}))` : list;
+  const sql = input.people
+    ? `SELECT * FROM (SELECT ${cols(assigneeIds())} ${from} OFFSET 0) x WHERE x.a && ${param(input.people, "bigint[]")} LIMIT ${max + 1}`
+    : `SELECT ${cols(stored)} ${from} LIMIT ${max + 1}`;
+  // Rows as arrays: tens of thousands of them, and an object per row cost more than the grid's arithmetic.
+  const raw = (await pool.query({ text: sql, values: params, rowMode: "array" })).rows as Array<[string, unknown, number | null, number | null, number | null]>;
+
+  const ids = (a: unknown): number[] =>
+    !Array.isArray(a)
+      ? []
+      : input.people
+        ? a.map(Number).filter((n) => Number.isInteger(n))
+        : a.filter((x) => x && typeof x === "object" && (x as { type?: unknown }).type === input.personType).map((x) => Number((x as { id?: unknown }).id)).filter((n) => Number.isInteger(n));
+  const tasks: WorkTask[] = [];
+  for (let k = 0; k < Math.min(raw.length, max); k++) {
+    const [id, as, bd, st, en] = raw[k]!;
+    tasks.push({ id: Number(id), assignees: ids(as), bid: bd === null ? null : Number(bd), start: st === null ? null : Number(st), end: en === null ? null : Number(en) });
+  }
+  return { tasks, cut: raw.length > max, bidType: b?.type ?? null };
+}
+
 /** Reads the grid (ADR-0064) under the reader's permissions. */
 export async function readWorkload(pool: pg.Pool, schema: LoadedSchema, access: Access, all: { model: WorkloadModel | null; tasks: TasksModel | null }, input: WorkloadInput): Promise<WorkloadGrid> {
   const model = workloadFor(all.model, all.tasks, access);
@@ -220,6 +300,8 @@ export async function readWorkload(pool: pg.Pool, schema: LoadedSchema, access: 
     .sort((a, b) => a.name.localeCompare(b.name) || a.id - b.id);
   if (!people.length) return { ...computeWorkload(firstMonday, input.weeks, [], [], []), truncated: peopleRead.cut };
   const refs = people.map((p) => ({ type: model.person, id: p.id }));
+  // Every person the reader sees is a row: no need to narrow the tasks to them in SQL.
+  const everyone = !input.people?.length && input.group === undefined && !peopleRead.cut;
 
   // Tasks of those people that overlap the range, and those without dates (unscheduled).
   // Date-times are read in the reader's time zone: their bounds are a day wider than the range in UTC, and the days
@@ -229,14 +311,11 @@ export async function readWorkload(pool: pg.Pool, schema: LoadedSchema, access: 
     if (f.type === "date") return dateOfDay(day);
     return new Date((day + (end ? 2 : -1)) * DAY).toISOString();
   };
-  const assigneesDef = taskType.fields.get(model.tasks.assignees)!.def;
-  const assigned = assigneesDef.type === "multi_entity" ? { field: model.tasks.assignees, op: "contains_any", value: refs } : { field: model.tasks.assignees, op: "in", value: refs };
   const s = tm.start;
   const e = tm.end;
   const closed = model.tasks.closed.length && tm.status && taskType.fields.has(tm.status) ? [{ not: { field: tm.status, op: "in", value: model.tasks.closed } }] : [];
   const taskFilter = {
     and: [
-      assigned,
       ...closed,
       ...(input.project !== undefined && taskType.projectScoped ? [{ field: "project", op: "is", value: { type: "project", id: input.project } }] : []),
       {
@@ -249,21 +328,10 @@ export async function readWorkload(pool: pg.Pool, schema: LoadedSchema, access: 
       },
     ],
   };
-  const tasksRead = await queryAll(pool, schema, access, tm.type, taskFilter, MAX_TASKS, timeZone);
-  const bidDef = taskType.fields.get(model.tasks.bid);
-  const toDays = (v: unknown) => {
-    const n = typeof v === "number" ? v : v === null || v === undefined ? null : Number(v);
-    if (n === null || Number.isNaN(n)) return null;
-    return bidDef?.def.type === "duration" ? n / 3600 / model.hoursPerDay : n;
-  };
-  const tasks: WorkTask[] = tasksRead.records.map((r) => ({
-    id: r.id,
-    assignees: refIds(r.fields[model.tasks.assignees]),
-    // A bid the reader may not see counts as none.
-    bid: bidDef ? toDays(r.fields[model.tasks.bid]) : null,
-    start: dayOfValue(r.fields[s], timeZone),
-    end: dayOfValue(r.fields[e], timeZone),
-  }));
+  const read = await readTasks(pool, schema, access, { type: tm.type, filter: taskFilter, timeZone, assignees: model.tasks.assignees, bid: model.tasks.bid, start: s, end: e, people: everyone ? null : people.map((p) => p.id), personType: model.person }, MAX_TASKS);
+  // Days of work: a number field holds days, a duration field seconds.
+  const tasks: WorkTask[] = read.tasks.map((t) => ({ ...t, bid: t.bid === null ? null : read.bidType === "duration" ? t.bid / 3600 / model.hoursPerDay : t.bid }));
+  const tasksRead = { cut: read.cut };
 
   // Bookings of those people that overlap the range: in the project when one is asked for, and leave.
   let bookings: WorkBooking[] = [];
@@ -284,7 +352,7 @@ export async function readWorkload(pool: pg.Pool, schema: LoadedSchema, access: 
           { field: b.to, op: "gte", value: dateOfDay(firstMonday) },
         ],
       },
-      MAX_TASKS,
+      MAX_BOOKINGS,
     );
     bookingsCut = read.cut;
     bookings = read.records
