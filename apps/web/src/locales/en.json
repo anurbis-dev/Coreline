@@ -1862,5 +1862,29 @@
   "dailies.keptOpen": "Some dailies notes are not saved yet. The box stays open: go back to an item marked “Not saved” and try again.",
   "dailies.lostOnLeave": "A dailies note could not be saved before the screening closed.",
   "notes.fileUnavailable": "The file cannot be shown.",
-  "notes.fieldLabel": "{label}:"
+  "notes.fieldLabel": "{label}:",
+  "composer.placeholder": "Write the note. Type @ to mention someone; paste or drop a screenshot to attach it.",
+  "composer.replyPlaceholder": "Write a reply. Type @ to mention someone; paste or drop a screenshot to attach it.",
+  "composer.links": "About",
+  "composer.addLink": "Add a shot, asset, version…",
+  "composer.addPerson": "Add a person…",
+  "composer.attach": "Attach a file",
+  "composer.attachHint": "Files are uploaded as soon as they are added; a pasted picture is attached as a screenshot.",
+  "composer.remove": "Remove {name}",
+  "composer.uploading": "Uploading {percent}%",
+  "composer.tooManyFiles": {
+    "one": "A note takes one attachment. Remove it to attach another.",
+    "other": "A note takes {count} attachments."
+  },
+  "composer.linkNoRoom": "“{name}” cannot be linked: notes have no free field for it.",
+  "composer.empty": "Write something, or attach a file.",
+  "composer.waitingUploads": "Waiting for the attachments to finish uploading…",
+  "composer.uploadFailed": "“{name}” could not be uploaded. Remove it, or try attaching it again.",
+  "composer.picturesOnly": "“{name}” is not a picture, and notes here take pictures only.",
+  "composer.placeholderNoFiles": "Write the note. Type @ to mention someone.",
+  "composer.replyPlaceholderNoFiles": "Write a reply. Type @ to mention someone.",
+  "composer.needText": "Write the text of the note; attachments go with it.",
+  "composer.searching": "Searching…",
+  "composer.noMatches": "No matches.",
+  "composer.searchFailed": "The search failed."
 }
