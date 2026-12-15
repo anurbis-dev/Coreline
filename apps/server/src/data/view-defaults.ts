@@ -12,7 +12,7 @@ import { readerDefinition, rowToView, ViewError, type ViewDefinition } from "./v
 export const PROJECT_VIEWS = "project_views";
 
 /** Serializes changes of default slots, so a replaced view's event always names what was there. */
-const DEFAULTS_LOCK = 7_007_065;
+export const DEFAULTS_LOCK = 7_007_065;
 
 export interface DefaultSlot {
   entityType: string;
