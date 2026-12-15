@@ -418,7 +418,7 @@ Today: complete for schema, status lists, projects, users, groups, roles, journa
 Coreline way:
 - search on every list, and denser rows;
 - "View as user" (the server has `GET /api/admin/users/:id/access`);
-- a form for the pipeline configuration (today JSON through the CLI).
+- forms for the studio models: the task model (ADR-0058) and the workload model (ADR-0064), JSON through the CLI until then. The pipeline configuration already has its forms (Admin → Project configuration, ADR-0051).
 
 Size **S–M**. Value **medium**.
 
