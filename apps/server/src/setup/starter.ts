@@ -129,7 +129,7 @@ export const STARTER_OVERVIEW: OverviewSetting = {
 
 interface RolesDocument {
   format: "coreline-roles";
-  roles: Record<string, { name: string; rules: unknown }>;
+  roles: Record<string, { name: string; rules: unknown; abilities?: unknown }>;
 }
 
 interface RulesDocument {
@@ -164,7 +164,7 @@ export async function ensureStarterSetup(pool: pg.Pool, meta: MetaService, perms
       await saveRule(pool, schema, null, key, rule);
     }
     for (const [key, role] of Object.entries(parseRolesDocument(await readJson("roles.json", dir)))) {
-      await perms.saveRole(key, role.name, role.rules);
+      await perms.saveRole(key, role.name, role.rules, role.abilities);
     }
     if (schema.types.has("department")) {
       await applyBatch(pool, schema, null, STARTER_DEPARTMENTS.map((fields) => ({ op: "create" as const, type: "department", fields })));

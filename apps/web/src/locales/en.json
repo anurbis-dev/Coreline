@@ -1246,6 +1246,7 @@
   "error.passwordChangeRequired": "Set a new password first.",
   "error.temporaryPasswordExpired": "This temporary password has expired. Ask an administrator for a new one.",
   "journal.system.user": "Accounts",
+  "journal.system.role": "Role abilities",
   "account.mine": "My account",
   "account.account": "Account",
   "account.details": "Account",

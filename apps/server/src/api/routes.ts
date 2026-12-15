@@ -25,7 +25,7 @@ import { FieldJobs } from "../meta/field-jobs.ts";
 import { recordHistory } from "../data/history.ts";
 import { loadSettings, PUBLIC_SETTINGS, SETTINGS, SettingsError, updateSettings } from "../settings.ts";
 import { checkMirrorShape, resolveMirror, type NoteMirrorConfig } from "../review/mirror-config.ts";
-import { AuthError, type Authenticated, type AuthService } from "../auth/auth.ts";
+import { AuthError, rowToUser, USER_COLUMNS, type Authenticated, type AuthService } from "../auth/auth.ts";
 import { PermissionError, type Access, type PermissionService } from "../auth/permissions.ts";
 import { registerAuthRoutes, sessionCookie } from "./auth-routes.ts";
 import { registerFileRoutes } from "./file-routes.ts";
@@ -148,7 +148,15 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
         const editing = project === undefined ? access : await deps.perms.accessInProject(signedIn(req).user, await schemas.get(), project);
         return describeSchema(access.schema, project, editing);
       });
-      registerViewRoutes(api, { pool: deps.pool, accessOf, schema: () => schemas.get() });
+      registerViewRoutes(api, {
+        pool: deps.pool,
+        accessOf,
+        schema: () => schemas.get(),
+        accessOfUser: async (id) => {
+          const row = (await deps.pool.query(`SELECT ${USER_COLUMNS} FROM users u WHERE u.id = $1 AND u.active`, [id])).rows[0];
+          return row ? deps.perms.accessFor(rowToUser(row), await schemas.get()) : null;
+        },
+      });
       registerSearchRoutes(api, { pool: deps.pool, accessOf });
       registerJournalRoutes(api, { pool: deps.pool, requireAdmin });
       registerMemberRoutes(api, { pool: deps.pool, perms: deps.perms, accessOf, requireAdmin, schema: () => schemas.get(), reload: () => schemas.reload() });
