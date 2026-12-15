@@ -4,7 +4,7 @@ import type pg from "pg";
 import { validateFilter, type EntityTypeDef, type ResolvedFilter } from "@coreline/shared";
 import { PROJECT_TYPE, type EntityTypeMeta, type FieldMeta, type LoadedSchema } from "../meta/meta.ts";
 import { ADMIN_ROLE, type User } from "./auth.ts";
-import { inTransaction } from "../journal.ts";
+import { appendEvents, inTransaction, notifyEvents } from "../journal.ts";
 
 /** Serializes changes that could remove the last administrator (ADR-0044). */
 const ADMIN_LOCK = 7_007_044;
@@ -34,6 +34,17 @@ export interface RoleRule {
 }
 
 export class PermissionError extends Error {}
+
+/** Abilities a role grants besides record rules (ADR-0065). `project_views`: set default views. */
+export const ROLE_ABILITIES = ["project_views"] as const;
+export type RoleAbility = (typeof ROLE_ABILITIES)[number];
+
+/** Checks a role's abilities before they are saved. */
+export function checkAbilities(abilities: unknown): RoleAbility[] {
+  if (!Array.isArray(abilities)) throw new PermissionError("abilities must be a list");
+  for (const a of abilities) if (!(ROLE_ABILITIES as readonly unknown[]).includes(a)) throw new PermissionError(`unknown ability "${String(a)}": known are ${ROLE_ABILITIES.join(", ")}`);
+  return [...new Set(abilities as RoleAbility[])];
+}
 
 /** What one user may do, compiled against one schema version. */
 export interface Access {
@@ -416,14 +427,30 @@ export class PermissionService {
     });
   }
 
-  async saveRole(key: string, name: string, rules: unknown): Promise<void> {
+  /**
+   * Creates or changes a role; abilities left out keep what the role has (none for a new role). A change of abilities
+   * is journaled as a `_role` event (ADR-0065).
+   */
+  async saveRole(key: string, name: string, rules: unknown, abilities?: unknown, actorId: number | null = null): Promise<void> {
     const builtin = await this.pool.query("SELECT 1 FROM roles WHERE key = $1 AND builtin", [key]);
     if (builtin.rowCount) throw new PermissionError(`"${key}" is a built-in role and cannot be changed`);
     const checked = checkRules(rules);
-    await this.pool.query(
-      `INSERT INTO roles (key, name, rules) VALUES ($1, $2, $3) ON CONFLICT (key) DO UPDATE SET name = EXCLUDED.name, rules = EXCLUDED.rules`,
-      [key, name, JSON.stringify(checked)],
-    );
+    const able = abilities === undefined ? null : checkAbilities(abilities);
+    await inTransaction(this.pool, async (c) => {
+      const before = (await c.query("SELECT abilities FROM roles WHERE key = $1 FOR UPDATE", [key])).rows[0]?.abilities as string[] | undefined;
+      const saved = await c.query(
+        `INSERT INTO roles (key, name, rules, abilities) VALUES ($1, $2, $3, coalesce($4::text[], '{}'))
+         ON CONFLICT (key) DO UPDATE SET name = EXCLUDED.name, rules = EXCLUDED.rules, abilities = coalesce($4::text[], roles.abilities)
+         RETURNING id, abilities`,
+        [key, name, JSON.stringify(checked), able],
+      );
+      const after = saved.rows[0].abilities as string[];
+      const was = before ?? [];
+      if ([...was].sort().join(",") !== [...after].sort().join(",")) {
+        const { last } = await appendEvents(c, actorId, [{ entityType: "_role", entityId: Number(saved.rows[0].id), op: "update", projectId: null, changes: { abilities: [was, after] } }]);
+        await notifyEvents(c, last);
+      }
+    });
     await this.bump();
   }
 

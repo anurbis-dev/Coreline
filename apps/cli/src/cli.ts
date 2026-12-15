@@ -92,10 +92,12 @@ Storage      storage status | storage check NAME | storage move --to NAME [--fro
 Views        views list TYPE [--project ID] | views show ID | views delete ID
              views create TYPE --name N [--project ID] [--shared true|false] --definition JSON|@FILE
              views update ID [--name N] [--shared true|false] [--project ID|none] [--definition JSON] [--version N]
+             views default list|set|clear|check TYPE [--project ID] [--role KEY] [--view ID] [--user ID]   (ADR-0065)
 Search       search TEXT [--project ID] [--types a,b] [--limit N]
 Activity     activity [--project ID] [--type T --id N [--related]] [--before SEQ] [--limit N]   (--related: with its tasks, versions, notes, ADR-0062)
              related TYPE ID [--depth 1|2] [--types a,b]   (records linking to it, and to those; ADR-0062)
 Overview     overview PROJECT                          (ADR-0062: the project's overview widgets with their data, one request)
+             overview PROJECT --set FILE|- | --reset   (ADR-0063: the project's own widget list, such as charts; --reset: the studio's)
              read-many FILE|-                          ({ "requests": [{ "key", "read": query|count|aggregate|group-counts|columns|activity|members, "body" }] })
 Journal      journal [--actor LOGIN|ID] [--type T [--id N]] [--project ID] [--op OP] [--from ISO] [--to ISO]
                      [--limit N] [--before CURSOR]   (admin; every event as stored, newest first; T may be _schema,
@@ -115,9 +117,9 @@ Admin        users list | users add LOGIN --name N [--email E] [--password-stdin
              users reset-password LOGIN|ID [--keep-sessions|--revoke-sessions]   (prints a one-time password; changed at next sign-in)
              users require-password-change LOGIN|ID [--off]   (sessions end by default for others, stay for yourself; ADR-0054)
              groups list | groups add KEY --name N | groups member KEY USER_ID [--remove]
-             roles list | roles set KEY --name N --rules JSON|@FILE
+             roles list | roles set KEY --name N --rules JSON|@FILE [--abilities project_views|none]
              roles assign KEY (--user ID | --group KEY) [--project ID] [--remove]
-             roles import FILE|-                       (templates/roles.json: { "format": "coreline-roles", "roles": { KEY: { name, rules } } })
+             roles import FILE|-                       (templates/roles.json: { "format": "coreline-roles", "roles": { KEY: { name, rules, abilities? } } })
 Pipeline     pipeline show [--project ID] [--effective] [--version N] | pipeline history   (the project configuration, ADR-0051)
              pipeline plugins SOFTWARE [--project ID] [--set A,B | --none | --default]   (plugins enabled for a program)
              pipeline set FILE|- [--project ID] [--expect-version N]   (studio document, or {"override": ...} for a project)
@@ -731,9 +733,19 @@ async function aggregate(rest: string[], io: Io): Promise<unknown> {
 
 /** A project's overview (ADR-0062): its widgets, each with the data its read returns, loaded in one request. */
 async function overview(rest: string[], io: Io): Promise<unknown> {
-  const [idText] = positional(rest, 1, "overview PROJECT");
+  const { values, positionals } = parse(rest, { set: { type: "string" }, reset: { type: "boolean" } });
+  const [idText] = need(positionals, 1, "overview PROJECT [--set FILE|- | --reset]");
   const project = int(idText!, "PROJECT");
   const api = await client(io);
+  // The project's own list (ADR-0063): a JSON array of widgets, or { widgets }; --reset returns it to the studio's.
+  if (values.set !== undefined && values.reset) throw new CliError(EXIT.usage, "--set and --reset do not go together");
+  if (values.set !== undefined) {
+    const doc = await json(values.set === "-" ? "-" : `@${values.set}`, io);
+    const widgets = Array.isArray(doc) ? doc : doc !== null && typeof doc === "object" && "widgets" in doc ? (doc as { widgets: unknown }).widgets : undefined;
+    if (widgets === undefined) throw new CliError(EXIT.usage, "--set takes a JSON array of widgets or { \"widgets\": [...] }");
+    return api.call("PUT", `/api/projects/${project}/overview`, { widgets });
+  }
+  if (values.reset) return api.call("PUT", `/api/projects/${project}/overview`, { widgets: null });
   type Widget = { key: string; read: string; body: Record<string, unknown>; title?: string; titleKey?: string; display: string; type?: string; filter?: unknown };
   const setting = ((await api.call("GET", "/api/ui-settings")) as { settings: { "ui.overview": { widgets: Widget[]; projects: Record<string, { widgets: Widget[] }> } } }).settings["ui.overview"];
   const widgets = setting.projects[String(project)]?.widgets ?? setting.widgets;
@@ -1401,8 +1413,13 @@ async function views(rest: string[], io: Io): Promise<unknown> {
     shared: { type: "string" },
     definition: { type: "string" },
     version: { type: "string" },
+    view: { type: "string" },
+    role: { type: "string" },
+    user: { type: "string" },
   });
   switch (sub) {
+    case "default":
+      return viewDefaults(api, positionals, values);
     case "list": {
       const [type] = need(positionals, 1, "views list TYPE [--project ID]");
       return api.call("GET", `/api/views?type=${type}${values.project ? `&project=${int(values.project, "--project")}` : ""}`);
@@ -1438,7 +1455,35 @@ async function views(rest: string[], io: Io): Promise<unknown> {
       return { deleted: Number(id) };
     }
     default:
-      throw new CliError(EXIT.usage, "views list | show | create | update | delete");
+      throw new CliError(EXIT.usage, "views list | show | create | update | delete | default");
+  }
+}
+
+/** Default views per project and role (ADR-0065): `views default list|set|clear|check TYPE ...`. */
+async function viewDefaults(
+  api: Awaited<ReturnType<typeof client>>,
+  positionals: string[],
+  values: { project?: string; view?: string; role?: string; user?: string },
+): Promise<unknown> {
+  const [action, type] = positionals;
+  const usage = "views default list|set|clear|check TYPE [--project ID] [--role KEY] [--view ID] [--user ID]";
+  if (!action || !type) throw new CliError(EXIT.usage, usage);
+  const project = values.project ? int(values.project, "--project") : null;
+  const at = `type=${enc(type)}${project === null ? "" : `&project=${project}`}`;
+  switch (action) {
+    case "list":
+      return api.call("GET", `/api/view-defaults?${at}`);
+    case "set":
+    case "clear": {
+      if (action === "set" && !values.view) throw new CliError(EXIT.usage, "views default set needs --view ID");
+      const view = action === "set" ? int(values.view!, "--view") : null;
+      return api.call("PUT", "/api/view-defaults", { entityType: type, project, role: values.role ?? null, view });
+    }
+    case "check":
+      if (!values.user) throw new CliError(EXIT.usage, "views default check needs --user ID");
+      return api.call("GET", `/api/view-defaults/check?${at}&user=${int(values.user, "--user")}`);
+    default:
+      throw new CliError(EXIT.usage, usage);
   }
 }
 
@@ -1955,10 +2000,12 @@ async function roles(rest: string[], io: Io): Promise<unknown> {
   const api = await client(io);
   if (sub === "list") return api.call("GET", "/api/admin/roles");
   if (sub === "set") {
-    const { values, positionals } = parse(more, { name: { type: "string" }, rules: { type: "string" } });
-    const [key] = need(positionals, 1, "roles set KEY --name N --rules JSON");
+    const { values, positionals } = parse(more, { name: { type: "string" }, rules: { type: "string" }, abilities: { type: "string" } });
+    const [key] = need(positionals, 1, "roles set KEY --name N --rules JSON [--abilities a,b|none]");
     if (!values.name || !values.rules) throw new CliError(EXIT.usage, "--name and --rules are required");
-    return api.call("PUT", `/api/admin/roles/${enc(key)}`, { name: values.name, rules: await json(values.rules, io) });
+    // Abilities left out keep the role's (ADR-0065); "none" clears them.
+    const abilities = values.abilities === undefined ? {} : { abilities: values.abilities === "none" ? [] : values.abilities.split(",").map((a) => a.trim()).filter(Boolean) };
+    return api.call("PUT", `/api/admin/roles/${enc(key)}`, { name: values.name, rules: await json(values.rules, io), ...abilities });
   }
   if (sub === "assign") {
     const { values, positionals } = parse(more, { user: { type: "string" }, group: { type: "string" }, project: { type: "string" }, remove: { type: "boolean" } });
@@ -1973,11 +2020,11 @@ async function roles(rest: string[], io: Io): Promise<unknown> {
   if (sub === "import") {
     // Creates or replaces each role in the file; the built-in Administrator cannot be in it (ADR-0044).
     const [file] = need(more, 1, "roles import FILE");
-    const doc = (await json(file === "-" ? "-" : `@${file}`, io)) as { format?: string; roles?: Record<string, { name?: string; rules?: unknown }> };
-    if (doc.format !== "coreline-roles" || !doc.roles || typeof doc.roles !== "object") throw new CliError(EXIT.usage, 'the file needs { "format": "coreline-roles", "roles": { KEY: { name, rules } } }');
+    const doc = (await json(file === "-" ? "-" : `@${file}`, io)) as { format?: string; roles?: Record<string, { name?: string; rules?: unknown; abilities?: unknown }> };
+    if (doc.format !== "coreline-roles" || !doc.roles || typeof doc.roles !== "object") throw new CliError(EXIT.usage, 'the file needs { "format": "coreline-roles", "roles": { KEY: { name, rules, abilities? } } }');
     const saved: string[] = [];
     for (const [key, role] of Object.entries(doc.roles)) {
-      await api.call("PUT", `/api/admin/roles/${enc(key)}`, { name: role.name, rules: role.rules });
+      await api.call("PUT", `/api/admin/roles/${enc(key)}`, { name: role.name, rules: role.rules, ...(role.abilities === undefined ? {} : { abilities: role.abilities }) });
       saved.push(key);
     }
     return { saved };

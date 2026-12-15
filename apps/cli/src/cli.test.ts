@@ -529,6 +529,14 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     assert.equal((await ok("ann", ["views", "list", "task"])).views[0].name, "Mine");
     assert.equal((await ok("admin", ["views", "update", String(v.id), "--name", "Animation", "--version", String(v.version)])).name, "Animation");
     assert.equal((await cli("admin", ["views", "create", "task", "--name", "bad", "--definition", '{"fields":["nope"]}'])).code, EXIT.invalid);
+    // Default views per project and role (ADR-0065).
+    assert.deepEqual((await ok("admin", ["views", "default", "set", "task", "--view", String(v.id), "--role", "artist"])).slot, { entityType: "task", project: null, role: "artist" });
+    assert.equal((await ok("admin", ["views", "default", "list", "task"])).defaults[0].view.id, v.id);
+    const annId = (await ok("admin", ["users", "access", "Ann"])).user.id;
+    assert.equal((await ok("admin", ["views", "default", "check", "task", "--user", String(annId)])).default.view, v.id);
+    assert.equal((await ok("admin", ["views", "default", "clear", "task", "--role", "artist"])).view, null);
+    assert.equal((await cli("admin", ["views", "default", "set", "task"])).code, EXIT.usage);
+    assert.equal((await cli("ann", ["views", "default", "list", "task"])).code, EXIT.auth);
     assert.equal((await ok("admin", ["views", "delete", String(v.id)])).deleted, v.id);
     const found = await ok("admin", ["search", "anim"]);
     assert.ok(found.results.some((g: { type: string }) => g.type === "task"));
@@ -869,6 +877,15 @@ describe("coreline tasks on the starter setup (ADR-0059)", { skip: skipWithoutDb
     const file = join(dir, "reads.json");
     await writeFile(file, JSON.stringify({ requests: [{ key: "n", read: "count", body: { type: "task" } }] }));
     assert.deepEqual((await cli(["read-many", file])).results, { n: { status: 200, body: { count: 2 } } });
+    // A project's own list (ADR-0063): a chart, then back to the studio's list.
+    const chart = { key: "by_status", display: "pie", read: "aggregate", type: "task", body: { type: "task", groupBy: ["status"], aggregates: [{ key: "m", op: "count" }] } };
+    const own = join(dir, "overview.json");
+    await writeFile(own, JSON.stringify([chart]));
+    await cli(["overview", String(ids.project), "--set", own]);
+    const charted = await cli(["overview", String(ids.project)]);
+    assert.deepEqual(charted.widgets.map((w: { key: string; status: number }) => [w.key, w.status]), [["by_status", 200]]);
+    await cli(["overview", String(ids.project), "--reset"]);
+    assert.ok((await cli(["overview", String(ids.project)])).widgets.length >= 5);
   });
 
   test("records related to a task, and its rolled-up activity (ADR-0062)", async () => {

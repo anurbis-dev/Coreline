@@ -190,7 +190,7 @@ function keepKeys(o: unknown, keep: (key: string) => boolean): unknown {
  * cannot see are left out (rule 3), so a shared view does not tell a reader the keys of fields hidden from them. A
  * filter that names such a field is not sent at all (`fits` false): a filter cut down would show other records.
  */
-function readerDefinition(d: ViewDefinition, access: Access, type: string): { definition: ViewDefinition; fits: boolean } {
+export function readerDefinition(d: ViewDefinition, access: Access, type: string): { definition: ViewDefinition; fits: boolean } {
   if (typeof d !== "object" || d === null) return { definition: d, fits: true };
   const usable = usableFor(access, type);
   const valid = (filter: unknown) => filter === undefined || filter === null || validateFilter(filter, access.schema.schema, type, { me: access.user.person, myProjects: access.myProjects }).ok;
@@ -229,7 +229,7 @@ function readerDefinition(d: ViewDefinition, access: Access, type: string): { de
   return { definition: out, fits };
 }
 
-function rowToView(r: Record<string, any>, access: Access): SavedView {
+export function rowToView(r: Record<string, any>, access: Access): SavedView {
   const read = access.schema.types.has(r.entity_type) ? readerDefinition(r.definition, access, r.entity_type) : { definition: r.definition, fits: true };
   return {
     id: Number(r.id),
@@ -246,13 +246,13 @@ function rowToView(r: Record<string, any>, access: Access): SavedView {
   };
 }
 
-const SELECT = `SELECT v.*, u.name AS owner_name FROM saved_views v JOIN users u ON u.id = v.owner_id`;
+export const SELECT_VIEW = `SELECT v.*, u.name AS owner_name FROM saved_views v JOIN users u ON u.id = v.owner_id`;
 
 /** The reader's own views and shared ones, for an entity type the reader may see, in a project (and all-project ones). */
 export async function listViews(pool: pg.Pool, access: Access, type: string, project: number | null): Promise<SavedView[]> {
   if (!access.schema.types.has(type)) throw new ViewError(404, `unknown entity type "${type}"`);
   const r = await pool.query(
-    `${SELECT} WHERE v.entity_type = $1 AND (v.project_id IS NULL OR v.project_id = $2) AND (v.shared OR v.owner_id = $3)
+    `${SELECT_VIEW} WHERE v.entity_type = $1 AND (v.project_id IS NULL OR v.project_id = $2) AND (v.shared OR v.owner_id = $3)
      ORDER BY v.shared, lower(v.name), v.id`,
     [type, project, access.user.id],
   );
@@ -260,7 +260,7 @@ export async function listViews(pool: pg.Pool, access: Access, type: string, pro
 }
 
 async function getVisible(db: pg.Pool | pg.ClientBase, access: Access, id: number, lock = false): Promise<Record<string, any>> {
-  const r = await db.query(`${SELECT} WHERE v.id = $1${lock ? " FOR UPDATE OF v" : ""}`, [id]);
+  const r = await db.query(`${SELECT_VIEW} WHERE v.id = $1${lock ? " FOR UPDATE OF v" : ""}`, [id]);
   const row = r.rows[0];
   if (!row || (!row.shared && Number(row.owner_id) !== access.user.id && !access.admin) || !access.schema.types.has(row.entity_type))
     throw new ViewError(404, `view ${id} does not exist`);
@@ -292,7 +292,7 @@ export async function createView(
     );
     const id = Number(r.rows[0].id);
     await journal(c, access.user.id, id, input.project ?? null, { view: [null, { name: input.name, shared: input.shared ?? false }] });
-    return rowToView((await c.query(`${SELECT} WHERE v.id = $1`, [id])).rows[0], access);
+    return rowToView((await c.query(`${SELECT_VIEW} WHERE v.id = $1`, [id])).rows[0], access);
   });
 }
 
@@ -319,7 +319,7 @@ export async function updateView(
         { name: patch.name ?? row.name, shared: patch.shared ?? row.shared, ...(patch.definition ? { definition } : {}) },
       ],
     });
-    return rowToView((await c.query(`${SELECT} WHERE v.id = $1`, [id])).rows[0], access);
+    return rowToView((await c.query(`${SELECT_VIEW} WHERE v.id = $1`, [id])).rows[0], access);
   });
 }
 
