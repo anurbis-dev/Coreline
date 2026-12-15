@@ -162,7 +162,8 @@ Review and screening (ADR-0066, stage 12 A6 of `docs/plans/shotgrid-parity.md`, 
 - Status from the player (`stage/p12-review-status`): the review and screening bar shows the reviewed record's status as the grid's chip (`lib/review-status.js`, `ui/fields.js`). The menu is the status list; it saves through `saveField` with the record's version and offers Undo; it is read-only without edit rights in the project, and live through a subscription to the record. Checked in a browser on the demo (change, a remote change shows, screening items, a deleted record drops the chip, phone width: no overflow, the chip shortens with an ellipsis).
 - Compare default (`stage/p12-compare-previous`): compare already opened on the previous take (ADR-0043); it now finds it past takes without a file (the earlier takes are asked for with `is_not_null` on the reviewed file field). Checked in a browser (review and screening; v006 opens beside v002 past three takes without a file; a first take falls back to the newest other take).
 - Dailies notes (`stage/p12-dailies-notes`): "Dailies" in the screening bar opens a note box under the player (`components/dailies-note.js`, `lib/dailies.js`): one ordinary note per author, item and session (subject "Dailies · list · date", linked to the version, the playlist and the author), saved as you type, on blur and before moving to another item, found again the same day by its links and date; unsaved text stays with its item, edits from elsewhere show live, a conflict asks before overwriting. Checked in a browser (type, step, back, reload; failed saves kept and retried; remote edit; conflict "Keep mine"; hiding with unsaved text keeps the box).
-- Next: the session notes summary.
+- Session notes summary (`stage/p12-session-summary`): "Notes summary" in the screening bar opens `/screen/:type/:id/:list/summary?date=` with each item's status, status changes that day (from activity) and notes made on it that day; "Copy as text" and "Download" (.md). No email yet. Checked in a browser (summary, copy, download, another date, phone width).
+- A6 is complete once dailies notes and this are merged.
 
 Default views per project and role (ADR-0065, plan B9, `stage/p12-role-layouts`, 2026-12-14; server and CLI, the web menu is the next PR):
 - **Data.** Migration `0026_view_defaults`: `view_defaults` slots, each one entity type and one project (or studio-wide) and one role (or everyone), pointing to one shared view. A deleted view frees its slots by cascade. `roles.abilities` is a `text[]`; `project_views` lets the holder set slots where the role is held (studio-wide assignment: every project and the studio-wide slots). Administrators always may. The starter `producer` role has it (fresh servers only).
@@ -408,6 +409,22 @@ ShotGrid parity stage 13, the admin panel (plan A7, small PRs):
   - **Workload model form:** the person type and its group; the task fields that assign and bid; the statuses that no longer count; hours per day; bookings (type, person, dates, project, kind, leave kinds, share of the day).
   - **Choices.** Each slot offers only the fields the server would take (`lib/model-forms.js`, tested against the server's rules). An empty required slot is marked before anything is sent. A refusal from the server is shown next to the slot it names (for example `templates.type: …`).
   - **Screenshots:** `docs/plans/shotgrid-parity/p13/admin-settings-before.png` and `admin-models*.png`.
+
+Performance, cold filter-panel counts (`stage/p14-perf-counts`, 2026-12-15; `docs/benchmarks/2026-12-15-counts.md`):
+- **Cause.** On 100k tasks a cold default panel spent its time in three places:
+  - unnesting every task's list row by row (assignees, tags: 100–140 ms each, though there are only ~300 distinct lists);
+  - a `dense_rank()` that cut nothing (~30 ms on the 12,500-shot link);
+  - status and step reading the table instead of their index: every part selected `t.id` and carried the other sections' link hops.
+
+  The 4 parallel parts also competed with PostgreSQL's own parallel workers, and the longest part started last.
+- **Fix (`apps/server/src/data/aggregate.ts`).**
+  - Count-only queries count rows per distinct list before unnesting.
+  - No `dense_rank()` where nothing is cut.
+  - Each part reads only its own columns and hops, so status and step use index-only scans.
+  - The costliest parts run first, with `max_parallel_workers_per_gather = 0` while parts run side by side.
+- **Result.** Default panel, nothing ticked: 154.5 → 128.3 ms p95, under the 150 ms budget. Cold through the cache: 157.7 → 128.6 ms. The status tick alone: 100.6 → 61.6 ms.
+- **Still over:** 10 heavy sections, 259 → 194 ms.
+- **Workload (ADR-0064), first measurement** (`tools/bench/src/workload.ts`, `npm run workload -w @coreline/bench`). It is 1.2–1.5 s p95 for 300 people over 12–26 weeks, and truncated: the 20,000-task read limit cuts the grid. One department takes 243 ms. Next: compute the load in SQL behind the same endpoint (ADR-0064 option 2 / amendment).
 
 Performance, the workload read (`stage/p14-perf-workload`, 2026-12-15; ADR-0064 amendment, `docs/benchmarks/2026-12-15-workload.md`):
 - **Before.** 300 people over 12 weeks: 1.3 s p95, and truncated at 20,000 tasks.
