@@ -6817,6 +6817,76 @@ a.ct-note-card__thumb {
   }
 }
 
+/* The notes summary of a screening session (ADR-0066). */
+ct-screen-summary {
+  display: block;
+}
+
+.ct-summary {
+  display: grid;
+  gap: var(--ct-space-3);
+  max-width: 60rem;
+  margin: var(--ct-space-3) 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ct-summary__item {
+  padding: var(--ct-space-3);
+  background: var(--ct-bg-elevated);
+  border: 1px solid var(--ct-border);
+  border-radius: var(--ct-radius);
+}
+
+.ct-summary__head {
+  display: flex;
+  gap: var(--ct-space-2);
+  align-items: baseline;
+}
+
+.ct-summary__name {
+  font-weight: 600;
+}
+
+.ct-summary__changes,
+.ct-summary__notes {
+  display: grid;
+  gap: var(--ct-space-2);
+  margin: var(--ct-space-2) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ct-summary__changes {
+  font-size: var(--ct-text-sm);
+}
+
+.ct-summary__note {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--ct-space-2);
+  align-items: baseline;
+}
+
+.ct-summary__author {
+  font-weight: 500;
+}
+
+.ct-summary__body {
+  flex-basis: 100%;
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.ct-summary__none,
+.ct-summary__state {
+  margin: var(--ct-space-2) 0 0;
+}
+
+.ct-summary__date {
+  width: auto;
+}
+
 /* The note composer (ADR-0067, plan A5). */
 .ct-composer {
   display: grid;

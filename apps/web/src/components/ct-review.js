@@ -773,7 +773,36 @@ export class CtReview extends HTMLElement {
       lastIndex: -1,
       backHref: recordHref(schema, { type, id }, record.projectId ?? null),
       targetType: /** @type {string} */ (targets[0]),
-      nav: h("span", { class: "ct-screen__nav" }, stripBtn, prev, position, next, thru, dailiesBtn),
+      nav: h(
+        "span",
+        { class: "ct-screen__nav" },
+        stripBtn,
+        prev,
+        position,
+        next,
+        thru,
+        dailiesBtn,
+        // The session's notes summary (ADR-0066): each item with its notes and status changes of the day.
+        h(
+          "a",
+          {
+            class: "ct-review__tool ct-screen__summary",
+            href: `${screenHref({ type, id }, listField)}/summary`,
+            title: t("screenSummary.openTitle"),
+            "aria-label": t("screenSummary.open"),
+            // The note being typed is saved first, so the summary has it.
+            onclick: (/** @type {Event} */ ev) => {
+              const e = /** @type {MouseEvent} */ (ev);
+              if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || !this.screen?.dailies) return;
+              e.preventDefault();
+              const href = /** @type {HTMLAnchorElement} */ (e.currentTarget).getAttribute("href") ?? "";
+              void this.screen.dailies.flush({ force: true }).then(() => navigate(href));
+            },
+          },
+          icon("list"),
+          h("span", { class: "ct-screen__thru-text" }, t("screenSummary.open")),
+        ),
+      ),
       strip,
       prev,
       next,
