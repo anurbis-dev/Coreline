@@ -6159,8 +6159,8 @@ a.ct-overview__part:focus-visible {
 .ct-view-defaults__skipped {
   margin: var(--ct-space-1) 0 0;
   padding-left: var(--ct-space-4);
-}
   color: var(--ct-muted);
+}
 
 /* Charts on the overview (ADR-0063). */
 .ct-overview__remove {
