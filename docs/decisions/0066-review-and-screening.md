@@ -70,7 +70,11 @@ The box says why it cannot work when the note type has no link to the item's typ
 - its status changes during that local day, from the item's activity (who, when, from → to);
 - the notes made on it that day: topics whose `about` is the item, with author, time and text. This includes the dailies notes and any other note, such as notes mirrored from the review panel.
 
-It is built from reads the reader already has (`/api/query`, `/api/activity`), so it shows only what they may see; an item they may not see is named by its id. The date can be changed to read an earlier session.
+It is built from reads the reader already has (`/api/query`, `/api/activity`), so it shows only what they may see:
+- an item they may not see is named by its id, and a deleted one is marked deleted;
+- authors are read by name, and one they may not see is "Unknown author".
+
+Activity is read 200 events a page, back to the day's start. When it cannot be read, or the cap (50 pages) stops before the day's start, the item says its status changes are incomplete, on screen and in the copied text. The date can be changed to read an earlier session. Opening the summary from the screening first saves the dailies note being typed.
 
 "Copy as text" puts the summary on the clipboard as Markdown-friendly text. "Download" saves the same text as a `.md` file. Nothing is sent by email yet; sending it out is a later step on top of the same text.
 

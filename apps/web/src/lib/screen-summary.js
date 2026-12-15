@@ -4,7 +4,8 @@
 /**
  * @typedef {{ from: unknown, to: unknown, by: string, at: string }} StatusChange
  * @typedef {{ author: string, subject: string, body: string, at: string }} SummaryNote
- * @typedef {{ name: string, status: string, changes: { from: string, to: string, by: string, at: string }[], notes: SummaryNote[] }} SummaryItem
+ * @typedef {{ name: string, status: string, changes: { from: string, to: string, by: string, at: string }[], notes: SummaryNote[],
+ *   changesNote?: string }} SummaryItem `changesNote`: why the changes shown may be incomplete (they could not all be read)
  */
 
 /**
@@ -49,6 +50,7 @@ export function summaryText(s, words) {
     lines.push(`## ${item.name}`);
     if (item.status) lines.push(`${words.status}: ${item.status}`);
     for (const c of item.changes) lines.push(`- ${words.time(c.at)} ${words.changed(c)}`);
+    if (item.changesNote) lines.push(`- ${item.changesNote}`);
     if (!item.notes.length) lines.push(words.noNotes);
     for (const n of item.notes) {
       const body = n.body.trim().split("\n").join("\n  ");

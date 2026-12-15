@@ -21,11 +21,11 @@ test("the summary as text", () => {
       title: "Dailies 12-15 · 2026-12-15",
       items: [
         { name: "sh010 v002", status: "Approved", changes: [{ from: "In review", to: "Approved", by: "Ann", at: "x" }], notes: [{ author: "Ann", subject: "s", body: "softer key\nless rim", at: "x" }] },
-        { name: "sh020 v001", status: "", changes: [], notes: [] },
+        { name: "sh020 v001", status: "", changes: [], notes: [], changesNote: "Status changes could not be read." },
       ],
     },
     { status: "Status", changed: (c) => `${c.by}: ${c.from} → ${c.to}`, noNotes: "No notes.", time: () => "15:00" },
   );
-  assert.equal(text, "# Dailies 12-15 · 2026-12-15\n\n## sh010 v002\nStatus: Approved\n- 15:00 Ann: In review → Approved\n- Ann: softer key\n  less rim\n\n## sh020 v001\nNo notes.\n");
+  assert.equal(text, "# Dailies 12-15 · 2026-12-15\n\n## sh010 v002\nStatus: Approved\n- 15:00 Ann: In review → Approved\n- Ann: softer key\n  less rim\n\n## sh020 v001\n- Status changes could not be read.\nNo notes.\n");
   assert.equal(summaryFileName("Dailies 12/15 ü", "2026-12-15"), "Dailies-12-15-u-2026-12-15-notes.md");
 });
