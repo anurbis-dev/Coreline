@@ -6424,6 +6424,11 @@ a:focus-visible > .ct-chart__hit {
 }
 
 /* "View as user" (plan A7) */
+.ct-access[aria-busy="true"] {
+  opacity: 0.55;
+  transition: opacity 0.15s;
+}
+
 .ct-access__project {
   max-width: 24rem;
 }

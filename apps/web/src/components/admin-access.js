@@ -27,7 +27,7 @@ import { accountFacts, keyList, newPasswordInputs, passwordRule, sessionList, sh
  * @typedef {"all" | "filtered" | "none"} OpAccess
  * @typedef {{ user: { id: number, login: string, name: string }, admin: boolean, project: number | null,
  *   types: { key: string, ops: Record<string, OpAccess>, fields: { view: "all" | string[], edit: "all" | string[] } }[],
- *   roles?: { key: string, name: string, project: number | null, group: string | null }[], memberOf?: number[] }} AccessReport
+ *   roles?: { key: string, name: string, project: number | null, group: { key: string, name: string } | null }[], memberOf?: number[] }} AccessReport
  */
 
 /** @type {Record<string, string>} */
@@ -196,9 +196,10 @@ export async function renderUserAccount(el, id) {
     self ? h("p", { class: "ct-muted" }, t("account.yourOwn")) : null,
     failure,
     accountFacts(account),
-    // "View as user" (plan A7): what this person may see and change.
+    // "View as user" (plan A7): what this person may see and change. The same panel across the page's redraws (an
+    // action, an account event): its project and open rows stay, and its answer is asked again behind it.
     h("h3", { class: "ct-admin__subtitle" }, t("admin.viewAs", { name: user.name })),
-    accessPanel(user, schema, projects),
+    viewAsPanel(user, schema, projects),
     h("h3", { class: "ct-admin__subtitle" }, t("account.password")),
     h("p", { class: "ct-muted" }, passwordRule()),
     h(
@@ -307,13 +308,32 @@ function showAccess(user, schema, projects) {
       "form",
       { method: "dialog", class: "ct-dialog__form" },
       h("h2", { class: "ct-dialog__title" }, t("admin.accessOf", { name: user.name })),
-      h("div", { class: "ct-dialog__body ct-form" }, accessPanel(user, schema, projects)),
+      h("div", { class: "ct-dialog__body ct-form" }, accessPanel(user, schema, projects).el),
       h("div", { class: "ct-dialog__actions" }, h("span", { class: "ct-dialog__spacer" }), h("button", { type: "submit", class: "ct-button ct-button--primary" }, t("dialog.close"))),
     ),
   );
   dialog.addEventListener("close", () => dialog.remove());
   document.body.append(dialog);
   dialog.showModal();
+}
+
+/** The account page's "View as" panel, kept across the page's redraws. @type {{ id: number, el: HTMLElement, refresh: () => void } | null} */
+let viewAs = null;
+
+/**
+ * The account page's panel: the one drawn before for the same person, asked again, or a new one.
+ * @param {{ id: number, name: string }} user
+ * @param {Schema} schema
+ * @param {Option[]} projects
+ */
+function viewAsPanel(user, schema, projects) {
+  if (viewAs?.id === user.id) {
+    viewAs.refresh();
+    return viewAs.el;
+  }
+  const made = accessPanel(user, schema, projects);
+  viewAs = { id: user.id, ...made };
+  return made.el;
 }
 
 /**
@@ -333,23 +353,29 @@ function accessPanel(user, schema, projects) {
     h("option", { value: "" }, t("admin.everywhere")),
     projects.map((p) => h("option", { value: p.value }, p.label)),
   );
+  let asked = 0;
+  // The answer shown stays (dimmed) while the next one is asked for; only the answer to the last question is drawn.
   const load = () => {
+    const mine = ++asked;
     body.setAttribute("aria-busy", "true");
     const project = refFrom(select.value);
-    api("GET", `/admin/users/${user.id}/access${project ? `?project=${project.id}` : ""}`).then(
-      (/** @type {AccessReport} */ report) => render(body, drawAccess(report, schema, projects)),
-      (e) => render(body, h("p", { class: "ct-form__error", role: "alert" }, errorText(e))),
-    ).finally(() => body.setAttribute("aria-busy", "false"));
+    api("GET", `/admin/users/${user.id}/access${project ? `?project=${project.id}` : ""}`)
+      .then(
+        (/** @type {AccessReport} */ report) => mine === asked && render(body, drawAccess(report, schema, projects)),
+        (e) => mine === asked && render(body, h("p", { class: "ct-form__error", role: "alert" }, errorText(e))),
+      )
+      .finally(() => mine === asked && body.setAttribute("aria-busy", "false"));
   };
   render(body, h("p", { class: "ct-muted" }, t("app.loading")));
   load();
-  return h(
+  const panel = h(
     "div",
     { class: "ct-access__panel" },
     h("p", { class: "ct-muted" }, t("admin.accessIntro")),
     h("div", { class: "ct-form__field ct-access__project" }, h("label", { class: "ct-label", for: id }, t("admin.inProject")), select),
     body,
   );
+  return { el: panel, refresh: load };
 }
 
 /**
@@ -386,7 +412,7 @@ function drawAccess(report, schema, projects) {
                 "span",
                 { class: "ct-badge" },
                 t("admin.accessRole", { role: r.name, where: r.project === null ? t("admin.everywhere") : projectName(r.project) }),
-                r.group ? h("span", { class: "ct-muted" }, ` · ${t("admin.accessViaGroup", { group: r.group })}`) : null,
+                r.group ? h("span", { class: "ct-muted" }, ` · ${t("admin.accessViaGroup", { group: r.group.name })}`) : null,
               ),
             )
           : h("span", { class: "ct-muted" }, t("admin.accessNoRoles")),

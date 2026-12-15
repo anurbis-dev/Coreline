@@ -1402,7 +1402,7 @@
   "admin.accessRoles": "Roles",
   "admin.accessRole": "{role} · {where}",
   "admin.accessViaGroup": "through {group}",
-  "admin.accessNoRoles": "No roles: they see nothing but what an administrator role gives.",
+  "admin.accessNoRoles": "No roles: they see nothing.",
   "admin.accessMemberOf": "Member of",
   "admin.accessNoProjects": "No projects",
   "admin.accessSees": "Sees",

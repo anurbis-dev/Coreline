@@ -205,6 +205,22 @@ describe("HTTP sign-in and access", { skip: skipWithoutDb }, () => {
       );
     assert.deepEqual(await inProject(pa), { thumbnail: false, name: false, cost: false });
     assert.deepEqual(await inProject(pb), { thumbnail: false, name: false, cost: true });
+
+    // "View as user": where the access comes from. A role through a group, a project role that counts only inside its
+    // project, and the projects the person is a member of.
+    assert.equal((await req("POST", "/api/admin/groups", { token: admin, payload: { key: "fx_leads", name: "FX Leads" } })).status < 300, true);
+    assert.equal((await req("POST", "/api/admin/groups/fx_leads/members", { token: admin, payload: { userId: ola.body.user.id } })).status, 200);
+    assert.equal((await req("POST", "/api/admin/roles/viewer/assignments", { token: admin, payload: { group: "fx_leads" } })).status, 200);
+    await db.pool.query("INSERT INTO project_members (project_id, user_id) VALUES ($1, $2)", [pb, ola.body.user.id]);
+    const where = async (project: number | null) => {
+      const r = (await req("GET", `/api/admin/users/${ola.body.user.id}/access${project === null ? "" : `?project=${project}`}`, { token: admin })).body;
+      return { roles: r.roles, memberOf: r.memberOf };
+    };
+    const viaGroup = { key: "viewer", name: "Viewer", project: null, group: { key: "fx_leads", name: "FX Leads" } };
+    const inB = { key: "b_editor", name: "B editor", project: pb, group: null };
+    assert.deepEqual(await where(null), { roles: [viaGroup, inB], memberOf: [pb] });
+    assert.deepEqual(await where(pa), { roles: [viaGroup], memberOf: [pb] });
+    assert.deepEqual(await where(pb), { roles: [viaGroup, inB], memberOf: [pb] });
   });
 
   test("a role stored in an old shape still works over HTTP, access report included", async (t) => {

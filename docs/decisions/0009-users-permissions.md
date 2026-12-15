@@ -40,3 +40,13 @@ M2 replaces the single `API_TOKEN` with people. AGENTS.md rule 3: permissions ar
 
 - Every server read and write path takes a `Permissions` argument; there is no unchecked path except internal jobs that explicitly use a system context.
 - The permission matrix test (role x entity x field x operation) and a "hidden field never appears" test run over every API route.
+
+## Amendment (2026-12-15): where a person's access comes from
+
+"View as user" (ShotGrid parity plan A7) shows an administrator what a person may see and change, and why.
+
+- **`GET /api/admin/users/:id/access` adds two keys** next to the matrix. Both are for administrators only, as the endpoint already is:
+  - `roles`: each role the person holds, `{ key, name, project, group }`. `project` is null for a studio-wide assignment. `group` is `{ key, name }` when the role comes through a group, and null when it is assigned to the person directly. With `?project=`, only the roles that count in that project are listed (studio-wide ones and that project's), as with the matrix.
+  - `memberOf`: the ids of the projects the person is a member of (ADR-0022).
+- **No change to how access is compiled.** The two lists are read next to the report, in separate queries. A role change between them is shown at the next refresh.
+- **Web.** The user's page (`/admin/users/:id`) and the users list's Access dialog show the roles and projects, then per type the fields the person sees, may change and does not see, by label.
