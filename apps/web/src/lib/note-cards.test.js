@@ -40,9 +40,10 @@ test("pictures, sizes, thumbnails wanted", () => {
   assert.equal(isPicture({ id: 1, mime: "image/jpeg" }), true);
   assert.equal(isPicture({ id: 1, mime: "application/pdf" }), false);
   assert.equal(isPicture(null), false);
-  assert.equal(fileSize(500), "500 B");
-  assert.equal(fileSize(2048), "2.0 KB");
-  assert.equal(fileSize(15 * 1024 * 1024), "15 MB");
+  assert.equal(fileSize(500, "en"), "500 byte");
+  assert.equal(fileSize(2048, "en"), "2 kB");
+  assert.equal(fileSize(2560, "en"), "2.5 kB");
+  assert.equal(fileSize(15 * 1024 * 1024, "en"), "15 MB");
   const wants = thumbnailWants([{ links: [{ ref: { type: "shot", id: 1 } }] }, { links: [{ ref: { type: "shot", id: 1 } }, { ref: { type: "asset", id: 3 } }] }, { links: [] }]);
   assert.deepEqual([...wants], [["shot", [1]]]);
 });

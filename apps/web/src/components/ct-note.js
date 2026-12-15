@@ -44,6 +44,8 @@ export class CtNote extends HTMLElement {
   media = new NoteMedia();
   /** @type {import("../lib/schema.js").Schema | null} */
   schema = null;
+  /** Replies as drawn, by id, with the key they were drawn from. @type {Map<number, { key: string, el: HTMLElement }>} */
+  replyItems = new Map();
   frame = 0;
   onChange = () => {
     cancelAnimationFrame(this.frame);
@@ -160,9 +162,11 @@ export class CtNote extends HTMLElement {
     const l = noteLinks(notes.type.fields, note.fields);
     this.media.wantThumbs([l]);
     // Rebuilt only when something shown changed, so an open status picker is not replaced under the finger.
+    // Asked for before the key: a read that failed on the network is tried again on a later draw.
+    for (const f of l.files) this.media.file(NOTE.type, note.id, f.field.key, f.file);
     const names = [...l.links.map((x) => x.ref), ...l.people.flatMap((x) => x.refs)].map((r) => links.name(r) ?? "");
     const first = l.links[0]?.ref;
-    const media = [first ? this.media.thumb(first) : null, ...l.files.map((f) => Boolean(this.media.files.get(`${NOTE.type}:${note.id}:${f.field.key}:${f.file.id}`)))];
+    const media = [first ? this.media.thumb(first) : null, ...l.files.map((f) => this.media.fileState(`${NOTE.type}:${note.id}:${f.field.key}:${f.file.id}`))];
     const src = this.source;
     const key = JSON.stringify([note.version, byline(note), names, media, src]);
     if (this.head.dataset.key !== key) {
@@ -195,13 +199,20 @@ export class CtNote extends HTMLElement {
             const reply = /** @type {Note | undefined} */ (this.thread.records.get(id));
             if (!reply) return h("li", { class: "ct-note__reply-item" }, h("span", { class: "ct-grid__placeholder" }));
             const rl = noteLinks(notes.type.fields, reply.fields);
-            return h(
+            // A reply is built again only when it changed, so its pictures do not flicker on every redraw.
+            for (const f of rl.files) this.media.file(NOTE.type, reply.id, f.field.key, f.file);
+            const rkey = JSON.stringify([reply.version, byline(reply), rl.files.map((f) => this.media.fileState(`${NOTE.type}:${reply.id}:${f.field.key}:${f.file.id}`))]);
+            const kept = this.replyItems.get(id);
+            if (kept && kept.key === rkey) return kept.el;
+            const el = h(
               "li",
               { class: "ct-note__reply-item" },
               h("p", { class: "ct-note__byline ct-muted" }, byline(reply)),
               h("p", { class: "ct-note__body" }, String(reply.fields[NOTE.body] ?? "")),
               attachments(this.media, { type: NOTE.type, id: reply.id }, rl, { large: true }),
             );
+            this.replyItems.set(id, { key: rkey, el });
+            return el;
           }),
     );
   }

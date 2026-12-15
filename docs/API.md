@@ -200,7 +200,7 @@ How Deck uses this (ADR-0056): after sign-in it asks `GET /api/deck/channel` (a 
 | `POST /api/uploads/:id/complete` | `{ sha256? }` | file with signed URLs; processing starts |
 | `GET /api/files/:id` | | file (uploader or admin): `status` (`processing`, `ready`, `failed`), `kind`, size, duration, `skipped` (`too_large` when no previews were made on purpose), `originalDeleted`, `urls` (no `original` once it is deleted), `renditions` |
 | `GET /api/records/:type/:id/files/:field` | | the file in a record's file field, with signed URLs (only if the reader may see the record and field) |
-| `GET /api/media/:id/:kind?exp=&sig=` | | bytes, with HTTP Range; `kind` is `original` or a rendition |
+| `GET /api/media/:id/:kind?exp=&sig=` | | bytes, with HTTP Range; `kind` is `original` or a rendition. Sent with `x-content-type-options: nosniff` and `content-security-policy: sandbox; default-src 'none'; ...`, so a file opened as a page (an SVG or HTML upload) never runs a script (ADR-0067); embedding in `<img>`/`<video>` is unaffected. Object storages serve the bytes themselves |
 | `GET /api/media/:id/zip/:exp/:sig/` | | a .zip file's members (ADR-0040): `{ members: [{ path, size }] }`. The signed base is the file's `urls.zip` |
 | `GET /api/media/:id/zip/:exp/:sig/:path` | | one member, unpacked: the exact path, else the same path in any letter case, else the only member with that file name. Pictures and glTF by their type; everything else as `application/octet-stream`, `attachment`, with a `sandbox` CSP. 404 when not found, 403 for an expired or wrong signature, 415 for an encrypted, unknown or broken member, 413 above 512 MiB |
 

@@ -195,6 +195,9 @@ export function registerFileRoutes(api: FastifyInstance, ctx: Context): void {
         reply.header("cache-control", "no-store");
         return reply.redirect(storage.signedUrl(where.key, exp - Math.floor(Date.now() / 1000), { mime: where.mime, filename: where.name }), 302);
       }
+      // Opened as a page (an attachment's "open"), a file is shown, never run: an SVG or HTML upload with a script runs
+      // in a sandbox with no origin and nothing allowed (ADR-0067). Pictures and videos embedded in pages are unaffected.
+      reply.header("content-security-policy", "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'");
       return sendRange(req, reply, files(), where);
     },
   );

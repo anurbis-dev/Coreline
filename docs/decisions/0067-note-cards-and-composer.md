@@ -31,6 +31,14 @@ The list's cards:
 
 The note page shows the same chips with the thumbnail, and attachments large: pictures inline (the `web` rendition, opening the original) and other files as download links. Replies show their attachments too. Addresses come from `GET /api/records/:type/:id/files/:field`, so a file the reader may not see is not shown.
 
+Reading the pictures:
+- Addresses are kept while the page is open, and read again before their 6-hour signature runs out.
+- A read the server refuses (403, 404) is kept as "not shown". A network failure keeps nothing and is tried again 10 s later, while the card shows it is loading (docs/ui-states.md).
+- A card's picture has its height from the start, so one arriving later does not move the list (Back restores the position).
+- Elements waiting to come into view belong to one draw: a new draw lets the previous ones go.
+
+Opening an attachment shows the file served by `/api/media/:id/:kind`, now with a sandbox CSP (`sandbox; default-src 'none'`, pictures and media allowed) and `nosniff`. An uploaded SVG or HTML file opened from a note is shown but never runs a script in the app's origin, the same rule the zip members already had (ADR-0040). Object storages serve their bytes themselves and are not covered by this header.
+
 ### The composer (PR 2)
 
 Planned: @mentions that fill To, attachment upload through the resumable uploads, several links per note, and a pasted screenshot becoming an attachment.

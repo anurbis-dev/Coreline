@@ -436,7 +436,6 @@
   "notes.about": "About",
   "notes.aboutHint": "Optional: a shot, asset, task or version this note is about.",
   "notes.aboutNothing": "Nothing in particular",
-  "notes.aboutRecord": "About: {name}",
   "notes.empty": "No notes with these statuses.",
   "notes.unavailable": "This project has no notes with statuses. An administrator can add them by importing the starter schema.",
   "notes.unknownAuthor": "Unknown author",
@@ -1786,5 +1785,6 @@
   "rollup.tooMany": "At most {count} rules.",
   "rollup.tooManyValues": "A rule looks for at most {count} values.",
   "rollup.broken": "The stored rule reads {link} and its field \"{field}\", which are no longer offered (retired or changed). It is kept as it is unless you edit it here.",
-  "notes.fileUnavailable": "The file cannot be shown."
+  "notes.fileUnavailable": "The file cannot be shown.",
+  "notes.fieldLabel": "{label}:"
 }

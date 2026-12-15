@@ -6576,8 +6576,7 @@ a:focus-visible > .ct-chart__hit {
 
 .ct-note-card__chips a,
 .ct-note-card__files a,
-.ct-note-card__thumb,
-.ct-note-card .ct-chip {
+a.ct-note-card__thumb {
   position: relative;
   z-index: 1;
 }
@@ -6642,6 +6641,19 @@ a:focus-visible > .ct-chart__hit {
   display: block;
   max-width: 100%;
   max-height: 6rem;
+}
+
+/* On a card a picture has its height from the start, so one that arrives later does not move the list. */
+.ct-note-card__files:not(.ct-note-card__files--large) .ct-note-card__pic {
+  display: grid;
+  height: 6rem;
+  min-width: 6rem;
+  place-items: center;
+}
+
+.ct-note-card__files:not(.ct-note-card__files--large) .ct-note-card__pic img {
+  height: 100%;
+  width: auto;
 }
 
 .ct-note-card__files--large .ct-note-card__pic {

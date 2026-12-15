@@ -57,19 +57,20 @@ export function isPicture(file) {
 }
 
 /**
- * A file's size for people: "12 KB", "3.4 MB".
+ * A file's size for people ("12 kB", "3.4 MB"), in the reader's locale through Intl's units.
  * @param {number | undefined} bytes
+ * @param {string} [locale]
  */
-export function fileSize(bytes) {
+export function fileSize(bytes, locale) {
   if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes < 0) return "";
-  const units = ["B", "KB", "MB", "GB", "TB"];
+  const units = ["byte", "kilobyte", "megabyte", "gigabyte", "terabyte"];
   let n = bytes;
   let i = 0;
   while (n >= 1024 && i < units.length - 1) {
     n /= 1024;
     i++;
   }
-  return `${i === 0 || n >= 10 ? Math.round(n) : n.toFixed(1)} ${units[i]}`;
+  return new Intl.NumberFormat(locale, { style: "unit", unit: units[i], unitDisplay: "short", maximumFractionDigits: i === 0 || n >= 10 ? 0 : 1 }).format(n);
 }
 
 /**

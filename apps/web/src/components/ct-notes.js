@@ -191,6 +191,8 @@ export class CtNotes extends HTMLElement {
       return { id, note, l: note ? noteLinks(notes.type.fields, note.fields) : null };
     });
     this.media.wantThumbs(shown.flatMap((x) => (x.l ? [x.l] : [])));
+    // The pictures waiting to come into view belong to this draw; the previous draw's are let go.
+    this.media.forgetSeen();
     render(
       this.list,
       shown.map(({ id, note, l }) => {
