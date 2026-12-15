@@ -40,7 +40,13 @@ A type without a status field (or with it switched off in the project) shows no 
 
 ### Compare default (PR 2)
 
-Planned: compare opens on the previous version of the same entity (the newest one created before this one, with a picture or a video), and screening neighbours are only a fallback.
+Compare already opened on a take made before the reviewed one (ADR-0043): the other takes are the records of the type that share its first filled link that is not to a person (a version's task, else its shot or asset), and the newest one created before it that has a picture or a video is the partner. Then come the newest other takes, then the screening's neighbours.
+
+It only looked three takes back, though. With three or more newer takes without a file in between, it skipped the real previous take and opened a newer one instead. Now:
+- when the reviewed file field can be filtered on, the query asks only for takes with a file in it;
+- otherwise it reads up to a dozen takes back, one by one, until one has something to show (`olderQuery` in `lib/review-compare.js`).
+
+The first take of a thing has no previous take and opens beside the newest other take.
 
 ### Dailies mode (PR 3)
 
