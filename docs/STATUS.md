@@ -166,6 +166,7 @@ Default views per project and role (ADR-0065, plan B9, `stage/p12-role-layouts`,
   - The views menu marks the default and offers "Open default view".
   - Managers get "Set as default for…", the slots list, and "Check as a person…".
   - The role dialog gets a "May set default views" checkbox.
+  - Not covered: a new project made from a template (ADR-0063) copies the shared views but not their default slots.
 
 ## Done
 
