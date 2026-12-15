@@ -358,8 +358,9 @@ export async function renderFields(el, typeKey) {
                 "div",
                 { class: "ct-admin__actions" },
                 filterable.box(f),
-                h("button", { type: "button", class: "ct-button ct-button--quiet", "aria-label": t("form.moveUp"), disabled: i === 0, onclick: () => void move(i, -1) }, "↑"),
-                h("button", { type: "button", class: "ct-button ct-button--quiet", "aria-label": t("form.moveDown"), disabled: i === own.length - 1, onclick: () => void move(i, 1) }, "↓"),
+                // Hidden while the list is searched: a move would pass rows that are not shown (admin-list-search.js).
+                h("button", { type: "button", class: "ct-button ct-button--quiet", "data-reorder": "", "aria-label": t("form.moveUp"), disabled: i === 0, onclick: () => void move(i, -1) }, "↑"),
+                h("button", { type: "button", class: "ct-button ct-button--quiet", "data-reorder": "", "aria-label": t("form.moveDown"), disabled: i === own.length - 1, onclick: () => void move(i, 1) }, "↓"),
                 button(t("admin.edit"), () => void editField(schema, type, f).then((ok) => ok && redraw())),
                 type.displayField === f.key
                   ? null

@@ -384,3 +384,12 @@ ShotGrid parity stage 12 (B5 bookings and workload, ADR-0064; then B9 role layou
   - Screenshots: `docs/plans/shotgrid-parity/p12/`.
   - Not done: measuring the endpoint on the 100k-task benchmark (ADR-0064 asks for it); working calendars and part-time capacity.
 - Next in stage 12: B9 role layouts (default views per project and role, "view as user", who may set them).
+
+
+ShotGrid parity stage 13, the admin panel (plan A7, small PRs):
+- **(1) Search on every list, denser rows (`stage/p13-admin-search`, 2026-12-15)**:
+  - **Search box.** Every admin list of 6 rows or more gets one (`components/admin-list-search.js`, matching in `lib/admin-search.js`, tested). It hides the rows that do not have every word typed: the row's own text counts, its buttons and inputs do not. The box shows "N of M" and a "Nothing matches" row; Escape clears it.
+  - **How the boxes appear.** `watchListSearch` in `admin-list-search.js` watches the panel's body for lists with a `MutationObserver` (`ct-admin.js` only starts it), so new sections get a box without adding one. The query is kept across the sections' redraws, keyed by the page with its query string, the heading before the list and the list's place under it. A searched list hides its move buttons (marked `data-reorder`), because a move would pass rows that are not shown.
+  - **Rows.** With a mouse, rows are denser: about 33 px instead of 55 px, with smaller row buttons. Touch screens keep touch-sized rows.
+  - **Screenshots:** `docs/plans/shotgrid-parity/p13/`.
+- Next in A7: (2) "View as user" in Admin → Users on `GET /api/admin/users/:id/access`; (3) a form for the pipeline configuration.
