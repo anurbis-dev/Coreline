@@ -395,4 +395,13 @@ ShotGrid parity stage 13, the admin panel (plan A7, small PRs):
   - **How the boxes appear.** `watchListSearch` in `admin-list-search.js` watches the panel's body for lists with a `MutationObserver` (`ct-admin.js` only starts it), so new sections get a box without adding one. The query is kept across the sections' redraws, keyed by the page with its query string, the heading before the list and the list's place under it. A searched list hides its move buttons (marked `data-reorder`), because a move would pass rows that are not shown.
   - **Rows.** With a mouse, rows are denser: about 33 px instead of 55 px, with smaller row buttons. Touch screens keep touch-sized rows.
   - **Screenshots:** `docs/plans/shotgrid-parity/p13/`.
-- Next in A7: (2) "View as user" in Admin → Users on `GET /api/admin/users/:id/access`; (3) a form for the pipeline configuration.
+- **(2) View as user (`stage/p13-admin-view-as`, 2026-12-15)**:
+  - **Server.** `GET /api/admin/users/:id/access` also returns where the access comes from: `roles` (key, name, project or null, and the group when the role comes through one) and `memberOf` (project ids).
+  - **Web.** A "View as {name}" section on the user's page (`/admin/users/:id`), also in the Access dialog of the users list (`accessPanel` in `admin-access.js`). It shows a project picker (studio-wide or one project), the person's roles and projects, and one row per type they may see with view / create / edit / delete. Each row opens the fields they see, may change, and do not see, by label.
+  - **Screenshots:** `docs/plans/shotgrid-parity/p13/admin-access-before.png`, `admin-access-after.png`, `admin-view-as-page.png`.
+- **(3) Studio models as forms (`stage/p13-model-forms`, 2026-12-15).** This replaces "a form for the pipeline configuration": that already has its forms (Admin → Project configuration, ADR-0051). The plan line is corrected.
+  - **Where.** Admin → Settings has a "Studio models" section (`components/admin-models.js`). Each model has a summary, Edit and Switch off.
+  - **Task model form:** the task type; its name, status, link, step, start, end and dependencies; task templates (template and item types); time logs (type, task, person, date, time spent, note, and the statuses that ask for the time).
+  - **Workload model form:** the person type and its group; the task fields that assign and bid; the statuses that no longer count; hours per day; bookings (type, person, dates, project, kind, leave kinds, share of the day).
+  - **Choices.** Each slot offers only the fields the server would take (`lib/model-forms.js`, tested against the server's rules). An empty required slot is marked before anything is sent. A refusal from the server is shown next to the slot it names (for example `templates.type: …`).
+  - **Screenshots:** `docs/plans/shotgrid-parity/p13/admin-settings-before.png` and `admin-models*.png`.

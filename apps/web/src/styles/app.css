@@ -6423,6 +6423,60 @@ a:focus-visible > .ct-chart__hit {
   display: none;
 }
 
+/* "View as user" (plan A7) */
+.ct-access[aria-busy="true"] {
+  opacity: 0.55;
+  transition: opacity 0.15s;
+}
+
+.ct-access__project {
+  max-width: 24rem;
+}
+
+.ct-access__source {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: var(--ct-space-1) var(--ct-space-3);
+  margin: var(--ct-space-2) 0 var(--ct-space-3);
+  font-size: var(--ct-text-sm);
+}
+
+.ct-access__source dt {
+  color: var(--ct-muted);
+}
+
+.ct-access__source dd {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ct-space-1);
+  margin: 0;
+}
+
+.ct-access__toggle {
+  padding-inline: var(--ct-space-1);
+  text-decoration: underline dotted;
+}
+
+.ct-access__fields {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: var(--ct-space-1) var(--ct-space-3);
+  margin: 0;
+  font-size: var(--ct-text-sm);
+}
+
+.ct-access__fields dt {
+  color: var(--ct-muted);
+}
+
+.ct-access__fields dd {
+  margin: 0;
+}
+
+.ct-dialog--wide {
+  width: min(60rem, calc(100vw - 2 * var(--ct-space-4)));
+}
+
 /* Admin lists (plan A7): a search box above each long list, and denser rows with a mouse. */
 .ct-admin__search {
   display: flex;
@@ -6466,6 +6520,69 @@ a:focus-visible > .ct-chart__hit {
     min-height: 1.5rem;
     padding-block: 0;
   }
+}
+
+/* Studio models as forms (plan A7) */
+.ct-models {
+  margin-top: var(--ct-space-8);
+}
+
+.ct-models__card {
+  margin-top: var(--ct-space-3);
+  padding: var(--ct-space-3) var(--ct-space-4);
+  background: var(--ct-surface);
+  border: 1px solid var(--ct-border);
+  border-radius: var(--ct-radius);
+}
+
+.ct-models__card .ct-admin__bar {
+  margin-top: 0;
+}
+
+.ct-models__summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr));
+  gap: var(--ct-space-1) var(--ct-space-4);
+  margin: 0;
+  font-size: var(--ct-text-sm);
+}
+
+.ct-models__summary dt {
+  color: var(--ct-muted);
+}
+
+.ct-models__summary dd {
+  margin: 0 0 var(--ct-space-1);
+}
+
+.ct-models__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr));
+  gap: 0 var(--ct-space-4);
+}
+
+.ct-models__part-box {
+  margin-top: var(--ct-space-3);
+  padding-top: var(--ct-space-3);
+  border-top: 1px solid var(--ct-border);
+}
+
+.ct-models__part {
+  font-weight: 600;
+}
+
+.ct-models__checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ct-space-1) var(--ct-space-4);
+  margin: var(--ct-space-2) 0 0;
+  padding: 0;
+  border: 0;
+}
+
+.ct-models__checks legend {
+  width: 100%;
+  margin-bottom: var(--ct-space-1);
 }
 
 /* The dailies note box under the screening's player (ADR-0066). */
