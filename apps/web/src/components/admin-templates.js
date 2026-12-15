@@ -244,8 +244,9 @@ function itemsEditor(draft, steps, copied, schema) {
             },
             afterLabel(after),
           ),
-          iconButton({ icon: "arrow-up", label: t("admin.navUp"), onclick: () => move(i, -1) }),
-          iconButton({ icon: "arrow-down", label: t("admin.navDown"), onclick: () => move(i, 1) }),
+          // Hidden while the list is searched: a move would pass rows that are not shown (admin-list-search.js).
+          reorder(iconButton({ icon: "arrow-up", label: t("admin.navUp"), onclick: () => move(i, -1) })),
+          reorder(iconButton({ icon: "arrow-down", label: t("admin.navDown"), onclick: () => move(i, 1) })),
           iconButton({
             icon: "trash",
             label: t("templateAdmin.removeItem"),
@@ -312,4 +313,15 @@ function extraInput(f, item, schema) {
       set(raw === "" ? null : numeric ? Number(raw) : raw);
     },
   });
+}
+
+/**
+ * Marks a move button, which the list search hides while a list is searched (admin-list-search.js).
+ * @template {HTMLElement} T
+ * @param {T} el
+ * @returns {T}
+ */
+function reorder(el) {
+  el.dataset.reorder = "";
+  return el;
 }
