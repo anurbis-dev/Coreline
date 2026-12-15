@@ -1697,6 +1697,7 @@
   "gantt.waitsFor": "Waits for",
   "gantt.waitsForNothing": "Waits for no task",
   "gantt.stopWaiting": "Stop waiting for {task}",
+  "gantt.keyHint": "Left and right arrows move the task by a day; with Shift its end, with Alt its start. Enter saves at once, Escape puts it back.",
   "grid.import": "Import records",
   "chart.add": "Add chart",
   "chart.addSubmit": "Add",

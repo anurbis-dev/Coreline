@@ -5657,6 +5657,16 @@ a.ct-overview__part:focus-visible {
   stroke-dasharray: 4 3;
 }
 
+/* A dependency on a task not on the page (filtered out or not loaded). */
+.ct-gantt__arrow--off {
+  stroke-dasharray: 2 3;
+}
+
+.ct-gantt__task:focus-visible {
+  outline: 2px solid var(--ct-accent);
+  outline-offset: 1px;
+}
+
 .ct-gantt__task {
   position: absolute;
   top: 20%;

@@ -3,13 +3,15 @@
 // height and scrolled with it. A bar is a task's start to its end; dragging it moves the task, dragging an end
 // resizes it (`POST /api/tasks/schedule`, optionally moving the tasks that wait for it, one transaction with undo).
 // Dragging from the dot at a bar's end to another bar makes that task wait for this one (the dependency field of
-// `tasks.model`); a bar's menu removes a dependency. Arrows show dependencies between rows drawn, and a bar that
-// starts before what it waits for ends is marked.
+// `tasks.model`); a bar's menu removes a dependency. Arrows show dependencies: between rows drawn, to the edge toward
+// a task in a row above or below, and as a short dashed stub to a task not on the page. A bar that starts before what
+// it waits for ends is marked. A focused bar moves with the arrow keys (Shift: its end, Alt: its start), saved once
+// the keys rest.
 
 import { t } from "../../i18n/index.js";
 import { api } from "../../lib/api.js";
 import { h, render } from "../../lib/dom.js";
-import { barOf, defaultRange, dragDates, startsTooEarly, todayDay, upstreamOf } from "../../lib/gantt.js";
+import { barOf, defaultRange, dragDates, farLinks, startsTooEarly, todayDay, upstreamOf } from "../../lib/gantt.js";
 import { saveField } from "../../lib/save.js";
 import { choicesOf } from "../../lib/schema.js";
 import { iconButton } from "../../ui/controls.js";
@@ -29,6 +31,8 @@ const SVG = "http://www.w3.org/2000/svg";
 export const ZOOMS = [4, 8, 16, 28, 44];
 /** A drag shorter than this many pixels is a click. */
 const CLICK = 4;
+/** Arrow key moves are saved once the keys rest this long. */
+const NUDGE_REST = 600;
 
 export class GanttPane {
   el = h("aside", { class: "ct-gantt", "aria-label": t("gantt.title") });
@@ -41,6 +45,19 @@ export class GanttPane {
   headKey = "";
   /** Whether the timeline was scrolled to today, which waits for the pane's width. */
   placed = false;
+  /**
+   * A bar moved with the arrow keys and not saved yet: drawn at its new dates until the keys rest.
+   * @type {{ id: number, mode: import("../../lib/gantt.js").DragMode, days: number, timer: ReturnType<typeof setTimeout> } | null}
+   */
+  nudge = null;
+  /** The bar moved with the keys, which keeps the focus through redraws. @type {number | null} */
+  focusTask = null;
+  /**
+   * The page's rows by task, and the tasks waiting for each task: built when first needed after a redraw of the data
+   * (`draw`), and reused by the scroll frames, which draw only other rows.
+   * @type {{ rows: Map<number, number> | null, dependents: Map<number, number[]> | null }}
+   */
+  index = { rows: null, dependents: null };
 
   /**
    * @param {Page} page
@@ -66,6 +83,7 @@ export class GanttPane {
     this.win.scroller.addEventListener("scroll", () => this.followTable(), { passive: true });
     this.win.rows.addEventListener("pointerdown", (e) => this.onPointerDown(e));
     this.win.rows.addEventListener("contextmenu", (e) => this.onContextMenu(e));
+    this.win.rows.addEventListener("keydown", (e) => this.onKeyDown(e));
     this.drawBar();
   }
 
@@ -177,6 +195,8 @@ export class GanttPane {
 
   /** Redraws the scale and the rows. */
   draw() {
+    // The data or the rows may have changed: the indexes are built again when needed.
+    this.index = { rows: null, dependents: null };
     this.fitRange();
     const width = (this.range.to - this.range.from) * this.dayWidth();
     this.win.spacer.style.width = `${width}px`;
@@ -250,7 +270,13 @@ export class GanttPane {
         ),
       );
     }
-    this.drawArrows(placed, (last - first) * height);
+    this.drawArrows(placed, (last - first) * height, first, last);
+    // A bar moved with the keys keeps the focus through the redraw, when the focus was on it (the old rows are still in
+    // the page here).
+    const active = document.activeElement;
+    if (this.focusTask !== null && active instanceof HTMLElement && active.dataset.task === String(this.focusTask) && this.win.rows.contains(active)) {
+      queueMicrotask(() => this.refocus());
+    }
     return [this.svg, ...rows];
   }
 
@@ -259,7 +285,7 @@ export class GanttPane {
    * @param {RecordData} record
    */
   pendingFields(record) {
-    const p = this.pending.get(record.id);
+    const p = this.pending.get(record.id) ?? this.nudgeDates(record);
     if (!p) return {};
     return { ...(p.start !== undefined ? { [this.gm.start.key]: p.start } : {}), ...(p.end !== undefined ? { [this.gm.end.key]: p.end } : {}) };
   }
@@ -286,7 +312,10 @@ export class GanttPane {
       {
         class: `ct-gantt__task${early ? " ct-gantt__task--early" : ""}${this.pending.has(record.id) ? " ct-gantt__task--saving" : ""}`,
         "data-task": record.id,
+        tabindex: "0",
         title: early ? t("gantt.earlyHint", { task: label }) : label,
+        "aria-label": label,
+        "aria-description": t("gantt.keyHint"),
         style: `left:${this.x(bar.from)}px;width:${Math.max(6, (bar.to - bar.from) * this.dayWidth())}px`,
       },
       h("span", { class: "ct-gantt__handle ct-gantt__handle--start", "data-mode": "start" }),
@@ -299,11 +328,14 @@ export class GanttPane {
   }
 
   /**
-   * Arrows from the end of each task waited for to the start of the task waiting, for the rows drawn.
+   * Arrows from the end of each task waited for to the start of the task waiting, for the rows drawn; a dependency on
+   * a task outside them runs to the top or bottom edge, or ends in a short dashed stub when that task is not on the page.
    * @param {Map<number, { y: number, bar: Bar }>} placed
    * @param {number} height
+   * @param {number} first
+   * @param {number} last
    */
-  drawArrows(placed, height) {
+  drawArrows(placed, height, first, last) {
     const { gm, page } = this;
     const width = (this.range.to - this.range.from) * this.dayWidth();
     this.svg.setAttribute("width", String(width));
@@ -322,23 +354,191 @@ export class GanttPane {
         paths.push(`M${x1},${from.y} H${bend} V${to.y} H${x2}`);
       }
     }
-    this.svg.replaceChildren(
-      ...paths.map((d) => {
-        const p = document.createElementNS(SVG, "path");
-        p.setAttribute("d", d);
-        p.setAttribute("class", "ct-gantt__arrow");
-        return p;
-      }),
-    );
+    /** @type {string[]} */
+    const stubs = [];
+    const records = page.view?.records;
+    if (gm.dependencies && records && placed.size) {
+      const rowOf = (/** @type {number} */ id) => this.rowsIndex().get(id) ?? null;
+      // Only the pairs that touch a drawn task: what each drawn task waits for, and the tasks waiting for it.
+      const dependents = this.dependentsIndex();
+      /** @type {[number, number[]][]} */
+      const loaded = [];
+      for (const id of placed.keys()) {
+        const r = records.get(id);
+        if (r) loaded.push([id, upstreamOf(r.fields, gm)]);
+        for (const d of dependents.get(id) ?? []) if (!placed.has(d)) loaded.push([d, [id]]);
+      }
+      for (const link of farLinks(placed.keys(), loaded, rowOf, first, last)) {
+        const at = /** @type {{ y: number, bar: Bar }} */ (placed.get(link.id));
+        const other = records.get(link.other);
+        const otherBar = other ? barOf({ ...other.fields, ...this.pendingFields(other) }, gm) : null;
+        if (link.side === "off") {
+          if (link.dir === "in") stubs.push(`M${this.x(at.bar.from) - 14},${at.y} H${this.x(at.bar.from)}`);
+          else stubs.push(`M${this.x(at.bar.to)},${at.y} H${this.x(at.bar.to) + 14}`);
+          continue;
+        }
+        const edge = link.side === "up" ? 0 : height;
+        if (link.dir === "in") {
+          const x2 = this.x(at.bar.from);
+          const x1 = otherBar ? this.x(otherBar.to) : x2 - 12;
+          const bend = Math.max(x1 + 6, Math.min(x2 - 6, x1 + 12));
+          paths.push(`M${bend},${edge} V${at.y} H${x2}`);
+        } else {
+          const x1 = this.x(at.bar.to);
+          const x2 = otherBar ? this.x(otherBar.from) : x1 + 12;
+          const bend = Math.max(x1 + 6, Math.min(x2 - 6, x1 + 12));
+          paths.push(`M${x1},${at.y} H${bend} V${edge}`);
+        }
+      }
+    }
+    const path = (/** @type {string} */ d, /** @type {string} */ cls) => {
+      const p = document.createElementNS(SVG, "path");
+      p.setAttribute("d", d);
+      p.setAttribute("class", cls);
+      return p;
+    };
+    this.svg.replaceChildren(...paths.map((d) => path(d, "ct-gantt__arrow")), ...stubs.map((d) => path(d, "ct-gantt__arrow ct-gantt__arrow--off")));
+  }
+
+  /** The page's row of each task. */
+  rowsIndex() {
+    if (!this.index.rows) {
+      const rows = new Map();
+      for (let i = 0, n = this.page.rowCount(); i < n; i++) {
+        const row = this.page.rowAt(i);
+        if (row.kind !== "group") rows.set(row.id, i);
+      }
+      this.index.rows = rows;
+    }
+    return this.index.rows;
+  }
+
+  /** The loaded tasks waiting for each task. */
+  dependentsIndex() {
+    if (!this.index.dependents) {
+      /** @type {Map<number, number[]>} */
+      const map = new Map();
+      for (const r of this.page.view?.records.values() ?? []) {
+        for (const up of upstreamOf(r.fields, this.gm)) {
+          if (up === r.id) continue;
+          const list = map.get(up);
+          if (list) list.push(r.id);
+          else map.set(up, [r.id]);
+        }
+      }
+      this.index.dependents = map;
+    }
+    return this.index.dependents;
+  }
+
+  /**
+   * The dates a bar moved with the keys is drawn at, or null.
+   * @param {RecordData} record
+   */
+  nudgeDates(record) {
+    const n = this.nudge;
+    if (!n || n.id !== record.id) return null;
+    const bar = barOf(record.fields, this.gm);
+    return bar ? dragDates(bar, this.gm, n.mode, n.days) : null;
+  }
+
+  /**
+   * Arrow keys on a focused bar: a day earlier or later (Shift: the end, Alt: the start); Enter saves at once, Escape
+   * puts the bar back.
+   * @param {KeyboardEvent} e
+   */
+  onKeyDown(e) {
+    const barEl = /** @type {HTMLElement | null} */ (/** @type {HTMLElement} */ (e.target).closest("[data-task]"));
+    if (!barEl || e.ctrlKey || e.metaKey) return;
+    const arrow = e.key === "ArrowLeft" || e.key === "ArrowRight";
+    // An arrow on a bar is always the bar's: never the pane's scroll, nor the browser's Back (Alt+Left).
+    if (arrow) e.preventDefault();
+    const id = Number(barEl.dataset.task);
+    const record = this.page.view?.records.get(id);
+    if (!record || this.pending.has(id) || this.page.editing) return;
+    if (e.key === "Enter" && this.nudge?.id === id) {
+      e.preventDefault();
+      this.commitNudge();
+      return;
+    }
+    if (e.key === "Escape" && this.nudge?.id === id) {
+      e.preventDefault();
+      e.stopPropagation();
+      clearTimeout(this.nudge.timer);
+      this.nudge = null;
+      this.draw();
+      return;
+    }
+    if (!arrow) return;
+    const mode = e.shiftKey ? "end" : e.altKey ? "start" : "move";
+    // Another bar or another end: the earlier move is saved first, and this bar waits for its save.
+    if (this.nudge && (this.nudge.id !== id || this.nudge.mode !== mode)) {
+      this.commitNudge();
+      if (this.pending.has(id)) return;
+    }
+    const was = this.nudge?.days ?? 0;
+    const days = was + (e.key === "ArrowRight" ? 1 : -1);
+    // A press past what the dates allow (an end at its start) is not counted, so the next press back moves at once.
+    const bar = barOf(record.fields, this.gm);
+    if (!bar || JSON.stringify(dragDates(bar, this.gm, mode, days)) === JSON.stringify(dragDates(bar, this.gm, mode, was))) return;
+    if (this.nudge) clearTimeout(this.nudge.timer);
+    this.nudge = { id, mode, days, timer: setTimeout(() => this.commitNudge(), NUDGE_REST) };
+    this.focusTask = id;
+    this.draw();
+  }
+
+  /** Saves the bar moved with the keys. */
+  commitNudge() {
+    const n = this.nudge;
+    if (!n) return;
+    clearTimeout(n.timer);
+    this.nudge = null;
+    const record = this.page.view?.records.get(n.id);
+    const bar = record ? barOf(record.fields, this.gm) : null;
+    const dates = bar ? dragDates(bar, this.gm, n.mode, n.days) : null;
+    if (record && dates) void this.schedule(record, dates);
+    else this.draw();
+  }
+
+  /** Focuses the bar moved with the keys again after a redraw, unless the focus went somewhere else meanwhile. */
+  refocus() {
+    const id = this.focusTask;
+    if (id === null) return;
+    // Only when the redraw took the focus away (it is on nothing now).
+    const active = document.activeElement;
+    if (active && active !== document.body) return;
+    const el = /** @type {HTMLElement | null} */ (this.win.rows.querySelector(`[data-task="${id}"]`));
+    el?.focus({ preventScroll: true });
+  }
+
+  /** The pane is replaced or closed: a move made with the keys is saved now. */
+  dispose() {
+    if (this.nudge) this.commitNudge();
+    this.focusTask = null;
   }
 
   /** @param {PointerEvent} e */
   onPointerDown(e) {
     if (e.button !== 0) return;
-    const target = /** @type {HTMLElement} */ (e.target);
-    const barEl = /** @type {HTMLElement | null} */ (target.closest("[data-task]"));
+    let target = /** @type {HTMLElement} */ (e.target);
+    let barEl = /** @type {HTMLElement | null} */ (target.closest("[data-task]"));
     if (!barEl) return;
     const id = Number(barEl.dataset.task);
+    // The keys follow the bar pressed now, not the one moved with them before; it keeps the focus through redraws.
+    this.focusTask = id;
+    // A move made with the keys is saved before the pointer takes over; that redraws the rows, so the bar pressed is
+    // found again.
+    if (this.nudge) {
+      const mode = /** @type {HTMLElement | null} */ (target.closest("[data-mode]"))?.dataset.mode;
+      this.commitNudge();
+      barEl = /** @type {HTMLElement | null} */ (this.win.rows.querySelector(`[data-task="${id}"]`));
+      if (!barEl) return;
+      const again = mode ? /** @type {HTMLElement | null} */ (barEl.querySelector(`[data-mode="${mode}"]`)) : null;
+      if (again) target = again;
+      else if (mode) return;
+      else target = barEl;
+    }
+    barEl.focus({ preventScroll: true });
     const record = this.page.view?.records.get(id);
     // Not while a cell is being edited (the table keeps its editor), nor while this task is saved.
     if (!record || this.pending.has(id) || this.page.editing) return;
@@ -400,7 +600,8 @@ export class GanttPane {
    */
   dragLink(e, barEl, source) {
     const rows = this.win.rows.getBoundingClientRect();
-    const dot = /** @type {HTMLElement} */ (e.target).getBoundingClientRect();
+    // The bar's own dot: the element pressed may have been drawn again since.
+    const dot = (barEl.querySelector('[data-mode="link"]') ?? barEl).getBoundingClientRect();
     const x1 = dot.left + dot.width / 2 - rows.left;
     const y1 = dot.top + dot.height / 2 - rows.top;
     const line = document.createElementNS(SVG, "path");
