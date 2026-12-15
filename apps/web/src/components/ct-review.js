@@ -12,6 +12,9 @@ import { h, render } from "../lib/dom.js";
 import { readPersonal, writePersonal } from "../lib/personal-storage.js";
 import { noteParam } from "../lib/notes.js";
 import { realtime } from "../lib/realtime.js";
+import { newerRecord, statusFieldOf } from "../lib/review-status.js";
+import { saveField } from "../lib/save.js";
+import { fieldView } from "../ui/fields.js";
 import { compareAsset, nearby, olderQuery, partnerCandidates, siblingsQuery } from "../lib/review-compare.js";
 import { itemsOf, mediaFieldOf, parseRef, sameRef, screenHref, stepFrom } from "../lib/playlists.js";
 import { recordHref } from "../lib/record-paths.js";
@@ -196,12 +199,15 @@ export class CtReview extends HTMLElement {
     const eyeBtn = h("button", { type: "button", id: "drawEyeBtn", class: "ct-review__tool an-btn", hidden: true, "aria-label": t("review.hideDrawings") });
     // Version compare (ADR-0043): shown once the file is a picture or a video.
     const compareBtn = h("button", { type: "button", class: "ct-review__tool ct-review__compare", hidden: true, title: t("compare.openTitle"), "aria-label": t("compare.open") }, icon("columns"), h("span", { class: "ct-review__tool-text" }, t("compare.open")));
-    const bar = h("div", { class: "light-bar ct-review__bar" }, back, sc ? sc.nav : null, h("h1", { class: "ct-review__title", title }, title), h("span", { class: "ct-review__spacer" }), compareBtn, eyeBtn, drawBtn, notesBtn);
+    // The record's status, changed from here (ADR-0066): saved with its version, journaled, and live.
+    const statusSlot = h("span", { class: "ct-review__status" });
+    const bar = h("div", { class: "light-bar ct-review__bar" }, back, sc ? sc.nav : null, h("h1", { class: "ct-review__title", title }, title), statusSlot, h("span", { class: "ct-review__spacer" }), compareBtn, eyeBtn, drawBtn, notesBtn);
     const stage = h("div", { class: "ct-review__stage" });
     // The frame's old content (a previous screen's bar, stage, and the annotator's panel) goes with it.
     render(light, bar, stage);
     if (sc) light.append(sc.strip);
     render(this, light);
+    if (record) void this.showStatus(statusSlot, type, id, record, token);
 
     const kind = file ? viewerFor({ kind: mediaKind(file) }) : null;
     if (!file || !kind) {
@@ -404,6 +410,45 @@ export class CtReview extends HTMLElement {
         r3d.releaseKeys();
       });
     }
+  }
+
+  /**
+   * The reviewed record's status as a chip that opens its choices (the field registry's, ui/fields.js), when the type
+   * has a status and the reader may see it; read-only when they may not change it. The server checks the write and
+   * journals it; a change made elsewhere shows at once (rule 5).
+   * @param {HTMLElement} slot
+   * @param {string} type
+   * @param {number} id
+   * @param {any} record
+   * @param {number} token
+   */
+  async showStatus(slot, type, id, record, token) {
+    // The project's schema: whether the field is in use there, and whether the reader's project roles may edit it.
+    const schema = await loadSchema(record.projectId ?? undefined).catch(() => null);
+    if (token !== this.token || !schema) return;
+    const field = /** @type {import("../lib/schema.js").Field | null} */ (statusFieldOf(entityType(schema, type)));
+    if (!field) return;
+    let current = record;
+    const draw = () => {
+      if (token !== this.token) return;
+      render(slot, fieldView(field, current, { schema, projectId: current.projectId ?? null, save: (r, f, v) => saveField(r, f, v, onSaved) }));
+    };
+    const onSaved = (/** @type {any} */ saved) => {
+      current = newerRecord(current, saved);
+      draw();
+    };
+    draw();
+    let first = true;
+    const stop = realtime.subscribe({ type, filter: { field: "id", op: "is", value: id } }, (msg) => {
+      if (token !== this.token) return;
+      if (msg.t === "delta") for (const c of msg.changes) if (c.op === "upsert") onSaved(c.record);
+      // A view after the first follows a reconnect: changes may have been missed.
+      if (msg.t === "view") {
+        if (!first) void api("GET", `/records/${type}/${id}`).then(onSaved, () => {});
+        first = false;
+      }
+    });
+    this.cleanups.push(stop);
   }
 
   /**

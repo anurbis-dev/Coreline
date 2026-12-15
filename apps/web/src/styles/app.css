@@ -6264,3 +6264,15 @@ a:focus-visible > .ct-chart__hit {
   justify-content: space-between;
   font-size: var(--ct-text-sm);
 }
+
+/* The reviewed record's status in the review bar (ADR-0066). */
+.ct-review__status {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  margin-left: var(--ct-space-2);
+}
+
+.ct-review__status:empty {
+  display: none;
+}
