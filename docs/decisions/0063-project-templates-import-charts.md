@@ -106,7 +106,7 @@ Saving goes through `PUT /api/projects/:id/overview { widgets | null }`, which c
 
 ### Rollup rules in the admin panel
 
-The field editor of a status or choice field gets a "Status from linked records" section. It edits `settings.rollup` (ADR-0058): the linked type and its link, the field to read, the rules, the fallback, and automatic writing. The API checks it as before.
+The field editor of a status or choice field gets a "Status from linked records" section. It edits `settings.rollup` (ADR-0058): the linked type and its link, the field to read, the rules, the fallback, and automatic writing. The API checks it as before. The linked records offered are every link from another type to this one whose type has a status or choice field ("Tasks (by Link)"). Each rule is "when any is / when all are" one of the checked values, then a value of this field; rules can be moved up and down, since the first that holds wins. The form sends the rule only when it changed, and `null` when the section is switched off. An incomplete rule (no values, no result, nothing at all) is refused in the form before the server checks it (`apps/web/src/lib/rollup-rule.js`, `components/admin-rollup.js`).
 
 ## Consequences
 
