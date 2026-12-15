@@ -6,7 +6,9 @@ import { api } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
 import { confirmAction, errorText, openForm } from "../lib/form.js";
 import { effectiveEnabled, fieldEffectiveEnabled, fieldSwitchState, fieldsPatch, nonMembers, sameRoles, switchState, switchableFields, typesPatch } from "../lib/project-settings.js";
-import { forgetSchema, loadSchema } from "../lib/schema.js";
+import { navigate } from "../lib/router.js";
+import { choicesOf, forgetSchema, loadSchema } from "../lib/schema.js";
+import { showUndo } from "../ui/toast.js";
 import { button, reload } from "./admin-schema.js";
 import { refreshProjects } from "./ct-topbar.js";
 
@@ -40,7 +42,7 @@ export async function renderProjects(el) {
   const projects = await loadProjects();
   render(
     el,
-    h("div", { class: "ct-admin__bar" }, h("h2", { class: "ct-section-title" }, t("admin.projects"))),
+    h("div", { class: "ct-admin__bar" }, h("h2", { class: "ct-section-title" }, t("admin.projects")), projects.length ? button(t("admin.newFromTemplate"), () => void newFromTemplate(projects)) : null),
     h("p", { class: "ct-muted" }, t("admin.projectsIntro")),
     projects.length === 0 ? h("p", { class: "ct-muted" }, t("admin.noProjects")) : null,
     h(
@@ -49,6 +51,85 @@ export async function renderProjects(el) {
       projects.map((p) => h("li", { class: "ct-list__item ct-list__item--link" }, h("a", { href: `/admin/projects/${p.id}` }, p.name))),
     ),
   );
+}
+
+/**
+ * What a copy can take besides the pipeline settings and switches (ADR-0022, ADR-0063).
+ * @param {boolean} fresh a new project: views, overview and task templates are usually wanted
+ * @returns {import("../lib/form.js").FormField[]}
+ */
+function copyChoices(fresh) {
+  return [
+    { key: "views", label: t("admin.copyViews"), type: "checkbox", value: fresh },
+    { key: "overview", label: t("admin.copyOverview"), type: "checkbox", value: fresh },
+    { key: "taskTemplates", label: t("admin.copyTaskTemplates"), type: "checkbox", value: fresh },
+    { key: "members", label: t("admin.copyMembers"), type: "checkbox" },
+  ];
+}
+
+/** Field types the new-project form can ask for. */
+const ASKABLE = new Set(["text", "longtext", "url", "email", "number", "percent", "currency", "date", "checkbox", "enum", "status"]);
+
+/**
+ * A form field for one of the project type's fields.
+ * @param {import("../lib/schema.js").Schema} schema
+ * @param {import("../lib/schema.js").Field} f
+ * @param {boolean} required
+ * @returns {import("../lib/form.js").FormField}
+ */
+function askField(schema, f, required) {
+  const key = `field:${f.key}`;
+  if (f.type === "checkbox") return { key, label: f.label, type: "checkbox" };
+  if (f.type === "enum" || f.type === "status")
+    return { key, label: f.label, type: "select", required, options: choicesOf(schema, f).filter((c) => !c.hidden).map((c) => ({ value: c.key, label: c.label ?? c.key })) };
+  if (f.type === "number" || f.type === "percent" || f.type === "currency") return { key, label: f.label, type: "number", required };
+  return { key, label: f.label, type: "text", required, ...(f.type === "date" ? { placeholder: "2026-12-31" } : {}) };
+}
+
+/** @param {Record<string, any>} v */
+const copyBody = (v) => ({ members: Boolean(v.members), views: Boolean(v.views), overview: Boolean(v.overview), taskTemplates: Boolean(v.taskTemplates) });
+
+/**
+ * A new project from another one (ADR-0063): its name and other required text fields, and what to copy. Created and
+ * filled in one transaction; Undo takes it all back.
+ * @param {Project[]} projects
+ */
+async function newFromTemplate(projects) {
+  const schema = await loadSchema();
+  const type = schema.entityTypes.find((x) => x.key === PROJECT_TYPE);
+  // The display field and every required field without a default, of the kinds a form can ask for; the rest keep
+  // their defaults, and the server names anything still missing.
+  const own = (type?.fields ?? []).filter(
+    (f) => !f.builtin && f.editable !== false && ASKABLE.has(f.type) && (f.key === type?.displayField || (f.required && f.settings?.default === undefined)),
+  );
+  /** @type {{ id: number, tx?: number } | null} */
+  let made = null;
+  const ok = await openForm({
+    title: t("admin.newFromTemplate"),
+    submitLabel: t("admin.create"),
+    fields: [
+      { key: "from", label: t("admin.template"), type: "select", required: true, hint: t("admin.templateHint"), options: projects.map((p) => ({ value: String(p.id), label: p.name })) },
+      ...own.map((f) => askField(schema, f, f.required || f.key === type?.displayField)),
+      ...copyChoices(true),
+    ],
+    submit: async (v) => {
+      const fields = Object.fromEntries(own.map((f) => [f.key, typeof v[`field:${f.key}`] === "string" ? v[`field:${f.key}`].trim() : v[`field:${f.key}`]]).filter(([, x]) => x !== "" && x !== null && x !== undefined));
+      /** @type {{ project: { id: number }, tx?: number }} */
+      const r = await api("POST", "/projects/from-template", { from: Number(v.from), fields, ...copyBody(v) });
+      made = { id: r.project.id, ...(r.tx !== undefined ? { tx: r.tx } : {}) };
+    },
+  });
+  if (!ok || !made) return;
+  const { id, tx } = made;
+  forgetSchema();
+  refreshProjects();
+  if (tx !== undefined)
+    showUndo(t("admin.projectCreated"), async () => {
+      await api("POST", "/undo", { tx });
+      refreshProjects();
+      navigate("/admin/projects");
+    });
+  navigate(`/admin/projects/${id}`);
 }
 
 // --- One project ---------------------------------------------------------------------------------
@@ -423,19 +504,28 @@ function renderCopy(el, project, projects, done) {
       submitLabel: t("admin.copy"),
       fields: [
         { key: "from", label: t("admin.copyFrom"), type: "select", required: true, hint: t("admin.copyFromHint"), options: others.map((p) => ({ value: String(p.id), label: p.name })) },
-        { key: "members", label: t("admin.copyMembers"), type: "checkbox" },
+        ...copyChoices(false),
       ],
       submit: async (v) => {
         const from = others.find((p) => p.id === Number(v.from));
-        /** @type {{ pipeline: boolean, entityTypes: number, fields: number, members: number }} */
-        const r = await api("POST", `/projects/${project.id}/copy-settings`, { from: Number(v.from), members: Boolean(v.members) });
-        result.textContent = t("admin.copied", {
-          name: from?.name ?? v.from,
-          pipeline: r.pipeline ? t("admin.copiedPipeline") : t("admin.copiedNoPipeline"),
-          types: t("admin.copiedTypes", { count: r.entityTypes }),
-          fields: t("admin.copiedFields", { count: r.fields }),
-          members: t("admin.copiedMembers", { count: r.members }),
-        });
+        /** @type {{ pipeline: boolean, entityTypes: number, fields: number, members: number, views: number, overview: boolean, taskTemplates: number }} */
+        const r = await api("POST", `/projects/${project.id}/copy-settings`, { from: Number(v.from), ...copyBody(v) });
+        result.textContent = [
+          t("admin.copied", {
+            name: from?.name ?? v.from,
+            pipeline: r.pipeline ? t("admin.copiedPipeline") : t("admin.copiedNoPipeline"),
+            types: t("admin.copiedTypes", { count: r.entityTypes }),
+            fields: t("admin.copiedFields", { count: r.fields }),
+            members: t("admin.copiedMembers", { count: r.members }),
+          }),
+          v.views ? t("admin.copiedViews", { count: r.views }) : "",
+          v.overview ? t(r.overview ? "admin.copiedOverview" : "admin.copiedNoOverview") : "",
+          v.taskTemplates ? t("admin.copiedTaskTemplates", { count: r.taskTemplates }) : "",
+        ]
+          .filter(Boolean)
+          .join(" ");
+        // Copied views and the overview are read when their pages open; the switches are in the schema.
+        forgetSchema();
       },
     }).then((ok) => ok && done());
   render(

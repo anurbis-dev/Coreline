@@ -78,7 +78,9 @@ Lists        links TYPE ID FIELD                          (an ordered list field
 Projects     projects mine | projects members PROJECT_ID
              projects add-member PROJECT_ID USER_ID [--roles r1,r2]   (roles replace the user's roles in the project)
              projects remove-member PROJECT_ID USER_ID
-             projects copy-settings PROJECT_ID --from PROJECT_ID [--members]
+             projects copy-settings PROJECT_ID --from PROJECT_ID [--members] [--views] [--overview] [--task-templates]
+             projects new --from PROJECT_ID --set name=... [--set k=v...] [--members] [--views] [--overview] [--task-templates]
+                  (ADR-0063: created and filled in one transaction; undo with the printed tx)
 Notifications notifications [--unread] [--reason mention|direct|following] [--limit N] [--before ID] | notifications unread
              notifications read (ID,ID... | --all) | notifications mute KEY,KEY...|none   ("follow" mutes followed records)
              notifications rules | notifications rule-set KEY --json JSON|@FILE | notifications rule-delete KEY
@@ -1342,7 +1344,17 @@ async function releaseFiles(args: string[]): Promise<string[]> {
 async function projects(rest: string[], io: Io): Promise<unknown> {
   const [sub, ...more] = rest;
   const api = await client(io);
-  const { values, positionals } = parse(more, { roles: { type: "string" }, from: { type: "string" }, members: { type: "boolean" } });
+  const { values, positionals } = parse(more, {
+    roles: { type: "string" },
+    from: { type: "string" },
+    members: { type: "boolean" },
+    views: { type: "boolean" },
+    overview: { type: "boolean" },
+    "task-templates": { type: "boolean" },
+    set: { type: "string", multiple: true },
+  });
+  // What a copy takes besides the pipeline and type and field switches (ADR-0022, ADR-0063).
+  const copy = { members: values.members ?? false, views: values.views ?? false, overview: values.overview ?? false, taskTemplates: values["task-templates"] ?? false };
   switch (sub) {
     case "mine":
       return api.call("GET", "/api/me/projects");
@@ -1361,12 +1373,22 @@ async function projects(rest: string[], io: Io): Promise<unknown> {
       return { removed: { project: Number(id), user: Number(user) } };
     }
     case "copy-settings": {
-      const [id] = need(positionals, 1, "projects copy-settings PROJECT_ID --from PROJECT_ID [--members]");
+      const [id] = need(positionals, 1, "projects copy-settings PROJECT_ID --from PROJECT_ID [--members] [--views] [--overview] [--task-templates]");
       if (!values.from) throw new CliError(EXIT.usage, "projects copy-settings needs --from");
-      return api.call("POST", `/api/projects/${int(id, "PROJECT_ID")}/copy-settings`, { from: int(values.from, "--from"), members: values.members ?? false });
+      return api.call("POST", `/api/projects/${int(id, "PROJECT_ID")}/copy-settings`, { from: int(values.from, "--from"), ...copy });
+    }
+    case "new": {
+      if (!values.from) throw new CliError(EXIT.usage, "projects new needs --from PROJECT_ID (the template)");
+      const fields: Record<string, unknown> = {};
+      for (const pair of values.set ?? []) {
+        const i = pair.indexOf("=");
+        if (i <= 0) throw new CliError(EXIT.usage, `--set expects key=value, got "${pair}"`);
+        fields[pair.slice(0, i)] = jsonOrText(pair.slice(i + 1));
+      }
+      return api.call("POST", "/api/projects/from-template", { from: int(values.from, "--from"), fields, ...copy });
     }
     default:
-      throw new CliError(EXIT.usage, "projects mine | members | add-member | remove-member | copy-settings");
+      throw new CliError(EXIT.usage, "projects mine | members | add-member | remove-member | copy-settings | new");
   }
 }
 

@@ -4,7 +4,7 @@
 import type pg from "pg";
 import { FIELD_TYPES, LIST_TYPES, NUMBER_TYPES, PUBLISH_FIELDS, TEXT_TYPES, checkFieldDefault, isEntityRef, type EntityTypeDef, type FieldDef, type FieldType, type Schema } from "@coreline/shared";
 import type { FieldStorage, StorageResolver } from "../filter/compile.ts";
-import { appendEvents, inTransaction, notifyEvents } from "../journal.ts";
+import { appendEvents, inTransaction, notifyEvents, type NewEvent } from "../journal.ts";
 import { checkThumbnailSources, thumbnailSources, type ThumbnailSource } from "./thumbnail.ts";
 import { isRollupShape } from "../tasks/rollup-rule.ts";
 
@@ -861,6 +861,15 @@ function indexName(table: string, column: string): string {
  * @param types the entity types whose fields, statuses or switches changed, or "all" when that cannot be told
  */
 export async function schemaEvent(c: pg.ClientBase, actorId: number | null, changes: Record<string, unknown>, types: readonly string[] | "all"): Promise<void> {
+  const { last } = await appendEvents(c, actorId, [await schemaChange(c, changes, types)]);
+  await notifyEvents(c, last);
+}
+
+/**
+ * The metadata side of `schemaEvent` (version moved, type versions set) and its event, for a caller that appends its
+ * events last itself (ADR-0063: a project copy).
+ */
+export async function schemaChange(c: pg.ClientBase, changes: Record<string, unknown>, types: readonly string[] | "all" = "all"): Promise<NewEvent> {
   const version = await bumpMetaVersion(c);
   if (types === "all") await c.query("INSERT INTO schema_type_versions (entity_type, version) SELECT key, $1 FROM entity_types ON CONFLICT (entity_type) DO UPDATE SET version = EXCLUDED.version", [version]);
   else if (types.length)
@@ -869,8 +878,7 @@ export async function schemaEvent(c: pg.ClientBase, actorId: number | null, chan
       [[...new Set(types)], version],
     );
   // The touched types go with the event, so the realtime hub tells clients exactly which types this version moved.
-  const { last } = await appendEvents(c, actorId, [{ entityType: "_schema", entityId: version, op: "schema", projectId: null, changes: { ...changes, types: types === "all" ? "all" : [...new Set(types)] } }]);
-  await notifyEvents(c, last);
+  return { entityType: "_schema", entityId: version, op: "schema", projectId: null, changes: { ...changes, types: types === "all" ? "all" : [...new Set(types)] } };
 }
 
 /**
