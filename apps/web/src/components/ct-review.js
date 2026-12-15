@@ -15,6 +15,7 @@ import { realtime, SCHEMA_EVENT } from "../lib/realtime.js";
 import { newerRecord, statusFieldOf } from "../lib/review-status.js";
 import { sessionDate } from "../lib/dailies.js";
 import { DailiesNote } from "./dailies-note.js";
+import { showError } from "../ui/toast.js";
 import { saveField } from "../lib/save.js";
 import { fieldView } from "../ui/fields.js";
 import { compareAsset, nearby, olderQuery, partnerCandidates, siblingsQuery } from "../lib/review-compare.js";
@@ -196,6 +197,8 @@ export class CtReview extends HTMLElement {
     const backHref = schema ? recordHref(schema, { type, id }, record?.projectId ?? null) : `/data/${type}/${id}`;
     const file = store.file(aid);
     const title = [recordName || `${entity?.label ?? type} ${id}`, fieldDef?.label ?? field].join(" · ");
+    // The dailies box names the item once its record is read (its name may not be among the loaded links yet).
+    if (sc && recordName) sc.dailies?.rename({ type, id }, recordName);
 
     const back = h("button", { type: "button", class: "ct-review__tool", title: t("review.back"), "aria-label": t("review.back"), onclick: () => goBack(sc?.backHref ?? backHref) }, "←");
     const badge = () => h("span", { class: "an-badge", hidden: true });
@@ -971,7 +974,6 @@ export class CtReview extends HTMLElement {
     this.drawStrip();
   }
 
-  /** @param {boolean} on */
   /**
    * Shows or hides the dailies note box (ADR-0066); hiding saves what was typed. `keep` leaves the personal choice as
    * it is (the screen is closing, not the box).
@@ -984,15 +986,29 @@ export class CtReview extends HTMLElement {
     if (!o.keep) writePersonal(DAILIES_KEY, on ? "1" : "0");
     sc.dailiesBtn.setAttribute("aria-pressed", String(on));
     sc.dailiesBtn.classList.toggle("on", on);
-    if (on && !sc.dailies) {
+    if (on && sc.dailies) return;
+    if (on) {
       sc.dailies = new DailiesNote({ list: sc.list, listName: sc.name, projectId: sc.projectId, session: sc.session });
       this.append(sc.dailies.element);
       if (sc.at) void sc.dailies.show(sc.at, links.name(sc.at) ?? `#${sc.at.id}`);
     } else if (!on && sc.dailies) {
       const box = sc.dailies;
-      sc.dailies = null;
-      void box.flush().finally(() => box.destroy());
-      box.element.remove();
+      const closing = Boolean(o.keep);
+      // The box goes once what was typed is saved; a failed save keeps it open (its "Try again" shows), so nothing is
+      // lost out of sight (rule 10). Closing the screen cannot keep it: the message says what was not saved.
+      void box.close().then((ok) => {
+        if (ok || closing) {
+          box.destroy();
+          box.element.remove();
+          if (sc.dailies === box) sc.dailies = null;
+          if (!ok) showError(t("dailies.lostOnLeave"));
+          return;
+        }
+        showError(t("dailies.keptOpen"));
+        if (!o.keep) writePersonal(DAILIES_KEY, "1");
+        sc.dailiesBtn.setAttribute("aria-pressed", "true");
+        sc.dailiesBtn.classList.add("on");
+      });
     }
   }
 
