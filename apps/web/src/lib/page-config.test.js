@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { CONFIG_VERSION, DENSITY_ROWS, INDEX_WIDTH, choiceWidth, configToStore, defaultConfig, keepUnofferedColumns, migrateCollapsed, moveColumn, normalizeConfig, pinnedOffsets, thumbnailWidth, visibleColumns } from "./page-config.js";
+import { CONFIG_VERSION, DENSITY_ROWS, INDEX_WIDTH, choiceWidth, configToStore, defaultConfig, isOwnLayout, keepUnofferedColumns, migrateCollapsed, moveColumn, normalizeConfig, pinnedOffsets, thumbnailWidth, visibleColumns } from "./page-config.js";
 
 const field = (key, type = "text", builtin = false) => ({ key, label: key, type, builtin, required: false, filterable: false, unique: false, description: "" });
 const fields = [field("id", "number", true), field("@thumbnail", "thumbnail"), field("code"), field("status", "status"), field("description", "longtext"), field("cut_in", "number")];
@@ -152,4 +152,14 @@ test("collapsed groups saved with the old link keys stay collapsed", () => {
     "/status=fin": true,
     '/assignees=["person:2"]': true,
   });
+});
+
+test("a layout applied from a default view is not the person's own until they change it (ADR-0065)", () => {
+  assert.equal(isOwnLayout(null), false);
+  assert.equal(isOwnLayout({ columns: [] }), true);
+  assert.equal(isOwnLayout({ columns: [], fromDefault: true }), false);
+  assert.equal(isOwnLayout({ columns: [], fromDefault: false }), true);
+  const fields = [{ key: "name", label: "Name", type: "text" }];
+  assert.equal(normalizeConfig({ fromDefault: true }, fields, "name").fromDefault, true);
+  assert.equal(normalizeConfig({ fromDefault: "yes" }, fields, "name").fromDefault, false);
 });

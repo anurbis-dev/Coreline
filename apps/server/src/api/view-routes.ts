@@ -5,7 +5,7 @@ import type pg from "pg";
 import type { Access } from "../auth/permissions.ts";
 import type { LoadedSchema } from "../meta/meta.ts";
 import { createView, deleteView, getView, listViews, updateView, ViewError, type ViewDefinition } from "../data/views.ts";
-import { checkDefault, listDefaults, mayCheckUser, requireManage, resolveDefault, setDefault } from "../data/view-defaults.ts";
+import { checkDefault, listDefaults, mayCheckUser, mayManageDefaults, requireManage, resolveDefault, setDefault } from "../data/view-defaults.ts";
 
 interface Context {
   pool: pg.Pool;
@@ -28,8 +28,9 @@ export function registerViewRoutes(api: FastifyInstance, ctx: Context): void {
       const q = req.query as { type: string; project?: number };
       const access = await ctx.accessOf(req);
       const views = await listViews(ctx.pool, access, q.type, q.project ?? null);
-      // The default view this reader gets on the page (ADR-0065).
-      return { views, default: (await resolveDefault(ctx.pool, access, q.type, q.project ?? null)).chosen };
+      // The default view this reader gets on the page, and whether they may set the page's defaults (ADR-0065).
+      const [resolved, canSetDefaults] = await Promise.all([resolveDefault(ctx.pool, access, q.type, q.project ?? null), mayManageDefaults(ctx.pool, access, q.project ?? null)]);
+      return { views, default: resolved.chosen, canSetDefaults };
     },
   );
 

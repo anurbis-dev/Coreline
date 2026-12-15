@@ -130,6 +130,8 @@ describe("project members", { skip: skipWithoutDb }, () => {
     const shared = await call("admin", "POST", "/api/views", { entityType: "shot", project: moon, name: "Hero shots", shared: true, definition: {} });
     assert.equal(shared.status, 201, JSON.stringify(shared.body));
     assert.equal((await call("admin", "POST", "/api/views", { entityType: "shot", project: moon, name: "Mine", definition: {} })).status, 201);
+    // Moon's default slot (ADR-0065) goes to the copy of its view.
+    assert.equal((await call("admin", "PUT", "/api/view-defaults", { entityType: "shot", project: moon, role: null, view: shared.body.id })).status, 200);
     const tmpl = await call("admin", "POST", "/api/batch", {
       ops: [
         { op: "create", type: "task_template", fields: { name: "Moon only", entity_type: "shot", projects: [{ type: "project", id: moon }] } },
@@ -149,6 +151,9 @@ describe("project members", { skip: skipWithoutDb }, () => {
     assert.deepEqual([made.body.copied.views, made.body.copied.overview, made.body.copied.taskTemplates, made.body.copied.members], [1, true, 1, 1]);
     assert.ok(made.body.tx);
     assert.deepEqual((await call("admin", "GET", `/api/views?type=shot&project=${phobos}`)).body.views.filter((v: { project: number | null }) => v.project === phobos).map((v: { name: string; shared: boolean }) => [v.name, v.shared]), [["Hero shots", true]]);
+    const phobosDefault = (await call("admin", "GET", `/api/views?type=shot&project=${phobos}`)).body.default;
+    assert.deepEqual([phobosDefault.name, phobosDefault.project, phobosDefault.role], ["Hero shots", phobos, null]);
+    assert.notEqual(phobosDefault.view, shared.body.id);
     assert.deepEqual((await call("admin", "GET", "/api/settings")).body.settings["ui.overview"].projects[phobos], { widgets: [widget] });
     assert.deepEqual(await projectsOf(moonOnly), [moon, phobos]);
     assert.deepEqual(await projectsOf(everywhere), [], "a template for every project stays so");
