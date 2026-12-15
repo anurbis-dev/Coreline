@@ -76,7 +76,7 @@ A candidate is skipped when the reader cannot use its view:
 
 The first usable candidate wins. A reader gets the view cut down to the fields they can see, as with any shared view.
 
-`GET /api/views` returns the result as `default: { view, name, role, project } | null` next to `views`. That costs one more query per call: the candidates and the reader's roles are read in one statement over two small indexes (`view_defaults_slot`, the role assignments of one user), well inside the 100 ms read budget.
+`GET /api/views` returns the result as `default: { view, name, role, project } | null` next to `views`. That costs one more query per call: the candidates and the reader's roles are read in one statement over two small indexes (`view_defaults_slot`, the role assignments of one user), well inside the 100 ms read budget. The response also says whether the reader may set the page's defaults (`canSetDefaults`, one more indexed query over the reader's role assignments), so the menu offers the manager items without a request that would be refused.
 
 ### Setting and listing (people who may manage)
 
@@ -107,6 +107,8 @@ The web page opens the default view when two things hold:
 - the person has no layout of their own stored for that type.
 
 Otherwise the person's layout wins, as asked. The views menu marks the default view and offers "Open default view", so a person who changed things can go back.
+
+A layout the page stored only because it applied a default (`fromDefault` in the stored page config) does not count as the person's own. The page resolves the default again on every open, per project, so the person sees a changed default or another project's default. Their first change of the layout (or leaving the view) makes it their own.
 
 ### CLI (ADR-0012)
 

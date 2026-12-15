@@ -6115,6 +6115,63 @@ a.ct-overview__part:focus-visible {
   justify-content: space-between;
 }
 
+
+/* Default views per project and role (ADR-0065) */
+.ct-view-defaults {
+  width: min(40rem, calc(100vw - 2rem));
+}
+
+.ct-view-defaults__heading {
+  margin: var(--ct-space-4) 0 var(--ct-space-2);
+  font-size: 0.875rem;
+}
+
+.ct-view-defaults__table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8125rem;
+}
+
+.ct-view-defaults__table th,
+.ct-view-defaults__table td {
+  padding: var(--ct-space-1) var(--ct-space-2);
+  border-bottom: 1px solid var(--ct-border);
+  text-align: left;
+}
+
+.ct-view-defaults__table th {
+  color: var(--ct-muted);
+  font-weight: 500;
+}
+
+.ct-view-defaults__actions {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.ct-view-defaults__picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ct-space-2);
+  align-items: center;
+}
+
+.ct-view-defaults__picker .ct-input {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+
+.ct-view-defaults__result {
+  margin-top: var(--ct-space-2);
+  font-size: 0.8125rem;
+}
+
+.ct-view-defaults__skipped {
+  margin: var(--ct-space-1) 0 0;
+  padding-left: var(--ct-space-4);
+  color: var(--ct-muted);
+}
+
 /* Charts on the overview (ADR-0063). */
 .ct-overview__remove {
   margin-left: auto;

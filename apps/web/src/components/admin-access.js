@@ -19,7 +19,7 @@ import { accountFacts, keyList, newPasswordInputs, passwordRule, sessionList, sh
  *   person: { type: string, id: number } | null, createdAt: string, lastSignInAt: string | null,
  *   password: import("../lib/account.js").PasswordState, sessions: number, apiKeys: number }} AdminUser
  * @typedef {{ key: string, name: string, members: number[] }} Group
- * @typedef {{ key: string, name: string, rules: import("../lib/rules.js").Rule[], builtin?: boolean }} Role
+ * @typedef {{ key: string, name: string, rules: import("../lib/rules.js").Rule[], abilities?: string[], builtin?: boolean }} Role
  * @typedef {{ role: string, userId: number | null, group: string | null, projectId: number | null }} Assignment
  * @typedef {import("../lib/form.js").Option} Option
  * @typedef {import("../lib/schema.js").Schema} Schema
@@ -532,6 +532,8 @@ export async function renderRoles(el) {
             role.builtin
               ? h("span", { class: "ct-badge", title: t("admin.builtinRoleHint") }, t("admin.builtinRole"))
               : h("span", { class: "ct-badge" }, t("admin.ruleCount", { count: role.rules.length })),
+            // Abilities besides record rules (ADR-0065).
+            role.abilities?.includes("project_views") ? h("span", { class: "ct-badge", title: t("admin.abilityProjectViewsHint") }, t("admin.abilityProjectViewsBadge")) : null,
           ),
           role.builtin
             ? h("p", { class: "ct-muted" }, t("admin.builtinRoleHint"))
@@ -584,10 +586,13 @@ function editRole(role, roles, schema) {
       { key: "name", label: t("admin.name"), type: "text", required: true, value: role?.name ?? "" },
       ...(role ? [] : [/** @type {import("../lib/form.js").FormField} */ ({ key: "key", label: t("admin.key"), type: "text", required: true, hint: t("admin.keyHint") })]),
       { key: "rules", label: t("admin.rules"), type: "custom", element: builder.element, read: builder.read },
+      { key: "projectViews", label: t("admin.abilityProjectViews"), hint: t("admin.abilityProjectViewsHint"), type: "checkbox", value: role?.abilities?.includes("project_views") ?? false },
     ],
     submit: (v) => {
       if (!role && roles.some((r) => r.key === v.key.trim())) throw new FormError(t("admin.keyTaken"));
-      return api("PUT", `/admin/roles/${role?.key ?? v.key.trim()}`, { name: v.name, rules: v.rules });
+      // Abilities this screen does not know stay as they are.
+      const others = (role?.abilities ?? []).filter((a) => a !== "project_views");
+      return api("PUT", `/admin/roles/${role?.key ?? v.key.trim()}`, { name: v.name, rules: v.rules, abilities: v.projectViews ? [...others, "project_views"] : others });
     },
   });
 }

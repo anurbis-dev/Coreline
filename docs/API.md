@@ -308,7 +308,7 @@ Thumbnails (ADR-0028): `{ "thumbnail": true, "key"? }` (key `@thumbnail`) gives 
 
 | Method and path | Body | Returns |
 |---|---|---|
-| `GET /api/views?type=&project=` | | `{ views, default }`: the reader's own and shared views of a type, for the project and for all projects; `default` is the view this reader gets by default there (`{ view, name, role, project }` or null, ADR-0065) |
+| `GET /api/views?type=&project=` | | `{ views, default }`: the reader's own and shared views of a type, for the project and for all projects; `default` is the view this reader gets by default there (`{ view, name, role, project }` or null, ADR-0065); `canSetDefaults` says whether the reader may set that page's defaults |
 | `POST /api/views` | `{ entityType, project?, name, shared?, definition: { filter?, sort?, fields?, columns?, groupBy? } }` | 201 view; the definition is checked against the author's permissions |
 | `GET /api/views/:id` | | view (`editable` says whether the reader may change it) |
 | `PATCH /api/views/:id` | `{ name?, shared?, project?, definition?, version? }` | view; owner or admin; 409 when `version` is stale |
