@@ -97,6 +97,7 @@ Search       search TEXT [--project ID] [--types a,b] [--limit N]
 Activity     activity [--project ID] [--type T --id N [--related]] [--before SEQ] [--limit N]   (--related: with its tasks, versions, notes, ADR-0062)
              related TYPE ID [--depth 1|2] [--types a,b]   (records linking to it, and to those; ADR-0062)
 Overview     overview PROJECT                          (ADR-0062: the project's overview widgets with their data, one request)
+             overview PROJECT --set FILE|- | --reset   (ADR-0063: the project's own widget list, such as charts; --reset: the studio's)
              read-many FILE|-                          ({ "requests": [{ "key", "read": query|count|aggregate|group-counts|columns|activity|members, "body" }] })
 Journal      journal [--actor LOGIN|ID] [--type T [--id N]] [--project ID] [--op OP] [--from ISO] [--to ISO]
                      [--limit N] [--before CURSOR]   (admin; every event as stored, newest first; T may be _schema,
@@ -732,9 +733,19 @@ async function aggregate(rest: string[], io: Io): Promise<unknown> {
 
 /** A project's overview (ADR-0062): its widgets, each with the data its read returns, loaded in one request. */
 async function overview(rest: string[], io: Io): Promise<unknown> {
-  const [idText] = positional(rest, 1, "overview PROJECT");
+  const { values, positionals } = parse(rest, { set: { type: "string" }, reset: { type: "boolean" } });
+  const [idText] = need(positionals, 1, "overview PROJECT [--set FILE|- | --reset]");
   const project = int(idText!, "PROJECT");
   const api = await client(io);
+  // The project's own list (ADR-0063): a JSON array of widgets, or { widgets }; --reset returns it to the studio's.
+  if (values.set !== undefined && values.reset) throw new CliError(EXIT.usage, "--set and --reset do not go together");
+  if (values.set !== undefined) {
+    const doc = await json(values.set === "-" ? "-" : `@${values.set}`, io);
+    const widgets = Array.isArray(doc) ? doc : doc !== null && typeof doc === "object" && "widgets" in doc ? (doc as { widgets: unknown }).widgets : undefined;
+    if (widgets === undefined) throw new CliError(EXIT.usage, "--set takes a JSON array of widgets or { \"widgets\": [...] }");
+    return api.call("PUT", `/api/projects/${project}/overview`, { widgets });
+  }
+  if (values.reset) return api.call("PUT", `/api/projects/${project}/overview`, { widgets: null });
   type Widget = { key: string; read: string; body: Record<string, unknown>; title?: string; titleKey?: string; display: string; type?: string; filter?: unknown };
   const setting = ((await api.call("GET", "/api/ui-settings")) as { settings: { "ui.overview": { widgets: Widget[]; projects: Record<string, { widgets: Widget[] }> } } }).settings["ui.overview"];
   const widgets = setting.projects[String(project)]?.widgets ?? setting.widgets;

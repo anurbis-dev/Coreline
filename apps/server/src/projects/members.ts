@@ -15,6 +15,7 @@ import { loadSettings, updateSettingsIn } from "../settings.ts";
 import { templateModel } from "../tasks/templates.ts";
 import { MAX_VIEWS_PER_USER } from "../data/views.ts";
 import { isEntityRef, type EntityRef } from "@coreline/shared";
+import type { Widget } from "../api/overview.ts";
 
 /** The task template field listing the projects a template is for (fixed by ADR-0058). */
 const TEMPLATE_PROJECTS = "projects";
@@ -344,4 +345,22 @@ async function copyIn(c: pg.ClientBase, actorId: number, to: number, from: numbe
   const counts = { pipeline, entityTypes: types.rowCount ?? 0, fields: fields.rowCount ?? 0, members, views, overview };
   journal.push({ entityType: "_member", entityId: to, op: "update", projectId: to, changes: { copied_settings: [null, { from, ...counts }] } });
   return { ...counts, taskTemplates: 0 };
+}
+
+/**
+ * Sets a project's own overview list (`ui.overview.projects`, ADR-0063), or with `null` returns it to the studio's.
+ * Only that project's entry changes, under the settings lock, so two projects edited at once both keep their lists.
+ * Journaled as a settings change; the shape is checked as any `ui.overview` write is.
+ */
+export async function setProjectOverview(pool: pg.Pool, actorId: number, project: number, widgets: Widget[] | null): Promise<{ widgets: Widget[] | null }> {
+  return inTransaction(pool, async (c) => {
+    await projectExists(c, project);
+    await c.query("LOCK TABLE settings IN SHARE ROW EXCLUSIVE MODE");
+    const current = (await loadSettings(c))["ui.overview"];
+    const projects = { ...current.projects };
+    if (widgets === null) delete projects[String(project)];
+    else projects[String(project)] = { widgets };
+    await updateSettingsIn(c, actorId, { "ui.overview": { ...current, projects } });
+    return { widgets };
+  });
 }

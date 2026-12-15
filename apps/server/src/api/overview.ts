@@ -9,6 +9,10 @@ export const READS = ["query", "count", "aggregate", "group-counts", "columns", 
 export type ReadKind = (typeof READS)[number];
 
 export const MAX_WIDGETS = 20;
+/** Chart displays (ADR-0063): an aggregate with one grouping and one measure. */
+export const CHART_DISPLAYS = ["bar", "pie", "line"] as const;
+const CHART_OPS = ["count", "sum", "avg"];
+const LINE_BUCKETS = ["day", "week", "month", "year"];
 const KEY = /^[a-z][a-z0-9_]{0,39}$/;
 const MAX_BODY = 8192;
 
@@ -46,7 +50,24 @@ function isWidget(v: unknown): v is Widget {
   if (o.titleKey !== undefined && (typeof o.titleKey !== "string" || !/^[a-z][a-zA-Z0-9_.]{0,79}$/.test(o.titleKey))) return false;
   if (o.type !== undefined && (typeof o.type !== "string" || !KEY.test(o.type))) return false;
   if (o.filter !== undefined && o.filter !== null && (typeof o.filter !== "object" || JSON.stringify(o.filter).length > MAX_BODY)) return false;
-  return true;
+  return !(CHART_DISPLAYS as readonly string[]).includes(o.display) || isChart(o.display, o.read, o.body as Record<string, unknown>);
+}
+
+/**
+ * A chart's read (ADR-0063): `aggregate` grouped by one field, measured by one count, sum or average (a pie by a
+ * count or sum: shares of an average mean nothing). A line groups by a date bucket, bars and pies by a value. Fields
+ * are checked per reader when the setting is read, and by the aggregate itself.
+ */
+function isChart(display: string, read: unknown, b: Record<string, unknown>): boolean {
+  if (read !== "aggregate" || !Array.isArray(b.groupBy) || b.groupBy.length !== 1) return false;
+  const g = b.groupBy[0] as unknown;
+  const bucket = g !== null && typeof g === "object" ? (g as { bucket?: unknown }).bucket : undefined;
+  if (typeof g !== "string" && (g === null || typeof g !== "object" || typeof (g as { field?: unknown }).field !== "string")) return false;
+  if (display === "line" ? typeof bucket !== "string" || !LINE_BUCKETS.includes(bucket) : bucket !== undefined) return false;
+  if (!Array.isArray(b.aggregates) || b.aggregates.length !== 1) return false;
+  const a = b.aggregates[0] as { op?: unknown; field?: unknown } | null;
+  if (a === null || typeof a !== "object" || !CHART_OPS.includes(a.op as string) || (display === "pie" && a.op === "avg")) return false;
+  return a.op === "count" ? a.field === undefined : typeof a.field === "string";
 }
 
 function isWidgetList(v: unknown): v is Widget[] {
