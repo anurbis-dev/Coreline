@@ -13,6 +13,8 @@ import { readPersonal, writePersonal } from "../lib/personal-storage.js";
 import { noteParam } from "../lib/notes.js";
 import { realtime, SCHEMA_EVENT } from "../lib/realtime.js";
 import { newerRecord, statusFieldOf } from "../lib/review-status.js";
+import { sessionDate } from "../lib/dailies.js";
+import { DailiesNote } from "./dailies-note.js";
 import { saveField } from "../lib/save.js";
 import { fieldView } from "../ui/fields.js";
 import { compareAsset, nearby, olderQuery, partnerCandidates, siblingsQuery } from "../lib/review-compare.js";
@@ -48,12 +50,15 @@ export const sightT = (key, vars) => tOptional(`sight.${key}`, /** @type {any} *
 const PLAY_THROUGH_KEY = "coreline-screen-play-through";
 /** A screening item read ahead this recently opens from that copy (its signed URLs last hours). */
 const READ_AHEAD_MS = 10 * 60_000;
+/** Whether screening shows the dailies note box, one personal value (ADR-0066). */
+const DAILIES_KEY = "coreline-screen-dailies";
 
 /**
  * @typedef {{ list: { type: string, id: number }, field: string, media: string, name: string, items: { type: string, id: number }[],
  *   at: { type: string, id: number } | null, lastIndex: number, backHref: string, targetType: string, nav: HTMLElement, strip: HTMLElement,
  *   prev: HTMLButtonElement, next: HTMLButtonElement, position: HTMLElement, stripBtn: HTMLButtonElement, thru: HTMLButtonElement,
- *   playThrough: boolean, autoplay: boolean, thumbs: Map<number, string> }} Screen
+ *   playThrough: boolean, autoplay: boolean, thumbs: Map<number, string>, projectId: number | null, session: string,
+ *   dailiesBtn: HTMLButtonElement, dailies: DailiesNote | null }} Screen
  */
 
 /** Personal settings of the annotator are stored under this prefix (ADR-0034). */
@@ -206,7 +211,7 @@ export class CtReview extends HTMLElement {
     // The frame's old content (a previous screen's bar, stage, and the annotator's panel) goes with it.
     render(light, bar, stage);
     if (sc) light.append(sc.strip);
-    render(this, light);
+    render(this, light, sc?.dailies?.element ?? null);
     if (record) void this.showStatus(statusSlot, type, id, record, token);
 
     const kind = file ? viewerFor({ kind: mediaKind(file) }) : null;
@@ -747,6 +752,13 @@ export class CtReview extends HTMLElement {
       h("span", { class: "ct-screen__thru-text" }, t("screen.playThrough")),
     );
     const strip = h("nav", { class: "ct-screen__strip", "aria-label": t("screen.items"), hidden: true });
+    // Dailies (ADR-0066): a note box per item under the player.
+    const dailiesBtn = h(
+      "button",
+      { type: "button", class: "ct-review__tool ct-screen__dailies", title: t("dailies.toggleTitle"), "aria-label": t("dailies.toggle"), "aria-pressed": "false", onclick: () => this.setDailies(!sc.dailies) },
+      icon("message"),
+      h("span", { class: "ct-screen__thru-text" }, t("dailies.toggle")),
+    );
     /** @type {Screen} */
     const sc = {
       list: { type, id },
@@ -758,7 +770,7 @@ export class CtReview extends HTMLElement {
       lastIndex: -1,
       backHref: recordHref(schema, { type, id }, record.projectId ?? null),
       targetType: /** @type {string} */ (targets[0]),
-      nav: h("span", { class: "ct-screen__nav" }, stripBtn, prev, position, next, thru),
+      nav: h("span", { class: "ct-screen__nav" }, stripBtn, prev, position, next, thru, dailiesBtn),
       strip,
       prev,
       next,
@@ -768,9 +780,15 @@ export class CtReview extends HTMLElement {
       playThrough: readPersonal(PLAY_THROUGH_KEY) === "1",
       autoplay: false,
       thumbs: new Map(),
+      projectId: record.projectId ?? null,
+      session: sessionDate(),
+      dailiesBtn,
+      dailies: null,
     };
     this.screen = sc;
     this.setPlayThrough(sc.playThrough);
+    if (readPersonal(DAILIES_KEY) === "1") this.setDailies(true);
+    this.screenCleanups.push(() => this.setDailies(false, { keep: true }));
 
     // The list, live: added, removed and reordered items show at once (rule 5).
     const stop = realtime.subscribe({ type, filter: { field: "id", op: "is", value: id } }, (msg) => {
@@ -786,7 +804,11 @@ export class CtReview extends HTMLElement {
         }
       }
     });
-    const onNames = () => this.drawStrip();
+    const onNames = () => {
+      this.drawStrip();
+      // The item's name in the dailies box, once it is known.
+      if (sc.at) sc.dailies?.rename(sc.at, links.name(sc.at));
+    };
     links.addEventListener(NAMES_EVENT, onNames);
     // Previous / next: PageUp / PageDown and Alt+← / Alt+→, outside text fields. Registered before the item's own keys.
     const onKey = (/** @type {KeyboardEvent} */ e) => {
@@ -820,6 +842,8 @@ export class CtReview extends HTMLElement {
     if (!sc) return;
     sc.at = { type: ref.type, id: ref.id };
     sc.autoplay = autoplay;
+    // The note typed for the leaving item is saved before the box shows the next one's.
+    void sc.dailies?.show(sc.at, links.name(sc.at) ?? `#${sc.at.id}`);
     const i = sc.items.findIndex((x) => sameRef(x, ref));
     if (i >= 0) sc.lastIndex = i;
     replaceAddress(screenHref(sc.list, sc.field, sc.at) + (new URLSearchParams(location.search).get("media") ? `&media=${encodeURIComponent(sc.media)}` : ""));
@@ -948,6 +972,31 @@ export class CtReview extends HTMLElement {
   }
 
   /** @param {boolean} on */
+  /**
+   * Shows or hides the dailies note box (ADR-0066); hiding saves what was typed. `keep` leaves the personal choice as
+   * it is (the screen is closing, not the box).
+   * @param {boolean} on
+   * @param {{ keep?: boolean }} [o]
+   */
+  setDailies(on, o = {}) {
+    const sc = this.screen;
+    if (!sc) return;
+    if (!o.keep) writePersonal(DAILIES_KEY, on ? "1" : "0");
+    sc.dailiesBtn.setAttribute("aria-pressed", String(on));
+    sc.dailiesBtn.classList.toggle("on", on);
+    if (on && !sc.dailies) {
+      sc.dailies = new DailiesNote({ list: sc.list, listName: sc.name, projectId: sc.projectId, session: sc.session });
+      this.append(sc.dailies.element);
+      if (sc.at) void sc.dailies.show(sc.at, links.name(sc.at) ?? `#${sc.at.id}`);
+    } else if (!on && sc.dailies) {
+      const box = sc.dailies;
+      sc.dailies = null;
+      void box.flush().finally(() => box.destroy());
+      box.element.remove();
+    }
+  }
+
+  /** @param {boolean} on */
   setPlayThrough(on) {
     const sc = this.screen;
     if (!sc) return;
@@ -983,7 +1032,7 @@ export class CtReview extends HTMLElement {
     const { light } = sharedFor(user);
     const back = h("button", { type: "button", class: "ct-review__tool", title: t("review.back"), "aria-label": t("review.back"), onclick: () => goBack(sc.backHref) }, "←");
     render(light, h("div", { class: "light-bar ct-review__bar" }, back, sc.nav, h("h1", { class: "ct-review__title" }, sc.name)), h("div", { class: "ct-review__stage" }, h("p", { class: "ct-muted ct-review__message", role: "status" }, text)), sc.strip);
-    render(this, light);
+    render(this, light, sc.dailies?.element ?? null);
   }
 
   /** The video bar's DOM (video-bar.js reads it by these classes and data attributes). */

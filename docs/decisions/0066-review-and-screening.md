@@ -44,7 +44,20 @@ Planned: compare opens on the previous version of the same entity (the newest on
 
 ### Dailies mode (PR 3)
 
-Planned: on a screening, a note box per item under the player. The note is an ordinary note record linked to that version, saved as the user types (debounced) and when the item changes. One note per author, item and session.
+A "Dailies" button in the screening bar shows a note box under the player. The choice is one personal value (`coreline-screen-dailies`).
+
+The note is an ordinary note record (ADR-0027), so the notes pages, the inbox and permissions treat it like any other:
+- linked to the item through `about`, to the playlist through the note type's other link to the list's type (`noteAnchor`: `note.playlist` in the starter), and to the author (the user's person);
+- its subject is "Dailies · <list> · <date>", the session's local date when the screening opened;
+- there is one note per author, item and session: opening the same list again that day finds the note by those links and the subject (`lib/dailies.js`) and goes on editing it.
+
+Saving:
+- the text is saved 0.8 s after typing stops, when the box loses focus, before the screening moves to another item, and when the box is hidden;
+- the first save creates the note (status open), later ones update its body with the version held;
+- a version conflict (the same note edited in another tab) reads the newest version and writes the text over it, since the note is the author's own;
+- a failed save says "Not saved" with "Try again" (docs/ui-states.md).
+
+The box says why it cannot work when the note type has no link to the item's type, or the user has no person record. It is not Sight's annotator: drawings and frame notes stay on the review's own notes panel.
 
 ### Session summary (PR 4)
 
