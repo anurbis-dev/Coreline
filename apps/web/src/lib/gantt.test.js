@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { barOf, dayOf, defaultRange, dragDates, ganttModelOf, startsTooEarly, upstreamOf, valueOf } from "./gantt.js";
+import { barOf, dayOf, defaultRange, dragDates, farLinks, ganttModelOf, startsTooEarly, upstreamOf, valueOf } from "./gantt.js";
 
 const f = (/** @type {string} */ key, /** @type {string} */ type) => ({ key, label: key, type, required: false, filterable: true, unique: false, builtin: false, description: "" });
 const task = { key: "task", fields: [f("name", "text"), f("start", "date"), f("due", "date"), f("upstream_tasks", "multi_entity")] };
@@ -58,4 +58,19 @@ test("dependencies and early starts", () => {
   const c = /** @type {any} */ (barOf({ start: "2026-12-09", due: "2026-12-12" }, gm));
   assert.equal(startsTooEarly(b, a), false);
   assert.equal(startsTooEarly(c, a), true);
+});
+
+test("dependencies leaving the rows drawn: which way the other task is", () => {
+  // Rows 10..19 are drawn; task 1 (row 12) waits for 2 (row 3) and 9 (not on the page); 4 (row 30) waits for 1;
+  // 5 and 6 are both drawn, so their arrow is an ordinary one.
+  // 7 is in a drawn row without a bar: no edge to run to.
+  const rows = new Map([[1, 12], [2, 3], [4, 30], [5, 14], [6, 15], [7, 16]]);
+  const loaded = [[1, [2, 9, 7]], [4, [1]], [6, [5]], [2, []]];
+  const links = farLinks([1, 5, 6], /** @type {any} */ (loaded), (id) => rows.get(id) ?? null, 10, 20);
+  assert.deepEqual(links, [
+    { id: 1, other: 2, dir: "in", side: "up" },
+    { id: 1, other: 9, dir: "in", side: "off" },
+    { id: 1, other: 7, dir: "in", side: "off" },
+    { id: 1, other: 4, dir: "out", side: "down" },
+  ]);
 });
