@@ -669,17 +669,18 @@ export async function runAggregates(
   return results;
 }
 
-/**
- * Runs the parts: with a pool, each as its own statement on up to PARALLEL_PARTS connections (each part is one scan,
- * so separate connections use separate cores), all in one exported snapshot so totals and sections agree, in the
- * order given (costliest first), without PostgreSQL's per-query parallel workers; with one client, as one statement. Parameters are renumbered per statement, which is safe because every placeholder is
- * written `$n::type` and nothing else in the SQL contains a "$".
- */
 /** A lateral join giving a list's elements, one row each; an empty list gives one row with no value. */
 function unnestJoin(alias: string, list: string, element: string): string {
   return `LEFT JOIN LATERAL (SELECT ${element} FROM jsonb_array_elements(CASE WHEN jsonb_typeof(${list}) = 'array' THEN ${list} ELSE '[]'::jsonb END) AS e(x)) ${alias} ON TRUE`;
 }
 
+/**
+ * Runs the parts: with a pool, each as its own statement on up to PARALLEL_PARTS connections (each part is one scan,
+ * so separate connections use separate cores), all in one exported snapshot so totals and sections agree, in the
+ * order given (costliest first). When the parts fill every connection, PostgreSQL's per-query parallel workers are
+ * off; with fewer parts they keep the idle cores busy. With one client, as one statement. Parameters are renumbered per statement, which is safe because every placeholder is
+ * written `$n::type` and nothing else in the SQL contains a "$".
+ */
 async function runParts(db: pg.Pool | pg.ClientBase, parts: string[], params: unknown[]): Promise<Array<Record<string, unknown>>> {
   const run = async (c: pg.Pool | pg.ClientBase, sql: string, values: unknown[]) => {
     try {
@@ -715,8 +716,9 @@ async function runParts(db: pg.Pool | pg.ClientBase, parts: string[], params: un
   const others: pg.PoolClient[] = [];
   try {
     await first.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
-    // The parts already use one core each: PostgreSQL's own parallel workers on top only crowd the same cores.
-    await first.query("SET LOCAL max_parallel_workers_per_gather = 0");
+    // Parts on every connection already use every core: PostgreSQL's own parallel workers on top only crowd them.
+    const crowded = statements.length >= PARALLEL_PARTS;
+    if (crowded) await first.query("SET LOCAL max_parallel_workers_per_gather = 0");
     const snapshot = String((await first.query("SELECT pg_export_snapshot() AS s")).rows[0].s);
     if (!/^[0-9A-F-]+$/i.test(snapshot)) throw new Error(`unexpected snapshot id "${snapshot}"`);
     const more = Math.min(PARALLEL_PARTS, statements.length) - 1;
@@ -727,7 +729,7 @@ async function runParts(db: pg.Pool | pg.ClientBase, parts: string[], params: un
         others.push(c);
         await c.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
         await c.query(`SET TRANSACTION SNAPSHOT '${snapshot}'`);
-        await c.query("SET LOCAL max_parallel_workers_per_gather = 0");
+        if (crowded) await c.query("SET LOCAL max_parallel_workers_per_gather = 0");
         await work(c);
       }),
     ]);
