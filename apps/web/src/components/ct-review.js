@@ -537,7 +537,7 @@ export class CtReview extends HTMLElement {
     };
     const subject = { type: target.type, id: target.id, fields: record?.fields ?? {}, createdAt: record?.createdAt };
     const sq = schema && record ? siblingsQuery(schema, subject) : null;
-    const oq = schema && record ? olderQuery(schema, subject) : null;
+    const oq = schema && record ? olderQuery(schema, subject, target.field) : null;
     const [siblings = [], older = []] = await Promise.all(
       [sq, oq].map(async (q) => (q ? remember((await api("POST", "/query", q).catch(() => ({ records: [] }))).records ?? []) : [])),
     );

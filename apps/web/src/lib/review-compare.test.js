@@ -55,6 +55,17 @@ test("the takes tried beside an item: older ones, then the newest, then the list
   assert.deepEqual(q?.filter.and.at(-1), { field: "created_at", op: "lt", value: "2026-12-01T10:00:00Z" });
   assert.equal(q?.limit, 3);
   assert.equal(olderQuery(schema, { type: "version", id: 5, fields: { entity: { type: "shot", id: 9 } } }), null);
+  // With the reviewed field: only takes with a file in it when it can be filtered on, else a dozen takes back.
+  const rec = { type: "version", id: 5, fields: { entity: { type: "shot", id: 9 } }, createdAt: "2026-12-01T10:00:00Z" };
+  const unfiltered = olderQuery(schema, rec, "media");
+  assert.equal(unfiltered?.limit, SIBLINGS);
+  assert.deepEqual(unfiltered?.filter.and.at(-1), { field: "created_at", op: "lt", value: "2026-12-01T10:00:00Z" });
+  const filterable = { ...schema, entityTypes: schema.entityTypes.map((/** @type {any} */ t) => (t.key === "version" ? { ...t, fields: t.fields.map((/** @type {any} */ f) => (f.key === "media" ? { ...f, filterable: true } : f)) } : t)) };
+  const withFile = olderQuery(filterable, rec, "media");
+  assert.deepEqual(withFile?.filter.and.at(-1), { field: "media", op: "is_not_null" });
+  assert.equal(withFile?.limit, 3);
+  const unknown = olderQuery(schema, { type: "version", id: 5, fields: { entity: { type: "shot", id: 9 } }, createdAt: "2026-12-01T10:00:00Z" }, "nope");
+  assert.deepEqual(unknown?.filter.and.at(-1), { field: "created_at", op: "lt", value: "2026-12-01T10:00:00Z" });
 });
 
 test("+ Add offers at most a dozen screening items around the one on screen", () => {

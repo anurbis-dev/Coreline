@@ -53,15 +53,23 @@ export function siblingsQuery(schema, record) {
 }
 
 /**
- * The query for the newest takes made before a record (the partner compare opens with), or null.
+ * The query for the newest takes made before a record (the partner compare opens with, ADR-0066), or null. With the
+ * reviewed file field, only takes that have a file in it count (when the field can be filtered on; else a dozen takes
+ * back are tried), so the previous take with something to show is found past takes without one.
  * @param {Schema} schema
  * @param {Ref & { fields: Record<string, unknown>, createdAt?: string }} record
+ * @param {string | null} [mediaField] the file field under review
  * @param {number} [limit]
  */
-export function olderQuery(schema, record, limit = 3) {
+export function olderQuery(schema, record, mediaField = null, limit = 3) {
   const q = siblingsQuery(schema, record);
   if (!q || !record.createdAt) return null;
-  return { ...q, filter: { and: [...q.filter.and, { field: "created_at", op: "lt", value: record.createdAt }] }, limit };
+  const media = mediaField ? schema.entityTypes.find((t) => t.key === record.type)?.fields.find((f) => f.key === mediaField) : null;
+  const fileField = media && (media.type === "file" || media.type === "image");
+  const hasFile = fileField && media.filterable !== false ? [{ field: media.key, op: "is_not_null" }] : [];
+  // A file field that cannot be filtered on: more takes back, read one by one until one has something to show.
+  const n = fileField && !hasFile.length ? Math.max(limit, SIBLINGS) : limit;
+  return { ...q, filter: { and: [...q.filter.and, { field: "created_at", op: "lt", value: record.createdAt }, ...hasFile] }, limit: n };
 }
 
 /**
