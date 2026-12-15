@@ -6522,6 +6522,69 @@ a:focus-visible > .ct-chart__hit {
   }
 }
 
+/* Studio models as forms (plan A7) */
+.ct-models {
+  margin-top: var(--ct-space-8);
+}
+
+.ct-models__card {
+  margin-top: var(--ct-space-3);
+  padding: var(--ct-space-3) var(--ct-space-4);
+  background: var(--ct-surface);
+  border: 1px solid var(--ct-border);
+  border-radius: var(--ct-radius);
+}
+
+.ct-models__card .ct-admin__bar {
+  margin-top: 0;
+}
+
+.ct-models__summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr));
+  gap: var(--ct-space-1) var(--ct-space-4);
+  margin: 0;
+  font-size: var(--ct-text-sm);
+}
+
+.ct-models__summary dt {
+  color: var(--ct-muted);
+}
+
+.ct-models__summary dd {
+  margin: 0 0 var(--ct-space-1);
+}
+
+.ct-models__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr));
+  gap: 0 var(--ct-space-4);
+}
+
+.ct-models__part-box {
+  margin-top: var(--ct-space-3);
+  padding-top: var(--ct-space-3);
+  border-top: 1px solid var(--ct-border);
+}
+
+.ct-models__part {
+  font-weight: 600;
+}
+
+.ct-models__checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ct-space-1) var(--ct-space-4);
+  margin: var(--ct-space-2) 0 0;
+  padding: 0;
+  border: 0;
+}
+
+.ct-models__checks legend {
+  width: 100%;
+  margin-bottom: var(--ct-space-1);
+}
+
 /* The dailies note box under the screening's player (ADR-0066). */
 .ct-dailies {
   display: grid;
