@@ -17,7 +17,7 @@ import {
 import { h, render } from "../lib/dom.js";
 import { confirmAction, errorText, FormError, openForm } from "../lib/form.js";
 import { button, reload } from "./admin-schema.js";
-import { modelsSection } from "./admin-models.js";
+import { mountModels } from "./admin-models.js";
 
 /**
  * @typedef {import("../lib/admin-settings.js").SettingSpec} SettingSpec
@@ -102,8 +102,9 @@ function settingInput(spec, value, fallback, onchange) {
 export async function renderSettings(el, message = "") {
   /** @type {{ settings: Record<string, unknown>, defaults: Record<string, unknown> }} */
   const { settings, defaults } = await api("GET", "/settings");
-  // The studio models as forms (plan A7); a model saved there draws the screen again.
-  const models = await modelsSection(settings, () => void renderSettings(el, t("settings.saved")));
+  // The studio models as forms (plan A7): a section of its own, loaded and drawn again on its own.
+  const models = h("div", { class: "ct-models__mount", "aria-live": "polite" });
+  void mountModels(models, settings);
   const status = h("span", { class: "ct-muted", role: "status" }, message);
   const error = h("p", { class: "ct-form__error", role: "alert" });
   const warning = h("p", { class: "ct-settings__warning" }, t("settings.originalsWarning"));

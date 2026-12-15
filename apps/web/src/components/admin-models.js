@@ -8,7 +8,7 @@
 import { t } from "../i18n/index.js";
 import { api, ApiError } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
-import { errorText } from "../lib/form.js";
+import { confirmAction, errorText } from "../lib/form.js";
 import { BOOKING_SLOTS, problemPath, slotFields, TASK_SLOTS, TIME_LOG_SLOTS, WORKLOAD_GROUP_SLOT, WORKLOAD_TASK_SLOTS } from "../lib/model-forms.js";
 import { choicesOf, loadSchema } from "../lib/schema.js";
 import { showError } from "../ui/toast.js";
@@ -23,12 +23,39 @@ import { button } from "./admin-schema.js";
  */
 
 /**
- * The models section of the Settings screen: each model's summary, Edit and Switch off.
- * @param {Record<string, unknown>} settings the stored settings
- * @param {() => void} saved redraws the screen after a save
+ * The models section of the Settings screen, on its own: it loads the schema itself (the settings form above does not
+ * wait for it), shows its own loading and failure, and draws only itself again after a model is saved, so an edit not
+ * saved yet in the settings form stays.
+ * @param {HTMLElement} el
+ * @param {Record<string, unknown>} settings the stored settings, as the screen read them
+ * @param {string} [message] the result of the last save
  */
-export async function modelsSection(settings, saved) {
-  const schema = await loadSchema();
+export async function mountModels(el, settings, message = "") {
+  if (!el.firstChild) render(el, h("p", { class: "ct-muted" }, t("app.loading")));
+  el.setAttribute("aria-busy", "true");
+  try {
+    const schema = await loadSchema();
+    const saved = (/** @type {string} */ text) =>
+      api("GET", "/settings").then(
+        (/** @type {{ settings: Record<string, unknown> }} */ res) => mountModels(el, res.settings, text),
+        (e) => showError(e),
+      );
+    render(el, modelsSection(schema, settings, saved, message));
+  } catch (e) {
+    render(el, h("p", { class: "ct-form__error", role: "alert" }, errorText(e)));
+  } finally {
+    el.setAttribute("aria-busy", "false");
+  }
+}
+
+/**
+ * Each model's summary, Edit and Switch off.
+ * @param {Schema} schema
+ * @param {Record<string, unknown>} settings
+ * @param {(message: string) => void} saved draws the section again after a save
+ * @param {string} message
+ */
+function modelsSection(schema, settings, saved, message) {
   const tasks = /** @type {Model | null} */ (settings['tasks.model'] ?? null);
   const workload = /** @type {Model | null} */ (settings['workload.model'] ?? null);
   /**
@@ -36,20 +63,37 @@ export async function modelsSection(settings, saved) {
    * @param {Model | null} model
    * @param {() => void} edit
    */
-  const card = (key, model, edit) =>
-    h(
+  const card = (key, model, edit) => {
+    // The workload reads tasks through the task model: the task model goes off only after it.
+    const blocked = key === 'tasks.model' && workload !== null;
+    const off = model
+      ? h(
+          "button",
+          {
+            type: "button",
+            class: "ct-button",
+            disabled: blocked,
+            title: blocked ? t("models.offBlocked") : null,
+            onclick: () => void switchOff(key, () => saved(t("models.switchedOff"))),
+          },
+          t("models.off"),
+        )
+      : null;
+    return h(
       "div",
       { class: "ct-models__card" },
-      h("div", { class: "ct-admin__bar" }, h("h3", { class: "ct-admin__subtitle" }, t(key === 'tasks.model' ? "models.tasks" : "models.workload")), h("span", { class: "ct-admin__actions" }, button(t("admin.edit"), edit), model ? button(t("models.off"), () => void switchOff(key, saved)) : null)),
+      h("div", { class: "ct-admin__bar" }, h("h3", { class: "ct-admin__subtitle" }, t(key === 'tasks.model' ? "models.tasks" : "models.workload")), h("span", { class: "ct-admin__actions" }, button(t("admin.edit"), edit), off)),
       h("p", { class: "ct-muted" }, t(key === 'tasks.model' ? "models.tasksIntro" : "models.workloadIntro")),
+      blocked ? h("p", { class: "ct-muted" }, t("models.offBlocked")) : null,
       model ? h("dl", { class: "ct-models__summary" }, summary(schema, key, model, tasks)) : h("p", { class: "ct-muted" }, t("models.isOff")),
     );
+  };
   return h(
     "section",
     { class: "ct-models" },
-    h("h2", { class: "ct-section-title" }, t("models.title")),
-    card('tasks.model', tasks, () => editTasks(schema, tasks, saved)),
-    card('workload.model', workload, () => editWorkload(schema, workload, tasks, saved)),
+    h("div", { class: "ct-admin__bar" }, h("h2", { class: "ct-section-title" }, t("models.title")), h("span", { class: "ct-muted", role: "status" }, message)),
+    card('tasks.model', tasks, () => editTasks(schema, tasks, () => saved(t("settings.saved")))),
+    card('workload.model', workload, () => editWorkload(schema, workload, tasks, () => saved(t("settings.saved")))),
   );
 }
 
@@ -61,14 +105,15 @@ export async function modelsSection(settings, saved) {
  * @param {Model | null} tasks
  */
 function summary(schema, key, model, tasks) {
-  const typeLabel = (/** @type {string | null | undefined} */ k) => (k ? (typeOf(schema, k)?.labelPlural ?? k) : "—");
-  const fieldLabel = (/** @type {string | null | undefined} */ type, /** @type {string | null | undefined} */ k) => (k ? (typeOf(schema, type ?? "")?.fields.find((f) => f.key === k)?.label ?? k) : "—");
+  const typeLabel = (/** @type {string | null | undefined} */ k) => (k ? (typeOf(schema, k)?.labelPlural ?? k) : t("models.empty"));
+  const fieldLabel = (/** @type {string | null | undefined} */ type, /** @type {string | null | undefined} */ k) =>
+    k ? (typeOf(schema, type ?? "")?.fields.find((f) => f.key === k)?.label ?? k) : t("models.empty");
   /** @type {[string, string][]} */
   const rows = [];
   if (key === 'tasks.model') {
     rows.push([t("models.taskType"), typeLabel(model.type)]);
     for (const s of TASK_SLOTS) rows.push([t(`models.slot.${s.key}`), fieldLabel(model.type, model[s.key])]);
-    rows.push([t("models.templates"), model.templates ? `${typeLabel(model.templates.type)} · ${typeLabel(model.templates.itemType)}` : t("models.none")]);
+    rows.push([t("models.templates"), model.templates ? t("models.templatesPair", { type: typeLabel(model.templates.type), item: typeLabel(model.templates.itemType) }) : t("models.none")]);
     rows.push([t("models.timeLogs"), model.timeLogs ? typeLabel(model.timeLogs.type) : t("models.none")]);
   } else {
     rows.push([t("models.personType"), typeLabel(model.person)]);
@@ -85,16 +130,13 @@ function summary(schema, key, model, tasks) {
 const typeOf = (schema, key) => schema.entityTypes.find((x) => x.key === key);
 
 /**
+ * Switches a model off once the administrator confirms: the features that read it go with it.
  * @param {'tasks.model' | 'workload.model'} key
  * @param {() => void} saved
  */
 async function switchOff(key, saved) {
-  try {
-    await api("PATCH", "/settings", { [key]: null });
-    saved();
-  } catch (e) {
-    showError(e);
-  }
+  const ok = await confirmAction(t("models.offTitle"), t(key === 'tasks.model' ? "models.offTasksText" : "models.offWorkloadText"), t("models.off"), () => api("PATCH", "/settings", { [key]: null }));
+  if (ok) saved();
 }
 
 /**
@@ -211,8 +253,8 @@ function valueChecks(o) {
     "fieldset",
     { class: "ct-form__field ct-models__checks", "data-path": o.path, tabindex: "-1" },
     h("legend", { class: "ct-label" }, o.label),
-    o.choices.length
-      ? o.choices.map((c) =>
+    o.choices.length || o.value.length
+      ? [...o.choices, ...o.value.filter((v) => !o.choices.some((c) => c.key === v)).map((v) => ({ key: v, label: t("models.stale", { key: v }) }))].map((c) =>
           h(
             "label",
             { class: "ct-check" },
@@ -265,7 +307,8 @@ function editTasks(schema, current, saved) {
       for (const s of TASK_SLOTS) out[s.key] = m[s.key] ?? null;
       out.templates = m.templates ? { type: m.templates.type, itemType: m.templates.itemType } : null;
       // Left out when off, as a model written by hand would be.
-      if (m.timeLogs) out.timeLogs = { ...m.timeLogs, description: m.timeLogs.description ?? null, askOn: m.timeLogs.askOn ?? [] };
+      // The statuses that ask are drawn only with a status field: without one, none is sent.
+      if (m.timeLogs) out.timeLogs = { ...m.timeLogs, description: m.timeLogs.description ?? null, askOn: m.status ? (m.timeLogs.askOn ?? []) : [] };
       return out;
     },
     missing: () => [
@@ -353,7 +396,8 @@ function editWorkload(schema, current, tasks, saved) {
     read: () => ({
       person: m.person,
       group: m.group ?? null,
-      tasks: { assignees: m.tasks.assignees, bid: m.tasks.bid, closed: m.tasks.closed ?? [] },
+      // The statuses that no longer count are drawn only with the task model's status field: without it, none is sent.
+      tasks: { assignees: m.tasks.assignees, bid: m.tasks.bid, closed: statusField ? (m.tasks.closed ?? []) : [] },
       bookings: m.bookings ? { ...m.bookings, leave: m.bookings.kind ? (m.bookings.leave ?? []) : [] } : null,
       hoursPerDay: Number(m.hoursPerDay) || 8,
     }),
