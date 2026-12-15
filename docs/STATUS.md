@@ -408,3 +408,19 @@ ShotGrid parity stage 13, the admin panel (plan A7, small PRs):
   - **Workload model form:** the person type and its group; the task fields that assign and bid; the statuses that no longer count; hours per day; bookings (type, person, dates, project, kind, leave kinds, share of the day).
   - **Choices.** Each slot offers only the fields the server would take (`lib/model-forms.js`, tested against the server's rules). An empty required slot is marked before anything is sent. A refusal from the server is shown next to the slot it names (for example `templates.type: …`).
   - **Screenshots:** `docs/plans/shotgrid-parity/p13/admin-settings-before.png` and `admin-models*.png`.
+
+Performance, cold filter-panel counts (`stage/p14-perf-counts`, 2026-12-15; `docs/benchmarks/2026-12-15-counts.md`):
+- **Cause.** On 100k tasks a cold default panel spent its time in three places:
+  - unnesting every task's list row by row (assignees, tags: 100–140 ms each, though there are only ~300 distinct lists);
+  - a `dense_rank()` that cut nothing (~30 ms on the 12,500-shot link);
+  - status and step reading the table instead of their index: every part selected `t.id` and carried the other sections' link hops.
+
+  The 4 parallel parts also competed with PostgreSQL's own parallel workers, and the longest part started last.
+- **Fix (`apps/server/src/data/aggregate.ts`).**
+  - Count-only queries count rows per distinct list before unnesting.
+  - No `dense_rank()` where nothing is cut.
+  - Each part reads only its own columns and hops, so status and step use index-only scans.
+  - The costliest parts run first, with `max_parallel_workers_per_gather = 0` while parts run side by side.
+- **Result.** Default panel, nothing ticked: 154.5 → 128.3 ms p95, under the 150 ms budget. Cold through the cache: 157.7 → 128.6 ms. The status tick alone: 100.6 → 61.6 ms.
+- **Still over:** 10 heavy sections, 259 → 194 ms.
+- **Workload (ADR-0064), first measurement** (`tools/bench/src/workload.ts`, `npm run workload -w @coreline/bench`). It is 1.2–1.5 s p95 for 300 people over 12–26 weeks, and truncated: the 20,000-task read limit cuts the grid. One department takes 243 ms. Next: compute the load in SQL behind the same endpoint (ADR-0064 option 2 / amendment).

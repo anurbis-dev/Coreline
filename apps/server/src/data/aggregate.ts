@@ -165,6 +165,11 @@ type Role =
 
 interface Part {
   sets: GroupSet[];
+  /**
+   * A rough cost, to start the costliest parts first: on a few connections the panel takes as long as its last part
+   * to finish, so a long part started last makes the whole wait for it.
+   */
+  weight: number;
   /** Renders the part with the statement's column shape. */
   render(shape: { levels: number; breakdowns: number; aggs: number }): string;
 }
@@ -287,7 +292,7 @@ export async function runAggregates(
 
     // Unnest joins: a list's elements, one row each; an empty list gives one row with no value. Lists hold no
     // duplicates (the write path drops them, values.ts), so a record counts once per value without a DISTINCT.
-    const unnests = new Map<string, { alias: string; sql: string }>();
+    const unnests = new Map<string, { alias: string; sql: string; list: string; element: string }>();
     const elementsOf = (v: Native, path: string): Native & { unnest: string } => {
       let u = unnests.get(path);
       const link = v.def.type === "multi_entity";
@@ -295,7 +300,7 @@ export async function runAggregates(
         const a = `u${unnests.size + 1}`;
         const list = v.list!;
         const element = link ? `(e.x->>'id')::bigint AS c0, (e.x->>'type') AS c1` : `(e.x #>> '{}') AS c0`;
-        u = { alias: a, sql: `LEFT JOIN LATERAL (SELECT ${element} FROM jsonb_array_elements(CASE WHEN jsonb_typeof(${list}) = 'array' THEN ${list} ELSE '[]'::jsonb END) AS e(x)) ${a} ON TRUE` };
+        u = { alias: a, sql: unnestJoin(a, list, element), list, element };
         unnests.set(path, u);
       }
       const cols = link ? [`${u.alias}.c0`, `${u.alias}.c1`] : [`${u.alias}.c0`];
@@ -503,11 +508,44 @@ export async function runAggregates(
       const own = new Set(group[0]!.unnests);
       const used = [...new Set(group.flatMap((s) => s.cols))];
       const usedNatives = used.flatMap(colNames);
-      const innerCols = ["t.id AS _id", ...inner.filter((c) => !c.unnest || own.has(c.unnest)).map((c) => `${c.sql} AS ${c.name}`)];
-      const joins = [...[...hops.values()].map((h) => h.sql), ...[...unnests.values()].filter((u) => own.has(u.alias)).map((u) => u.sql)];
-      // OFFSET 0 keeps the subquery from being flattened: flattened, two columns with the same expression (a level and
-      // a breakdown of the same field) would become one grouping expression and the sets could not be told apart.
-      const from = `SELECT ${innerCols.join(", ")} FROM "${type.table}" t ${joins.join(" ")} ${base.where.length ? `WHERE ${base.where.join(" AND ")}` : ""} OFFSET 0`;
+      const where = base.where.length ? `WHERE ${base.where.join(" AND ")}` : "";
+      // Only the link hops this part's columns go through (and the hops those go through): an unused hop would still
+      // read the link column of every row and keep a section over an indexed column from reading the index alone.
+      const partCols = inner.filter((c) => (!c.unnest || own.has(c.unnest)) && (c.name[0] === "v" || usedNatives.includes(c.name)));
+      const reads = [...partCols.map((c) => c.sql), ...[...unnests.values()].filter((u) => own.has(u.alias)).map((u) => u.list)].join(" ");
+      const hopList = [...hops.values()];
+      const wanted = new Set<string>();
+      for (let k = hopList.length - 1; k >= 0; k--) {
+        const h = hopList[k]!;
+        const refs = `${reads} ${hopList.filter((x) => wanted.has(x.alias)).map((x) => x.sql).join(" ")}`;
+        if (new RegExp(`\\b${h.alias}\\.`).test(refs)) wanted.add(h.alias);
+      }
+      const hopJoins = hopList.filter((h) => wanted.has(h.alias)).map((h) => h.sql);
+      // Counts alone over a list: the records are first counted per distinct list value (a project's tasks share a few
+      // hundred assignee lists, a handful of tag lists), and only those lists are unnested, each element weighing its
+      // list's count. Unnesting every record's list cost most of a cold panel (docs/benchmarks/2026-12-15-counts.md).
+      const preCounted = aggs.length === 0 && own.size > 0;
+      let from: string;
+      if (preCounted) {
+        const needed = new Set(usedNatives);
+        const plain = inner.filter((c) => !c.unnest && needed.has(c.name));
+        const lists = [...unnests.values()].filter((u) => own.has(u.alias));
+        const grouped = [...plain.map((c) => `${c.sql} AS ${c.name}`), ...lists.map((u) => `${u.list} AS ${u.alias}_l`)];
+        const pre = `SELECT ${grouped.join(", ")}, count(*) AS _n FROM "${type.table}" t ${hopJoins.join(" ")} ${where} GROUP BY ${grouped.map((_, i) => i + 1).join(", ")}`;
+        const cols = [...plain.map((c) => `p.${c.name}`), ...inner.filter((c) => c.unnest && own.has(c.unnest)).map((c) => `${c.sql} AS ${c.name}`), "p._n"];
+        from = `SELECT ${cols.join(", ")} FROM (${pre}) p ${lists.map((u) => unnestJoin(u.alias, `p.${u.alias}_l`, u.element)).join(" ")} OFFSET 0`;
+      } else {
+        // Only the columns the sets read: a section over an indexed column then reads the index alone, not the rows.
+        // Aggregate inputs (v…) are read by every set; level and breakdown columns (g…, b…) only by the sets that group by them.
+        const needed = new Set(usedNatives);
+        const innerCols = inner.filter((c) => (!c.unnest || own.has(c.unnest)) && (c.name[0] === "v" || needed.has(c.name))).map((c) => `${c.sql} AS ${c.name}`);
+        if (innerCols.length === 0) innerCols.push("1 AS _one");
+        const joins = [...hopJoins, ...[...unnests.values()].filter((u) => own.has(u.alias)).map((u) => u.sql)];
+        // OFFSET 0 keeps the subquery from being flattened: flattened, two columns with the same expression (a level and
+        // a breakdown of the same field) would become one grouping expression and the sets could not be told apart.
+        from = `SELECT ${innerCols.join(", ")} FROM "${type.table}" t ${joins.join(" ")} ${where} OFFSET 0`;
+      }
+      const countExpr = preCounted ? "sum(x._n)::bigint" : "count(*)";
       // GROUPING() of every grouped column tells the sets apart: a bit is 1 for a column the set does not group by.
       const sExpr = usedNatives.length
         ? `CASE GROUPING(${usedNatives.map((c) => `x.${c}`).join(", ")}) ${group.map((s) => `WHEN ${groupingMask(usedNatives, s.cols.flatMap(colNames))} THEN ${s.id}`).join(" ")} END`
@@ -533,7 +571,7 @@ export async function runAggregates(
       const ranked = group.filter((s) => rankedChain(s) !== null);
       const rootCaps = ranked.length ? `CASE s ${ranked.map((s) => `WHEN ${s.id} THEN ${chains[rankedChain(s)!]!.limit + 1}`).join(" ")} ELSE ${UNCUT} END` : `${UNCUT}`;
       const counted = group.filter((s) => s.byCount).map((s) => s.id);
-      const order = [...(counted.length ? [`CASE WHEN ${sExpr} IN (${counted.join(", ")}) THEN -count(*) END`] : []), ...usedNatives.map((c) => `x.${c} ASC NULLS LAST`)];
+      const order = [...(counted.length ? [`CASE WHEN ${sExpr} IN (${counted.join(", ")}) THEN -${countExpr} END`] : []), ...usedNatives.map((c) => `x.${c} ASC NULLS LAST`)];
       const caps = `CASE s ${group.map((s) => `WHEN ${s.id} THEN ${s.cap + 1}`).join(" ")} END`;
       // Level i of the output: the one chain grouped in a set (the others' columns are null there).
       const levelJson = (i: number): string | null => {
@@ -543,19 +581,24 @@ export async function runAggregates(
       const bkJson = (j: number) => (used.includes(`b${j}`) ? breakdowns[j]!.json(breakdowns[j]!.names.map((c) => `x.${c}`)) : null);
       parts.push({
         sets: group,
+        // Lists and links are the costly groupings: an unnested list, a link hop, a link column ordered by count (many
+        // groups, all ranked).
+        weight: 2 * own.size + 2 * hopJoins.length + (group.some((s) => s.byCount) ? 3 : 0),
         render: (sh) => {
           const cols = [
             `${qi} AS q`,
             `${sExpr} AS s`,
             ...range(sh.levels).map((i) => `${(i < depth && levelJson(i)) || "NULL::jsonb"} AS g${i}`),
             ...range(sh.breakdowns).map((j) => `${(j < breakdowns.length && bkJson(j)) || "NULL::jsonb"} AS b${j}`),
-            "count(*) AS n",
+            `${countExpr} AS n`,
             ...range(sh.aggs).map((k) => {
               const e = k < outer.length ? outer[k]!(own) : null;
               return `${e ? `to_jsonb(${e})` : "NULL::jsonb"} AS a${k}`;
             }),
             `row_number() OVER (PARTITION BY ${partition.join(", ")} ORDER BY ${order.join(", ") || "1"}) AS rn`,
-            `dense_rank() OVER (PARTITION BY ${sExpr} ORDER BY ${firstLevel.join(", ") || "1"}) AS r0`,
+            // Ranking the first level matters only where a chain ordered by value is cut by it; elsewhere it would sort
+            // every group again for nothing (a 12,500-shot link: a fifth of its section's time).
+            ranked.length ? `dense_rank() OVER (PARTITION BY ${sExpr} ORDER BY ${firstLevel.join(", ") || "1"}) AS r0` : "1 AS r0",
           ];
           return `SELECT * FROM (SELECT ${cols.join(", ")} FROM (${from}) x ${groupBy}) p WHERE rn <= ${caps} AND r0 <= ${rootCaps}`;
         },
@@ -563,7 +606,8 @@ export async function runAggregates(
     }
   }
 
-  const rows = await runParts(db, parts.map((p) => p.render(shape)), params);
+  const order = parts.map((p, i) => ({ p, i })).sort((a, b) => b.p.weight - a.p.weight || a.i - b.i);
+  const rows = await runParts(db, order.map(({ p }) => p.render(shape)), params);
 
   // Level rows first (they make the groups), then breakdowns and distinct counts fill them in.
   const results: AggregateResult[] = plans.map((p) => ({ count: 0, values: {}, groups: [], truncated: false, ...(p.facets ? { facets: range(p.chains).map(() => ({ groups: [], truncated: false })) } : {}) }));
@@ -625,10 +669,16 @@ export async function runAggregates(
   return results;
 }
 
+/** A lateral join giving a list's elements, one row each; an empty list gives one row with no value. */
+function unnestJoin(alias: string, list: string, element: string): string {
+  return `LEFT JOIN LATERAL (SELECT ${element} FROM jsonb_array_elements(CASE WHEN jsonb_typeof(${list}) = 'array' THEN ${list} ELSE '[]'::jsonb END) AS e(x)) ${alias} ON TRUE`;
+}
+
 /**
  * Runs the parts: with a pool, each as its own statement on up to PARALLEL_PARTS connections (each part is one scan,
- * so separate connections use separate cores), all in one exported snapshot so totals and sections agree; with one
- * client, as one statement. Parameters are renumbered per statement, which is safe because every placeholder is
+ * so separate connections use separate cores), all in one exported snapshot so totals and sections agree, in the
+ * order given (costliest first). When the parts fill every connection, PostgreSQL's per-query parallel workers are
+ * off; with fewer parts they keep the idle cores busy. With one client, as one statement. Parameters are renumbered per statement, which is safe because every placeholder is
  * written `$n::type` and nothing else in the SQL contains a "$".
  */
 async function runParts(db: pg.Pool | pg.ClientBase, parts: string[], params: unknown[]): Promise<Array<Record<string, unknown>>> {
@@ -666,6 +716,9 @@ async function runParts(db: pg.Pool | pg.ClientBase, parts: string[], params: un
   const others: pg.PoolClient[] = [];
   try {
     await first.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    // Parts on every connection already use every core: PostgreSQL's own parallel workers on top only crowd them.
+    const crowded = statements.length >= PARALLEL_PARTS;
+    if (crowded) await first.query("SET LOCAL max_parallel_workers_per_gather = 0");
     const snapshot = String((await first.query("SELECT pg_export_snapshot() AS s")).rows[0].s);
     if (!/^[0-9A-F-]+$/i.test(snapshot)) throw new Error(`unexpected snapshot id "${snapshot}"`);
     const more = Math.min(PARALLEL_PARTS, statements.length) - 1;
@@ -676,6 +729,7 @@ async function runParts(db: pg.Pool | pg.ClientBase, parts: string[], params: un
         others.push(c);
         await c.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
         await c.query(`SET TRANSACTION SNAPSHOT '${snapshot}'`);
+        if (crowded) await c.query("SET LOCAL max_parallel_workers_per_gather = 0");
         await work(c);
       }),
     ]);
