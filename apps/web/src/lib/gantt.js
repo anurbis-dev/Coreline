@@ -156,3 +156,41 @@ export function defaultRange(today, bars = []) {
 export function todayDay(now = new Date()) {
   return Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) / DAY;
 }
+
+/**
+ * @typedef {{ id: number, other: number, dir: "in" | "out", side: "up" | "down" | "off" }} FarLink a dependency with one
+ *   end drawn (`id`) and the other not: `in` the drawn task waits for `other`, `out` `other` waits for it; `side` where
+ *   `other` is: in a row above or below the rows drawn, or nowhere to draw an arrow to (not on the page, or in a row
+ *   drawn without a bar)
+ */
+
+/**
+ * The dependencies that leave the rows drawn, so their arrows can run to the edge instead of vanishing.
+ * @param {Iterable<number>} drawn the tasks with a bar in the rows drawn
+ * @param {Iterable<[number, number[]]>} loaded every loaded task with the tasks it waits for
+ * @param {(id: number) => number | null} rowOf a task's row on the page, or null when it has none
+ * @param {number} first the first row drawn
+ * @param {number} last the row after the last one drawn
+ * @returns {FarLink[]}
+ */
+export function farLinks(drawn, loaded, rowOf, first, last) {
+  const here = new Set(drawn);
+  /** @param {number} other @returns {"up" | "down" | "off"} */
+  const side = (other) => {
+    const row = rowOf(other);
+    return row === null || (row >= first && row < last) ? "off" : row < first ? "up" : "down";
+  };
+  /** @type {FarLink[]} */
+  const out = [];
+  // Each pair once: a dependency between two tasks drawn, or between two tasks not drawn, is not a far link.
+  for (const [id, ups] of loaded) {
+    for (const up of ups) {
+      if (up === id) continue;
+      const a = here.has(id);
+      const b = here.has(up);
+      if (a && !b) out.push({ id, other: up, dir: "in", side: side(up) });
+      else if (b && !a) out.push({ id: up, other: id, dir: "out", side: side(id) });
+    }
+  }
+  return out;
+}

@@ -289,6 +289,7 @@ export class CtGrid extends HTMLElement {
     this.summaryWatch?.stop();
     this.summaryWatch = null;
     this.releaseView();
+    this.gantt?.dispose();
     cancelAnimationFrame(this.frame);
     clearTimeout(this.searchTimer);
     clearInterval(this.thumbnailTimer);
@@ -1228,6 +1229,7 @@ export class CtGrid extends HTMLElement {
     this.cards = null;
     this.list = null;
     this.detail = null;
+    this.gantt?.dispose();
     this.gantt = null;
     const parts = [];
     if (config.viewMode === "table") {

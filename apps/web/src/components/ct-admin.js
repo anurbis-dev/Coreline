@@ -16,6 +16,7 @@ import { renderNotificationRules } from "./admin-notifications.js";
 import { renderFields, renderStatusLists, renderTypes } from "./admin-schema.js";
 import { renderSettings, renderStorage } from "./admin-server.js";
 import { renderDeck } from "./admin-deck.js";
+import { watchListSearch } from "./admin-list-search.js";
 
 /** @type {{ key: string, label: string, draw: (el: HTMLElement) => Promise<void> }[]} */
 export const ADMIN_SECTIONS = [
@@ -38,6 +39,13 @@ export const ADMIN_SECTIONS = [
 export class CtAdmin extends HTMLElement {
   /** @type {{ section?: string, type?: string, project?: string, user?: string }} */
   params = {};
+  /** Stops the search boxes of the lists (plan A7). @type {(() => void) | null} */
+  stopSearch = null;
+
+  disconnectedCallback() {
+    this.stopSearch?.();
+    this.stopSearch = null;
+  }
 
   connectedCallback() {
     document.title = `${t("admin.title")} · ${t("app.name")}`;
@@ -58,6 +66,8 @@ export class CtAdmin extends HTMLElement {
       ),
       body,
     );
+    this.stopSearch?.();
+    this.stopSearch = watchListSearch(body);
     if (!section) {
       render(body, h("p", {}, t("notFound.title")));
       return;

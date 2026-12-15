@@ -5657,6 +5657,16 @@ a.ct-overview__part:focus-visible {
   stroke-dasharray: 4 3;
 }
 
+/* A dependency on a task not on the page (filtered out or not loaded). */
+.ct-gantt__arrow--off {
+  stroke-dasharray: 2 3;
+}
+
+.ct-gantt__task:focus-visible {
+  outline: 2px solid var(--ct-accent);
+  outline-offset: 1px;
+}
+
 .ct-gantt__task {
   position: absolute;
   top: 20%;
@@ -6411,4 +6421,49 @@ a:focus-visible > .ct-chart__hit {
 
 .ct-review__status:empty {
   display: none;
+}
+
+/* Admin lists (plan A7): a search box above each long list, and denser rows with a mouse. */
+.ct-admin__search {
+  display: flex;
+  align-items: center;
+  gap: var(--ct-space-2);
+  max-width: 28rem;
+  margin: var(--ct-space-2) 0 0;
+  color: var(--ct-muted);
+}
+
+.ct-admin__search .ct-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.ct-admin__search-count {
+  min-width: 4rem;
+  font-size: var(--ct-text-sm);
+  white-space: nowrap;
+}
+
+.ct-admin__search + .ct-list {
+  margin-top: var(--ct-space-2);
+}
+
+.ct-list[data-searched] [data-reorder] {
+  visibility: hidden;
+}
+
+.ct-list__item + .ct-list__item.ct-list__item--first {
+  border-top: 0;
+}
+
+@media (pointer: fine) {
+  .ct-admin__body .ct-list__item:not(.ct-list__item--link) {
+    min-height: 0;
+    padding: var(--ct-space-1) var(--ct-space-3);
+  }
+
+  .ct-admin__body .ct-list__item .ct-button {
+    min-height: 1.5rem;
+    padding-block: 0;
+  }
 }
