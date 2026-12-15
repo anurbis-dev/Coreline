@@ -44,6 +44,7 @@ test("what an incomplete rule lacks", () => {
   assert.deepEqual(ruleFrom({ ...base, rows: [{ mode: "any", values: [], then: "ip" }] }), { ok: false, error: "rollup.needValues" });
   assert.deepEqual(ruleFrom({ ...base, rows: [{ mode: "any", values: ["ip"], then: "" }] }), { ok: false, error: "rollup.needThen" });
   assert.ok(ruleFrom({ ...base, else: "wtg", rows: [] }).ok, "only a fallback is a rule");
+  assert.deepEqual(ruleFrom({ ...base, rows: [{ mode: "any", values: Array.from({ length: 51 }, (_, i) => `v${i}`), then: "ip" }] }), { ok: false, error: "rollup.tooManyValues" });
 });
 
 test("an unchanged rule is the same, whatever its key order", () => {

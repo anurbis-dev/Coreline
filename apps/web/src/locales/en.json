@@ -1687,5 +1687,7 @@
   "rollup.needRule": "Add a rule or an “Otherwise” value.",
   "rollup.needValues": "Each rule needs at least one value to look for.",
   "rollup.needThen": "Each rule needs the value it gives.",
-  "rollup.tooMany": "At most 20 rules."
+  "rollup.tooMany": "At most {count} rules.",
+  "rollup.tooManyValues": "A rule looks for at most {count} values.",
+  "rollup.broken": "The stored rule reads {link} and its field \"{field}\", which are no longer offered (retired or changed). It is kept as it is unless you edit it here."
 }

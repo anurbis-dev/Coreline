@@ -4,7 +4,7 @@
 import { t } from "../i18n/index.js";
 import { h, render } from "../lib/dom.js";
 import { FormError } from "../lib/form.js";
-import { MAX_RULES, rollupSources, rowsOf, ruleFrom, sameRule, storedRule } from "../lib/rollup-rule.js";
+import { MAX_RULES, MAX_VALUES, rollupSources, rowsOf, ruleFrom, sameRule, storedRule } from "../lib/rollup-rule.js";
 import { choicesOf } from "../lib/schema.js";
 import { icon } from "../ui/icons.js";
 
@@ -52,8 +52,22 @@ export function rollupEditor(schema, type, field, parentChoices) {
   const auto = /** @type {HTMLInputElement} */ (h("input", { type: "checkbox", checked: Boolean(stored?.auto) }));
   const list = h("ol", { class: "ct-rollup__rules" });
   const body = h("div", { class: "ct-rollup__body" });
-  /** @type {RuleRow[]} */
-  let rows = rowsOf(stored);
+  /** The rows as edited; values of another field stay, so switching the field back keeps them. @type {RuleRow[]} */
+  const rows = rowsOf(stored);
+  /** "Otherwise", as chosen ("" is no suggestion). */
+  let elseValue = stored?.else ?? "";
+  /** The selects of the rules' results, with their rows. @type {WeakMap<HTMLSelectElement, RuleRow>} */
+  const thenRows = new WeakMap();
+  /** The field's own values, the last valid list while a new choice is being typed. @type {Choice[]} */
+  let lastChoices = [];
+  const mine = () => {
+    try {
+      lastChoices = parentChoices();
+    } catch {
+      // A choice key still being typed: the list as it was.
+    }
+    return lastChoices;
+  };
 
   const sourceKey = (/** @type {{ type: { key: string }, via: { key: string } }} */ s) => `${s.type.key}.${s.via.key}`;
   fill(
@@ -62,18 +76,32 @@ export function rollupEditor(schema, type, field, parentChoices) {
     stored ? `${stored.type}.${stored.via}` : undefined,
   );
   const current = () => sources.find((s) => sourceKey(s) === source.value) ?? null;
+  // A stored rule whose link or field is no longer offered (retired): kept as it is until the section is edited.
+  const storedSource = stored ? sources.find((s) => sourceKey(s) === `${stored.type}.${stored.via}`) : undefined;
+  const broken = Boolean(stored && (!storedSource || !storedSource.fields.some((f) => f.key === stored.field)));
+  let touched = false;
   const childChoices = () => {
     const s = current();
     const f = s?.fields.find((x) => x.key === childField.value);
     return f ? choicesOf(schema, /** @type {Field} */ (f)) : [];
   };
 
-  /** Keeps the rows' values when they still exist; draws the rules. */
+  /**
+   * A result select with this field's values; a value no longer among them is cleared, so the form says it is missing.
+   * @param {HTMLSelectElement} select
+   * @param {string} blank
+   * @param {string} value
+   * @returns {string} the value it shows
+   */
+  const fillValues = (select, blank, value) => {
+    const options = [{ value: "", label: blank }, ...mine().map(choiceOption)];
+    fill(select, options, value);
+    return options.some((o) => o.value === value) ? value : "";
+  };
+
+  /** Draws the rules; the boxes show the values the chosen field has. */
   const drawRules = () => {
     const values = childChoices();
-    const mine = parentChoices();
-    const known = new Set(values.map((c) => c.key));
-    rows = rows.map((r) => ({ ...r, values: r.values.filter((v) => known.has(v)) }));
     render(
       list,
       ...rows.map((row, i) => {
@@ -84,12 +112,16 @@ export function rollupEditor(schema, type, field, parentChoices) {
         ], row.mode);
         mode.addEventListener("change", () => (row.mode = mode.value === "all" ? "all" : "any"));
         const then = /** @type {HTMLSelectElement} */ (h("select", { class: "ct-input", "aria-label": t("rollup.then") }));
-        fill(then, [{ value: "", label: t("rollup.pick") }, ...mine.map(choiceOption)], row.then);
+        row.then = fillValues(then, t("rollup.pick"), row.then);
+        thenRows.set(then, row);
         then.addEventListener("change", () => (row.then = then.value));
         const checks = values.map((c) => {
           const box = h("input", { type: "checkbox", checked: row.values.includes(c.key) });
           box.addEventListener("change", () => {
-            row.values = values.map((x) => x.key).filter((k) => (k === c.key ? box.checked : row.values.includes(k)));
+            row.values = box.checked ? [...row.values.filter((k) => k !== c.key), c.key] : row.values.filter((k) => k !== c.key);
+            // In the field's own order.
+            const order = values.map((x) => x.key);
+            row.values.sort((a, b) => order.indexOf(a) - order.indexOf(b));
           });
           return h("label", { class: "ct-check ct-rollup__value" }, box, c.label ?? c.key);
         });
@@ -128,7 +160,7 @@ export function rollupEditor(schema, type, field, parentChoices) {
         );
       }),
     );
-    fill(otherwise, [{ value: "", label: t("rollup.noSuggestion") }, ...mine.map(choiceOption)], otherwise.value || (stored?.else ?? ""));
+    elseValue = fillValues(otherwise, t("rollup.noSuggestion"), elseValue);
     add.disabled = rows.length >= MAX_RULES;
   };
 
@@ -153,15 +185,21 @@ export function rollupEditor(schema, type, field, parentChoices) {
       t("rollup.addRule"),
     )
   );
+  otherwise.addEventListener("change", () => (elseValue = otherwise.value));
   source.addEventListener("change", drawFields);
   childField.addEventListener("change", drawRules);
   // The field's own values can change in the same form (a choice field's list): the "then" lists follow on focus.
   body.addEventListener("focusin", (e) => {
-    if (e.target instanceof HTMLSelectElement && (e.target.getAttribute("aria-label") === t("rollup.then") || e.target === otherwise)) {
-      const keep = e.target.value;
-      const blank = e.target === otherwise ? t("rollup.noSuggestion") : t("rollup.pick");
-      fill(e.target, [{ value: "", label: blank }, ...parentChoices().map(choiceOption)], keep);
-    }
+    const el = e.target;
+    if (!(el instanceof HTMLSelectElement)) return;
+    if (el === otherwise) elseValue = fillValues(el, t("rollup.noSuggestion"), elseValue);
+    const row = thenRows.get(el);
+    if (row) row.then = fillValues(el, t("rollup.pick"), row.then);
+  });
+  // Any edit in the section makes it the rule to save, even one that was broken.
+  body.addEventListener("change", () => (touched = true));
+  body.addEventListener("click", (e) => {
+    if (e.target instanceof Element && e.target.closest("button")) touched = true;
   });
   drawFields();
 
@@ -186,15 +224,20 @@ export function rollupEditor(schema, type, field, parentChoices) {
     { class: "ct-rollup" },
     h("label", { class: "ct-check" }, on, t("rollup.on")),
     sources.length ? null : h("p", { class: "ct-form__hint ct-muted" }, t("rollup.noSources", { type: type.label })),
+    broken && stored ? h("p", { class: "ct-form__error", role: "alert" }, t("rollup.broken", { link: `${stored.type}.${stored.via}`, field: stored.field })) : null,
     body,
   );
   return {
     element,
     read: () => {
       if (!on.checked) return stored ? null : undefined;
+      // A broken rule nobody edited stays as stored: saving the field's label does not rewrite it.
+      if (broken && !touched) return undefined;
       const s = current();
-      const r = ruleFrom({ type: s?.type.key ?? "", via: s?.via.key ?? "", field: childField.value, rows, else: otherwise.value, auto: auto.checked });
-      if (!r.ok) throw new FormError(t(r.error));
+      const known = new Set(childChoices().map((c) => c.key));
+      const now = rows.map((r) => ({ ...r, values: r.values.filter((v) => known.has(v)) }));
+      const r = ruleFrom({ type: s?.type.key ?? "", via: s?.via.key ?? "", field: childField.value, rows: now, else: elseValue, auto: auto.checked });
+      if (!r.ok) throw new FormError(t(r.error, { count: r.error === "rollup.tooMany" ? MAX_RULES : MAX_VALUES }));
       return sameRule(r.rule, stored) ? undefined : r.rule;
     },
   };

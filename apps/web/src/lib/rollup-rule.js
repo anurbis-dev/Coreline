@@ -11,6 +11,8 @@
 
 /** Rules a field may have, as the server allows. */
 export const MAX_RULES = 20;
+/** Values one rule may look for, as the server allows. */
+export const MAX_VALUES = 50;
 
 /** @param {RField} f */
 const targetsOf = (f) => f.targets ?? f.settings?.targets ?? [];
@@ -66,6 +68,7 @@ export function ruleFrom(form) {
   const rules = [];
   for (const row of form.rows) {
     if (!row.values.length) return { ok: false, error: "rollup.needValues" };
+    if (row.values.length > MAX_VALUES) return { ok: false, error: "rollup.tooManyValues" };
     if (!row.then) return { ok: false, error: "rollup.needThen" };
     rules.push(row.mode === "all" ? { all: row.values, then: row.then } : { any: row.values, then: row.then });
   }
