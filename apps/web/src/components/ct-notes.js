@@ -13,6 +13,8 @@ import { navigate, scrollKeeper } from "../lib/router.js";
 import { loadSchema } from "../lib/schema.js";
 import { currentUser } from "../lib/session.js";
 import { views } from "../lib/views.js";
+import { noteLinks } from "../lib/note-cards.js";
+import { MEDIA_EVENT, NoteMedia, attachments, cardThumb, linkChips } from "./note-card.js";
 
 /**
  * @typedef {import("../lib/schema.js").Schema} Schema
@@ -62,6 +64,10 @@ export class CtNotes extends HTMLElement {
   filters = h("div", { class: "ct-notes__filters", role: "group" });
   message = h("p", { class: "ct-form__error", role: "alert" });
   count = h("span", { class: "ct-count ct-num" }, "…");
+  /** Thumbnails of linked records and attachments' addresses, kept while the page is open. */
+  media = new NoteMedia();
+  /** @type {Schema | null} */
+  schema = null;
   frame = 0;
   onChange = () => {
     cancelAnimationFrame(this.frame);
@@ -87,12 +93,15 @@ export class CtNotes extends HTMLElement {
     this.unsubscribe?.();
     this.unsubscribe = null;
     links.removeEventListener(NAMES_EVENT, this.onChange);
+    this.media.removeEventListener(MEDIA_EVENT, this.onChange);
+    this.media.disconnect();
   }
 
   /** @param {Schema} schema */
   start(schema) {
     if (!this.isConnected) return;
     links.setTypes(schema.entityTypes);
+    this.schema = schema;
     this.notes = notesOf(schema);
     const title = h("h1", { class: "ct-toolbar__title", tabindex: "-1" }, t("notes.title"));
     document.title = `${t("notes.title")} · ${t("app.name")}`;
@@ -113,6 +122,7 @@ export class CtNotes extends HTMLElement {
     );
     this.keeper = scrollKeeper(/** @type {HTMLElement} */ (this.querySelector(".ct-notes__body")));
     links.addEventListener(NAMES_EVENT, this.onChange);
+    this.media.addEventListener(MEDIA_EVENT, this.onChange);
     this.drawFilters();
     this.subscribe();
   }
@@ -175,20 +185,36 @@ export class CtNotes extends HTMLElement {
     if (view.ids.length === 0) return render(this.list, h("li", { class: "ct-muted ct-notes__empty" }, t("notes.empty")));
     void view.ensure(0, LIMIT).catch((e) => (this.message.textContent = errorText(e)));
     const body = notes.type.fields.find((f) => f.key === NOTE.body);
+    const schema = /** @type {Schema} */ (this.schema);
+    const shown = view.ids.slice(0, LIMIT).map((id) => {
+      const note = view.records.get(id);
+      return { id, note, l: note ? noteLinks(notes.type.fields, note.fields) : null };
+    });
+    this.media.wantThumbs(shown.flatMap((x) => (x.l ? [x.l] : [])));
+    // The pictures waiting to come into view belong to this draw; the previous draw's are let go.
+    this.media.forgetSeen();
     render(
       this.list,
-      view.ids.slice(0, LIMIT).map((id) => {
-        const note = view.records.get(id);
-        if (!note) return h("li", { class: "ct-notes__item" }, h("span", { class: "ct-grid__placeholder" }));
+      shown.map(({ id, note, l }) => {
+        if (!note || !l) return h("li", { class: "ct-notes__item" }, h("span", { class: "ct-grid__placeholder" }));
         const href = `/projects/${this.projectId}/notes/${id}`;
+        // A card (ADR-0067): the subject opens the note (the whole card is its target); the links inside open what they name.
         return h(
           "li",
-          { class: "ct-notes__item" },
+          { class: "ct-notes__item ct-note-card" },
+          cardThumb(schema, this.media, l, this.projectId),
           h(
-            "a",
-            { class: "ct-notes__link", href },
-            h("span", { class: "ct-notes__top" }, h("span", { class: "ct-notes__subject" }, String(note.fields[NOTE.subject] || t("notes.noSubject"))), statusChip(notes.statuses, note.fields[NOTE.status])),
+            "div",
+            { class: "ct-note-card__main" },
+            h(
+              "span",
+              { class: "ct-notes__top" },
+              h("a", { class: "ct-notes__subject ct-note-card__open", href }, String(note.fields[NOTE.subject] || t("notes.noSubject"))),
+              statusChip(notes.statuses, note.fields[NOTE.status]),
+            ),
             h("span", { class: "ct-notes__preview" }, body ? formatValue(body, note.fields[NOTE.body]) : ""),
+            linkChips(schema, l, this.projectId),
+            attachments(this.media, { type: NOTE.type, id }, l),
             h("span", { class: "ct-notes__byline ct-muted" }, byline(/** @type {any} */ (note))),
           ),
         );

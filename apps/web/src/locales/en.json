@@ -436,7 +436,6 @@
   "notes.about": "About",
   "notes.aboutHint": "Optional: a shot, asset, task or version this note is about.",
   "notes.aboutNothing": "Nothing in particular",
-  "notes.aboutRecord": "About: {name}",
   "notes.empty": "No notes with these statuses.",
   "notes.unavailable": "This project has no notes with statuses. An administrator can add them by importing the starter schema.",
   "notes.unknownAuthor": "Unknown author",
@@ -1861,5 +1860,7 @@
   "dailies.conflict": "This note was changed elsewhere; the box shows your text.",
   "dailies.keepMine": "Keep mine",
   "dailies.keptOpen": "Some dailies notes are not saved yet. The box stays open: go back to an item marked “Not saved” and try again.",
-  "dailies.lostOnLeave": "A dailies note could not be saved before the screening closed."
+  "dailies.lostOnLeave": "A dailies note could not be saved before the screening closed.",
+  "notes.fileUnavailable": "The file cannot be shown.",
+  "notes.fieldLabel": "{label}:"
 }
