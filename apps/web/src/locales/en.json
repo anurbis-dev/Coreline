@@ -1351,7 +1351,7 @@
   "grid.noLinkedFields": "No linked fields to add",
   "grid.linkedFieldsFull": "At most {max} linked columns: hide one to add another",
   "grid.linkedMissing": "The linked record cannot be reached any more: nothing was saved.",
-  "summary.title": "Summary",
+  "summary.title": "Session notes",
   "summary.none": "None",
   "summary.total": {
     "one": "{count} record",
@@ -1786,5 +1786,20 @@
   "dailies.conflict": "This note was changed elsewhere; the box shows your text.",
   "dailies.keepMine": "Keep mine",
   "dailies.keptOpen": "Some dailies notes are not saved yet. The box stays open: go back to an item marked “Not saved” and try again.",
-  "dailies.lostOnLeave": "A dailies note could not be saved before the screening closed."
+  "dailies.lostOnLeave": "A dailies note could not be saved before the screening closed.",
+  "summary.heading": "{list} · {date}",
+  "summary.loading": "Reading the session's notes…",
+  "summary.back": "Screening",
+  "summary.date": "Session date",
+  "summary.copy": "Copy as text",
+  "summary.download": "Download",
+  "summary.copied": "The summary is copied.",
+  "summary.copyFailed": "The summary could not be copied; use Download instead.",
+  "summary.status": "Status",
+  "summary.changed": "{by}: {from} → {to}",
+  "summary.noNotes": "No notes that day.",
+  "summary.empty": "This list has no items.",
+  "summary.hidden": "Item #{id} (not visible to you)",
+  "summary.open": "Notes summary",
+  "summary.openTitle": "Each item with its notes and status changes of this day, to copy or download"
 }

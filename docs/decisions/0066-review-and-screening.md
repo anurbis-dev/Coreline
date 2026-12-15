@@ -65,7 +65,14 @@ The box says why it cannot work when the note type has no link to the item's typ
 
 ### Session summary (PR 4)
 
-Planned: after a screening, a page lists each item with its notes and status changes since the session started. It can be copied as text and downloaded. Nothing is sent by email yet.
+"Notes summary" in the screening bar opens `/screen/:type/:id/:list/summary?date=YYYY-MM-DD` (today by default), the session's notes summary (`components/ct-screen-summary.js`, `lib/screen-summary.js`). It lists each item of the list in order with:
+- its status now;
+- its status changes during that local day, from the item's activity (who, when, from → to);
+- the notes made on it that day: topics whose `about` is the item, with author, time and text. This includes the dailies notes and any other note, such as notes mirrored from the review panel.
+
+It is built from reads the reader already has (`/api/query`, `/api/activity`), so it shows only what they may see; an item they may not see is named by its id. The date can be changed to read an earlier session.
+
+"Copy as text" puts the summary on the clipboard as Markdown-friendly text. "Download" saves the same text as a `.md` file. Nothing is sent by email yet; sending it out is a later step on top of the same text.
 
 ## Consequences
 
