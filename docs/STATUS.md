@@ -393,4 +393,8 @@ ShotGrid parity stage 13, the admin panel (plan A7, small PRs):
   - **How the boxes appear.** `watchListSearch` in `admin-list-search.js` watches the panel's body for lists with a `MutationObserver` (`ct-admin.js` only starts it), so new sections get a box without adding one. The query is kept across the sections' redraws, keyed by the page with its query string, the heading before the list and the list's place under it. A searched list hides its move buttons (marked `data-reorder`), because a move would pass rows that are not shown.
   - **Rows.** With a mouse, rows are denser: about 33 px instead of 55 px, with smaller row buttons. Touch screens keep touch-sized rows.
   - **Screenshots:** `docs/plans/shotgrid-parity/p13/`.
-- Next in A7: (2) "View as user" in Admin → Users on `GET /api/admin/users/:id/access`; (3) a form for the pipeline configuration.
+- **(2) View as user (`stage/p13-admin-view-as`, 2026-12-15)**:
+  - **Server.** `GET /api/admin/users/:id/access` also returns where the access comes from: `roles` (key, name, project or null, and the group when the role comes through one) and `memberOf` (project ids).
+  - **Web.** A "View as {name}" section on the user's page (`/admin/users/:id`), also in the Access dialog of the users list (`accessPanel` in `admin-access.js`). It shows a project picker (studio-wide or one project), the person's roles and projects, and one row per type they may see with view / create / edit / delete. Each row opens the fields they see, may change, and do not see, by label.
+  - **Screenshots:** `docs/plans/shotgrid-parity/p13/admin-access-before.png`, `admin-access-after.png`, `admin-view-as-page.png`.
+- Next in A7: (3) a form for the pipeline configuration.
