@@ -160,6 +160,9 @@ describe("HTTP sign-in and access", { skip: skipWithoutDb }, () => {
       admin: false,
       project: null,
       types: [{ key: "task", ops: { view: "all", create: "none", edit: "none", delete: "none" }, fields: { view: ["id", "created_at", "updated_at", "project", "name"], edit: [] } }],
+      // Where it comes from: the roles held (directly or through a group) and the projects the person is a member of.
+      roles: [{ key: "viewer", name: "Viewer", project: null, group: null }],
+      memberOf: [],
     });
     assert.equal((await req("GET", `/api/admin/users/${u.body.user.id}/access?project=1`, { token: admin })).body.project, 1);
     assert.equal((await req("GET", "/api/admin/users/999999/access", { token: admin })).status, 404);

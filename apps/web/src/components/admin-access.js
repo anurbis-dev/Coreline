@@ -26,7 +26,8 @@ import { accountFacts, keyList, newPasswordInputs, passwordRule, sessionList, sh
  * @typedef {import("../lib/rules.js").RuleModel} RuleModel
  * @typedef {"all" | "filtered" | "none"} OpAccess
  * @typedef {{ user: { id: number, login: string, name: string }, admin: boolean, project: number | null,
- *   types: { key: string, ops: Record<string, OpAccess>, fields: { view: "all" | string[], edit: "all" | string[] } }[] }} AccessReport
+ *   types: { key: string, ops: Record<string, OpAccess>, fields: { view: "all" | string[], edit: "all" | string[] } }[],
+ *   roles?: { key: string, name: string, project: number | null, group: string | null }[], memberOf?: number[] }} AccessReport
  */
 
 /** @type {Record<string, string>} */
@@ -159,8 +160,13 @@ export async function renderUsers(el) {
  * @param {number} id
  */
 export async function renderUserAccount(el, id) {
-  /** @type {[{ account: import("../lib/account.js").Account }, Option[]]} */
-  const [{ account }, persons] = await Promise.all([api("GET", `/admin/users/${id}/account`), personOptions()]);
+  /** @type {[{ account: import("../lib/account.js").Account }, Option[], Schema, Option[]]} */
+  const [{ account }, persons, schema, projects] = await Promise.all([
+    api("GET", `/admin/users/${id}/account`),
+    personOptions(),
+    loadSchema(),
+    recordOptions("project", "name").catch(() => []),
+  ]);
   const redraw = () => reload(el, () => renderUserAccount(el, id));
   const user = account.user;
   const self = user.id === currentUser()?.id;
@@ -190,6 +196,9 @@ export async function renderUserAccount(el, id) {
     self ? h("p", { class: "ct-muted" }, t("account.yourOwn")) : null,
     failure,
     accountFacts(account),
+    // "View as user" (plan A7): what this person may see and change.
+    h("h3", { class: "ct-admin__subtitle" }, t("admin.viewAs", { name: user.name })),
+    accessPanel(user, schema, projects),
     h("h3", { class: "ct-admin__subtitle" }, t("account.password")),
     h("p", { class: "ct-muted" }, passwordRule()),
     h(
@@ -285,61 +294,106 @@ async function resetPassword(user, self) {
 }
 
 /**
- * "Why can X see this?": the user's compiled access as a matrix, studio-wide or inside one project.
+ * "Why can X see this?": the access panel in a dialog, from the users list.
  * @param {AdminUser} user
  * @param {Schema} schema
  * @param {Option[]} projects
  */
 function showAccess(user, schema, projects) {
-  const body = h("div", { class: "ct-access" });
-  const select = h(
-    "select",
-    { class: "ct-input", id: "ct-access-project", onchange: () => load() },
-    h("option", { value: "" }, t("admin.everywhere")),
-    projects.map((p) => h("option", { value: p.value }, p.label)),
-  );
-  const load = () => {
-    render(body, h("p", { class: "ct-muted" }, t("app.loading")));
-    const project = refFrom(select.value);
-    api("GET", `/admin/users/${user.id}/access${project ? `?project=${project.id}` : ""}`).then(
-      (/** @type {AccessReport} */ report) => render(body, drawAccess(report, schema)),
-      (e) => render(body, h("p", { class: "ct-form__error", role: "alert" }, errorText(e))),
-    );
-  };
-  const dialog = h("dialog", { class: "ct-dialog", "aria-label": t("admin.accessOf", { name: user.name }) });
+  const dialog = h("dialog", { class: "ct-dialog ct-dialog--wide", "aria-label": t("admin.accessOf", { name: user.name }) });
   render(
     dialog,
     h(
       "form",
       { method: "dialog", class: "ct-dialog__form" },
       h("h2", { class: "ct-dialog__title" }, t("admin.accessOf", { name: user.name })),
-      h(
-        "div",
-        { class: "ct-dialog__body ct-form" },
-        h("p", { class: "ct-muted" }, t("admin.accessIntro")),
-        h("div", { class: "ct-form__field" }, h("label", { class: "ct-label", for: "ct-access-project" }, t("admin.inProject")), select),
-        body,
-      ),
+      h("div", { class: "ct-dialog__body ct-form" }, accessPanel(user, schema, projects)),
       h("div", { class: "ct-dialog__actions" }, h("span", { class: "ct-dialog__spacer" }), h("button", { type: "submit", class: "ct-button ct-button--primary" }, t("dialog.close"))),
     ),
   );
   dialog.addEventListener("close", () => dialog.remove());
   document.body.append(dialog);
   dialog.showModal();
-  load();
 }
 
 /**
- * The matrix: one row per visible type, a cell per operation, and the field counts.
+ * "View as user" (plan A7): what a person may see and change, studio-wide or inside one project. Where it comes from
+ * (their roles and projects), then one row per type they may see, with the operations and, opened, the fields they
+ * see, may change, and do not see.
+ * @param {{ id: number, name: string }} user
+ * @param {Schema} schema
+ * @param {Option[]} projects
+ */
+function accessPanel(user, schema, projects) {
+  const body = h("div", { class: "ct-access", "aria-live": "polite" });
+  const id = `ct-access-project-${user.id}`;
+  const select = h(
+    "select",
+    { class: "ct-input", id, onchange: () => load() },
+    h("option", { value: "" }, t("admin.everywhere")),
+    projects.map((p) => h("option", { value: p.value }, p.label)),
+  );
+  const load = () => {
+    body.setAttribute("aria-busy", "true");
+    const project = refFrom(select.value);
+    api("GET", `/admin/users/${user.id}/access${project ? `?project=${project.id}` : ""}`).then(
+      (/** @type {AccessReport} */ report) => render(body, drawAccess(report, schema, projects)),
+      (e) => render(body, h("p", { class: "ct-form__error", role: "alert" }, errorText(e))),
+    ).finally(() => body.setAttribute("aria-busy", "false"));
+  };
+  render(body, h("p", { class: "ct-muted" }, t("app.loading")));
+  load();
+  return h(
+    "div",
+    { class: "ct-access__panel" },
+    h("p", { class: "ct-muted" }, t("admin.accessIntro")),
+    h("div", { class: "ct-form__field ct-access__project" }, h("label", { class: "ct-label", for: id }, t("admin.inProject")), select),
+    body,
+  );
+}
+
+/**
+ * Where a person's access comes from, and the matrix: one row per visible type, a cell per operation, and the fields.
  * @param {AccessReport} report
  * @param {Schema} schema
+ * @param {Option[]} projects
  */
-function drawAccess(report, schema) {
+function drawAccess(report, schema, projects) {
+  const projectName = (/** @type {number} */ id) => projects.find((p) => p.value === `project:${id}`)?.label ?? `#${id}`;
   // "all" counts every field for view and the type's own fields for edit (system fields are never editable).
-  const fieldCount = (/** @type {"all" | string[]} */ list, /** @type {string} */ key, /** @type {"view" | "edit"} */ which) =>
-    list === "all" ? (entityType(schema, key)?.fields.filter((f) => which === "view" || !f.builtin).length ?? 0) : list.length;
+  const fieldsOf = (/** @type {string} */ key) => entityType(schema, key)?.fields ?? [];
+  const listOf = (/** @type {"all" | string[]} */ list, /** @type {string} */ key, /** @type {"view" | "edit"} */ which) =>
+    list === "all" ? fieldsOf(key).filter((f) => which === "view" || !f.builtin).map((f) => f.key) : list;
+  // The record's system columns are named here: the schema gives them their keys as labels.
+  /** @type {Record<string, string>} */
+  const system = { id: "admin.systemField.id", created_at: "admin.systemField.created_at", updated_at: "admin.systemField.updated_at", project: "admin.systemField.project" };
+  const label = (/** @type {string} */ type, /** @type {string} */ key) => (system[key] ? t(system[key]) : (fieldsOf(type).find((f) => f.key === key)?.label ?? key));
+  const roles = report.roles ?? [];
+  const memberOf = report.memberOf ?? [];
+  const names = (/** @type {string} */ type, /** @type {string[]} */ keys) => (keys.length ? keys.map((k) => label(type, k)).join(", ") : t("admin.accessNoFields"));
   return [
     report.admin ? h("p", { class: "ct-muted" }, t("admin.accessAdmin")) : null,
+    h(
+      "dl",
+      { class: "ct-access__source" },
+      h("dt", {}, t("admin.accessRoles")),
+      h(
+        "dd",
+        {},
+        roles.length
+          ? roles.map((r) =>
+              h(
+                "span",
+                { class: "ct-badge" },
+                t("admin.accessRole", { role: r.name, where: r.project === null ? t("admin.everywhere") : projectName(r.project) }),
+                r.group ? h("span", { class: "ct-muted" }, ` · ${t("admin.accessViaGroup", { group: r.group })}`) : null,
+              ),
+            )
+          : h("span", { class: "ct-muted" }, t("admin.accessNoRoles")),
+      ),
+      h("dt", {}, t("admin.accessMemberOf")),
+      h("dd", {}, memberOf.length ? memberOf.map((p) => h("span", { class: "ct-badge" }, projectName(p))) : h("span", { class: "ct-muted" }, t("admin.accessNoProjects"))),
+    ),
     report.types.length === 0 ? h("p", { class: "ct-muted" }, t("admin.accessNone")) : null,
     report.types.length === 0
       ? null
@@ -350,10 +404,46 @@ function drawAccess(report, schema) {
             "table",
             { class: "ct-access__table" },
             h("thead", {}, h("tr", {}, h("th", {}, t("admin.accessType")), OPS.map((op) => h("th", {}, t(OP_LABELS[op] ?? op))), h("th", {}, t("admin.fields")))),
-            h(
-              "tbody",
-              {},
-              report.types.map((row) =>
+            report.types.map((row) => {
+              const sees = listOf(row.fields.view, row.key, "view");
+              const changes = listOf(row.fields.edit, row.key, "edit");
+              const hidden = fieldsOf(row.key)
+                .map((f) => f.key)
+                .filter((k) => !sees.includes(k));
+              const detail = h(
+                "tr",
+                { class: "ct-access__detail", hidden: true },
+                h(
+                  "td",
+                  { colspan: String(OPS.length + 2) },
+                  h(
+                    "dl",
+                    { class: "ct-access__fields" },
+                    h("dt", {}, t("admin.accessSees")),
+                    h("dd", {}, names(row.key, sees)),
+                    h("dt", {}, t("admin.accessChanges")),
+                    h("dd", {}, names(row.key, changes)),
+                    h("dt", {}, t("admin.accessHidden")),
+                    h("dd", {}, hidden.length ? names(row.key, hidden) : t("admin.accessNoneHidden")),
+                  ),
+                ),
+              );
+              const toggle = h(
+                "button",
+                {
+                  type: "button",
+                  class: "ct-button ct-button--quiet ct-access__toggle",
+                  "aria-expanded": "false",
+                  onclick: () => {
+                    detail.hidden = !detail.hidden;
+                    toggle.setAttribute("aria-expanded", String(!detail.hidden));
+                  },
+                },
+                row.fields.view === "all" && row.fields.edit === "all" ? t("admin.summaryAllFields") : t("admin.summaryFields", { view: sees.length, edit: changes.length }),
+              );
+              return h(
+                "tbody",
+                {},
                 h(
                   "tr",
                   {},
@@ -362,16 +452,11 @@ function drawAccess(report, schema) {
                     const value = row.ops[op] ?? "none";
                     return h("td", { class: `ct-access__cell ct-access__cell--${value}` }, t(`admin.accessLevel.${value}`));
                   }),
-                  h(
-                    "td",
-                    {},
-                    row.fields.view === "all" && row.fields.edit === "all"
-                      ? t("admin.summaryAllFields")
-                      : t("admin.summaryFields", { view: fieldCount(row.fields.view, row.key, "view"), edit: fieldCount(row.fields.edit, row.key, "edit") }),
-                  ),
+                  h("td", {}, toggle),
                 ),
-              ),
-            ),
+                detail,
+              );
+            }),
           ),
         ),
   ];

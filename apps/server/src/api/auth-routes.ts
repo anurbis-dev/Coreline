@@ -541,7 +541,24 @@ export function registerAuthRoutes(api: FastifyInstance, deps: ApiDeps, guards: 
       const id = (req.params as { id: number }).id;
       const user = await deps.auth.getUser(id);
       if (!user) return reply.code(404).send({ error: { code: "not_found", message: `user ${id} does not exist` } });
-      return deps.perms.report(user, await guards.schema(), (req.query as { project?: number }).project ?? null);
+      const report = await deps.perms.report(user, await guards.schema(), (req.query as { project?: number }).project ?? null);
+      // Where the access comes from ("view as user", plan A7): the person's roles (directly or through a group, studio-wide
+      // or in one project) and the projects they are a member of.
+      const [roles, member] = await Promise.all([
+        deps.pool.query(
+          `SELECT r.key, r.name, ra.project_id, g.key AS group_key FROM role_assignments ra
+           JOIN roles r ON r.id = ra.role_id LEFT JOIN groups g ON g.id = ra.group_id
+           WHERE ra.user_id = $1 OR ra.group_id IN (SELECT group_id FROM group_members WHERE user_id = $1)
+           ORDER BY ra.project_id NULLS FIRST, r.key, g.key NULLS FIRST`,
+          [id],
+        ),
+        deps.pool.query("SELECT project_id FROM project_members WHERE user_id = $1 ORDER BY project_id", [id]),
+      ]);
+      return {
+        ...report,
+        roles: roles.rows.map((r) => ({ key: r.key, name: r.name, project: r.project_id === null ? null : Number(r.project_id), group: r.group_key ?? null })),
+        memberOf: member.rows.map((r) => Number(r.project_id)),
+      };
     },
   );
 
