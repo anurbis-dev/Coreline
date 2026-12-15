@@ -140,11 +140,18 @@ What stays: the endpoint, its request and its response, the rules of ADR-0064 (M
 
 | Request | Before | After |
 |---|---|---|
-| 300 people, 12 weeks | 1,324 ms (truncated) | 256 ms |
-| 300 people, 26 weeks | 1,536 ms (truncated) | 388 ms |
-| 100k-task project, 12 weeks | 1,409 ms (truncated) | 153 ms |
-| One department, 12 weeks | 243 ms | 121 ms |
-| 300 people, 4 weeks | 1,371 ms (truncated) | 169 ms |
+| 300 people, 12 weeks | 1,324 ms (truncated) | 258 ms |
+| 300 people, 26 weeks | 1,536 ms (truncated) | 437 ms |
+| 100k-task project, 12 weeks | 1,409 ms (truncated) | 149 ms |
+| One department, 12 weeks | 243 ms | 155 ms (p50 94 ms) |
+| 300 people, 4 weeks | 1,371 ms (truncated) | 159 ms |
+
+Details kept from before:
+
+- **Sharing.** A bid is shared by every assignee, of any type, as before; only people get a share.
+- **Unassigned tasks** are not read, since they place no load.
+- **Truncation.** The read is ordered by id, so a cut grid keeps the same tasks on every read.
+- **Time zones.** A time zone is checked once, so an unknown one is refused (400) rather than failing in the database.
 
 **Still over 150 ms: a whole studio's grid.** What is left is proportional to the tasks in range, because each cell lists its tasks (up to 50). The next step, if this view must be faster, changes the response:
 

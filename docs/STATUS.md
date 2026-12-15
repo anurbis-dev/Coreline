@@ -415,6 +415,6 @@ Performance, the workload read (`stage/p14-perf-workload`, 2026-12-15; ADR-0064 
   - one statement reads five values per task under the same `prepare` (no record pages), rows as arrays, up to 200,000 tasks;
   - a list of people is matched by an array overlap of assignee ids, not the filter language's "contains any" (4 s alone); everyone is not narrowed in SQL;
   - weeks take their share without walking every day.
-- **After (p95):** 300 people over 12 weeks 256 ms; a 100k-task project 153 ms; one department 121 ms. None is truncated.
+- **After (p95):** 300 people over 12 weeks 258 ms; a 100k-task project 149 ms; one department 155 ms (p50 94). None is truncated.
 - **Still over 150 ms:** whole-studio grids, because each cell lists its tasks. The next step changes the response (sums from SQL, a cell's tasks when opened) and is the owner's call.
 

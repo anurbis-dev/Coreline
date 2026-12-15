@@ -43,6 +43,8 @@ export interface WorkTask {
   assignees: number[];
   /** Days of work; null when there is no bid. */
   bid: number | null;
+  /** How many assignees share the bid, of any type; `assignees` holds the people among them. Default: all of them. */
+  shares?: number;
   /** Day numbers, both included; null when not set. */
   start: number | null;
   end: number | null;
@@ -99,7 +101,7 @@ export function computeWorkload(firstMonday: number, weeks: number, people: Work
       for (const id of who) {
         const u = unscheduled[index.get(id)!]!;
         u.count++;
-        u.days += (t.bid ?? 0) / t.assignees.length;
+        u.days += (t.bid ?? 0) / (t.shares ?? t.assignees.length);
       }
       continue;
     }
@@ -112,7 +114,7 @@ export function computeWorkload(firstMonday: number, weeks: number, people: Work
     // on its days as they are.
     const total = workdaysBetween(from, to);
     const weekendOnly = total === 0;
-    const perDay = t.bid / (weekendOnly ? to - from + 1 : total) / t.assignees.length;
+    const perDay = t.bid / (weekendOnly ? to - from + 1 : total) / (t.shares ?? t.assignees.length);
     const lo = Math.max(from, firstMonday);
     const hi = Math.min(to, rangeEnd);
     for (let w = Math.floor((lo - firstMonday) / 7); w <= Math.floor((hi - firstMonday) / 7); w++) {
@@ -204,10 +206,10 @@ const refIds = (v: unknown): number[] =>
 /**
  * The tasks of a grid as the five values the grid needs (id, assignees, bid, start and end as day numbers), in one
  * statement under the reader's permissions: the same filter and row conditions as /api/query, without reading whole
- * records page by page. A field the reader may not see reads as none. With a list of people (a group, or people asked
- * for), only their tasks are read: the assignee ids overlap the people's (an array overlap per row; the filter
- * language's "contains any" of hundreds of people tested each one against every row). Without one (everyone the reader
- * sees), the assignees come back as stored and the grid drops other people's shares.
+ * records page by page. A field the reader may not see reads as none; tasks assigned to nobody are not read. With a list
+ * of people (a group, or people asked for), only their tasks are read: the assignee ids overlap the people's (an array
+ * overlap per row; the filter language's "contains any" of hundreds of people tested each one against every row).
+ * Without one (everyone the reader sees), the grid drops other people's shares itself.
  */
 async function readTasks(
   pool: pg.Pool,
@@ -233,38 +235,50 @@ async function readTasks(
     return d.type === "datetime" ? `((${valueOf(d)} AT TIME ZONE ${zone()})::date - DATE '1970-01-01')` : `((${valueOf(d)})::date - DATE '1970-01-01')`;
   };
   const a = def(input.assignees);
-  const list = a ? valueOf(a) : "";
   if (!a) return { tasks: [], cut: false, bidType: null };
-  // Only links to the person type count: a link field may also point at other types, with the same ids.
+  const list = valueOf(a);
+  // Only links to the person type get a share, but a bid is shared by every assignee (ADR-0064): a link field may
+  // also point at other types, with the same ids.
   let typeParam: string | null = null;
   const personType = () => (typeParam ??= param(input.personType, "text"));
   const link = a.type === "multi_entity" ? null : linkExpressions(schema.storage, "t", type.key, a);
-  const assigneeIds = () =>
+  const elements = `jsonb_array_elements(CASE WHEN jsonb_typeof(${list}) = 'array' THEN ${list} ELSE '[]'::jsonb END)`;
+  const personIds = () =>
     link
-    ? `CASE WHEN ${link.type ? `${link.type} = ${personType()}` : "TRUE"} THEN ARRAY[${link.id}] ELSE '{}'::bigint[] END`
-    : `ARRAY(SELECT (e->>'id')::bigint FROM jsonb_array_elements(CASE WHEN jsonb_typeof(${list}) = 'array' THEN ${list} ELSE '[]'::jsonb END) e WHERE e->>'type' = ${personType()})`;
+    ? `CASE WHEN ${link.id} IS NOT NULL AND ${link.type ? `${link.type} = ${personType()}` : "TRUE"} THEN ARRAY[${link.id}] ELSE '{}'::bigint[] END`
+    : `ARRAY(SELECT (e->>'id')::bigint FROM ${elements} e WHERE e->>'type' = ${personType()})`;
+  const shares = link ? `(CASE WHEN ${link.id} IS NULL THEN 0 ELSE 1 END)` : `(CASE WHEN jsonb_typeof(${list}) = 'array' THEN jsonb_array_length(${list}) ELSE 0 END)`;
   const b = def(input.bid);
   const bid = b ? `(${valueOf(b)})::float8` : "NULL::float8";
-  const cols = (a: string) => `t.id, ${a} AS a, ${bid} AS b, ${dayOf(input.start)} AS s, ${dayOf(input.end)} AS e`;
-  const from = `FROM "${type.table}" t ${where.length ? `WHERE ${where.join(" AND ")}` : ""}`;
-  // Everyone: the stored list, or the link's id and type, read in JavaScript.
-  const stored = link ? `jsonb_build_array(jsonb_build_object('id', ${link.id}, 'type', ${link.type ?? personType()}))` : list;
+  const conds = [...where, `${shares} > 0`];
+  // With a list of people: the person ids, matched in SQL. Everyone: the stored list (or the link as one), read in
+  // JavaScript; unnesting every row's list in SQL cost as much as the rest of the read.
+  const assignees = input.people ? personIds() : link ? `jsonb_build_array(jsonb_build_object('id', ${link.id}, 'type', ${link.type ?? personType()}))` : list;
+  const inner = `SELECT t.id, ${assignees} AS a, ${shares} AS n, ${bid} AS b, ${dayOf(input.start)} AS s, ${dayOf(input.end)} AS e
+    FROM "${type.table}" t WHERE ${conds.join(" AND ")}`;
+  // Ordered by id, so a grid cut at the limit always keeps the same tasks.
   const sql = input.people
-    ? `SELECT * FROM (SELECT ${cols(assigneeIds())} ${from} OFFSET 0) x WHERE x.a && ${param(input.people, "bigint[]")} LIMIT ${max + 1}`
-    : `SELECT ${cols(stored)} ${from} LIMIT ${max + 1}`;
-  // Rows as arrays: tens of thousands of them, and an object per row cost more than the grid's arithmetic.
-  const raw = (await pool.query({ text: sql, values: params, rowMode: "array" })).rows as Array<[string, unknown, number | null, number | null, number | null]>;
-
-  const ids = (a: unknown): number[] =>
-    !Array.isArray(a)
+    ? `SELECT * FROM (${inner} OFFSET 0) x WHERE x.a && ${param(input.people, "bigint[]")} ORDER BY x.id LIMIT ${max + 1}`
+    : `${inner} ORDER BY t.id LIMIT ${max + 1}`;
+  const ids = (v: unknown): number[] =>
+    !Array.isArray(v)
       ? []
       : input.people
-        ? a.map(Number).filter((n) => Number.isInteger(n))
-        : a.filter((x) => x && typeof x === "object" && (x as { type?: unknown }).type === input.personType).map((x) => Number((x as { id?: unknown }).id)).filter((n) => Number.isInteger(n));
+        ? v.map(Number).filter((x) => Number.isInteger(x))
+        : v.filter((x) => x && typeof x === "object" && (x as { type?: unknown }).type === input.personType).map((x) => Number((x as { id?: unknown }).id)).filter((x) => Number.isInteger(x));
+  // Rows as arrays: tens of thousands of them, and an object per row cost more than the grid's arithmetic.
+  const raw = (await pool.query({ text: sql, values: params, rowMode: "array" })).rows as Array<[string, unknown, number, number | null, number | null, number | null]>;
   const tasks: WorkTask[] = [];
   for (let k = 0; k < Math.min(raw.length, max); k++) {
-    const [id, as, bd, st, en] = raw[k]!;
-    tasks.push({ id: Number(id), assignees: ids(as), bid: bd === null ? null : Number(bd), start: st === null ? null : Number(st), end: en === null ? null : Number(en) });
+    const [id, as, n, bd, st, en] = raw[k]!;
+    tasks.push({
+      id: Number(id),
+      assignees: ids(as),
+      shares: Number(n),
+      bid: bd === null ? null : Number(bd),
+      start: st === null ? null : Number(st),
+      end: en === null ? null : Number(en),
+    });
   }
   return { tasks, cut: raw.length > max, bidType: b?.type ?? null };
 }
@@ -277,6 +291,11 @@ export async function readWorkload(pool: pg.Pool, schema: LoadedSchema, access: 
   if (!Number.isInteger(input.weeks) || input.weeks < 1 || input.weeks > MAX_WEEKS) throw new QueryError(`weeks must be 1..${MAX_WEEKS}`);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(input.from) || Number.isNaN(dayOfDate(input.from))) throw new QueryError("from must be a date (YYYY-MM-DD)");
   const timeZone = input.timeZone ?? "UTC";
+  try {
+    new Intl.DateTimeFormat("en", { timeZone });
+  } catch {
+    throw new QueryError(`unknown time zone "${timeZone}"`);
+  }
   const firstMonday = mondayOf(dayOfDate(input.from));
   const lastDay = firstMonday + input.weeks * 7 - 1;
   const taskType = access.schema.types.get(tm.type)!;
