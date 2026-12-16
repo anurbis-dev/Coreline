@@ -556,7 +556,7 @@ A signed, expiring link to a playlist screening, with a guest name and notes int
 
 - **Free-form canvas page designer.** Replaced by the fixed overview with widgets as data (B1) and role layouts (B9).
 - **Copy-on-write thumbnails and rollups.** Read-time columns instead (ADR-0028). Rollups stay explicit (B2).
-- **Query fields as admin-defined schema fields.** Replaced by summary columns that anyone may add to a view (ADR-0020, F2), computed per reader.
+- ~~**Query fields as admin-defined schema fields.**~~ Now planned, at the owner's request: ADR-0069 (computed per reader on read, filterable and sortable). Summary columns (ADR-0020) stay for ad hoc summaries.
 - **ShotGrid Toolkit.** Replaced by path templates, publishing and the agent (ADR-0016, ADR-0018, ADR-0032).
 - **Separate Media, Screening Room and RV apps.** One review screen (Sight) is used everywhere.
 - **Python event daemons.** Journal-driven automations come later, as data.
