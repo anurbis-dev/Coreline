@@ -1,6 +1,7 @@
 // A record, live: the whole page (header, configurable views, tabs) or, compact, the inspector beside a grid. The same
 // element serves the record page, the inspector, the list's right pane, the inbox, My Tasks, and the phone's sheet.
 
+import { historyButton } from "../field-history.js";
 import { isScreenable, itemsOf, screenHref } from "../../lib/playlists.js";
 import { openListOrder } from "./list-order.js";
 import { t } from "../../i18n/index.js";
@@ -775,7 +776,8 @@ export class CtRecordView extends HTMLElement {
     return h(
       "dl",
       { class: "ct-record__fields" },
-      fields.map((f) => h("div", { class: "ct-record__field" }, h("dt", { class: "ct-record__label" }, f.label), this.valueCell(f, record, ctx, "dd"))),
+      // Each label opens its field's history (ADR-0068).
+      fields.map((f) => h("div", { class: "ct-record__field" }, h("dt", { class: "ct-record__label" }, h("span", { class: "ct-record__label-text" }, f.label), historyButton(ctx.schema, record, f)), this.valueCell(f, record, ctx, "dd"))),
     );
   }
 

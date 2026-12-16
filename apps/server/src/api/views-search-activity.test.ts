@@ -198,4 +198,26 @@ describe("saved views, global search, activity", { skip: skipWithoutDb }, () => 
     const all = (await call("ann", "GET", `/api/activity?project=${ids.p1}&limit=200`)).body;
     assert.equal(all.nextBefore, null);
   });
+
+  test("the reader's journal: by whom, which kind, when, and one field's history (ADR-0068)", async () => {
+    const me = (await call("ann", "GET", "/api/auth/me")).body.user.id;
+    const byAnn = (await call("ann", "GET", `/api/activity?project=${ids.p1}&actor=${me}&limit=200`)).body.events;
+    assert.ok(byAnn.length > 0 && byAnn.every((x: { actor: { name: string } }) => x.actor.name === "Ann"));
+    const creates = (await call("ann", "GET", `/api/activity?project=${ids.p1}&op=create&limit=200`)).body.events;
+    assert.ok(creates.length > 0 && creates.every((x: { op: string }) => x.op === "create"));
+    // A time window: nothing in the future, everything since a minute ago.
+    const later = new Date(Date.now() + 3600e3).toISOString();
+    assert.deepEqual((await call("ann", "GET", `/api/activity?project=${ids.p1}&from=${encodeURIComponent(later)}`)).body.events, []);
+    const recent = (await call("ann", "GET", `/api/activity?project=${ids.p1}&from=${encodeURIComponent(new Date(Date.now() - 60e3).toISOString())}&to=${encodeURIComponent(later)}`)).body.events;
+    assert.ok(recent.length > 0);
+    // One field's history: the events that changed it (the create included), with that field's change only.
+    const bid = (await call("ann", "GET", `/api/activity?type=task&id=${ids.t1}&field=bid`)).body.events;
+    assert.deepEqual(bid.map((x: { op: string }) => x.op), ["update", "create"]);
+    assert.deepEqual(bid[0].changes, { bid: [3, 4] });
+    assert.ok(bid.every((x: { changes: object }) => Object.keys(x.changes).join() === "bid"));
+    // A field the reader may not see is unknown to them (rule 3): Bob does not see `bid`.
+    assert.equal((await call("bob", "GET", `/api/activity?type=task&id=${ids.t1}&field=bid`)).status, 400);
+    assert.equal((await call("ann", "GET", `/api/activity?project=${ids.p1}&field=bid`)).status, 400, "a field needs its type");
+    assert.equal((await call("ann", "GET", `/api/activity?op=schema`)).status, 400, "record events only");
+  });
 });

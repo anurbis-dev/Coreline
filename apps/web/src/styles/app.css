@@ -6887,3 +6887,80 @@ ct-screen-summary {
   width: auto;
 }
 
+/* Field history and the reader's journal (ADR-0068). */
+.ct-record__label {
+  display: flex;
+  gap: var(--ct-space-1);
+  align-items: center;
+}
+
+.ct-record__label-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ct-history-button {
+  flex: none;
+  opacity: 0;
+}
+
+.ct-record__field:hover .ct-history-button,
+.ct-history-button:focus-visible {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .ct-history-button {
+    opacity: 0.6;
+  }
+}
+
+.ct-pop--history {
+  width: min(26rem, calc(100vw - 16px));
+}
+
+.ct-history {
+  display: grid;
+  gap: var(--ct-space-2);
+  padding: var(--ct-space-3);
+}
+
+.ct-history__title {
+  margin: 0;
+  font-size: var(--ct-text-md);
+}
+
+.ct-history__list {
+  display: grid;
+  gap: var(--ct-space-2);
+  max-height: 20rem;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+
+.ct-history__row {
+  display: grid;
+  gap: 0.125rem;
+}
+
+.ct-history__meta {
+  font-size: var(--ct-text-sm);
+}
+
+.ct-history__before {
+  color: var(--ct-text-muted);
+  text-decoration: line-through;
+}
+
+.ct-history__state {
+  margin: 0;
+}
+
+.ct-history-page {
+  display: grid;
+  gap: var(--ct-space-3);
+  max-width: 60rem;
+}
+

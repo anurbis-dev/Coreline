@@ -1885,5 +1885,18 @@
   "screenSummary.changesCut": "Status changes before {time} were not read (too much activity since).",
   "screenSummary.deleted": "{name} (deleted)",
   "screenSummary.item": "#{id}",
-  "screenSummary.fileName": "screening"
+  "screenSummary.fileName": "screening",
+  "history.title": "History",
+  "history.intro": "Changes to the records you may see, with the fields you may see.",
+  "history.field": "Field",
+  "history.mine": "Only my changes",
+  "history.empty": "No changes match.",
+  "history.server": "Coreline",
+  "history.fieldTitle": "History of {field}",
+  "history.fieldHeading": "{field}: history",
+  "history.more": "Show older",
+  "history.none": "No changes to this field yet.",
+  "history.created": "Set to {value} when made",
+  "history.op.delete": "The record was deleted",
+  "history.op.restore": "The record was restored"
 }
