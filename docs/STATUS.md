@@ -154,6 +154,12 @@ Import (ADR-0063, stage 11 of `docs/plans/shotgrid-parity.md`, `stage/p11-import
 - Rollup rule editor (`stage/p11-rollup-editor`): the field form of a status or choice field has "Status from linked records": linked records and their field, ordered rules (any / all of checked values, then a value), otherwise, automatic writing; saves `settings.rollup` through the existing PATCH (sent only when changed, null when switched off). Checked in a browser (set, save, reopen, switch off; phone width).
 - Stage 11 of docs/plans/shotgrid-parity.md is complete with this PR.
 
+Field history and the reader's journal (ADR-0068, `stage/p13-field-history`, 2026-12-16, server, CLI and web):
+- `GET /api/activity` gains `actor`, `op`, `from`, `to` and `field` (a visible field of `type`; only its changes). The feed already keeps to what the reader may see (records now, visible fields, no hidden-only updates).
+- Record page: a history button on each field's label opens who changed it, when, before → after (`components/field-history.js`, `lib/field-history.js`).
+- `/history` (account menu): the journal for everyone, with project, type, field, kind, days and "only my changes" filters kept in the address (`components/ct-history.js`). Administrators keep Admin, Journal.
+- CLI: `coreline activity --actor --op --from --to --field`. Checked in a browser as a non-admin project member (field history, /history with filters).
+
 Notes pages (ADR-0067, stage 12 A5 of `docs/plans/shotgrid-parity.md`, 2026-12-15, web):
 - Note cards (`stage/p12-note-cards`): the notes list and the note page show what a note links to, read from the note type's fields (`lib/note-cards.js`, `components/note-card.js`): the first link's thumbnail, clickable chips for about and playlist, To and Cc as chips, and attachments (pictures inline, small on cards when they scroll into view, large on the page; other files with their size). The whole card opens the note; the links inside open their records. `/api/media` now sends a sandbox CSP, so an opened SVG or HTML attachment cannot run a script. Checked in a browser (list, note page, chip and card clicks, a failed file read retried, phone width).
 - Next: the composer (@mentions, uploads, several links, pasted screenshots).
