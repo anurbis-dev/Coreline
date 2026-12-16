@@ -425,3 +425,13 @@ Performance, cold filter-panel counts (`stage/p14-perf-counts`, 2026-12-15; `doc
 - **Result.** Default panel, nothing ticked: 154.5 → 128.3 ms p95, under the 150 ms budget. Cold through the cache: 157.7 → 128.6 ms. The status tick alone: 100.6 → 61.6 ms.
 - **Still over:** 10 heavy sections, 259 → 194 ms.
 - **Workload (ADR-0064), first measurement** (`tools/bench/src/workload.ts`, `npm run workload -w @coreline/bench`). It is 1.2–1.5 s p95 for 300 people over 12–26 weeks, and truncated: the 20,000-task read limit cuts the grid. One department takes 243 ms. Next: compute the load in SQL behind the same endpoint (ADR-0064 option 2 / amendment).
+
+Performance, the workload read (`stage/p14-perf-workload`, 2026-12-15; ADR-0064 amendment, `docs/benchmarks/2026-12-15-workload.md`):
+- **Before.** 300 people over 12 weeks: 1.3 s p95, and truncated at 20,000 tasks.
+- **Fix in `readWorkload` (`apps/server/src/people/workload.ts`):**
+  - one statement reads five values per task under the same `prepare` (no record pages), rows as arrays, up to 200,000 tasks;
+  - a list of people is matched by an array overlap of assignee ids, not the filter language's "contains any" (4 s alone); everyone is not narrowed in SQL;
+  - weeks take their share without walking every day.
+- **After (p95):** 300 people over 12 weeks 258 ms; a 100k-task project 149 ms; one department 155 ms (p50 94). None is truncated.
+- **Still over 150 ms:** whole-studio grids, because each cell lists its tasks. The next step changes the response (sums from SQL, a cell's tasks when opened) and is the owner's call.
+
