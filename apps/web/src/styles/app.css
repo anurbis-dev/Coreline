@@ -6887,3 +6887,122 @@ ct-screen-summary {
   width: auto;
 }
 
+/* The note composer (ADR-0067, plan A5). */
+.ct-composer {
+  display: grid;
+  gap: var(--ct-space-2);
+}
+
+.ct-composer__text,
+.ct-composer__picker {
+  position: relative;
+}
+
+.ct-composer__body {
+  width: 100%;
+  min-height: 6rem;
+}
+
+.ct-composer__row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ct-space-2);
+  align-items: center;
+}
+
+.ct-composer__label {
+  min-width: 3rem;
+  color: var(--ct-text-muted);
+  font-size: var(--ct-text-sm);
+}
+
+.ct-composer__chips {
+  display: contents;
+}
+
+.ct-composer__chip {
+  gap: var(--ct-space-1);
+}
+
+.ct-composer__remove {
+  display: inline-grid;
+  padding: 0;
+  place-items: center;
+  color: inherit;
+  background: none;
+  border: 0;
+  cursor: pointer;
+  opacity: 0.7;
+}
+
+.ct-composer__remove:hover,
+.ct-composer__remove:focus-visible {
+  opacity: 1;
+}
+
+.ct-composer__search {
+  width: 14rem;
+  max-width: 100%;
+}
+
+.ct-composer__menu {
+  position: absolute;
+  z-index: 30;
+  top: 100%;
+  left: 0;
+  min-width: 14rem;
+  max-height: 14rem;
+  margin: 2px 0 0;
+  padding: var(--ct-space-1) 0;
+  overflow: auto;
+  list-style: none;
+  background: var(--ct-menu-bg);
+  border: 1px solid var(--ct-menu-border);
+  border-radius: var(--ct-radius);
+  box-shadow: var(--ct-shadow, 0 8px 24px rgb(0 0 0 / 0.3));
+}
+
+.ct-composer__option,
+.ct-composer__note {
+  padding: var(--ct-space-1) var(--ct-space-3);
+}
+
+.ct-composer__option {
+  cursor: pointer;
+}
+
+.ct-composer__option--active,
+.ct-composer__option:hover {
+  background: var(--ct-menu-hover-bg);
+}
+
+.ct-composer__files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ct-space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ct-composer__file {
+  display: inline-flex;
+  gap: var(--ct-space-2);
+  align-items: center;
+  max-width: 100%;
+  padding: 0.125rem var(--ct-space-2);
+  font-size: var(--ct-text-sm);
+  border: 1px solid var(--ct-border);
+  border-radius: var(--ct-radius);
+}
+
+.ct-composer__file--failed {
+  border-color: var(--ct-danger, #ef4444);
+}
+
+.ct-composer__file-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+

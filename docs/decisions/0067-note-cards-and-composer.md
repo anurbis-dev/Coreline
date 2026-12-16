@@ -41,7 +41,13 @@ Opening an attachment shows the file served by `/api/media/:id/:kind`, now with 
 
 ### The composer (PR 2)
 
-Planned: @mentions that fill To, attachment upload through the resumable uploads, several links per note, and a pasted screenshot becoming an attachment.
+One composer (`components/note-composer.js`, `lib/note-composer.js`) writes new notes and replies. What it offers is read from the note type's fields (`composerFields`):
+- **Text with @mentions.** Typing "@" and a name lists people from `/api/search`, chosen by arrows and Enter. The text gets "@Name", and the person is added to the first people field (To).
+- **Links to several records.** A search box finds records of the types the link fields take. Each chosen record goes into the first single link field that takes its type and is still empty (`about`), else into the first list field that takes it (`assignLinks`). A record no field takes is refused with a message, not dropped. Replies take no links: they belong to their topic.
+- **People fields** (To, Cc): chips with a search box each.
+- **Attachments.** Files are chosen, dropped on the composer, or pasted. A pasted picture becomes `screenshot-<date>-<time>.<ext>`. Each one is uploaded at once through the resumable uploads (`uploadFile`), with its progress, and goes into a file field. File fields come first, and image fields only when the type has no file field (an image field is usually the record's own picture), which take pictures only. The composer takes as many files as the note has file fields and says so beyond that. Sending waits for uploads to finish. A failed upload stops the send with a message naming the file.
+
+The starter template gets a list field `note.links` ("Also about": shots, assets, tasks, versions), so a new server's notes can name several records. Servers already set up keep their schema; an administrator adds the field in the admin panel (the starter setup never changes an existing schema), and until then a note takes one record in `about` plus a playlist.
 
 ## Consequences
 

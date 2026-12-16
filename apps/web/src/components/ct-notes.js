@@ -15,6 +15,7 @@ import { currentUser } from "../lib/session.js";
 import { views } from "../lib/views.js";
 import { noteLinks } from "../lib/note-cards.js";
 import { MEDIA_EVENT, NoteMedia, attachments, cardThumb, linkChips } from "./note-card.js";
+import { NoteComposer } from "./note-composer.js";
 
 /**
  * @typedef {import("../lib/schema.js").Schema} Schema
@@ -226,18 +227,20 @@ export class CtNotes extends HTMLElement {
 
   async newNote() {
     const notes = /** @type {Notes} */ (this.notes);
-    const about = await aboutOptions(notes, this.projectId);
+    // The composer (ADR-0067): text with @mentions, links to several records, To and Cc, attachments.
+    const composer = new NoteComposer({ fields: notes.type.fields, projectId: this.projectId });
     let created = 0;
     const ok = await openForm({
       title: t("notes.new"),
       submitLabel: t("notes.create"),
       fields: [
         { key: "subject", label: t("notes.subject"), type: "text", required: true },
-        { key: "body", label: t("notes.body"), type: "textarea", required: true },
-        ...(about.length > 1 ? [/** @type {import("../lib/form.js").FormField} */ ({ key: "about", label: t("notes.about"), hint: t("notes.aboutHint"), type: "select", options: about })] : []),
+        { key: "note", label: t("notes.body"), type: "custom", element: composer.element, read: () => null },
       ],
       submit: async (v) => {
-        const m = /^([a-z0-9_]+):(\d+)$/.exec(v.about ?? "");
+        const { body, fields } = await composer.read();
+        // Cancelled while the attachments were uploading: the note is not made out of sight.
+        if (!composer.element.isConnected) return;
         // A project that switched the author field off does not take it (ADR-0031).
         const author = notes.author ? (currentUser()?.person ?? null) : null;
         const { records } = await api("POST", "/batch", {
@@ -246,12 +249,12 @@ export class CtNotes extends HTMLElement {
               op: "create",
               type: NOTE.type,
               fields: {
+                ...fields,
                 project: { type: "project", id: this.projectId },
                 [NOTE.subject]: v.subject.trim(),
-                [NOTE.body]: v.body,
+                [NOTE.body]: body,
                 [NOTE.status]: NEW_STATUS,
                 ...(author ? { [NOTE.author]: author } : {}),
-                ...(m ? { [NOTE.about]: { type: m[1], id: Number(m[2]) } } : {}),
               },
             },
           ],
@@ -265,31 +268,3 @@ export class CtNotes extends HTMLElement {
   }
 }
 
-/**
- * Records of this project a note can be about, as "type:id" options, grouped by type in the labels.
- * @param {Notes} notes
- * @param {number} projectId
- */
-async function aboutOptions(notes, projectId) {
-  const targets = notes.about?.targets ?? [];
-  const schema = await loadSchema(projectId);
-  const lists = await Promise.all(
-    targets.map(async (type) => {
-      const def = schema.entityTypes.find((x) => x.key === type);
-      if (!def || def.enabled === false) return [];
-      const display = def.displayField;
-      try {
-        const { records } = await api("POST", "/query", {
-          type,
-          filter: { field: "project", op: "is", value: { type: "project", id: projectId } },
-          limit: 200,
-          ...(display ? { sort: [{ field: display, dir: "asc" }] } : {}),
-        });
-        return records.map((/** @type {{ id: number, fields: Record<string, any> }} */ r) => ({ value: `${type}:${r.id}`, label: `${def.label}: ${(display && r.fields[display]) || `#${r.id}`}` }));
-      } catch {
-        return [];
-      }
-    }),
-  );
-  return [{ value: "", label: t("notes.aboutNothing") }, ...lists.flat()];
-}
