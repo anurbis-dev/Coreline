@@ -93,6 +93,10 @@ Views        views list TYPE [--project ID] | views show ID | views delete ID
              views create TYPE --name N [--project ID] [--shared true|false] --definition JSON|@FILE
              views update ID [--name N] [--shared true|false] [--project ID|none] [--definition JSON] [--version N]
              views default list|set|clear|check TYPE [--project ID] [--role KEY] [--view ID] [--user ID]   (ADR-0065)
+Layouts      layouts get TYPE [--project ID]           (the record page and create form layouts I get; ADR-0069)
+             layouts list TYPE [--project ID] | layouts check TYPE --user ID [--project ID]
+             layouts set TYPE --kind page|form --layout JSON|@FILE [--project ID] [--role KEY]
+             layouts clear TYPE --kind page|form [--project ID] [--role KEY]
 Search       search TEXT [--project ID] [--types a,b] [--limit N]
 Activity     activity [--project ID] [--type T --id N [--related]] [--before SEQ] [--limit N]   (--related: with its tasks, versions, notes, ADR-0062)
              activity ... [--actor USER_ID] [--op create|update|delete|restore] [--from D] [--to D] [--field F]   (the journal as you may see it; --field needs --type, ADR-0068)
@@ -118,7 +122,7 @@ Admin        users list | users add LOGIN --name N [--email E] [--password-stdin
              users reset-password LOGIN|ID [--keep-sessions|--revoke-sessions]   (prints a one-time password; changed at next sign-in)
              users require-password-change LOGIN|ID [--off]   (sessions end by default for others, stay for yourself; ADR-0054)
              groups list | groups add KEY --name N | groups member KEY USER_ID [--remove]
-             roles list | roles set KEY --name N --rules JSON|@FILE [--abilities project_views|none]
+             roles list | roles set KEY --name N --rules JSON|@FILE [--abilities project_views,project_layouts|none]
              roles assign KEY (--user ID | --group KEY) [--project ID] [--remove]
              roles import FILE|-                       (templates/roles.json: { "format": "coreline-roles", "roles": { KEY: { name, rules, abilities? } } })
 Pipeline     pipeline show [--project ID] [--effective] [--version N] | pipeline history   (the project configuration, ADR-0051)
@@ -272,6 +276,8 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
       return deck(rest, io);
     case "views":
       return views(rest, io);
+    case "layouts":
+      return layouts(rest, io);
     case "search": {
       const { values, positionals } = parse(rest, { project: { type: "string" }, types: { type: "string" }, limit: { type: "string" } });
       const q = positionals.join(" ");
@@ -1498,6 +1504,38 @@ async function viewDefaults(
     case "check":
       if (!values.user) throw new CliError(EXIT.usage, "views default check needs --user ID");
       return api.call("GET", `/api/view-defaults/check?${at}&user=${int(values.user, "--user")}`);
+    default:
+      throw new CliError(EXIT.usage, usage);
+  }
+}
+
+/** Record page and create form layouts per project and role (ADR-0069). */
+async function layouts(rest: string[], io: Io): Promise<unknown> {
+  const { values, positionals } = parse(rest, { project: { type: "string" }, kind: { type: "string" }, layout: { type: "string" }, role: { type: "string" }, user: { type: "string" } });
+  const [action, type] = positionals;
+  const usage = "layouts get|list|set|clear|check TYPE [--kind page|form] [--layout JSON|@FILE] [--project ID] [--role KEY] [--user ID]";
+  if (!action || !type) throw new CliError(EXIT.usage, usage);
+  const project = values.project ? int(values.project, "--project") : null;
+  const at = `type=${enc(type)}${project === null ? "" : `&project=${project}`}`;
+  const kind = () => {
+    if (values.kind !== "page" && values.kind !== "form") throw new CliError(EXIT.usage, `layouts ${action} needs --kind page or --kind form`);
+    return values.kind;
+  };
+  switch (action) {
+    case "get":
+      return (await client(io)).call("GET", `/api/record-layout?${at}`);
+    case "list":
+      return (await client(io)).call("GET", `/api/record-layouts?${at}`);
+    case "set":
+    case "clear": {
+      const k = kind();
+      if (action === "set" && !values.layout) throw new CliError(EXIT.usage, "layouts set needs --layout JSON|@FILE");
+      const layout = action === "set" ? await json(values.layout!, io) : null;
+      return (await client(io)).call("PUT", "/api/record-layouts", { entityType: type, kind: k, project, role: values.role ?? null, layout });
+    }
+    case "check":
+      if (!values.user) throw new CliError(EXIT.usage, "layouts check needs --user ID");
+      return (await client(io)).call("GET", `/api/record-layouts/check?${at}&user=${int(values.user, "--user")}`);
     default:
       throw new CliError(EXIT.usage, usage);
   }
