@@ -219,5 +219,8 @@ describe("saved views, global search, activity", { skip: skipWithoutDb }, () => 
     assert.equal((await call("bob", "GET", `/api/activity?type=task&id=${ids.t1}&field=bid`)).status, 400);
     assert.equal((await call("ann", "GET", `/api/activity?project=${ids.p1}&field=bid`)).status, 400, "a field needs its type");
     assert.equal((await call("ann", "GET", `/api/activity?op=schema`)).status, 400, "record events only");
+    // With related records, an event naming the field only where the reader may not see it is left out (rule 3).
+    const related = (await call("bob", "GET", `/api/activity?type=task&id=${ids.t1}&related=true&field=status`)).body.events;
+    assert.ok(related.every((x: { changes: object }) => Object.keys(x.changes).join() === "status"));
   });
 });

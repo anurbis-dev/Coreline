@@ -105,8 +105,10 @@ export async function activity(
       if (!visible.has(key)) continue;
       const fields = access.schema.types.get(row.entity_type)!.fields;
       const changes = Object.fromEntries(Object.entries(row.changes as Record<string, unknown>).filter(([k]) => fields.has(k) && (field === null || k === field)));
-      // An update that only touched hidden fields is left out: even its existence says something.
-      if (row.op === "update" && !Object.keys(changes).length) continue;
+      // An update that only touched hidden fields is left out: even its existence says something. With a field, any
+      // event that names it only where the reader may not see it is left out too (a related type's hidden field of
+      // the same key), so not even "it had a value" shows (rule 3).
+      if ((row.op === "update" || field !== null) && !Object.keys(changes).length) continue;
       out.push({
         seq: Number(row.seq),
         tx: Number(row.tx_seq),

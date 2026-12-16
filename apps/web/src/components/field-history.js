@@ -7,7 +7,7 @@ import { h, render } from "../lib/dom.js";
 import { fieldHistory } from "../lib/field-history.js";
 import { links } from "../lib/links.js";
 import { icon } from "../ui/icons.js";
-import { openPopover } from "../ui/popover.js";
+import { openPopover, placeAgain } from "../ui/popover.js";
 
 /**
  * @typedef {import("../lib/schema.js").Schema} Schema
@@ -15,6 +15,15 @@ import { openPopover } from "../ui/popover.js";
  */
 
 const PAGE = 20;
+
+/**
+ * Whether the journal records a field's changes: every field but the built-in ones the server keeps itself (id and
+ * the times); the project is journaled when a record moves.
+ * @param {Field} field
+ */
+export function hasHistory(field) {
+  return !field.builtin || field.key === "project";
+}
 
 /**
  * The button next to a field's label that opens its history.
@@ -74,6 +83,8 @@ export function openFieldHistory(anchor, schema, record, field) {
     );
     status.textContent = rows.length ? "" : t("history.none");
     more.hidden = before === null;
+    // The panel grew: it is placed again, so its rows and "Show older" stay inside the window.
+    if (pop) placeAgain(pop, anchor);
   };
   const load = async () => {
     more.disabled = true;
@@ -90,7 +101,9 @@ export function openFieldHistory(anchor, schema, record, field) {
     }
   };
   more.addEventListener("click", () => void load());
-  openPopover({
+  /** @type {import("../ui/popover.js").PopoverHandle | null} */
+  let pop = null;
+  pop = openPopover({
     anchor,
     className: "ct-pop--history",
     content: h("div", { class: "ct-history" }, h("h2", { class: "ct-history__title" }, t("history.fieldHeading", { field: field.label })), status, list, more),

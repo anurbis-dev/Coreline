@@ -5,6 +5,7 @@
 import { t } from "../i18n/index.js";
 import { api, errorMessageKey } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
+import { hasHistory } from "./field-history.js";
 import { emptyHistoryFilter, historyPath, readHistoryFilter, writeHistoryFilter } from "../lib/field-history.js";
 import { changeRows, shorten } from "../lib/journal.js";
 import { links, NAMES_EVENT } from "../lib/links.js";
@@ -53,7 +54,7 @@ export class CtHistory extends HTMLElement {
         if (!this.isConnected) return;
         this.schema = schema;
         links.setTypes(schema.entityTypes);
-        this.projects = (mine.projects ?? []).map((/** @type {any} */ p) => ({ id: Number(p.id), name: String(p.name ?? p.fields?.name ?? `#${p.id}`) }));
+        this.projects = (mine.projects ?? []).map((/** @type {any} */ p) => ({ id: Number(p.id), name: String(p.display || `#${p.id}`) }));
         this.drawFilters();
         void this.load(false);
       },
@@ -104,13 +105,13 @@ export class CtHistory extends HTMLElement {
       this.filters,
       select(t("journal.project"), f.project, this.projects.map((p) => ({ value: String(p.id), label: p.name })), (v) => this.change({ project: v })),
       select(t("journal.type"), f.type, [...schema.entityTypes].sort((a, b) => a.label.localeCompare(b.label)).map((x) => ({ value: x.key, label: x.label })), (v) => this.change({ type: v, field: "" })),
-      type ? select(t("history.field"), f.field, type.fields.filter((x) => !x.builtin || x.key === "created_at").map((x) => ({ value: x.key, label: x.label })), (v) => this.change({ field: v })) : null,
+      type ? select(t("history.field"), f.field, type.fields.filter((x) => hasHistory(x)).map((x) => ({ value: x.key, label: x.label })), (v) => this.change({ field: v })) : null,
       select(t("journal.op"), f.op, OPS.map((o) => ({ value: o, label: t(`journal.op.${o}`) })), (v) => this.change({ op: v })),
       day(t("journal.from"), f.from, (v) => this.change({ from: v })),
       day(t("journal.to"), f.to, (v) => this.change({ to: v })),
       h(
         "label",
-        { class: "ct-check ct-journal__filter" },
+        { class: "ct-check ct-history__mine" },
         h("input", { type: "checkbox", checked: f.mine, onchange: (/** @type {Event} */ e) => this.change({ mine: /** @type {HTMLInputElement} */ (e.target).checked }) }),
         t("history.mine"),
       ),
@@ -122,8 +123,11 @@ export class CtHistory extends HTMLElement {
     const mine = append ? this.generation : ++this.generation;
     this.more.disabled = true;
     if (!append) {
+      // A new filter: the old one's rows and its "Show older" go at once, so a failed load never mixes the two.
       this.status.textContent = t("app.loading");
       this.cursor = null;
+      this.events = [];
+      this.draw();
     }
     try {
       const page = await api("GET", historyPath(this.filter, { me: currentUser()?.id ?? null, before: append ? this.cursor : null, limit: PAGE }));

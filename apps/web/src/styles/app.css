@@ -6964,3 +6964,8 @@ ct-screen-summary {
   max-width: 60rem;
 }
 
+
+.ct-history__mine {
+  align-self: end;
+  min-height: var(--ct-touch);
+}
