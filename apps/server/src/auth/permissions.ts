@@ -35,8 +35,8 @@ export interface RoleRule {
 
 export class PermissionError extends Error {}
 
-/** Abilities a role grants besides record rules (ADR-0065). `project_views`: set default views. */
-export const ROLE_ABILITIES = ["project_views"] as const;
+/** Abilities a role grants besides record rules. `project_views`: set default views (ADR-0065); `project_layouts`: set record page and form layouts (ADR-0069). */
+export const ROLE_ABILITIES = ["project_views", "project_layouts"] as const;
 export type RoleAbility = (typeof ROLE_ABILITIES)[number];
 
 /** Checks a role's abilities before they are saved. */

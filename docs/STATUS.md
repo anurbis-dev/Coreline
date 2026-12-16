@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-14
+Last updated: 2026-12-16
 
 ## Current stage
 
@@ -199,6 +199,15 @@ Default views per project and role (ADR-0065, plan B9, `stage/p12-role-layouts`,
   - **Admin roles:** a "May set default views" checkbox in the role dialog, and a badge on the role.
   - **Screenshots:** `docs/plans/shotgrid-parity/p12/role-views-*.png`. Checked at 1440×900 and on a phone (iPhone 13).
 - **Project templates.** A new project from a template (ADR-0063) also copies the source project's default slots. Each slot points to the copied view, or to the same studio-wide view, and the copies are journaled.
+
+Record page and create form layouts per project and role (ADR-0069, plan B9 follow-up, `stage/p14-role-layouts`, 2026-12-16; server and CLI, the web record page is the next PR):
+
+- **Data.** Migration `0027_record_layouts`: one layout per entity type, kind (`page` or `form`), project (or studio-wide) and role (or everyone), held in the slot as JSON: `headerFields`, `tabs` (`activity`, `fields`, `link:TYPE:FIELD`) and `sections` (`{ title, fields, collapsed? }`). A deleted role frees its slots by cascade. New role ability `project_layouts` (separate from `project_views`), with a checkbox and a badge in the admin role dialog.
+- **Resolution** (`apps/server/src/data/record-layouts.ts`). Same order as default views. The winner is cut down to the reader's access (hidden fields, link tabs to hidden types or fields and empty sections out). `GET /api/record-layout?type&project` returns `{ page, form, canSet }`.
+- **Managing.** `GET /api/record-layouts`, `PUT /api/record-layouts` (checked against the schema and the saver's access; journaled as `_record_layout` events with `layout: [old, new]` and the slot) and `GET /api/record-layouts/check` ("view as user", with the fields each layout hides from that person).
+- **CLI.** `coreline layouts get|list|set|clear|check`.
+- **Next.** The web record page applies the shared page layout (sections in the Fields tab, "Other fields" for the rest, the person's own header and tabs still win) and gets a "Save for a role…" editor. The create form layout is stored and resolved, but the web client has no create form yet; the dialog needs a button on the grid (a grid file).
+- Not yet: a new project from a template does not copy layout slots.
 
 ## Done
 

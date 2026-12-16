@@ -537,6 +537,18 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     assert.equal((await ok("admin", ["views", "default", "clear", "task", "--role", "artist"])).view, null);
     assert.equal((await cli("admin", ["views", "default", "set", "task"])).code, EXIT.usage);
     assert.equal((await cli("ann", ["views", "default", "list", "task"])).code, EXIT.auth);
+    // Record page and create form layouts per project and role (ADR-0069).
+    const set = await ok("admin", ["layouts", "set", "task", "--kind", "page", "--role", "artist", "--layout", '{"headerFields":["status"],"sections":[{"title":"Main","fields":["name"]}]}']);
+    assert.deepEqual(set.slot, { entityType: "task", kind: "page", project: null, role: "artist" });
+    assert.equal((await ok("ann", ["layouts", "get", "task"])).page.layout.sections[0].title, "Main");
+    assert.equal((await ok("admin", ["layouts", "list", "task"])).layouts[0].role.key, "artist");
+    assert.deepEqual((await ok("admin", ["layouts", "check", "task", "--user", String(annId)])).page.hidden, []);
+    assert.equal((await ok("admin", ["layouts", "clear", "task", "--kind", "page", "--role", "artist"])).layout, null);
+    assert.equal((await ok("ann", ["layouts", "get", "task"])).page, null);
+    assert.equal((await cli("admin", ["layouts", "set", "task", "--kind", "page"])).code, EXIT.usage);
+    assert.equal((await cli("admin", ["layouts", "clear", "task"])).code, EXIT.usage);
+    assert.equal((await cli("admin", ["layouts", "set", "task", "--kind", "form", "--layout", '{"sections":[{"fields":["nope"]}]}'])).code, EXIT.invalid);
+    assert.equal((await cli("ann", ["layouts", "list", "task"])).code, EXIT.auth);
     assert.equal((await ok("admin", ["views", "delete", String(v.id)])).deleted, v.id);
     const found = await ok("admin", ["search", "anim"]);
     assert.ok(found.results.some((g: { type: string }) => g.type === "task"));
