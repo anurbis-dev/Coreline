@@ -246,7 +246,7 @@ Default views per project and role (ADR-0065, plan B9, `stage/p12-role-layouts`,
 - Starter production schema: `templates/production-schema.json` (projects, people, pipeline steps, episodes, sequences, assets, shots, tasks, versions, playlists, notes, published files, time logs, with ShotGrid-like status lists; ADR-0036 lists what was taken from ShotGrid and what was left out). Load it with `coreline schema import templates/production-schema.json`; a test keeps it importable. The frontend can use it as realistic demo data.
 - DCC panels (ADR-0032): the same six actions in Blender, Maya, Houdini, Substance Painter, Substance Designer, Photoshop, and Premiere. The agent proxies one update, serves panel fields, finds the latest work file, and stores the active task. Hosts only draw the panel and open or save the file.
 
-Query fields (ADR-0069, `stage/p15-query-fields-adr`, 2026-12-16; asked for by the owner):
+Query fields (ADR-0070, `stage/p15-query-fields-adr`, 2026-12-16; asked for by the owner):
 - **What.** An admin-defined field whose value is computed from linked records: `count`, `sum`, `avg`, `min`, `max`, `latest` over a link, with a filter in the shared language.
 - **How.** The value is a per-reader SQL expression, used for display, filters and sorts alike. Only records and fields the reader may see count (rule 3). Nothing is stored and writes cost nothing; option 3 (a cache for readers without row conditions) stays open.
 - **Type.** Derived from the operation, so pickers, formatting and the JavaScript filter evaluation work unchanged.

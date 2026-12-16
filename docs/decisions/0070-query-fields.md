@@ -1,4 +1,4 @@
-# ADR-0069: Query fields
+# ADR-0070: Query fields
 
 - Status: accepted
 - Date: 2026-12-16
