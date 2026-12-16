@@ -131,6 +131,28 @@ describe("record page and create form layouts per project and role (ADR-0069)", 
         ["page", null, null],
       ],
     );
+    // A layout set by someone who sees more keeps what Cat cannot see when Cat saves it.
+    const wide = { headerFields: ["status", "bid"], tabs: ["fields", "link:version:task"], sections: [{ title: "Work", fields: ["name", "bid"] }, { title: "Money", fields: ["description"] }] };
+    assert.equal((await put("admin", { project: ids.p1, role: "limited", layout: wide })).status, 200);
+    assert.equal((await put("cat", { project: ids.p1, role: "limited", layout: { headerFields: ["name", "status"], tabs: ["activity", "fields"], sections: [{ title: "Work", fields: ["status", "name"] }] } })).status, 200);
+    const stored = (await db.pool.query("SELECT layout FROM record_layouts WHERE project_id = $1 AND role_id = (SELECT id FROM roles WHERE key = 'limited')", [ids.p1])).rows[0].layout;
+    assert.deepEqual(stored, {
+      headerFields: ["name", "status", "bid"],
+      tabs: ["activity", "fields", "link:version:task"],
+      sections: [
+        { title: "Work", fields: ["status", "name", "bid"] },
+        { title: "Money", fields: ["description"] },
+      ],
+    });
+    // "View as user" shows Cat only what Cat may see, even of a person who sees more.
+    await db.pool.query("INSERT INTO project_members (project_id, user_id) VALUES ($1, $2)", [ids.p1, users.ann]);
+    const check = await call("cat", "GET", `/api/record-layouts/check?type=task&project=${ids.p1}&user=${users.ann}`);
+    assert.equal(check.status, 200, JSON.stringify(check.body));
+    assert.deepEqual(check.body.page.layout, { sections: [{ title: "Comp", fields: ["name"] }] });
+    assert.equal((await put("admin", { project: ids.p1, role: "editor", layout: { headerFields: ["bid", "status"], sections: [{ title: "Comp", fields: ["name"] }] } })).status, 200);
+    const again = await call("cat", "GET", `/api/record-layouts/check?type=task&project=${ids.p1}&user=${users.ann}`);
+    assert.deepEqual(again.body.page.layout.headerFields, ["status"]);
+    assert.equal((await put("admin", { project: ids.p1, role: "limited", layout: null })).status, 200);
     await perms.saveRole("lead", "Lead", [{ entityType: "*", ops: ["view"] }], ["project_layouts"]);
   });
 
@@ -170,6 +192,12 @@ describe("record page and create form layouts per project and role (ADR-0069)", 
       ],
     );
     assert.equal(new Set(events.map((e) => Number(e.entity_id))).size, 1);
+    // A layout of several keys saved again unchanged writes nothing either, whatever order jsonb keeps its keys in.
+    assert.equal((await put("admin", { project: ids.p2, role: "limited", layout: full })).status, 200);
+    const once = await seq();
+    assert.equal((await put("admin", { project: ids.p2, role: "limited", layout: full })).status, 200);
+    assert.equal(await seq(), once);
+    assert.equal((await put("admin", { project: ids.p2, role: "limited", layout: null })).status, 200);
     // The reader's feed does not show layout events.
     const feed = await call("admin", "GET", `/api/activity?project=${ids.p2}`);
     assert.ok(!feed.body.events.some((e: { type: string }) => e.type === "_record_layout"));

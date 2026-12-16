@@ -132,6 +132,34 @@ export function readerLayout(access: Access, type: string, stored: unknown): Rec
   return out;
 }
 
+/**
+ * A replacement layout with the stored entries the person saving cannot see put back, so a manager who sees less does
+ * not erase them for everyone: header fields and tabs at the end, a section's fields in the new section of the same
+ * title (or a section of their own at the end). The saver cannot name such fields, so nothing is doubled.
+ */
+export function keepHidden(access: Access, type: string, stored: unknown, next: RecordLayout): RecordLayout {
+  const t = access.schema.types.get(type);
+  const raw = (typeof stored === "object" && stored !== null ? stored : {}) as Record<string, unknown>;
+  const hidden = (k: unknown): k is string => typeof k === "string" && !t?.fields.has(k);
+  const out: RecordLayout = { ...next, ...(next.sections ? { sections: next.sections.map((x) => ({ ...x, fields: [...x.fields] })) } : {}) };
+  if (Array.isArray(raw.headerFields) && out.headerFields) out.headerFields = [...out.headerFields, ...raw.headerFields.filter(hidden)];
+  if (Array.isArray(raw.tabs) && out.tabs) out.tabs = [...out.tabs, ...raw.tabs.filter((x): x is string => typeof x === "string" && !tabVisible(access, type, x))];
+  if (Array.isArray(raw.sections) && out.sections) {
+    const sections = out.sections;
+    for (const s of raw.sections) {
+      if (typeof s !== "object" || s === null) continue;
+      const sec = s as Record<string, unknown>;
+      const keep = Array.isArray(sec.fields) ? sec.fields.filter(hidden) : [];
+      if (!keep.length) continue;
+      const title = typeof sec.title === "string" ? sec.title : null;
+      const into = sections.find((x) => x.title === title);
+      if (into) into.fields.push(...keep);
+      else sections.push({ title, fields: keep, ...(sec.collapsed === true ? { collapsed: true } : {}) });
+    }
+  }
+  return out;
+}
+
 /** Field keys a layout shows: header fields and the sections' fields. */
 function shownFields(l: RecordLayout | null): string[] {
   if (!l) return [];
@@ -235,6 +263,7 @@ export async function setLayout(pool: pg.Pool, access: Access, slot: LayoutSlot,
       )
     ).rows[0];
     if (!old && next === null) return { slot, layout: null };
+    let stored: RecordLayout | null = next;
     let id: number;
     let op: "create" | "update" | "delete";
     if (next === null) {
@@ -242,10 +271,13 @@ export async function setLayout(pool: pg.Pool, access: Access, slot: LayoutSlot,
       op = "delete";
       await c.query("DELETE FROM record_layouts WHERE id = $1", [id]);
     } else if (old) {
-      if (JSON.stringify(old.layout) === JSON.stringify(next)) return { slot, layout: next };
       id = Number(old.id);
       op = "update";
-      await c.query("UPDATE record_layouts SET layout = $2, set_by = $3, set_at = now() WHERE id = $1", [id, JSON.stringify(next), access.user.id]);
+      const merged = keepHidden(access, slot.entityType, old.layout, next);
+      // Compared as jsonb: the stored value comes back with its keys reordered.
+      const changed = await c.query("UPDATE record_layouts SET layout = $2::jsonb, set_by = $3, set_at = now() WHERE id = $1 AND layout IS DISTINCT FROM $2::jsonb", [id, JSON.stringify(merged), access.user.id]);
+      if (!changed.rowCount) return { slot, layout: next };
+      stored = merged;
     } else {
       op = "create";
       id = Number(
@@ -262,7 +294,7 @@ export async function setLayout(pool: pg.Pool, access: Access, slot: LayoutSlot,
       );
     }
     const { last } = await appendEvents(c, access.user.id, [
-      { entityType: "_record_layout", entityId: id, op, projectId: slot.project, changes: { layout: [old ? old.layout : null, next], slot } },
+      { entityType: "_record_layout", entityId: id, op, projectId: slot.project, changes: { layout: [old ? old.layout : null, stored], slot } },
     ]);
     await notifyEvents(c, last);
     return { slot, layout: next };
@@ -305,7 +337,8 @@ export async function checkLayouts(
     const r = theirs[kind];
     if (!r) return null;
     const seen = new Set(shownFields(r.layout));
-    return { ...r, hidden: shownFields(await slotLayout(r, kind)).filter((k) => !seen.has(k)) };
+    // Cut down to the checker's access too: the person may see fields the checker may not (rule 3).
+    return { ...r, layout: readerLayout(access, type, r.layout), hidden: shownFields(await slotLayout(r, kind)).filter((k) => !seen.has(k)) };
   };
   return { user, typeHidden: false, page: await withHidden("page"), form: await withHidden("form") };
 }

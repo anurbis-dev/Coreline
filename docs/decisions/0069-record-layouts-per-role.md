@@ -71,7 +71,9 @@ A new role ability, `project_layouts`, works like `project_views` (ADR-0065): st
 
 - **`GET /api/record-layouts?type&project`**: the slots that apply on that page (the project's and the studio-wide ones), with the roles to choose from.
 - **`PUT /api/record-layouts`** takes `{ entityType, project, role, kind, layout }`; `layout: null` clears the slot.
-- **`GET /api/record-layouts/check?type&project&user=ID`**: "view as user". It resolves the layouts someone else gets with *their* access, and lists the fields each layout shows the checker but hides from them. The same reach rules as ADR-0065: a project manager may check only people of that project, and anyone else reads as missing (404).
+  - A person who sees fewer fields than the one who set a layout gets it cut down to what they see, in the list as anywhere. When they save over it, the stored entries they cannot see are kept: header fields and tabs at the end, a section's fields in the new section of the same title (or in a section of their own). So a project lead cannot erase, by accident, fields only an administrator sees. Clearing a slot clears it whole.
+  - An unchanged save writes nothing (compared as jsonb).
+- **`GET /api/record-layouts/check?type&project&user=ID`**: "view as user". It resolves the layouts someone else gets with *their* access, cut down again to the checker's own access, and lists the fields each layout shows the checker but hides from them. The same reach rules as ADR-0065: a project manager may check only people of that project, and anyone else reads as missing (404).
 
 ### Journal
 
