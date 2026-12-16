@@ -7088,3 +7088,84 @@ ct-screen-summary {
   align-self: end;
   min-height: var(--ct-touch);
 }
+
+/* Record layouts shared per role (ADR-0069). */
+.ct-record__sections {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ct-space-3);
+}
+.ct-record__section-title {
+  margin: 0 0 var(--ct-space-1);
+  font-size: 0.75rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ct-muted);
+}
+details.ct-record__section > summary {
+  cursor: pointer;
+  list-style-position: inside;
+}
+.ct-layout-editor {
+  width: min(640px, calc(100vw - 32px));
+}
+.ct-layout-editor__slot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ct-space-2);
+}
+.ct-layout-editor__slot > .ct-form__field {
+  flex: 1 1 160px;
+}
+.ct-layout-editor__heading {
+  margin: var(--ct-space-2) 0 0;
+  font-size: 0.875rem;
+}
+.ct-layout-editor__sections {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ct-space-2);
+  align-items: flex-start;
+}
+.ct-layout-editor__section {
+  align-self: stretch;
+  margin: 0;
+  padding: var(--ct-space-2);
+  border: 1px solid var(--ct-border);
+  border-radius: var(--ct-radius);
+  min-width: 0;
+}
+.ct-layout-editor__section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ct-space-1);
+}
+.ct-layout-editor__title {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+.ct-layout-editor__fields {
+  list-style: none;
+  margin: var(--ct-space-1) 0;
+  padding: 0;
+}
+.ct-layout-editor__field {
+  display: flex;
+  align-items: center;
+  gap: var(--ct-space-1);
+}
+.ct-layout-editor__field-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ct-layout-editor__empty {
+  margin: var(--ct-space-1) 0;
+}
+.ct-layout-editor__add {
+  max-width: 100%;
+}

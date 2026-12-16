@@ -17,7 +17,9 @@ import { deckButton } from "./deck-actions.js";
 import { usedFields } from "../../lib/project-settings.js";
 import { store } from "../../lib/local-store.js";
 import { views } from "../../lib/views.js";
-import { TAB_ACTIVITY, TAB_FIELDS, headerCandidates, linkTab, loadLayouts, moveItem, saveLayouts } from "../../lib/record-layout.js";
+import { TAB_ACTIVITY, TAB_FIELDS, fieldGroups, followShared, hasOwnLayout, headerCandidates, linkTab, loadLayouts, moveItem, saveLayouts, withShared } from "../../lib/record-layout.js";
+import { sharedLayouts } from "../../lib/shared-layouts.js";
+import { openSharedLayout } from "./record-layout-editor.js";
 import { linkFilter, linkingFields, needsProjectSchema, recordHref } from "../../lib/record-paths.js";
 import { saveField } from "../../lib/save.js";
 import { isRolledUp, noteRollupFilter, SIDE_PANEL_MIN } from "../../lib/record-rollup.js";
@@ -59,6 +61,8 @@ export class CtRecordView extends HTMLElement {
   subs = [];
   /** @type {import("../../lib/record-layout.js").RecordLayouts | null} */
   layouts = null;
+  /** The layouts shared for this type, project and the reader's roles (ADR-0069); null until read. @type {import("../../lib/record-layout.js").SharedLayouts | null} */
+  shared = null;
   tab = TAB_ACTIVITY;
   editMode = false;
   /** While a field editor is open, redraws wait. */
@@ -248,6 +252,8 @@ export class CtRecordView extends HTMLElement {
     if (!props.compact) this.restoreExtras();
     this.thumbs.clear();
     this.layouts = loadLayouts(type, this.linkTabs().map((x) => x.tab));
+    this.shared = null;
+    void this.loadShared();
     const columns = type.thumbnailSources?.length ? [THUMBNAIL_COLUMN] : [];
     // Records opened recently are still live in the view cache (ADR-0046): going back to one shows it at once.
     const { view, release } = views.open(
@@ -372,6 +378,28 @@ export class CtRecordView extends HTMLElement {
   linkTabs() {
     const { schema, type } = /** @type {RecordProps} */ (this.props);
     return linkingFields(schema, type.key).map((x) => ({ ...x, tab: linkTab(x.type.key, x.field.key) }));
+  }
+
+  /**
+   * Reads the shared layouts. Their sections group the fields; their header and tabs fill the default view while the
+   * person has no layout of their own. A failed read leaves the page as the person's own layout draws it.
+   */
+  async loadShared() {
+    const props = this.props;
+    if (!props) return;
+    try {
+      const shared = await sharedLayouts(props.type.key, props.projectId);
+      if (this.props !== props) return;
+      this.shared = shared;
+      if (!hasOwnLayout(props.type.key)) {
+        const tabs = this.linkTabs().map((x) => x.tab);
+        this.layouts = withShared(loadLayouts(props.type, tabs), shared.page?.layout, props.type, tabs);
+        this.openTab(this.visibleTab());
+      }
+      this.schedule();
+    } catch {
+      // A shared layout only arranges the page: without it every field still shows.
+    }
   }
 
   currentLayout() {
@@ -773,11 +801,24 @@ export class CtRecordView extends HTMLElement {
     const { type } = /** @type {RecordProps} */ (this.props);
     const ctx = /** @type {import("../../ui/fields.js").FieldContext} */ (this.ctx);
     const fields = usedFields(type.fields).filter((f) => f.key !== type.displayField && !(compact && (f.builtin || f.type === "status" || f.type === "longtext")) && !(f.key === "project" && this.props?.projectId !== null));
+    const list = (/** @type {Field[]} */ shown) =>
+      h(
+        "dl",
+        { class: "ct-record__fields" },
+        // Each label opens its field's history (ADR-0068).
+        shown.map((f) => h("div", { class: "ct-record__field" }, h("dt", { class: "ct-record__label" }, h("span", { class: "ct-record__label-text" }, f.label), hasHistory(f) ? historyButton(ctx.schema, record, f) : null), this.valueCell(f, record, ctx, "dd"))),
+      );
+    // The shared layout's sections (ADR-0069); fields no section names come last, folded, so none is hidden.
+    const groups = fieldGroups(fields, this.shared?.page?.layout.sections);
+    if (groups.length === 1 && groups[0]?.title === null && !groups[0].other) return list(fields);
     return h(
-      "dl",
-      { class: "ct-record__fields" },
-      // Each label opens its field's history (ADR-0068).
-      fields.map((f) => h("div", { class: "ct-record__field" }, h("dt", { class: "ct-record__label" }, h("span", { class: "ct-record__label-text" }, f.label), hasHistory(f) ? historyButton(ctx.schema, record, f) : null), this.valueCell(f, record, ctx, "dd"))),
+      "div",
+      { class: "ct-record__sections" },
+      groups.map((g) => {
+        const title = g.other ? t("record.otherFields") : g.title;
+        if (g.collapsed) return h("details", { class: "ct-record__section" }, h("summary", { class: "ct-record__section-title" }, title ?? t("record.untitledSection")), list(g.fields));
+        return h("section", { class: "ct-record__section" }, title ? h("h3", { class: "ct-record__section-title" }, title) : null, list(g.fields));
+      }),
     );
   }
 
@@ -1089,6 +1130,38 @@ export class CtRecordView extends HTMLElement {
             this.schedule();
           },
         },
+        // Back to the layout shared with the person's role, once they have one of their own (ADR-0069).
+        ...(this.shared?.page && hasOwnLayout(type.key)
+          ? [
+              {
+                label: t("record.useShared"),
+                onSelect: () => {
+                  const tabs = this.linkTabs().map((x) => x.tab);
+                  this.layouts = withShared(followShared(type, tabs, layouts), this.shared?.page?.layout, type, tabs);
+                  this.openTab(this.visibleTab());
+                  this.schedule();
+                },
+              },
+            ]
+          : []),
+        ...(this.shared?.canSet
+          ? [
+              {
+                label: t("record.sharedLayout"),
+                icon: "settings",
+                onSelect: () => {
+                  const props = /** @type {RecordProps} */ (this.props);
+                  const layout = this.currentLayout();
+                  const label = (/** @type {string} */ key) => props.type.fields.find((f) => f.key === key)?.label ?? key;
+                  openSharedLayout({ type: props.type, project: props.projectId, header: layout.headerFields, tabs: layout.tabs, fieldLabel: label, tabLabel: (key) => this.tabLabel(key) })
+                    .then((changed) => {
+                      if (changed) void this.loadShared();
+                    })
+                    .catch((e) => showError(errorText(e)));
+                },
+              },
+            ]
+          : []),
       ],
     });
   }
