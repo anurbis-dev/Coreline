@@ -89,6 +89,14 @@ export async function resolveDefault(
  * the ability there, or a holder of the built-in Administrator role in that project (full access there, ADR-0044).
  */
 export async function mayManageDefaults(db: pg.Pool | pg.ClientBase, access: Access, project: number | null): Promise<boolean> {
+  return mayUseAbility(db, access, project, PROJECT_VIEWS);
+}
+
+/**
+ * Whether a user holds a role ability for a project (null: studio-wide): an administrator, a holder of the ability
+ * there, or a holder of the built-in Administrator role in that project.
+ */
+export async function mayUseAbility(db: pg.Pool | pg.ClientBase, access: Access, project: number | null, ability: string): Promise<boolean> {
   if (access.admin || access.user.isAdmin) return true;
   const r = await db.query(
     `SELECT 1 FROM role_assignments ra JOIN roles r ON r.id = ra.role_id
@@ -96,7 +104,7 @@ export async function mayManageDefaults(db: pg.Pool | pg.ClientBase, access: Acc
        AND (ra.user_id = $1 OR ra.group_id IN (SELECT group_id FROM group_members WHERE user_id = $1))
        AND (ra.project_id IS NULL OR ra.project_id = $2::bigint)
      LIMIT 1`,
-    [access.user.id, project, PROJECT_VIEWS, ADMIN_ROLE],
+    [access.user.id, project, ability, ADMIN_ROLE],
   );
   return (r.rowCount ?? 0) > 0;
 }
@@ -194,8 +202,8 @@ export async function setDefault(pool: pg.Pool, access: Access, slot: DefaultSlo
  * Whether someone may be checked by this person: anyone for an administrator or a studio-wide manager; otherwise only
  * people of the project (members, or holders of a role assigned in it), so a project lead cannot look up the studio.
  */
-export async function mayCheckUser(db: pg.Pool | pg.ClientBase, access: Access, project: number | null, userId: number): Promise<boolean> {
-  if (access.admin || access.user.isAdmin || (await mayManageDefaults(db, access, null))) return true;
+export async function mayCheckUser(db: pg.Pool | pg.ClientBase, access: Access, project: number | null, userId: number, ability: string = PROJECT_VIEWS): Promise<boolean> {
+  if (access.admin || access.user.isAdmin || (await mayUseAbility(db, access, null, ability))) return true;
   if (project === null) return false;
   const r = await db.query(
     `SELECT 1 FROM project_members WHERE project_id = $1 AND user_id = $2

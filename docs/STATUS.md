@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-14
+Last updated: 2026-12-16
 
 ## Current stage
 
@@ -205,6 +205,15 @@ Default views per project and role (ADR-0065, plan B9, `stage/p12-role-layouts`,
   - **Admin roles:** a "May set default views" checkbox in the role dialog, and a badge on the role.
   - **Screenshots:** `docs/plans/shotgrid-parity/p12/role-views-*.png`. Checked at 1440×900 and on a phone (iPhone 13).
 - **Project templates.** A new project from a template (ADR-0063) also copies the source project's default slots. Each slot points to the copied view, or to the same studio-wide view, and the copies are journaled.
+
+Record page and create form layouts per project and role (ADR-0069, plan B9 follow-up, `stage/p14-role-layouts`, 2026-12-16; server and CLI, the web record page is the next PR):
+
+- **Data.** Migration `0027_record_layouts`: one layout per entity type, kind (`page` or `form`), project (or studio-wide) and role (or everyone), held in the slot as JSON: `headerFields`, `tabs` (`activity`, `fields`, `link:TYPE:FIELD`) and `sections` (`{ title, fields, collapsed? }`). A deleted role frees its slots by cascade. New role ability `project_layouts` (separate from `project_views`), with a checkbox and a badge in the admin role dialog.
+- **Resolution** (`apps/server/src/data/record-layouts.ts`). Same order as default views. The winner is cut down to the reader's access (hidden fields, link tabs to hidden types or fields and empty sections out). `GET /api/record-layout?type&project` returns `{ page, form, canSet }`.
+- **Managing.** `GET /api/record-layouts`, `PUT /api/record-layouts` (checked against the schema and the saver's access; journaled as `_record_layout` events with `layout: [old, new]` and the slot) and `GET /api/record-layouts/check` ("view as user", with the fields each layout hides from that person).
+- **CLI.** `coreline layouts get|list|set|clear|check`.
+- **Next.** The web record page applies the shared page layout (sections in the Fields tab, "Other fields" for the rest, the person's own header and tabs still win) and gets a "Save for a role…" editor. The create form layout is stored and resolved, but the web client has no create form yet; the dialog needs a button on the grid (a grid file).
+- Not yet: a new project from a template does not copy layout slots.
 
 ## Done
 
@@ -449,3 +458,13 @@ Performance, the workload read (`stage/p14-perf-workload`, 2026-12-15; ADR-0064 
 - **After (p95):** 300 people over 12 weeks 258 ms; a 100k-task project 149 ms; one department 155 ms (p50 94). None is truncated.
 - **Still over 150 ms:** whole-studio grids, because each cell lists its tasks. The next step changes the response (sums from SQL, a cell's tasks when opened) and is the owner's call.
 
+Performance, ten heavy filter-panel sections (`stage/p14-perf-heavy-sections`, 2026-12-16; `docs/benchmarks/2026-12-16-heavy-sections.md`, ADR-0048 amendment):
+- **Cause.** Most of the cost was work repeated per record: a bucket or a link hop computed 100,000 times over a few hundred distinct values, and jsonb lists hashed as jsonb.
+- **Fix (`apps/server/src/data/aggregate.ts`).** Count-only queries count records per raw value first.
+  - Date buckets always. Number buckets when the planner statistics show few values (`fewValues`, kept for 5 minutes).
+  - Link hops after the count, when they start from stored columns.
+  - Lists grouped as text.
+  - Date-times and nearly distinct numbers keep the per-row path.
+- **Result** on the same data in this container: 10 sections, nothing ticked, 144 → 105 ms p95; the default panel 100 → 69 ms; the sequence-code path 65 → 37 ms. This container was faster than the one of 2026-12-15 (194 ms before there), so only the ratio carries over.
+- **Not done:** pre-aggregated counts, rejected in the amendment (writes, filters, row conditions). Next, if needed: an index on `(project_id, link)` for project-scoped types (a migration of its own).
+- **Tests.** Web and bench tests now have a per-test timeout, as the other packages already did. `--test-force-exit` was tried against hangs from open handles and rejected: it silently drops tests registered after an `await` (shared: 124 of 164 ran). Every server, worker, agent and CLI test file was run on its own and exits right after its tests, so the CI hang on #197 was not reproduced here.

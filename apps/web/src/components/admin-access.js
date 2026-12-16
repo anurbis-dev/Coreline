@@ -645,6 +645,7 @@ export async function renderRoles(el) {
               : h("span", { class: "ct-badge" }, t("admin.ruleCount", { count: role.rules.length })),
             // Abilities besides record rules (ADR-0065).
             role.abilities?.includes("project_views") ? h("span", { class: "ct-badge", title: t("admin.abilityProjectViewsHint") }, t("admin.abilityProjectViewsBadge")) : null,
+            role.abilities?.includes("project_layouts") ? h("span", { class: "ct-badge", title: t("admin.abilityProjectLayoutsHint") }, t("admin.abilityProjectLayoutsBadge")) : null,
           ),
           role.builtin
             ? h("p", { class: "ct-muted" }, t("admin.builtinRoleHint"))
@@ -698,12 +699,14 @@ function editRole(role, roles, schema) {
       ...(role ? [] : [/** @type {import("../lib/form.js").FormField} */ ({ key: "key", label: t("admin.key"), type: "text", required: true, hint: t("admin.keyHint") })]),
       { key: "rules", label: t("admin.rules"), type: "custom", element: builder.element, read: builder.read },
       { key: "projectViews", label: t("admin.abilityProjectViews"), hint: t("admin.abilityProjectViewsHint"), type: "checkbox", value: role?.abilities?.includes("project_views") ?? false },
+      { key: "projectLayouts", label: t("admin.abilityProjectLayouts"), hint: t("admin.abilityProjectLayoutsHint"), type: "checkbox", value: role?.abilities?.includes("project_layouts") ?? false },
     ],
     submit: (v) => {
       if (!role && roles.some((r) => r.key === v.key.trim())) throw new FormError(t("admin.keyTaken"));
       // Abilities this screen does not know stay as they are.
-      const others = (role?.abilities ?? []).filter((a) => a !== "project_views");
-      return api("PUT", `/admin/roles/${role?.key ?? v.key.trim()}`, { name: v.name, rules: v.rules, abilities: v.projectViews ? [...others, "project_views"] : others });
+      const others = (role?.abilities ?? []).filter((a) => a !== "project_views" && a !== "project_layouts");
+      const abilities = [...others, ...(v.projectViews ? ["project_views"] : []), ...(v.projectLayouts ? ["project_layouts"] : [])];
+      return api("PUT", `/admin/roles/${role?.key ?? v.key.trim()}`, { name: v.name, rules: v.rules, abilities });
     },
   });
 }

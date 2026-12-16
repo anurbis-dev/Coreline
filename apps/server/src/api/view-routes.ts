@@ -5,6 +5,7 @@ import type pg from "pg";
 import type { Access } from "../auth/permissions.ts";
 import type { LoadedSchema } from "../meta/meta.ts";
 import { createView, deleteView, getView, listViews, updateView, ViewError, type ViewDefinition } from "../data/views.ts";
+import { checkLayouts, LAYOUT_KINDS, listLayouts, mayManageLayouts, PROJECT_LAYOUTS, requireManageLayouts, resolveLayouts, setLayout, type LayoutKind } from "../data/record-layouts.ts";
 import { checkDefault, listDefaults, mayCheckUser, mayManageDefaults, requireManage, resolveDefault, setDefault } from "../data/view-defaults.ts";
 
 interface Context {
@@ -75,6 +76,66 @@ export function registerViewRoutes(api: FastifyInstance, ctx: Context): void {
       const target = (await mayCheckUser(ctx.pool, access, project, q.user)) ? await ctx.accessOfUser(q.user) : null;
       if (!target) throw new ViewError(404, `user ${q.user} does not exist`);
       return checkDefault(ctx.pool, access, target, q.type, project);
+    },
+  );
+
+  // Record page and create form layouts per project and role (ADR-0069).
+  api.get(
+    "/record-layout",
+    { schema: { querystring: { type: "object", required: ["type"], properties: { type: KEY, project: ID } } } },
+    async (req) => {
+      const q = req.query as { type: string; project?: number };
+      const access = await ctx.accessOf(req);
+      const [layouts, canSet] = await Promise.all([resolveLayouts(ctx.pool, access, q.type, q.project ?? null), mayManageLayouts(ctx.pool, access, q.project ?? null)]);
+      return { ...layouts, canSet };
+    },
+  );
+
+  api.get(
+    "/record-layouts",
+    { schema: { querystring: { type: "object", required: ["type"], properties: { type: KEY, project: ID } } } },
+    async (req) => {
+      const q = req.query as { type: string; project?: number };
+      return listLayouts(ctx.pool, await ctx.accessOf(req), q.type, q.project ?? null);
+    },
+  );
+
+  api.put(
+    "/record-layouts",
+    {
+      schema: {
+        body: {
+          type: "object",
+          required: ["entityType", "kind", "layout"],
+          additionalProperties: false,
+          properties: {
+            entityType: KEY,
+            kind: { type: "string", enum: [...LAYOUT_KINDS] },
+            project: { anyOf: [ID, { type: "null" }] },
+            role: { anyOf: [KEY, { type: "null" }] },
+            layout: { anyOf: [{ type: "object" }, { type: "null" }] },
+          },
+        },
+      },
+    },
+    async (req) => {
+      const b = req.body as { entityType: string; kind: LayoutKind; project?: number | null; role?: string | null; layout: unknown };
+      return setLayout(ctx.pool, await ctx.accessOf(req), { entityType: b.entityType, kind: b.kind, project: b.project ?? null, role: b.role ?? null }, b.layout);
+    },
+  );
+
+  api.get(
+    "/record-layouts/check",
+    { schema: { querystring: { type: "object", required: ["type", "user"], properties: { type: KEY, project: ID, user: ID } } } },
+    async (req) => {
+      const q = req.query as { type: string; project?: number; user: number };
+      const access = await ctx.accessOf(req);
+      const project = q.project ?? null;
+      // As for default views: refused before the lookup, and a person out of reach reads as missing.
+      await requireManageLayouts(ctx.pool, access, project);
+      const target = (await mayCheckUser(ctx.pool, access, project, q.user, PROJECT_LAYOUTS)) ? await ctx.accessOfUser(q.user) : null;
+      if (!target) throw new ViewError(404, `user ${q.user} does not exist`);
+      return checkLayouts(ctx.pool, access, target, q.type, project);
     },
   );
 
