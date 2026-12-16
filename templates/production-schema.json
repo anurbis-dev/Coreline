@@ -1466,6 +1466,21 @@
               }
             ]
           }
+        },
+        {
+          "key": "links",
+          "label": "Also about",
+          "type": "multi_entity",
+          "required": false,
+          "filterable": true,
+          "settings": {
+            "targets": [
+              "shot",
+              "asset",
+              "task",
+              "version"
+            ]
+          }
         }
       ],
       "core": true
