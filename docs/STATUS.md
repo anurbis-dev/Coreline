@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-14
+Last updated: 2026-12-16
 
 ## Current stage
 
@@ -425,3 +425,14 @@ Performance, cold filter-panel counts (`stage/p14-perf-counts`, 2026-12-15; `doc
 - **Result.** Default panel, nothing ticked: 154.5 → 128.3 ms p95, under the 150 ms budget. Cold through the cache: 157.7 → 128.6 ms. The status tick alone: 100.6 → 61.6 ms.
 - **Still over:** 10 heavy sections, 259 → 194 ms.
 - **Workload (ADR-0064), first measurement** (`tools/bench/src/workload.ts`, `npm run workload -w @coreline/bench`). It is 1.2–1.5 s p95 for 300 people over 12–26 weeks, and truncated: the 20,000-task read limit cuts the grid. One department takes 243 ms. Next: compute the load in SQL behind the same endpoint (ADR-0064 option 2 / amendment).
+
+Performance, ten heavy filter-panel sections (`stage/p14-perf-heavy-sections`, 2026-12-16; `docs/benchmarks/2026-12-16-heavy-sections.md`, ADR-0048 amendment):
+- **Cause.** Most of the cost was work repeated per record: a bucket or a link hop computed 100,000 times over a few hundred distinct values, and jsonb lists hashed as jsonb.
+- **Fix (`apps/server/src/data/aggregate.ts`).** Count-only queries count records per raw value first.
+  - Date buckets always. Number buckets when the planner statistics show few values (`fewValues`, kept for 5 minutes).
+  - Link hops after the count, when they start from stored columns.
+  - Lists grouped as text.
+  - Date-times and nearly distinct numbers keep the per-row path.
+- **Result** on the same data in this container: 10 sections, nothing ticked, 144 → 105 ms p95; the default panel 100 → 69 ms; the sequence-code path 65 → 37 ms. This container was faster than the one of 2026-12-15 (194 ms before there), so only the ratio carries over.
+- **Not done:** pre-aggregated counts, rejected in the amendment (writes, filters, row conditions). Next, if needed: an index on `(project_id, link)` for project-scoped types (a migration of its own).
+- **Tests.** Web and bench tests now have a per-test timeout, as the other packages already did. `--test-force-exit` was tried against hangs from open handles and rejected: it silently drops tests registered after an `await` (shared: 124 of 164 ran). Every server, worker, agent and CLI test file was run on its own and exits right after its tests, so the CI hang on #197 was not reproduced here.
