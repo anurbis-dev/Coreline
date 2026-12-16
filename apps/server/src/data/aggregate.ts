@@ -308,8 +308,11 @@ export async function runAggregates(
     };
 
     const normalize = new Map<string, Normalize>();
-    /** Inner columns: name and SQL, and the unnest join they need. */
-    const inner: Array<{ name: string; sql: string; unnest?: string }> = [];
+    /**
+     * Inner columns: name and SQL, and the unnest join they need. A bucket over a field with few distinct values also
+     * has its raw value and the bucket over it, so counts alone can count records per raw value first.
+     */
+    const inner: Array<{ name: string; sql: string; unnest?: string; raw?: { sql: string; bucket: (ref: string) => string } }> = [];
     /** Per chain and level: native column names, how to make JSON of them, and the unnest join of a list level. */
     const levelCols: Array<Array<{ names: string[]; json: (refs: string[]) => string; unnest?: string }>> = [];
     for (const [ci, chain] of chains.entries()) {
@@ -323,18 +326,28 @@ export async function runAggregates(
         const t = c.field.type;
         let v = valueOf(c);
         let unnest: string | undefined;
+        let raw: { sql: string; bucket: (ref: string) => string } | undefined;
         if (spec.bucket !== undefined) {
           const b = spec.bucket;
           const e = v.cols[0]!;
           if (DATES.has(t)) {
             if (typeof b !== "string" || !(DATE_BUCKETS as readonly string[]).includes(b)) throw new QueryError(`${at}${where}: a date bucket is one of ${DATE_BUCKETS.join(", ")}`);
-            const local = t === "datetime" ? `(${e} AT TIME ZONE ${param(timeZone, "text")})` : `(${e})::date`;
-            v = { ...v, cols: [b === "day" ? `(${local})::date` : `date_trunc('${b}', ${local})::date`], normalize: asIs };
+            const tz = t === "datetime" ? param(timeZone, "text") : "";
+            const of = (r: string) => {
+              const local = t === "datetime" ? `(${r} AT TIME ZONE ${tz})` : `(${r})::date`;
+              return b === "day" ? `(${local})::date` : `date_trunc('${b}', ${local})::date`;
+            };
+            v = { ...v, cols: [of(e)], normalize: asIs };
+            // A project's dates are a few hundred days; its date-times are nearly all distinct, so counting per raw
+            // value first would only add a pass.
+            if (t === "date") raw = { sql: e, bucket: of };
           } else if (NUMBER_TYPES.has(t)) {
             const width = typeof b === "object" && b !== null ? (b as { width?: unknown }).width : undefined;
             if (typeof width !== "number" || !Number.isFinite(width) || width <= 0) throw new QueryError(`${at}${where}: a number bucket is { "width": n } with n > 0`);
             const w = param(width, "numeric");
-            v = { ...v, cols: [`floor((${e}) / ${w}) * ${w}`] };
+            const of = (r: string) => `floor((${r}) / ${w}) * ${w}`;
+            v = { ...v, cols: [of(e)] };
+            if (aggs.length === 0 && (await fewValues(db, storage, hop(c.steps).owner, c.field))) raw = { sql: e, bucket: of };
           } else throw new QueryError(`${at}${where}: buckets apply to date, date-time and number fields`);
         } else if (LIST_TYPES.has(t)) {
           const el = elementsOf(v, spec.field);
@@ -347,7 +360,7 @@ export async function runAggregates(
         const names = v.cols.map((col, m) => {
           // Two facets on the same value share its columns.
           const name = `g${ci}x${i}_${m}`;
-          inner.push({ name, sql: col, ...(unnest ? { unnest } : {}) });
+          inner.push({ name, sql: col, ...(unnest ? { unnest } : {}), ...(raw && v.cols.length === 1 ? { raw } : {}) });
           return name;
         });
         cols.push({ names, json: v.json, ...(unnest ? { unnest } : {}) });
@@ -524,20 +537,40 @@ export async function runAggregates(
       // Counts alone over a list: the records are first counted per distinct list value (a project's tasks share a few
       // hundred assignee lists, a handful of tag lists), and only those lists are unnested, each element weighing its
       // list's count. Unnesting every record's list cost most of a cold panel (docs/benchmarks/2026-12-15-counts.md).
-      const preCounted = aggs.length === 0 && own.size > 0;
+      // The same for a bucket over a field with few distinct values (a date, a bid): the records are counted per raw
+      // value, and the bucket is worked out once per value instead of once per record.
+      // Lists are grouped as text: hashing and comparing jsonb values costs more than printing them.
+      const needed = new Set(usedNatives);
+      const plain = inner.filter((c) => !c.unnest && needed.has(c.name));
+      const preCounted = aggs.length === 0 && (own.size > 0 || hopJoins.length > 0 || plain.some((c) => c.raw));
       let from: string;
       if (preCounted) {
-        const needed = new Set(usedNatives);
-        const plain = inner.filter((c) => !c.unnest && needed.has(c.name));
         const lists = [...unnests.values()].filter((u) => own.has(u.alias));
-        const grouped = [...plain.map((c) => `${c.sql} AS ${c.name}`), ...lists.map((u) => `${u.list} AS ${u.alias}_l`)];
-        const pre = `SELECT ${grouped.join(", ")}, count(*) AS _n FROM "${type.table}" t ${hopJoins.join(" ")} ${where} GROUP BY ${grouped.map((_, i) => i + 1).join(", ")}`;
-        const cols = [...plain.map((c) => `p.${c.name}`), ...inner.filter((c) => c.unnest && own.has(c.unnest)).map((c) => `${c.sql} AS ${c.name}`), "p._n"];
-        from = `SELECT ${cols.join(", ")} FROM (${pre}) p ${lists.map((u) => unnestJoin(u.alias, `p.${u.alias}_l`, u.element)).join(" ")} OFFSET 0`;
+        // Link hops after the count, too: the records are counted per link column (a project's 100k tasks are on
+        // 12k shots), and each linked record is looked up once. Only when the hops start from stored columns
+        // (grouping by a whole JSONB data column would cost more) and no list here is read through them.
+        const onHop = (sql: string) => [...wanted].some((a) => new RegExp(`\\b${a}\\.`).test(sql));
+        const rootRefs = [...new Set(hopJoins.flatMap((j) => [...j.matchAll(/\bt\.("[^"]+"|\w+)/g)].map((m) => m[0])))];
+        const lift = hopJoins.length > 0 && rootRefs.every((r) => r.startsWith('t."')) && !lists.some((u) => onHop(u.list));
+        const before = lift ? plain.filter((c) => !onHop(c.sql)) : plain;
+        const after = lift ? plain.filter((c) => onHop(c.sql)) : [];
+        const grouped = [
+          ...before.map((c) => (c.raw ? `${c.raw.sql} AS ${c.name}_r` : `${c.sql} AS ${c.name}`)),
+          ...(lift ? rootRefs.map((r, k) => `${r} AS _h${k}`) : []),
+          ...lists.map((u) => `(${u.list})::text AS ${u.alias}_l`),
+        ];
+        const pre = `SELECT ${grouped.join(", ")}, count(*) AS _n FROM "${type.table}" t ${lift ? "" : hopJoins.join(" ")} ${where} GROUP BY ${grouped.map((_, i) => i + 1).join(", ")}`;
+        const outerHops = lift ? hopJoins.map((j) => rootRefs.reduce((sql, r, k) => sql.replace(new RegExp(`\\b${r.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "g"), `p._h${k}`), j)) : [];
+        const cols = [
+          ...before.map((c) => (c.raw ? `${c.raw.bucket(`p.${c.name}_r`)} AS ${c.name}` : `p.${c.name}`)),
+          ...after.map((c) => `${c.sql} AS ${c.name}`),
+          ...inner.filter((c) => c.unnest && own.has(c.unnest)).map((c) => `${c.sql} AS ${c.name}`),
+          "p._n",
+        ];
+        from = `SELECT ${cols.join(", ")} FROM (${pre}) p ${outerHops.join(" ")} ${lists.map((u) => unnestJoin(u.alias, `(p.${u.alias}_l)::jsonb`, u.element)).join(" ")} OFFSET 0`;
       } else {
         // Only the columns the sets read: a section over an indexed column then reads the index alone, not the rows.
         // Aggregate inputs (v…) are read by every set; level and breakdown columns (g…, b…) only by the sets that group by them.
-        const needed = new Set(usedNatives);
         const innerCols = inner.filter((c) => (!c.unnest || own.has(c.unnest)) && (c.name[0] === "v" || needed.has(c.name))).map((c) => `${c.sql} AS ${c.name}`);
         if (innerCols.length === 0) innerCols.push("1 AS _one");
         const joins = [...hopJoins, ...[...unnests.values()].filter((u) => own.has(u.alias)).map((u) => u.sql)];
@@ -667,6 +700,41 @@ export async function runAggregates(
   // Level by level; within a level, by the parent's place, then by the place among its siblings.
   for (const res of results) for (const out of [res, ...(res.facets ?? [])]) out.groups = orderLevels(out.groups, places);
   return results;
+}
+
+/** Planner statistics per column, "table|column" to a verdict, refreshed every few minutes. */
+const fewCache = new Map<string, { few: boolean; at: number }>();
+const FEW_TTL_MS = 5 * 60_000;
+
+/**
+ * Whether a stored number column has few distinct values (at most a thousand, or one per ten rows, by PostgreSQL's
+ * planner statistics), so counting records per raw value before bucketing them saves work. Nearly distinct values (a
+ * duration to the frame) would make it a second pass instead, so without statistics the answer is no.
+ */
+async function fewValues(db: pg.Pool | pg.ClientBase, storage: LoadedSchema["storage"], owner: string, def: FieldDef): Promise<boolean> {
+  const s = storage.field(owner, def);
+  if (s.kind !== "column") return false;
+  const table = storage.table(owner);
+  const key = `${table}|${s.column}`;
+  const hit = fewCache.get(key);
+  if (hit && Date.now() - hit.at < FEW_TTL_MS) return hit.few;
+  const r = await db.query(
+    `SELECT s.n_distinct::float8 AS d, c.reltuples::float8 AS n FROM pg_stats s
+       JOIN pg_class c ON c.relname = s.tablename JOIN pg_namespace ns ON ns.oid = c.relnamespace AND ns.nspname = s.schemaname
+      WHERE c.oid = to_regclass($1) AND s.attname = $2`,
+    [table, s.column],
+  );
+  const row = r.rows[0] as { d: number; n: number } | undefined;
+  // n_distinct: a positive count, or minus the share of rows when the count grows with the table.
+  const distinct = row ? (row.d < 0 ? -row.d * Math.max(0, row.n) : row.d) : Infinity;
+  const few = distinct <= Math.max(1000, 0.1 * (row?.n ?? 0));
+  fewCache.set(key, { few, at: Date.now() });
+  return few;
+}
+
+/** Forgets the statistics read so far (tests, after ANALYZE). */
+export function forgetColumnStatistics(): void {
+  fewCache.clear();
 }
 
 /** A lateral join giving a list's elements, one row each; an empty list gives one row with no value. */

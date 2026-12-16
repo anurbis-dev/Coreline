@@ -8,7 +8,7 @@ import { applyBatch, type WriteOp } from "./write.ts";
 import { queryIds, queryRecords, QueryError, type SortKey } from "./query.ts";
 import { checkDefinition } from "./views.ts";
 import { CountsCache } from "./counts-cache.ts";
-import { facetCounts, groupCounts, runAggregates, type AggregateQuery } from "./aggregate.ts";
+import { facetCounts, forgetColumnStatistics, groupCounts, runAggregates, type AggregateQuery } from "./aggregate.ts";
 import { AuthService, type User } from "../auth/auth.ts";
 import { PermissionService, type Access } from "../auth/permissions.ts";
 
@@ -413,6 +413,34 @@ describe("aggregation engine", { skip: skipWithoutDb }, () => {
           const [perRecord] = await runAggregates(db.pool, schema, { type, queries: [{ ...q, aggregates: [{ op: "count" }] }] });
           assert.deepEqual(shape(pre!), shape(perRecord!), JSON.stringify(q));
         }
+      });
+
+      test("buckets and link hops counted per raw value give the per-record counts", async () => {
+        // Count-only queries count rows per raw value first: a date bucket always, a number bucket when the planner
+        // statistics say the column has few values, and link hops looked up once per link value.
+        await db.pool.query(`ANALYZE "e_${type}"`);
+        forgetColumnStatistics();
+        const cases: AggregateQuery[] = [
+          { groupBy: [{ field: "due", bucket: "week" }] },
+          { groupBy: [{ field: "due", bucket: "day" }] },
+          { groupBy: [{ field: "bid", bucket: { width: 2 } }] },
+          { groupBy: [{ field: "started_at", bucket: "day" }] },
+          { groupBy: [{ field: "entity:shot.sequence" }] },
+          { groupBy: [{ field: "entity:shot.sequence.code" }] },
+          { groupBy: [{ field: "entity:shot.sequence.status" }, { field: "due", bucket: "month" }] },
+          { groupBy: [{ field: "status" }, { field: "bid", bucket: { width: 0.5 } }] },
+          { groupBy: [{ field: "entity:shot.code" }], order: "count", limit: 1 },
+        ];
+        const shape = (r: { groups: Array<{ by: unknown[]; count: number }>; count: number; truncated: boolean }) => ({ groups: r.groups.map((g) => [g.by, g.count]), count: r.count, truncated: r.truncated });
+        for (const q of cases) {
+          const [pre] = await runAggregates(db.pool, schema, { type, queries: [q] });
+          const [perRecord] = await runAggregates(db.pool, schema, { type, queries: [{ ...q, aggregates: [{ op: "count" }] }] });
+          assert.deepEqual(shape(pre!), shape(perRecord!), JSON.stringify(q));
+        }
+        // A reader who sees no sequence: the hops after the count still read as empty.
+        const seqless = await access("seqless");
+        const [hidden] = await runAggregates(db.pool, schema, { type, queries: [{ groupBy: [{ field: "entity:shot.sequence.code" }] }] }, seqless);
+        assert.deepEqual(hidden!.groups.map((g) => [g.by, g.count]), [[[null], 5]]);
       });
 
       test("bad requests are refused", async () => {
