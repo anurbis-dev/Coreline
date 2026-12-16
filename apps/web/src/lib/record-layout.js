@@ -216,11 +216,14 @@ export function loadLayouts(type, linkTabs) {
 }
 
 /**
+ * Stores the layouts as the person's own; `follow` stores them still following the shared layout (only the open view
+ * changed, so no shared header or tabs may be in them).
  * @param {string} typeKey
  * @param {RecordLayouts} layouts
+ * @param {{ follow?: boolean }} [options]
  */
-export function saveLayouts(typeKey, layouts) {
-  writePersonal(storageKey(typeKey), JSON.stringify(layouts));
+export function saveLayouts(typeKey, layouts, options = {}) {
+  writePersonal(storageKey(typeKey), JSON.stringify(options.follow ? { ...layouts, followShared: true } : layouts));
 }
 
 /**

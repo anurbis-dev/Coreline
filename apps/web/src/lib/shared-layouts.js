@@ -3,6 +3,8 @@
 // live: a change shows the next time the page asks after the cache has run out, or at once after this client set it.
 
 import { api } from "./api.js";
+import { store } from "./local-store.js";
+import { onSessionChange } from "./session.js";
 
 /** @typedef {import("./record-layout.js").SharedLayouts} SharedLayouts */
 
@@ -41,3 +43,7 @@ export function sharedLayouts(type, project, now = Date.now, read = (path) => ap
 export function forgetSharedLayouts() {
   cache.clear();
 }
+
+// Read for one person: another person signing in on this tab must not get them (rule 3).
+onSessionChange(forgetSharedLayouts);
+store.onClear(forgetSharedLayouts);

@@ -66,6 +66,10 @@ function sectionsEditor(o) {
               value: s.title ?? "",
               placeholder: t("sharedLayout.sectionTitle"),
               "aria-label": t("sharedLayout.sectionTitle"),
+              // Enter does not save the whole layout from a title box.
+              onkeydown: (/** @type {Event} */ e) => {
+                if (/** @type {KeyboardEvent} */ (e).key === "Enter") e.preventDefault();
+              },
               // Typing keeps focus: the draft changes without a redraw.
               oninput: (/** @type {Event} */ e) => o.set(o.get().map((x, j) => (j === i ? { ...x, title: /** @type {HTMLInputElement} */ (e.target).value || null } : x))),
             }),
