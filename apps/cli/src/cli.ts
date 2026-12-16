@@ -46,9 +46,10 @@ Schema       schema show | schema export [--out FILE] | schema import FILE [--dr
              schema add-status-list KEY --label L --statuses wtg:Waiting,ip:In progress
              schema add-type KEY --label L [--plural P] [--global] [--no-thumbnail]
              schema add-field TYPE KEY --label L --type T [--required] [--filterable] [--settings JSON] [--default VALUE] [--project-default true|false]
+             schema add-field TYPE KEY --label L --query '{"type":"task","via":"entity","op":"count"}'   (query field, ADR-0070: computed, type derived)
              schema filterable TYPE FIELD on|off [--wait] | schema jobs TYPE   (newest storage move job per field)
              schema update-type TYPE [--label L] [--plural P] [--description D] [--core|--project-default|--searchable true|false] [--display FIELD|none] [--thumbnail JSON|@file|default]
-             schema update-field TYPE FIELD [--label L] [--description D] [--required|--unique|--project-default true|false] [--settings JSON]
+             schema update-field TYPE FIELD [--label L] [--description D] [--required|--unique|--project-default true|false] [--settings JSON] [--query JSON]
                   [--default VALUE|null]   (ADR-0030: wtg, 0, true, {"today":true}, {"now":true}, {"me":true}; null removes it)
              schema retire-type|restore-type TYPE | retire-field|restore-field TYPE FIELD | retired
              schema order-fields TYPE f1,f2,... | update-status-list KEY [--label L] [--statuses JSON]
@@ -507,8 +508,9 @@ async function schema(rest: string[], io: Io): Promise<unknown> {
         "project-default": { type: "string" },
         settings: { type: "string" },
         default: { type: "string" },
+        query: { type: "string" },
       });
-      const [type, field] = need(positionals, 2, "schema update-field TYPE FIELD [--label L] [--description D] [--required|--unique|--project-default true|false] [--settings JSON] [--default VALUE|null]");
+      const [type, field] = need(positionals, 2, "schema update-field TYPE FIELD [--label L] [--description D] [--required|--unique|--project-default true|false] [--settings JSON] [--default VALUE|null] [--query JSON]");
       const body: Record<string, unknown> = {};
       if (values.label !== undefined) body.label = values.label;
       if (values.description !== undefined) body.description = values.description;
@@ -519,6 +521,8 @@ async function schema(rest: string[], io: Io): Promise<unknown> {
       if (values.settings !== undefined) body.settings = await json(values.settings, io);
       // A default value (ADR-0030), JSON or plain text like --set; null removes it.
       if (values.default !== undefined) body.settings = { ...(body.settings as object | undefined), default: jsonOrText(values.default) };
+      // A query field's new definition (ADR-0070).
+      if (values.query !== undefined) body.settings = { ...(body.settings as object | undefined), query: await json(values.query, io) };
       return api.call("PATCH", `/api/schema/entity-types/${type}/fields/${field}`, body);
     }
     case "retire-field":
@@ -628,17 +632,20 @@ async function schema(rest: string[], io: Io): Promise<unknown> {
         settings: { type: "string" },
         default: { type: "string" },
         "project-default": { type: "string" },
+        query: { type: "string" },
       });
-      const [type, key] = need(positionals, 2, "schema add-field TYPE KEY --label L --type T");
-      if (!values.label || !values.type) throw new CliError(EXIT.usage, "--label and --type are required");
+      const [type, key] = need(positionals, 2, "schema add-field TYPE KEY --label L --type T | --query JSON");
+      // A query field (ADR-0070) derives its type from its definition.
+      if (!values.label || (!values.type && values.query === undefined)) throw new CliError(EXIT.usage, "--label and --type (or --query) are required");
       const settings = {
         ...(values.settings ? ((await json(values.settings, io)) as object) : {}),
         ...(values.default !== undefined ? { default: jsonOrText(values.default) } : {}),
+        ...(values.query !== undefined ? { query: await json(values.query, io) } : {}),
       };
       return api.call("POST", `/api/schema/entity-types/${enc(type)}/fields`, {
         key,
         label: values.label,
-        type: values.type,
+        ...(values.type ? { type: values.type } : {}),
         required: values.required ?? false,
         filterable: values.filterable ?? false,
         ...(Object.keys(settings).length ? { settings } : {}),

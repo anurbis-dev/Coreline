@@ -12,6 +12,7 @@ import { fieldValueExpr, linkExpressions } from "../filter/compile.ts";
 import { prepare, queryRecords, QueryError, type SortKey } from "./query.ts";
 import { rowToRecord, selectColumns, type StoredRecord } from "./records.ts";
 import { linkedCounts, ruleOf, suggest } from "../tasks/rollups.ts";
+import { queryFieldTypes } from "./query-fields.ts";
 
 export const MAX_COLUMNS = 20;
 export const MAX_COLUMN_IDS = 1000;
@@ -51,6 +52,8 @@ export interface StepTasksSpec {
 export const MAX_STEP_TASKS = 20;
 
 export type ColumnSpec =
+  /** A query field of the row (ADR-0070), to refresh its value after `columns_stale`. */
+  | { key?: string; field: string }
   /** Step columns (ADR-0058). */
   | { key?: string; stepTasks: StepTasksSpec }
   /** The suggestion of a field's status rollup (ADR-0058). */
@@ -84,6 +87,7 @@ const LIST_TYPES_OK: ReadonlySet<FieldType> = new Set([...TEXT_TYPES, ...NUMBER_
 export function columnKey(spec: ColumnSpec): string {
   if (spec.key) return spec.key;
   if ("thumbnail" in spec) return THUMBNAIL_KEY;
+  if ("field" in spec) return String(spec.field);
   if ("path" in spec) return spec.path;
   if ("rollup" in spec) return `rollup:${String(spec.rollup)}`;
   if ("stepTasks" in spec) return spec.stepTasks && typeof spec.stepTasks === "object" ? `${String(spec.stepTasks.type)}.${String(spec.stepTasks.via)}:steps` : "stepTasks";
@@ -115,13 +119,27 @@ export function prepareColumns(
     const key = columnKey(spec);
     if (keys.has(key)) throw new QueryError(`column ${i}: key "${key}" is used twice`);
     keys.add(key);
+    if (spec && typeof spec === "object" && "field" in spec && typeof spec.field === "string") return queryFieldColumn(schema, access, type, key, spec.field, i);
     if (spec && typeof spec === "object" && "thumbnail" in spec && spec.thumbnail === true) return thumbnailColumn(pool, schema, access, type, key, timeZone, pictures);
     if (spec && typeof spec === "object" && "path" in spec && typeof spec.path === "string") return pathColumn(pool, access, type, key, spec.path, i);
     if (spec && typeof spec === "object" && "summary" in spec && spec.summary) return summaryColumn(pool, schema, access, type, key, spec.summary, i, timeZone);
     if (spec && typeof spec === "object" && "stepTasks" in spec && spec.stepTasks) return stepTasksColumn(pool, schema, access, type, key, spec.stepTasks, i, timeZone);
     if (spec && typeof spec === "object" && "rollup" in spec && typeof spec.rollup === "string") return rollupColumn(pool, schema, access, type, key, spec.rollup, i);
-    throw new QueryError(`column ${i}: expected { path }, { summary }, { stepTasks }, { rollup }, or { thumbnail: true }`);
+    throw new QueryError(`column ${i}: expected { path }, { summary }, { field }, { stepTasks }, { rollup }, or { thumbnail: true }`);
   });
+}
+
+/** A query field's value (ADR-0070): the records were read with it, so the column only names it and its dependencies. */
+function queryFieldColumn(schema: LoadedSchema, access: Access, type: string, key: string, field: string, i: number): PreparedColumn {
+  const f = access.schema.types.get(type)?.fields.get(field);
+  if (!f || f.storage.kind !== "query") throw new QueryError(`column ${i}: "${field}" is not a query field of "${type}"`);
+  return {
+    key,
+    dependsOn: queryFieldTypes(schema, access, type, field),
+    async compute(ids, records) {
+      return new Map(ids.map((id) => [id, records.get(id)?.fields[field] ?? null]));
+    },
+  };
 }
 
 function pathColumn(pool: pg.Pool, access: Access, type: string, key: string, path: string, i: number): PreparedColumn {
@@ -184,6 +202,8 @@ function summaryColumn(
   if (s.op !== "count") {
     const f = s.field ? child.fields.get(s.field) : undefined;
     if (!f) throw new QueryError(`${at}: ${s.op} needs a visible "field" of "${s.type}"`);
+    // Query fields do not nest (ADR-0070): a summary of one would be a subquery per child record.
+    if (f.storage.kind === "query") throw new QueryError(`${at}: "${f.def.key}" is a query field; summaries read stored fields`);
     field = f.def;
     const allowed =
       s.op === "sum" || s.op === "avg" ? SUM_TYPES : s.op === "min" || s.op === "max" ? ORDER_TYPES : s.op === "breakdown" ? BREAKDOWN_TYPES : s.op === "list" ? LIST_TYPES_OK : null;
@@ -195,6 +215,7 @@ function summaryColumn(
   const sortKeys = (s.sort ?? [{ field: "created_at", dir: "desc" }]).map((k) => {
     const f = child.fields.get(k.field);
     if (!f) throw new QueryError(`${at}: unknown sort field "${k.field}"`);
+    if (f.storage.kind === "query") throw new QueryError(`${at}: "${k.field}" is a query field; sorts here read stored fields`);
     return `${fieldValueExpr(schema.storage, "t", s.type, f.def).expr} ${k.dir === "asc" ? "ASC NULLS LAST" : "DESC NULLS LAST"}`;
   });
 
@@ -520,7 +541,8 @@ export async function computeColumns(
   if (rows.length && typeof rows[0] === "number") {
     const ids = rows as number[];
     if (ids.length > MAX_COLUMN_IDS) throw new QueryError(`at most ${MAX_COLUMN_IDS} ids`);
-    records = (await queryRecords(pool, access.schema, { type, filter: { field: "id", op: "in", value: ids }, limit: Math.max(1, ids.length) }, access)).records;
+    // The reader's time zone: a query field's relative dates (ADR-0070) read as on the page they refresh.
+    records = (await queryRecords(pool, access.schema, { type, filter: { field: "id", op: "in", value: ids }, limit: Math.max(1, ids.length), ...(timeZone ? { timeZone } : {}) }, access)).records;
   } else records = rows as StoredRecord[];
   const byId = new Map(records.map((r) => [r.id, r]));
   const ids = records.map((r) => r.id);

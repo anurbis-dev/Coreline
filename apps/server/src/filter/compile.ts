@@ -5,12 +5,15 @@
 // evaluator says true and FALSE or NULL otherwise; since no NOT remains above it, NULL behaves as FALSE.
 // A negated leaf is written `(leaf) IS NOT TRUE`, which is never NULL.
 
+import type { QuerySpec } from "../data/query-fields.ts";
 import { LIST_TYPES, NEGATIVE_OF, NUMBER_TYPES, isEntityRef, type EntityRef, type FieldDef, type Operator, type ResolvedCondition, type ResolvedFilter } from "@coreline/shared";
 
 export type FieldStorage =
   | { kind: "json"; key: string }
   /** For a link field `column` holds the id; `typeColumn` holds the type when the link has several targets. */
-  | { kind: "column"; column: string; typeColumn?: string };
+  | { kind: "column"; column: string; typeColumn?: string }
+  /** A query field (ADR-0070): no storage, a per-reader expression over the records linking to the row. */
+  | { kind: "query"; spec: QuerySpec };
 
 export interface StorageResolver {
   /** Quoted, schema-qualified table name for an entity type. */
@@ -35,6 +38,11 @@ export interface CompileOptions {
    * Conditions themselves are compiled without further row filters (they come from admins, not users).
    */
   rowFilter?: (entityType: string) => ResolvedFilter | null;
+  /**
+   * The value of a query field (ADR-0070) of the record at `alias`, for the reader; `params` are this filter's own,
+   * numbered after `offset`. Without it a filter naming a query field is refused.
+   */
+  computed?: (alias: string, owner: string, def: FieldDef, params: unknown[], offset: number) => string;
 }
 
 const SAFE_NAME = /^[a-z_][a-z0-9_]*$/;
@@ -108,6 +116,10 @@ export function compileFilter(filter: ResolvedFilter, storage: StorageResolver, 
   }
 
   function valueExpr(alias: string, owner: string, def: FieldDef): { expr: string; cast: string } {
+    if (storage.field(owner, def).kind === "query") {
+      if (!options.computed) throw new Error(`query field "${def.key}" needs the reader to be compiled`);
+      return { expr: options.computed(alias, owner, def, params, offset), cast: castFor(def) };
+    }
     return fieldValueExpr(storage, alias, owner, def);
   }
 
@@ -175,6 +187,7 @@ export function compileFilter(filter: ResolvedFilter, storage: StorageResolver, 
 /** SQL expressions for a single link's id and, when stored, its type (none when the link has one target and a column). */
 export function linkExpressions(storage: StorageResolver, alias: string, owner: string, def: FieldDef): { id: string; type?: string } {
   const s = storage.field(owner, def);
+  if (s.kind === "query") throw new Error(`query field "${def.key}" is not a link`);
   if (s.kind === "json") {
     const key = jsonKey(def.key);
     return { id: `((${alias}.data->${key})->>'id')::bigint`, type: `((${alias}.data->${key})->>'type')` };
@@ -186,6 +199,7 @@ export function linkExpressions(storage: StorageResolver, alias: string, owner: 
 export function fieldValueExpr(storage: StorageResolver, alias: string, owner: string, def: FieldDef): { expr: string; cast: string } {
   const s = storage.field(owner, def);
   const cast = castFor(def);
+  if (s.kind === "query") throw new Error(`query field "${def.key}" has no stored value; compile it with the reader (ADR-0070)`);
   if (s.kind === "column") return { expr: `${alias}.${ident(s.column)}`, cast };
   const key = jsonKey(def.key);
   if (LIST_TYPES.has(def.type)) return { expr: `(${alias}.data->${key})`, cast };

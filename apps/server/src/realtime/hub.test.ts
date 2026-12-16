@@ -352,4 +352,33 @@ describe("realtime views", { skip: skipWithoutDb }, () => {
     assert.equal(c.inbox.some((m) => m.t === "reload" && m.sub === "people"), false);
     c.close();
   });
+
+  test("views by a query field follow the records it counts and get columns_stale (ADR-0070)", async () => {
+    const meta = new MetaService(db.pool);
+    await meta.createField(null, "shot", { key: "n_tasks", label: "Tasks", settings: { query: { type: "task", via: "entity", op: "count" } } } as never);
+    schema = await meta.load();
+    const c = await connect("admin");
+    c.send({ t: "sub", sub: "busy", type: "shot", filter: { field: "n_tasks", op: "gte", value: 1 }, sort: [{ field: "n_tasks", dir: "desc" }] });
+    const shots = (await c.next((m) => m.t === "view" && m.sub === "busy")).ids as number[];
+    assert.ok(shots.length >= 1);
+    const empty = await queryIds(db.pool, schema, { type: "shot", filter: { field: "n_tasks", op: "is", value: 0 } });
+    assert.ok(empty.length >= 1);
+    // A new task on an empty shot brings the shot into the view, with no change to the shot itself.
+    await write([{ op: "create", type: "task", fields: { project: P, name: "qf", entity: { type: "shot", id: empty[0]! } } }]);
+    const moved = await c.next((m) => (m.t === "delta" && changesOf(m, "busy").some((x) => x.op === "upsert" && x.id === empty[0])) || (m.t === "view" && m.sub === "busy" && (m.ids as number[]).includes(empty[0]!)));
+    assert.ok(moved);
+    const stale = await c.next((m) => m.t === "columns_stale" && m.sub === "busy");
+    assert.deepEqual(stale.types, ["task"]);
+    // The upserted record carries no value: the client keeps its own and re-reads it after the notice.
+    if (moved.t === "delta") assert.equal("n_tasks" in (changesOf(moved, "busy").find((x) => x.id === empty[0]) as unknown as { record: { fields: object } }).record.fields, false);
+    // An edit of the shot itself: its delta has no value, so the notice names the row.
+    const shot = (await queryIds(db.pool, schema, { type: "shot", onlyIds: [empty[0]!] }))[0]!;
+    const row = (await db.pool.query("SELECT version FROM e_shot WHERE id = $1", [shot])).rows[0];
+    await write([{ op: "update", type: "shot", id: shot, version: Number(row.version), fields: { code: "renamed" } }]);
+    const own = await c.next((m) => m.t === "columns_stale" && m.sub === "busy" && Array.isArray(m.ids), 4000);
+    assert.deepEqual(own.ids, [shot]);
+    await meta.retireField(null, "shot", "n_tasks");
+    schema = await meta.load();
+    c.close();
+  });
 });

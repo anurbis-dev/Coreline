@@ -12,6 +12,7 @@ import type { SchemaCache } from "../api/schema-cache.ts";
 import { sessionCookie } from "../api/auth-routes.ts";
 import { columnDependencies, type ColumnSpec } from "../data/columns.ts";
 import { queryIds, QueryError, type SortKey } from "../data/query.ts";
+import { filterQueryTypes, queryFieldTypes } from "../data/query-fields.ts";
 import { rowToRecord, selectColumns, type StoredRecord } from "../data/records.ts";
 import { PROJECT_TYPE, schemaTypeVersions, type EntityTypeMeta, type LoadedSchema } from "../meta/meta.ts";
 import { unreadCount } from "../notifications/notifications.ts";
@@ -49,6 +50,14 @@ interface Subscription {
   types: Set<string>;
   /** Types a path sort goes through (ADR-0048): their changes reorder the view, so it is sent again, ordered. */
   sortTypes: Set<string>;
+  /** Types behind the type's query fields the reader may see (ADR-0070): their changes send `columns_stale`. */
+  queryTypes: Set<string>;
+  /**
+   * Types behind the query fields the view filters or sorts by (ADR-0070): their visible changes send the view again,
+   * at most once per interval, since membership and order may have moved.
+   */
+  queryViewTypes: Set<string>;
+  requery: { last: number; timer: ReturnType<typeof setTimeout> | null };
   timeZone: string | undefined;
   /** With `aggregates`: types whose changes can change counts and summaries over the view's type (ADR-0048). */
   aggregateTypes: Set<string> | null;
@@ -336,6 +345,8 @@ export class RealtimeHub {
     const rows = conn.access.rows(type, "view");
     const dependsOn = new Set<string>();
     for (const f of [filter, rows === "deny" ? null : rows]) if (f) collectPathTypes(f, dependsOn);
+    // A filter or sort on a query field (ADR-0070) depends on the records it counts: the view is sent again, throttled.
+    const queryViewTypes = new Set<string>(filter ? filterQueryTypes(schema, conn.access, filter) : []);
     // Linked columns are not sent over the socket: the client reads them with /api/columns and gets a
     // "columns_stale" notice when records they depend on change.
     const columnTypes = columns === undefined ? new Set<string>() : columnDependencies(this.deps.pool, schema, conn.access, type, columns as ColumnSpec[]);
@@ -347,7 +358,16 @@ export class RealtimeHub {
       if (!v.ok) throw new QueryError(`${what}: ${v.errors.map((e) => e.message).join("; ")}`);
       return (v.filter as ResolvedCondition).steps.map((s) => s.to);
     };
-    if (Array.isArray(sort)) for (const k of sort) if (typeof k?.field === "string" && k.field.includes(".")) for (const t of hopTypes(k.field, `sort "${k.field}"`)) sortTypes.add(t);
+    if (Array.isArray(sort))
+      for (const k of sort) {
+        if (typeof k?.field !== "string") continue;
+        if (k.field.includes(".")) for (const t of hopTypes(k.field, `sort "${k.field}"`)) sortTypes.add(t);
+        // A sort by a query field (ADR-0070), on the record or at the end of a path, reorders when its records change.
+        const v = validateFilter({ field: k.field, op: "is_null" }, conn.access.schema.schema, type);
+        if (v.ok && (v.filter as ResolvedCondition).field.computed) for (const t of filterQueryTypes(schema, conn.access, v.filter)) queryViewTypes.add(t);
+      }
+    const queryTypes = new Set<string>();
+    for (const f of view.fields.values()) if (f.storage.kind === "query") for (const t of queryFieldTypes(schema, conn.access, type, f.def.key)) queryTypes.add(t);
     // Counts and summaries over the type (filter panel, summary row) go stale when any record of the type changes, in the
     // view or not, or a record they reach through the filter or the given paths.
     let aggregateTypes: Set<string> | null = null;
@@ -368,8 +388,10 @@ export class RealtimeHub {
       aggregateTypes = new Set([type, ...dependsOn]);
       for (const p of paths) for (const t of hopTypes(p, `aggregates path "${String(p)}"`)) aggregateTypes.add(t);
     }
-    const types = new Set([type, ...dependsOn, ...columnTypes, ...sortTypes, ...(aggregateTypes ?? [])]);
-    const sub: Subscription = { sub: subId, type, filterInput, sort, filter, viaSql: dependsOn.size > 0, dependsOn, columns: columns !== undefined, columnTypes, types, sortTypes, timeZone, aggregateTypes, aggregateProject, throttle: new Map(), ids: new Set(), fromSeq: 0 };
+    const types = new Set([type, ...dependsOn, ...columnTypes, ...sortTypes, ...queryTypes, ...queryViewTypes, ...(aggregateTypes ?? [])]);
+    // A record's query field values are not in it, so a filter naming one is judged in SQL, never in memory.
+    const usesQuery = filter !== null && filterQueryTypes(schema, conn.access, filter).size > 0;
+    const sub: Subscription = { sub: subId, type, filterInput, sort, filter, viaSql: dependsOn.size > 0 || usesQuery, dependsOn, columns: columns !== undefined, columnTypes, types, sortTypes, queryTypes, queryViewTypes, requery: { last: 0, timer: null }, timeZone, aggregateTypes, aggregateProject, throttle: new Map(), ids: new Set(), fromSeq: 0 };
 
     // The id list and the journal position come from one snapshot, so they agree exactly (ADR-0010).
     const client = await this.deps.pool.connect();
@@ -509,7 +531,7 @@ export class RealtimeHub {
       for (const f of type.fields.values()) {
         if (f.builtin || !FILE_TYPES.has(f.def.type)) continue;
         if (f.storage.kind === "column") refs.push(`"${f.storage.column}"->>'id'`);
-        else refs.push(`data->$${params.push(f.storage.key)}::text->>'id'`);
+        else if (f.storage.kind === "json") refs.push(`data->$${params.push(f.storage.key)}::text->>'id'`);
       }
       if (!refs.length) continue;
       const r = await this.deps.pool.query(`SELECT id FROM "${type.table}" WHERE deleted_at IS NULL AND (${refs.map((x) => `${x} = ANY($1::text[])`).join(" OR ")})`, params);
@@ -633,10 +655,24 @@ export class RealtimeHub {
           if (sub.viaSql) changes.push(...(await this.refreshMembership(conn, sub, schema, ids)));
           else changes.push(...this.evaluateInMemory(conn, sub, ids, records.get(sub.type) ?? new Map()));
         }
-        if (sub.columns) {
-          const types = [...sub.columnTypes].filter((t) => (byType.get(t) ?? []).some((x) => x.seq > sub.fromSeq));
-          const ownIds = [...new Set(own)].filter((id) => sub.ids.has(id));
+        // Changes of a type the reader may see now: only those can change what they read, and only those may be noticed.
+        const seenChange = async (t: string): Promise<boolean> => {
+          const changed = (byType.get(t) ?? []).filter((x) => x.seq > sub.fromSeq).map((x) => x.id);
+          if (!changed.length) return false;
+          const v = await visibleOf(t);
+          return changed.some((id) => v.has(id));
+        };
+        if (sub.columns || sub.queryTypes.size) {
+          const types = [...(sub.columns ? sub.columnTypes : [])].filter((t) => (byType.get(t) ?? []).some((x) => x.seq > sub.fromSeq));
+          // Query field values (ADR-0070) are not in deltas: the client re-reads them for its visible rows, after a
+          // visible change of what they count, or after an edit of the row itself (its delta carries none).
+          for (const t of sub.queryTypes) if (!types.includes(t) && (await seenChange(t))) types.push(t);
+          const ownIds = sub.columns || sub.queryTypes.size ? [...new Set(own)].filter((id) => sub.ids.has(id)) : [];
           if (types.length || ownIds.length) stale.push({ sub, kind: "columns_stale", types, ids: ownIds });
+        }
+        if (sub.queryViewTypes.size) for (const t of sub.queryViewTypes) if (await seenChange(t)) {
+          this.requery(conn, sub);
+          break;
         }
         if (sub.sortTypes.size && [...sub.sortTypes].some((t) => (byType.get(t) ?? []).some((x) => x.seq > sub.fromSeq))) reorder.push(sub);
         // Counts are stale only for changes the reader may see: a record visible now, or one of the view's that just
@@ -838,6 +874,46 @@ export class RealtimeHub {
    * Sends a stale notice at most once per interval per subscription (ADR-0048): the first at once, later ones merged
    * (types and ids united) and sent when the interval ends, so a burst of edits makes one refresh, not one per event.
    */
+  /**
+   * Sends a view filtered or sorted by a query field again (ADR-0070), at most once per interval: its ids in the new
+   * order, as for a path sort. Clients take a repeated "view" as the new list and fetch the records they lack.
+   */
+  private requery(conn: Connection, sub: Subscription): void {
+    const interval = this.deps.staleIntervalMs ?? 1000;
+    const state = sub.requery;
+    if (state.timer) return;
+    const run = () => {
+      state.timer = null;
+      state.last = Date.now();
+      void this.serialize(async () => {
+        if (conn.subs.get(sub.sub) !== sub || !this.conns.has(conn)) return;
+        const schema = await this.deps.schemas.get();
+        const ids = await queryIds(
+          this.deps.pool,
+          schema,
+          { type: sub.type, ...(sub.filterInput !== undefined ? { filter: sub.filterInput } : {}), ...(sub.sort ? { sort: sub.sort } : {}), ...(sub.timeZone ? { timeZone: sub.timeZone } : {}) },
+          conn.access,
+        ).catch((e: unknown) => {
+          if (e instanceof QueryError) return null;
+          throw e;
+        });
+        if (!ids) {
+          send(conn, { t: "reload", sub: sub.sub, code: "access", reason: "the view can no longer be ordered" });
+          conn.subs.delete(sub.sub);
+          return;
+        }
+        sub.ids = new Set(ids);
+        send(conn, { t: "view", sub: sub.sub, seq: this.lastSeq, ids, types: [...sub.types] });
+      }).catch(() => {});
+    };
+    const wait = state.last + interval - Date.now();
+    if (wait <= 0) run();
+    else {
+      state.timer = setTimeout(run, wait);
+      state.timer.unref?.();
+    }
+  }
+
   private notifyStale(conn: Connection, sub: Subscription, kind: "columns_stale" | "aggregates_stale", types: string[], ids: number[]): void {
     const interval = this.deps.staleIntervalMs ?? 1000;
     let st = sub.throttle.get(kind);

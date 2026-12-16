@@ -6,6 +6,7 @@ import { compileFilter, fieldValueExpr, linkExpressions } from "../filter/compil
 import type { EntityTypeMeta, LoadedSchema } from "../meta/meta.ts";
 import type { Access } from "../auth/permissions.ts";
 import { rowToRecord, selectColumns, type StoredRecord } from "./records.ts";
+import { querySql } from "./query-fields.ts";
 
 export interface SortKey {
   field: string;
@@ -64,6 +65,7 @@ export function prepare(
         return r === "deny" ? ({ kind: "or", children: [] } as const) : r;
       }
     : undefined;
+  const computed = computedFor(schema, access, input.timeZone);
   if (access) {
     const own = access.rows(type.key, "view");
     if (own === "deny") throw new QueryError(`unknown entity type "${input.type}"`);
@@ -82,6 +84,7 @@ export function prepare(
       entityType: type.key,
       paramOffset: paramOffset + params.length,
       ...(rowFilter ? { rowFilter } : {}),
+      computed,
     });
     where.push(compiled.sql);
     params.push(...compiled.params);
@@ -89,12 +92,31 @@ export function prepare(
   return { type, where, params };
 }
 
+/** Query field values (ADR-0070) for compiled filters: the reader's expression, with the filter's own parameters. */
+export function computedFor(schema: LoadedSchema, access: Access | undefined, timeZone?: string) {
+  return (alias: string, owner: string, def: FieldDef, params: unknown[], offset: number): string => querySql({ schema, access, params, offset, timeZone }, alias, owner, def);
+}
+
+/**
+ * Select-list entries with the values of the type's query fields the reader may see (ADR-0070), named "q:key";
+ * rowToRecord puts them in the record's fields. PostgreSQL works them out after the sort and limit, for the page only.
+ */
+export function querySelects(schema: LoadedSchema, type: EntityTypeMeta, access: Access | undefined, params: unknown[], alias = ALIAS, timeZone?: string): string[] {
+  const view = (access?.schema ?? schema).types.get(type.key);
+  const out: string[] = [];
+  for (const f of type.fields.values()) {
+    if (f.storage.kind !== "query" || !view?.fields.has(f.def.key)) continue;
+    out.push(`${querySql({ schema, access, params, timeZone }, alias, type.key, f.def)} AS "q:${f.def.key}"`);
+  }
+  return out;
+}
+
 export async function queryRecords(db: pg.Pool | pg.ClientBase, schema: LoadedSchema, input: QueryInput, access?: Access): Promise<QueryResult> {
   const { type, where, params } = prepare(schema, input, access);
   const limit = input.limit ?? DEFAULT_LIMIT;
   if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LIMIT) throw new QueryError(`limit must be 1..${MAX_LIMIT}`);
 
-  const { keys, idDesc, order } = sortOrder(schema, type, input.sort, access, params);
+  const { keys, idDesc, order } = sortOrder(schema, type, input.sort, access, params, input.timeZone);
 
   if (input.cursor) {
     const c = decodeCursor(input.cursor, keys.length);
@@ -124,7 +146,8 @@ export async function queryRecords(db: pg.Pool | pg.ClientBase, schema: LoadedSc
 
   // Values of path keys are not fields of the record: they are read alongside it, for the next page's cursor.
   const pathValues = keys.flatMap((k, i) => (k.path ? [`to_jsonb(${k.expr}) AS "_sort${i}"`] : []));
-  const sql = `SELECT ${[selectColumns(type, ALIAS), ...pathValues].join(", ")} FROM "${type.table}" ${ALIAS}
+  const computedValues = querySelects(schema, type, access, params, ALIAS, input.timeZone);
+  const sql = `SELECT ${[selectColumns(type, ALIAS), ...pathValues, ...computedValues].join(", ")} FROM "${type.table}" ${ALIAS}
     ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY ${order.join(", ")} LIMIT ${limit + 1}`;
   const res = await db.query(sql, params);
   const records = res.rows.slice(0, limit).map((r) => rowToRecord(type, r));
@@ -139,7 +162,7 @@ export async function queryRecords(db: pg.Pool | pg.ClientBase, schema: LoadedSc
  * Sort keys: fields of the type, or paths through single links (ADR-0048). A path is a correlated subquery per hop,
  * under the reader's row condition for the linked type, so a hidden or missing record sorts as empty.
  */
-function sortOrder(schema: LoadedSchema, type: EntityTypeMeta, sort: readonly SortKey[] | undefined, access: Access | undefined, params: unknown[]) {
+function sortOrder(schema: LoadedSchema, type: EntityTypeMeta, sort: readonly SortKey[] | undefined, access: Access | undefined, params: unknown[], timeZone?: string) {
   if (sort !== undefined && !Array.isArray(sort)) throw new QueryError("sort must be a list");
   const view = access?.schema ?? schema;
   const keys = (sort ?? []).map((s, index) => {
@@ -150,13 +173,18 @@ function sortOrder(schema: LoadedSchema, type: EntityTypeMeta, sort: readonly So
       const f = type.fields.get(s.field);
       if (!f) throw new QueryError(`unknown sort field "${s.field}"`);
       if (!SORTABLE.has(f.def.type)) throw new QueryError(`cannot sort by ${f.def.type} field "${s.field}"`);
+      // A query field sorts by the reader's own value (ADR-0070); like a path, its value is read alongside the record.
+      if (f.storage.kind === "query") {
+        if (!view.types.get(type.key)?.fields.has(f.def.key)) throw new QueryError(`unknown sort field "${s.field}"`);
+        return { def: f.def, desc, path: true, expr: querySql({ schema, access, params, timeZone }, ALIAS, type.key, f.def), cast: sqlCast(f.def) };
+      }
       return { def: f.def, desc, path: false, ...fieldValueExpr(schema.storage, ALIAS, type.key, f.def) };
     }
     const v = validateFilter({ field: s.field, op: "is_null" }, view.schema, type.key);
     if (!v.ok) throw new QueryError(`sort "${s.field}": ${v.errors.map((e) => e.message).join("; ")}`);
     const c = v.filter as ResolvedCondition;
     if (!SORTABLE.has(c.field.type)) throw new QueryError(`cannot sort by ${c.field.type} field "${s.field}"`);
-    return { def: c.field, desc, path: true, ...pathExpr(schema, c, access, params, index) };
+    return { def: c.field, desc, path: true, ...pathExpr(schema, c, access, params, index, timeZone) };
   });
   // id breaks ties, in the direction of the first key, so the order is total and pagination is stable.
   const idDesc = keys[0]?.desc ?? false;
@@ -165,10 +193,10 @@ function sortOrder(schema: LoadedSchema, type: EntityTypeMeta, sort: readonly So
 }
 
 /** A field through links as one SQL value: nested scalar subqueries, one per hop, each under the reader's row condition. */
-function pathExpr(schema: LoadedSchema, c: ResolvedCondition, access: Access | undefined, params: unknown[], key: number): { expr: string; cast: string } {
+function pathExpr(schema: LoadedSchema, c: ResolvedCondition, access: Access | undefined, params: unknown[], key: number, timeZone?: string): { expr: string; cast: string } {
   const aliases = c.steps.map((_, i) => `s${key}_${i}`);
   const last = aliases[aliases.length - 1]!;
-  const value = fieldValueExpr(schema.storage, last, c.owner, c.field);
+  const value = c.field.computed ? { expr: querySql({ schema, access, params, timeZone }, last, c.owner, c.field), cast: sqlCast(c.field) } : fieldValueExpr(schema.storage, last, c.owner, c.field);
   let expr = value.expr;
   for (let i = c.steps.length - 1; i >= 0; i--) {
     const step = c.steps[i]!;
@@ -205,7 +233,7 @@ export async function queryIds(
   access?: Access,
 ): Promise<number[]> {
   const { type, where, params } = prepare(schema, input, access);
-  const { order } = sortOrder(schema, type, input.sort, access, params);
+  const { order } = sortOrder(schema, type, input.sort, access, params, input.timeZone);
   if (input.onlyIds) {
     params.push(input.onlyIds);
     where.push(`${ALIAS}.id = ANY($${params.length}::bigint[])`);
@@ -227,6 +255,15 @@ export async function countRecords(
   const { type, where, params } = prepare(schema, input, access);
   const res = await db.query(`SELECT count(*) AS n FROM "${type.table}" ${ALIAS} ${where.length ? `WHERE ${where.join(" AND ")}` : ""}`, params);
   return Number(res.rows[0].n);
+}
+
+/** The cast for cursor values of a query field, as its value expression reads. */
+function sqlCast(def: FieldDef): string {
+  if (NUMBER_TYPES.has(def.type)) return "numeric";
+  if (def.type === "checkbox") return "boolean";
+  if (def.type === "date") return "date";
+  if (def.type === "datetime") return "timestamptz";
+  return "text";
 }
 
 function sortValue(def: FieldDef, v: unknown): unknown {
