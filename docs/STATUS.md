@@ -261,7 +261,15 @@ Query fields (ADR-0070, `stage/p15-query-fields-adr`, 2026-12-16; asked for by t
 - **Type.** Derived from the operation, so pickers, formatting and the JavaScript filter evaluation work unchanged.
 - **Realtime.** Values are refreshed after `columns_stale`; views filtered or sorted by a query field are re-sent.
 - **Budgets.** Under 150 ms to filter or sort shots by task count on 100k tasks, measured before that PR merges.
-- **Next.** PR 1: server and CLI. PR 2: web (Admin → Schema form, read-only cells, pickers).
+- **PR 1, server and CLI (`stage/p15-query-fields-server`).**
+  - Storage kind `query` (migration 0028); `apps/server/src/data/query-fields.ts` checks definitions, derives the type and builds the per-reader SQL.
+  - Values in `/api/query` and record reads (`q:key` select entries, computed after the limit). Filters and sorts on query fields, also at the end of a path.
+  - Writes are refused, and so are grouping and summaries (for now). A row condition naming a query field grants nothing.
+  - Retiring or unindexing what a query field reads is refused.
+  - Realtime: filtered or sorted views re-run when the counted records change; `columns_stale` names the child types; `{ field }` columns refresh values.
+  - CLI: `schema add-field|update-field --query JSON`.
+  - Benchmark: `docs/benchmarks/2026-12-16-query-fields.md`. A page of 100 costs +3 ms; filters 5–47 ms; sorts 46–136 ms. An artist's sort under a row condition is at the 150 ms limit (109–154 ms p95). The grouped pass helps there (100 → 9 ms by hand) and is the next step if needed.
+- **Next.** PR 2: web (Admin → Schema form, read-only cells, pickers, refresh after `columns_stale`).
 
 ## Next steps
 

@@ -174,7 +174,9 @@ export function compileAccess(
         let condition: ResolvedFilter | null = null;
         if (parts.length > 0) {
           const v = validateFilter(parts.length === 1 ? parts[0] : { and: parts }, schema.schema, typeKey, { me: user.person, relativeDates: false, myProjects });
-          if (!v.ok) continue;
+          // A row condition cannot read a query field (ADR-0070): its value depends on the reader's own rows.
+          // Such a rule grants nothing, as an invalid one does.
+          if (!v.ok || usesComputed(v.filter)) continue;
           condition = v.filter;
         }
         const g = grantFor(typeKey);
@@ -494,4 +496,10 @@ async function deleteAssignment(db: pg.Pool | pg.ClientBase, roleKey: string, to
        AND coalesce(project_id, 0) = coalesce($4, 0)`,
     [roleKey, "userId" in to ? to.userId : null, "groupKey" in to ? to.groupKey : null, projectId],
   );
+}
+
+function usesComputed(f: ResolvedFilter): boolean {
+  if (f.kind === "condition") return !!f.field.computed || f.steps.some((st) => !!st.field.computed);
+  if (f.kind === "not") return usesComputed(f.child);
+  return f.children.some(usesComputed);
 }

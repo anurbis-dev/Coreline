@@ -17,12 +17,15 @@ import { isRollupShape, type RollupRule } from "./rollup-rule.ts";
 /** What is wrong with a rule for this field on this schema, or null. */
 export function rollupProblem(schema: LoadedSchema, parentType: string, parent: FieldDef, r: RollupRule): string | null {
   if (parent.type !== "status" && parent.type !== "enum") return "rollups apply to status and choice fields";
+  // Query fields (ADR-0070) are computed: a rollup can neither suggest a value for one nor read one.
+  if (parent.computed) return "a query field is computed; it takes no rollup";
   const child = schema.types.get(r.type);
   if (!child) return `unknown entity type "${r.type}"`;
   const via = child.fields.get(r.via);
   if (!via || (via.def.type !== "entity" && via.def.type !== "multi_entity") || !via.def.targets?.includes(parentType)) return `"${r.type}.${r.via}" is not a link to "${parentType}"`;
   const field = child.fields.get(r.field);
   if (!field || (field.def.type !== "status" && field.def.type !== "enum")) return `"${r.type}.${r.field}" is not a status or choice field`;
+  if (field.storage.kind === "query") return `"${r.type}.${r.field}" is a query field; rollups read stored fields`;
   for (const rule of r.rules) for (const v of [...(rule.all ?? []), ...(rule.any ?? [])]) if (!field.def.values?.includes(v)) return `"${v}" is not a value of "${r.type}.${r.field}"`;
   for (const v of [...r.rules.map((x) => x.then), ...(r.else ? [r.else] : [])]) if (!parent.values?.includes(v)) return `"${v}" is not a value of "${parentType}.${parent.key}"`;
   return null;

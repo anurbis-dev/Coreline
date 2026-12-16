@@ -95,8 +95,8 @@ A query field is a field of the parent type with `storage = "query"` and a defin
   - the types its filter and sort paths go through;
   - the types the reader's row condition on the child type goes through.
 
-  A change to one of them sends `columns_stale` with those types (ADR-0020, the same throttle). The client then re-reads its visible rows' query fields (`/api/columns` gains a `{ field: key }` spec for that).
-- **A view filtered or sorted by a query field** treats these types like a path sort's types (ADR-0048): a change re-runs the view and sends `view` again, so membership and order stay right. At most once a second.
+  A change to one of them that the reader may see sends `columns_stale` with those types (ADR-0020, the same throttle); changes to hidden records send nothing, so notices reveal no hidden activity, and a reader who may not see the child type gets none at all. An edit of a row itself names that row (its delta carries no value). The client then re-reads its visible rows' query fields (`/api/columns` gains a `{ field: key }` spec for that).
+- **A view filtered or sorted by a query field** is sent again (`view`, its ids in the new order, as for a path sort, ADR-0048) after a visible change of these types, at most once a second per view, so membership and order stay right without re-running every view on every write. Its own records' changes are judged in SQL, since a record carries no query field values.
 - **Clients evaluate filters (rule 4)** with the value they hold, as for any field. Between a child change and the refresh, a client-side check can be one step behind the server. The server's resend corrects it.
 
 ### Performance (rule 6)
@@ -135,3 +135,10 @@ A query field is a field of the parent type with `storage = "query"` and a defin
 - Writes stay cheap. Reads that filter or sort by a query field cost a lookup per row: that is the measured trade-off. The fallbacks are written above in order.
 - No value history: a query field has no events of its own. Its history is the history of the child records.
 - The parity plan's "Skipped on purpose" line on query fields is replaced by a pointer to this ADR.
+- **Measured** (`docs/benchmarks/2026-12-16-query-fields.md`, 100k tasks on 12,500 shots):
+  - a page of 100 with three query fields: +3 ms;
+  - filters: 5–47 ms;
+  - sorts: 46–136 ms;
+  - a sort under a row condition: at the 150 ms limit.
+
+  The grouped pass, tried by hand, cuts that case to 9 ms but does not help sums. It stays the first fallback, to switch on for whole-set sorts under a row condition if they show up as slow.

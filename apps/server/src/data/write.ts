@@ -397,6 +397,7 @@ function computeFields(type: EntityTypeMeta, current: Record<string, unknown>, f
   for (const [key, change] of Object.entries(compute)) {
     const f = type.fields.get(key);
     if (!f) throw new WriteError(index, `unknown field on "${type.key}"`, key);
+    if (f.storage.kind === "query") throw new WriteError(index, "a query field is computed from linked records and cannot be written", key);
     if (key in fields) throw new WriteError(index, "a field is either set or computed, not both", key);
     const value = current[key] ?? null;
     if ("add" in change) {
@@ -499,6 +500,7 @@ async function prepareFields(
     const f = type.fields.get(key);
     if (!f) throw new WriteError(index, `unknown field on "${type.key}"`, key);
     if (f.builtin) throw new WriteError(index, "built-in fields cannot be written", key);
+    if (f.storage.kind === "query") throw new WriteError(index, "a query field is computed from linked records and cannot be written", key);
     if (!used(key)) throw new WriteError(index, `not used in project ${projectId}`, key);
     const resolved = resolveRefs(raw, refs, index, key);
     const r = normalizeFieldValue(f.def, resolved);
@@ -511,7 +513,7 @@ async function prepareFields(
   if (mode === "create") {
     // Fields the operation does not name get their default (ADR-0030); an explicit null was kept above.
     for (const f of type.fields.values()) {
-      if (f.builtin || f.def.key in out || !used(f.def.key)) continue;
+      if (f.builtin || f.storage.kind === "query" || f.def.key in out || !used(f.def.key)) continue;
       const stored = f.settings.default;
       if (stored !== undefined && batch) {
         const context = { now: batch.now, timeZone: batch.timeZone, me: dynamicDefault(stored) === "me" ? await batch.me() : null };

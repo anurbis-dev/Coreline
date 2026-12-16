@@ -50,6 +50,8 @@ export interface FieldDef {
   values?: readonly string[];
   /** number and currency: digits after the point (0 means whole numbers); absent means any. */
   decimals?: number;
+  /** A query field (ADR-0070): computed from linked records on read, never written. */
+  computed?: boolean;
 }
 
 export interface EntityTypeDef {

@@ -237,6 +237,24 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     assert.deepEqual((await ok("admin", ["schema", "import", "-", "--dry-run"], { stdin: JSON.stringify(exported) })).plan.conflicts, []);
   });
 
+  test("query fields: add, read, filter, sort, redefine (ADR-0070)", async () => {
+    await ok("admin", ["schema", "add-field", "person", "n_tasks", "--label", "Tasks", "--query", '{"type":"task","via":"assignees","op":"count"}']);
+    const busy = await ok("admin", ["query", "person", "--filter", '{"field":"n_tasks","op":"gt","value":0}', "--sort=-n_tasks"]);
+    assert.ok(busy.records.length >= 1);
+    assert.ok(busy.records.every((r: { fields: { n_tasks: number } }) => r.fields.n_tasks > 0));
+    await ok("admin", ["schema", "update-field", "person", "n_tasks", "--label", "Open tasks", "--query", '{"type":"task","via":"assignees","op":"count","filter":{"field":"status","op":"in","value":["wtg","ip"]}}']);
+    const shown = await ok("admin", ["schema", "show"]);
+    const field = shown.entityTypes.find((t: { key: string }) => t.key === "person").fields.find((f: { key: string }) => f.key === "n_tasks");
+    assert.deepEqual([field.label, field.computed, field.type, field.settings.query.filter.field], ["Open tasks", true, "number", "status"]);
+    // A definition alone, and one that changes the derived type.
+    await ok("admin", ["schema", "update-field", "person", "n_tasks", "--query", '{"type":"task","via":"assignees","op":"latest","field":"status"}']);
+    const again = (await ok("admin", ["schema", "show"])).entityTypes.find((t: { key: string }) => t.key === "person").fields.find((f: { key: string }) => f.key === "n_tasks");
+    assert.deepEqual([again.type, again.settings.query.op, again.settings.statusList], ["status", "latest", "task_status"]);
+    assert.equal((await cli("admin", ["schema", "add-field", "person", "bad", "--label", "Bad", "--query", '{"type":"task","via":"cost","op":"count"}'])).code !== 0, true);
+    assert.equal((await cli("admin", ["schema", "add-field", "person", "bad", "--label", "Bad"])).code, EXIT.usage);
+    // Kept: a retired field would show in later tests' list of retired fields.
+  });
+
   test("upload sends a file in chunks and attaches it to a record", async () => {
     await ok("admin", ["schema", "add-field", "task", "movie", "--label", "Movie", "--type", "file"]);
     const bytes = randomBytes(UPLOAD_CHUNK * 2 + 12345);

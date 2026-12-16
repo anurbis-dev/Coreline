@@ -91,6 +91,8 @@ export function registerSchemaAdminRoutes(api: FastifyInstance, ctx: Context): v
               minProperties: 1,
               additionalProperties: false,
               properties: {
+                // A query field's new definition (ADR-0070), checked by MetaService.
+                query: { type: "object" },
                 values: CHOICES,
                 targets: { type: "array", minItems: 1, maxItems: 50, items: KEY },
                 decimals: { type: ["integer", "null"] },

@@ -61,7 +61,10 @@ export async function loadTemplates(db: pg.Pool, schema: LoadedSchema, model: No
   const task = schema.types.get(model.type)!;
   const item = schema.types.get(model.templates.itemType)!;
   // Copied fields: an item field that the task has too, with the same type, other than the template's own fields.
-  const copied = [...item.fields.values()].filter((f) => !f.builtin && !(f.def.key in TEMPLATE_ITEM_FIELDS) && task.fields.get(f.def.key)?.def.type === f.def.type).map((f) => f.def.key);
+  // Query fields (ADR-0070) are computed, never copied.
+  const copied = [...item.fields.values()]
+    .filter((f) => !f.builtin && !f.def.computed && !(f.def.key in TEMPLATE_ITEM_FIELDS) && task.fields.get(f.def.key)?.def.type === f.def.type && !task.fields.get(f.def.key)?.def.computed)
+    .map((f) => f.def.key);
   const byTemplate = new Map<number, TemplateItem[]>();
   for (const r of items.records) {
     const t = r.fields.template;
@@ -86,7 +89,9 @@ export async function loadTemplates(db: pg.Pool, schema: LoadedSchema, model: No
       try {
         // Relative dates and "me" have no meaning for a template: it is resolved once, without them.
         const v = validateFilter(JSON.parse(text), schema.schema, entityType, { relativeDates: false });
-        if (v.ok) condition = v.filter;
+        // A new record has no query field values yet (ADR-0070): a condition on one could never be judged.
+        if (v.ok && usesComputed(v.filter)) problem = "condition: query fields cannot be used in a template condition";
+        else if (v.ok) condition = v.filter;
         else problem = `condition: ${v.errors.map((e) => e.message).join("; ")}`;
       } catch {
         problem = "condition is not JSON";
@@ -331,3 +336,9 @@ export async function autoTemplates(pool: pg.Pool, schema: LoadedSchema, access:
   return { extension, report };
 }
 
+
+function usesComputed(f: ResolvedFilter): boolean {
+  if (f.kind === "condition") return !!f.field.computed;
+  if (f.kind === "not") return usesComputed(f.child);
+  return f.children.some(usesComputed);
+}

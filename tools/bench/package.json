@@ -11,7 +11,8 @@
     "m1": "node src/m1.ts",
     "realtime": "node src/realtime.ts",
     "facets": "node src/facets.ts",
-    "workload": "node src/workload.ts"
+    "workload": "node src/workload.ts",
+    "query-fields": "node src/query-fields.ts"
   },
   "dependencies": {
     "pg": "^8.23.1",
