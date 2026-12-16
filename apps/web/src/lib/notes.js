@@ -67,9 +67,10 @@ export function topicsFilter(projectId, statuses) {
 /**
  * The batch operations of a reply, and of the topic's status change when one is chosen, in one transaction.
  * @param {{ projectId: number, topic: { id: number, version: number, fields: Record<string, any> }, body: string,
- *   author: { type: string, id: number } | null, status?: string | null }} r
+ *   author: { type: string, id: number } | null, status?: string | null, fields?: Record<string, unknown> }} r
+ *   `fields`: more of the reply's values (the composer's people and attachments, ADR-0067)
  */
-export function replyOps({ projectId, topic, body, author, status }) {
+export function replyOps({ projectId, topic, body, author, status, fields }) {
   const subject = String(topic.fields[NOTE.subject] ?? "");
   /** @type {any[]} */
   const ops = [
@@ -77,6 +78,7 @@ export function replyOps({ projectId, topic, body, author, status }) {
       op: "create",
       type: NOTE.type,
       fields: {
+        ...(fields ?? {}),
         project: { type: "project", id: projectId },
         [NOTE.replyTo]: { type: NOTE.type, id: topic.id },
         [NOTE.subject]: subject.startsWith("Re: ") ? subject : `Re: ${subject}`,

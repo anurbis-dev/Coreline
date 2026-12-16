@@ -154,9 +154,15 @@ Import (ADR-0063, stage 11 of `docs/plans/shotgrid-parity.md`, `stage/p11-import
 - Rollup rule editor (`stage/p11-rollup-editor`): the field form of a status or choice field has "Status from linked records": linked records and their field, ordered rules (any / all of checked values, then a value), otherwise, automatic writing; saves `settings.rollup` through the existing PATCH (sent only when changed, null when switched off). Checked in a browser (set, save, reopen, switch off; phone width).
 - Stage 11 of docs/plans/shotgrid-parity.md is complete with this PR.
 
+Field history and the reader's journal (ADR-0068, `stage/p13-field-history`, 2026-12-16, server, CLI and web):
+- `GET /api/activity` gains `actor`, `op`, `from`, `to` and `field` (a visible field of `type`; only its changes). The feed already keeps to what the reader may see (records now, visible fields, no hidden-only updates).
+- Record page: a history button on each field's label opens who changed it, when, before → after (`components/field-history.js`, `lib/field-history.js`).
+- `/history` (account menu): the journal for everyone, with project, type, field, kind, days and "only my changes" filters kept in the address (`components/ct-history.js`). Administrators keep Admin, Journal.
+- CLI: `coreline activity --actor --op --from --to --field`. Checked in a browser as a non-admin project member (field history, /history with filters).
+
 Notes pages (ADR-0067, stage 12 A5 of `docs/plans/shotgrid-parity.md`, 2026-12-15, web):
 - Note cards (`stage/p12-note-cards`): the notes list and the note page show what a note links to, read from the note type's fields (`lib/note-cards.js`, `components/note-card.js`): the first link's thumbnail, clickable chips for about and playlist, To and Cc as chips, and attachments (pictures inline, small on cards when they scroll into view, large on the page; other files with their size). The whole card opens the note; the links inside open their records. `/api/media` now sends a sandbox CSP, so an opened SVG or HTML attachment cannot run a script. Checked in a browser (list, note page, chip and card clicks, a failed file read retried, phone width).
-- Next: the composer (@mentions, uploads, several links, pasted screenshots).
+- Composer (`stage/p12-note-composer`): new notes and replies are written in one composer (`components/note-composer.js`): @mentions (a mention adds the person to To), links to several records (each into the note field that takes it), To and Cc chips, attachments chosen, dropped or pasted (a screenshot becomes a file), uploaded at once through the resumable uploads. The starter template gains `note.links` ("Also about"); existing servers add it in Admin. Checked in a browser (mention, three links, pasted screenshot, a reply with a PDF).
 
 Review and screening (ADR-0066, stage 12 A6 of `docs/plans/shotgrid-parity.md`, 2026-12-15, web; Sight's files untouched):
 - Status from the player (`stage/p12-review-status`): the review and screening bar shows the reviewed record's status as the grid's chip (`lib/review-status.js`, `ui/fields.js`). The menu is the status list; it saves through `saveField` with the record's version and offers Undo; it is read-only without edit rights in the project, and live through a subscription to the record. Checked in a browser on the demo (change, a remote change shows, screening items, a deleted record drops the chip, phone width: no overflow, the chip shortens with an ellipsis).
@@ -425,6 +431,15 @@ Performance, cold filter-panel counts (`stage/p14-perf-counts`, 2026-12-15; `doc
 - **Result.** Default panel, nothing ticked: 154.5 → 128.3 ms p95, under the 150 ms budget. Cold through the cache: 157.7 → 128.6 ms. The status tick alone: 100.6 → 61.6 ms.
 - **Still over:** 10 heavy sections, 259 → 194 ms.
 - **Workload (ADR-0064), first measurement** (`tools/bench/src/workload.ts`, `npm run workload -w @coreline/bench`). It is 1.2–1.5 s p95 for 300 people over 12–26 weeks, and truncated: the 20,000-task read limit cuts the grid. One department takes 243 ms. Next: compute the load in SQL behind the same endpoint (ADR-0064 option 2 / amendment).
+
+Performance, the workload read (`stage/p14-perf-workload`, 2026-12-15; ADR-0064 amendment, `docs/benchmarks/2026-12-15-workload.md`):
+- **Before.** 300 people over 12 weeks: 1.3 s p95, and truncated at 20,000 tasks.
+- **Fix in `readWorkload` (`apps/server/src/people/workload.ts`):**
+  - one statement reads five values per task under the same `prepare` (no record pages), rows as arrays, up to 200,000 tasks;
+  - a list of people is matched by an array overlap of assignee ids, not the filter language's "contains any" (4 s alone); everyone is not narrowed in SQL;
+  - weeks take their share without walking every day.
+- **After (p95):** 300 people over 12 weeks 258 ms; a 100k-task project 149 ms; one department 155 ms (p50 94). None is truncated.
+- **Still over 150 ms:** whole-studio grids, because each cell lists its tasks. The next step changes the response (sums from SQL, a cell's tasks when opened) and is the owner's call.
 
 Performance, ten heavy filter-panel sections (`stage/p14-perf-heavy-sections`, 2026-12-16; `docs/benchmarks/2026-12-16-heavy-sections.md`, ADR-0048 amendment):
 - **Cause.** Most of the cost was work repeated per record: a bucket or a link hop computed 100,000 times over a few hundred distinct values, and jsonb lists hashed as jsonb.

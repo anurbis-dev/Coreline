@@ -185,6 +185,12 @@ describe("starter setup", { skip: skipWithoutDb }, () => {
       assert.deepEqual([week.taskDays, week.leave, week.capacity, week.load, week.over], [4, 1, 4, 1, false]);
       assert.deepEqual(week.tasks, [{ id: id(4), days: 4 }]);
       assert.equal(grid.body.people[0].weeks[1].taskDays, 0);
+      // Every person (no list): the tasks are read without narrowing them in SQL, and Ann's row is the same.
+      const all = await call("admin", "POST", "/api/workload", { from: "2027-01-06", weeks: 2 });
+      assert.equal(all.status, 200, JSON.stringify(all.body));
+      const annRow = all.body.people.find((p: { id: number }) => p.id === id(0));
+      assert.deepEqual(annRow.weeks, grid.body.people[0].weeks);
+      assert.equal(all.body.truncated, false);
       // Ann sees her own bookings and load; the model is checked when saved.
       assert.equal((await call("ann", "POST", "/api/workload", { from: "2027-01-04", weeks: 1, people: [id(0)] })).body.people[0].weeks[0].leave, 1);
       assert.equal((await call("admin", "PATCH", "/api/settings", { "workload.model": { person: "person", tasks: { assignees: "status", bid: "bid" } } })).status, 400, "assignees must link to people");

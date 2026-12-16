@@ -146,6 +146,16 @@ export function openPopover(options) {
 }
 
 /**
+ * Places an open panel again next to its anchor, after its content changed size (a list that arrived).
+ * @param {PopoverHandle} handle
+ * @param {Element} anchor
+ * @param {{ side?: "bottom" | "right", align?: "start" | "end" }} [o]
+ */
+export function placeAgain(handle, anchor, o = {}) {
+  if (!handle.closed) place(handle.el, { anchor, point: undefined, side: o.side ?? "bottom", align: o.align ?? "start" });
+}
+
+/**
  * Keeps a panel inside the window; it opens on the other side when there is no room.
  * @param {HTMLElement} el
  * @param {{ anchor?: Element | undefined, point?: { x: number, y: number } | undefined, side: "bottom" | "right", align: "start" | "end" }} at

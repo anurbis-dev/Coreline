@@ -56,6 +56,9 @@ test("a reply is created with the topic's status change in one batch", () => {
   assert.deepEqual(ops[1], { op: "update", type: "note", id: 9, version: 4, fields: { status: "open" } });
   assert.equal(replyOps({ projectId: 3, topic, body: "ok", author: null, status: "done" }).length, 1);
   assert.equal("author" in replyOps({ projectId: 3, topic, body: "ok", author: null }).at(0).fields, false);
+  // The composer's values go with the reply; the reply's own keys win.
+  const withFiles = replyOps({ projectId: 3, topic, body: "see frame", author: null, fields: { attachment: { id: 4 }, to: [{ type: "person", id: 2 }], reply_to: null } }).at(0).fields;
+  assert.deepEqual([withFiles.attachment, withFiles.to, withFiles.reply_to], [{ id: 4 }, [{ type: "person", id: 2 }], { type: "note", id: topic.id }]);
 });
 
 test("a record page hangs notes on `about`, or on the one other note link to its type (note.playlist)", () => {

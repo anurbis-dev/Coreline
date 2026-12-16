@@ -42,7 +42,23 @@ export function registerSearchRoutes(api: FastifyInstance, ctx: Context): void {
     "/activity",
     {
       schema: {
-        querystring: { type: "object", properties: { project: ID, type: KEY, id: ID, related: { type: "boolean" }, before: ID, limit: { type: "integer", minimum: 1, maximum: 200 } } },
+        querystring: {
+          type: "object",
+          properties: {
+            project: ID,
+            type: KEY,
+            id: ID,
+            related: { type: "boolean" },
+            before: ID,
+            limit: { type: "integer", minimum: 1, maximum: 200 },
+            // The reader's journal (ADR-0068): by whom, which kind, when, which field.
+            actor: ID,
+            op: { enum: ["create", "update", "delete", "restore"] },
+            from: { type: "string", format: "date-time" },
+            to: { type: "string", format: "date-time" },
+            field: KEY,
+          },
+        },
       },
     },
     async (req) => activity(ctx.pool, await ctx.accessOf(req), req.query as Parameters<typeof activity>[2]),

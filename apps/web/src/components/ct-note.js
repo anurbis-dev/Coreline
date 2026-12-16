@@ -4,7 +4,7 @@
 import { t } from "../i18n/index.js";
 import { ApiError, api } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
-import { errorText } from "../lib/form.js";
+import { FormError, errorText } from "../lib/form.js";
 import { formatValue } from "../lib/format.js";
 import { NAMES_EVENT, links } from "../lib/links.js";
 import { CHANGE_EVENT, LiveView } from "../lib/live-view.js";
@@ -15,6 +15,7 @@ import { currentUser } from "../lib/session.js";
 import { byline } from "./ct-notes.js";
 import { noteLinks } from "../lib/note-cards.js";
 import { MEDIA_EVENT, NoteMedia, attachments, cardThumb, linkChips } from "./note-card.js";
+import { NoteComposer } from "./note-composer.js";
 
 /**
  * @typedef {NonNullable<ReturnType<typeof notesOf>>} Notes
@@ -36,7 +37,8 @@ export class CtNote extends HTMLElement {
   message = h("p", { class: "ct-form__error", role: "alert" });
   /** Status for the reply box; empty keeps the current one. */
   replyStatus = h("select", { class: "ct-input ct-note__reply-status", "aria-label": t("notes.replyStatus") });
-  replyBody = h("textarea", { class: "ct-input ct-form__textarea", "aria-label": t("notes.reply"), placeholder: t("notes.replyPlaceholder"), required: true });
+  /** The reply's composer (ADR-0067): text with @mentions, To and Cc, attachments; made once the schema is known. @type {NoteComposer | null} */
+  composer = null;
   /** The review a mirrored note comes from (ADR-0042), once known; null for other notes. */
   /** @type {{ type: string, id: number, field: string, row: string, reply: string | null } | null} */
   source = null;
@@ -115,7 +117,7 @@ export class CtNote extends HTMLElement {
             }
           },
         },
-        this.replyBody,
+        (this.composer = new NoteComposer({ fields: notes.type.fields, projectId: this.projectId, reply: true })).element,
         h("div", { class: "ct-note__reply-actions" }, this.replyStatus, send),
       ),
     );
@@ -235,19 +237,20 @@ export class CtNote extends HTMLElement {
 
   async reply() {
     const note = this.current();
-    const body = this.replyBody.value.trim();
-    if (!note || !body) return;
+    const composer = this.composer;
+    if (!note || !composer) return;
     try {
+      const { body, fields } = await composer.read();
       await api("POST", "/batch", {
-        ops: replyOps({ projectId: this.projectId, topic: note, body, author: this.notes?.author ? (currentUser()?.person ?? null) : null, status: this.replyStatus.value || null }),
+        ops: replyOps({ projectId: this.projectId, topic: note, body, fields, author: this.notes?.author ? (currentUser()?.person ?? null) : null, status: this.replyStatus.value || null }),
         // Where a "today" default counts the date (ADR-0030).
         timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       });
-      this.replyBody.value = "";
+      composer.clear();
       this.replyStatus.value = "";
       this.message.textContent = "";
     } catch (e) {
-      this.message.textContent = e instanceof ApiError && e.status === 409 ? t("grid.conflict") : errorText(e);
+      this.message.textContent = e instanceof FormError ? e.message : e instanceof ApiError && e.status === 409 ? t("grid.conflict") : errorText(e);
     }
   }
 }
