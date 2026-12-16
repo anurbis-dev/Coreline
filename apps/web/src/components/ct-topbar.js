@@ -367,6 +367,8 @@ export class CtTopbar extends HTMLElement {
           return { label: t(dark ? "nav.lightTheme" : "nav.darkTheme"), icon: dark ? "sun" : "moon", onSelect: () => saveTheme(switchScheme(loadTheme())) };
         })(),
         { label: t("account.mine"), icon: "user", onSelect: () => navigate("/account") },
+        // The journal as the reader may see it (ADR-0068); administrators also have the full one in Admin.
+        { label: t("history.title"), icon: "activity", onSelect: () => navigate("/history") },
         { label: t("nav.theme"), icon: "palette", onSelect: () => navigate("/settings/theme") },
         { label: t("nav.downloadDeck"), icon: "download", onSelect: () => navigate("/deck") },
         ...(user?.isAdmin ? [{ label: t("admin.title"), icon: "shield", onSelect: () => navigate("/admin") }] : []),
