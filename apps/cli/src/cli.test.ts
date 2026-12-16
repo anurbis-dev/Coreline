@@ -554,6 +554,12 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     assert.ok(found.results.some((g: { type: string }) => g.type === "task"));
     const feed = await ok("admin", ["activity", "--limit", "3"]);
     assert.equal(feed.events.length, 3);
+    // The journal as a reader sees it (ADR-0068): one kind of change, a time window, a field's history.
+    const creates = await ok("ann", ["activity", "--op", "create", "--from", "2000-01-01", "--limit", "5"]);
+    assert.ok(creates.events.every((e: { op: string }) => e.op === "create"));
+    const task = creates.events.find((e: { type: string }) => e.type === "task");
+    if (task) assert.ok((await ok("ann", ["activity", "--type", "task", "--id", String(task.id), "--field", "status"])).events.every((e: { changes: object }) => Object.keys(e.changes).join() === "status"));
+    assert.equal((await cli("ann", ["activity", "--from", "yesterday"])).code, EXIT.usage);
     assert.equal((await cli("admin", ["search"])).code, EXIT.usage);
   });
 

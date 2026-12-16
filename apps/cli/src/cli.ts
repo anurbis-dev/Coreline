@@ -99,6 +99,7 @@ Layouts      layouts get TYPE [--project ID]           (the record page and crea
              layouts clear TYPE --kind page|form [--project ID] [--role KEY]
 Search       search TEXT [--project ID] [--types a,b] [--limit N]
 Activity     activity [--project ID] [--type T --id N [--related]] [--before SEQ] [--limit N]   (--related: with its tasks, versions, notes, ADR-0062)
+             activity ... [--actor USER_ID] [--op create|update|delete|restore] [--from D] [--to D] [--field F]   (the journal as you may see it; --field needs --type, ADR-0068)
              related TYPE ID [--depth 1|2] [--types a,b]   (records linking to it, and to those; ADR-0062)
 Overview     overview PROJECT                          (ADR-0062: the project's overview widgets with their data, one request)
              overview PROJECT --set FILE|- | --reset   (ADR-0063: the project's own widget list, such as charts; --reset: the studio's)
@@ -288,10 +289,25 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
       return (await client(io)).call("GET", `/api/search?${params}`);
     }
     case "activity": {
-      const { values } = parse(rest, { project: { type: "string" }, type: { type: "string" }, id: { type: "string" }, related: { type: "boolean" }, before: { type: "string" }, limit: { type: "string" } });
+      const { values } = parse(rest, {
+        project: { type: "string" },
+        type: { type: "string" },
+        id: { type: "string" },
+        related: { type: "boolean" },
+        before: { type: "string" },
+        limit: { type: "string" },
+        actor: { type: "string" },
+        op: { type: "string" },
+        from: { type: "string" },
+        to: { type: "string" },
+        field: { type: "string" },
+      });
       const params = new URLSearchParams();
-      for (const k of ["project", "id", "before", "limit"] as const) if (values[k]) params.set(k, String(int(values[k]!, `--${k}`)));
+      for (const k of ["project", "id", "before", "limit", "actor"] as const) if (values[k]) params.set(k, String(int(values[k]!, `--${k}`)));
       if (values.type) params.set("type", values.type);
+      // The reader's journal (ADR-0068): times as ISO 8601 (a date alone is its start in UTC).
+      for (const k of ["op", "field"] as const) if (values[k]) params.set(k, values[k]!);
+      for (const k of ["from", "to"] as const) if (values[k]) params.set(k, isoTime(values[k]!, `--${k}`));
       if (values.related) params.set("related", "true");
       return (await client(io)).call("GET", `/api/activity?${params}`);
     }
@@ -2201,4 +2217,11 @@ async function json(value: string, io: Io): Promise<unknown> {
   } catch (e) {
     throw new CliError(EXIT.usage, `invalid JSON: ${(e as Error).message}`);
   }
+}
+
+/** An ISO 8601 time from a date ("2026-12-15", its start in UTC) or a date-time with an offset. */
+function isoTime(text: string, flag: string): string {
+  const t = /^\d{4}-\d{2}-\d{2}$/.test(text) ? `${text}T00:00:00Z` : text;
+  if (Number.isNaN(Date.parse(t)) || !/(Z|[+-]\d{2}:?\d{2})$/.test(t)) throw new CliError(EXIT.usage, `${flag}: give a date (2026-12-15) or a date-time with an offset (2026-12-15T09:00:00+01:00)`);
+  return new Date(t).toISOString();
 }

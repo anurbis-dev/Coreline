@@ -36,6 +36,7 @@ const ROUTES = [
   { path: "/data/:type", tag: "ct-grid", wide: true },
   { path: "/data/:type/import", tag: "ct-import", wide: true },
   { path: "/data/:type/:id", tag: "ct-record", wide: true },
+  { path: "/history", tag: "ct-history" },
   { path: "/review/:type/:id/:field", tag: "ct-review", wide: true },
   { path: "/screen/:type/:id/:list/summary", tag: "ct-screen-summary" },
   { path: "/screen/:type/:id/:list", tag: "ct-review", wide: true },
