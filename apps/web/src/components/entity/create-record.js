@@ -1,0 +1,163 @@
+// "New …" on an entity page (ADR-0069): a dialog that creates one record, its fields grouped by the create form layout
+// shared with the reader's role. Values are edited with the same editors as a record's cells, on a draft that only
+// the Create button sends (one journaled batch, with Undo).
+
+import { t } from "../../i18n/index.js";
+import { api } from "../../lib/api.js";
+import { createOp, formFields, formGroups, missingValues } from "../../lib/create-form.js";
+import { h, render } from "../../lib/dom.js";
+import { errorText } from "../../lib/form.js";
+import { sharedLayouts } from "../../lib/shared-layouts.js";
+import { editField, fieldInput, fieldView } from "../../ui/fields.js";
+import { showUndo } from "../../ui/toast.js";
+
+/**
+ * @typedef {import("../../lib/schema.js").Schema} Schema
+ * @typedef {import("../../lib/schema.js").EntityType} EntityType
+ * @typedef {import("../../lib/schema.js").Field} Field
+ * @typedef {import("../../lib/live-view.js").RecordData} RecordData
+ */
+
+/** Types edited with a menu, a picker or a click rather than typed. */
+const PICKED = new Set(["status", "enum", "multi_enum", "entity", "multi_entity", "checkbox"]);
+
+/**
+ * Opens the dialog. Resolves with the new record's id, or null when cancelled.
+ * @param {{ schema: Schema, type: EntityType, projectId: number | null }} o
+ * @returns {Promise<number | null>}
+ */
+export async function openCreateRecord(o) {
+  const { schema, type, projectId } = o;
+  // The layout only groups the form: without it (or when it cannot be read) every field shows.
+  const shared = await sharedLayouts(type.key, projectId).catch(() => null);
+  const fields = formFields(type);
+  const groups = formGroups(type, fields, shared?.form?.layout.sections);
+  /** @type {RecordData} */
+  const draft = { type: type.key, id: 0, version: 0, projectId, fields: {} };
+  let created = /** @type {number | null} */ (null);
+
+  const title = t("create.title", { type: type.label });
+  const error = h("p", { class: "ct-form__error", role: "alert" });
+  const submit = h("button", { type: "submit", class: "ct-button ct-button--primary" }, t("create.submit"));
+  const dialog = h("dialog", { class: "ct-dialog ct-create", "aria-label": title });
+
+  /** @type {import("../../ui/fields.js").FieldContext} */
+  const ctx = {
+    schema,
+    projectId,
+    save: async (_record, field, value) => {
+      draft.fields[field.key] = value;
+      // What was missing may be given now: the message goes until the next try.
+      error.textContent = "";
+      draw(field);
+      return true;
+    },
+  };
+  /** @type {Map<string, HTMLElement>} */
+  const cells = new Map();
+  /** @param {Field} f */
+  const draw = (f) => {
+    const cell = cells.get(f.key);
+    if (!cell) return;
+    const hadFocus = cell.contains(document.activeElement);
+    if (PICKED.has(f.type)) {
+      const shown = fieldView(f, draft, ctx);
+      render(
+        cell,
+        h(
+          "button",
+          {
+            type: "button",
+            class: "ct-input ct-create__pick",
+            "aria-label": f.label,
+            onclick: (/** @type {Event} */ e) => editField(/** @type {HTMLElement} */ (e.currentTarget), f, draft, ctx),
+          },
+          shown === "" ? t("create.choose") : shown,
+        ),
+      );
+    } else {
+      // A typed value is kept when the input is left or Enter is pressed. An input is good for one edit, so a fresh one
+      // takes its place after each, kept or not (leaving it unchanged counts as not kept).
+      const input = fieldInput(f, draft.fields[f.key], { commit: (v) => ctx.save?.(draft, f, v), cancel: () => queueMicrotask(() => draw(f)), invalid: () => (error.textContent = t("field.invalid", { field: f.label })) });
+      input.id = `ct-create-${f.key}`;
+      render(cell, input);
+    }
+    if (hadFocus) /** @type {HTMLElement | null} */ (cell.querySelector("input, textarea, button"))?.focus();
+  };
+  /** @param {Field} f */
+  const row = (f) => {
+    const cell = h("div", { class: "ct-create__value" });
+    cells.set(f.key, cell);
+    draw(f);
+    return h(
+      "div",
+      { class: "ct-form__field ct-create__field" },
+      h("label", { class: "ct-label", for: PICKED.has(f.type) ? null : `ct-create-${f.key}` }, f.label, f.required ? h("span", { class: "ct-create__required", title: t("create.required") }, " *") : null),
+      cell,
+    );
+  };
+
+  render(
+    dialog,
+    h(
+      "form",
+      {
+        class: "ct-dialog__form",
+        onsubmit: async (/** @type {Event} */ e) => {
+          e.preventDefault();
+          error.textContent = "";
+          const missing = missingValues(fields, draft.fields);
+          if (missing.length) {
+            error.textContent = t("create.missing", { fields: missing.map((f) => f.label).join(", ") });
+            return;
+          }
+          submit.disabled = true;
+          try {
+            const res = /** @type {{ records: { id: number, version: number }[] }} */ (await api("POST", "/batch", { ops: [createOp(type, projectId, draft.fields)] }));
+            const made = res.records[0];
+            created = made?.id ?? null;
+            dialog.close();
+            if (made) showUndo(t("create.done", { type: type.label }), () => api("POST", "/batch", { ops: [{ op: "delete", type: type.key, id: made.id, version: made.version }] }));
+          } catch (err) {
+            error.textContent = errorText(err);
+          } finally {
+            submit.disabled = false;
+          }
+        },
+      },
+      h("h2", { class: "ct-dialog__title" }, title),
+      h(
+        "div",
+        { class: "ct-dialog__body ct-form ct-create__body" },
+        fields.length ? null : h("p", { class: "ct-muted" }, t("create.noFields")),
+        groups.map((g) => {
+          const label = g.other ? t("create.moreFields") : g.title;
+          const body = g.fields.map(row);
+          if (g.collapsed) return h("details", { class: "ct-create__group" }, h("summary", { class: "ct-create__group-title" }, label ?? t("record.untitledSection")), body);
+          return h("section", { class: "ct-create__group" }, label ? h("h3", { class: "ct-create__group-title" }, label) : null, body);
+        }),
+        error,
+      ),
+      h(
+        "div",
+        { class: "ct-dialog__actions" },
+        h("span", { class: "ct-dialog__spacer" }),
+        h("button", { type: "button", class: "ct-button", onclick: () => dialog.close() }, t("dialog.cancel")),
+        submit,
+      ),
+    ),
+  );
+  return new Promise((resolve) => {
+    // Escape (also pressed to leave a field's editor) does not throw away values already given; Cancel does.
+    dialog.addEventListener("cancel", (e) => {
+      if (Object.values(draft.fields).some((v) => v !== null && v !== undefined && v !== "")) e.preventDefault();
+    });
+    dialog.addEventListener("close", () => {
+      dialog.remove();
+      resolve(created);
+    });
+    document.body.append(dialog);
+    dialog.showModal();
+    /** @type {HTMLElement | null} */ (dialog.querySelector(".ct-create__value input, .ct-create__value textarea, .ct-create__value button"))?.focus();
+  });
+}

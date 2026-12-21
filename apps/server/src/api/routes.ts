@@ -875,6 +875,8 @@ export function describeSchema(s: LoadedSchema, project?: number, access?: Acces
       displayField: t.displayField,
       thumbnail: t.thumbnail,
       thumbnailSources: thumbnailSources(t),
+      // Whether the reader may create records of the type at all, so clients offer "New" only where it can work (rule 3).
+      ...(access ? { creatable: access.rows(t.key, "create") !== "deny" } : {}),
       ...(project !== undefined && t.projectScoped ? { enabled: s.enabledIn(project, t.key), enabledOverride: t.core ? null : s.switchIn(project, t.key) } : {}),
       fields: [...t.fields.values()].map((f) => ({
         key: f.def.key,

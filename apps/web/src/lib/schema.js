@@ -12,7 +12,7 @@ import { onSessionChange } from "./session.js";
  *   projectDefault?: boolean, alwaysOn?: string | null, enabled?: boolean, enabledOverride?: boolean | null, editable?: boolean,
  *   settings?: { values?: Choice[], statusList?: string, decimals?: number, currency?: string, fps?: number, targets?: string[], default?: unknown } }} Field
  * @typedef {{ key: string, label: string, labelPlural: string, projectScoped: boolean, description: string,
- *   core: boolean, projectDefault: boolean, searchable: boolean, displayField: string | null, enabled?: boolean,
+ *   core: boolean, projectDefault: boolean, searchable: boolean, displayField: string | null, enabled?: boolean, creatable?: boolean,
  *   enabledOverride?: boolean | null,
  *   thumbnail?: import("./thumbnails.js").ThumbnailSource[] | null, thumbnailSources?: import("./thumbnails.js").ThumbnailSource[],
  *   fields: Field[] }} EntityType

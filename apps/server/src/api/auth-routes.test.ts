@@ -185,6 +185,12 @@ describe("HTTP sign-in and access", { skip: skipWithoutDb }, () => {
     assert.equal((await role([{ entityType: "task", ops: ["view", "edit"], fields: { edit: ["name"] } }])).status, 200);
     assert.equal((await req("POST", "/api/admin/roles/namer/assignments", { token: admin, payload: { userId: u.body.user.id } })).status, 200);
     assert.deepEqual(await editable(nia), { id: false, created_at: false, updated_at: false, project: false, thumbnail: false, name: true, cost: false });
+    // Whether the reader may create the type at all (ADR-0069: "New" is offered only then).
+    const creatable = async (token: string) => (await req("GET", "/api/schema", { token })).body.entityTypes.find((x: { key: string }) => x.key === "task").creatable;
+    assert.equal(await creatable(admin), true);
+    assert.equal(await creatable(nia), false);
+    assert.equal((await role([{ entityType: "task", ops: ["view", "create", "edit"], fields: { edit: ["name"] } }])).status, 200);
+    assert.equal(await creatable(nia), true);
     // Without the edit operation no field is editable, whatever the field list says.
     assert.equal((await role([{ entityType: "task", ops: ["view"], fields: { edit: ["name"] } }])).status, 200);
     assert.deepEqual(await editable(nia), { id: false, created_at: false, updated_at: false, project: false, thumbnail: false, name: false, cost: false });
