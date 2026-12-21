@@ -10,7 +10,7 @@
  * @typedef {import("./schema.js").Field} Field
  * @typedef {import("./schema.js").EntityType} EntityType
  * @typedef {{ type: EntityType, start: Field, end: Field, dependencies: Field | null, name: Field | null, status: Field | null,
- *   pauses: Field | null }} GanttModel `pauses`: the split task's pauses (ADR-0071), only with date start and end
+ *   pauses: Field | null, link: Field | null }} GanttModel `link`: the record a task belongs to (a shot); `pauses`: the split task's pauses (ADR-0071), only with date start and end
  * @typedef {{ from: number, to: number }} Span days, `to` excluded
  * @typedef {{ from: number, to: number, start: boolean, end: boolean, inverted?: boolean, segments?: Span[] }} Bar
  *   `from`/`to` in days; `start`/`end`: whether that date is set (a bar with one date is one day long); `inverted`: the
@@ -48,6 +48,7 @@ export function ganttModelOf(schema, model, typeKey) {
     name: field(model.name),
     status: field(model.status),
     pauses: split ? pauses : null,
+    link: field(model.link),
   };
 }
 
@@ -261,5 +262,28 @@ export function farLinks(drawn, loaded, rowOf, first, last) {
       else if (b && !a) out.push({ id: up, other: id, dir: "out", side: side(id) });
     }
   }
+  return out;
+}
+
+/**
+ * The fields a task drawn on a row starts with (ADR-0071): the days dragged as its start and end, and what the row
+ * implies from the task drawn in it, its link (the shot or asset) and the fields the page groups by, so the new task
+ * lands in the same group. Only fields the create form takes are kept by the dialog.
+ * @param {GanttModel} gm
+ * @param {number} from the first day dragged
+ * @param {number} to the day after the last one
+ * @param {Record<string, unknown> | null} row the fields of the task drawn in the row, or null
+ * @param {string[]} groupKeys the fields the page groups by
+ * @returns {Record<string, unknown>}
+ */
+export function drawnTaskFields(gm, from, to, row, groupKeys) {
+  /** @type {Record<string, unknown>} */
+  const out = {};
+  if (row) {
+    const copy = [...(gm.link ? [gm.link.key] : []), ...groupKeys].filter((k) => k !== gm.start.key && k !== gm.end.key && !k.includes("."));
+    for (const k of copy) if (row[k] !== undefined && row[k] !== null) out[k] = row[k];
+  }
+  out[gm.start.key] = valueOf(from, gm.start.type);
+  out[gm.end.key] = valueOf(gm.end.type === "date" ? to - 1 : to, gm.end.type);
   return out;
 }
