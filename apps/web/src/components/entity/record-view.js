@@ -361,9 +361,16 @@ export class CtRecordView extends HTMLElement {
    * @param {unknown} filter
    */
   watch(typeKey, filter) {
+    // The linked type's query fields (ADR-0070): kept through deltas, read again after `columns_stale`.
+    const computed = (/** @type {RecordProps} */ (this.props).schema.entityTypes.find((t) => t.key === typeKey)?.fields ?? []).filter((f) => f.computed).map((f) => f.key);
     const { view, release } = views.open(
       { type: typeKey, filter, sort: [{ field: "id", dir: "asc" }] },
-      { fetchRecords: async (ids) => (await api("POST", "/query", { type: typeKey, filter: { field: "id", op: "in", value: ids }, limit: ids.length })).records, eager: LINKED_SHOWN, pool: "record" },
+      {
+        fetchRecords: async (ids) => (await api("POST", "/query", { type: typeKey, filter: { field: "id", op: "in", value: ids }, limit: ids.length })).records,
+        eager: LINKED_SHOWN,
+        pool: "record",
+        computed,
+      },
     );
     view.addEventListener(CHANGE_EVENT, this.onChange);
     return { view, stop: release };

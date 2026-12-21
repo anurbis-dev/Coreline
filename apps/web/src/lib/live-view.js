@@ -27,6 +27,8 @@ export class LiveView extends EventTarget {
   error = null;
   /** @type {Set<number>} */
   loading = new Set();
+  /** @type {Set<number>} rows marked stale while their read was in flight; read once more when it ends */
+  dirty = new Set();
   /** @type {Map<number, Record<string, any>>} linked column values by record id */
   columns = new Map();
   /** @type {Set<number>} rows whose linked columns must be fetched again before they are drawn */
@@ -118,6 +120,9 @@ export class LiveView extends EventTarget {
         for (const id of this.unverified) if (!this.records.has(id)) this.unverified.delete(id);
         // After a reconnect, notices sent while offline are lost: every kept row may be stale.
         this.markColumnsStale([...this.columns.keys()]);
+        // Query field values (ADR-0070) come with records only: kept rows, from before or from the browser's store,
+        // are read again as they are shown.
+        if (this.computed.length) for (const id of this.records.keys()) this.unverified.add(id);
         if (this.unverified.size && this.active) void this.ensure(...this.shown).catch(() => {});
         break;
       case "delta":
@@ -145,7 +150,11 @@ export class LiveView extends EventTarget {
         this.markColumnsStale(ids);
         // Query field values come with the records: the rows are read again, shown ones now, the rest when shown.
         if (this.computed.length && ids.length) {
-          for (const id of ids) this.unverified.add(id);
+          for (const id of ids) {
+            this.unverified.add(id);
+            // A read already on its way may predate the change: it does not count as reading the row again.
+            if (this.loading.has(id)) this.dirty.add(id);
+          }
           if (this.active) void this.ensure(...this.shown).catch(() => {});
         }
         return;
@@ -173,10 +182,13 @@ export class LiveView extends EventTarget {
   put(record) {
     const old = this.records.get(record.id);
     // A delta has no query field values (ADR-0070): the row keeps the ones it was read with until they are read again.
+    // A record without them (a delta, a write's answer) is not a fresh read: the row is read again when shown.
+    const complete = this.computed.every((k) => k in record.fields);
     const missing = old ? this.computed.filter((k) => !(k in record.fields) && k in old.fields) : [];
     if (old && missing.length) record = { ...record, fields: { ...record.fields, ...Object.fromEntries(missing.map((k) => [k, old.fields[k]])) } };
     if (!old || old.version <= record.version) this.records.set(record.id, record);
-    this.unverified.delete(record.id);
+    if (complete) this.unverified.delete(record.id);
+    else this.unverified.add(record.id);
     if (record.columns) {
       this.columns.set(record.id, record.columns);
       this.staleColumns.delete(record.id);
@@ -247,11 +259,16 @@ export class LiveView extends EventTarget {
         const records = await this.fetchRecords(chunk);
         if (epoch === this.epoch) {
           for (const r of records) if (this.has(r.id)) this.put(r);
-          // Not sent back: not asked again on every draw.
-          for (const id of chunk) this.unverified.delete(id);
+          // Not sent back: not asked again on every draw. Rows marked stale meanwhile stay to be read again.
+          for (const id of chunk) if (!this.dirty.has(id)) this.unverified.delete(id);
         }
       } finally {
         for (const id of chunk) this.loading.delete(id);
+      }
+      const again = chunk.filter((id) => this.dirty.delete(id));
+      if (again.length) {
+        for (const id of again) this.unverified.add(id);
+        if (this.active) void this.ensure(...this.shown).catch(() => {});
       }
       this.dispatchEvent(new Event(CHANGE_EVENT));
     }

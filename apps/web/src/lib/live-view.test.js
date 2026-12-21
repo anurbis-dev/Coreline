@@ -145,6 +145,42 @@ test("query field values survive deltas and the shown rows are read again when s
   assert.deepEqual(asked[2], [2]);
 });
 
+test("query field values are read again after a reconnect and after a stale notice during a read (ADR-0070)", async () => {
+  /** @type {number[][]} */
+  const asked = [];
+  let n = 0;
+  /** @type {(() => void) | null} */
+  let hold = null;
+  const view = new LiveView(
+    async (ids) => {
+      asked.push(ids);
+      const value = ++n;
+      if (hold === null && n === 2) await new Promise((r) => (hold = () => r(undefined)));
+      return ids.map((id) => ({ ...rec(id, 10 + value), fields: { name: `r${id}`, n_tasks: value } }));
+    },
+    null,
+    ["n_tasks"],
+  );
+  view.active = true;
+  view.apply({ t: "view", seq: 1, ids: [1] });
+  await view.ensure(0, 1);
+  assert.equal(view.records.get(1)?.fields.n_tasks, 1);
+  // A reconnect: the id list again, then a catch-up delta without values. The row is still read again.
+  view.apply({ t: "view", seq: 5, ids: [1] });
+  view.apply({ t: "delta", seq: 6, changes: [{ sub: "v1", op: "upsert", id: 1, record: rec(1, 2, "renamed") }] });
+  assert.equal(view.unverified.has(1), true);
+  const reading = view.ensure(0, 1);
+  // A change arrives while that read is on its way: the row is read once more when it ends.
+  view.apply({ t: "columns_stale", types: ["task"] });
+  hold?.();
+  await reading;
+  await new Promise((r) => setTimeout(r, 0));
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(asked.length, 3);
+  assert.equal(view.records.get(1)?.fields.n_tasks, 3);
+  assert.equal(view.unverified.has(1), false);
+});
+
 test("after a reload the next id list starts from no records, and a fetch from before keeps nothing", async () => {
   /** @type {() => void} */
   let release = () => {};

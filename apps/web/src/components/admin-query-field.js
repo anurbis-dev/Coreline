@@ -5,7 +5,7 @@ import { t } from "../i18n/index.js";
 import { api } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
 import { FormError, openForm } from "../lib/form.js";
-import { derivedType, describeSpec, fieldOptions, linkOptions, QUERY_OPS, sortOptions, specFrom } from "../lib/query-fields.js";
+import { derivedType, describeSpec, fieldOptions, linkOptions, QUERY_OPS, sortOptions, sameSpec, specFrom, withoutComputed } from "../lib/query-fields.js";
 import { editFilter } from "./ct-filter-dialog.js";
 
 /**
@@ -40,6 +40,9 @@ export function querySummary(schema, spec) {
  */
 export function queryEditor(schema, parent, typeLabel, initial) {
   const links = linkOptions(schema, parent.key);
+  // A stored link the form would not offer (made elsewhere, or no longer a fast filter) stays selectable as it is.
+  if (initial && !links.some((l) => l.value === `${initial.type}.${initial.via}`))
+    links.unshift({ value: `${initial.type}.${initial.via}`, type: initial.type, via: initial.via, typeLabel: describeSpec(schema, initial).type, fieldLabel: describeSpec(schema, initial).via });
   const state = {
     link: initial ? `${initial.type}.${initial.via}` : (links[0]?.value ?? ""),
     op: initial?.op ?? "count",
@@ -47,8 +50,11 @@ export function queryEditor(schema, parent, typeLabel, initial) {
     /** @type {unknown} */
     filter: initial?.filter ?? null,
     sortField: initial?.sort?.[0]?.field ?? "",
+    // A stored key without a direction is ascending, as the server reads it; a new one starts newest first.
     /** @type {string} */
-    sortDir: initial?.sort?.[0]?.dir ?? "desc",
+    sortDir: initial?.sort?.[0] ? (initial.sort[0].dir ?? "asc") : "desc",
+    /** Keys after the first, which the form does not show; kept while the first key stays. */
+    sortRest: initial?.sort?.slice(1) ?? [],
   };
   const element = h("div", { class: "ct-query-editor" });
   const child = () => state.link.split(".")[0] ?? "";
@@ -80,6 +86,7 @@ export function queryEditor(schema, parent, typeLabel, initial) {
         state.link = v;
         state.filter = null;
         state.sortField = "";
+        state.sortRest = [];
       }),
       select("ct-query-op", t("queryField.op"), QUERY_OPS.map((op) => ({ value: op, label: opLabel(op) })), state.op, (v) => (state.op = /** @type {any} */ (v))),
       state.op === "count"
@@ -91,7 +98,7 @@ export function queryEditor(schema, parent, typeLabel, initial) {
         ? h(
             "div",
             { class: "ct-query-editor__row" },
-            select("ct-query-sort", t("queryField.sortBy"), [{ value: "", label: t("queryField.sortNewest") }, ...sorts.map((f) => ({ value: f.key, label: f.label }))], state.sortField, (v) => (state.sortField = v)),
+            select("ct-query-sort", t("queryField.sortBy"), [{ value: "", label: t("queryField.sortNewest") }, ...sorts.map((f) => ({ value: f.key, label: f.label }))], state.sortField, (v) => ((state.sortField = v), (state.sortRest = []))),
             state.sortField
               ? select("ct-query-dir", t("queryField.sortDir"), [{ value: "desc", label: t("queryField.desc") }, { value: "asc", label: t("queryField.asc") }], state.sortDir, (v) => (state.sortDir = v))
               : null,
@@ -113,7 +120,8 @@ export function queryEditor(schema, parent, typeLabel, initial) {
               disabled: !childType,
               onclick: async () => {
                 if (!childType) return;
-                const next = await editFilter({ schema, type: childType, filter: state.filter });
+                const plain = withoutComputed(schema);
+                const next = await editFilter({ schema: plain, type: plain.entityTypes.find((x) => x.key === childType.key) ?? childType, filter: state.filter });
                 if (next === undefined) return;
                 state.filter = next;
                 draw();
@@ -193,7 +201,7 @@ export function editQueryField(schema, type, field, typeLabel, projectDefaultInp
         description: v.description,
         ...(v.projectDefault !== undefined && v.projectDefault !== field.projectDefault ? { projectDefault: v.projectDefault } : {}),
         // Sent only when changed, so an unchanged definition is not checked again.
-        ...(JSON.stringify(v.query) !== JSON.stringify(before) ? { settings: { query: v.query } } : {}),
+        ...(sameSpec(/** @type {QuerySpec} */ (v.query), before) ? {} : { settings: { query: v.query } }),
       }),
   });
 }

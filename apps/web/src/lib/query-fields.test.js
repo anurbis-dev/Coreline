@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { derivedType, describeSpec, fieldOptions, linkOptions, sortOptions, specFrom } from "./query-fields.js";
+import { derivedType, describeSpec, fieldOptions, linkOptions, sameSpec, sortOptions, specFrom, withoutComputed } from "./query-fields.js";
 
 /** @param {Partial<import("./schema.js").Field> & { key: string, type: string }} f */
 const field = (f) => ({ label: f.key, required: false, filterable: false, unique: false, builtin: false, description: "", ...f });
@@ -73,4 +73,21 @@ test("derived type and definitions from the form", () => {
   assert.equal(specFrom({ link: "task.entity", op: "sum" }), null);
   assert.equal(specFrom({ op: "count" }), null);
   assert.deepEqual(describeSpec(schema, { type: "task", via: "entity", op: "sum", field: "bid", filter: {} }), { op: "sum", field: "bid", type: "Tasks", via: "Link", filtered: true });
+});
+
+test("built-in links count, sorts keep every key and their direction, the filter schema has no query fields", () => {
+  const withProject = structuredClone(schema);
+  withProject.entityTypes[0]?.fields.push(field({ key: "project", type: "entity", builtin: true, filterable: true, targets: ["project"] }));
+  assert.deepEqual(linkOptions(withProject, "project").map((o) => o.value), ["shot.project"]);
+  assert.deepEqual(specFrom({ link: "task.entity", op: "latest", field: "status", sortField: "due", sortDir: "asc", sortRest: [{ field: "name", dir: "desc" }] })?.sort, [
+    { field: "due", dir: "asc" },
+    { field: "name", dir: "desc" },
+  ]);
+  /** @type {import("./query-fields.js").QuerySpec} */
+  const stored = { type: "task", via: "entity", op: "latest", field: "status", filter: { field: "name", op: "is", value: "a" }, sort: [{ field: "due" }] };
+  assert.equal(sameSpec(stored, { ...stored, sort: [{ field: "due", dir: "asc" }] }), true);
+  assert.equal(sameSpec(stored, { ...stored, sort: [{ field: "due", dir: "desc" }] }), false);
+  assert.equal(sameSpec(stored, { ...stored, filter: { field: "name", op: "is", value: "b" } }), false);
+  assert.equal(sameSpec({ op: "count", via: "entity", type: "task" }, { type: "task", via: "entity", op: "count" }), true);
+  assert.deepEqual(keys(withoutComputed(schema).entityTypes[1]?.fields ?? []).includes("shot_count"), false);
 });
