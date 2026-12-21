@@ -11,7 +11,7 @@ import { facetCounts, runAggregates } from "./aggregate.ts";
 import { CountsCache } from "./counts-cache.ts";
 import { computeColumns } from "./columns.ts";
 import { exportSchema, importSchema } from "../meta/transfer.ts";
-import { queryFieldTypes } from "./query-fields.ts";
+import { forgetSelectivity, queryFieldTypes, selectiveTypes, selectivity } from "./query-fields.ts";
 import { AuthService, type User } from "../auth/auth.ts";
 import { PermissionService, type Access } from "../auth/permissions.ts";
 
@@ -175,6 +175,81 @@ describe("query fields", { skip: skipWithoutDb }, () => {
     // Nothing they could see changes those values, so nothing about the child type reaches them (realtime, caches).
     assert.deepEqual(queryFieldTypes(schema, notasks, "shot", "n_tasks"), []);
     assert.deepEqual(queryFieldTypes(schema, ann, "shot", "n_tasks"), ["task"]);
+  });
+
+  test("the grouped pass is used only under a selective row condition, by the planner's estimate", async () => {
+    await db.pool.query("ANALYZE e_task");
+    forgetSelectivity();
+    const ann = await access("ann");
+    // Ann's condition keeps 3 of 6 task rows here: not selective at the default share.
+    assert.deepEqual([...(await selectiveTypes(db.pool, schema, ann, "shot", [{ field: "n_tasks" }]))], []);
+    selectivity.share = 1;
+    try {
+      assert.deepEqual([...(await selectiveTypes(db.pool, schema, ann, "shot", [{ field: "n_tasks" }, { field: "code" }]))], ["task"]);
+    } finally {
+      selectivity.share = 0.1;
+      forgetSelectivity();
+    }
+    // A condition on a JSONB field (no statistics) that keeps most rows is counted, not guessed: not selective.
+    const auth = new AuthService(db.pool);
+    const u = await auth.createUser({ login: "bidders", name: "Bidders" });
+    await perms.saveRole("bidders", "Bidders", [
+      ...["project", "person", "shot", "asset"].map((t) => ({ entityType: t, ops: ["view"] as const })),
+      { entityType: "task", ops: ["view"], where: { field: "bid", op: "gt", value: 0 } },
+    ]);
+    await perms.assignRole("bidders", { userId: u.id });
+    selectivity.share = 0.5;
+    try {
+      assert.deepEqual([...(await selectiveTypes(db.pool, schema, await perms.accessFor(u, schema), "shot", [{ field: "n_tasks" }]))], []);
+    } finally {
+      selectivity.share = 0.1;
+      forgetSelectivity();
+    }
+    // No row condition, a path sort, or a stored field: nothing to decide.
+    assert.deepEqual([...(await selectiveTypes(db.pool, schema, undefined, "shot", [{ field: "n_tasks" }]))], []);
+    assert.deepEqual([...(await selectiveTypes(db.pool, schema, ann, "task", [{ field: "entity:shot.n_tasks" }, { field: "name" }]))], []);
+  });
+
+  for (const share of [0.1, 1]) test(`under a row condition, whole-set sorts agree with the values shown (${share === 1 ? "grouped pass" : "lookup per row"})`, async () => {
+    selectivity.share = share;
+    forgetSelectivity();
+    try {
+    const ann = await access("ann");
+    const sorted = async (type: string, field: string, dir: "asc" | "desc") =>
+      (await queryRecords(db.pool, schema, { type, sort: [{ field, dir }, { field: "id" }] }, ann)).records.map((r) => [r.id, r.fields[field] ?? null]);
+    for (const [field, dir] of [["n_tasks", "desc"], ["n_tasks", "asc"], ["last_due", "desc"], ["anim_status", "asc"], ["first_start", "desc"], ["n_mine", "desc"]] as const) {
+      const rows = await sorted("shot", field, dir);
+      const values = rows.map(([, v]) => v);
+      // The order follows the values the page shows (computed per row); empty sorts as the largest value, as in SQL.
+      const rank = (v: unknown) => (v === null ? Infinity : typeof v === "number" ? v : String(v));
+      const expected = [...values].sort((a, b) => {
+        const x = rank(a), y = rank(b);
+        if (x === y) return 0;
+        // Mixed text and Infinity: Infinity is the larger.
+        const less = x === Infinity ? false : y === Infinity ? true : x < y;
+        return less === (dir === "asc") ? -1 : 1;
+      });
+      assert.deepEqual(values, expected, `${field} ${dir}`);
+    }
+    // Ann's tasks: anim1 and anim2 on s1, so s1 first with 2, the others 0, in id order.
+    assert.deepEqual(await sorted("shot", "n_tasks", "desc"), [[ids.s1, 2], [ids.s2, 0], [ids.s3, 0]]);
+    assert.deepEqual((await sorted("shot", "anim_status", "asc"))[0], [ids.s1, "wtg"]);
+    // Through a multi link: people by the tasks Ann may see that name them.
+    assert.deepEqual(await sorted("person", "n_tasks", "desc"), [[ids.Ann, 2], [ids.Bob, 1]]);
+    // Keyset pages over a grouped sort give the same order.
+    const order: number[] = [];
+    let cursor: string | null = null;
+    do {
+      const page = await queryRecords(db.pool, schema, { type: "shot", sort: [{ field: "n_tasks", dir: "desc" }, { field: "code" }], limit: 1, cursor }, ann);
+      order.push(...page.records.map((r) => r.id));
+      cursor = page.nextCursor;
+    } while (cursor);
+    assert.deepEqual(order, [ids.s1, ids.s2, ids.s3]);
+    assert.deepEqual(await queryIds(db.pool, schema, { type: "shot", sort: [{ field: "n_tasks", dir: "desc" }, { field: "code" }] }, ann), [ids.s1, ids.s2, ids.s3]);
+    } finally {
+      selectivity.share = 0.1;
+      forgetSelectivity();
+    }
   });
 
   test("query fields are never written, and records from writes leave them out", async () => {

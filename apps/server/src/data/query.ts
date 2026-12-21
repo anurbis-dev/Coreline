@@ -6,7 +6,7 @@ import { compileFilter, fieldValueExpr, linkExpressions } from "../filter/compil
 import type { EntityTypeMeta, LoadedSchema } from "../meta/meta.ts";
 import type { Access } from "../auth/permissions.ts";
 import { rowToRecord, selectColumns, type StoredRecord } from "./records.ts";
-import { querySql } from "./query-fields.ts";
+import { querySql, selectiveTypes } from "./query-fields.ts";
 
 export interface SortKey {
   field: string;
@@ -116,7 +116,9 @@ export async function queryRecords(db: pg.Pool | pg.ClientBase, schema: LoadedSc
   const limit = input.limit ?? DEFAULT_LIMIT;
   if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LIMIT) throw new QueryError(`limit must be 1..${MAX_LIMIT}`);
 
-  const { keys, idDesc, order } = sortOrder(schema, type, input.sort, access, params, input.timeZone);
+  // The rows in scope, before a cursor narrows them: a query field's grouped pass reads only their children.
+  const selective = await selectiveTypes(db, schema, access, type.key, input.sort);
+  const { keys, idDesc, order, joins } = sortOrder(schema, type, input.sort, access, params, input.timeZone, where.slice(), selective);
 
   if (input.cursor) {
     const c = decodeCursor(input.cursor, keys.length);
@@ -147,7 +149,7 @@ export async function queryRecords(db: pg.Pool | pg.ClientBase, schema: LoadedSc
   // Values of path keys are not fields of the record: they are read alongside it, for the next page's cursor.
   const pathValues = keys.flatMap((k, i) => (k.path ? [`to_jsonb(${k.expr}) AS "_sort${i}"`] : []));
   const computedValues = querySelects(schema, type, access, params, ALIAS, input.timeZone);
-  const sql = `SELECT ${[selectColumns(type, ALIAS), ...pathValues, ...computedValues].join(", ")} FROM "${type.table}" ${ALIAS}
+  const sql = `SELECT ${[selectColumns(type, ALIAS), ...pathValues, ...computedValues].join(", ")} FROM "${type.table}" ${ALIAS} ${joins.join(" ")}
     ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY ${order.join(", ")} LIMIT ${limit + 1}`;
   const res = await db.query(sql, params);
   const records = res.rows.slice(0, limit).map((r) => rowToRecord(type, r));
@@ -162,9 +164,11 @@ export async function queryRecords(db: pg.Pool | pg.ClientBase, schema: LoadedSc
  * Sort keys: fields of the type, or paths through single links (ADR-0048). A path is a correlated subquery per hop,
  * under the reader's row condition for the linked type, so a hidden or missing record sorts as empty.
  */
-function sortOrder(schema: LoadedSchema, type: EntityTypeMeta, sort: readonly SortKey[] | undefined, access: Access | undefined, params: unknown[], timeZone?: string) {
+function sortOrder(schema: LoadedSchema, type: EntityTypeMeta, sort: readonly SortKey[] | undefined, access: Access | undefined, params: unknown[], timeZone?: string, where: string[] = [], selective: ReadonlySet<string> = new Set()) {
   if (sort !== undefined && !Array.isArray(sort)) throw new QueryError("sort must be a list");
   const view = access?.schema ?? schema;
+  /** Grouped passes for query field sort keys (ADR-0070), joined to the type's table. */
+  const joins: string[] = [];
   const keys = (sort ?? []).map((s, index) => {
     if (!s || typeof s.field !== "string") throw new QueryError("a sort key needs a field");
     if (s.dir !== undefined && s.dir !== "asc" && s.dir !== "desc") throw new QueryError(`sort direction must be asc or desc`);
@@ -176,7 +180,7 @@ function sortOrder(schema: LoadedSchema, type: EntityTypeMeta, sort: readonly So
       // A query field sorts by the reader's own value (ADR-0070); like a path, its value is read alongside the record.
       if (f.storage.kind === "query") {
         if (!view.types.get(type.key)?.fields.has(f.def.key)) throw new QueryError(`unknown sort field "${s.field}"`);
-        return { def: f.def, desc, path: true, expr: querySql({ schema, access, params, timeZone }, ALIAS, type.key, f.def), cast: sqlCast(f.def) };
+        return { def: f.def, desc, path: true, expr: querySql({ schema, access, params, timeZone }, ALIAS, type.key, f.def, { joins, scope: { table: type.table, where }, selective }), cast: sqlCast(f.def) };
       }
       return { def: f.def, desc, path: false, ...fieldValueExpr(schema.storage, ALIAS, type.key, f.def) };
     }
@@ -189,7 +193,7 @@ function sortOrder(schema: LoadedSchema, type: EntityTypeMeta, sort: readonly So
   // id breaks ties, in the direction of the first key, so the order is total and pagination is stable.
   const idDesc = keys[0]?.desc ?? false;
   const order = [...keys.map((k) => `${k.expr} ${k.desc ? "DESC NULLS FIRST" : "ASC NULLS LAST"}`), `${ALIAS}.id ${idDesc ? "DESC" : "ASC"}`];
-  return { keys, idDesc, order };
+  return { keys, idDesc, order, joins };
 }
 
 /** A field through links as one SQL value: nested scalar subqueries, one per hop, each under the reader's row condition. */
@@ -233,13 +237,14 @@ export async function queryIds(
   access?: Access,
 ): Promise<number[]> {
   const { type, where, params } = prepare(schema, input, access);
-  const { order } = sortOrder(schema, type, input.sort, access, params, input.timeZone);
   if (input.onlyIds) {
     params.push(input.onlyIds);
     where.push(`${ALIAS}.id = ANY($${params.length}::bigint[])`);
   }
+  const selective = await selectiveTypes(db, schema, access, type.key, input.sort);
+  const { order, joins } = sortOrder(schema, type, input.sort, access, params, input.timeZone, where.slice(), selective);
   const res = await db.query(
-    `SELECT ${ALIAS}.id FROM "${type.table}" ${ALIAS} ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY ${order.join(", ")} LIMIT ${MAX_VIEW_IDS + 1}`,
+    `SELECT ${ALIAS}.id FROM "${type.table}" ${ALIAS} ${joins.join(" ")} ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY ${order.join(", ")} LIMIT ${MAX_VIEW_IDS + 1}`,
     params,
   );
   if (res.rows.length > MAX_VIEW_IDS) throw new QueryError(`the view has more than ${MAX_VIEW_IDS} records; narrow the filter`);

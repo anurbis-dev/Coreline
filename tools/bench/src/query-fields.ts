@@ -95,7 +95,7 @@ await perms.saveRole("artist", "Artist", [
 ]);
 await perms.assignRole("artist", { userId: user.id });
 const artist: Access = await perms.accessFor(user, schema);
-// A reader whose row condition keeps most tasks (a project's producer).
+// A reader whose row condition keeps most tasks (a project's producer): the grouped pass reads them all.
 const producerUser = await auth.createUser({ login: "producer", name: "Producer" });
 await perms.saveRole("producer", "Producer", [
   ...["project", "person", "shot"].map((t) => ({ entityType: t, ops: ["view"] as const })),
@@ -121,6 +121,8 @@ const P1 = { field: "project", op: "is", value: { type: "project", id: 1 } };
 const shots = (input: { filter?: unknown; sort?: Array<{ field: string; dir?: "asc" | "desc" }>; limit?: number }, access?: Access) =>
   queryRecords(pool, schema, { type: "shot", limit: 100, ...input }, access);
 const withQ = (f: unknown) => ({ and: [P1, f] });
+/** A narrow view: 20 shots by code, as a sequence or a cut would pick them. */
+const TWENTY = Array.from({ length: 20 }, (_, i) => `sh${String(101 + i * 37).padStart(6, "0")}`);
 
 // Query fields are computed for every read of the type, so "page of 100" is measured against the same page without them.
 const plainSchema: LoadedSchema = { ...schema, types: new Map([...schema.types].map(([k, t]) => [k, k === "shot" ? { ...t, fields: new Map([...t.fields].filter(([, f]) => f.storage.kind !== "query")) } : t])) };
@@ -135,6 +137,13 @@ const cases: Array<[string, number | null, () => Promise<unknown>]> = [
   ["Filter project shots: latest anim task status is ip", 150, () => shots({ filter: withQ({ field: "anim_status", op: "is", value: "ip" }) })],
   ["Artist (row condition): sort by task count", 150, () => shots({ filter: P1, sort: [{ field: "n_tasks", dir: "desc" }] }, artist)],
   ["Artist (row condition): filter task count > 0", 150, () => shots({ filter: withQ({ field: "n_tasks", op: "gt", value: 0 }) }, artist)],
+  ["Artist (row condition): sort by latest anim task status", 150, () => shots({ filter: P1, sort: [{ field: "anim_status" }] }, artist)],
+  ["Artist (row condition): sort by bid sum", 150, () => shots({ filter: P1, sort: [{ field: "bid_sum", dir: "desc" }] }, artist)],
+  ["Producer (project condition): sort by task count", 150, () => shots({ filter: P1, sort: [{ field: "n_tasks", dir: "desc" }] }, producer)],
+  ["Producer (project condition): sort by bid sum", 150, () => shots({ filter: P1, sort: [{ field: "bid_sum", dir: "desc" }] }, producer)],
+  // A narrow view under a broad condition: 20 shots, the grouped pass reads only their tasks.
+  ["Producer (project condition): 20 shots sorted by task count", 150, () => shots({ filter: withQ({ field: "code", op: "in", value: TWENTY }), sort: [{ field: "n_tasks", dir: "desc" }] }, producer)],
+  ["Artist (row condition): 20 shots sorted by task count", 150, () => shots({ filter: withQ({ field: "code", op: "in", value: TWENTY }), sort: [{ field: "n_tasks", dir: "desc" }] }, artist)],
   // Grouping and summaries over query fields (ADR-0070 amendment): the filter panel, the summary row, group by.
   ["Panel: shots by task count (section)", 150, () => facetCounts(pool, schema, { type: "shot", filter: P1, sections: [{ field: "n_tasks" }] })],
   ["Panel: shots by latest anim task status (section)", 150, () => facetCounts(pool, schema, { type: "shot", filter: P1, sections: [{ field: "anim_status" }] })],
