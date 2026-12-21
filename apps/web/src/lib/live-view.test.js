@@ -113,6 +113,74 @@ test("linked columns survive deltas and are fetched again for loaded rows when s
   assert.equal(view.columns.has(2), false);
 });
 
+test("query field values survive deltas and the shown rows are read again when stale (ADR-0070)", async () => {
+  /** @type {number[][]} */
+  const asked = [];
+  const view = new LiveView(
+    async (ids) => {
+      asked.push(ids);
+      return ids.map((id) => ({ ...rec(id, 2, "renamed"), fields: { name: "renamed", n_tasks: 10 + id } }));
+    },
+    null,
+    ["n_tasks"],
+  );
+  view.active = true;
+  view.apply({ t: "view", seq: 1, ids: [1, 2, 3] });
+  view.put({ ...rec(1, 1), fields: { name: "r1", n_tasks: 4 } });
+  view.put({ ...rec(2, 1), fields: { name: "r2", n_tasks: 0 } });
+  view.shown = [0, 1];
+  view.apply({ t: "delta", seq: 2, changes: [{ sub: "v1", op: "upsert", id: 1, record: rec(1, 2, "renamed") }] });
+  assert.deepEqual(view.records.get(1)?.fields, { name: "renamed", n_tasks: 4 }, "a delta carries no value and keeps the old one");
+  // The counted records changed: rows shown are read again now, the rest when shown.
+  view.apply({ t: "columns_stale", types: ["task"] });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(asked, [[1]]);
+  assert.equal(view.records.get(1)?.fields.n_tasks, 11);
+  assert.equal(view.unverified.has(2), true);
+  await view.ensure(0, 2);
+  assert.deepEqual(asked[1], [2]);
+  // An edit of a row: the notice names it.
+  view.apply({ t: "columns_stale", ids: [2] });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(asked[2], [2]);
+});
+
+test("query field values are read again after a reconnect and after a stale notice during a read (ADR-0070)", async () => {
+  /** @type {number[][]} */
+  const asked = [];
+  let n = 0;
+  /** @type {(() => void) | null} */
+  let hold = null;
+  const view = new LiveView(
+    async (ids) => {
+      asked.push(ids);
+      const value = ++n;
+      if (hold === null && n === 2) await new Promise((r) => (hold = () => r(undefined)));
+      return ids.map((id) => ({ ...rec(id, 10 + value), fields: { name: `r${id}`, n_tasks: value } }));
+    },
+    null,
+    ["n_tasks"],
+  );
+  view.active = true;
+  view.apply({ t: "view", seq: 1, ids: [1] });
+  await view.ensure(0, 1);
+  assert.equal(view.records.get(1)?.fields.n_tasks, 1);
+  // A reconnect: the id list again, then a catch-up delta without values. The row is still read again.
+  view.apply({ t: "view", seq: 5, ids: [1] });
+  view.apply({ t: "delta", seq: 6, changes: [{ sub: "v1", op: "upsert", id: 1, record: rec(1, 2, "renamed") }] });
+  assert.equal(view.unverified.has(1), true);
+  const reading = view.ensure(0, 1);
+  // A change arrives while that read is on its way: the row is read once more when it ends.
+  view.apply({ t: "columns_stale", types: ["task"] });
+  hold?.();
+  await reading;
+  await new Promise((r) => setTimeout(r, 0));
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(asked.length, 3);
+  assert.equal(view.records.get(1)?.fields.n_tasks, 3);
+  assert.equal(view.unverified.has(1), false);
+});
+
 test("after a reload the next id list starts from no records, and a fetch from before keeps nothing", async () => {
   /** @type {() => void} */
   let release = () => {};
