@@ -23,12 +23,21 @@ const MAX_SPRITES = 16;
 const RETRY_AFTER_MS = 30_000;
 
 /**
+ * How long after it was read a sprite's signed URL is used (the server's URLs stay valid five hours or more).
+ * Pages that keep thumbnails longer without reading them again pass `readAt`.
+ */
+export const SCRUB_FRESH_MS = 4 * 3600_000;
+
+/**
  * The attributes that make a thumbnail element scrubbable, from a thumbnail column value (`{ url, scrub? }`); none
- * when the picture has no usable sprite (an image, a video still being processed, an older file without one).
+ * when the picture has no usable sprite (an image, a video still being processed, an older file without one), or when
+ * it was read (`readAt`, ms) so long ago that its signed URL may have run out.
  * @param {unknown} pic
+ * @param {number} [readAt]
  * @returns {{ [ATTR]?: string }}
  */
-export function scrubAttrs(pic) {
+export function scrubAttrs(pic, readAt) {
+  if (readAt !== undefined && Date.now() - readAt > SCRUB_FRESH_MS) return {};
   const sprite = scrubOf(pic);
   return sprite ? { [ATTR]: JSON.stringify(sprite) } : {};
 }
@@ -244,7 +253,9 @@ export function installScrub() {
       swallow = null;
       const el = scrubbable(e.target);
       const s = el ? spriteOf(el) : null;
-      touch = el && s ? { id: e.pointerId, el, sprite: s, x: e.clientX, y: e.clientY, scrubbing: false } : null;
+      // Only where sideways moves are left to the page (pan-y): in rows that scroll sideways the browser pans.
+      const sideways = el ? getComputedStyle(el).touchAction.startsWith("pan-y") : false;
+      touch = el && s && sideways ? { id: e.pointerId, el, sprite: s, x: e.clientX, y: e.clientY, scrubbing: false } : null;
     },
     { passive: true },
   );

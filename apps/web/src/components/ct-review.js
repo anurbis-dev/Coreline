@@ -59,7 +59,7 @@ const DAILIES_KEY = "coreline-screen-dailies";
  * @typedef {{ list: { type: string, id: number }, field: string, media: string, name: string, items: { type: string, id: number }[],
  *   at: { type: string, id: number } | null, lastIndex: number, backHref: string, targetType: string, nav: HTMLElement, strip: HTMLElement,
  *   prev: HTMLButtonElement, next: HTMLButtonElement, position: HTMLElement, stripBtn: HTMLButtonElement, thru: HTMLButtonElement,
- *   playThrough: boolean, autoplay: boolean, thumbs: Map<number, { url: string, scrub?: unknown }>, projectId: number | null, session: string,
+ *   playThrough: boolean, autoplay: boolean, thumbs: Map<number, { url: string, scrub?: unknown, at: number }>, projectId: number | null, session: string,
  *   dailiesBtn: HTMLButtonElement, dailies: DailiesNote | null }} Screen
  */
 
@@ -985,7 +985,7 @@ export class CtReview extends HTMLElement {
                 }),
               },
               h("span", { class: "ct-screen__n ct-num" }, String(i + 1)),
-              h("span", { class: "ct-screen__thumb", ...(thumbUrl ? scrubAttrs(thumb) : {}) }, thumbUrl ? h("img", { src: thumbUrl, alt: "", loading: "lazy", decoding: "async" }) : null),
+              h("span", { class: "ct-screen__thumb", ...(thumb && thumbUrl ? scrubAttrs(thumb, thumb.at) : {}) }, thumbUrl ? h("img", { src: thumbUrl, alt: "", loading: "lazy", decoding: "async" }) : null),
               h("span", { class: "ct-screen__name" }, links.name(item) ?? `#${item.id}`),
             ),
           );
@@ -1063,7 +1063,7 @@ export class CtReview extends HTMLElement {
       const { values } = await api("POST", "/columns", { type: sc.targetType, ids, columns: [THUMBNAIL_COLUMN] });
       for (const id of ids) {
         const pic = values?.[id]?.[THUMBNAIL_KEY];
-        sc.thumbs.set(id, { url: String(pic?.url ?? ""), scrub: pic?.scrub });
+        sc.thumbs.set(id, { url: String(pic?.url ?? ""), scrub: pic?.scrub, at: Date.now() });
       }
       if (this.screen === sc) this.drawStrip();
     } catch {

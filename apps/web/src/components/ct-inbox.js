@@ -51,7 +51,7 @@ export class CtInbox extends HTMLElement {
   loaded = false;
   /** A failed load: the message, shown in the list with Try again. @type {string | null} */
   failure = null;
-  /** Pictures of the records notifications are about, by "type:id" (null: none), a video's with its scrub sprite. @type {Map<string, { url: string, scrub?: unknown } | null>} */
+  /** Pictures of the records notifications are about, by "type:id" (null: none), a video's with its scrub sprite. @type {Map<string, { url: string, scrub?: unknown, at: number } | null>} */
   pictures = new Map();
   /** Picture elements by URL, reused across redraws so they do not load and blink again. @type {Map<string, HTMLImageElement>} */
   images = new Map();
@@ -216,7 +216,7 @@ export class CtInbox extends HTMLElement {
         for (const [id, v] of Object.entries(values ?? {})) {
           const pic = /** @type {{ pic?: { url?: string, scrub?: unknown } | null }} */ (v)?.pic;
           if (pic?.url) {
-            this.pictures.set(`${type}:${id}`, { url: pic.url, scrub: pic.scrub });
+            this.pictures.set(`${type}:${id}`, { url: pic.url, scrub: pic.scrub, at: Date.now() });
             changed = true;
           }
         }
@@ -440,7 +440,7 @@ export class CtInbox extends HTMLElement {
           /** @type {HTMLElement | null} */ (this.listEl.querySelector(`[data-notification="${item.id}"]`))?.focus();
         },
       },
-      h("span", { class: "ct-inbox__pic", "aria-hidden": "true", ...(pic ? scrubAttrs(pic) : {}) }, pic ? this.image(pic.url) : icon(item.type === this.notesType ? "message" : "layers")),
+      h("span", { class: "ct-inbox__pic", "aria-hidden": "true", ...(pic ? scrubAttrs(pic, pic.at) : {}) }, pic ? this.image(pic.url) : icon(item.type === this.notesType ? "message" : "layers")),
       h(
         "div",
         { class: "ct-inbox__main" },
