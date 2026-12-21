@@ -2,14 +2,14 @@
 // same amount, as one journaled batch with the caller's permissions.
 
 import type pg from "pg";
-import type { Access } from "../auth/permissions.ts";
+import { PermissionError, type Access } from "../auth/permissions.ts";
 import type { LoadedSchema } from "../meta/meta.ts";
 import { queryRecords, QueryError } from "../data/query.ts";
 import { applyBatch, ConflictError, type WriteOp } from "../data/write.ts";
-import type { StoredRecord } from "../data/records.ts";
+import { canonical, type StoredRecord } from "../data/records.ts";
 import { loadSettings } from "../settings.ts";
 import { isTasksModel, modelFor } from "./model.ts";
-import { dayNumber, fitPauses, shiftSplit, type DayRange } from "@coreline/shared";
+import { dayNumber, fitPauses, normalizeFieldValue, shiftSplit, type DayRange } from "@coreline/shared";
 
 export const MAX_SHIFTED = 2000;
 /** Tasks walked to find them, dated or not. */
@@ -90,6 +90,9 @@ export async function scheduleTask(pool: pg.Pool, schema: LoadedSchema, access: 
   if (shift === "dependents" && !model.dependencies) throw new QueryError("shifting dependents needs tasks.model.dependencies (ADR-0059)");
   if (input.start === undefined && input.end === undefined && input.pauses === undefined) throw new QueryError("expected start, end or pauses");
   if (input.pauses !== undefined && !model.pauses) throw new QueryError("pauses need tasks.model.pauses with a field you may see (ADR-0071)");
+  // Pauses the caller may see but not edit stay as they are: a move leaves them on their days, as for a hidden field.
+  const pauses = model.pauses && access.canEditField(model.type, model.pauses) ? model.pauses : null;
+  if (input.pauses !== undefined && !pauses) throw new PermissionError(`field "${model.pauses}" is not editable for you`);
   const { type, start, end } = model;
   const task = schema.types.get(type)!;
   // One amount for every date of every dependent: whole days when either field holds dates, so a duration never changes.
@@ -102,14 +105,18 @@ export async function scheduleTask(pool: pg.Pool, schema: LoadedSchema, access: 
   const fields: Record<string, unknown> = {};
   if (input.start !== undefined) fields[start] = input.start;
   if (input.end !== undefined) fields[end] = input.end;
-  const pauses = model.pauses;
   if (pauses) {
     const s0 = current.fields[start];
     const e0 = current.fields[end];
     const s1 = start in fields ? fields[start] : s0;
     const e1 = end in fields ? fields[end] : e0;
     let next: DayRange[] | null;
-    if (input.pauses !== undefined) next = fitPauses(s1, e1, input.pauses);
+    if (input.pauses !== undefined) {
+      // Checked as the field's type checks it, so a bad range is refused rather than dropped.
+      const checked = normalizeFieldValue(task.fields.get(pauses)!.def, input.pauses);
+      if (!checked.ok) throw new QueryError(`pauses: ${checked.message}`);
+      next = fitPauses(s1, e1, checked.value);
+    }
     else {
       // A move takes the pauses along; a resize leaves them on their days, without the ones no longer inside.
       const ds = diffDays(s0, s1);
@@ -117,7 +124,8 @@ export async function scheduleTask(pool: pg.Pool, schema: LoadedSchema, access: 
       const now = current.fields[pauses] as DayRange[] | null;
       next = fitPauses(s1, e1, ds !== null && ds === de && ds !== 0 && now ? shiftSplit({ start: s0 as string, end: e0 as string, pauses: now }, ds).pauses : now);
     }
-    if (JSON.stringify(next) !== JSON.stringify(current.fields[pauses] ?? null)) fields[pauses] = next;
+    // jsonb keeps its own key order, so values are compared in canonical form.
+    if (canonical(next) !== canonical(current.fields[pauses] ?? null)) fields[pauses] = next;
   }
   const ops: WriteOp[] = [{ op: "update", type, id: input.id, version: input.version, fields }];
 

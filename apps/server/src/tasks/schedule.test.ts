@@ -50,8 +50,16 @@ describe("task scheduling", { skip: skipWithoutDb }, () => {
       ...["project", "shot"].map((t) => ({ entityType: t, ops: ["view"] as const })),
     ]);
     await perms.assignRole("scheduler", { userId: ann.id });
+    // Vic may move tasks but not edit their pauses (ADR-0071).
+    const vic = await auth.createUser({ login: "vic", name: "Vic", password: "vic-password-1" });
+    await perms.saveRole("mover", "Mover", [
+      { entityType: "task", ops: ["view"] },
+      { entityType: "task", ops: ["edit"], fields: { edit: ["start", "due"] } },
+      ...["project", "shot"].map((t) => ({ entityType: t, ops: ["view"] as const })),
+    ]);
+    await perms.assignRole("mover", { userId: vic.id });
     app = buildApp({ checkDatabase: async () => {}, version: "test", api: { pool: db.pool, meta, auth, perms, secureCookies: false } });
-    for (const [who, pw] of [["admin", "admin-password"], ["ann", "ann-password-1"]] as const) tokens[who] = (await auth.login(who, pw))!.token;
+    for (const [who, pw] of [["admin", "admin-password"], ["ann", "ann-password-1"], ["vic", "vic-password-1"]] as const) tokens[who] = (await auth.login(who, pw))!.token;
     assert.equal((await call("admin", "PATCH", "/api/settings", { "tasks.model": STARTER_TASKS_MODEL })).status, 200);
 
     const p = { type: "project", ref: "p" };
@@ -187,6 +195,18 @@ describe("task scheduling", { skip: skipWithoutDb }, () => {
     assert.deepEqual(await pausesOf("split"), [{ from: "2027-04-07", to: "2027-04-07" }]);
     assert.equal((await call("admin", "POST", "/api/undo", { tx: fitted.body.tx })).status, 200);
     assert.equal(await pausesOf("split"), null);
+    // Bad pauses are refused, not dropped.
+    for (const bad of [[{ from: "2027-04-08", till: "2027-04-09" }], [{ from: "2027-04-09", to: "2027-04-08" }], [{ from: "2027-02-30", to: "2027-03-01" }], "x"]) {
+      assert.equal((await schedule("split", { pauses: bad })).status, 400, JSON.stringify(bad));
+    }
+    // Who may move a task but not edit its pauses moves it: the pauses stay on their days. Writing them is refused.
+    assert.equal((await schedule("split", { start: "2027-04-06", end: "2027-04-12", pauses: [{ from: "2027-04-08", to: "2027-04-08" }] })).status, 200);
+    const byVic = await schedule("split", { start: "2027-04-07", end: "2027-04-13", shift: "dependents" }, "vic");
+    assert.equal(byVic.status, 200, JSON.stringify(byVic.body));
+    assert.deepEqual(await pausesOf("split"), [{ from: "2027-04-08", to: "2027-04-08" }]);
+    assert.deepEqual(await pausesOf("waits"), [{ from: "2027-04-15", to: "2027-04-16" }], "the dependent's pauses stay too");
+    assert.equal((await schedule("split", { end: "2027-04-14" }, "vic")).status, 200, "a resize that keeps the pauses names no pauses");
+    assert.equal((await schedule("split", { pauses: null }, "vic")).status, 403);
     // Without the pauses field in the model, pauses are refused.
     assert.equal((await call("admin", "PATCH", "/api/settings", { "tasks.model": { ...STARTER_TASKS_MODEL, pauses: null } })).status, 200);
     try {

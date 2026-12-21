@@ -91,6 +91,11 @@ export class GanttPane {
     this.drawBar();
   }
 
+  /** Whether the reader may split and join tasks: the pauses field is there and theirs to edit (ADR-0071). */
+  canSplit() {
+    return this.gm.pauses !== null && this.gm.pauses.editable !== false;
+  }
+
   /** The table's row height, so rows line up. */
   rowHeight() {
     return this.page.table?.rowHeight() ?? 32;
@@ -326,7 +331,7 @@ export class GanttPane {
         tabindex: "0",
         title: early ? t("gantt.earlyHint", { task: label }) : label,
         "aria-label": label,
-        "aria-description": this.gm.pauses ? `${t("gantt.keyHint")} ${t("gantt.splitHint")}` : t("gantt.keyHint"),
+        "aria-description": this.canSplit() ? `${t("gantt.keyHint")} ${t("gantt.splitHint")}` : t("gantt.keyHint"),
         style: `left:${this.x(bar.from)}px;width:${Math.max(6, (bar.to - bar.from) * dw)}px`,
       },
       segments ?? null,
@@ -559,7 +564,7 @@ export class GanttPane {
     e.preventDefault();
     barEl.setPointerCapture(e.pointerId);
     if (mode === "link") this.dragLink(e, barEl, record);
-    else if (mode === "move" && seg) this.dragSegment(e, barEl, seg, record, Number(seg.dataset.seg));
+    else if (mode === "move" && seg && this.canSplit()) this.dragSegment(e, barEl, seg, record, Number(seg.dataset.seg));
     else this.dragBar(e, barEl, record, /** @type {import("../../lib/gantt.js").DragMode} */ (mode));
   }
 
@@ -612,7 +617,7 @@ export class GanttPane {
    * @param {PointerEvent} u
    */
   click(record, u) {
-    if (u.altKey && this.gm.pauses) {
+    if (u.altKey && this.canSplit()) {
       const split = this.splitAtPoint(record, u.clientX);
       if (split) void this.schedule(record, split, "split");
       return;
@@ -721,6 +726,11 @@ export class GanttPane {
    * @param {"moved" | "split" | "joined" | "partMoved"} [done] what the toast says was done
    */
   async schedule(record, dates, done = "moved") {
+    // Pauses the reader may not edit are left to the server, which keeps them on their days.
+    if (!this.canSplit() && "pauses" in dates) {
+      const { pauses: _, ...rest } = dates;
+      dates = rest;
+    }
     this.pending.set(record.id, dates);
     this.draw();
     try {
@@ -770,14 +780,14 @@ export class GanttPane {
   onContextMenu(e) {
     const barEl = /** @type {HTMLElement | null} */ (/** @type {HTMLElement} */ (e.target).closest("[data-task]"));
     const deps = this.gm.dependencies;
-    if (!barEl || (!deps && !this.gm.pauses)) return;
+    if (!barEl || (!deps && !this.canSplit())) return;
     const record = this.page.view?.records.get(Number(barEl.dataset.task));
     if (!record) return;
     e.preventDefault();
     /** @type {import("../../ui/popover.js").MenuItem[]} */
     const parts = [];
-    const busy = this.pending.has(record.id) || this.page.editing;
-    if (this.gm.pauses && !busy) {
+    // Not while this task is saved. A long press on a touch screen starts a drag first, which the menu ends.
+    if (this.canSplit() && !this.pending.has(record.id)) {
       const split = this.splitAtPoint(record, e.clientX);
       if (split) parts.push({ label: t("gantt.splitHere"), onSelect: () => void this.schedule(record, split, "split") });
       const bar = barOf(record.fields, this.gm);

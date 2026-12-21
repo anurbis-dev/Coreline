@@ -2049,7 +2049,7 @@ export class CtGrid extends HTMLElement {
     const pathKeys = new Set([...config.columns.filter((c) => c.visible && isPathKey(c.key)).map((c) => c.key), ...this.state.sort.map((r) => r.field).filter(isPathKey), ...config.group.map((g) => g.field).filter(isPathKey)]);
     const pathColumns = [...pathKeys].map((k) => this.pathField(k)).filter((f) => f !== undefined);
     const sortable = [...this.columnFields(), ...pathColumns].filter((f) => f.type !== "thumbnail" && !["multi_entity", "tags", "multi_enum", "file", "image", "date_ranges", "step_tasks", "rollup"].includes(f.type));
-    const groupable = [...this.columnFields(), ...pathColumns].filter((f) => f.type !== "thumbnail" && !["longtext", "file", "image", "step_tasks", "rollup"].includes(f.type));
+    const groupable = [...this.columnFields(), ...pathColumns].filter((f) => f.type !== "thumbnail" && !["longtext", "file", "image", "date_ranges", "step_tasks", "rollup"].includes(f.type));
     const admin = currentUser()?.isAdmin;
     openMenu({
       point,

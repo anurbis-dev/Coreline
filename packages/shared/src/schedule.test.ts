@@ -34,6 +34,9 @@ test("a split inserts a pause and keeps the work's length", () => {
   assert.equal(splitAt(task("2027-01-04", "2027-01-12", [["2027-01-08", "2027-01-09"]]), "2027-01-10"), null);
   assert.equal(splitAt(task("2027-01-04", "2027-01-08"), "2027-01-20"), null);
   assert.equal(splitAt(task("2027-01-04", "2027-01-08"), "2027-01-06", 0), null);
+  // A day that does not exist is not rolled into the next month.
+  assert.equal(splitAt(task("2027-02-20", "2027-03-10"), "2027-02-30"), null);
+  assert.equal(fitPauses("2027-02-20", "2027-03-10", [{ from: "2027-02-30", to: "2027-03-01" }]), null);
 });
 
 test("a join is the inverse of a split", () => {

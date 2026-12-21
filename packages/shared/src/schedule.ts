@@ -21,7 +21,10 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 export function dayNumber(s: unknown): number | null {
   if (typeof s !== "string" || !DATE_RE.test(s)) return null;
   const t = Date.parse(`${s}T00:00:00Z`);
-  return Number.isFinite(t) ? Math.round(t / DAY) : null;
+  if (!Number.isFinite(t)) return null;
+  const n = Math.round(t / DAY);
+  // A day that does not exist (2027-02-30) would roll into the next month.
+  return dateOfDay(n) === s ? n : null;
 }
 
 export function dateOfDay(n: number): string {

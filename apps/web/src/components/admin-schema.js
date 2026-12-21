@@ -6,7 +6,7 @@ import { h, render } from "../lib/dom.js";
 import { rollupEditor } from "./admin-rollup.js";
 import { addQueryField, editQueryField, querySummary } from "./admin-query-field.js";
 import { choicesEditor, confirmAction, errorText, openForm, FormError } from "../lib/form.js";
-import { filterableBlock, JOB_POLL_MS, jobRunning, jobsByField, jobText } from "../lib/admin-settings.js";
+import { filterableBlock, JOB_POLL_MS, jobRunning, jobsByField, jobText, NOT_FILTERABLE } from "../lib/admin-settings.js";
 import { choicesOf, forgetSchema, loadSchema } from "../lib/schema.js";
 import { sameSource, sameSources, thumbnailCandidates } from "../lib/thumbnails.js";
 import { defaultChoices, defaultKind, defaultShown, defaultToForm, formToDefault, sameDefault } from "../lib/field-defaults.js";
@@ -778,7 +778,8 @@ export async function addField(schema, type) {
       { key: "key", label: t("admin.key"), type: "text", required: true, hint: t("admin.keyHint") },
       { key: "description", label: t("admin.description"), type: "textarea" },
       { key: "required", label: t("admin.requiredQuestion"), type: "checkbox" },
-      { key: "filterable", label: t("admin.filterableQuestion"), type: "checkbox", value: true, hint: t("admin.filterableHint") },
+      // Types the server never makes filterable get no box, and are sent as not filterable.
+      ...(NOT_FILTERABLE.has(fieldType) ? [] : [{ key: "filterable", label: t("admin.filterableQuestion"), type: /** @type {const} */ ("checkbox"), value: true, hint: t("admin.filterableHint") }]),
       ...projectDefaultInput(type, true),
       ...settingsInputs(schema, fieldType),
     ],
@@ -791,7 +792,7 @@ export async function addField(schema, type) {
         label: v.label.trim(),
         type: fieldType,
         required: v.required,
-        filterable: v.filterable,
+        filterable: NOT_FILTERABLE.has(fieldType) ? false : v.filterable,
         ...(type.projectScoped && v.projectDefault === false ? { projectDefault: false } : {}),
         ...(v.description ? { description: v.description } : {}),
         ...(Object.keys(settings).length ? { settings } : {}),

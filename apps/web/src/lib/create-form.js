@@ -11,7 +11,8 @@ import { usedFields } from "./project-settings.js";
  * @typedef {import("./record-layout.js").FieldGroup} FieldGroup
  */
 
-const NO_FORM_TYPES = new Set(["file", "image"]);
+/** Uploaded files, and day ranges (ADR-0071, edited on the Gantt). */
+const NO_FORM_TYPES = new Set(["file", "image", "date_ranges"]);
 
 /**
  * Whether the reader may give the field a value on a new record (`settable` from the server; schemas from before it
