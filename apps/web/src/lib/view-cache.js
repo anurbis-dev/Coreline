@@ -28,7 +28,9 @@ import { RECORDS_PER_VIEW } from "./store.js";
  *   fetchColumns?: ((ids: number[]) => Promise<Record<string, Record<string, any>>>) | null,
  *   eager?: number,
  *   pool?: Pool,
- * }} ViewSource how a view gets its records; `eager` loads that many first rows after every message
+ *   computed?: string[],
+ * }} ViewSource how a view gets its records; `eager` loads that many first rows after every message; `computed`: the
+ *   type's query fields (ADR-0070)
  * @typedef {"page" | "record"} Pool which idle limit a view counts against: a page's list, or one record's parts
  * @typedef {{ key: string, view: LiveView, stop: () => void, resend: () => void, users: number, idleSince: number, eager: number, pool: Pool, generation: number,
  *   safe: number | "live" | null, seqOf: () => number | null, types: string[] | null }} Entry
@@ -147,7 +149,7 @@ export class ViewCache {
    * @returns {Entry}
    */
   create(key, spec, source) {
-    const view = new LiveView(source.fetchRecords, source.fetchColumns ?? null);
+    const view = new LiveView(source.fetchRecords, source.fetchColumns ?? null, source.computed ?? []);
     let ended = false;
     /** @type {ReturnType<Subscribe> | null} */
     let handle = null;

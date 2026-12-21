@@ -10,7 +10,10 @@ import { onSessionChange } from "./session.js";
  * @typedef {{ key: string, label: string, type: string, required: boolean, filterable: boolean, unique: boolean,
  *   builtin: boolean, description: string, targets?: string[], values?: string[],
  *   projectDefault?: boolean, alwaysOn?: string | null, enabled?: boolean, enabledOverride?: boolean | null, editable?: boolean,
- *   settings?: { values?: Choice[], statusList?: string, decimals?: number, currency?: string, fps?: number, targets?: string[], default?: unknown } }} Field
+ *   computed?: boolean,
+ *   settings?: { values?: Choice[], statusList?: string, decimals?: number, currency?: string, fps?: number, targets?: string[], default?: unknown,
+ *     query?: import("./query-fields.js").QuerySpec } }} Field
+ *   `computed`: a query field (ADR-0070), worked out from linked records, never edited
  * @typedef {{ key: string, label: string, labelPlural: string, projectScoped: boolean, description: string,
  *   core: boolean, projectDefault: boolean, searchable: boolean, displayField: string | null, enabled?: boolean,
  *   enabledOverride?: boolean | null,

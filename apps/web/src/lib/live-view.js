@@ -63,11 +63,14 @@ export class LiveView extends EventTarget {
   /**
    * @param {(ids: number[]) => Promise<RecordData[]>} fetchRecords records, with `columns` when the view has any
    * @param {((ids: number[]) => Promise<Record<string, Record<string, any>>>) | null} [fetchColumns] column values by id
+   * @param {string[]} [computed] the type's query fields (ADR-0070): deltas carry no value for them, so a record keeps
+   *   the one it has, and `columns_stale` reads the shown rows again
    */
-  constructor(fetchRecords, fetchColumns = null) {
+  constructor(fetchRecords, fetchColumns = null, computed = []) {
     super();
     this.fetchRecords = fetchRecords;
     this.fetchColumns = fetchColumns;
+    this.computed = computed;
   }
 
   /**
@@ -138,7 +141,13 @@ export class LiveView extends EventTarget {
         break;
       case "columns_stale": {
         // Records of other types changed: every loaded row may show something else. Otherwise only these rows.
-        this.markColumnsStale(msg.types?.length ? [...this.records.keys()] : (msg.ids ?? []).filter((id) => this.records.has(id)));
+        const ids = msg.types?.length ? [...this.records.keys()] : (msg.ids ?? []).filter((id) => this.records.has(id));
+        this.markColumnsStale(ids);
+        // Query field values come with the records: the rows are read again, shown ones now, the rest when shown.
+        if (this.computed.length && ids.length) {
+          for (const id of ids) this.unverified.add(id);
+          if (this.active) void this.ensure(...this.shown).catch(() => {});
+        }
         return;
       }
       case "reload":
@@ -163,6 +172,9 @@ export class LiveView extends EventTarget {
    */
   put(record) {
     const old = this.records.get(record.id);
+    // A delta has no query field values (ADR-0070): the row keeps the ones it was read with until they are read again.
+    const missing = old ? this.computed.filter((k) => !(k in record.fields) && k in old.fields) : [];
+    if (old && missing.length) record = { ...record, fields: { ...record.fields, ...Object.fromEntries(missing.map((k) => [k, old.fields[k]])) } };
     if (!old || old.version <= record.version) this.records.set(record.id, record);
     this.unverified.delete(record.id);
     if (record.columns) {

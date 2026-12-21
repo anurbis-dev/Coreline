@@ -7088,3 +7088,18 @@ ct-screen-summary {
   align-self: end;
   min-height: var(--ct-touch);
 }
+
+/* Query field definition (ADR-0070): the choices stack like form fields; a row holds a label and its buttons. */
+.ct-query-editor {
+  display: grid;
+  gap: var(--ct-space-2);
+}
+.ct-query-editor__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ct-space-2);
+}
+.ct-query-editor__row > .ct-form__field {
+  flex: 1 1 12rem;
+}

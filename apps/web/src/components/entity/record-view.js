@@ -256,6 +256,7 @@ export class CtRecordView extends HTMLElement {
         fetchRecords: async (ids) => (await api("POST", "/query", { type: type.key, filter: { field: "id", op: "in", value: ids }, limit: ids.length, ...(columns.length ? { columns } : {}) })).records,
         fetchColumns: columns.length ? async (ids) => (await api("POST", "/columns", { type: type.key, ids, columns })).values : null,
         pool: "record",
+        computed: type.fields.filter((f) => f.computed).map((f) => f.key),
       },
     );
     view.addEventListener(CHANGE_EVENT, this.onChange);
@@ -695,7 +696,8 @@ export class CtRecordView extends HTMLElement {
     return h(
       "span",
       { class: "ct-record__statuses" },
-      usedFields(type.fields).filter((f) => f.type === "status").map((f) => fieldView(f, record, /** @type {import("../../ui/fields.js").FieldContext} */ (this.ctx))),
+      // A query field's status (ADR-0070) is another record's, so it stays in the list, under its own label.
+      usedFields(type.fields).filter((f) => f.type === "status" && !f.computed).map((f) => fieldView(f, record, /** @type {import("../../ui/fields.js").FieldContext} */ (this.ctx))),
     );
   }
 
@@ -772,7 +774,7 @@ export class CtRecordView extends HTMLElement {
   drawFields(record, compact) {
     const { type } = /** @type {RecordProps} */ (this.props);
     const ctx = /** @type {import("../../ui/fields.js").FieldContext} */ (this.ctx);
-    const fields = usedFields(type.fields).filter((f) => f.key !== type.displayField && !(compact && (f.builtin || f.type === "status" || f.type === "longtext")) && !(f.key === "project" && this.props?.projectId !== null));
+    const fields = usedFields(type.fields).filter((f) => f.key !== type.displayField && !(compact && (f.builtin || (f.type === "status" && !f.computed) || f.type === "longtext")) && !(f.key === "project" && this.props?.projectId !== null));
     return h(
       "dl",
       { class: "ct-record__fields" },
