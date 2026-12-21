@@ -132,6 +132,9 @@ describe("project members", { skip: skipWithoutDb }, () => {
     assert.equal((await call("admin", "POST", "/api/views", { entityType: "shot", project: moon, name: "Mine", definition: {} })).status, 201);
     // Moon's default slot (ADR-0065) goes to the copy of its view.
     assert.equal((await call("admin", "PUT", "/api/view-defaults", { entityType: "shot", project: moon, role: null, view: shared.body.id })).status, 200);
+    // Moon's record layouts (ADR-0069) are copied too, slot by slot.
+    const moonLayout = { sections: [{ title: "Cut", fields: ["code"] }] };
+    assert.equal((await call("admin", "PUT", "/api/record-layouts", { entityType: "shot", kind: "page", project: moon, role: null, layout: moonLayout })).status, 200);
     const tmpl = await call("admin", "POST", "/api/batch", {
       ops: [
         { op: "create", type: "task_template", fields: { name: "Moon only", entity_type: "shot", projects: [{ type: "project", id: moon }] } },
@@ -154,13 +157,18 @@ describe("project members", { skip: skipWithoutDb }, () => {
     const phobosDefault = (await call("admin", "GET", `/api/views?type=shot&project=${phobos}`)).body.default;
     assert.deepEqual([phobosDefault.name, phobosDefault.project, phobosDefault.role], ["Hero shots", phobos, null]);
     assert.notEqual(phobosDefault.view, shared.body.id);
+    assert.equal(made.body.copied.layouts, 1);
+    const phobosLayouts = (await call("admin", "GET", `/api/record-layouts?type=shot&project=${phobos}`)).body.layouts;
+    assert.deepEqual(phobosLayouts.filter((l: { project: number | null }) => l.project === phobos).map((l: { kind: string; role: unknown; layout: unknown }) => [l.kind, l.role, l.layout]), [["page", null, moonLayout]]);
+    // Copying the layouts again leaves the slot the project already has.
+    assert.equal((await call("admin", "POST", `/api/projects/${phobos}/copy-settings`, { from: moon, views: true })).body.layouts, 0);
     assert.deepEqual((await call("admin", "GET", "/api/settings")).body.settings["ui.overview"].projects[phobos], { widgets: [widget] });
     assert.deepEqual(await projectsOf(moonOnly), [moon, phobos]);
     assert.deepEqual(await projectsOf(everywhere), [], "a template for every project stays so");
 
     // Copying again into an existing project does not add it to a template twice.
     const again = await call("admin", "POST", `/api/projects/${phobos}/copy-settings`, { from: moon, taskTemplates: true });
-    assert.deepEqual([again.status, again.body.taskTemplates, again.body.views], [200, 0, 0]);
+    assert.deepEqual([again.status, again.body.taskTemplates, again.body.views, again.body.layouts], [200, 0, 0, 0]);
 
     // One Undo takes back the project and the templates' change.
     const undone = await call("admin", "POST", "/api/undo", { tx: made.body.tx });

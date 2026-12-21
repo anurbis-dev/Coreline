@@ -1610,13 +1610,17 @@
   "admin.create": "Create",
   "admin.template": "Template project",
   "admin.templateHint": "Any project can be a template: its settings are copied, its records are not.",
-  "admin.copyViews": "Shared saved views",
+  "admin.copyViews": "Shared saved views, default views and record layouts",
   "admin.copyOverview": "The overview, when the project has its own",
   "admin.copyTaskTemplates": "Task templates limited to that project",
   "admin.projectCreated": "Project created",
   "admin.copiedViews": {
     "one": "{count} shared view copied.",
     "other": "{count} shared views copied."
+  },
+  "admin.copiedLayouts": {
+    "one": "{count} record layout copied.",
+    "other": "{count} record layouts copied."
   },
   "admin.copiedOverview": "The overview was copied.",
   "admin.copiedNoOverview": "The source uses the studio overview, so there was none to copy.",
