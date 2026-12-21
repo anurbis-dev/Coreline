@@ -8,6 +8,7 @@ import { createPool } from "../../../apps/server/src/db/pool.ts";
 import { migrate } from "../../../apps/server/src/db/migrate.ts";
 import { MetaService, type LoadedSchema } from "../../../apps/server/src/meta/meta.ts";
 import { queryRecords } from "../../../apps/server/src/data/query.ts";
+import { facetCounts, runAggregates } from "../../../apps/server/src/data/aggregate.ts";
 import { AuthService } from "../../../apps/server/src/auth/auth.ts";
 import { PermissionService, type Access } from "../../../apps/server/src/auth/permissions.ts";
 import { summarize, type Summary } from "./stats.ts";
@@ -94,6 +95,14 @@ await perms.saveRole("artist", "Artist", [
 ]);
 await perms.assignRole("artist", { userId: user.id });
 const artist: Access = await perms.accessFor(user, schema);
+// A reader whose row condition keeps most tasks (a project's producer).
+const producerUser = await auth.createUser({ login: "producer", name: "Producer" });
+await perms.saveRole("producer", "Producer", [
+  ...["project", "person", "shot"].map((t) => ({ entityType: t, ops: ["view"] as const })),
+  { entityType: "task", ops: ["view"], where: { field: "project", op: "is", value: { type: "project", id: 1 } } },
+]);
+await perms.assignRole("producer", { userId: producerUser.id });
+const producer: Access = await perms.accessFor(producerUser, schema);
 
 const WARMUP = 5;
 const RUNS = 30;
@@ -126,6 +135,16 @@ const cases: Array<[string, number | null, () => Promise<unknown>]> = [
   ["Filter project shots: latest anim task status is ip", 150, () => shots({ filter: withQ({ field: "anim_status", op: "is", value: "ip" }) })],
   ["Artist (row condition): sort by task count", 150, () => shots({ filter: P1, sort: [{ field: "n_tasks", dir: "desc" }] }, artist)],
   ["Artist (row condition): filter task count > 0", 150, () => shots({ filter: withQ({ field: "n_tasks", op: "gt", value: 0 }) }, artist)],
+  // Grouping and summaries over query fields (ADR-0070 amendment): the filter panel, the summary row, group by.
+  ["Panel: shots by task count (section)", 150, () => facetCounts(pool, schema, { type: "shot", filter: P1, sections: [{ field: "n_tasks" }] })],
+  ["Panel: shots by latest anim task status (section)", 150, () => facetCounts(pool, schema, { type: "shot", filter: P1, sections: [{ field: "anim_status" }] })],
+  ["Panel: default shot sections + task count", 150, () => facetCounts(pool, schema, { type: "shot", filter: P1, sections: [{ field: "code" }, { field: "n_tasks" }, { field: "bid_sum", bucket: { width: 10 } }] })],
+  ["Panel: tasks by their shot's task count (100k tasks)", 150, () => facetCounts(pool, schema, { type: "task", filter: P1, sections: [{ field: "entity:shot.n_tasks" }] })],
+  ["Summary row: sum of bid sum, average task count", 300, () => runAggregates(pool, schema, { type: "shot", queries: [{ filter: P1, aggregates: [{ op: "sum", field: "bid_sum" }, { op: "avg", field: "n_tasks" }] }] })],
+  ["Group by task count, with bid sum per group", 300, () => runAggregates(pool, schema, { type: "shot", queries: [{ filter: P1, groupBy: [{ field: "n_tasks" }], aggregates: [{ op: "sum", field: "bid_sum" }] }] })],
+  ["Artist: shots by task count (section)", 150, () => facetCounts(pool, schema, { type: "shot", filter: P1, sections: [{ field: "n_tasks" }] }, artist)],
+  ["Artist: summary row, sum of bid sum", 300, () => runAggregates(pool, schema, { type: "shot", queries: [{ filter: P1, aggregates: [{ op: "sum", field: "bid_sum" }] }] }, artist)],
+  ["Producer: shots by task count (section)", 150, () => facetCounts(pool, schema, { type: "shot", filter: P1, sections: [{ field: "n_tasks" }] }, producer)],
 ];
 
 const rows: Array<[string, number | null, Summary]> = [];

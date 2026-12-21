@@ -8,6 +8,7 @@ import { createTestDb, skipWithoutDb, type TestDb } from "../db/testing.ts";
 import { applyBatch, WriteError } from "./write.ts";
 import { countRecords, queryIds, queryRecords, QueryError } from "./query.ts";
 import { facetCounts, runAggregates } from "./aggregate.ts";
+import { CountsCache } from "./counts-cache.ts";
 import { computeColumns } from "./columns.ts";
 import { exportSchema, importSchema } from "../meta/transfer.ts";
 import { queryFieldTypes } from "./query-fields.ts";
@@ -192,11 +193,46 @@ describe("query fields", { skip: skipWithoutDb }, () => {
     await assert.rejects(computeColumns(db.pool, schema, await access("ann"), "shot", [ids.s1!], [{ field: "code" }]), QueryError);
   });
 
-  test("grouping is refused for now; filters on query fields work in counts", async () => {
-    await assert.rejects(runAggregates(db.pool, schema, { type: "shot", queries: [{ groupBy: [{ field: "n_tasks" }] }] }), /query field/);
-    await assert.rejects(runAggregates(db.pool, schema, { type: "shot", queries: [{ aggregates: [{ op: "sum", field: "bid_sum" }] }] }), /query field/);
+  test("grouping, panel sections and summaries use each reader's own values", async () => {
+    const groups = (r: { groups: Array<{ by: unknown[]; count: number }> }) => r.groups.map((g) => [g.by[0], g.count]);
+    const [byCount] = await runAggregates(db.pool, schema, { type: "shot", queries: [{ groupBy: [{ field: "n_tasks" }], aggregates: [{ op: "sum", field: "bid_sum" }] }] });
+    assert.deepEqual(groups(byCount!), [[0, 1], [1, 1], [3, 1]]);
+    assert.deepEqual(byCount!.values, { "bid_sum:sum": 11 });
+    const [bucketed] = await runAggregates(db.pool, schema, { type: "shot", queries: [{ groupBy: [{ field: "n_tasks", bucket: { width: 2 } }] }] });
+    assert.deepEqual(groups(bucketed!), [[0, 2], [2, 1]]);
+    const [byStatus] = await runAggregates(db.pool, schema, { type: "shot", queries: [{ groupBy: [{ field: "anim_status" }], aggregates: [{ op: "max", field: "last_due" }] }] });
+    assert.deepEqual(groups(byStatus!), [["wtg", 1], [null, 2]]);
+    assert.deepEqual(byStatus!.values, { "last_due:max": "2026-11-10" });
+    // Through a link: tasks by their shot's task count (the asset's task has no shot).
+    const [byShot] = await runAggregates(db.pool, schema, { type: "task", queries: [{ groupBy: [{ field: "entity:shot.n_tasks" }] }] });
+    assert.deepEqual(groups(byShot!), [[1, 1], [3, 3], [null, 1]]);
+
+    // Ann counts only her tasks (rule 3): s1 has 2 of hers, the others none.
+    const ann = await access("ann");
+    const panel = await facetCounts(db.pool, schema, { type: "shot", sections: [{ field: "n_tasks" }, { field: "anim_status" }] }, ann);
+    assert.deepEqual(panel.n_tasks!.groups.map((g) => [g.value, g.count]), [[0, 2], [2, 1]]);
+    assert.deepEqual(panel.anim_status!.groups.map((g) => [g.value, g.count]), [["wtg", 1], [null, 2]]);
+    const [annSum] = await runAggregates(db.pool, schema, { type: "shot", queries: [{ aggregates: [{ op: "sum", field: "bid_sum" }, { op: "avg", field: "n_tasks" }] }] }, ann);
+    assert.deepEqual(annSum!.values, { "bid_sum:sum": 3, "n_tasks:avg": 2 / 3 });
+    // A reader who may not see tasks: every value is empty, so one group.
+    const none = await facetCounts(db.pool, schema, { type: "shot", sections: [{ field: "n_tasks" }] }, await access("notasks"));
+    assert.deepEqual(none.n_tasks!.groups.map((g) => [g.value, g.count]), [[null, 3]]);
+
+    // Filters on query fields still narrow the counts.
     const counts = await facetCounts(db.pool, schema, { type: "shot", filter: { field: "n_tasks", op: "gt", value: 0 }, sections: [{ field: "code" }] });
     assert.equal(counts.code!.total, 2);
+  });
+
+  test("cached panel counts over a query field go stale when the records it counts change", async () => {
+    const cache = new CountsCache(db.pool);
+    const run = () => facetCounts(db.pool, schema, { type: "shot", sections: [{ field: "n_tasks" }] }, undefined, undefined, cache);
+    const before = await run();
+    assert.deepEqual(before.n_tasks!.groups.map((g) => [g.value, g.count]), [[0, 1], [1, 1], [3, 1]]);
+    const created = await applyBatch(db.pool, schema, null, [{ op: "create", type: "task", fields: { project: P1, name: "extra", status: "ip", entity: { type: "shot", id: ids.s3! } } }]);
+    const after = await run();
+    assert.deepEqual(after.n_tasks!.groups.map((g) => [g.value, g.count]), [[1, 2], [3, 1]]);
+    const t = created.records[0]!;
+    await applyBatch(db.pool, schema, null, [{ op: "delete", type: "task", id: t.id, version: t.version }]);
   });
 
   test("definitions are checked", async () => {
