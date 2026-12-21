@@ -38,3 +38,11 @@ The owner asked for server-side media processing: stream-friendly versions of vi
 - Moving to another storage is an adapter change plus a copy job; references stay valid.
 - Large originals stay on the server disk in MVP; backups include them (the `files` volume).
 - Processing speed depends on the server's CPU; the worker can run on a separate machine with access to the same storage and database.
+
+## Amendment (2026-12-21): hover scrubbing in the web client
+
+- The thumbnail column (ADR-0028) carries a video's sprite with its poster: `scrub: { url, frames, columns, rows, tileWidth, tileHeight }`, a signed URL issued by the same permission-checked read as the poster, so no extra request and no new path to a file. Left out for images, for files without a complete sprite layout, and while a file is being processed again (its sprite may change under the same URL).
+- One shared helper (`apps/web/src/lib/scrub.js` for the frame math, `apps/web/src/ui/scrub.js` for the DOM) serves every thumbnail: an element gets the `data-scrub` attribute from `scrubAttrs(pic)`, and one set of document listeners does the rest. Nothing is attached per element, so windowed grids pay nothing per row.
+- The frame is `floor(x / width * frames)` across the whole thumbnail box. The tile is drawn over the poster matching its `object-fit` (contain or cover), clipped so neighbouring tiles never show, with a thin position mark along the bottom.
+- The sprite is fetched only when meant: after the mouse rests on a thumbnail for 120 ms and moves (rows scrolling under a still pointer fetch nothing), or when a touch drag starts scrubbing. One decoded copy per URL is kept (16 at most). While it loads, a moving bar appears after 300 ms (docs/ui-states.md rule 9); a failed load leaves the poster as it is and is tried again on a hover 30 s later.
+- Touch: thumbnails take `touch-action: pan-y`, so a sideways drag scrubs (after 8 px, mostly sideways) and the click that follows is swallowed, so neither the record nor the upload picker opens; a vertical drag scrolls as before; a tap still opens.

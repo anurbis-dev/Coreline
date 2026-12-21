@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-16
+Last updated: 2026-12-21
 
 ## Current stage
 
@@ -293,6 +293,11 @@ Query fields (ADR-0070, `stage/p15-query-fields-adr`, 2026-12-16; asked for by t
   - Result: the artist's sorts went from 158–174 ms to 17–28 ms p95 (count, latest, sum). A producer's project-wide condition and readers without one keep the lookup per row: same numbers as `main`.
   - Report: `docs/benchmarks/2026-12-21-query-fields-grouped.md`.
 - **Next.** Grouping by query fields in group counts and summaries, after measurements (ADR-0070).
+
+ShotGrid-style media (p18, 2026-12-21; asked for by the owner), three PRs in order:
+- **PR 1, hover scrub on video thumbnails (`stage/p18-hover-scrub`).** The thumbnail column carries a video's scrub sprite (`scrub: { url, frames, columns, rows, tileWidth, tileHeight }`, not while the file is processed again). One shared helper, `lib/scrub.js` (frame math, tested) plus `ui/scrub.js` (document listeners, `scrubAttrs(pic)` marks an element), used by grid thumbnails in every density, cards, the record header and inspector (`Thumbnails.draw`), note cards, the inbox, the overview strip and the screening strip. Mouse: the position across the thumbnail picks the frame, back to the poster on leave; touch: a sideways drag scrubs without opening the record. The sprite loads on first hover only (120 ms dwell, no requests while scrolling), a loading bar after 300 ms, a failed load leaves the poster. Checked in Chromium at 1440×900 and Pixel 7 against a local server and worker (one request per sprite, no request while scrolling, swipe does not open the record, tap still does); screenshots in `docs/plans/shotgrid-parity/p18/`. ADR-0013 amendment.
+- **PR 2, media processing settings as data** (next): ADR, CLI, journal event, admin form; modern H.264 defaults with a measured comparison.
+- **PR 3, regenerate renditions** after a settings change (UI per file and selection, `coreline files regenerate`). It must keep the sprite URL from serving a stale cached copy (the URL is the same for an hour): PR 1 already hides the sprite while a file is processing.
 
 ## Next steps
 
