@@ -149,8 +149,10 @@ const selectiveCache = new Map<string, { selective: boolean; at: number }>();
 
 /**
  * The child types, among those of the query fields a sort names on the record itself, whose row condition for this
- * reader keeps at most `selectivity.share` of their live rows by the planner's estimate. Estimates are kept for 5 minutes
- * per type and condition.
+ * reader keeps at most `selectivity.share` of their live rows. The rows are counted, not estimated (a condition on a
+ * JSONB field has no statistics, and the planner's default guess calls nearly any such condition selective), but the
+ * count stops one row past the share, so a condition that keeps most rows is settled after reading that many. The
+ * table's size is the planner's estimate. Kept for 5 minutes per type and condition.
  */
 export async function selectiveTypes(db: pg.Pool | pg.ClientBase, schema: LoadedSchema, access: Access | undefined, owner: string, sort: readonly { field: string }[] | undefined): Promise<Set<string>> {
   const out = new Set<string>();
@@ -175,8 +177,12 @@ export async function selectiveTypes(db: pg.Pool | pg.ClientBase, schema: Loaded
       return plan["Plan Rows"];
     };
     const all = await estimate("c.deleted_at IS NULL", []);
-    const kept = await estimate(`c.deleted_at IS NULL AND ${compiled.sql}`, compiled.params);
-    const selective = all > 0 && kept / all <= selectivity.share;
+    const cap = Math.floor(all * selectivity.share);
+    const counted = await db.query(
+      `SELECT count(*)::int AS n FROM (SELECT 1 FROM ${table} c WHERE c.deleted_at IS NULL AND ${compiled.sql} LIMIT ${cap + 1}) x`,
+      compiled.params,
+    );
+    const selective = all > 0 && Number(counted.rows[0].n) <= cap;
     if (selectiveCache.size > 10_000) selectiveCache.clear();
     selectiveCache.set(key, { selective, at: Date.now() });
     if (selective) out.add(child);

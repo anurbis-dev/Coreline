@@ -7,7 +7,9 @@
 **When the grouped pass is used.** A sort key on a query field becomes one grouped pass joined to the parents when all three hold:
 - the statement sorts the whole set (`queryRecords`, `queryIds`);
 - the reader has a row condition on the child type;
-- that condition is **selective**: by PostgreSQL's estimate it keeps at most a tenth of the child type's live rows (`selectiveTypes`, `selectivity.share`). The two estimates (`EXPLAIN` with and without the condition) are kept for 5 minutes per type and condition.
+- that condition is **selective**: it keeps at most a tenth of the child type's live rows (`selectiveTypes`, `selectivity.share`).
+
+  The rows are counted, not estimated. A condition on a JSONB field has no statistics, and the planner's default guess (about 0.5%) would call nearly any such condition selective. The count stops one row past a tenth of the table (the table's size is the planner's estimate), so a condition that keeps most rows is settled after reading that many. The answer is kept for 5 minutes per type and condition.
 
 **How it reads.** The pass starts from the rows the statement reads (its table and WHERE, without the keyset cursor) and joins their children under the reader's condition. For "latest" it uses `DISTINCT ON`; a multi link counts by list element. The condition's own index (here the GIN index on assignees) finds the reader's children at once. A lookup per row would instead read every child of every row to test the condition.
 
@@ -46,5 +48,5 @@ A test checks that both paths give the order of the per-row values shown, with k
 - **The artist's sorts went from 158–174 ms, over the budget, to 17–28 ms p95.** Every operation gains, sums included, because only the artist's own tasks are read.
 - **The producer's sorts take the same per-row path as `main`.** Their numbers match `main` within this machine's run-to-run spread: counts 107–109 vs 103–105 ms, sums 132–141 vs 138–142 ms.
 - **A narrow view under a selective condition** (20 shots) costs 1–3 ms more than the lookup per row (4–5 → 6–7 ms). The pass still starts from those 20 shots, so this stays far under the budget.
-- **The two estimates** run once per type, condition and 5 minutes: a few milliseconds on the first sort, nothing after.
+- **The check** runs once per type, condition and 5 minutes: an estimate of the table's size and a count capped at a tenth of it, a few milliseconds on the first sort and nothing after. A third run of "after" with the count in place of an estimate of the condition gave the same picture: artist 28.3 / 16.9 / 21.9 ms, producer 105.5 / 136.6 ms p95.
 - **A filter on `id`** (for example `id <= 20`) is compiled with a numeric cast that PostgreSQL estimates at a third of the table. Under a selective condition, such a narrow view takes the hashed path (about 30 ms). Filters people use (codes, links, statuses) are estimated well.

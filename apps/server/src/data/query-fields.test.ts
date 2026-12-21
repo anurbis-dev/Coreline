@@ -189,6 +189,21 @@ describe("query fields", { skip: skipWithoutDb }, () => {
       selectivity.share = 0.1;
       forgetSelectivity();
     }
+    // A condition on a JSONB field (no statistics) that keeps most rows is counted, not guessed: not selective.
+    const auth = new AuthService(db.pool);
+    const u = await auth.createUser({ login: "bidders", name: "Bidders" });
+    await perms.saveRole("bidders", "Bidders", [
+      ...["project", "person", "shot", "asset"].map((t) => ({ entityType: t, ops: ["view"] as const })),
+      { entityType: "task", ops: ["view"], where: { field: "bid", op: "gt", value: 0 } },
+    ]);
+    await perms.assignRole("bidders", { userId: u.id });
+    selectivity.share = 0.5;
+    try {
+      assert.deepEqual([...(await selectiveTypes(db.pool, schema, await perms.accessFor(u, schema), "shot", [{ field: "n_tasks" }]))], []);
+    } finally {
+      selectivity.share = 0.1;
+      forgetSelectivity();
+    }
     // No row condition, a path sort, or a stored field: nothing to decide.
     assert.deepEqual([...(await selectiveTypes(db.pool, schema, undefined, "shot", [{ field: "n_tasks" }]))], []);
     assert.deepEqual([...(await selectiveTypes(db.pool, schema, ann, "task", [{ field: "entity:shot.n_tasks" }, { field: "name" }]))], []);
