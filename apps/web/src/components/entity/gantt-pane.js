@@ -14,7 +14,7 @@
 import { t } from "../../i18n/index.js";
 import { api } from "../../lib/api.js";
 import { h, render } from "../../lib/dom.js";
-import { canCreateHere } from "../../lib/create-form.js";
+import { canCreateHere, formFields } from "../../lib/create-form.js";
 import { openCreateRecord } from "./create-record.js";
 import { barOf, defaultRange, dragDates, drawnTaskFields, farLinks, partAt, splitDatesOf, startsTooEarly, todayDay, upstreamOf, valueOf } from "../../lib/gantt.js";
 import { joinPause, moveSegment, splitAt } from "/shared/schedule.ts";
@@ -545,9 +545,9 @@ export class GanttPane {
     let target = /** @type {HTMLElement} */ (e.target);
     let barEl = /** @type {HTMLElement | null} */ (target.closest("[data-task]"));
     if (!barEl) {
-      // A touch drag on an empty part scrolls; a mouse or pen drag draws a new task.
+      // A mouse drag on an empty part draws a new task (the Gantt is a desktop panel); touch and pen drags scroll.
       const rowEl = /** @type {HTMLElement | null} */ (target.closest(".ct-gantt__row[data-id]"));
-      if (rowEl && e.pointerType !== "touch" && this.canDrawTask()) this.drawTask(e, rowEl);
+      if (rowEl && e.pointerType === "mouse" && this.canDrawTask()) this.drawTask(e, rowEl);
       return;
     }
     const id = Number(barEl.dataset.task);
@@ -621,15 +621,19 @@ export class GanttPane {
     barEl.addEventListener("pointercancel", up);
   }
 
-  /** Whether the reader may create tasks on this page, which drawing one needs. */
+  /** Whether the reader may create tasks on this page with their dates, which drawing one needs. */
   canDrawTask() {
     const type = this.page.type;
-    return !!type && !!this.page.schema && canCreateHere(type, this.page.projectId) && !this.page.editing;
+    if (!type || !this.page.schema || this.page.editing || !canCreateHere(type, this.page.projectId)) return false;
+    // Dates the reader's create form cannot set would be dropped from the dialog: the drag would look like nothing.
+    const form = formFields(type);
+    return form.some((f) => f.key === this.gm.start.key) && form.some((f) => f.key === this.gm.end.key);
   }
 
   /**
    * Draws a new task across the empty part of a row: a ghost bar follows the pointer over whole days, and on release
-   * the create dialog opens with those days as its dates and the row's link and group fields. A short drag is nothing.
+   * the create dialog opens with those days as its dates and what the row implies (`drawnTaskFields`). On the row of
+   * a task without dates, the drag gives that task its dates instead. A short drag is nothing.
    * The dialog is the one way records are created (defaults, required fields, the role's form, undo).
    * @param {PointerEvent} e
    * @param {HTMLElement} rowEl
@@ -667,6 +671,12 @@ export class GanttPane {
       if (u.type !== "pointerup" || Math.abs(u.clientX - startX) < CLICK) return;
       const { from, to } = span(u.clientX);
       const record = this.page.view?.records.get(Number(rowEl.dataset.id));
+      // The row's own task has no dates yet: the drag schedules it rather than making a second task for its shot.
+      if (record && !barOf(record.fields, this.gm)) {
+        const dates = drawnTaskFields(this.gm, from, to, null, []);
+        void this.schedule(record, { start: /** @type {string} */ (dates[this.gm.start.key]), end: /** @type {string} */ (dates[this.gm.end.key]) });
+        return;
+      }
       const groupKeys = this.page.config?.group.map((g) => g.field) ?? [];
       const type = this.page.type;
       const schema = this.page.schema;

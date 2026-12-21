@@ -460,10 +460,11 @@ Gantt fast planning (owner request, ADR-0071; five PRs, `stage/p19-gantt-*`):
   - **Follow-up:** multi-row updates in `applyBatch`.
   - **Screenshot:** `docs/plans/shotgrid-parity/p19/gantt-split.png`.
 - **(2) Create a task by dragging (`stage/p19-gantt-create-drag`, 2026-12-21)**:
-  - **How.** With a mouse or pen, drag across the empty part of a task row. A dashed ghost bar follows the pointer over whole days. On release, the create dialog (`create-record.js`) opens prefilled.
-  - **Prefilled.** The days dragged become the start and end; a date end is the last day dragged. The row's task gives its link, `tasks.model.link` (the shot), and the values of the fields the page groups by, so the new task lands in the same group (`drawnTaskFields` in `lib/gantt.js`, tested).
-  - **Who sees it.** Only readers who may create tasks on the page (`canCreateHere`). They get a crosshair cursor over rows and a hint on the panel's title.
-  - **What stays the same.** A short drag does nothing. A touch drag still scrolls.
+  - **How.** With a mouse, drag across the empty part of a task row. A dashed ghost bar follows the pointer over whole days. On release, the create dialog (`create-record.js`) opens prefilled.
+  - **Prefilled.** The days dragged become the start and end; a date end is the last day dragged. The row's task gives its link, `tasks.model.link` (the shot). It also gives its step, but only when the page is grouped by step or by link (`drawnTaskFields` in `lib/gantt.js`, tested).
+  - **A row whose task has no dates.** The drag gives that task those dates, through the schedule route, with undo. It does not create a second task.
+  - **Who sees it.** Only readers who may create tasks on the page (`canCreateHere`) and whose create form can set the start and end. They get a crosshair cursor over rows and a hint on the panel's title.
+  - **What stays the same.** A short drag does nothing. Touch and pen drags still scroll.
   - **Why the dialog.** ADR-0071 explains why the drag opens the dialog instead of creating the task at once. The dialog brings defaults, required fields, the role's form and undo. The new bar arrives through the live view.
   - **Screenshots:** `docs/plans/shotgrid-parity/p19/gantt-draw-ghost.png`, `gantt-draw-dialog.png`.
 - Next: (3) multi-select and move together, (4) working days, (5) hover tooltip.

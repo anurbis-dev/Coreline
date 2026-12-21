@@ -103,11 +103,10 @@ test("split tasks: segments, the part under a day, and drags that keep the pause
 test("a task drawn on a row: the days dragged, the row's link and group fields (ADR-0071)", () => {
   const d = (/** @type {string} */ s) => /** @type {number} */ (dayOf(s, "date"));
   const row = { name: "anim", entity: { type: "shot", id: 4 }, step: { type: "step", id: 2 }, status: "ip", start: "2027-01-01", due: "2027-01-02" };
-  assert.deepEqual(drawnTaskFields({ ...gm, link: f("entity", "entity") }, d("2027-01-04"), d("2027-01-07"), row, ["status", "start", "entity.code"]), {
-    entity: { type: "shot", id: 4 },
-    status: "ip",
-    start: "2027-01-04",
-    due: "2027-01-06",
-  });
+  const withLink = { ...gm, link: f("entity", "entity"), step: f("step", "entity") };
+  // Grouped by status: the link only, never the status of the task in the row.
+  assert.deepEqual(drawnTaskFields(withLink, d("2027-01-04"), d("2027-01-07"), row, ["status"]), { entity: { type: "shot", id: 4 }, start: "2027-01-04", due: "2027-01-06" });
+  // Grouped by link (or step): the row stands for that step of that shot.
+  assert.deepEqual(drawnTaskFields(withLink, d("2027-01-04"), d("2027-01-05"), row, ["entity"]), { entity: { type: "shot", id: 4 }, step: { type: "step", id: 2 }, start: "2027-01-04", due: "2027-01-04" });
   assert.deepEqual(drawnTaskFields(gm, d("2027-01-04"), d("2027-01-05"), null, []), { start: "2027-01-04", due: "2027-01-04" });
 });
