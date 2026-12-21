@@ -2,6 +2,7 @@
 // expression per reader. The same expression is shown, filtered and sorted by, so the three agree, and only records
 // and fields the reader may see count (rule 3). Nothing is stored.
 
+import type pg from "pg";
 import { NUMBER_TYPES, TEXT_TYPES, validateFilter, type FieldDef, type FieldType, type ResolvedCondition, type ResolvedFilter } from "@coreline/shared";
 import type { Access } from "../auth/permissions.ts";
 import type { LoadedSchema } from "../meta/meta.ts";
@@ -133,6 +134,59 @@ export interface QuerySqlOptions {
    * only children of these, so a narrow view under a broad row condition does not group every visible child.
    */
   scope?: { table: string; where: string[] };
+  /**
+   * Child types whose row condition, for this reader, keeps few of their rows (`selectiveTypes`): only for these is
+   * the grouped pass used. A condition that keeps most rows (a producer's whole project) reads most children either
+   * way, and the lookup per row is as fast or faster there.
+   */
+  selective?: ReadonlySet<string>;
+}
+
+/** Share of a child type's rows a row condition may keep and still count as selective (tests may change it). */
+export const selectivity = { share: 0.1 };
+const SELECTIVE_TTL_MS = 5 * 60_000;
+const selectiveCache = new Map<string, { selective: boolean; at: number }>();
+
+/**
+ * The child types, among those of the query fields a sort names on the record itself, whose row condition for this
+ * reader keeps at most `selectivity.share` of their live rows by the planner's estimate. Estimates are kept for 5 minutes
+ * per type and condition.
+ */
+export async function selectiveTypes(db: pg.Pool | pg.ClientBase, schema: LoadedSchema, access: Access | undefined, owner: string, sort: readonly { field: string }[] | undefined): Promise<Set<string>> {
+  const out = new Set<string>();
+  if (!access || !Array.isArray(sort)) return out;
+  for (const k of sort) {
+    const f = typeof k?.field === "string" && !k.field.includes(".") ? schema.types.get(owner)?.fields.get(k.field) : undefined;
+    if (!f || f.storage.kind !== "query") continue;
+    const child = f.storage.spec.type;
+    const rows = access.rows(child, "view");
+    if (!rows || rows === "deny" || out.has(child)) continue;
+    const key = `${child}|${selectivity.share}|${JSON.stringify(rows)}`;
+    const hit = selectiveCache.get(key);
+    if (hit && Date.now() - hit.at < SELECTIVE_TTL_MS) {
+      if (hit.selective) out.add(child);
+      continue;
+    }
+    const table = schema.storage.table(child);
+    const compiled = compileFilter(rows, schema.storage, { alias: "c", entityType: child });
+    const estimate = async (where: string, params: unknown[]) => {
+      const r = await db.query(`EXPLAIN (FORMAT JSON) SELECT 1 FROM ${table} c WHERE ${where}`, params);
+      const plan = (r.rows[0] as { "QUERY PLAN": Array<{ Plan: { "Plan Rows": number } }> })["QUERY PLAN"][0]!.Plan;
+      return plan["Plan Rows"];
+    };
+    const all = await estimate("c.deleted_at IS NULL", []);
+    const kept = await estimate(`c.deleted_at IS NULL AND ${compiled.sql}`, compiled.params);
+    const selective = all > 0 && kept / all <= selectivity.share;
+    if (selectiveCache.size > 10_000) selectiveCache.clear();
+    selectiveCache.set(key, { selective, at: Date.now() });
+    if (selective) out.add(child);
+  }
+  return out;
+}
+
+/** Forgets the estimates (tests, after ANALYZE). */
+export function forgetSelectivity(): void {
+  selectiveCache.clear();
 }
 
 /**
@@ -159,7 +213,7 @@ export function querySql(ctx: QuerySqlContext, alias: string, parentType: string
   const storage = schema.storage;
   const via = schema.types.get(spec.type)!.fields.get(spec.via)!.def;
   const conds: string[] = [];
-  const grouped = opts.joins !== undefined && rows !== null;
+  const grouped = opts.joins !== undefined && rows !== null && !!opts.selective?.has(spec.type);
   /** The grouped pass: the parent id each child row counts for, and the join that gives one row per element of a list. */
   let key = "";
   let elements = "";

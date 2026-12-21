@@ -287,9 +287,9 @@ Query fields (ADR-0070, `stage/p15-query-fields-adr`, 2026-12-16; asked for by t
   - Live view: a delta keeps the values a row has, and `columns_stale` reads the shown rows again (`computed` keys on the view source).
   - Screenshots: `docs/plans/shotgrid-parity/p15/` (admin before/after, the form at desktop and phone width, the grid sorted by open tasks before and after a new task arrives live).
 - **Grouped pass (`stage/p15-query-fields-grouped`, 2026-12-21).**
-  - When: a whole-set sort by a query field, for a reader with a row condition on the child type.
-  - How: one grouped read of the children the reader may see, joined by the link (`querySql`'s `joins`, used by `queryRecords` and `queryIds`).
-  - Result: the artist's sorts went from 120–173 ms to 18–28 ms p95 (count, latest, sum); a narrow view stays at a few ms (the pass starts from the rows in scope); a project-wide condition stays within the spread (one sum run at 165 ms p95).
+  - When: a whole-set sort by a query field, for a reader whose row condition on the child type is selective (at most a tenth of the child rows by the planner's estimate, `selectiveTypes`, kept 5 minutes).
+  - How: one grouped read of the reader's children, starting from the rows in scope, joined by the link (`querySql`'s `joins`/`scope`/`selective`, used by `queryRecords` and `queryIds`).
+  - Result: the artist's sorts went from 158–174 ms to 17–28 ms p95 (count, latest, sum). A producer's project-wide condition and readers without one keep the lookup per row: same numbers as `main`.
   - Report: `docs/benchmarks/2026-12-21-query-fields-grouped.md`.
 - **Next.** Grouping by query fields in group counts and summaries, after measurements (ADR-0070).
 

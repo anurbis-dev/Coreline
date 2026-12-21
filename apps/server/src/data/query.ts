@@ -6,7 +6,7 @@ import { compileFilter, fieldValueExpr, linkExpressions } from "../filter/compil
 import type { EntityTypeMeta, LoadedSchema } from "../meta/meta.ts";
 import type { Access } from "../auth/permissions.ts";
 import { rowToRecord, selectColumns, type StoredRecord } from "./records.ts";
-import { querySql } from "./query-fields.ts";
+import { querySql, selectiveTypes } from "./query-fields.ts";
 
 export interface SortKey {
   field: string;
@@ -117,7 +117,8 @@ export async function queryRecords(db: pg.Pool | pg.ClientBase, schema: LoadedSc
   if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LIMIT) throw new QueryError(`limit must be 1..${MAX_LIMIT}`);
 
   // The rows in scope, before a cursor narrows them: a query field's grouped pass reads only their children.
-  const { keys, idDesc, order, joins } = sortOrder(schema, type, input.sort, access, params, input.timeZone, where.slice());
+  const selective = await selectiveTypes(db, schema, access, type.key, input.sort);
+  const { keys, idDesc, order, joins } = sortOrder(schema, type, input.sort, access, params, input.timeZone, where.slice(), selective);
 
   if (input.cursor) {
     const c = decodeCursor(input.cursor, keys.length);
@@ -163,7 +164,7 @@ export async function queryRecords(db: pg.Pool | pg.ClientBase, schema: LoadedSc
  * Sort keys: fields of the type, or paths through single links (ADR-0048). A path is a correlated subquery per hop,
  * under the reader's row condition for the linked type, so a hidden or missing record sorts as empty.
  */
-function sortOrder(schema: LoadedSchema, type: EntityTypeMeta, sort: readonly SortKey[] | undefined, access: Access | undefined, params: unknown[], timeZone?: string, where: string[] = []) {
+function sortOrder(schema: LoadedSchema, type: EntityTypeMeta, sort: readonly SortKey[] | undefined, access: Access | undefined, params: unknown[], timeZone?: string, where: string[] = [], selective: ReadonlySet<string> = new Set()) {
   if (sort !== undefined && !Array.isArray(sort)) throw new QueryError("sort must be a list");
   const view = access?.schema ?? schema;
   /** Grouped passes for query field sort keys (ADR-0070), joined to the type's table. */
@@ -179,7 +180,7 @@ function sortOrder(schema: LoadedSchema, type: EntityTypeMeta, sort: readonly So
       // A query field sorts by the reader's own value (ADR-0070); like a path, its value is read alongside the record.
       if (f.storage.kind === "query") {
         if (!view.types.get(type.key)?.fields.has(f.def.key)) throw new QueryError(`unknown sort field "${s.field}"`);
-        return { def: f.def, desc, path: true, expr: querySql({ schema, access, params, timeZone }, ALIAS, type.key, f.def, { joins, scope: { table: type.table, where } }), cast: sqlCast(f.def) };
+        return { def: f.def, desc, path: true, expr: querySql({ schema, access, params, timeZone }, ALIAS, type.key, f.def, { joins, scope: { table: type.table, where }, selective }), cast: sqlCast(f.def) };
       }
       return { def: f.def, desc, path: false, ...fieldValueExpr(schema.storage, ALIAS, type.key, f.def) };
     }
@@ -240,7 +241,8 @@ export async function queryIds(
     params.push(input.onlyIds);
     where.push(`${ALIAS}.id = ANY($${params.length}::bigint[])`);
   }
-  const { order, joins } = sortOrder(schema, type, input.sort, access, params, input.timeZone, where.slice());
+  const selective = await selectiveTypes(db, schema, access, type.key, input.sort);
+  const { order, joins } = sortOrder(schema, type, input.sort, access, params, input.timeZone, where.slice(), selective);
   const res = await db.query(
     `SELECT ${ALIAS}.id FROM "${type.table}" ${ALIAS} ${joins.join(" ")} ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY ${order.join(", ")} LIMIT ${MAX_VIEW_IDS + 1}`,
     params,

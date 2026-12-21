@@ -10,7 +10,7 @@ import { countRecords, queryIds, queryRecords, QueryError } from "./query.ts";
 import { facetCounts, runAggregates } from "./aggregate.ts";
 import { computeColumns } from "./columns.ts";
 import { exportSchema, importSchema } from "../meta/transfer.ts";
-import { queryFieldTypes } from "./query-fields.ts";
+import { forgetSelectivity, queryFieldTypes, selectiveTypes, selectivity } from "./query-fields.ts";
 import { AuthService, type User } from "../auth/auth.ts";
 import { PermissionService, type Access } from "../auth/permissions.ts";
 
@@ -176,7 +176,28 @@ describe("query fields", { skip: skipWithoutDb }, () => {
     assert.deepEqual(queryFieldTypes(schema, ann, "shot", "n_tasks"), ["task"]);
   });
 
-  test("under a row condition, whole-set sorts (a grouped pass) agree with the values shown", async () => {
+  test("the grouped pass is used only under a selective row condition, by the planner's estimate", async () => {
+    await db.pool.query("ANALYZE e_task");
+    forgetSelectivity();
+    const ann = await access("ann");
+    // Ann's condition keeps 3 of 6 task rows here: not selective at the default share.
+    assert.deepEqual([...(await selectiveTypes(db.pool, schema, ann, "shot", [{ field: "n_tasks" }]))], []);
+    selectivity.share = 1;
+    try {
+      assert.deepEqual([...(await selectiveTypes(db.pool, schema, ann, "shot", [{ field: "n_tasks" }, { field: "code" }]))], ["task"]);
+    } finally {
+      selectivity.share = 0.1;
+      forgetSelectivity();
+    }
+    // No row condition, a path sort, or a stored field: nothing to decide.
+    assert.deepEqual([...(await selectiveTypes(db.pool, schema, undefined, "shot", [{ field: "n_tasks" }]))], []);
+    assert.deepEqual([...(await selectiveTypes(db.pool, schema, ann, "task", [{ field: "entity:shot.n_tasks" }, { field: "name" }]))], []);
+  });
+
+  for (const share of [0.1, 1]) test(`under a row condition, whole-set sorts agree with the values shown (${share === 1 ? "grouped pass" : "lookup per row"})`, async () => {
+    selectivity.share = share;
+    forgetSelectivity();
+    try {
     const ann = await access("ann");
     const sorted = async (type: string, field: string, dir: "asc" | "desc") =>
       (await queryRecords(db.pool, schema, { type, sort: [{ field, dir }, { field: "id" }] }, ann)).records.map((r) => [r.id, r.fields[field] ?? null]);
@@ -209,6 +230,10 @@ describe("query fields", { skip: skipWithoutDb }, () => {
     } while (cursor);
     assert.deepEqual(order, [ids.s1, ids.s2, ids.s3]);
     assert.deepEqual(await queryIds(db.pool, schema, { type: "shot", sort: [{ field: "n_tasks", dir: "desc" }, { field: "code" }] }, ann), [ids.s1, ids.s2, ids.s3]);
+    } finally {
+      selectivity.share = 0.1;
+      forgetSelectivity();
+    }
   });
 
   test("query fields are never written, and records from writes leave them out", async () => {
