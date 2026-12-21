@@ -218,7 +218,7 @@ Record page and create form layouts per project and role (ADR-0069, plan B9 foll
   - **Admin roles:** "May set record layouts" checkbox and badge.
   - Checked in Chromium on the demo server at 1280×900 and on an iPhone 13 profile: the admin set a version page layout for artists in project 1 (two sections, one folded, the page's header); Tess (artist) got it, did not get the editor item, no horizontal scroll, no console errors.
 - **Next.** The create form layout is stored and resolved, but the web client has no create form yet; the dialog needs a button on the grid (a grid file).
-- Not yet: a new project from a template does not copy layout slots.
+- **Project templates** (`stage/p15-template-layouts`): copying settings with "views" (a new project from a template, or Copy settings) also copies the source project's record layout slots, journaled as `_record_layout` creates with `copiedFrom`; a slot the target already has stays. The result counts them (`layouts`), and the admin dialog says how many were copied.
 
 ## Done
 
@@ -274,12 +274,24 @@ Query fields (ADR-0070, `stage/p15-query-fields-adr`, 2026-12-16; asked for by t
   - Realtime: views filtered or sorted by a query field are sent again (throttled, visible changes only); `columns_stale` names the child types and edited rows; `{ field }` columns refresh values.
   - CLI: `schema add-field|update-field --query JSON`.
   - Benchmark: `docs/benchmarks/2026-12-16-query-fields.md`. A page of 100 costs +3 ms; filters 5–47 ms; sorts 46–136 ms. An artist's sort under a row condition is at the 150 ms limit (109–154 ms p95). The grouped pass helps there (100 → 9 ms by hand) and is the next step if needed.
-- **Next.** PR 2: web (Admin → Schema form, read-only cells, pickers, refresh after `columns_stale`).
+- **PR 2, web (`stage/p15-query-fields-web`).**
+  - Admin → Entity types → Fields: "Query field (computed from linked records)" in the type picker. The form (`components/admin-query-field.js`, `lib/query-fields.js`) offers only what the server takes:
+    - fast-filter links to the type;
+    - the fields each operation reads;
+    - the shared filter builder;
+    - the order for "latest".
+
+    It shows the type the definition gives. Query fields are listed with a summary ("Count of Tasks by Link, filtered") and no fast-filter switch, and Edit opens the same form.
+  - Grid, inspector and record page: values are read-only (the server marks them not editable), sortable and filterable through the usual pickers. A computed status is listed under its own label, not among the record's status chips.
+  - Not offered until the server groups by them: group by, filter-panel sections, column summaries, charts.
+  - Live view: a delta keeps the values a row has, and `columns_stale` reads the shown rows again (`computed` keys on the view source).
+  - Screenshots: `docs/plans/shotgrid-parity/p15/` (admin before/after, the form at desktop and phone width, the grid sorted by open tasks before and after a new task arrives live).
 - **Grouped pass (`stage/p15-query-fields-grouped`, 2026-12-21).**
   - When: a whole-set sort by a query field, for a reader with a row condition on the child type.
   - How: one grouped read of the children the reader may see, joined by the link (`querySql`'s `joins`, used by `queryRecords` and `queryIds`).
   - Result: the artist's sorts went from 120–173 ms to 18–28 ms p95 (count, latest, sum); a narrow view stays at a few ms (the pass starts from the rows in scope); a project-wide condition stays within the spread (one sum run at 165 ms p95).
   - Report: `docs/benchmarks/2026-12-21-query-fields-grouped.md`.
+- **Next.** Grouping by query fields in group counts and summaries, after measurements (ADR-0070).
 
 ## Next steps
 
