@@ -94,6 +94,14 @@ await perms.saveRole("artist", "Artist", [
 ]);
 await perms.assignRole("artist", { userId: user.id });
 const artist: Access = await perms.accessFor(user, schema);
+// A reader whose row condition keeps most tasks (a project's producer): the grouped pass reads them all.
+const producerUser = await auth.createUser({ login: "producer", name: "Producer" });
+await perms.saveRole("producer", "Producer", [
+  ...["project", "person", "shot"].map((t) => ({ entityType: t, ops: ["view"] as const })),
+  { entityType: "task", ops: ["view"], where: { field: "project", op: "is", value: { type: "project", id: 1 } } },
+]);
+await perms.assignRole("producer", { userId: producerUser.id });
+const producer: Access = await perms.accessFor(producerUser, schema);
 
 const WARMUP = 5;
 const RUNS = 30;
@@ -126,6 +134,10 @@ const cases: Array<[string, number | null, () => Promise<unknown>]> = [
   ["Filter project shots: latest anim task status is ip", 150, () => shots({ filter: withQ({ field: "anim_status", op: "is", value: "ip" }) })],
   ["Artist (row condition): sort by task count", 150, () => shots({ filter: P1, sort: [{ field: "n_tasks", dir: "desc" }] }, artist)],
   ["Artist (row condition): filter task count > 0", 150, () => shots({ filter: withQ({ field: "n_tasks", op: "gt", value: 0 }) }, artist)],
+  ["Artist (row condition): sort by latest anim task status", 150, () => shots({ filter: P1, sort: [{ field: "anim_status" }] }, artist)],
+  ["Artist (row condition): sort by bid sum", 150, () => shots({ filter: P1, sort: [{ field: "bid_sum", dir: "desc" }] }, artist)],
+  ["Producer (project condition): sort by task count", 150, () => shots({ filter: P1, sort: [{ field: "n_tasks", dir: "desc" }] }, producer)],
+  ["Producer (project condition): sort by bid sum", 150, () => shots({ filter: P1, sort: [{ field: "bid_sum", dir: "desc" }] }, producer)],
 ];
 
 const rows: Array<[string, number | null, Summary]> = [];

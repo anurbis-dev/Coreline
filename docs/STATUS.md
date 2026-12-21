@@ -275,6 +275,11 @@ Query fields (ADR-0070, `stage/p15-query-fields-adr`, 2026-12-16; asked for by t
   - CLI: `schema add-field|update-field --query JSON`.
   - Benchmark: `docs/benchmarks/2026-12-16-query-fields.md`. A page of 100 costs +3 ms; filters 5–47 ms; sorts 46–136 ms. An artist's sort under a row condition is at the 150 ms limit (109–154 ms p95). The grouped pass helps there (100 → 9 ms by hand) and is the next step if needed.
 - **Next.** PR 2: web (Admin → Schema form, read-only cells, pickers, refresh after `columns_stale`).
+- **Grouped pass (`stage/p15-query-fields-grouped`, 2026-12-21).**
+  - When: a whole-set sort by a query field, for a reader with a row condition on the child type.
+  - How: one grouped read of the children the reader may see, joined by the link (`querySql`'s `joins`, used by `queryRecords` and `queryIds`).
+  - Result: the artist's sorts went from 160–173 ms to 16–25 ms p95 (count, latest, sum). A project-wide condition is no slower.
+  - Report: `docs/benchmarks/2026-12-21-query-fields-grouped.md`.
 
 ## Next steps
 
