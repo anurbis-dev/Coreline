@@ -8,6 +8,7 @@ import { createPool } from "../../../apps/server/src/db/pool.ts";
 import { migrate } from "../../../apps/server/src/db/migrate.ts";
 import { MetaService, type LoadedSchema } from "../../../apps/server/src/meta/meta.ts";
 import { queryRecords } from "../../../apps/server/src/data/query.ts";
+import { facetCounts, runAggregates } from "../../../apps/server/src/data/aggregate.ts";
 import { AuthService } from "../../../apps/server/src/auth/auth.ts";
 import { PermissionService, type Access } from "../../../apps/server/src/auth/permissions.ts";
 import { summarize, type Summary } from "./stats.ts";
@@ -143,6 +144,17 @@ const cases: Array<[string, number | null, () => Promise<unknown>]> = [
   // A narrow view under a broad condition: 20 shots, the grouped pass reads only their tasks.
   ["Producer (project condition): 20 shots sorted by task count", 150, () => shots({ filter: withQ({ field: "code", op: "in", value: TWENTY }), sort: [{ field: "n_tasks", dir: "desc" }] }, producer)],
   ["Artist (row condition): 20 shots sorted by task count", 150, () => shots({ filter: withQ({ field: "code", op: "in", value: TWENTY }), sort: [{ field: "n_tasks", dir: "desc" }] }, artist)],
+  // Grouping and summaries over query fields (ADR-0070 amendment): the filter panel, the summary row, group by.
+  ["Panel: shots by task count (section)", 150, () => facetCounts(pool, schema, { type: "shot", filter: P1, sections: [{ field: "n_tasks" }] })],
+  ["Panel: shots by latest anim task status (section)", 150, () => facetCounts(pool, schema, { type: "shot", filter: P1, sections: [{ field: "anim_status" }] })],
+  ["Panel: code section alone (baseline, no query field)", 150, () => facetCounts(pool, schema, { type: "shot", filter: P1, sections: [{ field: "code" }] })],
+  ["Panel: default shot sections + task count", 150, () => facetCounts(pool, schema, { type: "shot", filter: P1, sections: [{ field: "code" }, { field: "n_tasks" }, { field: "bid_sum", bucket: { width: 10 } }] })],
+  ["Panel: tasks by their shot's task count (100k tasks)", 150, () => facetCounts(pool, schema, { type: "task", filter: P1, sections: [{ field: "entity:shot.n_tasks" }] })],
+  ["Summary row: sum of bid sum, average task count", 300, () => runAggregates(pool, schema, { type: "shot", queries: [{ filter: P1, aggregates: [{ op: "sum", field: "bid_sum" }, { op: "avg", field: "n_tasks" }] }] })],
+  ["Group by task count, with bid sum per group", 300, () => runAggregates(pool, schema, { type: "shot", queries: [{ filter: P1, groupBy: [{ field: "n_tasks" }], aggregates: [{ op: "sum", field: "bid_sum" }] }] })],
+  ["Artist: shots by task count (section)", 150, () => facetCounts(pool, schema, { type: "shot", filter: P1, sections: [{ field: "n_tasks" }] }, artist)],
+  ["Artist: summary row, sum of bid sum", 300, () => runAggregates(pool, schema, { type: "shot", queries: [{ filter: P1, aggregates: [{ op: "sum", field: "bid_sum" }] }] }, artist)],
+  ["Producer: shots by task count (section)", 150, () => facetCounts(pool, schema, { type: "shot", filter: P1, sections: [{ field: "n_tasks" }] }, producer)],
 ];
 
 const rows: Array<[string, number | null, Summary]> = [];

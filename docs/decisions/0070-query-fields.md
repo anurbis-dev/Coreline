@@ -85,7 +85,7 @@ A query field is a field of the parent type with `storage = "query"` and a defin
 - **Filters and sorts.**
   - The compile layer substitutes the expression wherever the field is named: own fields, and paths that end on a query field of a linked record (`entity:shot.task_count`).
   - Keyset paging works as for path sorts: the cursor carries the value.
-  - Group counts and summaries (ADR-0048) refuse query fields in this version (400). Grouping by them is a later step, after measurements.
+  - Group counts and summaries (ADR-0048) refused query fields in the first version (400). Since 2026-12-21 they take them: see the amendment below.
 
 ### Realtime (rule 5)
 
@@ -143,3 +143,31 @@ A query field is a field of the parent type with `storage = "query"` and a defin
 
   The grouped pass, tried by hand, cuts that case to 9 ms but does not help sums. It stays the first fallback, to switch on for whole-set sorts under a row condition if they show up as slow.
 - **The grouped pass is on (2026-12-21)** for whole-set sorts when the reader's row condition on the child type is selective: it keeps at most a tenth of the child rows, counted with a cap one row past that share, since a JSONB condition has no statistics (`selectiveTypes`, kept 5 minutes). There, one grouped read of the reader's children, starting from the rows in scope, replaces the lookup per row: an artist's sorts go from 158–174 ms to 17–28 ms p95, sums included. A condition that keeps most rows (a producer's project) and readers without a condition keep the lookup per row, unchanged from before. Report: `docs/benchmarks/2026-12-21-query-fields-grouped.md`.
+
+## Amendment (2026-12-21): grouping and summaries over query fields
+
+The aggregation engine (ADR-0048) groups by and summarizes query fields:
+- group counts, which feed filter-panel sections and group headers in the grid;
+- column summaries and the summary row;
+- group by in the grid;
+- charts.
+
+Each engine part reads the value with the reader's own expression, the one shown, filtered and sorted by, so a count never includes records the reader may not see (rule 3). Three details:
+
+- **Through a link** (tasks by their shot's task count), a missing or hidden linked record gives no value, not a count of 0. The engine counts records per link value first (ADR-0048), so each linked record's value is worked out once.
+- **Selective row conditions.** A reader whose row condition on the child type is selective gets the grouped pass in the engine too: one grouped read of their children, starting from the rows in scope, the same rule as for sorts. Without a row condition, a lookup per record stays. One grouped read of all children was measured and helped only "latest".
+- **Realtime and the counts cache.** Counts cached for panels, and `aggregates_stale` notices, depend on the types a section or filter over a query field counts: its child type and what its filter reads.
+
+**Measured** (`docs/benchmarks/2026-12-21-query-fields-grouping.md`, 100k tasks on 12,500 shots; p95):
+
+| Request | p95 | Budget |
+|---|---|---|
+| Count section | 42 ms | 150 ms |
+| Count section, tasks through their shot | 65–69 ms | 150 ms |
+| Artist's count section | 12 ms | 150 ms |
+| Artist's summary row | 8 ms | 300 ms |
+| "Latest" section | 100–134 ms | 150 ms |
+| Summary row with sums | 126–153 ms | 300 ms |
+| Group by a count, with sums | 115–130 ms | 300 ms |
+
+A sum section beside two other sections sits around the panel budget (p50 99 ms; p95 111, 139 and 193 ms in three runs). Sum and "latest" sections are the heavy kind, like non-indexed fields, and studio default sections should keep to counts.
