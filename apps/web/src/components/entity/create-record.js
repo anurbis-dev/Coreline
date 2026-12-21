@@ -49,9 +49,7 @@ export function openCreateRecord(o) {
   const submit = h("button", { type: "submit", class: "ct-button ct-button--primary", disabled: true }, t("create.submit"));
   // The dialog shows at once; the fields come when the shared form layout is read.
   const body = h("div", { class: "ct-create__groups", "aria-busy": "true" }, h("p", { class: "ct-muted" }, t("app.loading")));
-  // Many fields are laid out in two columns (P18). The width is chosen now: the fields arrive after the dialog opens.
-  const twoColumns = useColumns(fields.map(() => ({ type: "text" })));
-  const dialog = h("dialog", { class: twoColumns ? "ct-dialog ct-create ct-create--columns" : "ct-dialog ct-create", "aria-label": title });
+  const dialog = h("dialog", { class: "ct-dialog ct-create", "aria-label": title });
 
   /** @type {import("../../ui/fields.js").FieldContext} */
   const ctx = {
@@ -205,6 +203,10 @@ export function openCreateRecord(o) {
       .then((shared) => {
         if (!dialog.open) return;
         const groups = formGroups(type, fields, shared?.form?.layout.sections);
+        // Many shown fields are laid out in two columns (P18): folded groups and long text do not count.
+        const shown = groups.filter((g) => !g.collapsed).flatMap((g) => g.fields);
+        const twoColumns = useColumns(shown.map((f) => ({ type: "text", wide: f.type === "longtext" })));
+        dialog.classList.toggle("ct-create--columns", twoColumns);
         render(
           body,
           fields.length ? null : h("p", { class: "ct-muted" }, t("create.noFields")),
