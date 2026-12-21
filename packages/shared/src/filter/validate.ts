@@ -112,7 +112,8 @@ export function validateFilter(filter: unknown, schema: Schema, entityType: stri
     if (parts.length > SEARCH_LIMITS.parts) return fail(`${at}/search`, `at most ${SEARCH_LIMITS.parts} words`);
     let list: string[];
     if (fields === undefined) {
-      list = (schema[entityType]?.fields ?? []).filter((d) => TEXT_TYPES.has(d.type) && d.type !== "longtext" && d.type !== "color").map((d) => d.key);
+      // Query fields (ADR-0070) only when named: each would be a lookup per record, and they hold other records' text.
+      list = (schema[entityType]?.fields ?? []).filter((d) => TEXT_TYPES.has(d.type) && d.type !== "longtext" && d.type !== "color" && !d.computed).map((d) => d.key);
       if (!list.length) return fail(`${at}/search`, `"${entityType}" has no text fields to search; give "fields"`);
     } else {
       if (!Array.isArray(fields) || fields.length === 0 || fields.length > 20 || fields.some((x) => typeof x !== "string")) return fail(`${at}/fields`, "expected 1 to 20 field paths");

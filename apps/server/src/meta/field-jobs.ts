@@ -53,7 +53,16 @@ export class FieldJobs {
       );
       const row = f.rows[0];
       if (!row) throw new MetaError(`unknown field "${fieldKey}" on "${entityType}"`);
+      if (row.storage === "query") throw new MetaError(`field "${fieldKey}" is a query field: it is computed, not stored (ADR-0070)`);
       if (row.filterable === filterable) throw new MetaError(`field "${fieldKey}" is already ${filterable ? "" : "not "}filterable`);
+      if (!filterable) {
+        // A query field reads the records linking through this field by its index (ADR-0070).
+        const users = await c.query(
+          "SELECT entity_type, key FROM fields WHERE storage = 'query' AND deleted_at IS NULL AND settings->'query'->>'type' = $1 AND settings->'query'->>'via' = $2",
+          [entityType, fieldKey],
+        );
+        if (users.rowCount) throw new MetaError(`field "${fieldKey}" links query field ${users.rows[0].entity_type}.${users.rows[0].key}, which needs its index; change that field first`);
+      }
       // The unique index is built on the field's storage; moving the storage would leave it behind (ADR-0019).
       if (row.is_unique) throw new MetaError(`field "${fieldKey}" is unique; turn that off, change filterable, then turn it on again`);
       if (filterable && NOT_FILTERABLE.has(row.type)) throw new MetaError(`${row.type} fields cannot be filterable`);

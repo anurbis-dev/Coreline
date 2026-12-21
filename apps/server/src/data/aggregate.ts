@@ -10,6 +10,7 @@ import type { LoadedSchema } from "../meta/meta.ts";
 import type { Access } from "../auth/permissions.ts";
 import { prepare, QueryError } from "./query.ts";
 import { CountsCache } from "./counts-cache.ts";
+import { filterQueryTypes } from "./query-fields.ts";
 
 export const DATE_BUCKETS = ["day", "week", "month", "year"] as const;
 export type Bucket = (typeof DATE_BUCKETS)[number] | { width: number };
@@ -275,6 +276,8 @@ export async function runAggregates(
       if (typeof path !== "string" || path === "") throw new QueryError(`${at}${where}: expected a field path`);
       const v = validateFilter({ field: path, op: "is_null" }, view.schema, type.key);
       if (!v.ok) throw new QueryError(`${at}${where}: ${v.errors.map((e) => e.message).join("; ")}`);
+      // Grouping by and summarizing query fields (ADR-0070) come after measurements; filters on them work.
+      if ((v.filter as ResolvedCondition).field.computed) throw new QueryError(`${at}${where}: "${path}" is a query field; it cannot be grouped or summarized yet`);
       return v.filter as ResolvedCondition;
     };
     const valueOf = (c: ResolvedCondition): Native => {
@@ -982,7 +985,9 @@ export async function facetCounts(
       out[keys[i]!] = { groups: f.groups.map((x) => ({ value: x.by[0] ?? null, count: x.count })), total: r.count, truncated: f.truncated };
       if (!useCache || (resolved && !resolved.ok)) return;
       const path = validateFilter({ field: sections[i]!.field, op: "is_null" }, view.schema, input.type);
-      const deps = CountsCache.dependencies(access, [input.type], [...(resolved?.ok ? [resolved.filter] : []), ...(path.ok ? [path.filter] : [])]);
+      // A filter on a query field (ADR-0070) depends on the records it counts.
+      const counted = resolved?.ok ? filterQueryTypes(schema, access, resolved.filter) : [];
+      const deps = CountsCache.dependencies(access, [input.type, ...counted], [...(resolved?.ok ? [resolved.filter] : []), ...(path.ok ? [path.filter] : [])]);
       cache!.set(cacheKeys[i]!, deps, position, out[keys[i]!]);
     });
   });

@@ -7,6 +7,7 @@ import type { FieldStorage, StorageResolver } from "../filter/compile.ts";
 import { appendEvents, inTransaction, notifyEvents, type NewEvent } from "../journal.ts";
 import { checkThumbnailSources, thumbnailSources, type ThumbnailSource } from "./thumbnail.ts";
 import { isRollupShape } from "../tasks/rollup-rule.ts";
+import { checkQuerySpec, queryReferences, QuerySpecError, type QuerySpec } from "../data/query-fields.ts";
 
 export const KEY_RE = /^[a-z][a-z0-9_]{0,39}$/;
 /** Field keys taken by built-in fields and system columns. */
@@ -251,6 +252,8 @@ export class MetaService {
   async createField(actorId: number | null, entityType: string, input: FieldInput): Promise<void> {
     checkKey(input.key, "field");
     if (RESERVED_FIELD_KEYS.has(input.key)) throw new MetaError(`"${input.key}" is a built-in field`);
+    if (input.settings?.query !== undefined) return this.createQueryField(actorId, entityType, input);
+    if (input.type === undefined) throw new MetaError("a field needs a type (only a query field derives it)");
     if (!(FIELD_TYPES as readonly string[]).includes(input.type)) throw new MetaError(`unknown field type "${input.type}"`);
     const filterable = input.filterable ?? false;
     if (filterable && NOT_FILTERABLE.has(input.type)) throw new MetaError(`${input.type} fields cannot be filterable`);
@@ -296,6 +299,48 @@ export class MetaService {
     for (const ddl of indexes) await this.pool.query(ddl);
   }
 
+  /**
+   * Adds a query field (ADR-0070): no column and no data, a definition in settings.query. Its type is derived from
+   * the definition; a given type must match it.
+   */
+  private async createQueryField(actorId: number | null, entityType: string, input: FieldInput): Promise<void> {
+    const { query, ...rest } = input.settings ?? {};
+    if (Object.keys(rest).length) throw new MetaError(`a query field takes only settings.query, not ${Object.keys(rest).map((k) => `"${k}"`).join(", ")}`);
+    if (input.filterable || input.required) throw new MetaError("a query field is computed: it cannot be filterable (a stored column) or required");
+    const derived = checkQuery(await this.load(), entityType, query);
+    if (input.type !== undefined && input.type !== derived.type) throw new MetaError(`a query field's type is derived from its definition: ${derived.type}, not ${input.type}`);
+    await inTransaction(this.pool, async (c) => {
+      const t = await c.query("SELECT project_scoped FROM entity_types WHERE key = $1 AND deleted_at IS NULL", [entityType]);
+      if (!t.rowCount) throw new MetaError(`unknown entity type "${entityType}"`);
+      if (input.projectDefault !== undefined && !t.rows[0].project_scoped) throw new MetaError(`"${entityType}" is not project-scoped; its fields are used in every project`);
+      const dup = await c.query("SELECT 1 FROM fields WHERE entity_type = $1 AND key = $2", [entityType, input.key]);
+      if (dup.rowCount) throw new MetaError(`field "${input.key}" already exists on "${entityType}"`);
+      const position = Number((await c.query("SELECT count(*) FROM fields WHERE entity_type = $1", [entityType])).rows[0].count);
+      const settings = { query: derived.spec };
+      await c.query(
+        `INSERT INTO fields (entity_type, key, label, type, settings, required, filterable, storage, column_name, position, description, project_default)
+         VALUES ($1, $2, $3, $4, $5, false, false, 'query', NULL, $6, $7, $8)`,
+        [entityType, input.key, input.label, derived.type, settings, position, input.description ?? "", input.projectDefault ?? true],
+      );
+      // The child type's version moves too: views of it never change, but clients that cache the schema per type do.
+      await schemaEvent(c, actorId, { field: [null, { entityType, ...input, type: derived.type, settings }] }, [entityType, derived.spec.type]);
+    });
+  }
+
+  /**
+   * Refuses to retire a type or field, or change a field, that a live query field reads (ADR-0070). `field` null:
+   * the type itself.
+   */
+  private async checkQueryUse(type: string, field: string | null, what: string): Promise<void> {
+    const schema = await this.load();
+    for (const t of schema.types.values())
+      for (const f of t.fields.values()) {
+        if (f.storage.kind !== "query" || (t.key === type && f.def.key === field)) continue;
+        if (queryReferences(schema, f.storage.spec).some((r) => r.type === type && (field === null ? true : r.field === field)))
+          throw new MetaError(`${what}: query field ${t.key}.${f.def.key} reads it; change or retire that field first`);
+      }
+  }
+
   // --- Editing (ADR-0019) -----------------------------------------------------------------------
 
   async updateEntityType(actorId: number | null, key: string, patch: EntityTypePatch): Promise<void> {
@@ -306,7 +351,7 @@ export class MetaService {
     await inTransaction(this.pool, async (c) => {
       const t = await this.liveType(c, key);
       if (patch.displayField !== undefined && patch.displayField !== null) {
-        const f = await c.query("SELECT type FROM fields WHERE entity_type = $1 AND key = $2 AND deleted_at IS NULL", [key, patch.displayField]);
+        const f = await c.query("SELECT type FROM fields WHERE entity_type = $1 AND key = $2 AND deleted_at IS NULL AND storage <> 'query'", [key, patch.displayField]);
         if (!f.rowCount || !TEXT_TYPES.has(f.rows[0].type)) throw new MetaError(`display field "${patch.displayField}" must be a text field of "${key}"`);
       }
       if (patch.core === false && key === PROJECT_TYPE) throw new MetaError("the project type is always a base type");
@@ -332,6 +377,7 @@ export class MetaService {
     await inTransaction(this.pool, async (c) => {
       const t = await this.liveType(c, key);
       if (key === PROJECT_TYPE || t.core) throw new MetaError(`"${key}" is a base type and cannot be retired`);
+      await this.checkQueryUse(key, null, `"${key}" cannot be retired`);
       await c.query("UPDATE entity_types SET deleted_at = now(), updated_at = now() WHERE key = $1", [key]);
       await schemaEvent(c, actorId, { entity_type: [{ key }, null], retired: true }, [key]);
     });
@@ -348,7 +394,11 @@ export class MetaService {
   async updateField(actorId: number | null, entityType: string, key: string, patch: FieldPatch): Promise<void> {
     if (RESERVED_FIELD_KEYS.has(key)) throw new MetaError(`"${key}" is a built-in field`);
     // The display field and thumbnail sources are resolved by the loaded schema (ADR-0031).
-    const locked = patch.projectDefault === false ? ((await this.load()).types.get(entityType)?.fields.get(key)?.alwaysOn ?? null) : null;
+    const loaded = await this.load();
+    const current = loaded.types.get(entityType)?.fields.get(key);
+    if (current?.storage.kind === "query") return this.updateQueryField(actorId, entityType, key, patch, loaded);
+    if (patch.settings?.query !== undefined) throw new MetaError(`"${key}" is a stored field; only a query field takes settings.query`);
+    const locked = patch.projectDefault === false ? (current?.alwaysOn ?? null) : null;
     let uniqueDdl: string | null = null;
     await inTransaction(this.pool, async (c) => {
       const t = await this.liveType(c, entityType);
@@ -397,8 +447,38 @@ export class MetaService {
     if (uniqueDdl) await this.pool.query(uniqueDdl);
   }
 
+  /** A query field's label, description, project default and definition; the type follows the definition. */
+  private async updateQueryField(actorId: number | null, entityType: string, key: string, patch: FieldPatch, loaded: LoadedSchema): Promise<void> {
+    if (patch.required || patch.unique) throw new MetaError("a query field is computed: it cannot be required or unique");
+    const { query, ...rest } = patch.settings ?? {};
+    if (Object.keys(rest).length) throw new MetaError(`a query field takes only settings.query, not ${Object.keys(rest).map((k) => `"${k}"`).join(", ")}`);
+    const derived = query === undefined ? null : checkQuery(loaded, entityType, query);
+    // Another query field cannot read this one (no nesting), so a new type cannot break anything else.
+    await inTransaction(this.pool, async (c) => {
+      const t = await this.liveType(c, entityType);
+      const f = (await c.query("SELECT * FROM fields WHERE entity_type = $1 AND key = $2 AND deleted_at IS NULL FOR UPDATE", [entityType, key])).rows[0];
+      if (!f) throw new MetaError(`unknown field "${key}" on "${entityType}"`);
+      if (patch.projectDefault !== undefined && !t.project_scoped) throw new MetaError(`"${entityType}" is not project-scoped; its fields are used in every project`);
+      const sets: Array<[string, unknown]> = [];
+      if (patch.label !== undefined) sets.push(["label", patch.label]);
+      if (patch.description !== undefined) sets.push(["description", patch.description]);
+      if (patch.projectDefault !== undefined) sets.push(["project_default", patch.projectDefault]);
+      if (derived) sets.push(["settings", { query: derived.spec }], ["type", derived.type]);
+      if (!sets.length) throw new MetaError("nothing to change");
+      await c.query(`UPDATE fields SET ${sets.map(([k], i) => `${k} = $${i + 3}`).join(", ")}, updated_at = now() WHERE entity_type = $1 AND key = $2`, [entityType, key, ...sets.map(([, v]) => v)]);
+      const types = [entityType, (f.settings as { query: QuerySpec }).query.type, ...(derived ? [derived.spec.type] : [])];
+      await schemaEvent(
+        c,
+        actorId,
+        { field: [{ entityType, key, label: f.label, type: f.type, settings: f.settings }, { entityType, key, ...patch, ...(derived ? { type: derived.type, settings: { query: derived.spec } } : {}) }] },
+        [...new Set(types)],
+      );
+    });
+  }
+
   async retireField(actorId: number | null, entityType: string, key: string): Promise<void> {
     if (RESERVED_FIELD_KEYS.has(key)) throw new MetaError(`"${key}" is a built-in field`);
+    await this.checkQueryUse(entityType, key, `"${entityType}.${key}" cannot be retired`);
     await inTransaction(this.pool, async (c) => {
       await this.liveType(c, entityType);
       const r = await c.query("UPDATE fields SET deleted_at = now(), updated_at = now() WHERE entity_type = $1 AND key = $2 AND deleted_at IS NULL", [entityType, key]);
@@ -410,6 +490,10 @@ export class MetaService {
   }
 
   async restoreField(actorId: number | null, entityType: string, key: string): Promise<void> {
+    // A query field comes back only if its definition still checks (ADR-0070): what it reads may have been retired or
+    // unindexed while it was retired.
+    const retired = (await this.pool.query("SELECT storage, settings FROM fields WHERE entity_type = $1 AND key = $2 AND deleted_at IS NOT NULL", [entityType, key])).rows[0];
+    const query = retired?.storage === "query" ? checkQuery(await this.load(), entityType, (retired.settings as { query: unknown }).query).spec : null;
     await inTransaction(this.pool, async (c) => {
       await this.liveType(c, entityType);
       const r = await c.query("UPDATE fields SET deleted_at = NULL, updated_at = now() WHERE entity_type = $1 AND key = $2 AND deleted_at IS NOT NULL RETURNING type, settings", [entityType, key]);
@@ -424,7 +508,7 @@ export class MetaService {
           throw new MetaError(`"${key}" cannot be restored: its ${e.message}; make that value available again first (unhide it or restore its type)`);
         }
       }
-      await schemaEvent(c, actorId, { field: [null, { entityType, key }], restored: true }, [entityType]);
+      await schemaEvent(c, actorId, { field: [null, { entityType, key }], restored: true }, query ? [entityType, query.type] : [entityType]);
     });
   }
 
@@ -607,7 +691,9 @@ export class MetaService {
       // The column layout is fixed when the field is created: a type column exists when it had several targets.
       const multiTarget = ((settings.targets as string[] | undefined)?.length ?? 0) > 1;
       const storage: FieldStorage =
-        f.storage === "column"
+        f.storage === "query"
+          ? { kind: "query", spec: (settings as { query: QuerySpec }).query }
+          : f.storage === "column"
           ? f.type === "entity"
             ? { kind: "column", column: `${f.column_name}_id`, ...(multiTarget ? { typeColumn: `${f.column_name}_type` } : {}) }
             : { kind: "column", column: f.column_name }
@@ -625,11 +711,12 @@ export class MetaService {
         projectDefault: f.project_default,
         alwaysOn: f.required ? "required" : null,
       });
+      if (f.storage === "query") def.computed = true;
     }
     // Default display field: name, code, or the first text field.
     for (const t of types.values()) {
       if (t.displayField && t.fields.has(t.displayField)) continue;
-      const text = [...t.fields.values()].filter((f) => !f.builtin && TEXT_TYPES.has(f.def.type) && f.def.type !== "longtext");
+      const text = [...t.fields.values()].filter((f) => !f.builtin && !f.def.computed && TEXT_TYPES.has(f.def.type) && f.def.type !== "longtext");
       (t as { displayField: string | null }).displayField = (text.find((f) => f.def.key === "name") ?? text.find((f) => f.def.key === "code") ?? text[0])?.def.key ?? null;
     }
     // Fields every project uses whatever the switches say (ADR-0031): what names a record and where its picture is.
@@ -654,6 +741,23 @@ export class MetaService {
 
     const schema: Record<string, EntityTypeDef> = {};
     for (const t of types.values()) schema[t.key] = { key: t.key, fields: [...t.fields.values()].map((f) => f.def) };
+    // Query fields (ADR-0070) take their type's details from the field they summarize as it is now: its choices,
+    // status list, decimals. A definition that no longer checks (a type retired meanwhile) reads as null.
+    for (const t of types.values())
+      for (const f of t.fields.values()) {
+        if (f.storage.kind !== "query") continue;
+        try {
+          const d = checkQuerySpec({ types, schema }, t.key, f.storage.spec);
+          const summarized = d.spec.field ? types.get(d.spec.type)!.fields.get(d.spec.field)!.def : null;
+          if (summarized?.values) f.def.values = summarized.values;
+          else delete f.def.values;
+          if (d.settings.decimals !== undefined) f.def.decimals = d.settings.decimals as number;
+          else delete f.def.decimals;
+          f.settings = { ...d.settings, query: f.storage.spec };
+        } catch (e) {
+          if (!(e instanceof QuerySpecError)) throw e;
+        }
+      }
     const storage: StorageResolver = {
       table: (key) => {
         const t = types.get(key);
@@ -901,4 +1005,14 @@ async function statusListUsers(c: pg.ClientBase, list: string): Promise<string[]
 export async function schemaTypeVersions(c: pg.Pool | pg.ClientBase): Promise<Record<string, number>> {
   const r = await c.query("SELECT entity_type, version FROM schema_type_versions ORDER BY entity_type");
   return Object.fromEntries(r.rows.map((row) => [row.entity_type as string, Number(row.version)]));
+}
+
+/** Checks a query field definition (ADR-0070) as a MetaError for the admin. */
+function checkQuery(schema: LoadedSchema, entityType: string, query: unknown): ReturnType<typeof checkQuerySpec> {
+  try {
+    return checkQuerySpec(schema, entityType, query);
+  } catch (e) {
+    if (e instanceof QuerySpecError) throw new MetaError(e.message);
+    throw e;
+  }
 }

@@ -145,6 +145,23 @@ export async function planImport(pool: pg.Pool, doc: unknown): Promise<{ doc: Sc
       if (!ok) plan.conflicts.push(`thumbnail source ${JSON.stringify(s)} of "${type.key}" names a missing or unsuitable field`);
     }
   }
+  // Query fields (ADR-0070) are created after every stored field; what they read must be in the document or here.
+  const isQuery = (f: ExportedField | undefined) => !!f?.settings && typeof f.settings === "object" && "query" in f.settings;
+  for (const type of d.entityTypes)
+    for (const field of type.fields) {
+      if (!plan.fields.includes(`${type.key}.${field.key}`) || !isQuery(field)) continue;
+      const q = field.settings.query as { type?: unknown; via?: unknown; field?: unknown };
+      const via = typeof q?.type === "string" && typeof q.via === "string" ? fieldOf(q.type, q.via) : undefined;
+      const summarized = typeof q?.type === "string" && typeof q.field === "string" ? fieldOf(q.type, q.field) : undefined;
+      const ok =
+        !!via &&
+        (via.type === "entity" || via.type === "multi_entity") &&
+        via.filterable &&
+        Array.isArray(via.settings?.targets) &&
+        (via.settings.targets as unknown[]).includes(type.key) &&
+        (q.field === undefined || (!!summarized && !isQuery(summarized)));
+      if (!ok) plan.conflicts.push(`query field "${type.key}.${field.key}" reads a missing or unsuitable field`);
+    }
   return { doc: d, plan };
 }
 
@@ -169,11 +186,14 @@ export async function importSchema(pool: pg.Pool, meta: MetaService, actorId: nu
       });
     }
   }
-  for (const type of d.entityTypes) {
-    for (const field of type.fields) {
-      if (plan.fields.includes(`${type.key}.${field.key}`)) await meta.createField(actorId, type.key, field);
+  // Stored fields first, then query fields (ADR-0070), which read stored fields of other types.
+  const isQuery = (f: ExportedField) => !!f.settings && typeof f.settings === "object" && "query" in f.settings;
+  for (const pass of [false, true])
+    for (const type of d.entityTypes) {
+      for (const field of type.fields) {
+        if (isQuery(field) === pass && plan.fields.includes(`${type.key}.${field.key}`)) await meta.createField(actorId, type.key, field);
+      }
     }
-  }
   // Thumbnail sources name fields and links, so they are set once every field exists.
   for (const type of d.entityTypes) {
     if (plan.entityTypes.includes(type.key) && type.thumbnail) await meta.updateEntityType(actorId, type.key, { thumbnail: type.thumbnail });

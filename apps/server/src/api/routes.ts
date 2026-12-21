@@ -303,7 +303,8 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
             params: { type: "object", properties: { type: KEY } },
             body: {
               type: "object",
-              required: ["key", "label", "type"],
+              // A query field (settings.query, ADR-0070) has its type derived from its definition.
+              required: ["key", "label"],
               additionalProperties: false,
               properties: {
                 key: KEY,
@@ -857,8 +858,8 @@ function jobView(j: Awaited<ReturnType<FieldJobs["get"]>>) {
  * existing records (`editable`), so clients do not offer editors the server would refuse (rule 3).
  */
 export function describeSchema(s: LoadedSchema, project?: number, access?: Access) {
-  const editable = (type: string, field: { builtin: boolean; def: { key: string } }) =>
-    !field.builtin && access !== undefined && access.rows(type, "edit") !== "deny" && access.canEditField(type, field.def.key);
+  const editable = (type: string, field: { builtin: boolean; def: { key: string; computed?: boolean } }) =>
+    !field.builtin && !field.def.computed && access !== undefined && access.rows(type, "edit") !== "deny" && access.canEditField(type, field.def.key);
   return {
     version: s.version,
     ...(project !== undefined ? { project } : {}),
@@ -883,6 +884,7 @@ export function describeSchema(s: LoadedSchema, project?: number, access?: Acces
         filterable: f.filterable,
         unique: f.unique,
         builtin: f.builtin,
+        ...(f.def.computed ? { computed: true } : {}),
         description: f.description,
         ...(f.def.targets ? { targets: f.def.targets } : {}),
         ...(f.def.values ? { values: f.def.values } : {}),

@@ -2,6 +2,7 @@
 
 import type { EntityRef } from "@coreline/shared";
 import { PROJECT_TYPE, type EntityTypeMeta, type FieldMeta } from "../meta/meta.ts";
+import { queryValue } from "./query-fields.ts";
 
 export interface StoredRecord {
   type: string;
@@ -32,6 +33,13 @@ export function rowToRecord(type: EntityTypeMeta, row: Record<string, unknown>):
   const fields: Record<string, unknown> = {};
   for (const f of type.fields.values()) {
     if (f.builtin) continue;
+    // Query fields (ADR-0070) only when the read computed them: a record from a write or a delta leaves them out, so
+    // a client keeps the value it has rather than taking a null.
+    if (f.storage.kind === "query") {
+      const v = row[`q:${f.def.key}`];
+      if (v !== undefined) fields[f.def.key] = queryValue(f.def, v);
+      continue;
+    }
     fields[f.def.key] = f.storage.kind === "json" ? (data[f.def.key] ?? null) : columnValue(f, row);
   }
   fields.id = row.id;
