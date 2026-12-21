@@ -269,7 +269,19 @@ Query fields (ADR-0070, `stage/p15-query-fields-adr`, 2026-12-16; asked for by t
   - Realtime: views filtered or sorted by a query field are sent again (throttled, visible changes only); `columns_stale` names the child types and edited rows; `{ field }` columns refresh values.
   - CLI: `schema add-field|update-field --query JSON`.
   - Benchmark: `docs/benchmarks/2026-12-16-query-fields.md`. A page of 100 costs +3 ms; filters 5–47 ms; sorts 46–136 ms. An artist's sort under a row condition is at the 150 ms limit (109–154 ms p95). The grouped pass helps there (100 → 9 ms by hand) and is the next step if needed.
-- **Next.** PR 2: web (Admin → Schema form, read-only cells, pickers, refresh after `columns_stale`).
+- **PR 2, web (`stage/p15-query-fields-web`).**
+  - Admin → Entity types → Fields: "Query field (computed from linked records)" in the type picker. The form (`components/admin-query-field.js`, `lib/query-fields.js`) offers only what the server takes:
+    - fast-filter links to the type;
+    - the fields each operation reads;
+    - the shared filter builder;
+    - the order for "latest".
+
+    It shows the type the definition gives. Query fields are listed with a summary ("Count of Tasks by Link, filtered") and no fast-filter switch, and Edit opens the same form.
+  - Grid, inspector and record page: values are read-only (the server marks them not editable), sortable and filterable through the usual pickers. A computed status is listed under its own label, not among the record's status chips.
+  - Not offered until the server groups by them: group by, filter-panel sections, column summaries, charts.
+  - Live view: a delta keeps the values a row has, and `columns_stale` reads the shown rows again (`computed` keys on the view source).
+  - Screenshots: `docs/plans/shotgrid-parity/p15/` (admin before/after, the form at desktop and phone width, the grid sorted by open tasks before and after a new task arrives live).
+- **Next.** The grouped pass for whole-set sorts under a row condition (count/min/max/latest), with before/after numbers.
 
 ## Next steps
 
