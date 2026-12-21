@@ -951,6 +951,7 @@ export class CtGrid extends HTMLElement {
           return records;
         },
         fetchColumns: columns.length ? async (ids) => (await api("POST", "/columns", { type: type.key, ids, columns })).values : null,
+        computed: type.fields.filter((f) => f.computed).map((f) => f.key),
       },
     );
     view.addEventListener(CHANGE_EVENT, this.onChange);
@@ -2045,7 +2046,8 @@ export class CtGrid extends HTMLElement {
     const pathKeys = new Set([...config.columns.filter((c) => c.visible && isPathKey(c.key)).map((c) => c.key), ...this.state.sort.map((r) => r.field).filter(isPathKey), ...config.group.map((g) => g.field).filter(isPathKey)]);
     const pathColumns = [...pathKeys].map((k) => this.pathField(k)).filter((f) => f !== undefined);
     const sortable = [...this.columnFields(), ...pathColumns].filter((f) => f.type !== "thumbnail" && !["multi_entity", "tags", "multi_enum", "file", "image", "step_tasks", "rollup"].includes(f.type));
-    const groupable = [...this.columnFields(), ...pathColumns].filter((f) => f.type !== "thumbnail" && !["longtext", "file", "image", "step_tasks", "rollup"].includes(f.type));
+    // Groups are counted on the server, which does not group by query fields yet (ADR-0070).
+    const groupable = [...this.columnFields(), ...pathColumns].filter((f) => f.type !== "thumbnail" && !f.computed && !["longtext", "file", "image", "step_tasks", "rollup"].includes(f.type));
     const admin = currentUser()?.isAdmin;
     openMenu({
       point,

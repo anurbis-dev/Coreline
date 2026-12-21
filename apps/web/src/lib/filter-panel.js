@@ -38,6 +38,8 @@ const RANK = { status: 0, entity: 1, enum: 2, multi_entity: 3, multi_enum: 4, ta
  * @returns {SectionKind | null}
  */
 export function sectionKind(field) {
+  // Counts per value of a query field come later (ADR-0070): the server refuses to group by one for now.
+  if (field.computed) return null;
   if (VALUE_TYPES.has(field.type)) return "values";
   if (DATE_TYPES.has(field.type)) return "date";
   if (NUMBER_TYPES.has(field.type)) return "number";

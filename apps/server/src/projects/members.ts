@@ -3,6 +3,7 @@
 
 import type pg from "pg";
 import { DEFAULTS_LOCK } from "../data/view-defaults.ts";
+import { LAYOUTS_LOCK } from "../data/record-layouts.ts";
 import type { Access } from "../auth/permissions.ts";
 import type { PermissionService } from "../auth/permissions.ts";
 import { appendEvents, EventBuffer, inTransaction, notifyEvents, type NewEvent } from "../journal.ts";
@@ -120,7 +121,7 @@ export async function myProjects(pool: pg.Pool, access: Access): Promise<Array<{
 export interface CopyOptions {
   /** The members and their project roles. */
   members?: boolean;
-  /** Shared saved views of the source, copied for the target and owned by the caller. */
+  /** Shared saved views of the source, copied for the target and owned by the caller, with its default view slots and its record layouts (ADR-0065, ADR-0069). */
   views?: boolean;
   /** The source's own overview list (`ui.overview.projects`), when it has one. */
   overview?: boolean;
@@ -134,6 +135,8 @@ export interface CopyResult {
   fields: number;
   members: number;
   views: number;
+  /** Record page and create form layout slots copied (ADR-0069). */
+  layouts: number;
   overview: boolean;
   taskTemplates: number;
 }
@@ -332,6 +335,31 @@ async function copyIn(c: pg.ClientBase, actorId: number, to: number, from: numbe
         journal.push({ entityType: "_view", entityId: view, op: "update", projectId: to, changes: { default: [null, { entityType: slot.entity_type, project: to, role: slot.role_key ?? null }] } });
     }
   }
+  let layouts = 0;
+  if (options.views) {
+    // The source's record layouts (ADR-0069), slot by slot; a slot the new project already has stays. Under the lock
+    // that setting a slot takes.
+    await c.query("SELECT pg_advisory_xact_lock($1)", [LAYOUTS_LOCK]);
+    const added = await c.query(
+      `INSERT INTO record_layouts (entity_type, kind, project_id, role_id, layout, set_by)
+       SELECT l.entity_type, l.kind, $1, l.role_id, l.layout, $3 FROM record_layouts l WHERE l.project_id = $2
+       ON CONFLICT DO NOTHING
+       RETURNING id, entity_type, kind, role_id, layout`,
+      [to, from, actorId],
+    );
+    const roleKeys = new Map(
+      (await c.query("SELECT id, key FROM roles WHERE id = ANY($1::bigint[])", [added.rows.map((r) => r.role_id).filter((x) => x !== null)])).rows.map((r) => [String(r.id), String(r.key)]),
+    );
+    for (const row of added.rows)
+      journal.push({
+        entityType: "_record_layout",
+        entityId: Number(row.id),
+        op: "create",
+        projectId: to,
+        changes: { layout: [null, row.layout], slot: { entityType: row.entity_type, kind: row.kind, project: to, role: row.role_id === null ? null : (roleKeys.get(String(row.role_id)) ?? null) }, copiedFrom: from },
+      });
+    layouts = added.rowCount ?? 0;
+  }
   let overview = false;
   if (options.overview) {
     const current = (await loadSettings(c))["ui.overview"];
@@ -342,7 +370,7 @@ async function copyIn(c: pg.ClientBase, actorId: number, to: number, from: numbe
       overview = true;
     }
   }
-  const counts = { pipeline, entityTypes: types.rowCount ?? 0, fields: fields.rowCount ?? 0, members, views, overview };
+  const counts = { pipeline, entityTypes: types.rowCount ?? 0, fields: fields.rowCount ?? 0, members, views, layouts, overview };
   journal.push({ entityType: "_member", entityId: to, op: "update", projectId: to, changes: { copied_settings: [null, { from, ...counts }] } });
   return { ...counts, taskTemplates: 0 };
 }

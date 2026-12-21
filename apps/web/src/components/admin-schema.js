@@ -4,6 +4,7 @@ import { t } from "../i18n/index.js";
 import { api } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
 import { rollupEditor } from "./admin-rollup.js";
+import { addQueryField, editQueryField, querySummary } from "./admin-query-field.js";
 import { choicesEditor, confirmAction, errorText, openForm, FormError } from "../lib/form.js";
 import { filterableBlock, JOB_POLL_MS, jobRunning, jobsByField, jobText } from "../lib/admin-settings.js";
 import { choicesOf, forgetSchema, loadSchema } from "../lib/schema.js";
@@ -17,6 +18,9 @@ import { defaultChoices, defaultKind, defaultShown, defaultToForm, formToDefault
  * @typedef {{ entityTypes: { key: string, label: string }[], fields: { entityType: string, key: string, label: string }[] }} Retired
  * @typedef {import("../lib/admin-settings.js").FieldJob} FieldJob
  */
+
+/** The choice, after the stored types, that adds a query field (ADR-0070): computed, with a derived type. */
+const QUERY_CHOICE = "query";
 
 /** Field types offered when adding a field, in the order people look for them. */
 const FIELD_TYPES = ["text", "longtext", "number", "percent", "currency", "duration", "timecode", "checkbox", "date", "datetime", "enum", "multi_enum", "status", "entity", "multi_entity", "tags", "url", "email", "color", "file", "image"];
@@ -342,6 +346,7 @@ export async function renderFields(el, typeKey) {
             h("code", { class: "ct-muted" }, f.key),
             flags([
               typeLabel(f.type),
+              f.computed ? t("queryField.badge") : "",
               f.builtin ? t("admin.builtin") : "",
               f.required ? t("admin.required") : "",
               f.unique ? t("admin.unique") : "",
@@ -350,18 +355,22 @@ export async function renderFields(el, typeKey) {
             ]),
             f.type === "enum" || f.type === "multi_enum" || f.type === "status" ? h("span", { class: "ct-muted ct-admin__choices" }, choicesOf(schema, f).map((c) => c.label ?? c.key).join(", ")) : null,
             f.targets ? h("span", { class: "ct-muted ct-admin__choices" }, t("admin.linksTo", { types: f.targets.join(", ") })) : null,
-            f.builtin ? null : filterable.status(f),
+            f.settings?.query ? h("span", { class: "ct-muted ct-admin__choices" }, querySummary(schema, f.settings.query)) : null,
+            f.builtin || f.computed ? null : filterable.status(f),
           ),
           f.builtin
             ? null
             : h(
                 "div",
                 { class: "ct-admin__actions" },
-                filterable.box(f),
+                // A query field is not stored, so it has no storage to move (ADR-0070).
+                f.computed ? null : filterable.box(f),
                 // Hidden while the list is searched: a move would pass rows that are not shown (admin-list-search.js).
                 h("button", { type: "button", class: "ct-button ct-button--quiet", "data-reorder": "", "aria-label": t("form.moveUp"), disabled: i === 0, onclick: () => void move(i, -1) }, "↑"),
                 h("button", { type: "button", class: "ct-button ct-button--quiet", "data-reorder": "", "aria-label": t("form.moveDown"), disabled: i === own.length - 1, onclick: () => void move(i, 1) }, "↓"),
-                button(t("admin.edit"), () => void editField(schema, type, f).then((ok) => ok && redraw())),
+                button(t("admin.edit"), () =>
+                  void (f.computed ? editQueryField(schema, type, f, typeLabel, projectDefaultInput) : editField(schema, type, f)).then((ok) => ok && redraw()),
+                ),
                 type.displayField === f.key
                   ? null
                   : button(t("admin.retire"), () =>
@@ -747,12 +756,20 @@ export async function addField(schema, type) {
   const picked = await openForm({
     title: t("admin.addField"),
     submitLabel: t("admin.next"),
-    fields: [{ key: "type", label: t("admin.fieldTypeQuestion"), type: "select", options: FIELD_TYPES.map((x) => ({ value: x, label: typeLabel(x) })) }],
+    fields: [
+      {
+        key: "type",
+        label: t("admin.fieldTypeQuestion"),
+        type: "select",
+        options: [...FIELD_TYPES.map((x) => ({ value: x, label: typeLabel(x) })), { value: QUERY_CHOICE, label: t("queryField.choice") }],
+      },
+    ],
     submit: async (v) => {
       fieldType = v.type;
     },
   });
   if (!picked) return false;
+  if (fieldType === QUERY_CHOICE) return addQueryField(schema, type, typeLabel, projectDefaultInput);
   return openForm({
     title: t("admin.addFieldOfType", { type: typeLabel(fieldType) }),
     fields: [
