@@ -43,6 +43,8 @@ import { splitResizer } from "../ui/split.js";
 import { showError, showMessage, showUndo } from "../ui/toast.js";
 import { addField, editField as editFieldForm, typeLabel } from "./admin-schema.js";
 import { canAddToList, openAddToList } from "./entity/add-to-list.js";
+import { openCreateRecord } from "./entity/create-record.js";
+import { canCreateHere } from "../lib/create-form.js";
 import { BatchBar } from "./entity/batch-bar.js";
 import { CardsView } from "./entity/cards-view.js";
 import { activeFilterCount, createFacets, filterButtonMenu, listKeys, openFacets } from "./entity/facets.js";
@@ -1526,6 +1528,14 @@ export class CtGrid extends HTMLElement {
     filterButtonMenu(filterButton, { schema: this.schema, type, state: () => this.state, update: (state) => this.updateFromOutside(state) });
     render(
       this.toolbarTools,
+      // A new record of the type, with the create form shared with the reader's role (ADR-0069).
+      this.schema && canCreateHere(type, this.projectId)
+        ? iconButton({
+            icon: "plus",
+            label: t("create.new", { type: type.label }),
+            onclick: () => void openCreateRecord({ schema: /** @type {any} */ (this.schema), type, projectId: this.projectId }).catch((e) => showError(e)),
+          })
+        : null,
       filterButton,
       // Ordered lists that take this type's records (a playlist's versions; ADR-0043).
       this.schema && canAddToList(this.schema, type.key, this.projectId)

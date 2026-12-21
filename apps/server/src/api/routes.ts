@@ -860,6 +860,17 @@ function jobView(j: Awaited<ReturnType<FieldJobs["get"]>>) {
 export function describeSchema(s: LoadedSchema, project?: number, access?: Access) {
   const editable = (type: string, field: { builtin: boolean; def: { key: string; computed?: boolean } }) =>
     !field.builtin && !field.def.computed && access !== undefined && access.rows(type, "edit") !== "deny" && access.canEditField(type, field.def.key);
+  // A create grant under a condition the new record cannot meet does not count: a project role's grant on projects
+  // is "this project" (ADR-0044), which no new project is. Other conditions (a rule's `where`) are checked on the
+  // write, which says why it was refused.
+  const creatable = (type: string) => {
+    if (access === undefined) return false;
+    const rows = access.rows(type, "create");
+    return rows !== "deny" && (type !== PROJECT_TYPE || rows === null);
+  };
+  /** Whether the reader may give the field a value when creating a record (a create grant and the field allowed). */
+  const settable = (type: string, field: { builtin: boolean; def: { key: string; computed?: boolean } }) =>
+    !field.builtin && !field.def.computed && creatable(type) && access !== undefined && access.canEditField(type, field.def.key);
   return {
     version: s.version,
     ...(project !== undefined ? { project } : {}),
@@ -875,6 +886,8 @@ export function describeSchema(s: LoadedSchema, project?: number, access?: Acces
       displayField: t.displayField,
       thumbnail: t.thumbnail,
       thumbnailSources: thumbnailSources(t),
+      // Whether the reader may create records of the type, so clients offer "New" only where it can work (ADR-0069).
+      ...(access ? { creatable: creatable(t.key) } : {}),
       ...(project !== undefined && t.projectScoped ? { enabled: s.enabledIn(project, t.key), enabledOverride: t.core ? null : s.switchIn(project, t.key) } : {}),
       fields: [...t.fields.values()].map((f) => ({
         key: f.def.key,
@@ -890,7 +903,7 @@ export function describeSchema(s: LoadedSchema, project?: number, access?: Acces
         ...(f.def.values ? { values: f.def.values } : {}),
         ...(Object.keys(f.settings).length ? { settings: f.settings } : {}),
         ...(t.projectScoped ? { projectDefault: f.projectDefault, alwaysOn: f.alwaysOn } : {}),
-        ...(access ? { editable: editable(t.key, f) } : {}),
+        ...(access ? { editable: editable(t.key, f), settable: settable(t.key, f) } : {}),
         ...(project !== undefined && t.projectScoped
           ? { enabled: s.fieldEnabledIn(project, t.key, f.def.key), enabledOverride: f.alwaysOn ? null : s.fieldSwitchIn(project, t.key, f.def.key) }
           : {}),

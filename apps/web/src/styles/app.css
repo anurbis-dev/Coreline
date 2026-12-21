@@ -7184,3 +7184,44 @@ details.ct-record__section > summary {
 .ct-layout-editor__add {
   max-width: 100%;
 }
+
+/* The create form (ADR-0069). */
+.ct-create {
+  width: min(560px, calc(100vw - 32px));
+}
+.ct-create__group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ct-space-2);
+}
+.ct-create__group + .ct-create__group {
+  margin-top: var(--ct-space-3);
+}
+.ct-create__group-title {
+  margin: 0;
+  font-size: 0.75rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ct-muted);
+}
+details.ct-create__group > summary {
+  cursor: pointer;
+}
+.ct-create__value > .ct-input {
+  width: 100%;
+  min-height: 2rem;
+  padding: var(--ct-space-1) var(--ct-space-2);
+}
+.ct-create__pick {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ct-space-1);
+  min-height: 2rem;
+  text-align: start;
+  cursor: pointer;
+}
+.ct-create__required {
+  color: var(--ct-muted);
+}
