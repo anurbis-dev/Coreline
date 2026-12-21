@@ -282,13 +282,26 @@ describe("query fields", { skip: skipWithoutDb }, () => {
     const [byShot] = await runAggregates(db.pool, schema, { type: "task", queries: [{ groupBy: [{ field: "entity:shot.n_tasks" }] }] });
     assert.deepEqual(groups(byShot!), [[1, 1], [3, 3], [null, 1]]);
 
-    // Ann counts only her tasks (rule 3): s1 has 2 of hers, the others none.
+    // Ann counts only her tasks (rule 3): s1 has 2 of hers, the others none. Both ways of reading them: a lookup per
+    // record, and the grouped pass a selective row condition gets.
     const ann = await access("ann");
-    const panel = await facetCounts(db.pool, schema, { type: "shot", sections: [{ field: "n_tasks" }, { field: "anim_status" }] }, ann);
-    assert.deepEqual(panel.n_tasks!.groups.map((g) => [g.value, g.count]), [[0, 2], [2, 1]]);
-    assert.deepEqual(panel.anim_status!.groups.map((g) => [g.value, g.count]), [["wtg", 1], [null, 2]]);
-    const [annSum] = await runAggregates(db.pool, schema, { type: "shot", queries: [{ aggregates: [{ op: "sum", field: "bid_sum" }, { op: "avg", field: "n_tasks" }] }] }, ann);
-    assert.deepEqual(annSum!.values, { "bid_sum:sum": 3, "n_tasks:avg": 2 / 3 });
+    for (const share of [0.1, 1]) {
+      selectivity.share = share;
+      forgetSelectivity();
+      try {
+        const panel = await facetCounts(db.pool, schema, { type: "shot", sections: [{ field: "n_tasks" }, { field: "anim_status" }, { field: "code" }] }, ann);
+        assert.deepEqual(panel.n_tasks!.groups.map((g) => [g.value, g.count]), [[0, 2], [2, 1]], `share ${share}`);
+        assert.deepEqual(panel.anim_status!.groups.map((g) => [g.value, g.count]), [["wtg", 1], [null, 2]], `share ${share}`);
+        const [annSum] = await runAggregates(db.pool, schema, { type: "shot", queries: [{ filter: { field: "code", op: "in", value: ["s1", "s2"] }, aggregates: [{ op: "sum", field: "bid_sum" }, { op: "avg", field: "n_tasks" }] }] }, ann);
+        assert.deepEqual(annSum!.values, { "bid_sum:sum": 3, "n_tasks:avg": 1 }, `share ${share}`);
+        const [annGroups] = await runAggregates(db.pool, schema, { type: "shot", queries: [{ groupBy: [{ field: "n_tasks" }], aggregates: [{ op: "max", field: "last_due" }] }] }, ann);
+        assert.deepEqual(groups(annGroups!), [[0, 2], [2, 1]], `share ${share}`);
+        assert.deepEqual(annGroups!.groups.map((g) => g.values["last_due:max"]), [null, "2026-11-10"], `share ${share}`);
+      } finally {
+        selectivity.share = 0.1;
+        forgetSelectivity();
+      }
+    }
     // A reader who may not see tasks: every value is empty, so one group.
     const none = await facetCounts(db.pool, schema, { type: "shot", sections: [{ field: "n_tasks" }] }, await access("notasks"));
     assert.deepEqual(none.n_tasks!.groups.map((g) => [g.value, g.count]), [[null, 3]]);

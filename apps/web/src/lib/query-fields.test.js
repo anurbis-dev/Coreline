@@ -91,3 +91,17 @@ test("built-in links count, sorts keep every key and their direction, the filter
   assert.equal(sameSpec({ op: "count", via: "entity", type: "task" }, { type: "task", via: "entity", op: "count" }), true);
   assert.deepEqual(keys(withoutComputed(schema).entityTypes[1]?.fields ?? []).includes("shot_count"), false);
 });
+
+test("query fields are offered for panel sections, summaries and chart groups", async () => {
+  const { sectionKind } = await import("./filter-panel.js");
+  const { summaryOps } = await import("./summaries.js");
+  const { groupFields, measureFields } = await import("./charts.js");
+  const count = field({ key: "n_tasks", type: "number", computed: true });
+  const latest = field({ key: "anim_status", type: "status", computed: true });
+  assert.equal(sectionKind(count), "number");
+  assert.equal(sectionKind(latest), "values");
+  assert.ok(summaryOps(count).includes("sum"));
+  // Not stored, so not a fast filter, but it groups and sums like one.
+  assert.deepEqual(groupFields([latest], "bar").map((f) => f.key), ["anim_status"]);
+  assert.deepEqual(measureFields([count]).map((f) => f.key), ["n_tasks"]);
+});

@@ -10,7 +10,7 @@ import type { LoadedSchema } from "../meta/meta.ts";
 import type { Access } from "../auth/permissions.ts";
 import { prepare, QueryError } from "./query.ts";
 import { CountsCache } from "./counts-cache.ts";
-import { filterQueryTypes, querySql } from "./query-fields.ts";
+import { filterQueryTypes, querySql, selectiveTypes } from "./query-fields.ts";
 
 export const DATE_BUCKETS = ["day", "week", "month", "year"] as const;
 export type Bucket = (typeof DATE_BUCKETS)[number] | { width: number };
@@ -192,6 +192,15 @@ export async function runAggregates(
   if (!type) throw new QueryError(`unknown entity type "${input.type}"`);
   if (!Array.isArray(input.queries) || input.queries.length === 0 || input.queries.length > MAX_QUERIES) throw new QueryError(`expected 1 to ${MAX_QUERIES} queries`);
   const timeZone = input.timeZone ?? "UTC";
+  // Query fields of the type itself that the queries group by or summarize (ADR-0070): under a selective row condition
+  // on their child type, one grouped pass over the reader's children instead of a lookup per record.
+  const own = (input.queries ?? []).flatMap((q) => [
+    ...(Array.isArray(q?.groupBy) ? q.groupBy : []),
+    ...(Array.isArray(q?.facets) ? q.facets : []),
+    ...(Array.isArray(q?.aggregates) ? q.aggregates : []),
+  ]);
+  const fieldsNamed = own.map((l) => (typeof l === "string" ? l : (l as { field?: unknown } | null)?.field)).filter((f): f is string => typeof f === "string");
+  const selective = await selectiveTypes(db, schema, access, input.type, fieldsNamed.map((field) => ({ field })));
   try {
     new Intl.DateTimeFormat("en", { timeZone });
   } catch {
@@ -283,7 +292,10 @@ export async function runAggregates(
       const def = c.field;
       // A query field (ADR-0070) groups and sums by the reader's own value: the expression shown, filtered and sorted by.
       if (def.computed) {
-        const value = querySql({ schema, access, params, timeZone }, alias, owner, def);
+        const joins: string[] = [];
+        const value = querySql({ schema, access, params, timeZone }, alias, owner, def, c.steps.length ? {} : { joins, scope: { table: type.table, where: base.where }, selective });
+        // A grouped pass is a join like a hop: a part takes it only when one of its columns reads it.
+        for (const sql of joins) hops.set(`query:${hops.size}`, { alias: /\) (qf\d+g) ON /.exec(sql)![1]!, sql });
         // Through a link, no linked record (or one the reader may not see) is no value, not a count of 0.
         const expr = c.steps.length ? `(CASE WHEN ${alias}.id IS NULL THEN NULL ELSE ${value} END)` : value;
         return { cols: [expr], json: scalarJson, present: `${expr} IS NOT NULL`, def, normalize: def.type === "datetime" ? instant : asIs };

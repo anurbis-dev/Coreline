@@ -292,7 +292,15 @@ Query fields (ADR-0070, `stage/p15-query-fields-adr`, 2026-12-16; asked for by t
   - How: one grouped read of the reader's children, starting from the rows in scope, joined by the link (`querySql`'s `joins`/`scope`/`selective`, used by `queryRecords` and `queryIds`).
   - Result: the artist's sorts went from 158–174 ms to 17–28 ms p95 (count, latest, sum). A producer's project-wide condition and readers without one keep the lookup per row: same numbers as `main`.
   - Report: `docs/benchmarks/2026-12-21-query-fields-grouped.md`.
-- **Next.** Grouping by query fields in group counts and summaries, after measurements (ADR-0070).
+- **Grouping and summaries (`stage/p15-query-fields-grouping`, 2026-12-21, ADR-0070 amendment).**
+  - The aggregation engine groups by and summarizes query fields, so panel sections, group headers, summaries, group by and charts take them. The values are each reader's own; through a link, a missing record gives no value.
+  - A selective row condition gets the grouped pass here too. The counts cache and `aggregates_stale` depend on the child types.
+  - Web: query fields are offered again for sections, summaries, group by and charts.
+  - Benchmark `docs/benchmarks/2026-12-21-query-fields-grouping.md`:
+    - count section 42 ms, artist 12 ms;
+    - summary row 126–153 ms (budget 300);
+    - sum and "latest" sections are heavy: a three-section panel with a sum ran at p95 111–193 ms.
+  - Screenshot: `docs/plans/shotgrid-parity/p15/grid-group-by-query-field.png`.
 
 ## Next steps
 

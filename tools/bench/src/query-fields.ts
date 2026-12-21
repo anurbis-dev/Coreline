@@ -147,6 +147,7 @@ const cases: Array<[string, number | null, () => Promise<unknown>]> = [
   // Grouping and summaries over query fields (ADR-0070 amendment): the filter panel, the summary row, group by.
   ["Panel: shots by task count (section)", 150, () => facetCounts(pool, schema, { type: "shot", filter: P1, sections: [{ field: "n_tasks" }] })],
   ["Panel: shots by latest anim task status (section)", 150, () => facetCounts(pool, schema, { type: "shot", filter: P1, sections: [{ field: "anim_status" }] })],
+  ["Panel: code section alone (baseline, no query field)", 150, () => facetCounts(pool, schema, { type: "shot", filter: P1, sections: [{ field: "code" }] })],
   ["Panel: default shot sections + task count", 150, () => facetCounts(pool, schema, { type: "shot", filter: P1, sections: [{ field: "code" }, { field: "n_tasks" }, { field: "bid_sum", bucket: { width: 10 } }] })],
   ["Panel: tasks by their shot's task count (100k tasks)", 150, () => facetCounts(pool, schema, { type: "task", filter: P1, sections: [{ field: "entity:shot.n_tasks" }] })],
   ["Summary row: sum of bid sum, average task count", 300, () => runAggregates(pool, schema, { type: "shot", queries: [{ filter: P1, aggregates: [{ op: "sum", field: "bid_sum" }, { op: "avg", field: "n_tasks" }] }] })],
