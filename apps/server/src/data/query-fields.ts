@@ -2,6 +2,7 @@
 // expression per reader. The same expression is shown, filtered and sorted by, so the three agree, and only records
 // and fields the reader may see count (rule 3). Nothing is stored.
 
+import type pg from "pg";
 import { NUMBER_TYPES, TEXT_TYPES, validateFilter, type FieldDef, type FieldType, type ResolvedCondition, type ResolvedFilter } from "@coreline/shared";
 import type { Access } from "../auth/permissions.ts";
 import type { LoadedSchema } from "../meta/meta.ts";
@@ -119,11 +120,86 @@ export interface QuerySqlContext {
 
 let aliases = 0;
 
+export interface QuerySqlOptions {
+  /**
+   * Joins of the statement, for a value read for every row (a whole-set sort). Under a row condition on the child
+   * type, the value is then one grouped pass over the children the reader may see, joined by the link, instead of a
+   * lookup per row: the condition's own index (assignees, project) finds them at once, where a lookup per row reads
+   * every child of every row to test the condition. Without a row condition the lookup reads the link's index alone
+   * and stays (docs/benchmarks/2026-12-21-query-fields-grouped.md).
+   */
+  joins?: string[];
+  /**
+   * The rows the statement reads (its table and WHERE, aliased "t", without a keyset cursor): the grouped pass reads
+   * only children of these, so a narrow view under a broad row condition does not group every visible child.
+   */
+  scope?: { table: string; where: string[] };
+  /**
+   * Child types whose row condition, for this reader, keeps few of their rows (`selectiveTypes`): only for these is
+   * the grouped pass used. A condition that keeps most rows (a producer's whole project) reads most children either
+   * way, and the lookup per row is as fast or faster there.
+   */
+  selective?: ReadonlySet<string>;
+}
+
+/** Share of a child type's rows a row condition may keep and still count as selective (tests may change it). */
+export const selectivity = { share: 0.1 };
+const SELECTIVE_TTL_MS = 5 * 60_000;
+const selectiveCache = new Map<string, { selective: boolean; at: number }>();
+
+/**
+ * The child types, among those of the query fields a sort names on the record itself, whose row condition for this
+ * reader keeps at most `selectivity.share` of their live rows. The rows are counted, not estimated (a condition on a
+ * JSONB field has no statistics, and the planner's default guess calls nearly any such condition selective), but the
+ * count stops one row past the share, so a condition that keeps most rows is settled after reading that many. The
+ * table's size is the planner's estimate. Kept for 5 minutes per type and condition.
+ */
+export async function selectiveTypes(db: pg.Pool | pg.ClientBase, schema: LoadedSchema, access: Access | undefined, owner: string, sort: readonly { field: string }[] | undefined): Promise<Set<string>> {
+  const out = new Set<string>();
+  if (!access || !Array.isArray(sort)) return out;
+  for (const k of sort) {
+    const f = typeof k?.field === "string" && !k.field.includes(".") ? schema.types.get(owner)?.fields.get(k.field) : undefined;
+    if (!f || f.storage.kind !== "query") continue;
+    const child = f.storage.spec.type;
+    const rows = access.rows(child, "view");
+    if (!rows || rows === "deny" || out.has(child)) continue;
+    const key = `${child}|${selectivity.share}|${JSON.stringify(rows)}`;
+    const hit = selectiveCache.get(key);
+    if (hit && Date.now() - hit.at < SELECTIVE_TTL_MS) {
+      if (hit.selective) out.add(child);
+      continue;
+    }
+    const table = schema.storage.table(child);
+    const compiled = compileFilter(rows, schema.storage, { alias: "c", entityType: child });
+    const estimate = async (where: string, params: unknown[]) => {
+      const r = await db.query(`EXPLAIN (FORMAT JSON) SELECT 1 FROM ${table} c WHERE ${where}`, params);
+      const plan = (r.rows[0] as { "QUERY PLAN": Array<{ Plan: { "Plan Rows": number } }> })["QUERY PLAN"][0]!.Plan;
+      return plan["Plan Rows"];
+    };
+    const all = await estimate("c.deleted_at IS NULL", []);
+    const cap = Math.floor(all * selectivity.share);
+    const counted = await db.query(
+      `SELECT count(*)::int AS n FROM (SELECT 1 FROM ${table} c WHERE c.deleted_at IS NULL AND ${compiled.sql} LIMIT ${cap + 1}) x`,
+      compiled.params,
+    );
+    const selective = all > 0 && Number(counted.rows[0].n) <= cap;
+    if (selectiveCache.size > 10_000) selectiveCache.clear();
+    selectiveCache.set(key, { selective, at: Date.now() });
+    if (selective) out.add(child);
+  }
+  return out;
+}
+
+/** Forgets the estimates (tests, after ANALYZE). */
+export function forgetSelectivity(): void {
+  selectiveCache.clear();
+}
+
 /**
  * The value of a query field of the record at `alias` as one SQL expression for this reader, or a typed NULL when
  * the reader may not see what it reads (the child type, the summarized field, a field of the filter or the sort).
  */
-export function querySql(ctx: QuerySqlContext, alias: string, parentType: string, def: FieldDef): string {
+export function querySql(ctx: QuerySqlContext, alias: string, parentType: string, def: FieldDef, opts: QuerySqlOptions = {}): string {
   const { schema, access, params } = ctx;
   const at = () => (ctx.offset ?? 0) + params.length;
   const meta = schema.types.get(parentType)?.fields.get(def.key);
@@ -143,13 +219,23 @@ export function querySql(ctx: QuerySqlContext, alias: string, parentType: string
   const storage = schema.storage;
   const via = schema.types.get(spec.type)!.fields.get(spec.via)!.def;
   const conds: string[] = [];
+  const grouped = opts.joins !== undefined && rows !== null && !!opts.selective?.has(spec.type);
+  /** The grouped pass: the parent id each child row counts for, and the join that gives one row per element of a list. */
+  let key = "";
+  let elements = "";
   if (via.type === "entity") {
     const link = linkExpressions(storage, c, spec.type, via);
-    conds.push(`${link.id} = ${alias}.id`);
+    if (grouped) key = link.id;
+    else conds.push(`${link.id} = ${alias}.id`);
     if (link.type) conds.push(`${link.type} = ${param(parentType, "text")}`);
   } else {
     const list = fieldValueExpr(storage, c, spec.type, via).expr;
-    conds.push(`${list} @> jsonb_build_array(jsonb_build_object('type', ${param(parentType, "text")}, 'id', ${alias}.id))`);
+    if (grouped) {
+      // Lists hold no duplicates (the write path drops them), so each element counts its record once.
+      elements = `CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(${list}) = 'array' THEN ${list} ELSE '[]'::jsonb END) AS ${c}e(x)`;
+      key = `(${c}e.x->>'id')::bigint`;
+      conds.push(`(${c}e.x->>'type') = ${param(parentType, "text")}`);
+    } else conds.push(`${list} @> jsonb_build_array(jsonb_build_object('type', ${param(parentType, "text")}, 'id', ${alias}.id))`);
   }
   conds.push(`${c}.deleted_at IS NULL`);
   if (rows) {
@@ -171,8 +257,29 @@ export function querySql(ctx: QuerySqlContext, alias: string, parentType: string
     params.push(...compiled.params);
     conds.push(compiled.sql);
   }
-  const from = `FROM ${storage.table(spec.type)} ${c} WHERE ${conds.join(" AND ")}`;
+  const from = `FROM ${storage.table(spec.type)} ${c} ${elements} WHERE ${conds.join(" AND ")}`;
   const value = spec.field ? fieldValueExpr(storage, c, spec.type, schema.types.get(spec.type)!.fields.get(spec.field)!.def).expr : "";
+  const latestOrder = () => {
+    const keys = spec.sort?.length ? spec.sort : [{ field: "created_at", dir: "desc" as const }];
+    return keys.map((k) => {
+      const f = schema.types.get(spec.type)!.fields.get(k.field)!;
+      return `${fieldValueExpr(storage, c, spec.type, f.def).expr} ${k.dir === "desc" ? "DESC" : "ASC"} NULLS LAST`;
+    });
+  };
+  if (grouped) {
+    const g = `${c}g`;
+    // Driven by the rows in scope, joined to their children: for a few rows the planner looks each up by the link's
+    // index, for many it hashes the reader's children once. Without a scope, every visible child is grouped.
+    const from = opts.scope
+      ? `FROM "${opts.scope.table}" t JOIN ${storage.table(spec.type)} ${c} ON TRUE ${elements} WHERE ${[...opts.scope.where, `${key} = t.id`, ...conds].join(" AND ")}`
+      : `FROM ${storage.table(spec.type)} ${c} ${elements} WHERE ${conds.join(" AND ")}`;
+    const sub =
+      spec.op === "latest"
+        ? `SELECT DISTINCT ON (${key}) ${key} AS k, (${value})::${sqlType(def)} AS v ${from} ORDER BY ${[key, ...latestOrder(), `${c}.id DESC`].join(", ")}`
+        : `SELECT ${key} AS k, ${spec.op === "count" ? "count(*)::int" : `${spec.op}(${value})::${sqlType(def)}`} AS v ${from} GROUP BY 1`;
+    opts.joins!.push(`LEFT JOIN (${sub}) ${g} ON ${g}.k = ${alias}.id`);
+    return spec.op === "count" ? `COALESCE(${g}.v, 0)` : `${g}.v`;
+  }
   switch (spec.op) {
     case "count":
       return `(SELECT count(*)::int ${from})`;
@@ -181,14 +288,8 @@ export function querySql(ctx: QuerySqlContext, alias: string, parentType: string
     case "min":
     case "max":
       return `(SELECT ${spec.op}(${value})::${sqlType(def)} ${from})`;
-    case "latest": {
-      const keys = spec.sort?.length ? spec.sort : [{ field: "created_at", dir: "desc" as const }];
-      const order = keys.map((k) => {
-        const f = schema.types.get(spec.type)!.fields.get(k.field)!;
-        return `${fieldValueExpr(storage, c, spec.type, f.def).expr} ${k.dir === "desc" ? "DESC" : "ASC"} NULLS LAST`;
-      });
-      return `(SELECT (${value})::${sqlType(def)} ${from} ORDER BY ${[...order, `${c}.id DESC`].join(", ")} LIMIT 1)`;
-    }
+    case "latest":
+      return `(SELECT (${value})::${sqlType(def)} ${from} ORDER BY ${[...latestOrder(), `${c}.id DESC`].join(", ")} LIMIT 1)`;
   }
 }
 

@@ -287,7 +287,12 @@ Query fields (ADR-0070, `stage/p15-query-fields-adr`, 2026-12-16; asked for by t
   - Not offered until the server groups by them: group by, filter-panel sections, column summaries, charts.
   - Live view: a delta keeps the values a row has, and `columns_stale` reads the shown rows again (`computed` keys on the view source).
   - Screenshots: `docs/plans/shotgrid-parity/p15/` (admin before/after, the form at desktop and phone width, the grid sorted by open tasks before and after a new task arrives live).
-- **Next.** The grouped pass for whole-set sorts under a row condition (count/min/max/latest), with before/after numbers.
+- **Grouped pass (`stage/p15-query-fields-grouped`, 2026-12-21).**
+  - When: a whole-set sort by a query field, for a reader whose row condition on the child type is selective (at most a tenth of the child rows, counted with a cap one row past that share, `selectiveTypes`, kept 5 minutes).
+  - How: one grouped read of the reader's children, starting from the rows in scope, joined by the link (`querySql`'s `joins`/`scope`/`selective`, used by `queryRecords` and `queryIds`).
+  - Result: the artist's sorts went from 158–174 ms to 17–28 ms p95 (count, latest, sum). A producer's project-wide condition and readers without one keep the lookup per row: same numbers as `main`.
+  - Report: `docs/benchmarks/2026-12-21-query-fields-grouped.md`.
+- **Next.** Grouping by query fields in group counts and summaries, after measurements (ADR-0070).
 
 ## Next steps
 
