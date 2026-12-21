@@ -105,3 +105,10 @@ test("query fields are offered for panel sections, summaries and chart groups", 
   assert.deepEqual(groupFields([latest], "bar").map((f) => f.key), ["anim_status"]);
   assert.deepEqual(measureFields([count]).map((f) => f.key), ["n_tasks"]);
 });
+
+test("default panel sections leave query fields out; people add them by hand", async () => {
+  const { defaultSections } = await import("./filter-panel.js");
+  const shot = structuredClone(schema.entityTypes[0]);
+  shot.fields.push(field({ key: "status", type: "status" }), field({ key: "anim_status", type: "status", computed: true }));
+  assert.deepEqual(defaultSections(shot, null).map((s) => s.field), ["status"]);
+});

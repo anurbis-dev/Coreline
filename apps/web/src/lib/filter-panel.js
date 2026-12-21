@@ -101,7 +101,8 @@ export function defaultSections(type, studio) {
   if (listed.length) return listed;
   const rank = (/** @type {Field} */ f) => RANK[/** @type {keyof typeof RANK} */ (f.type)] ?? 9;
   return sectionFields(type)
-    .filter((f) => sectionKind(f) === "values")
+    // Query fields are added by hand, not by default: a "latest" section reads every child row (ADR-0070 amendment).
+    .filter((f) => sectionKind(f) === "values" && !f.computed)
     .map((f, i) => ({ f, i }))
     .sort((a, b) => rank(a.f) - rank(b.f) || a.i - b.i)
     .slice(0, DEFAULT_SECTIONS)

@@ -868,6 +868,9 @@ export class CtGrid extends HTMLElement {
       void view.ensure(0, view.ids.length).catch(() => {});
       return;
     }
+    // Grouping by a query field needs every row's current value: rows marked stale are read again, shown or not
+    // (ADR-0070). The groups stay drawn meanwhile and are drawn again as the rows arrive.
+    if (view.unverified.size && config.group.some((g) => this.fieldOf(g.field)?.computed)) void view.ensure(0, view.ids.length).catch(() => {});
     // Grouping through links needs every row's column values (rows restored from storage may have none yet).
     if (config.group.some((g) => isPathKey(g.field))) {
       const missing = view.ids.filter((id) => !view.columns.has(id));
