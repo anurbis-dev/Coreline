@@ -36,7 +36,8 @@ const KEY = "m";
  * @param {ChartDisplay} display
  */
 export function groupFields(fields, display) {
-  return fields.filter((f) => f.filterable !== false && f.enabled !== false && !f.computed && (display === "line" ? DATES.has(f.type) : CATEGORY.has(f.type)));
+  // A query field is not stored, so not a fast filter, but it groups by the reader's own values (ADR-0070).
+  return fields.filter((f) => (f.filterable !== false || f.computed) && f.enabled !== false && (display === "line" ? DATES.has(f.type) : CATEGORY.has(f.type)));
 }
 
 /**
@@ -44,7 +45,7 @@ export function groupFields(fields, display) {
  * @param {ChartField[]} fields
  */
 export function measureFields(fields) {
-  return fields.filter((f) => f.enabled !== false && !f.computed && MEASURES.has(f.type));
+  return fields.filter((f) => f.enabled !== false && MEASURES.has(f.type));
 }
 
 /**

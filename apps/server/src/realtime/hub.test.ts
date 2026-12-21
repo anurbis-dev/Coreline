@@ -377,6 +377,11 @@ describe("realtime views", { skip: skipWithoutDb }, () => {
     await write([{ op: "update", type: "shot", id: shot, version: Number(row.version), fields: { code: "renamed" } }]);
     const own = await c.next((m) => m.t === "columns_stale" && m.sub === "busy" && Array.isArray(m.ids), 4000);
     assert.deepEqual(own.ids, [shot]);
+    // Panel counts over the shot's own query field (a section on `n_tasks`, no path) go stale with the tasks it counts.
+    c.send({ t: "sub", sub: "panel", type: "shot", filter: { field: "id", op: "is", value: 0 }, aggregates: {} });
+    await c.next((m) => m.t === "view" && m.sub === "panel");
+    await write([{ op: "create", type: "task", fields: { project: P, name: "qf panel", entity: { type: "shot", id: shot } } }]);
+    await c.next((m) => m.t === "aggregates_stale" && m.sub === "panel", 4000);
     await meta.retireField(null, "shot", "n_tasks");
     schema = await meta.load();
     c.close();
