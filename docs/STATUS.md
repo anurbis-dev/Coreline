@@ -218,7 +218,7 @@ Record page and create form layouts per project and role (ADR-0069, plan B9 foll
   - **Admin roles:** "May set record layouts" checkbox and badge.
   - Checked in Chromium on the demo server at 1280×900 and on an iPhone 13 profile: the admin set a version page layout for artists in project 1 (two sections, one folded, the page's header); Tess (artist) got it, did not get the editor item, no horizontal scroll, no console errors.
 - **Next.** The create form layout is stored and resolved, but the web client has no create form yet; the dialog needs a button on the grid (a grid file).
-- Not yet: a new project from a template does not copy layout slots.
+- **Project templates** (`stage/p15-template-layouts`): copying settings with "views" (a new project from a template, or Copy settings) also copies the source project's record layout slots, journaled as `_record_layout` creates with `copiedFrom`; a slot the target already has stays. The result counts them (`layouts`), and the admin dialog says how many were copied.
 
 ## Done
 

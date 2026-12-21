@@ -508,7 +508,7 @@ function renderCopy(el, project, projects, done) {
       ],
       submit: async (v) => {
         const from = others.find((p) => p.id === Number(v.from));
-        /** @type {{ pipeline: boolean, entityTypes: number, fields: number, members: number, views: number, overview: boolean, taskTemplates: number }} */
+        /** @type {{ pipeline: boolean, entityTypes: number, fields: number, members: number, views: number, layouts: number, overview: boolean, taskTemplates: number }} */
         const r = await api("POST", `/projects/${project.id}/copy-settings`, { from: Number(v.from), ...copyBody(v) });
         result.textContent = [
           t("admin.copied", {
@@ -519,6 +519,7 @@ function renderCopy(el, project, projects, done) {
             members: t("admin.copiedMembers", { count: r.members }),
           }),
           v.views ? t("admin.copiedViews", { count: r.views }) : "",
+          v.views && r.layouts ? t("admin.copiedLayouts", { count: r.layouts }) : "",
           v.overview ? t(r.overview ? "admin.copiedOverview" : "admin.copiedNoOverview") : "",
           v.taskTemplates ? t("admin.copiedTaskTemplates", { count: r.taskTemplates }) : "",
         ]
