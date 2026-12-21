@@ -185,6 +185,11 @@ export function openForm({ title, fields, submitLabel, submit, danger, columns =
     });
     document.body.append(dialog);
     dialog.showModal();
+    // Sized to its content once, when it opens: parts drawn again later (a list of problems, a row shown or added)
+    // do not make the dialog grow and shrink under the cursor. The CSS maximum still applies on a narrower screen.
+    requestAnimationFrame(() => {
+      if (dialog.open) dialog.style.width = `${Math.ceil(dialog.getBoundingClientRect().width)}px`;
+    });
   });
 }
 

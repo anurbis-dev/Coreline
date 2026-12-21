@@ -3561,7 +3561,6 @@ ct-theme-studio {
 
 /* A group of checkboxes: the legend in the label column, the boxes wrapping in the control column. */
 .ct-form__checks {
-  position: relative;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -3583,20 +3582,21 @@ ct-theme-studio {
 }
 
 :is(.ct-form, .ct-form__section, .ct-form__rows) > .ct-form__checks {
+  min-height: var(--ct-touch);
   padding-left: calc(var(--ct-form-label) + var(--ct-form-column-gap));
 }
 
-/* A floated legend is laid out like any element, so it can sit in the label column. */
+/* A floated legend is laid out like any flex item. It is pulled into the label column by a negative margin and
+   takes no room on its line (width + margins + the 1rem gap after it = 0), but it stays in the flow, so a legend
+   that wraps or a group without boxes still makes the row as tall as its legend. */
 :is(.ct-form, .ct-form__section, .ct-form__rows) > .ct-form__checks > legend {
   float: left;
-  position: absolute;
-  top: 0;
-  left: 0;
   display: flex;
   align-items: center;
+  align-self: flex-start;
   width: var(--ct-form-label);
   min-height: var(--ct-touch);
-  margin: 0;
+  margin: 0 calc(var(--ct-form-column-gap) - var(--ct-space-4)) 0 calc(-1 * (var(--ct-form-label) + var(--ct-form-column-gap)));
   padding: 0;
   font-weight: 500;
   color: var(--ct-muted);
@@ -3701,12 +3701,15 @@ ct-theme-studio {
     padding-left: 0;
   }
 
+  :is(.ct-form, .ct-form__section, .ct-form__rows) > .ct-form__checks {
+    min-height: 0;
+  }
+
   :is(.ct-form, .ct-form__section, .ct-form__rows) > .ct-form__checks > legend {
     float: none;
-    position: static;
     width: 100%;
     min-height: 0;
-    margin-bottom: var(--ct-space-1);
+    margin: 0 0 var(--ct-space-1);
     color: var(--ct-text);
     font-weight: 600;
   }
