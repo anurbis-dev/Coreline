@@ -3544,6 +3544,15 @@ ct-theme-studio {
   }
 }
 
+/* Buttons under a form's rows, lined up with the controls. */
+:is(.ct-form, .ct-form__section, .ct-form__rows) > .ct-form__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ct-space-2);
+  margin-left: calc(var(--ct-form-label) + var(--ct-form-column-gap));
+}
+
 .ct-form__note {
   margin: 0;
   grid-column: 1 / -1;
@@ -3693,7 +3702,7 @@ ct-theme-studio {
     font-weight: 600;
   }
 
-  :is(.ct-form, .ct-form__section, .ct-form__rows) > .ct-check {
+  :is(.ct-form, .ct-form__section, .ct-form__rows) > :is(.ct-check, .ct-form__actions) {
     margin-left: 0;
   }
 
@@ -6385,11 +6394,6 @@ a.ct-overview__part:focus-visible {
   opacity: 1;
 }
 
-.ct-chart-form {
-  display: grid;
-  gap: var(--ct-space-3);
-}
-
 .ct-chart__bars {
   display: grid;
   gap: 2px;
@@ -7296,19 +7300,11 @@ details.ct-record__section > summary {
   list-style-position: inside;
 }
 .ct-layout-editor {
-  width: min(640px, calc(100vw - 32px));
-}
-.ct-layout-editor__slot {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--ct-space-2);
-}
-.ct-layout-editor__slot > .ct-form__field {
-  flex: 1 1 160px;
+  width: min(38rem, calc(100vw - 2 * var(--ct-space-4)));
 }
 .ct-layout-editor__heading {
-  margin: var(--ct-space-2) 0 0;
-  font-size: 0.875rem;
+  margin: var(--ct-space-1) 0 0;
+  font-size: var(--ct-text-sm);
 }
 .ct-layout-editor__sections {
   display: flex;
@@ -7316,13 +7312,11 @@ details.ct-record__section > summary {
   gap: var(--ct-space-2);
   align-items: flex-start;
 }
+/* A boxed section (P18) whose head row holds the title box and its buttons. */
 .ct-layout-editor__section {
   align-self: stretch;
-  margin: 0;
-  padding: var(--ct-space-2);
-  border: 1px solid var(--ct-border);
-  border-radius: var(--ct-radius);
-  min-width: 0;
+  gap: var(--ct-space-1);
+  padding-top: var(--ct-space-2);
 }
 .ct-layout-editor__section-head {
   display: flex;
@@ -7336,7 +7330,7 @@ details.ct-record__section > summary {
 }
 .ct-layout-editor__fields {
   list-style: none;
-  margin: var(--ct-space-1) 0;
+  margin: 0;
   padding: 0;
 }
 .ct-layout-editor__field {
@@ -7352,38 +7346,36 @@ details.ct-record__section > summary {
   white-space: nowrap;
 }
 .ct-layout-editor__empty {
-  margin: var(--ct-space-1) 0;
+  margin: 0;
 }
 .ct-layout-editor__add {
   max-width: 100%;
 }
 
 /* The create form (ADR-0069). */
+/* The create dialog (P18): label-left rows, the layout's sections boxed, two columns for many fields. */
 .ct-create {
-  width: min(560px, calc(100vw - 32px));
+  width: min(34rem, calc(100vw - 2 * var(--ct-space-4)));
 }
-.ct-create__group {
-  display: flex;
-  flex-direction: column;
-  gap: var(--ct-space-2);
+.ct-create--columns {
+  width: min(58rem, calc(100vw - 2 * var(--ct-space-4)));
 }
-.ct-create__group + .ct-create__group {
-  margin-top: var(--ct-space-3);
+.ct-create--columns .ct-create__body {
+  --ct-form-label: 8rem;
 }
-.ct-create__group-title {
-  margin: 0;
-  font-size: 0.75rem;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--ct-muted);
+.ct-create__groups {
+  display: grid;
+  gap: var(--ct-space-3);
 }
 details.ct-create__group > summary {
   cursor: pointer;
 }
+details.ct-create__group:not([open]) {
+  padding-bottom: var(--ct-space-2);
+}
 .ct-create__value > .ct-input {
   width: 100%;
-  min-height: 2rem;
+  min-height: var(--ct-touch);
   padding: var(--ct-space-1) var(--ct-space-2);
 }
 .ct-create__pick {
@@ -7391,10 +7383,10 @@ details.ct-create__group > summary {
   flex-wrap: wrap;
   align-items: center;
   gap: var(--ct-space-1);
-  min-height: 2rem;
   text-align: start;
   cursor: pointer;
 }
 .ct-create__required {
+  margin-left: 0.2em;
   color: var(--ct-muted);
 }

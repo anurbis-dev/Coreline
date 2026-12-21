@@ -6,7 +6,7 @@
 import { t } from "../../i18n/index.js";
 import { api } from "../../lib/api.js";
 import { h, render } from "../../lib/dom.js";
-import { errorText } from "../../lib/form.js";
+import { errorText, formRow } from "../../lib/form.js";
 import { moveItem, moveSection, placeField } from "../../lib/record-layout.js";
 import { forgetSharedLayouts } from "../../lib/shared-layouts.js";
 import { iconButton } from "../../ui/controls.js";
@@ -54,7 +54,7 @@ function sectionsEditor(o) {
       sections.map((s, i) =>
         h(
           "fieldset",
-          { class: "ct-layout-editor__section" },
+          { class: "ct-form__section ct-layout-editor__section" },
           h("legend", { class: "ct-visually-hidden" }, t("sharedLayout.sectionN", { n: i + 1 })),
           h(
             "div",
@@ -156,7 +156,7 @@ export async function openSharedLayout(o) {
   const withHeader = h("input", { type: "checkbox", checked: true });
   const headerRow = h(
     "div",
-    { class: "ct-form__field" },
+    { class: "ct-form__field ct-form__field--check" },
     h("label", { class: "ct-check" }, withHeader, t("sharedLayout.withHeader")),
     h(
       "p",
@@ -235,13 +235,9 @@ export async function openSharedLayout(o) {
         "div",
         { class: "ct-dialog__body ct-form" },
         h("p", { class: "ct-muted" }, t("sharedLayout.intro")),
-        h(
-          "div",
-          { class: "ct-layout-editor__slot" },
-          h("div", { class: "ct-form__field" }, h("label", { class: "ct-label", for: "ct-layout-kind" }, t("sharedLayout.kind")), kindSelect),
-          scopeSelect ? h("div", { class: "ct-form__field" }, h("label", { class: "ct-label", for: "ct-layout-scope" }, t("viewDefaults.scope")), scopeSelect) : null,
-          h("div", { class: "ct-form__field" }, h("label", { class: "ct-label", for: "ct-layout-role" }, t("viewDefaults.role")), roleSelect),
-        ),
+        formRow(t("sharedLayout.kind"), kindSelect, { id: "ct-layout-kind" }),
+        scopeSelect ? formRow(t("viewDefaults.scope"), scopeSelect, { id: "ct-layout-scope" }) : null,
+        formRow(t("viewDefaults.role"), roleSelect, { id: "ct-layout-role" }),
         status,
         headerRow,
         h("h3", { class: "ct-layout-editor__heading" }, t("sharedLayout.sections")),

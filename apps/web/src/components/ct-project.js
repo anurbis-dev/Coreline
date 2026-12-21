@@ -153,7 +153,7 @@ export class CtProject extends HTMLElement {
       title: t("chart.add"),
       submitLabel: t("chart.addSubmit"),
       fields: [
-        { key: "chart", label: t("chart.what"), type: "custom", element: editor.element, read: editor.read },
+        { key: "chart", label: t("chart.what"), type: "rows", element: editor.element, read: editor.read },
         { key: "title", label: t("chart.title"), type: "text", placeholder: t("chart.titleHint") },
       ],
       submit: async (v) => {

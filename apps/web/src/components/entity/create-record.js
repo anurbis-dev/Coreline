@@ -6,7 +6,8 @@ import { t } from "../../i18n/index.js";
 import { api } from "../../lib/api.js";
 import { createOp, formFields, formGroups, missingValues } from "../../lib/create-form.js";
 import { h, render } from "../../lib/dom.js";
-import { errorText } from "../../lib/form.js";
+import { errorText, formSection } from "../../lib/form.js";
+import { useColumns } from "../../lib/form-layout.js";
 import { sharedLayouts } from "../../lib/shared-layouts.js";
 import { NAMES_EVENT, links } from "../../lib/links.js";
 import { editField, fieldInput, fieldText, fieldView } from "../../ui/fields.js";
@@ -48,7 +49,9 @@ export function openCreateRecord(o) {
   const submit = h("button", { type: "submit", class: "ct-button ct-button--primary", disabled: true }, t("create.submit"));
   // The dialog shows at once; the fields come when the shared form layout is read.
   const body = h("div", { class: "ct-create__groups", "aria-busy": "true" }, h("p", { class: "ct-muted" }, t("app.loading")));
-  const dialog = h("dialog", { class: "ct-dialog ct-create", "aria-label": title });
+  // Many fields are laid out in two columns (P18). The width is chosen now: the fields arrive after the dialog opens.
+  const twoColumns = useColumns(fields.map(() => ({ type: "text" })));
+  const dialog = h("dialog", { class: twoColumns ? "ct-dialog ct-create ct-create--columns" : "ct-dialog ct-create", "aria-label": title });
 
   /** @type {import("../../ui/fields.js").FieldContext} */
   const ctx = {
@@ -207,9 +210,11 @@ export function openCreateRecord(o) {
           fields.length ? null : h("p", { class: "ct-muted" }, t("create.noFields")),
           groups.map((g) => {
             const label = g.other ? t("create.moreFields") : g.title;
-            const rows = g.fields.map(row);
-            if (g.collapsed) return h("details", { class: "ct-create__group" }, h("summary", { class: "ct-create__group-title" }, label ?? t("record.untitledSection")), rows);
-            return h("section", { class: "ct-create__group" }, label ? h("h3", { class: "ct-create__group-title" }, label) : null, rows);
+            const rows = h("div", { class: twoColumns ? "ct-form ct-form--columns" : "ct-form" }, g.fields.map(row));
+            // The layout's titled sections are boxed; an untitled group is just its rows (its controls line up all the same).
+            if (g.collapsed) return h("details", { class: "ct-form__section ct-create__group" }, h("summary", { class: "ct-form__section-title ct-create__group-title" }, label ?? t("record.untitledSection")), rows);
+            if (label) return formSection(label, [rows], { className: "ct-create__group" });
+            return rows;
           }),
         );
         body.removeAttribute("aria-busy");
