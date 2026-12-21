@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { canCreateHere, createOp, formFields, formGroups, missingValues } from "./create-form.js";
+import { canCreateHere, createOp, formFields, formGroups, missingValues, unfillable } from "./create-form.js";
 
 const field = (key, extra = {}) => ({ key, label: key, type: "text", required: false, builtin: false, ...extra });
 const type = {
@@ -18,27 +18,32 @@ const type = {
     field("thumb", { type: "image" }),
     field("total", { computed: true }),
     field("locked", { editable: false }),
+    field("brief", { editable: false, settable: true }),
+    field("audit", { editable: true, settable: false }),
     field("off", { enabled: false }),
     field("sequence", { type: "entity", required: true }),
   ],
 };
 
 test("the create form offers values a new record can take here (ADR-0069)", () => {
-  assert.deepEqual(formFields(/** @type {any} */ (type)).map((f) => f.key), ["code", "status", "cut_in", "sequence"]);
+  // What may be set on a new record counts, not what may be changed later.
+  assert.deepEqual(formFields(/** @type {any} */ (type)).map((f) => f.key), ["code", "status", "cut_in", "brief", "sequence"]);
+  assert.ok(formFields(/** @type {any} */ (type)).every((f) => f.editable === true));
 });
 
 test("the form layout groups fields; the name and required fields it leaves out come first", () => {
   const fields = formFields(/** @type {any} */ (type));
-  assert.deepEqual(formGroups(/** @type {any} */ (type), fields, null).map((g) => g.fields.length), [4]);
+  assert.deepEqual(formGroups(/** @type {any} */ (type), fields, null).map((g) => g.fields.length), [5]);
   const groups = formGroups(/** @type {any} */ (type), fields, [{ title: "Cut", fields: ["cut_in", "status"] }]);
   assert.deepEqual(
     groups.map((g) => [g.title, g.fields.map((f) => f.key), g.collapsed, g.other]),
     [
       [null, ["code", "sequence"], false, false],
       ["Cut", ["cut_in", "status"], false, false],
+      [null, ["brief"], true, true],
     ],
   );
-  const some = formGroups(/** @type {any} */ (type), fields, [{ title: "Main", fields: ["code", "sequence", "status"] }]);
+  const some = formGroups(/** @type {any} */ (type), fields, [{ title: "Main", fields: ["code", "sequence", "status", "brief"] }]);
   assert.deepEqual(some.map((g) => [g.title, g.other, g.collapsed]), [["Main", false, false], [null, true, true]]);
 });
 
@@ -56,4 +61,10 @@ test("New is offered where the reader may create and the type is used", () => {
   assert.equal(canCreateHere(/** @type {any} */ ({ ...type, creatable: false }), 4), false);
   assert.equal(canCreateHere(/** @type {any} */ ({ ...type, creatable: undefined }), 4), false);
   assert.equal(canCreateHere(/** @type {any} */ ({ ...type, projectScoped: false }), null), true);
+  // A required field the form cannot fill (a picture, a field the reader may not set) and without a default: no New.
+  const withPicture = { ...type, fields: [...type.fields, field("plate", { type: "image", required: true })] };
+  assert.deepEqual(unfillable(/** @type {any} */ (withPicture)).map((f) => f.key), ["plate"]);
+  assert.equal(canCreateHere(/** @type {any} */ (withPicture), 4), false);
+  const locked = { ...type, fields: [...type.fields, field("owner", { required: true, settable: false, settings: { default: "x" } })] };
+  assert.equal(canCreateHere(/** @type {any} */ (locked), 4), true, "a default fills it");
 });

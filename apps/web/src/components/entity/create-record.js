@@ -26,19 +26,22 @@ const PICKED = new Set(["status", "enum", "multi_enum", "entity", "multi_entity"
  * @param {{ schema: Schema, type: EntityType, projectId: number | null }} o
  * @returns {Promise<number | null>}
  */
-export async function openCreateRecord(o) {
+export function openCreateRecord(o) {
+  // One at a time: a second click while the first dialog is open does nothing.
+  if (document.querySelector("dialog.ct-create")) return Promise.resolve(null);
   const { schema, type, projectId } = o;
-  // The layout only groups the form: without it (or when it cannot be read) every field shows.
-  const shared = await sharedLayouts(type.key, projectId).catch(() => null);
   const fields = formFields(type);
-  const groups = formGroups(type, fields, shared?.form?.layout.sections);
+  /** Fields whose typed text could not be read: Create says so once instead of sending without them. */
+  const unread = new Set();
   /** @type {RecordData} */
   const draft = { type: type.key, id: 0, version: 0, projectId, fields: {} };
   let created = /** @type {number | null} */ (null);
 
   const title = t("create.title", { type: type.label });
   const error = h("p", { class: "ct-form__error", role: "alert" });
-  const submit = h("button", { type: "submit", class: "ct-button ct-button--primary" }, t("create.submit"));
+  const submit = h("button", { type: "submit", class: "ct-button ct-button--primary", disabled: true }, t("create.submit"));
+  // The dialog shows at once; the fields come when the shared form layout is read.
+  const body = h("div", { class: "ct-create__groups", "aria-busy": "true" }, h("p", { class: "ct-muted" }, t("app.loading")));
   const dialog = h("dialog", { class: "ct-dialog ct-create", "aria-label": title });
 
   /** @type {import("../../ui/fields.js").FieldContext} */
@@ -47,6 +50,7 @@ export async function openCreateRecord(o) {
     projectId,
     save: async (_record, field, value) => {
       draft.fields[field.key] = value;
+      unread.delete(field.key);
       // What was missing may be given now: the message goes until the next try.
       error.textContent = "";
       draw(field);
@@ -78,7 +82,11 @@ export async function openCreateRecord(o) {
     } else {
       // A typed value is kept when the input is left or Enter is pressed. An input is good for one edit, so a fresh one
       // takes its place after each, kept or not (leaving it unchanged counts as not kept).
-      const input = fieldInput(f, draft.fields[f.key], { commit: (v) => ctx.save?.(draft, f, v), cancel: () => queueMicrotask(() => draw(f)), invalid: () => (error.textContent = t("field.invalid", { field: f.label })) });
+      const input = fieldInput(f, draft.fields[f.key], { commit: (v) => ctx.save?.(draft, f, v), cancel: () => queueMicrotask(() => draw(f)), invalid: () => {
+          unread.add(f.key);
+          error.textContent = t("field.invalid", { field: f.label });
+        },
+      });
       input.id = `ct-create-${f.key}`;
       render(cell, input);
     }
@@ -105,6 +113,12 @@ export async function openCreateRecord(o) {
         class: "ct-dialog__form",
         onsubmit: async (/** @type {Event} */ e) => {
           e.preventDefault();
+          if (unread.size) {
+            // Left with text that is not a value (the click on Create left the input): the field shows what it holds.
+            error.textContent = t("create.unread", { fields: fields.filter((f) => unread.has(f.key)).map((f) => f.label).join(", ") });
+            unread.clear();
+            return;
+          }
           error.textContent = "";
           const missing = missingValues(fields, draft.fields);
           if (missing.length) {
@@ -129,13 +143,7 @@ export async function openCreateRecord(o) {
       h(
         "div",
         { class: "ct-dialog__body ct-form ct-create__body" },
-        fields.length ? null : h("p", { class: "ct-muted" }, t("create.noFields")),
-        groups.map((g) => {
-          const label = g.other ? t("create.moreFields") : g.title;
-          const body = g.fields.map(row);
-          if (g.collapsed) return h("details", { class: "ct-create__group" }, h("summary", { class: "ct-create__group-title" }, label ?? t("record.untitledSection")), body);
-          return h("section", { class: "ct-create__group" }, label ? h("h3", { class: "ct-create__group-title" }, label) : null, body);
-        }),
+        body,
         error,
       ),
       h(
@@ -148,9 +156,19 @@ export async function openCreateRecord(o) {
     ),
   );
   return new Promise((resolve) => {
-    // Escape (also pressed to leave a field's editor) does not throw away values already given; Cancel does.
+    // Escape in a field reverts that field only; elsewhere it closes the dialog unless values were given (Cancel does).
+    const given = () => Object.values(draft.fields).some((v) => v !== null && v !== undefined && v !== "" && !(Array.isArray(v) && !v.length));
+    dialog.addEventListener(
+      "keydown",
+      (e) => {
+        if (e.key !== "Escape") return;
+        const target = /** @type {Element} */ (e.target);
+        if (target.closest("input, textarea") || given()) e.preventDefault();
+      },
+      true,
+    );
     dialog.addEventListener("cancel", (e) => {
-      if (Object.values(draft.fields).some((v) => v !== null && v !== undefined && v !== "")) e.preventDefault();
+      if (given()) e.preventDefault();
     });
     dialog.addEventListener("close", () => {
       dialog.remove();
@@ -158,6 +176,25 @@ export async function openCreateRecord(o) {
     });
     document.body.append(dialog);
     dialog.showModal();
-    /** @type {HTMLElement | null} */ (dialog.querySelector(".ct-create__value input, .ct-create__value textarea, .ct-create__value button"))?.focus();
+    // The layout only groups the form: without it (or when it cannot be read) every field shows.
+    void sharedLayouts(type.key, projectId)
+      .catch(() => null)
+      .then((shared) => {
+        if (!dialog.open) return;
+        const groups = formGroups(type, fields, shared?.form?.layout.sections);
+        render(
+          body,
+          fields.length ? null : h("p", { class: "ct-muted" }, t("create.noFields")),
+          groups.map((g) => {
+            const label = g.other ? t("create.moreFields") : g.title;
+            const rows = g.fields.map(row);
+            if (g.collapsed) return h("details", { class: "ct-create__group" }, h("summary", { class: "ct-create__group-title" }, label ?? t("record.untitledSection")), rows);
+            return h("section", { class: "ct-create__group" }, label ? h("h3", { class: "ct-create__group-title" }, label) : null, rows);
+          }),
+        );
+        body.removeAttribute("aria-busy");
+        submit.disabled = false;
+        /** @type {HTMLElement | null} */ (dialog.querySelector(".ct-create__value input, .ct-create__value textarea, .ct-create__value button"))?.focus();
+      });
   });
 }

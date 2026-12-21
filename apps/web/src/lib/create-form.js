@@ -14,13 +14,34 @@ import { usedFields } from "./project-settings.js";
 const NO_FORM_TYPES = new Set(["file", "image"]);
 
 /**
+ * Whether the reader may give the field a value on a new record (`settable` from the server; schemas from before it
+ * say only `editable`).
+ * @param {Field} f
+ */
+const settable = (f) => (f.settable ?? f.editable) !== false;
+
+/**
  * The fields a new record takes values for here: used in the project, not system or computed fields, not files
- * (uploaded once the record exists), and not ones the reader may not set.
+ * (uploaded once the record exists), and not ones the reader may not set. Returned as editable, since on a new record
+ * the cells' editors follow what may be set, not what may be changed later.
  * @param {EntityType} type
  * @returns {Field[]}
  */
 export function formFields(type) {
-  return usedFields(type.fields).filter((f) => !f.builtin && !NO_FORM_TYPES.has(f.type) && !(/** @type {{ computed?: boolean }} */ (f).computed) && f.editable !== false);
+  return usedFields(type.fields)
+    .filter((f) => !f.builtin && !NO_FORM_TYPES.has(f.type) && !f.computed && settable(f))
+    .map((f) => ({ ...f, editable: true }));
+}
+
+/**
+ * Required fields without a default that the form cannot fill (files, fields the reader may not set): a record of the
+ * type cannot be created from the form.
+ * @param {EntityType} type
+ * @returns {Field[]}
+ */
+export function unfillable(type) {
+  const offered = new Set(formFields(type).map((f) => f.key));
+  return usedFields(type.fields).filter((f) => f.required && !f.builtin && !f.computed && f.settings?.default === undefined && !offered.has(f.key));
 }
 
 /**
@@ -67,13 +88,13 @@ export function createOp(type, projectId, values) {
 }
 
 /**
- * Whether "New" can be offered for a type here: the reader may create its records, and a type of projects needs a
- * project's page (the form has no project picker) where the type is used.
+ * Whether "New" can be offered for a type here: the reader may create its records, a type of projects needs a
+ * project's page (the form has no project picker) where the type is used, and the form can fill every required field.
  * @param {EntityType} type
  * @param {number | null} projectId
  */
 export function canCreateHere(type, projectId) {
-  if (type.creatable === false || type.creatable === undefined) return false;
-  if (!type.projectScoped) return true;
-  return projectId !== null && type.enabled !== false;
+  if (type.creatable !== true) return false;
+  if (type.projectScoped && (projectId === null || type.enabled === false)) return false;
+  return unfillable(type).length === 0;
 }
