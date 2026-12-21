@@ -21,6 +21,7 @@ import { forgetUiSettings, loadUiSettings, projectNavOf } from "../lib/ui-settin
 import { showMessage } from "../ui/toast.js";
 import { chartEditor } from "./overview-chart-form.js";
 import { icon } from "../ui/icons.js";
+import { scrubAttrs } from "../ui/scrub.js";
 
 /**
  * @typedef {import("../lib/overview.js").Widget} Widget
@@ -663,7 +664,7 @@ export class CtProject extends HTMLElement {
               { href: recordHref({ type: type.key, id: r.id }, this.projectId, type, this.notesType), class: "ct-overview__tile-link" },
               h(
                 "span",
-                { class: "ct-overview__pic" },
+                { class: "ct-overview__pic", ...(pic?.url ? scrubAttrs(pic) : {}) },
                 pic?.url ? h("img", { src: pic.url, alt: "", loading: "lazy", decoding: "async" }) : pic?.processing ? h("span", { class: "ct-muted" }, t("overview.processing")) : icon("play"),
               ),
               h("span", { class: "ct-overview__tile-name" }, name || `#${r.id}`),

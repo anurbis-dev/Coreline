@@ -8,6 +8,7 @@ import { links } from "../lib/links.js";
 import { fileSize, isPicture, noteLinks, thumbnailWants } from "../lib/note-cards.js";
 import { recordHref } from "../lib/record-paths.js";
 import { THUMBNAIL_COLUMN, THUMBNAIL_KEY } from "../lib/thumbnails.js";
+import { scrubAttrs } from "../ui/scrub.js";
 import { icon } from "../ui/icons.js";
 
 /**
@@ -38,7 +39,7 @@ const confirmed = (e) => e instanceof ApiError && (e.status === 403 || e.status 
  * again before their signatures run out.
  */
 export class NoteMedia extends EventTarget {
-  /** @type {Map<string, { url: string | null, at: number }>} record → its thumbnail's address (null: none) */
+  /** @type {Map<string, { url: string | null, scrub?: unknown, at: number }>} record → its thumbnail's address (null: none) and a video's scrub sprite */
   thumbs = new Map();
   /** @type {Map<string, { file: any, at: number }>} "note:id:field:file" → the file with signed URLs (null: not to be shown) */
   files = new Map();
@@ -124,7 +125,7 @@ export class NoteMedia extends EventTarget {
           (/** @type {{ values?: Record<string, Record<string, any>> }} */ r) => {
             for (const id of part) {
               const pic = r.values?.[String(id)]?.[THUMBNAIL_KEY];
-              this.thumbs.set(`${type}:${id}`, { url: typeof pic?.url === "string" ? pic.url : null, at: Date.now() });
+              this.thumbs.set(`${type}:${id}`, { url: typeof pic?.url === "string" ? pic.url : null, scrub: pic?.scrub, at: Date.now() });
               this.pending.delete(`${type}:${id}`);
             }
             this.changed();
@@ -150,6 +151,15 @@ export class NoteMedia extends EventTarget {
    */
   thumb(ref) {
     return this.thumbs.get(`${ref.type}:${ref.id}`)?.url ?? null;
+  }
+
+  /**
+   * The attributes that make a record's thumbnail scrub on hover (ADR-0013), when it is a video's poster.
+   * @param {Ref} ref
+   */
+  thumbScrub(ref) {
+    const known = this.thumbs.get(`${ref.type}:${ref.id}`);
+    return known?.url ? scrubAttrs(known) : {};
   }
 
   /**
@@ -206,7 +216,7 @@ export function cardThumb(schema, media, l, projectId) {
   const url = media.thumb(first.ref);
   return h(
     "a",
-    { class: "ct-note-card__thumb", href: recordHref(schema, first.ref, projectId), tabindex: "-1", "aria-hidden": "true" },
+    { class: "ct-note-card__thumb", href: recordHref(schema, first.ref, projectId), tabindex: "-1", "aria-hidden": "true", ...(url ? media.thumbScrub(first.ref) : {}) },
     url ? h("img", { src: url, alt: "", loading: "lazy", decoding: "async" }) : icon("play"),
   );
 }

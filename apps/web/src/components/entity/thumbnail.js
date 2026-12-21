@@ -6,6 +6,7 @@ import { ApiError, errorMessageKey } from "../../lib/api.js";
 import { h } from "../../lib/dom.js";
 import { LruMap } from "../../lib/lru.js";
 import { uploadField, uploadFile } from "../../lib/thumbnails.js";
+import { scrubAttrs } from "../../ui/scrub.js";
 import { showError } from "../../ui/toast.js";
 
 /**
@@ -59,8 +60,8 @@ export class Thumbnails {
 
   /**
    * @param {number} id
-   * @param {{ url?: string, processing?: boolean } | null | undefined} pic the view's thumbnail column: a picture, or a
-   *   file the media worker is still making previews of (ADR-0061)
+   * @param {{ url?: string, processing?: boolean, scrub?: unknown } | null | undefined} pic the view's thumbnail column: a
+   *   picture (a video's with its scrub sprite, ADR-0013), or a file the media worker is still making previews of (ADR-0061)
    * @param {string} [className]
    * @returns {HTMLElement}
    */
@@ -76,13 +77,16 @@ export class Thumbnails {
           : h("span", { class: "ct-thumbnail__empty", "aria-hidden": "true" });
     const type = this.o.type();
     const field = type ? uploadField(type) : null;
-    if (!field || busy) return h("span", { class: `ct-thumbnail ${className}` }, content);
+    // Hover scrubbing over a video's poster (ADR-0013).
+    const scrub = !busy && pic?.url ? scrubAttrs(pic) : {};
+    if (!field || busy) return h("span", { class: `ct-thumbnail ${className}`, ...scrub }, content);
     const label = t(pic ? "grid.replaceThumbnail" : "grid.addThumbnail");
     return h(
       "button",
       {
         type: "button",
         class: `ct-thumbnail ct-thumbnail--button ${className}`,
+        ...scrub,
         title: label,
         "aria-label": label,
         onclick: (e) => {
