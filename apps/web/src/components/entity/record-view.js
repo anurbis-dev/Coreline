@@ -32,6 +32,8 @@ import { editField, fieldText, fieldView, isEditable } from "../../ui/fields.js"
 import { icon } from "../../ui/icons.js";
 import { openMenu } from "../../ui/popover.js";
 import { showError } from "../../ui/toast.js";
+import { openCreateRecord } from "./create-record.js";
+import { canCreateLinked, linkValue } from "../../lib/create-form.js";
 import { Thumbnails } from "./thumbnail.js";
 
 /**
@@ -1102,7 +1104,36 @@ export class CtRecordView extends HTMLElement {
     return h(
       "section",
       { class: "ct-record__panel" },
-      h("h2", { class: "ct-record__panel-title" }, this.tabLabel(tab), h("span", { class: "ct-count ct-num" }, view.ids.length), more ? h("a", { class: "ct-link ct-record__panel-link", href: more }, t("record.openInGrid")) : null),
+      h(
+        "h2",
+        { class: "ct-record__panel-title" },
+        this.tabLabel(tab),
+        h("span", { class: "ct-count ct-num" }, view.ids.length),
+        h(
+          "span",
+          { class: "ct-record__panel-links" },
+          // A new record of the type, created already linked to this one (ADR-0069). Only with the schema of the record's
+          // project: another project's (or the studio-wide) schema may offer fields this project does not use.
+          (props.schema.project ?? null) === this.layoutProject() && canCreateLinked(type, link.field, this.layoutProject())
+            ? h(
+                "button",
+                {
+                  type: "button",
+                  class: "ct-link-button ct-record__panel-link",
+                  onclick: () =>
+                    void openCreateRecord({
+                      schema: props.schema,
+                      type,
+                      projectId: this.layoutProject(),
+                      initial: { [link.field.key]: linkValue(link.field, { type: props.type.key, id: props.id }) },
+                    }).catch((e) => showError(e)),
+                },
+                t("create.new", { type: type.label }),
+              )
+            : null,
+          more ? h("a", { class: "ct-link ct-record__panel-link", href: more }, t("record.openInGrid")) : null,
+        ),
+      ),
       rows.length === 0 && view.ready ? h("p", { class: "ct-muted" }, t("record.noneLinked", { type: type.labelPlural })) : null,
       rows.length
         ? h(

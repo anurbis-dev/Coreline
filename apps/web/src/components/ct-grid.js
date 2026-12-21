@@ -868,6 +868,9 @@ export class CtGrid extends HTMLElement {
       void view.ensure(0, view.ids.length).catch(() => {});
       return;
     }
+    // Grouping by a query field needs every row's current value: rows marked stale are read again, shown or not
+    // (ADR-0070). The groups stay drawn meanwhile and are drawn again as the rows arrive.
+    if (view.unverified.size && config.group.some((g) => this.fieldOf(g.field)?.computed)) void view.ensure(0, view.ids.length).catch(() => {});
     // Grouping through links needs every row's column values (rows restored from storage may have none yet).
     if (config.group.some((g) => isPathKey(g.field))) {
       const missing = view.ids.filter((id) => !view.columns.has(id));
@@ -2046,8 +2049,7 @@ export class CtGrid extends HTMLElement {
     const pathKeys = new Set([...config.columns.filter((c) => c.visible && isPathKey(c.key)).map((c) => c.key), ...this.state.sort.map((r) => r.field).filter(isPathKey), ...config.group.map((g) => g.field).filter(isPathKey)]);
     const pathColumns = [...pathKeys].map((k) => this.pathField(k)).filter((f) => f !== undefined);
     const sortable = [...this.columnFields(), ...pathColumns].filter((f) => f.type !== "thumbnail" && !["multi_entity", "tags", "multi_enum", "file", "image", "step_tasks", "rollup"].includes(f.type));
-    // Groups are counted on the server, which does not group by query fields yet (ADR-0070).
-    const groupable = [...this.columnFields(), ...pathColumns].filter((f) => f.type !== "thumbnail" && !f.computed && !["longtext", "file", "image", "step_tasks", "rollup"].includes(f.type));
+    const groupable = [...this.columnFields(), ...pathColumns].filter((f) => f.type !== "thumbnail" && !["longtext", "file", "image", "step_tasks", "rollup"].includes(f.type));
     const admin = currentUser()?.isAdmin;
     openMenu({
       point,
