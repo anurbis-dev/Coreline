@@ -128,6 +128,11 @@ export interface QuerySqlOptions {
    * and stays (docs/benchmarks/2026-12-21-query-fields-grouped.md).
    */
   joins?: string[];
+  /**
+   * The rows the statement reads (its table and WHERE, aliased "t", without a keyset cursor): the grouped pass reads
+   * only children of these, so a narrow view under a broad row condition does not group every visible child.
+   */
+  scope?: { table: string; where: string[] };
 }
 
 /**
@@ -203,6 +208,11 @@ export function querySql(ctx: QuerySqlContext, alias: string, parentType: string
   };
   if (grouped) {
     const g = `${c}g`;
+    // Driven by the rows in scope, joined to their children: for a few rows the planner looks each up by the link's
+    // index, for many it hashes the reader's children once. Without a scope, every visible child is grouped.
+    const from = opts.scope
+      ? `FROM "${opts.scope.table}" t JOIN ${storage.table(spec.type)} ${c} ON TRUE ${elements} WHERE ${[...opts.scope.where, `${key} = t.id`, ...conds].join(" AND ")}`
+      : `FROM ${storage.table(spec.type)} ${c} ${elements} WHERE ${conds.join(" AND ")}`;
     const sub =
       spec.op === "latest"
         ? `SELECT DISTINCT ON (${key}) ${key} AS k, (${value})::${sqlType(def)} AS v ${from} ORDER BY ${[key, ...latestOrder(), `${c}.id DESC`].join(", ")}`

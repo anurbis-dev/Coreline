@@ -120,6 +120,8 @@ const P1 = { field: "project", op: "is", value: { type: "project", id: 1 } };
 const shots = (input: { filter?: unknown; sort?: Array<{ field: string; dir?: "asc" | "desc" }>; limit?: number }, access?: Access) =>
   queryRecords(pool, schema, { type: "shot", limit: 100, ...input }, access);
 const withQ = (f: unknown) => ({ and: [P1, f] });
+/** A narrow view: 20 shots by code, as a sequence or a cut would pick them. */
+const TWENTY = Array.from({ length: 20 }, (_, i) => `sh${String(101 + i * 37).padStart(6, "0")}`);
 
 // Query fields are computed for every read of the type, so "page of 100" is measured against the same page without them.
 const plainSchema: LoadedSchema = { ...schema, types: new Map([...schema.types].map(([k, t]) => [k, k === "shot" ? { ...t, fields: new Map([...t.fields].filter(([, f]) => f.storage.kind !== "query")) } : t])) };
@@ -138,6 +140,9 @@ const cases: Array<[string, number | null, () => Promise<unknown>]> = [
   ["Artist (row condition): sort by bid sum", 150, () => shots({ filter: P1, sort: [{ field: "bid_sum", dir: "desc" }] }, artist)],
   ["Producer (project condition): sort by task count", 150, () => shots({ filter: P1, sort: [{ field: "n_tasks", dir: "desc" }] }, producer)],
   ["Producer (project condition): sort by bid sum", 150, () => shots({ filter: P1, sort: [{ field: "bid_sum", dir: "desc" }] }, producer)],
+  // A narrow view under a broad condition: 20 shots, the grouped pass reads only their tasks.
+  ["Producer (project condition): 20 shots sorted by task count", 150, () => shots({ filter: withQ({ field: "code", op: "in", value: TWENTY }), sort: [{ field: "n_tasks", dir: "desc" }] }, producer)],
+  ["Artist (row condition): 20 shots sorted by task count", 150, () => shots({ filter: withQ({ field: "code", op: "in", value: TWENTY }), sort: [{ field: "n_tasks", dir: "desc" }] }, artist)],
 ];
 
 const rows: Array<[string, number | null, Summary]> = [];

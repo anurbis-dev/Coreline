@@ -278,7 +278,7 @@ Query fields (ADR-0070, `stage/p15-query-fields-adr`, 2026-12-16; asked for by t
 - **Grouped pass (`stage/p15-query-fields-grouped`, 2026-12-21).**
   - When: a whole-set sort by a query field, for a reader with a row condition on the child type.
   - How: one grouped read of the children the reader may see, joined by the link (`querySql`'s `joins`, used by `queryRecords` and `queryIds`).
-  - Result: the artist's sorts went from 160–173 ms to 16–25 ms p95 (count, latest, sum). A project-wide condition is no slower.
+  - Result: the artist's sorts went from 120–173 ms to 18–28 ms p95 (count, latest, sum); a narrow view stays at a few ms (the pass starts from the rows in scope); a project-wide condition stays within the spread (one sum run at 165 ms p95).
   - Report: `docs/benchmarks/2026-12-21-query-fields-grouped.md`.
 
 ## Next steps
