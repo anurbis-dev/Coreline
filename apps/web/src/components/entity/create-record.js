@@ -8,7 +8,8 @@ import { createOp, formFields, formGroups, missingValues } from "../../lib/creat
 import { h, render } from "../../lib/dom.js";
 import { errorText } from "../../lib/form.js";
 import { sharedLayouts } from "../../lib/shared-layouts.js";
-import { editField, fieldInput, fieldView } from "../../ui/fields.js";
+import { NAMES_EVENT, links } from "../../lib/links.js";
+import { editField, fieldInput, fieldText, fieldView } from "../../ui/fields.js";
 import { showUndo } from "../../ui/toast.js";
 
 /**
@@ -18,12 +19,16 @@ import { showUndo } from "../../ui/toast.js";
  * @typedef {import("../../lib/live-view.js").RecordData} RecordData
  */
 
+/** Link types: their names may arrive after the dialog draws them. */
+const LINKS = new Set(["entity", "multi_entity"]);
+
 /** Types edited with a menu, a picker or a click rather than typed. */
 const PICKED = new Set(["status", "enum", "multi_enum", "entity", "multi_entity", "checkbox"]);
 
 /**
- * Opens the dialog. Resolves with the new record's id, or null when cancelled.
- * @param {{ schema: Schema, type: EntityType, projectId: number | null }} o
+ * Opens the dialog. Resolves with the new record's id, or null when cancelled. `initial` fills fields in advance (the
+ * record a linked tab belongs to); they stay editable.
+ * @param {{ schema: Schema, type: EntityType, projectId: number | null, initial?: Record<string, unknown> }} o
  * @returns {Promise<number | null>}
  */
 export function openCreateRecord(o) {
@@ -31,10 +36,11 @@ export function openCreateRecord(o) {
   if (document.querySelector("dialog.ct-create")) return Promise.resolve(null);
   const { schema, type, projectId } = o;
   const fields = formFields(type);
+  const initial = Object.fromEntries(Object.entries(o.initial ?? {}).filter(([k]) => fields.some((f) => f.key === k)));
   /** Fields whose typed text could not be read: Create says so once instead of sending without them. */
   const unread = new Set();
   /** @type {RecordData} */
-  const draft = { type: type.key, id: 0, version: 0, projectId, fields: {} };
+  const draft = { type: type.key, id: 0, version: 0, projectId, fields: { ...initial } };
   let created = /** @type {number | null} */ (null);
 
   const title = t("create.title", { type: type.label });
@@ -65,7 +71,8 @@ export function openCreateRecord(o) {
     if (!cell) return;
     const hadFocus = cell.contains(document.activeElement);
     if (PICKED.has(f.type)) {
-      const shown = fieldView(f, draft, ctx);
+      // Links as their names, not as anchors: a click on the button picks, it does not leave the page.
+      const shown = LINKS.has(f.type) ? fieldText(schema, f, draft.fields[f.key]) : fieldView(f, draft, ctx);
       render(
         cell,
         h(
@@ -157,7 +164,9 @@ export function openCreateRecord(o) {
   );
   return new Promise((resolve) => {
     // Escape in a field reverts that field only; elsewhere it closes the dialog unless values were given (Cancel does).
-    const given = () => Object.values(draft.fields).some((v) => v !== null && v !== undefined && v !== "" && !(Array.isArray(v) && !v.length));
+    // Values filled in advance count only once changed.
+    const given = () =>
+      Object.entries(draft.fields).some(([k, v]) => v !== null && v !== undefined && v !== "" && !(Array.isArray(v) && !v.length) && JSON.stringify(v) !== JSON.stringify(initial[k]));
     dialog.addEventListener(
       "keydown",
       (e) => {
@@ -170,7 +179,18 @@ export function openCreateRecord(o) {
     dialog.addEventListener("cancel", (e) => {
       if (given()) e.preventDefault();
     });
+    // A link's name read after the dialog drew it (the record a linked tab belongs to): shown once known.
+    const names = () => {
+      // Only a cell whose name changed: an open link picker stays on its button.
+      for (const f of fields) {
+        if (!LINKS.has(f.type)) continue;
+        const text = fieldText(schema, f, draft.fields[f.key]) || t("create.choose");
+        if (cells.get(f.key)?.textContent !== text) draw(f);
+      }
+    };
+    links.addEventListener(NAMES_EVENT, names);
     dialog.addEventListener("close", () => {
+      links.removeEventListener(NAMES_EVENT, names);
       dialog.remove();
       resolve(created);
     });
