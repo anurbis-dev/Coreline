@@ -7102,6 +7102,7 @@ ct-screen-summary {
 }
 .ct-query-editor__row > .ct-form__field {
   flex: 1 1 12rem;
+}
 
 /* Record layouts shared per role (ADR-0069). */
 .ct-record__sections {
