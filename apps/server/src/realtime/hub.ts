@@ -386,7 +386,12 @@ export class RealtimeHub {
         throw new QueryError(`aggregates must be { "paths"?: [up to ${MAX_AGGREGATE_PATHS} field paths], "project"?: id }`);
       aggregateProject = project === undefined ? null : (project as number);
       aggregateTypes = new Set([type, ...dependsOn]);
-      for (const p of paths) for (const t of hopTypes(p, `aggregates path "${String(p)}"`)) aggregateTypes.add(t);
+      for (const p of paths) {
+        for (const t of hopTypes(p, `aggregates path "${String(p)}"`)) aggregateTypes.add(t);
+        // A query field (ADR-0070) counted or summarized moves with the records it counts.
+        const v = validateFilter({ field: p, op: "is_null" }, conn.access.schema.schema, type);
+        if (v.ok && (v.filter as ResolvedCondition).field.computed) for (const t of filterQueryTypes(schema, conn.access, v.filter)) aggregateTypes.add(t);
+      }
     }
     const types = new Set([type, ...dependsOn, ...columnTypes, ...sortTypes, ...queryTypes, ...queryViewTypes, ...(aggregateTypes ?? [])]);
     // A record's query field values are not in it, so a filter naming one is judged in SQL, never in memory.

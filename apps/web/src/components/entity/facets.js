@@ -255,7 +255,7 @@ export function createFacets(o) {
   };
   const watch = () => {
     if (destroyed) return;
-    const spec = watchSpec(o.type.key, sections().map((s) => s.key), viewFilter(o.state(), o.projectId, o.extra, isList), typeOnly);
+    const spec = watchSpec(o.type.key, sections().map((s) => s.key), viewFilter(o.state(), o.projectId, o.extra, isList), typeOnly, o.type.fields.filter((f) => f.computed).map((f) => f.key));
     const key = JSON.stringify(spec);
     if (unwatch && key === watched) return;
     unwatch?.();

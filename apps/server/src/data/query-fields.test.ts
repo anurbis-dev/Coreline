@@ -8,6 +8,7 @@ import { createTestDb, skipWithoutDb, type TestDb } from "../db/testing.ts";
 import { applyBatch, WriteError } from "./write.ts";
 import { countRecords, queryIds, queryRecords, QueryError } from "./query.ts";
 import { facetCounts, runAggregates } from "./aggregate.ts";
+import { CountsCache } from "./counts-cache.ts";
 import { computeColumns } from "./columns.ts";
 import { exportSchema, importSchema } from "../meta/transfer.ts";
 import { forgetSelectivity, queryFieldTypes, selectiveTypes, selectivity } from "./query-fields.ts";
@@ -267,11 +268,57 @@ describe("query fields", { skip: skipWithoutDb }, () => {
     await assert.rejects(computeColumns(db.pool, schema, await access("ann"), "shot", [ids.s1!], [{ field: "code" }]), QueryError);
   });
 
-  test("grouping is refused for now; filters on query fields work in counts", async () => {
-    await assert.rejects(runAggregates(db.pool, schema, { type: "shot", queries: [{ groupBy: [{ field: "n_tasks" }] }] }), /query field/);
-    await assert.rejects(runAggregates(db.pool, schema, { type: "shot", queries: [{ aggregates: [{ op: "sum", field: "bid_sum" }] }] }), /query field/);
-    const counts = await facetCounts(db.pool, schema, { type: "shot", filter: { field: "n_tasks", op: "gt", value: 0 }, sections: [{ field: "code" }] });
-    assert.equal(counts.code!.total, 2);
+  for (const share of [0.1, 1]) test(`grouping by and summarizing query fields, per reader (${share === 1 ? "grouped pass" : "lookup per row"})`, async () => {
+    selectivity.share = share;
+    forgetSelectivity();
+    try {
+      const run = async (query: Record<string, unknown>, a?: Access, type = "shot") => (await runAggregates(db.pool, schema, { type, queries: [query as never] }, a))[0]!;
+      const groups = (r: { groups: Array<{ by: unknown[]; count: number; values: Record<string, unknown> }> }) => r.groups.map((g) => [g.by[0], g.count]);
+      // All tasks: s1 has 3, s2 1, s3 none (0, not empty).
+      assert.deepEqual(groups(await run({ groupBy: [{ field: "n_tasks" }] })), [[0, 1], [1, 1], [3, 1]]);
+      const sums = await run({ aggregates: [{ op: "sum", field: "bid_sum" }, { op: "avg", field: "n_tasks" }, { op: "max", field: "last_due" }, { op: "percent", field: "anim_status", values: ["wtg"] }] });
+      assert.deepEqual([sums.values["bid_sum:sum"], Number(sums.values["n_tasks:avg"]), sums.values["last_due:max"], Math.round(Number(sums.values["anim_status:percent"]))], [11, 4 / 3, "2026-11-10", 33]);
+      // Per group: open tasks by the latest anim status.
+      const nested = await run({ groupBy: [{ field: "anim_status" }], aggregates: [{ op: "sum", field: "n_open" }] });
+      assert.deepEqual(nested.groups.map((g) => [g.by[0], g.count, g.values["n_open:sum"]]), [["wtg", 1, 2], [null, 2, 0]]);
+      // Buckets: numbers by width, dates by month.
+      assert.deepEqual(groups(await run({ groupBy: [{ field: "n_tasks", bucket: { width: 2 } }] })), [[0, 2], [2, 1]]);
+      assert.deepEqual(groups(await run({ groupBy: [{ field: "last_due", bucket: "month" }] })), [["2026-10-01", 1], ["2026-11-01", 1], [null, 1]]);
+      // Ann sees only her tasks (anim1, anim2 on s1): her groups and sums count those alone (rule 3).
+      const ann = await access("ann");
+      assert.deepEqual(groups(await run({ groupBy: [{ field: "n_tasks" }] }, ann)), [[0, 2], [2, 1]]);
+      assert.equal((await run({ aggregates: [{ op: "sum", field: "n_tasks" }] }, ann)).values["n_tasks:sum"], 2);
+      // A reader who may not see tasks reads no value: one empty group, an empty sum.
+      const notasks = await access("notasks");
+      assert.deepEqual(groups(await run({ groupBy: [{ field: "n_tasks" }] }, notasks)), [[null, 3]]);
+      assert.equal((await run({ aggregates: [{ op: "sum", field: "bid_sum" }] }, notasks)).values["bid_sum:sum"], null);
+      // A reader who may not see bids: a sum of bids is empty for them, a count still counts.
+      const nobid = await access("nobid");
+      assert.deepEqual(groups(await run({ groupBy: [{ field: "bid_sum" }] }, nobid)), [[null, 3]]);
+      // Through a path: tasks by their shot's task count; the asset's task has no shot.
+      assert.deepEqual(groups(await run({ groupBy: [{ field: "entity:shot.n_tasks" }] }, undefined, "task")), [[1, 1], [3, 3], [null, 1]]);
+      assert.deepEqual(groups(await run({ groupBy: [{ field: "entity:shot.n_tasks" }] }, ann, "task")), [[2, 2]]);
+      // The filter panel's sections, with a filter on another query field.
+      const counts = await facetCounts(db.pool, schema, { type: "shot", filter: { field: "n_tasks", op: "gt", value: 0 }, sections: [{ field: "anim_status" }, { field: "n_open", order: "count" }] }, ann);
+      assert.deepEqual(counts.anim_status!.groups, [{ value: "wtg", count: 1 }]);
+      assert.deepEqual(counts.n_open!.groups, [{ value: 2, count: 1 }]);
+    } finally {
+      selectivity.share = 0.1;
+      forgetSelectivity();
+    }
+  });
+
+  test("the filter panel's counts of a query field follow changes of the records it counts (cache)", async () => {
+    const cache = new CountsCache(db.pool);
+    const section = async () => (await facetCounts(db.pool, schema, { type: "shot", sections: [{ field: "n_tasks" }] }, undefined, undefined, cache)).n_tasks!.groups;
+    const before = await section();
+    assert.deepEqual(before, [{ value: 0, count: 1 }, { value: 1, count: 1 }, { value: 3, count: 1 }]);
+    assert.deepEqual(await section(), before);
+    assert.equal(cache.hits, 1);
+    // A task on s3: no shot record changes, but the counts must.
+    const made = await applyBatch(db.pool, schema, null, [{ op: "create", type: "task", fields: { project: P1, name: "extra", entity: { type: "shot", id: ids.s3! } } }]);
+    assert.deepEqual(await section(), [{ value: 1, count: 2 }, { value: 3, count: 1 }]);
+    await applyBatch(db.pool, schema, null, [{ op: "delete", type: "task", id: made.records[0]!.id, version: made.records[0]!.version }]);
   });
 
   test("definitions are checked", async () => {

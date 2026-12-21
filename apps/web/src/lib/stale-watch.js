@@ -12,7 +12,7 @@ const STALE_MS = 1000;
 
 /**
  * @param {() => void} onStale
- * @returns {{ set: (typeKey: string, paths: string[], filter: unknown) => void, stop: () => void }}
+ * @returns {{ set: (typeKey: string, paths: string[], filter: unknown, computed?: string[]) => void, stop: () => void }}
  */
 export function createStaleWatch(onStale) {
   /** @type {(() => void) | null} */
@@ -23,7 +23,7 @@ export function createStaleWatch(onStale) {
   /** @type {ReturnType<typeof setTimeout> | undefined} */
   let timer;
   let again = false;
-  /** @type {{ typeKey: string, paths: string[], filter: unknown } | null} */
+  /** @type {{ typeKey: string, paths: string[], filter: unknown, computed: string[] } | null} */
   let last = null;
   const stale = () => {
     if (stopped) return;
@@ -46,11 +46,12 @@ export function createStaleWatch(onStale) {
    * @param {string} typeKey
    * @param {string[]} paths
    * @param {unknown} filter
+   * @param {string[]} [computed] the type's query fields (ADR-0070), watched like paths
    */
-  const set = (typeKey, paths, filter) => {
+  const set = (typeKey, paths, filter, computed = []) => {
     if (stopped) return;
-    last = { typeKey, paths, filter };
-    const spec = watchSpec(typeKey, paths, filter, typeOnly);
+    last = { typeKey, paths, filter, computed };
+    const spec = watchSpec(typeKey, paths, filter, typeOnly, computed);
     const key = JSON.stringify(spec);
     if (unwatch && key === watched) return;
     unwatch?.();
@@ -66,7 +67,7 @@ export function createStaleWatch(onStale) {
         typeOnly = true;
         unwatch?.();
         unwatch = null;
-        set(last.typeKey, last.paths, last.filter);
+        set(last.typeKey, last.paths, last.filter, last.computed);
       }
     });
   };

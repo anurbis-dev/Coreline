@@ -38,8 +38,6 @@ const RANK = { status: 0, entity: 1, enum: 2, multi_entity: 3, multi_enum: 4, ta
  * @returns {SectionKind | null}
  */
 export function sectionKind(field) {
-  // Counts per value of a query field come later (ADR-0070): the server refuses to group by one for now.
-  if (field.computed) return null;
   if (VALUE_TYPES.has(field.type)) return "values";
   if (DATE_TYPES.has(field.type)) return "date";
   if (NUMBER_TYPES.has(field.type)) return "number";
@@ -242,17 +240,20 @@ export function bucketRange(value, bucket, fieldType = "date") {
 export const MAX_WATCH_PATHS = 40;
 
 /**
- * The field paths through links a filter tree uses (`entity:shot.sequence.status`), each once.
+ * The field paths through links a filter tree uses (`entity:shot.sequence.status`), and the given query fields it
+ * names, each once.
  * @param {unknown} filter
+ * @param {string[]} [computed]
  * @returns {string[]}
  */
-export function filterPaths(filter) {
+export function filterPaths(filter, computed = []) {
   /** @type {Set<string>} */
   const out = new Set();
+  const own = new Set(computed);
   const walk = (/** @type {any} */ f) => {
     if (!f || typeof f !== "object") return;
     if (Array.isArray(f)) return f.forEach(walk);
-    if (typeof f.field === "string" && f.field.includes(".")) out.add(f.field);
+    if (typeof f.field === "string" && (f.field.includes(".") || own.has(f.field))) out.add(f.field);
     for (const k of ["and", "or", "not"]) if (f[k]) walk(f[k]);
   };
   walk(filter);
@@ -267,9 +268,12 @@ export function filterPaths(filter) {
  * @param {string[]} sectionKeys the sections' field paths
  * @param {unknown} filter the counts' full filter (ticks, advanced conditions, the page's own condition)
  * @param {boolean} [typeOnly] the server refused the paths: watch the type alone
+ * @param {string[]} [computed] the type's query fields (ADR-0070): named like paths, since their counts move with the
+ *   records they count
  * @returns {{ type: string, filter: object, aggregates: { paths?: string[] } }}
  */
-export function watchSpec(typeKey, sectionKeys, filter, typeOnly = false) {
-  const paths = typeOnly ? [] : [...new Set([...sectionKeys.filter((k) => k.includes(".")), ...filterPaths(filter)])].sort().slice(0, MAX_WATCH_PATHS);
+export function watchSpec(typeKey, sectionKeys, filter, typeOnly = false, computed = []) {
+  const own = new Set(computed);
+  const paths = typeOnly ? [] : [...new Set([...sectionKeys.filter((k) => k.includes(".") || own.has(k)), ...filterPaths(filter, computed)])].sort().slice(0, MAX_WATCH_PATHS);
   return { type: typeKey, filter: { field: "id", op: "is", value: 0 }, aggregates: paths.length ? { paths } : {} };
 }

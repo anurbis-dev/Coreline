@@ -381,4 +381,21 @@ describe("realtime views", { skip: skipWithoutDb }, () => {
     schema = await meta.load();
     c.close();
   });
+
+  test("counts and summaries of a query field go stale when the records it counts change (ADR-0070)", async () => {
+    const meta = new MetaService(db.pool);
+    await meta.createField(null, "shot", { key: "n_tasks2", label: "Tasks", settings: { query: { type: "task", via: "entity", op: "count" } } } as never);
+    schema = await meta.load();
+    const c = await connect("admin");
+    c.send({ t: "sub", sub: "panel", type: "shot", aggregates: { paths: ["n_tasks2"] } });
+    const view = await c.next((m) => m.t === "view" && m.sub === "panel");
+    assert.ok((view.types as string[]).includes("task"));
+    const shot = (await queryIds(db.pool, schema, { type: "shot" }))[0]!;
+    // No shot changes, but a shot's count does.
+    await write([{ op: "create", type: "task", fields: { project: P, name: "qf2", entity: { type: "shot", id: shot } } }]);
+    assert.deepEqual(await c.next((m) => m.t === "aggregates_stale" && m.sub === "panel"), { t: "aggregates_stale", sub: "panel" });
+    await meta.retireField(null, "shot", "n_tasks2");
+    schema = await meta.load();
+    c.close();
+  });
 });

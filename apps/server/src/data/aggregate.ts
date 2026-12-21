@@ -10,7 +10,7 @@ import type { LoadedSchema } from "../meta/meta.ts";
 import type { Access } from "../auth/permissions.ts";
 import { prepare, QueryError } from "./query.ts";
 import { CountsCache } from "./counts-cache.ts";
-import { filterQueryTypes } from "./query-fields.ts";
+import { filterQueryTypes, querySql, selectiveTypes } from "./query-fields.ts";
 
 export const DATE_BUCKETS = ["day", "week", "month", "year"] as const;
 export type Bucket = (typeof DATE_BUCKETS)[number] | { width: number };
@@ -240,6 +240,14 @@ export async function runAggregates(
     const base = prepare(schema, { type: type.key, ...(q.filter !== undefined ? { filter: q.filter } : {}), timeZone }, access, params.length);
     params.push(...base.params);
 
+    // Query fields of the record itself (ADR-0070) whose child type the reader's row condition keeps few rows of: their
+    // values come from one grouped pass over the reader's children of the rows in scope, joined by the link, as for a
+    // whole-set sort; elsewhere a lookup per row. Paths (a linked record's query field) always look up per row.
+    const ownPaths = [...(q.groupBy ?? []), ...(q.facets ?? []), ...aggs].map((x) => ({ field: typeof x === "string" ? x : (x as { field?: unknown })?.field })).filter((x): x is { field: string } => typeof x.field === "string");
+    const selective = await selectiveTypes(db, schema, access, type.key, ownPaths);
+    /** Grouped passes, by the alias their values are read from; a part joins those its columns read. */
+    const queryJoins: Array<{ alias: string; sql: string }> = [];
+
     // Link hops, shared by every value of this query that goes through the same links.
     const hops = new Map<string, { alias: string; sql: string }>();
     const hop = (steps: readonly PathStep[]): { alias: string; owner: string } => {
@@ -276,13 +284,36 @@ export async function runAggregates(
       if (typeof path !== "string" || path === "") throw new QueryError(`${at}${where}: expected a field path`);
       const v = validateFilter({ field: path, op: "is_null" }, view.schema, type.key);
       if (!v.ok) throw new QueryError(`${at}${where}: ${v.errors.map((e) => e.message).join("; ")}`);
-      // Grouping by and summarizing query fields (ADR-0070) come after measurements; filters on them work.
-      if ((v.filter as ResolvedCondition).field.computed) throw new QueryError(`${at}${where}: "${path}" is a query field; it cannot be grouped or summarized yet`);
       return v.filter as ResolvedCondition;
     };
+    /** One expression per query field and record alias, so a level and a summary of the same field share it. */
+    const queryExprs = new Map<string, string>();
     const valueOf = (c: ResolvedCondition): Native => {
       const { alias, owner } = hop(c.steps);
       const def = c.field;
+      if (def.computed) {
+        // The reader's value (ADR-0070), the same expression filters and sorts use: records and fields they may not
+        // see do not count, and a value they may not read at all is null for every row (rule 3).
+        const id = `${alias}|${owner}|${def.key}`;
+        let expr = queryExprs.get(id);
+        if (expr === undefined) {
+          const joins: string[] = [];
+          const own = c.steps.length === 0;
+          const mode = process.env.QF_AGG ?? "lookup";
+          expr = querySql({ schema, access, params, timeZone }, alias, owner, def, own ? { joins, scope: { table: type.table, where: base.where }, selective, always: mode === "grouped" } : {});
+          for (const sql of joins) queryJoins.push({ alias: /\) (qf\d+g) ON /.exec(sql)![1]!, sql });
+          if (own && !joins.length && mode !== "lookup") {
+            const l = `ql${queryJoins.length + 1}`;
+            queryJoins.push({ alias: l, sql: `LEFT JOIN LATERAL (SELECT ${expr} AS v) ${l} ON TRUE` });
+            expr = `${l}.v`;
+          }
+          // Through a link with no record behind it (or one the reader may not see), there is no value: a count over
+          // no record would read 0.
+          if (!own) expr = `(CASE WHEN ${alias}.id IS NULL THEN NULL ELSE ${expr} END)`;
+          queryExprs.set(id, expr);
+        }
+        return { cols: [expr], json: scalarJson, present: `${expr} IS NOT NULL`, def, normalize: def.type === "datetime" ? instant : asIs };
+      }
       if (def.type === "entity") {
         const link = linkExpressions(storage, alias, owner, def);
         const t = link.type ?? param(def.targets?.[0] ?? "", "text");
@@ -537,6 +568,8 @@ export async function runAggregates(
         if (new RegExp(`\\b${h.alias}\\.`).test(refs)) wanted.add(h.alias);
       }
       const hopJoins = hopList.filter((h) => wanted.has(h.alias)).map((h) => h.sql);
+      // Grouped passes of query fields (ADR-0070) this part reads; they join the record itself, before any hop.
+      const qJoins = queryJoins.filter((j) => new RegExp(`\\b${j.alias}\\.`).test(reads)).map((j) => j.sql);
       // Counts alone over a list: the records are first counted per distinct list value (a project's tasks share a few
       // hundred assignee lists, a handful of tag lists), and only those lists are unnested, each element weighing its
       // list's count. Unnesting every record's list cost most of a cold panel (docs/benchmarks/2026-12-15-counts.md).
@@ -562,7 +595,7 @@ export async function runAggregates(
           ...(lift ? rootRefs.map((r, k) => `${r} AS _h${k}`) : []),
           ...lists.map((u) => `(${u.list})::text AS ${u.alias}_l`),
         ];
-        const pre = `SELECT ${grouped.join(", ")}, count(*) AS _n FROM "${type.table}" t ${lift ? "" : hopJoins.join(" ")} ${where} GROUP BY ${grouped.map((_, i) => i + 1).join(", ")}`;
+        const pre = `SELECT ${grouped.join(", ")}, count(*) AS _n FROM "${type.table}" t ${qJoins.join(" ")} ${lift ? "" : hopJoins.join(" ")} ${where} GROUP BY ${grouped.map((_, i) => i + 1).join(", ")}`;
         const outerHops = lift ? hopJoins.map((j) => rootRefs.reduce((sql, r, k) => sql.replace(new RegExp(`\\b${r.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "g"), `p._h${k}`), j)) : [];
         const cols = [
           ...before.map((c) => (c.raw ? `${c.raw.bucket(`p.${c.name}_r`)} AS ${c.name}` : `p.${c.name}`)),
@@ -576,7 +609,7 @@ export async function runAggregates(
         // Aggregate inputs (v…) are read by every set; level and breakdown columns (g…, b…) only by the sets that group by them.
         const innerCols = inner.filter((c) => (!c.unnest || own.has(c.unnest)) && (c.name[0] === "v" || needed.has(c.name))).map((c) => `${c.sql} AS ${c.name}`);
         if (innerCols.length === 0) innerCols.push("1 AS _one");
-        const joins = [...hopJoins, ...[...unnests.values()].filter((u) => own.has(u.alias)).map((u) => u.sql)];
+        const joins = [...qJoins, ...hopJoins, ...[...unnests.values()].filter((u) => own.has(u.alias)).map((u) => u.sql)];
         // OFFSET 0 keeps the subquery from being flattened: flattened, two columns with the same expression (a level and
         // a breakdown of the same field) would become one grouping expression and the sets could not be told apart.
         from = `SELECT ${innerCols.join(", ")} FROM "${type.table}" t ${joins.join(" ")} ${where} OFFSET 0`;
@@ -986,7 +1019,8 @@ export async function facetCounts(
       if (!useCache || (resolved && !resolved.ok)) return;
       const path = validateFilter({ field: sections[i]!.field, op: "is_null" }, view.schema, input.type);
       // A filter on a query field (ADR-0070) depends on the records it counts.
-      const counted = resolved?.ok ? filterQueryTypes(schema, access, resolved.filter) : [];
+      // A section on a query field, the same: its values move with the records they count.
+      const counted = [...(resolved?.ok ? filterQueryTypes(schema, access, resolved.filter) : []), ...(path.ok ? filterQueryTypes(schema, access, path.filter) : [])];
       const deps = CountsCache.dependencies(access, [input.type, ...counted], [...(resolved?.ok ? [resolved.filter] : []), ...(path.ok ? [path.filter] : [])]);
       cache!.set(cacheKeys[i]!, deps, position, out[keys[i]!]);
     });

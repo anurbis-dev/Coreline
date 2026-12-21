@@ -28,8 +28,8 @@ const NONE = new Set(["longtext", "file", "image", "thumbnail", "step_tasks", "r
  * @returns {string[]}
  */
 export function summaryOps(field) {
-  // Summaries over query fields come later (ADR-0070): the server refuses them for now.
-  if (NONE.has(field.type) || field.computed) return [];
+  // Query fields (ADR-0070) summarize like stored fields of their derived type, with the reader's own values.
+  if (NONE.has(field.type)) return [];
   const ops = [];
   if (NUMBER_TYPES.has(field.type)) ops.push("sum", "avg", "min", "max");
   if (DATE_TYPES.has(field.type)) ops.push("earliest", "latest");

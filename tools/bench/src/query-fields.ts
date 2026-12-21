@@ -8,6 +8,7 @@ import { createPool } from "../../../apps/server/src/db/pool.ts";
 import { migrate } from "../../../apps/server/src/db/migrate.ts";
 import { MetaService, type LoadedSchema } from "../../../apps/server/src/meta/meta.ts";
 import { queryRecords } from "../../../apps/server/src/data/query.ts";
+import { facetCounts, runAggregates, type AggregateQuery } from "../../../apps/server/src/data/aggregate.ts";
 import { AuthService } from "../../../apps/server/src/auth/auth.ts";
 import { PermissionService, type Access } from "../../../apps/server/src/auth/permissions.ts";
 import { summarize, type Summary } from "./stats.ts";
@@ -143,7 +144,25 @@ const cases: Array<[string, number | null, () => Promise<unknown>]> = [
   // A narrow view under a broad condition: 20 shots, the grouped pass reads only their tasks.
   ["Producer (project condition): 20 shots sorted by task count", 150, () => shots({ filter: withQ({ field: "code", op: "in", value: TWENTY }), sort: [{ field: "n_tasks", dir: "desc" }] }, producer)],
   ["Artist (row condition): 20 shots sorted by task count", 150, () => shots({ filter: withQ({ field: "code", op: "in", value: TWENTY }), sort: [{ field: "n_tasks", dir: "desc" }] }, artist)],
+  // Grouping by, counting and summarizing query fields over the whole project (filter panel, grouped grid, summary
+  // row, charts), each one statement over 12,500 shots.
+  ...(
+    [
+      ["Admin: ", undefined],
+      ["Artist (row condition): ", artist],
+      ["Producer (project condition): ", producer],
+    ] as const
+  ).flatMap(([who, a]): Array<[string, number | null, () => Promise<unknown>]> => [
+    [`${who}group project shots by task count`, 150, () => agg({ filter: P1, groupBy: [{ field: "n_tasks" }], aggregates: [{ op: "count" }] }, a)],
+    [`${who}group by latest anim status, sum of bids`, 150, () => agg({ filter: P1, groupBy: [{ field: "anim_status" }], aggregates: [{ op: "sum", field: "bid_sum" }] }, a)],
+    [`${who}summary row: sum, avg, max of query fields`, 150, () => agg({ filter: P1, aggregates: [{ op: "sum", field: "bid_sum" }, { op: "avg", field: "n_tasks" }, { op: "max", field: "n_tasks" }] }, a)],
+    [`${who}filter panel: anim status and task count sections`, 150, () => facetCounts(pool, schema, { type: "shot", filter: P1, sections: [{ field: "anim_status" }, { field: "n_tasks", bucket: { width: 5 } }, { field: "code", limit: 50 }] }, a)],
+  ]),
 ];
+
+function agg(q: AggregateQuery, access?: Access) {
+  return runAggregates(pool, schema, { type: "shot", queries: [q] }, access);
+}
 
 const rows: Array<[string, number | null, Summary]> = [];
 for (const [name, budget, fn] of cases) {

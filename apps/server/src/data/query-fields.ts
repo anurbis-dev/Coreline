@@ -140,6 +140,8 @@ export interface QuerySqlOptions {
    * way, and the lookup per row is as fast or faster there.
    */
   selective?: ReadonlySet<string>;
+  /** With `joins`: the grouped pass whatever the reader's row condition (a whole-set count or summary). */
+  always?: boolean;
 }
 
 /** Share of a child type's rows a row condition may keep and still count as selective (tests may change it). */
@@ -219,7 +221,7 @@ export function querySql(ctx: QuerySqlContext, alias: string, parentType: string
   const storage = schema.storage;
   const via = schema.types.get(spec.type)!.fields.get(spec.via)!.def;
   const conds: string[] = [];
-  const grouped = opts.joins !== undefined && rows !== null && !!opts.selective?.has(spec.type);
+  const grouped = opts.joins !== undefined && (opts.always === true || (rows !== null && !!opts.selective?.has(spec.type)));
   /** The grouped pass: the parent id each child row counts for, and the join that gives one row per element of a list. */
   let key = "";
   let elements = "";

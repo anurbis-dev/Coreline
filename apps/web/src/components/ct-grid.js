@@ -995,7 +995,9 @@ export class CtGrid extends HTMLElement {
     // Deeper groupings than the server takes get totals only.
     const grouped = levels.length > 0 && levels.length <= MAX_SUMMARY_LEVELS && groupsComparable(levels.map((k) => this.fieldOf(k)));
     this.summaryWatch ??= createStaleWatch(() => this.loadSummaries());
-    this.summaryWatch.set(type.key, [...aggregates.map((a) => a.key), ...levels].filter(isPathKey), filter);
+    // Query fields (ADR-0070) are watched like paths: their summaries move with the records they count.
+    const computed = type.fields.filter((f) => f.computed).map((f) => f.key);
+    this.summaryWatch.set(type.key, [...aggregates.map((a) => a.key), ...levels].filter((k) => isPathKey(k) || computed.includes(k)), filter, computed);
     const ticket = ++this.summaryTicket;
     const body = {
       type: type.key,
@@ -2046,8 +2048,8 @@ export class CtGrid extends HTMLElement {
     const pathKeys = new Set([...config.columns.filter((c) => c.visible && isPathKey(c.key)).map((c) => c.key), ...this.state.sort.map((r) => r.field).filter(isPathKey), ...config.group.map((g) => g.field).filter(isPathKey)]);
     const pathColumns = [...pathKeys].map((k) => this.pathField(k)).filter((f) => f !== undefined);
     const sortable = [...this.columnFields(), ...pathColumns].filter((f) => f.type !== "thumbnail" && !["multi_entity", "tags", "multi_enum", "file", "image", "step_tasks", "rollup"].includes(f.type));
-    // Groups are counted on the server, which does not group by query fields yet (ADR-0070).
-    const groupable = [...this.columnFields(), ...pathColumns].filter((f) => f.type !== "thumbnail" && !f.computed && !["longtext", "file", "image", "step_tasks", "rollup"].includes(f.type));
+    // Groups are counted on the server, query fields (ADR-0070) included.
+    const groupable = [...this.columnFields(), ...pathColumns].filter((f) => f.type !== "thumbnail" && !["longtext", "file", "image", "step_tasks", "rollup"].includes(f.type));
     const admin = currentUser()?.isAdmin;
     openMenu({
       point,
