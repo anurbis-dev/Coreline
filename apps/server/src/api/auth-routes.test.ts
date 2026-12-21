@@ -185,6 +185,22 @@ describe("HTTP sign-in and access", { skip: skipWithoutDb }, () => {
     assert.equal((await role([{ entityType: "task", ops: ["view", "edit"], fields: { edit: ["name"] } }])).status, 200);
     assert.equal((await req("POST", "/api/admin/roles/namer/assignments", { token: admin, payload: { userId: u.body.user.id } })).status, 200);
     assert.deepEqual(await editable(nia), { id: false, created_at: false, updated_at: false, project: false, thumbnail: false, name: true, cost: false });
+    // Whether the reader may create the type at all (ADR-0069: "New" is offered only then).
+    const creatable = async (token: string) => (await req("GET", "/api/schema", { token })).body.entityTypes.find((x: { key: string }) => x.key === "task").creatable;
+    assert.equal(await creatable(admin), true);
+    assert.equal(await creatable(nia), false);
+    assert.equal((await role([{ entityType: "task", ops: ["view", "create", "edit"], fields: { edit: ["name"] } }])).status, 200);
+    assert.equal(await creatable(nia), true);
+    // A role that may create but not edit: the fields it may set on a new record are settable, none is editable.
+    assert.equal((await role([{ entityType: "task", ops: ["view", "create"], fields: { edit: ["name"] } }])).status, 200);
+    const fieldsOf = async (token: string) =>
+      Object.fromEntries(
+        (await req("GET", "/api/schema", { token })).body.entityTypes
+          .find((x: { key: string }) => x.key === "task")
+          .fields.filter((f: { builtin: boolean }) => !f.builtin)
+          .map((f: { key: string; editable: boolean; settable: boolean }) => [f.key, [f.editable, f.settable]]),
+      );
+    assert.deepEqual(await fieldsOf(nia), { thumbnail: [false, false], name: [false, true], cost: [false, false] });
     // Without the edit operation no field is editable, whatever the field list says.
     assert.equal((await role([{ entityType: "task", ops: ["view"], fields: { edit: ["name"] } }])).status, 200);
     assert.deepEqual(await editable(nia), { id: false, created_at: false, updated_at: false, project: false, thumbnail: false, name: false, cost: false });
@@ -204,6 +220,13 @@ describe("HTTP sign-in and access", { skip: skipWithoutDb }, () => {
           .map((f: { key: string; editable: boolean }) => [f.key, f.editable]),
       );
     assert.deepEqual(await inProject(pa), { thumbnail: false, name: false, cost: false });
+    // A project role's create grant on projects is "this project": no new project meets it, so "New" is not offered.
+    const pia = await req("POST", "/api/admin/users", { token: admin, payload: { login: "pia", name: "Pia", password: "pia-password-1" } });
+    const piaToken = await login("pia", "pia-password-1");
+    assert.equal((await req("PUT", "/api/admin/roles/b_maker", { token: admin, payload: { name: "B maker", rules: [{ entityType: "*", ops: ["view", "create"] }] } })).status, 200);
+    assert.equal((await req("POST", "/api/admin/roles/b_maker/assignments", { token: admin, payload: { userId: pia.body.user.id, projectId: pb } })).status, 200);
+    const piaTypes = (await req("GET", `/api/schema?project=${pb}`, { token: piaToken })).body.entityTypes;
+    assert.deepEqual(["project", "task"].map((k) => piaTypes.find((x: { key: string }) => x.key === k).creatable), [false, true]);
     assert.deepEqual(await inProject(pb), { thumbnail: false, name: false, cost: true });
 
     // "View as user": where the access comes from. A role through a group, a project role that counts only inside its
