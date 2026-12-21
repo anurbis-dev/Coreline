@@ -1,0 +1,147 @@
+// Gantt save benchmark (ADR-0059, ADR-0071): POST /api/tasks/schedule's server code on a project of 100k tasks, as a
+// drag on the Gantt saves it: a move, a split (dates and pauses), and moves that shift the tasks waiting for them.
+// A drag is saved before the change reaches other clients, so the save is held to the read budget of
+// docs/ARCHITECTURE.md (150 ms server-side) for one task, and to the delivery budget (300 ms) with 200 dependents.
+// Usage: DATABASE_URL=... node src/schedule.ts [--tasks 100000] [--out report.md]
+// The target database is wiped. Bulk data is loaded with SQL; everything measured goes through server code.
+
+import { writeFile } from "node:fs/promises";
+import { createPool } from "../../../apps/server/src/db/pool.ts";
+import { migrate } from "../../../apps/server/src/db/migrate.ts";
+import { MetaService } from "../../../apps/server/src/meta/meta.ts";
+import { adminAccess } from "../../../apps/server/src/auth/permissions.ts";
+import { updateSettings } from "../../../apps/server/src/settings.ts";
+import { scheduleTask } from "../../../apps/server/src/tasks/schedule.ts";
+import type { TasksModel } from "../../../apps/server/src/tasks/model.ts";
+import { addDays, splitAt, joinPause, type SplitDates } from "../../../packages/shared/src/schedule.ts";
+import { summarize, type Summary } from "./stats.ts";
+
+const argv = process.argv.slice(2);
+const arg = (name: string, fallback: string) => {
+  const i = argv.indexOf(name);
+  return i === -1 ? fallback : (argv[i + 1] ?? fallback);
+};
+const TASKS = Number(arg("--tasks", "100000"));
+const OUT = arg("--out", "");
+/** Tasks waiting for the hub task. */
+const FAN = 200;
+
+const url = process.env.DATABASE_URL;
+if (!url) throw new Error("DATABASE_URL is not set");
+const pool = createPool(url, 10);
+
+async function step(label: string, fn: () => Promise<unknown>): Promise<void> {
+  const t0 = performance.now();
+  await fn();
+  console.log(`${label.padEnd(44)} ${((performance.now() - t0) / 1000).toFixed(1)} s`);
+}
+
+await step("reset database", async () => {
+  await pool.query("DROP SCHEMA public CASCADE; CREATE SCHEMA public");
+  const c = await pool.connect();
+  try {
+    await migrate(c);
+  } finally {
+    c.release();
+  }
+});
+const meta = new MetaService(pool);
+await step("schema via MetaService", async () => {
+  await meta.ensureBuiltins();
+  await meta.createEntityType(null, { key: "task", label: "Task" });
+  const f = (key: string, t: string, filterable: boolean, settings?: Record<string, unknown>) => meta.createField(null, "task", { key, label: key, type: t as never, filterable, ...(settings ? { settings } : {}) });
+  await f("name", "text", true);
+  await f("start", "date", true);
+  await f("due", "date", true);
+  await f("upstream_tasks", "multi_entity", true, { targets: ["task"] });
+  await f("pauses", "date_ranges", false);
+});
+
+await step(`bulk load ${TASKS.toLocaleString("en")} tasks`, async () => {
+  await pool.query(`INSERT INTO e_project (id, data) VALUES (1, '{"name":"P1"}')`);
+  // Chains of four (a shot's pipeline): each task but the first of a chain waits for the one before. Task 1 is the hub:
+  // tasks 2 to FAN + 1 wait for it.
+  await pool.query(`INSERT INTO e_task (id, project_id, created_at, updated_at, f_name, f_start, f_due, f_upstream_tasks)
+    SELECT i, 1, now(), now(), 'task_' || i, d, d + 4,
+      CASE WHEN i BETWEEN 2 AND ${FAN + 1} THEN '[{"type":"task","id":1}]'::jsonb
+           WHEN i % 4 <> 1 THEN jsonb_build_array(jsonb_build_object('type', 'task', 'id', i - 1)) END
+    FROM (SELECT i, date '2027-01-04' + (i % 300) AS d FROM generate_series(1, ${TASKS}) i) g`);
+  await pool.query(`SELECT setval(pg_get_serial_sequence('e_task', 'id'), ${TASKS})`);
+});
+await step("vacuum analyze", () => pool.query("VACUUM ANALYZE"));
+const model: TasksModel = { type: "task", link: null, step: null, name: "name", status: null, start: "start", end: "due", dependencies: "upstream_tasks", pauses: "pauses", templates: null };
+await updateSettings(pool, null, { "tasks.model": model });
+const schema = await meta.load();
+const admin = adminAccess({ id: 1, login: "bench", name: "Bench", email: null, isAdmin: true, active: true, person: null, mustChangePassword: false }, schema);
+
+const WARMUP = 3;
+const RUNS = 30;
+async function measure(fn: (i: number) => Promise<unknown>): Promise<Summary> {
+  for (let i = 0; i < WARMUP; i++) await fn(i);
+  const sample: number[] = [];
+  for (let i = 0; i < RUNS; i++) {
+    const t = performance.now();
+    await fn(WARMUP + i);
+    sample.push(performance.now() - t);
+  }
+  return summarize(sample);
+}
+
+/** A task's current state, kept from each save's answer. */
+const state = new Map<number, { version: number; dates: SplitDates }>();
+async function load(id: number) {
+  const r = (await pool.query(`SELECT version, f_start::text AS s, f_due::text AS e FROM e_task WHERE id = $1`, [id])).rows[0];
+  state.set(id, { version: Number(r.version), dates: { start: r.s, end: r.e, pauses: null } });
+}
+async function save(id: number, next: SplitDates, shift: boolean, withPauses: boolean) {
+  const res = await scheduleTask(pool, schema, admin, { id, version: state.get(id)!.version, start: next.start, end: next.end, ...(withPauses ? { pauses: next.pauses } : {}), shift: shift ? "dependents" : "none" });
+  state.set(id, { version: res.record.version, dates: next });
+  return res;
+}
+const nudge = (id: number, i: number) => {
+  const d = state.get(id)!.dates;
+  const by = i % 2 === 0 ? 1 : -1;
+  return { start: addDays(d.start, by), end: addDays(d.end, by), pauses: d.pauses };
+};
+
+const MOVE = 50_001; // the first of a chain, with three tasks after it
+const SPLIT = 60_001;
+for (const id of [1, MOVE, SPLIT]) await load(id);
+const cases: Array<[string, number, (i: number) => Promise<unknown>]> = [
+  ["Move one task", 150, (i) => save(MOVE, nudge(MOVE, i), false, false)],
+  ["Move one task with its 3 dependents", 150, (i) => save(MOVE, nudge(MOVE, i), true, false)],
+  [
+    "Split, then join, with 3 dependents (dates and pauses)",
+    150,
+    (i) => {
+      const d = state.get(SPLIT)!.dates;
+      const next = i % 2 === 0 ? splitAt(d, addDays(d.start, 2))! : joinPause(d, 0)!;
+      return save(SPLIT, next, true, true);
+    },
+  ],
+  [`Move the hub task with its ${FAN} dependents`, 300, (i) => save(1, nudge(1, i), true, false)],
+];
+const rows: Array<[string, Summary, number]> = [];
+for (const [name, budget, fn] of cases) {
+  const s = await measure(fn);
+  rows.push([name, s, budget]);
+  console.log(`${name.padEnd(56)} p50 ${s.p50.toFixed(1)} ms  p95 ${s.p95.toFixed(1)} ms`);
+}
+
+if (OUT) {
+  const version = String((await pool.query("SELECT version() AS v")).rows[0].v).split(",")[0];
+  const lines = [
+    `# Gantt save benchmark, ${new Date().toISOString().slice(0, 10)}`,
+    "",
+    "`tools/bench/src/schedule.ts`: schema through `MetaService`, data bulk-loaded with SQL, every measured call through the server's `scheduleTask` (ADR-0059, ADR-0071) as an administrator, as a Gantt drag saves it.",
+    "",
+    `Dataset: ${TASKS.toLocaleString("en")} tasks in one project, in chains of four, one task with ${FAN} tasks waiting for it. ${version}. ${RUNS} runs after ${WARMUP} warm-up runs.`,
+    "",
+    "| Save | p50 ms | p95 ms | max ms | Budget |",
+    "|---|---|---|---|---|",
+    ...rows.map(([name, s, budget]) => `| ${name} | ${s.p50.toFixed(1)} | ${s.p95.toFixed(1)} | ${s.max.toFixed(1)} | ${s.p95 <= budget ? "pass" : "**fail**"} (${budget}) |`),
+    "",
+  ];
+  await writeFile(OUT, lines.join("\n"));
+}
+await pool.end();

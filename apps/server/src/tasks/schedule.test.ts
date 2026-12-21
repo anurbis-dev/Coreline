@@ -154,13 +154,55 @@ describe("task scheduling", { skip: skipWithoutDb }, () => {
     assert.deepEqual(await dates("d"), [["2027-01-04", "2027-01-05"]], "nothing moved");
   });
 
+  test("split tasks: pauses are written with the dates, follow a move, stay on a resize and move with dependents", async () => {
+    const made = await call("admin", "POST", "/api/batch", {
+      ops: [
+        { op: "create", type: "task", ref: "s", fields: { project: (await get("a")).fields.project, name: "split", start: "2027-04-05", due: "2027-04-09" } },
+        { op: "create", type: "task", ref: "w", fields: { project: (await get("a")).fields.project, name: "waits", start: "2027-04-12", due: "2027-04-20", pauses: [{ from: "2027-04-14", to: "2027-04-15" }], upstream_tasks: [{ type: "task", ref: "s" }] } },
+      ],
+    });
+    assert.equal(made.status, 200, JSON.stringify(made.body));
+    ids.split = made.body.records[0].id;
+    ids.waits = made.body.records[1].id;
+    const pausesOf = async (n: string) => (await get(n)).fields.pauses ?? null;
+    // A split: a day's pause, the end one day later, and the waiting task (with its own pauses) one day later too.
+    const split = await schedule("split", { end: "2027-04-10", pauses: [{ from: "2027-04-07", to: "2027-04-07" }], shift: "dependents" });
+    assert.equal(split.status, 200, JSON.stringify(split.body));
+    assert.equal(split.body.shifted, 1);
+    assert.deepEqual(await pausesOf("split"), [{ from: "2027-04-07", to: "2027-04-07" }]);
+    assert.deepEqual(await dates("waits"), [["2027-04-13", "2027-04-21"]]);
+    assert.deepEqual(await pausesOf("waits"), [{ from: "2027-04-15", to: "2027-04-16" }]);
+    // A move takes the pauses along.
+    const moved = await schedule("split", { start: "2027-04-06", end: "2027-04-11" });
+    assert.equal(moved.status, 200, JSON.stringify(moved.body));
+    assert.deepEqual(await pausesOf("split"), [{ from: "2027-04-08", to: "2027-04-08" }]);
+    // A resize leaves them on their days; one no longer inside is dropped.
+    await schedule("split", { end: "2027-04-12" });
+    assert.deepEqual(await pausesOf("split"), [{ from: "2027-04-08", to: "2027-04-08" }]);
+    await schedule("split", { end: "2027-04-08" });
+    assert.equal(await pausesOf("split"), null);
+    // Pauses are fitted inside the dates, and undo puts them back.
+    const fitted = await schedule("split", { start: "2027-04-06", end: "2027-04-12", pauses: [{ from: "2027-04-01", to: "2027-04-07" }, { from: "2027-04-12", to: "2027-04-13" }] });
+    assert.equal(fitted.status, 200, JSON.stringify(fitted.body));
+    assert.deepEqual(await pausesOf("split"), [{ from: "2027-04-07", to: "2027-04-07" }]);
+    assert.equal((await call("admin", "POST", "/api/undo", { tx: fitted.body.tx })).status, 200);
+    assert.equal(await pausesOf("split"), null);
+    // Without the pauses field in the model, pauses are refused.
+    assert.equal((await call("admin", "PATCH", "/api/settings", { "tasks.model": { ...STARTER_TASKS_MODEL, pauses: null } })).status, 200);
+    try {
+      assert.equal((await schedule("split", { pauses: null })).status, 400);
+    } finally {
+      await call("admin", "PATCH", "/api/settings", { "tasks.model": STARTER_TASKS_MODEL });
+    }
+  });
+
   test("bad requests", async () => {
     const a = await get("a");
     assert.equal((await call("admin", "POST", "/api/tasks/schedule", { id: a.id, version: a.version - 1, end: "2027-01-10" })).status, 409);
     assert.equal((await call("admin", "POST", "/api/tasks/schedule", { id: a.id, version: a.version })).status, 400, "nothing to change");
     assert.equal((await call("admin", "POST", "/api/tasks/schedule", { id: a.id, version: a.version, end: "soon" })).status, 400);
     assert.equal((await call("admin", "POST", "/api/tasks/schedule", { id: 999999, version: 1, end: "2027-01-10" })).status, 409, "as a batch answers for a missing record");
-    assert.equal((await call("admin", "PATCH", "/api/settings", { "tasks.model": { ...STARTER_TASKS_MODEL, end: null } })).status, 200);
+    assert.equal((await call("admin", "PATCH", "/api/settings", { "tasks.model": { ...STARTER_TASKS_MODEL, end: null, pauses: null } })).status, 200);
     try {
       assert.equal((await call("admin", "POST", "/api/tasks/schedule", { id: a.id, version: a.version, start: "2027-01-05" })).status, 400);
     } finally {

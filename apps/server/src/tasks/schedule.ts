@@ -9,6 +9,7 @@ import { applyBatch, ConflictError, type WriteOp } from "../data/write.ts";
 import type { StoredRecord } from "../data/records.ts";
 import { loadSettings } from "../settings.ts";
 import { isTasksModel, modelFor } from "./model.ts";
+import { dayNumber, fitPauses, shiftSplit, type DayRange } from "@coreline/shared";
 
 export const MAX_SHIFTED = 2000;
 /** Tasks walked to find them, dated or not. */
@@ -20,6 +21,8 @@ export interface ScheduleInput {
   version: number;
   start?: string | null;
   end?: string | null;
+  /** The pauses of a split task (ADR-0071), fitted to the new dates; left out, they follow a move and stay on a resize. */
+  pauses?: DayRange[] | null;
   shift?: "none" | "dependents";
 }
 
@@ -43,6 +46,13 @@ function moved(v: unknown, delta: number): unknown {
   if (t === null) return v;
   if (typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v)) return new Date(t + delta).toISOString().slice(0, 10);
   return new Date(t + delta).toISOString();
+}
+
+/** Whole days from one date to another; null unless both are dates. */
+function diffDays(a: unknown, b: unknown): number | null {
+  const x = dayNumber(a);
+  const y = dayNumber(b);
+  return x !== null && y !== null ? y - x : null;
 }
 
 /** Every task that waits for `id` through `deps`, directly or not, that the caller may see; at most `limit`. */
@@ -78,7 +88,8 @@ export async function scheduleTask(pool: pg.Pool, schema: LoadedSchema, access: 
   if (!model || !model.start || !model.end) throw new QueryError("scheduling needs tasks.model with start and end fields you may see (ADR-0059)");
   const shift = input.shift ?? "none";
   if (shift === "dependents" && !model.dependencies) throw new QueryError("shifting dependents needs tasks.model.dependencies (ADR-0059)");
-  if (input.start === undefined && input.end === undefined) throw new QueryError("expected start or end");
+  if (input.start === undefined && input.end === undefined && input.pauses === undefined) throw new QueryError("expected start, end or pauses");
+  if (input.pauses !== undefined && !model.pauses) throw new QueryError("pauses need tasks.model.pauses with a field you may see (ADR-0071)");
   const { type, start, end } = model;
   const task = schema.types.get(type)!;
   // One amount for every date of every dependent: whole days when either field holds dates, so a duration never changes.
@@ -91,6 +102,23 @@ export async function scheduleTask(pool: pg.Pool, schema: LoadedSchema, access: 
   const fields: Record<string, unknown> = {};
   if (input.start !== undefined) fields[start] = input.start;
   if (input.end !== undefined) fields[end] = input.end;
+  const pauses = model.pauses;
+  if (pauses) {
+    const s0 = current.fields[start];
+    const e0 = current.fields[end];
+    const s1 = start in fields ? fields[start] : s0;
+    const e1 = end in fields ? fields[end] : e0;
+    let next: DayRange[] | null;
+    if (input.pauses !== undefined) next = fitPauses(s1, e1, input.pauses);
+    else {
+      // A move takes the pauses along; a resize leaves them on their days, without the ones no longer inside.
+      const ds = diffDays(s0, s1);
+      const de = diffDays(e0, e1);
+      const now = current.fields[pauses] as DayRange[] | null;
+      next = fitPauses(s1, e1, ds !== null && ds === de && ds !== 0 && now ? shiftSplit({ start: s0 as string, end: e0 as string, pauses: now }, ds).pauses : now);
+    }
+    if (JSON.stringify(next) !== JSON.stringify(current.fields[pauses] ?? null)) fields[pauses] = next;
+  }
   const ops: WriteOp[] = [{ op: "update", type, id: input.id, version: input.version, fields }];
 
   let shifted = 0;
@@ -112,6 +140,8 @@ export async function scheduleTask(pool: pg.Pool, schema: LoadedSchema, access: 
         const f: Record<string, unknown> = {};
         for (const k of [start, end]) if (ms(r.fields[k]) !== null) f[k] = moved(r.fields[k], delta);
         if (!Object.keys(f).length) continue;
+        // A split dependent keeps its pauses: they move with it (ADR-0071). Pauses need date fields, so delta is whole days.
+        if (pauses && Array.isArray(r.fields[pauses])) f[pauses] = shiftSplit({ start: "1970-01-01", end: "1970-01-01", pauses: r.fields[pauses] as DayRange[] }, Math.round(delta / DAY)).pauses;
         ops.push({ op: "update", type, id: r.id, version: r.version, fields: f });
         shifted++;
       }

@@ -9,12 +9,17 @@
  * @typedef {import("./schema.js").Schema} Schema
  * @typedef {import("./schema.js").Field} Field
  * @typedef {import("./schema.js").EntityType} EntityType
- * @typedef {{ type: EntityType, start: Field, end: Field, dependencies: Field | null, name: Field | null, status: Field | null }} GanttModel
- * @typedef {{ from: number, to: number, start: boolean, end: boolean, inverted?: boolean }} Bar `from`/`to` in days;
- *   `start`/`end`: whether that date is set (a bar with one date is one day long); `inverted`: the start is after the
- *   end (drawn between them, not dragged)
+ * @typedef {{ type: EntityType, start: Field, end: Field, dependencies: Field | null, name: Field | null, status: Field | null,
+ *   pauses: Field | null }} GanttModel `pauses`: the split task's pauses (ADR-0071), only with date start and end
+ * @typedef {{ from: number, to: number }} Span days, `to` excluded
+ * @typedef {{ from: number, to: number, start: boolean, end: boolean, inverted?: boolean, segments?: Span[] }} Bar
+ *   `from`/`to` in days; `start`/`end`: whether that date is set (a bar with one date is one day long); `inverted`: the
+ *   start is after the end (drawn between them, not dragged); `segments`: the work of a split task, when it has pauses
  * @typedef {"move" | "start" | "end"} DragMode
+ * @typedef {{ start?: string, end?: string, pauses?: import("/shared/schedule.ts").DayRange[] | null }} ScheduleDates
  */
+
+import { dayNumber, fitPauses, segmentsOf } from "/shared/schedule.ts";
 
 const DAY = 86_400_000;
 
@@ -33,7 +38,17 @@ export function ganttModelOf(schema, model, typeKey) {
   const end = field(model.end);
   const dated = (/** @type {Field | null} */ f) => f !== null && (f.type === "date" || f.type === "datetime");
   if (!type || !dated(start) || !dated(end)) return null;
-  return { type, start: /** @type {Field} */ (start), end: /** @type {Field} */ (end), dependencies: field(model.dependencies), name: field(model.name), status: field(model.status) };
+  const pauses = field(model.pauses ?? null);
+  const split = pauses?.type === "date_ranges" && start?.type === "date" && end?.type === "date";
+  return {
+    type,
+    start: /** @type {Field} */ (start),
+    end: /** @type {Field} */ (end),
+    dependencies: field(model.dependencies),
+    name: field(model.name),
+    status: field(model.status),
+    pauses: split ? pauses : null,
+  };
 }
 
 /**
@@ -76,7 +91,11 @@ export function barOf(fields, gm) {
   if (s === null && e === null) return null;
   if (s !== null && e !== null) {
     const startEnd = s + (gm.start.type === "date" ? 1 : 0);
-    return { from: Math.min(s, e), to: Math.max(e, startEnd), start: true, end: true, ...(startEnd > e ? { inverted: true } : {}) };
+    const bar = { from: Math.min(s, e), to: Math.max(e, startEnd), start: true, end: true, ...(startEnd > e ? { inverted: true } : {}) };
+    const pauses = gm.pauses ? fitPauses(fields[gm.start.key], fields[gm.end.key], fields[gm.pauses.key]) : null;
+    if (!pauses) return bar;
+    const segments = segmentsOf(/** @type {string} */ (fields[gm.start.key]), /** @type {string} */ (fields[gm.end.key]), pauses).map((r) => ({ from: /** @type {number} */ (dayNumber(r.from)), to: /** @type {number} */ (dayNumber(r.to)) + 1 }));
+    return { ...bar, segments };
   }
   if (s !== null) return { from: s, to: s + 1, start: true, end: false };
   return { from: /** @type {number} */ (e) - 1, to: /** @type {number} */ (e), start: false, end: true };
@@ -89,7 +108,8 @@ export function barOf(fields, gm) {
  * @param {GanttModel} gm
  * @param {DragMode} mode
  * @param {number} days
- * @returns {{ start?: string, end?: string } | null} null when nothing changes
+ * A split task's pauses move with it, and stay on their days on a resize (the ones no longer inside dropped).
+ * @returns {ScheduleDates | null} null when nothing changes
  */
 export function dragDates(bar, gm, mode, days) {
   const whole = gm.start.type === "date" || gm.end.type === "date";
@@ -97,7 +117,7 @@ export function dragDates(bar, gm, mode, days) {
   // A start after the end is fixed in the table first: a drag would write dates nobody chose.
   if (by === 0 || bar.inverted) return null;
   const endValue = (/** @type {number} */ to) => valueOf(gm.end.type === "date" ? to - 1 : to, gm.end.type);
-  /** @type {{ start?: string, end?: string }} */
+  /** @type {ScheduleDates} */
   const out = {};
   if (mode === "move") {
     if (bar.start) out.start = valueOf(bar.from + by, gm.start.type);
@@ -112,7 +132,56 @@ export function dragDates(bar, gm, mode, days) {
     if (to === bar.to) return null;
     out.end = endValue(to);
   }
+  if (bar.segments) {
+    const pauses = pausesOf(bar);
+    const at = (/** @type {string} */ d) => valueOf(/** @type {number} */ (dayNumber(d)) + by, "date");
+    if (mode === "move") out.pauses = pauses.map((p) => ({ from: at(p.from), to: at(p.to) }));
+    else out.pauses = fitPauses(out.start ?? valueOf(bar.from, "date"), out.end ?? valueOf(bar.to - 1, "date"), pauses);
+  }
   return out;
+}
+
+/**
+ * The pauses of a split bar: the days between its segments.
+ * @param {Bar} bar
+ * @returns {{ from: string, to: string }[]}
+ */
+export function pausesOf(bar) {
+  const segs = bar.segments ?? [];
+  return segs.slice(1).map((s, i) => ({ from: valueOf(/** @type {Span} */ (segs[i]).to, "date"), to: valueOf(s.from - 1, "date") }));
+}
+
+/**
+ * Where a day falls on a bar: the index of the segment, or of the pause, that holds it.
+ * @param {Bar} bar
+ * @param {number} day
+ * @returns {{ segment: number } | { pause: number } | null}
+ */
+export function partAt(bar, day) {
+  if (day < bar.from || day >= bar.to) return null;
+  const segs = bar.segments;
+  if (!segs) return { segment: 0 };
+  for (let i = 0; i < segs.length; i++) {
+    const s = /** @type {Span} */ (segs[i]);
+    if (day >= s.from && day < s.to) return { segment: i };
+    if (day < s.from) return { pause: i - 1 };
+  }
+  return null;
+}
+
+/**
+ * A task's dates and pauses as the shared split functions take them, or null when it cannot be split (no pause field,
+ * a missing date, or a start after the end).
+ * @param {Record<string, unknown>} fields
+ * @param {GanttModel} gm
+ * @returns {import("/shared/schedule.ts").SplitDates | null}
+ */
+export function splitDatesOf(fields, gm) {
+  if (!gm.pauses) return null;
+  const start = fields[gm.start.key];
+  const end = fields[gm.end.key];
+  if (typeof start !== "string" || typeof end !== "string" || dayNumber(start) === null || dayNumber(end) === null || start > end) return null;
+  return { start, end, pauses: fitPauses(start, end, fields[gm.pauses.key]) };
 }
 
 /**

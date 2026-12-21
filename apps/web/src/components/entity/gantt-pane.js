@@ -6,12 +6,15 @@
 // `tasks.model`); a bar's menu removes a dependency. Arrows show dependencies: between rows drawn, to the edge toward
 // a task in a row above or below, and as a short dashed stub to a task not on the page. A bar that starts before what
 // it waits for ends is marked. A focused bar moves with the arrow keys (Shift: its end, Alt: its start), saved once
-// the keys rest.
+// the keys rest. A split task (ADR-0071) is drawn as its segments joined by a line across each pause: dragging a
+// segment moves it alone, dragging the line moves the whole task; Alt+click or the menu splits it at a day, and the
+// menu joins the parts around a pause.
 
 import { t } from "../../i18n/index.js";
 import { api } from "../../lib/api.js";
 import { h, render } from "../../lib/dom.js";
-import { barOf, defaultRange, dragDates, farLinks, startsTooEarly, todayDay, upstreamOf } from "../../lib/gantt.js";
+import { barOf, defaultRange, dragDates, farLinks, partAt, splitDatesOf, startsTooEarly, todayDay, upstreamOf, valueOf } from "../../lib/gantt.js";
+import { joinPause, moveSegment, splitAt } from "/shared/schedule.ts";
 import { saveField } from "../../lib/save.js";
 import { choicesOf } from "../../lib/schema.js";
 import { iconButton } from "../../ui/controls.js";
@@ -24,6 +27,7 @@ import { Windowed } from "./windowed.js";
  * @typedef {import("../../lib/gantt.js").GanttModel} GanttModel
  * @typedef {import("../../lib/gantt.js").Bar} Bar
  * @typedef {import("../../lib/live-view.js").RecordData} RecordData
+ * @typedef {import("../../lib/gantt.js").ScheduleDates} ScheduleDates
  */
 
 const SVG = "http://www.w3.org/2000/svg";
@@ -38,7 +42,7 @@ export class GanttPane {
   el = h("aside", { class: "ct-gantt", "aria-label": t("gantt.title") });
   bar = h("div", { class: "ct-gantt__bar" });
   head = h("div", { class: "ct-gantt__head", "aria-hidden": "true" });
-  /** Tasks being saved, with the dates they are drawn at meanwhile. @type {Map<number, { start?: string, end?: string }>} */
+  /** Tasks being saved, with the dates they are drawn at meanwhile. @type {Map<number, ScheduleDates>} */
   pending = new Map();
   range = defaultRange(todayDay());
   /** The zoom and range the scale was last drawn for. */
@@ -287,7 +291,11 @@ export class GanttPane {
   pendingFields(record) {
     const p = this.pending.get(record.id) ?? this.nudgeDates(record);
     if (!p) return {};
-    return { ...(p.start !== undefined ? { [this.gm.start.key]: p.start } : {}), ...(p.end !== undefined ? { [this.gm.end.key]: p.end } : {}) };
+    return {
+      ...(p.start !== undefined ? { [this.gm.start.key]: p.start } : {}),
+      ...(p.end !== undefined ? { [this.gm.end.key]: p.end } : {}),
+      ...(p.pauses !== undefined && this.gm.pauses ? { [this.gm.pauses.key]: p.pauses } : {}),
+    };
   }
 
   /**
@@ -307,17 +315,21 @@ export class GanttPane {
     });
     const status = gm.status ?? page.type?.fields.find((f) => f.type === "status");
     const color = status ? choicesOf(page.schema, status).find((c) => c.key === fields[status.key])?.color : undefined;
+    const dw = this.dayWidth();
+    // A split task: its segments over a line across the pauses (the line is the bar itself, and moves the whole task).
+    const segments = bar.segments?.map((s, i) => h("span", { class: "ct-gantt__seg", "data-seg": i, style: `left:${(s.from - bar.from) * dw}px;width:${(s.to - s.from) * dw}px` }));
     const el = h(
       "div",
       {
-        class: `ct-gantt__task${early ? " ct-gantt__task--early" : ""}${this.pending.has(record.id) ? " ct-gantt__task--saving" : ""}`,
+        class: `ct-gantt__task${segments ? " ct-gantt__task--split" : ""}${early ? " ct-gantt__task--early" : ""}${this.pending.has(record.id) ? " ct-gantt__task--saving" : ""}`,
         "data-task": record.id,
         tabindex: "0",
         title: early ? t("gantt.earlyHint", { task: label }) : label,
         "aria-label": label,
-        "aria-description": t("gantt.keyHint"),
-        style: `left:${this.x(bar.from)}px;width:${Math.max(6, (bar.to - bar.from) * this.dayWidth())}px`,
+        "aria-description": this.gm.pauses ? `${t("gantt.keyHint")} ${t("gantt.splitHint")}` : t("gantt.keyHint"),
+        style: `left:${this.x(bar.from)}px;width:${Math.max(6, (bar.to - bar.from) * dw)}px`,
       },
+      segments ?? null,
       h("span", { class: "ct-gantt__handle ct-gantt__handle--start", "data-mode": "start" }),
       h("span", { class: "ct-gantt__label" }, label),
       h("span", { class: "ct-gantt__handle ct-gantt__handle--end", "data-mode": "end" }),
@@ -543,9 +555,11 @@ export class GanttPane {
     // Not while a cell is being edited (the table keeps its editor), nor while this task is saved.
     if (!record || this.pending.has(id) || this.page.editing) return;
     const mode = /** @type {HTMLElement | null} */ (target.closest("[data-mode]"))?.dataset.mode ?? "move";
+    const seg = /** @type {HTMLElement | null} */ (target.closest("[data-seg]"));
     e.preventDefault();
     barEl.setPointerCapture(e.pointerId);
     if (mode === "link") this.dragLink(e, barEl, record);
+    else if (mode === "move" && seg) this.dragSegment(e, barEl, seg, record, Number(seg.dataset.seg));
     else this.dragBar(e, barEl, record, /** @type {import("../../lib/gantt.js").DragMode} */ (mode));
   }
 
@@ -581,11 +595,82 @@ export class GanttPane {
       this.page.scheduleDraw();
       const dx = u.clientX - startX;
       if (Math.abs(dx) < CLICK) {
-        if (u.type === "pointerup") this.page.onRowClick(record.id, u);
+        if (u.type === "pointerup") this.click(record, u);
         return;
       }
       const dates = u.type === "pointerup" ? dragDates(bar, this.gm, mode, dx / this.dayWidth()) : null;
       if (dates) void this.schedule(record, dates);
+    };
+    barEl.addEventListener("pointermove", move);
+    barEl.addEventListener("pointerup", up);
+    barEl.addEventListener("pointercancel", up);
+  }
+
+  /**
+   * A click on a bar selects its row as the table does; Alt+click splits a task at the day clicked (ADR-0071).
+   * @param {RecordData} record
+   * @param {PointerEvent} u
+   */
+  click(record, u) {
+    if (u.altKey && this.gm.pauses) {
+      const split = this.splitAtPoint(record, u.clientX);
+      if (split) void this.schedule(record, split, "split");
+      return;
+    }
+    this.page.onRowClick(record.id, u);
+  }
+
+  /**
+   * The day under a point of the screen.
+   * @param {number} clientX
+   */
+  dayAt(clientX) {
+    return Math.floor(this.range.from + (clientX - this.win.rows.getBoundingClientRect().left) / this.dayWidth());
+  }
+
+  /**
+   * A task split at the day under a point: its new dates and pauses, or null when it cannot be split there.
+   * @param {RecordData} record
+   * @param {number} clientX
+   * @returns {ScheduleDates | null}
+   */
+  splitAtPoint(record, clientX) {
+    const split = splitDatesOf(record.fields, this.gm);
+    return split ? splitAt(split, valueOf(this.dayAt(clientX), "date")) : null;
+  }
+
+  /**
+   * Moves one segment of a split task with the pointer; on release, saves the dates and pauses it gives. The pauses
+   * beside it give way, and a segment stops at its neighbour (they join). A short drag is a click.
+   * @param {PointerEvent} e
+   * @param {HTMLElement} barEl
+   * @param {HTMLElement} segEl
+   * @param {RecordData} record
+   * @param {number} index
+   */
+  dragSegment(e, barEl, segEl, record, index) {
+    const split = splitDatesOf(record.fields, this.gm);
+    if (!split) return;
+    const startX = e.clientX;
+    const left = parseFloat(segEl.style.left) || 0;
+    this.page.editing = true;
+    const move = (/** @type {PointerEvent} */ m) => {
+      segEl.style.left = `${left + m.clientX - startX}px`;
+    };
+    const up = (/** @type {PointerEvent} */ u) => {
+      barEl.removeEventListener("pointermove", move);
+      barEl.removeEventListener("pointerup", up);
+      barEl.removeEventListener("pointercancel", up);
+      this.page.editing = false;
+      this.page.scheduleDraw();
+      const dx = u.clientX - startX;
+      if (Math.abs(dx) < CLICK) {
+        if (u.type === "pointerup") this.click(record, u);
+        return;
+      }
+      const next = u.type === "pointerup" ? moveSegment(split, index, Math.round(dx / this.dayWidth())) : null;
+      if (next) void this.schedule(record, next, "partMoved");
+      else this.draw();
     };
     barEl.addEventListener("pointermove", move);
     barEl.addEventListener("pointerup", up);
@@ -632,9 +717,10 @@ export class GanttPane {
   /**
    * Saves a drag: the task's new dates, and the tasks waiting for it when the pane says so; the toast offers undo.
    * @param {RecordData} record
-   * @param {{ start?: string, end?: string }} dates
+   * @param {ScheduleDates} dates
+   * @param {"moved" | "split" | "joined" | "partMoved"} [done] what the toast says was done
    */
-  async schedule(record, dates) {
+  async schedule(record, dates, done = "moved") {
     this.pending.set(record.id, dates);
     this.draw();
     try {
@@ -644,7 +730,7 @@ export class GanttPane {
       // The saved task (its dates and version) is drawn at once; tasks moved with it arrive live.
       if (res.record) this.page.view?.put(res.record);
       const tx = res.tx;
-      const message = res.shifted ? t("gantt.movedWith", { count: res.shifted }) : t("gantt.moved");
+      const message = res.shifted ? t("gantt.movedWith", { count: res.shifted }) : t(`gantt.${done}`);
       if (tx !== null && tx !== undefined) showUndo(message, () => api("POST", "/undo", { tx }));
     } catch (e) {
       showError(e);
@@ -677,16 +763,33 @@ export class GanttPane {
   }
 
   /**
-   * A bar's menu: the tasks it waits for, each to stop waiting for.
+   * A bar's menu (right-click, or a long press on a touch screen): split the task at the day pressed or join the parts
+   * around the pause pressed (ADR-0071), and the tasks it waits for, each to stop waiting for.
    * @param {MouseEvent} e
    */
   onContextMenu(e) {
     const barEl = /** @type {HTMLElement | null} */ (/** @type {HTMLElement} */ (e.target).closest("[data-task]"));
     const deps = this.gm.dependencies;
-    if (!barEl || !deps) return;
+    if (!barEl || (!deps && !this.gm.pauses)) return;
     const record = this.page.view?.records.get(Number(barEl.dataset.task));
     if (!record) return;
     e.preventDefault();
+    /** @type {import("../../ui/popover.js").MenuItem[]} */
+    const parts = [];
+    const busy = this.pending.has(record.id) || this.page.editing;
+    if (this.gm.pauses && !busy) {
+      const split = this.splitAtPoint(record, e.clientX);
+      if (split) parts.push({ label: t("gantt.splitHere"), onSelect: () => void this.schedule(record, split, "split") });
+      const bar = barOf(record.fields, this.gm);
+      const part = bar ? partAt(bar, this.dayAt(e.clientX)) : null;
+      const dates = splitDatesOf(record.fields, this.gm);
+      const joined = part && "pause" in part && dates ? joinPause(dates, part.pause) : null;
+      if (joined) parts.push({ label: t("gantt.joinParts"), onSelect: () => void this.schedule(record, joined, "joined") });
+    }
+    if (!deps) {
+      if (parts.length) void openMenu({ point: { x: e.clientX, y: e.clientY }, items: parts });
+      return;
+    }
     const ups = upstreamOf(record.fields, this.gm);
     const nameOf = (/** @type {number} */ id) => {
       const r = this.page.view?.records.get(id);
@@ -695,7 +798,10 @@ export class GanttPane {
     };
     void openMenu({
       point: { x: e.clientX, y: e.clientY },
-      items: ups.length
+      items: [
+        ...parts,
+        ...(parts.length ? [{ separator: true }] : []),
+        ...(ups.length
         ? [
             { heading: t("gantt.waitsFor") },
             ...ups.map((id) => ({
@@ -706,7 +812,8 @@ export class GanttPane {
               },
             })),
           ]
-        : [{ heading: t("gantt.waitsForNothing") }],
+        : [{ heading: t("gantt.waitsForNothing") }]),
+      ],
     });
   }
 }

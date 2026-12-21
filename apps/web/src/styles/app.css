@@ -5734,6 +5734,41 @@ a.ct-overview__part:focus-visible {
   opacity: 1;
 }
 
+/* A split task (ADR-0071): its segments over a line across the pauses. The label lets presses through to the part
+   under it, so a press on a segment moves the segment and one on the line moves the whole task. */
+.ct-gantt__task--split {
+  background: none;
+  border-color: transparent;
+}
+
+.ct-gantt__task--split::before {
+  position: absolute;
+  top: 50%;
+  right: 0;
+  left: 0;
+  content: "";
+  border-top: 2px dotted var(--ct-gantt-color, var(--ct-accent));
+}
+
+.ct-gantt__seg {
+  position: absolute;
+  top: -1px;
+  bottom: -1px;
+  box-sizing: border-box;
+  background: color-mix(in srgb, var(--ct-gantt-color, var(--ct-accent)) 35%, var(--ct-bg));
+  border: 1px solid var(--ct-gantt-color, var(--ct-accent));
+  border-radius: 4px;
+}
+
+.ct-gantt__task--split .ct-gantt__label {
+  position: relative;
+  pointer-events: none;
+}
+
+.ct-gantt__task--split .ct-gantt__handle {
+  position: relative;
+}
+
 /* Task templates admin (plan B3): a template per row, and its tasks as an editable list. */
 .ct-templates__row {
   display: flex;

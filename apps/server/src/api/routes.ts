@@ -624,6 +624,8 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
                 version: { type: "integer", minimum: 1 },
                 start: dateValue,
                 end: dateValue,
+                // Split tasks (ADR-0071): checked by the field's type on write.
+                pauses: { anyOf: [{ type: "array", maxItems: 100, items: { type: "object" } }, { type: "null" }] },
                 shift: { enum: ["none", "dependents"] },
               },
             },

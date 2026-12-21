@@ -6,7 +6,7 @@ import { dirname } from "node:path";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { WebSocket } from "ws";
-import { availablePlugins, edlRows, enabledPlugins, parseCsv, parseEdl, PathError, type SoftwareDef } from "@coreline/shared";
+import { availablePlugins, edlRows, enabledPlugins, joinAll, joinPause, parseCsv, parseEdl, PathError, pauseAt, splitAt, type DayRange, type SoftwareDef, type SplitDates } from "@coreline/shared";
 import { envVar, makeFolders, nextWorkFile, publishFile, TargetExistsError, type ApiCall } from "@coreline/shared/node";
 
 export const EXIT = { ok: 0, usage: 1, auth: 2, notFound: 3, conflict: 4, invalid: 5, server: 6 } as const;
@@ -63,7 +63,8 @@ Records      query TYPE [--filter JSON] [--sort f,-g] [--limit N] [--all] [--del
              create TYPE --set k=v... [--tz ZONE] | update TYPE ID --version N --set k=v... | delete TYPE ID --version N
              restore TYPE ID --version N | batch FILE|-
 Tasks        tasks templates [TYPE] | tasks apply-template TYPE --ids 1,2,3 [--template ID]   (ADR-0058; undo with the printed tx)
-             tasks schedule ID [--start D] [--end D] [--shift] [--version V]   (ADR-0059; --shift moves the tasks that wait for it)
+             tasks schedule ID [--start D] [--end D] [--pauses JSON|none] [--shift] [--version V]   (ADR-0059; --shift moves the tasks that wait for it)
+             tasks split ID --at DATE [--days N] [--shift] | tasks join ID (--at DATE | --all) [--shift]   (ADR-0071; split tasks)
              tasks log TASK DURATION [--date D] [--note TEXT] | tasks time TASK...   (ADR-0059; DURATION like 1h30m, 90m, 5400)
 Workload     workload [--from DATE] [--weeks N] [--project ID] [--people 1,2] [--group ID] [--tz ZONE]   (ADR-0064; people × weeks)
 Bulk         bulk TYPE (--ids 1,2,3 | --filter JSON) [--set k=v...] [--add field=N...] [--append field=JSON...]
@@ -824,7 +825,7 @@ async function workload(rest: string[], io: Io): Promise<unknown> {
 /** Task templates (ADR-0058): list them, or apply them to records as one batch with undo. */
 async function tasks(rest: string[], io: Io): Promise<unknown> {
   const [sub, ...more] = rest;
-  const usage = "tasks templates [TYPE] | tasks apply-template TYPE --ids 1,2,3 [--template ID] | tasks schedule ID [--start D] [--end D] [--shift] [--version V] | tasks log TASK DURATION [--date D] [--note TEXT] | tasks time TASK...";
+  const usage = "tasks templates [TYPE] | tasks apply-template TYPE --ids 1,2,3 [--template ID] | tasks schedule ID [--start D] [--end D] [--pauses JSON|none] [--shift] [--version V] | tasks split ID --at DATE [--days N] [--shift] | tasks join ID (--at DATE | --all) [--shift] | tasks log TASK DURATION [--date D] [--note TEXT] | tasks time TASK...";
   const api = await client(io);
   if (sub === "templates") {
     const [type] = parse(more, {}).positionals;
@@ -888,10 +889,18 @@ async function tasks(rest: string[], io: Io): Promise<unknown> {
     return api.call("POST", "/api/batch", { ops: [{ op: "create", type: tl.type, fields }] });
   }
   if (sub === "schedule") {
-    const { values, positionals } = parse(more, { start: { type: "string" }, end: { type: "string" }, shift: { type: "boolean" }, version: { type: "string" } });
+    const { values, positionals } = parse(more, { start: { type: "string" }, end: { type: "string" }, pauses: { type: "string" }, shift: { type: "boolean" }, version: { type: "string" } });
     const [idText] = need(positionals, 1, usage);
     const id = int(idText!, "ID");
-    if (values.start === undefined && values.end === undefined) throw new CliError(EXIT.usage, `usage: coreline ${usage}`);
+    if (values.start === undefined && values.end === undefined && values.pauses === undefined) throw new CliError(EXIT.usage, `usage: coreline ${usage}`);
+    let pauses: unknown;
+    if (values.pauses !== undefined) {
+      try {
+        pauses = values.pauses === "none" ? null : JSON.parse(values.pauses);
+      } catch {
+        throw new CliError(EXIT.usage, '--pauses expects JSON like [{"from":"2027-01-06","to":"2027-01-07"}], or none');
+      }
+    }
     let version = values.version !== undefined ? int(values.version, "--version") : undefined;
     if (version === undefined) {
       // The current version: read the task through the task type the model names.
@@ -905,8 +914,32 @@ async function tasks(rest: string[], io: Io): Promise<unknown> {
       version,
       ...(values.start !== undefined ? { start: date(values.start) } : {}),
       ...(values.end !== undefined ? { end: date(values.end) } : {}),
+      ...(values.pauses !== undefined ? { pauses } : {}),
       ...(values.shift ? { shift: "dependents" } : {}),
     });
+  }
+  if (sub === "split" || sub === "join") {
+    // Split tasks (ADR-0071): the new dates and pauses come from the shared functions the web Gantt uses.
+    const { values, positionals } = parse(more, { at: { type: "string" }, days: { type: "string" }, all: { type: "boolean" }, shift: { type: "boolean" } });
+    const [idText] = need(positionals, 1, usage);
+    const id = int(idText!, "ID");
+    if (sub === "split" ? !values.at || values.all : !values.at === !values.all) throw new CliError(EXIT.usage, `usage: coreline ${usage}`);
+    const model = ((await api.call("GET", "/api/ui-settings")) as { settings: { "tasks.model": { type: string; start: string | null; end: string | null; pauses?: string | null } | null } }).settings["tasks.model"];
+    if (!model?.start || !model.end || !model.pauses) throw new CliError(EXIT.invalid, "split tasks are off: set tasks.model with start, end and pauses (ADR-0071)");
+    const task = (await api.call("GET", `/api/records/${model.type}/${id}`)) as { version: number; fields: Record<string, unknown> };
+    const start = task.fields[model.start];
+    const end = task.fields[model.end];
+    if (typeof start !== "string" || typeof end !== "string") throw new CliError(EXIT.invalid, "the task needs a start and an end date to be split");
+    const now: SplitDates = { start, end, pauses: (task.fields[model.pauses] as DayRange[] | null) ?? null };
+    let next: SplitDates | null;
+    if (sub === "split") next = splitAt(now, values.at!, values.days !== undefined ? int(values.days, "--days") : 1);
+    else if (values.all) next = now.pauses ? joinAll(now) : null;
+    else {
+      const i = pauseAt(now, values.at!);
+      next = i < 0 ? null : joinPause(now, i);
+    }
+    if (!next) throw new CliError(EXIT.invalid, sub === "split" ? "cannot split there: the day and the day before it must both be work days of the task" : "no pause there to join");
+    return api.call("POST", "/api/tasks/schedule", { id, version: task.version, start: next.start, end: next.end, pauses: next.pauses, ...(values.shift ? { shift: "dependents" } : {}) });
   }
   if (sub === "apply-template") {
     const { values, positionals } = parse(more, { ids: { type: "string" }, template: { type: "string" } });

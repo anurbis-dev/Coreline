@@ -24,6 +24,8 @@ export const TASK_SLOTS = [
   { key: "start", types: ["date", "datetime"], optional: true },
   { key: "end", types: ["date", "datetime"], optional: true },
   { key: "dependencies", types: ["multi_entity"], optional: true, selfLink: true },
+  // Split tasks (ADR-0071); the server also wants date start and end fields.
+  { key: "pauses", types: ["date_ranges"], optional: true },
 ];
 
 /** @type {Slot[]} */

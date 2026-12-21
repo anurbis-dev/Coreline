@@ -12,7 +12,7 @@ import { checkQuerySpec, queryReferences, QuerySpecError, type QuerySpec } from 
 export const KEY_RE = /^[a-z][a-z0-9_]{0,39}$/;
 /** Field keys taken by built-in fields and system columns. */
 export const RESERVED_FIELD_KEYS = new Set(["id", "project", "created_at", "updated_at", "created_by", "updated_by", "version", "data", "deleted_at"]);
-const NOT_FILTERABLE: ReadonlySet<FieldType> = new Set(["longtext", "file", "image"]);
+const NOT_FILTERABLE: ReadonlySet<FieldType> = new Set(["longtext", "file", "image", "date_ranges"]);
 
 export class MetaError extends Error {}
 
