@@ -8,7 +8,7 @@ import { ApiError, api } from "./api.js";
  * @typedef {import("./schema.js").EntityType} EntityType
  * @typedef {import("./schema.js").Field} Field
  * @typedef {{ field: string } | { path: string } | { link: string } | { latest: { type: string, via: string, field: string, filter?: unknown, sort?: unknown } }} ThumbnailSource
- * @typedef {{ file: number, url: string, width: number | null, height: number | null }} Thumbnail
+ * @typedef {{ file: number, url: string, width: number | null, height: number | null, scrub?: import("./scrub.js").ScrubSprite }} Thumbnail
  */
 
 /** The column key the server returns thumbnails under. */

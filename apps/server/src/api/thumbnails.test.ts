@@ -142,6 +142,7 @@ describe("thumbnails (ADR-0028)", { skip: skipWithoutDb }, () => {
     assert.equal(tasks[task].file, png.id, "a task shows its shot's own picture");
     assert.equal(tasks[taskOfVersions].file, exr.id, "and the picture its shot shows from versions");
     assert.equal((await thumbs("admin", "version"))[empty].file, mov.id, "a version without media shows its shot's thumbnail");
+    assert.equal(t[ids.poster].scrub, undefined, "a video without a scrub sprite has none");
 
     // Ann may not see versions: only pictures uploaded onto the shots themselves.
     const a = await thumbs("ann", "shot");
@@ -152,6 +153,27 @@ describe("thumbnails (ADR-0028)", { skip: skipWithoutDb }, () => {
     assert.equal(c.body.values[ids.fromVersion].pic.file, exr.id);
   });
 
+
+  test("a video's poster comes with its scrub sprite, not while the file is processed again (ADR-0013)", async () => {
+    const mov = await file("scrub.mov", "video/quicktime", 50_000_000, [["web", "video/mp4"], ["poster", "image/jpeg"], ["scrub", "image/jpeg"]]);
+    const layout = { frames: 48, columns: 10, rows: 5, tileWidth: 240, tileHeight: 135, interval: 0.5 };
+    await db.pool.query("UPDATE renditions SET extra = $2 WHERE file_id = $1 AND kind = 'scrub'", [mov.id, JSON.stringify(layout)]);
+    const shot = await create("shot", { code: "scrub" });
+    await create("version", { entity: { type: "shot", id: shot }, media: mov });
+    const pic = (await thumbs("admin", "shot"))[shot];
+    assert.match(pic.url, /\/poster\?/);
+    assert.match(pic.scrub.url, new RegExp(`^/api/media/${mov.id}/scrub\\?exp=\\d+&sig=`));
+    assert.deepEqual({ ...pic.scrub, url: undefined }, { url: undefined, frames: 48, columns: 10, rows: 5, tileWidth: 240, tileHeight: 135 });
+    // The signed address serves the sprite.
+    const served = await app.inject({ method: "GET", url: pic.scrub.url });
+    assert.notEqual(served.statusCode, 403);
+
+    await db.pool.query("UPDATE files SET status = 'processing' WHERE id = $1", [mov.id]);
+    assert.equal((await thumbs("admin", "shot"))[shot].scrub, undefined, "the sprite may change while processed again");
+    await db.pool.query("UPDATE files SET status = 'ready' WHERE id = $1", [mov.id]);
+    await db.pool.query("UPDATE renditions SET extra = $2 WHERE file_id = $1 AND kind = 'scrub'", [mov.id, JSON.stringify({ frames: 60, columns: 10, rows: 5 })]);
+    assert.equal((await thumbs("admin", "shot"))[shot].scrub, undefined, "an incomplete layout is left out");
+  });
   test("realtime marks thumbnails stale when their sources change, and export keeps the sources", async () => {
     const schema = await meta.load();
     const access = await perms.accessFor({ id: 1, isAdmin: true } as Parameters<PermissionService["accessFor"]>[0], schema);

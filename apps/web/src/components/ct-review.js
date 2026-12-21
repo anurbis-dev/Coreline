@@ -30,6 +30,7 @@ import { goBack, navigate, replaceAddress } from "../lib/router.js";
 import { THUMBNAIL_COLUMN, THUMBNAIL_KEY } from "../lib/thumbnails.js";
 import { links, NAMES_EVENT } from "../lib/links.js";
 import { icon } from "../ui/icons.js";
+import { scrubAttrs } from "../ui/scrub.js";
 import { createAnnotator } from "../vendor/sight/annotate.js";
 import { createCompare } from "../vendor/sight/compare.js";
 import { mountImage } from "../vendor/sight/viewers/image.js";
@@ -58,7 +59,7 @@ const DAILIES_KEY = "coreline-screen-dailies";
  * @typedef {{ list: { type: string, id: number }, field: string, media: string, name: string, items: { type: string, id: number }[],
  *   at: { type: string, id: number } | null, lastIndex: number, backHref: string, targetType: string, nav: HTMLElement, strip: HTMLElement,
  *   prev: HTMLButtonElement, next: HTMLButtonElement, position: HTMLElement, stripBtn: HTMLButtonElement, thru: HTMLButtonElement,
- *   playThrough: boolean, autoplay: boolean, thumbs: Map<number, string>, projectId: number | null, session: string,
+ *   playThrough: boolean, autoplay: boolean, thumbs: Map<number, { url: string, scrub?: unknown, at: number }>, projectId: number | null, session: string,
  *   dailiesBtn: HTMLButtonElement, dailies: DailiesNote | null }} Screen
  */
 
@@ -965,6 +966,7 @@ export class CtReview extends HTMLElement {
         sc.items.map((item, i) => {
           const current = sameRef(item, sc.at);
           const thumb = sc.thumbs.get(item.id);
+          const thumbUrl = thumb?.url ?? "";
           return h(
             "li",
             {},
@@ -983,7 +985,7 @@ export class CtReview extends HTMLElement {
                 }),
               },
               h("span", { class: "ct-screen__n ct-num" }, String(i + 1)),
-              h("span", { class: "ct-screen__thumb" }, thumb ? h("img", { src: thumb, alt: "", loading: "lazy", decoding: "async" }) : null),
+              h("span", { class: "ct-screen__thumb", ...(thumb && thumbUrl ? scrubAttrs(thumb, thumb.at) : {}) }, thumbUrl ? h("img", { src: thumbUrl, alt: "", loading: "lazy", decoding: "async" }) : null),
               h("span", { class: "ct-screen__name" }, links.name(item) ?? `#${item.id}`),
             ),
           );
@@ -1059,7 +1061,10 @@ export class CtReview extends HTMLElement {
     if (!ids.length) return;
     try {
       const { values } = await api("POST", "/columns", { type: sc.targetType, ids, columns: [THUMBNAIL_COLUMN] });
-      for (const id of ids) sc.thumbs.set(id, String(values?.[id]?.[THUMBNAIL_KEY]?.url ?? ""));
+      for (const id of ids) {
+        const pic = values?.[id]?.[THUMBNAIL_KEY];
+        sc.thumbs.set(id, { url: String(pic?.url ?? ""), scrub: pic?.scrub, at: Date.now() });
+      }
       if (this.screen === sc) this.drawStrip();
     } catch {
       // No pictures: the strip shows names.

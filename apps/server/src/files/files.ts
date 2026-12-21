@@ -7,7 +7,7 @@ import type pg from "pg";
 import { findMember, isZip, memberType, openMember, readZipIndex, ZipError, type ZipMember } from "./zip.ts";
 import type { StorageRegistry } from "./storage.ts";
 import { loadSettings } from "../settings.ts";
-import type { Picture } from "../data/columns.ts";
+import type { Picture, ScrubSprite } from "../data/columns.ts";
 
 export const MAX_CHUNK = 64 * 1024 ** 2;
 export const UPLOAD_HOURS = 24;
@@ -296,19 +296,26 @@ export class FileService {
     const out = new Map<number, Picture>();
     if (!fileIds.length) return out;
     const r = await this.pool.query(
-      `SELECT f.id, f.mime, f.size, f.width, f.height, f.status, f.original_deleted_at, r.kind, r.mime AS r_mime, r.width AS r_width, r.height AS r_height
-         FROM files f LEFT JOIN renditions r ON r.file_id = f.id AND r.kind IN ('thumb', 'poster', 'web')
+      `SELECT f.id, f.mime, f.size, f.width, f.height, f.status, f.original_deleted_at, r.kind, r.mime AS r_mime, r.width AS r_width, r.height AS r_height, r.extra AS r_extra
+         FROM files f LEFT JOIN renditions r ON r.file_id = f.id AND r.kind IN ('thumb', 'poster', 'web', 'scrub')
         WHERE f.id = ANY($1::bigint[])`,
       [fileIds],
     );
     // The same URLs for an hour, so browsers keep thumbnails cached across refreshes; still valid five hours or more.
     const exp = (Math.floor(Date.now() / 1000 / 3600) + 1) * 3600 + URL_SECONDS - 3600;
+    const signed = (id: number, kind: string) => `${baseUrl}/api/media/${id}/${kind}?exp=${exp}&sig=${this.sign(id, kind, exp)}`;
     const rank = (kind: string) => PICTURE_KINDS.indexOf(kind);
     const best = new Map<number, { kind: string; width: number | null; height: number | null }>();
     const processing = new Set<number>();
+    const scrubs = new Map<number, Omit<ScrubSprite, "url">>();
     for (const row of r.rows) {
       const id = Number(row.id);
       if (row.status === "processing") processing.add(id);
+      if (row.kind === "scrub") {
+        const layout = scrubLayout(row.r_extra);
+        if (layout) scrubs.set(id, layout);
+        continue;
+      }
       const options: Array<{ kind: string; width: number | null; height: number | null }> = [];
       if (row.kind && String(row.r_mime).startsWith("image/")) options.push({ kind: row.kind, width: row.r_width, height: row.r_height });
       if (!row.original_deleted_at && BROWSER_IMAGES.has(row.mime) && Number(row.size) <= MAX_ORIGINAL_PICTURE) options.push({ kind: "original", width: row.width, height: row.height });
@@ -317,7 +324,11 @@ export class FileService {
         if (!current || rank(o.kind) < rank(current.kind)) best.set(id, o);
       }
     }
-    for (const [id, b] of best) out.set(id, { url: `${baseUrl}/api/media/${id}/${b.kind}?exp=${exp}&sig=${this.sign(id, b.kind, exp)}`, width: b.width, height: b.height });
+    for (const [id, b] of best) {
+      // Hover scrubbing goes with a video's poster; not while the file is processed again, as its sprite may change.
+      const layout = b.kind === "poster" && !processing.has(id) ? scrubs.get(id) : undefined;
+      out.set(id, { url: signed(id, b.kind), width: b.width, height: b.height, ...(layout ? { scrub: { url: signed(id, "scrub"), ...layout } } : {}) });
+    }
     for (const id of processing) if (!out.has(id)) out.set(id, { processing: true });
     return out;
   }
@@ -549,3 +560,16 @@ export async function moveFile(pool: pg.Pool, storages: StorageRegistry, fileId:
   return true;
 }
 
+
+/** The tile layout the worker stored with a scrub sprite (ADR-0013), or null when it is incomplete. */
+export function scrubLayout(extra: unknown): Omit<ScrubSprite, "url"> | null {
+  const e = (extra ?? {}) as Record<string, unknown>;
+  const n = (k: string) => (Number.isInteger(e[k]) && (e[k] as number) > 0 ? (e[k] as number) : null);
+  const frames = n("frames");
+  const columns = n("columns");
+  const rows = n("rows");
+  const tileWidth = n("tileWidth");
+  const tileHeight = n("tileHeight");
+  if (!frames || !columns || !rows || !tileWidth || !tileHeight || columns * rows < frames) return null;
+  return { frames, columns, rows, tileWidth, tileHeight };
+}
