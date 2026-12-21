@@ -233,11 +233,15 @@ export function installScrub() {
   // Touch: a sideways drag on the thumbnail scrubs; up or down is left to the browser (CSS touch-action: pan-y).
   /** @type {{ id: number, el: HTMLElement, sprite: ScrubSprite, x: number, y: number, scrubbing: boolean } | null} */
   let touch = null;
-  let swallowClickUntil = 0;
+  /** The thumbnail just scrubbed by touch: the click that may follow on it is not a tap. */
+  /** @type {{ el: HTMLElement, until: number } | null} */
+  let swallow = null;
   document.addEventListener(
     "pointerdown",
     (e) => {
       if (e.pointerType !== "touch" || !e.isPrimary) return;
+      // A new touch: whatever click the last scrub might have produced is gone (browsers often send none).
+      swallow = null;
       const el = scrubbable(e.target);
       const s = el ? spriteOf(el) : null;
       touch = el && s ? { id: e.pointerId, el, sprite: s, x: e.clientX, y: e.clientY, scrubbing: false } : null;
@@ -271,7 +275,7 @@ export function installScrub() {
   const touchEnd = (/** @type {PointerEvent} */ e) => {
     if (!touch || e.pointerId !== touch.id) return;
     // A scrub is not a tap: the click that follows does not open the record or the file picker.
-    if (touch.scrubbing && e.type === "pointerup") swallowClickUntil = performance.now() + 600;
+    if (touch.scrubbing && e.type === "pointerup") swallow = { el: touch.el, until: performance.now() + 600 };
     if (touch.scrubbing) end();
     touch = null;
   };
@@ -280,8 +284,12 @@ export function installScrub() {
   window.addEventListener(
     "click",
     (e) => {
-      if (performance.now() > swallowClickUntil) return;
-      swallowClickUntil = 0;
+      const s = swallow;
+      if (!s) return;
+      swallow = null;
+      // The thumbnail may have been drawn again meanwhile: then any thumbnail the click lands on counts.
+      const on = s.el.isConnected ? e.target instanceof Node && s.el.contains(e.target) : scrubbable(e.target) !== null;
+      if (performance.now() > s.until || !on) return;
       e.preventDefault();
       e.stopPropagation();
     },

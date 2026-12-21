@@ -1664,11 +1664,21 @@ textarea.ct-field__input {
 
 /*
  * Hover scrubbing on video thumbnails (ADR-0013, ui/scrub.js): the sprite frame under the pointer drawn over the
- * poster, with a thin position mark; a moving bar while the sprite loads. A sideways touch drag scrubs (pan-y).
+ * poster, with a thin position mark; a moving bar while the sprite loads. A sideways touch drag scrubs (pan-y), except
+ * in rows that scroll sideways.
  */
 [data-scrub] {
   position: relative;
+  /* Plain pan-y first: Safari drops the declaration with pinch-zoom. */
+  touch-action: pan-y;
   touch-action: pan-y pinch-zoom;
+}
+
+/* Inside rows that scroll sideways, a sideways swipe keeps scrolling them (touch scrubbing is off there; the mouse
+   still scrubs). */
+.ct-table [data-scrub],
+.ct-overview__strip [data-scrub] {
+  touch-action: auto;
 }
 
 .ct-scrub {
