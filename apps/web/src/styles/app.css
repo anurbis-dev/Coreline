@@ -3061,8 +3061,15 @@ ct-record-view {
   color: var(--ct-accent-highlight);
 }
 
-.ct-record__panel-link {
+.ct-record__panel-links {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--ct-space-1) var(--ct-space-3);
   margin-left: auto;
+}
+
+.ct-record__panel-link {
   font-size: var(--ct-text-sm);
   font-weight: 400;
   letter-spacing: 0;

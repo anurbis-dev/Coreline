@@ -98,3 +98,24 @@ export function canCreateHere(type, projectId) {
   if (type.projectScoped && (projectId === null || type.enabled === false)) return false;
   return unfillable(type).length === 0;
 }
+
+/**
+ * The value that links a new record to `ref` through `field`: the reference, or a list of it for a multi-entity field.
+ * @param {Field} field
+ * @param {{ type: string, id: number }} ref
+ */
+export function linkValue(field, ref) {
+  const one = { type: ref.type, id: ref.id };
+  return field.type === "multi_entity" ? [one] : one;
+}
+
+/**
+ * Whether "New" can be offered on a record's tab of records linking to it through `field`: as canCreateHere, and the
+ * reader may set that field, since the new record is created already linked.
+ * @param {EntityType} type
+ * @param {Field} field
+ * @param {number | null} projectId
+ */
+export function canCreateLinked(type, field, projectId) {
+  return canCreateHere(type, projectId) && formFields(type).some((f) => f.key === field.key);
+}

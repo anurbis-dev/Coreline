@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { canCreateHere, createOp, formFields, formGroups, missingValues, unfillable } from "./create-form.js";
+import { canCreateHere, canCreateLinked, createOp, formFields, formGroups, linkValue, missingValues, unfillable } from "./create-form.js";
 
 const field = (key, extra = {}) => ({ key, label: key, type: "text", required: false, builtin: false, ...extra });
 const type = {
@@ -67,4 +67,19 @@ test("New is offered where the reader may create and the type is used", () => {
   assert.equal(canCreateHere(/** @type {any} */ (withPicture), 4), false);
   const locked = { ...type, fields: [...type.fields, field("owner", { required: true, settable: false, settings: { default: "x" } })] };
   assert.equal(canCreateHere(/** @type {any} */ (locked), 4), true, "a default fills it");
+});
+
+test("New on a linked tab: created already linked, so the reader must be able to set the link", () => {
+  const task = {
+    ...type,
+    key: "task",
+    fields: [field("name", { required: true }), field("entity", { type: "entity" }), field("shots", { type: "multi_entity" }), field("owner_link", { type: "entity", settable: false })],
+  };
+  const ref = { type: "shot", id: 7 };
+  assert.deepEqual(linkValue(/** @type {any} */ (task.fields[1]), ref), ref);
+  assert.deepEqual(linkValue(/** @type {any} */ (task.fields[2]), ref), [ref]);
+  assert.equal(canCreateLinked(/** @type {any} */ (task), /** @type {any} */ (task.fields[1]), 4), true);
+  assert.equal(canCreateLinked(/** @type {any} */ (task), /** @type {any} */ (task.fields[3]), 4), false, "a link the reader may not set");
+  assert.equal(canCreateLinked(/** @type {any} */ ({ ...task, creatable: false }), /** @type {any} */ (task.fields[1]), 4), false);
+  assert.equal(canCreateLinked(/** @type {any} */ (task), /** @type {any} */ (task.fields[1]), null), false, "no project");
 });
