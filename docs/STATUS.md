@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-16
+Last updated: 2026-12-21
 
 ## Current stage
 
@@ -293,6 +293,11 @@ Query fields (ADR-0070, `stage/p15-query-fields-adr`, 2026-12-16; asked for by t
   - Result: the artist's sorts went from 158–174 ms to 17–28 ms p95 (count, latest, sum). A producer's project-wide condition and readers without one keep the lookup per row: same numbers as `main`.
   - Report: `docs/benchmarks/2026-12-21-query-fields-grouped.md`.
 - **Next.** Grouping by query fields in group counts and summaries, after measurements (ADR-0070).
+
+Compact forms (P18, asked for by the owner: "forms and dialogs are too big"; two PRs, `stage/p18-compact-forms-<n>`):
+- **One shared layout** (`docs/forms.md`): label left of the control in a two-column grid, checkboxes in the control column, hints as one muted line (cut with a mouse, whole on hover; wrapped on touch), boxed sections with a small title on the frame, dialogs sized to their content, two columns of fields for long forms (by itself from 9 short rows, `lib/form-layout.js`), label above again below 40rem. Sizes follow the density tokens.
+- **PR 1, the shared layout and Admin (`stage/p18-compact-forms-1`).** `lib/form.js`: `formRow`, `formSection`, `hintLine`, field options `wide` / `section` / `type: "note"`, `openForm({ columns })`. CSS in the "Forms" block of `app.css`. Admin moved onto it: entity types and fields (the query field definition, the status rollup and key options are boxed sections), status lists, roles (rule cards are sections), users, notification rules, project configuration (software in two columns), task templates, server Settings (groups are sections), studio models (two columns of slots, parts are sections). Add field (Text) at 1440×900: 632 → 463 px; add software 1678 px scrolling → 572 px; role 868 px scrolling → 717 px; task model 868 px scrolling → 698 px. Screenshots: `docs/plans/shotgrid-parity/p18/`.
+- **PR 2 (next): everything else**: create-record dialog, record-layout editor, note composer, account settings, and the remaining custom dialogs (filter, view defaults, add to list, import).
 
 ## Next steps
 

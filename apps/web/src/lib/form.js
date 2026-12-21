@@ -1,18 +1,23 @@
-// Dialog forms for the admin panel: a list of inputs, a submit that may fail with a server error, confirmations.
+// Dialog forms: a list of inputs, a submit that may fail with a server error, confirmations. The layout is the
+// shared compact one (P18, docs/forms.md): labels left of their controls, two columns of fields for long forms.
 
 import { t } from "../i18n/index.js";
 import { ApiError, errorMessageKey } from "./api.js";
 import { h, render } from "./dom.js";
+import { rowKind, useColumns } from "./form-layout.js";
 
 /**
  * @typedef {{ value: string, label: string }} Option
- * @typedef {{ key: string, label: string, hint?: string, required?: boolean, disabled?: boolean } & (
+ * @typedef {{ key: string, label: string, hint?: string, required?: boolean, disabled?: boolean, wide?: boolean } & (
  *   { type: "text" | "password" | "textarea" | "number" | "color", value?: string | number | null, placeholder?: string, code?: boolean }
  *   | { type: "select", value?: string | null, options: Option[] }
  *   | { type: "checkbox", value?: boolean }
  *   | { type: "checks", value?: string[], options: Option[] }
- *   | { type: "custom", element: HTMLElement, read: () => unknown }
+ *   | { type: "custom", element: HTMLElement, read: () => unknown, section?: boolean }
+ *   | { type: "note" }
  * )} FormField
+ * `wide`: the label above and the control across the whole form; `section`: a custom editor in a boxed frame titled
+ * by the label; `note`: the label as a paragraph across the form (a confirmation's text).
  */
 
 /**
@@ -27,17 +32,59 @@ export function errorText(e) {
 }
 
 /**
+ * One row of a compact form (P18): the label left of the control, an optional hint as one muted line under it.
+ * `wide` puts the label above and the control across the whole form, for editors that need the room. Other
+ * screens build their rows with this too, so every form shares one layout.
+ * @param {string} label
+ * @param {HTMLElement} control
+ * @param {{ id?: string, hint?: string | null | undefined, wide?: boolean, className?: string }} [o]
+ */
+export function formRow(label, control, o = {}) {
+  const cls = ["ct-form__field", o.wide ? "ct-form__field--wide" : "", o.className ?? ""].filter(Boolean).join(" ");
+  return h(
+    "div",
+    { class: cls },
+    o.id ? h("label", { class: "ct-label", for: o.id }, label) : h("span", { class: "ct-label" }, label),
+    control,
+    hintLine(o.hint),
+  );
+}
+
+/**
+ * A hint as one muted line; with a mouse a long one is cut and shown whole on hover.
+ * @param {string | null | undefined} text
+ */
+export function hintLine(text) {
+  return text ? h("p", { class: "ct-form__hint ct-form__hint--line ct-muted", title: text }, text) : null;
+}
+
+/**
+ * A boxed section of a form, titled on its frame; its rows keep the form's label column.
+ * @param {string} title
+ * @param {import("./dom.js").Child[]} children
+ * @param {{ className?: string }} [o]
+ */
+export function formSection(title, children, o = {}) {
+  return h("fieldset", { class: o.className ? `ct-form__section ${o.className}` : "ct-form__section" }, h("legend", { class: "ct-form__section-title" }, title), children);
+}
+
+/**
  * @param {FormField} f
  * @returns {{ el: HTMLElement, read: () => unknown }}
  */
 function input(f) {
   const id = `ct-form-${f.key}`;
-  const labelled = (/** @type {HTMLElement} */ control) =>
-    h("div", { class: "ct-form__field" }, h("label", { class: "ct-label", for: id }, f.label), control, f.hint ? h("p", { class: "ct-form__hint ct-muted" }, f.hint) : null);
+  const kind = rowKind(f);
+  const labelled = (/** @type {HTMLElement} */ control) => formRow(f.label, control, { id, hint: f.hint, wide: kind === "wide" });
   switch (f.type) {
+    case "note":
+      return { el: h("p", { class: "ct-form__note" }, f.label), read: () => null };
     case "checkbox": {
       const box = h("input", { type: "checkbox", id, checked: Boolean(f.value), disabled: f.disabled });
-      return { el: h("label", { class: "ct-check" }, box, f.label), read: () => box.checked };
+      return {
+        el: h("div", { class: "ct-form__field ct-form__field--check" }, h("label", { class: "ct-check" }, box, f.label), hintLine(f.hint)),
+        read: () => box.checked,
+      };
     }
     case "select": {
       const select = h(
@@ -54,7 +101,7 @@ function input(f) {
         return { o, box, el: h("label", { class: "ct-check" }, box, o.label) };
       });
       return {
-        el: h("fieldset", { class: "ct-form__checks" }, h("legend", { class: "ct-label" }, f.label), boxes.map((b) => b.el)),
+        el: h("fieldset", { class: "ct-form__checks" }, h("legend", { class: "ct-label" }, f.label), boxes.map((b) => b.el), hintLine(f.hint)),
         read: () => boxes.filter((b) => b.box.checked).map((b) => b.o.value),
       };
     }
@@ -64,6 +111,7 @@ function input(f) {
       return { el: labelled(area), read: () => area.value };
     }
     case "custom":
+      if (kind === "section") return { el: formSection(f.label, [f.element, hintLine(f.hint)]), read: f.read };
       return { el: labelled(f.element), read: f.read };
     default: {
       const field = h("input", {
@@ -84,14 +132,16 @@ function input(f) {
 /**
  * Shows a form; `submit` gets the values by key. The dialog closes when it resolves and shows the error when it
  * rejects. Resolves true after a successful submit, false when cancelled.
- * @param {{ title: string, fields: FormField[], submitLabel?: string, submit: (values: Record<string, any>) => Promise<unknown>, danger?: boolean }} options
+ * The dialog sizes to its content; `columns` lays the fields out in two columns ("auto": when there are many).
+ * @param {{ title: string, fields: FormField[], submitLabel?: string, submit: (values: Record<string, any>) => Promise<unknown>, danger?: boolean, columns?: boolean | "auto" }} options
  * @returns {Promise<boolean>}
  */
-export function openForm({ title, fields, submitLabel, submit, danger }) {
+export function openForm({ title, fields, submitLabel, submit, danger, columns = "auto" }) {
   const inputs = fields.map((f) => ({ f, ...input(f) }));
+  const twoColumns = useColumns(fields, columns);
   const error = h("p", { class: "ct-form__error", role: "alert" });
   const button = h("button", { type: "submit", class: danger ? "ct-button ct-button--danger" : "ct-button ct-button--primary" }, submitLabel ?? t("form.save"));
-  const dialog = h("dialog", { class: "ct-dialog", "aria-label": title });
+  const dialog = h("dialog", { class: twoColumns ? "ct-dialog ct-dialog--fit ct-dialog--columns" : "ct-dialog ct-dialog--fit", "aria-label": title });
   let saved = false;
   render(
     dialog,
@@ -118,7 +168,7 @@ export function openForm({ title, fields, submitLabel, submit, danger }) {
         },
       },
       h("h2", { class: "ct-dialog__title" }, title),
-      h("div", { class: "ct-dialog__body ct-form" }, inputs.map((i) => i.el), error),
+      h("div", { class: twoColumns ? "ct-dialog__body ct-form ct-form--columns" : "ct-dialog__body ct-form" }, inputs.map((i) => i.el), error),
       h(
         "div",
         { class: "ct-dialog__actions" },
@@ -149,7 +199,7 @@ export class FormError extends Error {}
  * @param {() => Promise<unknown>} run
  */
 export function confirmAction(title, text, action, run) {
-  return openForm({ title, fields: [{ key: "text", label: text, type: "custom", element: h("span"), read: () => null }], submitLabel: action, danger: true, submit: run });
+  return openForm({ title, fields: [{ key: "text", label: text, type: "note" }], submitLabel: action, danger: true, submit: run });
 }
 
 /**

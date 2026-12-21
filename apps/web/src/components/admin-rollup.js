@@ -51,7 +51,7 @@ export function rollupEditor(schema, type, field, parentChoices) {
   const otherwise = /** @type {HTMLSelectElement} */ (h("select", { class: "ct-input", id: `ct-rollup-${++ids}` }));
   const auto = /** @type {HTMLInputElement} */ (h("input", { type: "checkbox", checked: Boolean(stored?.auto) }));
   const list = h("ol", { class: "ct-rollup__rules" });
-  const body = h("div", { class: "ct-rollup__body" });
+  const body = h("div", { class: "ct-form ct-rollup__body" });
   /** The rows as edited; values of another field stay, so switching the field back keeps them. @type {RuleRow[]} */
   const rows = rowsOf(stored);
   /** "Otherwise", as chosen ("" is no suggestion). */
@@ -221,7 +221,7 @@ export function rollupEditor(schema, type, field, parentChoices) {
 
   const element = h(
     "div",
-    { class: "ct-rollup" },
+    { class: "ct-form__rows ct-rollup" },
     h("label", { class: "ct-check" }, on, t("rollup.on")),
     sources.length ? null : h("p", { class: "ct-form__hint ct-muted" }, t("rollup.noSources", { type: type.label })),
     broken && stored ? h("p", { class: "ct-form__error", role: "alert" }, t("rollup.broken", { link: `${stored.type}.${stored.via}`, field: stored.field })) : null,

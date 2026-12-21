@@ -263,7 +263,7 @@ function setPasswordForm(user, self) {
   return openForm({
     title: t("account.setPasswordFor", { name: user.name }),
     fields: [
-      { key: "password", label: t("account.password"), type: "custom", element: h("div", { class: "ct-form" }, fresh.elements), read: fresh.read },
+      { key: "password", label: t("account.password"), type: "custom", section: true, element: h("div", { class: "ct-form__rows" }, fresh.elements), read: fresh.read },
       { key: "mustChange", label: t("account.mustChangeNext"), type: "checkbox", value: false },
       revokeField(self),
     ],
@@ -282,7 +282,7 @@ async function resetPassword(user, self) {
   let temporary = null;
   const ok = await openForm({
     title: t("account.resetPasswordFor", { name: user.name }),
-    fields: [{ key: "text", label: t("account.resetIntro"), type: "custom", element: h("span"), read: () => null }, revokeField(self)],
+    fields: [{ key: "text", label: t("account.resetIntro"), type: "note" }, revokeField(self)],
     submitLabel: t("account.resetPassword"),
     danger: true,
     submit: async (v) => {
@@ -697,7 +697,7 @@ function editRole(role, roles, schema) {
     fields: [
       { key: "name", label: t("admin.name"), type: "text", required: true, value: role?.name ?? "" },
       ...(role ? [] : [/** @type {import("../lib/form.js").FormField} */ ({ key: "key", label: t("admin.key"), type: "text", required: true, hint: t("admin.keyHint") })]),
-      { key: "rules", label: t("admin.rules"), type: "custom", element: builder.element, read: builder.read },
+      { key: "rules", label: t("admin.rules"), type: "custom", wide: true, element: builder.element, read: builder.read },
       { key: "projectViews", label: t("admin.abilityProjectViews"), hint: t("admin.abilityProjectViewsHint"), type: "checkbox", value: role?.abilities?.includes("project_views") ?? false },
       { key: "projectLayouts", label: t("admin.abilityProjectLayouts"), hint: t("admin.abilityProjectLayoutsHint"), type: "checkbox", value: role?.abilities?.includes("project_layouts") ?? false },
     ],
@@ -787,11 +787,11 @@ function ruleBuilder(schema, initial) {
     };
     return h(
       "section",
-      { class: "ct-rules__rule", "aria-label": t("admin.rule", { n: i + 1 }) },
+      { class: "ct-form__section ct-rules__rule", "aria-label": t("admin.rule", { n: i + 1 }) },
       h(
         "div",
-        { class: "ct-rules__head" },
-        h("span", { class: "ct-rules__title" }, t("admin.rule", { n: i + 1 })),
+        { class: "ct-form__section-head" },
+        h("span", { class: "ct-form__section-title" }, t("admin.rule", { n: i + 1 })),
         h("span", { class: "ct-dialog__spacer" }),
         iconButton("↑", t("form.moveUp"), i === 0, () => move(i - 1)),
         iconButton("↓", t("form.moveDown"), i === models.length - 1, () => move(i + 1)),
