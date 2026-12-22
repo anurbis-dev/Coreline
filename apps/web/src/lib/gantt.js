@@ -456,15 +456,18 @@ export function ganttTip({ name, bar, day = null, status = null, assignees = [],
 
 /** A touch or pen press on a bar held at least this long is a long press (the bar's menu), not a tap (ADR-0071). */
 export const TAP_HOLD = 500;
+/** A press that moved this many pixels or more, any direction, is not a tap. */
+export const TAP_MOVE = 4;
 
 /**
  * Whether a press released on a bar without moving shows the bar's tooltip as a tap tooltip (ADR-0071 amendment
- * "tooltip on touch"): only a touch or pen tap, shorter than a long press, that opened no menu. A mouse has hover.
- * @param {{ pointerType: string, held: number, menu: boolean }} o `held`: milliseconds from press to release; `menu`:
- *   the bar's menu opened during the press
+ * "tooltip on touch"): only a touch or pen tap, shorter than a long press, that barely moved (a swipe on a bar, which
+ * cannot scroll, is not a tap) and opened no menu. A mouse has hover.
+ * @param {{ pointerType: string, held: number, moved: number, menu: boolean }} o `held`: milliseconds from press to
+ *   release; `moved`: pixels from press to release; `menu`: the bar's menu opened during the press
  */
-export function tapShowsTip({ pointerType, held, menu }) {
-  return pointerType !== "mouse" && pointerType !== "" && !menu && held < TAP_HOLD;
+export function tapShowsTip({ pointerType, held, moved, menu }) {
+  return pointerType !== "mouse" && pointerType !== "" && !menu && held < TAP_HOLD && moved < TAP_MOVE;
 }
 
 /**

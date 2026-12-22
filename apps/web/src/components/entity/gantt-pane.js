@@ -89,10 +89,22 @@ export class GanttPane {
    * @type {{ id: number, by: "mouse" | "focus" | "touch", x: number, y: number, day: number | null, key: string, size: { w: number, h: number } | null, timer: ReturnType<typeof setTimeout> | null } | null}
    */
   tipAt = null;
-  /** The last press on the rows: when it started and whether it opened the bar's menu (a long press is not a tap). */
-  press = { at: 0, menu: false };
-  /** A tap tooltip closes on the next press or scroll anywhere, or a resize. */
-  onTapAway = () => this.hideTip();
+  /**
+   * The last press on the rows: its pointer, when and where it started, and whether it opened the bar's menu (a long
+   * press is not a tap). Another finger pressing meanwhile replaces it, so the first one's release is not a tap.
+   */
+  press = { id: -1, at: 0, x: 0, y: 0, menu: false };
+  /**
+   * A tap tooltip closes on the next press outside it (the sheet scrolls), a scroll of anything holding its bar (the
+   * Gantt, the page; not a panel beside it that a redraw scrolled back), or a resize.
+   * @param {Event} e
+   */
+  onTapAway = (e) => {
+    const target = e.target;
+    if (e.type === "pointerdown" && target instanceof Node && this.tip.contains(target)) return;
+    if (e.type === "scroll" && target instanceof Element && !target.contains(this.tipBar())) return;
+    this.hideTip();
+  };
   onNames = () => {
     if (this.tipAt && !this.tip.hidden) this.drawTip(true);
   };
@@ -746,6 +758,11 @@ export class GanttPane {
     this.drawTip();
   }
 
+  /** The bar the tooltip is about, as drawn now. */
+  tipBar() {
+    return this.tipAt ? this.win.rows.querySelector(`[data-task="${this.tipAt.id}"]`) : null;
+  }
+
   /** @param {boolean} on */
   tapListeners(on) {
     const method = on ? "addEventListener" : "removeEventListener";
@@ -871,7 +888,7 @@ export class GanttPane {
   /** @param {PointerEvent} e */
   onPointerDown(e) {
     this.hideTip();
-    this.press = { at: e.timeStamp, menu: false };
+    this.press = { id: e.pointerId, at: e.timeStamp, x: e.clientX, y: e.clientY, menu: false };
     if (e.button !== 0) return;
     let target = /** @type {HTMLElement} */ (e.target);
     let barEl = /** @type {HTMLElement | null} */ (target.closest("[data-task]"));
@@ -1166,7 +1183,9 @@ export class GanttPane {
       return;
     }
     this.page.onRowClick(record.id, u);
-    if (tapShowsTip({ pointerType: u.pointerType, held: u.timeStamp - this.press.at, menu: this.press.menu })) this.showTapTip(record.id, u);
+    const press = this.press;
+    const moved = Math.hypot(u.clientX - press.x, u.clientY - press.y);
+    if (press.id === u.pointerId && tapShowsTip({ pointerType: u.pointerType, held: u.timeStamp - press.at, moved, menu: press.menu })) this.showTapTip(record.id, u);
   }
 
   /**

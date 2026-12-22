@@ -6674,6 +6674,9 @@ a.ct-overview__part:focus-visible {
   max-width: none;
   max-height: 50vh;
   overflow: auto;
+  overscroll-behavior: contain;
+  /* Scrolled with a finger when it is taller than half the screen; a press on it does not close it. */
+  pointer-events: auto;
   padding: var(--ct-space-3) var(--ct-space-4) calc(var(--ct-space-3) + env(safe-area-inset-bottom, 0px));
   font-size: var(--ct-text-md);
   border-width: 1px 0 0;
