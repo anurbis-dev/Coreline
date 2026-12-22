@@ -146,10 +146,13 @@ export interface PushTask {
  * The push (ADR-0075): each waiting task, taken in dependency order, moves later only as far as its links to moved or
  * pushed tasks need, never earlier. `move(task, need)` moves a task so its bound side is at least `need` days later
  * and returns its new dates, or null when it cannot move (no dates); it is called again with a larger need while a
- * link still does not hold (a working-day move can land short). Returns the new dates of the tasks that move.
+ * link still does not hold (a working-day move can land short). Only what a move made a link lack counts: a link that
+ * already did not hold before (`before`: the moved tasks' dates before the move) is pushed by no more than the move
+ * added to it, so moving a task earlier pushes nothing. Returns the new dates of the tasks that move.
  */
 export function pushPlan(
   moved: ReadonlyMap<number, Span>,
+  before: ReadonlyMap<number, Span>,
   tasks: readonly PushTask[],
   wholeDays: boolean,
   holidays: HolidaySet,
@@ -171,6 +174,7 @@ export function pushPlan(
   const queue = tasks.filter((t) => indegree.get(t.id) === 0).map((t) => t.id);
   const out = new Map<number, Span>();
   const now = (id: number) => out.get(id) ?? moved.get(id) ?? null;
+  const was = (id: number) => before.get(id) ?? byId.get(id)?.span ?? null;
   for (let i = 0; i < queue.length; i++) {
     const t = byId.get(queue[i]!)!;
     for (const next of after.get(t.id) ?? []) {
@@ -181,13 +185,19 @@ export function pushPlan(
     if (moved.has(t.id)) continue;
     const links = t.upstream.filter((u) => u.id !== t.id && now(u.id) !== null);
     if (!links.length) continue;
+    const lack = (pred: Span | null, span: Span, kind: LinkKind, lag: number): number => {
+      const b = pred && linkBound(kind, lag, pred, wholeDays, holidays);
+      const v = b && (b.side === "start" ? (span.start ?? span.end) : (span.end ?? span.start));
+      return b && v !== null && v !== undefined ? b.min - v : 0;
+    };
+    // What each link lacked before the move, which the push leaves as it was.
+    const already = links.map((u) => Math.max(0, lack(was(u.id), t.span, u.kind, u.lag)));
     const shortfall = (span: Span): number => {
       let need = 0;
-      for (const u of links) {
-        const b = linkBound(u.kind, u.lag, now(u.id)!, wholeDays, holidays);
-        const v = b && (b.side === "start" ? (span.start ?? span.end) : (span.end ?? span.start));
-        if (b && v !== null && v !== undefined && b.min - v > need) need = b.min - v;
-      }
+      links.forEach((u, i) => {
+        const n = lack(now(u.id), span, u.kind, u.lag) - already[i]!;
+        if (n > need) need = n;
+      });
       return need;
     };
     let need = shortfall(t.span);
@@ -298,7 +308,8 @@ export async function scheduleTask(pool: pg.Pool, schema: LoadedSchema, access: 
 
   let shifted = 0;
   let plan: ((client: pg.ClientBase) => Promise<WriteOp[]>) | undefined;
-  if (shift !== "none" && [...amounts.values(), ...startAmounts.values()].some((a) => a !== 0)) {
+  // A start that moved matters only to links from the start (start-to-start, start-to-finish), which need the terms.
+  if (shift !== "none" && ([...amounts.values()].some((a) => a !== 0) || (termsKey !== null && [...startAmounts.values()].some((a) => a !== 0)))) {
     const deps = model.dependencies!;
     // Planned inside the write's transaction. Locks are taken in the order every dependency writer takes them (rows,
     // then the dependency lock, ADR-0058), so the two cannot deadlock: the walk, the rows it found, then the lock. A
@@ -367,8 +378,9 @@ export async function scheduleTask(pool: pg.Pool, schema: LoadedSchema, access: 
         };
         const fieldsOf = new Map<number, Record<string, unknown>>();
         const movedSpans = new Map([...newFields].map(([id, f]) => [id, spanOf(f)]));
+        const beforeSpans = new Map(found.records.map((r) => [r.id, spanOf(r.fields)]));
         const pushTasks = dependents.map((r) => ({ id: r.id, span: spanOf(r.fields), upstream: linksOf(r), fields: r.fields }));
-        const pushed = pushPlan(movedSpans, pushTasks, wholeDays, holidays, (t, need) => {
+        const pushed = pushPlan(movedSpans, beforeSpans, pushTasks, wholeDays, holidays, (t, need) => {
           const v = (t as (typeof pushTasks)[number]).fields;
           let f: Record<string, unknown> | null;
           if (working) {

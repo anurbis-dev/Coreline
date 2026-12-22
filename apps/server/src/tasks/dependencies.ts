@@ -6,6 +6,9 @@ import type pg from "pg";
 import { fieldValueExpr } from "../filter/compile.ts";
 import type { LoadedSchema } from "../meta/meta.ts";
 import type { WriteOp } from "../data/write.ts";
+import type { Access } from "../auth/permissions.ts";
+import { canonical } from "../data/records.ts";
+import { withTerm } from "@coreline/shared";
 import { isTasksModel } from "./model.ts";
 
 /**
@@ -55,4 +58,37 @@ export async function dependencyCycle(c: pg.ClientBase, schema: LoadedSchema, op
     if (r.rowCount) return { index, field: model.dependencies };
   }
   return null;
+}
+
+/**
+ * Updates that change a task's dependency list but not its terms (ADR-0075) get the terms of the links they remove
+ * dropped, in the same update and journal event, so a link removed in the table and added back later is plain again.
+ * Skipped for a writer who may not edit the terms field (they cannot see it either). Cheap when no update writes the
+ * dependency field: the setting is read only then.
+ */
+export async function pruneLinkTerms(c: pg.ClientBase, schema: LoadedSchema, ops: readonly WriteOp[], access?: Access): Promise<readonly WriteOp[]> {
+  const candidates = ops.filter((op) => op.op === "update" && Object.keys(op.fields).length > 0);
+  if (!candidates.length) return ops;
+  const row = (await c.query("SELECT value FROM settings WHERE key = 'tasks.model'")).rows[0];
+  const model = row?.value;
+  if (!isTasksModel(model) || !model.dependencies || !model.dependencyTerms) return ops;
+  const deps = model.dependencies;
+  const termsKey = model.dependencyTerms;
+  const type = schema.types.get(model.type);
+  const def = type?.fields.get(termsKey)?.def;
+  if (!type || def?.type !== "link_terms" || (access && !access.canEditField(type.key, termsKey))) return ops;
+  const touched = ops.flatMap((op) => (op.op === "update" && op.type === type.key && deps in op.fields && !(termsKey in op.fields) ? [op.id] : []));
+  if (!touched.length) return ops;
+  const expr = fieldValueExpr(schema.storage, "t", type.key, def).expr;
+  const r = await c.query(`SELECT t.id, ${expr} AS v FROM "${type.table}" t WHERE t.id = ANY($1::bigint[])`, [touched]);
+  const stored = new Map<number, unknown>(r.rows.map((x) => [Number(x.id), x.v]));
+  return ops.map((op) => {
+    if (op.op !== "update" || op.type !== type.key || !(deps in op.fields) || termsKey in op.fields) return op;
+    const now = stored.get(op.id) ?? null;
+    if (now === null) return op;
+    const list = Array.isArray(op.fields[deps]) ? (op.fields[deps] as Array<{ id?: unknown }>).map((x) => Number(x?.id)) : [];
+    const keep = new Set(list);
+    const next = withTerm(now, 0, null, keep);
+    return canonical(next) === canonical(now) ? op : { ...op, fields: { ...op.fields, [termsKey]: next } };
+  });
 }

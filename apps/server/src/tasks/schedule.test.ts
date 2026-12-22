@@ -45,17 +45,24 @@ test("shiftAmounts: a link from the start moves by the start's amount (ADR-0075)
 
 test("pushPlan: moves later only as far as the links need, in dependency order, never earlier", () => {
   // Whole days, no calendar: 1 moved to days 10..14. 2 waits finish-to-start (lag 0) and starts at 12: pushed to 15.
-  // 3 waits for 2 with lag 0 at 30: room enough, stays. 4 waits start-to-start with lag 1 at 5: pushed to 11.
+  // 3 waits for 2 with lag 0 at 30: room enough, stays. 4 waits start-to-start with lag 1 at 7: pushed to 11. Before
+  // the move 1 ran 5..9 and every link held.
   const moved = new Map([[1, { start: 10, end: 14 }]]);
   const tasks = [
     { id: 3, span: { start: 30, end: 31 }, upstream: [{ id: 2, kind: "fs" as const, lag: 0 }] },
     { id: 2, span: { start: 12, end: 13 }, upstream: [{ id: 1, kind: "fs" as const, lag: 0 }] },
-    { id: 4, span: { start: 5, end: 8 }, upstream: [{ id: 1, kind: "ss" as const, lag: 1 }] },
+    { id: 4, span: { start: 7, end: 10 }, upstream: [{ id: 1, kind: "ss" as const, lag: 1 }] },
     { id: 5, span: { start: 20, end: 21 }, upstream: [{ id: 1, kind: "ff" as const, lag: 0 }] },
   ];
   const move = (t: (typeof tasks)[number], need: number) => ({ start: t.span.start + need, end: t.span.end + need });
-  const out = pushPlan(moved, tasks, true, NO_HOLIDAYS, (t, need) => move(t as (typeof tasks)[number], need));
+  const out = pushPlan(moved, new Map([[1, { start: 5, end: 9 }]]), tasks, true, NO_HOLIDAYS, (t, need) => move(t as (typeof tasks)[number], need));
   assert.deepEqual(Object.fromEntries(out), { 2: { start: 15, end: 16 }, 4: { start: 11, end: 14 } });
+  // A link that did not hold before the move is pushed only by what the move added: 6 overlaps 1 by two days on purpose.
+  const before = new Map([[1, { start: 9, end: 13 }]]);
+  const late = [{ id: 6, span: { start: 12, end: 13 }, upstream: [{ id: 1, kind: "fs" as const, lag: 0 }] }];
+  const lmove = (t: (typeof late)[number], need: number) => ({ start: t.span.start + need, end: t.span.end + need });
+  assert.equal(pushPlan(new Map([[1, { start: 8, end: 12 }]]), before, late, true, NO_HOLIDAYS, (t, n) => lmove(t as (typeof late)[number], n)).size, 0, "moved earlier: nothing");
+  assert.deepEqual(Object.fromEntries(pushPlan(moved, before, late, true, NO_HOLIDAYS, (t, n) => lmove(t as (typeof late)[number], n))), { 6: { start: 13, end: 14 } }, "one day later: one day");
 });
 
 describe("task scheduling", { skip: skipWithoutDb }, () => {
@@ -482,6 +489,11 @@ describe("task scheduling", { skip: skipWithoutDb }, () => {
     assert.equal(back.body.shifted, 0);
     assert.deepEqual(await dates("fs"), [["2027-04-21", "2027-04-22"]]);
 
+    // A link removed from the dependency list alone (as the table does) takes its terms along in the same update.
+    const ssTask = await get("ss");
+    const pruned = await call("admin", "POST", "/api/batch", { ops: [{ op: "update", type: "task", id: ssTask.id, version: ssTask.version, fields: { upstream_tasks: [] } }] });
+    assert.equal(pruned.status, 200, JSON.stringify(pruned.body));
+    assert.equal((await get("ss")).fields.dependency_terms ?? null, null);
     // A bad kind is refused as the field type checks it.
     const bad = await call("admin", "POST", "/api/batch", { ops: [{ op: "update", type: "task", id: ids.fs, version: (await get("fs")).version, fields: { dependency_terms: [{ id: hub, kind: "xx", lag: 0 }] } }] });
     assert.equal(bad.status, 400);
