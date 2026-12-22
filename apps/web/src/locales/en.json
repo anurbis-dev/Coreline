@@ -2068,5 +2068,30 @@
   "queryField.incomplete": "Pick the records, the operation and the field.",
   "queryField.summary": "{op} of {type} by {via}",
   "queryField.summaryOf": "{op} of {field} of {type} by {via}",
-  "queryField.filtered": "filtered"
+  "queryField.filtered": "filtered",
+  "grid.viewBoard": "Board",
+  "board.columnsBy": "Columns by",
+  "board.cardFields": "Card fields",
+  "board.noFields": "This type has no status, choice or link field to make columns from.",
+  "board.loading": "Loading…",
+  "board.loadingCount": "Loading records for the board: {done} of {total}…",
+  "board.tooMany": "The board shows up to {max} records. Narrow the filter to see them as a board.",
+  "board.unassigned": "Unassigned",
+  "board.emptyColumn": "No records",
+  "board.collapse": "Collapse column",
+  "board.expand": "Expand column",
+  "board.moveTo": "Move to…",
+  "board.moveCount": {
+    "one": "Move 1 card to…",
+    "other": "Move {count} cards to…"
+  },
+  "board.moveOther": "Other…",
+  "board.moved": {
+    "one": "Moved 1 card to {column}",
+    "other": "Moved {count} cards to {column}"
+  },
+  "board.tooManyToMove": "One move takes at most {max} cards. Select fewer.",
+  "board.oneAtATime": "{column} asks for the time spent: move cards there one at a time.",
+  "board.loadFailed": "Could not read the board's records: {reason}",
+  "board.retry": "Retry"
 }

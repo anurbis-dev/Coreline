@@ -31,6 +31,7 @@ const ICONS = {
   "panel-close": "panel-right-close",
   "panel-open": "panel-right-open",
   columns: "columns-3",
+  board: "square-kanban",
   pin: "pin",
   sliders: "sliders-vertical",
   sort: "arrow-up-down",
