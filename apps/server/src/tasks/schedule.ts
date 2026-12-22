@@ -10,11 +10,17 @@ import { canonical, type StoredRecord } from "../data/records.ts";
 import { holidaysOf, loadSettings } from "../settings.ts";
 import { isTasksModel, modelFor } from "./model.ts";
 import { milestoneAlign, milestoneKeysOf } from "./milestones.ts";
-import { addWorkdaysTo, dayNumber, fitPauses, linkBound, linkFrom, normalizeFieldValue, PLAIN_TERM, shiftSplit, shiftWorkdays, termsById, workdayDiff, workdayDiffOf, type DayRange, type HolidaySet, type LinkKind, type Span } from "@coreline/shared";
+import { addWorkdaysTo, dayNumber, fitPauses, linkBound, linkFrom, MAX_MOVES, normalizeFieldValue, PLAIN_TERM, shiftSplit, shiftWorkdays, termsById, workdayDiff, workdayDiffOf, type DayRange, type HolidaySet, type LinkKind, type Span } from "@coreline/shared";
 
 export const MAX_SHIFTED = 2000;
-/** Tasks moved together by one call (ADR-0071: a multi-selection on the Gantt). */
-export const MAX_MOVES = 500;
+/** Tasks moved together by one call (ADR-0071), shared with the Gantt (ADR-0075). */
+export { MAX_MOVES };
+/**
+ * Tasks looked up per query of the walk. Each id is a probe of the dependency list's GIN index; past a few hundred the
+ * planner prices the probes above a sequential scan, which tests every task against every id (500 ids on 100,000
+ * tasks: 0.5 to 4 s a query, against 5 ms for 100 through the index; ADR-0075 amendment "group summary bars").
+ */
+const WALK_CHUNK = 100;
 /** Tasks walked to find them, dated or not. */
 const MAX_WALKED = 10_000;
 const DAY = 86_400_000;
@@ -82,8 +88,8 @@ async function dependentsOf(db: pg.Pool | pg.ClientBase, schema: LoadedSchema, a
   const out: StoredRecord[] = [];
   while (frontier.length) {
     const next: number[] = [];
-    for (let i = 0; i < frontier.length; i += 500) {
-      const value = frontier.slice(i, i + 500).map((x) => ({ type, id: x }));
+    for (let i = 0; i < frontier.length; i += WALK_CHUNK) {
+      const value = frontier.slice(i, i + WALK_CHUNK).map((x) => ({ type, id: x }));
       let cursor: string | null = null;
       do {
         const page: Awaited<ReturnType<typeof queryRecords>> = await queryRecords(db, schema, { type, filter: { field: deps, op: "contains_any", value }, limit: 1000, cursor }, access);

@@ -6997,6 +6997,62 @@ a.ct-overview__part:focus-visible {
   z-index: 1;
 }
 
+/* A group's summary bar (ADR-0075): its tasks' span as a dark band with bracket ends, its milestones as small diamonds.
+   Dragging it moves the group with a mouse; touch and pen drags scroll. */
+.ct-gantt__summary {
+  position: absolute;
+  top: calc(50% - 4px);
+  z-index: 2;
+  min-width: 6px;
+  height: 8px;
+  box-sizing: border-box;
+  touch-action: pan-x pan-y;
+  user-select: none;
+  background: color-mix(in srgb, var(--ct-text) 70%, transparent);
+  border-radius: 1px;
+}
+
+.ct-gantt__summary::before,
+.ct-gantt__summary::after {
+  position: absolute;
+  top: 100%;
+  width: 0;
+  height: 0;
+  content: "";
+  border-top: 5px solid color-mix(in srgb, var(--ct-text) 70%, transparent);
+}
+
+.ct-gantt__summary::before {
+  left: 0;
+  border-right: 5px solid transparent;
+}
+
+.ct-gantt__summary::after {
+  right: 0;
+  border-left: 5px solid transparent;
+}
+
+.ct-gantt__summary--movable {
+  cursor: grab;
+}
+
+.ct-gantt__summary--saving {
+  opacity: 0.6;
+}
+
+.ct-gantt__summary-milestone {
+  position: absolute;
+  top: -3px;
+  width: 9px;
+  height: 9px;
+  margin-left: -5px;
+  box-sizing: border-box;
+  pointer-events: none;
+  background: var(--ct-accent);
+  border: 1px solid var(--ct-bg);
+  transform: rotate(45deg);
+}
+
 /* Task templates admin (plan B3): a template per row, and its tasks as an editable list. */
 .ct-templates__row {
   display: flex;
