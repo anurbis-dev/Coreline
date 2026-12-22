@@ -98,6 +98,7 @@ export async function undoTransaction(
   const events = r.rows.map((e) => ({ ...e, seq: Number(e.seq), actor_id: e.actor_id === null ? null : Number(e.actor_id), entity_id: Number(e.entity_id) })) as JournalEvent[];
   if (!events.length) throw new BulkError(404, `transaction ${tx} is not in the journal`);
   if (events.some((e) => e.entity_type.startsWith("_"))) throw new BulkError(400, "schema, settings, and pipeline changes cannot be undone here");
+  if (events.some((e) => e.op === "purge")) throw new BulkError(400, "a permanent delete cannot be undone");
   if (!access.admin && events.some((e) => e.actor_id !== access.user.id)) throw new PermissionError("only the author of a change or an administrator may undo it");
 
   // One net change per record: the earliest "before" and the latest "after" of each field.

@@ -85,6 +85,8 @@ export const SETTINGS = {
   "uploads.maxFileSize": { default: 20 * GiB, ...int(1, 1024 * GiB) },
   "uploads.dailyBytesPerUser": { default: 200 * GiB, ...int(0, 1024 ** 5) },
   "uploads.maxActivePerUser": { default: 20, ...int(1, 1000) },
+  // Records in the Trash longer than this many days are deleted for good by a daily job (ADR-0078); 0 = never.
+  "trash.retentionDays": { default: 0, ...int(0, 3650) },
   "media.maxProcessSize": { default: 50 * GiB, ...int(0, 1024 * GiB) },
   "media.maxProcessDuration": { default: 3 * 3600, ...int(0, 48 * 3600) },
   "media.originals": { default: "keep", check: (v) => v === "keep" || v === "delete", hint: '"keep" or "delete"' },

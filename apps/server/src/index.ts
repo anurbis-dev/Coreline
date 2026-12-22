@@ -73,7 +73,7 @@ const app = buildApp({
     await pool.query("SELECT 1");
   },
   version: serverVersion(envVar(process.env, "VERSION")),
-  api: { pool, meta, auth, perms, secureCookies, files, decks, ...(localSignIn ? { localSignIn } : {}) },
+  api: { pool, meta, auth, perms, secureCookies, files, decks, cleanupQueue: mediaQueue, ...(localSignIn ? { localSignIn } : {}) },
   trustProxy: process.env.TRUST_PROXY === "true",
   webRoot: process.env.WEB_ROOT ?? DEFAULT_WEB_ROOT,
   webConnectSources: storages.directOrigins(),

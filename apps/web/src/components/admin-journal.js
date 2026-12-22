@@ -28,6 +28,7 @@ const OP_LABELS = {
   update: "journal.op.update",
   delete: "journal.op.delete",
   restore: "journal.op.restore",
+  purge: "journal.op.purge",
   schema: "journal.op.schema",
 };
 

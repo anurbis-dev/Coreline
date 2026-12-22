@@ -10,7 +10,9 @@ import { links, NAMES_EVENT } from "../lib/links.js";
 import { recordHref } from "../lib/record-paths.js";
 import { replaceAddress } from "../lib/router.js";
 import { entityType, loadSchema } from "../lib/schema.js";
-import { entryKey, readTrashFilter, restoreGroups, restoredText, restoreSelection, trashPath, undoAll, writeTrashFilter } from "../lib/trash.js";
+import { entryKey, MAX_BULK, purgeItems, readTrashFilter, restoreGroups, restoredText, restoreSelection, trashPath, undoAll, writeTrashFilter } from "../lib/trash.js";
+import { confirmAction, FormError } from "../lib/form.js";
+import { currentUser } from "../lib/session.js";
 import { fieldText } from "../ui/fields.js";
 import { icon } from "../ui/icons.js";
 import { showMessage, showUndo } from "../ui/toast.js";
@@ -430,7 +432,46 @@ export class CtTrash extends HTMLElement {
         { type: "button", class: "ct-button ct-button--primary", disabled: !count || this.restoring, onclick: () => void this.restore() },
         this.restoring ? t("trash.restoring") : count ? t("trash.restoreCount", { count }) : t("trash.restore"),
       ),
+      // Administrators only (ADR-0078): asks first, with the count and that it cannot be undone.
+      currentUser()?.isAdmin
+        ? h(
+            "button",
+            {
+              type: "button",
+              class: "ct-button ct-button--danger",
+              disabled: !count || this.restoring || count > MAX_BULK,
+              title: count > MAX_BULK ? t("trash.purgeTooMany", { max: MAX_BULK }) : "",
+              onclick: () => void this.purge(),
+            },
+            count ? t("trash.purgeCount", { count }) : t("trash.purge"),
+          )
+        : null,
     );
+  }
+
+  /** Deletes the selection for good after the person confirms; the dialog shows a refusal and stays open. */
+  async purge() {
+    const { items, linked } = purgeItems(this.entries, this.selected);
+    if (!items.length || items.length > MAX_BULK) return;
+    const text = [t("trash.purgeText", { count: items.length }), linked ? t("trash.purgeWith", { count: linked }) : "", t("trash.purgeWarning")].filter(Boolean).join(" ");
+    /** @type {{ purged: number } | null} */
+    let res = null;
+    const done = await confirmAction(t("trash.purgeTitle", { count: items.length }), text, t("trash.purgeCount", { count: items.length }), async () => {
+      try {
+        res = await api("POST", "/trash/purge", { items });
+      } catch (e) {
+        // The server's own reason (a project that still holds records), not the generic "changed meanwhile".
+        throw new FormError(trashErrorText(e));
+      }
+    });
+    if (!done || !res || !this.isConnected) return;
+    const gone = new Set(items.map(entryKey));
+    this.entries = this.entries.filter((e) => !gone.has(entryKey(e)));
+    for (const k of gone) this.selected.delete(k);
+    this.outcome = null;
+    this.drawList();
+    showMessage(t("trash.purged", { count: /** @type {{ purged: number }} */ (res).purged }));
+    void this.load(false);
   }
 
   /** What the last Restore could not do, with the server's reasons, until the next action. */

@@ -35,7 +35,7 @@ export async function activity(
     limit?: number;
     /** Only events by this user, of this kind, in [from, to), or that changed this field of `type` (ADR-0068). */
     actor?: number;
-    op?: "create" | "update" | "delete" | "restore";
+    op?: "create" | "update" | "delete" | "restore" | "purge";
     from?: string;
     to?: string;
     field?: string;

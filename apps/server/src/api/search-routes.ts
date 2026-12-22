@@ -53,7 +53,7 @@ export function registerSearchRoutes(api: FastifyInstance, ctx: Context): void {
             limit: { type: "integer", minimum: 1, maximum: 200 },
             // The reader's journal (ADR-0068): by whom, which kind, when, which field.
             actor: ID,
-            op: { enum: ["create", "update", "delete", "restore"] },
+            op: { enum: ["create", "update", "delete", "restore", "purge"] },
             from: { type: "string", format: "date-time" },
             to: { type: "string", format: "date-time" },
             field: KEY,

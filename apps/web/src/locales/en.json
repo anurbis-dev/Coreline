@@ -2554,5 +2554,37 @@
   "trash.refusedBecause": "Refused: {reason}",
   "trash.readOnly": "You may see these records but not restore them. Ask someone who may delete them, or an administrator.",
   "trash.opening": "Restored, opening…",
-  "record.checkFailed": "This record is not in the list, and the server could not be asked whether it is in the Trash."
+  "record.checkFailed": "This record is not in the list, and the server could not be asked whether it is in the Trash.",
+  "journal.op.purge": "Deleted permanently",
+  "history.op.purge": "The record was deleted permanently",
+  "overview.eventPurged": "deleted the {type} permanently",
+  "record.purged": "Deleted this {type} permanently",
+  "trash.purge": "Delete permanently",
+  "trash.purgeCount": {
+    "one": "Delete {count} permanently",
+    "other": "Delete {count} permanently"
+  },
+  "trash.purgeTitle": {
+    "one": "Delete {count} record permanently?",
+    "other": "Delete {count} records permanently?"
+  },
+  "trash.purgeText": {
+    "one": "{count} record will be deleted for good.",
+    "other": "{count} records will be deleted for good."
+  },
+  "trash.purgeWith": {
+    "one": "{count} linked record that went to the Trash with them goes too.",
+    "other": "{count} linked records that went to the Trash with them go too."
+  },
+  "trash.purgeWarning": "This cannot be undone. Their history stays in the journal; files nothing else uses are removed.",
+  "trash.purged": {
+    "one": "Deleted {count} record permanently",
+    "other": "Deleted {count} records permanently"
+  },
+  "trash.purgeTooMany": "At most {max} records at once",
+  "trash.recordPurged": "This {type} was deleted permanently on {when}. Its history stays in the journal.",
+  "settings.trash": "Trash",
+  "settings.retentionDays": "Delete from the Trash after",
+  "settings.retentionDaysHint": "0 keeps records in the Trash until someone deletes them (the default). Otherwise a daily job deletes records in the Trash longer than this, with files nothing else uses.",
+  "settings.retentionOff": "Off"
 }

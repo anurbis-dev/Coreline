@@ -155,3 +155,15 @@ export function restoredText(result) {
   const what = t("trash.restored", { count: chosen });
   return extra ? `${what} ${t("trash.movedWith", { count: extra })}` : what;
 }
+
+/**
+ * What a permanent delete of the selection names, in screen order, and how many records that went along go with it
+ * (ADR-0078).
+ * @param {readonly TrashEntry[]} entries in screen order
+ * @param {ReadonlySet<string>} selected entry keys
+ * @returns {{ items: { type: string, id: number }[], linked: number }}
+ */
+export function purgeItems(entries, selected) {
+  const chosen = entries.filter((e) => selected.has(entryKey(e)));
+  return { items: chosen.map((e) => ({ type: e.type, id: e.id })), linked: chosen.reduce((n, e) => n + e.with, 0) };
+}

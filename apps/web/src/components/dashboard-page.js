@@ -1063,8 +1063,8 @@ export class DashboardPage extends HTMLElement {
           const type = this.schema ? entityType(this.schema, e.type) : null;
           const what = type ? type.label : e.type;
           const name = e.display ?? `#${e.id}`;
-          const key = e.op === "create" ? "overview.eventCreated" : e.op === "delete" ? "overview.eventDeleted" : e.op === "restore" ? "overview.eventRestored" : "overview.eventUpdated";
-          const target = e.op === "delete" || !type ? h("span", {}, name) : h("a", { href: recordHref({ type: e.type, id: e.id }, this.projectId, type, this.notesType) }, name);
+          const key = e.op === "create" ? "overview.eventCreated" : e.op === "delete" ? "overview.eventDeleted" : e.op === "purge" ? "overview.eventPurged" : e.op === "restore" ? "overview.eventRestored" : "overview.eventUpdated";
+          const target = e.op === "delete" || e.op === "purge" || !type ? h("span", {}, name) : h("a", { href: recordHref({ type: e.type, id: e.id }, this.projectId, type, this.notesType) }, name);
           return h(
             "li",
             { class: "ct-overview__event" },

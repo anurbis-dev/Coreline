@@ -127,9 +127,11 @@ export class CtRecordView extends HTMLElement {
    * What the page knows about a record its live view does not hold (ADR-0077): "checking" while the single-record read
    * runs, "trash" when it is in the Trash, "restored" once a Restore here succeeded (until the record comes back by
    * delta), "missing" when the server says it does not exist or is hidden, "failed" when asking failed, null before.
-   * @type {"checking" | "trash" | "restored" | "missing" | "failed" | null}
+   * @type {"checking" | "trash" | "restored" | "missing" | "purged" | "failed" | null}
    */
   absence = null;
+  /** When a record deleted for good was purged, and its name when the reader may see it (ADR-0078). @type {{ at: string, name: unknown } | null} */
+  purged = null;
   /** A Restore from the "In the Trash" state is running. */
   restoring = false;
   /** @type {ReturnType<typeof setTimeout> | undefined} */
@@ -579,6 +581,7 @@ export class CtRecordView extends HTMLElement {
       // read says which; until it answers the page says it is checking, not "not found" (docs/ui-states.md).
       if (this.absence === null) void this.checkAbsence();
       if (this.absence === "trash" || this.absence === "restored") render(this, this.drawTrashed());
+      else if (this.absence === "purged") render(this, this.drawPurged());
       else if (this.absence === "failed")
         render(
           this,
@@ -649,7 +652,8 @@ export class CtRecordView extends HTMLElement {
     } catch (e) {
       if (this.props !== props || this.absence !== "checking") return;
       // Only the server's answer makes it "not found"; a failed request says so, with Retry (docs/ui-states.md rule 1).
-      this.absence = e instanceof ApiError && e.status === 404 ? "missing" : "failed";
+      this.purged = e instanceof ApiError && e.status === 404 ? (e.details?.purged ?? null) : null;
+      this.absence = e instanceof ApiError && e.status === 404 ? (this.purged ? "purged" : "missing") : "failed";
     }
     this.schedule();
   }
@@ -677,6 +681,20 @@ export class CtRecordView extends HTMLElement {
           : null,
         h("a", { class: "ct-link", href: trashHref }, t("trash.open")),
       ),
+    );
+  }
+
+  /** The page of a record deleted for good: its name and when, from the journal's `purge` event (ADR-0078). */
+  drawPurged() {
+    const { type, id } = /** @type {RecordProps} */ (this.props);
+    const info = /** @type {{ at: string, name: unknown }} */ (this.purged);
+    const when = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(info.at));
+    return h(
+      "div",
+      { class: "ct-record__trashed", role: "status" },
+      icon("trash", { size: 24, class: "ct-record__trashed-icon" }),
+      h("h1", { class: "ct-record__title", tabindex: "-1" }, typeof info.name === "string" && info.name ? info.name : `${type.label} #${id}`),
+      h("p", {}, t("trash.recordPurged", { type: type.label, when })),
     );
   }
 
@@ -1148,7 +1166,7 @@ export class CtRecordView extends HTMLElement {
     const own = !isRolledUp({ type: props.type.key, id: props.id }, { type: event.type, id: event.id });
     const type = own ? props.type : entityType(schema, event.type);
     if (!type) return [];
-    const about = own ? null : this.aboutLine(type, { type: event.type, id: event.id }, event.display, event.project, event.op === "delete");
+    const about = own ? null : this.aboutLine(type, { type: event.type, id: event.id }, event.display, event.project, event.op === "delete" || event.op === "purge");
     const lines = this.eventLines(event, schema, type);
     return about ? [about, ...lines] : lines;
   }
@@ -1181,6 +1199,7 @@ export class CtRecordView extends HTMLElement {
   eventLines(event, schema, type) {
     if (event.op === "create") return [h("p", { class: "ct-record__item-text" }, t("record.created", { type: type.label }))];
     if (event.op === "delete") return [h("p", { class: "ct-record__item-text" }, t("record.deleted", { type: type.label }))];
+    if (event.op === "purge") return [h("p", { class: "ct-record__item-text" }, t("record.purged", { type: type.label }))];
     if (event.op === "restore") return [h("p", { class: "ct-record__item-text" }, t("record.restored", { type: type.label }))];
     return Object.entries(event.changes ?? {}).map(([key, pair]) => {
       const field = type.fields.find((f) => f.key === key);

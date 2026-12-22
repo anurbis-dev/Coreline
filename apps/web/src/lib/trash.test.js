@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { canTrash, entryKey, MAX_BULK, movedText, readTrashFilter, restoreGroups, restoreSelection, restoredCount, restoredText, trashPath, undoAll, writeTrashFilter } from "./trash.js";
+import { canTrash, entryKey, MAX_BULK, movedText, purgeItems, readTrashFilter, restoreGroups, restoreSelection, restoredCount, restoredText, trashPath, undoAll, writeTrashFilter } from "./trash.js";
 import { ApiError } from "./api.js";
 
 // Without loaded translations t() gives the key: the tests check which message is chosen.
@@ -108,4 +108,16 @@ test("more than the bulk limit of one type goes in several requests", async () =
   });
   assert.deepEqual(sizes, [MAX_BULK, 3]);
   assert.equal(restoredCount(res), MAX_BULK + 3);
+});
+
+test("a permanent delete names the selection and counts what went along", () => {
+  const entries = [entry({ type: "shot", id: 2, with: 3 }), entry({ type: "asset", id: 7 }), entry({ type: "shot", id: 1, with: 2 })];
+  assert.deepEqual(purgeItems(entries, new Set(["shot:2", "shot:1"])), {
+    items: [
+      { type: "shot", id: 2 },
+      { type: "shot", id: 1 },
+    ],
+    linked: 5,
+  });
+  assert.deepEqual(purgeItems(entries, new Set()), { items: [], linked: 0 });
 });

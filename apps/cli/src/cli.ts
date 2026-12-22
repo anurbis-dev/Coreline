@@ -83,6 +83,7 @@ Bulk         bulk TYPE (--ids 1,2,3 | --filter JSON) [--set k=v...] [--add field
              undo TX [--partial]
 Trash        trash list [--type T] [--project ID] [--limit N] [--all]   (ADR-0076; newest first, records trashed directly)
              trash put TYPE --ids 1,2 [--expect N] | trash restore TYPE --ids 1,2 [--expect N]   (a parent's tasks go and come back with it; prints tx for undo)
+             trash purge TYPE --ids 1,2 --yes   (ADR-0078; administrators; deletes records in the Trash for good, with what went along; cannot be undone)
 Import       import TYPE FILE|- [--map COLUMN=field,...] [--match FIELD] [--project ID] [--dry-run] [--tz ZONE]   (ADR-0063; CSV with a header row)
              import TYPE FILE.edl --edl --fps N [--start FRAME] [--handles N] --map name=code,cut_in=cut_in,... (EDL columns: order, name, reel,
                   clip, duration, source_in, source_out, record_in, record_out, head_in, cut_in, cut_out, tail_out; undo with the printed tx)
@@ -2061,7 +2062,7 @@ async function layouts(rest: string[], io: Io): Promise<unknown> {
 /** The Trash (ADR-0076): list it, move records to it, restore them. */
 async function trash(rest: string[], io: Io, print: (v: unknown) => void): Promise<unknown> {
   const [action, ...more] = rest;
-  const usage = "trash list [--type T] [--project ID] [--limit N] [--all] | trash put TYPE --ids 1,2 [--expect N] | trash restore TYPE --ids 1,2 [--expect N]";
+  const usage = "trash list [--type T] [--project ID] [--limit N] [--all] | trash put TYPE --ids 1,2 [--expect N] | trash restore TYPE --ids 1,2 [--expect N] | trash purge TYPE --ids 1,2 --yes";
   const api = await client(io);
   switch (action) {
     case "list": {
@@ -2089,6 +2090,15 @@ async function trash(rest: string[], io: Io, print: (v: unknown) => void): Promi
       const body: Record<string, unknown> = { type, ids: values.ids.split(",").map((x) => int(x.trim(), "--ids")) };
       if (values.expect !== undefined) body.expectedCount = int(values.expect, "--expect");
       return api.call("POST", action === "put" ? "/api/bulk/delete" : "/api/bulk/restore", body);
+    }
+    case "purge": {
+      const { values, positionals } = parse(more, { ids: { type: "string" }, yes: { type: "boolean" } });
+      const [type] = need(positionals, 1, "trash purge TYPE --ids 1,2 --yes");
+      if (!values.ids) throw new CliError(EXIT.usage, "trash purge needs --ids 1,2,3");
+      // It cannot be undone: the flag says so on purpose.
+      if (!values.yes) throw new CliError(EXIT.usage, "trash purge deletes records for good and cannot be undone; add --yes to go ahead");
+      const items = values.ids.split(",").map((x) => ({ type, id: int(x.trim(), "--ids") }));
+      return api.call("POST", "/api/trash/purge", { items });
     }
     default:
       throw new CliError(EXIT.usage, usage);
