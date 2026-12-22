@@ -7,6 +7,7 @@ import { isWorkloadModel, type WorkloadModel } from "./people/workload-model.ts"
 import { isTasksModel, type TasksModel } from "./tasks/model.ts";
 import { EMPTY_OVERVIEW, isOverview, MAX_WIDGETS, type OverviewSetting } from "./api/overview.ts";
 import { CHANNEL_RE, SEMVER_RE } from "./deck/release-files.ts";
+import { isVideoPreset, isVideoSize, VIDEO_PRESETS, VIDEO_SIZES } from "./files/media-settings.ts";
 
 const GiB = 1024 ** 3;
 
@@ -87,6 +88,19 @@ export const SETTINGS = {
   "media.maxProcessDuration": { default: 3 * 3600, ...int(0, 48 * 3600) },
   "media.originals": { default: "keep", check: (v) => v === "keep" || v === "delete", hint: '"keep" or "delete"' },
   "media.deleteOriginalsAfterHours": { default: 24, ...int(0, 24 * 365) },
+  // What the worker makes from a video (ADR-0072). New values apply to files processed from then on; existing
+  // renditions are made again only when asked.
+  "media.videoSize": { default: "1080p", check: isVideoSize, hint: Object.keys(VIDEO_SIZES).map((k) => `"${k}"`).join(", ") },
+  "media.videoQuality": { default: 20, ...int(10, 35) },
+  "media.videoPreset": { default: "faster", check: isVideoPreset, hint: VIDEO_PRESETS.map((k) => `"${k}"`).join(", ") },
+  // kbit/s; 0 takes the cap of the chosen size.
+  "media.videoMaxBitrate": { default: 0, ...int(0, 200_000) },
+  "media.videoKeyframeSeconds": { default: 1, ...int(1, 10) },
+  "media.audioBitrate": { default: 128, ...int(32, 512) },
+  "media.posterPosition": { default: 10, ...int(0, 100) },
+  "media.posterWidth": { default: 1280, ...int(160, 3840) },
+  "media.filmstripFrames": { default: 60, ...int(1, 200) },
+  "media.filmstripTileWidth": { default: 240, ...int(80, 480) },
   // Review notes mirrored into note records (ADR-0042); checked against the schema by the settings route too.
   "review.noteMirror": { default: DEFAULT_NOTE_MIRROR, check: (v) => checkMirrorShape(v) === null, hint: "a note mirror configuration (ADR-0042)" },
   // An empty list shows every enabled type as a tab, by name: a server with a schema of its own works without it.

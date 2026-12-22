@@ -43,6 +43,20 @@ describe("server settings", { skip: skipWithoutDb }, () => {
     const sections = { task: [{ field: "status" }, { field: "entity:shot.sequence.code" }, { field: "due", bucket: "week" }, { field: "bid", bucket: { width: 5 } }] };
     assert.deepEqual((await updateSettings(db.pool, null, { "ui.filterSections": sections }))["ui.filterSections"], sections);
 
+    // Media processing (ADR-0072): sizes and presets from their lists, numbers in range; journaled like the rest.
+    const media = await loadSettings(db.pool);
+    assert.deepEqual(
+      [media["media.videoSize"], media["media.videoQuality"], media["media.videoPreset"], media["media.videoMaxBitrate"], media["media.videoKeyframeSeconds"], media["media.audioBitrate"]],
+      ["1080p", 20, "faster", 0, 1, 128],
+    );
+    for (const bad of [{ "media.videoSize": "8k" }, { "media.videoSize": 1080 }, { "media.videoPreset": "placebo" }, { "media.videoQuality": 51 }, { "media.filmstripFrames": 0 }, { "media.filmstripTileWidth": 1000 }]) {
+      await assert.rejects(updateSettings(db.pool, null, bad), SettingsError, JSON.stringify(bad));
+    }
+    await updateSettings(db.pool, null, { "media.videoSize": "2160p", "media.videoQuality": 18 });
+    const mediaEvent = (await db.pool.query("SELECT changes FROM events ORDER BY seq DESC LIMIT 1")).rows[0];
+    assert.deepEqual(mediaEvent.changes, { "media.videoSize": ["1080p", "2160p"], "media.videoQuality": [20, 18] });
+    await updateSettings(db.pool, null, { "media.videoSize": null, "media.videoQuality": null });
+
     const reset = await updateSettings(db.pool, null, { "media.originals": null });
     assert.equal(reset["media.originals"], "keep");
     assert.equal((await db.pool.query("SELECT count(*) AS n FROM settings WHERE key = 'media.originals'")).rows[0].n, 0);

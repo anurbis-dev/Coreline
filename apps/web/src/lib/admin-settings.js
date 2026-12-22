@@ -6,7 +6,7 @@
  * @typedef {{ name: string, amount: string, factor: number }} Unit translation keys for the unit's name and for an amount
  *   of it (plural forms by `count`), and how many stored units it is
  * @typedef {{ key: string, label: string, hint?: string, group: string } & (
- *   { kind: "amount", units: readonly Unit[], min: number, max: number, zeroIsNoLimit?: boolean }
+ *   { kind: "amount", units: readonly Unit[], min: number, max: number, zeroIsNoLimit?: boolean, zeroLabel?: string }
  *   | { kind: "choice", options: readonly { value: string, label: string }[] }
  * )} SettingSpec
  * @typedef {{ id: number, entityType: string, field: string, action: "promote" | "demote",
@@ -45,6 +45,18 @@ export const HOUR_UNITS = /** @type {const} */ ([
 
 export const UPLOAD_UNITS = /** @type {const} */ ([{ name: "unit.uploads", amount: "unit.uploadsAmount", factor: 1 }]);
 
+// Media processing (ADR-0072). Bitrates are stored in kbit/s.
+export const CRF_UNITS = /** @type {const} */ ([{ name: "unit.crf", amount: "unit.crfAmount", factor: 1 }]);
+export const BITRATE_UNITS = /** @type {const} */ ([
+  { name: "unit.kbps", amount: "unit.kbpsAmount", factor: 1 },
+  { name: "unit.mbps", amount: "unit.mbpsAmount", factor: 1000 },
+]);
+export const AUDIO_BITRATE_UNITS = /** @type {const} */ ([{ name: "unit.kbps", amount: "unit.kbpsAmount", factor: 1 }]);
+export const SECOND_UNITS = /** @type {const} */ ([{ name: "unit.seconds", amount: "unit.secondsAmount", factor: 1 }]);
+export const PERCENT_UNITS = /** @type {const} */ ([{ name: "unit.percent", amount: "unit.percentAmount", factor: 1 }]);
+export const PIXEL_UNITS = /** @type {const} */ ([{ name: "unit.px", amount: "unit.pxAmount", factor: 1 }]);
+export const FRAME_UNITS = /** @type {const} */ ([{ name: "unit.frames", amount: "unit.framesAmount", factor: 1 }]);
+
 // Setting keys are the server's (apps/server/src/settings.ts). They are written in single quotes on purpose: the
 // locale test reads every double-quoted dotted string as a translation key.
 export const ORIGINALS = 'media.originals';
@@ -60,6 +72,41 @@ export const SETTING_SPECS = [
   { key: 'uploads.maxActivePerUser', group: "settings.uploads", label: "settings.maxActive", hint: "settings.maxActiveHint", kind: "amount", units: UPLOAD_UNITS, min: 1, max: 1000 },
   { key: 'media.maxProcessSize', group: "settings.media", label: "settings.maxProcessSize", hint: "settings.maxProcessSizeHint", kind: "amount", units: SIZE_UNITS, min: 0, max: 1024 * GiB, zeroIsNoLimit: true },
   { key: 'media.maxProcessDuration', group: "settings.media", label: "settings.maxProcessDuration", hint: "settings.maxProcessDurationHint", kind: "amount", units: DURATION_UNITS, min: 0, max: 48 * 3600, zeroIsNoLimit: true },
+  {
+    key: 'media.videoSize',
+    group: "settings.video",
+    label: "settings.videoSize",
+    hint: "settings.videoSizeHint",
+    kind: "choice",
+    options: [
+      { value: "720p", label: "settings.size720" },
+      { value: "1080p", label: "settings.size1080" },
+      { value: "1440p", label: "settings.size1440" },
+      { value: "2160p", label: "settings.size2160" },
+    ],
+  },
+  { key: 'media.videoQuality', group: "settings.video", label: "settings.videoQuality", hint: "settings.videoQualityHint", kind: "amount", units: CRF_UNITS, min: 10, max: 35 },
+  {
+    key: 'media.videoPreset',
+    group: "settings.video",
+    label: "settings.videoPreset",
+    hint: "settings.videoPresetHint",
+    kind: "choice",
+    options: [
+      { value: "veryfast", label: "settings.presetVeryfast" },
+      { value: "faster", label: "settings.presetFaster" },
+      { value: "fast", label: "settings.presetFast" },
+      { value: "medium", label: "settings.presetMedium" },
+      { value: "slow", label: "settings.presetSlow" },
+    ],
+  },
+  { key: 'media.videoMaxBitrate', group: "settings.video", label: "settings.videoMaxBitrate", hint: "settings.videoMaxBitrateHint", kind: "amount", units: BITRATE_UNITS, min: 0, max: 200_000, zeroLabel: "settings.bitrateBySize" },
+  { key: 'media.videoKeyframeSeconds', group: "settings.video", label: "settings.keyframeSeconds", hint: "settings.keyframeSecondsHint", kind: "amount", units: SECOND_UNITS, min: 1, max: 10 },
+  { key: 'media.audioBitrate', group: "settings.video", label: "settings.audioBitrate", kind: "amount", units: AUDIO_BITRATE_UNITS, min: 32, max: 512 },
+  { key: 'media.posterPosition', group: "settings.stills", label: "settings.posterPosition", hint: "settings.posterPositionHint", kind: "amount", units: PERCENT_UNITS, min: 0, max: 100 },
+  { key: 'media.posterWidth', group: "settings.stills", label: "settings.posterWidth", kind: "amount", units: PIXEL_UNITS, min: 160, max: 3840 },
+  { key: 'media.filmstripFrames', group: "settings.stills", label: "settings.filmstripFrames", hint: "settings.filmstripFramesHint", kind: "amount", units: FRAME_UNITS, min: 1, max: 200 },
+  { key: 'media.filmstripTileWidth', group: "settings.stills", label: "settings.filmstripTileWidth", kind: "amount", units: PIXEL_UNITS, min: 80, max: 480 },
   {
     key: ORIGINALS,
     group: "settings.originals",

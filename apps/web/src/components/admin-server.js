@@ -37,6 +37,7 @@ function valueText(spec, value) {
   }
   const n = Number(value);
   if (n === 0 && spec.zeroIsNoLimit) return t("settings.noLimit");
+  if (n === 0 && spec.zeroLabel) return t(spec.zeroLabel);
   const { amount, unit } = displayValue(n, spec.units);
   return t(unit.amount, { count: amount });
 }
@@ -118,6 +119,7 @@ export async function renderSettings(el, message = "") {
       "fieldset",
       { class: "ct-settings__group" },
       h("legend", { class: "ct-admin__subtitle" }, t(group)),
+      group === "settings.video" ? h("p", { class: "ct-form__hint ct-muted" }, t("settings.mediaApplies")) : null,
       SETTING_SPECS.filter((s) => s.group === group).flatMap((spec) => {
         const input = settingInput(spec, settings[spec.key], defaults[spec.key], markWarning);
         readers.set(spec.key, input.read);

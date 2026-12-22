@@ -6,7 +6,9 @@ import { join } from "node:path";
 import { createTestDb, skipWithoutDb, type TestDb } from "../../server/src/db/testing.ts";
 import { DiskStorage, StorageRegistry } from "../../server/src/files/storage.ts";
 import { MEDIA_QUEUE, PgBossMediaQueue } from "../../server/src/files/queue.ts";
-import { fit, probe, processFile, runTool } from "./media.ts";
+import { fit, fitBox, probe, processFile, runTool, sourceMatrix, webVideoArgs } from "./media.ts";
+import { mediaOptions } from "../../server/src/files/media-settings.ts";
+import { loadSettings, SETTINGS } from "../../server/src/settings.ts";
 import { deleteDueOriginals, FileService } from "../../server/src/files/files.ts";
 import { updateSettings } from "../../server/src/settings.ts";
 
@@ -21,6 +23,52 @@ test("fit keeps aspect ratio, even sizes, and never upscales", () => {
   assert.deepEqual(fit(640, 360, 1920), { width: 640, height: 360 });
   assert.deepEqual(fit(1000, 4000, 480, true), { width: 120, height: 480 });
   assert.deepEqual(fit(1001, 333, 240), { width: 240, height: 80 });
+});
+
+test("fitBox caps the long and the short side in either orientation, never upscaling", () => {
+  assert.deepEqual(fitBox(3840, 2160, 1920, 1080), { width: 1920, height: 1080 });
+  assert.deepEqual(fitBox(2160, 3840, 1920, 1080), { width: 1080, height: 1920 }, "portrait keeps its 1080 width");
+  assert.deepEqual(fitBox(4096, 1716, 1920, 1080), { width: 1920, height: 804 }, "scope is capped by its width");
+  assert.deepEqual(fitBox(1440, 1080, 1920, 1080), { width: 1440, height: 1080 });
+  assert.deepEqual(fitBox(640, 360, 3840, 2160), { width: 640, height: 360 });
+});
+
+test("untagged sources are read as players read them: BT.709 from 720 lines, BT.601 below", () => {
+  assert.equal(sourceMatrix({ colorSpace: null, height: 1080 }), "bt709");
+  assert.equal(sourceMatrix({ colorSpace: null, height: 576 }), "smpte170m");
+  assert.equal(sourceMatrix({ colorSpace: "bt470bg", height: 1080 }), "bt470bg");
+  assert.equal(sourceMatrix({ colorSpace: "bt2020nc", height: 2160 }), "bt2020");
+});
+
+test("the default settings give H.264 High, CRF 20 capped at 16 Mbit/s, 1 s keyframes, BT.709 tags, AAC 128k", () => {
+  const defaults = Object.fromEntries(Object.entries(SETTINGS).map(([k, v]) => [k, v.default])) as unknown as Parameters<typeof mediaOptions>[0];
+  const o = mediaOptions(defaults);
+  const probeOf = { kind: "video" as const, width: 3840, height: 2160, duration: 10, fps: 23.976, hasAudio: true, colorSpace: null };
+  const { args, width, height } = webVideoArgs("in.mov", "web.mp4", probeOf, o);
+  const after = (flag: string) => args[args.indexOf(flag) + 1];
+  assert.deepEqual([width, height], [1920, 1080]);
+  assert.equal(after("-c:v"), "libx264");
+  assert.equal(after("-profile:v"), "high");
+  assert.equal(after("-preset"), "faster");
+  assert.equal(after("-crf"), "20");
+  assert.equal(after("-maxrate"), "16000k");
+  assert.equal(after("-bufsize"), "32000k");
+  assert.equal(after("-g"), "24");
+  assert.equal(after("-colorspace"), "bt709");
+  assert.equal(after("-color_primaries"), "bt709");
+  assert.equal(after("-color_trc"), "bt709");
+  assert.equal(after("-b:a"), "128k");
+  assert.match(after("-vf")!, /in_color_matrix=bt709:out_color_matrix=bt709/);
+  assert.deepEqual([o.posterPosition, o.posterWidth, o.filmstripFrames, o.filmstripTileWidth], [10, 1280, 60, 240]);
+
+  const fourK = mediaOptions({ ...defaults, "media.videoSize": "2160p", "media.videoMaxBitrate": 0 });
+  const big = webVideoArgs("in.mov", "web.mp4", probeOf, fourK);
+  assert.deepEqual([big.width, big.height], [3840, 2160]);
+  assert.equal(big.args[big.args.indexOf("-maxrate") + 1], "40000k");
+  const own = mediaOptions({ ...defaults, "media.videoMaxBitrate": 9000, "media.videoKeyframeSeconds": 2 });
+  const capped = webVideoArgs("in.mov", "web.mp4", { ...probeOf, fps: 25 }, own).args;
+  assert.equal(capped[capped.indexOf("-maxrate") + 1], "9000k");
+  assert.equal(capped[capped.indexOf("-g") + 1], "50");
 });
 
 describe("media processing", { skip: skipWithoutDb || (hasFfmpeg ? false : "ffmpeg not installed") }, () => {
@@ -83,6 +131,31 @@ describe("media processing", { skip: skipWithoutDb || (hasFfmpeg ? false : "ffmp
     assert.equal(sprite.width, 2400);
     assert.equal(sprite.height, 816);
     assert.equal((await probe(join(root, r.poster.key))).kind, "image");
+  });
+
+  test("the web version carries BT.709 tags and a keyframe every second; settings change the poster and filmstrip", async () => {
+    const id = await addFile(join(src, "clip.mov"), "tagged.mov", "video/quicktime");
+    await updateSettings(db.pool, null, { "media.filmstripFrames": 20, "media.filmstripTileWidth": 160, "media.posterWidth": 320 });
+    try {
+      await processFile(db.pool, storages, id);
+    } finally {
+      await updateSettings(db.pool, null, { "media.filmstripFrames": null, "media.filmstripTileWidth": null, "media.posterWidth": null });
+    }
+    const r = Object.fromEntries((await db.pool.query("SELECT * FROM renditions WHERE file_id = $1", [id])).rows.map((x) => [x.kind, x]));
+    const stream = JSON.parse(
+      await runTool("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=profile,color_space,color_primaries,color_transfer", "-print_format", "json", join(root, r.web.key)]),
+    ).streams[0];
+    assert.deepEqual(stream, { profile: "High", color_space: "bt709", color_primaries: "bt709", color_transfer: "bt709" });
+    const keyframes = (await runTool("ffprobe", ["-v", "error", "-select_streams", "v:0", "-skip_frame", "nokey", "-show_entries", "frame=pts_time", "-of", "csv=p=0", join(root, r.web.key)]))
+      .trim()
+      .split("\n")
+      .map((line) => Number.parseFloat(line));
+    // 4 s at 30 fps with a 30-frame GOP: keyframes at 0, 1, 2, 3 s.
+    assert.deepEqual(keyframes.map((t) => Math.round(t)), [0, 1, 2, 3]);
+    assert.deepEqual(r.scrub.extra.frames, 20);
+    assert.deepEqual([r.scrub.extra.columns, r.scrub.extra.rows, r.scrub.extra.tileWidth], [10, 2, 160]);
+    assert.equal(r.poster.width, 320);
+    assert.equal((await loadSettings(db.pool))["media.filmstripFrames"], 60);
   });
 
   test("images get web and thumbnail versions; other files are kept as they are", async () => {

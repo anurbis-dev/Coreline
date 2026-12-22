@@ -9,9 +9,8 @@ import { join } from "node:path";
 import type pg from "pg";
 import type { StorageRegistry } from "../../server/src/files/storage.ts";
 import { loadSettings } from "../../server/src/settings.ts";
+import { mediaOptions, type MediaOptions } from "../../server/src/files/media-settings.ts";
 
-export const SCRUB = { maxFrames: 60, columns: 10, tileWidth: 240 } as const;
-export const VIDEO_MAX_WIDTH = 1920;
 export const IMAGE_WEB_MAX = 2048;
 export const IMAGE_THUMB_MAX = 480;
 const IMAGE_CODECS = new Set(["png", "mjpeg", "jpeg2000", "exr", "tiff", "dpx", "webp", "bmp", "gif", "targa", "sgi", "psd", "hdr"]);
@@ -23,6 +22,8 @@ export interface Probe {
   duration: number | null;
   fps: number | null;
   hasAudio: boolean;
+  /** The video stream's colour matrix as ffprobe names it (`bt709`, `smpte170m`, ...), or null when untagged. */
+  colorSpace?: string | null;
 }
 
 export interface Rendition {
@@ -79,7 +80,8 @@ export async function probe(path: string): Promise<Probe> {
   const frames = Number(video.nb_frames) || null;
   // Still images come as one-frame "videos" from image codecs.
   const isImage = IMAGE_CODECS.has(String(video.codec_name)) && (frames === null || frames <= 1) && (duration === null || duration < 0.1 || String(info.format?.format_name ?? "").includes("_pipe") || String(info.format?.format_name ?? "").startsWith("image2"));
-  return { kind: isImage ? "image" : "video", width, height, duration: isImage ? null : duration, fps: isImage ? null : fps, hasAudio };
+  const space = typeof video.color_space === "string" && video.color_space !== "unknown" ? video.color_space : null;
+  return { kind: isImage ? "image" : "video", width, height, duration: isImage ? null : duration, fps: isImage ? null : fps, hasAudio, colorSpace: space };
 }
 
 const even = (n: number) => Math.max(2, Math.round(n / 2) * 2);
@@ -90,39 +92,71 @@ export function fit(width: number, height: number, max: number, byLongerSide = f
   return { width: even(width * scale), height: even(height * scale) };
 }
 
-export async function makeVideoRenditions(input: string, dir: string, p: Probe): Promise<Rendition[]> {
-  const w = p.width ?? 1920;
-  const h = p.height ?? 1080;
-  const web = fit(w, h, VIDEO_MAX_WIDTH);
-  const out: Rendition[] = [];
+/** Size after fitting a frame inside a long side and a short side cap, either orientation, never upscaling. */
+export function fitBox(width: number, height: number, long: number, short: number): { width: number; height: number } {
+  const scale = Math.min(1, long / Math.max(width, height), short / Math.min(width, height));
+  return { width: even(width * scale), height: even(height * scale) };
+}
 
-  await runTool("ffmpeg", [
+/** Matrices swscale can read a YUV source with, by ffprobe's name. */
+const MATRICES: Record<string, string> = { bt709: "bt709", smpte170m: "smpte170m", bt470bg: "bt470bg", bt2020nc: "bt2020", bt2020c: "bt2020", fcc: "fcc", smpte240m: "smpte240m" };
+
+/**
+ * The matrix to read the source's YUV with. Untagged sources are read as players do: BT.709 from 720 lines up, BT.601
+ * below. RGB sources have none (the matrix is ignored).
+ */
+export function sourceMatrix(p: Pick<Probe, "colorSpace" | "height">): string {
+  return (p.colorSpace && MATRICES[p.colorSpace]) || ((p.height ?? 1080) >= 720 ? "bt709" : "smpte170m");
+}
+
+/** ffmpeg arguments for the web version: H.264 High, capped CRF, keyframes every N seconds, BT.709 tagged (ADR-0072). */
+export function webVideoArgs(input: string, output: string, p: Probe, o: MediaOptions): { args: string[]; width: number; height: number } {
+  const web = fitBox(p.width ?? 1920, p.height ?? 1080, o.long, o.short);
+  const gop = Math.max(1, Math.round((p.fps && p.fps > 0 ? p.fps : 25) * o.keyframeSeconds));
+  const args = [
     "-v", "error", "-y", "-i", input,
     "-map", "0:v:0", "-map", "0:a:0?",
-    "-vf", `scale=${web.width}:${web.height}:flags=lanczos,format=yuv420p`,
-    "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-profile:v", "high",
-    "-c:a", "aac", "-b:a", "160k",
+    "-vf", `scale=${web.width}:${web.height}:flags=lanczos:in_color_matrix=${sourceMatrix(p)}:out_color_matrix=bt709:out_range=tv,format=yuv420p`,
+    "-c:v", "libx264", "-preset", o.preset, "-crf", String(o.crf), "-profile:v", "high",
+    "-maxrate", `${o.maxrate}k`, "-bufsize", `${o.maxrate * 2}k`,
+    "-g", String(gop), "-keyint_min", String(gop),
+    "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
+    "-c:a", "aac", "-b:a", `${o.audioBitrate}k`, "-ac", "2",
     "-movflags", "+faststart",
-    join(dir, "web.mp4"),
-  ]);
+    output,
+  ];
+  return { args, width: web.width, height: web.height };
+}
+
+/** The scale filter for a JPEG (poster, filmstrip): JPEG viewers read BT.601 full range. */
+const jpegScale = (width: number, height: number, p: Probe) => `scale=${width}:${height}:in_color_matrix=${sourceMatrix(p)}:out_color_matrix=bt601:out_range=pc`;
+
+export async function makeVideoRenditions(input: string, dir: string, p: Probe, o: MediaOptions): Promise<Rendition[]> {
+  const w = p.width ?? 1920;
+  const h = p.height ?? 1080;
+  const out: Rendition[] = [];
+
+  const web = webVideoArgs(input, join(dir, "web.mp4"), p, o);
+  await runTool("ffmpeg", web.args);
   out.push({ kind: "web", file: join(dir, "web.mp4"), mime: "video/mp4", width: web.width, height: web.height });
 
   const duration = p.duration ?? 0;
-  const posterAt = duration > 0 ? duration * 0.1 : 0;
-  const poster = fit(w, h, 1280);
-  await runTool("ffmpeg", ["-v", "error", "-y", "-ss", posterAt.toFixed(3), "-i", input, "-frames:v", "1", "-vf", `scale=${poster.width}:${poster.height}`, "-q:v", "3", join(dir, "poster.jpg")]);
+  // A frame at the very end may not decode: stay a little before it.
+  const posterAt = duration > 0 ? Math.min(duration * (o.posterPosition / 100), Math.max(0, duration - 0.1)) : 0;
+  const poster = fit(w, h, o.posterWidth);
+  await runTool("ffmpeg", ["-v", "error", "-y", "-ss", posterAt.toFixed(3), "-i", input, "-frames:v", "1", "-vf", jpegScale(poster.width, poster.height, p), "-q:v", "3", join(dir, "poster.jpg")]);
   out.push({ kind: "poster", file: join(dir, "poster.jpg"), mime: "image/jpeg", width: poster.width, height: poster.height });
 
   // Scrub sprite: frames evenly spread over the clip, tiled in a grid; the client picks frame floor(x / width * frames).
-  const totalFrames = p.fps && duration ? Math.floor(duration * p.fps) : SCRUB.maxFrames;
-  const frames = Math.max(1, Math.min(SCRUB.maxFrames, totalFrames));
-  const columns = Math.min(SCRUB.columns, frames);
+  const totalFrames = p.fps && duration ? Math.floor(duration * p.fps) : o.filmstripFrames;
+  const frames = Math.max(1, Math.min(o.filmstripFrames, totalFrames));
+  const columns = Math.min(o.filmstripColumns, frames);
   const rows = Math.ceil(frames / columns);
-  const tile = fit(w, h, SCRUB.tileWidth);
+  const tile = fit(w, h, o.filmstripTileWidth);
   const rate = duration > 0 ? frames / duration : 1;
   await runTool("ffmpeg", [
     "-v", "error", "-y", "-i", input,
-    "-vf", `fps=${rate.toFixed(6)},scale=${tile.width}:${tile.height},tile=${columns}x${rows}`,
+    "-vf", `fps=${rate.toFixed(6)},${jpegScale(tile.width, tile.height, p)},tile=${columns}x${rows}`,
     "-frames:v", "1", "-q:v", "4",
     join(dir, "scrub.jpg"),
   ]);
@@ -187,7 +221,7 @@ export async function processFile(pool: pg.Pool, storages: StorageRegistry, file
       await announce(pool, fileId);
       return;
     }
-    const renditions = p.kind === "video" ? await makeVideoRenditions(input, dir, p) : p.kind === "image" ? await makeImageRenditions(input, dir, p) : [];
+    const renditions = p.kind === "video" ? await makeVideoRenditions(input, dir, p, mediaOptions(s)) : p.kind === "image" ? await makeImageRenditions(input, dir, p) : [];
     for (const r of renditions) {
       const key = `media/${fileId}/${r.kind}${r.file.slice(r.file.lastIndexOf("."))}`;
       const size = (await stat(r.file)).size;
