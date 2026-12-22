@@ -23,6 +23,8 @@ export interface TasksModel {
   pauses?: string | null;
   /** Per-link kind and lag of the dependencies (ADR-0075), a `link_terms` field; needs `dependencies`. */
   dependencyTerms?: string | null;
+  /** A checkbox field: a checked task is a milestone, one date drawn as a diamond (ADR-0075). */
+  milestone?: string | null;
   /** The template types (fields fixed by ADR-0058), or null without templates. */
   templates: { type: string; itemType: string } | null;
   /** Time logs (ADR-0059): their type and fields, and the task statuses that ask for the time spent. */
@@ -55,7 +57,7 @@ function isTimeLogs(v: unknown): v is TimeLogsModel {
 }
 
 const KEY = /^[a-z][a-z0-9_]{0,39}$/;
-const FIELD_KEYS = ["link", "step", "name", "status", "start", "end", "dependencies", "pauses", "dependencyTerms"] as const;
+const FIELD_KEYS = ["link", "step", "name", "status", "start", "end", "dependencies", "pauses", "dependencyTerms", "milestone"] as const;
 
 /**
  * The fields every template and item type must carry, with the field types allowed for each: a fixed contract of the
@@ -106,6 +108,7 @@ export function normalizeModel(m: TasksModel): TasksModel {
     dependencies: m.dependencies ?? null,
     pauses: m.pauses ?? null,
     dependencyTerms: m.dependencyTerms ?? null,
+    milestone: m.milestone ?? null,
     templates: m.templates ?? null,
     timeLogs: m.timeLogs ?? null,
   };
@@ -138,7 +141,7 @@ function keyProblem(schema: LoadedSchema, m: TasksModel, k: (typeof FIELD_KEYS)[
   const f = task.fields.get(key);
   if (!f) return `${k}: "${m.type}" has no field "${key}"`;
   const types: readonly FieldType[] =
-    k === "link" || k === "step" ? ["entity"] : k === "name" ? ([...TEXT_TYPES].filter((t) => t !== "longtext") as FieldType[]) : k === "status" ? ["status", "enum"] : k === "start" || k === "end" ? ["date", "datetime"] : k === "pauses" ? ["date_ranges"] : k === "dependencyTerms" ? ["link_terms"] : ["multi_entity"];
+    k === "link" || k === "step" ? ["entity"] : k === "name" ? ([...TEXT_TYPES].filter((t) => t !== "longtext") as FieldType[]) : k === "status" ? ["status", "enum"] : k === "start" || k === "end" ? ["date", "datetime"] : k === "pauses" ? ["date_ranges"] : k === "dependencyTerms" ? ["link_terms"] : k === "milestone" ? ["checkbox"] : ["multi_entity"];
   if (!types.includes(f.def.type)) return `${k}: "${m.type}.${key}" is a ${f.def.type} field, expected ${types.join(" or ")}`;
   const targets = f.def.targets ?? [];
   if (k === "step" && targets.length !== 1) return `step: "${m.type}.${key}" must link to one type`;

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { holidaySet } from "/shared/calendar.ts";
-import { barOf, dayOf, defaultRange, dragDates, drawnTaskFields, farLinks, ganttModelOf, ganttTip, groupDrag, linkLate, linkPath, linksOf, marqueeHits, partAt, pausesOf, splitDatesOf, startsTooEarly, TAP_HOLD, TAP_MOVE, tapShowsTip, tipPlace, upstreamOf, valueOf, workdayDrag, workdaysOn } from "./gantt.js";
+import { barEdges, barOf, dayOf, defaultRange, dragDates, drawnTaskFields, farLinks, ganttModelOf, ganttTip, groupDrag, isMilestone, linkLate, linkPath, linksOf, marqueeHits, missedMilestones, partAt, pausesOf, splitDatesOf, startsTooEarly, TAP_HOLD, TAP_MOVE, tapShowsTip, tipPlace, upstreamOf, valueOf, workdayDrag, workdaysOn } from "./gantt.js";
 
 const f = (/** @type {string} */ key, /** @type {string} */ type) => ({ key, label: key, type, required: false, filterable: true, unique: false, builtin: false, description: "" });
 const task = { key: "task", fields: [f("name", "text"), f("start", "date"), f("due", "date"), f("upstream_tasks", "multi_entity"), f("pauses", "date_ranges")] };
@@ -301,4 +301,47 @@ test("links with kind and lag (ADR-0075): read from the terms field, checked by 
   assert.equal(linkPath("ss", from, to), "M0,10 H-10 V30 H80");
   assert.equal(linkPath("ff", from, to), "M50,10 H130 V30 H120");
   assert.equal(linkPath("sf", { x0: 200, x1: 250, y: 10 }, to), "M200,10 H188 V30 H120");
+});
+
+test("milestones (ADR-0075): a diamond on the end's day, moved whole, flagged links to and from it", () => {
+  const box = f("milestone", "checkbox");
+  const mschema = /** @type {any} */ ({ entityTypes: [{ ...task, fields: [...task.fields, box] }] });
+  const mgm = /** @type {any} */ (ganttModelOf(mschema, { ...model, milestone: "milestone" }, "task"));
+  assert.equal(mgm.milestone.key, "milestone");
+  // Not with start and end of different types, nor a field that is not a checkbox.
+  const mixed = /** @type {any} */ ({ entityTypes: [{ ...task, fields: [f("start", "date"), f("due", "datetime"), box] }] });
+  assert.equal(/** @type {any} */ (ganttModelOf(mixed, { ...model, milestone: "milestone" }, "task")).milestone, null);
+  assert.equal(/** @type {any} */ (ganttModelOf(mschema, { ...model, milestone: "name" }, "task")).milestone, null);
+
+  const d = /** @type {number} */ (dayOf("2027-01-08", "date"));
+  // Its end whatever the start says; its start when it has no end.
+  assert.deepEqual(barOf({ start: "2027-01-04", due: "2027-01-08", milestone: true }, mgm), { from: d, to: d + 1, start: true, end: true, milestone: true });
+  assert.deepEqual(barOf({ start: "2027-01-08", milestone: true }, mgm), { from: d, to: d + 1, start: true, end: true, milestone: true });
+  assert.equal(barOf({ milestone: true }, mgm), null);
+  assert.equal(isMilestone({ milestone: true }, gm), false, "no box in the model: a task");
+  const m = /** @type {any} */ (barOf({ due: "2027-01-08", milestone: true }, mgm));
+  // Any drag moves both dates; in working days it lands on one (Friday 8 + 1 working day = Monday 11).
+  assert.deepEqual(dragDates(m, mgm, "end", 2), { start: "2027-01-10", end: "2027-01-10" });
+  assert.deepEqual(dragDates(m, mgm, "move", 1, true), { start: "2027-01-11", end: "2027-01-11" });
+  // Drawn as a diamond around its day's middle.
+  assert.deepEqual(barEdges(m, (x) => (x - d) * 10, 14), { x0: -2, x1: 12 });
+  assert.deepEqual(barEdges(/** @type {any} */ ({ from: d, to: d + 2 }), (x) => (x - d) * 10, 14), { x0: 0, x1: 20 });
+  // The tooltip has no working days for it.
+  assert.equal(ganttTip({ name: "M", bar: m }).workdays, null);
+  assert.equal(ganttTip({ name: "M", bar: m }).milestone, true);
+
+  // A task ending Monday 11 misses the milestone on Friday 8 that waits for it; one ending Thursday 7 does not.
+  const late = /** @type {any} */ (barOf({ start: "2027-01-05", due: "2027-01-11" }, mgm));
+  const onTime = /** @type {any} */ (barOf({ start: "2027-01-05", due: "2027-01-07" }, mgm));
+  const waitingM = { id: 9, bar: m, milestone: true, kind: /** @type {const} */ ("fs"), lag: 0 };
+  assert.deepEqual(missedMilestones(late, [], [waitingM], true), [{ id: 9, side: "awaited" }]);
+  assert.deepEqual(missedMilestones(onTime, [], [waitingM], true), []);
+  // A finish-to-finish link: ending by the milestone is enough.
+  assert.deepEqual(missedMilestones(/** @type {any} */ (barOf({ start: "2027-01-05", due: "2027-01-08" }, mgm)), [], [{ ...waitingM, kind: "ff" }], true), [{ id: 9, side: "awaited" }].slice(1));
+  // A task that waits for the milestone and starts on its day breaks the link; the next day holds.
+  assert.deepEqual(missedMilestones(/** @type {any} */ (barOf({ start: "2027-01-08", due: "2027-01-09" }, mgm)), [waitingM], [], true), [{ id: 9, side: "waits" }]);
+  assert.deepEqual(missedMilestones(/** @type {any} */ (barOf({ start: "2027-01-09", due: "2027-01-10" }, mgm)), [waitingM], [], true), []);
+  // A link between plain tasks is no milestone's; a milestone misses nothing itself.
+  assert.deepEqual(missedMilestones(late, [], [{ ...waitingM, milestone: false }], true), []);
+  assert.deepEqual(missedMilestones(m, [], [{ ...waitingM, bar: late }], true), []);
 });
