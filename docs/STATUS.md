@@ -532,7 +532,7 @@ Gantt fast planning (owner request, ADR-0071; five PRs, `stage/p19-gantt-*`):
   - holidays in the shared calendar: done in stage 23 (1);
   - an assignee slot in `tasks.model`, so the tooltip does not depend on the workload model;
   - the walk's `@> ANY` GIN query, now most of the cost of a move with many dependents;
-  - a tooltip on touch (long press opens the menu today, so it needs its own gesture or a details sheet).
+  - a tooltip on touch: done in stage 23 (3).
 
 ShotGrid parity stage 12 (B5 bookings and workload, ADR-0064; then B9 role layouts, then A6 dailies after checking with the owner):
 - **(1) Bookings and workload (`stage/p12-workload`)**:
@@ -656,3 +656,10 @@ Stage 23, Gantt and media follow-ups (three PRs, `stage/p23-*`, in order: holida
   - **CLI.** `coreline files jobs cancel ID`.
   - **Measured.** Cancel with real pg-boss: 5,000 waiting files 123 ms, 60,000 files 1.4 s (admin action; queueing them takes 2.6 s).
   - **Screenshots:** `docs/plans/shotgrid-parity/p23/regenerate-cancel-running.png`, `regenerate-cancelled.png`, `regenerate-cancelled-phone.png`.
+- **(3) Gantt tooltip on touch (`stage/p23-gantt-touch-tip`, 2026-12-22; ADR-0071 amendment "tooltip on touch")**:
+  - **Tap.** A touch or pen tap on a bar (released within 4 px, held under 500 ms, no menu opened) selects the row as before and shows the bar's tooltip with the same content, for the day tapped (`tapShowsTip`, `TAP_HOLD` in `lib/gantt.js`). Placement is one pure function for mouse, focus and tap (`tipPlace`).
+  - **Where.** Tablet: under the bar at the tapped point (above it when there is no room). Phone (`max-width: 40rem` or `max-height: 32rem`; the Gantt shows on a phone only on its side): a sheet across the screen, at the bottom, or at the top when the bar is in the lower half.
+  - **Dismissed** by the next press anywhere, any scroll, a resize or Escape. Drags, the long-press menu (`contextmenu` marks the press) and scrolling are unchanged; `pointerleave` hides only the mouse's tooltip (a touch leaves when the finger lifts).
+  - **Checked** in Chromium touch emulation (iPad gen 7 landscape, Pixel 7 landscape) and desktop. Headless Chromium fires no `contextmenu` on an emulated long press, so the menu path was checked by the 500 ms hold rule and code reading only.
+  - **Screenshots:** `docs/plans/shotgrid-parity/p23/gantt-tip-tablet.png`, `gantt-tip-phone.png`, `gantt-tip-desktop.png`.
+  - **Not done:** a phone held upright still shows no Gantt (ADR-0059 amendment).

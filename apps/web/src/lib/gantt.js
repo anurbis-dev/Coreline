@@ -453,3 +453,42 @@ export function ganttTip({ name, bar, day = null, status = null, assignees = [],
   const holiday = wholeDays && day !== null && Math.floor(day) >= bar.from && Math.floor(day) < bar.to ? holidayName(Math.floor(day), holidays) : null;
   return { name, start: bar.start, end: bar.end, workdays, segments, part, holiday, status, assignees, waitsFor, early: waitsFor.some((w) => w.early) };
 }
+
+/** A touch or pen press on a bar held at least this long is a long press (the bar's menu), not a tap (ADR-0071). */
+export const TAP_HOLD = 500;
+
+/**
+ * Whether a press released on a bar without moving shows the bar's tooltip as a tap tooltip (ADR-0071 amendment
+ * "tooltip on touch"): only a touch or pen tap, shorter than a long press, that opened no menu. A mouse has hover.
+ * @param {{ pointerType: string, held: number, menu: boolean }} o `held`: milliseconds from press to release; `menu`:
+ *   the bar's menu opened during the press
+ */
+export function tapShowsTip({ pointerType, held, menu }) {
+  return pointerType !== "mouse" && pointerType !== "" && !menu && held < TAP_HOLD;
+}
+
+/**
+ * Where a bar's tooltip goes, inside the viewport (ADR-0071): next to the mouse (flipped above it when there is no room
+ * under it), or under the bar (above it when there is no room), starting at the bar's visible left on keyboard focus
+ * and centred on the tapped point on touch.
+ * @param {{ by: "mouse" | "focus" | "touch", size: { w: number, h: number }, point: { x: number, y: number },
+ *   bar: { left: number, top: number, bottom: number }, paneLeft: number, viewport: { w: number, h: number } }} o
+ * @returns {{ x: number, y: number }}
+ */
+export function tipPlace({ by, size, point, bar, paneLeft, viewport }) {
+  let x;
+  let y;
+  if (by === "mouse") {
+    const gap = 12;
+    x = point.x + gap;
+    y = point.y + gap + 8;
+    if (y + size.h > viewport.h - 4) y = point.y - size.h - gap;
+  } else {
+    x = by === "touch" ? point.x - size.w / 2 : Math.max(bar.left, paneLeft);
+    y = bar.bottom + 6;
+    if (y + size.h > viewport.h - 4) y = bar.top - size.h - 6;
+  }
+  x = Math.max(4, Math.min(x, viewport.w - size.w - 4));
+  y = Math.max(4, Math.min(y, viewport.h - size.h - 4));
+  return { x: Math.round(x), y: Math.round(y) };
+}

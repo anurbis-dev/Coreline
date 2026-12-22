@@ -19,7 +19,7 @@ import { api } from "../../lib/api.js";
 import { h, render } from "../../lib/dom.js";
 import { canCreateHere, formFields } from "../../lib/create-form.js";
 import { openCreateRecord } from "./create-record.js";
-import { barOf, defaultRange, dragDates, drawnTaskFields, farLinks, ganttTip, groupDrag, marqueeHits, partAt, splitDatesOf, startsTooEarly, todayDay, upstreamOf, valueOf, workdayDrag, workdaysOn } from "../../lib/gantt.js";
+import { barOf, defaultRange, dragDates, drawnTaskFields, farLinks, ganttTip, groupDrag, marqueeHits, partAt, splitDatesOf, startsTooEarly, tapShowsTip, tipPlace, todayDay, upstreamOf, valueOf, workdayDrag, workdaysOn } from "../../lib/gantt.js";
 import { holidayName, isWorkday, NO_HOLIDAYS } from "/shared/calendar.ts";
 import { joinPause, moveSegment, splitAt } from "/shared/schedule.ts";
 import { NAMES_EVENT, links } from "../../lib/links.js";
@@ -48,6 +48,8 @@ const CLICK = 4;
 const NUDGE_REST = 600;
 /** A bar's tooltip shows after the mouse rests on it this long (ADR-0071). */
 const TIP_DELAY = 450;
+/** Where a tapped bar's tooltip is a sheet across the screen: a phone, upright (narrow) or on its side (short). */
+const SHEET = "(max-width: 40rem), (max-height: 32rem)";
 let tipIds = 0;
 
 export class GanttPane {
@@ -81,11 +83,16 @@ export class GanttPane {
   /** The bars' key hint, described along with the tooltip while it shows (`aria-describedby` hides `aria-description`). */
   keyHint = h("span", { id: `ct-gantt-keys-${tipIds}`, hidden: true });
   /**
-   * The tooltip's bar and where it shows: at the mouse (`x`, `y`, the day under it) or under the focused bar; `key`
-   * is what it was drawn from, so a move over the same part only moves it; `size` its last measured size.
-   * @type {{ id: number, by: "mouse" | "focus", x: number, y: number, day: number | null, key: string, size: { w: number, h: number } | null, timer: ReturnType<typeof setTimeout> | null } | null}
+   * The tooltip's bar and where it shows: at the mouse (`x`, `y`, the day under it), under the focused bar, or under
+   * the tapped bar (`touch`: at the tapped point, as a bottom sheet on a phone); `key` is what it was drawn from, so a
+   * move over the same part only moves it; `size` its last measured size.
+   * @type {{ id: number, by: "mouse" | "focus" | "touch", x: number, y: number, day: number | null, key: string, size: { w: number, h: number } | null, timer: ReturnType<typeof setTimeout> | null } | null}
    */
   tipAt = null;
+  /** The last press on the rows: when it started and whether it opened the bar's menu (a long press is not a tap). */
+  press = { at: 0, menu: false };
+  /** A tap tooltip closes on the next press or scroll anywhere, or a resize. */
+  onTapAway = () => this.hideTip();
   onNames = () => {
     if (this.tipAt && !this.tip.hidden) this.drawTip(true);
   };
@@ -117,7 +124,10 @@ export class GanttPane {
       this.followTable();
     }, { passive: true });
     this.win.rows.addEventListener("pointermove", (e) => this.onTipPointer(e));
-    this.win.rows.addEventListener("pointerleave", () => this.hideTip());
+    // A touch "leaves" when the finger lifts: only the mouse's tooltip goes with it.
+    this.win.rows.addEventListener("pointerleave", () => {
+      if (this.tipAt?.by === "mouse") this.hideTip();
+    });
     this.win.rows.addEventListener("focusin", (e) => this.onTipFocus(e));
     this.win.rows.addEventListener("focusout", () => {
       if (this.tipAt?.by === "focus") this.hideTip();
@@ -664,8 +674,8 @@ export class GanttPane {
 
   /**
    * A mouse over a bar shows its tooltip once it rests (ADR-0071); moving on the bar moves it, and over a split task
-   * follows the part under the pointer. Never for touch or pen (no hover there), nor during a drag or with a button
-   * held.
+   * follows the part under the pointer. Never for touch or pen (no hover there: a tap shows it, `showTapTip`), nor
+   * during a drag or with a button held.
    * @param {PointerEvent} e
    */
   onTipPointer(e) {
@@ -715,8 +725,33 @@ export class GanttPane {
     const at = this.tipAt;
     if (at?.timer) clearTimeout(at.timer);
     if (at) this.win.rows.querySelector(`[data-task="${at.id}"]`)?.removeAttribute("aria-describedby");
+    if (at?.by === "touch") this.tapListeners(false);
     this.tipAt = null;
     this.tip.hidden = true;
+  }
+
+  /**
+   * A tap on a bar (touch or pen) shows its tooltip under the bar, at the tapped point, or as a bottom sheet on a phone
+   * (ADR-0071 amendment "tooltip on touch"); the next press or scroll anywhere closes it.
+   * @param {number} id
+   * @param {PointerEvent} u the release of the tap
+   */
+  showTapTip(id, u) {
+    this.hideTip();
+    if (this.page.editing) return;
+    const rect = this.win.rows.getBoundingClientRect();
+    const day = this.range.from + (u.clientX - rect.left) / this.dayWidth();
+    this.tipAt = { id, by: "touch", x: u.clientX, y: u.clientY, day, key: "", size: null, timer: null };
+    this.tapListeners(true);
+    this.drawTip();
+  }
+
+  /** @param {boolean} on */
+  tapListeners(on) {
+    const method = on ? "addEventListener" : "removeEventListener";
+    document[method]("pointerdown", this.onTapAway, true);
+    document[method]("scroll", this.onTapAway, true);
+    window[method]("resize", this.onTapAway);
   }
 
   /**
@@ -733,32 +768,34 @@ export class GanttPane {
     if (at.by === "focus" && document.activeElement !== barEl) return this.hideTip();
     const content = this.tipContent(record, at.day);
     if (!content) return this.hideTip();
-    if (force || content.key !== at.key) {
+    // On a phone (narrow, or a phone on its side: short) a tapped bar's tooltip is a sheet across the screen, at the
+    // bottom, or at the top when the bar is in the lower half, so it never covers the bar tapped.
+    const sheet = at.by === "touch" && window.matchMedia(SHEET).matches;
+    const r = barEl.getBoundingClientRect();
+    const top = sheet && r.top + r.height / 2 > window.innerHeight / 2;
+    if (force || content.key !== at.key || sheet !== this.tip.classList.contains("ct-gantt__tip--sheet")) {
       at.key = content.key;
       render(this.tip, content.nodes);
+      this.tip.classList.toggle("ct-gantt__tip--sheet", sheet);
       this.tip.hidden = false;
       at.size = { w: this.tip.offsetWidth, h: this.tip.offsetHeight };
     }
     // The bar may have been drawn again since.
     barEl.setAttribute("aria-describedby", `${this.tip.id} ${this.keyHint.id}`);
-    const size = at.size ?? { w: 0, h: 0 };
-    const gap = 12;
-    let x;
-    let y;
-    if (at.by === "mouse") {
-      x = at.x + gap;
-      y = at.y + gap + 8;
-      // Flipped above the pointer when there is no room under it.
-      if (y + size.h > window.innerHeight - 4) y = at.y - size.h - gap;
-    } else {
-      const r = barEl.getBoundingClientRect();
-      x = Math.max(r.left, this.el.getBoundingClientRect().left);
-      y = r.bottom + 6;
-      if (y + size.h > window.innerHeight - 4) y = r.top - size.h - 6;
+    this.tip.classList.toggle("ct-gantt__tip--top", top);
+    if (sheet) {
+      this.tip.style.transform = "";
+      return;
     }
-    x = Math.max(4, Math.min(x, window.innerWidth - size.w - 4));
-    y = Math.max(4, Math.min(y, window.innerHeight - size.h - 4));
-    this.tip.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
+    const { x, y } = tipPlace({
+      by: at.by,
+      size: at.size ?? { w: 0, h: 0 },
+      point: { x: at.x, y: at.y },
+      bar: { left: r.left, top: r.top, bottom: r.bottom },
+      paneLeft: this.el.getBoundingClientRect().left,
+      viewport: { w: window.innerWidth, h: window.innerHeight },
+    });
+    this.tip.style.transform = `translate(${x}px, ${y}px)`;
   }
 
   /**
@@ -834,6 +871,7 @@ export class GanttPane {
   /** @param {PointerEvent} e */
   onPointerDown(e) {
     this.hideTip();
+    this.press = { at: e.timeStamp, menu: false };
     if (e.button !== 0) return;
     let target = /** @type {HTMLElement} */ (e.target);
     let barEl = /** @type {HTMLElement | null} */ (target.closest("[data-task]"));
@@ -1116,7 +1154,8 @@ export class GanttPane {
   }
 
   /**
-   * A click on a bar selects its row as the table does; Alt+click splits a task at the day clicked (ADR-0071).
+   * A click on a bar selects its row as the table does; Alt+click splits a task at the day clicked (ADR-0071). A tap
+   * (touch or pen) also shows the bar's tooltip, unless it was a long press.
    * @param {RecordData} record
    * @param {PointerEvent} u
    */
@@ -1127,6 +1166,7 @@ export class GanttPane {
       return;
     }
     this.page.onRowClick(record.id, u);
+    if (tapShowsTip({ pointerType: u.pointerType, held: u.timeStamp - this.press.at, menu: this.press.menu })) this.showTapTip(record.id, u);
   }
 
   /**
@@ -1331,6 +1371,8 @@ export class GanttPane {
    */
   onContextMenu(e) {
     this.hideTip();
+    // A long press on a touch screen opens the menu while the finger is down: its release is not a tap.
+    this.press.menu = true;
     const barEl = /** @type {HTMLElement | null} */ (/** @type {HTMLElement} */ (e.target).closest("[data-task]"));
     const deps = this.gm.dependencies;
     if (!barEl || (!deps && !this.canSplit())) return;
