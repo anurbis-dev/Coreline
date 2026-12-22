@@ -12,14 +12,16 @@
 // on the days dragged, with the row's link and group fields filled in (ADR-0071). Bars are selected as the table's
 // rows: Ctrl/Cmd+click toggles one, Shift+click adds the rows between, and Shift+dragging over empty space (or a drag
 // from a group band) draws a marquee over the bars to select. Dragging a selected bar moves or resizes every selected
-// bar by the same days, saved as one call with one undo (ADR-0071).
+// bar by the same days, saved as one call with one undo (ADR-0071). A milestone (ADR-0075) is a diamond on its day that
+// a drag moves; a task whose link to or from a milestone does not hold is flagged, and the menus make, unmake and create
+// milestones.
 
 import { t } from "../../i18n/index.js";
 import { api } from "../../lib/api.js";
 import { h, render } from "../../lib/dom.js";
 import { canCreateHere, formFields } from "../../lib/create-form.js";
 import { openCreateRecord } from "./create-record.js";
-import { barOf, defaultRange, dragDates, drawnTaskFields, farLinks, ganttTip, groupDrag, linkLate, linkPath, linksOf, marqueeHits, partAt, splitDatesOf, tapShowsTip, tipPlace, todayDay, upstreamOf, valueOf, workdayDrag, workdaysOn } from "../../lib/gantt.js";
+import { barEdges, barOf, dayOf, defaultRange, dragDates, drawnTaskFields, farLinks, ganttTip, groupDrag, isMilestone, linkLate, linkPath, linksOf, marqueeHits, missedMilestones, partAt, splitDatesOf, tapShowsTip, tipPlace, todayDay, upstreamOf, valueOf, workdayDrag, workdaysOn } from "../../lib/gantt.js";
 import { holidayName, isWorkday, NO_HOLIDAYS } from "/shared/calendar.ts";
 import { joinPause, LINK_KINDS, moveSegment, splitAt, withTerm } from "/shared/schedule.ts";
 import { linkTermLabel } from "../../lib/format.js";
@@ -52,6 +54,8 @@ const NUDGE_REST = 600;
 const TIP_DELAY = 450;
 /** Where a tapped bar's tooltip is a sheet across the screen: a phone, upright (narrow) or on its side (short). */
 const SHEET = "(max-width: 40rem), (max-height: 32rem)";
+/** A milestone's diamond, in pixels (ADR-0075). */
+const DIAMOND = 14;
 let tipIds = 0;
 
 export class GanttPane {
@@ -479,6 +483,9 @@ export class GanttPane {
       const upBar = up ? barOf({ ...up.fields, ...this.pendingFields(up) }, gm) : null;
       return upBar !== null && linkLate(bar, upBar, link, workdaysOn(gm, true), this.holidays());
     });
+    // Flagged when a link to or from a milestone on this page does not hold (ADR-0075).
+    const misses = this.misses(record, bar).length > 0;
+    const milestone = bar.milestone === true;
     const status = gm.status ?? page.type?.fields.find((f) => f.type === "status");
     const color = status ? choicesOf(page.schema, status).find((c) => c.key === fields[status.key])?.color : undefined;
     const dw = this.dayWidth();
@@ -487,22 +494,88 @@ export class GanttPane {
     const el = h(
       "div",
       {
-        class: `ct-gantt__task${segments ? " ct-gantt__task--split" : ""}${early ? " ct-gantt__task--early" : ""}${this.pending.has(record.id) ? " ct-gantt__task--saving" : ""}${page.selected.has(record.id) ? " ct-gantt__task--selected" : ""}`,
+        class: `ct-gantt__task${milestone ? " ct-gantt__task--milestone" : ""}${segments ? " ct-gantt__task--split" : ""}${early ? " ct-gantt__task--early" : ""}${misses ? " ct-gantt__task--misses" : ""}${this.pending.has(record.id) ? " ct-gantt__task--saving" : ""}${page.selected.has(record.id) ? " ct-gantt__task--selected" : ""}`,
         "aria-selected": page.selected.has(record.id) ? "true" : "false",
         "data-task": record.id,
         tabindex: "0",
         "aria-label": label,
-        "aria-description": this.canSplit() ? `${t("gantt.keyHint")} ${t("gantt.splitHint")}` : t("gantt.keyHint"),
-        style: `left:${this.x(bar.from)}px;width:${Math.max(6, (bar.to - bar.from) * dw)}px`,
+        "aria-description": milestone ? t("gantt.milestoneKeyHint") : this.canSplit() ? `${t("gantt.keyHint")} ${t("gantt.splitHint")}` : t("gantt.keyHint"),
+        style: this.barStyle(bar),
       },
       segments ?? null,
-      h("span", { class: "ct-gantt__handle ct-gantt__handle--start", "data-mode": "start" }),
+      milestone ? null : h("span", { class: "ct-gantt__handle ct-gantt__handle--start", "data-mode": "start" }),
       h("span", { class: "ct-gantt__label" }, label),
-      h("span", { class: "ct-gantt__handle ct-gantt__handle--end", "data-mode": "end" }),
+      milestone ? null : h("span", { class: "ct-gantt__handle ct-gantt__handle--end", "data-mode": "end" }),
       gm.dependencies ? h("span", { class: "ct-gantt__link", "data-mode": "link", title: t("gantt.linkHint") }) : null,
     );
     if (color) el.style.setProperty("--ct-gantt-color", color);
     return el;
+  }
+
+  /**
+   * Where a bar is drawn: its left and width (a milestone's diamond around its day).
+   * @param {Bar} bar
+   */
+  barStyle(bar) {
+    const { x0, x1 } = this.edges(bar);
+    return `left:${x0}px;width:${bar.milestone ? DIAMOND : Math.max(6, x1 - x0)}px`;
+  }
+
+  /**
+   * A bar's left and right edges in pixels (a milestone's diamond points).
+   * @param {Bar} bar
+   */
+  edges(bar) {
+    return barEdges(bar, (d) => this.x(d), DIAMOND);
+  }
+
+  /**
+   * The tasks at the other ends of a task's links, loaded on the page: what it waits for, and the tasks waiting for it,
+   * each with its link's kind and lag (ADR-0075).
+   * @param {RecordData} record
+   */
+  linkEnds(record) {
+    const { gm } = this;
+    const records = this.page.view?.records;
+    /** @returns {import("../../lib/gantt.js").LinkEnd} */
+    const end = (/** @type {number} */ id, /** @type {import("../../lib/gantt.js").Link} */ link) => {
+      const r = records?.get(id);
+      return { id, bar: r ? barOf({ ...r.fields, ...this.pendingFields(r) }, gm) : null, milestone: r ? isMilestone(r.fields, gm) : false, kind: link.kind, lag: link.lag };
+    };
+    const upstream = linksOf(record.fields, gm).map((l) => end(l.id, l));
+    const downstream = (this.dependentsIndex().get(record.id) ?? []).flatMap((d) => {
+      const r = records?.get(d);
+      const link = r ? linksOf(r.fields, gm).find((l) => l.id === record.id) : undefined;
+      return link ? [end(d, link)] : [];
+    });
+    return { upstream, downstream };
+  }
+
+  /**
+   * The milestones a task misses (ADR-0075), among the tasks loaded.
+   * @param {RecordData} record
+   * @param {Bar} bar
+   */
+  misses(record, bar) {
+    if (!this.gm.milestone || !this.gm.dependencies || bar.milestone) return [];
+    const { upstream, downstream } = this.linkEnds(record);
+    return missedMilestones(bar, upstream, downstream, workdaysOn(this.gm, true), this.holidays());
+  }
+
+  /**
+   * The tasks that miss a milestone (ADR-0075): the ones it waits for that end too late, and the ones waiting for it
+   * that do not hold their link.
+   * @param {RecordData} record
+   * @param {Bar} bar the milestone
+   */
+  missedBy(record, bar) {
+    if (!bar.milestone || !this.gm.dependencies) return [];
+    const { upstream, downstream } = this.linkEnds(record);
+    const whole = workdaysOn(this.gm, true);
+    return [
+      ...upstream.filter((u) => !u.milestone && u.bar && linkLate(bar, u.bar, u, whole, this.holidays())),
+      ...downstream.filter((d) => !d.milestone && d.bar && linkLate(/** @type {Bar} */ (d.bar), bar, d, whole, this.holidays())),
+    ].map((e) => e.id);
   }
 
   /**
@@ -529,10 +602,12 @@ export class GanttPane {
         const from = placed.get(link.id);
         if (!from) continue;
         // From the predecessor's side to this task's side, by the link's kind (ADR-0075).
-        const d = linkPath(link.kind, { x0: this.x(from.bar.from), x1: this.x(from.bar.to), y: from.y }, { x0: this.x(to.bar.from), x1: this.x(to.bar.to), y: to.y });
+        const fromEdges = this.edges(from.bar);
+        const toEdges = this.edges(to.bar);
+        const d = linkPath(link.kind, { ...fromEdges, y: from.y }, { ...toEdges, y: to.y });
         paths.push(d);
         const end = link.kind === "ff" || link.kind === "sf";
-        hits.push({ d, task: id, up: link.id, kind: link.kind, label: linkTermLabel(link.kind, link.lag), x: this.x(end ? to.bar.to : to.bar.from), y: to.y, end });
+        hits.push({ d, task: id, up: link.id, kind: link.kind, label: linkTermLabel(link.kind, link.lag), x: end ? toEdges.x1 : toEdges.x0, y: to.y, end });
       }
     }
     /** @type {string[]} */
@@ -553,20 +628,21 @@ export class GanttPane {
         const at = /** @type {{ y: number, bar: Bar }} */ (placed.get(link.id));
         const other = records.get(link.other);
         const otherBar = other ? barOf({ ...other.fields, ...this.pendingFields(other) }, gm) : null;
+        const atEdges = this.edges(at.bar);
         if (link.side === "off") {
-          if (link.dir === "in") stubs.push(`M${this.x(at.bar.from) - 14},${at.y} H${this.x(at.bar.from)}`);
-          else stubs.push(`M${this.x(at.bar.to)},${at.y} H${this.x(at.bar.to) + 14}`);
+          if (link.dir === "in") stubs.push(`M${atEdges.x0 - 14},${at.y} H${atEdges.x0}`);
+          else stubs.push(`M${atEdges.x1},${at.y} H${atEdges.x1 + 14}`);
           continue;
         }
         const edge = link.side === "up" ? 0 : height;
         if (link.dir === "in") {
-          const x2 = this.x(at.bar.from);
-          const x1 = otherBar ? this.x(otherBar.to) : x2 - 12;
+          const x2 = atEdges.x0;
+          const x1 = otherBar ? this.edges(otherBar).x1 : x2 - 12;
           const bend = Math.max(x1 + 6, Math.min(x2 - 6, x1 + 12));
           paths.push(`M${bend},${edge} V${at.y} H${x2}`);
         } else {
-          const x1 = this.x(at.bar.to);
-          const x2 = otherBar ? this.x(otherBar.from) : x1 + 12;
+          const x1 = atEdges.x1;
+          const x2 = otherBar ? this.edges(otherBar).x0 : x1 + 12;
           const bend = Math.max(x1 + 6, Math.min(x2 - 6, x1 + 12));
           paths.push(`M${x1},${at.y} H${bend} V${edge}`);
         }
@@ -900,7 +976,8 @@ export class GanttPane {
       rows.push([t("gantt.tipPart", { n: tip.part.segment + 1, count: tip.segments.length }), `${span(tip.part)} · ${workdays(tip.part.workdays)}`]);
     } else if (tip.part) rows.push([t("gantt.tipPause"), span(tip.part)]);
     if (tip.holiday) rows.push([t("gantt.tipHoliday"), tip.holiday]);
-    if (tip.start && tip.end && !bar.inverted) rows.push([t("gantt.tipDates"), `${text(gm.start)} – ${text(gm.end)}`]);
+    if (bar.milestone) rows.push([t("gantt.tipMilestone"), dayOf(fields[gm.end.key], gm.end.type) !== null ? text(gm.end) : text(gm.start)]);
+    else if (tip.start && tip.end && !bar.inverted) rows.push([t("gantt.tipDates"), `${text(gm.start)} – ${text(gm.end)}`]);
     else {
       if (tip.start) rows.push([gm.start.label, text(gm.start)]);
       if (tip.end) rows.push([gm.end.label, text(gm.end)]);
@@ -908,8 +985,12 @@ export class GanttPane {
     if (tip.workdays !== null) rows.push([tip.segments.length ? t("gantt.tipTotal", { count: tip.segments.length }) : t("gantt.tipDuration"), workdays(tip.workdays)]);
     if (statusField && tip.status) rows.push([statusField.label, tip.status]);
     if (gm.assignees) rows.push([gm.assignees.label, tip.assignees.length ? tip.assignees.join(", ") : t("gantt.tipNobody")]);
+    // Milestones missed (ADR-0075); a milestone lists the tasks that miss it.
+    const misses = this.misses(record, bar).map((m) => t(m.side === "awaited" ? "gantt.missesMilestone" : "gantt.breaksMilestone", { milestone: this.taskName(m.id) }));
+    const missedBy = this.missedBy(record, bar).map((id) => this.taskName(id));
     const nodes = [
       h("strong", { class: "ct-gantt__tip-name" }, tip.name),
+      ...misses.map((m) => h("p", { class: "ct-gantt__tip-early" }, m)),
       tip.early ? h("p", { class: "ct-gantt__tip-early" }, t("gantt.earlyHint", { task: tip.name })) : null,
       h("dl", { class: "ct-gantt__tip-rows" }, ...rows.flatMap(([label, value]) => [h("dt", {}, label), h("dd", {}, value)])),
       tip.waitsFor.length
@@ -920,8 +1001,11 @@ export class GanttPane {
             h("ul", {}, ...tip.waitsFor.map((w) => h("li", w.early ? { class: "ct-gantt__tip-late" } : {}, linkTermLabel(w.kind, w.lag) ? `${w.name} (${linkTermLabel(w.kind, w.lag)})` : w.name))),
           )
         : null,
+      missedBy.length
+        ? h("div", { class: "ct-gantt__tip-waits" }, h("span", { class: "ct-gantt__tip-label" }, t("gantt.missedBy")), h("ul", {}, ...missedBy.map((n) => h("li", { class: "ct-gantt__tip-late" }, n))))
+        : null,
     ].filter((n) => n !== null);
-    return { key: JSON.stringify([tip, rows]), nodes: /** @type {Node[]} */ (nodes) };
+    return { key: JSON.stringify([tip, rows, misses, missedBy]), nodes: /** @type {Node[]} */ (nodes) };
   }
 
   /** @param {PointerEvent} e */
@@ -985,7 +1069,7 @@ export class GanttPane {
     const bar = barOf(record.fields, this.gm);
     if (!bar) return;
     const startX = e.clientX;
-    const left = this.x(bar.from);
+    const left = this.edges(bar).x0;
     const width = (bar.to - bar.from) * this.dayWidth();
     this.page.editing = true;
     const wd = this.workdays();
@@ -995,13 +1079,10 @@ export class GanttPane {
         // Snapped to working days, as it will be saved.
         const dates = dragDates(bar, this.gm, mode, workdayDrag(bar, mode, dx / this.dayWidth(), this.holidays()), true);
         const next = dates ? barOf({ ...record.fields, ...this.datesFields(dates) }, this.gm) : bar;
-        if (next) {
-          barEl.style.left = `${this.x(next.from)}px`;
-          barEl.style.width = `${Math.max(6, (next.to - next.from) * this.dayWidth())}px`;
-        }
+        if (next) barEl.style.cssText += `;${this.barStyle(next)}`;
         return;
       }
-      if (mode === "move") barEl.style.left = `${left + dx}px`;
+      if (mode === "move" || bar.milestone) barEl.style.left = `${left + dx}px`;
       else if (mode === "start") {
         barEl.style.left = `${Math.min(left + dx, left + width - 6)}px`;
         barEl.style.width = `${Math.max(6, width - dx)}px`;
@@ -1062,8 +1143,7 @@ export class GanttPane {
         const dates = dragDates(bar, this.gm, mode, by, wd);
         const next = dates ? barOf({ ...fields, ...this.datesFields(dates) }, this.gm) : bar;
         if (!next) continue;
-        el.style.left = `${this.x(next.from)}px`;
-        el.style.width = `${Math.max(6, (next.to - next.from) * this.dayWidth())}px`;
+        el.style.cssText += `;${this.barStyle(next)}`;
       }
     };
     const up = (/** @type {PointerEvent} */ u) => {
@@ -1534,6 +1614,91 @@ export class GanttPane {
     if (tx !== null && tx !== undefined) showUndo(message, () => api("POST", "/undo", { tx }));
   }
 
+  /** Whether the reader may make tasks milestones and back (ADR-0075): the box and both dates. */
+  canEditMilestone() {
+    // The server keeps a milestone on one date only for a writer who may edit both.
+    return this.gm.milestone !== null && this.gm.milestone.editable !== false && this.gm.start.editable !== false && this.gm.end.editable !== false;
+  }
+
+  /**
+   * The bar menu's "Make milestone" or "Make a task" (ADR-0075), or null when the reader may not, or for a task with no
+   * date (a milestone is its date).
+   * @param {RecordData} record
+   * @returns {import("../../ui/popover.js").MenuItem | null}
+   */
+  milestoneItem(record) {
+    if (!this.canEditMilestone() || this.pending.has(record.id)) return null;
+    const on = isMilestone(record.fields, this.gm);
+    if (!on && !barOf(record.fields, this.gm)) return null;
+    return { label: t(on ? "gantt.makeTask" : "gantt.makeMilestone"), onSelect: () => void this.setMilestone(record, !on) };
+  }
+
+  /**
+   * Makes a task a milestone, or a milestone a task (ADR-0075): one update of the box, with undo. The server sets the
+   * milestone's start to its end and drops a split task's pauses (a milestone has no parts).
+   * @param {RecordData} record
+   * @param {boolean} on
+   */
+  async setMilestone(record, on) {
+    const box = /** @type {import("../../lib/schema.js").Field} */ (this.gm.milestone);
+    const now = this.page.view?.records.get(record.id) ?? record;
+    /** @type {Record<string, unknown>} */
+    const fields = { [box.key]: on };
+    try {
+      const res = /** @type {{ records?: RecordData[], seq?: { first: number } | null }} */ (
+        await api("POST", "/batch", { ops: [{ op: "update", type: now.type, id: now.id, version: now.version, fields }] })
+      );
+      const saved = res.records?.[0];
+      if (saved) this.took(saved);
+      const tx = res.seq?.first;
+      if (tx !== null && tx !== undefined) showUndo(t(on ? "gantt.madeMilestone" : "gantt.madeTask"), () => api("POST", "/undo", { tx }));
+    } catch (e) {
+      showError(e);
+    }
+  }
+
+  /** Whether the reader may create milestones on this page: tasks with their dates, and the box in their create form. */
+  canDrawMilestone() {
+    const type = this.page.type;
+    return this.canDrawTask() && this.gm.milestone !== null && type !== null && type !== undefined && formFields(type).some((f) => f.key === this.gm.milestone?.key);
+  }
+
+  /**
+   * The menu of an empty part of a row (right click, long press on touch): a new milestone on the day pressed
+   * (ADR-0075), through the create dialog with the box checked and what the row implies, as drawing a task does.
+   * @param {MouseEvent} e
+   */
+  openRowMenu(e) {
+    const rowEl = /** @type {HTMLElement | null} */ (/** @type {HTMLElement} */ (e.target).closest(".ct-gantt__row[data-id]"));
+    if (!rowEl || !this.canDrawMilestone()) return;
+    e.preventDefault();
+    const day = this.dayAt(e.clientX);
+    const fmt = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
+    void openMenu({
+      point: { x: e.clientX, y: e.clientY },
+      items: [{ label: t("gantt.newMilestone", { date: fmt.format(new Date(day * 86_400_000)) }), onSelect: () => this.newMilestone(rowEl, day) }],
+    });
+  }
+
+  /**
+   * Opens the create dialog for a milestone on a day of a row.
+   * @param {HTMLElement} rowEl
+   * @param {number} day
+   */
+  newMilestone(rowEl, day) {
+    const type = this.page.type;
+    const schema = this.page.schema;
+    const box = this.gm.milestone;
+    if (!type || !schema || !box) return;
+    const record = this.page.view?.records.get(Number(rowEl.dataset.id));
+    const groupKeys = this.page.config?.group.map((g) => g.field) ?? [];
+    const initial = drawnTaskFields(this.gm, day, day + 1, record?.fields ?? null, groupKeys);
+    // One date on both sides: the day (its start on date-times).
+    initial[this.gm.end.key] = initial[this.gm.start.key];
+    initial[box.key] = true;
+    void openCreateRecord({ schema, type, projectId: this.page.projectId, initial }).catch((err) => showError(err));
+  }
+
   /**
    * A bar's menu (right-click, or a long press on a touch screen): split the task at the day pressed or join the parts
    * around the pause pressed (ADR-0071), and the tasks it waits for, each to stop waiting for.
@@ -1550,15 +1715,20 @@ export class GanttPane {
       return;
     }
     const barEl = /** @type {HTMLElement | null} */ (/** @type {HTMLElement} */ (e.target).closest("[data-task]"));
+    if (!barEl) {
+      this.openRowMenu(e);
+      return;
+    }
     const deps = this.gm.dependencies;
-    if (!barEl || (!deps && !this.canSplit())) return;
     const record = this.page.view?.records.get(Number(barEl.dataset.task));
-    if (!record) return;
+    const kind = record ? this.milestoneItem(record) : null;
+    if (!record || (!deps && !this.canSplit() && !kind)) return;
     e.preventDefault();
     /** @type {import("../../ui/popover.js").MenuItem[]} */
-    const parts = [];
-    // Not while this task is saved. A long press on a touch screen starts a drag first, which the menu ends.
-    if (this.canSplit() && !this.pending.has(record.id)) {
+    const parts = kind ? [kind] : [];
+    // Not while this task is saved. A long press on a touch screen starts a drag first, which the menu ends. A milestone
+    // has no parts.
+    if (this.canSplit() && !this.pending.has(record.id) && !isMilestone(record.fields, this.gm)) {
       const split = this.splitAtPoint(record, e.clientX);
       if (split) parts.push({ label: t("gantt.splitHere"), onSelect: () => void this.schedule(record, split, "split") });
       const bar = barOf(record.fields, this.gm);

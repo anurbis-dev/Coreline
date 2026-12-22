@@ -14,7 +14,7 @@ const readTemplate = () => readJson("../../../../templates/production-schema.jso
 const readPreviousTemplate = () => readJson("./fixtures/production-schema-0044.json");
 const ADDED_LISTS: string[] = [];
 const ADDED_TYPES: string[] = ["task_template", "task_template_item", "booking"]; // ADR-0058, ADR-0064
-const ADDED_FIELDS: string[] = ["note.links", "task.dependency_terms", "task.pauses"]; // ADR-0067: several links per note; ADR-0071: split tasks; ADR-0075: dependency types
+const ADDED_FIELDS: string[] = ["note.links", "task.dependency_terms", "task.milestone", "task.pauses"]; // ADR-0067: several links per note; ADR-0071: split tasks; ADR-0075: dependency types, milestones
 // Types switched on in new projects since: an import adds, it does not change an existing type's switch, so an upgraded
 // server keeps it off until an administrator turns it on.
 const SWITCHED_ON: string[] = ["time_log"]; // ADR-0059

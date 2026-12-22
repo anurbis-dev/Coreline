@@ -66,11 +66,10 @@ export async function dependencyCycle(c: pg.ClientBase, schema: LoadedSchema, op
  * Skipped for a writer who may not edit the terms field (they cannot see it either). Cheap when no update writes the
  * dependency field: the setting is read only then.
  */
-export async function pruneLinkTerms(c: pg.ClientBase, schema: LoadedSchema, ops: readonly WriteOp[], access?: Access): Promise<readonly WriteOp[]> {
+export async function pruneLinkTerms(c: pg.ClientBase, schema: LoadedSchema, ops: readonly WriteOp[], access?: Access, given?: { model: unknown }): Promise<readonly WriteOp[]> {
   const candidates = ops.filter((op) => op.op === "update" && Object.keys(op.fields).length > 0);
   if (!candidates.length) return ops;
-  const row = (await c.query("SELECT value FROM settings WHERE key = 'tasks.model'")).rows[0];
-  const model = row?.value;
+  const model = given ? given.model : (await c.query("SELECT value FROM settings WHERE key = 'tasks.model'")).rows[0]?.value;
   if (!isTasksModel(model) || !model.dependencies || !model.dependencyTerms) return ops;
   const deps = model.dependencies;
   const termsKey = model.dependencyTerms;

@@ -912,6 +912,14 @@
           "required": false,
           "filterable": false,
           "settings": {}
+        },
+        {
+          "key": "milestone",
+          "label": "Milestone",
+          "type": "checkbox",
+          "required": false,
+          "filterable": true,
+          "settings": {}
         }
       ],
       "core": true,

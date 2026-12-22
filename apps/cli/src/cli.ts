@@ -6,7 +6,7 @@ import { dirname } from "node:path";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { WebSocket } from "ws";
-import { addDays, addWorkdaysTo, LINK_KINDS, termsById, withTerm, type LinkKind, availablePlugins, holidaySet, edlRows, enabledPlugins, joinAll, joinPause, parseCsv, parseEdl, PathError, pauseAt, shiftWorkdays, splitAt, type DayRange, type SoftwareDef, type SplitDates, widgetReadBody } from "@coreline/shared";
+import { addDays, addWorkdaysTo, dayNumber, LINK_KINDS, linkHolds, PLAIN_TERM, termsById, type Span, withTerm, type LinkKind, availablePlugins, holidaySet, edlRows, enabledPlugins, joinAll, joinPause, parseCsv, parseEdl, PathError, pauseAt, shiftWorkdays, splitAt, type DayRange, type SoftwareDef, type SplitDates, widgetReadBody } from "@coreline/shared";
 import { envVar, makeFolders, nextWorkFile, publishFile, TargetExistsError, type ApiCall } from "@coreline/shared/node";
 
 export const EXIT = { ok: 0, usage: 1, auth: 2, notFound: 3, conflict: 4, invalid: 5, server: 6 } as const;
@@ -70,6 +70,8 @@ Tasks        tasks templates [TYPE] | tasks apply-template TYPE --ids 1,2,3 [--t
              tasks schedule|move ... --push   (ADR-0075; waiting tasks move later only as far as their links' kind and lag need)
 Dependencies deps list ID | deps add ID --on ID [--type fs|ss|ff|sf] [--lag N] | deps set ID --on ID [--type T] [--lag N]
              deps remove ID --on ID | deps setup   (ADR-0075; lag in working days, a lead as --lag=-2; setup adds the terms field)
+Milestones   milestones list [--project ID] | milestones set ID [--off] | milestones setup   (ADR-0075; a checked task is a
+                  milestone on its end's day; list names the tasks that miss each; setup adds the checkbox)
 Calendar     calendar holidays list | calendar holidays add DATE NAME... [--yearly] | calendar holidays remove DATE
                   (studio holidays: days off for working days and workload; adding a date again renames it; ADR-0071)
 Workload     workload [--from DATE] [--weeks N] [--project ID] [--people 1,2] [--group ID] [--tz ZONE]   (ADR-0064; people × weeks, sums per cell)
@@ -281,6 +283,8 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
       return tasks(rest, io);
     case "deps":
       return deps(rest, io);
+    case "milestones":
+      return milestones(rest, io);
     case "workload":
       return workload(rest, io);
     case "calendar":
@@ -1109,6 +1113,111 @@ async function deps(rest: string[], io: Io): Promise<unknown> {
   }
   if (!Object.keys(fields).length) return { id, unchanged: true };
   return api.call("POST", "/api/batch", { ops: [{ op: "update", type: model.type, id, version: task.version, fields }] });
+}
+
+/**
+ * Milestones (ADR-0075): tasks whose `tasks.model.milestone` box is checked, one date each (the server keeps start equal
+ * to end). `list` gives each with its date and the tasks that miss it, by the shared link rules; `set` checks or
+ * unchecks the box (one update, undo by its tx); `setup` adds the checkbox and names it in tasks.model.
+ */
+async function milestones(rest: string[], io: Io): Promise<unknown> {
+  const [sub, ...more] = rest;
+  const usage = "milestones list [--project ID] | milestones set ID [--off] | milestones setup";
+  const api = await client(io);
+  type Model = { type: string; name: string | null; start: string | null; end: string | null; dependencies: string | null; dependencyTerms?: string | null; milestone?: string | null };
+  if (sub === "setup") {
+    const all = ((await api.call("GET", "/api/settings")) as { settings: Record<string, unknown> }).settings;
+    const model = all["tasks.model"] as (Model & Record<string, unknown>) | null | undefined;
+    if (!model?.start || !model.end) throw new CliError(EXIT.invalid, "set tasks.model with start and end first (ADR-0059)");
+    if (model.milestone) return { field: model.milestone, added: false };
+    const schema = (await api.call("GET", "/api/schema")) as { entityTypes: Array<{ key: string; fields: Array<{ key: string; type: string }> }> };
+    const fields = schema.entityTypes.find((t) => t.key === model.type)?.fields ?? [];
+    const existing = fields.find((f) => f.key === "milestone" && f.type === "checkbox");
+    let key = existing?.key;
+    if (!key) {
+      key = fields.some((f) => f.key === "milestone") ? "is_milestone" : "milestone";
+      await api.call("POST", `/api/schema/entity-types/${enc(model.type)}/fields`, { key, label: "Milestone", type: "checkbox", required: false, filterable: true });
+    }
+    await api.call("PATCH", "/api/settings", { "tasks.model": { ...model, milestone: key } });
+    return { field: key, added: !existing };
+  }
+  const ui = ((await api.call("GET", "/api/ui-settings")) as { settings: { "tasks.model": Model | null; "calendar.holidays"?: unknown } }).settings;
+  const model = ui["tasks.model"];
+  if (!model?.milestone || !model.start || !model.end) throw new CliError(EXIT.invalid, "milestones are off: run coreline milestones setup, or set tasks.model.milestone (ADR-0075)");
+  const box = model.milestone;
+  if (sub === "set") {
+    const { values, positionals } = parse(more, { off: { type: "boolean" } });
+    const [idText] = need(positionals, 1, usage);
+    const id = int(idText!, "ID");
+    const task = (await api.call("GET", `/api/records/${model.type}/${id}`)) as { version: number; fields: Record<string, unknown> };
+    const on = !values.off;
+    if ((task.fields[box] === true) === on) return { id, unchanged: true };
+    // The box alone: the server puts the start on the end (ADR-0075).
+    return api.call("POST", "/api/batch", { ops: [{ op: "update", type: model.type, id, version: task.version, fields: { [box]: on } }] });
+  }
+  if (sub !== "list") throw new CliError(EXIT.usage, `usage: coreline ${usage}`);
+  const { values } = parse(more, { project: { type: "string" } });
+  const project = values.project !== undefined ? { field: "project", op: "is", value: { type: "project", id: int(values.project, "--project") } } : null;
+  type Row = { id: number; fields: Record<string, unknown> };
+  const all = async (filter: unknown): Promise<Row[]> => {
+    const out: Row[] = [];
+    let cursor: string | null = null;
+    do {
+      const page = (await api.call("POST", "/api/query", { type: model.type, filter, limit: 1000, ...(cursor ? { cursor } : {}) })) as { records: Row[]; nextCursor: string | null };
+      out.push(...page.records);
+      cursor = page.nextCursor;
+    } while (cursor);
+    return out;
+  };
+  const isBox = { field: box, op: "is", value: true };
+  const found = await all(project ? { and: [isBox, project] } : isBox);
+  const schema = (await api.call("GET", "/api/schema")) as { entityTypes: Array<{ key: string; fields: Array<{ key: string; type: string }> }> };
+  const typeOf = (k: string) => schema.entityTypes.find((t) => t.key === model.type)?.fields.find((f) => f.key === k)?.type;
+  const wholeDays = typeOf(model.start) === "date" && typeOf(model.end) === "date";
+  const holidays = holidaySet(ui["calendar.holidays"]);
+  // Dates as the shared link rules take them: whole days (a date end is the last day) or instants in days.
+  const at = (v: unknown): number | null => {
+    const d = dayNumber(v);
+    if (wholeDays || d !== null) return d;
+    const t = typeof v === "string" ? Date.parse(v) : NaN;
+    return Number.isFinite(t) ? t / 86_400_000 : null;
+  };
+  const dateOf = (r: Row) => (at(r.fields[model.end!]) !== null ? r.fields[model.end!] : r.fields[model.start!]) ?? null;
+  const spanOf = (r: Row): Span => {
+    if (r.fields[box] === true) {
+      const d = at(dateOf(r));
+      return { start: d, end: d };
+    }
+    return { start: at(r.fields[model.start!]), end: at(r.fields[model.end!]) };
+  };
+  const deps = model.dependencies;
+  const linksOf = (r: Row) => {
+    if (!deps) return [];
+    const terms = termsById(model.dependencyTerms ? r.fields[model.dependencyTerms] : null);
+    const list = Array.isArray(r.fields[deps]) ? (r.fields[deps] as Array<{ id: number }>) : [];
+    return list.map((x) => ({ id: x.id, ...(terms.get(x.id) ?? PLAIN_TERM) }));
+  };
+  const nameOf = (r: Row) => (model.name && typeof r.fields[model.name] === "string" ? (r.fields[model.name] as string) : `#${r.id}`);
+  // The tasks each milestone waits for, and the tasks waiting for one.
+  const upIds = [...new Set(found.flatMap((m) => linksOf(m).map((l) => l.id)))];
+  const byId = new Map<number, Row>(found.map((r) => [r.id, r]));
+  for (let i = 0; i < upIds.length; i += 500) for (const r of await all({ field: "id", op: "in", value: upIds.slice(i, i + 500) })) byId.set(r.id, r);
+  const waiting: Row[] = [];
+  if (deps) for (let i = 0; i < found.length; i += 500) waiting.push(...(await all({ field: deps, op: "contains_any", value: found.slice(i, i + 500).map((m) => ({ type: model.type, id: m.id })) })));
+  return {
+    milestones: found.map((m) => {
+      const missedBy: Array<{ id: number; name: string; side: "awaited" | "waits" }> = [];
+      for (const l of linksOf(m)) {
+        const t = byId.get(l.id);
+        if (t && t.fields[box] !== true && !linkHolds(l.kind, l.lag, spanOf(t), spanOf(m), wholeDays, holidays)) missedBy.push({ id: t.id, name: nameOf(t), side: "awaited" });
+      }
+      for (const t of waiting) {
+        const l = t.fields[box] === true ? undefined : linksOf(t).find((x) => x.id === m.id);
+        if (l && !linkHolds(l.kind, l.lag, spanOf(m), spanOf(t), wholeDays, holidays)) missedBy.push({ id: t.id, name: nameOf(t), side: "waits" });
+      }
+      return { id: m.id, name: nameOf(m), date: dateOf(m), missedBy };
+    }),
+  };
 }
 
 /** Task templates (ADR-0058): list them, or apply them to records as one batch with undo. */
