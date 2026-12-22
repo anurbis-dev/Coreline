@@ -16,6 +16,7 @@ import { entityType, loadSchema } from "../lib/schema.js";
 import { icon } from "../ui/icons.js";
 import { openSheet } from "../ui/sheet.js";
 import { splitResizer } from "../ui/split.js";
+import { scrubAttrs } from "../ui/scrub.js";
 import { showError } from "../ui/toast.js";
 import { createRecordView } from "./entity/record-view.js";
 
@@ -50,7 +51,7 @@ export class CtInbox extends HTMLElement {
   loaded = false;
   /** A failed load: the message, shown in the list with Try again. @type {string | null} */
   failure = null;
-  /** Pictures of the records notifications are about, by "type:id" (null: none). @type {Map<string, string | null>} */
+  /** Pictures of the records notifications are about, by "type:id" (null: none), a video's with its scrub sprite. @type {Map<string, { url: string, scrub?: unknown, at: number } | null>} */
   pictures = new Map();
   /** Picture elements by URL, reused across redraws so they do not load and blink again. @type {Map<string, HTMLImageElement>} */
   images = new Map();
@@ -213,9 +214,9 @@ export class CtInbox extends HTMLElement {
       try {
         const { values } = await api("POST", "/columns", { type, ids: ids.slice(0, 1000), columns: [{ key: "pic", thumbnail: true }] });
         for (const [id, v] of Object.entries(values ?? {})) {
-          const url = /** @type {{ pic?: { url?: string } | null }} */ (v)?.pic?.url;
-          if (url) {
-            this.pictures.set(`${type}:${id}`, url);
+          const pic = /** @type {{ pic?: { url?: string, scrub?: unknown } | null }} */ (v)?.pic;
+          if (pic?.url) {
+            this.pictures.set(`${type}:${id}`, { url: pic.url, scrub: pic.scrub, at: Date.now() });
             changed = true;
           }
         }
@@ -439,7 +440,7 @@ export class CtInbox extends HTMLElement {
           /** @type {HTMLElement | null} */ (this.listEl.querySelector(`[data-notification="${item.id}"]`))?.focus();
         },
       },
-      h("span", { class: "ct-inbox__pic", "aria-hidden": "true" }, pic ? this.image(pic) : icon(item.type === this.notesType ? "message" : "layers")),
+      h("span", { class: "ct-inbox__pic", "aria-hidden": "true", ...(pic ? scrubAttrs(pic, pic.at) : {}) }, pic ? this.image(pic.url) : icon(item.type === this.notesType ? "message" : "layers")),
       h(
         "div",
         { class: "ct-inbox__main" },

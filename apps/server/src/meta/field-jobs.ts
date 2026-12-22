@@ -32,7 +32,7 @@ interface FieldRow {
   project_scoped: boolean;
 }
 
-const NOT_FILTERABLE: ReadonlySet<FieldType> = new Set(["longtext", "file", "image"]);
+const NOT_FILTERABLE: ReadonlySet<FieldType> = new Set(["longtext", "file", "image", "date_ranges"]);
 export const DEFAULT_BATCH = 20_000;
 const JOB_LOCK = 8008;
 

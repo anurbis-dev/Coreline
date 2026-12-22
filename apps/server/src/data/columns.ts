@@ -29,7 +29,20 @@ export interface PictureSource {
   pictures(fileIds: number[]): Promise<Map<number, Picture>>;
 }
 
-export type Picture = { url: string; width: number | null; height: number | null } | { processing: true };
+/**
+ * A video's scrub sprite (ADR-0013): `frames` tiles of `tileWidth` x `tileHeight`, `columns` per row, evenly spread over
+ * the clip. Clients show tile `floor(x / width * frames)` while the pointer moves across the thumbnail.
+ */
+export interface ScrubSprite {
+  url: string;
+  frames: number;
+  columns: number;
+  rows: number;
+  tileWidth: number;
+  tileHeight: number;
+}
+
+export type Picture = { url: string; width: number | null; height: number | null; scrub?: ScrubSprite } | { processing: true };
 
 export const THUMBNAIL_KEY = "@thumbnail";
 

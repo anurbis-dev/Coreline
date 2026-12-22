@@ -19,7 +19,7 @@ import { Windowed } from "./windowed.js";
  */
 
 const NUMERIC = new Set(["number", "percent", "currency", "duration", "timecode"]);
-const NOT_SORTABLE = new Set(["multi_entity", "tags", "multi_enum", "file", "image", "thumbnail", "step_tasks", "rollup"]);
+const NOT_SORTABLE = new Set(["multi_entity", "tags", "multi_enum", "file", "image", "date_ranges", "thumbnail", "step_tasks", "rollup"]);
 const LONG_PRESS = 500;
 
 export class TableView {

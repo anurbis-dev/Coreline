@@ -152,7 +152,8 @@ export function startsDeletingOriginals(current, patch) {
 export const JOB_POLL_MS = 1500;
 
 /** Field types the server never keeps in a column. */
-const NOT_FILTERABLE = new Set(["longtext", "file", "image"]);
+/** Field types the server never stores as a column (filterable). */
+export const NOT_FILTERABLE = new Set(["longtext", "file", "image", "date_ranges"]);
 
 /** @param {Pick<FieldJob, "state">} job */
 export const jobRunning = (job) => job.state !== "done" && job.state !== "failed";

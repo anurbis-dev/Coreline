@@ -1,11 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { barOf, dayOf, defaultRange, dragDates, farLinks, ganttModelOf, startsTooEarly, upstreamOf, valueOf } from "./gantt.js";
+import { barOf, dayOf, defaultRange, dragDates, farLinks, ganttModelOf, partAt, pausesOf, splitDatesOf, startsTooEarly, upstreamOf, valueOf } from "./gantt.js";
 
 const f = (/** @type {string} */ key, /** @type {string} */ type) => ({ key, label: key, type, required: false, filterable: true, unique: false, builtin: false, description: "" });
-const task = { key: "task", fields: [f("name", "text"), f("start", "date"), f("due", "date"), f("upstream_tasks", "multi_entity")] };
+const task = { key: "task", fields: [f("name", "text"), f("start", "date"), f("due", "date"), f("upstream_tasks", "multi_entity"), f("pauses", "date_ranges")] };
 const schema = /** @type {any} */ ({ entityTypes: [task] });
-const model = /** @type {any} */ ({ type: "task", start: "start", end: "due", dependencies: "upstream_tasks", name: "name" });
+const model = /** @type {any} */ ({ type: "task", start: "start", end: "due", dependencies: "upstream_tasks", name: "name", pauses: "pauses" });
 const gm = /** @type {any} */ (ganttModelOf(schema, model, "task"));
 
 test("the model: on the task page with date fields", () => {
@@ -73,4 +73,29 @@ test("dependencies leaving the rows drawn: which way the other task is", () => {
     { id: 1, other: 7, dir: "in", side: "off" },
     { id: 1, other: 4, dir: "out", side: "down" },
   ]);
+});
+
+test("split tasks: segments, the part under a day, and drags that keep the pauses (ADR-0071)", () => {
+  const d = (/** @type {string} */ s) => /** @type {number} */ (dayOf(s, "date"));
+  const fields = { start: "2027-01-04", due: "2027-01-12", pauses: [{ from: "2027-01-06", to: "2027-01-07" }, { from: "2027-01-20", to: "2027-01-21" }] };
+  const bar = /** @type {any} */ (barOf(fields, gm));
+  // The pause outside the dates is not drawn.
+  assert.deepEqual(bar.segments, [
+    { from: d("2027-01-04"), to: d("2027-01-06") },
+    { from: d("2027-01-08"), to: d("2027-01-13") },
+  ]);
+  assert.deepEqual(pausesOf(bar), [{ from: "2027-01-06", to: "2027-01-07" }]);
+  assert.deepEqual(partAt(bar, d("2027-01-05")), { segment: 0 });
+  assert.deepEqual(partAt(bar, d("2027-01-07")), { pause: 0 });
+  assert.deepEqual(partAt(bar, d("2027-01-12")), { segment: 1 });
+  assert.equal(partAt(bar, d("2027-01-13")), null);
+  assert.equal(barOf({ start: "2027-01-04", due: "2027-01-12" }, gm)?.segments, undefined);
+  // A move takes the pauses along; a resize keeps them on their days, without the ones no longer inside.
+  assert.deepEqual(dragDates(bar, gm, "move", 2), { start: "2027-01-06", end: "2027-01-14", pauses: [{ from: "2027-01-08", to: "2027-01-09" }] });
+  assert.deepEqual(dragDates(bar, gm, "end", -1), { end: "2027-01-11", pauses: [{ from: "2027-01-06", to: "2027-01-07" }] });
+  assert.deepEqual(dragDates(bar, gm, "start", 3), { start: "2027-01-07", pauses: null });
+  assert.deepEqual(splitDatesOf(fields, gm), { start: "2027-01-04", end: "2027-01-12", pauses: [{ from: "2027-01-06", to: "2027-01-07" }] });
+  assert.equal(splitDatesOf({ start: "2027-01-04" }, gm), null);
+  // Without a date-ranges field of date tasks, there are no splits.
+  assert.equal(ganttModelOf(schema, { ...model, pauses: "name" }, "task")?.pauses, null);
 });

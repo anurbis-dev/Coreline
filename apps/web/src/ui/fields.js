@@ -23,7 +23,8 @@ import { showError } from "./toast.js";
  *   editStart?: (() => void) | undefined, editEnd?: (() => void) | undefined }} FieldContext
  */
 
-const NOT_EDITABLE_TYPES = new Set(["file", "image"]);
+/** Files are uploaded, and day ranges (ADR-0071) are edited on the Gantt. */
+const NOT_EDITABLE_TYPES = new Set(["file", "image", "date_ranges"]);
 /** Types drawn monospaced: timecode and color codes only; the rest is proportional (plan A2). */
 const MONO_TYPES = new Set(["timecode", "color"]);
 /** Types drawn with figures of equal width, so numbers and dates line up in a column. */
