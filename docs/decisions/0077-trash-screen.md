@@ -34,6 +34,8 @@ ADR-0076 decided the Trash (soft delete, restore, permanent delete) and built it
 - **Restore from the Trash screen** sends one `bulk/restore` per type selected (the route takes one type), in order. Undo in the toast takes back every transaction that succeeded, newest first. When one type is refused (a unique value taken since, a parent still in the Trash), the others stay restored and the screen says both: what was restored and what was refused, with the server's reason, the refused rows still selected so the person can act on them.
 - States, per `docs/ui-states.md`: "Loading…" while the first page comes (not "empty"), an empty Trash and an empty filter result told apart, a failed load with Retry, "Restoring…" on the button while it runs, partial refusal as above. A list already shown stays while it is refreshed.
 - The list is not live (option 2 above); it loads on open, after Restore and Undo, and with Refresh.
+- The studio-wide Trash's project filter lists the projects the reader may see (up to 500, by name), not only their memberships: an administrator sees every project's Trash. A type in the address that the screen does not offer is dropped from the filter (and the address).
+- `/projects/:id/trash` sits where a type's key sits in `/projects/:id/:type`, so the words the client uses there (`notes`, `workload`, `trash`, `dashboards`) are refused as new entity type keys (`RESERVED_TYPE_KEYS`). Existing types are not touched (none of the starter schema's keys is one of them).
 
 ## Consequences
 

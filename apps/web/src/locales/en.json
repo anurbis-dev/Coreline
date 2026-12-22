@@ -2541,5 +2541,7 @@
   "trash.recordInTrash": "This {type} is in the Trash. Restore it to see and edit it again.",
   "trash.open": "Open the Trash",
   "trash.refusedBecause": "Refused: {reason}",
-  "trash.readOnly": "You may see these records but not restore them. Ask someone who may delete them, or an administrator."
+  "trash.readOnly": "You may see these records but not restore them. Ask someone who may delete them, or an administrator.",
+  "trash.opening": "Restored, opening…",
+  "record.checkFailed": "This record is not in the list, and the server could not be asked whether it is in the Trash."
 }

@@ -94,25 +94,53 @@ export class CtTrash extends HTMLElement {
       ),
     );
     links.addEventListener(NAMES_EVENT, this.onNames);
+    void this.start();
+  }
+
+  /**
+   * Loads the schema and the projects for the filter, then the first page. Retry and Refresh come back here while the
+   * schema is missing (it failed to load).
+   */
+  async start() {
+    const mine = ++this.generation;
+    this.state = "loading";
+    this.error = null;
     this.startWait();
     this.drawStatus();
-    Promise.all([loadSchema(this.projectId), api("GET", "/me/projects").catch(() => ({ projects: [] }))]).then(
-      ([schema, mine]) => {
-        if (!this.isConnected) return;
-        this.schema = schema;
-        links.setTypes(schema.entityTypes);
-        this.projects = (mine.projects ?? []).map((/** @type {any} */ p) => ({ id: Number(p.id), name: String(p.display || `#${p.id}`) }));
-        for (const p of this.projects) links.remember("project", p.id, p.name);
-        this.drawFilters();
-        void this.load(false);
-      },
-      (e) => {
-        if (!this.isConnected) return;
-        this.state = "failed";
-        this.error = errorMessageKey(e);
-        this.drawStatus();
-      },
-    );
+    try {
+      const [schema, projects] = await Promise.all([loadSchema(this.projectId), this.projectId === null ? visibleProjects() : Promise.resolve([])]);
+      if (!this.isConnected || mine !== this.generation) return;
+      this.schema = schema;
+      links.setTypes(schema.entityTypes);
+      this.projects = projects;
+      for (const p of projects) links.remember("project", p.id, p.name);
+      this.dropUnknownFilter();
+      this.drawFilters();
+      void this.load(false);
+    } catch (e) {
+      if (!this.isConnected || mine !== this.generation) return;
+      clearTimeout(this.waitTimer);
+      this.state = "failed";
+      this.error = errorMessageKey(e);
+      this.drawStatus();
+    }
+  }
+
+  /**
+   * A type from the address that this screen does not offer (renamed, retired, or studio-wide on a project's Trash) is
+   * dropped, so the filter shows what is asked and can be changed; the address follows.
+   */
+  dropUnknownFilter() {
+    const schema = this.schema;
+    if (!schema || !this.filter.type) return;
+    if (this.types().some((x) => x.key === this.filter.type)) return;
+    this.filter = { ...this.filter, type: "" };
+    if (!this.embedded) replaceAddress(location.pathname + writeTrashFilter(this.filter, this.projectId !== null));
+  }
+
+  /** The types the filter offers: every type, or a project's types on its Trash. */
+  types() {
+    return (this.schema?.entityTypes ?? []).filter((x) => this.projectId === null || x.projectScoped).sort((a, b) => a.label.localeCompare(b.label));
   }
 
   disconnectedCallback() {
@@ -150,7 +178,7 @@ export class CtTrash extends HTMLElement {
    * @param {boolean} append
    */
   async load(append) {
-    if (!this.schema) return;
+    if (!this.schema) return this.start();
     const mine = append ? this.generation : ++this.generation;
     if (append) {
       this.loadingMore = true;
@@ -210,7 +238,12 @@ export class CtTrash extends HTMLElement {
           options.map((o) => h("option", { value: o.value, selected: o.value === value }, o.label)),
         ),
       );
-    const types = schema.entityTypes.filter((x) => this.projectId === null || x.projectScoped).sort((a, b) => a.label.localeCompare(b.label));
+    const types = this.types();
+    // A project asked in the address that is not among the first ones listed still shows, by name once known.
+    const projects =
+      f.project && !this.projects.some((p) => String(p.id) === f.project)
+        ? [...this.projects, { id: Number(f.project), name: links.name({ type: "project", id: Number(f.project) }) ?? `#${f.project}` }]
+        : this.projects;
     render(
       this.filters,
       select(
@@ -228,7 +261,7 @@ export class CtTrash extends HTMLElement {
               "select",
               { class: "ct-input", onchange: (/** @type {Event} */ e) => this.change({ project: /** @type {HTMLSelectElement} */ (e.target).value }) },
               h("option", { value: "" }, t("trash.anyProject")),
-              this.projects.map((p) => h("option", { value: String(p.id), selected: String(p.id) === f.project }, p.name)),
+              projects.map((p) => h("option", { value: String(p.id), selected: String(p.id) === f.project }, p.name)),
             ),
           )
         : null,
@@ -457,7 +490,8 @@ export class CtTrash extends HTMLElement {
     for (const k of back) this.selected.delete(k);
     this.outcome = result.refused.length ? result : null;
     this.drawList();
-    this.drawStatus();
+    // The first page again: rows from further pages move up, and an emptied page is not taken for an empty Trash.
+    if (back.size) void this.load(false);
     if (result.txs.length) {
       const txs = result.txs;
       showUndo(restoredText(result), async () => {
@@ -476,4 +510,22 @@ export async function renderTrash(el) {
   const page = /** @type {CtTrash} */ (document.createElement("ct-trash"));
   page.embedded = true;
   render(el, page);
+}
+
+/** At most this many projects are offered in the studio-wide Trash's filter, by name. */
+const PROJECT_OPTIONS = 500;
+
+/**
+ * The projects the reader may see (not only those they are a member of: an administrator sees every project's Trash),
+ * by name, for the filter.
+ * @returns {Promise<{ id: number, name: string }[]>}
+ */
+async function visibleProjects() {
+  const schema = await loadSchema();
+  const field = schema.entityTypes.find((x) => x.key === "project")?.displayField ?? null;
+  const res = await api("POST", "/query", { type: "project", ...(field ? { sort: [{ field, dir: "asc" }] } : {}), limit: PROJECT_OPTIONS });
+  return (res.records ?? []).map((/** @type {{ id: number, fields: Record<string, unknown> }} */ r) => ({
+    id: r.id,
+    name: field && typeof r.fields[field] === "string" && r.fields[field] ? String(r.fields[field]) : `#${r.id}`,
+  }));
 }

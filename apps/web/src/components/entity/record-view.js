@@ -5,7 +5,7 @@ import { hasHistory, historyButton } from "../field-history.js";
 import { isScreenable, itemsOf, screenHref } from "../../lib/playlists.js";
 import { openListOrder } from "./list-order.js";
 import { t } from "../../i18n/index.js";
-import { api, errorMessageKey } from "../../lib/api.js";
+import { ApiError, api, errorMessageKey } from "../../lib/api.js";
 import { h, render } from "../../lib/dom.js";
 import { errorText } from "../../lib/form.js";
 import { NAMES_EVENT, links } from "../../lib/links.js";
@@ -125,8 +125,9 @@ export class CtRecordView extends HTMLElement {
   });
   /**
    * What the page knows about a record its live view does not hold (ADR-0077): "checking" while the single-record read
-   * runs, "trash" when it is in the Trash, "missing" when it does not exist or is hidden, null before asking.
-   * @type {"checking" | "trash" | "missing" | null}
+   * runs, "trash" when it is in the Trash, "restored" once a Restore here succeeded (until the record comes back by
+   * delta), "missing" when the server says it does not exist or is hidden, "failed" when asking failed, null before.
+   * @type {"checking" | "trash" | "restored" | "missing" | "failed" | null}
    */
   absence = null;
   /** A Restore from the "In the Trash" state is running. */
@@ -577,7 +578,19 @@ export class CtRecordView extends HTMLElement {
       // Not in the live view: in the Trash (a link, a notification, Back after Move to Trash) or gone. The single-record
       // read says which; until it answers the page says it is checking, not "not found" (docs/ui-states.md).
       if (this.absence === null) void this.checkAbsence();
-      render(this, this.absence === "trash" ? this.drawTrashed() : h("p", { class: "ct-record__empty ct-muted" }, t(this.absence === "missing" ? "record.notFound" : "app.loading")));
+      if (this.absence === "trash" || this.absence === "restored") render(this, this.drawTrashed());
+      else if (this.absence === "failed")
+        render(
+          this,
+          h(
+            "p",
+            { class: "ct-form__error", role: "alert" },
+            t("record.checkFailed"),
+            " ",
+            h("button", { type: "button", class: "ct-link-button", onclick: () => ((this.absence = null), this.schedule()) }, t("trash.retry")),
+          ),
+        );
+      else render(this, h("p", { class: "ct-record__empty ct-muted" }, t(this.absence === "missing" ? "record.notFound" : "app.loading")));
       return;
     }
     this.absence = null;
@@ -633,9 +646,10 @@ export class CtRecordView extends HTMLElement {
       const display = props.type.fields.find((f) => f.key === props.type.displayField);
       const name = rec?.deleted && display ? fieldText(props.schema, display, rec.fields?.[display.key]) : "";
       if (name) links.remember(props.type.key, props.id, name);
-    } catch {
+    } catch (e) {
       if (this.props !== props || this.absence !== "checking") return;
-      this.absence = "missing";
+      // Only the server's answer makes it "not found"; a failed request says so, with Retry (docs/ui-states.md rule 1).
+      this.absence = e instanceof ApiError && e.status === 404 ? "missing" : "failed";
     }
     this.schedule();
   }
@@ -655,7 +669,11 @@ export class CtRecordView extends HTMLElement {
         "div",
         { class: "ct-record__trashed-actions" },
         canTrash(type)
-          ? h("button", { type: "button", class: "ct-button ct-button--primary", disabled: this.restoring, onclick: () => void this.restoreHere() }, this.restoring ? t("trash.restoring") : t("trash.restore"))
+          ? h(
+              "button",
+              { type: "button", class: "ct-button ct-button--primary", disabled: this.restoring || this.absence === "restored", onclick: () => void this.restoreHere() },
+              this.absence === "restored" ? t("trash.opening") : this.restoring ? t("trash.restoring") : t("trash.restore"),
+            )
           : null,
         h("a", { class: "ct-link", href: trashHref }, t("trash.open")),
       ),
@@ -671,7 +689,16 @@ export class CtRecordView extends HTMLElement {
     try {
       const res = await api("POST", "/bulk/restore", { type: props.type.key, ids: [props.id], expectedCount: 1 });
       const tx = res.tx;
-      if (tx !== null && tx !== undefined) showUndo(t("trash.restoredOne", { name: links.name({ type: props.type.key, id: props.id }) ?? `#${props.id}` }), () => api("POST", "/undo", { tx }));
+      // Restored: the button stays off until the record arrives by delta and the page draws it.
+      if (this.props === props) this.absence = "restored";
+      if (tx !== null && tx !== undefined) showUndo(t("trash.restoredOne", { name: links.name({ type: props.type.key, id: props.id }) ?? `#${props.id}` }), async () => {
+          await api("POST", "/undo", { tx });
+          // Back in the Trash: asked again, whether or not the record was drawn meanwhile.
+          if (this.props === props) {
+            this.absence = null;
+            this.schedule();
+          }
+        });
     } catch (e) {
       showError(trashErrorText(e));
     } finally {
