@@ -8,7 +8,7 @@ const COLOR_RE = /^#[0-9a-f]{6}$/;
 
 export type ValueResult = { ok: true; value: unknown } | { ok: false; message: string };
 
-export const LIMITS = { text: 1_000, longtext: 100_000, url: 2_000, email: 320, listItems: 1_000, tag: 100 } as const;
+export const LIMITS = { text: 1_000, longtext: 100_000, url: 2_000, email: 320, listItems: 1_000, tag: 100, dateRanges: 100 } as const;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const DATETIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,6})?)?(Z|[+-]\d{2}:\d{2})$/;
 
@@ -101,6 +101,8 @@ export function normalizeFieldValue(def: FieldDef, value: unknown): ValueResult 
       }
       return ok(out.length === 0 ? null : out);
     }
+    case "date_ranges":
+      return dateRangesOf(value);
     case "file":
     case "image": {
       // A reference to an uploaded file; the server checks it and stores { id, name, size, mime } (ADR-0013).
@@ -108,6 +110,38 @@ export function normalizeFieldValue(def: FieldDef, value: unknown): ValueResult 
       return typeof value === "object" && Number.isInteger(id) && (id as number) > 0 ? ok({ id }) : fail("expected an uploaded file { id }");
     }
   }
+}
+
+/**
+ * Day ranges (ADR-0071): `{ from, to }` dates, both days included; stored sorted, with ranges that overlap or touch
+ * merged, so equal sets of days compare equal.
+ */
+function dateRangesOf(value: unknown): ValueResult {
+  if (!Array.isArray(value)) return fail("expected a list of { from, to } dates");
+  if (value.length > LIMITS.dateRanges) return fail(`more than ${LIMITS.dateRanges} date ranges`);
+  const out: { from: string; to: string }[] = [];
+  for (const item of value) {
+    const r = item as { from?: unknown; to?: unknown } | null;
+    if (r === null || typeof r !== "object" || Object.keys(r).some((k) => k !== "from" && k !== "to")) return fail("expected a list of { from, to } dates");
+    const { from, to } = r;
+    if (typeof from !== "string" || typeof to !== "string" || !DATE_RE.test(from) || !DATE_RE.test(to) || !validDate(from) || !validDate(to)) return fail("expected dates YYYY-MM-DD in { from, to }");
+    if (from > to) return fail(`a date range ends before it starts (${from} to ${to})`);
+    out.push({ from, to });
+  }
+  out.sort((a, b) => (a.from < b.from ? -1 : a.from > b.from ? 1 : 0));
+  const merged: { from: string; to: string }[] = [];
+  for (const r of out) {
+    const last = merged[merged.length - 1];
+    // Touching ranges (the next starts the day after) are one range.
+    if (last && r.from <= nextDay(last.to)) {
+      if (r.to > last.to) last.to = r.to;
+    } else merged.push({ ...r });
+  }
+  return ok(merged.length === 0 ? null : merged);
+}
+
+function nextDay(s: string): string {
+  return new Date(Date.parse(`${s}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
 }
 
 function refOf(def: FieldDef, value: unknown): ValueResult {

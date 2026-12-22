@@ -49,12 +49,29 @@ export function formatValue(field, value, ctx = {}) {
       return refName(value, ctx);
     case "multi_entity":
       return asList(value).map((v) => refName(v, ctx)).join(", ");
+    case "date_ranges":
+      return formatDateRanges(value, locale);
     case "file":
     case "image":
       return "▣";
     default:
       return typeof value === "object" ? JSON.stringify(value) : String(value);
   }
+}
+
+/**
+ * Day ranges (ADR-0071), for example "Mar 3 – 5, Mar 12": a range of one day is that day.
+ * @param {unknown} value
+ * @param {string} [locale]
+ */
+export function formatDateRanges(value, locale) {
+  const fmt = new Intl.DateTimeFormat(locale, { month: "short", day: "numeric", timeZone: "UTC" });
+  const day = (/** @type {unknown} */ s) => new Date(`${String(s)}T00:00:00Z`);
+  return asList(value)
+    .map((r) => /** @type {{ from?: unknown, to?: unknown }} */ (r))
+    .filter((r) => r && typeof r === "object" && typeof r.from === "string" && typeof r.to === "string")
+    .map((r) => (r.from === r.to ? fmt.format(day(r.from)) : fmt.formatRange(day(r.from), day(r.to))))
+    .join(", ");
 }
 
 /**

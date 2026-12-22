@@ -896,6 +896,14 @@
           "required": false,
           "filterable": true,
           "settings": {}
+        },
+        {
+          "key": "pauses",
+          "label": "Pauses",
+          "type": "date_ranges",
+          "required": false,
+          "filterable": false,
+          "settings": {}
         }
       ],
       "core": true,

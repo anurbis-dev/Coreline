@@ -223,6 +223,12 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     assert.equal((await cli("admin", ["tasks", "schedule", "1"])).code, EXIT.usage);
     assert.equal((await cli("admin", ["tasks", "schedule", "1", "--end", "2027-01-01"])).code, EXIT.invalid);
     assert.equal((await cli("admin", ["tasks", "schedule", "1", "--end", "2027-01-01", "--version", "1"])).code, EXIT.invalid);
+    assert.equal((await cli("admin", ["tasks", "schedule", "1", "--pauses", "[oops"])).code, EXIT.usage);
+    // Split tasks (ADR-0071): usage checked locally, off without the model.
+    assert.equal((await cli("admin", ["tasks", "split", "1"])).code, EXIT.usage);
+    assert.equal((await cli("admin", ["tasks", "join", "1"])).code, EXIT.usage);
+    assert.equal((await cli("admin", ["tasks", "join", "1", "--at", "2027-01-01", "--all"])).code, EXIT.usage);
+    assert.equal((await cli("admin", ["tasks", "split", "1", "--at", "2027-01-05"])).code, EXIT.invalid);
     // Workload (ADR-0064): off without the model; usage checked locally; the server's tests cover the grid.
     assert.equal((await cli("admin", ["workload", "--weeks", "4"])).code, EXIT.invalid);
     assert.equal((await cli("admin", ["workload", "--from", "next week"])).code, EXIT.usage);
@@ -937,5 +943,17 @@ describe("coreline tasks on the starter setup (ADR-0059)", { skip: skipWithoutDb
     assert.equal(r.shifted, 1);
     const b = await cli(["query", "task", "--filter", JSON.stringify({ field: "id", op: "is", value: ids.b })]);
     assert.deepEqual([b.records[0].fields.start, b.records[0].fields.due], ["2027-01-13", "2027-01-17"]);
+  });
+
+  test("split a task and join it back (ADR-0071)", async () => {
+    const read = async (id: number) => (await cli(["get", "task", String(id)])).fields;
+    // a is 2027-01-04 to 2027-01-10 after the move above; b waits for it.
+    const split = await cli(["tasks", "split", String(ids.a), "--at", "2027-01-06", "--days", "2", "--shift"]);
+    assert.equal(split.shifted, 1);
+    const a = await read(ids.a!);
+    assert.deepEqual([a.start, a.due, a.pauses], ["2027-01-04", "2027-01-12", [{ from: "2027-01-06", to: "2027-01-07" }]]);
+    assert.equal((await read(ids.b!)).start, "2027-01-15");
+    const joined = await cli(["tasks", "join", String(ids.a), "--at", "2027-01-07"]);
+    assert.deepEqual([joined.record.fields.due, joined.record.fields.pauses ?? null], ["2027-01-10", null]);
   });
 });

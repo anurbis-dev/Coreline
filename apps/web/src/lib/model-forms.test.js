@@ -5,7 +5,7 @@ import { problemPath, slotFields, TASK_SLOTS, TIME_LOG_SLOTS, WORKLOAD_TASK_SLOT
 const f = (/** @type {string} */ key, /** @type {string} */ type, /** @type {string[]} */ targets = []) => ({ key, label: key, type, required: false, filterable: true, unique: false, builtin: false, description: "", targets });
 const task = /** @type {any} */ ({
   key: "task",
-  fields: [f("name", "text"), f("notes", "longtext"), f("status", "status"), f("entity", "entity", ["shot", "asset"]), f("step", "entity", ["step"]), f("start", "date"), f("due", "datetime"), f("upstream", "multi_entity", ["task"]), f("cc", "multi_entity", ["person"]), f("assignees", "multi_entity", ["person"]), f("bid", "number")],
+  fields: [f("name", "text"), f("notes", "longtext"), f("status", "status"), f("entity", "entity", ["shot", "asset"]), f("step", "entity", ["step"]), f("start", "date"), f("due", "datetime"), f("upstream", "multi_entity", ["task"]), f("cc", "multi_entity", ["person"]), f("assignees", "multi_entity", ["person"]), f("bid", "number"), f("gaps", "date_ranges")],
 });
 const slot = (/** @type {any[]} */ list, /** @type {string} */ key) => list.find((s) => s.key === key);
 const keys = (/** @type {any[]} */ fields) => fields.map((x) => x.key);
@@ -15,6 +15,7 @@ test("a slot offers only the fields the server would take", () => {
   assert.deepEqual(keys(slotFields(task, slot(TASK_SLOTS, "step"))), ["step"], "a step links to one type");
   assert.deepEqual(keys(slotFields(task, slot(TASK_SLOTS, "end"))), ["start", "due"]);
   assert.deepEqual(keys(slotFields(task, slot(TASK_SLOTS, "dependencies"))), ["upstream"], "dependencies link to tasks only");
+  assert.deepEqual(keys(slotFields(task, slot(TASK_SLOTS, "pauses"))), ["gaps"]);
   assert.deepEqual(keys(slotFields(task, slot(WORKLOAD_TASK_SLOTS, "assignees"), { person: "person" })), ["cc", "assignees"]);
   assert.deepEqual(keys(slotFields(task, slot(WORKLOAD_TASK_SLOTS, "assignees"), {})), [], "nothing until the person type is chosen");
   const log = /** @type {any} */ ({ key: "time_log", fields: [f("task", "entity", ["task"]), f("shot", "entity", ["shot"])] });

@@ -181,12 +181,14 @@ describe("linked columns", { skip: skipWithoutDb }, () => {
       { ...model, type: "nope" },
       { ...model, extra: 1 },
       { ...model, templates: { type: "task", itemType: "task" } },
+      // Pauses (ADR-0071): a date_ranges field only.
+      { ...model, pauses: "upstream_tasks" },
     ]) assert.equal((await patch(bad)).status, 400, JSON.stringify(bad));
     const read = async (who: string) => {
       const res = await app.inject({ method: "GET", url: "/api/ui-settings", headers: { authorization: `Bearer ${tokens[who]}` } });
       return (res.json() as { settings: Record<string, unknown> }).settings["tasks.model"];
     };
-    assert.deepEqual(await read("ann"), { ...model, templates: null, timeLogs: null });
+    assert.deepEqual(await read("ann"), { ...model, pauses: null, templates: null, timeLogs: null });
     assert.equal((await patch(null)).status, 200);
     assert.equal(await read("ann"), null);
   });

@@ -41,7 +41,7 @@ export const TASKS_MODEL = 'tasks.model';
 
 /**
  * @typedef {{ type: string, link: string | null, step: string | null, name: string | null, status: string | null,
- *   start: string | null, end: string | null, dependencies: string | null,
+ *   start: string | null, end: string | null, dependencies: string | null, pauses?: string | null,
  *   templates: { type: string, itemType: string } | null }} TasksModel which types and fields are the task model
  *   (ADR-0058); a key the reader may not see, or that no longer fits the schema, is null
  */
@@ -65,6 +65,7 @@ export function tasksModelOf(settings) {
     start: key("start"),
     end: key("end"),
     dependencies: key("dependencies"),
+    pauses: key("pauses"),
     templates: tpl && typeof tpl.type === "string" && typeof tpl.itemType === "string" ? { type: tpl.type, itemType: tpl.itemType } : null,
   };
 }

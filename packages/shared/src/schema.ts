@@ -23,6 +23,7 @@ export const FIELD_TYPES = [
   "timecode",
   "multi_enum",
   "image",
+  "date_ranges",
 ] as const;
 export type FieldType = (typeof FIELD_TYPES)[number];
 
