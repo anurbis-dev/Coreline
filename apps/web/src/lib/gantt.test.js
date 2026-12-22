@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { barOf, dayOf, defaultRange, dragDates, drawnTaskFields, farLinks, ganttModelOf, groupDrag, marqueeHits, partAt, pausesOf, splitDatesOf, startsTooEarly, upstreamOf, valueOf } from "./gantt.js";
+import { barOf, dayOf, defaultRange, dragDates, drawnTaskFields, farLinks, ganttModelOf, groupDrag, marqueeHits, partAt, pausesOf, splitDatesOf, startsTooEarly, upstreamOf, valueOf, workdayDrag, workdaysOn } from "./gantt.js";
 
 const f = (/** @type {string} */ key, /** @type {string} */ type) => ({ key, label: key, type, required: false, filterable: true, unique: false, builtin: false, description: "" });
 const task = { key: "task", fields: [f("name", "text"), f("start", "date"), f("due", "date"), f("upstream_tasks", "multi_entity"), f("pauses", "date_ranges")] };
@@ -128,4 +128,41 @@ test("a drag on a selected bar moves every selected bar by the same days; a marq
   assert.deepEqual(marqueeHits(at, 0, 3, day("2027-01-05"), day("2027-01-07")), [1, 2]);
   assert.deepEqual(marqueeHits(at, 3, 0, day("2027-01-07"), day("2027-01-06")), [2], "either direction; the day after a's end is not a's");
   assert.deepEqual(marqueeHits(at, 2, 3, day("2027-01-01"), day("2027-01-03")), []);
+});
+
+test("working days (ADR-0071): a drag snaps to working days and a moved bar keeps its working days", () => {
+  const day = (/** @type {string} */ d) => /** @type {number} */ (dayOf(d, "date"));
+  // Thu 2027-01-07 – Fri 01-08.
+  const bar = /** @type {any} */ (barOf({ start: "2027-01-07", due: "2027-01-08" }, gm));
+  assert.equal(workdaysOn(gm, true), true);
+  assert.equal(workdaysOn(gm, false), false);
+  assert.equal(workdaysOn({ ...gm, end: f("due", "datetime") }, true), false, "date-times move as they are");
+  // The pointer two days on (Saturday under the start) passes one working day; one day on, one too.
+  assert.equal(workdayDrag(bar, "move", 2), 1);
+  assert.equal(workdayDrag(bar, "move", 4.4), 2);
+  // The end dragged from Friday to Sunday passes none.
+  assert.equal(workdayDrag(bar, "end", 2), 0);
+  assert.equal(workdayDrag(bar, "end", 3), 1);
+  // The start dragged from Thursday back to Sunday passes Wed, Tue and Mon.
+  assert.equal(workdayDrag(bar, "start", -4), -3);
+  // Moved by one working day: Fri – Mon.
+  assert.deepEqual(dragDates(bar, gm, "move", 1, true), { start: "2027-01-08", end: "2027-01-11" });
+  assert.deepEqual(dragDates(bar, gm, "move", 1), { start: "2027-01-08", end: "2027-01-09" }, "calendar days without the flag");
+  assert.deepEqual(dragDates(bar, gm, "end", 1, true), { end: "2027-01-11" });
+  assert.deepEqual(dragDates(bar, gm, "start", 5, true), { start: "2027-01-08" }, "never past the end");
+  assert.deepEqual(dragDates(bar, gm, "end", -5, true), { end: "2027-01-07" });
+  assert.equal(dragDates(bar, gm, "move", 0, true), null);
+  // One date only: that date moves.
+  assert.deepEqual(dragDates(/** @type {any} */ (barOf({ start: "2027-01-08" }, gm)), gm, "move", 1, true), { start: "2027-01-11" });
+  assert.deepEqual(dragDates(/** @type {any} */ (barOf({ due: "2027-01-11" }, gm)), gm, "move", -1, true), { end: "2027-01-08" });
+  // A split bar moves segment by segment: Mon–Tue, pause Wed, Thu–Fri; by 2: Wed–Thu, pause Fri–Sun, Mon–Tue.
+  const split = /** @type {any} */ (barOf({ start: "2027-01-04", due: "2027-01-08", pauses: [{ from: "2027-01-06", to: "2027-01-06" }] }, gm));
+  assert.deepEqual(dragDates(split, gm, "move", 2, true), { start: "2027-01-06", end: "2027-01-12", pauses: [{ from: "2027-01-08", to: "2027-01-10" }] });
+  // A group moves each bar by the same working days from its own dates.
+  const mon = /** @type {any} */ (barOf({ start: "2027-01-11", due: "2027-01-11" }, gm));
+  assert.deepEqual(groupDrag([{ id: 1, bar }, { id: 2, bar: mon }], gm, "move", -1, true), [
+    { id: 1, dates: { start: "2027-01-06", end: "2027-01-07" } },
+    { id: 2, dates: { start: "2027-01-08", end: "2027-01-08" } },
+  ]);
+  assert.equal(day("2027-01-11") - day("2027-01-08"), 3);
 });

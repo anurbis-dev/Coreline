@@ -11,4 +11,5 @@ export * from "./paths/index.ts";
 export * from "./accounts.ts";
 export * from "./edl.ts";
 export * from "./csv.ts";
+export * from "./calendar.ts";
 export * from "./schedule.ts";

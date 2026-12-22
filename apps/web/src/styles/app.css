@@ -6143,6 +6143,20 @@ a.ct-overview__part:focus-visible {
   text-align: center;
 }
 
+.ct-gantt__day--off {
+  opacity: 0.55;
+}
+
+/* Weekends shaded under the rows when moves count working days (ADR-0071): from each Saturday, two days in seven. */
+.ct-gantt--workdays .ct-gantt__scroller {
+  background-image:
+    linear-gradient(to right, var(--ct-accent) 0 2px, transparent 2px),
+    linear-gradient(to right, color-mix(in srgb, var(--ct-text-muted) 9%, transparent) 0 calc(2 * var(--ct-gantt-day)), transparent 0);
+  background-repeat: no-repeat, repeat-x;
+  background-size: auto, calc(7 * var(--ct-gantt-day)) 100%;
+  background-position: var(--ct-gantt-today) 0, var(--ct-gantt-weekend) 0;
+}
+
 .ct-gantt__scroller .ct-window__rows {
   position: relative;
 }
