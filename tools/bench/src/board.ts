@@ -14,9 +14,10 @@ import { MetaService } from "../../../apps/server/src/meta/meta.ts";
 import { adminAccess } from "../../../apps/server/src/auth/permissions.ts";
 import { queryIds, queryRecords } from "../../../apps/server/src/data/query.ts";
 import { applyBatch, type WriteOp } from "../../../apps/server/src/data/write.ts";
+import { runAggregates } from "../../../apps/server/src/data/aggregate.ts";
 // The web client's own placement code, run in Node (plain ES modules without browser APIs).
 // @ts-ignore -- a JavaScript module of the web client, typed with JSDoc there
-import { boardColumns, moveOps, placeCards, valueKeys } from "../../../apps/web/src/lib/board.js";
+import { boardColumns, cellKeys, columnLoads, loadQuery, moveOps, placeCards, valueKeys } from "../../../apps/web/src/lib/board.js";
 import { summarize, type Summary } from "./stats.ts";
 
 const argv = process.argv.slice(2);
@@ -113,6 +114,8 @@ const readAll = async (list: number[], page = PAGE) => {
   return out;
 };
 const assignees = schema.types.get("task")!.fields.get("assignees")!.def;
+const status = schema.types.get("task")!.fields.get("status")!.def;
+const statusChoices = STATUSES.map((key) => ({ key, label: key }));
 const place = (records: Rec[]) => {
   const byId = new Map(records.map((r) => [r.id, r]));
   const columns = boardColumns(assignees, records, { label: (v: { id: number }) => `Person ${String(v.id).padStart(3, "0")}`, noValue: "Unassigned" });
@@ -153,6 +156,43 @@ const drop = async (count: number, i: number) => {
 };
 await run("Drop 1 card (one batch)", 150, (i) => drop(1, i));
 await run("Drop 50 selected cards (one batch)", 300, (i) => drop(50, i));
+
+// Swimlanes by status: lanes in the list's order, each card in each cell of its lanes and columns.
+const placeLanes = (records: Rec[]) => {
+  const byId = new Map(records.map((r) => [r.id, r]));
+  const lanes = boardColumns(status, records, { choices: statusChoices, label: String, noValue: "(no value)" });
+  const cells = placeCards(
+    records.map((r) => r.id),
+    (id: number) => cellKeys(valueKeys(status, byId.get(id)?.fields.status), valueKeys(assignees, byId.get(id)?.fields.assignees)),
+  );
+  return { ...place(records), lanes, cells };
+};
+let laned = placeLanes(held);
+await run(`Place ${BOARD.toLocaleString("en")} cards in lanes by status and columns (web client code)`, null, async () => (laned = placeLanes(held)));
+console.log(`lanes: ${laned.lanes.length}, cells: ${laned.cells.size}`);
+
+// The people columns' load: open tasks and summed bid per assignee, the request the web client sends.
+const workload = { person: "person", group: null, tasks: { assignees: "assignees", bid: "bid", closed: ["fin", "omt"] }, bookings: null, hoursPerDay: 8 };
+const tasksModel = { type: "task", link: null, step: null, name: "name", status: "status", start: null, end: null, dependencies: null, templates: null };
+const body = loadQuery({ workload, tasks: tasksModel, typeKey: "task", field: assignees as never, filter, closed: workload.tasks.closed, has: () => true })!;
+let loads = new Map();
+await run("Column load: open tasks and bid per person (aggregate)", 150, async () => {
+  const [res] = await runAggregates(pool, schema, { type: "task", queries: [body as never] }, admin);
+  loads = columnLoads(res as never, { duration: false, hoursPerDay: 8 });
+});
+console.log(`load columns: ${loads.size}`);
+
+// A drop in another lane writes both fields in one update.
+const toRev = { key: "rev", label: "rev", value: "rev" };
+const toWtg = { key: "wtg", label: "wtg", value: "wtg" };
+await run("Drop 1 card in another lane and column (one batch)", 150, async (i) => {
+  const record = byId.get(unassigned[0]!)!;
+  const there = i % 2 === 1;
+  const fromLane = String(record.fields.status ?? "");
+  const ops = moveOps(assignees, [{ record, from: there ? "person:1" : "", fromLane }], there ? toNobody : toPerson, { field: status as never, to: fromLane === "rev" ? toWtg : toRev }) as WriteOp[];
+  const res = await applyBatch(pool, schema, 1, ops, admin);
+  for (const r of res.records as Rec[]) byId.set(r.id, r);
+});
 
 if (OUT) {
   const version = String((await pool.query("SELECT version() AS v")).rows[0].v).split(",")[0];

@@ -19,11 +19,13 @@ import { api } from "../../lib/api.js";
 import { h, render } from "../../lib/dom.js";
 import { canCreateHere, formFields } from "../../lib/create-form.js";
 import { openCreateRecord } from "./create-record.js";
-import { barOf, defaultRange, dragDates, drawnTaskFields, farLinks, groupDrag, marqueeHits, partAt, splitDatesOf, startsTooEarly, todayDay, upstreamOf, valueOf, workdayDrag, workdaysOn } from "../../lib/gantt.js";
+import { barOf, defaultRange, dragDates, drawnTaskFields, farLinks, ganttTip, groupDrag, marqueeHits, partAt, splitDatesOf, startsTooEarly, todayDay, upstreamOf, valueOf, workdayDrag, workdaysOn } from "../../lib/gantt.js";
 import { isWorkday } from "/shared/calendar.ts";
 import { joinPause, moveSegment, splitAt } from "/shared/schedule.ts";
+import { NAMES_EVENT, links } from "../../lib/links.js";
 import { saveField } from "../../lib/save.js";
 import { choicesOf } from "../../lib/schema.js";
+import { fieldText } from "../../ui/fields.js";
 import { iconButton } from "../../ui/controls.js";
 import { openMenu } from "../../ui/popover.js";
 import { showError, showUndo } from "../../ui/toast.js";
@@ -44,6 +46,9 @@ export const ZOOMS = [4, 8, 16, 28, 44];
 const CLICK = 4;
 /** Arrow key moves are saved once the keys rest this long. */
 const NUDGE_REST = 600;
+/** A bar's tooltip shows after the mouse rests on it this long (ADR-0071). */
+const TIP_DELAY = 450;
+let tipIds = 0;
 
 export class GanttPane {
   el = h("aside", { class: "ct-gantt", "aria-label": t("gantt.title") });
@@ -69,6 +74,19 @@ export class GanttPane {
    * @type {{ rows: Map<number, number> | null, dependents: Map<number, number[]> | null }}
    */
   index = { rows: null, dependents: null };
+  /** The bars' tooltip (ADR-0071): one element, reused for every bar. */
+  tip = h("div", { class: "ct-gantt__tip", role: "tooltip", id: `ct-gantt-tip-${++tipIds}`, hidden: true });
+  /** The bars' key hint, described along with the tooltip while it shows (`aria-describedby` hides `aria-description`). */
+  keyHint = h("span", { id: `ct-gantt-keys-${tipIds}`, hidden: true });
+  /**
+   * The tooltip's bar and where it shows: at the mouse (`x`, `y`, the day under it) or under the focused bar; `key`
+   * is what it was drawn from, so a move over the same part only moves it; `size` its last measured size.
+   * @type {{ id: number, by: "mouse" | "focus", x: number, y: number, day: number | null, key: string, size: { w: number, h: number } | null, timer: ReturnType<typeof setTimeout> | null } | null}
+   */
+  tipAt = null;
+  onNames = () => {
+    if (this.tipAt && !this.tip.hidden) this.drawTip(true);
+  };
 
   /**
    * @param {Page} page
@@ -90,8 +108,19 @@ export class GanttPane {
     this.svg.classList.add("ct-gantt__arrows");
     this.svg.setAttribute("aria-hidden", "true");
     this.win.rows.append(this.svg);
-    this.el.append(this.bar, this.win.scroller);
-    this.win.scroller.addEventListener("scroll", () => this.followTable(), { passive: true });
+    this.keyHint.textContent = this.canSplit() ? `${t("gantt.keyHint")} ${t("gantt.splitHint")}` : t("gantt.keyHint");
+    this.el.append(this.bar, this.win.scroller, this.tip, this.keyHint);
+    this.win.scroller.addEventListener("scroll", () => {
+      this.hideTip();
+      this.followTable();
+    }, { passive: true });
+    this.win.rows.addEventListener("pointermove", (e) => this.onTipPointer(e));
+    this.win.rows.addEventListener("pointerleave", () => this.hideTip());
+    this.win.rows.addEventListener("focusin", (e) => this.onTipFocus(e));
+    this.win.rows.addEventListener("focusout", () => {
+      if (this.tipAt?.by === "focus") this.hideTip();
+    });
+    links.addEventListener(NAMES_EVENT, this.onNames);
     this.win.rows.addEventListener("pointerdown", (e) => this.onPointerDown(e));
     this.win.rows.addEventListener("contextmenu", (e) => this.onContextMenu(e));
     this.win.rows.addEventListener("keydown", (e) => this.onKeyDown(e));
@@ -332,6 +361,8 @@ export class GanttPane {
     if (this.focusTask !== null && active instanceof HTMLElement && active.dataset.task === String(this.focusTask) && this.win.rows.contains(active)) {
       queueMicrotask(() => this.refocus());
     }
+    // An open tooltip follows its bar's new dates (a key move, a live change), once the new rows are in.
+    if (this.tipAt && !this.tip.hidden) queueMicrotask(() => this.drawTip());
     return [this.svg, ...rows];
   }
 
@@ -383,7 +414,6 @@ export class GanttPane {
         "aria-selected": page.selected.has(record.id) ? "true" : "false",
         "data-task": record.id,
         tabindex: "0",
-        title: early ? t("gantt.earlyHint", { task: label }) : label,
         "aria-label": label,
         "aria-description": this.canSplit() ? `${t("gantt.keyHint")} ${t("gantt.splitHint")}` : t("gantt.keyHint"),
         style: `left:${this.x(bar.from)}px;width:${Math.max(6, (bar.to - bar.from) * dw)}px`,
@@ -519,6 +549,7 @@ export class GanttPane {
    * @param {KeyboardEvent} e
    */
   onKeyDown(e) {
+    if (e.key === "Escape") this.hideTip();
     const barEl = /** @type {HTMLElement | null} */ (/** @type {HTMLElement} */ (e.target).closest("[data-task]"));
     if (!barEl || e.ctrlKey || e.metaKey) return;
     const arrow = e.key === "ArrowLeft" || e.key === "ArrowRight";
@@ -588,10 +619,181 @@ export class GanttPane {
   dispose() {
     if (this.nudge) this.commitNudge();
     this.focusTask = null;
+    this.hideTip();
+    links.removeEventListener(NAMES_EVENT, this.onNames);
+  }
+
+  /**
+   * A mouse over a bar shows its tooltip once it rests (ADR-0071); moving on the bar moves it, and over a split task
+   * follows the part under the pointer. Never for touch or pen (no hover there), nor during a drag or with a button
+   * held.
+   * @param {PointerEvent} e
+   */
+  onTipPointer(e) {
+    if (e.pointerType !== "mouse") return;
+    const barEl = /** @type {HTMLElement | null} */ (/** @type {HTMLElement} */ (e.target).closest("[data-task]"));
+    if (!barEl || e.buttons !== 0 || this.page.editing) {
+      if (this.tipAt?.by === "mouse") this.hideTip();
+      return;
+    }
+    const id = Number(barEl.dataset.task);
+    const rect = this.win.rows.getBoundingClientRect();
+    const day = this.range.from + (e.clientX - rect.left) / this.dayWidth();
+    const at = this.tipAt;
+    if (at && at.id === id && at.by === "mouse") {
+      at.x = e.clientX;
+      at.y = e.clientY;
+      at.day = day;
+      if (!this.tip.hidden) this.drawTip();
+      return;
+    }
+    this.hideTip();
+    this.tipAt = { id, by: "mouse", x: e.clientX, y: e.clientY, day, key: "", size: null, timer: setTimeout(() => this.showTip(), TIP_DELAY) };
+  }
+
+  /**
+   * A bar focused from the keyboard shows its tooltip under it; a bar focused by a press (the pointer) does not.
+   * @param {FocusEvent} e
+   */
+  onTipFocus(e) {
+    const barEl = /** @type {HTMLElement} */ (e.target);
+    if (!barEl.dataset?.task || !barEl.matches(":focus-visible") || this.page.editing) return;
+    this.hideTip();
+    this.tipAt = { id: Number(barEl.dataset.task), by: "focus", x: 0, y: 0, day: null, key: "", size: null, timer: null };
+    this.showTip();
+  }
+
+  showTip() {
+    const at = this.tipAt;
+    if (!at) return;
+    at.timer = null;
+    if (this.page.editing) return this.hideTip();
+    this.drawTip();
+  }
+
+  /** Hides the tooltip, and forgets a tooltip about to show. */
+  hideTip() {
+    const at = this.tipAt;
+    if (at?.timer) clearTimeout(at.timer);
+    if (at) this.win.rows.querySelector(`[data-task="${at.id}"]`)?.removeAttribute("aria-describedby");
+    this.tipAt = null;
+    this.tip.hidden = true;
+  }
+
+  /**
+   * Draws the tooltip's content when what it shows changed (or `force`), then places it inside the viewport: at the
+   * mouse, or under the focused bar. Measures only after the content changed, so moving the mouse only writes.
+   * @param {boolean} [force]
+   */
+  drawTip(force = false) {
+    const at = this.tipAt;
+    const record = at ? this.page.view?.records.get(at.id) : null;
+    const barEl = at ? /** @type {HTMLElement | null} */ (this.win.rows.querySelector(`[data-task="${at.id}"]`)) : null;
+    if (!at || !record || !barEl) return this.hideTip();
+    // A redraw can drop the focus without a focusout (the focused bar was removed): its tooltip goes with it.
+    if (at.by === "focus" && document.activeElement !== barEl) return this.hideTip();
+    const content = this.tipContent(record, at.day);
+    if (!content) return this.hideTip();
+    if (force || content.key !== at.key) {
+      at.key = content.key;
+      render(this.tip, content.nodes);
+      this.tip.hidden = false;
+      at.size = { w: this.tip.offsetWidth, h: this.tip.offsetHeight };
+    }
+    // The bar may have been drawn again since.
+    barEl.setAttribute("aria-describedby", `${this.tip.id} ${this.keyHint.id}`);
+    const size = at.size ?? { w: 0, h: 0 };
+    const gap = 12;
+    let x;
+    let y;
+    if (at.by === "mouse") {
+      x = at.x + gap;
+      y = at.y + gap + 8;
+      // Flipped above the pointer when there is no room under it.
+      if (y + size.h > window.innerHeight - 4) y = at.y - size.h - gap;
+    } else {
+      const r = barEl.getBoundingClientRect();
+      x = Math.max(r.left, this.el.getBoundingClientRect().left);
+      y = r.bottom + 6;
+      if (y + size.h > window.innerHeight - 4) y = r.top - size.h - 6;
+    }
+    x = Math.max(4, Math.min(x, window.innerWidth - size.w - 4));
+    y = Math.max(4, Math.min(y, window.innerHeight - size.h - 4));
+    this.tip.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
+  }
+
+  /**
+   * A task's name for the reader: its name field, or its id.
+   * @param {number} id
+   */
+  taskName(id) {
+    const r = this.page.view?.records.get(id);
+    const n = r && this.gm.name ? r.fields[this.gm.name.key] : null;
+    return typeof n === "string" && n ? n : `#${id}`;
+  }
+
+  /**
+   * The tooltip of a task (ADR-0071), from the loaded record: everything in it comes from the permission-filtered view
+   * and schema, so a field the reader may not see is not in it.
+   * @param {RecordData} record
+   * @param {number | null} day the day under the pointer, or null on keyboard focus
+   * @returns {{ key: string, nodes: Node[] } | null}
+   */
+  tipContent(record, day) {
+    const { gm, page } = this;
+    const fields = { ...record.fields, ...this.pendingFields(record) };
+    const bar = barOf(fields, gm);
+    if (!bar) return null;
+    const statusField = gm.status ?? page.type?.fields.find((f) => f.type === "status");
+    const statusValue = statusField ? fields[statusField.key] : null;
+    const status = statusField && typeof statusValue === "string" && statusValue ? (choicesOf(page.schema, statusField).find((c) => c.key === statusValue)?.label ?? statusValue) : null;
+    const people = gm.assignees ? fields[gm.assignees.key] : null;
+    const refs = /** @type {unknown[]} */ (Array.isArray(people) ? people : people ? [people] : []);
+    const assignees = refs.flatMap((r) => {
+      const ref = /** @type {{ type?: unknown, id?: unknown }} */ (r);
+      return ref && typeof ref.type === "string" && typeof ref.id === "number" ? [links.name({ type: ref.type, id: ref.id }) ?? "…"] : [];
+    });
+    const upstream = upstreamOf(fields, gm).map((id) => {
+      const up = page.view?.records.get(id);
+      return { name: this.taskName(id), bar: up ? barOf({ ...up.fields, ...this.pendingFields(up) }, gm) : null };
+    });
+    const tip = ganttTip({ name: this.taskName(record.id), bar, day, status, assignees, upstream, wholeDays: workdaysOn(gm, true) });
+    const fmt = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
+    const span = (/** @type {{ from: number, to: number }} */ s) => (s.to - s.from <= 1 ? fmt.format(new Date(s.from * 86_400_000)) : fmt.formatRange(new Date(s.from * 86_400_000), new Date((s.to - 1) * 86_400_000)));
+    const text = (/** @type {import("../../lib/schema.js").Field} */ f) => fieldText(page.schema, f, fields[f.key]);
+    const workdays = (/** @type {number} */ n) => t("gantt.tipWorkdays", { count: n });
+    /** @type {[string, string, string?][]} label, value, class */
+    const rows = [];
+    if (tip.part && "segment" in tip.part) {
+      rows.push([t("gantt.tipPart", { n: tip.part.segment + 1, count: tip.segments.length }), `${span(tip.part)} · ${workdays(tip.part.workdays)}`]);
+    } else if (tip.part) rows.push([t("gantt.tipPause"), span(tip.part)]);
+    if (tip.start && tip.end && !bar.inverted) rows.push([t("gantt.tipDates"), `${text(gm.start)} – ${text(gm.end)}`]);
+    else {
+      if (tip.start) rows.push([gm.start.label, text(gm.start)]);
+      if (tip.end) rows.push([gm.end.label, text(gm.end)]);
+    }
+    if (tip.workdays !== null) rows.push([tip.segments.length ? t("gantt.tipTotal", { count: tip.segments.length }) : t("gantt.tipDuration"), workdays(tip.workdays)]);
+    if (statusField && tip.status) rows.push([statusField.label, tip.status]);
+    if (gm.assignees) rows.push([gm.assignees.label, tip.assignees.length ? tip.assignees.join(", ") : t("gantt.tipNobody")]);
+    const nodes = [
+      h("strong", { class: "ct-gantt__tip-name" }, tip.name),
+      tip.early ? h("p", { class: "ct-gantt__tip-early" }, t("gantt.earlyHint", { task: tip.name })) : null,
+      h("dl", { class: "ct-gantt__tip-rows" }, ...rows.flatMap(([label, value]) => [h("dt", {}, label), h("dd", {}, value)])),
+      tip.waitsFor.length
+        ? h(
+            "div",
+            { class: "ct-gantt__tip-waits" },
+            h("span", { class: "ct-gantt__tip-label" }, t("gantt.waitsFor")),
+            h("ul", {}, ...tip.waitsFor.map((w) => h("li", w.early ? { class: "ct-gantt__tip-late" } : {}, w.name))),
+          )
+        : null,
+    ].filter((n) => n !== null);
+    return { key: JSON.stringify([tip, rows]), nodes: /** @type {Node[]} */ (nodes) };
   }
 
   /** @param {PointerEvent} e */
   onPointerDown(e) {
+    this.hideTip();
     if (e.button !== 0) return;
     let target = /** @type {HTMLElement} */ (e.target);
     let barEl = /** @type {HTMLElement | null} */ (target.closest("[data-task]"));
@@ -1088,6 +1290,7 @@ export class GanttPane {
    * @param {MouseEvent} e
    */
   onContextMenu(e) {
+    this.hideTip();
     const barEl = /** @type {HTMLElement | null} */ (/** @type {HTMLElement} */ (e.target).closest("[data-task]"));
     const deps = this.gm.dependencies;
     if (!barEl || (!deps && !this.canSplit())) return;
@@ -1111,11 +1314,7 @@ export class GanttPane {
       return;
     }
     const ups = upstreamOf(record.fields, this.gm);
-    const nameOf = (/** @type {number} */ id) => {
-      const r = this.page.view?.records.get(id);
-      const n = r && this.gm.name ? r.fields[this.gm.name.key] : null;
-      return typeof n === "string" && n ? n : `#${id}`;
-    };
+    const nameOf = (/** @type {number} */ id) => this.taskName(id);
     void openMenu({
       point: { x: e.clientX, y: e.clientY },
       items: [

@@ -522,7 +522,15 @@ Gantt fast planning (owner request, ADR-0071; five PRs, `stage/p19-gantt-*`):
   - **CLI.** `coreline tasks move IDS --days N --working-days`, `coreline tasks schedule ... --working-days`.
   - **Measured** (`docs/benchmarks/2026-12-22-gantt-working-days.md`, 100k tasks): working-day moves cost as calendar ones (hub with 200 dependents 182 ms p95, 50 selected with 150 dependents 156 ms p95; budget 300 ms). The bench now vacuums the task table before each case (earlier cases' dead rows were inflating later ones).
   - ADR-0071 amendment "working days details". Screenshots: `docs/plans/shotgrid-parity/p19/gantt-workdays.png`, `gantt-workdays-moved.png`.
-- Next: (5) hover tooltip on bars (name, dates, duration in working days via `workdaysBetween`, assignees, status, waits for; segment under the pointer for split tasks; keyboard focus too; none on touch).
+- **(5) Hover tooltip (`stage/p19-gantt-tooltip`, 2026-12-22)**:
+  - **Web.** A bar shows a tooltip after the mouse rests on it (450 ms) or on keyboard focus: name, dates, duration in working days, status label, assignees, the tasks it waits for (late ones marked) and the "starts before a task it waits for ends" warning, which was the bar's `title` before. On a split task it adds the part or pause under the pointer with its dates and working days, and the total. Never on touch or pen; hidden on press, drag, right click, scroll and Escape. One reused `role="tooltip"` element, kept inside the viewport, measured only when its content changes.
+  - **Assignees** come from the workload model's `tasks.assignees` (`ganttModelOf(..., assignees)`), only when the reader's schema has that field. Everything shown comes from the permission-filtered view and schema; nothing is fetched.
+  - Pure builder `ganttTip` in `lib/gantt.js` (tested). ADR-0071 amendment "tooltip details". Screenshots: `docs/plans/shotgrid-parity/p19/gantt-tooltip.png`, `gantt-tooltip-focus.png`.
+- **Gantt fast planning is complete.** Follow-ups, not started:
+  - holidays in the shared calendar (a studio setting; `calendar.ts` is the one place to add them);
+  - an assignee slot in `tasks.model`, so the tooltip does not depend on the workload model;
+  - the walk's `@> ANY` GIN query, now most of the cost of a move with many dependents;
+  - a tooltip on touch (long press opens the menu today, so it needs its own gesture or a details sheet).
 
 ShotGrid parity stage 12 (B5 bookings and workload, ADR-0064; then B9 role layouts, then A6 dailies after checking with the owner):
 - **(1) Bookings and workload (`stage/p12-workload`)**:
@@ -614,9 +622,13 @@ Board view (owner request "Доска", ADR-0073; two or three PRs, `stage/p21-b
     - in Chromium, a new profile draws the board in 440 to 510 ms;
     - a move reaches a second viewer in 185 ms.
   - **Screenshots:** `docs/plans/shotgrid-parity/p21/` (assignees, drag, status with a collapsed column, the "Move to…" menu, phone).
-  - **Next (PR2):**
-    - column load for people columns (tasks and summed bid through `/api/aggregate`, per-reader field visibility);
-    - swimlanes by a second field (`board.lanes`, already in the config and the server check);
-    - a long press for "Move to…" on phones;
-    - a `coreline board` command that prints a board's columns and load.
+- **(2) Load, swimlanes, long press, CLI (`stage/p21-board-load-lanes`, 2026-12-22; ADR-0073 amendment)**:
+  - **Column load.** People columns of the task type show "20.5 d · 10": open tasks' summed bid (closed statuses of `workload.model` left out), then the card count; hover gives the open task count. One `/api/aggregate` grouped by the column field (`loadQuery`, `columnLoads` in `lib/board.js`), live through `createStaleWatch`. A reader without the bid field gets counts only. A failed read says so in the notice line with Retry. No capacity: the workload model's capacity is weekly, and a board has no dates (see the amendment).
+  - **Swimlanes.** "Lanes" picker beside "Columns by" (`layout.board.lanes`). Sticky column heads on top, one band per lane with a sticky title, count and collapse (`layout.board.collapsedLanes`, checked and cleaned by the server). Cells are windowed and capped at 28 rem; only lanes near the viewport draw cards. A drop in another lane writes both fields in one update (one undo); other lanes take cards only when the lane field is editable. "Move to…" also lists the other lanes.
+  - **Long press.** 500 ms on a card on touch opens "Move to…"; the ending tap does not select or open the card.
+  - **Time logs across lanes.** A lone card dropped into a status lane that asks for time (ADR-0059) is saved field by field, the status last, so the dialog asks; several cards there are refused with "one at a time". "Move to… › Lane" changes only the lane, never the other selected cards' columns.
+  - **CLI.** `coreline board TYPE --by FIELD [--project ID] [--filter JSON] [--lanes FIELD] [--load]`.
+  - **Measured** (`docs/benchmarks/2026-12-22-board-lanes-load.md`, 100k tasks, 5,000 on the board): load read 11 ms p95, lanes placement 13 ms p95 (columns alone 4 ms), a drop across lanes 6 ms p95.
+  - **Screenshots:** `board-load.png`, `board-lanes.png`, `board-phone-long-press.png` in `docs/plans/shotgrid-parity/p21/`.
+  - **Open for the owner:** load against capacity (this week's share per person from `/api/workload`) if wanted; empty choice lanes are shown (so cards can be dropped there), which can be long for status lists with many unused values.
 - Follow-up: the grid's grouping (`computeGroups`) also reads every record 200 at a time; it could take `BOARD_PAGE` too.

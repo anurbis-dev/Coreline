@@ -10,7 +10,9 @@
  * @typedef {import("./schema.js").Field} Field
  * @typedef {import("./schema.js").EntityType} EntityType
  * @typedef {{ type: EntityType, start: Field, end: Field, dependencies: Field | null, name: Field | null, status: Field | null,
- *   pauses: Field | null, link: Field | null, step: Field | null }} GanttModel `link`: the record a task belongs to (a shot); `pauses`: the split task's pauses (ADR-0071), only with date start and end
+ *   pauses: Field | null, link: Field | null, step: Field | null, assignees: Field | null }} GanttModel `link`: the record a
+ *   task belongs to (a shot); `pauses`: the split task's pauses (ADR-0071), only with date start and end; `assignees`:
+ *   the people a task is assigned to, from the workload model (ADR-0064), shown in the bar's tooltip
  * @typedef {{ from: number, to: number }} Span days, `to` excluded
  * @typedef {{ from: number, to: number, start: boolean, end: boolean, inverted?: boolean, segments?: Span[] }} Bar
  *   `from`/`to` in days; `start`/`end`: whether that date is set (a bar with one date is one day long); `inverted`: the
@@ -19,7 +21,7 @@
  * @typedef {{ start?: string, end?: string, pauses?: import("/shared/schedule.ts").DayRange[] | null }} ScheduleDates
  */
 
-import { addWorkdays, workdayDiff } from "/shared/calendar.ts";
+import { addWorkdays, workdayDiff, workdaysBetween } from "/shared/calendar.ts";
 import { dayNumber, fitPauses, segmentsOf, shiftWorkdays } from "/shared/schedule.ts";
 
 const DAY = 86_400_000;
@@ -29,9 +31,10 @@ const DAY = 86_400_000;
  * @param {Schema} schema
  * @param {import("./ui-settings.js").TasksModel | null} model
  * @param {string} typeKey
+ * @param {string | null} [assignees] the workload model's assignee field (`tasks.assignees`), when the reader gets it
  * @returns {GanttModel | null}
  */
-export function ganttModelOf(schema, model, typeKey) {
+export function ganttModelOf(schema, model, typeKey, assignees = null) {
   if (!model || model.type !== typeKey || !model.start || !model.end) return null;
   const type = schema.entityTypes.find((t) => t.key === typeKey && t.enabled !== false);
   const field = (/** @type {string | null} */ key) => (key ? (type?.fields.find((f) => f.key === key && f.enabled !== false) ?? null) : null);
@@ -51,6 +54,7 @@ export function ganttModelOf(schema, model, typeKey) {
     pauses: split ? pauses : null,
     link: field(model.link),
     step: field(model.step),
+    assignees: field(assignees),
   };
 }
 
@@ -393,4 +397,48 @@ export function marqueeHits(rowAt, first, last, from, to) {
     if (row?.bar && row.bar.from < Math.max(from, to) && row.bar.to > Math.min(from, to)) out.push(row.id);
   }
   return out;
+}
+
+/**
+ * @typedef {{ from: number, to: number, workdays: number }} TipSpan days, `to` excluded, with the working days in them
+ * @typedef {{ name: string, start: boolean, end: boolean, workdays: number | null, segments: TipSpan[],
+ *   part: ({ segment: number } & TipSpan) | ({ pause: number } & TipSpan) | null, status: string | null,
+ *   assignees: string[], waitsFor: { name: string, early: boolean }[], early: boolean }} GanttTip
+ *   `workdays`: the task's working days (the segments' sum when split; null without both dates, or with a start after
+ *   the end); `segments`: a split task's parts; `part`: the part, or pause, under the pointer of a split task
+ */
+
+/**
+ * The working days of a span of whole days.
+ * @param {number} from
+ * @param {number} to `to` excluded
+ */
+function spanWorkdays(from, to) {
+  return workdaysBetween(Math.floor(from), Math.ceil(to) - 1);
+}
+
+/**
+ * What a bar's tooltip says (ADR-0071), from the loaded record only: nothing is fetched. The caller gives the names and
+ * labels it can read (from the permission-filtered view and schema), so a field the reader may not see is not passed.
+ * @param {{ name: string, bar: Bar, day?: number | null, status?: string | null, assignees?: string[],
+ *   upstream?: { name: string, bar: Bar | null }[], wholeDays?: boolean }} o `day`: the day under the pointer (null on
+ *   keyboard focus); `wholeDays`: start and end are date fields. Date-time tasks get no working days: their day
+ *   positions are UTC days, which are not the reader's days.
+ * @returns {GanttTip}
+ */
+export function ganttTip({ name, bar, day = null, status = null, assignees = [], upstream = [], wholeDays = true }) {
+  const segments = (bar.segments ?? []).map((s) => ({ from: s.from, to: s.to, workdays: spanWorkdays(s.from, s.to) }));
+  const both = wholeDays && bar.start && bar.end && !bar.inverted;
+  const workdays = !both ? null : segments.length ? segments.reduce((n, s) => n + s.workdays, 0) : spanWorkdays(bar.from, bar.to);
+  /** @type {GanttTip["part"]} */
+  let part = null;
+  const at = segments.length && day !== null ? partAt(bar, Math.floor(day)) : null;
+  if (at && "segment" in at) part = { segment: at.segment, .../** @type {TipSpan} */ (segments[at.segment]) };
+  else if (at && "pause" in at) {
+    const before = /** @type {TipSpan} */ (segments[at.pause]);
+    const after = /** @type {TipSpan} */ (segments[at.pause + 1]);
+    part = { pause: at.pause, from: before.to, to: after.from, workdays: spanWorkdays(before.to, after.from) };
+  }
+  const waitsFor = upstream.map((u) => ({ name: u.name, early: u.bar !== null && startsTooEarly(bar, u.bar) }));
+  return { name, start: bar.start, end: bar.end, workdays, segments, part, status, assignees, waitsFor, early: waitsFor.some((w) => w.early) };
 }

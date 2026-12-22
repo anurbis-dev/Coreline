@@ -105,3 +105,27 @@ Option 3.
 - Boards over more than 5,000 records need a narrower filter. If studios need larger boards, option 2 can be added behind the same page.
 - The first board of a large filter loads its records once (25 requests of 200). Later visits use the warm view and the browser's store (ADR-0046, ADR-0057).
 - No new server endpoint: moves use `/api/batch` and `/api/undo`, which `coreline batch` and `coreline undo` already cover. `layout.board` goes through `coreline views create|update --definition`.
+
+## Amendment, 2026-12-22: load, swimlanes and long press (second PR)
+
+### Column load
+
+- **When.** The page's type is the task model's type (ADR-0058), the column field is an `entity` or `multi_entity` that links to the workload model's person type (ADR-0064), and the reader can see the bid field. Otherwise nothing is asked and heads show the card count only. The server already drops a workload model, or a field, the reader cannot see (`workloadFor`, the reader's schema).
+- **What.** Open tasks (status not in `workload.model.tasks.closed`) and their summed bid per column, from one `POST /api/aggregate` with `groupBy: [field]` over the page's filter (`loadQuery`, `columnLoads` in `lib/board.js`). A duration bid counts in days of `hoursPerDay`, as the workload grid does. The head shows "20.5 d · 10": load, then the card count; hover gives the open task count.
+- **Live.** `createStaleWatch` on the type and filter, as the grid's summaries (ADR-0048). A known answer stays drawn while it is read again. A failed read says so in the board's notice line, with Retry; the cards stay.
+- **Not capacity.** The workload model has no per-person capacity: capacity is per week, five days less leave and bookings (ADR-0064). A board has no date range, so the head shows load in days, not a percentage. Load against capacity stays in the Workload page; showing this week's load per person here would need `/api/workload` per board and is left for the owner to ask for.
+
+### Swimlanes
+
+- `layout.board.lanes` names a second board field; a "Lanes" picker sits beside "Columns by". The lanes are that field's columns (`boardColumns`), so choice lanes come in the list's order, the empty lane first, and a multi-value lane field puts a card in each of its lanes.
+- **Layout.** The column heads make a sticky row on top; each lane is a band with a sticky title, its count and a collapse toggle, then one cell per column, the same columns in the same order. Cells are windowed and capped in height (28 rem); only lanes near the viewport draw cards.
+- **Collapsed lanes** are saved as `layout.board.collapsedLanes` (lane keys). The server checks it as a list of strings, and a reader who cannot see the lane field gets it empty with `lanes` null.
+- **Moving across lanes.** A drop in another lane's cell writes the lane field too, in the same update of the same batch (`moveOps(field, cards, to, { field, to })`), so one undo. Other lanes take a card only when the reader may edit the lane field; otherwise cells of other lanes are not targets. "Move to…" lists the columns of the card's lane, then the other lanes.
+
+### Long press
+
+- A touch resting 500 ms on a card, moving less than 10 px, opens "Move to…" (`contextmenu` also opens it, whichever comes first). The tap that ends it neither selects nor follows the link. A touch that moves stays a scroll.
+
+### CLI
+
+- `coreline board TYPE --by FIELD [--project ID] [--filter JSON] [--lanes FIELD] [--load]` prints the columns with counts, lanes with per-column counts, and with `--load` each column's open tasks and bid. It uses `/api/aggregate` only; `--load` needs the workload model on that type.
