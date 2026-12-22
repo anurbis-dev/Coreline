@@ -5238,6 +5238,15 @@ ct-review {
   font-size: var(--ct-text-sm);
 }
 
+/* The job's line with its Cancel button (ADR-0072 amendment "cancel"); wraps on a phone. */
+.ct-regenerate__state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ct-space-2);
+}
+
 .ct-regenerate__bar {
   height: 4px;
   overflow: hidden;

@@ -10,6 +10,7 @@ import { PROJECT_TYPE, type EntityTypeMeta, type LoadedSchema } from "../meta/me
 import { compileFilter } from "../filter/compile.ts";
 import { appendEvents, notifyEvents } from "../journal.ts";
 import { FileError, type MediaQueue } from "./files.ts";
+import { MEDIA_QUEUE } from "./queue.ts";
 
 /** Files one request may regenerate. */
 export const MAX_REGENERATE = 100_000;
@@ -67,6 +68,10 @@ export interface FileJob {
   done: number;
   failed: number;
   queued: number;
+  /** Items cancelled before the worker took them (ADR-0072 amendment "cancel"). */
+  cancelled: number;
+  /** When someone asked to cancel the job; null if never. Items being processed then still finish. */
+  cancelledAt: string | null;
   /** The first failures, with the worker's reason. */
   errors: Array<{ file: number; error: string | null }>;
 }
@@ -179,14 +184,17 @@ export async function regenerate(
   try {
     await c.query("BEGIN");
     // Only files that are still not processing: another request may have taken some since they were counted.
+    // The state each file had is kept with its item, so a cancel can put it back (ADR-0072 amendment "cancel").
     const upd = await c.query(
       `UPDATE files f SET status = 'processing', error = NULL, updated_at = now()
-        WHERE f.id = ANY($1::bigint[]) AND f.status <> 'processing' AND f.original_deleted_at IS NULL
+         FROM (SELECT id, status, error FROM files WHERE id = ANY($1::bigint[]) FOR UPDATE) o
+        WHERE f.id = o.id AND f.status <> 'processing' AND f.original_deleted_at IS NULL
           AND NOT EXISTS (SELECT 1 FROM file_job_items i WHERE i.file_id = f.id AND i.state = 'queued')
-        RETURNING f.id`,
+        RETURNING f.id, o.status AS prev_status, o.error AS prev_error`,
       [ids],
     );
-    marked = upd.rows.map((r) => Number(r.id)).sort((a, b) => a - b);
+    upd.rows.sort((a, b) => Number(a.id) - Number(b.id));
+    marked = upd.rows.map((r) => Number(r.id));
     skipped.processing += ids.length - marked.length;
     if (!marked.length) {
       await c.query("ROLLBACK");
@@ -199,7 +207,12 @@ export async function regenerate(
       marked.length,
     ]);
     job = Number(j.rows[0].id);
-    await c.query("INSERT INTO file_job_items (job_id, file_id) SELECT $1, unnest($2::bigint[])", [job, marked]);
+    await c.query("INSERT INTO file_job_items (job_id, file_id, prev_status, prev_error) SELECT $1, unnest($2::bigint[]), unnest($3::text[]), unnest($4::text[])", [
+      job,
+      marked,
+      upd.rows.map((r) => r.prev_status),
+      upd.rows.map((r) => r.prev_error),
+    ]);
     const { last } = await appendEvents(c, who.actorId, [
       { entityType: "_file_job", entityId: job, op: "create", projectId: input.project ?? null, changes: { regenerate: [null, { ...scope, total: marked.length }] } },
     ]);
@@ -212,6 +225,8 @@ export async function regenerate(
     c.release();
   }
   for (let i = 0; i < marked.length; i += QUEUE_BATCH) {
+    // A job cancelled while it is still being queued stops here; its items are cancelled already (cancelJob).
+    if (i > 0 && (await pool.query("SELECT cancelled_at FROM file_jobs WHERE id = $1", [job])).rows[0]?.cancelled_at) return { job, queued: i, skipped };
     try {
       await queue.enqueueRegenerate(marked.slice(i, i + QUEUE_BATCH), job);
     } catch (e) {
@@ -298,6 +313,121 @@ export async function sweepDroppedItems(pool: pg.Pool): Promise<number> {
   return closed.rowCount;
 }
 
+/** pg-boss's own table, when the queue has been set up in this database. */
+async function hasQueueTable(c: pg.ClientBase | pg.Pool): Promise<boolean> {
+  return Boolean((await c.query("SELECT to_regclass('pgboss.job') AS t")).rows[0].t);
+}
+
+export interface CancelResult {
+  job: FileJob;
+  /** Items cancelled now: their files are back in the state they had before the job. */
+  cancelled: number;
+  /** Items the worker is processing now: they finish, and the job finishes with them. */
+  processing: number;
+  /** Items that had failed a try and were waiting for another: they end failed, their files keep the reason. */
+  failed: number;
+}
+
+/**
+ * Cancels a regenerate job (ADR-0072 amendment "cancel"): its queue jobs still waiting (or waiting for a retry) are
+ * cancelled, their items marked `cancelled`, and their files put back in the state they had before the job, with their
+ * renditions untouched (a regenerate replaces them only when a file is processed). Items the worker holds now finish.
+ * One transaction with the job's journal event, so the queue, the items and the files agree. The job's author or an
+ * administrator may cancel it; others get 404, as for reading it.
+ */
+export async function cancelJob(pool: pg.Pool, who: Who, jobId: number): Promise<CancelResult> {
+  const c = await pool.connect();
+  let restored: number[];
+  let result: { cancelled: number; processing: number; failed: number };
+  try {
+    await c.query("BEGIN");
+    const j = await c.query("SELECT id, created_by, finished_at, cancelled_at, project_id FROM file_jobs WHERE id = $1 FOR UPDATE", [jobId]);
+    const row = j.rows[0];
+    if (!row || (!who.admin && Number(row.created_by) !== who.actorId)) throw new FileError(404, `no job ${jobId}`);
+    const open = await c.query("SELECT count(*)::int AS n FROM file_job_items WHERE job_id = $1 AND state = 'queued'", [jobId]);
+    if (row.finished_at || open.rows[0].n === 0) throw new FileError(409, `job ${jobId} has finished: nothing is left to cancel`);
+    // Waiting queue jobs are cancelled here rather than with pg-boss's cancel(), which also cancels active jobs: those
+    // are being processed and must finish. The rows the worker could take next are locked by this update, so it skips
+    // them until the commit, and then they are cancelled.
+    const active = new Set<number>();
+    /** Files the worker tried and failed, waiting for another try: their old state is not theirs any more. */
+    const tried: number[] = [];
+    if (await hasQueueTable(c)) {
+      const rows = await c.query(
+        `SELECT (data->>'fileId')::bigint AS file_id, state::text AS state FROM pgboss.job
+          WHERE name = $1 AND state::text IN ('created', 'retry', 'active') AND (data->>'jobId')::bigint = $2 FOR UPDATE`,
+        [MEDIA_QUEUE, jobId],
+      );
+      for (const r of rows.rows) {
+        if (r.state === "active") active.add(Number(r.file_id));
+        else if (r.state === "retry") tried.push(Number(r.file_id));
+      }
+      await c.query(
+        `UPDATE pgboss.job SET state = 'cancelled', completed_on = now()
+          WHERE name = $1 AND state::text IN ('created', 'retry') AND (data->>'jobId')::bigint = $2`,
+        [MEDIA_QUEUE, jobId],
+      );
+    }
+    // A file that failed a try may have had part of its renditions made again: it stays failed with the worker's
+    // reason, and its item ends failed, rather than claiming the old previews are back.
+    const failedNow = await c.query(
+      `UPDATE file_job_items i SET state = 'failed', error = coalesce(f.error, 'cancelled after a failed try')
+         FROM files f WHERE f.id = i.file_id AND i.job_id = $1 AND i.state = 'queued' AND i.file_id = ANY($2::bigint[])`,
+      [jobId, tried],
+    );
+    // Items not queued yet (the request is still inserting them) are cancelled too: the worker skips a cancelled item.
+    const items = await c.query(
+      `UPDATE file_job_items SET state = 'cancelled' WHERE job_id = $1 AND state = 'queued' AND NOT (file_id = ANY($2::bigint[]))
+        RETURNING file_id, prev_status, prev_error`,
+      [jobId, [...active]],
+    );
+    const back = await c.query(
+      `UPDATE files f SET status = coalesce(x.prev_status, 'ready'), error = x.prev_error, updated_at = now()
+         FROM unnest($1::bigint[], $2::text[], $3::text[]) AS x(id, prev_status, prev_error)
+        WHERE f.id = x.id AND f.status IN ('processing', 'failed')
+        RETURNING f.id`,
+      [items.rows.map((r) => r.file_id), items.rows.map((r) => r.prev_status), items.rows.map((r) => r.prev_error)],
+    );
+    restored = back.rows.map((r) => Number(r.id));
+    const processing = (await c.query("SELECT count(*)::int AS n FROM file_job_items WHERE job_id = $1 AND state = 'queued'", [jobId])).rows[0].n as number;
+    result = { cancelled: items.rowCount ?? 0, processing, failed: failedNow.rowCount ?? 0 };
+    await c.query(
+      `UPDATE file_jobs SET cancelled_at = coalesce(cancelled_at, now()), cancelled_by = coalesce(cancelled_by, $2),
+              finished_at = CASE WHEN $3::int = 0 THEN now() ELSE finished_at END
+        WHERE id = $1`,
+      [jobId, who.actorId, processing],
+    );
+    const { last } = await appendEvents(c, who.actorId, [
+      { entityType: "_file_job", entityId: jobId, op: "update", projectId: row.project_id === null ? null : Number(row.project_id), changes: { cancel: [null, result] } },
+    ]);
+    await c.query("COMMIT");
+    await notifyEvents(c, last).catch(() => {});
+  } catch (e) {
+    await c.query("ROLLBACK").catch(() => {});
+    throw e;
+  } finally {
+    c.release();
+  }
+  // The last file being processed may have ended while this ran: its report waited on the job's row and could not see
+  // the cancelled items yet. Checked again now.
+  await closeIfDone(pool, jobId);
+  // Open views drop the processing mark (as regenerate() marks them, up to the same limit).
+  if (restored.length <= ANNOUNCE_LIMIT) await announceFiles(pool, restored);
+  const [job] = await listJobs(pool, who, { id: jobId });
+  return { job: job!, ...result };
+}
+
+/** Whether a regenerate job was cancelled: a file being processed then is not tried again if it fails. */
+export async function jobCancelled(pool: pg.Pool, jobId: number): Promise<boolean> {
+  return Boolean((await pool.query("SELECT cancelled_at FROM file_jobs WHERE id = $1", [jobId])).rows[0]?.cancelled_at);
+}
+
+/** Whether the worker should process a regenerate item: not once the job was cancelled (ADR-0072 amendment "cancel"). */
+export async function itemCancelled(pool: pg.Pool, jobId: number, fileId: number): Promise<boolean> {
+  const r = await pool.query("SELECT state FROM file_job_items WHERE job_id = $1 AND file_id = $2", [jobId, fileId]);
+  return r.rows[0]?.state === "cancelled";
+}
+
 /** Jobs with their progress: an administrator sees everyone's, others their own. Open jobs first, then the latest. */
 export async function listJobs(pool: pg.Pool, who: Who, options: { id?: number; limit?: number } = {}): Promise<FileJob[]> {
   const params: unknown[] = [];
@@ -306,10 +436,10 @@ export async function listJobs(pool: pg.Pool, who: Who, options: { id?: number; 
   if (options.id !== undefined) where.push(`j.id = $${params.push(options.id)}`);
   const limit = Math.min(Math.max(options.limit ?? 20, 1), 200);
   const r = await pool.query(
-    `SELECT j.*, s.done, s.failed, s.queued, e.errors
+    `SELECT j.*, s.done, s.failed, s.queued, s.cancelled, e.errors
        FROM file_jobs j
        CROSS JOIN LATERAL (SELECT count(*) FILTER (WHERE state = 'done') AS done, count(*) FILTER (WHERE state = 'failed') AS failed,
-                                  count(*) FILTER (WHERE state = 'queued') AS queued
+                                  count(*) FILTER (WHERE state = 'queued') AS queued, count(*) FILTER (WHERE state = 'cancelled') AS cancelled
                              FROM file_job_items WHERE job_id = j.id) s
        CROSS JOIN LATERAL (SELECT coalesce(jsonb_agg(jsonb_build_object('file', file_id, 'error', error) ORDER BY file_id), '[]') AS errors
                              FROM (SELECT file_id, error FROM file_job_items WHERE job_id = j.id AND state = 'failed' ORDER BY file_id LIMIT 5) x) e
@@ -329,6 +459,8 @@ export async function listJobs(pool: pg.Pool, who: Who, options: { id?: number; 
     done: Number(x.done),
     failed: Number(x.failed),
     queued: Number(x.queued),
+    cancelled: Number(x.cancelled),
+    cancelledAt: x.cancelled_at ? new Date(x.cancelled_at).toISOString() : null,
     errors: (x.errors as Array<{ file: number | string; error: string | null }>).map((e) => ({ file: Number(e.file), error: e.error })),
   }));
 }

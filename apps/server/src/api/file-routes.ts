@@ -6,7 +6,7 @@ import type { Authenticated } from "../auth/auth.ts";
 import type { Access } from "../auth/permissions.ts";
 import { FileError, MAX_CHUNK, type FileService } from "../files/files.ts";
 import { ZipError } from "../files/zip.ts";
-import { listJobs, MAX_REGENERATE, MAX_REGENERATE_RECORDS, regenerate, type RegenerateInput } from "../files/regenerate.ts";
+import { cancelJob, listJobs, MAX_REGENERATE, MAX_REGENERATE_RECORDS, regenerate, type RegenerateInput } from "../files/regenerate.ts";
 import { queryRecords } from "../data/query.ts";
 import type { LoadedSchema } from "../meta/meta.ts";
 
@@ -133,6 +133,12 @@ export function registerFileRoutes(api: FastifyInstance, ctx: Context): void {
     const id = (req.params as { id: number }).id;
     const [job] = await listJobs(ctx.pool, { actorId: a.user.id, admin: a.user.isAdmin }, { id });
     return job ?? reply.code(404).send({ error: { code: "not_found", message: `no job ${id}` } });
+  });
+
+  // Cancelling a regenerate job (ADR-0072 amendment "cancel"): its author or an administrator.
+  api.post("/files/jobs/:id/cancel", { schema: { params: { type: "object", properties: { id: { type: "integer", minimum: 1 } } } } }, async (req) => {
+    const a = ctx.signedIn(req);
+    return cancelJob(ctx.pool, { actorId: a.user.id, admin: a.user.isAdmin }, (req.params as { id: number }).id);
   });
 
   // Signed URLs for a file field, only for records and fields the user may see.

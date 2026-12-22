@@ -2172,6 +2172,14 @@
     "other": "{count} failed"
   },
   "regenerate.finished": "finished",
+  "regenerate.cancel": "Cancel",
+  "regenerate.cancelHint": "Files still waiting go back to their previous previews; files being processed now finish.",
+  "regenerate.cancelling": "Cancelling…",
+  "regenerate.cancellingProcessing": {
+    "one": "Cancelling… {count} file is still being processed",
+    "other": "Cancelling… {count} files are still being processed"
+  },
+  "regenerate.cancelled": "Cancelled ({done} done, {cancelled} cancelled)",
   "regenerate.scopeProject": "project {project}",
   "regenerate.scopeBefore": "processed before {date}",
   "regenerate.scopeRecords": {

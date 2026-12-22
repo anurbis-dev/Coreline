@@ -48,6 +48,13 @@ test("a job's progress counts failed files as finished and says when it ended", 
   assert.equal(jobProgress(job({ total: 0, queued: 0, finishedAt: "x" })).fraction, 1);
 });
 
+test("a cancelled job says it is cancelling until the files being processed end, then what happened", () => {
+  const cancelling = jobProgress(job({ total: 4, done: 1, queued: 1, cancelled: 2, cancelledAt: "2026-12-22T10:01:00.000Z" }));
+  assert.deepEqual([cancelling.fraction, cancelling.finished, cancelling.cancelled, cancelling.text], [0.75, false, true, "regenerate.cancellingProcessing"]);
+  const over = jobProgress(job({ total: 4, done: 1, failed: 1, queued: 0, cancelled: 2, cancelledAt: "x", finishedAt: "y" }));
+  assert.deepEqual([over.fraction, over.finished, over.text], [1, true, "regenerate.cancelled · regenerate.failedCount"]);
+});
+
 test("a job is named by what was asked", () => {
   assert.equal(jobTitle(job({ scope: { project: 2, before: "2026-03-01T00:00:00.000Z" } })), "regenerate.scopeProject, regenerate.scopeBefore");
   assert.equal(jobTitle(job({ scope: { records: { type: "version", count: 3 } } })), "regenerate.scopeRecords");
@@ -105,4 +112,37 @@ test("a field that holds another file by now, or a failed read, shows nothing an
   assert.equal(states.get("version", 2, "movie", 8).status, "unknown");
   assert.equal(reads, 2);
   states.stop();
+});
+
+test("a regenerate queued elsewhere (the batch bar) is followed by an open inspector; a cancel claims nothing", async () => {
+  const events = new EventTarget();
+  /** @type {Record<number, { id: number, status: string, error: string | null, processedAt: string }>} */
+  const files = { 7: { id: 7, status: "ready", error: null, processedAt: "2026-01-01T00:00:00.000Z" }, 8: { id: 8, status: "ready", error: null, processedAt: "2026-01-01T00:00:00.000Z" } };
+  const states = new FileStates({ load: async (_type, id) => ({ ...files[id === 1 ? 7 : 8] }), onChange: () => {}, pollMs: 5, events });
+  states.get("version", 1, "movie", 7);
+  states.get("version", 2, "movie", 8);
+  await new Promise((r) => setTimeout(r, 20));
+  // The batch bar queues version 1 (and another record this page does not show).
+  files[7] = { ...files[7], status: "processing" };
+  events.dispatchEvent(new CustomEvent("queued", { detail: { records: { type: "version", ids: [1, 3] } } }));
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(states.get("version", 1, "movie", 7).status, "processing");
+  assert.equal(states.get("version", 2, "movie", 8).status, "ready", "not in the selection: not read again");
+  // New previews: "Previews updated".
+  files[7] = { ...files[7], status: "ready", processedAt: "2026-12-22T10:00:00.000Z" };
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(states.get("version", 1, "movie", 7).done, true);
+  // Version 2 is queued by file id, then the job is cancelled: ready again with the old previews, nothing claimed.
+  files[8] = { ...files[8], status: "processing" };
+  events.dispatchEvent(new CustomEvent("queued", { detail: { files: [8] } }));
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(states.get("version", 2, "movie", 8).status, "processing");
+  files[8] = { ...files[8], status: "ready" };
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual([states.get("version", 2, "movie", 8).status, states.get("version", 2, "movie", 8).done], ["ready", undefined]);
+  states.stop();
+  files[7] = { ...files[7], status: "processing" };
+  events.dispatchEvent(new CustomEvent("queued", { detail: { records: { type: "version", ids: [1] } } }));
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(states.get("version", 1, "movie", 7).status, "ready", "a stopped page listens no more");
 });
