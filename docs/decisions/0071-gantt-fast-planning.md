@@ -89,3 +89,23 @@ It is drawn from the loaded record; nothing is fetched. It replaces the bar's `t
 - Existing servers get splits after an administrator adds a `date_ranges` field to the task type and sets `tasks.model.pauses`. The starter schema gets a `pauses` field for new servers.
 - The schedule endpoint grows (`pauses`, `moves`, `days`). It stays one route with one walk, one batch and one undo, so the CLI and the agent get every feature at once.
 - Pauses are kept in calendar days. In working-day mode a split still inserts whole calendar days, and the segment lengths count working days.
+
+## Amendment (2026-12-22): multi-select details (PR 3)
+
+- **The marquee is Shift+drag over empty space, or a drag that starts on a group band.** A plain drag on the empty part of a task row draws a new task (decision 2), so the marquee needs a modifier there. Shift matches Shift+click, which also adds rows. With Ctrl or Cmd held as well, the touched bars are added to the selection; otherwise they replace it. Like drawing, the marquee is for a mouse: touch and pen drags scroll.
+- **Selection is the grid's.** Ctrl/Cmd+click and Shift+click on a bar go through the grid's row click, so the batch bar, the inspector and Escape work as in the table. A selected bar has an accent ring.
+- **A group drag.** Pressing any selected bar, when more than one is selected, moves or resizes all of them by the same days. This includes selected tasks scrolled out of view. A segment of a selected split task moves the whole group, not the segment. A bar the drag cannot change (an end that cannot pass its start) is left out of the call. The arrow keys still move only the focused bar.
+- **Dependents of several moved tasks.** Each walked dependent moves by the signed largest amount among the tasks it waits for, moved or walked. Later moves take the latest, and earlier moves the least early, so every wait still holds. Tasks outside the walk do not count, as before. A moved task keeps its own move, even when it waits for another one.
+- **The walk runs in the write's transaction.** `applyBatch` takes a `plan` step that runs inside the transaction before any operation is applied. The schedule route uses it in the order every dependency writer locks (ADR-0058: rows first, then the dependency lock), so the two cannot deadlock:
+  1. note the journal's last seq and walk the dependents;
+  2. lock the moved and walked rows, in id order;
+  3. take the dependency lock;
+  4. walk again, but only when the journal has a create, a restore or a change of the dependency field on the task type since that seq.
+  When the second walk finds other tasks, a task started waiting meanwhile, and the move is refused (409), as before. A dependency writer journals in the transaction that holds the lock, so after the lock the journal shows every write the first walk could have missed. The usual move walks once.
+- **Multi-row updates.** In `applyOpsIn`, consecutive updates of one type are applied together when:
+  - each record appears once and none changes its project;
+  - none writes a unique field (each must see the one before it, for example a swap of two values);
+  - the user's view and edit conditions read only the record itself (no link paths, no query fields), so no update in the run can change another's permission check.
+  The run makes one locking read of all records in id order, one `UPDATE … FROM jsonb_to_recordset(…)` and one check that the results are still inside what the user may edit. Column values are typed through `jsonb_populate_record` of the table's row type, and a row sets only the columns it changes. Each operation keeps its own validation, version check, event and error index. Bulk edits, imports and undo of many records get faster too.
+- **Measured** (`docs/benchmarks/2026-12-22-gantt-save.md`, 100k tasks): the hub task with 200 dependents went from 455 ms p95 to within the 300 ms budget. 50 selected tasks with their 150 dependents are within it too.
+- **CLI:** `coreline tasks move ID[,ID...] --days N [--shift]`.

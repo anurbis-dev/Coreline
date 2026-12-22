@@ -106,7 +106,15 @@ const nudge = (id: number, i: number) => {
 
 const MOVE = 50_001; // the first of a chain, with three tasks after it
 const SPLIT = 60_001;
-for (const id of [1, MOVE, SPLIT]) await load(id);
+/** A multi-selection on the Gantt (ADR-0071): the first tasks of 50 chains. */
+const SELECTED = Array.from({ length: 50 }, (_, i) => 70_001 + 4 * i);
+for (const id of [1, MOVE, SPLIT, ...SELECTED]) await load(id);
+async function saveMany(ids: number[], i: number) {
+  const next = new Map(ids.map((id) => [id, nudge(id, i)]));
+  const res = await scheduleTask(pool, schema, admin, { moves: ids.map((id) => ({ id, version: state.get(id)!.version, start: next.get(id)!.start, end: next.get(id)!.end })), shift: "dependents" });
+  res.records.forEach((r, k) => state.set(ids[k]!, { version: r.version, dates: next.get(ids[k]!)! }));
+  return res;
+}
 const cases: Array<[string, number, (i: number) => Promise<unknown>]> = [
   ["Move one task", 150, (i) => save(MOVE, nudge(MOVE, i), false, false)],
   ["Move one task with its 3 dependents", 150, (i) => save(MOVE, nudge(MOVE, i), true, false)],
@@ -120,6 +128,7 @@ const cases: Array<[string, number, (i: number) => Promise<unknown>]> = [
     },
   ],
   [`Move the hub task with its ${FAN} dependents`, 300, (i) => save(1, nudge(1, i), true, false)],
+  [`Move ${SELECTED.length} selected tasks together with their ${SELECTED.length * 3} dependents`, 300, (i) => saveMany(SELECTED, i)],
 ];
 const rows: Array<[string, Summary, number]> = [];
 for (const [name, budget, fn] of cases) {

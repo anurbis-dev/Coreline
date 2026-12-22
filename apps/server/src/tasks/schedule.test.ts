@@ -12,10 +12,25 @@ import { PermissionService } from "../auth/permissions.ts";
 import { importSchema } from "../meta/transfer.ts";
 import { createTestDb, skipWithoutDb, type TestDb } from "../db/testing.ts";
 import { STARTER_TASKS_MODEL } from "../setup/starter.ts";
-import { scheduleTask } from "./schedule.ts";
+import { scheduleTask, shiftAmounts } from "./schedule.ts";
 import { ConflictError } from "../data/write.ts";
 
 const templates = new URL("../../../../templates/", import.meta.url);
+
+test("shiftAmounts: a dependent moves by the largest amount among the tasks it waits for, through the walk", () => {
+  // 1 (+2) and 2 (+5) → 3 → 4; 2 → 5; 6 (selected, -1) → 7; 8 waits for a task outside the walk and for 7.
+  const moved = new Map([[1, 2], [2, 5], [6, -1]]);
+  const out = shiftAmounts(moved, [
+    { id: 3, upstream: [1, 2] },
+    { id: 4, upstream: [3] },
+    { id: 5, upstream: [2] },
+    { id: 7, upstream: [6] },
+    { id: 8, upstream: [99, 7] },
+  ]);
+  assert.deepEqual(Object.fromEntries(out), { 3: 5, 4: 5, 5: 5, 7: -1, 8: -1 });
+  // Moving earlier: the least early amount keeps every wait.
+  assert.deepEqual(Object.fromEntries(shiftAmounts(new Map([[1, -2], [2, -5]]), [{ id: 3, upstream: [1, 2] }])), { 3: -2 });
+});
 
 describe("task scheduling", { skip: skipWithoutDb }, () => {
   let db: TestDb;
@@ -144,22 +159,113 @@ describe("task scheduling", { skip: skipWithoutDb }, () => {
     const access = await new PermissionService(db.pool).accessFor(adminUser as never, schema);
     const d = await get("d");
     let linked = false;
-    // The write starts after the walk: link a new dependent to d just then, from another connection.
+    // Between the first walk and the dependency lock, link a new dependent to d from another connection.
     const pool = {
       query: db.pool.query.bind(db.pool),
       connect: async () => {
-        if (!linked) {
-          linked = true;
-          const r = await call("admin", "POST", "/api/batch", { ops: [{ op: "create", type: "task", fields: { project: { type: "project", id: d.fields.project?.id ?? null }, name: "late", start: "2027-01-06", due: "2027-01-07", upstream_tasks: [{ type: "task", id: d.id }] } }] });
-          assert.equal(r.status, 200, JSON.stringify(r.body));
-        }
-        return db.pool.connect();
+        const client = await db.pool.connect();
+        const query = client.query.bind(client) as (...a: unknown[]) => Promise<unknown>;
+        (client as unknown as { query: unknown }).query = async (...a: unknown[]) => {
+          if (!linked && typeof a[0] === "string" && a[0].includes("pg_advisory_xact_lock")) {
+            linked = true;
+            const r = await call("admin", "POST", "/api/batch", { ops: [{ op: "create", type: "task", fields: { project: { type: "project", id: d.fields.project?.id ?? null }, name: "late", start: "2027-01-06", due: "2027-01-07", upstream_tasks: [{ type: "task", id: d.id }] } }] });
+            assert.equal(r.status, 200, JSON.stringify(r.body));
+          }
+          return query(...a);
+        };
+        const release = client.release.bind(client);
+        client.release = (...a) => {
+          (client as unknown as { query: unknown }).query = query;
+          return release(...a);
+        };
+        return client;
       },
     } as unknown as typeof db.pool;
     const c = await get("c");
     await call("admin", "POST", "/api/batch", { ops: [{ op: "update", type: "task", id: c.id, version: c.version, fields: { upstream_tasks: [{ type: "task", id: d.id }] } }] });
     await assert.rejects(scheduleTask(pool, schema, access, { id: d.id, version: d.version, end: "2027-01-06", shift: "dependents" }), ConflictError);
+    assert.ok(linked);
     assert.deepEqual(await dates("d"), [["2027-01-04", "2027-01-05"]], "nothing moved");
+    // Put c back behind b for the tests after this one.
+    const c2 = await get("c");
+    await call("admin", "POST", "/api/batch", { ops: [{ op: "update", type: "task", id: c2.id, version: c2.version, fields: { upstream_tasks: [{ type: "task", id: ids.b }] } }] });
+  });
+
+  test("several tasks move together as one batch; dependents move by the largest amount; a selected dependent keeps its own move", async () => {
+    // m1 → x, m2 → x → y; m2 → z. m1 and m2 move by different amounts; z is selected too and keeps its own move.
+    const project = (await get("a")).fields.project;
+    const t = (ref: string, start: string, due: string, up: string[] = []) => ({ op: "create", type: "task", ref, fields: { project, name: ref, start, due, upstream_tasks: up.map((u) => ({ type: "task", ref: u })) } });
+    const made = await call("admin", "POST", "/api/batch", {
+      ops: [t("m1", "2027-05-03", "2027-05-04"), t("m2", "2027-05-03", "2027-05-04"), t("x", "2027-05-10", "2027-05-11", ["m1", "m2"]), t("y", "2027-05-12", "2027-05-13", ["x"]), t("z", "2027-05-12", "2027-05-12", ["m2"])],
+    });
+    assert.equal(made.status, 200, JSON.stringify(made.body));
+    for (const r of made.body.records) ids[r.fields.name] = r.id;
+    const v = async (n: string) => ({ id: ids[n], version: (await get(n)).version });
+    const before = await dates("m1", "m2", "x", "y", "z");
+    const r = await call("admin", "POST", "/api/tasks/schedule", {
+      moves: [
+        { ...(await v("m1")), start: "2027-05-05", end: "2027-05-06" },
+        { ...(await v("m2")), start: "2027-05-06", end: "2027-05-07" },
+        { ...(await v("z")), start: "2027-05-11", end: "2027-05-11" },
+      ],
+      shift: "dependents",
+    });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.equal(r.body.shifted, 2, "x and y");
+    assert.deepEqual(r.body.records.map((x: { id: number }) => x.id), [ids.m1, ids.m2, ids.z]);
+    assert.deepEqual(await dates("m1", "m2", "x", "y", "z"), [
+      ["2027-05-05", "2027-05-06"],
+      ["2027-05-06", "2027-05-07"],
+      ["2027-05-13", "2027-05-14"],
+      ["2027-05-15", "2027-05-16"],
+      ["2027-05-11", "2027-05-11"],
+    ]);
+    // One undo takes the whole move back.
+    assert.equal((await call("admin", "POST", "/api/undo", { tx: r.body.tx })).status, 200);
+    assert.deepEqual(await dates("m1", "m2", "x", "y", "z"), before);
+    // Earlier: the dependent moves by the least early amount, so it still waits for both.
+    const back = await call("admin", "POST", "/api/tasks/schedule", {
+      moves: [
+        { ...(await v("m1")), start: "2027-05-01", end: "2027-05-02" },
+        { ...(await v("m2")), start: "2027-04-30", end: "2027-05-01" },
+      ],
+      shift: "dependents",
+    });
+    assert.equal(back.status, 200, JSON.stringify(back.body));
+    assert.deepEqual(await dates("x", "z"), [["2027-05-08", "2027-05-09"], ["2027-05-09", "2027-05-09"]]);
+    // Bad requests: a task twice, both forms, neither, a stale version (nothing moves).
+    const m1 = await v("m1");
+    assert.equal((await call("admin", "POST", "/api/tasks/schedule", { moves: [{ ...m1, end: "2027-05-03" }, { ...m1, end: "2027-05-04" }] })).status, 400);
+    assert.equal((await call("admin", "POST", "/api/tasks/schedule", { ...m1, end: "2027-05-03", moves: [{ ...m1, end: "2027-05-03" }] })).status, 400);
+    assert.equal((await call("admin", "POST", "/api/tasks/schedule", { shift: "none" })).status, 400);
+    assert.equal((await call("admin", "POST", "/api/tasks/schedule", { moves: [] })).status, 400);
+    assert.equal((await call("admin", "POST", "/api/tasks/schedule", { moves: [{ ...m1, end: "2027-05-03" }], start: "2027-05-01" })).status, 400);
+    const stale = await call("admin", "POST", "/api/tasks/schedule", { moves: [{ ...m1, end: "2027-05-03" }, { ...(await v("m2")), version: 1, end: "2027-05-03" }] });
+    assert.equal(stale.status, 409, JSON.stringify(stale.body));
+    assert.deepEqual(await dates("m1"), [["2027-05-01", "2027-05-02"]], "nothing moved");
+  });
+
+  test("moves under the caller's permissions: a task they may not edit refuses the whole move", async () => {
+    const d = await get("d");
+    const locked = await get("locked");
+    const r = await call("ann", "POST", "/api/tasks/schedule", { moves: [{ id: d.id, version: d.version, end: "2027-01-06" }, { id: locked.id, version: locked.version, end: "2027-02-03" }] });
+    assert.equal(r.status, 409, JSON.stringify(r.body));
+    assert.deepEqual(await dates("d", "locked"), [["2027-01-04", "2027-01-05"], ["2027-02-01", "2027-02-02"]]);
+    const hidden = await get("hidden");
+    const h = await call("ann", "POST", "/api/tasks/schedule", { moves: [{ id: d.id, version: d.version, end: "2027-01-06" }, { id: hidden.id, version: hidden.version, end: "2027-03-03" }] });
+    assert.equal(h.status, 409);
+    assert.doesNotMatch(JSON.stringify(h.body), /2027-03/, "nothing of the hidden task is told");
+    // Updates written together keep every check of a single one: an update that leaves what the caller may edit,
+    // and a field the caller may not edit, are refused with their operation named.
+    const b = await get("b");
+    const out = await call("ann", "POST", "/api/batch", { ops: [{ op: "update", type: "task", id: d.id, version: d.version, fields: { bid: 2 } }, { op: "update", type: "task", id: b.id, version: b.version, fields: { name: "locked" } }] });
+    assert.equal(out.status, 403, JSON.stringify(out.body));
+    assert.match(out.body.error.message, /operation 1: the result is outside what you may edit/);
+    const field = await call("vic", "POST", "/api/batch", { ops: [{ op: "update", type: "task", id: d.id, version: d.version, fields: { due: "2027-01-06" } }, { op: "update", type: "task", id: b.id, version: b.version, fields: { name: "b2" } }] });
+    assert.equal(field.status, 403, JSON.stringify(field.body));
+    assert.match(field.body.error.message, /operation 1: field "name" is not editable/);
+    assert.deepEqual(await dates("d"), [["2027-01-04", "2027-01-05"]]);
+    assert.equal((await get("b")).fields.name, "b");
   });
 
   test("split tasks: pauses are written with the dates, follow a move, stay on a resize and move with dependents", async () => {

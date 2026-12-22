@@ -9,14 +9,17 @@
 // the keys rest. A split task (ADR-0071) is drawn as its segments joined by a line across each pause: dragging a
 // segment moves it alone, dragging the line moves the whole task; Alt+click or the menu splits it at a day, and the
 // menu joins the parts around a pause. Dragging across the empty part of a row opens the create dialog for a new task
-// on the days dragged, with the row's link and group fields filled in (ADR-0071).
+// on the days dragged, with the row's link and group fields filled in (ADR-0071). Bars are selected as the table's
+// rows: Ctrl/Cmd+click toggles one, Shift+click adds the rows between, and Shift+dragging over empty space (or a drag
+// from a group band) draws a marquee over the bars to select. Dragging a selected bar moves or resizes every selected
+// bar by the same days, saved as one call with one undo (ADR-0071).
 
 import { t } from "../../i18n/index.js";
 import { api } from "../../lib/api.js";
 import { h, render } from "../../lib/dom.js";
 import { canCreateHere, formFields } from "../../lib/create-form.js";
 import { openCreateRecord } from "./create-record.js";
-import { barOf, defaultRange, dragDates, drawnTaskFields, farLinks, partAt, splitDatesOf, startsTooEarly, todayDay, upstreamOf, valueOf } from "../../lib/gantt.js";
+import { barOf, defaultRange, dragDates, drawnTaskFields, farLinks, groupDrag, marqueeHits, partAt, splitDatesOf, startsTooEarly, todayDay, upstreamOf, valueOf } from "../../lib/gantt.js";
 import { joinPause, moveSegment, splitAt } from "/shared/schedule.ts";
 import { saveField } from "../../lib/save.js";
 import { choicesOf } from "../../lib/schema.js";
@@ -162,7 +165,7 @@ export class GanttPane {
     const zoom = ZOOMS.indexOf(this.dayWidth());
     render(
       this.bar,
-      h("span", { class: "ct-gantt__title", title: t("gantt.drawHint") }, t("gantt.title")),
+      h("span", { class: "ct-gantt__title", title: `${t("gantt.drawHint")} ${t("gantt.selectHint")}` }, t("gantt.title")),
       iconButton({ icon: "minus", label: t("gantt.zoomOut"), onclick: () => this.setZoom(Math.max(0, zoom - 1)) }),
       iconButton({ icon: "plus", label: t("gantt.zoomIn"), onclick: () => this.setZoom(Math.min(ZOOMS.length - 1, zoom + 1)) }),
       h("button", { type: "button", class: "ct-button ct-gantt__today", onclick: () => this.scrollToDay(todayDay()) }, t("gantt.today")),
@@ -300,7 +303,14 @@ export class GanttPane {
    */
   pendingFields(record) {
     const p = this.pending.get(record.id) ?? this.nudgeDates(record);
-    if (!p) return {};
+    return p ? this.datesFields(p) : {};
+  }
+
+  /**
+   * Schedule dates as the task's fields.
+   * @param {ScheduleDates} p
+   */
+  datesFields(p) {
     return {
       ...(p.start !== undefined ? { [this.gm.start.key]: p.start } : {}),
       ...(p.end !== undefined ? { [this.gm.end.key]: p.end } : {}),
@@ -331,7 +341,8 @@ export class GanttPane {
     const el = h(
       "div",
       {
-        class: `ct-gantt__task${segments ? " ct-gantt__task--split" : ""}${early ? " ct-gantt__task--early" : ""}${this.pending.has(record.id) ? " ct-gantt__task--saving" : ""}`,
+        class: `ct-gantt__task${segments ? " ct-gantt__task--split" : ""}${early ? " ct-gantt__task--early" : ""}${this.pending.has(record.id) ? " ct-gantt__task--saving" : ""}${page.selected.has(record.id) ? " ct-gantt__task--selected" : ""}`,
+        "aria-selected": page.selected.has(record.id) ? "true" : "false",
         "data-task": record.id,
         tabindex: "0",
         title: early ? t("gantt.earlyHint", { task: label }) : label,
@@ -545,9 +556,13 @@ export class GanttPane {
     let target = /** @type {HTMLElement} */ (e.target);
     let barEl = /** @type {HTMLElement | null} */ (target.closest("[data-task]"));
     if (!barEl) {
-      // A mouse drag on an empty part draws a new task (the Gantt is a desktop panel); touch and pen drags scroll.
+      // With a mouse (the Gantt is a desktop panel; touch and pen drags scroll): Shift+drag over empty space, or a drag
+      // from a group band, selects bars with a marquee; a plain drag on the empty part of a task row draws a new task.
+      if (e.pointerType !== "mouse") return;
       const rowEl = /** @type {HTMLElement | null} */ (target.closest(".ct-gantt__row[data-id]"));
-      if (rowEl && e.pointerType === "mouse" && this.canDrawTask()) this.drawTask(e, rowEl);
+      const band = target.closest(".ct-gantt__row--group");
+      if ((rowEl || band) && (e.shiftKey || band)) this.marquee(e);
+      else if (rowEl && this.canDrawTask()) this.drawTask(e, rowEl);
       return;
     }
     const id = Number(barEl.dataset.task);
@@ -567,13 +582,17 @@ export class GanttPane {
     }
     barEl.focus({ preventScroll: true });
     const record = this.page.view?.records.get(id);
-    // Not while a cell is being edited (the table keeps its editor), nor while this task is saved.
+    // Not while a cell is being edited (the table keeps its editor), nor while this task is saved. A group drag waits
+    // for every selected task's save (they are drawn as saving meanwhile).
+    const group = this.page.selected.has(id) && this.page.selected.size > 1;
     if (!record || this.pending.has(id) || this.page.editing) return;
+    if (group && [...this.page.selected].some((s) => this.pending.has(s))) return;
     const mode = /** @type {HTMLElement | null} */ (target.closest("[data-mode]"))?.dataset.mode ?? "move";
     const seg = /** @type {HTMLElement | null} */ (target.closest("[data-seg]"));
     e.preventDefault();
     barEl.setPointerCapture(e.pointerId);
     if (mode === "link") this.dragLink(e, barEl, record);
+    else if (group) this.dragGroup(e, barEl, record, /** @type {import("../../lib/gantt.js").DragMode} */ (mode));
     else if (mode === "move" && seg && this.canSplit()) this.dragSegment(e, barEl, seg, record, Number(seg.dataset.seg));
     else this.dragBar(e, barEl, record, /** @type {import("../../lib/gantt.js").DragMode} */ (mode));
   }
@@ -619,6 +638,116 @@ export class GanttPane {
     barEl.addEventListener("pointermove", move);
     barEl.addEventListener("pointerup", up);
     barEl.addEventListener("pointercancel", up);
+  }
+
+  /**
+   * Moves or resizes every selected bar with the one pressed, by the same days; on release, saves them as one call
+   * (ADR-0071). Selected tasks scrolled out of view move too. A short drag is a click.
+   * @param {PointerEvent} e
+   * @param {HTMLElement} barEl
+   * @param {RecordData} record
+   * @param {import("../../lib/gantt.js").DragMode} mode
+   */
+  dragGroup(e, barEl, record, mode) {
+    const records = this.page.view?.records;
+    if (!records) return;
+    /** @type {{ id: number, bar: Bar }[]} */
+    const bars = [];
+    for (const id of this.page.selected) {
+      const r = records.get(id);
+      const bar = r ? barOf(r.fields, this.gm) : null;
+      if (bar) bars.push({ id, bar });
+    }
+    // The bars drawn now, each previewed at the dates the drag gives it (a bar the drag cannot change stays put).
+    const drawn = bars.flatMap(({ id, bar }) => {
+      const el = /** @type {HTMLElement | null} */ (this.win.rows.querySelector(`[data-task="${id}"]`));
+      return el ? [{ el, bar, fields: records.get(id)?.fields ?? {} }] : [];
+    });
+    const startX = e.clientX;
+    this.page.editing = true;
+    const move = (/** @type {PointerEvent} */ m) => {
+      const days = (m.clientX - startX) / this.dayWidth();
+      for (const { el, bar, fields } of drawn) {
+        const dates = dragDates(bar, this.gm, mode, days);
+        const next = dates ? barOf({ ...fields, ...this.datesFields(dates) }, this.gm) : bar;
+        if (!next) continue;
+        el.style.left = `${this.x(next.from)}px`;
+        el.style.width = `${Math.max(6, (next.to - next.from) * this.dayWidth())}px`;
+      }
+    };
+    const up = (/** @type {PointerEvent} */ u) => {
+      barEl.removeEventListener("pointermove", move);
+      barEl.removeEventListener("pointerup", up);
+      barEl.removeEventListener("pointercancel", up);
+      this.page.editing = false;
+      this.page.scheduleDraw();
+      const dx = u.clientX - startX;
+      if (Math.abs(dx) < CLICK) {
+        if (u.type === "pointerup") this.click(record, u);
+        return;
+      }
+      const moves = u.type === "pointerup" ? groupDrag(bars, this.gm, mode, dx / this.dayWidth()) : [];
+      if (moves.length) void this.scheduleMany(moves);
+      else this.draw();
+    };
+    barEl.addEventListener("pointermove", move);
+    barEl.addEventListener("pointerup", up);
+    barEl.addEventListener("pointercancel", up);
+  }
+
+  /**
+   * Draws a marquee from the pointer; on release, the bars it touches become the selection (added to it with Ctrl or
+   * Cmd), as the table's rows. A short drag is a click on empty space: nothing changes.
+   * @param {PointerEvent} e
+   */
+  marquee(e) {
+    e.preventDefault();
+    const area = this.win.spacer;
+    area.setPointerCapture(e.pointerId);
+    const height = this.rowHeight();
+    const at = (/** @type {PointerEvent} */ p) => {
+      const r = area.getBoundingClientRect();
+      return { x: p.clientX - r.left, y: Math.max(0, Math.min(p.clientY - r.top, r.height - 1)) };
+    };
+    const start = at(e);
+    const box = h("div", { class: "ct-gantt__marquee", "aria-hidden": "true" });
+    this.page.editing = true;
+    const place = (/** @type {{ x: number, y: number }} */ p) => {
+      box.style.left = `${Math.min(start.x, p.x)}px`;
+      box.style.top = `${Math.min(start.y, p.y)}px`;
+      box.style.width = `${Math.abs(p.x - start.x)}px`;
+      box.style.height = `${Math.abs(p.y - start.y)}px`;
+    };
+    const move = (/** @type {PointerEvent} */ m) => {
+      const p = at(m);
+      if (!box.isConnected && Math.hypot(p.x - start.x, p.y - start.y) < CLICK) return;
+      if (!box.isConnected) area.append(box);
+      place(p);
+    };
+    const up = (/** @type {PointerEvent} */ u) => {
+      area.removeEventListener("pointermove", move);
+      area.removeEventListener("pointerup", up);
+      area.removeEventListener("pointercancel", up);
+      const drew = box.isConnected;
+      box.remove();
+      this.page.editing = false;
+      this.page.scheduleDraw();
+      if (u.type !== "pointerup" || !drew) return;
+      const end = at(u);
+      const dw = this.dayWidth();
+      const rowAt = (/** @type {number} */ i) => {
+        if (i >= this.page.rowCount()) return null;
+        const row = this.page.rowAt(i);
+        if (row.kind === "group") return null;
+        const r = this.page.view?.records.get(row.id);
+        return r ? { id: r.id, bar: barOf({ ...r.fields, ...this.pendingFields(r) }, this.gm) } : null;
+      };
+      const hits = marqueeHits(rowAt, Math.floor(start.y / height), Math.floor(end.y / height), this.range.from + Math.min(start.x, end.x) / dw, this.range.from + Math.max(start.x, end.x) / dw);
+      this.page.selectRows(hits, u.ctrlKey || u.metaKey);
+    };
+    area.addEventListener("pointermove", move);
+    area.addEventListener("pointerup", up);
+    area.addEventListener("pointercancel", up);
   }
 
   /** Whether the reader may create tasks on this page with their dates, which drawing one needs. */
@@ -824,6 +953,45 @@ export class GanttPane {
       showError(e);
     } finally {
       this.pending.delete(record.id);
+      this.draw();
+    }
+  }
+
+  /**
+   * Saves a drag of several selected bars as one call with one undo (ADR-0071); the tasks waiting for them move too
+   * when the pane says so.
+   * @param {{ id: number, dates: ScheduleDates }[]} moves
+   */
+  async scheduleMany(moves) {
+    const records = this.page.view?.records;
+    if (!records) return;
+    const split = this.canSplit();
+    const sent = moves.flatMap(({ id, dates }) => {
+      const record = records.get(id);
+      if (!record) return [];
+      // Pauses the reader may not edit are left to the server, which keeps them on their days.
+      const { pauses, ...rest } = dates;
+      const d = split && pauses !== undefined ? { ...rest, pauses } : rest;
+      return [{ record, dates: d }];
+    });
+    if (!sent.length) return;
+    for (const { record, dates } of sent) this.pending.set(record.id, dates);
+    this.draw();
+    try {
+      const res = /** @type {{ tx: number | null, shifted: number, records: RecordData[] }} */ (
+        await api("POST", "/tasks/schedule", {
+          moves: sent.map(({ record, dates }) => ({ id: record.id, version: record.version, ...dates })),
+          shift: this.page.config?.ganttShift && this.gm.dependencies ? "dependents" : "none",
+        })
+      );
+      // The saved tasks (their dates and versions) are drawn at once; tasks moved with them arrive live.
+      for (const r of res.records ?? []) this.page.view?.put(r);
+      const message = res.shifted ? t("gantt.movedManyWith", { count: sent.length, shifted: res.shifted }) : t("gantt.movedMany", { count: sent.length });
+      if (res.tx !== null && res.tx !== undefined) showUndo(message, () => api("POST", "/undo", { tx: res.tx }));
+    } catch (e) {
+      showError(e);
+    } finally {
+      for (const { record } of sent) this.pending.delete(record.id);
       this.draw();
     }
   }

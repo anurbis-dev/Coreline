@@ -21,6 +21,7 @@ import { createTestDb, skipWithoutDb, type TestDb } from "../../server/src/db/te
 import { ensureStarterSetup } from "../../server/src/setup/starter.ts";
 import { applyBatch } from "../../server/src/data/write.ts";
 import { EXIT, parseDuration, run, UPLOAD_CHUNK, USAGE } from "./cli.ts";
+import { addDays } from "@coreline/shared";
 import { DiskStorage, StorageRegistry } from "../../server/src/files/storage.ts";
 import { FileService } from "../../server/src/files/files.ts";
 import { makeZip } from "../../server/src/files/zip-testing.ts";
@@ -229,6 +230,11 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     assert.equal((await cli("admin", ["tasks", "join", "1"])).code, EXIT.usage);
     assert.equal((await cli("admin", ["tasks", "join", "1", "--at", "2027-01-01", "--all"])).code, EXIT.usage);
     assert.equal((await cli("admin", ["tasks", "split", "1", "--at", "2027-01-05"])).code, EXIT.invalid);
+    assert.equal((await cli("admin", ["tasks", "move", "1,2"])).code, EXIT.usage);
+    assert.equal((await cli("admin", ["tasks", "move", "1,1", "--days", "2"])).code, EXIT.usage);
+    assert.equal((await cli("admin", ["tasks", "move", "1", "--days", "0"])).code, EXIT.usage);
+    assert.equal((await cli("admin", ["tasks", "move", "1", "--days", "1.5"])).code, EXIT.usage);
+    assert.equal((await cli("admin", ["tasks", "move", "1", "--days", "2"])).code, EXIT.invalid);
     // Workload (ADR-0064): off without the model; usage checked locally; the server's tests cover the grid.
     assert.equal((await cli("admin", ["workload", "--weeks", "4"])).code, EXIT.invalid);
     assert.equal((await cli("admin", ["workload", "--from", "next week"])).code, EXIT.usage);
@@ -970,5 +976,16 @@ describe("coreline tasks on the starter setup (ADR-0059)", { skip: skipWithoutDb
     assert.equal((await read(ids.b!)).start, "2027-01-15");
     const joined = await cli(["tasks", "join", String(ids.a), "--at", "2027-01-07"]);
     assert.deepEqual([joined.record.fields.due, joined.record.fields.pauses ?? null], ["2027-01-10", null]);
+  });
+
+  test("move several tasks together as one change (ADR-0071)", async () => {
+    const read = async (id: number) => (await cli(["get", "task", String(id)])).fields;
+    const before = [await read(ids.a!), await read(ids.b!)].map((f) => [f.start, f.due] as [string, string]);
+    // b waits for a, and is moved itself: it keeps its own move.
+    const r = await cli(["tasks", "move", `${ids.a},${ids.b}`, "--days", "2", "--shift"]);
+    assert.equal(r.shifted, 0);
+    assert.deepEqual(r.records.map((x: { id: number }) => x.id), [ids.a, ids.b]);
+    const after = [await read(ids.a!), await read(ids.b!)].map((f) => [f.start, f.due]);
+    assert.deepEqual(after, before.map(([s, e]) => [addDays(s, 2), addDays(e, 2)]));
   });
 });
