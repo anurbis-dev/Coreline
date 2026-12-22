@@ -494,12 +494,14 @@ export class BoardView {
     const laneKeys = (/** @type {number} */ id) => (laneField ? valueKeys(laneField, this.valueOf(recordOf(id), laneField)) : [""]);
     const byCol = placeCards(view.ids, colKeys);
     const byLane = laneField ? placeCards(view.ids, laneKeys) : new Map([["", view.ids]]);
-    // Lanes with no card are left out unless the view asks for them (ADR-0073 amendment); "Move to…" still offers them.
-    const allLanes = laneField ? boardColumns(laneField, records, named(laneField)) : [{ key: "", label: "", value: null }];
-    this.allLanes = allLanes;
-    const lanes = laneField ? shownLanes(allLanes, byLane, Boolean(page.config?.board.showEmptyLanes)) : allLanes;
+    // Lanes with no card are hidden unless the view asks for them (ADR-0073 amendment); "Move to…" still offers them.
+    // They stay in the layout, hidden, so a lane gaining its first card or losing its last does not lay the board out
+    // again (which would reset every cell's scroll and replace a drag's target).
+    const lanes = laneField ? boardColumns(laneField, records, named(laneField)) : [{ key: "", label: "", value: null }];
+    this.allLanes = lanes;
+    const shown = new Set((laneField ? shownLanes(lanes, byLane, Boolean(page.config?.board.showEmptyLanes)) : lanes).map((l) => l.key));
     // Every lane hidden for want of cards: said, so the board is not just blank under its heads.
-    if (laneField && !lanes.length && !this.load.error && !this.week.error) say(t("board.allLanesEmpty"));
+    if (laneField && !shown.size && !this.load.error && !this.week.error) say(t("board.allLanesEmpty"));
     const byCell = placeCards(view.ids, (id) => cellKeys(laneKeys(id), colKeys(id)));
     const keys = JSON.stringify([laneField?.key ?? null, columns.map((c) => c.key), laneField ? lanes.map((l) => l.key) : []]);
     const collapsed = new Set(page.config?.board.collapsed ?? []);
@@ -530,6 +532,7 @@ export class BoardView {
       lane.column = column;
       lane.ids = byLane.get(column.key) ?? [];
       laneMap.set(column.key, lane);
+      if (laneField) lane.el.hidden = !shown.has(column.key);
       if (laneField) this.drawLaneHead(lane, laneField, collapsedLanes.has(column.key));
       for (const c of columns) {
         const key = cellKey(column.key, c.key);
