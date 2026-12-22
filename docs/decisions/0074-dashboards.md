@@ -67,7 +67,7 @@ A dashboard's widget has the overview's shape (ADR-0062, ADR-0063) plus two opti
   "options": { "stacked": true, "percent": false, "labels": true, "legend": true, "top": 10, "others": true, "sort": "value_desc", "colors": { "ip": "#3b82f6" } } }
 ```
 
-- `grid`: integers, `x` 0–11, `w` 1–12, `x + w` ≤ 12, `y` 0–199, `h` 1–12 (a row is about 5 rem). A widget without `grid` is placed by the client after the placed ones, 4 columns wide.
+- `grid`: integers, `x` 0–11, `w` 1–12, `x + w` ≤ 12, `y` 0–999 (20 widgets of 12 rows fit), `h` 1–12 (a row is about 5 rem). A widget without `grid` is placed by the client after the placed ones, 4 columns wide.
 - `options`: how the answer is drawn, never what is read, so they need no reader check beyond their own shape: `stacked`, `percent`, `labels`, `legend`, `top` (1–50) with `others`, `sort` (`value_desc`, `value_asc`, `label`, `order`: the field's own order), `colors` (value key → `#rrggbb`, at most 50), `cumulative`, `area`, `compare` for a KPI, and `text` for a note (at most 4,000 characters, plain text, drawn as text, never as HTML). Unknown option keys are refused when saved.
 - **The displays** (the existing ones keep their meaning):
 

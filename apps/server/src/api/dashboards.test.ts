@@ -192,6 +192,33 @@ describe("dashboards (ADR-0074)", { skip: skipWithoutDb }, () => {
     assert.deepEqual(stored.widgets[0].grid, moved.grid);
   });
 
+  test("a studio dashboard shared with a role counts studio-wide holders only; a dashboard opens only where it belongs", async () => {
+    const studio = (await call("admin", "POST", "/api/dashboards", { scope: "studio", name: "Leads only", roles: ["lead"], definition: { widgets: [] } })).body.id as number;
+    // Cat holds "lead" only in Moon: naming Moon does not make her a studio-wide lead.
+    assert.equal((await call("cat", "GET", `/api/dashboards/${studio}?project=${ids.p1}`)).status, 404);
+    assert.equal((await call("cat", "GET", `/api/dashboards/${studio}`)).status, 404);
+    assert.ok(!(await list("cat", `scope=studio&project=${ids.p1}`)).includes("Leads only"));
+    // A dashboard of one project does not open under another.
+    const moon = (await call("ann", "POST", "/api/dashboards", { scope: "project", project: ids.p1, name: "Moon only", visibility: "shared", definition: { widgets: [] } })).body.id as number;
+    assert.equal((await call("ann", "GET", `/api/dashboards/${moon}?project=${ids.p1}`)).status, 200);
+    assert.equal((await call("ann", "GET", `/api/dashboards/${moon}?project=${ids.p2}`)).status, 404);
+    assert.equal((await call("admin", "GET", `/api/dashboards/${studio}?project=${ids.p1}`)).status, 404);
+    // A dashboard of every project may be shared with a role held in one project; it shows to that role there.
+    const every = await call("cat", "POST", "/api/dashboards", { scope: "project", project: null, name: "Every lead", roles: ["lead"], definition: { widgets: [] } });
+    assert.equal(every.status, 201, JSON.stringify(every.body));
+    assert.equal((await call("cat", "PATCH", `/api/dashboards/${every.body.id}`, { name: "Every lead 2", roles: ["lead"] })).status, 200);
+  });
+
+  test("a new widget whose key a hidden widget has gets another key", async () => {
+    const id = (await call("admin", "POST", "/api/dashboards", { scope: "project", project: ids.p1, name: "Keys", definition: { widgets: [{ ...bidSum, key: "shots" }] } })).body.id as number;
+    await db.pool.query("UPDATE dashboards SET owner_id = $1 WHERE id = $2", [users.bob, id]);
+    const saved = await call("bob", "PATCH", `/api/dashboards/${id}`, { definition: { widgets: [{ ...statusBars, key: "shots" }] } });
+    assert.equal(saved.status, 200, JSON.stringify(saved.body));
+    const stored = (await db.pool.query("SELECT definition FROM dashboards WHERE id = $1", [id])).rows[0].definition;
+    assert.deepEqual(stored.widgets.map((w: { key: string }) => w.key), ["shots_2", "shots"]);
+    assert.equal(stored.widgets[1].body.aggregates[0].field, "bid");
+  });
+
   test("studio dashboards and the overview's widgets with grid places", async () => {
     const s = await call("admin", "POST", "/api/dashboards", { scope: "studio", name: "Studio", visibility: "shared", definition: { widgets: [statusBars] } });
     assert.equal(s.status, 201);

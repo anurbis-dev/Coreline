@@ -48,13 +48,27 @@ export class CtDashboards extends DashboardPage {
         if (!this.isConnected || this.dashboardId !== dashboardId) return;
         this.dashboards = Array.isArray(list?.dashboards) ? list.dashboards : [];
         this.roles = Array.isArray(list?.roles) ? list.roles : [];
-        if (dashboard && dashboard.scope !== "studio") return navigate(dashboardHref(dashboard.project, dashboard.id), { replace: true });
+        // A project dashboard opens under its project; one of every project needs a project to read in.
+        if (dashboard && dashboard.scope !== "studio") {
+          if (dashboard.project !== null) return navigate(dashboardHref(dashboard.project, dashboard.id), { replace: true });
+          return this.drawEveryProject();
+        }
         this.dashboard = dashboard;
         if (!dashboard && this.dashboards[0]) return navigate(dashboardHref(null, this.dashboards[0].id), { replace: true });
         if (!dashboard) return this.drawNone();
         this.start(schema, drawable(dashboard.definition?.widgets));
       },
       (e) => this.pageFailure(e),
+    );
+  }
+
+  /** A dashboard of every project, opened here: it is read in a project, so the way to the projects. */
+  drawEveryProject() {
+    document.title = `${t("dashboard.studioTitle")} · ${t("app.name")}`;
+    render(
+      this,
+      h("div", { class: "ct-toolbar" }, h("div", { class: "ct-toolbar__left" }, h("h1", { class: "ct-toolbar__title", tabindex: "-1" }, t("dashboard.studioTitle")))),
+      h("div", { class: "ct-overview" }, h("p", { class: "ct-muted" }, t("dashboard.everyProject")), h("p", {}, h("a", { class: "ct-button", href: "/projects" }, t("nav.projects")))),
     );
   }
 

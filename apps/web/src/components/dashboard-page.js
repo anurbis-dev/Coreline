@@ -48,6 +48,8 @@ export class DashboardPage extends HTMLElement {
   /** @type {Set<string>} */
   removed = new Set();
   saving = false;
+  /** The widget being dragged, whose card is not redrawn until the drop. @type {string | null} */
+  dragging = null;
   /** @type {HTMLElement | null} */
   gridEl = null;
   /** Counts page draws, so a load answering for an earlier one is dropped. */
@@ -332,10 +334,11 @@ export class DashboardPage extends HTMLElement {
     const gap = parseFloat(style.columnGap) || 0;
     const cell = { col: (grid.clientWidth - gap * 11) / 12 + gap, row: (parseFloat(style.gridAutoRows) || 80) + (parseFloat(style.rowGap) || 0) };
     const base = new Map(places);
-    const handle = /** @type {HTMLElement} */ (e.currentTarget);
-    handle.setPointerCapture(e.pointerId);
     const card = this.cards.get(w.key);
     card?.classList.add("ct-dash__card--dragging");
+    // The card is not redrawn while it is dragged (a refresh would replace the header under the pointer); the window
+    // follows the pointer, so the drag ends even if it leaves the card.
+    this.dragging = w.key;
     const move = (/** @type {PointerEvent} */ ev) => {
       const delta = { dx: ev.clientX - e.clientX, dy: ev.clientY - e.clientY };
       const place =
@@ -349,17 +352,20 @@ export class DashboardPage extends HTMLElement {
       this.applyPlaces();
     };
     const end = () => {
-      handle.removeEventListener("pointermove", move);
-      handle.removeEventListener("pointerup", end);
-      handle.removeEventListener("pointercancel", end);
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", end);
+      window.removeEventListener("pointercancel", end);
       card?.classList.remove("ct-dash__card--dragging");
+      this.dragging = null;
       // Dropped: nothing stays pinned, so a hole left above the widget closes.
       if (this.editPlaces) this.editPlaces = compact(this.editPlaces);
       this.applyPlaces();
+      // An answer that arrived during the drag is drawn now.
+      if (this.isConnected) this.draw(w);
     };
-    handle.addEventListener("pointermove", move);
-    handle.addEventListener("pointerup", end);
-    handle.addEventListener("pointercancel", end);
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", end);
+    window.addEventListener("pointercancel", end);
   }
 
   /**
@@ -523,7 +529,13 @@ export class DashboardPage extends HTMLElement {
             class: "ct-dash__resize",
             title: t("dashboard.resize"),
             "aria-hidden": "true",
-            onpointerdown: /** @type {EventListener} */ ((e) => this.dragStart(/** @type {PointerEvent} */ (e), w, "resize")),
+            onpointerdown: /** @type {EventListener} */ (
+              (e) => {
+                // The header around it would start a move too.
+                e.stopPropagation();
+                this.dragStart(/** @type {PointerEvent} */ (e), w, "resize");
+              }
+            ),
           })
         : null,
     );
@@ -532,7 +544,7 @@ export class DashboardPage extends HTMLElement {
   /** @param {Widget} w */
   draw(w) {
     const card = this.cards.get(w.key);
-    if (!card) return;
+    if (!card || this.dragging === w.key) return;
     const r = this.results.get(w.key);
     if (!r) {
       card.setAttribute("aria-busy", "true");

@@ -39,7 +39,9 @@ export function dashboardTabs(o) {
  */
 export function openDashboardSettings(o) {
   const d = o.dashboard ?? null;
-  const roleOptions = o.roles.map((r) => ({ value: r.key, label: r.name }));
+  // The dashboard's own roles stay offered (and ticked) even when the person may not share with them: saving the
+  // dialog for a new name must not take a role away.
+  const roleOptions = [...o.roles.map((r) => ({ value: r.key, label: r.name })), ...(d?.roles ?? []).filter((k) => !o.roles.some((r) => r.key === k)).map((k) => ({ value: k, label: k }))];
   /** @type {import("../lib/form.js").FormField[]} */
   const fields = [
     { key: "name", label: t("dashboard.name"), type: "text", required: true, value: d?.name ?? "" },
@@ -65,7 +67,7 @@ export function openDashboardSettings(o) {
       options: [
         { value: "private", label: t("dashboard.visibility.private") },
         { value: "shared", label: t("dashboard.visibility.shared") },
-        ...(roleOptions.length ? [{ value: "roles", label: t("dashboard.visibility.roles") }] : []),
+        ...(roleOptions.length || d?.visibility === "roles" ? [{ value: "roles", label: t("dashboard.visibility.roles") }] : []),
       ],
     },
     ...(roleOptions.length ? [/** @type {import("../lib/form.js").FormField} */ ({ key: "roles", label: t("dashboard.roles"), type: "checks", value: d?.roles ?? [], options: roleOptions, hint: t("dashboard.rolesHint") })] : []),
@@ -79,7 +81,9 @@ export function openDashboardSettings(o) {
       const roles = visibility === "roles" ? /** @type {string[]} */ (v.roles ?? []) : [];
       if (visibility === "roles" && !roles.length) throw new FormError(t("dashboard.pickRole"));
       const project = o.scope === "project" ? (v.where === "all" ? null : o.project) : null;
-      const body = { name: String(v.name).trim(), visibility, roles, ...(o.scope === "project" ? { project } : {}) };
+      const same = d !== null && visibility === d.visibility && [...roles].sort().join() === [...d.roles].sort().join();
+      // Who sees it is sent only when it changed.
+      const body = { name: String(v.name).trim(), ...(same ? {} : { visibility, roles }), ...(o.scope === "project" ? { project } : {}) };
       const saved = d
         ? await api("PATCH", `/dashboards/${d.id}`, { ...body, version: d.version })
         : await api("POST", "/dashboards", { scope: o.scope, ...body, definition: { widgets: o.widgets ?? [] } });

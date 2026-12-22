@@ -1964,6 +1964,7 @@
   "dashboard.deleteText": "“{name}” is deleted for everyone who sees it.",
   "dashboard.deleteSubmit": "Delete",
   "dashboard.studioTitle": "Dashboards",
+  "dashboard.everyProject": "This dashboard is shown in every project and reads that project's records. Open a project to see it there.",
   "dashboard.studioEmpty": "Dashboards here count across every project you can see. Make one for yourself, or share it with the studio or a role.",
   "rollup.section": "Status from linked records",
   "rollup.on": "Suggest this field's value from linked records",

@@ -5,7 +5,8 @@
 /** @typedef {{ x: number, y: number, w: number, h: number }} Place */
 
 export const COLUMNS = 12;
-export const MAX_Y = 199;
+/** As the server allows: 20 widgets of the greatest height fit far below it. */
+export const MAX_Y = 999;
 export const MAX_H = 12;
 
 /**

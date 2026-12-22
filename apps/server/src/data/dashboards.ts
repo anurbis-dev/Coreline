@@ -83,7 +83,7 @@ const SELECT = `
  * Who may see a row, in SQL ($1 the reader's id, $2 whether they are an administrator): the owner; anyone when shared;
  * holders of one of its roles, studio-wide or in the dashboard's project, directly or through a group (as default
  * views, ADR-0065); administrators every one that is not private. For a dashboard of every project, a role held in
- * the project being viewed counts ($3, null outside a project).
+ * the project being viewed counts ($3, null outside a project); a studio dashboard counts studio-wide roles only.
  */
 const VISIBLE = `(
   d.owner_id = $1 OR d.visibility = 'shared' OR ($2 AND d.visibility <> 'private')
@@ -91,7 +91,7 @@ const VISIBLE = `(
     SELECT 1 FROM dashboard_roles dr JOIN role_assignments ra ON ra.role_id = dr.role_id
     WHERE dr.dashboard_id = d.id
       AND (ra.user_id = $1 OR ra.group_id IN (SELECT group_id FROM group_members WHERE user_id = $1))
-      AND (ra.project_id IS NULL OR ra.project_id = coalesce(d.project_id, $3::bigint)))))`;
+      AND (ra.project_id IS NULL OR ra.project_id = CASE WHEN d.scope = 'project' THEN coalesce(d.project_id, $3::bigint) END))))`;
 
 function isAdmin(access: Access): boolean {
   return access.admin || access.user.isAdmin;
@@ -128,7 +128,7 @@ export async function listDashboards(ctx: DashboardContext, access: Access, scop
   const r = await ctx.pool.query(
     `${SELECT} WHERE d.scope = $4 AND ($4 = 'studio' OR d.project_id IS NULL OR d.project_id = $3::bigint) AND ${VISIBLE}
      ORDER BY d.visibility = 'private', lower(d.name), d.id`,
-    [access.user.id, isAdmin(access), project, scope],
+    [access.user.id, isAdmin(access), scope === "project" ? project : null, scope],
   );
   return r.rows.map((row) => toSummary(row, access));
 }
@@ -144,35 +144,47 @@ async function visibleRow(ctx: DashboardContext, db: pg.Pool | pg.ClientBase, ac
   return row;
 }
 
-/** One dashboard with the widgets the reader may see. `project`: the project it is viewed in, for role checks. */
+/**
+ * One dashboard with the widgets the reader may see. `project`: the project it is viewed in, which must be visible to
+ * the reader and be the dashboard's own (or any, for a dashboard of every project); a studio dashboard is viewed in
+ * none. Viewed elsewhere it reads as missing, so a page never shows it under the wrong project.
+ */
 export async function getDashboard(ctx: DashboardContext, access: Access, id: number, project: number | null = null): Promise<Dashboard> {
-  return toDashboard(await visibleRow(ctx, ctx.pool, access, id, { project }), access);
+  if (project !== null && !(await ctx.projectVisible(access, project))) throw new ViewError(404, `dashboard ${id} does not exist`);
+  const row = await visibleRow(ctx, ctx.pool, access, id, { project });
+  if (project !== null && (row.scope !== "project" || (row.project_id !== null && Number(row.project_id) !== project))) throw new ViewError(404, `dashboard ${id} does not exist in project ${project}`);
+  return toDashboard(row, access);
 }
 
 /**
  * The roles a person may share a dashboard with: every role for administrators; for others the roles they hold
  * themselves, studio-wide or in the project (null: studio-wide only), so a list never names roles they do not know.
  */
-export async function shareableRoles(db: pg.Pool | pg.ClientBase, access: Access, project: number | null): Promise<Array<{ key: string; name: string }>> {
+export async function shareableRoles(db: pg.Pool | pg.ClientBase, access: Access, project: number | null, anyProject = false): Promise<Array<{ key: string; name: string }>> {
   const r = isAdmin(access)
     ? await db.query("SELECT key, name FROM roles ORDER BY builtin DESC, key")
     : await db.query(
         `SELECT DISTINCT r.key, r.name, r.builtin FROM roles r JOIN role_assignments ra ON ra.role_id = r.id
          WHERE (ra.user_id = $1 OR ra.group_id IN (SELECT group_id FROM group_members WHERE user_id = $1))
-           AND (ra.project_id IS NULL OR ra.project_id = $2::bigint)
+           AND (ra.project_id IS NULL OR ra.project_id = $2::bigint OR $3)
          ORDER BY r.builtin DESC, r.key`,
-        [access.user.id, project],
+        [access.user.id, project, anyProject],
       );
   return r.rows.map((x) => ({ key: x.key as string, name: x.name as string }));
 }
 
-async function roleIds(c: pg.ClientBase, access: Access, project: number | null, keys: string[]): Promise<number[]> {
+/**
+ * Role ids for keys the person may share with. A dashboard of every project counts roles held in any project (it is
+ * seen in each project by that project's role holders), a studio dashboard studio-wide roles only.
+ */
+async function roleIds(c: pg.ClientBase, access: Access, scope: Scope, project: number | null, keys: string[], already: readonly string[] = []): Promise<number[]> {
   if (keys.length > MAX_ROLES) throw new ViewError(400, `at most ${MAX_ROLES} roles`);
   const unique = [...new Set(keys)];
   if (!unique.length) return [];
   const r = await c.query("SELECT id, key FROM roles WHERE key = ANY($1::text[])", [unique]);
   const found = new Map(r.rows.map((x) => [x.key as string, Number(x.id)]));
-  const allowed = new Set((await shareableRoles(c, access, project)).map((x) => x.key));
+  // Roles the dashboard has already stay allowed: an owner keeps a role an administrator added.
+  const allowed = new Set([...already, ...(await shareableRoles(c, access, project, scope === "project" && project === null)).map((x) => x.key)]);
   // A role the person does not hold reads as unknown: the answer does not tell which roles exist.
   const missing = unique.filter((k) => !found.has(k) || !allowed.has(k));
   if (missing.length) throw new ViewError(400, `unknown role ${missing.map((k) => `"${k}"`).join(", ")} (you may share with the roles you hold)`);
@@ -213,7 +225,7 @@ export async function createDashboard(ctx: DashboardContext, access: Access, inp
   return inTransaction(ctx.pool, async (c) => {
     const n = await c.query("SELECT count(*)::int AS n FROM dashboards WHERE owner_id = $1", [access.user.id]);
     if (n.rows[0].n >= MAX_DASHBOARDS_PER_USER) throw new ViewError(400, `at most ${MAX_DASHBOARDS_PER_USER} dashboards per person`);
-    const roles = await roleIds(c, access, project, input.roles ?? []);
+    const roles = await roleIds(c, access, input.scope, project, input.roles ?? []);
     const r = await c.query("INSERT INTO dashboards (scope, project_id, owner_id, visibility, name, definition) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id", [
       input.scope,
       project,
@@ -259,18 +271,27 @@ export async function updateDashboard(ctx: DashboardContext, access: Access, id:
     };
     // Widgets the person saving may not see were not sent to them: they stay as they were (rule 3 cuts what is
     // shown, not what is stored), after the widgets sent.
+    // A new widget whose key a hidden one already has gets another key: it must not replace what others see.
     let stored = definition;
     if (definition) {
-      const sent = new Set(definition.widgets.map((w) => w.key));
-      const kept = readerDefinition(row.definition, access).widgets.map((w) => w.key);
-      const hidden = ((row.definition?.widgets ?? []) as Widget[]).filter((w) => !sent.has(w.key) && !kept.includes(w.key));
+      const kept = new Set(readerDefinition(row.definition, access).widgets.map((w) => w.key));
+      const hidden = ((row.definition?.widgets ?? []) as Widget[]).filter((w) => !kept.has(w.key));
+      const taken = new Set([...hidden.map((w) => w.key), ...definition.widgets.map((w) => w.key)]);
+      const sent = definition.widgets.map((w) => {
+        if (!hidden.some((x) => x.key === w.key)) return w;
+        let n = 2;
+        while (taken.has(`${w.key.slice(0, 36)}_${n}`)) n++;
+        const key = `${w.key.slice(0, 36)}_${n}`;
+        taken.add(key);
+        return { ...w, key };
+      });
       if (hidden.length) {
-        stored = { widgets: [...definition.widgets, ...hidden] };
+        stored = { widgets: [...sent, ...hidden] };
         if (stored.widgets.length > MAX_DASHBOARD_WIDGETS) throw new ViewError(400, `at most ${MAX_DASHBOARD_WIDGETS} widgets per dashboard (${hidden.length} you cannot see are kept)`);
       }
     }
     if (patch.roles !== undefined) {
-      const ids = await roleIds(c, access, after.project, patch.roles);
+      const ids = await roleIds(c, access, row.scope, after.project, patch.roles, before.roles);
       await c.query("DELETE FROM dashboard_roles WHERE dashboard_id = $1", [id]);
       if (ids.length) await c.query("INSERT INTO dashboard_roles (dashboard_id, role_id) SELECT $1, unnest($2::bigint[])", [id, ids]);
     }

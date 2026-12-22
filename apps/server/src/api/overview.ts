@@ -42,7 +42,7 @@ export interface GridPlace {
 }
 
 /** The dashboard grid (ADR-0074): 12 columns, rows numbered from 0. */
-export const GRID = { columns: 12, maxY: 199, maxH: 12 } as const;
+export const GRID = { columns: 12, maxY: 999, maxH: 12 } as const;
 
 const isInt = (v: unknown, min: number, max: number): v is number => typeof v === "number" && Number.isInteger(v) && v >= min && v <= max;
 
