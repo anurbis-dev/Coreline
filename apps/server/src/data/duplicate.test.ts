@@ -15,6 +15,7 @@ type Body = Record<string, any>;
 
 describe("duplicate", { skip: skipWithoutDb }, () => {
   let db: TestDb;
+  let meta: MetaService;
   let app: FastifyInstance;
   const tokens: Record<string, string> = {};
   const P = { type: "project", id: 1 };
@@ -33,7 +34,7 @@ describe("duplicate", { skip: skipWithoutDb }, () => {
 
   before(async () => {
     db = await createTestDb();
-    const meta = new MetaService(db.pool);
+    meta = new MetaService(db.pool);
     await meta.ensureBuiltins();
     await meta.createStatusList(null, { key: "st", label: "Status", statuses: [{ key: "wtg", label: "Waiting" }, { key: "ip", label: "In progress" }] });
     await meta.createEntityType(null, { key: "shot", label: "Shot" });
@@ -160,6 +161,26 @@ describe("duplicate", { skip: skipWithoutDb }, () => {
     assert.equal((await call("admin", "POST", "/api/bulk/duplicate", { type: "shot", ids: many })).status, 400);
     const gone = await call("admin", "POST", "/api/bulk/duplicate", { type: "shot", ids: [999999] });
     assert.equal(gone.status, 409);
+  });
+
+  test("a link to a record in the Trash is dropped from the copy", async () => {
+    const [up] = (await call("admin", "POST", "/api/batch", { ops: [{ op: "create", type: "task", fields: { project: P, name: "up", entity: { type: "shot", id: shots.b } } }] })).body.records;
+    const [down] = (await call("admin", "POST", "/api/batch", { ops: [{ op: "create", type: "task", fields: { project: P, name: "down", deps: [{ type: "task", id: up.id }, { type: "task", id: tasks.anim }] } }] })).body.records;
+    assert.equal((await call("admin", "POST", "/api/bulk/delete", { type: "task", ids: [up.id] })).status, 200);
+    const r = await call("admin", "POST", "/api/bulk/duplicate", { type: "task", ids: [down.id], timeZone: "Australia/Sydney" });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.deepEqual((await get("task", r.body.ids[0]))!.fields.deps, [{ type: "task", id: tasks.anim }]);
+  });
+
+  test("a required field the copy cannot take is named before anything is written", async () => {
+    await meta.createEntityType(null, { key: "asset", label: "Asset" });
+    await meta.createField(null, "asset", { key: "name", label: "Name", type: "text" });
+    await meta.createField(null, "asset", { key: "sku", label: "SKU", type: "text", required: true });
+    await meta.updateField(null, "asset", "sku", { unique: true });
+    const [a] = (await call("admin", "POST", "/api/batch", { ops: [{ op: "create", type: "asset", fields: { project: P, name: "tree", sku: "T-1" } }] })).body.records;
+    const r = await call("admin", "POST", "/api/bulk/duplicate", { type: "asset", ids: [a.id] });
+    assert.equal(r.status, 400);
+    assert.deepEqual(r.body.error.details, { notCopied: "sku" });
   });
 
   test("500 copies in one request (time measured)", async () => {

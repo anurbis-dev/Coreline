@@ -1056,6 +1056,7 @@
     "one": "Nothing was duplicated: {count} selected record was deleted or is hidden from you meanwhile. Select again and try again.",
     "other": "Nothing was duplicated: {count} selected records were deleted or are hidden from you meanwhile. Select again and try again."
   },
+  "duplicate.notCopied": "These records cannot be duplicated: {field} is required, and a copy does not take it (its values are unique, or you may not set it). Ask an administrator to give it a default.",
   "duplicate.selectionChanged": "Nothing was duplicated: the selection changed. Select again and try again.",
   "duplicate.refusedField": "Nothing was duplicated: {field} of the copy of {record} was refused ({reason}). Leave the record out or change it first.",
   "duplicate.refused": "Nothing was duplicated: the copy of {record} was refused ({reason}). Leave the record out or change it first.",

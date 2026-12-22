@@ -1304,21 +1304,22 @@ export class CtGrid extends HTMLElement {
   }
 
   /**
-   * Applies the pending selection when its rows are in the view. Returns whether the selection changed.
+   * Applies the pending selection when its rows are in the view. Returns the first selected row, or null when the
+   * selection did not change.
    * @param {import("../lib/live-view.js").LiveView} view
    */
   takePendingSelection(view) {
     const pending = this.pendingSelection;
-    if (!pending || !view.ready) return false;
+    if (!pending || !view.ready) return null;
     const shown = pending.ids.filter((id) => view.has(id));
-    if (shown.length < pending.ids.length && Date.now() < pending.until) return false;
+    if (shown.length < pending.ids.length && Date.now() < pending.until) return null;
     this.pendingSelection = null;
-    if (!shown.length) return false;
+    if (!shown.length) return null;
+    const first = /** @type {number} */ (shown[0]);
     this.selected = new Set(shown);
-    this.anchor = /** @type {number} */ (shown[0]);
-    this.inspect(/** @type {number} */ (shown[0]));
-    this.reveal(/** @type {number} */ (shown[0]));
-    return true;
+    this.anchor = first;
+    this.inspect(first);
+    return first;
   }
 
   /**
@@ -1340,6 +1341,8 @@ export class CtGrid extends HTMLElement {
   }
 
   selectionChanged() {
+    // The person's own selection replaces copies still on their way (Escape, the batch bar's Clear, a marquee).
+    this.pendingSelection = null;
     this.batch.draw();
     this.drawFooter();
     this.scheduleDraw();
@@ -1811,13 +1814,15 @@ export class CtGrid extends HTMLElement {
     const taken = this.takePendingSelection(view);
     const selectedBefore = this.selected.size;
     for (const id of this.selected) if (view.ready && !view.has(id)) this.selected.delete(id);
-    if (taken || this.selected.size !== selectedBefore) {
+    if (taken !== null || this.selected.size !== selectedBefore) {
       this.batch.draw();
       this.drawFooter();
     }
     this.computeGroups();
     this.table?.drawHead();
     this.drawRows();
+    // Scrolled to once the rows (and the scroller's height) include the copies.
+    if (taken !== null) this.reveal(taken);
     if (view.ready && view.ids.length) {
       markFirstRows(view.hydrated ? "cache" : "network", view.ids.slice(0, 20).every((id) => view.records.has(id)));
       const scroller = this.scrollerEl();

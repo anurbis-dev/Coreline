@@ -23,7 +23,7 @@ export async function duplicateRecords(type, ids, names) {
   const notice = setTimeout(() => showMessage(t("duplicate.running", { count: ids.length }), 0), NOTICE_AFTER);
   try {
     const res = /** @type {{ tx: number | null, ids: number[] }} */ (
-      await api("POST", "/bulk/duplicate", { type: type.key, ids, expectedCount: ids.length, suffix: t("duplicate.suffix"), numbered: t("duplicate.numbered") })
+      await api("POST", "/bulk/duplicate", { type: type.key, ids, expectedCount: ids.length, suffix: t("duplicate.suffix"), numbered: t("duplicate.numbered"), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone })
     );
     clearTimeout(notice);
     const label = t("duplicate.done", { count: res.ids.length });

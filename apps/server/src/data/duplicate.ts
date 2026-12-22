@@ -8,7 +8,9 @@
 //   are not copied: "Apply task template" makes tasks for the copies.
 // - not built-in fields (id, dates, authors), query fields (computed), file and image fields (an upload belongs to one
 //   record; a copy sharing it would be deleted with the original's), nor unique fields other than the display field;
-// - fields the copy does not take get their defaults, as any new record does (ADR-0030);
+// - fields the copy does not take get their defaults, as any new record does (ADR-0030); a required one without a
+//   default makes the type one that cannot be duplicated by this reader, said as such;
+// - links to records in the Trash are dropped (the write refuses them); "apply on create" templates run (ADR-0058);
 // - a text display field gets a suffix (" (copy)"); when that field is unique, the first free " (copy N)" is taken.
 
 import type pg from "pg";
@@ -18,6 +20,7 @@ import { PROJECT_TYPE, type EntityTypeMeta, type FieldMeta, type LoadedSchema } 
 import { fieldValueExpr } from "../filter/compile.ts";
 import { BulkError } from "./bulk.ts";
 import { queryRecords } from "./query.ts";
+import { autoTemplates } from "../tasks/templates.ts";
 import { applyBatch, type WriteOp } from "./write.ts";
 
 /**
@@ -41,6 +44,8 @@ export interface DuplicateInput {
   suffix?: string;
   /** Used instead when the display field is unique and the name is taken; "{n}" is the number. Default " (copy {n})". */
   numbered?: string;
+  /** Where a "today" default counts the date (ADR-0030); UTC when omitted. */
+  timeZone?: string;
 }
 
 export interface DuplicateResult {
@@ -49,6 +54,8 @@ export interface DuplicateResult {
   matched: number;
   /** The copies' ids, in the order of `ids`. */
   ids: number[];
+  /** Tasks made by "apply on create" templates, when any ran (ADR-0058). */
+  templates?: unknown;
 }
 
 /** The fields a copy takes: the type's own, written by people, the reader may edit, not files, not unique. */
@@ -80,6 +87,11 @@ export async function duplicateRecords(pool: pg.Pool, schema: LoadedSchema, acce
   if (missing.length) throw new BulkError(409, `${missing.length} of the selected records no longer exist or are hidden from you (${missing.slice(0, 10).join(", ")})`, { missing });
 
   const fields = copiedFields(type, access);
+  // A required field the copy cannot take and that has no default would refuse every copy, whatever the record holds.
+  for (const f of type.fields.values()) {
+    if (!f.required || f.builtin || fields.includes(f) || f.settings.default !== undefined) continue;
+    throw new BulkError(400, `"${f.label}" is required and is not copied (${f.unique ? "its values are unique" : "you may not set it"}), so these records cannot be duplicated`, { notCopied: f.def.key });
+  }
   const display = type.displayField ? type.fields.get(type.displayField) : undefined;
   const named = display && NAME_TYPES.has(display.def.type) && fields.includes(display) ? display : undefined;
   const suffix = input.suffix ?? " (copy)";
@@ -101,8 +113,41 @@ export async function duplicateRecords(pool: pg.Pool, schema: LoadedSchema, acce
     if (type.projectScoped && original.projectId !== null) copy.project = { type: PROJECT_TYPE, id: original.projectId };
     return { op: "create", type: type.key, fields: copy };
   });
-  const res = await applyBatch(pool, schema, access.user.id, ops, access, { maxOps: MAX_DUPLICATE });
-  return { tx: res.seq?.first ?? null, matched: ids.length, ids: res.records.map((r) => r.id) };
+  await dropTrashedLinks(pool, schema, fields, ops);
+  const auto = await autoTemplates(pool, schema, access, ops);
+  const res = await applyBatch(pool, schema, access.user.id, ops, access, { maxOps: MAX_DUPLICATE, ...(input.timeZone ? { timeZone: input.timeZone } : {}), ...(auto ? { extend: auto.extension } : {}) });
+  const made = auto && (auto.report.created || auto.report.skipped.length) ? { templates: auto.report } : {};
+  return { tx: res.seq?.first ?? null, matched: ids.length, ids: res.records.slice(0, ids.length).map((r) => r.id), ...made };
+}
+
+/**
+ * Removes from the copies' link fields the records in the Trash or gone: a link keeps its value while its record is in
+ * the Trash (ADR-0076), and a new record may not link to one. A single link becomes empty.
+ */
+async function dropTrashedLinks(pool: pg.Pool, schema: LoadedSchema, fields: FieldMeta[], ops: WriteOp[]): Promise<void> {
+  const links = fields.filter((f) => f.def.type === "entity" || f.def.type === "multi_entity");
+  if (!links.length) return;
+  const isRef = (v: unknown): v is { type: string; id: number } => v !== null && typeof v === "object" && typeof (v as { type?: unknown }).type === "string" && typeof (v as { id?: unknown }).id === "number";
+  const wanted = new Map<string, Set<number>>();
+  for (const op of ops) {
+    if (op.op !== "create") continue;
+    for (const f of links) for (const r of [op.fields[f.def.key]].flat()) if (isRef(r)) wanted.set(r.type, (wanted.get(r.type) ?? new Set()).add(r.id));
+  }
+  const live = new Set<string>();
+  for (const [target, ids] of wanted) {
+    const t = schema.types.get(target);
+    if (!t) continue;
+    const r = await pool.query(`SELECT id FROM "${t.table}" WHERE id = ANY($1::bigint[]) AND deleted_at IS NULL`, [[...ids]]);
+    for (const row of r.rows) live.add(`${target}:${Number(row.id)}`);
+  }
+  for (const op of ops) {
+    if (op.op !== "create") continue;
+    for (const f of links) {
+      const v = op.fields[f.def.key];
+      if (Array.isArray(v)) op.fields[f.def.key] = v.filter((r) => !isRef(r) || live.has(`${r.type}:${r.id}`));
+      else if (isRef(v) && !live.has(`${v.type}:${v.id}`)) op.fields[f.def.key] = null;
+    }
+  }
 }
 
 /**

@@ -475,6 +475,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
                 expectedCount: { type: "integer", minimum: 0 },
                 suffix: { type: "string", maxLength: 40 },
                 numbered: { type: "string", maxLength: 40 },
+                timeZone: { type: "string", maxLength: 64 },
               },
             },
           },

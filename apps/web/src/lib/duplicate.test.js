@@ -27,6 +27,7 @@ test("gone records, a changed selection and a missing right have their own texts
   const changed = duplicateRefusal([10], names, fields, new ApiError(409, "conflict", "the selection holds 1 records, not 2", { matched: 1 }));
   const forbidden = duplicateRefusal([10], names, fields, new ApiError(403, "forbidden", "no create"));
   assert.deepEqual([gone, changed, forbidden], ["duplicate.gone", "duplicate.selectionChanged", "duplicate.forbidden"]);
+  assert.equal(duplicateRefusal([10], names, fields, new ApiError(400, "invalid", "required", { notCopied: "code" })), "duplicate.notCopied");
   const other = new ApiError(400, "invalid", "projects are not duplicated");
   assert.equal(duplicateRefusal([10], names, fields, other), errorText(other), "anything else as any refused call");
 });

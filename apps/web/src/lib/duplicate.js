@@ -37,6 +37,8 @@ export function duplicateRefusal(ids, names, fields, e) {
   const details = /** @type {{ missing?: unknown } | undefined} */ (e.details);
   if (e.status === 409 && Array.isArray(details?.missing)) return t("duplicate.gone", { count: details.missing.length });
   if (e.status === 409) return t("duplicate.selectionChanged");
+  const notCopied = /** @type {{ notCopied?: unknown } | undefined} */ (e.details)?.notCopied;
+  if (typeof notCopied === "string") return t("duplicate.notCopied", { field: fields.find((f) => f.key === notCopied)?.label ?? notCopied });
   const at = refusedAt(e.message);
   if (!at) return errorText(e);
   const id = ids[at.index];
