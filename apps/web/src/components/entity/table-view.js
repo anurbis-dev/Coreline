@@ -8,7 +8,7 @@ import { DENSITY_ROWS, MIN_COLUMN_WIDTH, INDEX_WIDTH, moveColumn, pinnedOffsets,
 import { THUMBNAIL_KEY } from "../../lib/thumbnails.js";
 import { editField, fieldText, fieldView, isEditable } from "../../ui/fields.js";
 import { icon } from "../../ui/icons.js";
-import { justLongPressed, watchLongPress } from "../../ui/long-press.js";
+import { contextMenuTaken, justLongPressed, openedByKey, watchLongPress } from "../../ui/long-press.js";
 import { openMenu } from "../../ui/popover.js";
 import { openRowMenu } from "./row-menu.js";
 import { Windowed } from "./windowed.js";
@@ -59,6 +59,11 @@ export class TableView {
     rows.addEventListener("dblclick", (e) => this.onDoubleClick(e));
     rows.addEventListener("pointerdown", (e) => this.onRowsPointerDown(e));
     rows.addEventListener("contextmenu", (e) => this.onContextMenu(e));
+    // The browser's own menu for the Menu key that already opened the row menu (Windows sends it at keyup, to the
+    // focused table): swallowed. Elsewhere outside the rows the browser's menu stays.
+    this.el.addEventListener("contextmenu", (e) => {
+      if (!(/** @type {Element} */ (e.target).closest(".ct-table__row[data-id], [role=columnheader]")) && contextMenuTaken()) e.preventDefault();
+    });
   }
 
   /** The row height of the page's density (plan A2). */
@@ -119,14 +124,17 @@ export class TableView {
             onkeydown: (e) => {
               const key = /** @type {KeyboardEvent} */ (e).key;
               if (key === "Enter" && !NOT_SORTABLE.has(field.type)) page.sortBy(col.key);
-              if (key === "ContextMenu") {
+              if (key === "ContextMenu" || (key === "F10" && /** @type {KeyboardEvent} */ (e).shiftKey)) {
                 e.preventDefault();
+                e.stopPropagation();
+                openedByKey();
                 const r = cell.getBoundingClientRect();
                 page.openColumnMenu(col.key, { x: r.left, y: r.bottom });
               }
             },
             oncontextmenu: (e) => {
               e.preventDefault();
+              if (contextMenuTaken()) return;
               const m = /** @type {MouseEvent} */ (e);
               page.openColumnMenu(col.key, { x: m.clientX, y: m.clientY });
             },
@@ -355,7 +363,7 @@ export class TableView {
     const row = /** @type {HTMLElement | null} */ (target.closest(".ct-table__row[data-id]"));
     if (!row || target.closest("input, textarea, select, [contenteditable]")) return;
     e.preventDefault();
-    if (justLongPressed()) return;
+    if (contextMenuTaken()) return;
     const cell = /** @type {HTMLElement | null} */ (target.closest("[data-field]"));
     openRowMenu(this.page, Number(row.dataset.id), { field: cell?.dataset.field ?? null, point: { x: e.clientX, y: e.clientY } });
   }
@@ -370,6 +378,9 @@ export class TableView {
       const cell = /** @type {HTMLElement | null} */ (target.closest("[data-field]"));
       watchLongPress(e, (x, y) => openRowMenu(this.page, Number(pressed.dataset.id), { field: cell?.dataset.field ?? null, point: { x, y } }));
     }
+    // Selecting by the row numbers and the marquee are for the main button; a right-click keeps the selection for
+    // the menu's rule.
+    if (e.button !== 0) return;
     const indexCell = target.closest(".ct-table__cell--index");
     if (indexCell) {
       this.dragSelect(e, /** @type {HTMLElement} */ (indexCell));

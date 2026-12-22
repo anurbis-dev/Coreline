@@ -5,9 +5,11 @@
 import { t } from "../../i18n/index.js";
 import { usedFields } from "../../lib/project-settings.js";
 import { MAX_REGENERATE_RECORDS, regenerableFields } from "../../lib/regenerate.js";
+import { links } from "../../lib/links.js";
 import { contextSelection } from "../../lib/selection.js";
 import { MAX_APPLY } from "../../lib/task-templates.js";
 import { THUMBNAIL_KEY } from "../../lib/thumbnails.js";
+import { toTsv } from "../../lib/tsv.js";
 import { editField, fieldText, isEditable } from "../../ui/fields.js";
 import { openMenu } from "../../ui/popover.js";
 import { showError, showMessage } from "../../ui/toast.js";
@@ -38,7 +40,20 @@ export function openRowMenu(page, id, at) {
   page.inspect(id);
   const items = rowMenuItems(page, id, at.field ?? null);
   if (!items.length) return null;
-  return openMenu({ ...(at.anchor ? { anchor: at.anchor } : {}), ...(at.point ? { point: at.point } : {}), items });
+  // Opened from a button or a focused row: the rows may have been drawn again meanwhile (the selection changed), so
+  // the focus goes back to the row's own button or row by id when the anchor is gone.
+  const anchor = at.anchor;
+  const onClose = anchor
+    ? () =>
+        setTimeout(() => {
+          const focus = document.activeElement;
+          if (anchor.isConnected || (focus && focus !== document.body)) return;
+          const row = /** @type {HTMLElement | null} */ (page.body.querySelector(`[data-id="${id}"]`));
+          const target = row?.querySelector(".ct-table__more") ?? row;
+          if (target instanceof HTMLElement) target.focus({ preventScroll: true });
+        })
+    : undefined;
+  return openMenu({ ...(anchor ? { anchor } : {}), ...(at.point ? { point: at.point } : {}), ...(onClose ? { onClose } : {}), items });
 }
 
 /**
@@ -142,7 +157,8 @@ export function selectedInOrder(page) {
 
 /**
  * Copies rows as tab-separated text: a header of the visible column labels, then a line per row. Rows not loaded yet
- * are read first, so a Shift range over unseen rows copies in full.
+ * are read first, and the names of linked records, so a Shift range over unseen rows copies in full. The clipboard is
+ * asked at once, with the text to come (`ClipboardItem` with a promise), so the click still counts when it arrives.
  * @param {Page} page
  * @param {number[]} ids
  */
@@ -153,40 +169,64 @@ async function copyRows(page, ids) {
   const columns = (page.table?.drawn ?? page.config?.columns.filter((c) => c.visible) ?? [])
     .map((c) => page.fieldOf(c.key))
     .filter(/** @returns {f is Field} */ (f) => f !== undefined && f.key !== THUMBNAIL_KEY && f.type !== "step_tasks" && f.type !== "rollup");
-  /** @type {Map<number, RecordData>} */
-  const records = new Map();
-  const missing = [];
-  for (const id of ids) {
-    const r = view.records.get(id);
-    if (r) records.set(id, r);
-    else missing.push(id);
-  }
-  try {
+  let count = 0;
+  const make = async () => {
+    /** @type {Map<number, RecordData>} */
+    const records = new Map();
+    const missing = [];
+    for (const id of ids) {
+      const r = view.records.get(id);
+      if (r) records.set(id, r);
+      else missing.push(id);
+    }
     for (let i = 0; i < missing.length; i += 200) for (const r of await view.fetchRecords(missing.slice(i, i + 200))) records.set(r.id, r);
-  } catch (e) {
-    showError(e);
-    return;
-  }
-  const cell = (/** @type {string} */ s) => s.replace(/[\t\r\n]+/g, " ");
-  const lines = [columns.map((f) => cell(f.label)).join("\t")];
-  for (const id of ids) {
-    const r = records.get(id);
-    if (!r) continue; // gone meanwhile (deleted or no longer visible)
-    const linked = view.columns.get(id) ?? /** @type {Record<string, unknown>} */ (/** @type {any} */ (r).columns ?? {});
-    lines.push(columns.map((f) => cell(fieldText(schema, f, f.key.includes(".") ? linked[f.key] : r.fields[f.key]) ?? "")).join("\t"));
-  }
-  await copyText(lines.join("\n"), t("rowMenu.rowsCopied", { count: lines.length - 1 }));
+    /** @type {[Field, unknown][][]} */
+    const rows = [];
+    for (const id of ids) {
+      const r = records.get(id);
+      if (!r) continue; // gone meanwhile (deleted or no longer visible)
+      const linked = view.columns.get(id) ?? /** @type {Record<string, unknown>} */ (/** @type {any} */ (r).columns ?? {});
+      rows.push(columns.map((f) => [f, f.key.includes(".") ? linked[f.key] : r.fields[f.key]]));
+    }
+    await links.load(rows.flatMap((row) => row.flatMap(([, v]) => refsIn(v))));
+    count = rows.length;
+    return toTsv([columns.map((f) => f.label), ...rows.map((row) => row.map(([f, v]) => fieldText(schema, f, v) ?? ""))]);
+  };
+  await copyText(make, () => t("rowMenu.rowsCopied", { count }));
 }
 
 /**
- * @param {string} text
- * @param {string} done the toast on success
+ * The record references in a value (a link, or a list of links).
+ * @param {unknown} value
+ * @returns {{ type: string, id: number }[]}
+ */
+function refsIn(value) {
+  const isRef = (/** @type {any} */ v) => v !== null && typeof v === "object" && typeof v.type === "string" && typeof v.id === "number";
+  if (Array.isArray(value)) return value.filter(isRef);
+  return isRef(value) ? [/** @type {{ type: string, id: number }} */ (value)] : [];
+}
+
+/**
+ * Writes text that may still be on its way to the clipboard. A failure to make the text (the server did not answer)
+ * is shown as such; a refusal of the clipboard says how to allow it.
+ * @param {string | (() => Promise<string>)} text
+ * @param {string | (() => string)} done the toast on success
  */
 async function copyText(text, done) {
+  /** @type {unknown} */
+  let failed = null;
+  const made = (typeof text === "string" ? Promise.resolve(text) : text()).catch((e) => {
+    failed = e;
+    throw e;
+  });
   try {
-    await navigator.clipboard.writeText(text);
-    showMessage(done);
+    if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
+      await navigator.clipboard.write([new ClipboardItem({ "text/plain": made.then((s) => new Blob([s], { type: "text/plain" })) })]);
+    } else {
+      await navigator.clipboard.writeText(await made);
+    }
+    showMessage(typeof done === "string" ? done : done());
   } catch {
-    showError(t("rowMenu.noClipboard"));
+    showError(failed ?? t("rowMenu.noClipboard"));
   }
 }

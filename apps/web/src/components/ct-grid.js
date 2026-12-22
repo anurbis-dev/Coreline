@@ -52,6 +52,7 @@ import { activeFilterCount, createFacets, filterButtonMenu, listKeys, openFacets
 import { ViewsMenu } from "./entity/views-menu.js";
 import { RecordList } from "./entity/record-list.js";
 import { openRowMenu, selectedInOrder } from "./entity/row-menu.js";
+import { openedByKey } from "../ui/long-press.js";
 import { createRecordView } from "./entity/record-view.js";
 import { editFormat, editRules } from "./entity/rules-dialog.js";
 import { TableView } from "./entity/table-view.js";
@@ -266,11 +267,15 @@ export class CtGrid extends HTMLElement {
   };
   onKey = (/** @type {KeyboardEvent} */ e) => {
     // The ContextMenu key or Shift+F10 opens the row menu on the active row, when the focus is in this page's rows.
-    if ((e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) && this.inspected !== null && !document.querySelector("dialog[open]")) {
+    // The active row must still be in the view (a search or a delete may have taken it out).
+    const active = this.inspected;
+    if ((e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) && active !== null && !document.querySelector("dialog[open]")) {
       const focus = document.activeElement;
       if (focus instanceof Element && this.body.contains(focus) && focus.closest(".ct-table, .ct-record-list") && !focus.closest("[role=columnheader], input, textarea, select")) {
         e.preventDefault();
-        this.openRowMenuAt(this.inspected, null);
+        if (!this.order().includes(active)) return;
+        openedByKey();
+        this.openRowMenuAt(active, null);
         return;
       }
     }

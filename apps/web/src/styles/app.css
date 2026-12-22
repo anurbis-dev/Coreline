@@ -2231,10 +2231,6 @@ ct-record-view {
   background: var(--ct-row-hover);
 }
 
-.ct-table__cell--index {
-  position: relative;
-}
-
 .ct-table__more {
   position: absolute;
   top: 50%;

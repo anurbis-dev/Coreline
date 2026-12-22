@@ -3,7 +3,7 @@
 import { t } from "../../i18n/index.js";
 import { h } from "../../lib/dom.js";
 import { scrollKeeper } from "../../lib/router.js";
-import { justLongPressed, watchLongPress } from "../../ui/long-press.js";
+import { contextMenuTaken, justLongPressed, openedByKey, watchLongPress } from "../../ui/long-press.js";
 import { Windowed } from "./windowed.js";
 
 const ROW = 68;
@@ -64,7 +64,7 @@ export class RecordList {
         const row = rowOf(e);
         if (!row || /** @type {Element} */ (e.target).closest("input, textarea, select")) return;
         e.preventDefault();
-        if (!justLongPressed()) onMenu(Number(row.dataset.id), { point: { x: e.clientX, y: e.clientY } });
+        if (!contextMenuTaken()) onMenu(Number(row.dataset.id), { point: { x: e.clientX, y: e.clientY } });
       });
       this.win.rows.addEventListener("pointerdown", (e) => {
         const row = rowOf(e);
@@ -76,6 +76,7 @@ export class RecordList {
       if (onMenu && row.dataset.id !== undefined && (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey))) {
         e.preventDefault();
         e.stopPropagation();
+        openedByKey();
         onMenu(Number(row.dataset.id), { anchor: row });
         return;
       }
