@@ -129,3 +129,34 @@ Option 3.
 ### CLI
 
 - `coreline board TYPE --by FIELD [--project ID] [--filter JSON] [--lanes FIELD] [--load]` prints the columns with counts, lanes with per-column counts, and with `--load` each column's open tasks and bid. It uses `/api/aggregate` only; `--load` needs the workload model on that type.
+
+## Amendment, 2026-12-22: weekly capacity and empty lanes (third PR)
+
+Decided by the orchestrator on the owner's behalf, after Jira, Asana and Linear practice: a board's people columns say whether a person can take more this week, and a board hides what holds nothing unless asked.
+
+### This week's capacity in people column heads
+
+- **What.** Under the existing load line ("20.5 d · 10"), each person column shows "This week: 3.5 / 5 d": that person's used days in the current week against their capacity. Used and capacity come from the workload grid (ADR-0064) unchanged: task bids spread over their working days and shared by assignees, bookings, leave taken off five working days; used is the larger of task days and bookings, as the grid counts it.
+- **Which week.** The current week, Monday to Sunday, in the viewer's time zone (the Workload page's choice; the studio calendar's working days come from `@coreline/shared` on the server).
+- **All projects.** The week counts the person's tasks in every project the reader may read, not only the board's project or filter: the question is whether this person has room, and their other projects fill the same week. The hover says "all projects".
+- **Colour.** Under 100 % neutral (muted), 100–120 % warning (bold, the workload grid's amber underline), above 120 % danger (`--ct-danger`). Work in a week with no capacity left (all leave) is danger. There is no warning colour token; the amber is the one the workload grid's "full" cells use.
+- **Hover** lists what is counted: used of capacity, task days, bookings, leave.
+- **Who sees it.** Only a reader the server gives the workload model to (`workloadFor`: the model's types and fields visible to them), with a task model that has start and end, on the task type, with columns by a field linking to the person type. Otherwise nothing is asked and the line is not drawn. `/api/workload` reads under the reader's permissions, as before (rule 3).
+- **One request.** `POST /api/workload { from: Monday, weeks: 1, people: [column ids], timeZone }` for every person with a column (`weekQuery` in `lib/board.js`), at most the server's 500 people; columns past 500 show no week line. No new endpoint.
+- **Live.** Two `createStaleWatch` on the task type and the booking type without filter (as the Workload page), so a change in any project refreshes it at most once a second. A known answer stays drawn while it is read again. A failed read says so in the board's notice line with Retry; cards and load stay.
+- **CLI.** `coreline board ... --load` adds `weekOf` and per person column `week: { used, capacity, tasks, booked, leave, level }`; `--week DATE` picks another week and `--tz ZONE` the zone.
+- This replaces "Not capacity" in the second PR's amendment.
+
+### Empty swimlanes hidden by default
+
+- Lanes with no card are not drawn unless "Show empty lanes" is on (a checkbox in the board toolbar, shown while there are lanes). It is saved as `layout.board.showEmptyLanes` (boolean, default false); the server refuses any other type, like the other layout keys.
+- "Move to… › Lane" still lists every lane, the empty ones too, so a card can go to an empty lane from the menu or a phone without turning the toggle on.
+- When every lane is empty, the notice line says so and points at the toggle.
+
+### Columns stay whole
+
+- Status and choice columns keep every visible value of the field, even with no card, so a card can be dropped there (unchanged from the first PR; a hidden choice still shows only while a record holds it). The link field's empty column ("Unassigned") stays first.
+
+### Measured
+
+`tools/bench/src/board.ts`, `docs/benchmarks/2026-12-22-board-capacity.md`: on 100k tasks with dates and 600 bookings, the week of 60 people columns reads in 80 ms p95 (budget 150 ms); hiding empty lanes costs 0.6 ms.

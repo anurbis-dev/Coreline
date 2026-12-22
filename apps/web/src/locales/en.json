@@ -2229,5 +2229,10 @@
   "board.moveToLane": "Lane ({field})",
   "board.loadDays": "{days} d",
   "board.loadTitle": "Open tasks: {count}. Bid: {days} days.",
-  "board.loadUnread": "Could not read the people's load: {reason}. It is read again when tasks change."
+  "board.loadUnread": "Could not read the people's load: {reason}. It is read again when tasks change.",
+  "board.showEmptyLanes": "Show empty lanes",
+  "board.allLanesEmpty": "No lane has a card. Turn on “Show empty lanes” to see them all.",
+  "board.week": "This week: {used} / {capacity} d",
+  "board.weekTitle": "This week, all projects: {used} of {capacity} days. Tasks: {tasks} d (each bid spread over its dates and shared by its assignees). Bookings: {booked} d. Leave: {leave} d, taken off 5 working days. The larger of tasks and bookings counts.",
+  "board.weekUnread": "Could not read this week's capacity: {reason}. It is read again when tasks or bookings change."
 }

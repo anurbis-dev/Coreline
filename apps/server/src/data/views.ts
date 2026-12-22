@@ -185,6 +185,7 @@ function checkLayout(layout: unknown, usable: (path: unknown) => boolean, hasRol
     }
     for (const key of ["collapsed", "collapsedLanes"] as const)
       if (b[key] !== undefined && (!Array.isArray(b[key]) || (b[key] as unknown[]).some((k) => typeof k !== "string"))) throw new ViewError(400, `layout.board.${key} must be a list of strings`);
+    if (b.showEmptyLanes !== undefined && typeof b.showEmptyLanes !== "boolean") throw new ViewError(400, "layout.board.showEmptyLanes must be true or false");
   }
   // The thumbnail column is the page's own, not a field.
   for (const path of named) if (path !== "@thumbnail" && !usable(path)) throw new ViewError(400, `unknown field in layout "${String(path)}"`);
