@@ -12,12 +12,31 @@ import { chartShape, groupFields, measureFields } from "./charts.js";
  * @typedef {{ kind: GroupKind, required: boolean }} GroupLevel
  * @typedef {{
  *   display: string, type: string, title: string, groups: Grouping[], op: string, measure: string | null,
- *   filter: unknown, options: Record<string, any>, done: { field: string | null, values: unknown[] }
+ *   filter: unknown, options: Record<string, any>, done: { field: string | null, values: unknown[] },
+ *   view: number | null, rows: number, text: string
  * }} EditorState
+ *   `view` and `rows`: a saved view's grid (PR 4); `text`: a note's markdown.
  */
 
-/** The displays the editor makes: every chart of ADR-0074. */
-export const EDITOR_DISPLAYS = /** @type {const} */ (["bar", "pie", "line", "kpi", "pivot", "burnup", "burndown"]);
+/** The chart displays the editor makes: every chart of ADR-0074. */
+export const CHART_DISPLAYS = /** @type {const} */ (["bar", "pie", "line", "kpi", "pivot", "burnup", "burndown"]);
+/** Widgets that are not charts (PR 4), each with its own settings: a saved view's rows, a text note. */
+export const OTHER_DISPLAYS = /** @type {const} */ (["grid", "note"]);
+/** Every display the editor makes, in the order it offers them. */
+export const EDITOR_DISPLAYS = /** @type {const} */ ([...CHART_DISPLAYS, ...OTHER_DISPLAYS]);
+/** Rows a grid widget shows unless set, and at most (the server's `view` read). */
+export const VIEW_ROWS = 25;
+export const MAX_VIEW_ROWS = 50;
+/** A note's longest text (the server's limit on `options.text`). */
+export const NOTE_MAX = 4000;
+
+/**
+ * Whether a display is a chart (an aggregate read with groupings and a measure).
+ * @param {string} display
+ */
+export function isChartDisplay(display) {
+  return /** @type {readonly string[]} */ (CHART_DISPLAYS).includes(display);
+}
 export const EDITOR_OPS = /** @type {const} */ (["count", "sum", "avg", "min", "max"]);
 export const EDITOR_BUCKETS = /** @type {const} */ (["day", "week", "month", "year"]);
 /** Groups a chart reads at most (the aggregate's own limit per level). */
@@ -103,7 +122,9 @@ export function doneFields(fields) {
  * @param {{ display: string, read: string }} w
  */
 export function isEditable(w) {
-  return w.read === "aggregate" && /** @type {readonly string[]} */ (EDITOR_DISPLAYS).includes(w.display);
+  if (w.display === "grid") return w.read === "view";
+  if (w.display === "note") return w.read === "none";
+  return w.read === "aggregate" && isChartDisplay(w.display);
 }
 
 /**
@@ -114,7 +135,10 @@ export function isEditable(w) {
  */
 export function newState(types, prefer = null) {
   const type = types.find((x) => x.key === prefer) ?? types[0];
-  return fitState({ display: "bar", type: type?.key ?? "", title: "", groups: [], op: "count", measure: null, filter: null, options: {}, done: { field: null, values: [] } }, type?.fields ?? []);
+  return fitState(
+    { display: "bar", type: type?.key ?? "", title: "", groups: [], op: "count", measure: null, filter: null, options: {}, done: { field: null, values: [] }, view: null, rows: VIEW_ROWS, text: "" },
+    type?.fields ?? [],
+  );
 }
 
 /**
@@ -123,6 +147,23 @@ export function newState(types, prefer = null) {
  * @returns {EditorState}
  */
 export function stateOf(w) {
+  if (!isChartDisplay(w.display)) {
+    const limit = Number(w.body.limit);
+    return {
+      display: w.display,
+      type: w.type ?? "",
+      title: w.title ?? "",
+      groups: [],
+      op: "count",
+      measure: null,
+      filter: null,
+      options: {},
+      done: { field: null, values: [] },
+      view: w.display === "grid" && typeof w.body.view === "number" ? w.body.view : null,
+      rows: Number.isInteger(limit) && limit >= 1 && limit <= MAX_VIEW_ROWS ? limit : VIEW_ROWS,
+      text: w.display === "note" && typeof w.options?.text === "string" ? w.options.text : "",
+    };
+  }
   const shape = chartShape(w);
   const done = Array.isArray(w.body.aggregates) ? w.body.aggregates[1] : undefined;
   const filter = w.body.filter ?? w.filter ?? null;
@@ -136,6 +177,9 @@ export function stateOf(w) {
     filter: structuredClone(filter),
     options: structuredClone(w.options ?? {}),
     done: done && done.op === "percent" && typeof done.field === "string" ? { field: done.field, values: Array.isArray(done.values) ? [...done.values] : [] } : { field: null, values: [] },
+    view: null,
+    rows: VIEW_ROWS,
+    text: "",
   };
 }
 
@@ -148,6 +192,8 @@ export function stateOf(w) {
  * @returns {EditorState}
  */
 export function fitState(s, fields) {
+  // A grid or a note keeps the chart's choices as they were, for a switch back.
+  if (!isChartDisplay(s.display)) return s;
   const levels = groupLevels(s.display);
   /** @type {Grouping[]} */
   const groups = [];
@@ -185,7 +231,9 @@ export function fitState(s, fields) {
  * @returns {string | null}
  */
 export function problemOf(s, fields) {
+  if (s.display === "note") return s.text.trim() ? null : "noteWidget.noText";
   if (!s.type) return "widgetEditor.noType";
+  if (s.display === "grid") return s.view === null ? "viewWidget.noView" : null;
   const levels = groupLevels(s.display);
   for (const [i, level] of levels.entries()) {
     const g = s.groups[i];
@@ -238,6 +286,14 @@ export function optionKeys(display, groups, op) {
  * @returns {Widget}
  */
 export function widgetOf(s, key, base = null) {
+  const title = s.title.trim().slice(0, 80);
+  const kept = {
+    ...(title ? { title } : base?.titleKey ? { titleKey: base.titleKey } : {}),
+  };
+  const place = base?.grid ? { grid: { ...base.grid } } : {};
+  if (s.display === "grid")
+    return { key, display: "grid", read: "view", type: s.type, ...kept, body: { view: /** @type {number} */ (s.view), limit: Math.min(MAX_VIEW_ROWS, Math.max(1, Math.round(s.rows) || VIEW_ROWS)) }, ...place };
+  if (s.display === "note") return { key, display: "note", read: "none", ...kept, body: {}, ...place, options: { text: s.text.slice(0, NOTE_MAX) } };
   const groupBy = s.groups.filter((g) => g.field).map((g) => (g.bucket ? { field: g.field, bucket: g.bucket } : g.field));
   /** @type {Record<string, unknown>[]} */
   const aggregates = [s.op === "count" ? { key: MEASURE_KEY, op: "count" } : { key: MEASURE_KEY, op: s.op, field: s.measure }];
@@ -275,7 +331,6 @@ export function widgetOf(s, key, base = null) {
     options[k] = v;
   }
   if (s.display === "kpi" && groupBy.length) options.compare = "previous";
-  const title = s.title.trim().slice(0, 80);
   return {
     key,
     display: s.display,
@@ -307,6 +362,7 @@ function hasFilter(f) {
  */
 export function fitsEditor(w, fields) {
   if (!isEditable(w)) return false;
+  if (!isChartDisplay(w.display)) return true;
   const s = stateOf(w);
   const keys = new Set(fields.map((f) => f.key));
   const levels = groupLevels(s.display);

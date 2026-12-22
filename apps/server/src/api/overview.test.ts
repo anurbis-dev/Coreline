@@ -51,6 +51,15 @@ test("chart shapes (ADR-0074): each display's groupings and measures are checked
   assert.equal(w("burnup", [week], [{ key: "m", op: "sum", field: "cut_in" }]), false);
   assert.equal(w("burnup", [week], [...count, { key: "done", op: "percent", field: "status", values: [] }]), false);
   assert.equal(w("burnup", [week], [...count, { key: "done", op: "count" }]), false);
+  // A saved view's grid and a note (ADR-0074): each tied to its own read.
+  assert.equal(isWidget({ key: "g", display: "grid", read: "view", body: { view: 3, limit: 25 } }), true);
+  assert.equal(isWidget({ key: "g", display: "grid", read: "query", body: { type: "shot" } }), false);
+  assert.equal(isWidget({ key: "g", display: "list", read: "view", body: { view: 3 } }), false);
+  assert.equal(isWidget({ key: "g", display: "grid", read: "view", body: {} }), false);
+  assert.equal(isWidget({ key: "n", display: "note", read: "none", body: {}, options: { text: "# Notes\n**bold**" } }), true);
+  assert.equal(isWidget({ key: "n", display: "note", read: "none", body: { type: "shot" } }), false);
+  assert.equal(isWidget({ key: "n", display: "list", read: "none", body: {} }), false);
+  assert.equal(isWidget({ key: "n", display: "note", read: "none", body: {}, options: { text: "x".repeat(4001) } }), false);
   // Reads other than aggregate never draw a chart.
   assert.equal(isWidget({ key: "c", display: "kpi", read: "count", body: { type: "shot" } }), false);
 });
@@ -171,6 +180,49 @@ describe("project overview", { skip: skipWithoutDb }, () => {
       assert.deepEqual((await call("bo", "GET", "/api/ui-settings")).body.settings["ui.overview"].projects, {}, "Bo does not learn the secret project exists");
     } finally {
       assert.equal((await call("admin", "PATCH", "/api/settings", { "ui.overview": STARTER_OVERVIEW })).status, 200);
+    }
+  });
+
+  test("a saved view's grid widget (ADR-0074): the reader's rows and columns, 404 when not visible, 403 when it does not fit", async () => {
+    const shared = await call("admin", "POST", "/api/views", {
+      entityType: "shot",
+      name: "Shots",
+      shared: true,
+      definition: { fields: ["code", "status"], sort: [{ field: "code", dir: "asc" }], layout: { columns: [{ key: "status" }, { key: "code" }] } },
+    });
+    assert.equal(shared.status, 201, JSON.stringify(shared.body));
+    const byStatus = await call("admin", "POST", "/api/views", { entityType: "shot", name: "Waiting", shared: true, definition: { filter: { field: "status", op: "is", value: "wtg" } } });
+    const own = await call("admin", "POST", "/api/views", { entityType: "shot", name: "Mine", definition: { fields: ["code"] } });
+    const req = (id: number, more: Record<string, unknown> = {}) => ({ key: "g", read: "view", body: { view: id, ...more } });
+    // The admin gets the page's column order; the project of the read narrows the rows (another project has sh999).
+    const a = await call("admin", "POST", "/api/read-many", { project, requests: [req(shared.body.id, { limit: 5 })] });
+    assert.equal(a.body.results.g.status, 200, JSON.stringify(a.body));
+    assert.deepEqual(a.body.results.g.body.columns, [{ key: "status" }, { key: "code" }]);
+    assert.deepEqual(a.body.results.g.body.records.map((r: { fields: { code: string } }) => r.fields.code), ["sh010"]);
+    assert.equal(a.body.results.g.body.view.name, "Shots");
+    // Without a project every visible project's rows come, paged.
+    const all = await call("admin", "POST", "/api/view", { view: shared.body.id, limit: 1 });
+    assert.equal(all.body.records.length, 1);
+    assert.ok(all.body.nextCursor);
+    // Ann cannot see shot status: the column is gone and no record carries it.
+    const ann = await call("ann", "POST", "/api/read-many", { project, requests: [req(shared.body.id), { ...req(byStatus.body.id), key: "w" }, { ...req(own.body.id), key: "o" }] });
+    assert.equal(ann.body.results.g.status, 200);
+    assert.deepEqual(ann.body.results.g.body.columns, [{ key: "code" }]);
+    assert.doesNotMatch(JSON.stringify(ann.body.results.g.body), /status|wtg/);
+    assert.equal(ann.body.results.w.status, 403, "a view filtering by a hidden field");
+    assert.equal(ann.body.results.o.status, 404, "someone's private view");
+    assert.equal((await call("ann", "POST", "/api/view", { view: 999999 })).status, 404);
+    assert.equal((await call("admin", "POST", "/api/view", { view: shared.body.id, limit: 51 })).status, 400);
+    // The widget is saved in the overview and reaches Ann (the view is checked when read).
+    const grid = { key: "grid", display: "grid", read: "view", body: { view: shared.body.id, limit: 25 }, title: "Shots" };
+    const note = { key: "note", display: "note", read: "none", body: {}, options: { text: "Read **this**" } };
+    assert.equal((await call("admin", "PUT", `/api/projects/${project}/overview`, { widgets: [grid, note] })).status, 200);
+    try {
+      const seen = (await call("ann", "GET", "/api/ui-settings")).body.settings["ui.overview"].projects[String(project)];
+      assert.deepEqual(seen.widgets.map((x: Widget) => x.key), ["grid", "note"]);
+      assert.equal((await call("admin", "POST", "/api/read-many", { requests: [{ key: "n", read: "none", body: {} }] })).status, 400, "a note is never read");
+    } finally {
+      assert.equal((await call("admin", "PUT", `/api/projects/${project}/overview`, { widgets: null })).status, 200);
     }
   });
 

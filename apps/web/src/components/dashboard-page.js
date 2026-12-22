@@ -36,6 +36,9 @@ import { MAX_WIDGETS, breakdownParts, gridHref, progressRows, readManyBody, reco
 import { realtime } from "../lib/realtime.js";
 import { choicesOf, entityType } from "../lib/schema.js";
 import { fitsEditor } from "../lib/widget-editor.js";
+import { noteBlocks } from "../lib/note-markdown.js";
+import { applyRowChanges, cellValue, rowsSpec, viewHref } from "../lib/view-widget.js";
+import { resolvePath } from "../lib/field-paths.js";
 import { openWidgetEditor } from "./widget-editor.js";
 import { openMenu } from "../ui/popover.js";
 import { icon } from "../ui/icons.js";
@@ -47,6 +50,9 @@ import { scrubAttrs } from "../ui/scrub.js";
  * @typedef {import("../lib/schema.js").Schema} Schema
  * @typedef {import("../lib/dashboard-layout.js").Place} Place
  */
+
+/** Field types drawn as numbers, right-aligned in a grid widget. */
+const NUMERIC = new Set(["number", "percent", "duration", "currency", "timecode"]);
 
 /** Changes arriving in a burst refresh the widgets at most this often. */
 const REFRESH_MS = 1500;
@@ -85,6 +91,8 @@ export class DashboardPage extends HTMLElement {
   cards = new Map();
   /** @type {Array<() => void>} */
   unwatch = [];
+  /** Grid widgets' live rows (ADR-0074): one subscription per widget to its shown rows, by key. @type {Map<string, { spec: string, stop: () => void }>} */
+  rowSubs = new Map();
   /** Widget keys waiting for a refresh. */
   stale = new Set();
   /** @type {ReturnType<typeof setTimeout> | undefined} */
@@ -154,6 +162,8 @@ export class DashboardPage extends HTMLElement {
     this.loading = false;
     for (const stop of this.unwatch) stop();
     this.unwatch = [];
+    for (const sub of this.rowSubs.values()) sub.stop();
+    this.rowSubs.clear();
     this.stale.clear();
     clearTimeout(this.timer);
     this.timer = undefined;
@@ -588,6 +598,7 @@ export class DashboardPage extends HTMLElement {
 
   /** @param {Widget} w */
   titleOf(w) {
+    if (w.display === "note" && !w.title && !w.titleKey) return t("noteWidget.title");
     return (w.titleKey ? tOptional(w.titleKey) : null) ?? w.title ?? (w.type ? (this.schema && entityType(this.schema, w.type)?.labelPlural) ?? w.type : w.key);
   }
 
@@ -597,7 +608,7 @@ export class DashboardPage extends HTMLElement {
    * @param {string | number | null} [count]
    */
   header(w, count = null) {
-    const href = gridHref(w, this.projectId, { notesType: this.notesType });
+    const href = w.read === "view" ? this.viewLink(w) : gridHref(w, this.projectId, { notesType: this.notesType });
     const title = this.titleOf(w);
     const preview = this.previewing;
     const editing = this.editPlaces !== null && !preview;
@@ -656,6 +667,11 @@ export class DashboardPage extends HTMLElement {
   draw(w) {
     const card = this.cards.get(w.key);
     if (!card || this.dragging === w.key) return;
+    if (w.read === "none") {
+      card.removeAttribute("aria-busy");
+      this.drawBody(w, card, null);
+      return;
+    }
     const r = this.results.get(w.key);
     if (!r) {
       card.setAttribute("aria-busy", "true");
@@ -664,7 +680,10 @@ export class DashboardPage extends HTMLElement {
     }
     card.removeAttribute("aria-busy");
     if (r.status !== 200) {
-      this.drawFailure(w, r.status === 0 ? String(r.body?.message ?? t("overview.failed")) : r.status === 403 ? t("overview.forbidden") : t("overview.failed"));
+      // A grid widget's view: gone or no longer shared (404), or filtering by a field hidden from this reader (403).
+      const view = w.read === "view" ? (r.status === 404 ? t("viewWidget.gone") : r.status === 403 ? t("viewWidget.forbidden") : null) : null;
+      this.drawFailure(w, view ?? (r.status === 0 ? String(r.body?.message ?? t("overview.failed")) : r.status === 403 ? t("overview.forbidden") : t("overview.failed")), view === null);
+      this.syncRows(w, null);
       return;
     }
     this.drawing = w.key;
@@ -673,6 +692,37 @@ export class DashboardPage extends HTMLElement {
     } finally {
       this.drawing = null;
     }
+    if (w.read === "view") this.syncRows(w, r.body);
+  }
+
+  /**
+   * Keeps a grid widget's shown rows current by key (rule 5): a subscription to the view's filter narrowed to those
+   * rows applies edits at once and drops rows that leave the view; rows entering it come with the page read again
+   * after `aggregates_stale` (the page watches the view's type), which also moves the subscription to the new rows.
+   * @param {Widget} w
+   * @param {any} body the `view` read's answer, or null to stop
+   */
+  syncRows(w, body) {
+    const spec = body ? rowsSpec(body) : null;
+    const key = spec ? JSON.stringify(spec) : "";
+    const old = this.rowSubs.get(w.key);
+    if (old?.spec === key) return;
+    old?.stop();
+    this.rowSubs.delete(w.key);
+    if (!spec || !this.isConnected) return;
+    const stop = realtime.subscribe(spec, (msg) => {
+      if (msg.t === "delta") {
+        const r = this.results.get(w.key);
+        if (r?.status !== 200) return;
+        const next = applyRowChanges(r.body, /** @type {any} */ (msg.changes));
+        if (!next.changed) return;
+        this.results.set(w.key, { status: 200, body: next.answer });
+        this.draw(w);
+        // A row left the view: the page is read again to fill its place.
+        if (next.removed) this.markStale([w.key]);
+      } else if (msg.t === "reload" || msg.t === "columns_stale") this.markStale([w.key]);
+    });
+    this.rowSubs.set(w.key, { spec: key, stop });
   }
 
   /**
@@ -707,6 +757,10 @@ export class DashboardPage extends HTMLElement {
       case "burnup":
       case "burndown":
         return render(card, ...this.burnChart(w, body));
+      case "grid":
+        return render(card, ...this.viewGrid(w, body));
+      case "note":
+        return render(card, ...this.note(w));
     }
   }
 
@@ -714,7 +768,7 @@ export class DashboardPage extends HTMLElement {
    * @param {Widget} w
    * @param {string} message
    */
-  drawFailure(w, message) {
+  drawFailure(w, message, retry = true) {
     const card = this.cards.get(w.key);
     if (!card) return;
     card.removeAttribute("aria-busy");
@@ -726,7 +780,7 @@ export class DashboardPage extends HTMLElement {
         { class: "ct-overview__state ct-form__error", role: "alert" },
         message,
         " ",
-        h("button", { type: "button", class: "ct-button ct-button--quiet", onclick: () => this.retry(w) }, t("overview.retry")),
+        retry ? h("button", { type: "button", class: "ct-button ct-button--quiet", onclick: () => this.retry(w) }, t("overview.retry")) : null,
       ),
     );
   }
@@ -1586,6 +1640,118 @@ export class DashboardPage extends HTMLElement {
         ),
       ),
       p.cut ? h("p", { class: "ct-muted ct-chart__note" }, t("pivot.truncated")) : null,
+    ];
+  }
+
+  /**
+   * Where a grid widget's title and "Open view" lead: the view opened in its type's grid.
+   * @param {Widget} w
+   * @param {any} [answer] the widget's `view` answer (the page's own, unless given: the editor's preview)
+   */
+  viewLink(w, answer = this.results.get(w.key)?.body) {
+    const view = answer?.view ?? (typeof w.type === "string" && typeof w.body.view === "number" ? { id: w.body.view, entityType: w.type, project: null, name: "" } : null);
+    if (!view || !this.schema) return null;
+    return viewHref(view, this.projectId, entityType(this.schema, view.entityType));
+  }
+
+  /**
+   * A saved view's rows (ADR-0074): its columns as the reader may see them, up to the widget's row count; a row opens
+   * its record, the title and "Open view" open the view in its grid. Wide tables scroll inside the card.
+   * @param {Widget} w
+   * @param {any} body the `view` read's answer
+   */
+  viewGrid(w, body) {
+    const records = Array.isArray(body?.records) ? body.records : [];
+    const view = body?.view;
+    const type = this.schema && view ? entityType(this.schema, view.entityType) : null;
+    if (!type || !this.schema) return this.empty(w);
+    const schema = this.schema;
+    /** @type {{ column: { key: string, path?: string }, field: import("../lib/schema.js").Field, label: string }[]} */
+    const columns = (Array.isArray(body.columns) ? body.columns : [])
+      .map((/** @type {{ key: string, path?: string }} */ c) => {
+        const field = c.path !== undefined ? (resolvePath(schema, type.key, c.path)?.field ?? null) : (type.fields.find((f) => f.key === c.key) ?? null);
+        const label = c.path !== undefined ? (resolvePath(schema, type.key, c.path)?.label ?? c.key) : (field?.label ?? c.key);
+        return { column: c, field, label };
+      })
+      .filter((/** @type {{ field: unknown }} */ c) => c.field !== null);
+    /** @param {import("../lib/schema.js").Field} f @param {unknown} v @returns {(string | HTMLElement)[]} */
+    const cell = (f, v) => {
+      if (v === null || v === undefined || v === "") return [h("span", { class: "ct-muted" }, "–")];
+      if (f.type === "status" || f.type === "enum") return (Array.isArray(v) ? v : [v]).map((x) => this.chip(f, x));
+      if (f.type === "entity") return [(Array.isArray(v) ? v : [v]).map((x) => this.label(f, x).text).join(", ")];
+      return [formatValue(f, v, { linkName: (ref) => this.label(null, ref).text })];
+    };
+    const open = this.viewLink(w, body);
+    const more = body.nextCursor ? `${records.length}+` : records.length;
+    if (!records.length) return [this.header(w, 0), h("p", { class: "ct-muted ct-overview__state" }, t("viewWidget.empty")), open ? h("a", { class: "ct-overview__more", href: open }, t("viewWidget.open")) : null];
+    /** @param {any} r */
+    const href = (r) => recordHref({ type: type.key, id: r.id }, this.projectId, type, this.notesType);
+    const name = (/** @type {any} */ r) => (type.displayField ? String(r.fields[type.displayField] ?? "") : "") || `#${r.id}`;
+    return [
+      this.header(w, more),
+      h(
+        "div",
+        { class: "ct-viewgrid" },
+        h(
+          "table",
+          { class: "ct-viewgrid__table" },
+          h("caption", { class: "ct-visually-hidden" }, this.titleOf(w)),
+          h("thead", {}, h("tr", {}, columns.map((c) => h("th", { scope: "col", class: NUMERIC.has(c.field.type) ? "ct-num" : "" }, c.label)))),
+          h(
+            "tbody",
+            {},
+            records.map((/** @type {any} */ r) => {
+              const first = columns[0];
+              const link = h("a", { href: href(r), class: "ct-viewgrid__link" }, first ? cell(first.field, cellValue(r, first.column)) : name(r));
+              return h(
+                "tr",
+                {
+                  class: "ct-viewgrid__row",
+                  // The whole row opens the record; the link in its first cell is what keys and screen readers use.
+                  onclick: /** @type {EventListener} */ (
+                    (e) => {
+                      if (this.previewing || /** @type {Element} */ (e.target).closest("a")) return;
+                      link.click();
+                    }
+                  ),
+                },
+                columns.map((c, i) => h("td", { class: NUMERIC.has(c.field.type) ? "ct-num" : "" }, i === 0 ? link : cell(c.field, cellValue(r, c.column)))),
+              );
+            }),
+          ),
+        ),
+      ),
+      open ? h("a", { class: "ct-overview__more", href: open }, body.nextCursor ? t("viewWidget.openMore") : t("viewWidget.open")) : null,
+    ];
+  }
+
+  /**
+   * A note (ADR-0074): its text as a small markdown subset, built from text nodes only (never as HTML).
+   * @param {Widget} w
+   */
+  note(w) {
+    const blocks = noteBlocks(w.options?.text);
+    /** @param {import("../lib/note-markdown.js").Inline[]} parts @returns {(Node | string)[]} */
+    const inline = (parts) =>
+      parts.map((p) => {
+        if (p.t === "text") return p.v;
+        if (p.t === "b") return h("strong", {}, inline(p.c));
+        if (p.t === "i") return h("em", {}, inline(p.c));
+        const external = !p.href.startsWith("/");
+        return h("a", { href: p.href, ...(external ? { target: "_blank", rel: "noopener noreferrer" } : {}) }, inline(p.c));
+      });
+    const tags = /** @type {const} */ ({ 1: "h3", 2: "h4", 3: "h5" });
+    return [
+      this.header(w),
+      blocks.length
+        ? h(
+            "div",
+            { class: "ct-note-widget" },
+            blocks.map((b) =>
+              b.t === "h" ? h(tags[b.level], {}, inline(b.c)) : b.t === "p" ? h("p", {}, inline(b.c)) : h(b.t, {}, b.items.map((item) => h("li", {}, inline(item)))),
+            ),
+          )
+        : h("p", { class: "ct-muted ct-overview__state" }, t("noteWidget.empty")),
     ];
   }
 

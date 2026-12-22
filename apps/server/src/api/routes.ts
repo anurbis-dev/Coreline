@@ -49,7 +49,7 @@ import { DeckError, DeckRouter } from "../realtime/decks.ts";
 import { MemberError } from "../projects/members.ts";
 import { registerNotificationRoutes } from "./notification-routes.ts";
 import { NotificationError } from "../notifications/notifications.ts";
-import { ViewError } from "../data/views.ts";
+import { MAX_VIEW_ROWS, ViewError, viewRead } from "../data/views.ts";
 import { PipelineError, PipelineService } from "../pipeline/pipeline.ts";
 import { PathError } from "@coreline/shared";
 import { FileError, type FileService } from "../files/files.ts";
@@ -697,6 +697,50 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
         const values = await computeColumns(deps.pool, schema, access, body.type, result.records, body.columns, body.timeZone, deps.files);
         return { ...result, records: result.records.map((r) => ({ ...r, columns: values.get(r.id) ?? {} })) };
       });
+
+      // A saved view's rows for a dashboard's grid widget (ADR-0074): the view as the reader may see and use it, its
+      // columns, and one page of its rows through the same query as /query, as the reader.
+      api.post(
+        "/view",
+        {
+          schema: {
+            body: {
+              type: "object",
+              required: ["view"],
+              additionalProperties: false,
+              properties: {
+                view: { type: "integer", minimum: 1 },
+                limit: { type: "integer", minimum: 1, maximum: MAX_VIEW_ROWS },
+                cursor: { type: ["string", "null"] },
+                project: { type: "integer", minimum: 1 },
+                timeZone: TIME_ZONE,
+              },
+            },
+          },
+        },
+        async (req) => {
+          const access = await accessOf(req);
+          const b = req.body as { view: number; limit?: number; cursor?: string | null; project?: number; timeZone?: string };
+          const schema = await schemas.get();
+          const read = await viewRead(deps.pool, access, b.view, b.project ?? null);
+          const result = await queryRecords(
+            deps.pool,
+            schema,
+            { type: read.view.entityType, filter: read.filter ?? undefined, sort: read.sort, limit: b.limit ?? 25, cursor: b.cursor ?? null, ...(b.timeZone ? { timeZone: b.timeZone } : {}) },
+            access,
+          );
+          const paths = read.columns.filter((c) => c.path !== undefined).map((c) => ({ key: c.key, path: c.path! }));
+          const values = paths.length ? await computeColumns(deps.pool, schema, access, read.view.entityType, result.records, paths, b.timeZone, deps.files) : null;
+          return {
+            view: read.view,
+            columns: read.columns,
+            // The filter the rows match, so a client can keep the shown rows current by key (realtime, rule 5).
+            filter: read.filter,
+            records: values ? result.records.map((r) => ({ ...r, columns: values.get(r.id) ?? {} })) : result.records,
+            nextCursor: result.nextCursor,
+          };
+        },
+      );
 
       // Fresh column values for some rows, for example the visible ones after a "columns_stale" notice.
       api.post(

@@ -5,7 +5,24 @@
 
 import { t } from "../i18n/index.js";
 import { api, errorMessageKey } from "../lib/api.js";
-import { COLOR_VALUES, doneFields, EDITOR_BUCKETS, EDITOR_DISPLAYS, fieldsOfKind, fitState, groupLevels, newState, optionKeys, opsFor, problemOf, stateOf, widgetOf } from "../lib/widget-editor.js";
+import {
+  COLOR_VALUES,
+  doneFields,
+  EDITOR_BUCKETS,
+  EDITOR_DISPLAYS,
+  fieldsOfKind,
+  fitState,
+  groupLevels,
+  isChartDisplay,
+  MAX_VIEW_ROWS,
+  newState,
+  NOTE_MAX,
+  optionKeys,
+  opsFor,
+  problemOf,
+  stateOf,
+  widgetOf,
+} from "../lib/widget-editor.js";
 import { measureFields, newKey, valueKey } from "../lib/charts.js";
 import { h, render } from "../lib/dom.js";
 import { FormError, formRow, formSection, hintLine, openForm } from "../lib/form.js";
@@ -133,7 +150,8 @@ export function openWidgetEditor(page, base) {
         // A read the server refused (a field gone, a filter that no longer fits): its reason, the card hidden.
         answer = null;
         card.hidden = true;
-        say(r?.body?.message ? `${t("overview.failed")} ${t("error.details", { details: String(r.body.message) })}` : t(r?.status === 403 ? "overview.forbidden" : "overview.failed"), true);
+        const view = w.read === "view" ? (r?.status === 404 ? t("viewWidget.gone") : r?.status === 403 ? t("viewWidget.forbidden") : null) : null;
+        say(view ?? (r?.body?.message ? `${t("overview.failed")} ${t("error.details", { details: String(r.body.message) })}` : t(r?.status === 403 ? "overview.forbidden" : "overview.failed")), true);
         drawColors();
       }
     } catch (e) {
@@ -153,6 +171,16 @@ export function openWidgetEditor(page, base) {
       answer = null;
       card.hidden = true;
       say(t(problem));
+      drawColors();
+      return;
+    }
+    // A note reads nothing: it is drawn as typed.
+    if (s.display === "note") {
+      seq++;
+      answer = null;
+      say("");
+      page.drawPreview(card, previewWidget(), null);
+      card.hidden = false;
       drawColors();
       return;
     }
@@ -275,8 +303,102 @@ export function openWidgetEditor(page, base) {
     return h("div", { class: "ct-form__field ct-form__field--check" }, h("label", { class: "ct-check" }, box, t(spec.label)));
   };
 
+  /** Saved views per type, for a grid widget: loading, failed, or the ones this reader may use. @type {Map<string, { views: { id: number, name: string, shared: boolean }[] | null, failed: boolean }>} */
+  const viewLists = new Map();
+  /** @param {string} type */
+  const loadViews = (type) => {
+    viewLists.set(type, { views: null, failed: false });
+    const project = page.projectId;
+    api("GET", `/views?type=${encodeURIComponent(type)}${project !== null ? `&project=${project}` : ""}`).then(
+      (r) => {
+        const views = (Array.isArray(r?.views) ? r.views : []).filter((/** @type {any} */ v) => v.fits !== false).map((/** @type {any} */ v) => ({ id: v.id, name: v.name, shared: v.shared }));
+        viewLists.set(type, { views, failed: false });
+        if (s.display === "grid" && s.type === type) draw();
+      },
+      () => {
+        viewLists.set(type, { views: null, failed: true });
+        if (s.display === "grid" && s.type === type) draw();
+      },
+    );
+  };
+
+  /** The settings of a grid or a note (PR 4): a saved view and its rows, or the note's text. */
+  function otherRows() {
+    if (s.display === "note") {
+      const text = /** @type {HTMLTextAreaElement} */ (h("textarea", { class: "ct-input ct-widget-editor__text", id: idOf("text"), rows: "10", maxlength: String(NOTE_MAX) }));
+      text.value = s.text;
+      text.addEventListener("input", () => {
+        s = { ...s, text: text.value };
+        refresh();
+      });
+      return [formRow(t("noteWidget.text"), text, { id: text.id, wide: true, hint: t("noteWidget.hint") })];
+    }
+    const typeSelect = select("type", types.map((x) => ({ value: x.key, label: x.labelPlural })), s.type, (v) => {
+      s = { ...s, type: v, view: null };
+    });
+    const list = viewLists.get(s.type);
+    if (s.type && !list) loadViews(s.type);
+    /** @type {HTMLElement} */
+    let viewControl;
+    if (!list || (list.views === null && !list.failed)) viewControl = h("span", { class: "ct-muted", role: "status" }, t("viewWidget.loadingViews"));
+    else if (list.failed)
+      viewControl = h(
+        "span",
+        { class: "ct-form__error", role: "alert" },
+        t("viewWidget.viewsFailed"),
+        " ",
+        h("button", { type: "button", class: "ct-button ct-button--quiet", onclick: () => (loadViews(s.type), draw()) }, t("overview.retry")),
+      );
+    else if (!list.views?.length) viewControl = h("span", { class: "ct-muted" }, t("viewWidget.noViews"));
+    else {
+      const views = list.views;
+      // A view no longer listed (deleted, not shared any more) is named so the choice is not silently changed.
+      const missing = s.view !== null && !views.some((v) => v.id === s.view);
+      viewControl = select(
+        "view",
+        [
+          ...(s.view === null ? [{ value: "", label: t("viewWidget.pickView") }] : []),
+          ...(missing ? [{ value: String(s.view), label: t("viewWidget.missingView", { id: String(s.view) }) }] : []),
+          ...views.map((v) => ({ value: String(v.id), label: v.shared ? v.name : t("viewWidget.personal", { name: v.name }) })),
+        ],
+        s.view === null ? "" : String(s.view),
+        (v) => {
+          s = { ...s, view: v ? Number(v) : null };
+        },
+      );
+    }
+    const rows = /** @type {HTMLInputElement} */ (h("input", { class: "ct-input ct-widget-editor__top", id: idOf("rows"), type: "number", min: "1", max: String(MAX_VIEW_ROWS), step: "1" }));
+    rows.value = String(s.rows);
+    rows.addEventListener("change", () => {
+      const n = Math.round(Number(rows.value));
+      s = { ...s, rows: Number.isFinite(n) ? Math.min(MAX_VIEW_ROWS, Math.max(1, n)) : s.rows };
+      rows.value = String(s.rows);
+      refresh();
+    });
+    return [
+      formRow(t("widgetEditor.type"), typeSelect, { id: typeSelect.id }),
+      formRow(t("viewWidget.view"), viewControl, { id: idOf("view"), hint: t("viewWidget.viewHint") }),
+      formRow(t("viewWidget.rows"), rows, { id: rows.id, hint: t("viewWidget.rowsHint", { max: MAX_VIEW_ROWS }) }),
+    ];
+  }
+
   /** Draws the settings for the choices as they are now; focus returns to the control that changed. @param {string} [focus] */
   function draw(focus) {
+    if (!isChartDisplay(s.display)) {
+      render(
+        element,
+        formRow(t("widgetEditor.title"), title, { id: title.id }),
+        formRow(
+          t("widgetEditor.display"),
+          select("display", EDITOR_DISPLAYS.map((d) => ({ value: d, label: t(`widgetEditor.display.${d}`) })), s.display, (v) => update({ display: v })),
+          { id: idOf("display") },
+        ),
+        ...otherRows(),
+      );
+      if (focus) /** @type {HTMLElement | null} */ (element.querySelector(`#${focus}`))?.focus();
+      refresh();
+      return;
+    }
     const fields = fieldsOf(s.type);
     const levels = groupLevels(s.display);
     const labels = LEVEL_LABELS[s.display] ?? [];

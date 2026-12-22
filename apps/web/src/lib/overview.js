@@ -17,7 +17,19 @@ export const OVERVIEW = 'ui.overview';
 export const MAX_WIDGETS = 20;
 
 /** Displays this client draws; a widget with another one is skipped (a newer server may know more). */
-export const DISPLAYS = ["progress", "breakdown", "list", "strip", "activity", "team", "bar", "pie", "line", "kpi", "pivot", "burnup", "burndown"];
+export const DISPLAYS = ["progress", "breakdown", "list", "strip", "activity", "team", "bar", "pie", "line", "kpi", "pivot", "burnup", "burndown", "grid", "note"];
+
+/**
+ * The entity type a widget's read counts or lists: its body's, or for a saved view's grid (ADR-0074) the view's type,
+ * which the widget keeps as its `type`. A note reads nothing.
+ * @param {Widget} w
+ * @returns {string | undefined}
+ */
+export function readTypeOf(w) {
+  if (w.read === "none") return undefined;
+  if (w.read === "view") return typeof w.type === "string" ? w.type : undefined;
+  return typeof w.body.type === "string" ? w.body.type : undefined;
+}
 
 /**
  * The widgets of a project: its own list when the setting has one, else the studio's; only displays this client knows.
@@ -153,7 +165,7 @@ export function donePercent(parts, done) {
  * @returns {string[]} widget keys
  */
 export function staleWidgets(widgets, type) {
-  return widgets.filter((w) => w.read === "activity" || w.read === "members" || w.body.type === type).map((w) => w.key);
+  return widgets.filter((w) => w.read === "activity" || w.read === "members" || readTypeOf(w) === type).map((w) => w.key);
 }
 
 /**
@@ -164,7 +176,7 @@ export function staleWidgets(widgets, type) {
  * @returns {string[]}
  */
 export function watchedTypes(widgets, types = []) {
-  const read = widgets.map((w) => w.body.type).filter((x) => typeof x === "string");
+  const read = widgets.map(readTypeOf).filter((x) => typeof x === "string");
   const feed = widgets.some((w) => w.read === "activity") ? types.filter((x) => x.projectScoped && x.enabled !== false).map((x) => x.key) : [];
   return [...new Set([...read, ...feed])].sort();
 }

@@ -604,6 +604,10 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     assert.equal((await ok("ann", ["views", "list", "task"])).views[0].name, "Mine");
     assert.equal((await ok("admin", ["views", "update", String(v.id), "--name", "Animation", "--version", String(v.version)])).name, "Animation");
     assert.equal((await cli("admin", ["views", "create", "task", "--name", "bad", "--definition", '{"fields":["nope"]}'])).code, EXIT.invalid);
+    // A dashboard grid widget's read (ADR-0074): the view's columns and a page of rows.
+    const rows = await ok("ann", ["views", "rows", String(v.id), "--limit", "5"]);
+    assert.deepEqual([rows.view.id, rows.columns.map((c: { key: string }) => c.key)], [v.id, ["name", "status"]]);
+    assert.ok(Array.isArray(rows.records));
     // Default views per project and role (ADR-0065).
     assert.deepEqual((await ok("admin", ["views", "default", "set", "task", "--view", String(v.id), "--role", "artist"])).slot, { entityType: "task", project: null, role: "artist" });
     assert.equal((await ok("admin", ["views", "default", "list", "task"])).defaults[0].view.id, v.id);
@@ -984,7 +988,8 @@ describe("coreline tasks on the starter setup (ADR-0059)", { skip: skipWithoutDb
   test("dashboards: create, list, show with data, update, delete (ADR-0074)", async () => {
     const chart = { key: "by_status", display: "bar", read: "aggregate", type: "task", body: { type: "task", groupBy: ["status"], aggregates: [{ op: "count" }] }, grid: { x: 0, y: 0, w: 6, h: 3 } };
     const file = join(dir, "dashboard.json");
-    await writeFile(file, JSON.stringify({ widgets: [chart] }));
+    const note = { key: "note", display: "note", read: "none", body: {}, options: { text: "# Hello" } };
+    await writeFile(file, JSON.stringify({ widgets: [chart, note] }));
     const d = await cli(["dashboards", "create", "--name", "Delivery", "--all-projects", "--shared", file]);
     assert.equal(d.visibility, "shared");
     assert.equal(d.project, null);
@@ -992,6 +997,7 @@ describe("coreline tasks on the starter setup (ADR-0059)", { skip: skipWithoutDb
     const shown = await cli(["dashboards", "show", String(d.id), "--project", String(ids.project), "--data"]);
     assert.equal(shown.data.by_status.status, 200);
     assert.equal(shown.data.by_status.body.count, 2);
+    assert.equal(shown.data.note, undefined);
     const u = await cli(["dashboards", "update", String(d.id), "--name", "Delivery 2", "--private", "--version", String(d.version)]);
     assert.deepEqual([u.name, u.visibility], ["Delivery 2", "private"]);
     assert.equal((await cli(["dashboards", "delete", String(d.id)])).deleted, d.id);

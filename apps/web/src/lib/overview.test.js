@@ -45,6 +45,13 @@ test("which widgets a change makes stale, and what to watch", () => {
   const types = [{ key: "playlist", projectScoped: true }, { key: "person", projectScoped: false }, { key: "episode", projectScoped: true, enabled: false }];
   assert.deepEqual(watchedTypes(W, types), ["playlist", "shot", "task"]);
   assert.deepEqual(watchedTypes([W[0]], types), ["task"]);
+  // A saved view's grid is about its view's type (kept as the widget's type); a note about nothing (ADR-0074).
+  const grid = { key: "g", display: "grid", read: "view", type: "version", body: { view: 3 } };
+  const note = { key: "n", display: "note", read: "none", type: "shot", body: {} };
+  assert.deepEqual(watchedTypes([grid, note]), ["version"]);
+  assert.deepEqual(staleWidgets([grid, note], "version"), ["g"]);
+  assert.deepEqual(staleWidgets([grid, note], "shot"), []);
+  assert.deepEqual(readManyBody([grid, note], 7).requests, [{ key: "g", read: "view", body: { view: 3 } }]);
 });
 
 test("record pages: notes on their page, the project on its overview, studio types under /data", () => {

@@ -147,3 +147,31 @@ test("widgets the editor shows as they are", () => {
   assert.equal(fitsEditor({ ...w, body: { ...w.body, aggregates: [{ op: "count" }, { op: "sum", field: "cost" }] } }, fields), false, "more measures than it edits");
   assert.equal(fitsEditor({ ...w, display: "progress" }, fields), false);
 });
+
+test("grid and note widgets (PR 4): their own settings, built in the server's shapes", () => {
+  const fields = [{ key: "status", type: "status", label: "Status" }];
+  const start = newState([{ key: "shot", fields }]);
+  // Switching to a grid keeps the chart's choices for a switch back.
+  const grid = fitState({ ...start, display: "grid" }, fields);
+  assert.deepEqual(grid.groups, start.groups);
+  assert.equal(problemOf(grid, fields), "viewWidget.noView");
+  const chosen = { ...grid, view: 12, rows: 80, title: " Shots " };
+  assert.equal(problemOf(chosen, fields), null);
+  const w = widgetOf(chosen, "g", { key: "g", display: "grid", read: "view", body: { view: 3 }, grid: { x: 0, y: 0, w: 6, h: 4 } });
+  assert.deepEqual(w, { key: "g", display: "grid", read: "view", type: "shot", title: "Shots", body: { view: 12, limit: 50 }, grid: { x: 0, y: 0, w: 6, h: 4 } });
+  assert.deepEqual(stateOf(w).view, 12);
+  assert.equal(stateOf(w).rows, 50);
+  assert.equal(stateOf({ ...w, body: { view: 12 } }).rows, 25);
+  assert.equal(isEditable(w), true);
+  assert.equal(fitsEditor(w, []), true);
+  assert.equal(isEditable({ display: "grid", read: "query" }), false);
+  // A note: text only, never empty.
+  const note = { ...start, display: "note", text: "  " };
+  assert.equal(problemOf(note, fields), "noteWidget.noText");
+  const n = widgetOf({ ...note, text: "# Hi", title: "" }, "n");
+  assert.deepEqual(n, { key: "n", display: "note", read: "none", body: {}, options: { text: "# Hi" } });
+  assert.equal(stateOf(n).text, "# Hi");
+  assert.equal(widgetOf({ ...note, text: "x".repeat(5000) }, "n").options?.text?.length, 4000);
+  assert.equal(isEditable(n), true);
+  assert.equal(isEditable({ display: "note", read: "count" }), false);
+});
