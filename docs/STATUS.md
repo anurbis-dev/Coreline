@@ -487,7 +487,14 @@ Gantt fast planning (owner request, ADR-0071; five PRs, `stage/p19-gantt-*`):
   - **CLI.** `coreline tasks move ID[,ID...] --days N [--shift]`.
   - **Measured** (`docs/benchmarks/2026-12-22-gantt-save.md`, 100k tasks): the hub task with 200 dependents takes 102 ms p95 (the budget is 300 ms; it was 276 ms on the same machine before this change, and the 2026-12-21 report measured 455 ms). 50 selected tasks with 150 dependents take 170 ms p95. The walk's `@> ANY` GIN query is now most of the cost.
   - ADR-0071 has an amendment with the details. Screenshots: `docs/plans/shotgrid-parity/p19/gantt-multiselect-marquee.png`, `gantt-multiselect-moved.png`.
-- Next: (4) working days, (5) hover tooltip.
+- **(4) Working days (`stage/p19-gantt-working-days`, 2026-12-22)**:
+  - **Shared calendar.** `packages/shared/src/calendar.ts` (`isWorkday`, `workdaysBetween`, `workdayDiff`, `addWorkdays`; Monday to Friday, holidays later as a setting) replaces the workload code's copy. `schedule.ts` adds `shiftWorkdays` (each segment starts N working days later and keeps its working days), `addWorkdaysTo`, `workdayDiffOf`.
+  - **Server.** `POST /api/tasks/schedule` takes `days: "calendar" | "working"` (default calendar) on the single and `moves` forms. In working days the amount is the working days the end passed, and each dependent moves by that many from its own dates (`shiftWorkdays`; one date: that date). Needs date start and end (400 otherwise). The moved tasks' own dates are not snapped; a moved split task without `pauses` takes them along segment by segment when its new dates match.
+  - **Web.** Toggle "Working days" in the Gantt bar (`config.ganttWorkdays`, on by default, shown when start and end are dates). Drags count working days passed from the edge dragged and preview snapped; a group drag counts from the bar pressed; an arrow key is one working day; the request carries `days: "working"`. Weekends are shaded under the rows, weekend day numbers dimmed. Helpers `workdaysOn`, `workdayDrag`, `dragDates(..., workdays)`, `groupDrag(..., workdays)` in `lib/gantt.js`. Split, join and segment moves stay in calendar days (ADR-0071).
+  - **CLI.** `coreline tasks move IDS --days N --working-days`, `coreline tasks schedule ... --working-days`.
+  - **Measured** (`docs/benchmarks/2026-12-22-gantt-working-days.md`, 100k tasks): working-day moves cost as calendar ones (hub with 200 dependents 182 ms p95, 50 selected with 150 dependents 156 ms p95; budget 300 ms). The bench now vacuums the task table before each case (earlier cases' dead rows were inflating later ones).
+  - ADR-0071 amendment "working days details". Screenshots: `docs/plans/shotgrid-parity/p19/gantt-workdays.png`, `gantt-workdays-moved.png`.
+- Next: (5) hover tooltip on bars (name, dates, duration in working days via `workdaysBetween`, assignees, status, waits for; segment under the pointer for split tasks; keyboard focus too; none on touch).
 
 ShotGrid parity stage 12 (B5 bookings and workload, ADR-0064; then B9 role layouts, then A6 dailies after checking with the owner):
 - **(1) Bookings and workload (`stage/p12-workload`)**:

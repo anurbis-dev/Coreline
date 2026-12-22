@@ -2,6 +2,8 @@
 // "YYYY-MM-DD" dates, used by the server's schedule route, the web Gantt and the CLI, so all three split, join and move
 // segments the same way. Both days of a range are included; every segment is at least one day long.
 
+import { addWorkdays, workdayDiff, workdaysBetween } from "./calendar.ts";
+
 export interface DayRange {
   from: string;
   to: string;
@@ -161,4 +163,38 @@ export function moveSegment(t: SplitDates, index: number, days: number): SplitDa
 /** A task moved by whole days, its pauses with it. */
 export function shiftSplit(t: SplitDates, days: number): SplitDates {
   return { start: addDays(t.start, days), end: addDays(t.end, days), pauses: toRanges(rangesOf(t.pauses).map(([a, b]): [number, number] => [a + days, b + days])) };
+}
+
+/**
+ * A task moved by `n` working days (ADR-0071, `days: "working"`): each segment's first day moves by `n` working days
+ * and the segment keeps its length in working days, so every date lands on a working day and the task keeps its work.
+ * A pause made only of days off can close (the segments join); a segment never runs into the one before it.
+ */
+export function shiftWorkdays(t: SplitDates, n: number): SplitDates {
+  if (n === 0) return t;
+  const out: [number, number][] = [];
+  for (const [a, b] of segmentDays(t)) {
+    const len = workdaysBetween(a, b);
+    let from = addWorkdays(a, n);
+    let to = len > 0 ? addWorkdays(from, len - 1) : from + (b - a);
+    const prev = out[out.length - 1];
+    if (prev && from <= prev[1]) {
+      to += prev[1] + 1 - from;
+      from = prev[1] + 1;
+    }
+    out.push([from, to]);
+  }
+  return fromSegments(out);
+}
+
+/** A single date ("YYYY-MM-DD") moved by `n` working days. */
+export function addWorkdaysTo(s: string, n: number): string {
+  return dateOfDay(addWorkdays(dayNumber(s) as number, n));
+}
+
+/** Working days passed from one date to another (positive later); null unless both are dates. */
+export function workdayDiffOf(a: unknown, b: unknown): number | null {
+  const x = dayNumber(a);
+  const y = dayNumber(b);
+  return x !== null && y !== null ? workdayDiff(x, y) : null;
 }

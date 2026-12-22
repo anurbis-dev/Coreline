@@ -19,7 +19,8 @@
  * @typedef {{ start?: string, end?: string, pauses?: import("/shared/schedule.ts").DayRange[] | null }} ScheduleDates
  */
 
-import { dayNumber, fitPauses, segmentsOf } from "/shared/schedule.ts";
+import { addWorkdays, workdayDiff } from "/shared/calendar.ts";
+import { dayNumber, fitPauses, segmentsOf, shiftWorkdays } from "/shared/schedule.ts";
 
 const DAY = 86_400_000;
 
@@ -104,20 +105,45 @@ export function barOf(fields, gm) {
 }
 
 /**
+ * Whether the Gantt counts working days (ADR-0071): the page's toggle is on and both dates are date fields (a working
+ * day is a whole day; date-times move as they are).
+ * @param {GanttModel} gm
+ * @param {boolean} on
+ */
+export function workdaysOn(gm, on) {
+  return on && gm.start.type === "date" && gm.end.type === "date";
+}
+
+/**
+ * The working days a pointer drag of `days` calendar days gives a bar, counted from the edge dragged (the start for a
+ * move): the edge snaps from working day to working day, and a weekend under the pointer moves nothing yet.
+ * @param {Bar} bar
+ * @param {DragMode} mode
+ * @param {number} days
+ */
+export function workdayDrag(bar, mode, days) {
+  const from = mode === "end" ? bar.to - 1 : bar.from;
+  return workdayDiff(from, from + Math.round(days));
+}
+
+/**
  * The dates a drag gives: the bar moved, or one of its ends moved, by a number of days (whole days when either field
  * is a date). Only dates the task has, or the one end dragged, are written; an end never passes the other.
  * @param {Bar} bar
  * @param {GanttModel} gm
  * @param {DragMode} mode
  * @param {number} days
+ * @param {boolean} [workdays] `days` counts working days (see `workdaysOn`): each date lands on a working day, and a
+ *   moved task keeps its working days, segment by segment when it is split (the shared `shiftWorkdays`)
  * A split task's pauses move with it, and stay on their days on a resize (the ones no longer inside dropped).
  * @returns {ScheduleDates | null} null when nothing changes
  */
-export function dragDates(bar, gm, mode, days) {
+export function dragDates(bar, gm, mode, days, workdays = false) {
   const whole = gm.start.type === "date" || gm.end.type === "date";
   const by = whole ? Math.round(days) : days;
   // A start after the end is fixed in the table first: a drag would write dates nobody chose.
   if (by === 0 || bar.inverted) return null;
+  if (workdays && workdaysOn(gm, true)) return workdayDates(bar, mode, by);
   const endValue = (/** @type {number} */ to) => valueOf(gm.end.type === "date" ? to - 1 : to, gm.end.type);
   /** @type {ScheduleDates} */
   const out = {};
@@ -140,6 +166,43 @@ export function dragDates(bar, gm, mode, days) {
     if (mode === "move") out.pauses = pauses.map((p) => ({ from: at(p.from), to: at(p.to) }));
     else out.pauses = fitPauses(out.start ?? valueOf(bar.from, "date"), out.end ?? valueOf(bar.to - 1, "date"), pauses);
   }
+  return out;
+}
+
+/**
+ * `dragDates` in working days: the bar's dates as date values, moved or resized by `by` working days.
+ * @param {Bar} bar
+ * @param {DragMode} mode
+ * @param {number} by
+ * @returns {ScheduleDates | null}
+ */
+function workdayDates(bar, mode, by) {
+  const date = (/** @type {number} */ d) => valueOf(d, "date");
+  /** @type {ScheduleDates} */
+  const out = {};
+  if (mode === "move") {
+    if (bar.start && bar.end) {
+      const next = shiftWorkdays({ start: date(bar.from), end: date(bar.to - 1), pauses: bar.segments ? pausesOf(bar) : null }, by);
+      out.start = next.start;
+      out.end = next.end;
+      if (bar.segments) out.pauses = next.pauses;
+      return out;
+    }
+    if (bar.start) out.start = date(addWorkdays(bar.from, by));
+    else if (bar.end) out.end = date(addWorkdays(bar.to - 1, by));
+    else return null;
+    return out;
+  }
+  if (mode === "start") {
+    const from = Math.min(addWorkdays(bar.from, by), bar.to - 1);
+    if (from === bar.from) return null;
+    out.start = date(from);
+  } else {
+    const last = Math.max(addWorkdays(bar.to - 1, by), bar.from);
+    if (last === bar.to - 1) return null;
+    out.end = date(last);
+  }
+  if (bar.segments) out.pauses = fitPauses(out.start ?? date(bar.from), out.end ?? date(bar.to - 1), pausesOf(bar));
   return out;
 }
 
@@ -297,13 +360,14 @@ export function drawnTaskFields(gm, from, to, row, groupKeys) {
  * @param {GanttModel} gm
  * @param {DragMode} mode
  * @param {number} days
+ * @param {boolean} [workdays] `days` counts working days: each bar moves by as many from its own dates
  * @returns {{ id: number, dates: ScheduleDates }[]}
  */
-export function groupDrag(bars, gm, mode, days) {
+export function groupDrag(bars, gm, mode, days, workdays = false) {
   /** @type {{ id: number, dates: ScheduleDates }[]} */
   const out = [];
   for (const { id, bar } of bars) {
-    const dates = dragDates(bar, gm, mode, days);
+    const dates = dragDates(bar, gm, mode, days, workdays);
     if (dates) out.push({ id, dates });
   }
   return out;

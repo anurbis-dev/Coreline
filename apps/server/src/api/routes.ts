@@ -631,6 +631,8 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
                 ...moveProps,
                 moves: { type: "array", minItems: 1, maxItems: MAX_MOVES, items: { type: "object", required: ["id", "version"], additionalProperties: false, properties: moveProps } },
                 shift: { enum: ["none", "dependents"] },
+                // ADR-0071: dependents shift by working days of the studio calendar.
+                days: { enum: ["calendar", "working"] },
               },
             },
           },

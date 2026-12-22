@@ -9,6 +9,7 @@ import { fieldValueExpr, linkExpressions } from "../filter/compile.ts";
 import type { StoredRecord } from "../data/records.ts";
 import type { TasksModel } from "../tasks/model.ts";
 import { workloadFor, type WorkloadModel } from "./workload-model.ts";
+import { weekday, workdaysBetween } from "@coreline/shared";
 
 const DAY = 86_400_000;
 export const MAX_WEEKS = 26;
@@ -21,22 +22,11 @@ export const MAX_BOOKINGS = 20_000;
 export const MAX_CELL_TASKS = 50;
 const PAGE = 1000;
 
-/** Day numbers are days since 1970-01-01 (a Thursday). */
-export const weekday = (day: number) => (((day + 4) % 7) + 7) % 7; // 0 Sunday … 6 Saturday
-export const isWorkday = (day: number) => weekday(day) >= 1 && weekday(day) <= 5;
+/** Day numbers are days since 1970-01-01 (a Thursday). The calendar is the studio's, shared with the Gantt (ADR-0071). */
 /** The Monday of a day's week. */
 export const mondayOf = (day: number) => day - ((weekday(day) + 6) % 7);
 export const dayOfDate = (iso: string) => Math.floor(Date.parse(`${iso.slice(0, 10)}T00:00:00Z`) / DAY);
 export const dateOfDay = (day: number) => new Date(day * DAY).toISOString().slice(0, 10);
-
-/** Working days (Monday to Friday) from `from` to `to`, both included, counted without walking the days. */
-export function workdaysBetween(from: number, to: number): number {
-  if (to < from) return 0;
-  const days = to - from + 1;
-  let count = Math.floor(days / 7) * 5;
-  for (let d = from + Math.floor(days / 7) * 7; d <= to; d++) if (isWorkday(d)) count++;
-  return count;
-}
 
 export interface WorkTask {
   id: number;

@@ -19,7 +19,8 @@ import { api } from "../../lib/api.js";
 import { h, render } from "../../lib/dom.js";
 import { canCreateHere, formFields } from "../../lib/create-form.js";
 import { openCreateRecord } from "./create-record.js";
-import { barOf, defaultRange, dragDates, drawnTaskFields, farLinks, groupDrag, marqueeHits, partAt, splitDatesOf, startsTooEarly, todayDay, upstreamOf, valueOf } from "../../lib/gantt.js";
+import { barOf, defaultRange, dragDates, drawnTaskFields, farLinks, groupDrag, marqueeHits, partAt, splitDatesOf, startsTooEarly, todayDay, upstreamOf, valueOf, workdayDrag, workdaysOn } from "../../lib/gantt.js";
+import { isWorkday } from "/shared/calendar.ts";
 import { joinPause, moveSegment, splitAt } from "/shared/schedule.ts";
 import { saveField } from "../../lib/save.js";
 import { choicesOf } from "../../lib/schema.js";
@@ -111,6 +112,22 @@ export class GanttPane {
     return this.page.config?.ganttDay ?? 16;
   }
 
+  /** Whether moves count working days (ADR-0071): the page's toggle, with date start and end. */
+  workdays() {
+    return workdaysOn(this.gm, this.page.config?.ganttWorkdays !== false);
+  }
+
+  /**
+   * The days a pointer drag of `days` calendar days moves a bar by: working days counted from the edge dragged when
+   * the pane counts them, else the days themselves.
+   * @param {Bar} bar
+   * @param {import("../../lib/gantt.js").DragMode} mode
+   * @param {number} days
+   */
+  dragDays(bar, mode, days) {
+    return this.workdays() ? workdayDrag(bar, mode, days) : days;
+  }
+
   /** @param {number} day */
   x(day) {
     return (day - this.range.from) * this.dayWidth();
@@ -184,6 +201,22 @@ export class GanttPane {
             t("gantt.shift"),
           )
         : null,
+      workdaysOn(this.gm, true)
+        ? h(
+            "label",
+            { class: "ct-check ct-gantt__shift", title: t("gantt.workdaysHint") },
+            h("input", {
+              type: "checkbox",
+              checked: config.ganttWorkdays,
+              onchange: (e) => {
+                config.ganttWorkdays = /** @type {HTMLInputElement} */ (e.target).checked;
+                this.page.saveConfig();
+                this.draw();
+              },
+            }),
+            t("gantt.workdays"),
+          )
+        : null,
       h("span", { class: "ct-gantt__spacer" }),
       iconButton({ icon: "x", label: t("gantt.close"), onclick: () => this.page.setGantt(false) }),
     );
@@ -225,6 +258,11 @@ export class GanttPane {
     this.el.classList.toggle("ct-gantt--draw", this.canDrawTask());
     this.el.style.setProperty("--ct-table-row", `${this.rowHeight()}px`);
     this.el.style.setProperty("--ct-gantt-today", `${this.x(todayDay())}px`);
+    // Weekends shaded when moves count working days: a band from each Saturday, every seven days.
+    this.el.classList.toggle("ct-gantt--workdays", this.workdays());
+    let saturday = this.range.from;
+    while (new Date(saturday * 86_400_000).getUTCDay() !== 6) saturday++;
+    this.el.style.setProperty("--ct-gantt-weekend", `${this.x(saturday)}px`);
     // The scale changes only with the zoom and the range.
     const headKey = `${this.dayWidth()}:${this.range.from}:${this.range.to}`;
     if (headKey !== this.headKey) {
@@ -252,7 +290,7 @@ export class GanttPane {
       const date = new Date(d * 86_400_000);
       if (date.getUTCDate() === 1 || d === this.range.from) marks.push(h("span", { class: "ct-gantt__month", style: `left:${this.x(d)}px` }, fmtMonth.format(date)));
       // Weeks start on Monday.
-      if (step === 1 || date.getUTCDay() === 1) marks.push(h("span", { class: "ct-gantt__day", style: `left:${this.x(d)}px;width:${step * w}px` }, String(date.getUTCDate())));
+      if (step === 1 || date.getUTCDay() === 1) marks.push(h("span", { class: `ct-gantt__day${step === 1 && !isWorkday(d) ? " ct-gantt__day--off" : ""}`, style: `left:${this.x(d)}px;width:${step * w}px` }, String(date.getUTCDate())));
     }
     render(this.head, marks);
   }
@@ -472,7 +510,7 @@ export class GanttPane {
     const n = this.nudge;
     if (!n || n.id !== record.id) return null;
     const bar = barOf(record.fields, this.gm);
-    return bar ? dragDates(bar, this.gm, n.mode, n.days) : null;
+    return bar ? dragDates(bar, this.gm, n.mode, n.days, this.workdays()) : null;
   }
 
   /**
@@ -513,7 +551,9 @@ export class GanttPane {
     const days = was + (e.key === "ArrowRight" ? 1 : -1);
     // A press past what the dates allow (an end at its start) is not counted, so the next press back moves at once.
     const bar = barOf(record.fields, this.gm);
-    if (!bar || JSON.stringify(dragDates(bar, this.gm, mode, days)) === JSON.stringify(dragDates(bar, this.gm, mode, was))) return;
+    // A key press is a day, or a working day when the pane counts them.
+    const wd = this.workdays();
+    if (!bar || JSON.stringify(dragDates(bar, this.gm, mode, days, wd)) === JSON.stringify(dragDates(bar, this.gm, mode, was, wd))) return;
     if (this.nudge) clearTimeout(this.nudge.timer);
     this.nudge = { id, mode, days, timer: setTimeout(() => this.commitNudge(), NUDGE_REST) };
     this.focusTask = id;
@@ -528,7 +568,7 @@ export class GanttPane {
     this.nudge = null;
     const record = this.page.view?.records.get(n.id);
     const bar = record ? barOf(record.fields, this.gm) : null;
-    const dates = bar ? dragDates(bar, this.gm, n.mode, n.days) : null;
+    const dates = bar ? dragDates(bar, this.gm, n.mode, n.days, this.workdays()) : null;
     if (record && dates) void this.schedule(record, dates);
     else this.draw();
   }
@@ -612,8 +652,19 @@ export class GanttPane {
     const left = this.x(bar.from);
     const width = (bar.to - bar.from) * this.dayWidth();
     this.page.editing = true;
+    const wd = this.workdays();
     const move = (/** @type {PointerEvent} */ m) => {
       const dx = m.clientX - startX;
+      if (wd) {
+        // Snapped to working days, as it will be saved.
+        const dates = dragDates(bar, this.gm, mode, workdayDrag(bar, mode, dx / this.dayWidth()), true);
+        const next = dates ? barOf({ ...record.fields, ...this.datesFields(dates) }, this.gm) : bar;
+        if (next) {
+          barEl.style.left = `${this.x(next.from)}px`;
+          barEl.style.width = `${Math.max(6, (next.to - next.from) * this.dayWidth())}px`;
+        }
+        return;
+      }
       if (mode === "move") barEl.style.left = `${left + dx}px`;
       else if (mode === "start") {
         barEl.style.left = `${Math.min(left + dx, left + width - 6)}px`;
@@ -632,7 +683,7 @@ export class GanttPane {
         if (u.type === "pointerup") this.click(record, u);
         return;
       }
-      const dates = u.type === "pointerup" ? dragDates(bar, this.gm, mode, dx / this.dayWidth()) : null;
+      const dates = u.type === "pointerup" ? dragDates(bar, this.gm, mode, this.dragDays(bar, mode, dx / this.dayWidth()), wd) : null;
       if (dates) void this.schedule(record, dates);
     };
     barEl.addEventListener("pointermove", move);
@@ -664,11 +715,15 @@ export class GanttPane {
       return el ? [{ el, bar, fields: records.get(id)?.fields ?? {} }] : [];
     });
     const startX = e.clientX;
+    // Working days are counted from the bar pressed, and every selected bar moves by as many from its own dates.
+    const wd = this.workdays();
+    const pressed = barOf(record.fields, this.gm);
+    const days = (/** @type {number} */ dx) => (pressed ? this.dragDays(pressed, mode, dx / this.dayWidth()) : 0);
     this.page.editing = true;
     const move = (/** @type {PointerEvent} */ m) => {
-      const days = (m.clientX - startX) / this.dayWidth();
+      const by = days(m.clientX - startX);
       for (const { el, bar, fields } of drawn) {
-        const dates = dragDates(bar, this.gm, mode, days);
+        const dates = dragDates(bar, this.gm, mode, by, wd);
         const next = dates ? barOf({ ...fields, ...this.datesFields(dates) }, this.gm) : bar;
         if (!next) continue;
         el.style.left = `${this.x(next.from)}px`;
@@ -686,7 +741,7 @@ export class GanttPane {
         if (u.type === "pointerup") this.click(record, u);
         return;
       }
-      const moves = u.type === "pointerup" ? groupDrag(bars, this.gm, mode, dx / this.dayWidth()) : [];
+      const moves = u.type === "pointerup" ? groupDrag(bars, this.gm, mode, days(dx), wd) : [];
       if (moves.length) void this.scheduleMany(moves);
       else this.draw();
     };
@@ -926,6 +981,11 @@ export class GanttPane {
     barEl.addEventListener("pointercancel", up);
   }
 
+  /** Whether the tasks waiting move too, and by working days when the pane counts them (ADR-0071). */
+  shiftBody() {
+    return { shift: this.page.config?.ganttShift && this.gm.dependencies ? "dependents" : "none", ...(this.workdays() ? { days: "working" } : {}) };
+  }
+
   /**
    * Saves a drag: the task's new dates, and the tasks waiting for it when the pane says so; the toast offers undo.
    * @param {RecordData} record
@@ -942,7 +1002,7 @@ export class GanttPane {
     this.draw();
     try {
       const res = /** @type {{ tx: number | null, shifted: number, record: RecordData }} */ (
-        await api("POST", "/tasks/schedule", { id: record.id, version: record.version, ...dates, shift: this.page.config?.ganttShift && this.gm.dependencies ? "dependents" : "none" })
+        await api("POST", "/tasks/schedule", { id: record.id, version: record.version, ...dates, ...this.shiftBody() })
       );
       // The saved task (its dates and version) is drawn at once; tasks moved with it arrive live.
       if (res.record) this.page.view?.put(res.record);
@@ -981,7 +1041,7 @@ export class GanttPane {
       const res = /** @type {{ tx: number | null, shifted: number, records: RecordData[] }} */ (
         await api("POST", "/tasks/schedule", {
           moves: sent.map(({ record, dates }) => ({ id: record.id, version: record.version, ...dates })),
-          shift: this.page.config?.ganttShift && this.gm.dependencies ? "dependents" : "none",
+          ...this.shiftBody(),
         })
       );
       // The saved tasks (their dates and versions) are drawn at once; tasks moved with them arrive live.

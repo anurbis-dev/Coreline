@@ -322,6 +322,64 @@ describe("task scheduling", { skip: skipWithoutDb }, () => {
     }
   });
 
+  test("working days: dependents shift by working days from their own dates, keeping their working days", async () => {
+    const project = (await get("a")).fields.project;
+    // x (Mon–Fri) → y (Mon–Wed) → z (split: Thu–Sun, pause Mon, Tue–Wed); x → q (a start only, a Monday).
+    const made = await call("admin", "POST", "/api/batch", {
+      ops: [
+        { op: "create", type: "task", ref: "x", fields: { project, name: "wx", start: "2027-05-03", due: "2027-05-07" } },
+        { op: "create", type: "task", ref: "y", fields: { project, name: "wy", start: "2027-05-10", due: "2027-05-12", upstream_tasks: [{ type: "task", ref: "x" }] } },
+        { op: "create", type: "task", ref: "z", fields: { project, name: "wz", start: "2027-05-13", due: "2027-05-19", pauses: [{ from: "2027-05-17", to: "2027-05-17" }], upstream_tasks: [{ type: "task", ref: "y" }] } },
+        { op: "create", type: "task", ref: "q", fields: { project, name: "wq", start: "2027-05-10", due: null, upstream_tasks: [{ type: "task", ref: "x" }] } },
+      ],
+    });
+    assert.equal(made.status, 200, JSON.stringify(made.body));
+    for (const [i, n] of ["wx", "wy", "wz", "wq"].entries()) ids[n] = made.body.records[i].id;
+    // x one working day later: Tue–Mon. Its end passed one working day (Friday to Monday).
+    const r = await schedule("wx", { start: "2027-05-04", end: "2027-05-10", shift: "dependents", days: "working" });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.equal(r.body.shifted, 3);
+    assert.deepEqual(await dates("wx", "wy", "wz", "wq"), [
+      ["2027-05-04", "2027-05-10"],
+      ["2027-05-11", "2027-05-13"],
+      // Each segment keeps its two working days: Fri–Mon, then Wed–Thu.
+      ["2027-05-14", "2027-05-20"],
+      ["2027-05-11", null],
+    ]);
+    assert.deepEqual((await get("wz")).fields.pauses, [{ from: "2027-05-18", to: "2027-05-18" }]);
+    // The same move in calendar days would have shifted them by three days.
+    assert.equal((await call("admin", "POST", "/api/undo", { tx: r.body.tx })).status, 200);
+    const cal = await schedule("wx", { start: "2027-05-04", end: "2027-05-10", shift: "dependents" });
+    assert.equal(cal.status, 200, JSON.stringify(cal.body));
+    assert.deepEqual(await dates("wy"), [["2027-05-13", "2027-05-15"]]);
+    assert.equal((await call("admin", "POST", "/api/undo", { tx: cal.body.tx })).status, 200);
+    // A split task moved by working days without naming its pauses takes them along segment by segment.
+    // Two working days later: Mon–Tue, pause Wed, Thu–Fri (in calendar days the pause would stay on the 17th, the new start).
+    const z = await schedule("wz", { start: "2027-05-17", end: "2027-05-21", days: "working" });
+    assert.equal(z.status, 200, JSON.stringify(z.body));
+    assert.deepEqual((await get("wz")).fields.pauses, [{ from: "2027-05-19", to: "2027-05-19" }]);
+    // Several moved together, earlier: x and y back by one working day; y's own move wins over the shift from x.
+    const both = await call("admin", "POST", "/api/tasks/schedule", {
+      moves: [
+        { id: ids.wx, version: (await get("wx")).version, start: "2027-04-30", end: "2027-05-06" },
+        { id: ids.wy, version: (await get("wy")).version, start: "2027-05-07", end: "2027-05-11" },
+      ],
+      shift: "dependents",
+      days: "working",
+    });
+    assert.equal(both.status, 200, JSON.stringify(both.body));
+    assert.deepEqual(await dates("wx", "wy", "wq"), [
+      ["2027-04-30", "2027-05-06"],
+      ["2027-05-07", "2027-05-11"],
+      ["2027-05-07", null],
+    ]);
+    // z waits for y, whose end went one working day earlier (Wed to Tue).
+    assert.deepEqual(await dates("wz"), [["2027-05-14", "2027-05-20"]]);
+    // Its segments Fri–Mon and Wed–Thu.
+    assert.deepEqual((await get("wz")).fields.pauses, [{ from: "2027-05-18", to: "2027-05-18" }]);
+    assert.equal((await schedule("wx", { end: "2027-05-07", days: "weekdays" })).status, 400);
+  });
+
   test("bad requests", async () => {
     const a = await get("a");
     assert.equal((await call("admin", "POST", "/api/tasks/schedule", { id: a.id, version: a.version - 1, end: "2027-01-10" })).status, 409);

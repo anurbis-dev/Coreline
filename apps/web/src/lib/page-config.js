@@ -36,13 +36,13 @@ function cleanSections(raw) {
  *   collapsed: Record<string, boolean>, cardFields: string[], inspector: boolean, inspectorWidth: number, listWidth: number,
  *   density: Density, version: number, filters: boolean, filterSections: import("./filter-panel.js").SectionSpec[] | null,
  *   summaries: Record<string, import("./summaries.js").Summary>, fromView: number | null, fromDefault: boolean, stepFields: string[] | null,
- *   gantt: boolean, ganttDay: number, ganttShift: boolean, ganttWidth: number }}
+ *   gantt: boolean, ganttDay: number, ganttShift: boolean, ganttWidth: number, ganttWorkdays: boolean }}
  *   PageConfig `summaries`: a column's summary in the footer row and the group headers (plan F3), by column key;
  *   `fromView`: the saved view this layout was last taken from (ADR-0021), so a page opened from that view again keeps
  *   its unsaved changes; `fromDefault`: the layout is the reader's default view as the page applied it, not one they
  *   made (ADR-0065), so the page keeps following their default until they change something; `stepFields`: the task fields a step column's cells show (plan B2), null for the status;
  *   `gantt`, `ganttDay`, `ganttShift`, `ganttWidth`: the tasks page's Gantt panel (plan B4) is open, its day width, whether a
- *   move takes the tasks waiting along, its width
+ *   move takes the tasks waiting along, its width; `ganttWorkdays`: moves count working days (ADR-0071, on by default)
  *   `filters`: the Filters panel is docked on the right, in the inspector's place (plan F1); `filterSections`: the
  *   person's own section list, null for the type's defaults (lib/filter-panel.js)
  */
@@ -141,6 +141,7 @@ export function defaultConfig(fields, displayField, options = {}) {
     ganttDay: 16,
     ganttShift: false,
     ganttWidth: 560,
+    ganttWorkdays: true,
   };
 }
 
@@ -199,6 +200,7 @@ export function normalizeConfig(saved, fields, displayField, options = {}) {
     ganttDay: [4, 8, 16, 28, 44].includes(Number(raw.ganttDay)) ? Number(raw.ganttDay) : 16,
     ganttShift: Boolean(raw.ganttShift),
     ganttWidth: Number(raw.ganttWidth) || 560,
+    ganttWorkdays: raw.ganttWorkdays !== false,
     stepFields: Array.isArray(raw.stepFields) && raw.stepFields.every((k) => typeof k === "string") && raw.stepFields.length ? raw.stepFields : null,
   };
 }

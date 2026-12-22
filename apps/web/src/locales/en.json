@@ -1862,6 +1862,8 @@
   "gantt.today": "Today",
   "gantt.shift": "Move waiting tasks too",
   "gantt.shiftHint": "When a task moves, the tasks that wait for it move by the same amount",
+  "gantt.workdays": "Working days",
+  "gantt.workdaysHint": "Moves count working days (Monday to Friday) and skip weekends; a moved task keeps its working days",
   "gantt.close": "Close the schedule",
   "gantt.moved": "Task moved",
   "gantt.split": "Task split",
