@@ -7,6 +7,7 @@ import { EventBuffer, type NewEvent } from "../journal.ts";
 import { lockMirroredReviews, noteWriteHook } from "../review/mirror.ts";
 import { dependencyCycle, pruneLinkTerms } from "../tasks/dependencies.ts";
 import { alignMilestones, readTasksModel } from "../tasks/milestones.ts";
+import { cascadeTrash, cascadeVia } from "./trash-cascade.ts";
 import { PROJECT_TYPE, type EntityTypeMeta, type LoadedSchema } from "../meta/meta.ts";
 import { canonical, rowToRecord, selectColumns, type StoredRecord } from "./records.ts";
 import { PermissionError, type Access, type Op } from "../auth/permissions.ts";
@@ -41,6 +42,8 @@ export interface WriteResult {
 }
 
 export const MAX_BATCH = 1000;
+/** The most operations a batch holds once the records going to the Trash with its own are added (ADR-0076). */
+export const MAX_CASCADED_BATCH = 20_000;
 
 export class WriteError extends Error {
   readonly index: number;
@@ -72,6 +75,10 @@ interface BatchContext {
   timeZone: string;
   /** The writer's linked production record ("me"), looked up once when a default needs it. */
   me(): Promise<EntityRef | null>;
+  /** Records the batch restores ("type:id"): one that went to the Trash with another may come back with it (ADR-0076). */
+  restores: ReadonlySet<string>;
+  /** The writer's access, when the batch is checked: an error names only records they may see. */
+  access?: Access;
 }
 
 /**
@@ -133,7 +140,13 @@ export async function applyBatch(
       if (ops.length > maxOps) throw new WriteError(maxOps, `a batch holds at most ${maxOps} operations`);
     }
     // The task model, read once for both, when an operation writes fields.
-    const tasksModel = ops.some((op) => (op.op === "create" || op.op === "update") && Object.keys(op.fields).length > 0) ? { model: await readTasksModel(client) } : undefined;
+    const tasksModel = ops.some((op) => ((op.op === "create" || op.op === "update") && Object.keys(op.fields).length > 0) || op.op === "delete" || op.op === "restore")
+      ? { model: await readTasksModel(client) }
+      : undefined;
+    // A parent's tasks go to the Trash with it and come back with it (ADR-0076).
+    if (tasksModel) ops = await cascadeTrash(client, schema, ops, tasksModel);
+    const withCascade = Math.max(maxOps, MAX_CASCADED_BATCH);
+    if (ops.length > withCascade) throw new WriteError(maxOps, `a batch holds at most ${withCascade} operations, the records that go to the Trash with them included`);
     // A link removed from the dependency list takes its kind and lag along (ADR-0075).
     ops = await pruneLinkTerms(client, schema, ops, access, tasksModel);
     // A milestone keeps start equal to end, whatever wrote its dates (ADR-0075).
@@ -230,6 +243,8 @@ export async function applyOpsIn(
   const batch: BatchContext = {
     now: Date.now(),
     timeZone: options.timeZone ?? "UTC",
+    restores: new Set(ops.flatMap((op) => (op.op === "restore" ? [`${op.type}:${op.id}`] : []))),
+    ...(access ? { access } : {}),
     me: () =>
       (me ??= access
         ? Promise.resolve(access.user.person)
@@ -278,7 +293,7 @@ export async function applyOpsIn(
     }
     if (op.op !== "create") {
       const seen = access.rows(type.key, "view");
-      const visibleAndAllowed = await rowMatches(client, schema, type, op.id, [seen === "deny" ? FALSE : seen, allowed]);
+      const visibleAndAllowed = await rowMatches(client, schema, type, op.id, [seen === "deny" ? FALSE : seen, allowed], op.op === "update" ? "NO KEY UPDATE" : "UPDATE");
       if (!visibleAndAllowed) throw new ConflictError(index, null);
     }
     let result: Awaited<ReturnType<typeof applyOne>>;
@@ -288,7 +303,7 @@ export async function applyOpsIn(
       if (e instanceof ConflictError && e.current) throw new ConflictError(index, strip(e.current, view));
       throw e;
     }
-    if ((op.op === "create" || op.op === "update") && !(await rowMatches(client, schema, type, result.record.id, [allowed]))) {
+    if ((op.op === "create" || op.op === "update") && !(await rowMatches(client, schema, type, result.record.id, [allowed], "NO KEY UPDATE"))) {
       throw new PermissionError(`operation ${index}: the result is outside what you may ${permOp}`);
     }
     results.push({ ...result, visible: strip(result.record, view) });
@@ -375,7 +390,7 @@ async function applyUpdateRun(
   };
   const ids = run.map((op) => op.id);
   const w = where(1);
-  const locked = await c.query(`SELECT ${selectColumns(type, "t")} FROM "${type.table}" t WHERE t.id = ANY($1::bigint[]) ${w.sql} ORDER BY t.id FOR UPDATE`, [ids, ...w.params]);
+  const locked = await c.query(`SELECT ${selectColumns(type, "t")} FROM "${type.table}" t WHERE t.id = ANY($1::bigint[]) ${w.sql} ORDER BY t.id FOR NO KEY UPDATE`, [ids, ...w.params]);
   const befores = new Map<number, StoredRecord>(locked.rows.map((row) => [Number(row.id), rowToRecord(type, row)]));
 
   const out: OpResult[] = [];
@@ -459,6 +474,7 @@ async function rowMatches(
   type: EntityTypeMeta,
   id: number,
   conditions: ReadonlyArray<ResolvedFilter | null>,
+  lock: "UPDATE" | "NO KEY UPDATE",
 ): Promise<boolean> {
   const parts: string[] = [];
   const params: unknown[] = [id];
@@ -468,7 +484,7 @@ async function rowMatches(
     parts.push(compiled.sql);
     params.push(...compiled.params);
   }
-  const r = await c.query(`SELECT 1 FROM "${type.table}" t WHERE t.id = $1 ${parts.map((p) => `AND ${p}`).join(" ")} FOR UPDATE`, params);
+  const r = await c.query(`SELECT 1 FROM "${type.table}" t WHERE t.id = $1 ${parts.map((p) => `AND ${p}`).join(" ")} FOR ${lock}`, params);
   return r.rowCount === 1;
 }
 
@@ -518,17 +534,21 @@ async function applyOne(
     return { record, before: null, event: { entityType: type.key, entityId: record.id, op: "create", projectId, changes } };
   }
 
-  const current = await c.query(`SELECT ${cols} FROM ${table} WHERE id = $1 FOR UPDATE`, [op.id]);
+  // An edit does not wait for links being made to the record; a move to the Trash and a restore do (ADR-0076).
+  const current = await c.query(`SELECT ${cols} FROM ${table} WHERE id = $1 FOR ${op.op === "update" ? "NO KEY UPDATE" : "UPDATE"}`, [op.id]);
   const before = current.rowCount ? rowToRecord(type, current.rows[0]) : null;
   if (!before || (op.version !== undefined && before.version !== op.version)) throw new ConflictError(index, before);
 
   if (op.op === "delete" || op.op === "restore") {
     const deleting = op.op === "delete";
     if (before.deleted === deleting) throw new WriteError(index, deleting ? "record is already deleted" : "record is not deleted");
+    if (!deleting) await checkParentRestored(c, schema, table, op.id, index, batch);
+    // Who moved it to the Trash, and the record it went with (ADR-0076); a restore clears both.
     const res = await c.query(
-      `UPDATE ${table} SET deleted_at = ${deleting ? "now()" : "NULL"}, version = version + 1, updated_at = now(), updated_by = $2
+      `UPDATE ${table} SET deleted_at = ${deleting ? "now()" : "NULL"}, deleted_by = ${deleting ? "$2" : "NULL"}, deleted_via = $3,
+       version = version + 1, updated_at = now(), updated_by = $2
        WHERE id = $1 RETURNING ${cols}`,
-      [op.id, actorId],
+      [op.id, actorId, deleting ? cascadeVia(op) : null],
     );
     return { record: rowToRecord(type, res.rows[0]), before, event: { entityType: type.key, entityId: op.id, op: op.op, projectId: before.projectId, changes: {} } };
   }
@@ -568,6 +588,29 @@ async function applyOne(
     [op.id, JSON.stringify(json), removed, projectId, ...params, actorId],
   );
   return { record: rowToRecord(type, res.rows[0]), before, event: { entityType: type.key, entityId: op.id, op: "update", projectId, changes } };
+}
+
+/**
+ * A record that went to the Trash with another comes back only with it (ADR-0076): refused while that record stays in
+ * the Trash, unless this batch restores it too. The error names it only when the writer may see it.
+ */
+async function checkParentRestored(c: pg.ClientBase, schema: LoadedSchema, table: string, id: number, index: number, batch: BatchContext): Promise<void> {
+  const via = (await c.query(`SELECT deleted_via FROM ${table} WHERE id = $1`, [id])).rows[0]?.deleted_via as string | null | undefined;
+  if (!via || batch.restores.has(via)) return;
+  const at = via.lastIndexOf(":");
+  const parent = schema.types.get(via.slice(0, at));
+  const parentId = Number(via.slice(at + 1));
+  if (!parent || !Number.isSafeInteger(parentId)) return;
+  const r = await c.query(`SELECT deleted_at IS NOT NULL AS trashed FROM "${parent.table}" WHERE id = $1`, [parentId]);
+  if (!r.rows[0]?.trashed) return;
+  const seen = batch.access ? batch.access.rows(parent.key, "view") : null;
+  const visible = seen === null || (seen !== "deny" && (await rowMatchesRead(c, schema, parent, parentId, seen)));
+  throw new WriteError(index, visible ? `this record went to the Trash with ${parent.key} ${parentId}; restore ${parent.key} ${parentId} first` : "this record went to the Trash with another record; restore that one first");
+}
+
+async function rowMatchesRead(c: pg.ClientBase, schema: LoadedSchema, type: EntityTypeMeta, id: number, cond: ResolvedFilter): Promise<boolean> {
+  const compiled = compileFilter(cond, schema.storage, { alias: "t", entityType: type.key, paramOffset: 1 });
+  return ((await c.query(`SELECT 1 FROM "${type.table}" t WHERE t.id = $1 AND ${compiled.sql}`, [id, ...compiled.params])).rowCount ?? 0) > 0;
 }
 
 const DAY_MS = 86_400_000;
@@ -712,7 +755,9 @@ async function prepareFields(
   for (const [target, ids] of links) {
     const t = schema.types.get(target);
     if (!t) throw new WriteError(index, `unknown link target "${target}"`);
-    const found = await c.query(`SELECT id FROM "${t.table}" WHERE id = ANY($1) AND deleted_at IS NULL`, [[...ids]]);
+    // A key share lock until commit: a move to the Trash of a linked record waits for this write, and sees its links
+    // (a shot's new task goes with the shot); a link to a record trashed meanwhile is refused (ADR-0076).
+    const found = await c.query(`SELECT id FROM "${t.table}" WHERE id = ANY($1) AND deleted_at IS NULL ORDER BY id FOR KEY SHARE`, [[...ids]]);
     if (found.rowCount !== ids.size) {
       const have = new Set(found.rows.map((r) => r.id as number));
       throw new WriteError(index, `linked ${target} ${[...ids].filter((id) => !have.has(id)).join(", ")} does not exist`);

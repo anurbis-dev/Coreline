@@ -314,6 +314,29 @@ describe("agent spike", { skip: skipWithoutDb }, () => {
     }
   });
 
+  test("a record moved to the Trash leaves the agent's cache and comes back when restored (ADR-0076)", async () => {
+    const waiters: Array<(s: number) => void> = [];
+    schema = await new MetaService(db.pool).load();
+    const cache = new AgentCache(join(dir, "trash.sqlite"));
+    const sync = new Sync({ server, token: apiKey, views: views(), cache, onUpdate: (s) => waiters.forEach((w) => w(s)) });
+    const head = () => db.pool.query("SELECT seq FROM journal_counter").then((r) => Number(r.rows[0].seq));
+    try {
+      const ready = reached(await head(), waiters);
+      sync.start();
+      await ready;
+      const before = cache.getView("my_tasks")!.ids.length;
+      const id = cache.getView("my_tasks")!.ids[0]!;
+      await reached((await write([{ op: "delete", type: "task", id }])).seq!.last, waiters);
+      assert.equal(cache.getView("my_tasks")!.ids.length, before - 1);
+      assert.ok(!cache.getView("my_tasks")!.ids.includes(id), "trashed: removed from the view");
+      await reached((await write([{ op: "restore", type: "task", id }])).seq!.last, waiters);
+      assert.ok(cache.getView("my_tasks")!.ids.includes(id), "restored: back in the view");
+    } finally {
+      await sync.stop();
+      cache.close();
+    }
+  });
+
   test("serves panel fields from the schema and drops them when the schema changes", async () => {
     const waiters: Array<(s: number) => void> = [];
     const cache = new AgentCache(join(dir, "meta.sqlite"));

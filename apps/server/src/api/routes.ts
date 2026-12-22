@@ -34,6 +34,7 @@ import { registerReviewRoutes } from "./review-routes.ts";
 import { ReviewError } from "../review/review.ts";
 import { computeColumns, MAX_COLUMN_IDS, type ColumnSpec } from "../data/columns.ts";
 import { BulkError, bulkUpdate, MAX_BULK, undoTransaction, type BulkInput } from "../data/bulk.ts";
+import { listTrash, MAX_TRASH_PAGE, moveTrash, type TrashInput, type TrashMoveInput } from "../data/trash.ts";
 import { registerPipelineRoutes } from "./pipeline-routes.ts";
 import { registerSchemaAdminRoutes } from "./schema-admin-routes.ts";
 import { registerViewRoutes } from "./view-routes.ts";
@@ -456,6 +457,30 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
           },
         },
         async (req) => withSchemaRetry(req, (schema, access) => bulkUpdate(deps.pool, schema, access, req.body as BulkInput)),
+      );
+
+      // The Trash (ADR-0076): move many records to it and back, with what goes with them; one journal transaction.
+      const trashBody = {
+        type: "object",
+        required: ["type", "ids"],
+        additionalProperties: false,
+        properties: { type: KEY, ids: { type: "array", minItems: 1, maxItems: MAX_BULK, items: { type: "integer", minimum: 1 } }, expectedCount: { type: "integer", minimum: 0 } },
+      } as const;
+      for (const [path, kind] of [["/bulk/delete", "delete"], ["/bulk/restore", "restore"]] as const) {
+        api.post(path, { schema: { body: trashBody } }, async (req) => withSchemaRetry(req, (schema, access) => moveTrash(deps.pool, schema, access, kind, req.body as TrashMoveInput)));
+      }
+      api.get(
+        "/trash",
+        {
+          schema: {
+            querystring: {
+              type: "object",
+              additionalProperties: false,
+              properties: { type: KEY, project: { type: "integer", minimum: 1 }, limit: { type: "integer", minimum: 1, maximum: MAX_TRASH_PAGE }, cursor: { type: "string", maxLength: 200 } },
+            },
+          },
+        },
+        async (req) => withSchemaRetry(req, (schema, access) => listTrash(deps.pool, schema, access, req.query as TrashInput)),
       );
 
       // Undo a whole journal transaction (a bulk edit, a batch, or an earlier undo).
