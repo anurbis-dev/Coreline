@@ -2170,5 +2170,13 @@
   "board.tooManyToMove": "One move takes at most {max} cards. Select fewer.",
   "board.oneAtATime": "{column} asks for the time spent: move cards there one at a time.",
   "board.loadFailed": "Could not read the board's records: {reason}",
-  "board.retry": "Retry"
+  "board.retry": "Retry",
+  "board.lanesBy": "Lanes",
+  "board.noLanes": "No lanes",
+  "board.collapseLane": "Collapse lane",
+  "board.expandLane": "Expand lane",
+  "board.moveToLane": "Lane ({field})",
+  "board.loadDays": "{days} d",
+  "board.loadTitle": "Open tasks: {count}. Bid: {days} days.",
+  "board.loadUnread": "Could not read the people's load: {reason}. It is read again when tasks change."
 }

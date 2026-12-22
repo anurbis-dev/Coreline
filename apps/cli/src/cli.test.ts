@@ -238,6 +238,12 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     // Workload (ADR-0064): off without the model; usage checked locally; the server's tests cover the grid.
     assert.equal((await cli("admin", ["workload", "--weeks", "4"])).code, EXIT.invalid);
     assert.equal((await cli("admin", ["workload", "--from", "next week"])).code, EXIT.usage);
+    // Board (ADR-0073): usage checked locally; the load needs the workload model.
+    assert.equal((await cli("admin", ["board", "task"])).code, EXIT.usage);
+    assert.equal((await cli("admin", ["board", "task", "--by", "status", "--lanes", "status"])).code, EXIT.usage);
+    assert.equal((await cli("admin", ["board", "task", "--by", "status", "--load"])).code, EXIT.invalid);
+    assert.equal((await cli("admin", ["board", "task", "--by", "nope"])).code, EXIT.invalid, "the server refuses an unknown field");
+    assert.deepEqual((await ok("admin", ["board", "task", "--by", "status"])).columns.map((c: { count: number }) => c.count).reduce((a: number, b: number) => a + b, 0), 2);
     // Sorting through a link path (ADR-0048).
     assert.deepEqual((await ok("admin", ["query", "task", "--sort=-project.name,name"])).records.map((r: { fields: { name: string } }) => r.fields.name), ["anim", "comp"]);
     // A path with a type hint: the operation is the last known op name.
@@ -976,6 +982,23 @@ describe("coreline tasks on the starter setup (ADR-0059)", { skip: skipWithoutDb
     assert.equal((await read(ids.b!)).start, "2027-01-15");
     const joined = await cli(["tasks", "join", String(ids.a), "--at", "2027-01-07"]);
     assert.deepEqual([joined.record.fields.due, joined.record.fields.pauses ?? null], ["2027-01-10", null]);
+  });
+
+  test("a board's columns, lanes and people's load (ADR-0073)", async () => {
+    const person = { type: "person", id: ids.person };
+    const file = join(dir, "board.json");
+    await writeFile(file, JSON.stringify({ ops: [
+      { op: "update", type: "task", id: ids.a, version: (await cli(["get", "task", String(ids.a)])).version, fields: { assignees: [person], bid: 2, status: "ip" } },
+      { op: "update", type: "task", id: ids.b, version: (await cli(["get", "task", String(ids.b)])).version, fields: { assignees: [person], bid: 3, status: "fin" } },
+    ] }));
+    await cli(["batch", file]);
+    const byPerson = await cli(["board", "task", "--by", "assignees", "--project", String(ids.project), "--load", "--lanes", "status"]);
+    assert.equal(byPerson.total, 2);
+    assert.deepEqual(byPerson.columns.map((c: { count: number; load: unknown }) => [c.count, c.load]), [[2, { open: 1, bid: 2 }]], "a finished task is no load");
+    assert.deepEqual(byPerson.lanes.map((l: { value: string; count: number; columns: unknown[] }) => [l.value, l.count, l.columns.length]).sort(), [["fin", 1, 1], ["ip", 1, 1]]);
+    const byStatus = await cli(["board", "task", "--by", "status"]);
+    assert.deepEqual(byStatus.columns.map((c: { value: string; count: number }) => [c.value, c.count]).sort(), [["fin", 1], ["ip", 1]]);
+    assert.equal(byStatus.lanes, undefined);
   });
 
   test("move several tasks together as one change (ADR-0071)", async () => {
