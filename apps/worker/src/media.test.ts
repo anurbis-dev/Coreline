@@ -50,6 +50,7 @@ test("HDR and wide-gamut sources keep their own colour tags instead of a BT.709 
   const after = (flag: string) => args[args.indexOf(flag) + 1];
   assert.deepEqual([after("-colorspace"), after("-color_primaries"), after("-color_trc")], ["bt2020nc", "bt2020", "arib-std-b67"]);
   assert.match(after("-vf")!, /in_color_matrix=bt2020:out_color_matrix=bt2020/);
+  assert.match(after("-vf")!, /setparams=range=tv:colorspace=bt2020nc:color_primaries=bt2020:color_trc=arib-std-b67$/);
 });
 
 test("the default settings give H.264 High, CRF 20 capped at 16 Mbit/s, 1 s keyframes, BT.709 tags, AAC 128k", () => {
@@ -71,6 +72,8 @@ test("the default settings give H.264 High, CRF 20 capped at 16 Mbit/s, 1 s keyf
   assert.equal(after("-color_trc"), "bt709");
   assert.equal(after("-b:a"), "128k");
   assert.match(after("-vf")!, /in_color_matrix=bt709:out_color_matrix=bt709/);
+  // ffmpeg 7.1+ takes the encoder's colour tags from the frames: they are set there too.
+  assert.match(after("-vf")!, /,setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709$/);
   assert.deepEqual([o.posterPosition, o.posterWidth, o.filmstripFrames, o.filmstripTileWidth], [10, 1280, 60, 240]);
 
   const fourK = mediaOptions({ ...defaults, "media.videoSize": "2160p", "media.videoMaxBitrate": 0 });

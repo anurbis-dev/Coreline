@@ -150,10 +150,15 @@ export function webVideoArgs(input: string, output: string, p: Probe, o: MediaOp
         "-color_range", "tv",
       ]
     : ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"];
+  // Newer ffmpeg (7.1+) takes an encoder's colour properties from the frames and lets them override the options above,
+  // so the frames carry the same tags (setparams exists in every supported version).
+  const frameTags = wide
+    ? ["setparams=range=tv", p.colorSpace && `colorspace=${p.colorSpace}`, p.colorPrimaries && `color_primaries=${p.colorPrimaries}`, p.colorTransfer && `color_trc=${p.colorTransfer}`].filter(Boolean).join(":")
+    : "setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709";
   const args = [
     "-v", "error", "-y", "-i", input,
     "-map", "0:v:0", "-map", "0:a:0?",
-    "-vf", `scale=${web.width}:${web.height}:flags=lanczos:in_color_matrix=${matrix}:out_color_matrix=${wide ? matrix : "bt709"}:out_range=tv,format=yuv420p`,
+    "-vf", `scale=${web.width}:${web.height}:flags=lanczos:in_color_matrix=${matrix}:out_color_matrix=${wide ? matrix : "bt709"}:out_range=tv,format=yuv420p,${frameTags}`,
     "-c:v", "libx264", "-preset", o.preset, "-crf", String(o.crf), "-profile:v", "high",
     "-maxrate", `${o.maxrate}k`, "-bufsize", `${o.maxrate * 2}k`,
     "-g", String(gop), "-keyint_min", String(gop),
@@ -184,9 +189,13 @@ export async function makeVideoRenditions(input: string, dir: string, p: Probe, 
   const poster = fit(w, h, o.posterWidth);
   const posterFile = join(dir, "poster.jpg");
   const grab = (at: number) => runTool("ffmpeg", ["-v", "error", "-y", "-ss", at.toFixed(3), "-i", input, "-frames:v", "1", "-vf", jpegScale(poster.width, poster.height, p), "-q:v", "3", posterFile]);
-  await grab(posterAt);
-  // A seek past the last frame writes nothing and still succeeds: take the first frame then.
-  if (posterAt > 0 && !(await stat(posterFile).catch(() => null))) await grab(0);
+  // A seek past the last frame writes nothing: ffmpeg 6 still succeeds, ffmpeg 8 fails. Take the first frame then.
+  let missed: unknown = null;
+  await grab(posterAt).catch((e: unknown) => (missed = e));
+  if (missed !== null || !(await stat(posterFile).catch(() => null))) {
+    if (posterAt === 0 && missed !== null) throw missed;
+    await grab(0);
+  }
   out.push({ kind: "poster", file: join(dir, "poster.jpg"), mime: "image/jpeg", width: poster.width, height: poster.height });
 
   // Scrub sprite: frames evenly spread over the clip, tiled in a grid; the client picks frame floor(x / width * frames).
