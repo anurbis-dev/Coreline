@@ -2701,7 +2701,7 @@ ct-record-view {
   border-radius: var(--ct-radius);
 }
 
-.ct-board__col--target {
+.ct-board__drop--target {
   border-color: var(--ct-accent-highlight);
   box-shadow: inset 0 0 0 1px var(--ct-accent-highlight);
 }
@@ -2792,6 +2792,9 @@ ct-record-view {
 
 .ct-board__card--movable {
   cursor: grab;
+  /* A long press opens "Move to…", not the system's callout or text selection. */
+  -webkit-touch-callout: none;
+  user-select: none;
 }
 
 .ct-board__card:focus-visible {
@@ -2848,6 +2851,128 @@ ct-record-view {
   text-align: center;
 }
 
+.ct-board__load {
+  flex: none;
+  font-weight: 400;
+  color: var(--ct-text-muted);
+}
+
+.ct-board__load::after {
+  content: "·";
+  margin-left: var(--ct-space-1);
+}
+
+.ct-board__col--collapsed .ct-board__load {
+  display: none;
+}
+
+/* Swimlanes: the column heads on top, then one band per lane with the same columns. */
+.ct-board--lanes {
+  display: block;
+  overflow: auto;
+  padding-top: 0;
+}
+
+.ct-board__heads,
+.ct-board__row {
+  display: flex;
+  gap: var(--ct-space-2);
+  width: max-content;
+}
+
+.ct-board__heads {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  padding-top: var(--ct-space-2);
+  background: var(--ct-bg-tertiary, var(--ct-bg));
+}
+
+.ct-board__col--head {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.ct-board__col--head .ct-board__col-head {
+  border-bottom: 0;
+}
+
+.ct-board__col--head.ct-board__col--collapsed .ct-board__col-head {
+  flex-direction: row;
+  justify-content: center;
+}
+
+.ct-board__col--head.ct-board__col--collapsed .ct-board__col-title,
+.ct-board__col--head.ct-board__col--collapsed .ct-chip__dot {
+  display: none;
+}
+
+.ct-board__lane {
+  /* As wide as its row, so the sticky title stays in view however far the board scrolls sideways. */
+  width: max-content;
+  min-width: 100%;
+  margin-top: var(--ct-space-2);
+}
+
+.ct-board__lane-head {
+  position: sticky;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--ct-space-1);
+  width: max-content;
+  max-width: 100%;
+  min-height: var(--ct-touch);
+  padding: 0 var(--ct-space-2) 0 0;
+  font-size: var(--ct-text-sm);
+  font-weight: 600;
+}
+
+.ct-board__lane-title {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.ct-board__lane--collapsed .ct-board__row {
+  display: none;
+}
+
+.ct-board__cell {
+  position: relative;
+  flex: none;
+  width: 16.5rem;
+  min-height: 3rem;
+  background: var(--ct-bg);
+  border: 1px solid var(--ct-border-secondary);
+  border-radius: var(--ct-radius);
+}
+
+.ct-board--lanes .ct-board__cards {
+  flex: none;
+  max-height: min(28rem, 60vh);
+}
+
+.ct-board__cell-count {
+  display: none;
+}
+
+.ct-board__cell--collapsed {
+  width: 2.5rem;
+}
+
+.ct-board__cell--collapsed .ct-board__cards {
+  display: none;
+}
+
+.ct-board__cell--collapsed .ct-board__cell-count {
+  display: block;
+  padding: var(--ct-space-2) 0;
+  font-size: var(--ct-text-sm);
+  text-align: center;
+}
+
 .ct-board--dragging,
 .ct-board--dragging * {
   cursor: grabbing;
@@ -2879,8 +3004,14 @@ ct-record-view {
 }
 
 @media (max-width: 40rem) {
-  .ct-board__col {
+  .ct-board__col,
+  .ct-board__cell {
     width: min(85vw, 18rem);
+  }
+
+  .ct-board__col--collapsed,
+  .ct-board__cell--collapsed {
+    width: 2.5rem;
   }
 
   .ct-board {

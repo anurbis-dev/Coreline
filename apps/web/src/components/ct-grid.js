@@ -301,6 +301,7 @@ export class CtGrid extends HTMLElement {
     this.summaryWatch = null;
     this.releaseView();
     this.gantt?.dispose();
+    this.board?.dispose();
     cancelAnimationFrame(this.frame);
     clearTimeout(this.searchTimer);
     clearInterval(this.thumbnailTimer);

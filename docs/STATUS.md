@@ -617,9 +617,13 @@ Board view (owner request "Доска", ADR-0073; two or three PRs, `stage/p21-b
     - in Chromium, a new profile draws the board in 440 to 510 ms;
     - a move reaches a second viewer in 185 ms.
   - **Screenshots:** `docs/plans/shotgrid-parity/p21/` (assignees, drag, status with a collapsed column, the "Move to…" menu, phone).
-  - **Next (PR2):**
-    - column load for people columns (tasks and summed bid through `/api/aggregate`, per-reader field visibility);
-    - swimlanes by a second field (`board.lanes`, already in the config and the server check);
-    - a long press for "Move to…" on phones;
-    - a `coreline board` command that prints a board's columns and load.
+- **(2) Load, swimlanes, long press, CLI (`stage/p21-board-load-lanes`, 2026-12-22; ADR-0073 amendment)**:
+  - **Column load.** People columns of the task type show "20.5 d · 10": open tasks' summed bid (closed statuses of `workload.model` left out), then the card count; hover gives the open task count. One `/api/aggregate` grouped by the column field (`loadQuery`, `columnLoads` in `lib/board.js`), live through `createStaleWatch`. A reader without the bid field gets counts only. A failed read says so in the notice line with Retry. No capacity: the workload model's capacity is weekly, and a board has no dates (see the amendment).
+  - **Swimlanes.** "Lanes" picker beside "Columns by" (`layout.board.lanes`). Sticky column heads on top, one band per lane with a sticky title, count and collapse (`layout.board.collapsedLanes`, checked and cleaned by the server). Cells are windowed and capped at 28 rem; only lanes near the viewport draw cards. A drop in another lane writes both fields in one update (one undo); other lanes take cards only when the lane field is editable. "Move to…" also lists the other lanes.
+  - **Long press.** 500 ms on a card on touch opens "Move to…"; the ending tap does not select or open the card.
+  - **Time logs across lanes.** A lone card dropped into a status lane that asks for time (ADR-0059) is saved field by field, the status last, so the dialog asks; several cards there are refused with "one at a time". "Move to… › Lane" changes only the lane, never the other selected cards' columns.
+  - **CLI.** `coreline board TYPE --by FIELD [--project ID] [--filter JSON] [--lanes FIELD] [--load]`.
+  - **Measured** (`docs/benchmarks/2026-12-22-board-lanes-load.md`, 100k tasks, 5,000 on the board): load read 11 ms p95, lanes placement 13 ms p95 (columns alone 4 ms), a drop across lanes 6 ms p95.
+  - **Screenshots:** `board-load.png`, `board-lanes.png`, `board-phone-long-press.png` in `docs/plans/shotgrid-parity/p21/`.
+  - **Open for the owner:** load against capacity (this week's share per person from `/api/workload`) if wanted; empty choice lanes are shown (so cards can be dropped there), which can be long for status lists with many unused values.
 - Follow-up: the grid's grouping (`computeGroups`) also reads every record 200 at a time; it could take `BOARD_PAGE` too.

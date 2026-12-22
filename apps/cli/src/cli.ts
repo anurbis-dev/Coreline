@@ -70,6 +70,7 @@ Tasks        tasks templates [TYPE] | tasks apply-template TYPE --ids 1,2,3 [--t
 Calendar     calendar holidays list | calendar holidays add DATE NAME... [--yearly] | calendar holidays remove DATE
                   (studio holidays: days off for working days and workload; adding a date again renames it; ADR-0071)
 Workload     workload [--from DATE] [--weeks N] [--project ID] [--people 1,2] [--group ID] [--tz ZONE]   (ADR-0064; people × weeks)
+Board        board TYPE --by FIELD [--project ID] [--filter JSON] [--lanes FIELD] [--load]   (ADR-0073; columns, counts, lanes, people's open tasks and bid)
 Bulk         bulk TYPE (--ids 1,2,3 | --filter JSON) [--set k=v...] [--add field=N...] [--append field=JSON...]
                   [--remove field=JSON...] [--expect COUNT]      (one transaction; prints its tx for undo)
                   [--move field=JSON...] [--before field=JSON...]   (ADR-0043: place appended / moved list items)
@@ -267,6 +268,8 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
       return workload(rest, io);
     case "calendar":
       return calendar(rest, io);
+    case "board":
+      return board(rest, io);
     case "storage":
       return storage(args.slice(1), io);
     case "notifications":
@@ -829,6 +832,71 @@ async function workload(rest: string[], io: Io): Promise<unknown> {
     ...(values.group !== undefined ? { group: int(values.group, "--group") } : {}),
     ...(values.tz !== undefined ? { timeZone: values.tz } : {}),
   });
+}
+
+type AggregateGroups = { count: number; groups: Array<{ by: unknown[]; count: number; values: Record<string, unknown> }>; truncated: boolean };
+
+/**
+ * A board (ADR-0073) as the web page draws it, from the aggregate engine: a count per column of --by (a multi-value
+ * field counts a record in each of its values' columns), per lane and column with --lanes, and with --load each
+ * column's open tasks and summed bid from the workload model (ADR-0064). Fields the reader cannot see are refused.
+ */
+async function board(rest: string[], io: Io): Promise<unknown> {
+  const { values, positionals } = parse(rest, { by: { type: "string" }, project: { type: "string" }, filter: { type: "string" }, lanes: { type: "string" }, load: { type: "boolean" } });
+  const usage = "board TYPE --by FIELD [--project ID] [--filter JSON] [--lanes FIELD] [--load]";
+  const [type] = need(positionals, 1, usage);
+  const by = values.by;
+  if (!by) throw new CliError(EXIT.usage, `usage: coreline ${usage}`);
+  if (values.lanes === by) throw new CliError(EXIT.usage, "--lanes needs another field than --by");
+  const parts: unknown[] = [];
+  if (values.project !== undefined) parts.push({ field: "project", op: "is", value: { type: "project", id: int(values.project, "--project") } });
+  if (values.filter) parts.push(await json(values.filter, io));
+  const filter = parts.length === 0 ? undefined : parts.length === 1 ? parts[0] : { and: parts };
+  const api = await client(io);
+  // The most columns or lanes a board has: its records are at most 5,000.
+  const limit = 5000;
+  const read = (groupBy: string[], more: Record<string, unknown> = {}, where = filter) =>
+    api.call("POST", "/api/aggregate", { type, ...(where !== undefined ? { filter: where } : {}), groupBy: groupBy.map((field) => ({ field })), limit, aggregates: [], ...more }) as Promise<AggregateGroups>;
+  let load: Promise<{ groups: AggregateGroups; duration: boolean; hoursPerDay: number }> | null = null;
+  if (values.load) {
+    type Settings = { "workload.model": { tasks: { bid: string; closed?: string[] }; hoursPerDay?: number } | null; "tasks.model": { type: string; status: string | null } | null };
+    const settings = ((await api.call("GET", "/api/ui-settings")) as { settings: Settings }).settings;
+    const model = settings["workload.model"];
+    const tasks = settings["tasks.model"];
+    if (!model || !tasks || tasks.type !== type) throw new CliError(EXIT.invalid, `--load needs the workload model (ADR-0064) on ${type}, visible to you`);
+    const closed = model.tasks.closed ?? [];
+    const open = tasks.status && closed.length ? { field: tasks.status, op: "not_in", value: closed } : undefined;
+    const where = open ? (filter !== undefined ? { and: [filter, open] } : open) : filter;
+    const schema = (await api.call("GET", "/api/schema")) as { entityTypes: Array<{ key: string; fields: Array<{ key: string; type: string }> }> };
+    const duration = schema.entityTypes.find((t) => t.key === type)?.fields.find((f) => f.key === model.tasks.bid)?.type === "duration";
+    load = read([by], { aggregates: [{ key: "bid", op: "sum", field: model.tasks.bid }] }, where).then((groups) => ({ groups, duration, hoursPerDay: model.hoursPerDay ?? 8 }));
+  }
+  const [columns, lanes, loaded] = await Promise.all([read([by]), values.lanes ? read([values.lanes, by]) : null, load]);
+  const key = (v: unknown) => JSON.stringify(v ?? null);
+  const loads = new Map<string, { open: number; bid: number | null }>();
+  for (const g of loaded?.groups.groups ?? []) {
+    const sum = typeof g.values.bid === "number" ? g.values.bid : null;
+    const days = sum === null ? null : loaded!.duration ? sum / 3600 / loaded!.hoursPerDay : sum;
+    loads.set(key(g.by[0]), { open: g.count, bid: days === null ? null : Math.round(days * 10) / 10 });
+  }
+  return {
+    type,
+    by,
+    total: columns.count,
+    columns: columns.groups.map((g) => ({ value: g.by[0] ?? null, count: g.count, ...(loaded ? { load: loads.get(key(g.by[0])) ?? { open: 0, bid: 0 } } : {}) })),
+    ...(lanes
+      ? {
+          lanes: lanes.groups
+            .filter((g) => g.by.length === 1)
+            .map((lane) => ({
+              value: lane.by[0] ?? null,
+              count: lane.count,
+              columns: lanes.groups.filter((g) => g.by.length === 2 && key(g.by[0]) === key(lane.by[0])).map((g) => ({ value: g.by[1] ?? null, count: g.count })),
+            })),
+        }
+      : {}),
+    truncated: columns.truncated || Boolean(lanes?.truncated) || Boolean(loaded?.groups.truncated),
+  };
 }
 
 /** Task templates (ADR-0058): list them, or apply them to records as one batch with undo. */

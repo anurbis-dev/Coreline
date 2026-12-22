@@ -183,7 +183,8 @@ function checkLayout(layout: unknown, usable: (path: unknown) => boolean, hasRol
       if (typeof b[key] !== "string") throw new ViewError(400, `layout.board.${key} must be a field key`);
       named.push(b[key]);
     }
-    if (b.collapsed !== undefined && (!Array.isArray(b.collapsed) || b.collapsed.some((k) => typeof k !== "string"))) throw new ViewError(400, "layout.board.collapsed must be a list of strings");
+    for (const key of ["collapsed", "collapsedLanes"] as const)
+      if (b[key] !== undefined && (!Array.isArray(b[key]) || (b[key] as unknown[]).some((k) => typeof k !== "string"))) throw new ViewError(400, `layout.board.${key} must be a list of strings`);
   }
   // The thumbnail column is the page's own, not a field.
   for (const path of named) if (path !== "@thumbnail" && !usable(path)) throw new ViewError(400, `unknown field in layout "${String(path)}"`);
@@ -230,7 +231,10 @@ export function readerDefinition(d: ViewDefinition, access: Access, type: string
     // A board field the reader cannot see goes; without its column field the board keeps nothing that names it.
     if (l.board && typeof l.board === "object" && !Array.isArray(l.board)) {
       const b: Record<string, unknown> = { ...(l.board as Record<string, unknown>) };
-      if (typeof b.lanes === "string" && !usable(b.lanes)) b.lanes = null;
+      if (typeof b.lanes === "string" && !usable(b.lanes)) {
+        b.lanes = null;
+        b.collapsedLanes = [];
+      }
       if (typeof b.field === "string" && !usable(b.field)) {
         b.field = null;
         b.collapsed = [];

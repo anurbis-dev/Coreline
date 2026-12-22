@@ -75,7 +75,7 @@ export function tasksModelOf(settings) {
 export const WORKLOAD_MODEL = 'workload.model';
 
 /**
- * @typedef {{ person: string, group: string | null, tasks: { assignees: string, bid: string },
+ * @typedef {{ person: string, group: string | null, tasks: { assignees: string, bid: string, closed?: string[] },
  *   bookings: { type: string, person: string, project: string | null, kind: string | null, leave: string[], from: string,
  *   to: string, percent: string | null } | null, hoursPerDay: number }} WorkloadModel
  */
