@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { addWeeks, cellLevel, groupPeople, mondayOf } from "./workload.js";
+import { addWeeks, cellLevel, groupPeople, mondayOf, rowOffsets, windowRange } from "./workload.js";
 
 test("weeks start on Monday", () => {
   assert.equal(mondayOf("2027-01-06"), "2027-01-04");
@@ -22,4 +22,15 @@ test("people in groups by name, without a group last", () => {
   const people = [{ id: 1, group: { type: "department", id: 2 } }, { id: 2, group: null }, { id: 3, group: { type: "department", id: 1 } }];
   const g = groupPeople(people, (id) => (id === 1 ? "Anim" : "Comp"));
   assert.deepEqual(g.map((x) => [x.name, x.people.map((p) => p.id)]), [["Anim", [3]], ["Comp", [1]], ["", [2]]]);
+});
+
+test("the rows a windowed grid draws for a view", () => {
+  const offsets = rowOffsets([30, 40, 40, 40, 30, 40]);
+  assert.deepEqual(offsets, [0, 30, 70, 110, 150, 180, 220]);
+  assert.deepEqual(windowRange(offsets, 0, 60, 0), { first: 0, last: 2 });
+  assert.deepEqual(windowRange(offsets, 75, 50, 0), { first: 2, last: 4 });
+  assert.deepEqual(windowRange(offsets, 75, 50, 1), { first: 1, last: 5 });
+  assert.deepEqual(windowRange(offsets, -100, 50, 2), { first: 0, last: 3 }, "above the first row: from the top");
+  assert.deepEqual(windowRange(offsets, 500, 50, 0), { first: 5, last: 6 }, "past the end: the last row");
+  assert.deepEqual(windowRange([0], 0, 100, 3), { first: 0, last: 0 }, "no rows");
 });

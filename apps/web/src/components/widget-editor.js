@@ -1,0 +1,458 @@
+// The widget editor (ADR-0074, PR 3): a chart's settings in the compact form layout beside a live preview. The
+// preview runs the widget's read as the editor changes it (debounced, one read at a time, the latest answer wins) and
+// is drawn by the page's own renderer, so it looks exactly as the card will. Saving replaces the widget in the page's
+// list as stored now, or adds it.
+
+import { t } from "../i18n/index.js";
+import { api, errorMessageKey } from "../lib/api.js";
+import { COLOR_VALUES, doneFields, EDITOR_BUCKETS, EDITOR_DISPLAYS, fieldsOfKind, fitState, groupLevels, newState, optionKeys, opsFor, problemOf, stateOf, widgetOf } from "../lib/widget-editor.js";
+import { measureFields, newKey, valueKey } from "../lib/charts.js";
+import { h, render } from "../lib/dom.js";
+import { FormError, formRow, formSection, hintLine, openForm } from "../lib/form.js";
+import { countConditions } from "../lib/grid-state.js";
+import { NAMES_EVENT, links } from "../lib/links.js";
+import { MAX_WIDGETS, readManyBody } from "../lib/overview.js";
+import { choicesOf } from "../lib/schema.js";
+import { editFilter } from "./ct-filter-dialog.js";
+import { icon } from "../ui/icons.js";
+
+/**
+ * @typedef {import("../lib/overview.js").Widget} Widget
+ * @typedef {import("../lib/widget-editor.js").EditorState} EditorState
+ * @typedef {import("./dashboard-page.js").DashboardPage} DashboardPage
+ */
+
+/** The preview reads this long after the last change. */
+const DEBOUNCE_MS = 400;
+/** Below this a read is not shown as one (docs/ui-states.md, rule 9). */
+const QUIET_MS = 300;
+/** The key the preview's read goes under; never saved. */
+const PREVIEW_KEY = "preview";
+
+/** Labels of each grouping, by display. @type {Record<string, string[]>} */
+const LEVEL_LABELS = {
+  bar: ["widgetEditor.by", "widgetEditor.splitBy"],
+  pie: ["widgetEditor.by"],
+  line: ["widgetEditor.over", "widgetEditor.series"],
+  kpi: ["widgetEditor.period"],
+  pivot: ["widgetEditor.rows", "widgetEditor.columns"],
+  burnup: ["widgetEditor.doneOn"],
+  burndown: ["widgetEditor.doneOn"],
+};
+
+/** Checkbox options: their label and whether they are on when not set. @type {Record<string, { label: string, on: (s: EditorState) => boolean }>} */
+const CHECKS = {
+  stacked: { label: "widgetEditor.stacked", on: () => true },
+  percent: { label: "widgetEditor.percent", on: () => false },
+  others: { label: "widgetEditor.others", on: (s) => s.display !== "bar" },
+  labels: { label: "widgetEditor.labels", on: () => true },
+  legend: { label: "widgetEditor.legend", on: () => true },
+  donut: { label: "widgetEditor.donut", on: () => false },
+  cumulative: { label: "widgetEditor.cumulative", on: () => false },
+  area: { label: "widgetEditor.area", on: () => false },
+};
+
+const SORTS = ["value_desc", "value_asc", "label", "order"];
+
+let ids = 0;
+
+/**
+ * Opens the editor for a new chart (`base` null) or for a widget of the page.
+ * @param {DashboardPage} page
+ * @param {Widget | null} base
+ */
+export function openWidgetEditor(page, base) {
+  const found = page.schema;
+  if (!found) return;
+  const schema = found;
+  const types = [...page.chartTypes()];
+  const typeOf = (/** @type {string} */ key) => schema.entityTypes.find((x) => x.key === key) ?? null;
+  const fieldsOf = (/** @type {string} */ key) => typeOf(key)?.fields ?? [];
+  /** @type {EditorState} */
+  let s = base ? fitState(stateOf(base), fieldsOf(stateOf(base).type)) : newState(types, page.widgets.find((w) => w.read === "aggregate" && w.type)?.type ?? null);
+  // A widget of a type this page would not offer now (switched off for new charts) keeps it in the list.
+  const own = typeOf(s.type);
+  if (own && !types.includes(own)) types.push(own);
+  const uid = ++ids;
+  const idOf = (/** @type {string} */ name) => `ct-we-${uid}-${name}`;
+
+  // --- Preview -------------------------------------------------------------------------------------------------
+  const card = h("section", { class: "ct-overview__card ct-dash__card ct-widget-editor__card" });
+  const state = h("p", { class: "ct-muted ct-widget-editor__state", role: "status", "aria-live": "polite" });
+  // Measures CSS colours for the colour inputs; it lives in the dialog, where the theme's variables apply.
+  const probe = h("span", { hidden: true });
+  const preview = h("div", { class: "ct-widget-editor__preview" }, h("h3", { class: "ct-form__section-title ct-widget-editor__heading" }, t("widgetEditor.preview")), state, card, probe);
+  // The preview's links show where a click goes; following one would leave the dialog open over another page.
+  preview.addEventListener("click", (e) => {
+    if (/** @type {HTMLElement} */ (e.target).closest("a")) e.preventDefault();
+  });
+  /** The last answer and the request it answered. @type {{ request: string, body: any } | null} */
+  let answer = null;
+  let seq = 0;
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let timer;
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let quiet;
+
+  const previewWidget = () => widgetOf(s, PREVIEW_KEY, base);
+  const requestOf = (/** @type {Widget} */ w) => JSON.stringify(readManyBody([w], page.projectId, Intl.DateTimeFormat().resolvedOptions().timeZone));
+
+  /** Draws the last answer with the settings as they are now. */
+  const drawAnswer = () => {
+    if (!answer || answer.request !== requestOf(previewWidget())) return;
+    const w = previewWidget();
+    page.drawPreview(card, w, answer.body);
+    card.hidden = false;
+    drawColors();
+  };
+
+  /** @param {string} text @param {boolean} [failed] @param {(() => void) | null} [retry] */
+  const say = (text, failed = false, retry = null) => {
+    state.classList.toggle("ct-form__error", failed);
+    state.setAttribute("role", failed ? "alert" : "status");
+    render(state, text, retry ? " " : null, retry ? h("button", { type: "button", class: "ct-button ct-button--quiet", onclick: retry }, t("overview.retry")) : null);
+  };
+
+  const read = async () => {
+    const w = previewWidget();
+    const request = requestOf(w);
+    const n = ++seq;
+    clearTimeout(quiet);
+    // A known answer stays while the next one loads; "Loading…" only for a wait long enough to see.
+    quiet = setTimeout(() => n === seq && say(t("app.loading")), QUIET_MS);
+    try {
+      const { results } = await api("POST", "/read-many", JSON.parse(request));
+      // An answer for settings changed meanwhile is not drawn under the new ones.
+      if (n !== seq || request !== requestOf(previewWidget())) return;
+      const r = results?.[PREVIEW_KEY];
+      if (r?.status === 200) {
+        answer = { request, body: r.body };
+        say("");
+        drawAnswer();
+      } else {
+        // A read the server refused (a field gone, a filter that no longer fits): its reason, the card hidden.
+        answer = null;
+        card.hidden = true;
+        say(r?.body?.message ? `${t("overview.failed")} ${t("error.details", { details: String(r.body.message) })}` : t(r?.status === 403 ? "overview.forbidden" : "overview.failed"), true);
+        drawColors();
+      }
+    } catch (e) {
+      if (n !== seq) return;
+      say(t(errorMessageKey(e)), true, () => void read());
+    } finally {
+      if (n === seq) clearTimeout(quiet);
+    }
+  };
+
+  /** After a change: what is missing, the same answer drawn again, or a new read soon. */
+  const refresh = () => {
+    clearTimeout(timer);
+    const problem = problemOf(s, fieldsOf(s.type));
+    if (problem) {
+      seq++;
+      answer = null;
+      card.hidden = true;
+      say(t(problem));
+      drawColors();
+      return;
+    }
+    // Options change only the picture: the answer already read is drawn again at once, and a read still running for
+    // other settings is dropped when it answers.
+    if (answer && answer.request === requestOf(previewWidget())) {
+      seq++;
+      say("");
+      drawAnswer();
+      return;
+    }
+    timer = setTimeout(() => void read(), DEBOUNCE_MS);
+  };
+
+  const onNames = () => drawAnswer();
+  links.addEventListener(NAMES_EVENT, onNames);
+
+  // --- Settings ------------------------------------------------------------------------------------------------
+  const title = /** @type {HTMLInputElement} */ (h("input", { class: "ct-input", id: idOf("title"), type: "text", maxlength: "80", placeholder: base ? page.titleOf(base) : t("widgetEditor.titleHint") }));
+  title.value = s.title;
+  title.addEventListener("input", () => {
+    s = { ...s, title: title.value };
+    refresh();
+  });
+
+  const top = /** @type {HTMLInputElement} */ (h("input", { class: "ct-input ct-widget-editor__top", id: idOf("top"), type: "number", min: "1", max: "50", step: "1", placeholder: t("widgetEditor.topDefault") }));
+  top.addEventListener("input", () => {
+    const n = top.value === "" ? undefined : Number(top.value);
+    s = { ...s, options: { ...s.options, top: n !== undefined && Number.isInteger(n) && n >= 1 && n <= 50 ? n : undefined } };
+    refresh();
+  });
+
+  const colorsBox = h("div", { class: "ct-form__rows" });
+
+  /**
+   * A CSS colour as `#rrggbb`, for a colour input (series slots are CSS variables).
+   * @param {string} css
+   */
+  const hexOf = (css) => {
+    if (/^#[0-9a-fA-F]{6}$/.test(css)) return css.toLowerCase();
+    probe.style.color = css;
+    const m = getComputedStyle(probe).color.match(/\d+(\.\d+)?/g);
+    if (!m || m.length < 3) return "#888888";
+    return `#${m
+      .slice(0, 3)
+      .map((x) => Math.round(Number(x)).toString(16).padStart(2, "0"))
+      .join("")}`;
+  };
+
+  /** The colour of each value the last answer draws, with a way back to the default. */
+  function drawColors() {
+    const w = previewWidget();
+    const show = optionKeys(s.display, w.body.groupBy ? /** @type {unknown[]} */ (w.body.groupBy).length : 0, s.op).includes("colors");
+    const values = show && answer ? page.chartColors(w, answer.body).slice(0, COLOR_VALUES) : [];
+    if (!values.length) {
+      render(colorsBox, show ? h("p", { class: "ct-form__hint ct-muted" }, t(answer ? "widgetEditor.colorsNone" : "widgetEditor.colorsLater")) : null);
+      return;
+    }
+    const overrides = /** @type {Record<string, string>} */ (s.options.colors ?? {});
+    render(
+      colorsBox,
+      values.map(({ value, text, color }, i) => {
+        const key = valueKey(value);
+        const input = /** @type {HTMLInputElement} */ (h("input", { class: "ct-input ct-input--color", type: "color", id: idOf(`color-${i}`), value: hexOf(color) }));
+        input.addEventListener("change", () => {
+          s = { ...s, options: { ...s.options, colors: { ...(s.options.colors ?? {}), [key]: input.value } } };
+          refresh();
+        });
+        const reset = overrides[key]
+          ? h(
+              "button",
+              {
+                type: "button",
+                class: "ct-button ct-button--quiet",
+                onclick: () => {
+                  const { [key]: _gone, ...rest } = /** @type {Record<string, string>} */ (s.options.colors ?? {});
+                  s = { ...s, options: { ...s.options, colors: rest } };
+                  refresh();
+                },
+              },
+              t("widgetEditor.colorReset"),
+            )
+          : null;
+        return formRow(text, h("span", { class: "ct-widget-editor__inline" }, input, reset), { id: input.id });
+      }),
+    );
+  }
+
+  const element = h("div", { class: "ct-form__rows ct-widget-editor" });
+
+  /**
+   * A select of options; `onChange` gets its value.
+   * @param {string} name
+   * @param {{ value: string, label: string }[]} options
+   * @param {string} value
+   * @param {(v: string) => void} onChange
+   */
+  const select = (name, options, value, onChange) => {
+    const el = /** @type {HTMLSelectElement} */ (h("select", { class: "ct-input", id: idOf(name) }, options.map((o) => h("option", { value: o.value, selected: o.value === value }, o.label))));
+    el.addEventListener("change", () => {
+      onChange(el.value);
+      draw(el.id);
+    });
+    return el;
+  };
+
+  /** @param {Partial<EditorState>} change */
+  const update = (change) => {
+    s = fitState({ ...s, ...change }, fieldsOf(change.type ?? s.type));
+  };
+
+  /** @param {string} key */
+  const check = (key) => {
+    const spec = /** @type {(typeof CHECKS)[string]} */ (CHECKS[key]);
+    const box = /** @type {HTMLInputElement} */ (h("input", { type: "checkbox", id: idOf(key), checked: s.options[key] === undefined ? spec.on(s) : Boolean(s.options[key]) }));
+    box.addEventListener("change", () => {
+      s = { ...s, options: { ...s.options, [key]: box.checked } };
+      draw(box.id);
+    });
+    return h("div", { class: "ct-form__field ct-form__field--check" }, h("label", { class: "ct-check" }, box, t(spec.label)));
+  };
+
+  /** Draws the settings for the choices as they are now; focus returns to the control that changed. @param {string} [focus] */
+  function draw(focus) {
+    const fields = fieldsOf(s.type);
+    const levels = groupLevels(s.display);
+    const labels = LEVEL_LABELS[s.display] ?? [];
+    const groupRows = levels.map((level, i) => {
+      if (i > 0 && !s.groups[i - 1]?.field) return null;
+      const g = s.groups[i];
+      const allowed = fieldsOfKind(fields, level.kind).filter((f) => !s.groups.some((x, j) => j !== i && x.field === f.key));
+      const options = [...(level.required ? [] : [{ value: "", label: t("widgetEditor.none") }]), ...allowed.map((f) => ({ value: f.key, label: f.label }))];
+      if (!options.length) return null;
+      const field = select(`group-${i}`, options, g?.field ?? "", (v) => {
+        const groups = s.groups.slice(0, i);
+        if (v) groups.push({ field: v, bucket: g?.field === v ? g.bucket : null }, ...s.groups.slice(i + 1));
+        update({ groups });
+      });
+      const bucket = g?.bucket
+        ? select(`bucket-${i}`, EDITOR_BUCKETS.map((b) => ({ value: b, label: t(`widgetEditor.bucket.${b}`) })), g.bucket, (v) => {
+            update({ groups: s.groups.map((x, j) => (j === i ? { ...x, bucket: v } : x)) });
+          })
+        : null;
+      if (bucket) bucket.setAttribute("aria-label", t("widgetEditor.bucket"));
+      return formRow(t(labels[i] ?? "widgetEditor.by"), h("span", { class: "ct-widget-editor__inline" }, field, bucket), { id: field.id });
+    });
+
+    const numbers = measureFields(fields);
+    const ops = opsFor(s.display).filter((o) => o === "count" || numbers.length);
+    const op = select("op", ops.map((o) => ({ value: o, label: t(`widgetEditor.op.${o}`) })), s.op, (v) => update({ op: v }));
+    const measure =
+      s.op !== "count" && numbers.length
+        ? select("measure", numbers.map((f) => ({ value: f.key, label: f.label })), s.measure ?? "", (v) => update({ measure: v }))
+        : null;
+    if (measure) measure.setAttribute("aria-label", t("widgetEditor.measureField"));
+
+    const burn = s.display === "burnup" || s.display === "burndown";
+    /** @type {HTMLElement | null} */
+    let doneRows = null;
+    if (burn) {
+      const candidates = doneFields(fields);
+      const doneField = select("done", [{ value: "", label: t("widgetEditor.none") }, ...candidates.map((f) => ({ value: f.key, label: f.label }))], s.done.field ?? "", (v) => update({ done: { field: v || null, values: [] } }));
+      const field = candidates.find((f) => f.key === s.done.field);
+      /** @type {{ value: unknown, label: string }[]} */
+      const values = !field
+        ? []
+        : field.type === "checkbox"
+          ? [
+              { value: true, label: t("widgetEditor.checked") },
+              { value: false, label: t("widgetEditor.unchecked") },
+            ]
+          : choicesOf(schema, /** @type {any} */ (field)).map((c) => ({ value: c.key, label: c.label ?? c.key }));
+      const chosen = new Set(s.done.values.map((v) => JSON.stringify(v)));
+      doneRows = h(
+        "div",
+        { class: "ct-form__rows" },
+        formRow(t("widgetEditor.doneField"), doneField, { id: doneField.id, hint: t("widgetEditor.doneHint") }),
+        values.length
+          ? h(
+              "fieldset",
+              { class: "ct-form__checks" },
+              h("legend", { class: "ct-label" }, t("widgetEditor.doneValues")),
+              values.map((v, i) => {
+                const box = /** @type {HTMLInputElement} */ (h("input", { type: "checkbox", id: idOf(`done-${i}`), checked: chosen.has(JSON.stringify(v.value)) }));
+                box.addEventListener("change", () => {
+                  const next = values.filter((x, j) => (j === i ? box.checked : chosen.has(JSON.stringify(x.value)))).map((x) => x.value);
+                  s = { ...s, done: { ...s.done, values: next } };
+                  draw(box.id);
+                });
+                return h("label", { class: "ct-check" }, box, v.label);
+              }),
+            )
+          : null,
+      );
+    }
+
+    const type = typeOf(s.type);
+    const conditions = s.filter ? countConditions(s.filter) : 0;
+    const filterButton = h(
+      "button",
+      {
+        type: "button",
+        class: `ct-button${conditions ? " ct-facets__advanced--on" : ""}`,
+        id: idOf("filter"),
+        disabled: !type,
+        onclick: async () => {
+          if (!type) return;
+          const next = await editFilter({ schema, type, filter: s.filter });
+          if (next === undefined) return;
+          s = { ...s, filter: next };
+          draw(idOf("filter"));
+        },
+      },
+      icon("filter"),
+      conditions ? t("widgetEditor.filterCount", { count: conditions }) : t("widgetEditor.filterNone"),
+    );
+    const clearFilter = conditions
+      ? h(
+          "button",
+          {
+            type: "button",
+            class: "ct-button ct-button--quiet",
+            onclick: () => {
+              s = { ...s, filter: null };
+              draw(idOf("filter"));
+            },
+          },
+          t("widgetEditor.filterClear"),
+        )
+      : null;
+
+    const groupCount = s.groups.filter((g) => g.field).length;
+    const keys = optionKeys(s.display, groupCount, s.op);
+    if (keys.includes("top")) top.value = s.options.top === undefined ? "" : String(s.options.top);
+    const sortSelect = keys.includes("sort")
+      ? select("sort", [{ value: "", label: t("widgetEditor.sort.default") }, ...SORTS.map((x) => ({ value: x, label: t(`widgetEditor.sort.${x}`) }))], s.options.sort ?? "", (v) => {
+          s = { ...s, options: { ...s.options, sort: v || undefined } };
+        })
+      : null;
+    const optionRows = [
+      keys.includes("top") ? formRow(t(s.display === "line" ? "widgetEditor.topSeries" : "widgetEditor.top"), top, { id: top.id, hint: t("widgetEditor.topHint") }) : null,
+      sortSelect ? formRow(t("widgetEditor.sort"), sortSelect, { id: sortSelect.id }) : null,
+      ...Object.keys(CHECKS)
+        .filter((k) => keys.includes(k))
+        .map((k) => check(k)),
+    ].filter(Boolean);
+
+    render(
+      element,
+      formRow(t("widgetEditor.title"), title, { id: title.id }),
+      formRow(
+        t("widgetEditor.display"),
+        select("display", EDITOR_DISPLAYS.map((d) => ({ value: d, label: t(`widgetEditor.display.${d}`) })), s.display, (v) => update({ display: v })),
+        { id: idOf("display") },
+      ),
+      formRow(
+        t("widgetEditor.type"),
+        select("type", types.map((x) => ({ value: x.key, label: x.labelPlural })), s.type, (v) => update({ type: v, filter: null, done: { field: null, values: [] }, options: { ...s.options, colors: undefined } })),
+        { id: idOf("type") },
+      ),
+      ...groupRows,
+      formRow(t("widgetEditor.measure"), h("span", { class: "ct-widget-editor__inline" }, op, measure), { id: op.id }),
+      doneRows,
+      formRow(t("widgetEditor.filter"), h("span", { class: "ct-widget-editor__inline" }, filterButton, clearFilter), { id: filterButton.id }),
+      optionRows.length ? formSection(t("widgetEditor.options"), optionRows) : null,
+      keys.includes("colors") ? formSection(t("widgetEditor.colors"), [colorsBox]) : null,
+      hintLine(s.display === "kpi" && groupCount ? t("widgetEditor.kpiHint") : null),
+    );
+    if (focus) /** @type {HTMLElement | null} */ (element.querySelector(`#${focus}`))?.focus();
+    refresh();
+  }
+
+  draw();
+
+  void openForm({
+    title: base ? t("widgetEditor.editTitle") : t("widgetEditor.addTitle"),
+    submitLabel: base ? t("widgetEditor.save") : t("widgetEditor.add"),
+    columns: false,
+    aside: preview,
+    fields: [{ key: "widget", label: t("widgetEditor.title"), type: "rows", element, read: () => s }],
+    submit: async () => {
+      const problem = problemOf(s, fieldsOf(s.type));
+      if (problem) throw new FormError(t(problem));
+      const widgets = await page.freshWidgets();
+      if (base) {
+        const at = widgets.findIndex((x) => x.key === base.key);
+        // Removed by someone else meanwhile: saving would bring it back unasked.
+        if (at < 0) throw new FormError(t("widgetEditor.gone"));
+        const next = [...widgets];
+        next[at] = widgetOf(s, base.key, /** @type {Widget} */ (widgets[at]));
+        await page.saveWidgets(next);
+      } else {
+        if (widgets.length >= MAX_WIDGETS) throw new FormError(t("dashboard.tooMany"));
+        await page.saveWidgets([...widgets, widgetOf(s, newKey(widgets, s.title || s.display))]);
+      }
+    },
+  }).finally(() => {
+    seq++;
+    clearTimeout(timer);
+    clearTimeout(quiet);
+    links.removeEventListener(NAMES_EVENT, onNames);
+  });
+}

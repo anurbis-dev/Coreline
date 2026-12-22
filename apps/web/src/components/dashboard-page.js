@@ -21,7 +21,6 @@ import {
   chartMatrix,
   chartShape,
   chartSpec,
-  chartWidget,
   colorOf,
   kpiValue,
   linePath,
@@ -32,11 +31,13 @@ import {
   valueKey,
 } from "../lib/charts.js";
 import { compact, dragCells, keyMove, layoutOf, moveTo, readingOrder, withPlaces } from "../lib/dashboard-layout.js";
-import { FormError, openForm } from "../lib/form.js";
+import { FormError, confirmAction } from "../lib/form.js";
 import { MAX_WIDGETS, breakdownParts, gridHref, progressRows, readManyBody, recordHref, staleWidgets, watchedTypes } from "../lib/overview.js";
 import { realtime } from "../lib/realtime.js";
 import { choicesOf, entityType } from "../lib/schema.js";
-import { chartEditor } from "./overview-chart-form.js";
+import { fitsEditor } from "../lib/widget-editor.js";
+import { openWidgetEditor } from "./widget-editor.js";
+import { openMenu } from "../ui/popover.js";
 import { icon } from "../ui/icons.js";
 import { scrubAttrs } from "../ui/scrub.js";
 
@@ -66,6 +67,8 @@ export class DashboardPage extends HTMLElement {
   /** @type {Set<string>} */
   removed = new Set();
   saving = false;
+  /** True while the editor's preview is drawn: the card is not one of the page's. */
+  previewing = false;
   /** The widget being dragged, whose card is not redrawn until the drop. @type {string | null} */
   dragging = null;
   /** @type {HTMLElement | null} */
@@ -190,24 +193,79 @@ export class DashboardPage extends HTMLElement {
     return (this.schema?.entityTypes ?? []).filter((x) => x.projectScoped && x.enabled !== false);
   }
 
-  /** The "Add chart" form: the chart is added to the page's list. */
+  /** The widget editor for a new chart, added to the page's list. */
   addChart() {
-    if (!this.schema) return;
-    const editor = chartEditor(this.chartTypes());
-    void openForm({
-      title: t("chart.add"),
-      submitLabel: t("chart.addSubmit"),
-      fields: [
-        { key: "chart", label: t("chart.what"), type: "rows", element: editor.element, read: editor.read },
-        { key: "title", label: t("chart.title"), type: "text", placeholder: t("chart.titleHint") },
-      ],
-      submit: async (v) => {
-        const choice = { ...v.chart, title: String(v.title ?? "") };
-        const widgets = await this.freshWidgets();
-        if (widgets.length >= MAX_WIDGETS) throw new FormError(t("dashboard.tooMany"));
-        await this.saveWidgets([...widgets, chartWidget(choice, newKey(widgets, choice.title || "chart"))]);
-      },
+    openWidgetEditor(this, null);
+  }
+
+  /**
+   * The widget editor for one of the page's widgets (from its card menu).
+   * @param {Widget} w
+   */
+  editWidget(w) {
+    openWidgetEditor(this, w);
+  }
+
+  /**
+   * A copy of a widget, placed after the others.
+   * @param {Widget} w
+   */
+  async duplicateWidget(w) {
+    try {
+      const widgets = await this.freshWidgets();
+      if (widgets.length >= MAX_WIDGETS) throw new FormError(t("dashboard.tooMany"));
+      const stored = widgets.find((x) => x.key === w.key) ?? w;
+      const { grid: _grid, ...copy } = structuredClone(stored);
+      await this.saveWidgets([...widgets, { ...copy, key: newKey(widgets, w.key) }]);
+    } catch (e) {
+      this.status.textContent = e instanceof FormError ? e.message : t(errorMessageKey(e));
+      this.status.classList.add("ct-form__error");
+    }
+  }
+
+  /**
+   * Removes one widget after a confirmation, from the list as stored now.
+   * @param {Widget} w
+   */
+  deleteWidget(w) {
+    const title = this.titleOf(w);
+    void confirmAction(t("dashboard.removeNamed", { title }), t("dashboard.removeText", { title }), t("dashboard.removeSubmit"), async () => {
+      const widgets = await this.freshWidgets();
+      await this.saveWidgets(widgets.filter((x) => x.key !== w.key));
     });
+  }
+
+  /**
+   * A card's menu: edit (charts), duplicate, remove.
+   * @param {Element} anchor
+   * @param {Widget} w
+   */
+  widgetMenu(anchor, w) {
+    void openMenu({
+      anchor,
+      align: "end",
+      items: [
+        ...(fitsEditor(w, (this.schema && w.type && entityType(this.schema, String(w.body.type ?? w.type))?.fields) || []) ? [{ label: t("widgetEditor.edit"), onSelect: () => this.editWidget(w) }] : []),
+        { label: t("dashboard.duplicate"), onSelect: () => void this.duplicateWidget(w) },
+        { label: t("dashboard.remove"), danger: true, onSelect: () => this.deleteWidget(w) },
+      ],
+    });
+  }
+
+  /**
+   * Draws a widget into a card outside the page (the editor's preview) with the page's own renderer.
+   * @param {HTMLElement} card
+   * @param {Widget} w
+   * @param {any} body
+   */
+  drawPreview(card, w, body) {
+    card.className = `ct-overview__card ct-dash__card ct-overview__card--${w.display} ct-widget-editor__card`;
+    this.previewing = true;
+    try {
+      this.drawBody(w, card, body);
+    } finally {
+      this.previewing = false;
+    }
   }
 
   /** Edit mode: widgets are moved, resized and removed here, then saved together (one change in the journal). */
@@ -270,7 +328,7 @@ export class DashboardPage extends HTMLElement {
       this.canEdit && this.widgets.length
         ? h("button", { type: "button", class: "ct-button ct-button--quiet ct-dash__edit", onclick: () => this.startEdit() }, icon("layout"), t("dashboard.edit"))
         : null,
-      this.canEdit ? h("button", { type: "button", class: "ct-button ct-dash__desktop", onclick: () => this.addChart() }, icon("plus"), t("chart.add")) : null,
+      this.canEdit ? h("button", { type: "button", class: "ct-button ct-dash__desktop", onclick: () => this.addChart() }, icon("plus"), t("widgetEditor.addButton")) : null,
     ];
   }
 
@@ -541,9 +599,10 @@ export class DashboardPage extends HTMLElement {
   header(w, count = null) {
     const href = gridHref(w, this.projectId, { notesType: this.notesType });
     const title = this.titleOf(w);
-    const editing = this.editPlaces !== null;
+    const preview = this.previewing;
+    const editing = this.editPlaces !== null && !preview;
     // In edit mode the header moves the widget, the corner resizes it, and the card takes the arrow keys.
-    const card = this.cards.get(w.key);
+    const card = preview ? undefined : this.cards.get(w.key);
     if (card) {
       card.tabIndex = editing ? 0 : -1;
       card.onkeydown = editing ? (e) => this.keyEdit(e, w) : null;
@@ -553,8 +612,22 @@ export class DashboardPage extends HTMLElement {
     return h(
       "header",
       { class: `ct-overview__head${editing ? " ct-dash__handle" : ""}`, ...(editing ? { onpointerdown: /** @type {EventListener} */ ((e) => this.dragStart(/** @type {PointerEvent} */ (e), w, "move")) } : {}) },
-      h("h2", { class: "ct-overview__title" }, href && !editing ? h("a", { href, class: "ct-overview__link" }, title) : title),
+      h("h2", { class: "ct-overview__title" }, href && !editing && !preview ? h("a", { href, class: "ct-overview__link" }, title) : title),
       count !== null ? h("span", { class: "ct-count ct-num" }, String(count)) : null,
+      this.canEdit && !editing && !preview
+        ? h(
+            "button",
+            {
+              type: "button",
+              class: "ct-tool ct-overview__menu ct-dash__desktop",
+              title: t("dashboard.widgetMenu"),
+              "aria-label": t("dashboard.widgetMenuNamed", { title }),
+              "aria-haspopup": "menu",
+              onclick: (/** @type {Event} */ e) => this.widgetMenu(/** @type {Element} */ (e.currentTarget), w),
+            },
+            icon("more"),
+          )
+        : null,
       editing
         ? h(
             "button",
@@ -1029,6 +1102,77 @@ export class DashboardPage extends HTMLElement {
   }
 
   /**
+   * The bars of a one-grouping bar chart, in order and cut to the top N (Others when asked).
+   * @param {Widget} w
+   * @param {import("../lib/schema.js").Field | null} field
+   * @param {import("../lib/charts.js").MatrixRow[]} rows
+   */
+  barRows(w, field, rows) {
+    const o = this.optionsOf(w);
+    const shape = chartShape(w);
+    return arrange(rows, shape.op, { ...this.orderFor(w, field, shape.groups[0]?.bucket ?? null), top: o.top ?? BAR_LIMIT, others: o.others === true });
+  }
+
+  /**
+   * A bar's colour when the chart has one series: the widget's colour for the value, else the value's own, else the
+   * first slot (every bar alike); "Others" muted.
+   * @param {Widget} w
+   * @param {import("../lib/schema.js").Field | null} field
+   * @param {unknown} value
+   */
+  barColor(w, field, value) {
+    return colorOf(value, 0, value === undefined ? null : this.label(field, value).color, this.optionsOf(w).colors);
+  }
+
+  /**
+   * The series of a two-grouping bar chart, in order; the rest fold into Others for counts and sums.
+   * @param {Widget} w
+   * @param {import("../lib/schema.js").Field | null} f2
+   * @param {import("../lib/charts.js").Cell[]} series
+   */
+  barSeries(w, f2, series) {
+    const shape = chartShape(w);
+    return arrange(series, shape.op, { ...this.orderFor(w, f2, shape.groups[1]?.bucket ?? null), top: SERIES_LIMIT, others: shape.op === "count" || shape.op === "sum" });
+  }
+
+  /**
+   * A pie's slices: the largest first, the rest as Others.
+   * @param {Widget} w
+   * @param {import("../lib/charts.js").MatrixRow[]} rows
+   */
+  slicesOf(w, rows) {
+    const o = this.optionsOf(w);
+    return arrange(rows, chartShape(w).op, { sort: "value_desc", top: o.top ?? PIE_SLICES, others: o.others !== false });
+  }
+
+  /**
+   * The values a chart colours and the colour each is drawn in, as its renderer draws them (the widget editor's
+   * colour list): the bars or slices of one grouping, the series of two (bars, lines). None for date buckets.
+   * @param {Widget} w
+   * @param {any} body
+   * @returns {{ value: unknown, text: string, color: string }[]}
+   */
+  chartColors(w, body) {
+    const shape = chartShape(w);
+    const type = /** @type {string | undefined} */ (w.body.type);
+    const last = shape.groups[shape.groups.length - 1];
+    if (!last || last.bucket) return [];
+    const field = this.fieldOf(type, last.field);
+    const m = chartMatrix(body, w);
+    /** @type {{ value: unknown, text: string, color: string }[]} */
+    let out = [];
+    if (w.display === "bar" && shape.groups.length === 1) out = this.barRows(w, field, m.rows).map((p) => ({ value: p.value, text: this.paint(w, field, p.value, 0).text, color: this.barColor(w, field, p.value) }));
+    else if (w.display === "pie" && shape.groups.length === 1) out = this.slicesOf(w, m.rows.filter((p) => typeof p.n === "number" && p.n > 0)).map((p, i) => ({ value: p.value, ...this.paint(w, field, p.value, i) }));
+    else if (w.display === "bar" && shape.groups.length === 2) out = this.barSeries(w, field, m.series).map((p, i) => ({ value: p.value, ...this.paint(w, field, p.value, i) }));
+    else if (w.display === "line" && shape.groups.length === 2) {
+      const o = this.optionsOf(w);
+      out = lineSeries(body, w, { top: o.top ?? SERIES_LIMIT, others: o.others, cumulative: o.cumulative === true }).lines.map((l, i) => ({ value: l.value, ...this.paint(w, field, l.value, i) }));
+    }
+    // "Others" folds whatever is left: it has no value of its own to colour.
+    return out.filter((x) => x.value !== undefined);
+  }
+
+  /**
    * A legend of colour dots and names.
    * @param {{ text: string, color: string, value?: string }[]} items
    */
@@ -1059,7 +1203,7 @@ export class DashboardPage extends HTMLElement {
     const rows = chartMatrix(body, w).rows;
     if (!rows.length) return this.empty(w);
     const top = o.top ?? BAR_LIMIT;
-    const kept = arrange(rows, shape.op, { ...this.orderFor(w, field, bucket), top, others: o.others === true });
+    const kept = this.barRows(w, field, rows);
     const cut = Boolean(body?.truncated) || (rows.length > top && o.others !== true);
     const total = kept.reduce((s, p) => s + Math.max(0, p.n ?? 0), 0);
     const max = o.percent ? total : Math.max(0, ...kept.map((p) => p.n ?? 0));
@@ -1070,11 +1214,10 @@ export class DashboardPage extends HTMLElement {
         "ul",
         { class: "ct-chart__bars" },
         kept.map((p, i) => {
-          const { text, color } = this.paint(w, field, p.value, i);
+          const { text } = this.paint(w, field, p.value, i);
           const fill = h("span", { class: "ct-chart__fill" });
           fill.style.width = `${max > 0 && p.n !== null ? Math.max(0, (100 * p.n) / max) : 0}%`;
-          // One series: every bar takes its value's own colour, or the first slot.
-          fill.style.background = p.value === undefined || this.label(field, p.value).color || o.colors ? color : "var(--ct-series-1)";
+          fill.style.background = this.barColor(w, field, p.value);
           const href = p.value === undefined ? null : this.partsHref(w, [{ field, value: p.value, bucket }]);
           const name = t("chart.point", { label: text, value: valueText(p.n) });
           return h(
@@ -1113,7 +1256,7 @@ export class DashboardPage extends HTMLElement {
     const top = o.top ?? BAR_LIMIT;
     const rows = /** @type {import("../lib/charts.js").MatrixRow[]} */ (arrange(m.rows, shape.op, { ...this.orderFor(w, f1, g1?.bucket ?? null), top, others: false }));
     const additive = shape.op === "count" || shape.op === "sum";
-    const series = arrange(m.series, shape.op, { ...this.orderFor(w, f2, g2?.bucket ?? null), top: SERIES_LIMIT, others: additive });
+    const series = this.barSeries(w, f2, m.series);
     const keys = series.map((s) => valueKey(s.value));
     // Averages, minimums and maximums do not add up: their parts are always grouped, never stacked or shares.
     const stacked = o.stacked !== false && additive;
@@ -1168,7 +1311,7 @@ export class DashboardPage extends HTMLElement {
     const { spec, field, show } = this.chartOf(w);
     const o = this.optionsOf(w);
     const rows = chartMatrix(body, w).rows.filter((p) => typeof p.n === "number" && p.n > 0);
-    const slices = arrange(rows, spec.op, { sort: "value_desc", top: o.top ?? PIE_SLICES, others: o.others !== false });
+    const slices = this.slicesOf(w, rows);
     if (!slices.length) return this.empty(w);
     const total = slices.reduce((n, p) => n + (p.n ?? 0), 0);
     const ns = "http://www.w3.org/2000/svg";

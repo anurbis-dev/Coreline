@@ -238,6 +238,10 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     // Workload (ADR-0064): off without the model; usage checked locally; the server's tests cover the grid.
     assert.equal((await cli("admin", ["workload", "--weeks", "4"])).code, EXIT.invalid);
     assert.equal((await cli("admin", ["workload", "--from", "next week"])).code, EXIT.usage);
+    // A cell's tasks (ADR-0064 amendment of 2026-12-22): one person's week; off without the model like the grid.
+    assert.equal((await cli("admin", ["workload", "--cell", "1"])).code, EXIT.invalid);
+    assert.equal((await cli("admin", ["workload", "--cell", "1", "--weeks", "4"])).code, EXIT.usage);
+    assert.equal((await cli("admin", ["workload", "--cell", "x"])).code, EXIT.usage);
     // Board (ADR-0073): usage checked locally; the load needs the workload model.
     assert.equal((await cli("admin", ["board", "task"])).code, EXIT.usage);
     assert.equal((await cli("admin", ["board", "task", "--by", "status", "--lanes", "status"])).code, EXIT.usage);
