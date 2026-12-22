@@ -2030,5 +2030,9 @@
   "board.moved": {
     "one": "Moved 1 card to {column}",
     "other": "Moved {count} cards to {column}"
-  }
+  },
+  "board.tooManyToMove": "One move takes at most {max} cards. Select fewer.",
+  "board.oneAtATime": "{column} asks for the time spent: move cards there one at a time.",
+  "board.loadFailed": "Could not read the board's records: {reason}",
+  "board.retry": "Retry"
 }

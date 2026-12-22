@@ -6,6 +6,8 @@ import { errorMessageKey } from "../../lib/api.js";
 import { BOARD_LIMIT, BOARD_PAGE, boardColumns, boardFields, defaultBoardField, isMultiField, moveOps, placeCards, valueKeys } from "../../lib/board.js";
 import { h, render } from "../../lib/dom.js";
 import { saveBatch } from "../../lib/save.js";
+import { asksForTime } from "../../lib/time-log.js";
+import { loadUiSettings } from "../../lib/ui-settings.js";
 import { choicesOf } from "../../lib/schema.js";
 import { groupKey } from "../../lib/summaries.js";
 import { THUMBNAIL_KEY } from "../../lib/thumbnails.js";
@@ -13,7 +15,7 @@ import { iconButton } from "../../ui/controls.js";
 import { fieldText, fieldView, isEditable, openLinkPicker } from "../../ui/fields.js";
 import { icon } from "../../ui/icons.js";
 import { openMenu } from "../../ui/popover.js";
-import { showError } from "../../ui/toast.js";
+import { showMessage } from "../../ui/toast.js";
 import { Windowed } from "./windowed.js";
 
 /**
@@ -35,13 +37,17 @@ const LINE = 24;
 const DRAG_START = 5;
 /** The edge band, in pixels, where a drag scrolls the board or a column. */
 const EDGE = 48;
+/** The most records one move writes: a batch holds at most 1,000 operations (`MAX_BATCH` on the server). */
+const MAX_MOVE = 1000;
 
 /** A list field's element type, to name one value of it. @param {Field} field @returns {Field} */
 const elementField = (field) => (field.type === "multi_entity" ? { ...field, type: "entity" } : field.type === "multi_enum" ? { ...field, type: "enum" } : field);
 
 export class BoardView {
   head = h("div", { class: "ct-cards__chooser ct-board__head" });
-  notice = h("p", { class: "ct-board__notice ct-muted", role: "status" });
+  notice = h("div", { class: "ct-board__notice ct-muted", role: "status" });
+  /** @type {string | null} why reading the board's records failed, until Retry */
+  loadError = null;
   board = h("div", { class: "ct-board" });
   /** @type {Map<string, Col>} */
   cols = new Map();
@@ -70,7 +76,7 @@ export class BoardView {
   /** @returns {Field | undefined} the field of the columns */
   field() {
     const page = this.page;
-    const key = page.config?.board.field ?? defaultBoardField(page.type?.fields ?? []);
+    const key = page.config?.board.field ?? (page.type ? defaultBoardField(page.columnFields()) : null);
     return key ? page.fieldOf(key) : undefined;
   }
 
@@ -96,7 +102,8 @@ export class BoardView {
     const config = page.config;
     if (!type || !config) return;
     const field = this.field();
-    const options = boardFields(type.fields);
+    // The fields the page offers as columns: used in this project, the project link left out on a project's page.
+    const options = boardFields(page.columnFields());
     const select = h(
       "select",
       {
@@ -126,6 +133,7 @@ export class BoardView {
               onSelect: () => {
                 config.cardFields = config.cardFields.includes(f.key) ? config.cardFields.filter((k) => k !== f.key) : [...config.cardFields, f.key];
                 page.saveConfig();
+                this.drawHead();
                 this.draw(true);
               },
             })),
@@ -175,9 +183,10 @@ export class BoardView {
     const field = this.field();
     if (relayout) this.drawnKeys = "";
     if (!view || !page.type) return;
-    const say = (/** @type {string} */ text) => {
-      this.notice.textContent = text;
+    const say = (/** @type {string} */ text, /** @type {Node | null} */ action = null) => {
+      render(this.notice, text, action);
       this.notice.hidden = !text;
+      this.notice.classList.toggle("ct-board__notice--error", action !== null);
     };
     const clear = () => {
       this.cols.clear();
@@ -205,12 +214,23 @@ export class BoardView {
     // Every row counts as shown, so stale pictures and query field values are read again for all of them. One read at
     // a time: each answer redraws, and a second call would ask again for rows not yet on their way.
     const whole = view.shown[0] === 0 && view.shown[1] >= view.ids.length;
-    if ((missing || !whole) && !view.loading.size) void view.ensure(0, view.ids.length, BOARD_PAGE).catch((e) => showError(t(errorMessageKey(e))));
+    if (this.loadError !== null && missing) {
+      // A failed read is said where the board would be, with a way out; nothing is asked again until Retry.
+      const retry = h("button", { type: "button", class: "ct-link-button", onclick: () => ((this.loadError = null), this.draw()) }, t("board.retry"));
+      say(t("board.loadFailed", { reason: this.loadError }), retry);
+      return;
+    }
+    if ((missing || !whole) && !view.loading.size)
+      void view.ensure(0, view.ids.length, BOARD_PAGE).catch((e) => {
+        this.loadError = t(errorMessageKey(e));
+        this.draw();
+      });
     if (missing) {
       say(t("board.loadingCount", { done: (view.ids.length - missing).toLocaleString(), total: view.ids.length.toLocaleString() }));
       // Columns already drawn stay until every record is read, so a refresh does not blink.
       return;
     }
+    this.loadError = null;
     say("");
     const records = view.ids.map((id) => /** @type {RecordData} */ (view.records.get(id)));
     const one = elementField(field);
@@ -330,6 +350,12 @@ export class BoardView {
 
   // --- Selecting and moving --------------------------------------------------------------------
 
+  /** The cards in screen order, column by column (collapsed columns left out), for Shift ranges. @returns {number[]} */
+  order() {
+    const collapsed = new Set(this.page.config?.board.collapsed ?? []);
+    return [...new Set([...this.cols.values()].flatMap((c) => (collapsed.has(c.column.key) ? [] : c.ids)))];
+  }
+
   /** @param {MouseEvent} e */
   onClick(e) {
     const target = /** @type {Element} */ (e.target);
@@ -394,6 +420,19 @@ export class BoardView {
     if (!field || !this.canMove() || !cards.length) return;
     const ops = moveOps(field, cards.map((c) => ({ record: { ...c.record, fields: { ...c.record.fields, [field.key]: this.valueOf(c.record, field) } }, from: c.from })), to);
     if (!ops.length) return;
+    if (ops.length > MAX_MOVE) {
+      showMessage(t("board.tooManyToMove", { max: MAX_MOVE.toLocaleString() }));
+      return;
+    }
+    // A status that asks for the time spent (ADR-0059) asks per card: several cards go there one at a time.
+    if (ops.length > 1 && !isMultiField(field)) {
+      const settings = await loadUiSettings().catch(() => /** @type {Record<string, unknown>} */ ({}));
+      const model = /** @type {import("../../lib/time-log.js").TasksModel | null} */ (settings['tasks.model'] ?? null);
+      if (ops.some((op) => asksForTime(model, op, field.key, op.fields[field.key]))) {
+        showMessage(t("board.oneAtATime", { column: to.label }));
+        return;
+      }
+    }
     // A card already being saved waits for its answer: a second write would be made against an old version.
     if (ops.some((op) => this.pending.has(op.id))) return;
     const lone = cards.find((c) => c.record.id === ops[0]?.id);
@@ -431,7 +470,8 @@ export class BoardView {
         { heading: cards.length > 1 ? t("board.moveCount", { count: cards.length }) : t("board.moveTo") },
         ...[...this.cols.values()]
           .filter((c) => c.column.key !== from)
-          .map((c) => ({ label: c.column.label, ...(c.column.color ? { color: c.column.color } : {}), onSelect: () => void this.move(cards, c.column) })),
+          // The records are taken again when chosen: a delta meanwhile may have brought a newer version.
+          .map((c) => ({ label: c.column.label, ...(c.column.color ? { color: c.column.color } : {}), onSelect: () => void this.move(this.movingCards(id, from), c.column) })),
         ...(link
           ? [
               { separator: true },
@@ -441,7 +481,7 @@ export class BoardView {
                   openLinkPicker(anchor, { ...elementField(field), required: true }, null, this.page.fieldCtx, (ref) => {
                     if (!ref) return;
                     const label = fieldText(this.page.schema, elementField(field), ref);
-                    void this.move(cards, { key: groupKey(ref), label, value: ref });
+                    void this.move(this.movingCards(id, from), { key: groupKey(ref), label, value: ref });
                   }),
               },
             ]
@@ -484,6 +524,9 @@ export class BoardView {
   /** @param {Drag} d */
   startDrag(d) {
     d.started = true;
+    // A redraw since the press (a delta) replaced the card's element: the one on screen now is measured.
+    const now = /** @type {HTMLElement | null} */ (this.board.querySelector(`.ct-board__card[data-id="${d.id}"][data-from="${CSS.escape(d.from)}"]`));
+    if (now) d.card = now;
     const rect = d.card.getBoundingClientRect();
     const ghost = /** @type {HTMLElement} */ (d.card.cloneNode(true));
     ghost.classList.add("ct-board__ghost");

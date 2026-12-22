@@ -1185,6 +1185,8 @@ export class CtGrid extends HTMLElement {
 
   /** The rows in display order, for Shift ranges. */
   order() {
+    // The board's order is column by column, so a Shift range stays within what is on screen.
+    if (this.board) return this.board.order();
     if (!this.groups) return this.view?.ids ?? [];
     return this.groups.flatMap((r) => (r.kind === "record" ? [r.id] : []));
   }
