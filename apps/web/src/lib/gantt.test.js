@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { barOf, dayOf, defaultRange, dragDates, farLinks, ganttModelOf, partAt, pausesOf, splitDatesOf, startsTooEarly, upstreamOf, valueOf } from "./gantt.js";
+import { barOf, dayOf, defaultRange, dragDates, drawnTaskFields, farLinks, ganttModelOf, partAt, pausesOf, splitDatesOf, startsTooEarly, upstreamOf, valueOf } from "./gantt.js";
 
 const f = (/** @type {string} */ key, /** @type {string} */ type) => ({ key, label: key, type, required: false, filterable: true, unique: false, builtin: false, description: "" });
 const task = { key: "task", fields: [f("name", "text"), f("start", "date"), f("due", "date"), f("upstream_tasks", "multi_entity"), f("pauses", "date_ranges")] };
@@ -98,4 +98,15 @@ test("split tasks: segments, the part under a day, and drags that keep the pause
   assert.equal(splitDatesOf({ start: "2027-01-04" }, gm), null);
   // Without a date-ranges field of date tasks, there are no splits.
   assert.equal(ganttModelOf(schema, { ...model, pauses: "name" }, "task")?.pauses, null);
+});
+
+test("a task drawn on a row: the days dragged, the row's link and group fields (ADR-0071)", () => {
+  const d = (/** @type {string} */ s) => /** @type {number} */ (dayOf(s, "date"));
+  const row = { name: "anim", entity: { type: "shot", id: 4 }, step: { type: "step", id: 2 }, status: "ip", start: "2027-01-01", due: "2027-01-02" };
+  const withLink = { ...gm, link: f("entity", "entity"), step: f("step", "entity") };
+  // Grouped by status: the link only, never the status of the task in the row.
+  assert.deepEqual(drawnTaskFields(withLink, d("2027-01-04"), d("2027-01-07"), row, ["status"]), { entity: { type: "shot", id: 4 }, start: "2027-01-04", due: "2027-01-06" });
+  // Grouped by link (or step): the row stands for that step of that shot.
+  assert.deepEqual(drawnTaskFields(withLink, d("2027-01-04"), d("2027-01-05"), row, ["entity"]), { entity: { type: "shot", id: 4 }, step: { type: "step", id: 2 }, start: "2027-01-04", due: "2027-01-04" });
+  assert.deepEqual(drawnTaskFields(gm, d("2027-01-04"), d("2027-01-05"), null, []), { start: "2027-01-04", due: "2027-01-04" });
 });
