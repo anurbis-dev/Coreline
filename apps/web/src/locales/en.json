@@ -1951,6 +1951,7 @@
   "burn.done": "Done",
   "burn.remaining": "Remaining",
   "burn.nothingDone": "Nothing is done yet: no record has a done date.",
+  "burn.truncated": "Only the earliest dates are shown: there are more than the chart reads.",
   "burn.upSummary": "{done} of {scope} done.",
   "burn.downSummary": "{remaining} of {scope} remaining.",
   "chart.truncated": "Only the largest values are shown.",

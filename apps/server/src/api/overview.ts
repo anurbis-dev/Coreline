@@ -144,6 +144,8 @@ function isChart(display: string, read: unknown, b: Obj): boolean {
   const bucketOk = (g: { bucket?: unknown }) => g.bucket === undefined || isDateBucket(g.bucket);
   const aggs = b.aggregates as unknown[];
   const one = aggs.length === 1 && isMeasure(aggs[0]);
+  // The aggregate orders by count on one level only: a saved chart must be one that loads.
+  if (b.order === "count" && gs.length > 1) return false;
   switch (display) {
     case "bar":
       return (gs.length === 1 || gs.length === 2) && gs.every(bucketOk) && one;

@@ -6,7 +6,7 @@ import { dirname } from "node:path";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { WebSocket } from "ws";
-import { addDays, addWorkdaysTo, availablePlugins, edlRows, enabledPlugins, joinAll, joinPause, parseCsv, parseEdl, PathError, pauseAt, shiftWorkdays, splitAt, type DayRange, type SoftwareDef, type SplitDates } from "@coreline/shared";
+import { addDays, addWorkdaysTo, availablePlugins, edlRows, enabledPlugins, joinAll, joinPause, parseCsv, parseEdl, PathError, pauseAt, shiftWorkdays, splitAt, type DayRange, type SoftwareDef, type SplitDates, widgetReadBody } from "@coreline/shared";
 import { envVar, makeFolders, nextWorkFile, publishFile, TargetExistsError, type ApiCall } from "@coreline/shared/node";
 
 export const EXIT = { ok: 0, usage: 1, auth: 2, notFound: 3, conflict: 4, invalid: 5, server: 6 } as const;
@@ -797,7 +797,7 @@ async function overview(rest: string[], io: Io): Promise<unknown> {
   const widgets = setting.projects[String(project)]?.widgets ?? setting.widgets;
   if (!widgets.length) return { widgets: [] };
   // The server limits each read to the project and counts relative dates in this machine's zone.
-  const requests = widgets.map((w) => ({ key: w.key, read: w.read, body: w.body }));
+  const requests = widgets.map((w) => ({ key: w.key, read: w.read, body: widgetReadBody(w) }));
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const { results } = (await api.call("POST", "/api/read-many", { project, ...(timeZone ? { timeZone } : {}), requests })) as { results: Record<string, { status: number; body: unknown }> };
   return { widgets: widgets.map((w) => ({ key: w.key, title: w.title ?? w.titleKey ?? null, display: w.display, type: w.type ?? null, filter: w.filter ?? null, status: results[w.key]?.status ?? null, data: results[w.key]?.body ?? null })) };
@@ -844,7 +844,8 @@ async function dashboards(rest: string[], io: Io): Promise<unknown> {
       // A dashboard of every project reads in the project given; the server limits each read to it (ADR-0062).
       const where = d.project ?? project;
       if (d.scope === "project" && where === undefined) throw new CliError(EXIT.usage, "this dashboard is for every project: --data needs --project ID");
-      const requests = d.definition.widgets.filter((w) => w.read !== "none").map((w) => ({ key: w.key, read: w.read, body: w.body }));
+      // The same bodies as the web client sends (a KPI over a date bucket reads its two periods, ADR-0074).
+      const requests = d.definition.widgets.filter((w) => w.read !== "none").map((w) => ({ key: w.key, read: w.read, body: widgetReadBody(w) }));
       if (!requests.length) return { ...d, data: {} };
       const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
       const { results } = (await api.call("POST", "/api/read-many", { ...(d.scope === "project" ? { project: where } : {}), ...(timeZone ? { timeZone } : {}), requests })) as {

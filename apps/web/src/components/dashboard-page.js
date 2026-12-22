@@ -74,6 +74,10 @@ export class DashboardPage extends HTMLElement {
   generation = 0;
   /** @type {Map<string, ReadResult>} */
   results = new Map();
+  /** The day (in the read's zone) each answer was read on: a KPI's "this period" is that day's (ADR-0074). @type {Map<string, string>} */
+  readDays = new Map();
+  /** Checks for a new day, when KPIs over a date bucket read their periods again. @type {ReturnType<typeof setInterval> | undefined} */
+  dayTimer = undefined;
   /** @type {Map<string, HTMLElement>} */
   cards = new Map();
   /** @type {Array<() => void>} */
@@ -150,6 +154,8 @@ export class DashboardPage extends HTMLElement {
     this.stale.clear();
     clearTimeout(this.timer);
     this.timer = undefined;
+    clearInterval(this.dayTimer);
+    this.dayTimer = undefined;
     this.editPlaces = null;
     this.removed.clear();
     links.removeEventListener(NAMES_EVENT, this.onNames);
@@ -159,6 +165,7 @@ export class DashboardPage extends HTMLElement {
   reload() {
     this.disconnectedCallback();
     this.results.clear();
+    this.readDays.clear();
     this.cards.clear();
     this.waitingNames.clear();
     this.connectedCallback();
@@ -426,6 +433,7 @@ export class DashboardPage extends HTMLElement {
       if (!first) this.status.textContent = t("overview.updating");
     }, QUIET_MS);
     const list = this.widgets.filter((w) => keys.includes(w.key));
+    const days = new Map(list.map((w) => [w.key, localToday(zoneOf(w))]));
     try {
       const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
       const { results } = await api("POST", "/read-many", readManyBody(list, this.projectId, zone));
@@ -434,8 +442,10 @@ export class DashboardPage extends HTMLElement {
         const r = results?.[w.key];
         const next = r && typeof r.status === "number" ? r : { status: 500, body: null };
         const before = this.results.get(w.key);
+        const dayBefore = this.readDays.get(w.key);
         this.results.set(w.key, next);
-        if (!before || JSON.stringify(before) !== JSON.stringify(next)) this.draw(w);
+        this.readDays.set(w.key, /** @type {string} */ (days.get(w.key)));
+        if (!before || dayBefore !== days.get(w.key) || JSON.stringify(before) !== JSON.stringify(next)) this.draw(w);
       }
       this.status.textContent = "";
     } catch (e) {
@@ -463,6 +473,16 @@ export class DashboardPage extends HTMLElement {
    * refresh it.
    */
   watch() {
+    // A KPI over a date bucket counts "this period": when the day turns (the page left open overnight, a laptop
+    // waking), its periods are read again, though nothing changed.
+    const periodic = this.widgets.filter((w) => w.display === "kpi" && chartShape(w).groups[0]?.bucket);
+    clearInterval(this.dayTimer);
+    this.dayTimer = periodic.length
+      ? setInterval(() => {
+          const turned = periodic.filter((w) => this.readDays.has(w.key) && this.readDays.get(w.key) !== localToday(zoneOf(w)));
+          if (turned.length) this.markStale(turned.map((w) => w.key));
+        }, 60_000)
+      : undefined;
     for (const type of watchedTypes(this.widgets, this.schema?.entityTypes ?? [])) {
       let first = true;
       const stop = realtime.subscribe({ type, filter: { field: "id", op: "is", value: 0 }, aggregates: this.projectId === null ? {} : { project: this.projectId } }, (msg) => {
@@ -978,7 +998,8 @@ export class DashboardPage extends HTMLElement {
         }
       : undefined;
     const sort = o.sort ?? (bucket ? "label" : order ? "order" : chartShape(w).op === "count" ? undefined : "value_desc");
-    return { sort, ...(order ? { order } : {}) };
+    // A label sort reads the text shown (a choice's label, a record's name); date buckets sort by their dates.
+    return { sort, ...(order ? { order } : {}), ...(bucket ? {} : { label: (/** @type {unknown} */ v) => this.label(field, v).text }) };
   }
 
   /**
@@ -1094,8 +1115,10 @@ export class DashboardPage extends HTMLElement {
     const additive = shape.op === "count" || shape.op === "sum";
     const series = arrange(m.series, shape.op, { ...this.orderFor(w, f2, g2?.bucket ?? null), top: SERIES_LIMIT, others: additive });
     const keys = series.map((s) => valueKey(s.value));
-    const stacked = o.stacked !== false;
-    const layout = barLayout(rows, keys, shape.op, { stacked, percent: o.percent === true });
+    // Averages, minimums and maximums do not add up: their parts are always grouped, never stacked or shares.
+    const stacked = o.stacked !== false && additive;
+    const percent = o.percent === true && additive;
+    const layout = barLayout(rows, keys, shape.op, { stacked, percent });
     const paints = series.map((s, i) => this.paint(w, f2, s.value, i));
     const bucketText = (/** @type {unknown} */ v, /** @type {string | null | undefined} */ b, /** @type {string} */ text) => (b && typeof v === "string" ? formatDay(v) : text);
     return [
@@ -1110,7 +1133,7 @@ export class DashboardPage extends HTMLElement {
             if (stacked && p.size <= 0) continue;
             const s = series[j];
             const paint = /** @type {{ text: string, color: string }} */ (paints[j]);
-            const value = o.percent ? `${Math.round(p.share * 100)}%` : show(p.n);
+            const value = percent ? `${Math.round(p.share * 100)}%` : show(p.n);
             const name = t("chart.part", { label: rowText, part: bucketText(s?.value, g2?.bucket, paint.text), value });
             const href = s?.value === undefined ? null : this.partsHref(w, [{ field: f1, value: row.value, bucket: g1?.bucket }, { field: f2, value: s.value, bucket: g2?.bucket }]);
             const seg = h(href ? "a" : "span", { class: "ct-chart__seg", title: name, "aria-label": name, ...(href ? { href } : {}) });
@@ -1121,7 +1144,7 @@ export class DashboardPage extends HTMLElement {
             } else seg.style.width = `${Math.max(0, p.size * 100)}%`;
             track.append(seg);
           }
-          const rowTotal = o.percent ? "100%" : show(stacked ? (additive ? total : row.n) : row.n);
+          const rowTotal = percent ? "100%" : show(stacked ? total : row.n);
           return h(
             "li",
             { class: "ct-chart__bar ct-chart__bar--parts" },
@@ -1325,7 +1348,7 @@ export class DashboardPage extends HTMLElement {
   kpi(w, body) {
     const { show } = this.chartOf(w);
     const shape = chartShape(w);
-    const k = kpiValue(body, w, localToday());
+    const k = kpiValue(body, w, this.readDays.get(w.key) ?? localToday(zoneOf(w)));
     const bucket = shape.groups[0]?.bucket ?? null;
     const field = bucket ? this.fieldOf(/** @type {string | undefined} */ (w.body.type), shape.groups[0]?.field) : null;
     const href = bucket && k.period ? this.pointHref(w, field, k.period, bucket) : gridHref(w, this.projectId, { notesType: this.notesType });
@@ -1364,16 +1387,15 @@ export class DashboardPage extends HTMLElement {
     const [g1, g2] = shape.groups;
     const f1 = this.fieldOf(type, g1?.field);
     const f2 = this.fieldOf(type, g2?.field);
-    const p = pivotTable(body, w);
-    if (!p.rows.length) return this.empty(w);
     // Rows and columns read like a table: choices in their order, dates by date, other values as the server orders
     // them (by value), unless the widget asks for a sort.
     const tableOrder = (/** @type {import("../lib/schema.js").Field | null} */ f, /** @type {string | null | undefined} */ b) => {
       const x = this.orderFor(w, f, b ?? null);
       return { ...x, sort: this.optionsOf(w).sort ?? (x.order ? "order" : b ? "label" : undefined) };
     };
-    const rows = /** @type {import("../lib/charts.js").MatrixRow[]} */ (arrange(p.rows, shape.op, tableOrder(f1, g1?.bucket)));
-    const columns = arrange(p.columns, shape.op, tableOrder(f2, g2?.bucket));
+    const p = pivotTable(body, w, { rows: tableOrder(f1, g1?.bucket), columns: tableOrder(f2, g2?.bucket) });
+    if (!p.rows.length) return this.empty(w);
+    const { rows, columns } = p;
     const text = (/** @type {import("../lib/schema.js").Field | null} */ f, /** @type {unknown} */ v, /** @type {string | null | undefined} */ b) => (b && typeof v === "string" ? formatDay(v) : this.label(f, v).text);
     const cellLink = (/** @type {string} */ label, /** @type {string | null} */ href) => (href ? h("a", { href, class: "ct-pivot__link" }, label) : label);
     return [
@@ -1447,6 +1469,7 @@ export class DashboardPage extends HTMLElement {
       this.header(w, b.scope),
       ...this.linesBox(w, b.dates, lines, show, { legend: true, href: (d, i) => (doneIn(i) > 0 ? this.pointHref(w, field, d, shape.groups[0]?.bucket ?? null) : null) }),
       h("p", { class: "ct-muted ct-chart__note" }, t(up ? "burn.upSummary" : "burn.downSummary", { done: String(b.done[b.done.length - 1] ?? 0), scope: String(b.scope), remaining: String(b.remaining[b.remaining.length - 1] ?? b.scope) })),
+      b.truncated ? h("p", { class: "ct-muted ct-chart__note" }, t("burn.truncated")) : null,
     ];
   }
 }
@@ -1482,10 +1505,26 @@ function slicePath(ns, from, to, inner = 0.6) {
   return path;
 }
 
-/** Today in the viewer's zone, `YYYY-MM-DD`. */
-function localToday() {
+/**
+ * Today as `YYYY-MM-DD` in a time zone (a widget's own `timeZone`), else in the viewer's: the zone the server counts
+ * the widget's date buckets and relative dates in.
+ * @param {string} [zone]
+ */
+function localToday(zone) {
   const d = new Date();
+  if (zone) {
+    try {
+      return new Intl.DateTimeFormat("en-CA", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit" }).format(d);
+    } catch {
+      // A zone this browser does not know: the server refuses it too, and the card shows that error.
+    }
+  }
   return `${String(d.getFullYear()).padStart(4, "0")}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+/** A widget's own time zone, when its read names one. @param {Widget} w */
+function zoneOf(w) {
+  return typeof w.body.timeZone === "string" ? w.body.timeZone : undefined;
 }
 
 /** @param {string} day `YYYY-MM-DD` */

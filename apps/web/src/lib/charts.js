@@ -2,6 +2,8 @@
 // widget an administrator's choices make, the points an aggregate answer gives, and the condition one bar, slice or
 // point adds to the grid it opens.
 
+import { widgetReadBody } from "/shared/widgets.ts";
+
 /**
  * @typedef {import("./overview.js").Widget} Widget
  * @typedef {{ key: string, type: string, label: string, filterable?: boolean, enabled?: boolean, computed?: boolean }} ChartField
@@ -227,7 +229,7 @@ const round = (n) => Math.round(n * 10) / 10;
  * @typedef {{ value: unknown, n: number | null, count: number }} Cell
  * @typedef {{ value: unknown, n: number | null, count: number, cells: Map<string, Cell> }} MatrixRow
  * @typedef {{ rows: MatrixRow[], series: Cell[], truncated: boolean }} Matrix
- * @typedef {{ sort?: string, top?: number, others?: boolean, order?: (value: unknown) => number }} ArrangeOptions
+ * @typedef {{ sort?: string | undefined, top?: number, others?: boolean, order?: (value: unknown) => number, label?: (value: unknown) => string }} ArrangeOptions
  */
 
 /** Every display this module draws from an aggregate. */
@@ -369,7 +371,11 @@ export function arrange(points, op, opts = {}) {
   const sort = opts.sort ?? (opts.order ? "order" : null);
   if (sort === "value_desc") kept = [...kept].sort(big);
   else if (sort === "value_asc") kept = [...kept].sort((a, b) => (a.n ?? Infinity) - (b.n ?? Infinity));
-  else if (sort === "label") kept = [...kept].sort((a, b) => valueKey(a.value).localeCompare(valueKey(b.value), undefined, { numeric: true }));
+  else if (sort === "label") {
+    // By the text a reader sees (a choice's label, a record's name); date buckets and plain values by themselves.
+    const text = opts.label ?? ((/** @type {unknown} */ v) => valueKey(v));
+    kept = [...kept].sort((a, b) => text(a.value).localeCompare(text(b.value), undefined, { numeric: true }));
+  }
   else if (sort === "order" && opts.order) {
     const at = opts.order;
     kept = [...kept].sort((a, b) => at(a.value) - at(b.value));
@@ -456,8 +462,9 @@ export function dateAxis(dates, bucket) {
 
 /**
  * The lines of a chart over date buckets: one line, or one per series (the largest `top`, the rest as "Others" for
- * counts and sums). Empty buckets are 0 for counts and sums, no value otherwise; `cumulative` turns each line into
- * its running total.
+ * counts and sums). Counts and sums fill the empty buckets between the first and the last with 0; an average,
+ * minimum or maximum has no value there, so its axis is the buckets that exist (the line stays joined). A series
+ * missing from a bucket has no value. `cumulative` turns each line into its running total.
  * @param {any} body
  * @param {Widget} w
  * @param {{ top?: number, others?: boolean, cumulative?: boolean }} [opts]
@@ -468,12 +475,13 @@ export function lineSeries(body, w, opts = {}) {
   const bucket = groups[0]?.bucket ?? "week";
   const m = chartMatrix(body, w);
   const dated = m.rows.filter((r) => typeof r.value === "string" && DAY.test(r.value));
-  const dates = dateAxis(dated.map((r) => /** @type {string} */ (r.value)), bucket);
+  const additive = op === "count" || op === "sum";
+  const starts = dated.map((r) => /** @type {string} */ (r.value));
+  const dates = additive ? dateAxis(starts, bucket) : [...new Set(starts)].sort();
   const at = new Map(dated.map((r) => [r.value, r]));
-  const empty = op === "count" || op === "sum" ? 0 : null;
+  const empty = additive ? 0 : null;
   const finish = (/** @type {(number | null)[]} */ ns) => (opts.cumulative ? cumulative(ns) : ns);
   if (groups.length < 2) return { dates, lines: [{ value: null, key: "", ns: finish(dates.map((d) => at.get(d)?.n ?? empty)) }] };
-  const additive = op === "count" || op === "sum";
   const ranked = arrange(m.series, op, { top: opts.top ?? SERIES_LIMIT, others: additive && opts.others !== false, sort: "value_desc" });
   const listed = new Set(ranked.filter((s) => s.value !== undefined).map((s) => valueKey(s.value)));
   const lines = ranked.map((s) => {
@@ -517,17 +525,12 @@ export function previousBucket(start, bucket) {
 }
 
 /**
- * The body a widget's read sends. A KPI over a date bucket reads only this period and the previous one (relative
- * dates, resolved on the server in the viewer's zone), so its two groups are never cut by the group limit.
+ * The body a widget's read sends (shared with the CLI): a KPI over a date bucket reads only its two periods.
  * @param {Widget} w
  * @returns {Record<string, unknown>}
  */
 export function readBodyOf(w) {
-  if (w.display !== "kpi") return w.body;
-  const g = chartShape(w).groups[0];
-  if (!g?.bucket) return w.body;
-  const periods = { or: [0, -1].map((offset) => ({ field: g.field, op: "in_calendar", value: { unit: g.bucket, ...(offset ? { offset } : {}) } })) };
-  return { ...w.body, filter: w.body.filter ? { and: [w.body.filter, periods] } : periods };
+  return widgetReadBody(w);
 }
 
 /**
@@ -561,7 +564,7 @@ export function kpiValue(body, w, today) {
  * share of the bucket's records is done. Burn-up gives the scope and the cumulative done; burn-down what remains.
  * @param {any} body
  * @param {Widget} w
- * @returns {{ dates: string[], scope: number, done: number[], remaining: number[] }}
+ * @returns {{ dates: string[], scope: number, done: number[], remaining: number[], truncated: boolean }}
  */
 export function burnSeries(body, w) {
   const { groups } = chartShape(w);
@@ -580,21 +583,24 @@ export function burnSeries(body, w) {
   const dates = dateAxis([...doneAt.keys()], bucket);
   const scope = typeof body?.count === "number" ? body.count : 0;
   const done = /** @type {number[]} */ (cumulative(dates.map((d) => doneAt.get(d) ?? 0)));
-  return { dates, scope, done, remaining: done.map((n) => scope - n) };
+  // Cut buckets (the group limit) are the latest ones: the chart then stops short, and says so.
+  return { dates, scope, done, remaining: done.map((n) => scope - n), truncated: Boolean(body?.truncated) };
 }
 
 /**
  * A pivot table: rows by the first grouping, columns by the second, the measure in each cell; row totals are the
  * server's, column totals are folded from the cells (an average weighted by records), the grand total the server's.
+ * Rows and columns are put in order first, then cut to `PIVOT_ROWS` and `PIVOT_COLUMNS`.
  * @param {any} body
  * @param {Widget} w
+ * @param {{ rows?: ArrangeOptions, columns?: ArrangeOptions }} [order]
  * @returns {{ rows: MatrixRow[], columns: Cell[], grand: number | null, cut: boolean }}
  */
-export function pivotTable(body, w) {
+export function pivotTable(body, w, order = {}) {
   const { key, op } = chartShape(w);
   const m = chartMatrix(body, w);
-  const rows = m.rows.slice(0, PIVOT_ROWS);
-  const columns = m.series.slice(0, PIVOT_COLUMNS);
+  const rows = /** @type {MatrixRow[]} */ (arrange(m.rows, op, order.rows)).slice(0, PIVOT_ROWS);
+  const columns = arrange(m.series, op, order.columns).slice(0, PIVOT_COLUMNS);
   return { rows, columns, grand: measureOf(body, key, op), cut: m.truncated || m.rows.length > rows.length || m.series.length > columns.length };
 }
 

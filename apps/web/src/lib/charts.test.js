@@ -215,7 +215,7 @@ test("burn-up and burn-down from done dates and a done share", () => {
       { by: [null], count: 3, values: { m: 3, done: 0 } },
     ],
   };
-  assert.deepEqual(burnSeries(body, w), { dates: ["2026-01-05", "2026-01-12", "2026-01-19"], scope: 10, done: [2, 2, 5], remaining: [8, 8, 5] });
+  assert.deepEqual(burnSeries(body, w), { dates: ["2026-01-05", "2026-01-12", "2026-01-19"], scope: 10, done: [2, 2, 5], remaining: [8, 8, 5], truncated: false });
   const noShare = widget("burndown", [{ field: "delivered", bucket: "week" }]);
   assert.deepEqual(burnSeries(body, noShare).done, [4, 4, 7], "every dated record is done");
 });
@@ -239,4 +239,20 @@ test("colours: the widget's override, the choice's own, then the series slots", 
 test("an area closes each unbroken run down to the baseline", () => {
   assert.equal(areaPath([0, 10], 100, 50, 10), "M0 50L100 0L100 50L0 50Z");
   assert.equal(areaPath([5, null, 5], 100, 50, 10), "M0 25L0 50L0 50ZM100 25L100 50L100 50Z");
+});
+
+test("review fixes: averages keep a joined line, label sort by text, pivot sorted before cut, burn says when cut", () => {
+  const avg = widget("line", [{ field: "due", bucket: "day" }], [{ key: "m", op: "avg", field: "bid" }]);
+  const body = { groups: [{ by: ["2026-01-01"], count: 1, values: { m: 2 } }, { by: ["2026-01-05"], count: 1, values: { m: 4 } }] };
+  assert.deepEqual(lineSeries(body, avg), { dates: ["2026-01-01", "2026-01-05"], lines: [{ value: null, key: "", ns: [2, 4] }] });
+  const pts = [{ value: "b_key", n: 1, count: 1 }, { value: "a_key", n: 2, count: 1 }];
+  const names = /** @type {Record<string, string>} */ ({ a_key: "Zulu", b_key: "Alpha" });
+  assert.deepEqual(arrange(pts, "count", { sort: "label", label: (v) => names[String(v)] ?? "" }).map((p) => p.value), ["b_key", "a_key"]);
+  const many = { groups: Array.from({ length: 60 }, (_, i) => ({ by: [`r${String(i).padStart(2, "0")}`], count: i, values: { m: i } })) };
+  const p = pivotTable(many, widget("pivot", ["a", "b"]), { rows: { sort: "value_desc" } });
+  assert.equal(p.rows[0]?.n, 59, "the largest rows, not the first 50");
+  assert.equal(p.rows.length, 50);
+  assert.equal(p.cut, true);
+  const w = widget("burnup", [{ field: "d", bucket: "week" }]);
+  assert.equal(burnSeries({ count: 1, truncated: true, groups: [] }, w).truncated, true);
 });

@@ -21,6 +21,8 @@ test("chart shapes (ADR-0074): each display's groupings and measures are checked
   assert.equal(w("bar", ["status", "sequence"], count, { stacked: true, percent: true }), true);
   assert.equal(w("bar", [week, "status"], [{ key: "m", op: "max", field: "cut_in" }]), true);
   assert.equal(w("bar", ["status", "sequence", "code"], count), false);
+  assert.equal(isWidget({ key: "c", display: "bar", read: "aggregate", body: { type: "shot", groupBy: ["status", "sequence"], aggregates: count, order: "count" } }), false, "count order on one level only");
+  assert.equal(isWidget({ key: "c", display: "bar", read: "aggregate", body: { type: "shot", groupBy: ["status"], aggregates: count, order: "count" } }), true);
   assert.equal(w("bar", ["status"], [{ key: "m", op: "median", field: "cut_in" }]), false);
   assert.equal(w("bar", ["status"], [{ key: "m", op: "min" }]), false, "min needs a field");
   // Pies: one plain grouping, a count or a sum; a donut is an option.
