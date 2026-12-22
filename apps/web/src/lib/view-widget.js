@@ -39,14 +39,16 @@ export function viewHref(view, projectId, type) {
  * The realtime subscription that keeps the shown rows current by key: the view's filter (as the server resolved it
  * for this reader) narrowed to the rows shown. A row edited so it leaves the view arrives as a removal; rows entering
  * the view are found by reading the page again on `aggregates_stale`.
+ * Relative dates in the filter count in `timeZone`, the zone the rows were read in.
  * @param {ViewAnswer} answer
- * @returns {{ type: string, filter: unknown } | null} null with no rows shown
+ * @param {string} [timeZone]
+ * @returns {{ type: string, filter: unknown, timeZone?: string } | null} null with no rows shown
  */
-export function rowsSpec(answer) {
+export function rowsSpec(answer, timeZone) {
   const ids = answer.records.map((r) => r.id);
   if (!ids.length) return null;
   const own = { field: "id", op: "in", value: ids };
-  return { type: answer.view.entityType, filter: answer.filter ? { and: [answer.filter, own] } : own };
+  return { type: answer.view.entityType, filter: answer.filter ? { and: [answer.filter, own] } : own, ...(timeZone ? { timeZone } : {}) };
 }
 
 /**

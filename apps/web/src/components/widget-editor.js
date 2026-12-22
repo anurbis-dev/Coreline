@@ -292,7 +292,10 @@ export function openWidgetEditor(page, base) {
 
   /** @param {Partial<EditorState>} change */
   const update = (change) => {
-    s = fitState({ ...s, ...change }, fieldsOf(change.type ?? s.type));
+    const next = { ...s, ...change };
+    // A note or heatmap names no records: a grid or a chart made from one starts with the first type.
+    if ((next.display === "grid" || isChartDisplay(next.display)) && !types.some((x) => x.key === next.type)) next.type = types[0]?.key ?? "";
+    s = fitState(next, fieldsOf(next.type));
   };
 
   /** @param {string} key */
@@ -427,7 +430,8 @@ export function openWidgetEditor(page, base) {
     if (s.type && !list) loadViews(s.type);
     /** @type {HTMLElement} */
     let viewControl;
-    if (!list || (list.views === null && !list.failed)) viewControl = h("span", { class: "ct-muted", role: "status" }, t("viewWidget.loadingViews"));
+    if (!s.type) viewControl = h("span", { class: "ct-muted" }, t("widgetEditor.noType"));
+    else if (!list || (list.views === null && !list.failed)) viewControl = h("span", { class: "ct-muted", role: "status" }, t("viewWidget.loadingViews"));
     else if (list.failed)
       viewControl = h(
         "span",

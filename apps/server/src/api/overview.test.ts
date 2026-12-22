@@ -52,7 +52,11 @@ test("chart shapes (ADR-0074): each display's groupings and measures are checked
   assert.equal(w("burnup", [week], [...count, { key: "done", op: "percent", field: "status", values: [] }]), false);
   assert.equal(w("burnup", [week], [...count, { key: "done", op: "count" }]), false);
   // A saved view's grid and a note (ADR-0074): each tied to its own read.
-  assert.equal(isWidget({ key: "g", display: "grid", read: "view", body: { view: 3, limit: 25 } }), true);
+  assert.equal(isWidget({ key: "g", display: "grid", read: "view", type: "shot", body: { view: 3, limit: 25 } }), true);
+  assert.equal(isWidget({ key: "g", display: "grid", read: "view", body: { view: 3 } }), false, "a grid names its view's type");
+  assert.equal(isWidget({ key: "g", display: "grid", read: "view", type: "shot", body: { view: 3, limit: 100 } }), false);
+  assert.equal(isWidget({ key: "g", display: "grid", read: "view", type: "shot", body: { view: 2.5 } }), false);
+  assert.equal(isWidget({ key: "g", display: "grid", read: "view", type: "shot", body: { view: 3, sort: [] } }), false);
   assert.equal(isWidget({ key: "g", display: "grid", read: "query", body: { type: "shot" } }), false);
   assert.equal(isWidget({ key: "g", display: "list", read: "view", body: { view: 3 } }), false);
   assert.equal(isWidget({ key: "g", display: "grid", read: "view", body: {} }), false);
@@ -216,11 +220,13 @@ describe("project overview", { skip: skipWithoutDb }, () => {
     assert.deepEqual(ann.body.results.g.body.columns, [{ key: "code" }]);
     assert.doesNotMatch(JSON.stringify(ann.body.results.g.body), /status|wtg/);
     assert.equal(ann.body.results.w.status, 403, "a view filtering by a hidden field");
+    const named = await call("admin", "POST", "/api/view", { view: byStatus.body.id });
+    assert.deepEqual(named.body.columns, [{ key: "code" }], "a view without columns shows the record's name");
     assert.equal(ann.body.results.o.status, 404, "someone's private view");
     assert.equal((await call("ann", "POST", "/api/view", { view: 999999 })).status, 404);
     assert.equal((await call("admin", "POST", "/api/view", { view: shared.body.id, limit: 51 })).status, 400);
     // The widget is saved in the overview and reaches Ann (the view is checked when read).
-    const grid = { key: "grid", display: "grid", read: "view", body: { view: shared.body.id, limit: 25 }, title: "Shots" };
+    const grid = { key: "grid", display: "grid", read: "view", type: "shot", body: { view: shared.body.id, limit: 25 }, title: "Shots" };
     const note = { key: "note", display: "note", read: "none", body: {}, options: { text: "Read **this**" } };
     assert.equal((await call("admin", "PUT", `/api/projects/${project}/overview`, { widgets: [grid, note] })).status, 200);
     try {

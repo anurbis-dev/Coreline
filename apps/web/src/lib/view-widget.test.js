@@ -28,6 +28,7 @@ test("Open view: the page's project, else the view's, else the studio grid", () 
 test("live rows: the view's filter narrowed to the shown rows; changes applied by key", () => {
   assert.deepEqual(rowsSpec(answer), { type: "shot", filter: { and: [answer.filter, { field: "id", op: "in", value: [1, 2] }] } });
   assert.equal(rowsSpec({ ...answer, records: [] }), null);
+  assert.equal(rowsSpec(answer, "Asia/Tokyo")?.timeZone, "Asia/Tokyo", "relative dates in the read's zone");
   assert.deepEqual(rowsSpec({ ...answer, filter: null })?.filter, { field: "id", op: "in", value: [1, 2] });
   const up = applyRowChanges(answer, [{ op: "upsert", id: 1, record: row(1, 2, { code: "A" }) }, { op: "upsert", id: 9, record: row(9, 1, { code: "z" }) }]);
   assert.equal(up.changed, true);

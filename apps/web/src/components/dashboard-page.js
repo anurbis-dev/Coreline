@@ -736,7 +736,7 @@ export class DashboardPage extends HTMLElement {
    * @param {any} body the `view` read's answer, or null to stop
    */
   syncRows(w, body) {
-    const spec = body ? rowsSpec(body) : null;
+    const spec = body ? rowsSpec(body, Intl.DateTimeFormat().resolvedOptions().timeZone) : null;
     const key = spec ? JSON.stringify(spec) : "";
     const old = this.rowSubs.get(w.key);
     if (old?.spec === key) return;
@@ -1709,10 +1709,13 @@ export class DashboardPage extends HTMLElement {
         return { column: c, field, label };
       })
       .filter((/** @type {{ field: unknown }} */ c) => c.field !== null);
+    // No column the reader can see: the record's name, so every row still opens its record.
+    const nameField = type.displayField ? type.fields.find((f) => f.key === type.displayField) : undefined;
+    if (!columns.length && nameField) columns.push({ column: { key: nameField.key }, field: nameField, label: nameField.label });
     /** @param {import("../lib/schema.js").Field} f @param {unknown} v @returns {(string | HTMLElement)[]} */
     const cell = (f, v) => {
       if (v === null || v === undefined || v === "") return [h("span", { class: "ct-muted" }, "–")];
-      if (f.type === "status" || f.type === "enum") return (Array.isArray(v) ? v : [v]).map((x) => this.chip(f, x));
+      if (f.type === "status" || f.type === "enum" || f.type === "multi_enum") return (Array.isArray(v) ? v : [v]).map((x) => this.chip(f, x));
       if (f.type === "entity") return [(Array.isArray(v) ? v : [v]).map((x) => this.label(f, x).text).join(", ")];
       return [formatValue(f, v, { linkName: (ref) => this.label(null, ref).text })];
     };
@@ -1738,6 +1741,8 @@ export class DashboardPage extends HTMLElement {
             records.map((/** @type {any} */ r) => {
               const first = columns[0];
               const link = h("a", { href: href(r), class: "ct-viewgrid__link" }, first ? cell(first.field, cellValue(r, first.column)) : name(r));
+              // Without any column the row is its name alone.
+              if (!first) return h("tr", { class: "ct-viewgrid__row" }, h("td", {}, link));
               return h(
                 "tr",
                 {

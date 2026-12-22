@@ -28,6 +28,8 @@ test("inline: bold, italic, links; unclosed marks and escapes stay text", () => 
   ]);
   assert.deepEqual(inline("**bold _and italic_**")[0], { t: "b", c: [{ t: "text", v: "bold " }, { t: "i", c: [{ t: "text", v: "and italic" }] }] });
   assert.deepEqual(inline("2 * 3 * 4"), [{ t: "text", v: "2 * 3 * 4" }]);
+  assert.deepEqual(inline("Check sh010_comp_v002 now"), [{ t: "text", v: "Check sh010_comp_v002 now" }], "underscores inside words stay");
+  assert.deepEqual(inline("_sh010_comp_ done"), [{ t: "i", c: [{ t: "text", v: "sh010_comp" }] }, { t: "text", v: " done" }]);
   assert.deepEqual(inline("**open"), [{ t: "text", v: "**open" }]);
   assert.deepEqual(inline("\\*not\\*"), [{ t: "text", v: "*not*" }]);
   assert.deepEqual(inline("see [docs](https://example.com/a?b=1)"), [
@@ -42,6 +44,8 @@ test("only safe links are links; markup is text", () => {
   assert.equal(safeHref("JAVASCRIPT:alert(1)"), null);
   assert.equal(safeHref("data:text/html,x"), null);
   assert.equal(safeHref("//evil.example"), null);
+  assert.equal(safeHref("/\\evil.example/login"), null, "browsers read /\\ as //");
+  assert.equal(safeHref("/projects/1?x=a\\b"), null);
   assert.equal(safeHref("mailto:a@b.c"), "mailto:a@b.c");
   assert.deepEqual(inline("[x](javascript:alert(1))"), [{ t: "text", v: "[x](javascript:alert(1))" }]);
   assert.deepEqual(inline("[click](javascript:void)"), [{ t: "text", v: "click" }]);

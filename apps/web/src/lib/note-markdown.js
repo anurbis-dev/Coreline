@@ -22,7 +22,8 @@ const NUMBERED = /^\s*\d{1,3}[.)]\s+(.*)$/;
  */
 export function safeHref(raw) {
   const url = raw.trim();
-  if (/^\/(?!\/)/.test(url)) return url;
+  // A path on this site: not "//host", and no backslash (browsers read "/\\host" as "//host").
+  if (/^\/(?!\/)/.test(url) && !url.includes("\\")) return url;
   if (/^(https?:\/\/|mailto:)[^\s]+$/i.test(url)) return url;
   return null;
 }
@@ -58,8 +59,11 @@ export function inline(text) {
       }
     }
     const mark = rest[0];
-    if ((mark === "*" || mark === "_") && rest[1] !== mark && rest[1] !== " ") {
-      const end = rest.indexOf(mark, 1);
+    // Underscores inside a word (sh010_comp_v002) are not emphasis, as in CommonMark.
+    const wordBefore = /[\p{L}\p{N}]/u.test(text[i - 1] ?? "");
+    if ((mark === "*" || (mark === "_" && !wordBefore)) && rest[1] !== mark && rest[1] !== " ") {
+      let end = rest.indexOf(mark, 1);
+      if (mark === "_") while (end > 0 && /[\p{L}\p{N}]/u.test(rest[end + 1] ?? "")) end = rest.indexOf(mark, end + 1);
       if (end > 1 && rest[end - 1] !== " ") {
         flush();
         out.push({ t: "i", c: inline(rest.slice(1, end)) });

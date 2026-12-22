@@ -394,7 +394,12 @@ export async function viewRead(
   const layoutKeys = Array.isArray(d.layout?.columns)
     ? (d.layout.columns as unknown[]).map((c) => (typeof c === "string" ? c : (c as { key?: unknown } | null)?.key)).filter((k): k is string => typeof k === "string" && known.has(k))
     : [];
-  const order = [...new Set([...layoutKeys, ...fields, ...paths])].slice(0, MAX_VIEW_COLUMNS);
+  let order = [...new Set([...layoutKeys, ...fields, ...paths])].slice(0, MAX_VIEW_COLUMNS);
+  // A view that names no columns (made through the API with a filter only) shows the record's name.
+  if (!order.length && t.displayField && t.fields.has(t.displayField)) {
+    order = [t.displayField];
+    fields.push(t.displayField);
+  }
   const columns = order.map((key) => (fields.includes(key) ? { key } : { key, path: key }));
   const scope = project ?? v.project;
   const own = scope !== null && t.projectScoped ? { field: "project", op: "is", value: { type: "project", id: scope } } : null;

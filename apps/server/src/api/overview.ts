@@ -107,13 +107,19 @@ export function isWidget(v: unknown): v is Widget {
   if (o.options !== undefined && !isWidgetOptions(o.options)) return false;
   // Displays tied to one read (ADR-0074): a saved view's grid, the workload heatmap, and a note that reads nothing.
   const body = o.body as Record<string, unknown>;
-  if (o.display === "grid" || o.read === "view") return o.display === "grid" && o.read === "view" && typeof body.view === "number";
+  // A grid names its view's type (what the page watches for new rows); the view itself is checked when read.
+  if (o.display === "grid" || o.read === "view") return o.display === "grid" && o.read === "view" && typeof o.type === "string" && isViewBody(body);
   if (o.display === "workload" || o.read === "workload") return o.display === "workload" && o.read === "workload" && isWorkloadBody(body);
   if (o.read === "none" || o.display === "note") return o.display === "note" && o.read === "none" && Object.keys(body).length === 0;
   return !(CHART_DISPLAYS as readonly string[]).includes(o.display) || isChart(o.display, o.read, o.body as Record<string, unknown>);
 }
 
 type Obj = Record<string, unknown>;
+
+/** A grid widget's body (ADR-0074): a saved view's id and how many rows (1–50). */
+function isViewBody(b: Obj): boolean {
+  return Object.keys(b).every((k) => k === "view" || k === "limit") && isInt(b.view, 1, Number.MAX_SAFE_INTEGER) && (b.limit === undefined || isInt(b.limit, 1, 50));
+}
 
 /**
  * A workload heatmap's stored body (ADR-0074): how many weeks (1–26), from which week relative to the reader's
@@ -261,7 +267,7 @@ function bodyOk(schema: Schema, read: WidgetRead, b: Obj): boolean {
   if (read === "members") return only(b, ["project"]);
   // The saved view itself is checked when its rows are read (404 when not visible, 403 when it does not fit).
   if (read === "workload") return isWorkloadBody(b);
-  if (read === "view") return only(b, ["view", "limit"]) && isInt(b.view, 1, Number.MAX_SAFE_INTEGER) && (b.limit === undefined || isInt(b.limit, 1, 50));
+  if (read === "view") return isViewBody(b);
   if (read === "activity")
     return (
       only(b, ["project", "type", "id", "related", "before", "limit"]) &&
