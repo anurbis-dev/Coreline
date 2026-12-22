@@ -450,6 +450,22 @@ ShotGrid parity stage 10, the Gantt panel (plan B4, ADR-0059; server and CLI don
   - **Screenshots:** `docs/plans/shotgrid-parity/p12/gantt-far-arrow-before.png` and `-bottom.png`, `gantt-keys.png`.
 - Next: a read-only phone timeline, an admin editor for rollup rules.
 
+Gantt fast planning (owner request, ADR-0071; five PRs, `stage/p19-gantt-*`):
+- **ADR-0071** decides all five: split tasks, create by dragging, multi-select, working days, hover tooltip. Only the split changes the data model.
+- **(1) Split tasks (`stage/p19-gantt-split`, 2026-12-21)**:
+  - **Data.** A new field type `date_ranges` (`{ from, to }` dates, sorted and merged, at most 100; `is_null`/`is_not_null` filters only; not a column, not imported from CSV, read-only in forms). `tasks.model.pauses` names one on the task type (start and end must be dates); the starter schema has `task.pauses` (last task field). The field holds the pauses, not the segments, so start and end stay the task's extent for filters, workload and rollups.
+  - **Shared logic.** `packages/shared/src/schedule.ts` has `fitPauses`, `segmentsOf`, `splitAt`, `joinPause`, `joinAll`, `moveSegment` and `shiftSplit`, used by the server, the web Gantt and the CLI. Web tests import `/shared/` as the browser does, through `apps/web/test/setup.js` (a Node resolve hook).
+  - **Server.** `POST /api/tasks/schedule` takes `pauses`, fitted to the new dates. Without it, pauses follow a move and stay on a resize. Dependents shifted with `shift: "dependents"` take their pauses along. One batch, journal and undo as before.
+  - **Web.** A split bar is drawn as segments over a dotted line. Alt+click splits at that day, and the bar's menu has "Split here" and, on a pause, "Join parts". Dragging a segment moves it alone; dragging the line, or the arrow keys, move the whole task. The toast says "Task split", "Parts joined" or "Part moved", with undo. The admin task model form has a "Pauses" slot.
+  - **CLI.** `coreline tasks split ID --at DATE [--days N] [--shift]`, `coreline tasks join ID (--at DATE | --all) [--shift]`, and `tasks schedule --pauses JSON|none`.
+  - **Existing servers:** add a `date_ranges` field to the task type (admin panel, or `coreline schema import` of the starter schema), then set `pauses` in Admin → Settings → Studio models → Task model.
+  - **Measured** (`tools/bench/src/schedule.ts`, `docs/benchmarks/2026-12-21-gantt-save.md`, 100k tasks):
+    - a move, a split, or a move with 3 dependents saves in under 40 ms p95;
+    - a task with 200 dependents takes 455 ms p95, over the 300 ms delivery budget. This is the existing shift, not the split: `applyBatch` writes 201 updates one by one.
+  - **Follow-up:** multi-row updates in `applyBatch`.
+  - **Screenshot:** `docs/plans/shotgrid-parity/p19/gantt-split.png`.
+- Next: (2) create a task by dragging across an empty part of a row, (3) multi-select and move together, (4) working days, (5) hover tooltip.
+
 ShotGrid parity stage 12 (B5 bookings and workload, ADR-0064; then B9 role layouts, then A6 dailies after checking with the owner):
 - **(1) Bookings and workload (`stage/p12-workload`)**:
   - **Schema data.** A studio-wide `booking` type in the starter schema: person, `on_project` (the key `project` is the built-in field), kind project/leave, from, to, percent, note. Roles: producers may do anything with bookings, leads view them, artists view their own.
