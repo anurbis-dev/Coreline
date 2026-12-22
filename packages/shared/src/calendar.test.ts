@@ -78,3 +78,12 @@ test("a split task moves segment by segment", () => {
   // A pause of only a weekend closes when the move takes it off the weekend: Thu–Fri, Sat–Sun off, Mon by 1.
   assert.deepEqual(shiftWorkdays(task("2027-01-07", "2027-01-11", [["2027-01-09", "2027-01-10"]]), 1), task("2027-01-08", "2027-01-12"));
 });
+
+test("weekend work keeps its days of the week, by whole weeks", () => {
+  // Sat–Sun: one or two working days are nearer no week than this one; four are nearer the next weekend.
+  assert.deepEqual(shiftWorkdays(task("2027-01-09", "2027-01-10"), 1), task("2027-01-09", "2027-01-10"));
+  assert.deepEqual(shiftWorkdays(task("2027-01-09", "2027-01-10"), 4), task("2027-01-16", "2027-01-17"));
+  assert.deepEqual(shiftWorkdays(task("2027-01-09", "2027-01-10"), -5), task("2027-01-02", "2027-01-03"));
+  // Mon, pause Tue–Fri, Sat–Sun: by 1 the Monday moves to Tuesday, the weekend part stays; the work stays one day.
+  assert.deepEqual(shiftWorkdays(task("2027-01-04", "2027-01-10", [["2027-01-05", "2027-01-08"]]), 1), task("2027-01-05", "2027-01-10", [["2027-01-06", "2027-01-08"]]));
+});

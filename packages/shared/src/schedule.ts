@@ -2,7 +2,7 @@
 // "YYYY-MM-DD" dates, used by the server's schedule route, the web Gantt and the CLI, so all three split, join and move
 // segments the same way. Both days of a range are included; every segment is at least one day long.
 
-import { addWorkdays, workdayDiff, workdaysBetween } from "./calendar.ts";
+import { addWorkdays, isWorkday, workdayDiff, workdaysBetween } from "./calendar.ts";
 
 export interface DayRange {
   from: string;
@@ -169,14 +169,26 @@ export function shiftSplit(t: SplitDates, days: number): SplitDates {
  * A task moved by `n` working days (ADR-0071, `days: "working"`): each segment's first day moves by `n` working days
  * and the segment keeps its length in working days, so every date lands on a working day and the task keeps its work.
  * A pause made only of days off can close (the segments join); a segment never runs into the one before it.
+ * A segment with no working day (weekend work) keeps its days of the week: it moves by the whole weeks nearest to how
+ * far the working day before it moves, so it stays weekend work of the same length.
  */
 export function shiftWorkdays(t: SplitDates, n: number): SplitDates {
   if (n === 0) return t;
   const out: [number, number][] = [];
   for (const [a, b] of segmentDays(t)) {
     const len = workdaysBetween(a, b);
-    let from = addWorkdays(a, n);
-    let to = len > 0 ? addWorkdays(from, len - 1) : from + (b - a);
+    let from: number;
+    let to: number;
+    if (len > 0) {
+      from = addWorkdays(a, n);
+      to = addWorkdays(from, len - 1);
+    } else {
+      let anchor = a;
+      while (!isWorkday(anchor)) anchor--;
+      const by = Math.round((addWorkdays(anchor, n) - anchor) / 7) * 7;
+      from = a + by;
+      to = b + by;
+    }
     const prev = out[out.length - 1];
     if (prev && from <= prev[1]) {
       to += prev[1] + 1 - from;

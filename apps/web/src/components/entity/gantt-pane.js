@@ -981,9 +981,13 @@ export class GanttPane {
     barEl.addEventListener("pointercancel", up);
   }
 
-  /** Whether the tasks waiting move too, and by working days when the pane counts them (ADR-0071). */
-  shiftBody() {
-    return { shift: this.page.config?.ganttShift && this.gm.dependencies ? "dependents" : "none", ...(this.workdays() ? { days: "working" } : {}) };
+  /**
+   * Whether the tasks waiting move too, and by working days when the pane counts them and the bar moved as a whole
+   * (ADR-0071: a split, a join and a segment's move stay in calendar days, as in the CLI).
+   * @param {boolean} [whole]
+   */
+  shiftBody(whole = true) {
+    return { shift: this.page.config?.ganttShift && this.gm.dependencies ? "dependents" : "none", ...(whole && this.workdays() ? { days: "working" } : {}) };
   }
 
   /**
@@ -1002,7 +1006,7 @@ export class GanttPane {
     this.draw();
     try {
       const res = /** @type {{ tx: number | null, shifted: number, record: RecordData }} */ (
-        await api("POST", "/tasks/schedule", { id: record.id, version: record.version, ...dates, ...this.shiftBody() })
+        await api("POST", "/tasks/schedule", { id: record.id, version: record.version, ...dates, ...this.shiftBody(done === "moved") })
       );
       // The saved task (its dates and version) is drawn at once; tasks moved with it arrive live.
       if (res.record) this.page.view?.put(res.record);

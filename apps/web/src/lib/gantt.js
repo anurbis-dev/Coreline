@@ -183,6 +183,8 @@ function workdayDates(bar, mode, by) {
   if (mode === "move") {
     if (bar.start && bar.end) {
       const next = shiftWorkdays({ start: date(bar.from), end: date(bar.to - 1), pauses: bar.segments ? pausesOf(bar) : null }, by);
+      // Weekend work moves by whole weeks: a short drag leaves it where it is.
+      if (next.start === date(bar.from) && next.end === date(bar.to - 1)) return null;
       out.start = next.start;
       out.end = next.end;
       if (bar.segments) out.pauses = next.pauses;
