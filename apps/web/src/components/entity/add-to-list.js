@@ -5,7 +5,7 @@
 import { t } from "../../i18n/index.js";
 import { api } from "../../lib/api.js";
 import { h } from "../../lib/dom.js";
-import { FormError, openForm } from "../../lib/form.js";
+import { FormError, formRow, openForm } from "../../lib/form.js";
 import { listFieldsFor, listUpdate, MAX_LIST_ITEMS, refsOf } from "../../lib/playlists.js";
 import { recordHref } from "../../lib/record-paths.js";
 import { navigate } from "../../lib/router.js";
@@ -63,7 +63,7 @@ export async function openAddToList(o) {
     fields: [
       { key: "which", label: t("addToList.which"), type: "select", options: which, value: which[0]?.value ?? "shown" },
       ...(choices.length > 1 ? [{ key: "list", label: t("addToList.list"), type: /** @type {const} */ ("custom"), element: list, read: () => list.value }] : []),
-      { key: "target", label: t("addToList.target"), type: "custom", element: h("div", { class: "ct-form" }, target, nameRow), read: () => target.value },
+      { key: "target", label: t("addToList.target"), type: "rows", element: h("div", { class: "ct-form__rows" }, formRow(t("addToList.target"), target, { id: "ct-form-target" }), nameRow), read: () => target.value },
     ],
     submit: async (v) => {
       const choice = /** @type {typeof choices[number]} */ (choices[Number(v.list ?? 0)]);

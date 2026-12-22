@@ -228,14 +228,14 @@ export class CtNotes extends HTMLElement {
   async newNote() {
     const notes = /** @type {Notes} */ (this.notes);
     // The composer (ADR-0067): text with @mentions, links to several records, To and Cc, attachments.
-    const composer = new NoteComposer({ fields: notes.type.fields, projectId: this.projectId });
+    const composer = new NoteComposer({ fields: notes.type.fields, projectId: this.projectId, label: t("notes.body") });
     let created = 0;
     const ok = await openForm({
       title: t("notes.new"),
       submitLabel: t("notes.create"),
       fields: [
         { key: "subject", label: t("notes.subject"), type: "text", required: true },
-        { key: "note", label: t("notes.body"), type: "custom", element: composer.element, read: () => null },
+        { key: "note", label: t("notes.body"), type: "rows", element: composer.element, read: () => null },
       ],
       submit: async (v) => {
         const { body, fields } = await composer.read();

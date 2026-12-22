@@ -4,7 +4,7 @@
 import { t } from "../i18n/index.js";
 import { CHART_BUCKETS, CHART_DISPLAYS, CHART_OPS, groupFields, measureFields } from "../lib/charts.js";
 import { h, render } from "../lib/dom.js";
-import { FormError } from "../lib/form.js";
+import { FormError, formRow } from "../lib/form.js";
 
 /**
  * @typedef {import("../lib/schema.js").EntityType} EntityType
@@ -19,7 +19,7 @@ let ids = 0;
  */
 function labelled(label, select) {
   select.id = `ct-chart-${++ids}`;
-  return h("div", { class: "ct-form__field" }, h("label", { class: "ct-label", for: select.id }, label), select);
+  return formRow(label, select, { id: select.id });
 }
 
 /**
@@ -73,7 +73,7 @@ export function chartEditor(types) {
 
   const element = h(
     "div",
-    { class: "ct-chart-form" },
+    { class: "ct-form__rows ct-chart-form" },
     labelled(t("chart.type"), type),
     labelled(t("chart.display"), display),
     fieldRow,
