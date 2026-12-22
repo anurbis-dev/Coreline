@@ -65,6 +65,10 @@ test("ensure fetches only missing rows, in pages of 200", async () => {
   assert.deepEqual(calls.map((c) => c.length), [200, 200, 49]);
   await view.ensure(0, 450);
   assert.equal(calls.length, 3);
+  // A view read whole (the board) asks for more rows at a time.
+  view.apply({ t: "view", seq: 2, ids: Array.from({ length: 2500 }, (_, i) => i + 1) });
+  await view.ensure(0, 2500, 1000);
+  assert.deepEqual(calls.slice(3).map((c) => c.length), [1000, 1000, 50]);
 });
 
 test("an error message is kept for the page to show", () => {

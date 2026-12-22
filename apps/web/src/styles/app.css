@@ -2631,6 +2631,244 @@ ct-record-view {
   text-overflow: ellipsis;
 }
 
+/* --- Board (ADR-0073) ---------------------------------------------------------------------- */
+
+.ct-board__field {
+  width: auto;
+  max-width: 14rem;
+}
+
+.ct-board__notice {
+  flex: none;
+  margin: 0;
+  padding: var(--ct-space-2) var(--ct-space-3);
+  font-size: var(--ct-text-sm);
+}
+
+.ct-board__notice[hidden] {
+  display: none;
+}
+
+.ct-board {
+  display: flex;
+  flex: 1;
+  align-items: stretch;
+  gap: var(--ct-space-2);
+  min-height: 0;
+  padding: var(--ct-space-2);
+  overflow-x: auto;
+  overflow-y: hidden;
+  background: var(--ct-bg-tertiary, var(--ct-bg));
+}
+
+.ct-board__col {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  width: 16.5rem;
+  min-height: 0;
+  background: var(--ct-bg);
+  border: 1px solid var(--ct-border-secondary);
+  border-radius: var(--ct-radius);
+}
+
+.ct-board__col--target {
+  border-color: var(--ct-accent-highlight);
+  box-shadow: inset 0 0 0 1px var(--ct-accent-highlight);
+}
+
+.ct-board__col-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--ct-space-1);
+  min-height: var(--ct-touch);
+  padding: 0 var(--ct-space-2) 0 var(--ct-space-1);
+  font-size: var(--ct-text-sm);
+  font-weight: 600;
+  border-bottom: 1px solid var(--ct-border-secondary);
+}
+
+.ct-board__col-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.ct-board__count {
+  flex: none;
+  font-weight: 400;
+  color: var(--ct-text-muted);
+}
+
+.ct-board__collapse {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  padding: 0;
+  color: var(--ct-text-muted);
+  background: none;
+  border: 0;
+  border-radius: var(--ct-radius);
+  cursor: pointer;
+}
+
+.ct-board__collapse:hover {
+  color: var(--ct-text);
+  background: var(--ct-bg-secondary);
+}
+
+.ct-board__col--collapsed {
+  width: 2.5rem;
+}
+
+.ct-board__col--collapsed .ct-board__col-head {
+  flex: 1;
+  flex-direction: column;
+  padding: var(--ct-space-1) 0;
+  border-bottom: 0;
+}
+
+.ct-board__col--collapsed .ct-board__col-title {
+  flex: none;
+  max-height: 20rem;
+  writing-mode: vertical-rl;
+}
+
+.ct-board__col--collapsed .ct-board__cards {
+  display: none;
+}
+
+.ct-board__cards {
+  flex: 1;
+  min-height: 0;
+}
+
+.ct-board__cards .ct-window__rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  right: 0;
+  padding: 8px;
+}
+
+.ct-board__card {
+  flex: none;
+}
+
+.ct-board__card--movable {
+  cursor: grab;
+}
+
+.ct-board__card:focus-visible {
+  outline: 2px solid var(--ct-accent-highlight);
+  outline-offset: 1px;
+}
+
+.ct-board__card--saving {
+  opacity: 0.6;
+}
+
+.ct-board__card-top {
+  display: flex;
+  flex: none;
+  height: 1.5rem;
+  align-items: center;
+  gap: var(--ct-space-1);
+  min-width: 0;
+}
+
+.ct-board__card-top .ct-card-item__title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.ct-board__move {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  padding: 0;
+  color: var(--ct-text-muted);
+  background: none;
+  border: 0;
+  border-radius: var(--ct-radius);
+  cursor: pointer;
+}
+
+.ct-board__move:hover,
+.ct-board__move:focus-visible {
+  color: var(--ct-text);
+  background: var(--ct-bg-tertiary, var(--ct-bg));
+}
+
+.ct-board__empty {
+  margin: 0;
+  padding: var(--ct-space-2);
+  font-size: var(--ct-text-sm);
+  text-align: center;
+}
+
+.ct-board--dragging,
+.ct-board--dragging * {
+  cursor: grabbing;
+  user-select: none;
+}
+
+.ct-board__ghost {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 1000;
+  pointer-events: none;
+  background: var(--ct-bg-secondary);
+  box-shadow: 0 8px 24px #0008;
+}
+
+.ct-board__ghost-count {
+  position: absolute;
+  top: -0.5rem;
+  right: -0.5rem;
+  min-width: 1.5rem;
+  padding: 0.125rem 0.375rem;
+  font-size: var(--ct-text-xs);
+  font-weight: 600;
+  text-align: center;
+  color: #fff;
+  background: var(--ct-accent-highlight);
+  border-radius: 999px;
+}
+
+@media (max-width: 40rem) {
+  .ct-board__col {
+    width: min(85vw, 18rem);
+  }
+
+  .ct-board {
+    scroll-snap-type: x proximity;
+  }
+
+  .ct-board__col {
+    scroll-snap-align: start;
+  }
+
+  .ct-board__move {
+    width: 2.5rem;
+    height: 2.5rem;
+    margin: -0.5rem -0.5rem -0.5rem 0;
+  }
+}
+
 /* --- Master-detail lists ------------------------------------------------------------------- */
 
 .ct-record-list {

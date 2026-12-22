@@ -246,13 +246,14 @@ export class LiveView extends EventTarget {
    * Fetches the records of rows `from` to `to` (exclusive) that are not loaded or loading yet.
    * @param {number} from
    * @param {number} to
+   * @param {number} [page] records per request: a view read whole (the board, ADR-0073) asks for more at a time
    */
-  async ensure(from, to) {
+  async ensure(from, to, page = PAGE) {
     this.shown = [Math.max(0, from), to];
     void this.refreshShown().catch(() => {});
     const want = this.ids.slice(Math.max(0, from), to).filter((id) => (!this.records.has(id) || this.unverified.has(id)) && !this.loading.has(id));
-    for (let i = 0; i < want.length; i += PAGE) {
-      const chunk = want.slice(i, i + PAGE);
+    for (let i = 0; i < want.length; i += page) {
+      const chunk = want.slice(i, i + page);
       for (const id of chunk) this.loading.add(id);
       const epoch = this.epoch;
       try {

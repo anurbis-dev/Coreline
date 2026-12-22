@@ -106,6 +106,7 @@ describe("saved views, global search, activity", { skip: skipWithoutDb }, () => 
       group: [{ field: "status", dir: "asc" }],
       facets: { status: ["ip"] },
       filter: { field: "name", op: "contains", value: "lay" },
+      board: { field: "status", lanes: "entity:shot.code", collapsed: ["fin", ""] },
     };
     const paged = await call("ann", "POST", "/api/views", { entityType: "task", name: "Layout", definition: { groupBy: [{ field: "status", dir: "desc" }, { field: "entity:shot.code", dir: "asc" }], layout } });
     assert.equal(paged.status, 201, JSON.stringify(paged.body));
@@ -128,6 +129,11 @@ describe("saved views, global search, activity", { skip: skipWithoutDb }, () => 
       { layout: { formats: { nope: { wrap: true } } } },
       { layout: { cardFields: ["nope"] } },
       { layout: { sort: [{ field: "nope", dir: "asc" }] } },
+      { layout: { board: [] } },
+      { layout: { board: { field: "nope" } } },
+      { layout: { board: { field: "status", lanes: "nope" } } },
+      { layout: { board: { field: 3 } } },
+      { layout: { board: { field: "status", collapsed: [1] } } },
       { groupBy: [{ field: "status", dir: "up" }] },
       { groupBy: [{ field: "status", dir: "asc" }, { field: "name", dir: "asc" }, { field: "entity", dir: "asc" }, { field: "step", dir: "asc" }] },
     ];
@@ -140,6 +146,7 @@ describe("saved views, global search, activity", { skip: skipWithoutDb }, () => 
     assert.deepEqual(bobsView.groupBy, [{ field: "status", dir: "desc" }]);
     assert.deepEqual(bobsView.layout.summaries, {});
     assert.deepEqual(bobsView.layout.filterSections, [{ field: "status" }, "entity"]);
+    assert.deepEqual(bobsView.layout.board, { field: "status", lanes: null, collapsed: ["fin", ""] }, "a lane field the reader cannot see goes");
     assert.deepEqual((await call("ann", "GET", `/api/views/${paged.body.id}`)).body.definition.layout.summaries, layout.summaries, "the author still sees all");
     assert.equal((await call("bob", "GET", `/api/views/${paged.body.id}`)).body.fits, true);
     // A filter through a field the reader cannot see is not sent to them at all.
@@ -148,6 +155,9 @@ describe("saved views, global search, activity", { skip: skipWithoutDb }, () => 
     const bobsHidden = (await call("bob", "GET", `/api/views/${hidden.body.id}`)).body;
     assert.deepEqual([bobsHidden.fits, bobsHidden.definition.filter, bobsHidden.definition.columns], [false, undefined, []]);
     assert.equal(JSON.stringify(bobsHidden).includes("secret"), false);
+    const hiddenBoard = await call("ann", "POST", "/api/views", { entityType: "task", name: "Board", shared: true, definition: { layout: { viewMode: "board", board: { field: "entity:shot.code", lanes: "status", collapsed: ["x"] } } } });
+    assert.equal(hiddenBoard.status, 201, JSON.stringify(hiddenBoard.body));
+    assert.deepEqual((await call("bob", "GET", `/api/views/${hiddenBoard.body.id}`)).body.definition.layout.board, { field: null, lanes: "status", collapsed: [] }, "nor a column field");
 
     assert.equal((await call("bob", "DELETE", `/api/views/${v.id}`)).status, 403);
     assert.equal((await call("ann", "DELETE", `/api/views/${v.id}`)).status, 204);

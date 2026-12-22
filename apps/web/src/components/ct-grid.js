@@ -46,6 +46,7 @@ import { canAddToList, openAddToList } from "./entity/add-to-list.js";
 import { openCreateRecord } from "./entity/create-record.js";
 import { canCreateHere } from "../lib/create-form.js";
 import { BatchBar } from "./entity/batch-bar.js";
+import { BoardView } from "./entity/board-view.js";
 import { CardsView } from "./entity/cards-view.js";
 import { activeFilterCount, createFacets, filterButtonMenu, listKeys, openFacets } from "./entity/facets.js";
 import { ViewsMenu } from "./entity/views-menu.js";
@@ -103,8 +104,8 @@ const MAX_COLUMNS = 20;
 /** Field types a column through links does not show (no value to read in a cell). */
 const NOT_COLUMN = new Set(["longtext", "file", "image"]);
 
-const MODE_ICONS = { table: "table", cards: "cards", list: "list" };
-const MODE_LABELS = { table: "grid.viewTable", cards: "grid.viewCards", list: "grid.viewList" };
+const MODE_ICONS = { table: "table", cards: "cards", list: "list", board: "board" };
+const MODE_LABELS = { table: "grid.viewTable", cards: "grid.viewCards", list: "grid.viewList", board: "grid.viewBoard" };
 const DENSITY_LABELS = { compact: "grid.densityCompact", comfortable: "grid.densityComfortable", media: "grid.densityMedia" };
 
 export class CtGrid extends HTMLElement {
@@ -239,6 +240,8 @@ export class CtGrid extends HTMLElement {
   table = null;
   /** @type {CardsView | null} */
   cards = null;
+  /** @type {BoardView | null} */
+  board = null;
   /** @type {RecordList | null} */
   list = null;
   /** @type {CtRecordView | null} */
@@ -802,7 +805,7 @@ export class CtGrid extends HTMLElement {
   hasThumbnail() {
     const config = this.config;
     if (!config) return false;
-    if (config.viewMode === "cards") return Boolean(this.type?.thumbnailSources?.length);
+    if (config.viewMode === "cards" || config.viewMode === "board") return Boolean(this.type?.thumbnailSources?.length);
     return config.columns.some((c) => c.key === THUMBNAIL_KEY && c.visible);
   }
 
@@ -1233,6 +1236,8 @@ export class CtGrid extends HTMLElement {
     if (!config) return;
     this.table = null;
     this.cards = null;
+    this.board?.dispose();
+    this.board = null;
     this.list = null;
     this.detail = null;
     this.gantt?.dispose();
@@ -1246,6 +1251,10 @@ export class CtGrid extends HTMLElement {
       this.cards = new CardsView(this);
       this.cards.drawHead();
       parts.push(this.cards.el);
+    } else if (config.viewMode === "board") {
+      this.board = new BoardView(this);
+      this.board.drawHead();
+      parts.push(this.board.el);
     } else {
       this.list = new RecordList({
         count: () => this.flatCount(),
@@ -1694,6 +1703,7 @@ export class CtGrid extends HTMLElement {
     this.table?.win.draw();
     this.gantt?.draw();
     this.cards?.win.draw();
+    this.board?.draw();
     this.list?.win.draw();
   }
 
