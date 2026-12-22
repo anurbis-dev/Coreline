@@ -59,7 +59,25 @@ test("short readings round to two decimals in the largest unit below the value",
 test("every server setting is described, with the server's limits", () => {
   assert.deepEqual(
     SETTING_SPECS.map((s) => s.key),
-    ["uploads.maxFileSize", "uploads.dailyBytesPerUser", "uploads.maxActivePerUser", "media.maxProcessSize", "media.maxProcessDuration", "media.originals", "media.deleteOriginalsAfterHours"],
+    [
+      "uploads.maxFileSize",
+      "uploads.dailyBytesPerUser",
+      "uploads.maxActivePerUser",
+      "media.maxProcessSize",
+      "media.maxProcessDuration",
+      "media.videoSize",
+      "media.videoQuality",
+      "media.videoPreset",
+      "media.videoMaxBitrate",
+      "media.videoKeyframeSeconds",
+      "media.audioBitrate",
+      "media.posterPosition",
+      "media.posterWidth",
+      "media.filmstripFrames",
+      "media.filmstripTileWidth",
+      "media.originals",
+      "media.deleteOriginalsAfterHours",
+    ],
   );
   const byKey = Object.fromEntries(SETTING_SPECS.map((s) => [s.key, s]));
   assert.equal(settingProblem(byKey["uploads.maxFileSize"], 0)?.key, "settings.outOfRange");
@@ -70,6 +88,11 @@ test("every server setting is described, with the server's limits", () => {
   assert.equal(settingProblem(byKey["uploads.maxActivePerUser"], null)?.key, "settings.notNumber");
   assert.equal(settingProblem(byKey["media.originals"], "delete"), null);
   assert.equal(settingProblem(byKey["media.originals"], "archive")?.key, "settings.badChoice");
+  assert.equal(settingProblem(byKey["media.videoSize"], "2160p"), null, "4K is opt-in");
+  assert.equal(settingProblem(byKey["media.videoSize"], "8k")?.key, "settings.badChoice");
+  assert.equal(settingProblem(byKey["media.videoQuality"], 36)?.key, "settings.outOfRange");
+  assert.equal(settingProblem(byKey["media.videoMaxBitrate"], 0), null, "0 takes the size's cap");
+  assert.equal(settingProblem(byKey["media.filmstripFrames"], 201)?.key, "settings.outOfRange");
 });
 
 test("the patch has only changed settings, and switching to delete asks first", () => {
