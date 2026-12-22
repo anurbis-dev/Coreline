@@ -10,7 +10,7 @@ import { AuthService } from "../auth/auth.ts";
 import { PermissionService } from "../auth/permissions.ts";
 import { DiskStorage, StorageRegistry } from "../files/storage.ts";
 import { FileService, renditionVersion, type MediaQueue } from "../files/files.ts";
-import { finishJobItem } from "../files/regenerate.ts";
+import { finishJobItem, sweepDroppedItems } from "../files/regenerate.ts";
 import { createTestDb, skipWithoutDb, type TestDb } from "../db/testing.ts";
 
 describe("regenerating renditions", { skip: skipWithoutDb }, () => {
@@ -20,10 +20,13 @@ describe("regenerating renditions", { skip: skipWithoutDb }, () => {
   const tokens: Record<string, string> = {};
   const sent: Array<{ ids: number[]; job: number }> = [];
   let refuse = false;
+  /** Calls left before the queue starts refusing (null: never). */
+  let refuseAfter: number | null = null;
   const queue: MediaQueue = {
     enqueue: async () => {},
     enqueueRegenerate: async (ids, job) => {
-      if (refuse) throw new Error("queue down");
+      if (refuse || refuseAfter === 0) throw new Error("queue down");
+      if (refuseAfter !== null) refuseAfter--;
       sent.push({ ids: [...ids], job });
     },
   };
@@ -169,6 +172,7 @@ describe("regenerating renditions", { skip: skipWithoutDb }, () => {
     const ev = await db.pool.query("SELECT project_id, changes FROM events WHERE entity_type = '_file_job' AND entity_id = $1", [both.body.job]);
     assert.equal(Number(ev.rows[0].project_id), 2);
     assert.deepEqual(ev.rows[0].changes.regenerate[1], { project: 2, before: "2026-03-01T00:00:00.000Z", total: 1 });
+    await finishJobItem(db.pool, both.body.job, f["e.mov"]!, null);
     await setReady([f["e.mov"]!]);
     assert.equal((await call("admin", "POST", "/api/files/regenerate", { project: 99 })).status, 404);
     assert.equal((await call("admin", "POST", "/api/files/regenerate", { before: "soon" })).status, 400);
@@ -191,6 +195,62 @@ describe("regenerating renditions", { skip: skipWithoutDb }, () => {
       refuse = false;
     }
     await setReady([f["a.mov"]!]);
+  });
+
+  test("a queue failing part way fails only the files it did not take", async () => {
+    const r = await db.pool.query(
+      `INSERT INTO files (storage, key, name, size, mime, sha256, status, kind, processed_at)
+       SELECT 'disk', 'bulk/' || i, 'b' || i, 1, 'video/mp4', 'x', 'ready', 'video', '2026-01-01' FROM generate_series(1, 1500) i RETURNING id`,
+    );
+    const ids = r.rows.map((x) => Number(x.id)).sort((a, b) => a - b);
+    refuseAfter = 1;
+    try {
+      const res = await call("admin", "POST", "/api/files/regenerate", { files: ids });
+      assert.equal(res.status, 503, JSON.stringify(res.body));
+      assert.deepEqual({ queued: res.body.error.details.queued, failed: res.body.error.details.failed }, { queued: 1000, failed: 500 });
+      const job = (await call("admin", "GET", `/api/files/jobs/${res.body.error.details.job}`)).body;
+      assert.deepEqual([job.total, job.queued, job.failed, job.finishedAt], [1500, 1000, 500, null], "the queued thousand still run");
+      const states = (await db.pool.query("SELECT status, count(*)::int AS n FROM files WHERE id = ANY($1::bigint[]) GROUP BY status ORDER BY status", [ids])).rows;
+      assert.deepEqual(states, [{ status: "failed", n: 500 }, { status: "processing", n: 1000 }]);
+    } finally {
+      refuseAfter = null;
+    }
+    await db.pool.query("UPDATE file_job_items SET state = 'done' WHERE file_id = ANY($1::bigint[]) AND state = 'queued'", [ids]);
+    await setReady(ids);
+  });
+
+  test("a file still in the queue between retries is not queued twice", async () => {
+    const r = await call("ann", "POST", "/api/files/regenerate", { files: [f["a.mov"]] });
+    assert.equal(r.status, 202);
+    // A failed try: the file shows "failed" while pg-boss retries it.
+    await db.pool.query("UPDATE files SET status = 'failed', error = 'try 1 failed' WHERE id = $1", [f["a.mov"]]);
+    const again = await call("ann", "POST", "/api/files/regenerate", { files: [f["a.mov"]] });
+    assert.deepEqual(again.body, { job: null, queued: 0, skipped: { processing: 1, noOriginal: 0, notMedia: 0, notAllowed: 0 } });
+    await finishJobItem(db.pool, r.body.job, f["a.mov"]!, null);
+    await setReady([f["a.mov"]!]);
+  });
+
+  test("items whose queue job is gone are closed as failed by the worker's sweep", async () => {
+    assert.equal(await sweepDroppedItems(db.pool), 0, "no queue tables: nothing to do");
+    const r = await call("admin", "POST", "/api/files/regenerate", { files: [f["a.mov"], f["e.mov"]] });
+    assert.equal(r.status, 202);
+    // pg-boss's table, reduced to what the sweep reads: e.mov's job is still waiting, a.mov's was dropped.
+    await db.pool.query("CREATE SCHEMA pgboss; CREATE TABLE pgboss.job (name text, state text, data jsonb)");
+    await db.pool.query("INSERT INTO pgboss.job VALUES ('media.process', 'created', $1)", [JSON.stringify({ fileId: f["e.mov"], jobId: r.body.job })]);
+    assert.equal(await sweepDroppedItems(db.pool), 0, "a job just made is left alone");
+    await db.pool.query("UPDATE file_jobs SET created_at = now() - interval '1 hour' WHERE id = $1", [r.body.job]);
+    assert.equal(await sweepDroppedItems(db.pool), 1);
+    const a = await status(f["a.mov"]!);
+    assert.equal(a.status, "failed");
+    assert.match(a.error!, /dropped/);
+    assert.equal((await status(f["e.mov"]!)).status, "processing");
+    const job = (await call("admin", "GET", `/api/files/jobs/${r.body.job}`)).body;
+    assert.deepEqual([job.failed, job.queued, job.finishedAt], [1, 1, null]);
+    await db.pool.query("DELETE FROM pgboss.job");
+    assert.equal(await sweepDroppedItems(db.pool), 1);
+    assert.ok((await call("admin", "GET", `/api/files/jobs/${r.body.job}`)).body.finishedAt, "nothing queued: finished");
+    await db.pool.query("DROP SCHEMA pgboss CASCADE");
+    await setReady([f["a.mov"]!, f["e.mov"]!]);
   });
 
   test("media URLs carry the renditions' version, so regenerated previews are fetched again", async () => {

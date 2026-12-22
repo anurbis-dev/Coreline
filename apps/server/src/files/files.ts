@@ -545,7 +545,8 @@ export async function deleteDueOriginals(pool: pg.Pool, storages: StorageRegistr
     let marked = false;
     try {
       await c.query("BEGIN");
-      const row = await c.query("SELECT 1 FROM files WHERE id = $1 AND original_deleted_at IS NULL FOR UPDATE", [f.id]);
+      // Still ready: a regenerate may have marked the file processing since it was picked (ADR-0072 amendment).
+      const row = await c.query("SELECT 1 FROM files WHERE id = $1 AND original_deleted_at IS NULL AND status = 'ready' FOR UPDATE", [f.id]);
       const shot = row.rowCount ? await c.query("SELECT 1 FROM review_shots WHERE file_id = $1 LIMIT 1", [f.id]) : null;
       if (row.rowCount && !shot?.rowCount) {
         await c.query("UPDATE files SET original_deleted_at = now(), updated_at = now() WHERE id = $1", [f.id]);

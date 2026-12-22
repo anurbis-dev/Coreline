@@ -238,8 +238,9 @@ Regenerating renditions (ADR-0072 amendment, `stage/p20-media-regenerate`, 2026-
 - **Server (`apps/server/src/files/regenerate.ts`, `POST /api/files/regenerate`, `GET /api/files/jobs[/:id]`).**
   - Permission: edit on the file field of a live record holding the file (view and edit row conditions, field rights), or administrator; a project or a date is for administrators only.
   - One transaction marks the files processing, writes `file_jobs` / `file_job_items` (migration 0029) and one `_file_job` journal event; then pg-boss inserts in batches of 1,000 at priority −1 (below uploads).
-  - A refusing queue marks the files failed with the reason.
-- **Worker:** `includeMetadata`; reports `finishJobItem` done after processing, failed only after the last retry; the job finishes when nothing is queued.
+  - A queue refusing a batch marks that batch and the rest failed with the reason; batches already queued run. Files with a queued item are not queued twice.
+  - Queue jobs kept 90 days; the worker's ten-minute sweep (`sweepDroppedItems`) closes items whose pg-boss job is gone.
+- **Worker:** `includeMetadata`; reports `finishJobItem` done after processing, failed only after the last retry; the job finishes when nothing is queued. Renditions made again go under new keys (the row moves, then the old object is removed: nothing rewritten in place while it is read). Only files still on the staging disk move to the default storage after processing. The originals sweep re-checks `status = 'ready'` under its lock.
 - **Honest states:**
   - the record page shows "Making previews…" (read every 3 s while processing), then "Previews updated" or "Previews failed: reason";
   - thumbnails keep the old picture with a moving bar while processing (`processing` alongside `url` in the thumbnail column);

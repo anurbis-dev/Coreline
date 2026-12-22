@@ -273,8 +273,14 @@ export async function processFile(pool: pg.Pool, storages: StorageRegistry, file
       return;
     }
     const renditions = p.kind === "video" ? await makeVideoRenditions(input, dir, p, mediaOptions(s)) : p.kind === "image" ? await makeImageRenditions(input, dir, p) : [];
+    // Renditions made again go under a new key, and the row moves to it once the bytes are there: a poster or a web
+    // version being read meanwhile is never overwritten in place (ADR-0072 amendment). The old object goes after.
+    const previous = new Map<string, string>((await pool.query("SELECT kind, key FROM renditions WHERE file_id = $1", [fileId])).rows.map((x) => [x.kind, x.key]));
+    const stamp = Date.now().toString(36);
     for (const r of renditions) {
-      const key = `media/${fileId}/${r.kind}${r.file.slice(r.file.lastIndexOf("."))}`;
+      const ext = r.file.slice(r.file.lastIndexOf("."));
+      const old = previous.get(r.kind);
+      const key = old ? `media/${fileId}/${r.kind}.${stamp}${ext}` : `media/${fileId}/${r.kind}${ext}`;
       const size = (await stat(r.file)).size;
       await storage.put(key, createReadStream(r.file), size);
       await pool.query(
@@ -283,6 +289,7 @@ export async function processFile(pool: pg.Pool, storages: StorageRegistry, file
            width = EXCLUDED.width, height = EXCLUDED.height, extra = EXCLUDED.extra`,
         [fileId, r.kind, key, r.mime, size, r.width, r.height, JSON.stringify(r.extra ?? {})],
       );
+      if (old && old !== key) await storage.remove(old).catch(() => {});
     }
     await pool.query("UPDATE files SET status = 'ready', skipped = NULL, error = NULL, processed_at = now(), updated_at = now() WHERE id = $1", [fileId]);
     await announce(pool, fileId);

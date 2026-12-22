@@ -6,7 +6,7 @@ import { createPool } from "../../server/src/db/pool.ts";
 import { migrate } from "../../server/src/db/migrate.ts";
 import { storagesFromEnv } from "../../server/src/files/storage-config.ts";
 import { MEDIA_QUEUE, MOVE_QUEUE, PgBossMediaQueue, type MediaJobData } from "../../server/src/files/queue.ts";
-import { finishJobItem } from "../../server/src/files/regenerate.ts";
+import { finishJobItem, sweepDroppedItems } from "../../server/src/files/regenerate.ts";
 import { deleteDueOriginals, moveFile } from "../../server/src/files/files.ts";
 import { markFailed, processFile, runTool } from "./media.ts";
 
@@ -38,7 +38,10 @@ for (let i = 0; i < concurrency; i++) {
       if (job.data.jobId) await finishJobItem(pool, job.data.jobId, job.data.fileId, null);
       // Processed on the staging disk (fast, no download); now off to the default storage. A failed move is
       // retried by its own job: the file stays readable where it is meanwhile.
-      if (storages.defaultName !== storages.staging.name) {
+      // Only a file still on the staging disk moves: one an administrator placed elsewhere stays there when it is
+      // regenerated (ADR-0072 amendment).
+      const on = (await pool.query("SELECT storage FROM files WHERE id = $1", [job.data.fileId])).rows[0]?.storage;
+      if (storages.defaultName !== storages.staging.name && on === storages.staging.name) {
         await moveFile(pool, storages, job.data.fileId, storages.defaultName).catch(async (e: unknown) => {
           console.error(`file ${job.data.fileId}: move to ${storages.defaultName} failed: ${(e as Error).message}`);
           await queue.enqueueMove(job.data.fileId, storages.defaultName);
@@ -61,11 +64,14 @@ await queue.boss.work<{ fileId: number; to: string }>(MOVE_QUEUE, { batchSize: 1
 });
 console.log(`media worker: ${concurrency} at a time, new files go to storage "${storages.defaultName}" (${storages.names().join(", ")} configured)`);
 
-// In "delete" mode, originals of processed media are removed after the configured delay (ADR-0015).
+// In "delete" mode, originals of processed media are removed after the configured delay (ADR-0015). Regenerate items
+// whose queue job is gone (dropped or expired by pg-boss) are closed as failed (ADR-0072 amendment).
 const sweep = async () => {
   try {
     const n = await deleteDueOriginals(pool, storages);
     if (n) console.log(`deleted ${n} originals that have web versions`);
+    const dropped = await sweepDroppedItems(pool);
+    if (dropped) console.log(`${dropped} regenerate items had no job left in the queue: marked failed`);
   } catch (e) {
     console.error(`original cleanup: ${(e as Error).message}`);
   }

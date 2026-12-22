@@ -13,6 +13,8 @@ import { FileError, type MediaQueue } from "./files.ts";
 
 /** Files one request may regenerate. */
 export const MAX_REGENERATE = 100_000;
+/** Files sent to the queue per call: a failure fails only the files not sent yet. */
+const QUEUE_BATCH = 1000;
 /** Jobs up to this many files tell open views at once that their files are being processed. */
 export const ANNOUNCE_LIMIT = 5000;
 /** Records one request may name (the grid's bulk limit). */
@@ -139,13 +141,20 @@ export async function regenerate(
   }
 
   // What can be made again: a video or an image whose original is kept, and that is not being processed right now.
+  // A file with an open regenerate item is still in the queue (between retries it shows "failed"): not queued twice.
   const rows = candidates.length
-    ? (await pool.query("SELECT id, status, kind, original_deleted_at FROM files WHERE id = ANY($1::bigint[]) ORDER BY id", [candidates])).rows
+    ? (
+        await pool.query(
+          `SELECT f.id, f.status, f.kind, f.original_deleted_at, EXISTS (SELECT 1 FROM file_job_items i WHERE i.file_id = f.id AND i.state = 'queued') AS queued
+             FROM files f WHERE f.id = ANY($1::bigint[]) ORDER BY f.id`,
+          [candidates],
+        )
+      ).rows
     : [];
   const skipped = { processing: 0, noOriginal: 0, notMedia: 0, notAllowed };
   const ids: number[] = [];
   for (const r of rows) {
-    if (r.status === "processing") skipped.processing++;
+    if (r.status === "processing" || r.queued) skipped.processing++;
     else if (r.kind !== "video" && r.kind !== "image") skipped.notMedia++;
     else if (r.original_deleted_at) skipped.noOriginal++;
     else ids.push(Number(r.id));
@@ -166,7 +175,10 @@ export async function regenerate(
     await c.query("BEGIN");
     // Only files that are still not processing: another request may have taken some since they were counted.
     const upd = await c.query(
-      "UPDATE files SET status = 'processing', error = NULL, updated_at = now() WHERE id = ANY($1::bigint[]) AND status <> 'processing' AND original_deleted_at IS NULL RETURNING id",
+      `UPDATE files f SET status = 'processing', error = NULL, updated_at = now()
+        WHERE f.id = ANY($1::bigint[]) AND f.status <> 'processing' AND f.original_deleted_at IS NULL
+          AND NOT EXISTS (SELECT 1 FROM file_job_items i WHERE i.file_id = f.id AND i.state = 'queued')
+        RETURNING f.id`,
       [ids],
     );
     marked = upd.rows.map((r) => Number(r.id)).sort((a, b) => a - b);
@@ -194,16 +206,19 @@ export async function regenerate(
   } finally {
     c.release();
   }
-  try {
-    await queue.enqueueRegenerate(marked, job);
-  } catch (e) {
-    // Nothing reaches the worker: say so on every file instead of leaving them "processing" for ever.
-    const message = `could not be queued: ${(e as Error).message}`.slice(0, 2000);
-    await pool.query("UPDATE file_job_items SET state = 'failed', error = $2 WHERE job_id = $1 AND state = 'queued'", [job, message]);
-    await pool.query("UPDATE file_jobs SET finished_at = now() WHERE id = $1", [job]);
-    await pool.query("UPDATE files SET status = 'failed', error = $2, updated_at = now() WHERE id = ANY($1::bigint[]) AND status = 'processing'", [marked, message]);
-    await announceFiles(pool, marked);
-    throw new FileError(503, `the media queue refused the job: ${(e as Error).message}`);
+  for (let i = 0; i < marked.length; i += QUEUE_BATCH) {
+    try {
+      await queue.enqueueRegenerate(marked.slice(i, i + QUEUE_BATCH), job);
+    } catch (e) {
+      // What did not reach the worker says so, instead of staying "processing" for ever; batches already queued run.
+      const rest = marked.slice(i);
+      const message = `could not be queued: ${(e as Error).message}`.slice(0, 2000);
+      await pool.query("UPDATE file_job_items SET state = 'failed', error = $3 WHERE job_id = $1 AND file_id = ANY($2::bigint[]) AND state = 'queued'", [job, rest, message]);
+      await pool.query("UPDATE files SET status = 'failed', error = $2, updated_at = now() WHERE id = ANY($1::bigint[]) AND status = 'processing'", [rest, message]);
+      await closeIfDone(pool, job);
+      await announceFiles(pool, marked.length <= ANNOUNCE_LIMIT ? marked : rest.slice(0, ANNOUNCE_LIMIT));
+      throw new FileError(503, `the media queue refused ${rest.length} of ${marked.length} files: ${(e as Error).message}`, { job, queued: i, failed: rest.length });
+    }
   }
   // Open views show the processing mark at once (ADR-0061). A studio-wide job is not announced file by file: the
   // realtime hub would look up the holders of every file in one pass (0.5 s for 100k files), holding up other
@@ -228,10 +243,49 @@ export async function finishJobItem(pool: pg.Pool, jobId: number, fileId: number
     error === null ? "done" : "failed",
     error?.slice(0, 2000) ?? null,
   ]);
+  await closeIfDone(pool, jobId);
+}
+
+/** Marks a job finished when none of its items is queued any more. */
+async function closeIfDone(pool: pg.Pool, jobId: number): Promise<void> {
   await pool.query(
     "UPDATE file_jobs SET finished_at = now() WHERE id = $1 AND finished_at IS NULL AND NOT EXISTS (SELECT 1 FROM file_job_items WHERE job_id = $1 AND state = 'queued')",
     [jobId],
   );
+}
+
+/**
+ * Closes regenerate items whose queue job is gone: pg-boss drops jobs waiting past their keep time and fails jobs that
+ * expire on their last try without the worker's error path running. Their files are marked failed (unless another job
+ * of the queue still holds them) and their jobs finish. Items younger than ten minutes are left alone: they may be
+ * between the job's commit and the queue insert. Returns how many items were closed.
+ */
+export async function sweepDroppedItems(pool: pg.Pool): Promise<number> {
+  if (!(await pool.query("SELECT to_regclass('pgboss.job') AS t")).rows[0].t) return 0;
+  const live = `SELECT (data->>'jobId')::bigint AS job_id, (data->>'fileId')::bigint AS file_id FROM pgboss.job
+                 WHERE name = 'media.process' AND state::text IN ('created', 'retry', 'active')`;
+  const message = "the media queue dropped this file's job; regenerate it again";
+  const closed = await pool.query(
+    `WITH live AS (${live})
+     UPDATE file_job_items i SET state = 'failed', error = $1
+       FROM file_jobs j
+      WHERE j.id = i.job_id AND j.finished_at IS NULL AND j.created_at < now() - interval '10 minutes' AND i.state = 'queued'
+        AND NOT EXISTS (SELECT 1 FROM live l WHERE l.job_id = i.job_id AND l.file_id = i.file_id)
+      RETURNING i.job_id, i.file_id`,
+    [message],
+  );
+  if (!closed.rowCount) return 0;
+  const files = [...new Set(closed.rows.map((r) => Number(r.file_id)))];
+  const failed = await pool.query(
+    `WITH live AS (${live})
+     UPDATE files f SET status = 'failed', error = $2, updated_at = now()
+      WHERE f.id = ANY($1::bigint[]) AND f.status = 'processing' AND NOT EXISTS (SELECT 1 FROM live l WHERE l.file_id = f.id)
+      RETURNING f.id`,
+    [files, message],
+  );
+  for (const job of new Set(closed.rows.map((r) => Number(r.job_id)))) await closeIfDone(pool, job);
+  await announceFiles(pool, failed.rows.map((r) => Number(r.id)));
+  return closed.rowCount;
 }
 
 /** Jobs with their progress: an administrator sees everyone's, others their own. Open jobs first, then the latest. */
