@@ -1,6 +1,83 @@
 # ShotGrid parity: gap analysis and plan
 
-Date: 2026-12-02. Status: accepted; the owner's answers are at the end. Stage 1 is in progress.
+Date: 2026-12-02. Status: accepted; the owner's answers are at the end. Stages 1–12 are done. **The current gap list is the "Gap audit 2026-12-22" right below**; the rest of the document is the original plan, kept as the record of decisions.
+
+## Gap audit 2026-12-22
+
+The plan below (2026-12-02) is done in its stages 1–12 and beyond: grid, filters panel, deep fields, summaries, step columns and rollups, task templates, overview and dashboards, record page, inbox and My Tasks, Gantt with dependency types, workload and holidays, board view, import, project templates, role layouts, query fields, media settings, review and screening. This audit starts again from the code at `ad136c4` (`apps/web`, `apps/server`, `packages/shared`, ADRs), feature by feature, and lists what a ShotGrid user still misses. Every "missing" was checked by searching the code: no row or cell `contextmenu` handler (only column headers, the Gantt and the board), no delete operation anywhere in `apps/web`, no clipboard or arrow-key handling in the grid, no CSV writer, no webhook, automation, email or formula code.
+
+**Headline.** The tracker features are now mostly at or above ShotGrid. What is left is **grid ergonomics** (right-click, multi-field edit, keyboard, copy and paste, delete, export) and **reaching outside** (email, webhooks and automations, client links). The first group is where a ShotGrid user feels the gap every minute; the second is what a studio asks for in its second month.
+
+### What Coreline lacks or does worse
+
+Gap: none / S (one PR) / M (2–3 PRs) / L (4+ PRs). Advice: take, rethink, skip (AGENTS.md).
+
+| # | Feature | ShotGrid | Coreline today | Gap | Advice |
+|---|---|---|---|---|---|
+| 1 | Right-click on rows and cells | Menu on the selection: edit, delete, duplicate, copy, open, add to playlist, export | Only on column headers (`table-view.js` `openColumnMenu`), Gantt bars and board cards. Row actions are spread over the batch bar (`entity/batch-bar.js`, shown from 2 rows) and the toolbar | L (all of #1–#7) | take, see the design below |
+| 2 | Edit several fields of the selection in one dialog | "Edit selected" form with many fields | Batch bar: up to 3 choice dropdowns plus "Other field…" for one field at a time. The server already takes many fields and computed changes in one call (`data/bulk.ts`: `set` + `compute` shift and list add/remove, 5,000 records, one undo); the web sends one `set` (`lib/save.js` `saveBulk`) | S | take |
+| 3 | Delete and restore records | Delete from the menu, trash page with revive | No delete anywhere in the web client; only `/api/batch` ops and the CLI. Restore exists (`op: "restore"`, undo of a journal tx), no trash view | S | take; rethink the trash as a filter "deleted" on the type's page rather than a separate page |
+| 4 | Keyboard in the grid | Arrows move the active cell, Enter edits, Tab next, type-to-edit | Double-click to edit only; the grid's key handler is Escape only (`ct-grid.js` `onKey`); no active cell | M | take |
+| 5 | Copy, paste, fill down | Copy cells, paste into a column of selected rows, drag-fill | No clipboard in the grid. `/api/import` already converts text cells per field type and links by name (`data/import.ts`) | M | take (copy as TSV, paste through the import converter); skip drag-fill handles, use "Fill down" in the menu |
+| 6 | Duplicate records | "Duplicate" on the menu | Absent | S | take (copy own fields, not links to children; optional "with tasks" via templates) |
+| 7 | Export CSV / Excel | Export the page as CSV or Excel | Absent (`packages/shared/src/csv.ts` parses only) | S | take CSV of the page's columns as the reader sees them, through a server route plus `coreline export`; skip a native .xlsx writer (CSV opens in Excel) |
+| 8 | Import from Excel | CSV and Excel paste | CSV and EDL (`ct-import.js`, ADR-0063). No .xlsx; no paste of a copied spreadsheet range | S | take paste of tab-separated text into the import page; skip .xlsx parsing (a dependency for little gain) |
+| 9 | Fast bulk create | Blank row at the top of the grid, type and Tab on | Create dialog per record (`entity/create-record.js`), import for many | S | rethink: "Add another" in the create dialog plus paste-to-create in the grid; no blank editable row |
+| 10 | Drop a file on a cell or thumbnail | Drag a picture onto the thumbnail to set it | Upload only from the record page or the field editor; drops handled in review and the note composer only | S | take |
+| 11 | Email notifications and digests | Email per rule, daily digest | In-app only (bell, inbox, ADR-0023); no mail code | M | take; one SMTP adapter, digest per person, as notification rules data |
+| 12 | Event triggers, webhooks, scripts | Event daemon (Python), webhooks, action menu items calling URLs | API keys and the CLI (`ct-account.js`, ADR-0012); the journal is the event stream; no webhooks, no automations | M–L | rethink: webhooks on journal events with a filter (data), then "when X changes, set Y" rules as data; custom menu items calling a URL later; skip a Python daemon |
+| 13 | Client review links | Client Review Site, share a playlist by link | None (no guest accounts or signed share links) | M | take later (owner's 2026-12-02 answer 4); signed read-only link to a playlist on the review screen |
+| 14 | Calculated (formula) fields | Calculated fields with formulas over own fields | Query fields over links (ADR-0070) and summaries; no formula over own fields (e.g. `bid - logged`) | M | take a small expression language in `packages/shared` (same evaluator on server, web, agent; rule 4 spirit), computed on read like query fields |
+| 15 | Conditional formatting | Highlight rows or cells by rule | Status pills and colours only | S | take as a page config rule (filter → colour), evaluated with the shared filter evaluator |
+| 16 | Hierarchy navigation | Tree of episodes / sequences / shots beside the grid; "Link" drill-down | Facets by link in the Filters panel, record pages with linked tabs; no tree | S–M | rethink: a "Tree" section kind in the Filters panel (paths already exist) instead of a separate left tree |
+| 17 | Favourite projects and recent records | Favourites, recent projects | Project list from `/api/me/projects`, global search; no favourites or recents | S | take |
+| 18 | Person page | People app, profile with tasks, bookings | Generic record page of `person`, workload grid, My Tasks | S | rethink: a role layout for `person` (ADR-0069) with tasks, bookings and time tabs; no new page |
+| 19 | Critical path, milestones, baselines | Gantt with milestones; critical path in some setups | Gantt with dependency types, lag, push scheduling, deadline control, working days (ADR-0071, ADR-0075) | S | take milestones (zero-length tasks drawn as diamonds) and critical path highlight; skip baselines for now |
+| 20 | Cost and rates | Rates on people, cost reports | Bids, time logs, workload; no rates | M | ask the owner (question 3) |
+| 21 | Version "latest" and review status sync | Latest version per entity, Shot status from version | Rollups (ADR-0058) and query fields can express both; nothing preset in the starter schema | S | take as starter-schema data, not code |
+| 22 | Phone | Mobile app (read, notes, review) | Every page checked "does not break" on a phone; no phone-specific flows | none now | keep "don't break it" (owner's answer 6) |
+
+**Present and at or above ShotGrid** (not repeated in the stages): inline editing, multi-sort, grouping and summaries; filters panel with live counts; linked columns with editing through links; saved, shared and default views per role; record page with rolled-up activity and field history; notes with mentions, attachments, replies and the composer; review (Sight) with compare, playlists, screening, dailies notes and session summary; thumbnails with scrub; task templates, step columns and rollups; project templates; Gantt; workload with bookings and holidays; time logs on submit; board view; dashboards with charts, pivots and grid widgets; query fields; per-field and row-level permissions; journal with undo; path templates, publishing and DCC panels; realtime everywhere. ShotGrid's canvas page designer, Toolkit, separate Media / RV apps and Python daemons stay skipped (see "Skipped on purpose").
+
+### Design sketch: right-click and edit from a dialog (owner's request)
+
+Best practice taken from ShotGrid (menu on the selection), Airtable (right-click keeps or moves the selection, "Edit N records"), Linear (one menu on rows, keyboard and right-click the same, every action with its shortcut) and Jira (bulk change with per-field operations).
+
+**Selection rule.** Right-click on a row inside the selection keeps the selection; on a row outside it selects that row first (Finder, Airtable). The menu title says what it acts on: "3 shots". The ContextMenu key and Shift+F10 open it on the active row; a long press on the row number opens it on touch. The batch bar stays as the visible entry point and opens the same dialog.
+
+**Menu, in this order** (items the reader may not use are hidden; the server enforces anyway):
+1. Open · Open in new tab · Copy link (one row only)
+2. **Edit 3 records…** (the multi-field dialog) · **Set {clicked column}…** (the clicked cell's field, straight to its editor)
+3. Copy · Copy {column} values · Paste into {column} · Fill down from here
+4. Add to list… · Apply task template… · Regenerate previews (moved from the batch bar; shown when they apply)
+5. Duplicate · Export 3 to CSV
+6. **Delete 3…** (confirmation with the count, then Undo in the toast)
+
+**The edit dialog.** One compact form (docs/forms.md): starts with the clicked column's field, "Add a field" adds more (the type's editable fields, project-switched-off fields out, as the batch bar does). Each field row has an operation: *Set to* (the field's own input), *Clear*, *Shift by* (numbers, dates), *Add / Remove* (multi-links, lists). The current values show as a hint ("2 values: In progress, Review"; "Mixed"). The footer counts "3 records will change". Apply sends one `POST /api/bulk/update` with `set` and `compute` (`expectedCount` guards a changed selection), one journal transaction, one Undo. Errors per record (permission, a deleted record, a refused value) come back listed, nothing written (honest states, `docs/ui-states.md`). Paths through links are left out of the first version.
+
+**Server work.** None for the dialog. Small for the rest: a bulk delete route (reusing the batch write path and `MAX_BULK`, journaled, undoable), `match` by record id in `/api/import` for paste, a CSV export route, and their CLI commands (ADR-0012).
+
+### Next stages, in order
+
+| # | Stage | PRs (each small) |
+|---|---|---|
+| 1 | `stage/p27-row-menu` | (1) row context menu with the selection rule, Open / new tab / copy link, and the batch bar's existing actions moved in; (2) multi-field edit dialog on `bulk/update` (set, clear, shift, add/remove); (3) delete and restore: bulk delete route + CLI, confirmation, Undo, "Show deleted" toggle |
+| 2 | `stage/p28-grid-keys` | (1) active cell, arrows, Enter / F2 edit, Tab, Escape; (2) copy as TSV, paste into a column through the import converter (`match` by id, dry run first); "Fill down"; (3) duplicate |
+| 3 | `stage/p29-export` | (1) CSV export route of a view as the reader sees it + `coreline export`; (2) paste a spreadsheet range into the import page; "Add another" in the create dialog |
+| 4 | `stage/p30-email` | (1) SMTP adapter and per-person email setting; (2) digests and email for notification rules |
+| 5 | `stage/p31-webhooks` | ADR; (1) webhooks on journal events with a filter, signed, retried by pg-boss, CLI; (2) "when X then set Y" automations as data |
+| 6 | `stage/p32-grid-polish` | (1) conditional formatting rules; (2) file drop on cells and thumbnails; (3) favourite projects and recents |
+| 7 | `stage/p33-formulas` | ADR; (1) shared expression language with shared test cases; (2) calculated fields in the schema editor |
+| 8 | later | tree section in the Filters panel, Gantt milestones and critical path, client review links, rates and cost (if the owner wants) |
+
+### Questions for the owner
+
+1. **Delete.** Should ordinary roles delete records at all, or only "retire" them (hidden, kept, restorable)? Today the permission exists per role but no screen uses it. Default if no answer: delete with Undo and a "Show deleted" toggle, allowed by role.
+2. **Automations.** Which first: webhooks to outside tools (Slack, Discord, your scripts) or built-in rules ("when all tasks are final, set the shot final")? Built-in status rollups already cover the most common rule.
+3. **Money.** Do you need cost tracking (rates per person or role, cost from bids and time logs) in Coreline, or is that kept elsewhere?
+4. **Email.** Is email needed before the server is deployed, or is the in-app inbox enough until then?
+
+---
 
 ## Why this document
 
