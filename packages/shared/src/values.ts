@@ -8,7 +8,7 @@ const COLOR_RE = /^#[0-9a-f]{6}$/;
 
 export type ValueResult = { ok: true; value: unknown } | { ok: false; message: string };
 
-export const LIMITS = { text: 1_000, longtext: 100_000, url: 2_000, email: 320, listItems: 1_000, tag: 100, dateRanges: 100 } as const;
+export const LIMITS = { text: 1_000, longtext: 100_000, url: 2_000, email: 320, listItems: 1_000, tag: 100, dateRanges: 100, linkTerms: 1_000 } as const;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const DATETIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,6})?)?(Z|[+-]\d{2}:\d{2})$/;
 
@@ -103,6 +103,8 @@ export function normalizeFieldValue(def: FieldDef, value: unknown): ValueResult 
     }
     case "date_ranges":
       return dateRangesOf(value);
+    case "link_terms":
+      return linkTermsOf(value);
     case "file":
     case "image": {
       // A reference to an uploaded file; the server checks it and stores { id, name, size, mime } (ADR-0013).
@@ -138,6 +140,32 @@ function dateRangesOf(value: unknown): ValueResult {
     } else merged.push({ ...r });
   }
   return ok(merged.length === 0 ? null : merged);
+}
+
+const LINK_KINDS: readonly unknown[] = ["fs", "ss", "ff", "sf"];
+
+/**
+ * Link terms (ADR-0075): `{ id, kind, lag }` per predecessor, sorted by id, one per id; finish-to-start with no lag is
+ * what a missing entry means, so those entries are dropped and equal terms compare equal.
+ */
+function linkTermsOf(value: unknown): ValueResult {
+  const shape = "expected a list of { id, kind, lag } with kind fs, ss, ff or sf";
+  if (!Array.isArray(value)) return fail(shape);
+  if (value.length > LIMITS.linkTerms) return fail(`more than ${LIMITS.linkTerms} link terms`);
+  const out: { id: number; kind: string; lag: number }[] = [];
+  const seen = new Set<number>();
+  for (const item of value) {
+    const t = item as { id?: unknown; kind?: unknown; lag?: unknown } | null;
+    if (t === null || typeof t !== "object" || Object.keys(t).some((k) => k !== "id" && k !== "kind" && k !== "lag")) return fail(shape);
+    const lag = t.lag ?? 0;
+    if (!Number.isInteger(t.id) || (t.id as number) <= 0 || !LINK_KINDS.includes(t.kind) || !Number.isInteger(lag)) return fail(shape);
+    if (Math.abs(lag as number) > 365) return fail("a lag is at most 365 days either way");
+    if (seen.has(t.id as number)) return fail(`link terms repeat id ${t.id}`);
+    seen.add(t.id as number);
+    if (t.kind !== "fs" || lag !== 0) out.push({ id: t.id as number, kind: t.kind as string, lag: lag as number });
+  }
+  out.sort((a, b) => a.id - b.id);
+  return ok(out.length === 0 ? null : out);
 }
 
 function nextDay(s: string): string {

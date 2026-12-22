@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { holidaySet } from "/shared/calendar.ts";
-import { barOf, dayOf, defaultRange, dragDates, drawnTaskFields, farLinks, ganttModelOf, ganttTip, groupDrag, marqueeHits, partAt, pausesOf, splitDatesOf, startsTooEarly, TAP_HOLD, TAP_MOVE, tapShowsTip, tipPlace, upstreamOf, valueOf, workdayDrag, workdaysOn } from "./gantt.js";
+import { barOf, dayOf, defaultRange, dragDates, drawnTaskFields, farLinks, ganttModelOf, ganttTip, groupDrag, linkLate, linkPath, linksOf, marqueeHits, partAt, pausesOf, splitDatesOf, startsTooEarly, TAP_HOLD, TAP_MOVE, tapShowsTip, tipPlace, upstreamOf, valueOf, workdayDrag, workdaysOn } from "./gantt.js";
 
 const f = (/** @type {string} */ key, /** @type {string} */ type) => ({ key, label: key, type, required: false, filterable: true, unique: false, builtin: false, description: "" });
 const task = { key: "task", fields: [f("name", "text"), f("start", "date"), f("due", "date"), f("upstream_tasks", "multi_entity"), f("pauses", "date_ranges")] };
@@ -219,8 +219,12 @@ test("tooltip: the tasks it waits for, marked when it starts before they end", (
   const up = /** @type {any} */ (barOf({ start: "2026-12-07", due: "2026-12-08" }, gm));
   const done = /** @type {any} */ (barOf({ start: "2026-12-01", due: "2026-12-02" }, gm));
   const tip = ganttTip({ name: "x", bar, upstream: [{ name: "Layout", bar: up }, { name: "Model", bar: done }, { name: "#9", bar: null }] });
-  assert.deepEqual(tip.waitsFor, [{ name: "Layout", early: true }, { name: "Model", early: false }, { name: "#9", early: false }]);
+  const plain = { kind: "fs", lag: 0 };
+  assert.deepEqual(tip.waitsFor, [{ name: "Layout", ...plain, early: true }, { name: "Model", ...plain, early: false }, { name: "#9", ...plain, early: false }]);
   assert.equal(tip.early, true);
+  // A start-to-start link (ADR-0075) holds although the task starts before Layout ends.
+  const ss = ganttTip({ name: "x", bar, upstream: [{ name: "Layout", bar: up, kind: "ss", lag: 1 }] });
+  assert.deepEqual(ss.waitsFor, [{ name: "Layout", kind: "ss", lag: 1, early: false }]);
 });
 
 test("studio holidays: drags skip them like weekends; the tooltip leaves them out and names the one under the pointer", () => {
@@ -271,4 +275,30 @@ test("tooltip place: inside the viewport, next to the mouse, under the focused b
   // At the screen's edge: kept inside.
   assert.deepEqual(tipPlace({ by: "touch", size, point: { x: 790, y: 210 }, bar, paneLeft: 0, viewport }), { x: 596, y: 226 });
   assert.deepEqual(tipPlace({ by: "touch", size, point: { x: 10, y: 210 }, bar, paneLeft: 0, viewport }), { x: 4, y: 226 });
+});
+
+test("links with kind and lag (ADR-0075): read from the terms field, checked by the shared rules, drawn side to side", () => {
+  const t2 = { key: "task", fields: [...task.fields, f("terms", "link_terms")] };
+  const g2 = /** @type {any} */ (ganttModelOf(/** @type {any} */ ({ entityTypes: [t2] }), { ...model, dependencyTerms: "terms" }, "task"));
+  assert.equal(g2.terms.key, "terms");
+  assert.equal(gm.terms, null, "no terms field in the model");
+  assert.equal(/** @type {any} */ (ganttModelOf(/** @type {any} */ ({ entityTypes: [t2] }), { ...model, dependencies: null, dependencyTerms: "terms" }, "task")).terms, null, "no terms without dependencies");
+  const fields = { upstream_tasks: [{ type: "task", id: 1 }, { type: "task", id: 2 }], terms: [{ id: 2, kind: "ss", lag: 2 }, { id: 9, kind: "ff", lag: 0 }] };
+  assert.deepEqual(linksOf(fields, g2), [{ id: 1, kind: "fs", lag: 0 }, { id: 2, kind: "ss", lag: 2 }], "a term of a link that is gone is ignored");
+  // P Monday 2027-04-05 to Friday 9; T Wednesday 7 to Thursday 8.
+  const p = /** @type {any} */ (barOf({ start: "2027-04-05", due: "2027-04-09" }, gm));
+  const tb = /** @type {any} */ (barOf({ start: "2027-04-07", due: "2027-04-08" }, gm));
+  assert.equal(linkLate(tb, p, { kind: "fs", lag: 0 }, true), true);
+  assert.equal(linkLate(tb, p, { kind: "ss", lag: 2 }, true), false);
+  assert.equal(linkLate(tb, p, { kind: "ss", lag: 3 }, true), true);
+  assert.equal(linkLate(tb, p, { kind: "ff", lag: 0 }, true), true);
+  assert.equal(linkLate(tb, p, { kind: "sf", lag: 0 }, true), false);
+  // Holidays count: with Thursday 8 off, two working days after Monday is Friday.
+  assert.equal(linkLate(tb, p, { kind: "ss", lag: 2 }, true, holidaySet([{ date: "2027-04-07", name: "Off" }])), true);
+  const from = { x0: 0, x1: 50, y: 10 };
+  const to = { x0: 80, x1: 120, y: 30 };
+  assert.equal(linkPath("fs", from, to), "M50,10 H62 V30 H80");
+  assert.equal(linkPath("ss", from, to), "M0,10 H-10 V30 H80");
+  assert.equal(linkPath("ff", from, to), "M50,10 H130 V30 H120");
+  assert.equal(linkPath("sf", { x0: 200, x1: 250, y: 10 }, to), "M200,10 H188 V30 H120");
 });

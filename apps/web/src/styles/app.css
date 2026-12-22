@@ -6477,6 +6477,18 @@ a.ct-overview__part:focus-visible {
 }
 
 .ct-gantt__shift {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  font-size: 0.8125rem;
+  white-space: nowrap;
+}
+
+.ct-gantt__shift select {
+  width: auto;
+  max-width: 10rem;
+  min-height: 1.75rem;
+  padding-block: 0;
   font-size: 0.8125rem;
 }
 
@@ -6586,6 +6598,31 @@ a.ct-overview__part:focus-visible {
 /* A dependency on a task not on the page (filtered out or not loaded). */
 .ct-gantt__arrow--off {
   stroke-dasharray: 2 3;
+}
+
+/* A wider, invisible line over each link drawn, to press for its menu (ADR-0075); the layer itself takes no presses. */
+.ct-gantt__arrow-hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 10;
+  pointer-events: stroke;
+  cursor: pointer;
+}
+
+.ct-gantt__arrow-hit:hover {
+  stroke: color-mix(in srgb, var(--ct-accent) 25%, transparent);
+}
+
+@media (pointer: coarse) {
+  .ct-gantt__arrow-hit {
+    stroke-width: 20;
+  }
+}
+
+.ct-gantt__link-label {
+  fill: var(--ct-text-muted);
+  font-size: 0.6875rem;
+  pointer-events: none;
 }
 
 .ct-gantt__task:focus-visible {

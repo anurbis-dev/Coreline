@@ -1081,4 +1081,22 @@ describe("coreline tasks on the starter setup (ADR-0059)", { skip: skipWithoutDb
       await cli(["calendar", "holidays", "remove", "2027-01-12"]);
     }
   });
+
+  test("dependency types and lag, and the push (ADR-0075)", async () => {
+    const read = async (id: number) => (await cli(["get", "task", String(id)])).fields;
+    // The starter setup already names the terms field.
+    assert.deepEqual(await cli(["deps", "setup"]), { field: "dependency_terms", added: false });
+    assert.deepEqual((await cli(["deps", "list", String(ids.b)])).waitsFor, [{ id: ids.a, kind: "fs", lag: 0 }]);
+    await cli(["deps", "set", String(ids.b), "--on", String(ids.a), "--type", "ss", "--lag", "1"]);
+    assert.deepEqual((await cli(["deps", "list", String(ids.b)])).waitsFor, [{ id: ids.a, kind: "ss", lag: 1 }]);
+    // a starts Wednesday the 20th: b (Tue 19, four working days) must start on or after Thursday the 21st.
+    const r = await cli(["tasks", "schedule", String(ids.a), "--start", "2027-01-20", "--end", "2027-01-22", "--push", "--working-days"]);
+    assert.equal(r.shifted, 1);
+    assert.deepEqual([(await read(ids.b!)).start, (await read(ids.b!)).due], ["2027-01-21", "2027-01-26"]);
+    // Removing the link removes its terms in the same update; adding it back with a lag stores the lag.
+    await cli(["deps", "remove", String(ids.b), "--on", String(ids.a)]);
+    assert.equal((await read(ids.b!)).dependency_terms ?? null, null);
+    await cli(["deps", "add", String(ids.b), "--on", String(ids.a), "--lag=-2"]);
+    assert.deepEqual((await cli(["deps", "list", String(ids.b)])).waitsFor, [{ id: ids.a, kind: "fs", lag: -2 }]);
+  });
 });

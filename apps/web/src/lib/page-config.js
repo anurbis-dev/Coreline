@@ -37,7 +37,7 @@ function cleanSections(raw) {
  *   collapsed: Record<string, boolean>, cardFields: string[], inspector: boolean, inspectorWidth: number, listWidth: number,
  *   density: Density, version: number, filters: boolean, filterSections: import("./filter-panel.js").SectionSpec[] | null,
  *   summaries: Record<string, import("./summaries.js").Summary>, fromView: number | null, fromDefault: boolean, stepFields: string[] | null,
- *   gantt: boolean, ganttDay: number, ganttShift: boolean, ganttWidth: number, ganttWorkdays: boolean, board: import("./board.js").BoardConfig }}
+ *   gantt: boolean, ganttDay: number, ganttShift: boolean | "push", ganttWidth: number, ganttWorkdays: boolean, board: import("./board.js").BoardConfig }}
  *   PageConfig `summaries`: a column's summary in the footer row and the group headers (plan F3), by column key;
  *   `fromView`: the saved view this layout was last taken from (ADR-0021), so a page opened from that view again keeps
  *   its unsaved changes; `fromDefault`: the layout is the reader's default view as the page applied it, not one they
@@ -201,7 +201,8 @@ export function normalizeConfig(saved, fields, displayField, options = {}) {
     fromDefault: raw.fromDefault === true,
     gantt: Boolean(raw.gantt),
     ganttDay: [4, 8, 16, 28, 44].includes(Number(raw.ganttDay)) ? Number(raw.ganttDay) : 16,
-    ganttShift: Boolean(raw.ganttShift),
+    // true keeps the waiting tasks' gaps; "push" moves them only as far as their links need (ADR-0075).
+    ganttShift: raw.ganttShift === "push" ? "push" : Boolean(raw.ganttShift),
     ganttWidth: Number(raw.ganttWidth) || 560,
     ganttWorkdays: raw.ganttWorkdays !== false,
     board: normalizeBoard(raw.board, fields),

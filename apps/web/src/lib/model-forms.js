@@ -26,6 +26,8 @@ export const TASK_SLOTS = [
   { key: "dependencies", types: ["multi_entity"], optional: true, selfLink: true },
   // Split tasks (ADR-0071); the server also wants date start and end fields.
   { key: "pauses", types: ["date_ranges"], optional: true },
+  // Kind and lag per dependency (ADR-0075); the server also wants the dependencies slot.
+  { key: "dependencyTerms", types: ["link_terms"], optional: true },
 ];
 
 /** @type {Slot[]} */

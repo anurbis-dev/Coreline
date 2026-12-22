@@ -12,7 +12,8 @@ import { PermissionService } from "../auth/permissions.ts";
 import { importSchema } from "../meta/transfer.ts";
 import { createTestDb, skipWithoutDb, type TestDb } from "../db/testing.ts";
 import { STARTER_TASKS_MODEL } from "../setup/starter.ts";
-import { scheduleTask, shiftAmounts } from "./schedule.ts";
+import { pushPlan, scheduleTask, shiftAmounts } from "./schedule.ts";
+import { NO_HOLIDAYS } from "@coreline/shared";
 import { ConflictError } from "../data/write.ts";
 
 const templates = new URL("../../../../templates/", import.meta.url);
@@ -30,6 +31,31 @@ test("shiftAmounts: a dependent moves by the largest amount among the tasks it w
   assert.deepEqual(Object.fromEntries(out), { 3: 5, 4: 5, 5: 5, 7: -1, 8: -1 });
   // Moving earlier: the least early amount keeps every wait.
   assert.deepEqual(Object.fromEntries(shiftAmounts(new Map([[1, -2], [2, -5]]), [{ id: 3, upstream: [1, 2] }])), { 3: -2 });
+});
+
+test("shiftAmounts: a link from the start moves by the start's amount (ADR-0075)", () => {
+  // 1's start moved by 3 and its end by 0 (a resize of the start): 2 waits for its start, 3 for its end.
+  const out = shiftAmounts(new Map([[1, { start: 3, end: 0 }]]), [
+    { id: 2, upstream: [{ id: 1, from: "start" }] },
+    { id: 3, upstream: [{ id: 1, from: "end" }] },
+    { id: 4, upstream: [2, 3] },
+  ]);
+  assert.deepEqual(Object.fromEntries(out), { 2: 3, 3: 0, 4: 3 });
+});
+
+test("pushPlan: moves later only as far as the links need, in dependency order, never earlier", () => {
+  // Whole days, no calendar: 1 moved to days 10..14. 2 waits finish-to-start (lag 0) and starts at 12: pushed to 15.
+  // 3 waits for 2 with lag 0 at 30: room enough, stays. 4 waits start-to-start with lag 1 at 5: pushed to 11.
+  const moved = new Map([[1, { start: 10, end: 14 }]]);
+  const tasks = [
+    { id: 3, span: { start: 30, end: 31 }, upstream: [{ id: 2, kind: "fs" as const, lag: 0 }] },
+    { id: 2, span: { start: 12, end: 13 }, upstream: [{ id: 1, kind: "fs" as const, lag: 0 }] },
+    { id: 4, span: { start: 5, end: 8 }, upstream: [{ id: 1, kind: "ss" as const, lag: 1 }] },
+    { id: 5, span: { start: 20, end: 21 }, upstream: [{ id: 1, kind: "ff" as const, lag: 0 }] },
+  ];
+  const move = (t: (typeof tasks)[number], need: number) => ({ start: t.span.start + need, end: t.span.end + need });
+  const out = pushPlan(moved, tasks, true, NO_HOLIDAYS, (t, need) => move(t as (typeof tasks)[number], need));
+  assert.deepEqual(Object.fromEntries(out), { 2: { start: 15, end: 16 }, 4: { start: 11, end: 14 } });
 });
 
 describe("task scheduling", { skip: skipWithoutDb }, () => {
@@ -402,5 +428,62 @@ describe("task scheduling", { skip: skipWithoutDb }, () => {
     } finally {
       await call("admin", "PATCH", "/api/settings", { "tasks.model": STARTER_TASKS_MODEL });
     }
+  });
+
+  test("dependency types and lag (ADR-0075): links from the start follow the start; push moves only as far as needed", async () => {
+    const h = await call("admin", "POST", "/api/batch", { ops: [{ op: "create", type: "task", fields: { project: { type: "project", id: (await get("a")).fields.project.id }, name: "hub", start: "2027-04-05", due: "2027-04-09" } }] });
+    assert.equal(h.status, 200, JSON.stringify(h.body));
+    const hub = h.body.records[0].id as number;
+    ids.hub = hub;
+    const p = (await get("a")).fields.project;
+    const waiting = (name: string, start: string, due: string, kind: string, lag: number, on = hub) => ({
+      op: "create",
+      type: "task",
+      fields: { project: p, name, start, due, upstream_tasks: [{ type: "task", id: on }], dependency_terms: [{ id: on, kind, lag }] },
+    });
+    // Monday 5 to Friday 9 April 2027. Each waiting task's link holds with no slack, except "slack".
+    const made = await call("admin", "POST", "/api/batch", {
+      ops: [
+        waiting("ss", "2027-04-07", "2027-04-08", "ss", 2),
+        waiting("ff", "2027-04-06", "2027-04-09", "ff", 0),
+        waiting("fs", "2027-04-14", "2027-04-15", "fs", 2),
+        waiting("sf", "2027-04-01", "2027-04-04", "sf", 0),
+        waiting("slack", "2027-05-03", "2027-05-04", "fs", 0),
+      ],
+    });
+    assert.equal(made.status, 200, JSON.stringify(made.body));
+    for (const r of made.body.records) ids[r.fields.name] = r.id;
+    // A finish-to-start link with a lag is kept (only plain ones are dropped).
+    assert.equal((await get("fs")).fields.dependency_terms[0].kind, "fs");
+    const chain = await call("admin", "POST", "/api/batch", { ops: [{ op: "create", type: "task", fields: { project: p, name: "after_fs", start: "2027-04-16", due: "2027-04-16", upstream_tasks: [{ type: "task", id: ids.fs }] } }] });
+    ids.after_fs = chain.body.records[0].id;
+
+    // A resize of the start moves the tasks tied to the start (start-to-start, start-to-finish), not those tied to the end.
+    const resize = await schedule("hub", { start: "2027-04-06", shift: "dependents" });
+    assert.equal(resize.status, 200, JSON.stringify(resize.body));
+    assert.equal(resize.body.shifted, 2);
+    assert.deepEqual(await dates("ss", "sf", "ff", "fs"), [["2027-04-08", "2027-04-09"], ["2027-04-02", "2027-04-05"], ["2027-04-06", "2027-04-09"], ["2027-04-14", "2027-04-15"]]);
+    assert.equal((await call("admin", "POST", "/api/undo", { tx: resize.body.tx })).status, 200);
+
+    // Push a week later in working days: each moves to the first working position its link allows; "slack" stays.
+    const push = await schedule("hub", { start: "2027-04-12", end: "2027-04-16", shift: "push", days: "working" });
+    assert.equal(push.status, 200, JSON.stringify(push.body));
+    const [ss, ff, fs, sf, slack, afterFs] = await dates("ss", "ff", "fs", "sf", "slack", "after_fs");
+    assert.deepEqual(ss, ["2027-04-14", "2027-04-15"], "start on or after the second working day from Monday 12");
+    assert.deepEqual(ff, ["2027-04-13", "2027-04-16"], "end on or after Friday 16");
+    assert.deepEqual(fs, ["2027-04-21", "2027-04-22"], "start after Tuesday 20, two working days after Friday 16");
+    assert.ok(sf![1]! >= "2027-04-11", `start-to-finish ends no earlier than the day before Monday 12: ${sf}`);
+    assert.deepEqual(slack, ["2027-05-03", "2027-05-04"]);
+    assert.deepEqual(afterFs, ["2027-04-23", "2027-04-23"], "pushed by the task it waits for");
+    assert.equal(push.body.shifted, 5);
+
+    // Moving earlier pushes nothing.
+    const back = await schedule("hub", { start: "2027-04-05", end: "2027-04-09", shift: "push" });
+    assert.equal(back.body.shifted, 0);
+    assert.deepEqual(await dates("fs"), [["2027-04-21", "2027-04-22"]]);
+
+    // A bad kind is refused as the field type checks it.
+    const bad = await call("admin", "POST", "/api/batch", { ops: [{ op: "update", type: "task", id: ids.fs, version: (await get("fs")).version, fields: { dependency_terms: [{ id: hub, kind: "xx", lag: 0 }] } }] });
+    assert.equal(bad.status, 400);
   });
 });

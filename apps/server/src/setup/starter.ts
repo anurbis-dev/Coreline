@@ -65,6 +65,8 @@ export const STARTER_TASKS_MODEL: TasksModel = {
   dependencies: "upstream_tasks",
   // Split tasks (ADR-0071).
   pauses: "pauses",
+  // Dependency types and lag (ADR-0075).
+  dependencyTerms: "dependency_terms",
   templates: { type: "task_template", itemType: "task_template_item" },
   // Submitting for review asks for the time spent (ADR-0059).
   timeLogs: { type: "time_log", task: "task", person: "person", date: "date", duration: "duration", description: "description", askOn: ["rev"] },

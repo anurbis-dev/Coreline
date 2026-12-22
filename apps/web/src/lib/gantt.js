@@ -10,8 +10,9 @@
  * @typedef {import("./schema.js").Field} Field
  * @typedef {import("./schema.js").EntityType} EntityType
  * @typedef {{ type: EntityType, start: Field, end: Field, dependencies: Field | null, name: Field | null, status: Field | null,
- *   pauses: Field | null, link: Field | null, step: Field | null, assignees: Field | null,
- *   holidays: import("/shared/calendar.ts").HolidaySet }} GanttModel `link`: the record a task belongs to (a shot);
+ *   pauses: Field | null, link: Field | null, step: Field | null, assignees: Field | null, terms: Field | null,
+ *   holidays: import("/shared/calendar.ts").HolidaySet }} GanttModel `terms`: the kind and lag of each dependency
+ *   (ADR-0075), only with the dependencies; `link`: the record a task belongs to (a shot);
  *   `pauses`: the split task's pauses (ADR-0071), only with date start and end; `assignees`: the people a task is
  *   assigned to, from the workload model (ADR-0064), shown in the bar's tooltip; `holidays`: the studio's holidays,
  *   which working days skip (ADR-0071 amendment "holidays")
@@ -24,7 +25,7 @@
  */
 
 import { addWorkdays, holidayName, NO_HOLIDAYS, workdayDiff, workdaysBetween } from "/shared/calendar.ts";
-import { dayNumber, fitPauses, segmentsOf, shiftWorkdays } from "/shared/schedule.ts";
+import { dayNumber, fitPauses, linkHolds, PLAIN_TERM, segmentsOf, shiftWorkdays, termsById } from "/shared/schedule.ts";
 
 const DAY = 86_400_000;
 
@@ -47,11 +48,14 @@ export function ganttModelOf(schema, model, typeKey, assignees = null, holidays 
   if (!type || !dated(start) || !dated(end)) return null;
   const pauses = field(model.pauses ?? null);
   const split = pauses?.type === "date_ranges" && start?.type === "date" && end?.type === "date";
+  const dependencies = field(model.dependencies);
+  const terms = dependencies ? field(model.dependencyTerms ?? null) : null;
   return {
     type,
     start: /** @type {Field} */ (start),
     end: /** @type {Field} */ (end),
-    dependencies: field(model.dependencies),
+    dependencies,
+    terms: terms?.type === "link_terms" ? terms : null,
     name: field(model.name),
     status: field(model.status),
     pauses: split ? pauses : null,
@@ -274,6 +278,68 @@ export function upstreamOf(fields, gm) {
 }
 
 /**
+ * @typedef {{ id: number, kind: import("/shared/schedule.ts").LinkKind, lag: number }} Link a dependency with its kind
+ *   and lag (ADR-0075)
+ */
+
+/**
+ * The tasks a task waits for, each with its kind and lag (finish-to-start with no lag without a term).
+ * @param {Record<string, unknown>} fields
+ * @param {GanttModel} gm
+ * @returns {Link[]}
+ */
+export function linksOf(fields, gm) {
+  const terms = gm.terms ? termsById(fields[gm.terms.key]) : null;
+  return upstreamOf(fields, gm).map((id) => ({ id, ...(terms?.get(id) ?? PLAIN_TERM) }));
+}
+
+/**
+ * A bar as the positions the shared link rules take: whole days (the end is the last day) when both dates are date
+ * fields, otherwise instants.
+ * @param {Bar} bar
+ * @param {boolean} wholeDays
+ * @returns {import("/shared/schedule.ts").Span}
+ */
+export function spanOfBar(bar, wholeDays) {
+  return { start: bar.start ? bar.from : null, end: bar.end ? (wholeDays ? bar.to - 1 : bar.to) : null };
+}
+
+/**
+ * Whether a link does not hold (ADR-0075): the waiting task's side it binds comes before the predecessor allows.
+ * @param {Bar} bar the waiting task
+ * @param {Bar} upstream the predecessor
+ * @param {Omit<Link, "id">} link
+ * @param {boolean} wholeDays
+ * @param {import("/shared/calendar.ts").HolidaySet} [holidays]
+ */
+export function linkLate(bar, upstream, link, wholeDays, holidays = NO_HOLIDAYS) {
+  if (bar.inverted || upstream.inverted) return startsTooEarly(bar, upstream);
+  return !linkHolds(link.kind, link.lag, spanOfBar(upstream, wholeDays), spanOfBar(bar, wholeDays), wholeDays, holidays);
+}
+
+/**
+ * The path of a link's arrow (ADR-0075): from the predecessor's side (its end for finish-to-*, its start for
+ * start-to-*) to the waiting task's side, leaving and entering each bar horizontally on that side.
+ * @param {import("/shared/schedule.ts").LinkKind} kind
+ * @param {{ x0: number, x1: number, y: number }} from the predecessor's left and right edges and middle
+ * @param {{ x0: number, x1: number, y: number }} to the waiting task's
+ */
+export function linkPath(kind, from, to) {
+  const out = kind === "fs" || kind === "ff" ? 1 : -1;
+  const into = kind === "fs" || kind === "ss" ? 1 : -1;
+  const x1 = out > 0 ? from.x1 : from.x0;
+  const x2 = into > 0 ? to.x0 : to.x1;
+  if (out === into) {
+    // Finish-to-start (as before) and its mirror, start-to-finish: one bend between the two when there is room.
+    const bend = out > 0 ? Math.max(x1 + 6, Math.min(x2 - 6, x1 + 12)) : Math.min(x1 - 6, Math.max(x2 + 6, x1 - 12));
+    return `M${x1},${from.y} H${bend} V${to.y} H${x2}`;
+  }
+  // Start-to-start runs out to the left of both, finish-to-finish to the right of both.
+  const side = out < 0 ? Math.min(x1, x2) - 10 : Math.max(x1, x2) + 10;
+  return `M${x1},${from.y} H${side} V${to.y} H${x2}`;
+}
+
+/**
  * Whether a task starts before a task it waits for ends.
  * @param {Bar} bar
  * @param {Bar} upstream
@@ -409,7 +475,7 @@ export function marqueeHits(rowAt, first, last, from, to) {
  * @typedef {{ from: number, to: number, workdays: number }} TipSpan days, `to` excluded, with the working days in them
  * @typedef {{ name: string, start: boolean, end: boolean, workdays: number | null, segments: TipSpan[],
  *   part: ({ segment: number } & TipSpan) | ({ pause: number } & TipSpan) | null, holiday: string | null, status: string | null,
- *   assignees: string[], waitsFor: { name: string, early: boolean }[], early: boolean }} GanttTip
+ *   assignees: string[], waitsFor: { name: string, kind: import("/shared/schedule.ts").LinkKind, lag: number, early: boolean }[], early: boolean }} GanttTip
  *   `workdays`: the task's working days (the segments' sum when split; null without both dates, or with a start after
  *   the end); `segments`: a split task's parts; `part`: the part, or pause, under the pointer of a split task;
  *   `holiday`: the name of the studio holiday under the pointer, inside the bar
@@ -429,7 +495,8 @@ function spanWorkdays(from, to, holidays) {
  * What a bar's tooltip says (ADR-0071), from the loaded record only: nothing is fetched. The caller gives the names and
  * labels it can read (from the permission-filtered view and schema), so a field the reader may not see is not passed.
  * @param {{ name: string, bar: Bar, day?: number | null, status?: string | null, assignees?: string[],
- *   upstream?: { name: string, bar: Bar | null }[], wholeDays?: boolean, holidays?: import("/shared/calendar.ts").HolidaySet }} o
+ *   upstream?: { name: string, bar: Bar | null, kind?: import("/shared/schedule.ts").LinkKind, lag?: number }[],
+ *   wholeDays?: boolean, holidays?: import("/shared/calendar.ts").HolidaySet }} o
  *   `day`: the day under the pointer (null on keyboard focus); `wholeDays`: start and end are date fields; `holidays`:
  *   the studio's, left out of the working days. Date-time tasks get no working days: their day
  *   positions are UTC days, which are not the reader's days.
@@ -448,7 +515,10 @@ export function ganttTip({ name, bar, day = null, status = null, assignees = [],
     const after = /** @type {TipSpan} */ (segments[at.pause + 1]);
     part = { pause: at.pause, from: before.to, to: after.from, workdays: spanWorkdays(before.to, after.from, holidays) };
   }
-  const waitsFor = upstream.map((u) => ({ name: u.name, early: u.bar !== null && startsTooEarly(bar, u.bar) }));
+  const waitsFor = upstream.map((u) => {
+    const link = { kind: u.kind ?? "fs", lag: u.lag ?? 0 };
+    return { name: u.name, ...link, early: u.bar !== null && linkLate(bar, u.bar, link, wholeDays, holidays) };
+  });
   // The holiday under the pointer, inside the bar: the day the task does not count.
   const holiday = wholeDays && day !== null && Math.floor(day) >= bar.from && Math.floor(day) < bar.to ? holidayName(Math.floor(day), holidays) : null;
   return { name, start: bar.start, end: bar.end, workdays, segments, part, holiday, status, assignees, waitsFor, early: waitsFor.some((w) => w.early) };

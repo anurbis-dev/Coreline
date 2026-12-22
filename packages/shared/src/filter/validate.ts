@@ -307,6 +307,8 @@ function checkScalar(def: FieldDef, v: unknown): string | undefined {
       return def.targets?.includes(v.type) ? undefined : `"${def.key}" cannot link to "${v.type}"`;
     case "date_ranges":
       return "date range fields only support is_null and is_not_null";
+    case "link_terms":
+      return "link terms fields only support is_null and is_not_null";
     case "file":
     case "image":
       return "file fields only support is_null and is_not_null";

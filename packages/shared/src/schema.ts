@@ -24,6 +24,7 @@ export const FIELD_TYPES = [
   "multi_enum",
   "image",
   "date_ranges",
+  "link_terms",
 ] as const;
 export type FieldType = (typeof FIELD_TYPES)[number];
 

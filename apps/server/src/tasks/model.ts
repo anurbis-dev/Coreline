@@ -21,6 +21,8 @@ export interface TasksModel {
   dependencies: string | null;
   /** Day ranges with no work inside a split task (ADR-0071); needs date start and end fields. */
   pauses?: string | null;
+  /** Per-link kind and lag of the dependencies (ADR-0075), a `link_terms` field; needs `dependencies`. */
+  dependencyTerms?: string | null;
   /** The template types (fields fixed by ADR-0058), or null without templates. */
   templates: { type: string; itemType: string } | null;
   /** Time logs (ADR-0059): their type and fields, and the task statuses that ask for the time spent. */
@@ -53,7 +55,7 @@ function isTimeLogs(v: unknown): v is TimeLogsModel {
 }
 
 const KEY = /^[a-z][a-z0-9_]{0,39}$/;
-const FIELD_KEYS = ["link", "step", "name", "status", "start", "end", "dependencies", "pauses"] as const;
+const FIELD_KEYS = ["link", "step", "name", "status", "start", "end", "dependencies", "pauses", "dependencyTerms"] as const;
 
 /**
  * The fields every template and item type must carry, with the field types allowed for each: a fixed contract of the
@@ -103,6 +105,7 @@ export function normalizeModel(m: TasksModel): TasksModel {
     end: m.end ?? null,
     dependencies: m.dependencies ?? null,
     pauses: m.pauses ?? null,
+    dependencyTerms: m.dependencyTerms ?? null,
     templates: m.templates ?? null,
     timeLogs: m.timeLogs ?? null,
   };
@@ -118,6 +121,7 @@ export function modelFor(model: TasksModel | null, access: Access): TasksModel |
   if (!access.schema.types.has(m.type)) return null;
   const out = { ...m };
   for (const k of FIELD_KEYS) if (out[k] !== null && keyProblem(access.schema, m, k) !== null) out[k] = null;
+  if (!out.dependencies) out.dependencyTerms = null;
   if (out.templates && templateProblem(access.schema, out) !== null) out.templates = null;
   // A hidden note field reads as no note; a hidden time log type or field, or a hidden status to ask on, as no time logs.
   if (out.timeLogs?.description && !access.schema.types.get(out.timeLogs.type)?.fields.has(out.timeLogs.description)) out.timeLogs = { ...out.timeLogs, description: null };
@@ -134,11 +138,12 @@ function keyProblem(schema: LoadedSchema, m: TasksModel, k: (typeof FIELD_KEYS)[
   const f = task.fields.get(key);
   if (!f) return `${k}: "${m.type}" has no field "${key}"`;
   const types: readonly FieldType[] =
-    k === "link" || k === "step" ? ["entity"] : k === "name" ? ([...TEXT_TYPES].filter((t) => t !== "longtext") as FieldType[]) : k === "status" ? ["status", "enum"] : k === "start" || k === "end" ? ["date", "datetime"] : k === "pauses" ? ["date_ranges"] : ["multi_entity"];
+    k === "link" || k === "step" ? ["entity"] : k === "name" ? ([...TEXT_TYPES].filter((t) => t !== "longtext") as FieldType[]) : k === "status" ? ["status", "enum"] : k === "start" || k === "end" ? ["date", "datetime"] : k === "pauses" ? ["date_ranges"] : k === "dependencyTerms" ? ["link_terms"] : ["multi_entity"];
   if (!types.includes(f.def.type)) return `${k}: "${m.type}.${key}" is a ${f.def.type} field, expected ${types.join(" or ")}`;
   const targets = f.def.targets ?? [];
   if (k === "step" && targets.length !== 1) return `step: "${m.type}.${key}" must link to one type`;
   if (k === "dependencies" && !(targets.length === 1 && targets[0] === m.type)) return `dependencies: "${m.type}.${key}" must link to "${m.type}" only`;
+  if (k === "dependencyTerms" && !m.dependencies) return "dependencyTerms: needs tasks.model.dependencies";
   // A split is in whole days (ADR-0071).
   if (k === "pauses" && !(m.start && m.end && task.fields.get(m.start)?.def.type === "date" && task.fields.get(m.end)?.def.type === "date")) return "pauses: needs start and end to be date fields";
   return null;

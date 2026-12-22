@@ -6,7 +6,7 @@ import { dirname } from "node:path";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { WebSocket } from "ws";
-import { addDays, addWorkdaysTo, availablePlugins, holidaySet, edlRows, enabledPlugins, joinAll, joinPause, parseCsv, parseEdl, PathError, pauseAt, shiftWorkdays, splitAt, type DayRange, type SoftwareDef, type SplitDates, widgetReadBody } from "@coreline/shared";
+import { addDays, addWorkdaysTo, LINK_KINDS, termsById, withTerm, type LinkKind, availablePlugins, holidaySet, edlRows, enabledPlugins, joinAll, joinPause, parseCsv, parseEdl, PathError, pauseAt, shiftWorkdays, splitAt, type DayRange, type SoftwareDef, type SplitDates, widgetReadBody } from "@coreline/shared";
 import { envVar, makeFolders, nextWorkFile, publishFile, TargetExistsError, type ApiCall } from "@coreline/shared/node";
 
 export const EXIT = { ok: 0, usage: 1, auth: 2, notFound: 3, conflict: 4, invalid: 5, server: 6 } as const;
@@ -67,6 +67,9 @@ Tasks        tasks templates [TYPE] | tasks apply-template TYPE --ids 1,2,3 [--t
              tasks split ID --at DATE [--days N] [--shift] | tasks join ID (--at DATE | --all) [--shift]   (ADR-0071; split tasks)
              tasks move ID[,ID...] --days N [--working-days] [--shift]   (ADR-0071; moves several tasks by N days, or N working days, as one change with one undo)
              tasks log TASK DURATION [--date D] [--note TEXT] | tasks time TASK...   (ADR-0059; DURATION like 1h30m, 90m, 5400)
+             tasks schedule|move ... --push   (ADR-0075; waiting tasks move later only as far as their links' kind and lag need)
+Dependencies deps list ID | deps add ID --on ID [--type fs|ss|ff|sf] [--lag N] | deps set ID --on ID [--type T] [--lag N]
+             deps remove ID --on ID | deps setup   (ADR-0075; lag in working days, a lead as --lag=-2; setup adds the terms field)
 Calendar     calendar holidays list | calendar holidays add DATE NAME... [--yearly] | calendar holidays remove DATE
                   (studio holidays: days off for working days and workload; adding a date again renames it; ADR-0071)
 Workload     workload [--from DATE] [--weeks N] [--project ID] [--people 1,2] [--group ID] [--tz ZONE]   (ADR-0064; people × weeks)
@@ -274,6 +277,8 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
       return links(rest, io);
     case "tasks":
       return tasks(rest, io);
+    case "deps":
+      return deps(rest, io);
     case "workload":
       return workload(rest, io);
     case "calendar":
@@ -1027,6 +1032,64 @@ async function board(rest: string[], io: Io): Promise<unknown> {
   };
 }
 
+/**
+ * Dependency types and lag (ADR-0075): a task's links to the tasks it waits for, each with its kind and lag, written as
+ * one update of the dependency field and the terms field with the task's version.
+ */
+async function deps(rest: string[], io: Io): Promise<unknown> {
+  const [sub, ...more] = rest;
+  const usage = "deps list ID | deps add ID --on ID [--type fs|ss|ff|sf] [--lag N] | deps set ID --on ID [--type T] [--lag N] | deps remove ID --on ID | deps setup";
+  const api = await client(io);
+  type Model = { type: string; dependencies: string | null; dependencyTerms?: string | null };
+  if (sub === "setup") {
+    // Adds a link_terms field to the task type when the model names none, and names it in tasks.model (administrators).
+    const all = ((await api.call("GET", "/api/settings")) as { settings: Record<string, unknown> }).settings;
+    const model = all["tasks.model"] as (Model & Record<string, unknown>) | null | undefined;
+    if (!model?.dependencies) throw new CliError(EXIT.invalid, "set tasks.model with dependencies first (ADR-0058)");
+    if (model.dependencyTerms) return { field: model.dependencyTerms, added: false };
+    const schema = (await api.call("GET", "/api/schema")) as { entityTypes: Array<{ key: string; fields: Array<{ key: string; type: string }> }> };
+    const fields = schema.entityTypes.find((t) => t.key === model.type)?.fields ?? [];
+    const existing = fields.find((f) => f.type === "link_terms");
+    let key = existing?.key;
+    if (!key) {
+      key = fields.some((f) => f.key === "dependency_terms") ? "dependency_link_terms" : "dependency_terms";
+      await api.call("POST", `/api/schema/entity-types/${enc(model.type)}/fields`, { key, label: "Dependency types", type: "link_terms", required: false, filterable: false });
+    }
+    await api.call("PATCH", "/api/settings", { "tasks.model": { ...model, dependencyTerms: key } });
+    return { field: key, added: !existing };
+  }
+  const model = ((await api.call("GET", "/api/ui-settings")) as { settings: { "tasks.model": Model | null } }).settings["tasks.model"];
+  if (!model?.dependencies) throw new CliError(EXIT.invalid, "dependencies are off: set tasks.model with dependencies (ADR-0058)");
+  const { values, positionals } = parse(more, { on: { type: "string" }, type: { type: "string" }, lag: { type: "string" } });
+  const [idText] = need(positionals, 1, usage);
+  const id = int(idText!, "ID");
+  const task = (await api.call("GET", `/api/records/${model.type}/${id}`)) as { version: number; fields: Record<string, unknown> };
+  const list = Array.isArray(task.fields[model.dependencies]) ? (task.fields[model.dependencies] as Array<{ type: string; id: number }>) : [];
+  const termsKey = model.dependencyTerms ?? null;
+  const terms = termsById(termsKey ? task.fields[termsKey] : null);
+  if (sub === "list") return { id, waitsFor: list.map((r) => ({ id: r.id, kind: terms.get(r.id)?.kind ?? "fs", lag: terms.get(r.id)?.lag ?? 0 })) };
+  if (sub !== "add" && sub !== "set" && sub !== "remove") throw new CliError(EXIT.usage, `usage: coreline ${usage}`);
+  if (!values.on) throw new CliError(EXIT.usage, `usage: coreline ${usage}`);
+  const on = int(values.on, "--on");
+  const has = list.some((r) => r.id === on);
+  if (sub === "add" && has) throw new CliError(EXIT.invalid, `task ${id} already waits for ${on}; use deps set`);
+  if (sub !== "add" && !has) throw new CliError(EXIT.notFound, `task ${id} does not wait for ${on}`);
+  if (values.type !== undefined && !(LINK_KINDS as readonly string[]).includes(values.type)) throw new CliError(EXIT.usage, "--type expects fs, ss, ff or sf");
+  const lag = values.lag !== undefined ? Number(values.lag) : undefined;
+  if (lag !== undefined && (!Number.isInteger(lag) || Math.abs(lag) > 365)) throw new CliError(EXIT.usage, "--lag expects whole days from -365 to 365");
+  if ((values.type !== undefined || lag !== undefined) && sub !== "remove" && !termsKey) throw new CliError(EXIT.invalid, "dependency types are off: run coreline deps setup, or set tasks.model.dependencyTerms (ADR-0075)");
+  const nextList = sub === "add" ? [...list, { type: model.type, id: on }] : sub === "remove" ? list.filter((r) => r.id !== on) : list;
+  const fields: Record<string, unknown> = sub === "set" ? {} : { [model.dependencies]: nextList };
+  if (termsKey) {
+    const now = terms.get(on) ?? { kind: "fs" as LinkKind, lag: 0 };
+    const term = sub === "remove" ? null : { kind: (values.type as LinkKind | undefined) ?? (sub === "add" ? "fs" : now.kind), lag: lag ?? (sub === "add" ? 0 : now.lag) };
+    const next = withTerm(task.fields[termsKey], on, term, nextList.map((r) => r.id));
+    if (JSON.stringify(next) !== JSON.stringify(task.fields[termsKey] ?? null)) fields[termsKey] = next;
+  }
+  if (!Object.keys(fields).length) return { id, unchanged: true };
+  return api.call("POST", "/api/batch", { ops: [{ op: "update", type: model.type, id, version: task.version, fields }] });
+}
+
 /** Task templates (ADR-0058): list them, or apply them to records as one batch with undo. */
 async function tasks(rest: string[], io: Io): Promise<unknown> {
   const [sub, ...more] = rest;
@@ -1094,7 +1157,7 @@ async function tasks(rest: string[], io: Io): Promise<unknown> {
     return api.call("POST", "/api/batch", { ops: [{ op: "create", type: tl.type, fields }] });
   }
   if (sub === "schedule") {
-    const { values, positionals } = parse(more, { start: { type: "string" }, end: { type: "string" }, pauses: { type: "string" }, shift: { type: "boolean" }, "working-days": { type: "boolean" }, version: { type: "string" } });
+    const { values, positionals } = parse(more, { start: { type: "string" }, end: { type: "string" }, pauses: { type: "string" }, shift: { type: "boolean" }, push: { type: "boolean" }, "working-days": { type: "boolean" }, version: { type: "string" } });
     const [idText] = need(positionals, 1, usage);
     const id = int(idText!, "ID");
     if (values.start === undefined && values.end === undefined && values.pauses === undefined) throw new CliError(EXIT.usage, `usage: coreline ${usage}`);
@@ -1120,13 +1183,13 @@ async function tasks(rest: string[], io: Io): Promise<unknown> {
       ...(values.start !== undefined ? { start: date(values.start) } : {}),
       ...(values.end !== undefined ? { end: date(values.end) } : {}),
       ...(values.pauses !== undefined ? { pauses } : {}),
-      ...(values.shift ? { shift: "dependents" } : {}),
+      ...(values.push ? { shift: "push" } : values.shift ? { shift: "dependents" } : {}),
       ...(values["working-days"] ? { days: "working" } : {}),
     });
   }
   if (sub === "move") {
     // Several tasks by the same number of days, as a multi-selection on the Gantt moves them (ADR-0071).
-    const { values, positionals } = parse(more, { days: { type: "string" }, shift: { type: "boolean" }, "working-days": { type: "boolean" } });
+    const { values, positionals } = parse(more, { days: { type: "string" }, shift: { type: "boolean" }, push: { type: "boolean" }, "working-days": { type: "boolean" } });
     const working = values["working-days"] === true;
     const ids = positionals.flatMap((p) => p.split(",")).filter(Boolean).map((x) => int(x, "ID"));
     if (!ids.length || values.days === undefined) throw new CliError(EXIT.usage, `usage: coreline ${usage}`);
@@ -1167,7 +1230,7 @@ async function tasks(rest: string[], io: Io): Promise<unknown> {
       if (start === undefined && end === undefined) throw new CliError(EXIT.invalid, `task ${id} has no dates to move`);
       return { id, version: r.version, ...(start !== undefined ? { start } : {}), ...(end !== undefined ? { end } : {}) };
     });
-    return api.call("POST", "/api/tasks/schedule", { moves, ...(values.shift ? { shift: "dependents" } : {}), ...(working ? { days: "working" } : {}) });
+    return api.call("POST", "/api/tasks/schedule", { moves, ...(values.push ? { shift: "push" } : values.shift ? { shift: "dependents" } : {}), ...(working ? { days: "working" } : {}) });
   }
   if (sub === "split" || sub === "join") {
     // Split tasks (ADR-0071): the new dates and pauses come from the shared functions the web Gantt uses.

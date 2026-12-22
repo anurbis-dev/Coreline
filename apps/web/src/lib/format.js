@@ -51,12 +51,35 @@ export function formatValue(field, value, ctx = {}) {
       return asList(value).map((v) => refName(v, ctx)).join(", ");
     case "date_ranges":
       return formatDateRanges(value, locale);
+    case "link_terms":
+      return formatLinkTerms(value);
     case "file":
     case "image":
       return "▣";
     default:
       return typeof value === "object" ? JSON.stringify(value) : String(value);
   }
+}
+
+/**
+ * Link terms (ADR-0075), for example "#12 SS +2, #15 FF −1": the predecessor's id, the kind when not finish-to-start,
+ * the lag in days when not zero. The kinds' short names are the common planning abbreviations.
+ * @param {unknown} value
+ */
+export function formatLinkTerms(value) {
+  if (!Array.isArray(value)) return "";
+  return value.map((v) => `#${v?.id} ${linkTermLabel(v?.kind, Number(v?.lag) || 0) || "FS"}`).join(", ");
+}
+
+/**
+ * The short label of a link's terms, empty for plain finish-to-start: "SS", "+2", "FF −1".
+ * @param {unknown} kind
+ * @param {number} lag
+ */
+export function linkTermLabel(kind, lag) {
+  const k = kind === "ss" || kind === "ff" || kind === "sf" ? kind.toUpperCase() : "";
+  const l = lag > 0 ? `+${lag}` : lag < 0 ? `\u2212${-lag}` : "";
+  return [k, l].filter(Boolean).join(" ");
 }
 
 /**

@@ -213,3 +213,77 @@ export function workdayDiffOf(a: unknown, b: unknown, h: HolidaySet = NO_HOLIDAY
   const y = dayNumber(b);
   return x !== null && y !== null ? workdayDiff(x, y, h) : null;
 }
+
+// Dependency types and lag (ADR-0075). A task waits for its predecessors through the dependency field; the terms field
+// says, per predecessor, which sides are tied and by how many days. A predecessor with no term is finish-to-start with
+// no lag.
+
+export const LINK_KINDS = ["fs", "ss", "ff", "sf"] as const;
+export type LinkKind = (typeof LINK_KINDS)[number];
+export const MAX_LAG = 365;
+
+/** One link's terms: the predecessor's id, the sides tied, and the lag in days (negative: a lead). */
+export interface LinkTerm {
+  id: number;
+  kind: LinkKind;
+  lag: number;
+}
+
+export const PLAIN_TERM: Readonly<Omit<LinkTerm, "id">> = { kind: "fs", lag: 0 };
+
+/** The predecessor's side a link starts from: its end for finish-to-*, its start for start-to-*. */
+export const linkFrom = (kind: LinkKind): "start" | "end" => (kind === "fs" || kind === "ff" ? "end" : "start");
+/** The waiting task's side a link binds: its start for *-to-start, its end for *-to-finish. */
+export const linkTo = (kind: LinkKind): "start" | "end" => (kind === "fs" || kind === "ss" ? "start" : "end");
+
+/** The terms of a stored value by predecessor id; entries that cannot be read are skipped. */
+export function termsById(value: unknown): Map<number, Omit<LinkTerm, "id">> {
+  const out = new Map<number, Omit<LinkTerm, "id">>();
+  if (!Array.isArray(value)) return out;
+  for (const t of value as Array<Partial<LinkTerm> | null>) {
+    if (!t || !Number.isInteger(t.id) || !(LINK_KINDS as readonly unknown[]).includes(t.kind) || !Number.isInteger(t.lag)) continue;
+    out.set(t.id as number, { kind: t.kind as LinkKind, lag: t.lag as number });
+  }
+  return out;
+}
+
+/**
+ * A terms value with one predecessor's terms set (or removed with `term` null, or when plain), and the entries of
+ * predecessors not in `keep` dropped; null when nothing is left. Sorted by id, as the field stores it.
+ */
+export function withTerm(value: unknown, id: number, term: Omit<LinkTerm, "id"> | null, keep: Iterable<number>): LinkTerm[] | null {
+  const ids = new Set(keep);
+  const map = termsById(value);
+  if (term && (term.kind !== "fs" || term.lag !== 0)) map.set(id, { kind: term.kind, lag: term.lag });
+  else map.delete(id);
+  const out = [...map].filter(([k]) => ids.has(k)).sort((a, b) => a[0] - b[0]).map(([k, t]) => ({ id: k, kind: t.kind, lag: t.lag }));
+  return out.length ? out : null;
+}
+
+/** A task's dates as positions: whole days (a date end is the last day) or instants in days. Null for no date. */
+export interface Span {
+  start: number | null;
+  end: number | null;
+}
+
+/**
+ * What a link asks of the waiting task (ADR-0075): the side it binds and the earliest that side may be. On whole days
+ * the lag counts working days of the calendar, and a finish-to-start successor starts after the bound day; on instants
+ * the lag is calendar days. A predecessor with one date stands for both sides. Null when it has none.
+ */
+export function linkBound(kind: LinkKind, lag: number, pred: Span, wholeDays: boolean, h: HolidaySet = NO_HOLIDAYS): { side: "start" | "end"; min: number } | null {
+  const side = linkTo(kind);
+  const from = linkFrom(kind) === "end" ? (pred.end ?? pred.start) : (pred.start ?? pred.end);
+  if (from === null) return null;
+  if (!wholeDays) return { side, min: from + lag };
+  const day = addWorkdays(from, lag, h);
+  return { side, min: kind === "fs" ? day + 1 : kind === "sf" ? day - 1 : day };
+}
+
+/** Whether a link holds: the waiting task's bound side (its other date when it has one) is not before the bound. */
+export function linkHolds(kind: LinkKind, lag: number, pred: Span, task: Span, wholeDays: boolean, h: HolidaySet = NO_HOLIDAYS): boolean {
+  const b = linkBound(kind, lag, pred, wholeDays, h);
+  if (!b) return true;
+  const v = b.side === "start" ? (task.start ?? task.end) : (task.end ?? task.start);
+  return v === null || v >= b.min - 1e-9;
+}
