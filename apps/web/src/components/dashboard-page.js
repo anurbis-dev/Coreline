@@ -10,7 +10,27 @@ import { h, render } from "../lib/dom.js";
 import { formatValue } from "../lib/format.js";
 import { NAMES_EVENT, links } from "../lib/links.js";
 import { notesOf } from "../lib/notes.js";
-import { BAR_LIMIT, chartPoints, chartSpec, chartWidget, linePath, linePoints, newKey, pieSlices, pointFilter } from "../lib/charts.js";
+import {
+  BAR_LIMIT,
+  PIE_SLICES,
+  SERIES_LIMIT,
+  areaPath,
+  arrange,
+  barLayout,
+  burnSeries,
+  chartMatrix,
+  chartShape,
+  chartSpec,
+  chartWidget,
+  colorOf,
+  kpiValue,
+  linePath,
+  lineSeries,
+  newKey,
+  pivotTable,
+  pointFilter,
+  valueKey,
+} from "../lib/charts.js";
 import { compact, dragCells, keyMove, layoutOf, moveTo, readingOrder, withPlaces } from "../lib/dashboard-layout.js";
 import { FormError, openForm } from "../lib/form.js";
 import { MAX_WIDGETS, breakdownParts, gridHref, progressRows, readManyBody, recordHref, staleWidgets, watchedTypes } from "../lib/overview.js";
@@ -31,8 +51,6 @@ import { scrubAttrs } from "../ui/scrub.js";
 const REFRESH_MS = 1500;
 /** Below this a refresh is not shown as one: no "Updating…" that blinks (docs/ui-states.md, rule 9). */
 const QUIET_MS = 300;
-/** Chart colors in a fixed order (validated categorical slots); a choice's own color comes first. */
-const SERIES = 8;
 
 export class DashboardPage extends HTMLElement {
   /** @type {Record<string, string | undefined>} */
@@ -589,6 +607,13 @@ export class DashboardPage extends HTMLElement {
         return render(card, ...this.pieChart(w, body));
       case "line":
         return render(card, ...this.lineChart(w, body));
+      case "kpi":
+        return render(card, ...this.kpi(w, body));
+      case "pivot":
+        return render(card, ...this.pivot(w, body));
+      case "burnup":
+      case "burndown":
+        return render(card, ...this.burnChart(w, body));
     }
   }
 
@@ -930,48 +955,117 @@ export class DashboardPage extends HTMLElement {
     return cond ? gridHref(w, this.projectId, { extra: cond, notesType: this.notesType }) : null;
   }
 
-  /**
-   * A value's color: its choice's own, else the next slot of the series palette.
-   * @param {string | null} color
-   * @param {number} i
-   */
-  seriesColor(color, i) {
-    return color ?? `var(--ct-series-${(i % SERIES) + 1})`;
+  /** A widget's display options (ADR-0074), an empty object when it has none. @param {Widget} w */
+  optionsOf(w) {
+    return /** @type {Record<string, any>} */ (w.options ?? {});
   }
 
   /**
-   * Bars, one per value, largest first (choices in their list order); each opens the grid filtered to its value.
+   * How a chart's values are put in order by default: a choice field in its own list order, date buckets by date,
+   * counted values as the server sent them (largest first), other measures largest first.
+   * @param {Widget} w
+   * @param {import("../lib/schema.js").Field | null} field
+   * @param {string | null} bucket
+   * @returns {import("../lib/charts.js").ArrangeOptions}
+   */
+  orderFor(w, field, bucket) {
+    const o = this.optionsOf(w);
+    const list = field && this.schema ? choicesOf(this.schema, field).map((c) => c.key) : [];
+    const order = list.length
+      ? (/** @type {unknown} */ v) => {
+          const i = list.indexOf(/** @type {string} */ (v));
+          return i < 0 ? list.length : i;
+        }
+      : undefined;
+    const sort = o.sort ?? (bucket ? "label" : order ? "order" : chartShape(w).op === "count" ? undefined : "value_desc");
+    return { sort, ...(order ? { order } : {}) };
+  }
+
+  /**
+   * A value's label and colour on a chart: "Others" for the folded rest, the widget's colour overrides first.
+   * @param {Widget} w
+   * @param {import("../lib/schema.js").Field | null} field
+   * @param {unknown} value
+   * @param {number} i
+   */
+  paint(w, field, value, i) {
+    if (value === undefined) return { text: t("chart.other"), color: colorOf(value, i, null, this.optionsOf(w).colors) };
+    const { text, color } = this.label(field, value);
+    return { text, color: colorOf(value, i, color, this.optionsOf(w).colors) };
+  }
+
+  /**
+   * The link a bar, slice, cell or point opens: the grid with the widget's filter and each grouping's value and-ed in,
+   * or null when one of them cannot be said in a filter (an "Others" part, a date-time bucket).
+   * @param {Widget} w
+   * @param {{ field: import("../lib/schema.js").Field | null, value: unknown, bucket?: string | null | undefined }[]} parts
+   */
+  partsHref(w, parts) {
+    if (this.notesType && w.type === this.notesType) return null;
+    const conds = parts.map((p) => pointFilter(p.field, p.value, { bucket: p.bucket ?? null }));
+    if (conds.some((c) => c === null)) return null;
+    return gridHref(w, this.projectId, { extra: conds.length === 1 ? conds[0] : { and: conds }, notesType: this.notesType });
+  }
+
+  /**
+   * A legend of colour dots and names.
+   * @param {{ text: string, color: string, value?: string }[]} items
+   */
+  seriesLegend(items) {
+    return h(
+      "ul",
+      { class: "ct-overview__legend ct-chart__series-legend" },
+      items.map((it) => {
+        const dot = h("span", { class: "ct-overview__dot", "aria-hidden": "true" });
+        dot.style.background = it.color;
+        return h("li", {}, dot, it.text, it.value ? h("span", { class: "ct-num ct-muted" }, ` ${it.value}`) : null);
+      }),
+    );
+  }
+
+  /**
+   * Bars, one per value (choices in their list order, other counts largest first); with a second grouping each bar
+   * is stacked or grouped by it. Options: top N with Others, sort, percent, labels, colours.
    * @param {Widget} w
    * @param {any} body
    */
   barChart(w, body) {
+    const shape = chartShape(w);
+    if (shape.groups.length === 2) return this.seriesBars(w, body);
     const { spec, field, show } = this.chartOf(w);
-    const points = chartPoints(body, w);
-    if (!points.length) return this.empty(w);
-    // Choices in their list order; other values largest first (counts come sorted, sums and averages are sorted
-    // here), at most BAR_LIMIT.
-    const choices = Boolean(field && this.schema && choicesOf(this.schema, field).length);
-    const sorted = spec.op === "count" ? points : [...points].sort((a, b) => (b.n ?? -Infinity) - (a.n ?? -Infinity));
-    const kept = sorted.slice(0, BAR_LIMIT);
-    const ordered = choices ? this.ordered(field, kept) : kept;
-    const cut = Boolean(body?.truncated) || sorted.length > kept.length;
-    const max = Math.max(0, ...ordered.map((p) => p.n ?? 0));
+    const o = this.optionsOf(w);
+    const bucket = shape.groups[0]?.bucket ?? null;
+    const rows = chartMatrix(body, w).rows;
+    if (!rows.length) return this.empty(w);
+    const top = o.top ?? BAR_LIMIT;
+    const kept = arrange(rows, shape.op, { ...this.orderFor(w, field, bucket), top, others: o.others === true });
+    const cut = Boolean(body?.truncated) || (rows.length > top && o.others !== true);
+    const total = kept.reduce((s, p) => s + Math.max(0, p.n ?? 0), 0);
+    const max = o.percent ? total : Math.max(0, ...kept.map((p) => p.n ?? 0));
+    const valueText = (/** @type {number | null} */ n) => (o.percent ? `${total > 0 ? Math.round((100 * Math.max(0, n ?? 0)) / total) : 0}%` : show(n));
     return [
       this.header(w, this.recordCount(spec, body)),
       h(
         "ul",
         { class: "ct-chart__bars" },
-        ordered.map((p) => {
-          const { text, color } = this.label(field, p.value);
+        kept.map((p, i) => {
+          const { text, color } = this.paint(w, field, p.value, i);
           const fill = h("span", { class: "ct-chart__fill" });
           fill.style.width = `${max > 0 && p.n !== null ? Math.max(0, (100 * p.n) / max) : 0}%`;
-          fill.style.background = color ?? "var(--ct-series-1)";
-          const href = this.pointHref(w, field, p.value);
-          const name = t("chart.point", { label: text, value: show(p.n) });
+          // One series: every bar takes its value's own colour, or the first slot.
+          fill.style.background = p.value === undefined || this.label(field, p.value).color || o.colors ? color : "var(--ct-series-1)";
+          const href = p.value === undefined ? null : this.partsHref(w, [{ field, value: p.value, bucket }]);
+          const name = t("chart.point", { label: text, value: valueText(p.n) });
           return h(
             "li",
             { class: "ct-chart__bar-row" },
-            h(href ? "a" : "span", { class: "ct-chart__bar", title: name, "aria-label": name, ...(href ? { href } : {}) }, h("span", { class: "ct-chart__bar-label" }, text), h("span", { class: "ct-chart__track" }, fill), h("span", { class: "ct-num ct-chart__value" }, show(p.n))),
+            h(
+              href ? "a" : "span",
+              { class: "ct-chart__bar", title: name, "aria-label": name, ...(href ? { href } : {}) },
+              h("span", { class: "ct-chart__bar-label" }, bucket && typeof p.value === "string" ? formatDay(p.value) : text),
+              h("span", { class: "ct-chart__track" }, fill),
+              o.labels === false ? h("span") : h("span", { class: "ct-num ct-chart__value" }, valueText(p.n)),
+            ),
           );
         }),
       ),
@@ -980,13 +1074,78 @@ export class DashboardPage extends HTMLElement {
   }
 
   /**
-   * A ring of slices, the largest first, the rest as one; a legend names each with its share.
+   * Bars by two groupings: one row per value of the first, its parts by the second, stacked in one bar (default) or
+   * grouped as thin bars; with `percent` every bar is its own whole. A legend names the series.
+   * @param {Widget} w
+   * @param {any} body
+   */
+  seriesBars(w, body) {
+    const shape = chartShape(w);
+    const { spec, show } = this.chartOf(w);
+    const o = this.optionsOf(w);
+    const type = /** @type {string | undefined} */ (w.body.type);
+    const [g1, g2] = shape.groups;
+    const f1 = this.fieldOf(type, g1?.field);
+    const f2 = this.fieldOf(type, g2?.field);
+    const m = chartMatrix(body, w);
+    if (!m.rows.length) return this.empty(w);
+    const top = o.top ?? BAR_LIMIT;
+    const rows = /** @type {import("../lib/charts.js").MatrixRow[]} */ (arrange(m.rows, shape.op, { ...this.orderFor(w, f1, g1?.bucket ?? null), top, others: false }));
+    const additive = shape.op === "count" || shape.op === "sum";
+    const series = arrange(m.series, shape.op, { ...this.orderFor(w, f2, g2?.bucket ?? null), top: SERIES_LIMIT, others: additive });
+    const keys = series.map((s) => valueKey(s.value));
+    const stacked = o.stacked !== false;
+    const layout = barLayout(rows, keys, shape.op, { stacked, percent: o.percent === true });
+    const paints = series.map((s, i) => this.paint(w, f2, s.value, i));
+    const bucketText = (/** @type {unknown} */ v, /** @type {string | null | undefined} */ b, /** @type {string} */ text) => (b && typeof v === "string" ? formatDay(v) : text);
+    return [
+      this.header(w, this.recordCount(spec, body)),
+      h(
+        "ul",
+        { class: `ct-chart__bars ct-chart__bars--${stacked ? "stacked" : "grouped"}` },
+        layout.map(({ row, total, parts }) => {
+          const rowText = bucketText(row.value, g1?.bucket, this.label(f1, row.value).text);
+          const track = h("span", { class: "ct-chart__track" });
+          for (const [j, p] of parts.entries()) {
+            if (stacked && p.size <= 0) continue;
+            const s = series[j];
+            const paint = /** @type {{ text: string, color: string }} */ (paints[j]);
+            const value = o.percent ? `${Math.round(p.share * 100)}%` : show(p.n);
+            const name = t("chart.part", { label: rowText, part: bucketText(s?.value, g2?.bucket, paint.text), value });
+            const href = s?.value === undefined ? null : this.partsHref(w, [{ field: f1, value: row.value, bucket: g1?.bucket }, { field: f2, value: s.value, bucket: g2?.bucket }]);
+            const seg = h(href ? "a" : "span", { class: "ct-chart__seg", title: name, "aria-label": name, ...(href ? { href } : {}) });
+            seg.style.background = paint.color;
+            if (stacked) {
+              seg.style.left = `${p.start * 100}%`;
+              seg.style.width = `${p.size * 100}%`;
+            } else seg.style.width = `${Math.max(0, p.size * 100)}%`;
+            track.append(seg);
+          }
+          const rowTotal = o.percent ? "100%" : show(stacked ? (additive ? total : row.n) : row.n);
+          return h(
+            "li",
+            { class: "ct-chart__bar ct-chart__bar--parts" },
+            h("span", { class: "ct-chart__bar-label", title: rowText }, rowText),
+            track,
+            o.labels === false || (!stacked && !additive) ? h("span") : h("span", { class: "ct-num ct-chart__value" }, rowTotal),
+          );
+        }),
+      ),
+      o.legend === false ? null : this.seriesLegend(paints.map((p, j) => ({ text: bucketText(series[j]?.value, g2?.bucket, p.text), color: p.color }))),
+      m.truncated || m.rows.length > rows.length ? h("p", { class: "ct-muted ct-chart__note" }, t("chart.truncated")) : null,
+    ];
+  }
+
+  /**
+   * A pie (or, with `donut`, a ring) of slices, the largest first, the rest as one; a legend names each with its share.
    * @param {Widget} w
    * @param {any} body
    */
   pieChart(w, body) {
     const { spec, field, show } = this.chartOf(w);
-    const slices = pieSlices(chartPoints(body, w));
+    const o = this.optionsOf(w);
+    const rows = chartMatrix(body, w).rows.filter((p) => typeof p.n === "number" && p.n > 0);
+    const slices = arrange(rows, spec.op, { sort: "value_desc", top: o.top ?? PIE_SLICES, others: o.others !== false });
     if (!slices.length) return this.empty(w);
     const total = slices.reduce((n, p) => n + (p.n ?? 0), 0);
     const ns = "http://www.w3.org/2000/svg";
@@ -995,15 +1154,15 @@ export class DashboardPage extends HTMLElement {
     svg.setAttribute("class", "ct-chart__pie");
     svg.setAttribute("aria-hidden", "true");
     const legend = h("ul", { class: "ct-overview__legend ct-chart__legend" });
+    const inner = o.donut ? 0.6 : 0;
     let angle = -Math.PI / 2;
     for (const [i, p] of slices.entries()) {
       const share = (p.n ?? 0) / total;
-      const { text, color } = p.value === undefined ? { text: t("chart.other"), color: "var(--ct-text-muted)" } : this.label(field, p.value);
-      const fillColor = p.value === undefined ? /** @type {string} */ (color) : this.seriesColor(color, i);
-      const href = this.pointHref(w, field, p.value);
+      const { text, color } = this.paint(w, field, p.value, i);
+      const href = p.value === undefined ? null : this.pointHref(w, field, p.value);
       const name = t("chart.slice", { label: text, value: show(p.n), percent: Math.round(share * 100) });
-      const shape = slicePath(ns, angle, angle + share * 2 * Math.PI);
-      shape.setAttribute("fill", fillColor);
+      const shape = slicePath(ns, angle, angle + share * 2 * Math.PI, inner);
+      shape.setAttribute("fill", color);
       shape.setAttribute("class", "ct-chart__slice");
       const tip = document.createElementNS(ns, "title");
       tip.textContent = name;
@@ -1016,24 +1175,32 @@ export class DashboardPage extends HTMLElement {
       } else svg.append(shape);
       angle += share * 2 * Math.PI;
       const dot = h("span", { class: "ct-overview__dot", "aria-hidden": "true" });
-      dot.style.background = fillColor;
-      const label = [dot, text, " ", h("span", { class: "ct-num ct-muted" }, `${show(p.n)} · ${Math.round(share * 100)}%`)];
+      dot.style.background = color;
+      const label = [dot, text, " ", o.labels === false ? null : h("span", { class: "ct-num ct-muted" }, `${show(p.n)} · ${Math.round(share * 100)}%`)];
       legend.append(h("li", {}, href ? h("a", { href, class: "ct-chart__legend-link", "aria-label": name }, ...label) : h("span", { "aria-label": name }, ...label)));
     }
-    return [this.header(w, this.recordCount(spec, body)), h("div", { class: "ct-chart__pie-wrap" }, svg, legend)];
+    if (o.donut && o.labels !== false) {
+      const mid = document.createElementNS(ns, "text");
+      mid.setAttribute("class", "ct-chart__pie-total");
+      mid.setAttribute("text-anchor", "middle");
+      mid.setAttribute("dominant-baseline", "central");
+      mid.textContent = show(total);
+      svg.append(mid);
+    }
+    return [this.header(w, this.recordCount(spec, body)), h("div", { class: "ct-chart__pie-wrap" }, svg, o.legend === false ? null : legend)];
   }
 
   /**
-   * A line over the date buckets; each point opens the grid filtered to its bucket (date fields), and a table under
-   * it gives the numbers to screen readers.
+   * Lines over date buckets in one SVG box, with hit columns per bucket (a click opens the bucket's grid, date fields
+   * only) and a table of the numbers for screen readers.
    * @param {Widget} w
-   * @param {any} body
+   * @param {string[]} dates
+   * @param {{ text: string, color: string, ns: (number | null)[], dashed?: boolean }[]} lines
+   * @param {(n: number | null) => string} show
+   * @param {{ area?: boolean, href?: (date: string, i: number) => string | null, legend?: boolean }} opts
    */
-  lineChart(w, body) {
-    const { spec, field, show } = this.chartOf(w);
-    const points = linePoints(chartPoints(body, w), spec.bucket ?? "week", spec.op);
-    if (!points.length) return this.empty(w);
-    const max = Math.max(0, ...points.map((p) => p.n ?? 0));
+  linesBox(w, dates, lines, show, opts) {
+    const max = Math.max(0, ...lines.flatMap((l) => l.ns.map((n) => n ?? 0)));
     const W = 600;
     const H = 160;
     const ns = "http://www.w3.org/2000/svg";
@@ -1045,22 +1212,38 @@ export class DashboardPage extends HTMLElement {
     const base = document.createElementNS(ns, "path");
     base.setAttribute("d", `M0 ${H}H${W}`);
     base.setAttribute("class", "ct-chart__axis");
-    const path = document.createElementNS(ns, "path");
-    path.setAttribute("d", linePath(points, W, H - 4, max) || "");
-    path.setAttribute("transform", "translate(0 2)");
-    path.setAttribute("class", "ct-chart__stroke");
-    // Markers on the points: zero-length strokes with round caps keep their size in the stretched box.
-    const marks = document.createElementNS(ns, "path");
-    marks.setAttribute("d", linePath(points, W, H - 4, max).replace(/[ML]([\d.]+) ([\d.]+)/g, "M$1 $2h0"));
-    marks.setAttribute("transform", "translate(0 2)");
-    marks.setAttribute("class", "ct-chart__marks");
-    svg.append(base, path, marks);
-    // Hit targets: one column per point, wider than the mark.
-    const step = points.length > 1 ? W / (points.length - 1) : W;
-    for (const [i, p] of points.entries()) {
-      const x = points.length > 1 ? i * step : W / 2;
-      const dateText = typeof p.value === "string" ? formatDay(p.value) : "";
-      const name = t("chart.point", { label: dateText, value: show(p.n) });
+    svg.append(base);
+    const pointsOf = (/** @type {(number | null)[]} */ values) => values.map((n, i) => ({ value: dates[i], n }));
+    for (const l of lines) {
+      if (opts.area) {
+        const area = document.createElementNS(ns, "path");
+        area.setAttribute("d", areaPath(l.ns, W, H - 4, max) || "");
+        area.setAttribute("transform", "translate(0 2)");
+        area.setAttribute("class", "ct-chart__area");
+        area.setAttribute("fill", l.color);
+        svg.append(area);
+      }
+      const d = linePath(pointsOf(l.ns), W, H - 4, max);
+      const path = document.createElementNS(ns, "path");
+      path.setAttribute("d", d || "");
+      path.setAttribute("transform", "translate(0 2)");
+      path.setAttribute("class", `ct-chart__stroke${l.dashed ? " ct-chart__stroke--dashed" : ""}`);
+      path.style.stroke = l.color;
+      svg.append(path);
+      if (dates.length <= 60 && !l.dashed) {
+        // Markers on the points: zero-length strokes with round caps keep their size in the stretched box.
+        const marks = document.createElementNS(ns, "path");
+        marks.setAttribute("d", d.replace(/[ML]([\d.]+) ([\d.]+)/g, "M$1 $2h0"));
+        marks.setAttribute("transform", "translate(0 2)");
+        marks.setAttribute("class", "ct-chart__marks");
+        marks.style.stroke = l.color;
+        svg.append(marks);
+      }
+    }
+    const step = dates.length > 1 ? W / (dates.length - 1) : W;
+    for (const [i, date] of dates.entries()) {
+      const x = dates.length > 1 ? i * step : W / 2;
+      const name = [formatDay(date), ...lines.map((l) => (lines.length > 1 ? `${l.text}: ${show(l.ns[i] ?? null)}` : show(l.ns[i] ?? null)))].join(lines.length > 1 ? " · " : ": ");
       const col = document.createElementNS(ns, "rect");
       col.setAttribute("x", String(Math.max(0, x - step / 2)));
       col.setAttribute("width", String(step));
@@ -1070,7 +1253,7 @@ export class DashboardPage extends HTMLElement {
       const tip = document.createElementNS(ns, "title");
       tip.textContent = name;
       col.append(tip);
-      const href = typeof p.n === "number" && p.n > 0 ? this.pointHref(w, field, p.value, spec.bucket) : null;
+      const href = opts.href?.(date, i) ?? null;
       if (href) {
         const a = document.createElementNS(ns, "a");
         a.setAttribute("href", href);
@@ -1078,23 +1261,181 @@ export class DashboardPage extends HTMLElement {
         svg.append(a);
       } else svg.append(col);
     }
-    const first = points[0];
-    const last = points[points.length - 1];
+    const first = dates[0];
+    const last = dates[dates.length - 1];
     return [
-      this.header(w, this.recordCount(spec, body)),
       h(
         "div",
         { class: "ct-chart__line-wrap" },
         h("span", { class: "ct-num ct-muted ct-chart__max" }, show(max)),
         svg,
-        h("div", { class: "ct-chart__dates ct-num ct-muted" }, h("span", {}, typeof first?.value === "string" ? formatDay(first.value) : ""), h("span", {}, typeof last?.value === "string" && last !== first ? formatDay(last.value) : "")),
+        h("div", { class: "ct-chart__dates ct-num ct-muted" }, h("span", {}, first ? formatDay(first) : ""), h("span", {}, last && last !== first ? formatDay(last) : "")),
       ),
+      opts.legend === false || lines.length < 2 ? null : this.seriesLegend(lines.map((l) => ({ text: l.text, color: l.color }))),
       h(
         "table",
         { class: "ct-visually-hidden" },
         h("caption", {}, this.titleOf(w)),
-        h("tbody", {}, points.map((p) => h("tr", {}, h("th", { scope: "row" }, typeof p.value === "string" ? formatDay(p.value) : ""), h("td", {}, show(p.n))))),
+        lines.length > 1 ? h("thead", {}, h("tr", {}, h("td"), lines.map((l) => h("th", { scope: "col" }, l.text)))) : null,
+        h("tbody", {}, dates.map((d, i) => h("tr", {}, h("th", { scope: "row" }, formatDay(d)), lines.map((l) => h("td", {}, show(l.ns[i] ?? null)))))),
       ),
+    ];
+  }
+
+  /**
+   * A line over the date buckets, or one per value of a second grouping; `cumulative` draws running totals, `area`
+   * fills under each line. Each bucket opens the grid filtered to it (date fields).
+   * @param {Widget} w
+   * @param {any} body
+   */
+  lineChart(w, body) {
+    const shape = chartShape(w);
+    const { spec, field, show } = this.chartOf(w);
+    const o = this.optionsOf(w);
+    const { dates, lines } = lineSeries(body, w, { top: o.top ?? SERIES_LIMIT, others: o.others, cumulative: o.cumulative === true });
+    if (!dates.length) return this.empty(w);
+    const f2 = this.fieldOf(/** @type {string | undefined} */ (w.body.type), shape.groups[1]?.field);
+    const drawn = lines.map((l, i) => {
+      const p = shape.groups.length > 1 ? this.paint(w, f2, l.value, i) : { text: this.titleOf(w), color: colorOf(null, 0, null, undefined) };
+      return { text: p.text, color: p.color, ns: l.ns };
+    });
+    // A bucket with nothing in it opens an empty grid: only buckets that count something link.
+    const has = (/** @type {number} */ i) => lines.some((l) => {
+      const n = l.ns[i];
+      const before = o.cumulative && i > 0 ? l.ns[i - 1] : 0;
+      return typeof n === "number" && n - (before ?? 0) > 0;
+    });
+    return [
+      this.header(w, this.recordCount(spec, body)),
+      ...this.linesBox(w, dates, drawn, show, { area: o.area === true, legend: o.legend !== false, href: (d, i) => (has(i) ? this.pointHref(w, field, d, spec.bucket) : null) }),
+    ];
+  }
+
+  /**
+   * A KPI: one number, the measure of every record the widget counts; over a date bucket, this period's number and
+   * its change from the previous period.
+   * @param {Widget} w
+   * @param {any} body
+   */
+  kpi(w, body) {
+    const { show } = this.chartOf(w);
+    const shape = chartShape(w);
+    const k = kpiValue(body, w, localToday());
+    const bucket = shape.groups[0]?.bucket ?? null;
+    const field = bucket ? this.fieldOf(/** @type {string | undefined} */ (w.body.type), shape.groups[0]?.field) : null;
+    const href = bucket && k.period ? this.pointHref(w, field, k.period, bucket) : gridHref(w, this.projectId, { notesType: this.notesType });
+    const number = h("span", { class: "ct-num ct-kpi__value" }, show(k.value));
+    /** @type {HTMLElement | null} */
+    let change = null;
+    // Over a date bucket the number is compared with the previous period (`compare: "previous"`, the only kind).
+    if (bucket && k.change !== null) {
+      const sign = k.change > 0 ? "+" : k.change < 0 ? "−" : "±";
+      const pct = k.ratio !== null ? ` (${sign}${Math.round(Math.abs(k.ratio) * 100)}%)` : "";
+      const text = t("kpi.change", { change: `${sign}${show(Math.abs(k.change))}${pct}`, previous: show(k.previous) });
+      change = h("p", { class: `ct-kpi__change ct-num ct-kpi__change--${k.change > 0 ? "up" : k.change < 0 ? "down" : "flat"}` }, h("span", { "aria-hidden": "true" }, k.change > 0 ? "▲ " : k.change < 0 ? "▼ " : "■ "), text);
+    }
+    return [
+      this.header(w),
+      h(
+        "div",
+        { class: "ct-kpi" },
+        href ? h("a", { href, class: "ct-kpi__link" }, number) : number,
+        bucket ? h("p", { class: "ct-muted ct-kpi__period" }, t(`kpi.period.${bucket}`)) : null,
+        change,
+      ),
+    ];
+  }
+
+  /**
+   * A pivot table: rows by the first grouping, columns by the second, the measure in each cell, with totals. Each
+   * cell opens the grid filtered to its row and column. Wide tables scroll inside the card.
+   * @param {Widget} w
+   * @param {any} body
+   */
+  pivot(w, body) {
+    const shape = chartShape(w);
+    const { spec, show } = this.chartOf(w);
+    const type = /** @type {string | undefined} */ (w.body.type);
+    const [g1, g2] = shape.groups;
+    const f1 = this.fieldOf(type, g1?.field);
+    const f2 = this.fieldOf(type, g2?.field);
+    const p = pivotTable(body, w);
+    if (!p.rows.length) return this.empty(w);
+    const rows = /** @type {import("../lib/charts.js").MatrixRow[]} */ (arrange(p.rows, shape.op, this.orderFor(w, f1, g1?.bucket ?? null)));
+    const columns = arrange(p.columns, shape.op, { ...this.orderFor(w, f2, g2?.bucket ?? null), sort: this.orderFor(w, f2, g2?.bucket ?? null).sort ?? "value_desc" });
+    const text = (/** @type {import("../lib/schema.js").Field | null} */ f, /** @type {unknown} */ v, /** @type {string | null | undefined} */ b) => (b && typeof v === "string" ? formatDay(v) : this.label(f, v).text);
+    const cellLink = (/** @type {string} */ label, /** @type {string | null} */ href) => (href ? h("a", { href, class: "ct-pivot__link" }, label) : label);
+    return [
+      this.header(w, this.recordCount(spec, body)),
+      h(
+        "div",
+        { class: "ct-pivot" },
+        h(
+          "table",
+          { class: "ct-pivot__table" },
+          h("caption", { class: "ct-visually-hidden" }, this.titleOf(w)),
+          h(
+            "thead",
+            {},
+            h("tr", {}, h("td"), columns.map((c) => h("th", { scope: "col" }, text(f2, c.value, g2?.bucket))), h("th", { scope: "col", class: "ct-pivot__total" }, t("pivot.total"))),
+          ),
+          h(
+            "tbody",
+            {},
+            rows.map((r) =>
+              h(
+                "tr",
+                {},
+                h("th", { scope: "row" }, text(f1, r.value, g1?.bucket)),
+                columns.map((c) => {
+                  const cell = r.cells.get(valueKey(c.value));
+                  if (!cell || cell.n === null) return h("td", { class: "ct-num ct-muted" }, "–");
+                  return h("td", { class: "ct-num" }, cellLink(show(cell.n), this.partsHref(w, [{ field: f1, value: r.value, bucket: g1?.bucket }, { field: f2, value: c.value, bucket: g2?.bucket }])));
+                }),
+                h("td", { class: "ct-num ct-pivot__total" }, cellLink(show(r.n), this.partsHref(w, [{ field: f1, value: r.value, bucket: g1?.bucket }]))),
+              ),
+            ),
+          ),
+          h(
+            "tfoot",
+            {},
+            h(
+              "tr",
+              {},
+              h("th", { scope: "row" }, t("pivot.total")),
+              columns.map((c) => h("td", { class: "ct-num" }, cellLink(show(c.n), this.partsHref(w, [{ field: f2, value: c.value, bucket: g2?.bucket }])))),
+              h("td", { class: "ct-num ct-pivot__total" }, show(p.grand)),
+            ),
+          ),
+        ),
+      ),
+      p.cut ? h("p", { class: "ct-muted ct-chart__note" }, t("pivot.truncated")) : null,
+    ];
+  }
+
+  /**
+   * Burn-up (scope and cumulative done) or burn-down (what remains), from the records as they are now (ADR-0074).
+   * @param {Widget} w
+   * @param {any} body
+   */
+  burnChart(w, body) {
+    const shape = chartShape(w);
+    const field = this.fieldOf(/** @type {string | undefined} */ (w.body.type), shape.groups[0]?.field);
+    const b = burnSeries(body, w);
+    if (!b.dates.length) return [this.header(w, b.scope), h("p", { class: "ct-muted ct-overview__state" }, t(b.scope ? "burn.nothingDone" : "overview.empty"))];
+    const show = (/** @type {number | null} */ n) => (n === null ? "–" : String(n));
+    const up = w.display === "burnup";
+    const lines = up
+      ? [
+          { text: t("burn.scope"), color: "var(--ct-text-muted)", ns: b.dates.map(() => b.scope), dashed: true },
+          { text: t("burn.done"), color: colorOf(null, 0, null, undefined), ns: b.done },
+        ]
+      : [{ text: t("burn.remaining"), color: colorOf(null, 0, null, undefined), ns: b.remaining }];
+    const doneIn = (/** @type {number} */ i) => (b.done[i] ?? 0) - (i > 0 ? (b.done[i - 1] ?? 0) : 0);
+    return [
+      this.header(w, b.scope),
+      ...this.linesBox(w, b.dates, lines, show, { legend: true, href: (d, i) => (doneIn(i) > 0 ? this.pointHref(w, field, d, shape.groups[0]?.bucket ?? null) : null) }),
+      h("p", { class: "ct-muted ct-chart__note" }, t(up ? "burn.upSummary" : "burn.downSummary", { done: String(b.done[b.done.length - 1] ?? 0), scope: String(b.scope), remaining: String(b.remaining[b.remaining.length - 1] ?? b.scope) })),
     ];
   }
 }
@@ -1110,23 +1451,30 @@ function initials(name) {
 }
 
 /**
- * One slice of a ring between two angles (radians, clockwise from the top).
+ * One slice of a pie (or of a ring, `inner` > 0) between two angles (radians, clockwise from the top).
  * @param {string} ns
  * @param {number} from
  * @param {number} to
+ * @param {number} [inner] the hole's radius, 0 for a full pie
  */
-function slicePath(ns, from, to) {
+function slicePath(ns, from, to, inner = 0.6) {
+  const path = document.createElementNS(ns, "path");
+  const p = (/** @type {number} */ r, /** @type {number} */ a) => `${(r * Math.cos(a)).toFixed(4)} ${(r * Math.sin(a)).toFixed(4)}`;
   if (to - from >= 2 * Math.PI - 1e-6) {
-    const ring = document.createElementNS(ns, "path");
-    ring.setAttribute("d", "M0 -1A1 1 0 1 1 0 1A1 1 0 1 1 0 -1ZM0 -0.6A0.6 0.6 0 1 0 0 0.6A0.6 0.6 0 1 0 0 -0.6Z");
-    ring.setAttribute("fill-rule", "evenodd");
-    return ring;
+    const hole = inner > 0 ? `M0 -${inner}A${inner} ${inner} 0 1 0 0 ${inner}A${inner} ${inner} 0 1 0 0 -${inner}Z` : "";
+    path.setAttribute("d", `M0 -1A1 1 0 1 1 0 1A1 1 0 1 1 0 -1Z${hole}`);
+    path.setAttribute("fill-rule", "evenodd");
+    return path;
   }
   const big = to - from > Math.PI ? 1 : 0;
-  const p = (/** @type {number} */ r, /** @type {number} */ a) => `${(r * Math.cos(a)).toFixed(4)} ${(r * Math.sin(a)).toFixed(4)}`;
-  const path = document.createElementNS(ns, "path");
-  path.setAttribute("d", `M${p(1, from)}A1 1 0 ${big} 1 ${p(1, to)}L${p(0.6, to)}A0.6 0.6 0 ${big} 0 ${p(0.6, from)}Z`);
+  path.setAttribute("d", inner > 0 ? `M${p(1, from)}A1 1 0 ${big} 1 ${p(1, to)}L${p(inner, to)}A${inner} ${inner} 0 ${big} 0 ${p(inner, from)}Z` : `M0 0L${p(1, from)}A1 1 0 ${big} 1 ${p(1, to)}Z`);
   return path;
+}
+
+/** Today in the viewer's zone, `YYYY-MM-DD`. */
+function localToday() {
+  const d = new Date();
+  return `${String(d.getFullYear()).padStart(4, "0")}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
 /** @param {string} day `YYYY-MM-DD` */
