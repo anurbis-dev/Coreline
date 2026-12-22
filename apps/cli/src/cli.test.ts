@@ -978,6 +978,23 @@ describe("coreline tasks on the starter setup (ADR-0059)", { skip: skipWithoutDb
     assert.ok((await cli(["overview", String(ids.project)])).widgets.length >= 5);
   });
 
+  test("dashboards: create, list, show with data, update, delete (ADR-0074)", async () => {
+    const chart = { key: "by_status", display: "bar", read: "aggregate", type: "task", body: { type: "task", groupBy: ["status"], aggregates: [{ op: "count" }] }, grid: { x: 0, y: 0, w: 6, h: 3 } };
+    const file = join(dir, "dashboard.json");
+    await writeFile(file, JSON.stringify({ widgets: [chart] }));
+    const d = await cli(["dashboards", "create", "--name", "Delivery", "--all-projects", "--shared", file]);
+    assert.equal(d.visibility, "shared");
+    assert.equal(d.project, null);
+    assert.deepEqual((await cli(["dashboards", "list", "--project", String(ids.project)])).dashboards.map((x: { name: string }) => x.name), ["Delivery"]);
+    const shown = await cli(["dashboards", "show", String(d.id), "--project", String(ids.project), "--data"]);
+    assert.equal(shown.data.by_status.status, 200);
+    assert.equal(shown.data.by_status.body.count, 2);
+    const u = await cli(["dashboards", "update", String(d.id), "--name", "Delivery 2", "--private", "--version", String(d.version)]);
+    assert.deepEqual([u.name, u.visibility], ["Delivery 2", "private"]);
+    assert.equal((await cli(["dashboards", "delete", String(d.id)])).deleted, d.id);
+    assert.deepEqual((await cli(["dashboards", "list", "--studio"])).dashboards, []);
+  });
+
   test("records related to a task, and its rolled-up activity (ADR-0062)", async () => {
     // Its time logs; task b waits for it, but a dependency is not a part of the task.
     assert.deepEqual((await cli(["related", "task", String(ids.a)])).records.map((r: { type: string }) => r.type), ["time_log", "time_log"]);

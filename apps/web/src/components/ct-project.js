@@ -1,201 +1,169 @@
-// A project's overview (ADR-0062, plan B1): the landing page of /projects/:project. Its widgets are data (the studio's
-// `ui.overview`, or the project's own list); all of them load in one `read-many` request, each card links into the
-// grid with its filter, and changes to the types they read refresh them (rule 5: `aggregates_stale`, no polling).
-// Without widgets, entering a project opens the first tab of the project bar, as before (ADR-0045).
+// A project's landing page (ADR-0062, ADR-0074): its overview (the studio's `ui.overview`, or the project's own list)
+// and its dashboards, as tabs above one page of widgets. Without an overview or dashboards, entering a project opens
+// the first tab of the project bar, as before (ADR-0045).
 
-import { t, tOptional } from "../i18n/index.js";
-import { api, errorMessageKey } from "../lib/api.js";
+import { t } from "../i18n/index.js";
+import { api } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
-import { formatValue } from "../lib/format.js";
-import { NAMES_EVENT, links } from "../lib/links.js";
+import { confirmAction } from "../lib/form.js";
 import { notesOf } from "../lib/notes.js";
-import { BAR_LIMIT, chartPoints, chartSpec, chartWidget, linePath, linePoints, newKey, pieSlices, pointFilter } from "../lib/charts.js";
-import { confirmAction, FormError, openForm } from "../lib/form.js";
-import { MAX_WIDGETS, breakdownParts, editableWidgets, gridHref, progressRows, readManyBody, recordHref, staleWidgets, watchedTypes, widgetsOf } from "../lib/overview.js";
+import { copyWidgets, dashboardHref } from "../lib/dashboards.js";
+import { drawable, editableWidgets, widgetsOf } from "../lib/overview.js";
 import { landingType } from "../lib/project-nav.js";
-import { realtime } from "../lib/realtime.js";
 import { navigate } from "../lib/router.js";
-import { choicesOf, entityType, loadSchema } from "../lib/schema.js";
+import { loadSchema } from "../lib/schema.js";
 import { currentUser } from "../lib/session.js";
 import { forgetUiSettings, loadUiSettings, projectNavOf } from "../lib/ui-settings.js";
 import { showMessage } from "../ui/toast.js";
-import { chartEditor } from "./overview-chart-form.js";
-import { icon } from "../ui/icons.js";
-import { scrubAttrs } from "../ui/scrub.js";
+import { DashboardPage } from "./dashboard-page.js";
+import { dashboardTabs, deleteDashboard, openDashboardSettings } from "./dashboard-tabs.js";
 
 /**
  * @typedef {import("../lib/overview.js").Widget} Widget
- * @typedef {import("../lib/overview.js").ReadResult} ReadResult
  * @typedef {import("../lib/schema.js").Schema} Schema
+ * @typedef {import("../lib/dashboards.js").Dashboard} Dashboard
+ * @typedef {import("../lib/dashboards.js").DashboardSummary} DashboardSummary
  */
 
-/** Changes arriving in a burst refresh the widgets at most this often. */
-const REFRESH_MS = 1500;
-/** Below this a refresh is not shown as one: no "Updating…" that blinks (docs/ui-states.md, rule 9). */
-const QUIET_MS = 300;
-/** Chart colors in a fixed order (validated categorical slots); a choice's own color comes first. */
-const SERIES = 8;
-
-export class CtProject extends HTMLElement {
-  /** @type {{ project?: string }} */
-  params = {};
-  /** @type {Schema | null} */
-  schema = null;
-  /** @type {Widget[]} */
-  widgets = [];
-  /** Counts page draws, so a load answering for an earlier one is dropped. */
-  generation = 0;
-  /** The UI settings the page was drawn from, for editing the project's list. @type {Record<string, unknown>} */
+export class CtProject extends DashboardPage {
+  /** The UI settings the page was drawn from. @type {Record<string, unknown>} */
   ui = {};
-  /** @type {Map<string, ReadResult>} */
-  results = new Map();
-  /** @type {Map<string, HTMLElement>} */
-  cards = new Map();
-  /** @type {Array<() => void>} */
-  unwatch = [];
-  /** Widget keys waiting for a refresh. */
-  stale = new Set();
-  /** @type {ReturnType<typeof setTimeout> | undefined} */
-  timer = undefined;
-  loading = false;
-  status = h("span", { class: "ct-overview__status ct-muted", role: "status", "aria-live": "polite" });
-  /** The notes type, whose records open on the notes pages (ADR-0027). @type {string | null} */
-  notesType = null;
-  /** Cards drawn with a link name still unknown: only they are redrawn when names arrive. */
-  waitingNames = new Set();
-  /** The card being drawn, for `waitingNames`. @type {string | null} */
-  drawing = null;
-  onNames = () => {
-    this.setTitle();
-    const keys = [...this.waitingNames];
-    this.waitingNames.clear();
-    for (const w of this.widgets) if (keys.includes(w.key)) this.draw(w);
-  };
+  /** The dashboards the reader may see in this project. @type {DashboardSummary[]} */
+  dashboards = [];
+  /** Roles the reader may share a dashboard with. @type {{ key: string, name: string }[]} */
+  roles = [];
+  /** The dashboard shown; null on the overview. @type {Dashboard | null} */
+  dashboard = null;
+  /** Whether the overview has widgets for this reader (or an administrator's empty own list), so it has a tab. */
+  hasOverview = false;
 
+  /** @override */
   get projectId() {
     return Number(this.params.project);
   }
 
-  connectedCallback() {
-    const id = this.projectId;
-    render(this, h("p", { class: "ct-page__loading ct-muted" }, t("app.loading")));
-    Promise.all([loadSchema(id), loadUiSettings()]).then(
-      ([schema, ui]) => {
-        if (!this.isConnected) return;
-        this.ui = ui;
-        const widgets = widgetsOf(ui, id);
-        // An administrator who emptied the project's own list still gets its page, to add a chart or go back to the
-        // studio's list; everyone else enters the first tab.
-        if (!widgets.length && !(this.canEdit && editableWidgets(ui, id).own)) return this.enterFirstTab(schema, ui);
-        this.start(schema, widgets);
-      },
-      (e) =>
-        render(
-          this,
-          h(
-            "p",
-            { class: "ct-page__loading ct-form__error", role: "alert" },
-            t(errorMessageKey(e)),
-            " ",
-            h("button", { type: "button", class: "ct-button ct-button--quiet", onclick: () => this.isConnected && this.connectedCallback() }, t("overview.retry")),
-          ),
-        ),
-    );
+  get dashboardId() {
+    return this.params.dashboard ? Number(this.params.dashboard) : null;
   }
 
-  disconnectedCallback() {
-    // Answers of loads still running belong to the page drawn before: they are dropped.
-    this.generation++;
-    this.loading = false;
-    for (const stop of this.unwatch) stop();
-    this.unwatch = [];
-    this.stale.clear();
-    clearTimeout(this.timer);
-    this.timer = undefined;
-    links.removeEventListener(NAMES_EVENT, this.onNames);
-  }
-
-  /** Draws the page again from fresh settings, after this client changed the project's list. */
-  reload() {
-    this.disconnectedCallback();
-    this.results.clear();
-    this.cards.clear();
-    this.waitingNames.clear();
-    forgetUiSettings();
-    this.connectedCallback();
-  }
-
-  /** Administrators edit the project's own list here (ADR-0063). */
-  get canEdit() {
+  get isAdmin() {
     return Boolean(currentUser()?.isAdmin);
   }
 
-  /** The list to edit, from the server's settings now: a stored copy may miss another administrator's change. */
-  async freshList() {
+  /** Administrators edit the overview (ADR-0063); a dashboard's owner and administrators edit it. @override */
+  get canEdit() {
+    return this.dashboard ? this.dashboard.editable : this.dashboardId === null && this.isAdmin;
+  }
+
+  /** @override */
+  pageTitle() {
+    return this.dashboard?.name ?? t("overview.title");
+  }
+
+  /** @override */
+  emptyText() {
+    return this.dashboard ? t("dashboard.noWidgets") : t("chart.noWidgets");
+  }
+
+  /** @override */
+  connectedCallback() {
+    const id = this.projectId;
+    const dashboardId = this.dashboardId;
+    render(this, h("p", { class: "ct-page__loading ct-muted" }, t("app.loading")));
+    Promise.all([
+      loadSchema(id),
+      loadUiSettings(),
+      api("GET", `/dashboards?scope=project&project=${id}`),
+      dashboardId === null ? Promise.resolve(null) : api("GET", `/dashboards/${dashboardId}?project=${id}`),
+    ]).then(
+      ([schema, ui, list, dashboard]) => {
+        if (!this.isConnected || this.projectId !== id || this.dashboardId !== dashboardId) return;
+        this.ui = ui;
+        this.dashboards = Array.isArray(list?.dashboards) ? list.dashboards : [];
+        this.roles = Array.isArray(list?.roles) ? list.roles : [];
+        this.dashboard = dashboard;
+        const overview = widgetsOf(ui, id);
+        this.hasOverview = overview.length > 0 || (this.isAdmin && editableWidgets(ui, id).own);
+        if (dashboard) return this.start(schema, drawable(dashboard.definition?.widgets));
+        if (!this.hasOverview) {
+          // No overview for this reader: their first dashboard, else the first tab of the project bar.
+          if (this.dashboards[0]) return navigate(dashboardHref(id, this.dashboards[0].id), { replace: true });
+          return this.enterFirstTab(schema, ui);
+        }
+        this.start(schema, overview);
+      },
+      (e) => this.pageFailure(e),
+    );
+  }
+
+  /** @override */
+  reload() {
+    forgetUiSettings();
+    super.reload();
+  }
+
+  /** @override */
+  tabs() {
+    return dashboardTabs({ project: this.projectId, overview: this.hasOverview, dashboards: this.dashboards, current: this.dashboardId, onNew: () => this.newDashboard() });
+  }
+
+  /** A new, empty dashboard in this project. */
+  newDashboard() {
+    void openDashboardSettings({ scope: "project", project: this.projectId, roles: this.roles });
+  }
+
+  /** The page as it is now, as a new dashboard of the reader's own (a copy: the page itself does not change). */
+  copyPage() {
+    void openDashboardSettings({ scope: "project", project: this.projectId, roles: this.roles, widgets: copyWidgets(this.widgets), title: t("dashboard.copy") });
+  }
+
+  /** @override */
+  actions() {
+    const d = this.dashboard;
+    const own = !d && editableWidgets(this.ui, this.projectId).own;
+    return [
+      own && this.isAdmin ? h("button", { type: "button", class: "ct-button ct-button--quiet ct-dash__desktop", onclick: () => this.useStudioList() }, t("chart.studio")) : null,
+      this.widgets.length ? h("button", { type: "button", class: "ct-button ct-button--quiet ct-dash__desktop", onclick: () => this.copyPage() }, t("dashboard.copy")) : null,
+      d?.editable
+        ? h("button", { type: "button", class: "ct-button ct-button--quiet ct-dash__desktop", onclick: () => void openDashboardSettings({ scope: "project", project: this.projectId, roles: this.roles, dashboard: d }) }, t("dashboard.settings"))
+        : null,
+      d?.editable ? h("button", { type: "button", class: "ct-button ct-button--quiet ct-dash__desktop", onclick: () => deleteDashboard(d, this.projectId) }, t("dashboard.delete")) : null,
+    ];
+  }
+
+  /** The list as stored now: a stored copy may miss another person's change. @override */
+  async freshWidgets() {
+    if (this.dashboard) {
+      const d = /** @type {Dashboard} */ (await api("GET", `/dashboards/${this.dashboard.id}?project=${this.projectId}`));
+      this.dashboard = d;
+      return d.definition.widgets;
+    }
     const settings = /** @type {Record<string, unknown>} */ ((await api("GET", "/ui-settings")).settings ?? {});
     return editableWidgets(settings, this.projectId).widgets;
   }
 
   /**
-   * Saves the project's own list (`null`: the studio's again) and draws the page from it.
+   * Saves the list: a dashboard's definition (with its version, so a newer save is not overwritten), or the project's
+   * own overview list (`null`: the studio's again), then draws the page from it.
    * @param {Widget[] | null} widgets
+   * @override
    */
-  async saveList(widgets) {
-    await api("PUT", `/projects/${this.projectId}/overview`, { widgets });
+  async saveWidgets(widgets) {
+    if (this.dashboard) await api("PATCH", `/dashboards/${this.dashboard.id}`, { definition: { widgets: widgets ?? [] }, version: this.dashboard.version });
+    else await api("PUT", `/projects/${this.projectId}/overview`, { widgets });
     if (this.isConnected) this.reload();
   }
 
-  /** The "Add chart" form: the chart is added to the project's own list, which starts as a copy of the studio's. */
-  addChart() {
-    if (!this.schema) return;
-    const types = this.schema.entityTypes.filter((x) => x.projectScoped && x.enabled !== false);
-    const editor = chartEditor(types);
-    void openForm({
-      title: t("chart.add"),
-      submitLabel: t("chart.addSubmit"),
-      fields: [
-        { key: "chart", label: t("chart.what"), type: "rows", element: editor.element, read: editor.read },
-        { key: "title", label: t("chart.title"), type: "text", placeholder: t("chart.titleHint") },
-      ],
-      submit: async (v) => {
-        const choice = { ...v.chart, title: String(v.title ?? "") };
-        const widgets = await this.freshList();
-        if (widgets.length >= MAX_WIDGETS) throw new FormError(t("chart.tooMany"));
-        await this.saveList([...widgets, chartWidget(choice, newKey(widgets, choice.title || "chart"))]);
-      },
-    });
-  }
-
-  /**
-   * Removes a widget from the project's own list (made from the studio's when the project has none).
-   * @param {Widget} w
-   */
-  removeWidget(w) {
-    void confirmAction(t("chart.remove"), t("chart.removeText", { title: this.titleOf(w) }), t("chart.removeSubmit"), async () => this.saveList((await this.freshList()).filter((x) => x.key !== w.key)));
-  }
-
-  /** Back to the studio's list: the project's own list is dropped. */
+  /** Back to the studio's overview: the project's own list is dropped. */
   useStudioList() {
     void confirmAction(t("chart.studio"), t("chart.studioText"), t("chart.studioSubmit"), async () => {
-      await this.saveList(null);
+      await this.saveWidgets(null);
       showMessage(t("chart.studioDone"));
     });
   }
 
-  /** The administrator's buttons above the widgets. */
-  editActions() {
-    if (!this.canEdit) return null;
-    const own = editableWidgets(this.ui, this.projectId).own;
-    return h(
-      "div",
-      { class: "ct-toolbar__right" },
-      own ? h("button", { type: "button", class: "ct-button ct-button--quiet", onclick: () => this.useStudioList() }, t("chart.studio")) : null,
-      h("button", { type: "button", class: "ct-button", onclick: () => this.addChart() }, icon("plus"), t("chart.add")),
-    );
-  }
-
   /**
-   * No overview configured: the first tab of the project bar, as before the overview existed.
+   * No overview and no dashboards: the first tab of the project bar, as before the overview existed.
    * @param {Schema} schema
    * @param {Record<string, unknown>} ui
    */
@@ -212,761 +180,4 @@ export class CtProject extends HTMLElement {
         currentUser()?.isAdmin ? h("p", { class: "ct-project__actions" }, h("a", { class: "ct-button", href: `/admin/projects/${id}` }, t("admin.projectSettings"))) : null,
       );
   }
-
-  /**
-   * @param {Schema} schema
-   * @param {Widget[]} widgets
-   */
-  start(schema, widgets) {
-    this.schema = schema;
-    this.widgets = widgets;
-    links.setTypes(schema.entityTypes);
-    links.addEventListener(NAMES_EVENT, this.onNames);
-    this.notesType = notesOf(schema)?.type.key ?? null;
-    this.setTitle();
-    const grid = h("div", { class: "ct-overview__grid" });
-    for (const w of widgets) {
-      const card = h("section", { class: `ct-overview__card ct-overview__card--${w.display}`, "aria-busy": "true" });
-      this.cards.set(w.key, card);
-      grid.append(card);
-    }
-    render(
-      this,
-      h(
-        "div",
-        { class: "ct-toolbar" },
-        h("div", { class: "ct-toolbar__left" }, h("h1", { class: "ct-toolbar__title", tabindex: "-1" }, t("overview.title")), this.status),
-        this.editActions(),
-      ),
-      h("div", { class: "ct-overview" }, widgets.length ? grid : h("p", { class: "ct-muted" }, t("chart.noWidgets"))),
-    );
-    this.drawAll();
-    if (widgets.length) void this.load(widgets.map((w) => w.key));
-    this.watch();
-  }
-
-  /** The tab's title, with the project's name once it is known. */
-  setTitle() {
-    const name = links.name({ type: "project", id: this.projectId });
-    document.title = `${t("overview.title")} · ${name ?? t("app.name")}`;
-  }
-
-  /**
-   * Loads some widgets (all at first) in one request; a known answer stays on screen while it is refreshed, and a card
-   * is redrawn only when its answer changed (focus and pictures stay).
-   * @param {string[]} keys
-   */
-  async load(keys) {
-    if (this.loading) {
-      for (const k of keys) this.stale.add(k);
-      return;
-    }
-    const generation = this.generation;
-    this.loading = true;
-    const first = this.results.size === 0;
-    const quiet = setTimeout(() => {
-      if (!first) this.status.textContent = t("overview.updating");
-    }, QUIET_MS);
-    const list = this.widgets.filter((w) => keys.includes(w.key));
-    try {
-      const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-      const { results } = await api("POST", "/read-many", readManyBody(list, this.projectId, zone));
-      if (!this.isConnected || generation !== this.generation) return;
-      for (const w of list) {
-        const r = results?.[w.key];
-        const next = r && typeof r.status === "number" ? r : { status: 500, body: null };
-        const before = this.results.get(w.key);
-        this.results.set(w.key, next);
-        if (!before || JSON.stringify(before) !== JSON.stringify(next)) this.draw(w);
-      }
-      this.status.textContent = "";
-    } catch (e) {
-      if (!this.isConnected || generation !== this.generation) return;
-      // Cards with an answer keep it; cards still empty say what went wrong and offer to try again (status 0: the
-      // request itself failed, kept so a redraw shows it again, not "Loading…").
-      for (const w of list)
-        if (!this.results.has(w.key) || this.results.get(w.key)?.status === 0) {
-          this.results.set(w.key, { status: 0, body: { message: t(errorMessageKey(e)) } });
-          this.draw(w);
-        }
-      this.status.textContent = first ? "" : t("overview.updateFailed");
-    } finally {
-      clearTimeout(quiet);
-      if (generation === this.generation) {
-        this.loading = false;
-        if (this.isConnected && this.stale.size) this.schedule();
-      }
-    }
-  }
-
-  /**
-   * One subscription per type the widgets read (and, for the activity feed, per project type), each to an empty view
-   * that only asks for `aggregates_stale` about this project (`aggregates.project`): work in other projects does not
-   * refresh it.
-   */
-  watch() {
-    for (const type of watchedTypes(this.widgets, this.schema?.entityTypes ?? [])) {
-      let first = true;
-      const stop = realtime.subscribe({ type, filter: { field: "id", op: "is", value: 0 }, aggregates: { project: this.projectId } }, (msg) => {
-        if (msg.t === "aggregates_stale") this.markStale(staleWidgets(this.widgets, type));
-        else if (msg.t === "view") {
-          // The first view confirms the subscription; later ones follow a reconnect, when changes may have been missed.
-          if (!first) this.markStale(staleWidgets(this.widgets, type));
-          first = false;
-        }
-      });
-      this.unwatch.push(stop);
-    }
-  }
-
-  /** @param {string[]} keys */
-  markStale(keys) {
-    for (const k of keys) this.stale.add(k);
-    this.schedule();
-  }
-
-  /**
-   * Try again on a failed card: it shows "Loading…" at once, and loads now (or right after the load running).
-   * @param {Widget} w
-   */
-  retry(w) {
-    this.results.delete(w.key);
-    this.draw(w);
-    if (this.loading) this.stale.add(w.key);
-    else void this.load([w.key]);
-  }
-
-  schedule() {
-    if (this.timer !== undefined || !this.isConnected) return;
-    this.timer = setTimeout(() => {
-      this.timer = undefined;
-      const keys = [...this.stale];
-      this.stale.clear();
-      if (keys.length) void this.load(keys);
-    }, REFRESH_MS);
-  }
-
-  drawAll() {
-    for (const w of this.widgets) this.draw(w);
-  }
-
-  /** @param {Widget} w */
-  titleOf(w) {
-    return (w.titleKey ? tOptional(w.titleKey) : null) ?? w.title ?? (w.type ? (this.schema && entityType(this.schema, w.type)?.labelPlural) ?? w.type : w.key);
-  }
-
-  /**
-   * A card's heading: the title, a link into the grid with the widget's filter when it names a type.
-   * @param {Widget} w
-   * @param {string | number | null} [count]
-   */
-  header(w, count = null) {
-    const href = gridHref(w, this.projectId, { notesType: this.notesType });
-    const title = this.titleOf(w);
-    return h(
-      "header",
-      { class: "ct-overview__head" },
-      h("h2", { class: "ct-overview__title" }, href ? h("a", { href, class: "ct-overview__link" }, title) : title),
-      count !== null ? h("span", { class: "ct-count ct-num" }, String(count)) : null,
-      this.canEdit
-        ? h(
-            "button",
-            { type: "button", class: "ct-tool ct-overview__remove", title: t("chart.remove"), "aria-label": t("chart.removeNamed", { title: this.titleOf(w) }), onclick: () => this.removeWidget(w) },
-            icon("x"),
-          )
-        : null,
-    );
-  }
-
-  /** @param {Widget} w */
-  draw(w) {
-    const card = this.cards.get(w.key);
-    if (!card) return;
-    const r = this.results.get(w.key);
-    if (!r) {
-      card.setAttribute("aria-busy", "true");
-      render(card, this.header(w), h("p", { class: "ct-muted ct-overview__state", role: "status" }, t("app.loading")));
-      return;
-    }
-    card.removeAttribute("aria-busy");
-    if (r.status !== 200) {
-      this.drawFailure(w, r.status === 0 ? String(r.body?.message ?? t("overview.failed")) : r.status === 403 ? t("overview.forbidden") : t("overview.failed"));
-      return;
-    }
-    this.drawing = w.key;
-    try {
-      this.drawBody(w, card, r.body);
-    } finally {
-      this.drawing = null;
-    }
-  }
-
-  /**
-   * @param {Widget} w
-   * @param {HTMLElement} card
-   * @param {any} body
-   */
-  drawBody(w, card, body) {
-    switch (w.display) {
-      case "progress":
-        return render(card, ...this.progress(w, body));
-      case "breakdown":
-        return render(card, ...this.breakdown(w, body));
-      case "list":
-        return render(card, ...this.list(w, body));
-      case "strip":
-        return render(card, ...this.strip(w, body));
-      case "activity":
-        return render(card, ...this.activity(w, body));
-      case "team":
-        return render(card, ...this.team(w, body));
-      case "bar":
-        return render(card, ...this.barChart(w, body));
-      case "pie":
-        return render(card, ...this.pieChart(w, body));
-      case "line":
-        return render(card, ...this.lineChart(w, body));
-    }
-  }
-
-  /**
-   * @param {Widget} w
-   * @param {string} message
-   */
-  drawFailure(w, message) {
-    const card = this.cards.get(w.key);
-    if (!card) return;
-    card.removeAttribute("aria-busy");
-    render(
-      card,
-      this.header(w),
-      h(
-        "p",
-        { class: "ct-overview__state ct-form__error", role: "alert" },
-        message,
-        " ",
-        h("button", { type: "button", class: "ct-button ct-button--quiet", onclick: () => this.retry(w) }, t("overview.retry")),
-      ),
-    );
-  }
-
-  /** @param {Widget} w */
-  empty(w) {
-    return [this.header(w, 0), h("p", { class: "ct-muted ct-overview__state" }, t("overview.empty"))];
-  }
-
-  /**
-   * The field a widget's breakdown or grouping is about, to label and color values.
-   * @param {string | undefined} typeKey
-   * @param {unknown} path
-   */
-  fieldOf(typeKey, path) {
-    if (!this.schema || !typeKey || typeof path !== "string" || path.includes(".")) return null;
-    return entityType(this.schema, typeKey)?.fields.find((f) => f.key === path.split(":")[0]) ?? null;
-  }
-
-  /**
-   * A value's label and color: a choice by its list, a link by its record's name.
-   * @param {import("../lib/schema.js").Field | null} field
-   * @param {unknown} value
-   */
-  label(field, value) {
-    if (value === null || value === undefined) return { text: t("filter.noValue"), color: null };
-    if (value && typeof value === "object" && "type" in value && "id" in value) {
-      const name = links.name(/** @type {{ type: string, id: number }} */ (value));
-      if (name === undefined && this.drawing) this.waitingNames.add(this.drawing);
-      return { text: name ?? "…", color: null };
-    }
-    if (field && this.schema) {
-      const choice = choicesOf(this.schema, field).find((c) => c.key === value);
-      if (choice) return { text: choice.label ?? String(value), color: choice.color ?? null };
-    }
-    return { text: String(value), color: null };
-  }
-
-  /**
-   * A bar of colored parts, widths by count; each part opens the grid filtered to its value.
-   * @param {Widget} w
-   * @param {import("../lib/schema.js").Field | null} field
-   * @param {{ value: unknown, count: number }[]} parts
-   * @param {unknown} [scope] a condition every part's link keeps (one row of a progress widget)
-   */
-  bar(w, field, parts, scope) {
-    parts = this.ordered(field, parts);
-    const total = parts.reduce((n, p) => n + p.count, 0);
-    const bar = h("div", { class: "ct-overview__bar", role: "img" });
-    /** @type {string[]} */
-    const names = [];
-    for (const p of parts) {
-      const { text, color } = this.label(field, p.value);
-      const name = t("summary.part", { label: text, count: p.count });
-      names.push(name);
-      const cond = field ? (p.value === null ? { field: field.key, op: "is_null" } : { field: field.key, op: "is", value: p.value }) : null;
-      const href = gridHref(w, this.projectId, { extra: scope && cond ? { and: [scope, cond] } : (cond ?? scope), notesType: this.notesType });
-      const seg = h(href ? "a" : "span", { class: "ct-overview__part", title: name, ...(href ? { href, "aria-label": name } : {}) });
-      seg.style.flexGrow = String(p.count);
-      if (color) seg.style.background = color;
-      bar.append(seg);
-    }
-    bar.setAttribute("aria-label", `${names.join(", ")}. ${t("summary.total", { count: total })}`);
-    return bar;
-  }
-
-  /**
-   * Parts in the order of the field's choices (a status list reads left to right as work moves on), others after.
-   * @template {{ value: unknown }} P
-   * @param {import("../lib/schema.js").Field | null} field
-   * @param {P[]} parts
-   * @returns {P[]}
-   */
-  ordered(field, parts) {
-    if (!field || !this.schema) return parts;
-    const order = choicesOf(this.schema, field).map((c) => c.key);
-    const at = (/** @type {unknown} */ v) => {
-      const i = order.indexOf(/** @type {string} */ (v));
-      return i < 0 ? order.length : i;
-    };
-    return [...parts].sort((a, b) => at(a.value) - at(b.value));
-  }
-
-  /** The values of a breakdown with their counts, as a legend under its bar. */
-  legend(/** @type {import("../lib/schema.js").Field | null} */ field, /** @type {{ value: unknown, count: number }[]} */ parts) {
-    parts = this.ordered(field, parts);
-    return h(
-      "ul",
-      { class: "ct-overview__legend" },
-      parts.map((p) => {
-        const { text, color } = this.label(field, p.value);
-        const dot = h("span", { class: "ct-overview__dot", "aria-hidden": "true" });
-        if (color) dot.style.background = color;
-        return h("li", {}, dot, text, " ", h("span", { class: "ct-num ct-muted" }, String(p.count)));
-      }),
-    );
-  }
-
-  /**
-   * Progress by a grouping (by step): one bar per group.
-   * @param {Widget} w
-   * @param {any} body
-   */
-  progress(w, body) {
-    const rows = progressRows(body);
-    if (!rows.length) return this.empty(w);
-    const type = /** @type {string | undefined} */ (w.body.type);
-    const agg = Array.isArray(w.body.aggregates) ? w.body.aggregates.find((/** @type {any} */ a) => a?.op === "breakdown") : null;
-    const field = this.fieldOf(type, agg?.field);
-    const groupBy = Array.isArray(w.body.groupBy) ? w.body.groupBy[0] : null;
-    const groupPath = typeof groupBy === "string" ? groupBy : groupBy?.field;
-    const groupField = this.fieldOf(type, groupPath);
-    return [
-      this.header(w, rows.reduce((n, r) => n + r.total, 0)),
-      h(
-        "ul",
-        { class: "ct-overview__rows" },
-        rows.map((r) => {
-          const { text } = this.label(groupField, r.by);
-          const scope = groupField ? (r.by === null ? { field: groupField.key, op: "is_null" } : { field: groupField.key, op: "is", value: r.by }) : undefined;
-          return h(
-            "li",
-            { class: "ct-overview__row" },
-            h("span", { class: "ct-overview__row-label" }, text),
-            this.bar(w, field, r.parts, scope),
-            h("span", { class: "ct-num ct-muted ct-overview__row-count" }, String(r.total)),
-          );
-        }),
-      ),
-    ];
-  }
-
-  /**
-   * Records by one field's values (shots by status): a bar and its legend.
-   * @param {Widget} w
-   * @param {any} body
-   */
-  breakdown(w, body) {
-    const parts = breakdownParts(body);
-    if (!parts.length) return this.empty(w);
-    const field = this.fieldOf(/** @type {string | undefined} */ (w.body.type), w.body.field);
-    return [this.header(w, parts.reduce((n, p) => n + p.count, 0)), this.bar(w, field, parts), this.legend(field, parts)];
-  }
-
-  /**
-   * Records (overdue tasks, open notes): their names, linked to their pages, with a status and a date when they have one.
-   * @param {Widget} w
-   * @param {any} body
-   */
-  list(w, body) {
-    const records = Array.isArray(body?.records) ? body.records : [];
-    if (!records.length) return this.empty(w);
-    const type = this.schema && typeof w.body.type === "string" ? entityType(this.schema, w.body.type) : null;
-    if (!type || !this.schema) return this.empty(w);
-    const status = type.fields.find((f) => f.type === "status");
-    const date = type.fields.find((f) => (f.type === "date" || f.type === "datetime") && Array.isArray(w.body.sort) && w.body.sort.some((/** @type {any} */ s) => s?.field === f.key));
-    const link = type.fields.find((f) => f.type === "entity" && !["project"].includes(f.key) && f.targets?.some((x) => x !== "project" && x !== "person"));
-    const all = gridHref(w, this.projectId, { notesType: this.notesType });
-    const more = body?.nextCursor && all ? h("a", { class: "ct-overview__more", href: all }, t("overview.more")) : null;
-    return [
-      this.header(w, body?.nextCursor ? `${records.length}+` : records.length),
-      h(
-        "ul",
-        { class: "ct-overview__items" },
-        records.map((/** @type {any} */ r) => {
-          const name = type.displayField ? String(r.fields[type.displayField] ?? "") : `#${r.id}`;
-          const owner = link && r.fields[link.key] ? this.label(null, r.fields[link.key]).text : null;
-          return h(
-            "li",
-            { class: "ct-overview__item" },
-            h("a", { href: recordHref({ type: type.key, id: r.id }, this.projectId, type, this.notesType), class: "ct-overview__item-name" }, owner ? `${owner} · ${name || `#${r.id}`}` : name || `#${r.id}`),
-            status && r.fields[status.key] !== undefined ? this.chip(status, r.fields[status.key]) : null,
-            date && r.fields[date.key] ? h("span", { class: "ct-num ct-muted ct-overview__item-date" }, formatValue(date, r.fields[date.key])) : null,
-          );
-        }),
-      ),
-      more,
-    ];
-  }
-
-  /**
-   * @param {import("../lib/schema.js").Field} field
-   * @param {unknown} value
-   */
-  chip(field, value) {
-    const { text, color } = this.label(field, value);
-    const chip = h("span", { class: "ct-chip ct-chip--static" }, h("span", { class: "ct-chip__dot", "aria-hidden": "true" }), text);
-    if (color) chip.style.setProperty("--ct-chip-color", color);
-    return chip;
-  }
-
-  /**
-   * The latest records with their pictures (versions).
-   * @param {Widget} w
-   * @param {any} body
-   */
-  strip(w, body) {
-    const records = Array.isArray(body?.records) ? body.records : [];
-    if (!records.length) return this.empty(w);
-    const type = this.schema && typeof w.body.type === "string" ? entityType(this.schema, w.body.type) : null;
-    if (!type) return this.empty(w);
-    const thumbKey = Array.isArray(w.body.columns) ? (w.body.columns.find((/** @type {any} */ c) => c?.thumbnail === true)?.key ?? "@thumbnail") : null;
-    return [
-      this.header(w),
-      h(
-        "ul",
-        { class: "ct-overview__strip" },
-        records.map((/** @type {any} */ r) => {
-          const pic = thumbKey ? r.columns?.[thumbKey] : null;
-          const name = type.displayField ? String(r.fields[type.displayField] ?? "") : `#${r.id}`;
-          return h(
-            "li",
-            { class: "ct-overview__tile" },
-            h(
-              "a",
-              { href: recordHref({ type: type.key, id: r.id }, this.projectId, type, this.notesType), class: "ct-overview__tile-link" },
-              h(
-                "span",
-                { class: "ct-overview__pic", ...(pic?.url ? scrubAttrs(pic) : {}) },
-                pic?.url ? h("img", { src: pic.url, alt: "", loading: "lazy", decoding: "async" }) : pic?.processing ? h("span", { class: "ct-muted" }, t("overview.processing")) : icon("play"),
-              ),
-              h("span", { class: "ct-overview__tile-name" }, name || `#${r.id}`),
-            ),
-          );
-        }),
-      ),
-    ];
-  }
-
-  /**
-   * The project's latest changes: who did what to which record, newest first.
-   * @param {Widget} w
-   * @param {any} body
-   */
-  activity(w, body) {
-    const events = Array.isArray(body?.events) ? body.events : [];
-    if (!events.length) return this.empty(w);
-    const when = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
-    return [
-      this.header(w),
-      h(
-        "ol",
-        { class: "ct-overview__events" },
-        events.map((/** @type {any} */ e) => {
-          const type = this.schema ? entityType(this.schema, e.type) : null;
-          const what = type ? type.label : e.type;
-          const name = e.display ?? `#${e.id}`;
-          const key = e.op === "create" ? "overview.eventCreated" : e.op === "delete" ? "overview.eventDeleted" : e.op === "restore" ? "overview.eventRestored" : "overview.eventUpdated";
-          const target = e.op === "delete" || !type ? h("span", {}, name) : h("a", { href: recordHref({ type: e.type, id: e.id }, this.projectId, type, this.notesType) }, name);
-          return h(
-            "li",
-            { class: "ct-overview__event" },
-            h("span", {}, h("strong", {}, e.actor?.name ?? t("overview.server")), " ", t(key, { type: what }), " ", target),
-            h("time", { class: "ct-muted ct-num", datetime: String(e.at) }, when.format(new Date(e.at))),
-          );
-        }),
-      ),
-    ];
-  }
-
-  /**
-   * The project's members and their roles here.
-   * @param {Widget} w
-   * @param {any} body
-   */
-  team(w, body) {
-    const members = Array.isArray(body?.members) ? body.members.filter((/** @type {any} */ m) => m?.user?.active !== false) : [];
-    if (!members.length) return this.empty(w);
-    return [
-      this.header(w, members.length),
-      h(
-        "ul",
-        { class: "ct-overview__team" },
-        members.map((/** @type {any} */ m) =>
-          h(
-            "li",
-            { class: "ct-overview__member" },
-            h("span", { class: "ct-overview__avatar", "aria-hidden": "true" }, initials(String(m.user?.name ?? m.user?.login ?? "?"))),
-            h("span", {}, String(m.user?.name ?? m.user?.login ?? "")),
-          ),
-        ),
-      ),
-    ];
-  }
-
-  /**
-   * A chart's field, measure and how its values read (ADR-0063).
-   * @param {Widget} w
-   */
-  chartOf(w) {
-    const spec = chartSpec(w);
-    const type = /** @type {string | undefined} */ (w.body.type);
-    const measure = spec.measure ? this.fieldOf(type, spec.measure) : null;
-    /** @param {number | null} n */
-    const show = (n) => (n === null ? "–" : measure ? formatValue(measure, spec.op === "avg" ? Math.round(n * 100) / 100 : n) : String(n));
-    return { spec, field: this.fieldOf(type, spec.field), show };
-  }
-
-  /**
-   * The number of records a counting chart covers, each once (a list field counts a record under each of its values).
-   * @param {{ op: string }} spec
-   * @param {any} body
-   */
-  recordCount(spec, body) {
-    return spec.op === "count" && typeof body?.count === "number" ? body.count : null;
-  }
-
-  /**
-   * The link one bar, slice or point opens: the grid filtered to its value, or null.
-   * @param {Widget} w
-   * @param {import("../lib/schema.js").Field | null} field
-   * @param {unknown} value
-   * @param {string | null} [bucket]
-   */
-  pointHref(w, field, value, bucket = null) {
-    // The notes page keeps its own filter (ADR-0027): a part of a notes chart has no page of its own.
-    if (this.notesType && w.type === this.notesType) return null;
-    const cond = pointFilter(field, value, { bucket });
-    return cond ? gridHref(w, this.projectId, { extra: cond, notesType: this.notesType }) : null;
-  }
-
-  /**
-   * A value's color: its choice's own, else the next slot of the series palette.
-   * @param {string | null} color
-   * @param {number} i
-   */
-  seriesColor(color, i) {
-    return color ?? `var(--ct-series-${(i % SERIES) + 1})`;
-  }
-
-  /**
-   * Bars, one per value, largest first (choices in their list order); each opens the grid filtered to its value.
-   * @param {Widget} w
-   * @param {any} body
-   */
-  barChart(w, body) {
-    const { spec, field, show } = this.chartOf(w);
-    const points = chartPoints(body, w);
-    if (!points.length) return this.empty(w);
-    // Choices in their list order; other values largest first (counts come sorted, sums and averages are sorted
-    // here), at most BAR_LIMIT.
-    const choices = Boolean(field && this.schema && choicesOf(this.schema, field).length);
-    const sorted = spec.op === "count" ? points : [...points].sort((a, b) => (b.n ?? -Infinity) - (a.n ?? -Infinity));
-    const kept = sorted.slice(0, BAR_LIMIT);
-    const ordered = choices ? this.ordered(field, kept) : kept;
-    const cut = Boolean(body?.truncated) || sorted.length > kept.length;
-    const max = Math.max(0, ...ordered.map((p) => p.n ?? 0));
-    return [
-      this.header(w, this.recordCount(spec, body)),
-      h(
-        "ul",
-        { class: "ct-chart__bars" },
-        ordered.map((p) => {
-          const { text, color } = this.label(field, p.value);
-          const fill = h("span", { class: "ct-chart__fill" });
-          fill.style.width = `${max > 0 && p.n !== null ? Math.max(0, (100 * p.n) / max) : 0}%`;
-          fill.style.background = color ?? "var(--ct-series-1)";
-          const href = this.pointHref(w, field, p.value);
-          const name = t("chart.point", { label: text, value: show(p.n) });
-          return h(
-            "li",
-            { class: "ct-chart__bar-row" },
-            h(href ? "a" : "span", { class: "ct-chart__bar", title: name, "aria-label": name, ...(href ? { href } : {}) }, h("span", { class: "ct-chart__bar-label" }, text), h("span", { class: "ct-chart__track" }, fill), h("span", { class: "ct-num ct-chart__value" }, show(p.n))),
-          );
-        }),
-      ),
-      cut ? h("p", { class: "ct-muted ct-chart__note" }, t("chart.truncated")) : null,
-    ];
-  }
-
-  /**
-   * A ring of slices, the largest first, the rest as one; a legend names each with its share.
-   * @param {Widget} w
-   * @param {any} body
-   */
-  pieChart(w, body) {
-    const { spec, field, show } = this.chartOf(w);
-    const slices = pieSlices(chartPoints(body, w));
-    if (!slices.length) return this.empty(w);
-    const total = slices.reduce((n, p) => n + (p.n ?? 0), 0);
-    const ns = "http://www.w3.org/2000/svg";
-    const svg = document.createElementNS(ns, "svg");
-    svg.setAttribute("viewBox", "-1.1 -1.1 2.2 2.2");
-    svg.setAttribute("class", "ct-chart__pie");
-    svg.setAttribute("aria-hidden", "true");
-    const legend = h("ul", { class: "ct-overview__legend ct-chart__legend" });
-    let angle = -Math.PI / 2;
-    for (const [i, p] of slices.entries()) {
-      const share = (p.n ?? 0) / total;
-      const { text, color } = p.value === undefined ? { text: t("chart.other"), color: "var(--ct-text-muted)" } : this.label(field, p.value);
-      const fillColor = p.value === undefined ? /** @type {string} */ (color) : this.seriesColor(color, i);
-      const href = this.pointHref(w, field, p.value);
-      const name = t("chart.slice", { label: text, value: show(p.n), percent: Math.round(share * 100) });
-      const shape = slicePath(ns, angle, angle + share * 2 * Math.PI);
-      shape.setAttribute("fill", fillColor);
-      shape.setAttribute("class", "ct-chart__slice");
-      const tip = document.createElementNS(ns, "title");
-      tip.textContent = name;
-      shape.append(tip);
-      if (href) {
-        const a = document.createElementNS(ns, "a");
-        a.setAttribute("href", href);
-        a.append(shape);
-        svg.append(a);
-      } else svg.append(shape);
-      angle += share * 2 * Math.PI;
-      const dot = h("span", { class: "ct-overview__dot", "aria-hidden": "true" });
-      dot.style.background = fillColor;
-      const label = [dot, text, " ", h("span", { class: "ct-num ct-muted" }, `${show(p.n)} · ${Math.round(share * 100)}%`)];
-      legend.append(h("li", {}, href ? h("a", { href, class: "ct-chart__legend-link", "aria-label": name }, ...label) : h("span", { "aria-label": name }, ...label)));
-    }
-    return [this.header(w, this.recordCount(spec, body)), h("div", { class: "ct-chart__pie-wrap" }, svg, legend)];
-  }
-
-  /**
-   * A line over the date buckets; each point opens the grid filtered to its bucket (date fields), and a table under
-   * it gives the numbers to screen readers.
-   * @param {Widget} w
-   * @param {any} body
-   */
-  lineChart(w, body) {
-    const { spec, field, show } = this.chartOf(w);
-    const points = linePoints(chartPoints(body, w), spec.bucket ?? "week", spec.op);
-    if (!points.length) return this.empty(w);
-    const max = Math.max(0, ...points.map((p) => p.n ?? 0));
-    const W = 600;
-    const H = 160;
-    const ns = "http://www.w3.org/2000/svg";
-    const svg = document.createElementNS(ns, "svg");
-    svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
-    svg.setAttribute("preserveAspectRatio", "none");
-    svg.setAttribute("class", "ct-chart__line");
-    svg.setAttribute("aria-hidden", "true");
-    const base = document.createElementNS(ns, "path");
-    base.setAttribute("d", `M0 ${H}H${W}`);
-    base.setAttribute("class", "ct-chart__axis");
-    const path = document.createElementNS(ns, "path");
-    path.setAttribute("d", linePath(points, W, H - 4, max) || "");
-    path.setAttribute("transform", "translate(0 2)");
-    path.setAttribute("class", "ct-chart__stroke");
-    // Markers on the points: zero-length strokes with round caps keep their size in the stretched box.
-    const marks = document.createElementNS(ns, "path");
-    marks.setAttribute("d", linePath(points, W, H - 4, max).replace(/[ML]([\d.]+) ([\d.]+)/g, "M$1 $2h0"));
-    marks.setAttribute("transform", "translate(0 2)");
-    marks.setAttribute("class", "ct-chart__marks");
-    svg.append(base, path, marks);
-    // Hit targets: one column per point, wider than the mark.
-    const step = points.length > 1 ? W / (points.length - 1) : W;
-    for (const [i, p] of points.entries()) {
-      const x = points.length > 1 ? i * step : W / 2;
-      const dateText = typeof p.value === "string" ? formatDay(p.value) : "";
-      const name = t("chart.point", { label: dateText, value: show(p.n) });
-      const col = document.createElementNS(ns, "rect");
-      col.setAttribute("x", String(Math.max(0, x - step / 2)));
-      col.setAttribute("width", String(step));
-      col.setAttribute("y", "0");
-      col.setAttribute("height", String(H));
-      col.setAttribute("class", "ct-chart__hit");
-      const tip = document.createElementNS(ns, "title");
-      tip.textContent = name;
-      col.append(tip);
-      const href = typeof p.n === "number" && p.n > 0 ? this.pointHref(w, field, p.value, spec.bucket) : null;
-      if (href) {
-        const a = document.createElementNS(ns, "a");
-        a.setAttribute("href", href);
-        a.append(col);
-        svg.append(a);
-      } else svg.append(col);
-    }
-    const first = points[0];
-    const last = points[points.length - 1];
-    return [
-      this.header(w, this.recordCount(spec, body)),
-      h(
-        "div",
-        { class: "ct-chart__line-wrap" },
-        h("span", { class: "ct-num ct-muted ct-chart__max" }, show(max)),
-        svg,
-        h("div", { class: "ct-chart__dates ct-num ct-muted" }, h("span", {}, typeof first?.value === "string" ? formatDay(first.value) : ""), h("span", {}, typeof last?.value === "string" && last !== first ? formatDay(last.value) : "")),
-      ),
-      h(
-        "table",
-        { class: "ct-visually-hidden" },
-        h("caption", {}, this.titleOf(w)),
-        h("tbody", {}, points.map((p) => h("tr", {}, h("th", { scope: "row" }, typeof p.value === "string" ? formatDay(p.value) : ""), h("td", {}, show(p.n))))),
-      ),
-    ];
-  }
-}
-
-/** @param {string} name */
-function initials(name) {
-  return name
-    .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((p) => p[0]?.toUpperCase() ?? "")
-    .join("");
-}
-
-/**
- * One slice of a ring between two angles (radians, clockwise from the top).
- * @param {string} ns
- * @param {number} from
- * @param {number} to
- */
-function slicePath(ns, from, to) {
-  if (to - from >= 2 * Math.PI - 1e-6) {
-    const ring = document.createElementNS(ns, "path");
-    ring.setAttribute("d", "M0 -1A1 1 0 1 1 0 1A1 1 0 1 1 0 -1ZM0 -0.6A0.6 0.6 0 1 0 0 0.6A0.6 0.6 0 1 0 0 -0.6Z");
-    ring.setAttribute("fill-rule", "evenodd");
-    return ring;
-  }
-  const big = to - from > Math.PI ? 1 : 0;
-  const p = (/** @type {number} */ r, /** @type {number} */ a) => `${(r * Math.cos(a)).toFixed(4)} ${(r * Math.sin(a)).toFixed(4)}`;
-  const path = document.createElementNS(ns, "path");
-  path.setAttribute("d", `M${p(1, from)}A1 1 0 ${big} 1 ${p(1, to)}L${p(0.6, to)}A0.6 0.6 0 ${big} 0 ${p(0.6, from)}Z`);
-  return path;
-}
-
-/** @param {string} day `YYYY-MM-DD` */
-function formatDay(day) {
-  return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeZone: "UTC" }).format(new Date(`${day}T00:00:00Z`));
 }
