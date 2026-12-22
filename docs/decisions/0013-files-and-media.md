@@ -22,7 +22,7 @@ The owner asked for server-side media processing: stream-friendly versions of vi
 ### Processing (`apps/worker`)
 
 - pg-boss queue `media.process` in the same PostgreSQL. The worker probes the file with `ffprobe`, then:
-  - **video:** `web.mp4` (H.264 High, CRF 21, up to 1920 px wide, AAC, `+faststart` for instant start and seeking), `poster.jpg` (frame at 10% of the duration), `scrub.jpg` (a sprite of up to 60 frames evenly spread over the clip, 10 per row, 240 px wide each, with the grid layout stored in the rendition's extra data);
+  - **video** (encoding settings since ADR-0072: data, with other defaults): `web.mp4` (H.264 High, CRF 21, up to 1920 px wide, AAC, `+faststart` for instant start and seeking), `poster.jpg` (frame at 10% of the duration), `scrub.jpg` (a sprite of up to 60 frames evenly spread over the clip, 10 per row, 240 px wide each, with the grid layout stored in the rendition's extra data);
   - **image** (including EXR, DPX, TIFF, PNG): `web.webp` (up to 2048 px), `thumb.webp` (up to 480 px);
   - anything else: stored as is.
 - For hover scrubbing the client shows sprite frame `floor(x / width * count)`. A sprite is smaller and sharper than an animated GIF (256 colours) and gives exact frame control; animated previews can be added as another rendition kind.
