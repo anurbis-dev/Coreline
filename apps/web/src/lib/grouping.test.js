@@ -43,3 +43,16 @@ test("no rules give the plain list", () => {
   const rows = groupRows([7, 8], [], valueOf, {});
   assert.deepEqual(rows, [{ kind: "record", id: 7, index: 0 }, { kind: "record", id: 8, index: 1 }]);
 });
+
+test("a group carries every record in it, nested and collapsed groups included (ADR-0075)", () => {
+  const rows = groupRows(ids, [{ field: "seq", dir: "asc" }, { field: "status", dir: "asc" }], valueOf, { "/seq=B": true });
+  const groups = rows.filter((r) => r.kind === "group");
+  assert.deepEqual(groups.map((g) => [g.path, g.ids]), [
+    ["/seq=A", [2, 5]],
+    ["/seq=A/status=app", [5]],
+    ["/seq=A/status=ip", [2]],
+    ["/seq=B", [1, 3]],
+    ["/seq=", [4]],
+    ["/seq=/status=ip", [4]],
+  ]);
+});

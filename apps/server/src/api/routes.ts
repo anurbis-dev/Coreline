@@ -34,6 +34,7 @@ import { registerReviewRoutes } from "./review-routes.ts";
 import { ReviewError } from "../review/review.ts";
 import { computeColumns, MAX_COLUMN_IDS, type ColumnSpec } from "../data/columns.ts";
 import { BulkError, bulkUpdate, MAX_BULK, undoTransaction, type BulkInput } from "../data/bulk.ts";
+import { duplicateRecords, MAX_DUPLICATE, type DuplicateInput } from "../data/duplicate.ts";
 import { listTrash, MAX_TRASH_PAGE, moveTrash, type TrashInput, type TrashMoveInput } from "../data/trash.ts";
 import { registerPipelineRoutes } from "./pipeline-routes.ts";
 import { registerSchemaAdminRoutes } from "./schema-admin-routes.ts";
@@ -457,6 +458,29 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
           },
         },
         async (req) => withSchemaRetry(req, (schema, access) => bulkUpdate(deps.pool, schema, access, req.body as BulkInput)),
+      );
+
+      // Copies of the selected records (stage p27): the fields the reader may see and edit; one journal transaction.
+      api.post(
+        "/bulk/duplicate",
+        {
+          schema: {
+            body: {
+              type: "object",
+              required: ["type", "ids"],
+              additionalProperties: false,
+              properties: {
+                type: KEY,
+                ids: { type: "array", minItems: 1, maxItems: MAX_DUPLICATE, items: { type: "integer", minimum: 1 } },
+                expectedCount: { type: "integer", minimum: 0 },
+                suffix: { type: "string", maxLength: 40 },
+                numbered: { type: "string", maxLength: 40 },
+                timeZone: { type: "string", maxLength: 64 },
+              },
+            },
+          },
+        },
+        async (req) => withSchemaRetry(req, (schema, access) => duplicateRecords(deps.pool, schema, access, req.body as DuplicateInput)),
       );
 
       // The Trash (ADR-0076): move many records to it and back, with what goes with them; one journal transaction.

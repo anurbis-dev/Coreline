@@ -83,6 +83,7 @@ Bulk         bulk TYPE (--ids 1,2,3 | --filter JSON) [--set k=v...] [--add field
              undo TX [--partial]
 Trash        trash list [--type T] [--project ID] [--limit N] [--all]   (ADR-0076; newest first, records trashed directly)
              trash put TYPE --ids 1,2 [--expect N] | trash restore TYPE --ids 1,2 [--expect N]   (a parent's tasks go and come back with it; prints tx for undo)
+Duplicate    duplicate TYPE --ids 1,2 [--expect N] [--suffix TEXT]   (copies the fields you may see and edit; names get " (copy)"; prints tx for undo)
 Import       import TYPE FILE|- [--map COLUMN=field,...] [--match FIELD] [--project ID] [--dry-run] [--tz ZONE]   (ADR-0063; CSV with a header row)
              import TYPE FILE.edl --edl --fps N [--start FRAME] [--handles N] --map name=code,cut_in=cut_in,... (EDL columns: order, name, reel,
                   clip, duration, source_in, source_out, record_in, record_out, head_in, cut_in, cut_out, tail_out; undo with the printed tx)
@@ -372,6 +373,8 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
       return dashboards(rest, io);
     case "trash":
       return trash(rest, io, print);
+    case "duplicate":
+      return duplicate(rest, io);
     case "undo": {
       const { values, positionals } = parse(rest, { partial: { type: "boolean" } });
       const [tx] = need(positionals, 1, "undo TX [--partial]");
@@ -2093,6 +2096,17 @@ async function trash(rest: string[], io: Io, print: (v: unknown) => void): Promi
     default:
       throw new CliError(EXIT.usage, usage);
   }
+}
+
+/** Copies of records (stage p27): one transaction, the copies' ids in the order given. */
+async function duplicate(rest: string[], io: Io): Promise<unknown> {
+  const { values, positionals } = parse(rest, { ids: { type: "string" }, expect: { type: "string" }, suffix: { type: "string" } });
+  const [type] = need(positionals, 1, "duplicate TYPE --ids 1,2 [--expect N] [--suffix TEXT]");
+  if (!values.ids) throw new CliError(EXIT.usage, "duplicate needs --ids 1,2,3");
+  const body: Record<string, unknown> = { type, ids: values.ids.split(",").map((x) => int(x.trim(), "--ids")) };
+  if (values.expect !== undefined) body.expectedCount = int(values.expect, "--expect");
+  if (values.suffix !== undefined) body.suffix = values.suffix;
+  return (await client(io)).call("POST", "/api/bulk/duplicate", body);
 }
 
 async function bulk(rest: string[], io: Io): Promise<unknown> {
