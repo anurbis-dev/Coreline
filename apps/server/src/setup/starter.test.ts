@@ -183,7 +183,20 @@ describe("starter setup", { skip: skipWithoutDb }, () => {
       assert.deepEqual(grid.body.weeks, ["2027-01-04", "2027-01-11"], "weeks start on Monday");
       const week = grid.body.people[0].weeks[0];
       assert.deepEqual([week.taskDays, week.leave, week.capacity, week.load, week.over], [4, 1, 4, 1, false]);
-      assert.deepEqual(week.tasks, [{ id: id(4), days: 4 }]);
+      assert.equal(week.count, 1);
+      assert.equal(week.tasks, undefined, "the grid carries sums; a cell's tasks are read when it is opened");
+      // The cell read (ADR-0064 amendment of 2026-12-22): the same sums, the task by name, and the day of leave.
+      const cell = await call("admin", "POST", "/api/workload/cell", { week: "2027-01-06", person: id(0) });
+      assert.equal(cell.status, 200, JSON.stringify(cell.body));
+      assert.deepEqual(cell.body.cell, week);
+      assert.deepEqual(cell.body.tasks.map((t: { id: number; days: number; name: string | null }) => [t.id, t.days, typeof t.name]), [[id(4), 4, "string"]]);
+      assert.deepEqual(cell.body.bookings.map((b: { id: number }) => b.id), [leave.body.records[0].id]);
+      assert.equal((await call("admin", "POST", "/api/workload/cell", { week: "2027-01-06", person: 999999 })).status, 404);
+      assert.equal((await call("admin", "POST", "/api/workload/cell", { week: "soon", person: id(0) })).status, 400);
+      // Ann reads her own cell under her permissions.
+      const annCell = await call("ann", "POST", "/api/workload/cell", { week: "2027-01-04", person: id(0) });
+      assert.equal(annCell.status, 200, JSON.stringify(annCell.body));
+      assert.equal(annCell.body.cell.leave, 1);
       assert.equal(grid.body.people[0].weeks[1].taskDays, 0);
       // Every person (no list): the tasks are read without narrowing them in SQL, and Ann's row is the same.
       const all = await call("admin", "POST", "/api/workload", { from: "2027-01-06", weeks: 2 });

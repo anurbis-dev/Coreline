@@ -18,9 +18,11 @@ export const MAX_PEOPLE = 500;
 export const MAX_TASKS = 200_000;
 /** Bookings read for one grid. */
 export const MAX_BOOKINGS = 20_000;
-/** Tasks listed per cell. */
-export const MAX_CELL_TASKS = 50;
+/** Tasks listed by one cell read (ADR-0064 amendment of 2026-12-22). */
+export const MAX_CELL_TASKS = 500;
 const PAGE = 1000;
+/** Up to this many people, their tasks are found through the assignee index. */
+const FEW_PEOPLE = 50;
 
 /** Day numbers are days since 1970-01-01 (a Thursday). The calendar is the studio's, shared with the Gantt (ADR-0071). */
 /** The Monday of a day's week. */
@@ -62,6 +64,12 @@ export interface WorkCell {
   leave: number;
   load: number | null;
   over: boolean;
+  /** Tasks with work in the week. */
+  count: number;
+}
+
+/** A cell with the tasks behind it, as `POST /api/workload/cell` gives it. */
+export interface WorkCellDetail extends WorkCell {
   tasks: { id: number; days: number }[];
 }
 
@@ -72,97 +80,182 @@ export interface WorkloadGrid {
 }
 
 const round = (n: number) => Math.round(n * 100) / 100;
+/**
+ * Task days are summed as whole millionths of a day: the database hands tasks over in no fixed order, and floating
+ * sums in another order could round a cell to another hundredth from one read to the next.
+ */
+const MICRO = 1e6;
+const micro = (days: number) => Math.round(days * MICRO);
+
+type GridOut<C> = { weeks: string[]; people: Array<WorkPerson & { unscheduled: { count: number; days: number }; weeks: C[] }> };
 
 /**
- * The grid for weeks starting at `firstMonday`: each task's bid spread evenly over the working days from its start to
- * its end and shared between its assignees (one date: that day), bookings counted at their share of each working
- * day, leave taken off the capacity. Tasks without dates or bid are unscheduled. Holidays are not working days: a week's
- * capacity is its working days less leave.
+ * The grid for weeks starting at `firstMonday`, summed task by task as they are read: each task's bid spread evenly
+ * over the working days from its start to its end and shared between its assignees (one date: that day), bookings
+ * counted at their share of each working day, leave taken off the capacity. Tasks without dates or bid are
+ * unscheduled. Holidays are not working days: a week's capacity is its working days less leave. Cells hold sums and a
+ * task count; with `detail`, each also lists its tasks (ADR-0064 amendment of 2026-12-22: the grid leaves them to the
+ * cell read). Nothing is kept per task, so tasks need no objects.
  */
-export function computeWorkload(firstMonday: number, weeks: number, people: WorkPerson[], tasks: WorkTask[], bookings: WorkBooking[], holidays: HolidaySet = NO_HOLIDAYS): Omit<WorkloadGrid, "truncated"> {
-  const rangeEnd = firstMonday + weeks * 7 - 1;
-  // Working days before each day of the range, so a span inside it is counted with two reads, holidays or not.
-  const before = new Int32Array(rangeEnd - firstMonday + 2);
-  for (let d = firstMonday; d <= rangeEnd; d++) before[d - firstMonday + 1] = before[d - firstMonday]! + (isWorkday(d, holidays) ? 1 : 0);
-  const inRange = (from: number, to: number) => before[to - firstMonday + 1]! - before[from - firstMonday]!;
-  const weekDays = Array.from({ length: weeks }, (_, w) => inRange(firstMonday + w * 7, firstMonday + w * 7 + 6));
-  const index = new Map(people.map((p, i) => [p.id, i]));
-  const grid = people.map(() => Array.from({ length: weeks }, () => ({ taskDays: 0, booked: 0, leave: 0, tasks: new Map<number, number>() })));
-  const unscheduled = people.map(() => ({ count: 0, days: 0 }));
-  for (const t of tasks) {
-    const who = t.assignees.filter((id) => index.has(id));
-    if (!who.length) continue;
-    // Without dates: unscheduled, whatever the week shown. With dates but no bid: no load to place.
-    if (t.start === null && t.end === null) {
-      for (const id of who) {
-        const u = unscheduled[index.get(id)!]!;
-        u.count++;
-        u.days += (t.bid ?? 0) / (t.shares ?? t.assignees.length);
-      }
-      continue;
+export class WorkloadSum {
+  readonly rangeEnd: number;
+  private readonly index: Map<number, number>;
+  private readonly taskDays: Float64Array;
+  private readonly booked: Float64Array;
+  private readonly leave: Float64Array;
+  private readonly count: Uint32Array;
+  private readonly lists: Array<Map<number, number>> | null;
+  private readonly unscheduled: { count: number; days: number }[];
+  private readonly rows: number[] = [];
+  private readonly holidays: HolidaySet;
+  /** Working days before each day of the range, so a span inside it is counted with two reads, holidays or not. */
+  private readonly before: Int32Array;
+  /** Working days of each week. */
+  private readonly weekDays: number[];
+
+  readonly firstMonday: number;
+  readonly weeks: number;
+  readonly people: WorkPerson[];
+
+  constructor(firstMonday: number, weeks: number, people: WorkPerson[], detail = false, holidays: HolidaySet = NO_HOLIDAYS) {
+    this.firstMonday = firstMonday;
+    this.weeks = weeks;
+    this.people = people;
+    this.holidays = holidays;
+    this.rangeEnd = firstMonday + weeks * 7 - 1;
+    this.before = new Int32Array(this.rangeEnd - firstMonday + 2);
+    for (let d = firstMonday; d <= this.rangeEnd; d++) this.before[d - firstMonday + 1] = this.before[d - firstMonday]! + (isWorkday(d, holidays) ? 1 : 0);
+    this.weekDays = Array.from({ length: weeks }, (_, w) => this.inRange(firstMonday + w * 7, firstMonday + w * 7 + 6));
+    this.index = new Map(people.map((p, i) => [p.id, i]));
+    // Flat arrays, a slot per person and week: tens of thousands of tasks add into them.
+    const size = people.length * weeks;
+    this.taskDays = new Float64Array(size);
+    this.booked = new Float64Array(size);
+    this.leave = new Float64Array(size);
+    this.count = new Uint32Array(size);
+    this.lists = detail ? Array.from({ length: size }, () => new Map()) : null;
+    this.unscheduled = people.map(() => ({ count: 0, days: 0 }));
+  }
+
+  /** Working days from `from` to `to`, both in the range. */
+  private inRange(from: number, to: number): number {
+    return this.before[to - this.firstMonday + 1]! - this.before[from - this.firstMonday]!;
+  }
+
+  /** Adds a task. `assignees` is not kept, so a caller may reuse the array. `shares`: how many share the bid. */
+  task(id: number, assignees: readonly number[], shares: number, bid: number | null, start: number | null, end: number | null): void {
+    const { rows, index, firstMonday, rangeEnd, weeks } = this;
+    rows.length = 0;
+    for (const a of assignees) {
+      const i = index.get(a);
+      if (i !== undefined) rows.push(i);
     }
-    if (t.bid === null || t.bid <= 0) continue;
-    const from = Math.min(t.start ?? t.end!, t.end ?? t.start!);
-    const to = Math.max(t.start ?? t.end!, t.end ?? t.start!);
-    if (to < firstMonday || from > rangeEnd) continue;
+    if (!rows.length) return;
+    // Without dates: unscheduled, whatever the week shown. With dates but no bid: no load to place.
+    if (start === null && end === null) {
+      for (const i of rows) {
+        const u = this.unscheduled[i]!;
+        u.count++;
+        u.days += micro((bid ?? 0) / shares);
+      }
+      return;
+    }
+    if (bid === null || bid <= 0) return;
+    const from = Math.min(start ?? end!, end ?? start!);
+    const to = Math.max(start ?? end!, end ?? start!);
+    if (to < firstMonday || from > rangeEnd) return;
     // The bid is spread over all the task's working days (counted, however long the task); in the range, each week
     // takes its share by the working days it holds, counted without walking the days. A task only on days off counts
     // on its days as they are.
-    const total = workdaysBetween(from, to, holidays);
+    const total = workdaysBetween(from, to, this.holidays);
     const weekendOnly = total === 0;
-    const perDay = t.bid / (weekendOnly ? to - from + 1 : total) / (t.shares ?? t.assignees.length);
+    const perDay = bid / (weekendOnly ? to - from + 1 : total) / shares;
     const lo = Math.max(from, firstMonday);
     const hi = Math.min(to, rangeEnd);
     for (let w = Math.floor((lo - firstMonday) / 7); w <= Math.floor((hi - firstMonday) / 7); w++) {
       const ws = Math.max(lo, firstMonday + w * 7);
       const we = Math.min(hi, firstMonday + w * 7 + 6);
-      const days = weekendOnly ? we - ws + 1 : inRange(ws, we);
+      const days = weekendOnly ? we - ws + 1 : this.inRange(ws, we);
       if (days <= 0) continue;
-      const share = perDay * days;
-      for (const id of who) {
-        const cell = grid[index.get(id)!]![w]!;
-        cell.taskDays += share;
-        cell.tasks.set(t.id, (cell.tasks.get(t.id) ?? 0) + share);
+      const share = micro(perDay * days);
+      for (const i of rows) {
+        const k = i * weeks + w;
+        this.taskDays[k]! += share;
+        this.count[k]!++;
+        if (this.lists) this.lists[k]!.set(id, (this.lists[k]!.get(id) ?? 0) + share);
       }
     }
   }
-  for (const b of bookings) {
-    const i = index.get(b.person);
-    if (i === undefined) continue;
+
+  booking(b: WorkBooking): void {
+    const { firstMonday, rangeEnd, weeks } = this;
+    const i = this.index.get(b.person);
+    if (i === undefined) return;
     const lo = Math.max(b.from, firstMonday);
     const hi = Math.min(b.to, rangeEnd);
     for (let w = Math.floor((lo - firstMonday) / 7); lo <= hi && w <= Math.floor((hi - firstMonday) / 7); w++) {
-      const days = inRange(Math.max(lo, firstMonday + w * 7), Math.min(hi, firstMonday + w * 7 + 6));
-      const cell = grid[i]![w]!;
-      if (b.leave) cell.leave += b.share * days;
-      else cell.booked += b.share * days;
+      const days = this.inRange(Math.max(lo, firstMonday + w * 7), Math.min(hi, firstMonday + w * 7 + 6));
+      if (b.leave) this.leave[i * weeks + w]! += b.share * days;
+      else this.booked[i * weeks + w]! += b.share * days;
     }
   }
-  return {
-    weeks: Array.from({ length: weeks }, (_, w) => dateOfDay(firstMonday + w * 7)),
-    people: people.map((p, i) => ({
-      ...p,
-      unscheduled: { count: unscheduled[i]!.count, days: round(unscheduled[i]!.days) },
-      weeks: grid[i]!.map((c, w) => {
-        const capacity = Math.max(0, weekDays[w]! - c.leave);
-        const used = Math.max(c.taskDays, c.booked);
-        const load = capacity > 0 ? used / capacity : used > 0 ? null : 0;
-        return {
-          capacity: round(capacity),
-          taskDays: round(c.taskDays),
-          booked: round(c.booked),
-          leave: round(c.leave),
-          load: load === null ? null : round(load),
-          // Over when the work passes what is left after leave, or bookings and leave pass the week.
-          over: load === null || load > 1 + 1e-9 || c.booked + c.leave > weekDays[w]! + 1e-9,
-          tasks: [...c.tasks]
-            .sort((a, b) => b[1] - a[1] || a[0] - b[0])
-            .slice(0, MAX_CELL_TASKS)
-            .map(([id, days]) => ({ id, days: round(days) })),
-        };
-      }),
-    })),
-  };
+
+  private cell(k: number): WorkCell {
+    const taskDays = this.taskDays[k]! / MICRO;
+    const booked = this.booked[k]!;
+    const leave = this.leave[k]!;
+    const weekDays = this.weekDays[k % this.weeks]!;
+    const capacity = Math.max(0, weekDays - leave);
+    const used = Math.max(taskDays, booked);
+    const load = capacity > 0 ? used / capacity : used > 0 ? null : 0;
+    return {
+      capacity: round(capacity),
+      taskDays: round(taskDays),
+      booked: round(booked),
+      leave: round(leave),
+      load: load === null ? null : round(load),
+      // Over when the work passes what is left after leave, or bookings and leave pass the week.
+      over: load === null || load > 1 + 1e-9 || booked + leave > weekDays + 1e-9,
+      count: this.lists ? this.lists[k]!.size : this.count[k]!,
+    };
+  }
+
+  private out<C>(cell: (k: number) => C): GridOut<C> {
+    const { weeks, firstMonday } = this;
+    return {
+      weeks: Array.from({ length: weeks }, (_, w) => dateOfDay(firstMonday + w * 7)),
+      people: this.people.map((p, i) => ({
+        ...p,
+        unscheduled: { count: this.unscheduled[i]!.count, days: round(this.unscheduled[i]!.days / MICRO) },
+        weeks: Array.from({ length: weeks }, (_, w) => cell(i * weeks + w)),
+      })),
+    };
+  }
+
+  /** The grid: sums per cell. */
+  result(): GridOut<WorkCell> {
+    return this.out((k) => this.cell(k));
+  }
+
+  /** The grid with each cell's tasks, most days first; only with `detail`. */
+  detailed(): GridOut<WorkCellDetail> {
+    const lists = this.lists;
+    if (!lists) throw new Error("detailed() needs a WorkloadSum made with detail");
+    return this.out((k) => ({
+      ...this.cell(k),
+      tasks: [...lists[k]!].sort((a, b) => b[1] - a[1] || a[0] - b[0]).map(([id, days]) => ({ id, days: round(days / MICRO) })),
+    }));
+  }
+}
+
+/** The grid from tasks and bookings at hand (the pure form of `WorkloadSum`). */
+export function computeWorkload(firstMonday: number, weeks: number, people: WorkPerson[], tasks: WorkTask[], bookings: WorkBooking[], holidays?: HolidaySet): GridOut<WorkCell>;
+export function computeWorkload(firstMonday: number, weeks: number, people: WorkPerson[], tasks: WorkTask[], bookings: WorkBooking[], holidays: HolidaySet | undefined, options: { detail: true }): GridOut<WorkCellDetail>;
+export function computeWorkload(firstMonday: number, weeks: number, people: WorkPerson[], tasks: WorkTask[], bookings: WorkBooking[], holidays: HolidaySet = NO_HOLIDAYS, options?: { detail: true }) {
+  const sum = new WorkloadSum(firstMonday, weeks, people, options?.detail === true, holidays);
+  for (const t of tasks) sum.task(t.id, t.assignees, t.shares ?? t.assignees.length, t.bid, t.start, t.end);
+  for (const b of bookings) sum.booking(b);
+  return options?.detail ? sum.detailed() : sum.result();
 }
 
 export interface WorkloadInput {
@@ -200,20 +293,25 @@ const refIds = (v: unknown): number[] =>
   (Array.isArray(v) ? v : v ? [v] : []).map((r) => Number((r as { id?: unknown })?.id)).filter((id) => Number.isInteger(id));
 
 /**
- * The tasks of a grid as the five values the grid needs (id, assignees, bid, start and end as day numbers), in one
- * statement under the reader's permissions: the same filter and row conditions as /api/query, without reading whole
- * records page by page. A field the reader may not see reads as none; tasks assigned to nobody are not read. With a list
- * of people (a group, or people asked for), only their tasks are read: the assignee ids overlap the people's (an array
- * overlap per row; the filter language's "contains any" of hundreds of people tested each one against every row).
- * Without one (everyone the reader sees), the grid drops other people's shares itself.
+ * The tasks of a grid as the values the grid needs (assignee ids, how many share the bid, bid, start and end as day
+ * numbers; the id too with `ids`), in one statement under the reader's permissions: the same filter and row conditions
+ * as /api/query, without reading whole records. A field the reader may not see reads as none; tasks assigned to nobody
+ * are not read. With a list of people (a group, or people asked for), only their tasks are read: the assignee ids
+ * overlap the people's (an array overlap per row; the filter language's "contains any" of hundreds of people tested
+ * each one against every row). Without one (everyone the reader sees), the grid drops other people's shares itself.
+ *
+ * The tasks come back as one text, a line per task, aggregated in parallel by PostgreSQL (ADR-0064 amendment of
+ * 2026-12-22): tens of thousands of rows cost more to send and parse row by row than the grid's arithmetic. Assignees
+ * are a single id when the list holds one (most tasks), and the stored list as JSON otherwise.
  */
-async function readTasks(
+export async function readTasks(
   pool: pg.Pool,
   schema: LoadedSchema,
   access: Access,
-  input: { type: string; filter: unknown; timeZone: string; assignees: string; bid: string; start: string; end: string; people: number[] | null; personType: string },
+  input: { type: string; filter: unknown; timeZone: string; assignees: string; bid: string; start: string; end: string; people: number[] | null; personType: string; ids?: boolean; hoursPerDay: number },
   max: number,
-): Promise<{ tasks: WorkTask[]; cut: boolean; bidType: string | null }> {
+  sum: WorkloadSum,
+): Promise<{ cut: boolean }> {
   const { type, where, params } = prepare(schema, { type: input.type, filter: input.filter, timeZone: input.timeZone }, access);
   const visible = access.schema.types.get(input.type)!.fields;
   const def = (key: string) => (visible.has(key) ? (schema.types.get(input.type)?.fields.get(key)?.def ?? null) : null);
@@ -231,7 +329,7 @@ async function readTasks(
     return d.type === "datetime" ? `((${valueOf(d)} AT TIME ZONE ${zone()})::date - DATE '1970-01-01')` : `((${valueOf(d)})::date - DATE '1970-01-01')`;
   };
   const a = def(input.assignees);
-  if (!a) return { tasks: [], cut: false, bidType: null };
+  if (!a) return { cut: false };
   const list = valueOf(a);
   // Only links to the person type get a share, but a bid is shared by every assignee (ADR-0064): a link field may
   // also point at other types, with the same ids.
@@ -239,48 +337,162 @@ async function readTasks(
   const personType = () => (typeParam ??= param(input.personType, "text"));
   const link = a.type === "multi_entity" ? null : linkExpressions(schema.storage, "t", type.key, a);
   const elements = `jsonb_array_elements(CASE WHEN jsonb_typeof(${list}) = 'array' THEN ${list} ELSE '[]'::jsonb END)`;
+  const isPerson = link ? (link.type ? `${link.type} = ${personType()}` : "TRUE") : "";
   const personIds = () =>
     link
-    ? `CASE WHEN ${link.id} IS NOT NULL AND ${link.type ? `${link.type} = ${personType()}` : "TRUE"} THEN ARRAY[${link.id}] ELSE '{}'::bigint[] END`
-    : `ARRAY(SELECT (e->>'id')::bigint FROM ${elements} e WHERE e->>'type' = ${personType()})`;
+      ? `CASE WHEN ${link.id} IS NOT NULL AND ${isPerson} THEN ARRAY[${link.id}] ELSE '{}'::bigint[] END`
+      : `ARRAY(SELECT (e->>'id')::bigint FROM ${elements} e WHERE e->>'type' = ${personType()})`;
   const shares = link ? `(CASE WHEN ${link.id} IS NULL THEN 0 ELSE 1 END)` : `(CASE WHEN jsonb_typeof(${list}) = 'array' THEN jsonb_array_length(${list}) ELSE 0 END)`;
   const b = def(input.bid);
-  const bid = b ? `(${valueOf(b)})::float8` : "NULL::float8";
+  // As stored (numeric): its text needs no float conversion.
+  const bid = b ? `(${valueOf(b)})::numeric` : "NULL::numeric";
   const conds = [...where, `${shares} > 0`];
-  // With a list of people: the person ids, matched in SQL. Everyone: the stored list (or the link as one), read in
-  // JavaScript; unnesting every row's list in SQL cost as much as the rest of the read.
-  const assignees = input.people ? personIds() : link ? `jsonb_build_array(jsonb_build_object('id', ${link.id}, 'type', ${link.type ?? personType()}))` : list;
-  const inner = `SELECT t.id, ${assignees} AS a, ${shares} AS n, ${bid} AS b, ${dayOf(input.start)} AS s, ${dayOf(input.end)} AS e
-    FROM "${type.table}" t WHERE ${conds.join(" AND ")}`;
-  // Ordered by id, so a grid cut at the limit always keeps the same tasks.
-  const sql = input.people
-    ? `SELECT * FROM (${inner} OFFSET 0) x WHERE x.a && ${param(input.people, "bigint[]")} ORDER BY x.id LIMIT ${max + 1}`
-    : `${inner} ORDER BY t.id LIMIT ${max + 1}`;
-  const ids = (v: unknown): number[] =>
-    !Array.isArray(v)
-      ? []
-      : input.people
-        ? v.map(Number).filter((x) => Number.isInteger(x))
-        : v.filter((x) => x && typeof x === "object" && (x as { type?: unknown }).type === input.personType).map((x) => Number((x as { id?: unknown }).id)).filter((x) => Number.isInteger(x));
-  // Rows as arrays: tens of thousands of them, and an object per row cost more than the grid's arithmetic.
-  const raw = (await pool.query({ text: sql, values: params, rowMode: "array" })).rows as Array<[string, unknown, number, number | null, number | null, number | null]>;
-  const tasks: WorkTask[] = [];
-  for (let k = 0; k < Math.min(raw.length, max); k++) {
-    const [id, as, n, bd, st, en] = raw[k]!;
-    tasks.push({
-      id: Number(id),
-      assignees: ids(as),
-      shares: Number(n),
-      bid: bd === null ? null : Number(bd),
-      start: st === null ? null : Number(st),
-      end: en === null ? null : Number(en),
-    });
+  const peopleParam = input.people ? param(input.people, "bigint[]") : null;
+  // A few people (a cell, the board's columns, a small group): their tasks found through the assignee index first,
+  // a containment test per person on a list (GIN), the column compared on a link (B-tree).
+  if (input.people && input.people.length <= FEW_PEOPLE) {
+    conds.push(
+      link
+        ? `${link.id} = ANY(${peopleParam})`
+        : `(${input.people.map((id) => `${list} @> ${param(JSON.stringify([{ type: input.personType, id }]), "jsonb")}`).join(" OR ") || "FALSE"})`,
+    );
   }
-  return { tasks, cut: raw.length > max, bidType: b?.type ?? null };
+  // With a list of people: the person ids, matched in SQL. Everyone: a lone person's id as it is stored, or the stored
+  // list, read in JavaScript; unnesting every row's list in SQL cost as much as the rest of the read.
+  const assignees = input.people
+    ? personIds()
+    : link
+      ? `CASE WHEN ${isPerson} THEN ${link.id} END`
+      : `CASE WHEN ${shares} = 1 THEN CASE WHEN ${list}->0->>'type' = ${personType()} THEN ${list}->0->>'id' END ELSE ${list}::text END`;
+  const start = dayOf(input.start);
+  const end = dayOf(input.end);
+  const inner = `SELECT t.id, ${assignees} AS a, ${shares} AS n, ${bid} AS b, ${start} AS s, ${end} AS e
+    FROM "${type.table}" t WHERE ${conds.join(" AND ")}`;
+  const ids = input.people ? "array_to_string(x.a, ',')" : "x.a";
+  // A line per task: [id] n bid start end assignees (empty for none, ids joined by commas, or a JSON list). Days count
+  // from the grid's first Monday, so they are short.
+  const fm = sum.firstMonday;
+  const line = `concat(${input.ids ? "x.id, ' ', " : ""}x.n, ' ', x.b, ' ', x.s - ${fm}, ' ', x.e - ${fm}, ' ', ${ids})`;
+  const from = `(${inner}${input.people ? " OFFSET 0" : ""}) x${peopleParam ? ` WHERE x.a && ${peopleParam}` : ""}`;
+  const run = async (text: string) => (await pool.query({ text, values: params, rowMode: "array" })).rows[0] as [string | null, string];
+  const scale = b?.type === "duration" ? 1 / 3600 / input.hoursPerDay : 1;
+  const parse = (text: string | null) =>
+    parseTaskLines(text ?? "", input.ids === true, input.personType, scale, (id, as, n, bd, st, en) => sum.task(id, as, n, bd, st === null ? null : st + fm, en === null ? null : en + fm));
+  // At most the limit and one, so the text stays bounded; past the limit, the grid is cut below.
+  const row = await run(`SELECT string_agg(${line}, E'\\n'), count(*) FROM (SELECT * FROM ${from} LIMIT ${max + 1}) x`);
+  if (Number(row[1]) <= max) {
+    parse(row[0]);
+    return { cut: false };
+  }
+  // More than the limit: the first tasks by id, one by one, so a cut grid always keeps the same ones.
+  parse(
+    (
+      await run(
+        peopleParam
+          ? `SELECT string_agg(${line}, E'\\n') FROM (SELECT * FROM (${inner} OFFSET 0) x WHERE x.a && ${peopleParam} ORDER BY x.id LIMIT ${max}) x`
+          : `SELECT string_agg(${line}, E'\\n') FROM (${inner} ORDER BY t.id LIMIT ${max}) x`,
+      )
+    )[0],
+  );
+  return { cut: true };
 }
 
-/** Reads the grid (ADR-0064) under the reader's permissions. */
-export async function readWorkload(pool: pg.Pool, schema: LoadedSchema, access: Access, all: { model: WorkloadModel | null; tasks: TasksModel | null; holidays?: HolidaySet }, input: WorkloadInput): Promise<WorkloadGrid> {
+/**
+ * The lines of `readTasks`, scanned character by character and handed over one by one, with bids times `bidScale`: a
+ * split, a slice and an object per task cost as much as the statement (ADR-0064 amendment of 2026-12-22). The
+ * assignee array is reused from task to task. Exported for its tests.
+ */
+export function parseTaskLines(
+  text: string,
+  withIds: boolean,
+  personType: string,
+  bidScale: number,
+  visit: (id: number, assignees: number[], shares: number, bid: number | null, start: number | null, end: number | null) => void,
+): void {
+  const assignees: number[] = [];
+  const len = text.length;
+  let pos = 0;
+  // An integer up to the next space (or the line's end); null when empty.
+  const int = (): number | null => {
+    let c = text.charCodeAt(pos);
+    if (c === 32) {
+      pos++;
+      return null;
+    }
+    let sign = 1;
+    if (c === 45) {
+      sign = -1;
+      c = text.charCodeAt(++pos);
+    }
+    let v = 0;
+    while (c >= 48 && c <= 57) {
+      v = v * 10 + (c - 48);
+      c = text.charCodeAt(++pos);
+    }
+    pos++;
+    return sign * v;
+  };
+  while (pos < len) {
+    const id = withIds ? int()! : 0;
+    const n = int()!;
+    // The bid is a float: read as text up to the space.
+    let bid: number | null = null;
+    if (text.charCodeAt(pos) === 32) pos++;
+    else {
+      const sp = text.indexOf(" ", pos);
+      bid = Number(text.slice(pos, sp)) * bidScale;
+      pos = sp + 1;
+    }
+    const start = int();
+    const end = int();
+    assignees.length = 0;
+    const c = text.charCodeAt(pos);
+    if (c === 91 /* [ */) {
+      // A JSON list holds no newline (JSONB writes it as \n), so the line ends at the next one.
+      let next = text.indexOf("\n", pos);
+      if (next === -1) next = len;
+      for (const x of JSON.parse(text.slice(pos, next)) as unknown[]) {
+        if (x && typeof x === "object" && (x as { type?: unknown }).type === personType) {
+          const v = Number((x as { id?: unknown }).id);
+          if (Number.isInteger(v)) assignees.push(v);
+        }
+      }
+      pos = next + 1;
+    } else {
+      // Ids joined by commas, or none: digits until the line's end.
+      let v = 0;
+      let digits = false;
+      for (;;) {
+        const d = pos < len ? text.charCodeAt(pos) : 10;
+        pos++;
+        if (d >= 48 && d <= 57) {
+          v = v * 10 + (d - 48);
+          digits = true;
+        } else {
+          if (digits) assignees.push(v);
+          v = 0;
+          digits = false;
+          if (d === 10) break;
+        }
+      }
+    }
+    visit(id, assignees, n, bid, start, end);
+  }
+}
+
+interface Parts {
+  /** The grid summed from the people's tasks and bookings. */
+  sum: WorkloadSum;
+  /** The bookings as read (cell reads list them). */
+  bookingRecords: StoredRecord[];
+  truncated: boolean;
+}
+
+/**
+ * The grid read under the reader's permissions: its people, their tasks and bookings, summed as they come. `detail`
+ * keeps each cell's tasks (a cell read).
+ */
+async function readParts(pool: pg.Pool, schema: LoadedSchema, access: Access, all: { model: WorkloadModel | null; tasks: TasksModel | null; holidays?: HolidaySet }, input: WorkloadInput, detail = false): Promise<Parts> {
   const model = workloadFor(all.model, all.tasks, access);
   const tm = all.tasks;
   if (!model || !tm?.start || !tm.end) throw new QueryError("the workload is off: workload.model and tasks.model with start and end are needed, and visible to you");
@@ -313,7 +525,8 @@ export async function readWorkload(pool: pg.Pool, schema: LoadedSchema, access: 
       return { id: r.id, name: String((display ? r.fields[display] : null) ?? `#${r.id}`), group: group !== undefined && groupType ? { type: groupType, id: group } : null };
     })
     .sort((a, b) => a.name.localeCompare(b.name) || a.id - b.id);
-  if (!people.length) return { ...computeWorkload(firstMonday, input.weeks, [], [], [], all.holidays), truncated: peopleRead.cut };
+  const sum = new WorkloadSum(firstMonday, input.weeks, people, detail, all.holidays);
+  if (!people.length) return { sum, bookingRecords: [], truncated: peopleRead.cut };
   const refs = people.map((p) => ({ type: model.person, id: p.id }));
   // Every person the reader sees is a row: no need to narrow the tasks to them in SQL.
   const everyone = !input.people?.length && input.group === undefined && !peopleRead.cut;
@@ -343,47 +556,128 @@ export async function readWorkload(pool: pg.Pool, schema: LoadedSchema, access: 
       },
     ],
   };
-  const read = await readTasks(pool, schema, access, { type: tm.type, filter: taskFilter, timeZone, assignees: model.tasks.assignees, bid: model.tasks.bid, start: s, end: e, people: everyone ? null : people.map((p) => p.id), personType: model.person }, MAX_TASKS);
-  // Days of work: a number field holds days, a duration field seconds.
-  const tasks: WorkTask[] = read.tasks.map((t) => ({ ...t, bid: t.bid === null ? null : read.bidType === "duration" ? t.bid / 3600 / model.hoursPerDay : t.bid }));
-  const tasksRead = { cut: read.cut };
+  // Tasks and bookings are read side by side (two connections): the bookings cost less than the tasks and are hidden.
+  const [read, booked] = await Promise.all([
+    readTasks(pool, schema, access, { type: tm.type, filter: taskFilter, timeZone, assignees: model.tasks.assignees, bid: model.tasks.bid, start: s, end: e, people: everyone ? null : people.map((p) => p.id), personType: model.person, ids: detail, hoursPerDay: model.hoursPerDay }, MAX_TASKS, sum),
+    readBookings(pool, schema, access, model, { refs, firstMonday, lastDay, project: input.project, timeZone }),
+  ]);
+  for (const b of booked.bookings) sum.booking(b);
+  return { sum, bookingRecords: booked.records, truncated: peopleRead.cut || read.cut || booked.cut };
+}
 
-  // Bookings of those people that overlap the range: in the project when one is asked for, and leave.
-  let bookings: WorkBooking[] = [];
-  let bookingsCut = false;
+/** Bookings of some people that overlap a range: in the project when one is asked for, and leave. */
+async function readBookings(
+  pool: pg.Pool,
+  schema: LoadedSchema,
+  access: Access,
+  model: WorkloadModel,
+  o: { refs: { type: string; id: number }[]; firstMonday: number; lastDay: number; project: number | undefined; timeZone: string },
+): Promise<{ bookings: WorkBooking[]; records: StoredRecord[]; cut: boolean }> {
   const b = model.bookings;
-  if (b) {
-    const bookingType = access.schema.types.get(b.type)!;
-    const isLeave = (r: StoredRecord) => (b.kind ? b.leave.includes(String(r.fields[b.kind] ?? "")) : b.project ? refIds(r.fields[b.project]).length === 0 : false);
-    const read = await queryAll(
-      pool,
-      schema,
-      access,
-      b.type,
-      {
-        and: [
-          { field: b.person, op: "in", value: refs },
-          { field: b.from, op: "lte", value: dateOfDay(lastDay) },
-          { field: b.to, op: "gte", value: dateOfDay(firstMonday) },
-        ],
-      },
-      MAX_BOOKINGS,
-    );
-    bookingsCut = read.cut;
-    bookings = read.records
-      .filter((r) => {
-        if (input.project === undefined || isLeave(r)) return true;
-        return b.project ? refIds(r.fields[b.project]).includes(input.project) : bookingType.projectScoped ? r.projectId === input.project : true;
-      })
-      .map((r) => {
-        // An empty percent is the whole day, as without the field.
-        const raw = b.percent ? r.fields[b.percent] : null;
-        const pct = raw === null || raw === undefined || raw === "" ? 100 : Number(raw);
-        const from = dayOfValue(r.fields[b.from], timeZone);
-        const to = dayOfValue(r.fields[b.to], timeZone);
-        return { person: refIds(r.fields[b.person])[0] ?? 0, leave: isLeave(r), from: from ?? to ?? 0, to: to ?? from ?? -1, share: Number.isFinite(pct) ? Math.max(0, Math.min(100, pct)) / 100 : 1 };
-      })
-      .filter((x) => x.from <= x.to);
-  }
-  return { ...computeWorkload(firstMonday, input.weeks, people, tasks, bookings, all.holidays), truncated: peopleRead.cut || tasksRead.cut || bookingsCut };
+  if (!b) return { bookings: [], records: [], cut: false };
+  const { refs, firstMonday, lastDay, project, timeZone } = o;
+  const bookingType = access.schema.types.get(b.type)!;
+  const isLeave = (r: StoredRecord) => (b.kind ? b.leave.includes(String(r.fields[b.kind] ?? "")) : b.project ? refIds(r.fields[b.project]).length === 0 : false);
+  const read = await queryAll(
+    pool,
+    schema,
+    access,
+    b.type,
+    {
+      and: [
+        { field: b.person, op: "in", value: refs },
+        { field: b.from, op: "lte", value: dateOfDay(lastDay) },
+        { field: b.to, op: "gte", value: dateOfDay(firstMonday) },
+      ],
+    },
+    MAX_BOOKINGS,
+  );
+  const records = read.records.filter((r) => {
+    if (project === undefined || isLeave(r)) return true;
+    return b.project ? refIds(r.fields[b.project]).includes(project) : bookingType.projectScoped ? r.projectId === project : true;
+  });
+  const bookings = records
+    .map((r) => {
+      // An empty percent is the whole day, as without the field.
+      const raw = b.percent ? r.fields[b.percent] : null;
+      const pct = raw === null || raw === undefined || raw === "" ? 100 : Number(raw);
+      const from = dayOfValue(r.fields[b.from], timeZone);
+      const to = dayOfValue(r.fields[b.to], timeZone);
+      return { person: refIds(r.fields[b.person])[0] ?? 0, leave: isLeave(r), from: from ?? to ?? 0, to: to ?? from ?? -1, share: Number.isFinite(pct) ? Math.max(0, Math.min(100, pct)) / 100 : 1 };
+    })
+    .filter((x) => x.from <= x.to);
+  return { bookings, records, cut: read.cut };
+}
+
+/** Reads the grid (ADR-0064) under the reader's permissions: sums per cell, without the tasks behind them. */
+export async function readWorkload(pool: pg.Pool, schema: LoadedSchema, access: Access, all: { model: WorkloadModel | null; tasks: TasksModel | null; holidays?: HolidaySet }, input: WorkloadInput): Promise<WorkloadGrid> {
+  const parts = await readParts(pool, schema, access, all, input);
+  return { ...parts.sum.result(), truncated: parts.truncated };
+}
+
+/**
+ * Tasks' names (their display field, else the task model's name field) and projects, under the reader's permissions:
+ * a task the reader cannot see is left out, and a name field they cannot see reads as null. One statement by id, not
+ * /api/query's paged read in its sort order.
+ */
+async function readNames(pool: pg.Pool, schema: LoadedSchema, access: Access, tm: TasksModel, ids: number[]): Promise<Map<number, { name: string | null; projectId: number | null }>> {
+  const out = new Map<number, { name: string | null; projectId: number | null }>();
+  if (!ids.length) return out;
+  const { type, where, params } = prepare(schema, { type: tm.type, filter: { field: "id", op: "in", value: ids } }, access);
+  const key = schema.types.get(tm.type)?.displayField ?? tm.name;
+  const def = key && access.schema.types.get(tm.type)?.fields.has(key) ? schema.types.get(tm.type)?.fields.get(key)?.def : undefined;
+  const name = def && schema.storage.field(type.key, def).kind !== "query" ? `(${fieldValueExpr(schema.storage, "t", type.key, def).expr})::text` : "NULL::text";
+  const res = await pool.query({ text: `SELECT t.id, t.project_id, ${name} FROM "${type.table}" t WHERE ${where.join(" AND ")}`, values: params, rowMode: "array" });
+  for (const [id, project, n] of res.rows as Array<[string, string | null, string | null]>) out.set(Number(id), { name: n, projectId: project === null ? null : Number(project) });
+  return out;
+}
+
+export interface WorkloadCellInput {
+  /** A day of the week; the cell is its Monday's week. */
+  week: string;
+  person: number;
+  project?: number;
+  timeZone?: string;
+}
+
+export interface WorkloadCell {
+  week: string;
+  person: WorkPerson;
+  cell: WorkCell;
+  /** The tasks behind the cell, most days first, at most `MAX_CELL_TASKS`; `name` is null when the reader cannot see it. */
+  tasks: Array<{ id: number; name: string | null; projectId: number | null; days: number }>;
+  /** Tasks left out past the limit. */
+  more: number;
+  /** The person's bookings that week (leave included), as records the reader may see. */
+  bookings: StoredRecord[];
+  truncated: boolean;
+}
+
+/**
+ * One cell of the grid with the tasks behind it (ADR-0064 amendment of 2026-12-22), read when the cell is opened: the
+ * same rules and permissions as the grid, for one person and one week, so its sums match the grid's cell. Null when
+ * the reader cannot see the person.
+ */
+export async function readWorkloadCell(pool: pg.Pool, schema: LoadedSchema, access: Access, all: { model: WorkloadModel | null; tasks: TasksModel | null; holidays?: HolidaySet }, input: WorkloadCellInput): Promise<WorkloadCell | null> {
+  const parts = await readParts(pool, schema, access, all, { from: input.week, weeks: 1, people: [input.person], ...(input.project !== undefined ? { project: input.project } : {}), ...(input.timeZone ? { timeZone: input.timeZone } : {}) }, true);
+  const person = parts.sum.people[0];
+  if (!person) return null;
+  const grid = parts.sum.detailed();
+  const firstMonday = parts.sum.firstMonday;
+  const { tasks: listed, ...cell } = grid.people[0]!.weeks[0]!;
+  const shown = listed.slice(0, MAX_CELL_TASKS);
+  const names = await readNames(pool, schema, access, all.tasks!, shown.map((x) => x.id));
+  return {
+    week: grid.weeks[0]!,
+    person,
+    cell,
+    tasks: shown.map((x) => ({ id: x.id, name: names.get(x.id)?.name ?? null, projectId: names.get(x.id)?.projectId ?? null, days: x.days })),
+    more: listed.length - shown.length,
+    bookings: parts.bookingRecords.filter((r) => {
+      const from = dayOfValue(r.fields[all.model?.bookings?.from ?? ""], input.timeZone ?? "UTC");
+      const to = dayOfValue(r.fields[all.model?.bookings?.to ?? ""], input.timeZone ?? "UTC");
+      return (from ?? to ?? 0) <= firstMonday + 6 && (to ?? from ?? -1) >= firstMonday;
+    }),
+    truncated: parts.truncated,
+  };
 }
