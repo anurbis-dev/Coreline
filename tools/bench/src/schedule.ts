@@ -56,6 +56,7 @@ await step("schema via MetaService", async () => {
   await f("upstream_tasks", "multi_entity", true, { targets: ["task"] });
   await f("pauses", "date_ranges", false);
   await f("dependency_terms", "link_terms", false);
+  await f("milestone", "checkbox", true);
 });
 
 await step(`bulk load ${TASKS.toLocaleString("en")} tasks`, async () => {
@@ -73,7 +74,7 @@ await step(`bulk load ${TASKS.toLocaleString("en")} tasks`, async () => {
   await pool.query(`SELECT setval(pg_get_serial_sequence('e_task', 'id'), ${TASKS})`);
 });
 await step("vacuum analyze", () => pool.query("VACUUM ANALYZE"));
-const model: TasksModel = { type: "task", link: null, step: null, name: "name", status: null, start: "start", end: "due", dependencies: "upstream_tasks", pauses: "pauses", dependencyTerms: "dependency_terms", templates: null };
+const model: TasksModel = { type: "task", link: null, step: null, name: "name", status: null, start: "start", end: "due", dependencies: "upstream_tasks", pauses: "pauses", dependencyTerms: "dependency_terms", milestone: "milestone", templates: null };
 await updateSettings(pool, null, { "tasks.model": model });
 const schema = await meta.load();
 const admin = adminAccess({ id: 1, login: "bench", name: "Bench", email: null, isAdmin: true, active: true, person: null, mustChangePassword: false }, schema);

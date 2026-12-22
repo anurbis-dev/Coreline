@@ -9,6 +9,7 @@ import { applyBatch, ConflictError, type WriteOp } from "../data/write.ts";
 import { canonical, type StoredRecord } from "../data/records.ts";
 import { holidaysOf, loadSettings } from "../settings.ts";
 import { isTasksModel, modelFor } from "./model.ts";
+import { milestoneAlign, milestoneKeysOf } from "./milestones.ts";
 import { addWorkdaysTo, dayNumber, fitPauses, linkBound, linkFrom, normalizeFieldValue, PLAIN_TERM, shiftSplit, shiftWorkdays, termsById, workdayDiff, workdayDiffOf, type DayRange, type HolidaySet, type LinkKind, type Span } from "@coreline/shared";
 
 export const MAX_SHIFTED = 2000;
@@ -254,6 +255,15 @@ export async function scheduleTask(pool: pg.Pool, schema: LoadedSchema, access: 
   const newFields = new Map<number, Record<string, unknown>>();
   // Kind and lag per link (ADR-0075), when the caller may see them; otherwise every link is plain, as they see it.
   const termsKey = model.dependencyTerms ?? null;
+  // Milestones (ADR-0075), when the caller may see the box: one date, their end, on both sides.
+  const msKeys = model.milestone && milestoneKeysOf(schema, stored) ? { start, end, milestone: model.milestone } : null;
+  const isMilestone = (v: Record<string, unknown>) => msKeys !== null && v[msKeys.milestone] === true;
+  /** A task's fields as the schedule reads them: a milestone's start and end are its date (its end, else its start). */
+  const asPlanned = (v: Record<string, unknown>): Record<string, unknown> => {
+    if (!isMilestone(v)) return v;
+    const d = ms(v[end]) !== null ? v[end] : v[start];
+    return { ...v, [start]: d, [end]: d };
+  };
   for (const [i, m] of moves.entries()) {
     const current = byId.get(m.id);
     // As a batch answers for a missing or hidden record.
@@ -261,6 +271,8 @@ export async function scheduleTask(pool: pg.Pool, schema: LoadedSchema, access: 
     const fields: Record<string, unknown> = {};
     if (m.start !== undefined) fields[start] = m.start;
     if (m.end !== undefined) fields[end] = m.end;
+    // A moved milestone keeps one date: the write path sets the other side too, and the amounts below follow it.
+    if (msKeys && isMilestone(current.fields)) Object.assign(fields, milestoneAlign(fields, current.fields, msKeys) ?? {});
     if (pauses) {
       const s0 = current.fields[start];
       const e0 = current.fields[end];
@@ -299,7 +311,8 @@ export async function scheduleTask(pool: pg.Pool, schema: LoadedSchema, access: 
     };
     const raw = by(end) ?? (ms(current.fields[end]) === null || fields[end] === null ? by(start) : null) ?? 0;
     // Links from the start (start-to-start, start-to-finish, ADR-0075) move by the start's amount the same way.
-    const rawStart = by(start) ?? (ms(current.fields[start]) === null || fields[start] === null ? by(end) : null) ?? 0;
+    // A milestone's start is its date, which moved by its end's amount.
+    const rawStart = isMilestone(current.fields) ? raw : (by(start) ?? (ms(current.fields[start]) === null || fields[start] === null ? by(end) : null) ?? 0);
     const round = (a: number) => (days && !working ? Math.sign(a) * Math.round(Math.abs(a) / DAY) * DAY : a);
     amounts.set(m.id, round(raw));
     startAmounts.set(m.id, round(rawStart));
@@ -377,9 +390,12 @@ export async function scheduleTask(pool: pg.Pool, schema: LoadedSchema, access: 
           return { start: at(start, false), end: at(end, true) };
         };
         const fieldsOf = new Map<number, Record<string, unknown>>();
-        const movedSpans = new Map([...newFields].map(([id, f]) => [id, spanOf(f)]));
-        const beforeSpans = new Map(found.records.map((r) => [r.id, spanOf(r.fields)]));
-        const pushTasks = dependents.map((r) => ({ id: r.id, span: spanOf(r.fields), upstream: linksOf(r), fields: r.fields }));
+        const movedSpans = new Map([...newFields].map(([id, f]) => [id, spanOf(asPlanned(f))]));
+        const beforeSpans = new Map(found.records.map((r) => [r.id, spanOf(asPlanned(r.fields))]));
+        const pushTasks = dependents.map((r) => {
+          const fields = asPlanned(r.fields);
+          return { id: r.id, span: spanOf(fields), upstream: linksOf(r), fields };
+        });
         const pushed = pushPlan(movedSpans, beforeSpans, pushTasks, wholeDays, holidays, (t, need) => {
           const v = (t as (typeof pushTasks)[number]).fields;
           let f: Record<string, unknown> | null;
@@ -405,7 +421,7 @@ export async function scheduleTask(pool: pg.Pool, schema: LoadedSchema, access: 
         for (const r of dependents) {
           const delta = shiftBy.get(r.id) ?? 0;
           if (delta === 0) continue;
-          const f = working ? workdayShift(r.fields, delta) : calendarShift(r.fields, delta);
+          const f = working ? workdayShift(asPlanned(r.fields), delta) : calendarShift(asPlanned(r.fields), delta);
           if (!f) continue;
           more.push({ op: "update", type, id: r.id, version: r.version, fields: f });
         }

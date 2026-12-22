@@ -11,15 +11,18 @@
  * @typedef {import("./schema.js").EntityType} EntityType
  * @typedef {{ type: EntityType, start: Field, end: Field, dependencies: Field | null, name: Field | null, status: Field | null,
  *   pauses: Field | null, link: Field | null, step: Field | null, assignees: Field | null, terms: Field | null,
- *   holidays: import("/shared/calendar.ts").HolidaySet }} GanttModel `terms`: the kind and lag of each dependency
- *   (ADR-0075), only with the dependencies; `link`: the record a task belongs to (a shot);
+ *   milestone: Field | null, holidays: import("/shared/calendar.ts").HolidaySet }} GanttModel `terms`: the kind and lag
+ *   of each dependency (ADR-0075), only with the dependencies; `milestone`: the checkbox that makes a task a milestone
+ *   (ADR-0075), only with start and end of one type; `link`: the record a task belongs to (a shot);
  *   `pauses`: the split task's pauses (ADR-0071), only with date start and end; `assignees`: the people a task is
  *   assigned to, from the workload model (ADR-0064), shown in the bar's tooltip; `holidays`: the studio's holidays,
  *   which working days skip (ADR-0071 amendment "holidays")
  * @typedef {{ from: number, to: number }} Span days, `to` excluded
- * @typedef {{ from: number, to: number, start: boolean, end: boolean, inverted?: boolean, segments?: Span[] }} Bar
+ * @typedef {{ from: number, to: number, start: boolean, end: boolean, inverted?: boolean, segments?: Span[], milestone?: boolean }} Bar
  *   `from`/`to` in days; `start`/`end`: whether that date is set (a bar with one date is one day long); `inverted`: the
- *   start is after the end (drawn between them, not dragged); `segments`: the work of a split task, when it has pauses
+ *   start is after the end (drawn between them, not dragged); `segments`: the work of a split task, when it has pauses;
+ *   `milestone`: a milestone (ADR-0075), its one date on both sides: its day on dates, its instant (`from` = `to`) on
+ *   date-times
  * @typedef {"move" | "start" | "end"} DragMode
  * @typedef {{ start?: string, end?: string, pauses?: import("/shared/schedule.ts").DayRange[] | null }} ScheduleDates
  */
@@ -50,6 +53,8 @@ export function ganttModelOf(schema, model, typeKey, assignees = null, holidays 
   const split = pauses?.type === "date_ranges" && start?.type === "date" && end?.type === "date";
   const dependencies = field(model.dependencies);
   const terms = dependencies ? field(model.dependencyTerms ?? null) : null;
+  // A milestone has one date on both sides, so start and end are of one type (the server aligns them so too).
+  const milestone = field(model.milestone ?? null);
   return {
     type,
     start: /** @type {Field} */ (start),
@@ -62,6 +67,7 @@ export function ganttModelOf(schema, model, typeKey, assignees = null, holidays 
     link: field(model.link),
     step: field(model.step),
     assignees: field(assignees),
+    milestone: milestone?.type === "checkbox" && start?.type === end?.type ? milestone : null,
     holidays,
   };
 }
@@ -101,6 +107,12 @@ export function valueOf(day, fieldType) {
 export function barOf(fields, gm) {
   const s = dayOf(fields[gm.start.key], gm.start.type);
   const e0 = dayOf(fields[gm.end.key], gm.end.type);
+  // A milestone (ADR-0075): its end, else its start, whatever the other date says.
+  if (isMilestone(fields, gm)) {
+    const d = e0 ?? s;
+    if (d === null) return null;
+    return gm.end.type === "date" ? { from: d, to: d + 1, start: true, end: true, milestone: true } : { from: d, to: d, start: true, end: true, milestone: true };
+  }
   // A date end is the last day: the bar reaches the end of it.
   const e = e0 === null ? null : gm.end.type === "date" ? e0 + 1 : e0;
   if (s === null && e === null) return null;
@@ -114,6 +126,15 @@ export function barOf(fields, gm) {
   }
   if (s !== null) return { from: s, to: s + 1, start: true, end: false };
   return { from: /** @type {number} */ (e) - 1, to: /** @type {number} */ (e), start: false, end: true };
+}
+
+/**
+ * Whether a task is a milestone (ADR-0075): its box is checked.
+ * @param {Record<string, unknown>} fields
+ * @param {GanttModel} gm
+ */
+export function isMilestone(fields, gm) {
+  return gm.milestone !== null && gm.milestone !== undefined && fields[gm.milestone.key] === true;
 }
 
 /**
@@ -156,6 +177,11 @@ export function dragDates(bar, gm, mode, days, workdays = false) {
   const by = whole ? Math.round(days) : days;
   // A start after the end is fixed in the table first: a drag would write dates nobody chose.
   if (by === 0 || bar.inverted) return null;
+  // A milestone moves whatever the mode: both dates to its new day (in working days, landing on one).
+  if (bar.milestone) {
+    const d = workdays && workdaysOn(gm, true) ? addWorkdays(bar.from, by, gm.holidays ?? NO_HOLIDAYS) : bar.from + by;
+    return d === bar.from ? null : { start: valueOf(d, gm.start.type), end: valueOf(d, gm.end.type) };
+  }
   if (workdays && workdaysOn(gm, true)) return workdayDates(bar, mode, by, gm.holidays ?? NO_HOLIDAYS);
   const endValue = (/** @type {number} */ to) => valueOf(gm.end.type === "date" ? to - 1 : to, gm.end.type);
   /** @type {ScheduleDates} */
@@ -473,7 +499,7 @@ export function marqueeHits(rowAt, first, last, from, to) {
 
 /**
  * @typedef {{ from: number, to: number, workdays: number }} TipSpan days, `to` excluded, with the working days in them
- * @typedef {{ name: string, start: boolean, end: boolean, workdays: number | null, segments: TipSpan[],
+ * @typedef {{ name: string, start: boolean, end: boolean, milestone: boolean, workdays: number | null, segments: TipSpan[],
  *   part: ({ segment: number } & TipSpan) | ({ pause: number } & TipSpan) | null, holiday: string | null, status: string | null,
  *   assignees: string[], waitsFor: { name: string, kind: import("/shared/schedule.ts").LinkKind, lag: number, early: boolean }[], early: boolean }} GanttTip
  *   `workdays`: the task's working days (the segments' sum when split; null without both dates, or with a start after
@@ -504,7 +530,7 @@ function spanWorkdays(from, to, holidays) {
  */
 export function ganttTip({ name, bar, day = null, status = null, assignees = [], upstream = [], wholeDays = true, holidays = NO_HOLIDAYS }) {
   const segments = (bar.segments ?? []).map((s) => ({ from: s.from, to: s.to, workdays: spanWorkdays(s.from, s.to, holidays) }));
-  const both = wholeDays && bar.start && bar.end && !bar.inverted;
+  const both = wholeDays && bar.start && bar.end && !bar.inverted && !bar.milestone;
   const workdays = !both ? null : segments.length ? segments.reduce((n, s) => n + s.workdays, 0) : spanWorkdays(bar.from, bar.to, holidays);
   /** @type {GanttTip["part"]} */
   let part = null;
@@ -521,7 +547,46 @@ export function ganttTip({ name, bar, day = null, status = null, assignees = [],
   });
   // The holiday under the pointer, inside the bar: the day the task does not count.
   const holiday = wholeDays && day !== null && Math.floor(day) >= bar.from && Math.floor(day) < bar.to ? holidayName(Math.floor(day), holidays) : null;
-  return { name, start: bar.start, end: bar.end, workdays, segments, part, holiday, status, assignees, waitsFor, early: waitsFor.some((w) => w.early) };
+  return { name, start: bar.start, end: bar.end, milestone: bar.milestone === true, workdays, segments, part, holiday, status, assignees, waitsFor, early: waitsFor.some((w) => w.early) };
+}
+
+/**
+ * @typedef {{ id: number, bar: Bar | null, milestone: boolean, kind: import("/shared/schedule.ts").LinkKind, lag: number }} LinkEnd
+ *   the task at the other end of a link, with the link's kind and lag
+ */
+
+/**
+ * The milestones a task misses (ADR-0075): links to or from a milestone that do not hold. `awaited`: the milestone
+ * waits for the task, which ends (or starts) too late for it; `waits`: the task waits for the milestone and starts (or
+ * ends) before it allows. A milestone misses nothing itself (its own late links are outlined as any task's).
+ * @param {Bar} bar the task
+ * @param {LinkEnd[]} upstream the tasks it waits for
+ * @param {LinkEnd[]} downstream the tasks waiting for it, each with its link to the task
+ * @param {boolean} wholeDays
+ * @param {import("/shared/calendar.ts").HolidaySet} [holidays]
+ * @returns {{ id: number, side: "awaited" | "waits" }[]}
+ */
+export function missedMilestones(bar, upstream, downstream, wholeDays, holidays = NO_HOLIDAYS) {
+  if (bar.milestone) return [];
+  /** @type {{ id: number, side: "awaited" | "waits" }[]} */
+  const out = [];
+  for (const u of upstream) if (u.milestone && u.bar && linkLate(bar, u.bar, u, wholeDays, holidays)) out.push({ id: u.id, side: "waits" });
+  for (const d of downstream) if (d.milestone && d.bar && linkLate(d.bar, bar, d, wholeDays, holidays)) out.push({ id: d.id, side: "awaited" });
+  return out;
+}
+
+/**
+ * Where a bar is drawn, in pixels from the day positions' origin: a milestone is a diamond of `size` around its day's
+ * middle (its instant on date-times); a bar runs from its start to its end.
+ * @param {Bar} bar
+ * @param {(day: number) => number} x
+ * @param {number} size
+ * @returns {{ x0: number, x1: number }}
+ */
+export function barEdges(bar, x, size) {
+  if (!bar.milestone) return { x0: x(bar.from), x1: x(bar.to) };
+  const mid = x((bar.from + bar.to) / 2);
+  return { x0: mid - size / 2, x1: mid + size / 2 };
 }
 
 /** A touch or pen press on a bar held at least this long is a long press (the bar's menu), not a tap (ADR-0071). */

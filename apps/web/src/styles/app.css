@@ -6879,6 +6879,72 @@ a.ct-overview__part:focus-visible {
   position: relative;
 }
 
+/* A task that misses a milestone (ADR-0075): stronger than a late link's outline. */
+.ct-gantt__task--misses {
+  outline: 2px solid var(--ct-danger, #eb5757);
+  outline-offset: 1px;
+  background: color-mix(in srgb, var(--ct-danger, #eb5757) 30%, transparent);
+}
+
+/* A milestone (ADR-0075): a diamond on its day, its name beside it. The box around it is the bar (focus, presses), with
+   a wider invisible margin to press on touch screens. */
+.ct-gantt__task--milestone {
+  top: calc(50% - 7px);
+  height: 14px;
+  min-width: 0;
+  background: none;
+  border: 0;
+  border-radius: 0;
+}
+
+.ct-gantt__task--milestone::before {
+  position: absolute;
+  inset: 2px;
+  content: "";
+  background: var(--ct-gantt-color, var(--ct-accent));
+  border: 1px solid color-mix(in srgb, var(--ct-gantt-color, var(--ct-accent)) 70%, var(--ct-text));
+  border-radius: 2px;
+  transform: rotate(45deg);
+}
+
+.ct-gantt__task--milestone::after {
+  position: absolute;
+  inset: -8px;
+  content: "";
+}
+
+/* A late link outlines the diamond itself, not the box around it. */
+.ct-gantt__task--milestone.ct-gantt__task--early {
+  outline: 0;
+}
+
+.ct-gantt__task--milestone.ct-gantt__task--early::before {
+  outline: 2px solid var(--ct-danger, #eb5757);
+  outline-offset: 1px;
+}
+
+.ct-gantt__task--milestone.ct-gantt__task--selected {
+  box-shadow: none;
+}
+
+.ct-gantt__task--milestone.ct-gantt__task--selected::before {
+  box-shadow: 0 0 0 2px var(--ct-accent);
+}
+
+.ct-gantt__task--milestone .ct-gantt__label {
+  position: absolute;
+  left: calc(100% + 8px);
+  flex: none;
+  overflow: visible;
+  pointer-events: none;
+}
+
+/* Above the wider press margin, so the dot still draws links. */
+.ct-gantt__task--milestone .ct-gantt__link {
+  right: -9px;
+  z-index: 1;
+}
+
 /* Task templates admin (plan B3): a template per row, and its tasks as an editable list. */
 .ct-templates__row {
   display: flex;

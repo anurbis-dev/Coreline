@@ -1103,4 +1103,27 @@ describe("coreline tasks on the starter setup (ADR-0059)", { skip: skipWithoutDb
     await cli(["deps", "add", String(ids.b), "--on", String(ids.a), "--lag=-2"]);
     assert.deepEqual((await cli(["deps", "list", String(ids.b)])).waitsFor, [{ id: ids.a, kind: "fs", lag: -2 }]);
   });
+
+  test("milestones: set, listed with the tasks that miss them, unset (ADR-0075)", async () => {
+    const read = async (id: number) => (await cli(["get", "task", String(id)])).fields;
+    assert.deepEqual(await cli(["milestones", "setup"]), { field: "milestone", added: false });
+    await cli(["deps", "set", String(ids.b), "--on", String(ids.a), "--lag", "0"]);
+    await cli(["tasks", "schedule", String(ids.a), "--start", "2027-02-01", "--end", "2027-02-05"]);
+    const due = (await read(ids.b!)).due;
+    // The box alone: the server puts the start on the end.
+    await cli(["milestones", "set", String(ids.b)]);
+    assert.deepEqual([(await read(ids.b!)).start, (await read(ids.b!)).due, (await read(ids.b!)).milestone], [due, due, true]);
+    assert.deepEqual(await cli(["milestones", "set", String(ids.b)]), { id: ids.b, unchanged: true });
+    // Moved onto Thursday the 4th, before a ends: a misses it.
+    await cli(["tasks", "schedule", String(ids.b), "--end", "2027-02-04"]);
+    assert.deepEqual([(await read(ids.b!)).start, (await read(ids.b!)).due], ["2027-02-04", "2027-02-04"]);
+    const listed = (await cli(["milestones", "list"])).milestones.find((m: { id: number }) => m.id === ids.b);
+    assert.equal(listed.date, "2027-02-04");
+    assert.deepEqual(listed.missedBy.map((x: { id: number; side: string }) => [x.id, x.side]), [[ids.a, "awaited"]]);
+    // On the Monday after, a makes it.
+    await cli(["tasks", "schedule", String(ids.b), "--end", "2027-02-08"]);
+    assert.deepEqual((await cli(["milestones", "list"])).milestones.find((m: { id: number }) => m.id === ids.b).missedBy, []);
+    await cli(["milestones", "set", String(ids.b), "--off"]);
+    assert.deepEqual([(await read(ids.b!)).start, (await read(ids.b!)).due, (await read(ids.b!)).milestone], ["2027-02-08", "2027-02-08", false]);
+  });
 });

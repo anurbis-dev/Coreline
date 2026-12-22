@@ -498,4 +498,69 @@ describe("task scheduling", { skip: skipWithoutDb }, () => {
     const bad = await call("admin", "POST", "/api/batch", { ops: [{ op: "update", type: "task", id: ids.fs, version: (await get("fs")).version, fields: { dependency_terms: [{ id: hub, kind: "xx", lag: 0 }] } }] });
     assert.equal(bad.status, 400);
   });
+
+  test("milestones (ADR-0075): one date on every write path; moves and pushes follow the date; hidden boxes are plain", async () => {
+    const p = (await get("a")).fields.project;
+    const made = await call("admin", "POST", "/api/batch", {
+      ops: [
+        // Created as a milestone with two dates: its end is its date.
+        { op: "create", type: "task", ref: "m1", fields: { project: p, name: "m1", start: "2027-06-01", due: "2027-06-04", milestone: true } },
+        { op: "create", type: "task", fields: { project: p, name: "after_m1", start: "2027-06-07", due: "2027-06-08", upstream_tasks: [{ type: "task", ref: "m1" }] } },
+        { op: "create", type: "task", fields: { project: p, name: "to_convert", start: "2027-06-07", due: "2027-06-10" } },
+        { op: "create", type: "task", fields: { project: p, name: "only_start", start: "2027-06-21", due: null } },
+      ],
+    });
+    assert.equal(made.status, 200, JSON.stringify(made.body));
+    for (const r of made.body.records) ids[r.fields.name] = r.id;
+    assert.deepEqual(await dates("m1"), [["2027-06-04", "2027-06-04"]]);
+
+    // Checking the box alone makes a milestone on the task's end; undo gives the dates back.
+    const t = await get("to_convert");
+    const convert = await call("admin", "POST", "/api/batch", { ops: [{ op: "update", type: "task", id: t.id, version: t.version, fields: { milestone: true } }] });
+    assert.equal(convert.status, 200, JSON.stringify(convert.body));
+    assert.deepEqual(await dates("to_convert"), [["2027-06-10", "2027-06-10"]]);
+    assert.equal((await call("admin", "POST", "/api/undo", { tx: convert.body.seq.first })).status, 200);
+    assert.deepEqual(await dates("to_convert"), [["2027-06-07", "2027-06-10"]]);
+    assert.equal((await get("to_convert")).fields.milestone, false);
+    // A task with only a start becomes a milestone on it.
+    const os = await get("only_start");
+    await call("admin", "POST", "/api/batch", { ops: [{ op: "update", type: "task", id: os.id, version: os.version, fields: { milestone: true } }] });
+    assert.deepEqual(await dates("only_start"), [["2027-06-21", "2027-06-21"]]);
+
+    // A table edit of a milestone's start moves the milestone; unchecking the box changes no date.
+    const m = await get("m1");
+    const edit = await call("admin", "POST", "/api/batch", { ops: [{ op: "update", type: "task", id: m.id, version: m.version, fields: { start: "2027-06-03" } }] });
+    assert.equal(edit.status, 200, JSON.stringify(edit.body));
+    assert.deepEqual(await dates("m1"), [["2027-06-03", "2027-06-03"]]);
+
+    // A push from a moved milestone: the end alone is sent, start follows, the task waiting for it is pushed.
+    const push = await schedule("m1", { end: "2027-06-09", shift: "push" });
+    assert.equal(push.status, 200, JSON.stringify(push.body));
+    assert.deepEqual(await dates("m1", "after_m1"), [["2027-06-09", "2027-06-09"], ["2027-06-10", "2027-06-11"]]);
+    assert.equal(push.body.shifted, 1);
+    // Keeping gaps: a move by its start moves it and its dependents by the same days.
+    const keep = await schedule("m1", { start: "2027-06-11", shift: "dependents" });
+    assert.equal(keep.status, 200, JSON.stringify(keep.body));
+    assert.deepEqual(await dates("m1", "after_m1"), [["2027-06-11", "2027-06-11"], ["2027-06-12", "2027-06-13"]]);
+
+    // A writer who may not see the box gets no alignment: their move writes the dates they send.
+    const auth = new AuthService(db.pool);
+    const perms = new PermissionService(db.pool);
+    const noBox = await auth.createUser({ login: "nobox", name: "No box", password: "nobox-password-1" });
+    const taskFields = ["name", "start", "due", "upstream_tasks", "project"];
+    await perms.saveRole("nobox", "No box", [
+      { entityType: "task", ops: ["view", "edit"], fields: { view: taskFields, edit: ["start", "due"] } },
+      ...["project", "shot"].map((t) => ({ entityType: t, ops: ["view"] as const })),
+    ]);
+    await perms.assignRole("nobox", { userId: noBox.id });
+    tokens.nobox = (await auth.login("nobox", "nobox-password-1"))!.token;
+    const plain = await schedule("m1", { start: "2027-06-10", end: "2027-06-12" }, "nobox");
+    assert.equal(plain.status, 200, JSON.stringify(plain.body));
+    assert.equal("milestone" in plain.body.record.fields, false, "the box is not in the response");
+    assert.deepEqual(await dates("m1"), [["2027-06-10", "2027-06-12"]]);
+    // The next aligned write puts it back on one date (its end).
+    const back = await schedule("m1", { end: "2027-06-14" });
+    assert.equal(back.status, 200, JSON.stringify(back.body));
+    assert.deepEqual(await dates("m1"), [["2027-06-14", "2027-06-14"]]);
+  });
 });

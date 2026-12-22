@@ -6,6 +6,7 @@ import { FILE_TYPES, LIST_TYPES, NUMBER_TYPES, dynamicDefault, isEntityRef, isEm
 import { EventBuffer, type NewEvent } from "../journal.ts";
 import { lockMirroredReviews, noteWriteHook } from "../review/mirror.ts";
 import { dependencyCycle, pruneLinkTerms } from "../tasks/dependencies.ts";
+import { alignMilestones, readTasksModel } from "../tasks/milestones.ts";
 import { PROJECT_TYPE, type EntityTypeMeta, type LoadedSchema } from "../meta/meta.ts";
 import { canonical, rowToRecord, selectColumns, type StoredRecord } from "./records.ts";
 import { PermissionError, type Access, type Op } from "../auth/permissions.ts";
@@ -131,8 +132,12 @@ export async function applyBatch(
       if (more.length) ops = [...given, ...more];
       if (ops.length > maxOps) throw new WriteError(maxOps, `a batch holds at most ${maxOps} operations`);
     }
+    // The task model, read once for both, when an operation writes fields.
+    const tasksModel = ops.some((op) => (op.op === "create" || op.op === "update") && Object.keys(op.fields).length > 0) ? { model: await readTasksModel(client) } : undefined;
     // A link removed from the dependency list takes its kind and lag along (ADR-0075).
-    ops = await pruneLinkTerms(client, schema, ops, access);
+    ops = await pruneLinkTerms(client, schema, ops, access, tasksModel);
+    // A milestone keeps start equal to end, whatever wrote its dates (ADR-0075).
+    ops = await alignMilestones(client, schema, ops, access, tasksModel);
     await lockMirroredReviews(client, ops);
     const results = await applyOpsIn(client, schema, actorId, ops, access, { timeZone, current });
     // A task may not end up upstream of itself (ADR-0058), whatever path wrote its dependencies.

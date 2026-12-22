@@ -28,6 +28,8 @@ export const TASK_SLOTS = [
   { key: "pauses", types: ["date_ranges"], optional: true },
   // Kind and lag per dependency (ADR-0075); the server also wants the dependencies slot.
   { key: "dependencyTerms", types: ["link_terms"], optional: true },
+  // A checked task is a milestone (ADR-0075); the server also wants start and end of one type.
+  { key: "milestone", types: ["checkbox"], optional: true },
 ];
 
 /** @type {Slot[]} */
