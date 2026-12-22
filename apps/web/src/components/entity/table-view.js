@@ -8,7 +8,9 @@ import { DENSITY_ROWS, MIN_COLUMN_WIDTH, INDEX_WIDTH, moveColumn, pinnedOffsets,
 import { THUMBNAIL_KEY } from "../../lib/thumbnails.js";
 import { editField, fieldText, fieldView, isEditable } from "../../ui/fields.js";
 import { icon } from "../../ui/icons.js";
+import { justLongPressed, watchLongPress } from "../../ui/long-press.js";
 import { openMenu } from "../../ui/popover.js";
+import { openRowMenu } from "./row-menu.js";
 import { Windowed } from "./windowed.js";
 
 /**
@@ -47,6 +49,8 @@ export class TableView {
     this.win.scroller.classList.add("ct-table");
     this.win.scroller.setAttribute("role", "grid");
     this.win.scroller.setAttribute("data-pan", "");
+    // Focusable, so the ContextMenu key and Shift+F10 reach the row menu of the active row.
+    this.win.scroller.tabIndex = 0;
     this.win.scroller.prepend(this.head);
     this.win.scroller.append(this.foot);
     this.el = this.win.scroller;
@@ -54,6 +58,7 @@ export class TableView {
     rows.addEventListener("click", (e) => this.onClick(e));
     rows.addEventListener("dblclick", (e) => this.onDoubleClick(e));
     rows.addEventListener("pointerdown", (e) => this.onRowsPointerDown(e));
+    rows.addEventListener("contextmenu", (e) => this.onContextMenu(e));
   }
 
   /** The row height of the page's density (plan A2). */
@@ -196,7 +201,13 @@ export class TableView {
     return h(
       "div",
       { class: `ct-table__row${selected ? " ct-table__row--selected" : ""}${inspected ? " ct-table__row--inspected" : ""}`, role: "row", "aria-rowindex": i + 2, "aria-selected": String(selected), "data-id": row.id, "data-index": row.index },
-      h("div", { class: "ct-table__cell ct-table__cell--index ct-table__cell--pinned ct-num", role: "rowheader", title: t("grid.selectRow"), "data-no-pan": "" }, selected ? "✓" : row.index + 1),
+      h(
+        "div",
+        { class: "ct-table__cell ct-table__cell--index ct-table__cell--pinned ct-num", role: "rowheader", title: t("grid.selectRow"), "data-no-pan": "" },
+        h("span", { class: "ct-table__index" }, selected ? "✓" : row.index + 1),
+        // The row menu for keyboard and touch; on the active row it is in the tab order.
+        h("button", { type: "button", class: "ct-row-more ct-table__more", tabindex: inspected ? "0" : "-1", title: t("rowMenu.label"), "aria-label": t("rowMenu.label"), "aria-haspopup": "menu", "data-row-menu": "" }, icon("more", { size: 14 })),
+      ),
       this.drawn.map((col, c) => {
         const field = page.fieldOf(col.key);
         if (!field) return null;
@@ -297,6 +308,14 @@ export class TableView {
   /** @param {Event} e */
   onClick(e) {
     const target = /** @type {Element} */ (e.target);
+    const more = target.closest("[data-row-menu]");
+    const moreRow = /** @type {HTMLElement | null} */ (more?.closest("[data-id]") ?? null);
+    if (more && moreRow) {
+      openRowMenu(this.page, Number(moreRow.dataset.id), { anchor: more });
+      return;
+    }
+    // The click that ends a long press: the menu it opened is the answer.
+    if (justLongPressed()) return;
     if (target.closest("a, button, input, textarea, select")) return;
     const row = target.closest("[data-id]");
     if (!row) return;
@@ -326,9 +345,31 @@ export class TableView {
     editField(cell, field, record, this.page.fieldCtx);
   }
 
+  /**
+   * Right-click on a row or cell: the row menu, on the selection (the row is selected first when outside it). Inside an
+   * editor or a text box the browser's own menu stays.
+   * @param {MouseEvent} e
+   */
+  onContextMenu(e) {
+    const target = /** @type {HTMLElement} */ (e.target);
+    const row = /** @type {HTMLElement | null} */ (target.closest(".ct-table__row[data-id]"));
+    if (!row || target.closest("input, textarea, select, [contenteditable]")) return;
+    e.preventDefault();
+    if (justLongPressed()) return;
+    const cell = /** @type {HTMLElement | null} */ (target.closest("[data-field]"));
+    openRowMenu(this.page, Number(row.dataset.id), { field: cell?.dataset.field ?? null, point: { x: e.clientX, y: e.clientY } });
+  }
+
   /** @param {PointerEvent} e */
   onRowsPointerDown(e) {
     const target = /** @type {HTMLElement} */ (e.target);
+    if (target.closest("[data-row-menu]")) return;
+    const pressed = /** @type {HTMLElement | null} */ (target.closest(".ct-table__row[data-id]"));
+    // A long press with a finger opens the row menu (the row number keeps its tap and drag to select).
+    if (pressed && !target.closest(".ct-table__cell--index, a, button, input, textarea, select")) {
+      const cell = /** @type {HTMLElement | null} */ (target.closest("[data-field]"));
+      watchLongPress(e, (x, y) => openRowMenu(this.page, Number(pressed.dataset.id), { field: cell?.dataset.field ?? null, point: { x, y } }));
+    }
     const indexCell = target.closest(".ct-table__cell--index");
     if (indexCell) {
       this.dragSelect(e, /** @type {HTMLElement} */ (indexCell));

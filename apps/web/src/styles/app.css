@@ -2212,6 +2212,62 @@ ct-record-view {
   touch-action: none;
 }
 
+/* The row menu's button (stage p27): on the active row, under the pointer, and when it has the keyboard focus. */
+.ct-row-more {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  color: var(--ct-text-secondary);
+  background: none;
+  border: 0;
+  border-radius: var(--ct-radius);
+  cursor: pointer;
+}
+
+.ct-row-more:hover,
+.ct-row-more:focus-visible {
+  color: var(--ct-text);
+  background: var(--ct-row-hover);
+}
+
+.ct-table__cell--index {
+  position: relative;
+}
+
+.ct-table__more {
+  position: absolute;
+  top: 50%;
+  right: 1px;
+  width: 16px;
+  height: 22px;
+  transform: translateY(-50%);
+  visibility: hidden;
+}
+
+.ct-table__row:hover .ct-table__more,
+.ct-table__row--inspected .ct-table__more,
+.ct-table__more:focus-visible {
+  visibility: visible;
+}
+
+.ct-table__row:hover .ct-table__index,
+.ct-table__row--inspected .ct-table__index {
+  padding-right: 14px;
+}
+
+.ct-record-row__end {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--ct-space-1);
+}
+
+.ct-record-row__more {
+  width: 28px;
+  height: 28px;
+}
+
 .ct-table__row--selected .ct-table__cell--index {
   font-weight: 700;
   color: var(--ct-accent-highlight);
