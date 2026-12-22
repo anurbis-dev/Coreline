@@ -8,8 +8,8 @@ import { PROJECT_TYPE, type LoadedSchema } from "../meta/meta.ts";
 import { compileFilter } from "../filter/compile.ts";
 import { BulkError, MAX_BULK } from "./bulk.ts";
 import { prepare, queryRecords } from "./query.ts";
-import { taskLinkOf, viaKey } from "./trash-cascade.ts";
-import { applyBatch, type WriteOp } from "./write.ts";
+import { viaKey } from "./trash-cascade.ts";
+import { applyBatch, MAX_CASCADED_BATCH, type WriteOp } from "./write.ts";
 
 export const TRASH_PAGE = 50;
 export const MAX_TRASH_PAGE = 200;
@@ -118,23 +118,25 @@ export async function listTrash(pool: pg.Pool, schema: LoadedSchema, access: Acc
   const users = new Map<number, string>();
   if (userIds.length) for (const u of (await pool.query("SELECT id, name FROM users WHERE id = ANY($1::bigint[])", [userIds])).rows) users.set(Number(u.id), u.name as string);
   const counts = new Map<string, number>();
-  const link = taskLinkOf(schema, (await pool.query("SELECT value FROM settings WHERE key = 'tasks.model'")).rows[0]?.value ?? null);
-  if (link && page.length && access.schema.types.has(link.type)) {
-    const p = prepare(schema, { type: link.type, includeDeleted: true }, access);
-    const params = [...p.params, page.map((e) => viaKey(e)), `${link.type}:`];
-    const table = `"${schema.types.get(link.type)!.table}"`;
-    // Tasks of tasks went with the top record too: walk down, then count what the reader may see.
-    const r = await pool.query(
-      `WITH RECURSIVE tree (root, id) AS (
-         SELECT c.deleted_via, c.id FROM ${table} c WHERE c.deleted_via = ANY($${params.length - 1}::text[]) AND c.deleted_at IS NOT NULL
-         UNION
-         SELECT tree.root, c.id FROM ${table} c JOIN tree ON c.deleted_via = $${params.length}::text || tree.id WHERE c.deleted_at IS NOT NULL
-       )
-       SELECT tree.root AS via, count(*)::int AS n FROM tree JOIN ${table} t ON t.id = tree.id
-       ${p.where.length ? `WHERE ${p.where.join(" AND ")}` : ""} GROUP BY 1`,
-      params,
-    );
-    for (const row of r.rows) counts.set(row.via as string, row.n as number);
+  // Whatever the tasks model says now (it may have changed since): every type the reader may see, records whose via
+  // is a page entry, and their own (tasks of tasks), counted as the reader may see them.
+  if (page.length) {
+    for (const type of access.schema.types.values()) {
+      const p = prepare(schema, { type: type.key, includeDeleted: true }, access);
+      const params = [...p.params, page.map((e) => viaKey(e)), `${type.key}:`];
+      const table = `"${type.table}"`;
+      const r = await pool.query(
+        `WITH RECURSIVE tree (root, id) AS (
+           SELECT c.deleted_via, c.id FROM ${table} c WHERE c.deleted_via = ANY($${params.length - 1}::text[]) AND c.deleted_at IS NOT NULL
+           UNION
+           SELECT tree.root, c.id FROM ${table} c JOIN tree ON c.deleted_via = $${params.length}::text || tree.id WHERE c.deleted_at IS NOT NULL
+         )
+         SELECT tree.root AS via, count(*)::int AS n FROM tree JOIN ${table} t ON t.id = tree.id
+         ${p.where.length ? `WHERE ${p.where.join(" AND ")}` : ""} GROUP BY 1`,
+        params,
+      );
+      for (const row of r.rows) counts.set(row.via as string, (counts.get(row.via as string) ?? 0) + (row.n as number));
+    }
   }
   const entries = page.map((e): TrashEntry => {
     const key = `${e.type}:${e.id}`;
@@ -161,9 +163,6 @@ export interface TrashMoveInput {
   expectedCount?: number;
 }
 
-/** The records one Move to Trash or Restore may take along with the ones named (a shot's tasks). */
-const MAX_WITH = 4;
-
 /**
  * Moves records to the Trash, or restores them, with what goes with them, in one transaction and one journal
  * transaction (pass `tx` to undo). Each record needs the delete right and the row condition.
@@ -175,6 +174,6 @@ export async function moveTrash(pool: pg.Pool, schema: LoadedSchema, access: Acc
   if (input.expectedCount !== undefined && input.expectedCount !== ids.length) throw new BulkError(409, `the selection holds ${ids.length} records, not ${input.expectedCount}`, { matched: ids.length });
   if (!ids.length) return { tx: null, matched: 0, changed: 0 };
   const ops: WriteOp[] = ids.map((id) => ({ op: kind, type: input.type, id }));
-  const res = await applyBatch(pool, schema, access.user.id, ops, access, { maxOps: MAX_BULK * MAX_WITH });
+  const res = await applyBatch(pool, schema, access.user.id, ops, access, { maxOps: MAX_CASCADED_BATCH });
   return { tx: res.seq?.first ?? null, matched: ids.length, changed: res.seq ? res.seq.last - res.seq.first + 1 : 0 };
 }

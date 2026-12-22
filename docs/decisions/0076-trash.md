@@ -24,7 +24,7 @@ ShotGrid's trash ("retired" entities, revived from a page in the admin menu) is 
 ### Storage
 
 - A trashed record keeps its row; `deleted_at` is set. New columns on every entity table: `deleted_by bigint` (the user) and `deleted_via text` (`"<type>:<id>"` of the record whose trashing took this one along; null when trashed directly). Migration 0032 adds them to existing tables (and backfills `deleted_by` from `updated_by`, the last writer, which a deleted record cannot change); `MetaService.createEntityType` creates them for new types.
-- A partial index `<table>_trash (deleted_at DESC, id DESC) WHERE deleted_at IS NOT NULL` serves the Trash list. Live reads keep using their existing partial indexes (`WHERE deleted_at IS NULL`), so hiding trashed rows costs live lists nothing (measured below).
+- A partial index `trash_<table> (deleted_at DESC, id DESC) WHERE deleted_at IS NOT NULL` serves the Trash list, and `trash_via_<table> (deleted_via)` finds what went with a record. The names start with `trash_`, not the table name, so they never clash with another type's table (`e_<key>`). Live reads keep using their existing partial indexes (`WHERE deleted_at IS NULL`), so hiding trashed rows costs live lists nothing (measured below).
 - A trashed record holds no unique value: unique indexes are partial on `deleted_at IS NULL`. Restoring a record whose value has been taken since is refused with "this value is already used by another record", and the person renames one of them.
 
 ### Read paths
@@ -37,8 +37,11 @@ ShotGrid's trash ("retired" entities, revived from a page in the admin menu) is 
 
 - **Tasks follow their parent.** The tasks model (ADR-0058) already says a task belongs to its parent through `link`. Trashing a shot trashes its live tasks in the same transaction, each with `deleted_via = "shot:<id>"`; nested parents (a task linked to a task) are followed too.
 - **Everything else stays**: notes, versions, playlists, time logs, bookings. They are history, reviews and money; a shot's notes are still worth reading after the shot is cut, and ShotGrid keeps them too. They keep their link, which shows nothing while the shot is in the Trash.
-- Restoring a record restores the records that went with it (same `deleted_via`), not ones trashed earlier on their own. A record that went with its parent cannot be restored alone while the parent is in the Trash ("restore shot 12 first"): it would come back without the record it belongs to.
+- Restoring a record restores the records that went with it (same `deleted_via`, in every type), not ones trashed earlier on their own. This reads `deleted_via` only, not the tasks model, so a model changed since still brings the tasks back. A record that went with its parent cannot be restored alone while the parent is in the Trash ("restore shot 12 first"): it would come back without the record it belongs to.
 - The Trash lists only records trashed directly, each with the number of records that went with it ("SH010 and 12 tasks").
+- A loop of task links (a task linked to itself, or two to each other) never makes a loop of `deleted_via`: the planner does not mark a record as going with one of the records it took along, so one of them stays a Trash entry.
+- **Concurrency.** A link check holds `FOR KEY SHARE` on the linked records until its write commits; a Move to Trash or a restore locks the record `FOR UPDATE` before reading its tasks, so a task created for a shot at the same moment is either seen and taken along, or refused because the shot is in the Trash. Edits lock `FOR NO KEY UPDATE`, which does not wait for link checks, so editing a shot and adding tasks to it do not block each other.
+- One batch holds at most 20,000 operations once the records going along are added (`MAX_CASCADED_BATCH`), whatever its own limit; undo takes as many, so a large Move to Trash can be undone.
 - A per-field "trashed with the linked record" setting for other types (a studio's own child types) can be added to the schema editor later if a studio asks; the rule is one function in the write path.
 
 ### Permissions
@@ -80,6 +83,6 @@ ShotGrid's trash ("retired" entities, revived from a page in the admin menu) is 
 ## Consequences
 
 - One rule decides visibility everywhere (`deleted_at IS NULL` in `prepare()`), so a new read path is safe by default; a read that must see the Trash says so (`includeDeleted`, `trash`).
-- Hiding trashed rows needs no extra index on live reads. Measured on a 100,000-row shot table with 10% in the Trash (PostgreSQL 16, test container): the grid's first page sorted by `updated_at` and a filtered page both stay on the existing partial index (see the PR for the numbers); the Trash list's first page uses `<table>_trash`.
+- Hiding trashed rows needs no extra index on live reads. Measured on a 100,000-row shot table with 10% in the Trash (PostgreSQL 16, test container, 20 runs each): the grid's first page by `updated_at` takes 1.05 ms median before migration 0032 and 0.96 ms after, on the same `e_shot_updated` index; counting live shots 12.6 ms before and 11.9 ms after (the same sequential scan). The Trash list's first page takes 0.25 ms on `trash_e_shot`; finding what went with a record 0.17 ms on `trash_via_e_shot`. Migration 0032 itself took 113 ms on that table (columns without defaults, backfill of 10,000 deleted rows, two partial indexes).
 - A purged record leaves events whose entity no longer exists; readers of the journal must handle a missing record (they already do for retired types).
 - Studios with child types other than tasks get no cascade until the per-field setting exists.

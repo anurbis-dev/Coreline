@@ -27,48 +27,72 @@ export function taskLinkOf(schema: LoadedSchema, model: unknown): { type: string
 }
 
 const CHUNK = 1000;
+/** How far a via chain is followed when checking for a loop (tasks of tasks of tasks...). */
+const MAX_DEPTH = 1000;
+
+type TrashOp = Extract<WriteOp, { op: "delete" | "restore" }>;
 
 /**
  * Adds the operations that trash or restore the records going with the batch's deletes and restores. A delete takes
- * the parent's live tasks along (and their own tasks, when tasks link to tasks); a restore brings back the records
- * that went with it. Records the batch already names are not added twice; a delete the batch names for a record that
- * goes with another delete of the batch is marked as going with it (an undo of a restore trashes them again together).
+ * the parent's live tasks along (and their own tasks, when tasks link to tasks); a restore brings back every record
+ * that went with it, whatever the tasks model says now (it may have changed since). Records the batch already names
+ * are not added twice; a delete the batch names for a record that goes with another delete of the batch is marked as
+ * going with it (an undo of a restore trashes them again together), unless that would make a loop of vias.
  */
 export async function cascadeTrash(c: pg.ClientBase, schema: LoadedSchema, ops: readonly WriteOp[], stored: { model: unknown }): Promise<readonly WriteOp[]> {
   if (!ops.some((op) => op.op === "delete" || op.op === "restore")) return ops;
   const link = taskLinkOf(schema, stored.model);
-  if (!link) return ops;
-  const task = schema.types.get(link.type)!;
   const out = [...ops];
   for (const kind of ["delete", "restore"] as const) {
-    const named = new Map<string, WriteOp>();
+    if (kind === "delete" && !link) continue;
+    const named = new Map<string, TrashOp>();
     for (const op of out) if (op.op === kind) named.set(`${op.type}:${op.id}`, op);
-    let frontier = out.filter((op): op is Extract<WriteOp, { op: typeof kind }> => op.op === kind && (kind === "restore" || link.targets.includes(op.type)));
+    /** Whether following vias up from `from` reaches `to` (setting to's via to from would close a loop). */
+    const leadsTo = (from: string, to: string): boolean => {
+      let cur: string | undefined = from;
+      for (let n = 0; cur && n < MAX_DEPTH; n++) {
+        if (cur === to) return true;
+        const op = named.get(cur);
+        cur = op ? vias.get(op) : undefined;
+      }
+      return false;
+    };
+    let frontier = out.filter((op): op is TrashOp => op.op === kind && (kind === "restore" || link!.targets.includes(op.type)));
     while (frontier.length) {
-      const next: Extract<WriteOp, { op: typeof kind }>[] = [];
+      const next: TrashOp[] = [];
       for (let i = 0; i < frontier.length; i += CHUNK) {
         const parents = frontier.slice(i, i + CHUNK).map((op) => ({ type: op.type, id: op.id }));
-        const children: Array<{ id: number; via: string }> = [];
+        const children: Array<{ type: string; id: number; via: string }> = [];
         if (kind === "delete") {
-          const p = prepare(schema, { type: task.key, filter: { field: link.link, op: "in", value: parents } });
-          const r = await c.query(`SELECT t.id, ${selectLink(schema, task.key, link.link)} AS via FROM "${task.table}" t WHERE ${p.where.join(" AND ")} ORDER BY t.id`, p.params);
-          for (const row of r.rows) children.push({ id: Number(row.id), via: row.via as string });
+          const task = schema.types.get(link!.type)!;
+          // The parents are locked before their tasks are read: a task being linked to one of them meanwhile holds a
+          // key share lock on it until it commits (its link check), so it is either seen here or refused after.
+          for (const type of new Set(parents.map((p) => p.type))) {
+            const ids = parents.filter((p) => p.type === type).map((p) => p.id);
+            await c.query(`SELECT 1 FROM "${schema.types.get(type)!.table}" WHERE id = ANY($1::bigint[]) ORDER BY id FOR UPDATE`, [ids]);
+          }
+          const p = prepare(schema, { type: task.key, filter: { field: link!.link, op: "in", value: parents } });
+          const r = await c.query(`SELECT t.id, ${selectLink(schema, task.key, link!.link)} AS via FROM "${task.table}" t WHERE ${p.where.join(" AND ")} ORDER BY t.id`, p.params);
+          for (const row of r.rows) children.push({ type: task.key, id: Number(row.id), via: row.via as string });
         } else {
-          const r = await c.query(`SELECT id, deleted_via AS via FROM "${task.table}" WHERE deleted_via = ANY($1::text[]) AND deleted_at IS NOT NULL ORDER BY id`, [parents.map(viaKey)]);
-          for (const row of r.rows) children.push({ id: Number(row.id), via: row.via as string });
+          const keys = parents.map(viaKey);
+          for (const type of schema.types.values()) {
+            const r = await c.query(`SELECT id, deleted_via AS via FROM "${type.table}" WHERE deleted_via = ANY($1::text[]) AND deleted_at IS NOT NULL ORDER BY id`, [keys]);
+            for (const row of r.rows) children.push({ type: type.key, id: Number(row.id), via: row.via as string });
+          }
         }
         for (const child of children) {
-          const key = `${task.key}:${child.id}`;
+          const key = `${child.type}:${child.id}`;
           const already = named.get(key);
           if (already) {
-            if (kind === "delete" && !vias.has(already)) vias.set(already, child.via);
+            if (kind === "delete" && !vias.has(already) && !leadsTo(child.via, key)) vias.set(already, child.via);
             continue;
           }
-          const op = { op: kind, type: task.key, id: child.id } as Extract<WriteOp, { op: typeof kind }>;
+          const op = { op: kind, type: child.type, id: child.id } as TrashOp;
           vias.set(op, child.via);
           named.set(key, op);
           out.push(op);
-          if (kind === "restore" || link.targets.includes(task.key)) next.push(op);
+          if (kind === "restore" || link!.targets.includes(child.type)) next.push(op);
         }
       }
       frontier = next;

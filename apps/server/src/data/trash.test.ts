@@ -223,6 +223,64 @@ describe("trash", { skip: skipWithoutDb }, () => {
     assert.equal((await call("ann", "POST", "/api/bulk/delete", { type: "shot", ids: [shots[0]], expectedCount: 2 })).status, 409, "expectedCount guards a changed selection");
   });
 
+  test("edge cases: a child named before its parent, tasks linking to themselves, a tasks model changed since", async () => {
+    const made = await call("admin", "POST", "/api/batch", {
+      ops: [
+        { op: "create", type: "shot", ref: "s", fields: { project: P, code: "sh090", status: "wtg" } },
+        { op: "create", type: "task", ref: "t", fields: { project: P, name: "a", entity: { type: "shot", ref: "s" } } },
+        { op: "create", type: "task", ref: "u", fields: { project: P, name: "b", entity: { type: "shot", ref: "s" } } },
+        { op: "create", type: "task", ref: "loop", fields: { project: P, name: "loop" } },
+      ],
+    });
+    assert.equal(made.status, 200, JSON.stringify(made.body));
+    const [shot, t, u, loop] = made.body.records as Array<{ id: number; version: number }>;
+    // The batch names a task before its shot: the task goes with the shot, and undo brings both back.
+    const both = await call("admin", "POST", "/api/batch", { ops: [{ op: "delete", type: "task", id: t!.id, version: t!.version }, { op: "delete", type: "shot", id: shot!.id, version: shot!.version }] });
+    assert.equal(both.status, 200, JSON.stringify(both.body));
+    assert.equal((await row("e_task", t!.id)).deleted_via, `shot:${shot!.id}`);
+    const undo = await call("admin", "POST", "/api/undo", { tx: both.body.seq.first });
+    assert.equal(undo.status, 200, JSON.stringify(undo.body));
+    assert.ok((await live("task")).includes(t!.id) && (await live("task")).includes(u!.id));
+    // A restore naming the task before its shot works too.
+    assert.equal((await call("admin", "POST", "/api/bulk/delete", { type: "shot", ids: [shot!.id] })).status, 200);
+    const order = await call("admin", "POST", "/api/bulk/restore", { type: "task", ids: [t!.id] });
+    assert.equal(order.status, 400);
+    assert.equal((await call("admin", "POST", "/api/batch", { ops: [{ op: "restore", type: "task", id: t!.id }, { op: "restore", type: "shot", id: shot!.id }].map((o) => ({ ...o, version: 0 })) })).status, 409, "batch needs versions");
+    const shotNow = (await call("admin", "GET", `/api/records/shot/${shot!.id}`)).body;
+    const taskNow = (await call("admin", "GET", `/api/records/task/${t!.id}`)).body;
+    const v = (b: Body) => (b.record ?? b).version as number;
+    const ordered = await call("admin", "POST", "/api/batch", { ops: [{ op: "restore", type: "task", id: t!.id, version: v(taskNow) }, { op: "restore", type: "shot", id: shot!.id, version: v(shotNow) }] });
+    assert.equal(ordered.status, 200, JSON.stringify(ordered.body));
+    assert.ok((await live("task")).includes(u!.id), "the other task came back with the shot");
+
+    // A task linking to itself, and two linking to each other, stay listed and restorable.
+    const self = await call("admin", "POST", "/api/batch", { ops: [{ op: "update", type: "task", id: loop!.id, version: loop!.version, fields: { entity: { type: "task", id: loop!.id } } }] });
+    assert.equal(self.status, 200, JSON.stringify(self.body));
+    assert.equal((await call("admin", "POST", "/api/bulk/delete", { type: "task", ids: [loop!.id] })).status, 200);
+    assert.equal((await row("e_task", loop!.id)).deleted_via, null);
+    assert.ok((await call("admin", "GET", "/api/trash?type=task")).body.entries.some((e: Body) => e.id === loop!.id));
+    assert.equal((await call("admin", "POST", "/api/bulk/restore", { type: "task", ids: [loop!.id] })).status, 200);
+    const cur = (await call("admin", "GET", `/api/records/task/${u!.id}`)).body;
+    assert.equal((await call("admin", "POST", "/api/batch", { ops: [{ op: "update", type: "task", id: u!.id, version: v(cur), fields: { entity: { type: "task", id: loop!.id } } }] })).status, 200);
+    const cur2 = (await call("admin", "GET", `/api/records/task/${loop!.id}`)).body;
+    assert.equal((await call("admin", "POST", "/api/batch", { ops: [{ op: "update", type: "task", id: loop!.id, version: v(cur2), fields: { entity: { type: "task", id: u!.id } } }] })).status, 200);
+    const pair = await call("admin", "POST", "/api/bulk/delete", { type: "task", ids: [loop!.id, u!.id] });
+    assert.equal(pair.status, 200, JSON.stringify(pair.body));
+    const vias = [(await row("e_task", loop!.id)).deleted_via, (await row("e_task", u!.id)).deleted_via];
+    assert.ok(vias.includes(null), `one of a loop stays a Trash entry: ${JSON.stringify(vias)}`);
+    const pairBack = await call("admin", "POST", "/api/bulk/restore", { type: "task", ids: [loop!.id, u!.id] });
+    assert.equal(pairBack.status, 200, JSON.stringify(pairBack.body));
+
+    // The tasks model changes after a shot went to the Trash: restoring the shot still brings its tasks back.
+    assert.equal((await call("admin", "POST", "/api/bulk/delete", { type: "shot", ids: [shot!.id] })).status, 200);
+    assert.equal((await call("admin", "PATCH", "/api/settings", { "tasks.model": { type: "task", name: "name" } })).status, 200);
+    const listed = (await call("admin", "GET", "/api/trash?type=shot")).body.entries.find((e: Body) => e.id === shot!.id);
+    assert.equal(listed.with, 1, "still counted");
+    assert.equal((await call("admin", "POST", "/api/bulk/restore", { type: "shot", ids: [shot!.id] })).status, 200);
+    assert.ok((await live("task")).includes(t!.id), "came back without the model");
+    assert.equal((await call("admin", "PATCH", "/api/settings", { "tasks.model": { type: "task", link: "entity", name: "name" } })).status, 200);
+  });
+
   test("realtime: subscribers get a removal when a record goes to the Trash and the record back on restore", async () => {
     const ws = new WebSocket(wsUrl, { headers: { authorization: `Bearer ${tokens.ann}` } });
     const inbox: Body[] = [];
@@ -247,7 +305,7 @@ describe("trash", { skip: skipWithoutDb }, () => {
       await next((m) => m.t === "hello");
       ws.send(JSON.stringify({ t: "sub", sub: "tasks", type: "task", sort: [{ field: "id" }] }));
       const view = await next((m) => m.t === "view" && m.sub === "tasks");
-      assert.equal((view.ids as unknown[]).length, tasks.length);
+      assert.equal((view.ids as unknown[]).length, (await live("task")).length);
       const changes = (m: Body) => (m.changes as Body[]).filter((c) => c.sub === "tasks");
       const isDelta = (m: Body) => m.t === "delta" && changes(m).length > 0;
       assert.equal((await call("ann", "POST", "/api/bulk/delete", { type: "shot", ids: [shots[1]] })).status, 200);

@@ -11,8 +11,8 @@ BEGIN
   FOR t IN SELECT table_name FROM entity_types LOOP
     EXECUTE format('ALTER TABLE %I ADD COLUMN IF NOT EXISTS deleted_by bigint, ADD COLUMN IF NOT EXISTS deleted_via text', t);
     EXECUTE format('UPDATE %I SET deleted_by = updated_by WHERE deleted_at IS NOT NULL AND deleted_by IS NULL', t);
-    EXECUTE format('CREATE INDEX IF NOT EXISTS %I ON %I (deleted_at DESC, id DESC) WHERE deleted_at IS NOT NULL', t || '_trash', t);
-    EXECUTE format('CREATE INDEX IF NOT EXISTS %I ON %I (deleted_via) WHERE deleted_via IS NOT NULL', t || '_trash_via', t);
+    EXECUTE format('CREATE INDEX IF NOT EXISTS %I ON %I (deleted_at DESC, id DESC) WHERE deleted_at IS NOT NULL', 'trash_' || t, t);
+    EXECUTE format('CREATE INDEX IF NOT EXISTS %I ON %I (deleted_via) WHERE deleted_via IS NOT NULL', 'trash_via_' || t, t);
   END LOOP;
 END $$;
 
