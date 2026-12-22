@@ -114,15 +114,28 @@ async function saveFromDialog(record, field, value, log, onSaved) {
  */
 export async function saveBulk(type, ids, set) {
   try {
-    const { tx, changed } = await api("POST", "/bulk/update", { type, ids, set, expectedCount: ids.length });
-    // Nothing changed (every record already had the value): there is no transaction to undo.
-    if (tx === null || tx === undefined || !changed) showMessage(t("undo.nothingChanged"));
-    else showUndo(t("undo.bulkChanged", { count: changed }), () => api("POST", "/undo", { tx }));
+    await saveBulkChanges(type, ids, set);
     return true;
   } catch (e) {
     showError(saveErrorText(e));
     return false;
   }
+}
+
+/**
+ * Sets and computes fields on many records in one journal transaction (ADR-0017); the toast offers to undo it. Throws
+ * when the server refuses, for the caller to show (nothing was written then).
+ * @param {string} type
+ * @param {number[]} ids
+ * @param {Record<string, unknown>} set
+ * @param {Record<string, object>} [compute] changes from each record's value: `{ add }`, `{ append }`, `{ remove }`
+ */
+export async function saveBulkChanges(type, ids, set, compute = {}) {
+  const body = { type, ids, expectedCount: ids.length, ...(Object.keys(set).length ? { set } : {}), ...(Object.keys(compute).length ? { compute } : {}) };
+  const { tx, changed } = await api("POST", "/bulk/update", body);
+  // Nothing changed (every record already had the value): there is no transaction to undo.
+  if (tx === null || tx === undefined || !changed) showMessage(t("undo.nothingChanged"));
+  else showUndo(t("undo.bulkChanged", { count: changed }), () => api("POST", "/undo", { tx }));
 }
 
 /**

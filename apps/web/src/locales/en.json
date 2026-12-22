@@ -1004,7 +1004,6 @@
   "batch.title": "Batch edit:",
   "batch.tooMany": "At most {max} records at once",
   "batch.setField": "Set {field}…",
-  "batch.more": "Other field…",
   "batch.clear": "Clear",
   "batch.nothingChosen": "Nothing chosen",
   "batch.chosenCount": {
@@ -1037,6 +1036,56 @@
   },
   "rowMenu.noClipboard": "The browser did not allow copying. Allow clipboard access for this site and try again.",
   "rowMenu.addToList": "Add to list…",
+  "bulkEdit.action": {
+    "one": "Edit {count} record…",
+    "other": "Edit {count} records…"
+  },
+  "bulkEdit.title": {
+    "one": "Edit {count} {type}",
+    "other": "Edit {count} {type}"
+  },
+  "bulkEdit.addField": "Add a field",
+  "bulkEdit.removeField": "Remove this field from the edit",
+  "bulkEdit.field": "Field",
+  "bulkEdit.operation": "Operation",
+  "bulkEdit.op.set": "Set to",
+  "bulkEdit.op.clear": "Clear",
+  "bulkEdit.op.shift": "Shift by",
+  "bulkEdit.op.add": "Add",
+  "bulkEdit.op.remove": "Remove",
+  "bulkEdit.days": "days",
+  "bulkEdit.shiftBy": "Amount, negative to go back",
+  "bulkEdit.shiftDays": "Days, negative to go back",
+  "bulkEdit.clearHint": "The field will be empty",
+  "bulkEdit.willChange": {
+    "one": "Applies to {count} record, in one change you can undo.",
+    "other": "Applies to {count} records, in one change you can undo."
+  },
+  "bulkEdit.nowEmpty": "Now: empty",
+  "bulkEdit.nowOne": "Now: {value}",
+  "bulkEdit.nowFew": {
+    "one": "Now: {values}",
+    "other": "Now {count} values: {values}"
+  },
+  "bulkEdit.nowMixed": {
+    "one": "Now: mixed",
+    "other": "Now: mixed, {count} different values"
+  },
+  "bulkEdit.nowLoaded": {
+    "one": "(of {count} record loaded)",
+    "other": "(of {count} records loaded)"
+  },
+  "bulkEdit.error.nothing": "Add a field to change.",
+  "bulkEdit.error.twice": "{field} is in the edit twice. Remove one of them.",
+  "bulkEdit.error.shiftNumber": "Enter how much to shift {field} by.",
+  "bulkEdit.error.shiftWhole": "{field} shifts by whole steps. Enter a whole number.",
+  "bulkEdit.error.noItems": "Choose what to add to or remove from {field}.",
+  "bulkEdit.selectionChanged": "The selection changed while the dialog was open. Nothing was changed; close the dialog and try again.",
+  "bulkEdit.notAllowed": "you may not change it",
+  "bulkEdit.error.emptySet": "Choose a value for {field}, or pick Clear to empty it.",
+  "bulkEdit.unreachable": "Nothing was changed: {record} cannot be changed. It was deleted, or it is outside what you may edit. Leave it out of the selection and try again.",
+  "bulkEdit.refusedField": "Nothing was changed: {field} of {record} was refused ({reason}). Leave the record out of the selection or change the value.",
+  "bulkEdit.refused": "Nothing was changed: {record} was refused ({reason}). Leave it out of the selection or change the values.",
   "deck.openIn": "Open in",
   "deck.offline": "Coreline Deck is not running on your workstation",
   "deck.gone": "Coreline Deck on {device} disconnected before it answered.",
