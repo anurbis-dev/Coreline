@@ -6701,6 +6701,32 @@ a.ct-overview__part:focus-visible {
   display: none;
 }
 
+/* A tapped bar's tooltip on a phone: a sheet across the screen, at the bottom or the top (ADR-0071 amendment "tooltip
+   on touch"). */
+.ct-gantt__tip--sheet {
+  top: auto;
+  right: 0;
+  bottom: 0;
+  max-width: none;
+  max-height: 50vh;
+  overflow: auto;
+  overscroll-behavior: contain;
+  /* Scrolled with a finger when it is taller than half the screen; a press on it does not close it. */
+  pointer-events: auto;
+  padding: var(--ct-space-3) var(--ct-space-4) calc(var(--ct-space-3) + env(safe-area-inset-bottom, 0px));
+  font-size: var(--ct-text-md);
+  border-width: 1px 0 0;
+  border-radius: 12px 12px 0 0;
+}
+
+.ct-gantt__tip--sheet.ct-gantt__tip--top {
+  top: 0;
+  bottom: auto;
+  padding: calc(var(--ct-space-3) + env(safe-area-inset-top, 0px)) var(--ct-space-4) var(--ct-space-3);
+  border-width: 0 0 1px;
+  border-radius: 0 0 12px 12px;
+}
+
 .ct-gantt__tip-name {
   display: block;
   overflow-wrap: anywhere;

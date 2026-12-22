@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { holidaySet } from "/shared/calendar.ts";
-import { barOf, dayOf, defaultRange, dragDates, drawnTaskFields, farLinks, ganttModelOf, ganttTip, groupDrag, marqueeHits, partAt, pausesOf, splitDatesOf, startsTooEarly, upstreamOf, valueOf, workdayDrag, workdaysOn } from "./gantt.js";
+import { barOf, dayOf, defaultRange, dragDates, drawnTaskFields, farLinks, ganttModelOf, ganttTip, groupDrag, marqueeHits, partAt, pausesOf, splitDatesOf, startsTooEarly, TAP_HOLD, TAP_MOVE, tapShowsTip, tipPlace, upstreamOf, valueOf, workdayDrag, workdaysOn } from "./gantt.js";
 
 const f = (/** @type {string} */ key, /** @type {string} */ type) => ({ key, label: key, type, required: false, filterable: true, unique: false, builtin: false, description: "" });
 const task = { key: "task", fields: [f("name", "text"), f("start", "date"), f("due", "date"), f("upstream_tasks", "multi_entity"), f("pauses", "date_ranges")] };
@@ -242,4 +242,33 @@ test("studio holidays: drags skip them like weekends; the tooltip leaves them ou
   assert.equal(tip.holiday, "Studio day");
   assert.equal(ganttTip({ name: "Comp", bar: week, day: /** @type {number} */ (dayOf("2027-01-07", "date")), holidays }).holiday, null);
   assert.equal(ganttTip({ name: "Comp", bar: week }).workdays, 5);
+});
+
+test("tooltip on touch: a short touch or pen tap shows it; a mouse, a long press or a menu does not", () => {
+  assert.equal(tapShowsTip({ pointerType: "touch", held: 120, moved: 0, menu: false }), true);
+  assert.equal(tapShowsTip({ pointerType: "pen", held: 120, moved: 0, menu: false }), true);
+  assert.equal(tapShowsTip({ pointerType: "mouse", held: 120, moved: 0, menu: false }), false);
+  assert.equal(tapShowsTip({ pointerType: "", held: 120, moved: 0, menu: false }), false);
+  assert.equal(tapShowsTip({ pointerType: "touch", held: TAP_HOLD, moved: 0, menu: false }), false);
+  assert.equal(tapShowsTip({ pointerType: "touch", held: 120, moved: 0, menu: true }), false);
+  // A swipe over a bar (down, which a bar cannot scroll) is not a tap.
+  assert.equal(tapShowsTip({ pointerType: "touch", held: 120, moved: TAP_MOVE, menu: false }), false);
+  assert.equal(tapShowsTip({ pointerType: "touch", held: 120, moved: 3, menu: false }), true);
+});
+
+test("tooltip place: inside the viewport, next to the mouse, under the focused bar, centred on a tap", () => {
+  const viewport = { w: 800, h: 600 };
+  const size = { w: 200, h: 100 };
+  const bar = { left: 300, top: 200, bottom: 220 };
+  const point = { x: 400, y: 210 };
+  assert.deepEqual(tipPlace({ by: "mouse", size, point, bar, paneLeft: 0, viewport }), { x: 412, y: 230 });
+  assert.deepEqual(tipPlace({ by: "focus", size, point, bar, paneLeft: 0, viewport }), { x: 300, y: 226 });
+  // A bar starting left of the pane: the tooltip starts at the pane.
+  assert.deepEqual(tipPlace({ by: "focus", size, point, bar: { ...bar, left: -50 }, paneLeft: 20, viewport }), { x: 20, y: 226 });
+  assert.deepEqual(tipPlace({ by: "touch", size, point, bar, paneLeft: 0, viewport }), { x: 300, y: 226 });
+  // No room under the bar: above it.
+  assert.deepEqual(tipPlace({ by: "touch", size, point: { x: 400, y: 560 }, bar: { left: 0, top: 550, bottom: 570 }, paneLeft: 0, viewport }), { x: 300, y: 444 });
+  // At the screen's edge: kept inside.
+  assert.deepEqual(tipPlace({ by: "touch", size, point: { x: 790, y: 210 }, bar, paneLeft: 0, viewport }), { x: 596, y: 226 });
+  assert.deepEqual(tipPlace({ by: "touch", size, point: { x: 10, y: 210 }, bar, paneLeft: 0, viewport }), { x: 4, y: 226 });
 });
