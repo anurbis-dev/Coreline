@@ -339,7 +339,7 @@ export async function scheduleTask(pool: pg.Pool, schema: LoadedSchema, access: 
     plan = async (client) => {
       const since = Number((await client.query("SELECT seq FROM journal_counter")).rows[0].seq);
       const dependents = await dependentsOf(client, schema, access, type, deps, roots, MAX_WALKED);
-      await client.query(`SELECT 1 FROM "${task.table}" WHERE id = ANY($1::bigint[]) ORDER BY id FOR UPDATE`, [[...roots, ...dependents.map((r) => r.id)]]);
+      await client.query(`SELECT 1 FROM "${task.table}" WHERE id = ANY($1::bigint[]) ORDER BY id FOR NO KEY UPDATE`, [[...roots, ...dependents.map((r) => r.id)]]);
       await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`coreline:dependencies:${type}`]);
       const written = await client.query(
         "SELECT 1 FROM events WHERE seq > $1 AND entity_type = $2 AND (op IN ('create', 'restore') OR changes ? $3) LIMIT 1",

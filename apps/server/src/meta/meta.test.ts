@@ -72,7 +72,7 @@ describe("metadata service", { skip: skipWithoutDb }, () => {
     const idx = await db.pool.query(`SELECT indexname FROM pg_indexes WHERE tablename = 'e_shot' ORDER BY 1`);
     assert.deepEqual(
       idx.rows.map((r) => r.indexname),
-      ["e_shot_f_code", "e_shot_f_code_trgm", "e_shot_pkey", "e_shot_updated"],
+      ["e_shot_f_code", "e_shot_f_code_trgm", "e_shot_pkey", "e_shot_updated", "trash_e_shot", "trash_via_e_shot"],
     );
   });
 

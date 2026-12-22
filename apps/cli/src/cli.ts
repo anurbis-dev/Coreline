@@ -81,6 +81,8 @@ Bulk         bulk TYPE (--ids 1,2,3 | --filter JSON) [--set k=v...] [--add field
                   [--remove field=JSON...] [--expect COUNT]      (one transaction; prints its tx for undo)
                   [--move field=JSON...] [--before field=JSON...]   (ADR-0043: place appended / moved list items)
              undo TX [--partial]
+Trash        trash list [--type T] [--project ID] [--limit N] [--all]   (ADR-0076; newest first, records trashed directly)
+             trash put TYPE --ids 1,2 [--expect N] | trash restore TYPE --ids 1,2 [--expect N]   (a parent's tasks go and come back with it; prints tx for undo)
 Import       import TYPE FILE|- [--map COLUMN=field,...] [--match FIELD] [--project ID] [--dry-run] [--tz ZONE]   (ADR-0063; CSV with a header row)
              import TYPE FILE.edl --edl --fps N [--start FRAME] [--handles N] --map name=code,cut_in=cut_in,... (EDL columns: order, name, reel,
                   clip, duration, source_in, source_out, record_in, record_out, head_in, cut_in, cut_out, tail_out; undo with the printed tx)
@@ -368,6 +370,8 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
     case "dashboards":
     case "dashboard":
       return dashboards(rest, io);
+    case "trash":
+      return trash(rest, io, print);
     case "undo": {
       const { values, positionals } = parse(rest, { partial: { type: "boolean" } });
       const [tx] = need(positionals, 1, "undo TX [--partial]");
@@ -2049,6 +2053,43 @@ async function layouts(rest: string[], io: Io): Promise<unknown> {
     case "check":
       if (!values.user) throw new CliError(EXIT.usage, "layouts check needs --user ID");
       return (await client(io)).call("GET", `/api/record-layouts/check?${at}&user=${int(values.user, "--user")}`);
+    default:
+      throw new CliError(EXIT.usage, usage);
+  }
+}
+
+/** The Trash (ADR-0076): list it, move records to it, restore them. */
+async function trash(rest: string[], io: Io, print: (v: unknown) => void): Promise<unknown> {
+  const [action, ...more] = rest;
+  const usage = "trash list [--type T] [--project ID] [--limit N] [--all] | trash put TYPE --ids 1,2 [--expect N] | trash restore TYPE --ids 1,2 [--expect N]";
+  const api = await client(io);
+  switch (action) {
+    case "list": {
+      const { values } = parse(more, { type: { type: "string" }, project: { type: "string" }, limit: { type: "string" }, all: { type: "boolean" } });
+      const q = new URLSearchParams();
+      if (values.type) q.set("type", values.type);
+      if (values.project) q.set("project", String(int(values.project, "--project")));
+      if (values.limit) q.set("limit", String(int(values.limit, "--limit")));
+      if (!values.all) return api.call("GET", `/api/trash?${q}`);
+      // --all: every page, one entry per line (JSON lines), so a long Trash streams.
+      let cursor: string | null = null;
+      do {
+        if (cursor) q.set("cursor", cursor);
+        const page = (await api.call("GET", `/api/trash?${q}`)) as { entries: unknown[]; nextCursor: string | null };
+        for (const e of page.entries) print(e);
+        cursor = page.nextCursor;
+      } while (cursor);
+      return undefined;
+    }
+    case "put":
+    case "restore": {
+      const { values, positionals } = parse(more, { ids: { type: "string" }, expect: { type: "string" } });
+      const [type] = need(positionals, 1, `trash ${action} TYPE --ids 1,2 [--expect N]`);
+      if (!values.ids) throw new CliError(EXIT.usage, `trash ${action} needs --ids 1,2,3`);
+      const body: Record<string, unknown> = { type, ids: values.ids.split(",").map((x) => int(x.trim(), "--ids")) };
+      if (values.expect !== undefined) body.expectedCount = int(values.expect, "--expect");
+      return api.call("POST", action === "put" ? "/api/bulk/delete" : "/api/bulk/restore", body);
+    }
     default:
       throw new CliError(EXIT.usage, usage);
   }

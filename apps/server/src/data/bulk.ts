@@ -8,7 +8,7 @@ import type { LoadedSchema } from "../meta/meta.ts";
 import { PROJECT_TYPE } from "../meta/meta.ts";
 import { queryIds, queryRecords } from "./query.ts";
 import { canonical } from "./records.ts";
-import { applyBatch, type FieldChange, type WriteOp } from "./write.ts";
+import { applyBatch, MAX_CASCADED_BATCH, type FieldChange, type WriteOp } from "./write.ts";
 
 export const MAX_BULK = 5000;
 
@@ -178,6 +178,7 @@ export async function undoTransaction(
   }
   if (conflicts.length && !options.partial) throw new BulkError(409, `${conflicts.length} changes were made again since; undo the rest with partial`, { conflicts });
   if (!ops.length) return { tx: null, undone: 0, conflicts };
-  const res = await applyBatch(pool, schema, access.user.id, ops, access, { maxOps: MAX_BULK * 2 });
+  // A Move to Trash takes records along (ADR-0076): its undo restores as many.
+  const res = await applyBatch(pool, schema, access.user.id, ops, access, { maxOps: MAX_CASCADED_BATCH });
   return { tx: res.seq?.first ?? null, undone: ops.length, conflicts };
 }

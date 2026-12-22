@@ -5,6 +5,7 @@
 import { t } from "../../i18n/index.js";
 import { usedFields } from "../../lib/project-settings.js";
 import { MAX_REGENERATE_RECORDS, regenerableFields } from "../../lib/regenerate.js";
+import { MAX_BULK } from "../../lib/bulk-edit.js";
 import { links } from "../../lib/links.js";
 import { contextSelection } from "../../lib/selection.js";
 import { MAX_APPLY } from "../../lib/task-templates.js";
@@ -15,7 +16,7 @@ import { openMenu } from "../../ui/popover.js";
 import { showError, showMessage } from "../../ui/toast.js";
 import { confirmRegenerate } from "../regenerate-dialog.js";
 import { canAddToList } from "./add-to-list.js";
-import { MAX_BULK } from "./batch-bar.js";
+import { editableFields, openEditDialog } from "./edit-dialog.js";
 
 /**
  * @typedef {import("../ct-grid.js").CtGrid} Page
@@ -86,22 +87,25 @@ export function rowMenuItems(page, id, fieldKey) {
     ]);
   }
 
-  // 2. Set the clicked column's field (one row: its own editor in the cell; several: the batch dialog).
+  // 2. Edit several fields in one dialog; set the clicked column's field (one row: its own editor in the cell; several:
+  // the dialog starting with that field).
   const field = fieldKey ? settableField(page, fieldKey) : null;
+  /** @type {MenuItem[]} */
+  const edits = [];
+  const limit = tooMany ? { disabled: true, hint: t("batch.tooMany", { max: MAX_BULK }) } : {};
+  if (editableFields(page).length) edits.push({ label: t("bulkEdit.action", { count }), ...limit, onSelect: () => void openEditDialog(page, ids, field?.key ?? null) });
   if (field) {
-    groups.push([
-      {
-        label: t("rowMenu.setField", { field: field.label }),
-        disabled: tooMany,
-        ...(tooMany ? { hint: t("batch.tooMany", { max: MAX_BULK }) } : {}),
-        onSelect: () => {
-          const cell = one ? page.cellElement(id, field.key) : null;
-          if (one && cell && record) editField(cell, field, record, page.fieldCtx);
-          else void page.batch.editOther(field);
-        },
+    edits.push({
+      label: t("rowMenu.setField", { field: field.label }),
+      ...limit,
+      onSelect: () => {
+        const cell = one ? page.cellElement(id, field.key) : null;
+        if (one && cell && record) editField(cell, field, record, page.fieldCtx);
+        else void openEditDialog(page, ids, field.key);
       },
-    ]);
+    });
   }
+  if (edits.length) groups.push(edits);
 
   // 3. Copy the rows as tab-separated text of the visible columns, for a spreadsheet.
   groups.push([{ label: one ? t("rowMenu.copyRow") : t("rowMenu.copyRows", { count }), disabled: tooMany, onSelect: () => void copyRows(page, ids) }]);
@@ -129,7 +133,8 @@ export function rowMenuItems(page, id, fieldKey) {
   }
   if (actions.length) groups.push(actions);
 
-  const title = one ? (record && type.displayField ? fieldText(schema, /** @type {Field} */ (type.fields.find((f) => f.key === type.displayField)), record.fields[type.displayField]) : "") || `${type.label} #${id}` : t("rowMenu.title", { count, type: type.labelPlural || type.label });
+  const display = type.fields.find((f) => f.key === type.displayField);
+  const title = one ? (record && display ? fieldText(schema, display, record.fields[display.key]) : "") || `${type.label} #${id}` : t("rowMenu.title", { count, type: type.labelPlural || type.label });
   return [{ heading: title }, ...groups.flatMap((g, i) => (i ? [{ separator: true }, ...g] : g))];
 }
 

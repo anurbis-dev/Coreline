@@ -8947,3 +8947,75 @@ details.ct-create__group:not([open]) {
 .ct-overview__menu {
   margin-left: auto;
 }
+
+/* "Edit N records…" (stage p27): one row per field: the field, its operation, its value, remove; what the records
+   hold now under it. On a phone the value goes under the field and operation. */
+.ct-bulk-edit__box {
+  min-width: min(40rem, 100%);
+}
+
+.ct-bulk-edit {
+  display: grid;
+  gap: var(--ct-space-2);
+}
+
+.ct-bulk-edit__row {
+  display: grid;
+  grid-template-columns: minmax(8rem, 12rem) minmax(6rem, 8rem) minmax(10rem, 1fr) auto;
+  gap: var(--ct-space-1) var(--ct-space-2);
+  align-items: center;
+}
+
+.ct-bulk-edit__value {
+  min-width: 0;
+}
+
+.ct-bulk-edit__value > .ct-input,
+.ct-bulk-edit__shift {
+  width: 100%;
+}
+
+.ct-bulk-edit__value .ct-field__input {
+  height: auto;
+  min-height: var(--ct-touch);
+  padding: 0.25rem var(--ct-space-2);
+}
+
+.ct-bulk-edit__shift-box {
+  display: flex;
+  align-items: center;
+  gap: var(--ct-space-1);
+}
+
+.ct-bulk-edit__remove {
+  width: 28px;
+  height: 28px;
+}
+
+.ct-bulk-edit__now {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+
+.ct-bulk-edit__add {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ct-space-1);
+  justify-self: start;
+  margin-top: var(--ct-space-2);
+}
+
+.ct-bulk-edit__count {
+  margin-top: var(--ct-space-3);
+}
+
+@media (max-width: 600px) {
+  .ct-bulk-edit__row {
+    grid-template-columns: 1fr 1fr auto;
+  }
+
+  .ct-bulk-edit__value {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+}
