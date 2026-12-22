@@ -9,9 +9,9 @@ export const READS = ["query", "count", "aggregate", "group-counts", "columns", 
 export type ReadKind = (typeof READS)[number];
 
 export const MAX_WIDGETS = 20;
-/** Chart displays (ADR-0063): an aggregate with one grouping and one measure. */
-export const CHART_DISPLAYS = ["bar", "pie", "line"] as const;
-const CHART_OPS = ["count", "sum", "avg"];
+/** Chart displays (ADR-0063, ADR-0074): an aggregate read drawn as a chart, checked by shape when saved. */
+export const CHART_DISPLAYS = ["bar", "pie", "line", "kpi", "pivot", "burnup", "burndown"] as const;
+const CHART_OPS = ["count", "sum", "avg", "min", "max"];
 const LINE_BUCKETS = ["day", "week", "month", "year"];
 const KEY = /^[a-z][a-z0-9_]{0,39}$/;
 const MAX_BODY = 8192;
@@ -106,21 +106,63 @@ export function isWidget(v: unknown): v is Widget {
   return !(CHART_DISPLAYS as readonly string[]).includes(o.display) || isChart(o.display, o.read, o.body as Record<string, unknown>);
 }
 
+type Obj = Record<string, unknown>;
+
+/** A grouping's field and bucket, or null when it is neither a field path nor `{ field, bucket? }`. */
+function groupOf(g: unknown): { field: string; bucket?: unknown } | null {
+  if (typeof g === "string") return { field: g };
+  if (g === null || typeof g !== "object" || Array.isArray(g) || typeof (g as Obj).field !== "string") return null;
+  return g as { field: string; bucket?: unknown };
+}
+
+const isDateBucket = (b: unknown) => typeof b === "string" && LINE_BUCKETS.includes(b);
+
+/** The measure of a chart: a count, or a sum, average, minimum or maximum of one field. */
+function isMeasure(a: unknown, ops: readonly string[] = CHART_OPS): boolean {
+  if (a === null || typeof a !== "object" || Array.isArray(a)) return false;
+  const m = a as Obj;
+  if (!ops.includes(m.op as string)) return false;
+  return m.op === "count" ? m.field === undefined : typeof m.field === "string";
+}
+
 /**
- * A chart's read (ADR-0063): `aggregate` grouped by one field, measured by one count, sum or average (a pie by a
- * count or sum: shares of an average mean nothing). A line groups by a date bucket, bars and pies by a value. Fields
- * are checked per reader when the setting is read, and by the aggregate itself.
+ * A chart's read (ADR-0063, ADR-0074): always `aggregate`; the groupings and measures each display draws.
+ * - bar: one or two groupings (the second stacks or groups the bars), any bucket; one measure.
+ * - pie: one grouping without a bucket, a count or sum (shares of an average, minimum or maximum mean nothing).
+ * - line: a date bucket first, an optional second grouping without a bucket as series; one measure.
+ * - kpi: no grouping, or one date bucket (this period against the previous one); one measure.
+ * - pivot: two groupings (rows and columns), any bucket; one measure.
+ * - burnup / burndown: one date bucket of a "done on" field; a count (the scope), and optionally a percent of done
+ *   values (statuses, choices or a checkbox) that says which dated records are done.
+ * Fields are checked per reader when the widget is read (`widgetVisible`), and by the aggregate itself.
  */
-function isChart(display: string, read: unknown, b: Record<string, unknown>): boolean {
-  if (read !== "aggregate" || !Array.isArray(b.groupBy) || b.groupBy.length !== 1) return false;
-  const g = b.groupBy[0] as unknown;
-  const bucket = g !== null && typeof g === "object" ? (g as { bucket?: unknown }).bucket : undefined;
-  if (typeof g !== "string" && (g === null || typeof g !== "object" || typeof (g as { field?: unknown }).field !== "string")) return false;
-  if (display === "line" ? typeof bucket !== "string" || !LINE_BUCKETS.includes(bucket) : bucket !== undefined) return false;
-  if (!Array.isArray(b.aggregates) || b.aggregates.length !== 1) return false;
-  const a = b.aggregates[0] as { op?: unknown; field?: unknown } | null;
-  if (a === null || typeof a !== "object" || !CHART_OPS.includes(a.op as string) || (display === "pie" && a.op === "avg")) return false;
-  return a.op === "count" ? a.field === undefined : typeof a.field === "string";
+function isChart(display: string, read: unknown, b: Obj): boolean {
+  if (read !== "aggregate" || !Array.isArray(b.aggregates)) return false;
+  const groups = b.groupBy === undefined ? [] : Array.isArray(b.groupBy) ? b.groupBy.map(groupOf) : null;
+  if (groups === null || groups.some((g) => g === null)) return false;
+  const gs = groups as Array<{ field: string; bucket?: unknown }>;
+  const bucketOk = (g: { bucket?: unknown }) => g.bucket === undefined || isDateBucket(g.bucket);
+  const aggs = b.aggregates as unknown[];
+  const one = aggs.length === 1 && isMeasure(aggs[0]);
+  switch (display) {
+    case "bar":
+      return (gs.length === 1 || gs.length === 2) && gs.every(bucketOk) && one;
+    case "pie":
+      return gs.length === 1 && gs[0]!.bucket === undefined && aggs.length === 1 && isMeasure(aggs[0], ["count", "sum"]);
+    case "line":
+      return (gs.length === 1 || gs.length === 2) && isDateBucket(gs[0]!.bucket) && (gs.length === 1 || gs[1]!.bucket === undefined) && one;
+    case "kpi":
+      return (gs.length === 0 || (gs.length === 1 && isDateBucket(gs[0]!.bucket))) && one;
+    case "pivot":
+      return gs.length === 2 && gs.every(bucketOk) && one;
+    case "burnup":
+    case "burndown": {
+      if (gs.length !== 1 || !isDateBucket(gs[0]!.bucket) || aggs.length < 1 || aggs.length > 2 || !isMeasure(aggs[0], ["count"])) return false;
+      const done = aggs[1] as Obj | undefined;
+      return done === undefined || (done !== null && typeof done === "object" && done.op === "percent" && typeof done.field === "string" && Array.isArray(done.values) && done.values.length > 0 && done.values.length <= 100);
+    }
+  }
+  return false;
 }
 
 export function isWidgetList(v: unknown, max: number = MAX_WIDGETS): v is Widget[] {
@@ -141,7 +183,6 @@ export function isOverview(v: unknown): v is OverviewSetting {
 }
 
 type Schema = Access["schema"];
-type Obj = Record<string, unknown>;
 
 const isObj = (v: unknown): v is Obj => v !== null && typeof v === "object" && !Array.isArray(v);
 const only = (o: Obj, keys: readonly string[]) => Object.keys(o).every((k) => keys.includes(k));

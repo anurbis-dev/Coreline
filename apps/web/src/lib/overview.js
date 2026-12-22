@@ -1,6 +1,8 @@
 // The project overview (ADR-0062, plan B1), the pure part: which widgets a project shows, the one request that loads
 // them, where a click leads, and the shapes the displays read from the answers.
 
+import { readBodyOf } from "./charts.js";
+
 /**
  * @typedef {{ key: string, display: string, read: string, body: Record<string, unknown>, title?: string, titleKey?: string,
  *   type?: string, filter?: unknown, grid?: { x: number, y: number, w: number, h: number }, options?: Record<string, unknown> }} Widget
@@ -15,7 +17,7 @@ export const OVERVIEW = 'ui.overview';
 export const MAX_WIDGETS = 20;
 
 /** Displays this client draws; a widget with another one is skipped (a newer server may know more). */
-export const DISPLAYS = ["progress", "breakdown", "list", "strip", "activity", "team", "bar", "pie", "line"];
+export const DISPLAYS = ["progress", "breakdown", "list", "strip", "activity", "team", "bar", "pie", "line", "kpi", "pivot", "burnup", "burndown"];
 
 /**
  * The widgets of a project: its own list when the setting has one, else the studio's; only displays this client knows.
@@ -57,7 +59,7 @@ export function drawable(list) {
 /**
  * The single `read-many` body that loads a page's widgets; on a project's page the server limits each read to the
  * project (ADR-0062), on the studio's page (no project) reads run across the reader's projects. Relative dates count
- * in the viewer's zone. Widgets that read nothing (`read: "none"`, a note) are not sent.
+ * in the viewer's zone (a KPI over a date bucket reads only its two periods, `readBodyOf`). Widgets that read nothing (`read: "none"`, a note) are not sent.
  * @param {Widget[]} widgets
  * @param {number | null} projectId
  * @param {string} [timeZone]
@@ -66,7 +68,7 @@ export function readManyBody(widgets, projectId, timeZone) {
   return {
     ...(projectId !== null ? { project: projectId } : {}),
     ...(timeZone ? { timeZone } : {}),
-    requests: widgets.filter((w) => w.read !== "none").map((w) => ({ key: w.key, read: w.read, body: w.body })),
+    requests: widgets.filter((w) => w.read !== "none").map((w) => ({ key: w.key, read: w.read, body: readBodyOf(w) })),
   };
 }
 

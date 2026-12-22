@@ -10,7 +10,48 @@ import { AuthService } from "../auth/auth.ts";
 import { PermissionService } from "../auth/permissions.ts";
 import { createTestDb, skipWithoutDb, type TestDb } from "../db/testing.ts";
 import { ensureStarterSetup, STARTER_OVERVIEW } from "../setup/starter.ts";
-import type { Widget } from "./overview.ts";
+import { isWidget, type Widget } from "./overview.ts";
+
+test("chart shapes (ADR-0074): each display's groupings and measures are checked when saved", () => {
+  const w = (display: string, groupBy: unknown[] | undefined, aggregates: unknown[], options?: Record<string, unknown>) =>
+    isWidget({ key: "c", display, read: "aggregate", type: "shot", body: { type: "shot", ...(groupBy ? { groupBy } : {}), aggregates }, ...(options ? { options } : {}) });
+  const count = [{ key: "m", op: "count" }];
+  const week = { field: "created_at", bucket: "week" };
+  // Bars: one or two groupings, buckets allowed; every measure.
+  assert.equal(w("bar", ["status", "sequence"], count, { stacked: true, percent: true }), true);
+  assert.equal(w("bar", [week, "status"], [{ key: "m", op: "max", field: "cut_in" }]), true);
+  assert.equal(w("bar", ["status", "sequence", "code"], count), false);
+  assert.equal(w("bar", ["status"], [{ key: "m", op: "median", field: "cut_in" }]), false);
+  assert.equal(w("bar", ["status"], [{ key: "m", op: "min" }]), false, "min needs a field");
+  // Pies: one plain grouping, a count or a sum; a donut is an option.
+  assert.equal(w("pie", ["status"], count, { donut: true }), true);
+  assert.equal(w("pie", ["status"], [{ key: "m", op: "min", field: "cut_in" }]), false);
+  assert.equal(w("pie", ["status", "sequence"], count), false);
+  assert.equal(w("pie", [week], count), false);
+  // Lines: a date bucket first, an optional plain series grouping.
+  assert.equal(w("line", [week, "status"], count, { cumulative: true, area: true }), true);
+  assert.equal(w("line", ["status", week], count), false);
+  assert.equal(w("line", [week, week], count), false);
+  // KPI: nothing, or one date bucket.
+  assert.equal(w("kpi", undefined, count), true);
+  assert.equal(w("kpi", [], [{ key: "m", op: "sum", field: "cut_in" }]), true);
+  assert.equal(w("kpi", [week], count, { compare: "previous" }), true);
+  assert.equal(w("kpi", ["status"], count), false);
+  assert.equal(w("kpi", undefined, [...count, ...count]), false);
+  // Pivot: two groupings.
+  assert.equal(w("pivot", ["sequence", "status"], [{ key: "m", op: "avg", field: "cut_in" }]), true);
+  assert.equal(w("pivot", ["status"], count), false);
+  // Burn charts: a date bucket, the scope count, an optional percent of done values.
+  const done = { key: "done", op: "percent", field: "status", values: ["fin"] };
+  assert.equal(w("burnup", [week], [...count, done]), true);
+  assert.equal(w("burndown", [week], count), true);
+  assert.equal(w("burnup", ["status"], [...count, done]), false);
+  assert.equal(w("burnup", [week], [{ key: "m", op: "sum", field: "cut_in" }]), false);
+  assert.equal(w("burnup", [week], [...count, { key: "done", op: "percent", field: "status", values: [] }]), false);
+  assert.equal(w("burnup", [week], [...count, { key: "done", op: "count" }]), false);
+  // Reads other than aggregate never draw a chart.
+  assert.equal(isWidget({ key: "c", display: "kpi", read: "count", body: { type: "shot" } }), false);
+});
 
 describe("project overview", { skip: skipWithoutDb }, () => {
   let db: TestDb;
@@ -155,12 +196,12 @@ describe("project overview", { skip: skipWithoutDb }, () => {
     // The shape of a chart is checked when saved.
     for (const wrong of [
       { ...bar, read: "group-counts" },
-      { ...bar, body: { ...bar.body, groupBy: ["status", "code"] } },
+      { ...bar, body: { ...bar.body, groupBy: ["status", "code", "sequence"] } },
       { ...bar, body: { ...bar.body, groupBy: [] } },
       { ...bar, body: { ...bar.body, aggregates: [{ key: "m", op: "breakdown", field: "status" }] } },
       { ...bar, body: { ...bar.body, aggregates: [{ key: "m", op: "sum" }] } },
       { ...bar, body: { ...bar.body, aggregates: [{ key: "m", op: "count" }, { key: "n", op: "count" }] } },
-      { ...bar, body: { ...bar.body, groupBy: [{ field: "created_at", bucket: "week" }] } },
+      { ...bar, body: { ...bar.body, groupBy: [{ field: "created_at", bucket: "hour" }] } },
       { ...line, body: { ...line.body, groupBy: ["status"] } },
       { ...line, body: { ...line.body, groupBy: [{ field: "created_at" }] } },
       { ...bar, display: "pie", body: { ...bar.body, aggregates: [{ key: "m", op: "avg", field: "cut_in" }] } },

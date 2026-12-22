@@ -218,3 +218,426 @@ export function linePath(points, width, height, max) {
 
 /** @param {number} n */
 const round = (n) => Math.round(n * 10) / 10;
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Dashboard displays (ADR-0074): KPI, bars by two groupings, donut, lines with series, burn-up / burn-down, pivot.
+// Top N, "Others", sort, percent and cumulative values are worked out here from the aggregate's groups.
+
+/**
+ * @typedef {{ value: unknown, n: number | null, count: number }} Cell
+ * @typedef {{ value: unknown, n: number | null, count: number, cells: Map<string, Cell> }} MatrixRow
+ * @typedef {{ rows: MatrixRow[], series: Cell[], truncated: boolean }} Matrix
+ * @typedef {{ sort?: string, top?: number, others?: boolean, order?: (value: unknown) => number }} ArrangeOptions
+ */
+
+/** Every display this module draws from an aggregate. */
+export const DASHBOARD_CHARTS = /** @type {const} */ (["bar", "pie", "line", "kpi", "pivot", "burnup", "burndown"]);
+/** Series a line or a grouped bar draws before folding the rest into "Others". */
+export const SERIES_LIMIT = 8;
+/** Rows and columns a pivot table shows. */
+export const PIVOT_ROWS = 50;
+export const PIVOT_COLUMNS = 20;
+
+/**
+ * The key an aggregate's value comes back under, as the server names it.
+ * @param {any} a
+ */
+export function aggregateKey(a) {
+  return typeof a?.key === "string" ? a.key : a?.field ? `${a.field}:${a.op}` : String(a?.op ?? "count");
+}
+
+/**
+ * A stable text key for a grouped value (choices, numbers, dates, link references, empty).
+ * @param {unknown} v
+ */
+export function valueKey(v) {
+  if (v === undefined) return "\u0000others";
+  if (v && typeof v === "object" && "type" in v && "id" in v) return `${/** @type {any} */ (v).type}:${/** @type {any} */ (v).id}`;
+  return v === null ? "\u0000null" : typeof v === "string" ? v : JSON.stringify(v);
+}
+
+/**
+ * The groupings and measure of a chart widget.
+ * @param {Widget} w
+ * @returns {{ groups: { field: string, bucket: string | null }[], op: string, measure: string | null, key: string }}
+ */
+export function chartShape(w) {
+  const list = Array.isArray(w.body.groupBy) ? w.body.groupBy : [];
+  const groups = list.map((/** @type {any} */ g) => ({ field: typeof g === "string" ? g : String(g?.field ?? ""), bucket: typeof g?.bucket === "string" ? g.bucket : null }));
+  const a = Array.isArray(w.body.aggregates) ? w.body.aggregates[0] : null;
+  return { groups, op: typeof a?.op === "string" ? a.op : "count", measure: typeof a?.field === "string" ? a.field : null, key: aggregateKey(a) };
+}
+
+/**
+ * The measure of one aggregate group (or of the whole answer): its value, the count for a count.
+ * @param {any} g
+ * @param {string} key
+ * @param {string} op
+ * @returns {number | null}
+ */
+function measureOf(g, key, op) {
+  const v = g?.values && typeof g.values === "object" ? g.values[key] : undefined;
+  if (typeof v === "number") return v;
+  return op === "count" && typeof g?.count === "number" ? g.count : null;
+}
+
+/**
+ * Measures folded together: counts and sums add up, a minimum or maximum is the smallest or largest, an average is
+ * weighted by the records each covers.
+ * @param {string} op
+ * @param {{ n: number | null, count: number }[]} parts
+ * @returns {number | null}
+ */
+export function combine(op, parts) {
+  const known = parts.filter((p) => typeof p.n === "number");
+  if (!known.length) return op === "count" || op === "sum" ? (parts.length ? 0 : null) : null;
+  const ns = known.map((p) => /** @type {number} */ (p.n));
+  if (op === "min") return Math.min(...ns);
+  if (op === "max") return Math.max(...ns);
+  if (op === "avg") {
+    const weight = known.reduce((s, p) => s + p.count, 0);
+    return weight > 0 ? known.reduce((s, p) => s + /** @type {number} */ (p.n) * p.count, 0) / weight : null;
+  }
+  return ns.reduce((s, n) => s + n, 0);
+}
+
+/**
+ * The groups of a two-level aggregate as rows (first grouping) of cells (second grouping); a one-level answer gives
+ * rows without cells. Rows carry the server's own measure of the row; each series' measure is folded from its cells.
+ * @param {any} body
+ * @param {Widget} w
+ * @returns {Matrix}
+ */
+export function chartMatrix(body, w) {
+  const { key, op } = chartShape(w);
+  const groups = Array.isArray(body?.groups) ? body.groups : [];
+  /** @type {Map<string, MatrixRow>} */
+  const rows = new Map();
+  /** @type {Map<string, Cell[]>} */
+  const bySeries = new Map();
+  /** @type {Map<string, unknown>} */
+  const seriesValue = new Map();
+  for (const g of groups) {
+    if (!Array.isArray(g?.by) || g.by.length < 1) continue;
+    const count = typeof g.count === "number" ? g.count : 0;
+    const rk = valueKey(g.by[0]);
+    if (g.by.length === 1) {
+      const row = rows.get(rk);
+      if (row) Object.assign(row, { n: measureOf(g, key, op), count });
+      else rows.set(rk, { value: g.by[0], n: measureOf(g, key, op), count, cells: new Map() });
+      continue;
+    }
+    if (g.by.length !== 2) continue;
+    let row = rows.get(rk);
+    if (!row) rows.set(rk, (row = { value: g.by[0], n: null, count: 0, cells: new Map() }));
+    const sk = valueKey(g.by[1]);
+    const cell = { value: g.by[1], n: measureOf(g, key, op), count };
+    row.cells.set(sk, cell);
+    if (!bySeries.has(sk)) bySeries.set(sk, []);
+    /** @type {Cell[]} */ (bySeries.get(sk)).push(cell);
+    seriesValue.set(sk, g.by[1]);
+  }
+  const series = [...bySeries.entries()].map(([sk, cells]) => ({ value: seriesValue.get(sk), n: combine(op, cells), count: cells.reduce((s, c) => s + c.count, 0) }));
+  return { rows: [...rows.values()], series, truncated: Boolean(body?.truncated) };
+}
+
+/**
+ * Points sorted and cut to the top N (ADR-0074 options): the N largest are kept, then sorted as asked; with `others`
+ * the rest fold into one point whose value is `undefined`. Without a sort, points keep the order they came in
+ * (`order`: a choice field's own list order when given).
+ * @template {{ value: unknown, n: number | null, count: number }} P
+ * @param {P[]} points
+ * @param {string} op
+ * @param {ArrangeOptions} [opts]
+ * @returns {Array<P | Cell>}
+ */
+export function arrange(points, op, opts = {}) {
+  const big = (/** @type {{ n: number | null }} */ a, /** @type {{ n: number | null }} */ b) => (b.n ?? -Infinity) - (a.n ?? -Infinity);
+  /** @type {Array<P | Cell>} */
+  let kept = points;
+  /** @type {Cell | null} */
+  let rest = null;
+  if (opts.top && points.length > opts.top) {
+    const ranked = [...points].sort(big);
+    const top = new Set(ranked.slice(0, opts.top));
+    kept = points.filter((p) => top.has(p));
+    if (opts.others !== false) {
+      const left = ranked.slice(opts.top);
+      rest = { value: undefined, n: combine(op, left), count: left.reduce((s, p) => s + p.count, 0) };
+    }
+  }
+  const sort = opts.sort ?? (opts.order ? "order" : null);
+  if (sort === "value_desc") kept = [...kept].sort(big);
+  else if (sort === "value_asc") kept = [...kept].sort((a, b) => (a.n ?? Infinity) - (b.n ?? Infinity));
+  else if (sort === "label") kept = [...kept].sort((a, b) => valueKey(a.value).localeCompare(valueKey(b.value), undefined, { numeric: true }));
+  else if (sort === "order" && opts.order) {
+    const at = opts.order;
+    kept = [...kept].sort((a, b) => at(a.value) - at(b.value));
+  }
+  return rest ? [...kept, rest] : kept;
+}
+
+/**
+ * Bars of a two-grouping chart laid out on one scale (0–1): stacked segments side by side in a bar, or grouped bars
+ * one per series; with `percent` every bar is its own whole (stacked: each segment its share of the bar; grouped: each
+ * series' share of the category).
+ * @param {MatrixRow[]} rows
+ * @param {string[]} seriesKeys the series in drawing order (an "Others" key folds every series not listed)
+ * @param {string} op
+ * @param {{ stacked?: boolean, percent?: boolean }} opts
+ * @returns {{ row: MatrixRow, total: number | null, parts: { key: string, n: number | null, start: number, size: number, share: number }[] }[]}
+ */
+export function barLayout(rows, seriesKeys, op, opts) {
+  const othersKey = valueKey(undefined);
+  const listed = new Set(seriesKeys);
+  const partsOf = (/** @type {MatrixRow} */ row) =>
+    seriesKeys.map((k) => {
+      if (k !== othersKey) return { key: k, n: row.cells.get(k)?.n ?? null, count: row.cells.get(k)?.count ?? 0 };
+      const left = [...row.cells.entries()].filter(([sk]) => !listed.has(sk)).map(([, c]) => c);
+      return { key: k, n: left.length ? combine(op, left) : null, count: left.reduce((s, c) => s + c.count, 0) };
+    });
+  const all = rows.map((row) => ({ row, parts: partsOf(row) }));
+  const sumOf = (/** @type {{ n: number | null }[]} */ ps) => ps.reduce((s, p) => s + Math.max(0, p.n ?? 0), 0);
+  const scale = opts.percent ? 1 : Math.max(0, ...all.map(({ parts }) => (opts.stacked ? sumOf(parts) : Math.max(0, ...parts.map((p) => p.n ?? 0)))));
+  return all.map(({ row, parts }) => {
+    const whole = sumOf(parts);
+    let at = 0;
+    return {
+      row,
+      total: opts.stacked ? whole : null,
+      parts: parts.map((p) => {
+        const v = Math.max(0, p.n ?? 0);
+        const share = whole > 0 ? v / whole : 0;
+        const size = opts.percent ? share : scale > 0 ? v / scale : 0;
+        const part = { key: p.key, n: p.n, start: opts.stacked ? at : 0, size, share };
+        at += size;
+        return part;
+      }),
+    };
+  });
+}
+
+/**
+ * Running totals of a series; a point without a value keeps the total so far.
+ * @param {(number | null)[]} ns
+ * @returns {(number | null)[]}
+ */
+export function cumulative(ns) {
+  let sum = 0;
+  let started = false;
+  return ns.map((n) => {
+    if (typeof n === "number") {
+      sum += n;
+      started = true;
+    }
+    return started ? sum : null;
+  });
+}
+
+/**
+ * The dates of a line from the first bucket to the last, empty buckets filled in (up to `LINE_POINTS`; a longer range
+ * keeps only the buckets that exist).
+ * @param {string[]} dates bucket starts, `YYYY-MM-DD`
+ * @param {string} bucket
+ * @returns {string[]}
+ */
+export function dateAxis(dates, bucket) {
+  const sorted = [...new Set(dates.filter((d) => DAY.test(d)))].sort();
+  if (sorted.length < 2) return sorted;
+  /** @type {string[]} */
+  const out = [];
+  const last = /** @type {string} */ (sorted[sorted.length - 1]);
+  for (let d = /** @type {string} */ (sorted[0]); d <= last; d = nextBucket(d, bucket)) {
+    if (out.length >= LINE_POINTS) return sorted;
+    out.push(d);
+  }
+  return out;
+}
+
+/**
+ * The lines of a chart over date buckets: one line, or one per series (the largest `top`, the rest as "Others" for
+ * counts and sums). Empty buckets are 0 for counts and sums, no value otherwise; `cumulative` turns each line into
+ * its running total.
+ * @param {any} body
+ * @param {Widget} w
+ * @param {{ top?: number, others?: boolean, cumulative?: boolean }} [opts]
+ * @returns {{ dates: string[], lines: { value: unknown, key: string, ns: (number | null)[] }[] }}
+ */
+export function lineSeries(body, w, opts = {}) {
+  const { groups, op } = chartShape(w);
+  const bucket = groups[0]?.bucket ?? "week";
+  const m = chartMatrix(body, w);
+  const dated = m.rows.filter((r) => typeof r.value === "string" && DAY.test(r.value));
+  const dates = dateAxis(dated.map((r) => /** @type {string} */ (r.value)), bucket);
+  const at = new Map(dated.map((r) => [r.value, r]));
+  const empty = op === "count" || op === "sum" ? 0 : null;
+  const finish = (/** @type {(number | null)[]} */ ns) => (opts.cumulative ? cumulative(ns) : ns);
+  if (groups.length < 2) return { dates, lines: [{ value: null, key: "", ns: finish(dates.map((d) => at.get(d)?.n ?? empty)) }] };
+  const additive = op === "count" || op === "sum";
+  const ranked = arrange(m.series, op, { top: opts.top ?? SERIES_LIMIT, others: additive && opts.others !== false, sort: "value_desc" });
+  const listed = new Set(ranked.filter((s) => s.value !== undefined).map((s) => valueKey(s.value)));
+  const lines = ranked.map((s) => {
+    const key = valueKey(s.value);
+    const ns = dates.map((d) => {
+      const row = at.get(d);
+      if (!row) return empty;
+      if (s.value !== undefined) return row.cells.get(key)?.n ?? empty;
+      const left = [...row.cells.entries()].filter(([k]) => !listed.has(k)).map(([, c]) => c);
+      return left.length ? combine(op, left) : empty;
+    });
+    return { value: s.value, key, ns: finish(ns) };
+  });
+  return { dates, lines };
+}
+
+/**
+ * The first day of the bucket holding `day` (weeks start on Monday, as the server's buckets do).
+ * @param {string} day `YYYY-MM-DD`
+ * @param {string} bucket
+ */
+export function bucketStart(day, bucket) {
+  const d = new Date(`${day}T00:00:00Z`);
+  if (bucket === "week") d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7));
+  else if (bucket === "month") d.setUTCDate(1);
+  else if (bucket === "year") d.setUTCMonth(0, 1);
+  return d.toISOString().slice(0, 10);
+}
+
+/**
+ * The start of the bucket before the one starting at `start`.
+ * @param {string} start
+ * @param {string} bucket
+ */
+export function previousBucket(start, bucket) {
+  const d = new Date(`${start}T00:00:00Z`);
+  if (bucket === "month") d.setUTCMonth(d.getUTCMonth() - 1);
+  else if (bucket === "year") d.setUTCFullYear(d.getUTCFullYear() - 1);
+  else d.setUTCDate(d.getUTCDate() - (bucket === "week" ? 7 : 1));
+  return d.toISOString().slice(0, 10);
+}
+
+/**
+ * The body a widget's read sends. A KPI over a date bucket reads only this period and the previous one (relative
+ * dates, resolved on the server in the viewer's zone), so its two groups are never cut by the group limit.
+ * @param {Widget} w
+ * @returns {Record<string, unknown>}
+ */
+export function readBodyOf(w) {
+  if (w.display !== "kpi") return w.body;
+  const g = chartShape(w).groups[0];
+  if (!g?.bucket) return w.body;
+  const periods = { or: [0, -1].map((offset) => ({ field: g.field, op: "in_calendar", value: { unit: g.bucket, ...(offset ? { offset } : {}) } })) };
+  return { ...w.body, filter: w.body.filter ? { and: [w.body.filter, periods] } : periods };
+}
+
+/**
+ * A KPI's number: the whole measure, or, over a date bucket, this period's against the previous one's.
+ * @param {any} body
+ * @param {Widget} w
+ * @param {string} today `YYYY-MM-DD` in the viewer's zone
+ * @returns {{ value: number | null, previous: number | null, change: number | null, ratio: number | null, period: string | null }}
+ */
+export function kpiValue(body, w, today) {
+  const { groups, key, op } = chartShape(w);
+  const bucket = groups[0]?.bucket;
+  if (!bucket) return { value: measureOf(body, key, op), previous: null, change: null, ratio: null, period: null };
+  const now = bucketStart(today, bucket);
+  const before = previousBucket(now, bucket);
+  const rows = chartMatrix(body, w).rows;
+  const at = (/** @type {string} */ d) => {
+    const r = rows.find((x) => x.value === d);
+    return r ? r.n : op === "count" || op === "sum" ? 0 : null;
+  };
+  const value = at(now);
+  const previous = at(before);
+  const change = value !== null && previous !== null ? value - previous : null;
+  const ratio = change !== null && previous ? change / Math.abs(/** @type {number} */ (previous)) : null;
+  return { value, previous, change, ratio, period: now };
+}
+
+/**
+ * A burn-up or burn-down chart from records as they are now (ADR-0074): the scope is every record the widget counts;
+ * a record is done in the bucket of its "done on" date, and, when the widget has a percent of done values, only that
+ * share of the bucket's records is done. Burn-up gives the scope and the cumulative done; burn-down what remains.
+ * @param {any} body
+ * @param {Widget} w
+ * @returns {{ dates: string[], scope: number, done: number[], remaining: number[] }}
+ */
+export function burnSeries(body, w) {
+  const { groups } = chartShape(w);
+  const bucket = groups[0]?.bucket ?? "week";
+  const doneAgg = Array.isArray(w.body.aggregates) ? w.body.aggregates[1] : undefined;
+  const doneKey = doneAgg ? aggregateKey(doneAgg) : null;
+  const list = Array.isArray(body?.groups) ? body.groups : [];
+  /** @type {Map<string, number>} */
+  const doneAt = new Map();
+  for (const g of list) {
+    if (!Array.isArray(g?.by) || g.by.length !== 1 || typeof g.by[0] !== "string" || !DAY.test(g.by[0])) continue;
+    const count = typeof g.count === "number" ? g.count : 0;
+    const pct = doneKey ? g.values?.[doneKey] : 100;
+    doneAt.set(g.by[0], typeof pct === "number" ? Math.round((count * pct) / 100) : 0);
+  }
+  const dates = dateAxis([...doneAt.keys()], bucket);
+  const scope = typeof body?.count === "number" ? body.count : 0;
+  const done = /** @type {number[]} */ (cumulative(dates.map((d) => doneAt.get(d) ?? 0)));
+  return { dates, scope, done, remaining: done.map((n) => scope - n) };
+}
+
+/**
+ * A pivot table: rows by the first grouping, columns by the second, the measure in each cell; row totals are the
+ * server's, column totals are folded from the cells (an average weighted by records), the grand total the server's.
+ * @param {any} body
+ * @param {Widget} w
+ * @returns {{ rows: MatrixRow[], columns: Cell[], grand: number | null, cut: boolean }}
+ */
+export function pivotTable(body, w) {
+  const { key, op } = chartShape(w);
+  const m = chartMatrix(body, w);
+  const rows = m.rows.slice(0, PIVOT_ROWS);
+  const columns = m.series.slice(0, PIVOT_COLUMNS);
+  return { rows, columns, grand: measureOf(body, key, op), cut: m.truncated || m.rows.length > rows.length || m.series.length > columns.length };
+}
+
+/**
+ * A value's colour (ADR-0074): the widget's override for it, else its choice's own, else the next series slot.
+ * @param {unknown} value
+ * @param {number} i its place among the values drawn
+ * @param {string | null} own a status or choice colour
+ * @param {Record<string, unknown> | undefined} overrides `options.colors`
+ */
+export function colorOf(value, i, own, overrides) {
+  const o = overrides?.[valueKey(value)];
+  if (typeof o === "string" && /^#[0-9a-fA-F]{6}$/.test(o)) return o;
+  if (value === undefined) return "var(--ct-text-muted)";
+  return own ?? `var(--ct-series-${(i % 8) + 1})`;
+}
+
+/**
+ * The points of a line as a closed area down to the baseline, one shape per unbroken run.
+ * @param {(number | null)[]} ns
+ * @param {number} width
+ * @param {number} height
+ * @param {number} max
+ */
+export function areaPath(ns, width, height, max) {
+  const step = ns.length > 1 ? width / (ns.length - 1) : 0;
+  const xOf = (/** @type {number} */ i) => (ns.length > 1 ? i * step : width / 2);
+  const yOf = (/** @type {number} */ n) => (max > 0 ? height - (Math.max(0, n) / max) * height : height);
+  let d = "";
+  /** @type {number | null} */
+  let from = null;
+  const close = (/** @type {number} */ to) => {
+    if (from !== null) d += `L${round(xOf(to))} ${round(height)}L${round(xOf(from))} ${round(height)}Z`;
+    from = null;
+  };
+  for (const [i, n] of ns.entries()) {
+    if (typeof n !== "number") {
+      close(i - 1);
+      continue;
+    }
+    d += `${from === null ? "M" : "L"}${round(xOf(i))} ${round(yOf(n))}`;
+    if (from === null) from = i;
+  }
+  close(ns.length - 1);
+  return d;
+}
