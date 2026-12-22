@@ -86,6 +86,8 @@ export class BoardView {
   load = /** @type {{ key: string, field: string, loads: Map<string, ColumnLoad> | null, error: string | null, ticket: number }} */ ({ key: "", field: "", loads: null, error: null, ticket: 0 });
   /** @type {ReturnType<typeof createStaleWatch> | null} */
   loadWatch = null;
+  /** Set once the page let the board go: late answers and settings then change nothing. */
+  disposed = false;
 
   /** @param {Page} page */
   constructor(page) {
@@ -108,6 +110,7 @@ export class BoardView {
       if (this.canMove()) e.preventDefault();
     });
     void loadUiSettings().then((settings) => {
+      if (this.disposed) return;
       this.settings = settings;
       this.draw();
     });
@@ -258,7 +261,7 @@ export class BoardView {
     const page = this.page;
     const type = page.type;
     const settings = this.settings;
-    if (!type || !settings) return;
+    if (!type || !settings || this.disposed) return;
     const workload = workloadModelOf(settings);
     const tasks = tasksModelOf(settings);
     const filter = viewFilter(page.state, page.projectId, undefined, listKeys(page.schema, type));
@@ -328,7 +331,7 @@ export class BoardView {
     const view = page.view;
     const field = this.field();
     if (relayout) this.drawnKeys = "";
-    if (!view || !page.type) return;
+    if (!view || !page.type || this.disposed) return;
     const say = (/** @type {string} */ text, /** @type {Node | null} */ action = null) => {
       render(this.notice, text, action);
       this.notice.hidden = !text;
@@ -421,6 +424,7 @@ export class BoardView {
       cols.set(column.key, col);
       this.drawColumnHead(col, field, collapsed.has(column.key));
     }
+    const rowHeight = this.cardHeight() + GAP;
     /** @type {Map<string, Lane>} */
     const laneMap = new Map();
     /** @type {Map<string, Cell>} */
@@ -437,6 +441,8 @@ export class BoardView {
         cell.ids = byCell.get(key) ?? [];
         cell.el.classList.toggle("ct-board__cell--collapsed", collapsed.has(c.key));
         cell.count.textContent = cell.ids.length ? cell.ids.length.toLocaleString() : "";
+        // Sized now even when its cards are not drawn (a lane far away), so drawing them later moves nothing.
+        cell.win.spacer.style.height = `${cell.ids.length * rowHeight}px`;
         cells.set(key, cell);
       }
     }
@@ -535,6 +541,12 @@ export class BoardView {
       count: () => cell.ids.length,
       height: () => this.cardHeight() + GAP,
       draw: (first, last) => this.drawCards(cell, first, last),
+      // A cell's own resize redraws it: not in a collapsed column or lane, nor in a lane far from the viewport.
+      paused: () => {
+        const board = this.page.config?.board;
+        if (board?.collapsed.includes(col)) return true;
+        return withLanes && (!this.lanes.get(lane)?.visible || Boolean(board?.collapsedLanes.includes(lane)));
+      },
       // A lane's empty cell stays a drop target without saying so in every row.
       empty: () => (withLanes ? null : h("p", { class: "ct-board__empty ct-muted" }, t("board.emptyColumn"))),
     });
@@ -732,10 +744,12 @@ export class BoardView {
 
   /**
    * Moves cards to a column, and with lanes maybe to another lane: one batch, one undo (ADR-0073). A lone card that
-   * only changes a single-value column field is saved as a field edit, so a status that asks for logged time still asks
-   * (ADR-0059). The cards are drawn where they go while the save runs, and go back if it is refused.
+   * changes one single-value field is saved as a field edit, so a status that asks for logged time still asks
+   * (ADR-0059); a lone card that changes two fields, one of them asking, is saved field by field, the asking one last.
+   * Several cards cannot go to an asking status at once. The cards are drawn where they go while the save runs, and go
+   * back if it is refused.
    * @param {{ record: RecordData, from: string, fromLane?: string }[]} cards
-   * @param {BoardColumn} to
+   * @param {BoardColumn | null} to the column; null keeps each card's columns (a move to another lane only)
    * @param {BoardColumn} [toLane] the lane dropped in, when it may change
    */
   async move(cards, to, toLane) {
@@ -744,36 +758,41 @@ export class BoardView {
     const laneField = this.laneField();
     if (!field || !this.canMove() || !cards.length) return;
     const lane = laneField && toLane && this.canMoveLane() ? { field: laneField, to: toLane } : undefined;
-    const current = (/** @type {RecordData} */ r) => this.withPending(r);
-    const ops = moveOps(field, cards.map((c) => ({ ...c, record: current(c.record) })), to, lane);
+    const ops = moveOps(field, cards.map((c) => ({ ...c, record: this.withPending(c.record) })), to, lane);
     if (!ops.length) return;
     if (ops.length > MAX_MOVE) {
       showMessage(t("board.tooManyToMove", { max: MAX_MOVE.toLocaleString() }));
       return;
     }
-    // A status that asks for the time spent (ADR-0059) asks per card: several cards go there one at a time.
-    const statusField = [field, lane?.field].find((f) => f && !isMultiField(f) && ops.some((op) => f.key in op.fields));
-    if (statusField && (ops.length > 1 || Object.keys(ops[0]?.fields ?? {}).length > 1)) {
-      const settings = await loadUiSettings().catch(() => /** @type {Record<string, unknown>} */ ({}));
-      const model = /** @type {import("../../lib/time-log.js").TasksModel | null} */ (settings[TASKS_MODEL] ?? null);
-      const asks = [field, lane?.field].find((f) => f && !isMultiField(f) && ops.some((op) => f.key in op.fields && asksForTime(model, op, f.key, op.fields[f.key])));
-      if (asks) {
-        showMessage(t("board.oneAtATime", { column: asks === field ? to.label : (toLane?.label ?? "") }));
-        return;
-      }
+    const fieldOf = (/** @type {string} */ key) => (key === field.key ? field : /** @type {Field} */ (lane?.field));
+    // A status that asks for the time spent (ADR-0059) asks per card.
+    const settings = await loadUiSettings().catch(() => /** @type {Record<string, unknown>} */ ({}));
+    const model = /** @type {import("../../lib/time-log.js").TasksModel | null} */ (settings[TASKS_MODEL] ?? null);
+    const asks = (/** @type {typeof ops[number]} */ op) => Object.keys(op.fields).find((k) => !isMultiField(fieldOf(k)) && asksForTime(model, op, k, op.fields[k]));
+    const asking = ops.map(asks).find((k) => k !== undefined);
+    if (asking !== undefined && ops.length > 1) {
+      showMessage(t("board.oneAtATime", { column: asking === field.key ? (to?.label ?? "") : (toLane?.label ?? "") }));
+      return;
     }
     // A card already being saved waits for its answer: a second write would be made against an old version.
     if (ops.some((op) => this.pending.has(op.id))) return;
-    const first = ops[0];
-    const lone = first && ops.length === 1 && !isMultiField(field) && Object.keys(first.fields).length === 1 && field.key in first.fields ? cards.find((c) => c.record.id === first.id) : undefined;
+    const first = /** @type {typeof ops[number]} */ (ops[0]);
+    const keys = Object.keys(first.fields);
+    const lone = ops.length === 1 && (asking !== undefined || (keys.length === 1 && !isMultiField(fieldOf(/** @type {string} */ (keys[0]))))) ? cards.find((c) => c.record.id === first.id) : undefined;
     for (const op of ops) this.pending.set(op.id, op.fields);
     this.draw();
     try {
       if (lone) {
-        await page.save(lone.record, field, to.value ?? null);
+        // Field by field, the one that asks for time last; each save reads the version the one before left.
+        let record = lone.record;
+        for (const key of keys.sort((a, b) => Number(a === asking) - Number(b === asking))) {
+          if (!(await page.save(record, fieldOf(key), first.fields[key]))) break;
+          record = page.view?.records.get(record.id) ?? record;
+        }
         return;
       }
-      const where = lane && ops.some((op) => lane.field.key in op.fields) ? `${lane.to.label} · ${to.label}` : to.label;
+      const laneMoved = lane && ops.some((op) => lane.field.key in op.fields);
+      const where = laneMoved && to ? `${lane.to.label} · ${to.label}` : laneMoved ? lane.to.label : (to?.label ?? "");
       const saved = await saveBatch(ops, t("board.moved", { count: ops.length, column: where }));
       for (const r of saved ?? []) page.view?.put(r);
     } finally {
@@ -798,7 +817,6 @@ export class BoardView {
     const cards = this.movingCards(id, from, fromLane);
     const link = field.type === "entity" || field.type === "multi_entity";
     const laneField = this.laneField();
-    const here = this.cols.get(from)?.column;
     // The records are taken again when chosen: a delta meanwhile may have brought a newer version.
     const again = () => this.movingCards(id, from, fromLane);
     void openMenu({
@@ -822,13 +840,13 @@ export class BoardView {
               },
             ]
           : []),
-        ...(laneField && here && this.canMoveLane()
+        ...(laneField && this.canMoveLane()
           ? [
               { separator: true },
               { heading: t("board.moveToLane", { field: laneField.label }) },
               ...[...this.lanes.values()]
                 .filter((l) => l.column.key !== fromLane)
-                .map((l) => ({ label: l.column.label, ...(l.column.color ? { color: l.column.color } : {}), onSelect: () => void this.move(again(), here, l.column) })),
+                .map((l) => ({ label: l.column.label, ...(l.column.color ? { color: l.column.color } : {}), onSelect: () => void this.move(again(), null, l.column) })),
             ]
           : []),
       ],
@@ -1027,6 +1045,7 @@ export class BoardView {
   }
 
   dispose() {
+    this.disposed = true;
     this.endDrag();
     this.endPress();
     this.press = null;

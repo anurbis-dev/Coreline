@@ -188,7 +188,7 @@ export function movedValue(field, value, from, to) {
  * in the same update; a card whose source lane is unknown (`fromLane` undefined) keeps its lanes.
  * @param {Field} field
  * @param {{ record: RecordData, from: string, fromLane?: string }[]} cards each card with the column (and lane) it leaves
- * @param {BoardColumn} to
+ * @param {BoardColumn | null} to the column dropped in; null keeps each card's columns (a move to another lane only)
  * @param {{ field: Field, to: BoardColumn }} [lane] the lane field and the lane dropped in
  * @returns {{ op: "update", type: string, id: number, version: number, fields: Record<string, unknown> }[]}
  */
@@ -199,7 +199,7 @@ export function moveOps(field, cards, to, lane) {
     // A record dragged from two of its columns at once moves from each, one after the other.
     const entry = next.get(record.id) ?? { record, fields: {} };
     const current = (/** @type {Field} */ f) => (f.key in entry.fields ? entry.fields[f.key] : record.fields[f.key]);
-    const moved = movedValue(field, current(field), from, to);
+    const moved = to ? movedValue(field, current(field), from, to) : undefined;
     if (moved) entry.fields[field.key] = moved.value;
     if (lane && fromLane !== undefined) {
       const movedLane = movedValue(lane.field, current(lane.field), fromLane, lane.to);

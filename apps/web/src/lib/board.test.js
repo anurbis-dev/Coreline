@@ -129,6 +129,14 @@ test("a drop in another lane writes both fields in one update; a card of unknown
     "the same column in another lane writes the lane field only",
   );
   assert.deepEqual(moveOps(assignees, [{ record: r, from: "person:2", fromLane: "rev" }], toBob, lane), [], "nothing changes");
+  assert.deepEqual(
+    moveOps(assignees, [{ record: r, from: "person:1", fromLane: "ip" }, { record: rec(2, { status: "ip", assignees: [bob] }), from: "person:2", fromLane: "ip" }], null, lane),
+    [
+      { op: "update", type: "task", id: 1, version: 3, fields: { status: "rev" } },
+      { op: "update", type: "task", id: 2, version: 3, fields: { status: "rev" } },
+    ],
+    "a move to another lane only keeps every card's columns",
+  );
 });
 
 test("column load: open tasks and summed bid of a people field on the workload's task type", () => {

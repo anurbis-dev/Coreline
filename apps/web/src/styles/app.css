@@ -2886,6 +2886,9 @@ ct-record-view {
 }
 
 .ct-board__lane {
+  /* As wide as its row, so the sticky title stays in view however far the board scrolls sideways. */
+  width: max-content;
+  min-width: 100%;
   margin-top: var(--ct-space-2);
 }
 
