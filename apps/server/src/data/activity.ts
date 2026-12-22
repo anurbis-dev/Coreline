@@ -34,6 +34,8 @@ interface Rules {
   of(type: string, id: number): Clause | null;
   sql(params: unknown[]): string;
   notes: boolean;
+  /** Nothing can show: the call answers without reading the journal. */
+  empty: boolean;
 }
 
 /** The project a record belongs to (a project is its own), or null. */
@@ -55,13 +57,14 @@ async function feedRules(pool: pg.Pool, access: Access, input: { project?: numbe
   const noteType = noteTypeOf(settings);
   const show = parseShow(input.show);
   const schema = access.schema;
-  if (records && input.type && input.id) {
+  // A record feed (with or without its related records) uses the record's rule, in the record's project.
+  if (input.type && input.id) {
     const anchor = { type: input.type, id: input.id };
     const rule = ruleFor(setting, anchor.type, input.project ?? (await projectOf(pool, access, anchor.type, anchor.id)));
     const notes = rule.notes !== false && show.has("notes");
     const own = clauseOf(schema.types.get(anchor.type)!, rule, show);
     const byType = new Map<string, Clause | null>();
-    for (const t of new Set(records.types)) {
+    for (const t of new Set(records?.types ?? [])) {
       const meta = schema.types.get(t);
       if (!meta) continue;
       const part = t === noteType ? (notes ? NOTE_PART : null) : relatedPart(rule, t);
@@ -69,6 +72,7 @@ async function feedRules(pool: pg.Pool, access: Access, input: { project?: numbe
     }
     return {
       notes,
+      empty: !own && [...byType.values()].every((c) => c === null),
       of: (type, id) => (type === anchor.type && id === anchor.id ? own : (byType.get(type) ?? null)),
       sql: (params) => {
         const or: string[] = [];
@@ -97,6 +101,7 @@ async function feedRules(pool: pg.Pool, access: Access, input: { project?: numbe
   }
   return {
     notes: show.has("notes"),
+    empty: [...byType.values()].every((c) => c === null),
     of: (type) => byType.get(type) ?? null,
     sql: (params) => {
       const or: string[] = [];
@@ -152,6 +157,7 @@ export async function activity(
     records = { types: all.map((r) => r.type), ids: all.map((r) => r.id), truncated: rel.truncated };
   }
   const rules = input.feed ? await feedRules(pool, access, input, records) : null;
+  if (rules?.empty) return { events: [], nextBefore: null, ...(records ? { truncated: records.truncated } : {}), notes: rules.notes };
   const out: ActivityEvent[] = [];
   let before = input.before ?? null;
   let exhausted = false;

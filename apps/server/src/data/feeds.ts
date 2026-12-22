@@ -19,10 +19,28 @@ export async function readFeeds(pool: pg.Pool, schema: LoadedSchema): Promise<{ 
   return { feeds: settings["activity.feeds"], defaultRule: DEFAULT_RULE, noteType: noteTypeOf(settings), noise };
 }
 
+/** JSON with object keys sorted: jsonb reorders keys, so a stored rule reads back in another order. */
+function canonical(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(canonical).join(",")}]`;
+  if (v !== null && typeof v === "object") return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canonical((v as Record<string, unknown>)[k])}`).join(",")}}`;
+  return JSON.stringify(v);
+}
+
 /** Checks an `activity.feeds` value against the schema (the settings route's check). */
 export async function checkFeeds(pool: pg.Pool, schema: LoadedSchema, value: unknown): Promise<void> {
   if (!isFeedSetting(value)) return; // the shape error comes from the settings check
-  const problem = checkFeedSetting(schema, value, noteTypeOf(await loadSettings(pool)));
+  // Only rules that change are checked: one left as stored still saves after its type or a field it names was deleted
+  // (such keys are ignored when the rule is read).
+  const settings = await loadSettings(pool);
+  const stored = settings["activity.feeds"];
+  const same = (a: unknown, b: unknown) => b !== undefined && canonical(a) === canonical(b);
+  const changed: FeedSetting = {
+    types: Object.fromEntries(Object.entries(value.types).filter(([k, r]) => !same(r, stored.types[k]))),
+    projects: Object.fromEntries(
+      Object.entries(value.projects).map(([id, m]) => [id, Object.fromEntries(Object.entries(m).filter(([k, r]) => !same(r, stored.projects[id]?.[k])))]),
+    ),
+  };
+  const problem = checkFeedSetting(schema, changed, noteTypeOf(settings));
   if (problem) throw new SettingsError(`activity.feeds: ${problem}`);
 }
 
@@ -39,8 +57,12 @@ export async function setFeedRule(pool: pg.Pool, schema: LoadedSchema, actorId: 
     if (rule !== null) {
       const problem = checkFeedRule(schema, type, rule, noteTypeOf(settings));
       if (problem) throw new SettingsError(problem);
-    } else if (!schema.types.has(type)) throw new SettingsError(`unknown entity type "${type}"`);
-    if (project !== null) {
+    } else if (!schema.types.has(type) && !(project === null ? settings["activity.feeds"].types[type] : settings["activity.feeds"].projects[String(project)]?.[type])) {
+      // A rule of a type deleted since can still be removed.
+      throw new SettingsError(`unknown entity type "${type}"`);
+    }
+    // A rule is set only for a live project; one left by a project deleted since can still be removed.
+    if (project !== null && rule !== null) {
       const r = await c.query(`SELECT 1 FROM "${tableFor(PROJECT_TYPE)}" WHERE id = $1 AND deleted_at IS NULL`, [project]);
       if (!r.rowCount) throw new SettingsError(`project ${project} does not exist`);
     }

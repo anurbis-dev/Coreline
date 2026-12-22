@@ -131,6 +131,35 @@ describe("activity feed rules (ADR-0079)", { skip: skipWithoutDb }, () => {
     assert.equal((await feed("feed=true")).lines.length, 8);
   });
 
+  test("a record feed without related records uses the record's rule in its project", async () => {
+    await setRule("shot", { notes: false, statuses: true }, ids.project);
+    const r = await call("admin", "GET", `/api/activity?type=shot&id=${ids.shot}&feed=true`);
+    assert.deepEqual([r.body.events.map((e: any) => Object.keys(e.changes).join()), r.body.notes], [["status"], false]);
+    await setRule("shot", null, ids.project);
+  });
+
+  test("a feed whose rules show nothing answers at once, without a cursor", async () => {
+    const r = await call("admin", "GET", `/api/activity?project=${ids.project}&type=task&feed=true&show=notes`);
+    assert.deepEqual([r.body.events, r.body.nextBefore], [[], null]);
+    const own = await feed("feed=true&show=");
+    assert.deepEqual([own.lines, own.nextBefore, own.notes], [[], null, false]);
+  });
+
+  test("a rule of a type or project deleted since stays saveable and can be removed", async () => {
+    await db.pool.query(`INSERT INTO settings (key, value) VALUES ('activity.feeds', $1) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`, [
+      JSON.stringify({ types: { ghost: { statuses: true }, shot: { fields: ["gone"], statuses: true } }, projects: { "99999": { shot: { statuses: true } } } }),
+    ]);
+    // The stored value saved again as it is (keys in another order): accepted.
+    const again = { projects: { "99999": { shot: { statuses: true } } }, types: { shot: { statuses: true, fields: ["gone"] }, ghost: { statuses: true } } };
+    assert.equal((await call("admin", "PATCH", "/api/settings", { "activity.feeds": again })).status, 200);
+    // The feed reads past the unknown field.
+    assert.ok((await feed("feed=true")).lines.includes("update shot status"));
+    assert.equal((await setRule("ghost", null)).status, 200);
+    assert.equal((await setRule("shot", null, 99999)).status, 200);
+    assert.equal((await setRule("shot", null)).status, 200);
+    assert.deepEqual((await call("admin", "GET", "/api/activity/feeds")).body.feeds, { types: {}, projects: {} });
+  });
+
   test("paging walks the shown events only", async () => {
     const all = (await feed("feed=true")).lines;
     const seen: string[] = [];
