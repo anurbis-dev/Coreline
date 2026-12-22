@@ -7,7 +7,7 @@ import { migrate } from "../../server/src/db/migrate.ts";
 import { storagesFromEnv } from "../../server/src/files/storage-config.ts";
 import { MEDIA_QUEUE, MOVE_QUEUE, PgBossMediaQueue, type MediaJobData } from "../../server/src/files/queue.ts";
 import { finishJobItem, sweepDroppedItems } from "../../server/src/files/regenerate.ts";
-import { deleteDueOriginals, moveFile } from "../../server/src/files/files.ts";
+import { deleteDueOriginals, emptyTrash, moveFile } from "../../server/src/files/files.ts";
 import { markFailed, processFile, runTool } from "./media.ts";
 
 const databaseUrl = process.env.DATABASE_URL;
@@ -65,15 +65,27 @@ await queue.boss.work<{ fileId: number; to: string }>(MOVE_QUEUE, { batchSize: 1
 console.log(`media worker: ${concurrency} at a time, new files go to storage "${storages.defaultName}" (${storages.names().join(", ")} configured)`);
 
 // In "delete" mode, originals of processed media are removed after the configured delay (ADR-0015). Regenerate items
-// whose queue job is gone (dropped or expired by pg-boss) are closed as failed (ADR-0072 amendment).
+// whose queue job is gone (dropped or expired by pg-boss) are closed as failed, and renditions they replaced are
+// removed once their signed links have expired (ADR-0072 amendment).
 const sweep = async () => {
+  // Each on its own: one failing does not stop the others.
   try {
     const n = await deleteDueOriginals(pool, storages);
     if (n) console.log(`deleted ${n} originals that have web versions`);
+  } catch (e) {
+    console.error(`original cleanup: ${(e as Error).message}`);
+  }
+  try {
     const dropped = await sweepDroppedItems(pool);
     if (dropped) console.log(`${dropped} regenerate items had no job left in the queue: marked failed`);
   } catch (e) {
-    console.error(`original cleanup: ${(e as Error).message}`);
+    console.error(`regenerate sweep: ${(e as Error).message}`);
+  }
+  try {
+    const removed = await emptyTrash(pool, storages);
+    if (removed) console.log(`removed ${removed} replaced renditions`);
+  } catch (e) {
+    console.error(`trash: ${(e as Error).message}`);
   }
 };
 void sweep();

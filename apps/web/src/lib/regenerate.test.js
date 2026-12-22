@@ -34,6 +34,7 @@ test("the confirmation says how many files, and why the others are left out", ()
   assert.deepEqual(confirmText(r), ["regenerate.willQueue", "regenerate.skippedProcessing", "regenerate.skippedNotMedia", "regenerate.skippedNotAllowed"]);
   assert.deepEqual(confirmText({ job: null, queued: 0, skipped: { processing: 0, noOriginal: 2, notMedia: 0, notAllowed: 0 } }), ["regenerate.nothing", "regenerate.skippedNoOriginal"]);
   assert.equal(startedText({ job: 5, queued: 3, skipped: r.skipped }), "regenerate.started");
+  assert.equal(startedText({ job: 5, queued: 1000, skipped: r.skipped, failed: 500, error: "could not be queued" }), "regenerate.startedPartly");
 });
 
 test("a job's progress counts failed files as finished and says when it ended", () => {

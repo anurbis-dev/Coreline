@@ -22,3 +22,13 @@ CREATE TABLE file_job_items (
   PRIMARY KEY (job_id, file_id)
 );
 CREATE INDEX file_job_items_queued ON file_job_items (file_id) WHERE state = 'queued';
+
+-- Objects to remove later: renditions replaced by a regenerate stay readable until every signed link to them has
+-- expired (a player may be reading one), then the worker removes them.
+CREATE TABLE storage_trash (
+  id           bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  storage      text        NOT NULL,
+  key          text        NOT NULL,
+  remove_after timestamptz NOT NULL
+);
+CREATE INDEX storage_trash_due ON storage_trash (remove_after);

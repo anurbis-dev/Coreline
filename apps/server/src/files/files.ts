@@ -464,12 +464,13 @@ export class FileService {
 
   /**
    * Moves files from other storages to `to`: through the worker when there is one, otherwise right away.
-   * Files still being processed are left out (they move when processing ends).
+   * Files still being processed, or waiting in a regenerate job, are left out (they move when processing ends).
    */
   async moveFiles(to: string, options: { from?: string; limit?: number } = {}): Promise<{ queued: number; moved: number }> {
     if (!this.storages.names().includes(to)) throw new FileError(404, `storage "${to}" is not configured`);
     const r = await this.pool.query(
-      `SELECT id FROM files WHERE storage <> $1 AND ($2::text IS NULL OR storage = $2) AND status <> 'processing' ORDER BY id LIMIT $3`,
+      `SELECT id FROM files f WHERE storage <> $1 AND ($2::text IS NULL OR storage = $2) AND status <> 'processing'
+         AND NOT EXISTS (SELECT 1 FROM file_job_items i WHERE i.file_id = f.id AND i.state = 'queued') ORDER BY id LIMIT $3`,
       [to, options.from ?? null, Math.min(Math.max(options.limit ?? 1000, 1), 100_000)],
     );
     let queued = 0;
@@ -495,6 +496,30 @@ export class FileService {
     if (!r.rowCount) throw new FileError(404, "no such upload (it may have expired)");
     return r.rows[0];
   }
+}
+
+/** Puts an object in the trash: the worker removes it once every signed link to it has expired (URL_SECONDS). */
+export async function trashLater(db: pg.Pool | pg.ClientBase, storage: string, key: string): Promise<void> {
+  await db.query("INSERT INTO storage_trash (storage, key, remove_after) VALUES ($1, $2, now() + make_interval(secs => $3))", [storage, key, URL_SECONDS]);
+}
+
+/**
+ * Removes trashed objects that are due. One that cannot be removed now (a storage down or no longer configured) is tried
+ * again a day later. Returns how many were removed.
+ */
+export async function emptyTrash(pool: pg.Pool, storages: StorageRegistry, limit = 1000): Promise<number> {
+  const due = await pool.query("SELECT id, storage, key FROM storage_trash WHERE remove_after <= now() ORDER BY remove_after LIMIT $1", [limit]);
+  let n = 0;
+  for (const t of due.rows) {
+    try {
+      await storages.get(t.storage).remove(t.key);
+      await pool.query("DELETE FROM storage_trash WHERE id = $1", [t.id]);
+      n++;
+    } catch {
+      await pool.query("UPDATE storage_trash SET remove_after = now() + interval '1 day' WHERE id = $1", [t.id]);
+    }
+  }
+  return n;
 }
 
 /**
@@ -584,8 +609,18 @@ export async function moveFile(pool: pg.Pool, storages: StorageRegistry, fileId:
     const copied = await dest.stat(key);
     if (copied?.size !== st.size) throw new FileError(500, `file ${fileId}: ${key} has ${copied?.size ?? "no"} bytes in "${dest.name}", expected ${st.size}`);
   }
-  const switched = await pool.query("UPDATE files SET storage = $3, updated_at = now() WHERE id = $1 AND storage = $2", [fileId, f.storage, to]);
-  if (!switched.rowCount) return false;
+  // Switched only if no rendition changed meanwhile (a regenerate writes new keys on the old storage, ADR-0072
+  // amendment): otherwise the copies are dropped and the file stays where it is, whole.
+  const renditionKeys = keys.slice(f.original_deleted_at ? 0 : 1).sort();
+  const switched = await pool.query(
+    `UPDATE files SET storage = $3, updated_at = now() WHERE id = $1 AND storage = $2
+        AND coalesce((SELECT array_agg(key ORDER BY key) FROM renditions WHERE file_id = $1), '{}') = $4::text[]`,
+    [fileId, f.storage, to, renditionKeys],
+  );
+  if (!switched.rowCount) {
+    for (const key of keys) await dest.remove(key).catch(() => {});
+    return false;
+  }
   for (const key of keys) await from.remove(key).catch(() => {});
   return true;
 }

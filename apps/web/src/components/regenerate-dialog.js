@@ -5,7 +5,7 @@ import { t } from "../i18n/index.js";
 import { h, render } from "../lib/dom.js";
 import { errorText, FormError, openForm } from "../lib/form.js";
 import { confirmText, requestRegenerate, startedText } from "../lib/regenerate.js";
-import { showMessage } from "../ui/toast.js";
+import { showError, showMessage } from "../ui/toast.js";
 
 /**
  * @typedef {import("../lib/regenerate.js").RegenerateScope} RegenerateScope
@@ -47,6 +47,8 @@ export async function confirmRegenerate(scope) {
   clearTimeout(slow);
   if (!ok || !started) return null;
   const result = /** @type {RegenerateResult} */ (started);
-  showMessage(startedText(result), 6000);
+  // Part of the files could not be queued: said as an error, with how many did start.
+  if (result.failed) showError(startedText(result));
+  else showMessage(startedText(result), 6000);
   return result.queued ? result : null;
 }

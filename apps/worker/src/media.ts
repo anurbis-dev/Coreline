@@ -10,6 +10,7 @@ import type pg from "pg";
 import type { StorageRegistry } from "../../server/src/files/storage.ts";
 import { loadSettings } from "../../server/src/settings.ts";
 import { mediaOptions, type MediaOptions } from "../../server/src/files/media-settings.ts";
+import { trashLater } from "../../server/src/files/files.ts";
 
 export const IMAGE_WEB_MAX = 2048;
 export const IMAGE_THUMB_MAX = 480;
@@ -274,7 +275,7 @@ export async function processFile(pool: pg.Pool, storages: StorageRegistry, file
     }
     const renditions = p.kind === "video" ? await makeVideoRenditions(input, dir, p, mediaOptions(s)) : p.kind === "image" ? await makeImageRenditions(input, dir, p) : [];
     // Renditions made again go under a new key, and the row moves to it once the bytes are there: a poster or a web
-    // version being read meanwhile is never overwritten in place (ADR-0072 amendment). The old object goes after.
+    // version being read meanwhile is never overwritten in place (ADR-0072 amendment). The old object goes later.
     const previous = new Map<string, string>((await pool.query("SELECT kind, key FROM renditions WHERE file_id = $1", [fileId])).rows.map((x) => [x.kind, x.key]));
     const stamp = Date.now().toString(36);
     for (const r of renditions) {
@@ -289,7 +290,8 @@ export async function processFile(pool: pg.Pool, storages: StorageRegistry, file
            width = EXCLUDED.width, height = EXCLUDED.height, extra = EXCLUDED.extra`,
         [fileId, r.kind, key, r.mime, size, r.width, r.height, JSON.stringify(r.extra ?? {})],
       );
-      if (old && old !== key) await storage.remove(old).catch(() => {});
+      // The old object stays until every signed link to it has expired: a player may still be reading it.
+      if (old && old !== key) await trashLater(pool, storage.name, old);
     }
     await pool.query("UPDATE files SET status = 'ready', skipped = NULL, error = NULL, processed_at = now(), updated_at = now() WHERE id = $1", [fileId]);
     await announce(pool, fileId);

@@ -151,9 +151,9 @@ New settings apply only to files processed afterwards. This amendment adds the w
   - writes one journal event `_file_job` / `create` with the scope and the total.
 - Then the files are queued: pg-boss `media.process` with `{ fileId, jobId }`, inserted in batches of 1,000.
 - Priority −1: uploads get 0 to 1,000, so a studio-wide job never holds up new work.
-- Files go to the queue 1,000 at a time. If the queue refuses a batch, that batch and the rest are marked `failed` with the reason; batches already queued still run. No file is left "processing" for ever.
+- Files go to the queue 1,000 at a time. If the queue refuses a batch, that batch and the rest are marked `failed` with the reason; batches already queued still run, and the answer is 202 with `failed` and `error` beside `queued` (the dialog shows it as an error with both counts). If nothing was queued, the answer is 503. No file is left "processing" for ever.
 - Queue jobs of a regenerate are kept 90 days (pg-boss's default is 14), as a studio-wide job can wait long.
-- The worker's ten-minute sweep closes items whose queue job is gone: dropped after its keep time, or expired on its last try without the error path running. Such items and their files are marked `failed` ("the media queue dropped this file's job"), and the job finishes.
+- The worker's ten-minute sweep closes items whose queue job is gone: dropped after its keep time, or expired on its last try without the error path running. Such items and their files are marked `failed` ("the media queue dropped this file's job"), and the job finishes. An encode that ran on after its queue job expired still counts as done when it ends. The sweep's notifications follow the same 5,000-file limit as the request's.
 - The worker reports each item:
   - `done` after `processFile`;
   - `failed` with ffmpeg's reason only after the last retry. Before that the file shows `failed` and the item stays `queued`, as files did before.
@@ -162,7 +162,9 @@ New settings apply only to files processed afterwards. This amendment adds the w
 
 ### Renditions are replaced, not overwritten
 
-- A rendition made again goes under a new key (`media/<file>/<kind>.<time>.<ext>`). The row moves to it once the bytes are stored, then the old object is removed. A poster or a web version being read meanwhile is never rewritten in place.
+- A rendition made again goes under a new key (`media/<file>/<kind>.<time>.<ext>`). The row moves to it once the bytes are stored. A poster or a web version being read meanwhile is never rewritten in place.
+- The old object goes to `storage_trash` (migration 0029) and is removed by the worker's sweep after six hours, the longest a signed link lasts, so a player still reading it (directly or through an object storage's signed redirect) keeps working. An object that cannot be removed then is tried again a day later.
+- A storage move (ADR-0024) skips files with a queued regenerate item, and switches a file only if its rendition keys are still the ones it copied; otherwise it drops its copies and the file stays where it is, whole.
 - After processing, the worker moves a file to the default storage only if it is still on the staging disk. A file an administrator moved elsewhere (ADR-0024) stays there when it is regenerated.
 - The originals sweep (ADR-0015) re-checks `status = 'ready'` under its row lock, so it never deletes the original of a file a regenerate has just marked.
 

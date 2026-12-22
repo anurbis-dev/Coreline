@@ -8,7 +8,8 @@ import { api } from "./api.js";
  * @typedef {import("./schema.js").Field} Field
  * @typedef {import("./schema.js").EntityType} EntityType
  * @typedef {{ processing: number, noOriginal: number, notMedia: number, notAllowed: number }} Skipped
- * @typedef {{ job: number | null, queued: number, skipped: Skipped, dryRun?: true }} RegenerateResult
+ * @typedef {{ job: number | null, queued: number, skipped: Skipped, failed?: number, error?: string, dryRun?: true }} RegenerateResult
+ * `failed`: files the queue refused part way, marked failed with `error`; the others were queued.
  * @typedef {{ files?: number[], records?: { type: string, ids: number[], field?: string }, project?: number, before?: string }} RegenerateScope
  * @typedef {{ id: number, scope: Record<string, unknown>, projectId: number | null, createdBy: number | null, createdAt: string,
  *   finishedAt: string | null, total: number, done: number, failed: number, queued: number,
@@ -68,6 +69,7 @@ export function confirmText(r) {
  * @param {RegenerateResult} r
  */
 export function startedText(r) {
+  if (r.failed) return t("regenerate.startedPartly", { count: r.queued, failed: r.failed });
   return r.queued ? t("regenerate.started", { count: r.queued }) : t("regenerate.nothing");
 }
 

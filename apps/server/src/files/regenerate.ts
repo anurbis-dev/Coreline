@@ -13,6 +13,8 @@ import { FileError, type MediaQueue } from "./files.ts";
 
 /** Files one request may regenerate. */
 export const MAX_REGENERATE = 100_000;
+/** The reason the sweep gives an item whose queue job is gone. */
+export const DROPPED = "the media queue dropped this file's job; regenerate it again";
 /** Files sent to the queue per call: a failure fails only the files not sent yet. */
 const QUEUE_BATCH = 1000;
 /** Jobs up to this many files tell open views at once that their files are being processed. */
@@ -48,6 +50,9 @@ export interface RegenerateResult {
     /** Records of the selection the user may not edit (the selection form only). */
     notAllowed: number;
   };
+  /** Files the queue refused part way (marked failed with `error`); the others were queued. */
+  failed?: number;
+  error?: string;
   dryRun?: true;
 }
 
@@ -216,8 +221,10 @@ export async function regenerate(
       await pool.query("UPDATE file_job_items SET state = 'failed', error = $3 WHERE job_id = $1 AND file_id = ANY($2::bigint[]) AND state = 'queued'", [job, rest, message]);
       await pool.query("UPDATE files SET status = 'failed', error = $2, updated_at = now() WHERE id = ANY($1::bigint[]) AND status = 'processing'", [rest, message]);
       await closeIfDone(pool, job);
-      await announceFiles(pool, marked.length <= ANNOUNCE_LIMIT ? marked : rest.slice(0, ANNOUNCE_LIMIT));
-      throw new FileError(503, `the media queue refused ${rest.length} of ${marked.length} files: ${(e as Error).message}`, { job, queued: i, failed: rest.length });
+      if (marked.length <= ANNOUNCE_LIMIT) await announceFiles(pool, marked);
+      if (i === 0) throw new FileError(503, `the media queue refused the job: ${(e as Error).message}`, { job });
+      // Part of it runs: the answer says so, with the files that could not be queued.
+      return { job, queued: i, skipped, failed: rest.length, error: message };
     }
   }
   // Open views show the processing mark at once (ADR-0061). A studio-wide job is not announced file by file: the
@@ -237,11 +244,13 @@ export async function announceFiles(pool: pg.Pool, ids: readonly number[]): Prom
  * is left queued.
  */
 export async function finishJobItem(pool: pg.Pool, jobId: number, fileId: number, error: string | null): Promise<void> {
-  await pool.query("UPDATE file_job_items SET state = $3, error = $4 WHERE job_id = $1 AND file_id = $2 AND state = 'queued'", [
+  // A file the sweep gave up on (its queue job expired while the encode ran on) still counts when it ends.
+  await pool.query("UPDATE file_job_items SET state = $3, error = $4 WHERE job_id = $1 AND file_id = $2 AND (state = 'queued' OR (state = 'failed' AND error = $5))", [
     jobId,
     fileId,
     error === null ? "done" : "failed",
     error?.slice(0, 2000) ?? null,
+    DROPPED,
   ]);
   await closeIfDone(pool, jobId);
 }
@@ -264,7 +273,7 @@ export async function sweepDroppedItems(pool: pg.Pool): Promise<number> {
   if (!(await pool.query("SELECT to_regclass('pgboss.job') AS t")).rows[0].t) return 0;
   const live = `SELECT (data->>'jobId')::bigint AS job_id, (data->>'fileId')::bigint AS file_id FROM pgboss.job
                  WHERE name = 'media.process' AND state::text IN ('created', 'retry', 'active')`;
-  const message = "the media queue dropped this file's job; regenerate it again";
+  const message = DROPPED;
   const closed = await pool.query(
     `WITH live AS (${live})
      UPDATE file_job_items i SET state = 'failed', error = $1
@@ -284,7 +293,8 @@ export async function sweepDroppedItems(pool: pg.Pool): Promise<number> {
     [files, message],
   );
   for (const job of new Set(closed.rows.map((r) => Number(r.job_id)))) await closeIfDone(pool, job);
-  await announceFiles(pool, failed.rows.map((r) => Number(r.id)));
+  // As in regenerate(): a studio-wide job is not announced file by file.
+  if (failed.rows.length <= ANNOUNCE_LIMIT) await announceFiles(pool, failed.rows.map((r) => Number(r.id)));
   return closed.rowCount;
 }
 

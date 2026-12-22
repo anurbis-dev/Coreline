@@ -206,9 +206,10 @@ describe("regenerating renditions", { skip: skipWithoutDb }, () => {
     refuseAfter = 1;
     try {
       const res = await call("admin", "POST", "/api/files/regenerate", { files: ids });
-      assert.equal(res.status, 503, JSON.stringify(res.body));
-      assert.deepEqual({ queued: res.body.error.details.queued, failed: res.body.error.details.failed }, { queued: 1000, failed: 500 });
-      const job = (await call("admin", "GET", `/api/files/jobs/${res.body.error.details.job}`)).body;
+      assert.equal(res.status, 202, JSON.stringify(res.body));
+      assert.deepEqual({ queued: res.body.queued, failed: res.body.failed }, { queued: 1000, failed: 500 });
+      assert.match(res.body.error, /could not be queued: queue down/);
+      const job = (await call("admin", "GET", `/api/files/jobs/${res.body.job}`)).body;
       assert.deepEqual([job.total, job.queued, job.failed, job.finishedAt], [1500, 1000, 500, null], "the queued thousand still run");
       const states = (await db.pool.query("SELECT status, count(*)::int AS n FROM files WHERE id = ANY($1::bigint[]) GROUP BY status ORDER BY status", [ids])).rows;
       assert.deepEqual(states, [{ status: "failed", n: 500 }, { status: "processing", n: 1000 }]);
@@ -249,6 +250,10 @@ describe("regenerating renditions", { skip: skipWithoutDb }, () => {
     await db.pool.query("DELETE FROM pgboss.job");
     assert.equal(await sweepDroppedItems(db.pool), 1);
     assert.ok((await call("admin", "GET", `/api/files/jobs/${r.body.job}`)).body.finishedAt, "nothing queued: finished");
+    // An encode that ran on after its queue job expired still counts when it ends.
+    await finishJobItem(db.pool, r.body.job, f["e.mov"]!, null);
+    const end = (await call("admin", "GET", `/api/files/jobs/${r.body.job}`)).body;
+    assert.deepEqual([end.done, end.failed], [1, 1]);
     await db.pool.query("DROP SCHEMA pgboss CASCADE");
     await setReady([f["a.mov"]!, f["e.mov"]!]);
   });

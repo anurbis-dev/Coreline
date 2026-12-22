@@ -2120,5 +2120,9 @@
   "regenerate.noJobs": "No previews have been regenerated yet.",
   "regenerate.fileError": "File {file}: {reason}",
   "regenerate.retrying": "Trying again…",
-  "regenerate.done": "Previews updated"
+  "regenerate.done": "Previews updated",
+  "regenerate.startedPartly": {
+    "one": "Regenerating the previews of {count} file in the background. {failed} could not be queued and show as failed: try them again later.",
+    "other": "Regenerating the previews of {count} files in the background. {failed} could not be queued and show as failed: try them again later."
+  }
 }
