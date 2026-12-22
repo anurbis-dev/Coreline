@@ -1876,6 +1876,7 @@
   "gantt.waitsFor": "Waits for",
   "gantt.waitsForNothing": "Waits for no task",
   "gantt.stopWaiting": "Stop waiting for {task}",
+  "gantt.drawHint": "Drag across the empty part of a row to create a task on those days",
   "gantt.splitHere": "Split here",
   "gantt.joinParts": "Join parts",
   "gantt.splitHint": "Alt+click a bar to split it at that day; drag a part to move it alone, or the line between parts to move the whole task.",
