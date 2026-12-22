@@ -3,7 +3,7 @@
 
 /**
  * @typedef {{ key: string, display: string, read: string, body: Record<string, unknown>, title?: string, titleKey?: string,
- *   type?: string, filter?: unknown }} Widget
+ *   type?: string, filter?: unknown, grid?: { x: number, y: number, w: number, h: number }, options?: Record<string, unknown> }} Widget
  * @typedef {{ widgets: Widget[], projects: Record<string, { widgets: Widget[] }> }} OverviewSetting
  * @typedef {{ status: number, body: any }} ReadResult
  */
@@ -28,7 +28,7 @@ export function widgetsOf(settings, projectId) {
   if (!v || typeof v !== "object" || !Array.isArray(v.widgets)) return [];
   const own = v.projects && typeof v.projects === "object" ? v.projects[String(projectId)]?.widgets : undefined;
   const list = Array.isArray(own) ? own : v.widgets;
-  return list.filter((w) => w && typeof w.key === "string" && DISPLAYS.includes(w.display) && w.body && typeof w.body === "object");
+  return drawable(list);
 }
 
 /**
@@ -46,46 +46,63 @@ export function editableWidgets(settings, projectId) {
 }
 
 /**
- * The single `read-many` body that loads a project's widgets; the server limits each read to the project and counts
- * relative dates in the viewer's zone (ADR-0062).
+ * The widgets of a list this client draws (ADR-0074 dashboards hold the same widgets as the overview).
+ * @param {unknown} list
+ * @returns {Widget[]}
+ */
+export function drawable(list) {
+  return Array.isArray(list) ? list.filter((w) => w && typeof w.key === "string" && DISPLAYS.includes(w.display) && w.body && typeof w.body === "object") : [];
+}
+
+/**
+ * The single `read-many` body that loads a page's widgets; on a project's page the server limits each read to the
+ * project (ADR-0062), on the studio's page (no project) reads run across the reader's projects. Relative dates count
+ * in the viewer's zone. Widgets that read nothing (`read: "none"`, a note) are not sent.
  * @param {Widget[]} widgets
- * @param {number} projectId
+ * @param {number | null} projectId
  * @param {string} [timeZone]
  */
 export function readManyBody(widgets, projectId, timeZone) {
-  return { project: projectId, ...(timeZone ? { timeZone } : {}), requests: widgets.map((w) => ({ key: w.key, read: w.read, body: w.body })) };
+  return {
+    ...(projectId !== null ? { project: projectId } : {}),
+    ...(timeZone ? { timeZone } : {}),
+    requests: widgets.filter((w) => w.read !== "none").map((w) => ({ key: w.key, read: w.read, body: w.body })),
+  };
 }
 
 /**
  * Where a click on a widget leads: the grid of its type in this project, filtered as the widget says (the grid keeps
  * its filter in the address, ADR-0026), or null when the widget names no type. Notes have a page of their own, which
  * keeps its own status filter (ADR-0027).
+ * Outside a project (a studio dashboard, ADR-0074) the grid is the type's studio-wide grid under /data.
  * @param {Widget} w
- * @param {number} projectId
+ * @param {number | null} projectId
  * @param {{ extra?: unknown, notesType?: string | null }} [opts] a condition and-ed in, such as one bar's value
  * @returns {string | null}
  */
 export function gridHref(w, projectId, opts = {}) {
   if (!w.type) return null;
-  if (opts.notesType && w.type === opts.notesType) return `/projects/${projectId}/notes`;
+  if (opts.notesType && w.type === opts.notesType) return projectId === null ? null : `/projects/${projectId}/notes`;
   const parts = [w.filter, opts.extra].filter((x) => x !== undefined && x !== null);
   const filter = parts.length === 0 ? null : parts.length === 1 ? parts[0] : { and: parts };
-  const base = `/projects/${projectId}/${encodeURIComponent(w.type)}`;
+  const base = projectId === null ? `/data/${encodeURIComponent(w.type)}` : `/projects/${projectId}/${encodeURIComponent(w.type)}`;
   return filter ? `${base}?f=${encodeURIComponent(JSON.stringify(filter))}` : base;
 }
 
 /**
  * A record's own page: notes on the notes page, the project on its overview, project types under the project, others
  * under /data.
+ * Outside a project every record opens under /data.
  * @param {{ type: string, id: number }} ref
- * @param {number} projectId
+ * @param {number | null} projectId
  * @param {{ projectScoped: boolean } | null | undefined} type the record's type in the schema
  * @param {string | null} [notesType]
  */
 export function recordHref(ref, projectId, type, notesType = null) {
   if (ref.type === "project") return `/projects/${ref.id}`;
-  if (notesType && ref.type === notesType) return `/projects/${projectId}/notes/${ref.id}`;
   const path = `${encodeURIComponent(ref.type)}/${ref.id}`;
+  if (projectId === null) return `/data/${path}`;
+  if (notesType && ref.type === notesType) return `/projects/${projectId}/notes/${ref.id}`;
   return type?.projectScoped === false ? `/data/${path}` : `/projects/${projectId}/${path}`;
 }
 

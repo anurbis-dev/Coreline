@@ -107,6 +107,11 @@ Activity     activity [--project ID] [--type T --id N [--related]] [--before SEQ
              related TYPE ID [--depth 1|2] [--types a,b]   (records linking to it, and to those; ADR-0062)
 Overview     overview PROJECT                          (ADR-0062: the project's overview widgets with their data, one request)
              overview PROJECT --set FILE|- | --reset   (ADR-0063: the project's own widget list, such as charts; --reset: the studio's)
+Dashboards   dashboards list --project ID | --studio      (ADR-0074: pages of widgets you may see)
+             dashboards show ID [--project ID] [--data]   (--data: every widget's answer, one read-many; --project: the project to read in)
+             dashboards create --name N (--project ID | --all-projects | --studio) [--shared | --role KEY...] FILE|-
+             dashboards update ID [--name N] [--shared | --private | --role KEY...] [--version N] [FILE|-]
+             dashboards delete ID                      (FILE: { "widgets": [...] }, widgets as in the overview with grid and options)
              read-many FILE|-                          ({ "requests": [{ "key", "read": query|count|aggregate|group-counts|columns|activity|members, "body" }] })
 Journal      journal [--actor LOGIN|ID] [--type T [--id N]] [--project ID] [--op OP] [--from ISO] [--to ISO]
                      [--limit N] [--before CURSOR]   (admin; every event as stored, newest first; T may be _schema,
@@ -340,6 +345,9 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
     }
     case "overview":
       return overview(rest, io);
+    case "dashboards":
+    case "dashboard":
+      return dashboards(rest, io);
     case "undo": {
       const { values, positionals } = parse(rest, { partial: { type: "boolean" } });
       const [tx] = need(positionals, 1, "undo TX [--partial]");
@@ -793,6 +801,88 @@ async function overview(rest: string[], io: Io): Promise<unknown> {
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const { results } = (await api.call("POST", "/api/read-many", { project, ...(timeZone ? { timeZone } : {}), requests })) as { results: Record<string, { status: number; body: unknown }> };
   return { widgets: widgets.map((w) => ({ key: w.key, title: w.title ?? w.titleKey ?? null, display: w.display, type: w.type ?? null, filter: w.filter ?? null, status: results[w.key]?.status ?? null, data: results[w.key]?.body ?? null })) };
+}
+
+/** Dashboards (ADR-0074): `dashboards list | show | create | update | delete`. */
+async function dashboards(rest: string[], io: Io): Promise<unknown> {
+  const [sub, ...more] = rest;
+  const { values, positionals } = parse(more, {
+    project: { type: "string" },
+    studio: { type: "boolean" },
+    "all-projects": { type: "boolean" },
+    name: { type: "string" },
+    shared: { type: "boolean" },
+    private: { type: "boolean" },
+    role: { type: "string", multiple: true },
+    version: { type: "string" },
+    data: { type: "boolean" },
+  });
+  const api = await client(io);
+  const visibility = (): Record<string, unknown> => {
+    const picked = [values.shared, values.private, values.role?.length].filter(Boolean).length;
+    if (picked > 1) throw new CliError(EXIT.usage, "--shared, --private and --role do not go together");
+    if (values.shared) return { visibility: "shared" };
+    if (values.private) return { visibility: "private", roles: [] };
+    if (values.role?.length) return { visibility: "roles", roles: values.role };
+    return {};
+  };
+  const definition = async (file: string | undefined): Promise<unknown> => {
+    const doc = await json(file === "-" ? "-" : `@${file}`, io);
+    return Array.isArray(doc) ? { widgets: doc } : doc;
+  };
+  switch (sub) {
+    case "list": {
+      if (values.studio === (values.project !== undefined)) throw new CliError(EXIT.usage, "dashboards list --project ID | --studio");
+      return api.call("GET", values.studio ? "/api/dashboards?scope=studio" : `/api/dashboards?scope=project&project=${int(values.project!, "--project")}`);
+    }
+    case "show": {
+      const [id] = need(positionals, 1, "dashboards show ID [--project ID] [--data]");
+      const project = values.project ? int(values.project, "--project") : undefined;
+      type Widget = { key: string; read: string; body: Record<string, unknown>; title?: string; titleKey?: string; display: string };
+      const d = (await api.call("GET", `/api/dashboards/${int(id, "ID")}${project ? `?project=${project}` : ""}`)) as { scope: string; project: number | null; definition: { widgets: Widget[] } };
+      if (!values.data) return d;
+      // A dashboard of every project reads in the project given; the server limits each read to it (ADR-0062).
+      const where = d.project ?? project;
+      if (d.scope === "project" && where === undefined) throw new CliError(EXIT.usage, "this dashboard is for every project: --data needs --project ID");
+      const requests = d.definition.widgets.filter((w) => w.read !== "none").map((w) => ({ key: w.key, read: w.read, body: w.body }));
+      if (!requests.length) return { ...d, data: {} };
+      const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      const { results } = (await api.call("POST", "/api/read-many", { ...(d.scope === "project" ? { project: where } : {}), ...(timeZone ? { timeZone } : {}), requests })) as {
+        results: Record<string, unknown>;
+      };
+      return { ...d, data: results };
+    }
+    case "create": {
+      const [file] = need(positionals, 1, "dashboards create --name N (--project ID | --all-projects | --studio) [--shared | --role KEY...] FILE|-");
+      if (!values.name) throw new CliError(EXIT.usage, "dashboards create needs --name");
+      const places = [values.project !== undefined, values["all-projects"], values.studio].filter(Boolean).length;
+      if (places !== 1) throw new CliError(EXIT.usage, "dashboards create needs one of --project ID, --all-projects, --studio");
+      return api.call("POST", "/api/dashboards", {
+        scope: values.studio ? "studio" : "project",
+        ...(values.project !== undefined ? { project: int(values.project, "--project") } : values["all-projects"] ? { project: null } : {}),
+        name: values.name,
+        ...visibility(),
+        definition: await definition(file),
+      });
+    }
+    case "update": {
+      const [id, file] = positionals;
+      if (!id) throw new CliError(EXIT.usage, "dashboards update ID [--name N] [--shared | --private | --role KEY...] [--version N] [FILE|-]");
+      const body: Record<string, unknown> = { ...visibility() };
+      if (values.name) body.name = values.name;
+      if (values.version) body.version = int(values.version, "--version");
+      if (file) body.definition = await definition(file);
+      if (!Object.keys(body).length) throw new CliError(EXIT.usage, "dashboards update: nothing to change");
+      return api.call("PATCH", `/api/dashboards/${int(id, "ID")}`, body);
+    }
+    case "delete": {
+      const [id] = need(positionals, 1, "dashboards delete ID");
+      await api.call("DELETE", `/api/dashboards/${int(id, "ID")}`);
+      return { deleted: Number(id) };
+    }
+    default:
+      throw new CliError(EXIT.usage, "dashboards list | show | create | update | delete");
+  }
 }
 
 interface TaskModelView {
