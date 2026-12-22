@@ -9,7 +9,7 @@ import { t } from "../i18n/index.js";
 import { api, ApiError } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
 import { formatDateTime } from "../lib/format.js";
-import { confirmAction, errorText, FormError, openForm } from "../lib/form.js";
+import { confirmAction, errorText, formRow, FormError, openForm } from "../lib/form.js";
 import {
   configDiff,
   ENTRY_NAME,
@@ -492,12 +492,13 @@ function editKey(scope, row, used) {
   // Options of the chosen type only: int has padding; str a pattern, choices, and a default; frame padding and a placeholder.
   /** @param {string} label @param {HTMLElement} control @param {string} hint @param {string[]} types */
   const option = (label, control, hint, types) => {
-    const el = h("div", { class: "ct-form__field", "data-types": types.join(" ") }, h("label", { class: "ct-label", for: control.id }, label), control, h("p", { class: "ct-form__hint ct-muted" }, hint));
+    const el = formRow(label, control, { id: control.id, hint });
+    el.dataset.types = types.join(" ");
     return el;
   };
   const options = h(
     "div",
-    { class: "ct-form" },
+    { class: "ct-form__rows" },
     option(t("config.keyPad"), pad, t("config.keyPadHint"), ["int", "frame"]),
     option(t("config.keyPattern"), pattern, t("config.keyPatternHint"), ["str"]),
     option(t("config.keyChoices"), choices, t("config.keyChoicesHint"), ["str"]),
@@ -516,7 +517,7 @@ function editKey(scope, row, used) {
   const fields = [
     ...(row ? [] : [/** @type {import("../lib/form.js").FormField} */ ({ key: "keyName", label: t("config.name"), type: "custom", element: name, read: () => name.value, hint: t("config.keyNameHint") })]),
     { key: "keyType", label: t("config.keyType"), type: "custom", element: type, read: () => type.value, ...(studio ? { hint: t("config.studioValue", { value: keyDetails(studio) }) } : {}) },
-    { key: "options", label: t("config.keyOptions"), type: "custom", element: options, read: () => null },
+    { key: "options", label: t("config.keyOptions"), type: "custom", section: true, element: options, read: () => null },
   ];
   const before = problemsOf(scope.effective);
   return liveForm({
@@ -961,7 +962,7 @@ function pinDialog(scope) {
     submitLabel: t("config.pin"),
     fields: [
       { key: "pinVersion", label: t("config.pinVersion"), type: "custom", element: select, read: () => Number(select.value), hint: t("config.pinHint") },
-      { key: "diff", label: t("config.pinDiff"), type: "custom", element: diff, read: () => null },
+      { key: "diff", label: t("config.pinDiff"), type: "custom", wide: true, element: diff, read: () => null },
     ],
     submit: (v) => saveDoc(scope, withBase(scope.doc, v.pinVersion)),
   });
@@ -981,6 +982,7 @@ function unpinDialog(scope) {
         key: "diff",
         label: t("config.unpinText", { version: versionLabel(scope, latest) }),
         type: "custom",
+        wide: true,
         element: diffNode(configDiff(scope.studio, scope.latest.config)),
         read: () => null,
       },

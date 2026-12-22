@@ -747,21 +747,34 @@ ct-topbar {
 }
 
 .ct-dialog__title {
-  padding: var(--ct-space-4) var(--ct-space-4) 0;
+  padding: var(--ct-space-3) var(--ct-space-4) 0;
   font-size: var(--ct-text-lg);
 }
 
 .ct-dialog__body {
   overflow: auto;
-  padding: var(--ct-space-4);
+  padding: var(--ct-space-3) var(--ct-space-4);
 }
 
 .ct-dialog__actions {
   display: flex;
   flex-wrap: wrap;
   gap: var(--ct-space-2);
-  padding: var(--ct-space-3) var(--ct-space-4);
+  padding: var(--ct-space-2) var(--ct-space-4);
   border-top: 1px solid var(--ct-border);
+}
+
+/* A form dialog sizes to its content (P18): as wide as its widest row needs, between a readable minimum and the
+   usual maximum; a two-column form may grow wider. */
+.ct-dialog--fit {
+  width: fit-content;
+  min-width: min(30rem, calc(100vw - 2 * var(--ct-space-4)));
+  max-width: min(44rem, calc(100vw - 2 * var(--ct-space-4)));
+}
+
+.ct-dialog--fit.ct-dialog--columns {
+  min-width: min(46rem, calc(100vw - 2 * var(--ct-space-4)));
+  max-width: min(60rem, calc(100vw - 2 * var(--ct-space-4)));
 }
 
 .ct-dialog__spacer {
@@ -3505,57 +3518,270 @@ ct-theme-studio {
   }
 }
 
-/* --- Forms in dialogs ---------------------------------------------------------------------- */
+/* --- Forms (P18, docs/forms.md) ------------------------------------------------------------ */
 
+/* One compact layout for every form: the label left of its control in a two-column grid, a checkbox in the control
+   column with its label beside it, hints as one muted line, boxed sections titled on their frame. Sizes follow the
+   density tokens (--ct-touch, --ct-text-*), so a form on a mouse matches the grid's compact rows. Below 40rem every
+   label goes back above its control. */
 .ct-form {
+  --ct-form-label: 9.5rem;
+  /* Rows inside a boxed section keep their controls aligned with the rows outside it. */
+  --ct-form-label-in-section: calc(var(--ct-form-label) - var(--ct-space-3) - 1px);
+  --ct-form-gap: var(--ct-space-2);
+  --ct-form-column-gap: var(--ct-space-3);
   display: grid;
-  gap: var(--ct-space-3);
+  gap: var(--ct-form-gap);
+  align-content: start;
+  min-width: 0;
 }
 
 .ct-form__field {
   display: grid;
-  gap: var(--ct-space-2);
+  gap: var(--ct-space-1);
+  min-width: 0;
 }
 
 .ct-form__field .ct-label {
   margin-bottom: 0;
 }
 
+:is(.ct-form, .ct-form__section, .ct-form__rows) > .ct-form__field {
+  grid-template-columns: var(--ct-form-label) minmax(0, 1fr);
+  column-gap: var(--ct-form-column-gap);
+  row-gap: 0.125rem;
+  align-items: start;
+}
+
+:is(.ct-form, .ct-form__section, .ct-form__rows) > .ct-form__field > .ct-label {
+  grid-column: 1;
+  display: flex;
+  align-items: center;
+  min-height: var(--ct-touch);
+  font-weight: 500;
+  color: var(--ct-muted);
+  overflow-wrap: anywhere;
+}
+
+:is(.ct-form, .ct-form__section, .ct-form__rows) > .ct-form__field > :not(.ct-label) {
+  grid-column: 2;
+  min-width: 0;
+}
+
+/* Label above, control across the form: lists, code and other editors that need the room. */
+:is(.ct-form, .ct-form__section, .ct-form__rows) > .ct-form__field--wide {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+:is(.ct-form, .ct-form__section, .ct-form__rows) > .ct-form__field--wide > :is(.ct-label, :not(.ct-label)) {
+  grid-column: 1;
+}
+
+:is(.ct-form, .ct-form__section, .ct-form__rows) > .ct-form__field--wide > .ct-label {
+  min-height: 0;
+}
+
+/* A checkbox sits in the control column with its label beside it (.ct-form__field--check leaves the label column
+   empty; a bare .ct-check is moved over). */
+:is(.ct-form, .ct-form__section, .ct-form__rows) > .ct-check {
+  margin-left: calc(var(--ct-form-label) + var(--ct-form-column-gap));
+}
+
+/* A nested group of rows (fields that belong together under one label) spans the form and keeps its columns. */
+:is(.ct-form, .ct-form__section, .ct-form__rows) > .ct-form__field > .ct-form {
+  grid-column: 1 / -1;
+}
+
 .ct-form__hint {
-  font-size: var(--ct-text-sm);
+  margin: 0;
+  font-size: var(--ct-text-xs);
+  line-height: 1.35;
+}
+
+/* One line with a mouse; the whole text is its tooltip. Touch screens wrap it, since they have no hover. */
+/* A hint line in a form row takes the control's width; it never widens a dialog that sizes to its content. */
+.ct-form__hint--line {
+  contain: inline-size;
+}
+
+@media (hover: hover) {
+  .ct-form__hint--line {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    cursor: help;
+  }
+}
+
+.ct-form__note {
+  margin: 0;
+  grid-column: 1 / -1;
 }
 
 .ct-form__textarea {
-  min-height: 6rem;
+  min-height: 3.75rem;
 }
 
 .ct-form__textarea--code {
-  min-height: 12rem;
+  min-height: 6rem;
   font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
   font-size: var(--ct-text-sm);
 }
 
+/* A group of checkboxes: the legend in the label column, the boxes wrapping in the control column. */
 .ct-form__checks {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   column-gap: var(--ct-space-4);
+  row-gap: 0;
+  min-width: 0;
   margin: 0;
   padding: 0;
   border: 0;
 }
 
-.ct-form__checks legend {
+.ct-form__checks > legend {
   width: 100%;
   margin-bottom: var(--ct-space-1);
 }
 
+.ct-form__checks > .ct-form__hint {
+  flex-basis: 100%;
+}
+
+:is(.ct-form, .ct-form__section, .ct-form__rows) > .ct-form__checks {
+  min-height: var(--ct-touch);
+  padding-left: calc(var(--ct-form-label) + var(--ct-form-column-gap));
+}
+
+/* A floated legend is laid out like any flex item. It is pulled into the label column by a negative margin and
+   takes no room on its line (width + margins + the 1rem gap after it = 0), but it stays in the flow, so a legend
+   that wraps or a group without boxes still makes the row as tall as its legend. */
+:is(.ct-form, .ct-form__section, .ct-form__rows) > .ct-form__checks > legend {
+  float: left;
+  display: flex;
+  align-items: center;
+  align-self: flex-start;
+  width: var(--ct-form-label);
+  min-height: var(--ct-touch);
+  margin: 0 calc(var(--ct-form-column-gap) - var(--ct-space-4)) 0 calc(-1 * (var(--ct-form-label) + var(--ct-form-column-gap)));
+  padding: 0;
+  font-weight: 500;
+  color: var(--ct-muted);
+}
+
+/* A boxed section: a thin frame, its title small on the border, rows aligned with the form's label column. */
+.ct-form__section {
+  --ct-form-label: var(--ct-form-label-in-section, 9rem);
+  display: grid;
+  gap: var(--ct-form-gap, var(--ct-space-2));
+  min-width: 0;
+  margin: 0;
+  padding: var(--ct-space-1) var(--ct-space-3) var(--ct-space-3);
+  border: 1px solid var(--ct-border);
+  border-radius: var(--ct-radius);
+}
+
+:is(.ct-form, .ct-form__section, .ct-form__rows) > .ct-form__section {
+  grid-column: 1 / -1;
+}
+
+/* An editor that is a group of rows (inside a section or a form) lays them out in the enclosing grid. */
+.ct-form__rows {
+  display: contents;
+}
+
+.ct-form__section .ct-form {
+  --ct-form-label: inherit;
+  --ct-form-label-in-section: inherit;
+}
+
+/* A section without a legend (a <section> or <div>) has its head row just inside the frame. */
+.ct-form__section:not(fieldset) {
+  padding-top: var(--ct-space-2);
+}
+
+.ct-form__section-head {
+  display: flex;
+  align-items: center;
+  gap: var(--ct-space-1);
+  min-height: var(--ct-touch);
+  margin: calc(-1 * var(--ct-space-1)) 0;
+}
+
+.ct-form__section-title {
+  padding: 0 var(--ct-space-1);
+  margin-left: calc(-1 * var(--ct-space-1));
+  font-size: var(--ct-text-xs);
+  font-weight: 600;
+  color: var(--ct-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
 .ct-form__error {
+  margin: 0;
+  grid-column: 1 / -1;
   color: var(--ct-danger);
   font-size: var(--ct-text-sm);
 }
 
 .ct-form__error:empty {
   display: none;
+}
+
+/* Two columns of fields for a long form: short rows fill the cells, wide rows and sections span both. */
+.ct-form--columns {
+  --ct-form-label: 8rem;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: var(--ct-space-6);
+}
+
+.ct-form--columns > :is(.ct-form__field--wide, .ct-form__section, .ct-form__note, .ct-form__error, :not(.ct-form__field, .ct-form__checks, .ct-check)) {
+  grid-column: 1 / -1;
+}
+
+/* Phones: every label above its control again, one column. */
+@media (max-width: 40rem) {
+  .ct-form--columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  :is(.ct-form, .ct-form__section, .ct-form__rows) > .ct-form__field {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  :is(.ct-form, .ct-form__section, .ct-form__rows) > .ct-form__field > :is(.ct-label, :not(.ct-label)) {
+    grid-column: 1;
+  }
+
+  :is(.ct-form, .ct-form__section, .ct-form__rows) > .ct-form__field > .ct-label {
+    min-height: 0;
+    color: var(--ct-text);
+    font-weight: 600;
+  }
+
+  :is(.ct-form, .ct-form__section, .ct-form__rows) > .ct-check {
+    margin-left: 0;
+  }
+
+  :is(.ct-form, .ct-form__section, .ct-form__rows) > .ct-form__checks {
+    padding-left: 0;
+  }
+
+  :is(.ct-form, .ct-form__section, .ct-form__rows) > .ct-form__checks {
+    min-height: 0;
+  }
+
+  :is(.ct-form, .ct-form__section, .ct-form__rows) > .ct-form__checks > legend {
+    float: none;
+    width: 100%;
+    min-height: 0;
+    margin: 0 0 var(--ct-space-1);
+    color: var(--ct-text);
+    font-weight: 600;
+  }
 }
 
 .ct-input--color {
@@ -4030,26 +4256,8 @@ a.ct-button {
 
 /* Server settings: groups of fields, an amount with its unit side by side. */
 .ct-settings {
-  max-width: 40rem;
-}
-
-.ct-settings__group {
-  display: grid;
-  gap: var(--ct-space-3);
-  min-width: 0;
-  margin: 0;
-  padding: 0;
-  border: 0;
-}
-
-.ct-settings__group legend {
-  margin-bottom: var(--ct-space-2);
-  padding: 0;
-  font-weight: 600;
-}
-
-.ct-settings__group + .ct-settings__group {
-  margin-top: var(--ct-space-4);
+  --ct-form-label: 12rem;
+  max-width: 46rem;
 }
 
 .ct-settings__amount {
@@ -4065,10 +4273,16 @@ a.ct-button {
 }
 
 .ct-settings__warning {
-  margin: 0;
+  margin: 0 0 0 calc(var(--ct-form-label) + var(--ct-form-column-gap));
   padding: var(--ct-space-2) var(--ct-space-3);
   font-size: var(--ct-text-sm);
   border-left: 3px solid var(--ct-border);
+}
+
+@media (max-width: 40rem) {
+  .ct-settings__warning {
+    margin-left: 0;
+  }
 }
 
 .ct-settings__warning--active {
@@ -4088,26 +4302,7 @@ a.ct-button {
 .ct-rules__editor,
 .ct-rules {
   display: grid;
-  gap: var(--ct-space-3);
-}
-
-.ct-rules__rule {
-  display: grid;
-  gap: var(--ct-space-3);
-  padding: var(--ct-space-3);
-  border: 1px solid var(--ct-border);
-  border-radius: var(--ct-radius);
-  min-width: 0;
-}
-
-.ct-rules__head {
-  display: flex;
-  align-items: center;
-  gap: var(--ct-space-1);
-}
-
-.ct-rules__title {
-  font-weight: 600;
+  gap: var(--ct-space-2);
 }
 
 .ct-rules__icon {
@@ -6460,10 +6655,9 @@ a:focus-visible > .ct-chart__hit {
 }
 
 /* Status rollup rules in the field form (ADR-0058, ADR-0063). */
-.ct-rollup,
 .ct-rollup__body {
   display: grid;
-  gap: var(--ct-space-3);
+  gap: var(--ct-space-2);
 }
 
 .ct-rollup__heading {
@@ -6682,34 +6876,14 @@ a:focus-visible > .ct-chart__hit {
   margin: 0 0 var(--ct-space-1);
 }
 
-.ct-models__grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr));
-  gap: 0 var(--ct-space-4);
+/* The model dialog: two columns of slots, each optional part in a boxed section headed by its switch. */
+.ct-models__form {
+  --ct-form-label: 8rem;
 }
 
-.ct-models__part-box {
-  margin-top: var(--ct-space-3);
-  padding-top: var(--ct-space-3);
-  border-top: 1px solid var(--ct-border);
-}
-
-.ct-models__part {
+.ct-form__section > .ct-models__part {
+  margin-left: 0;
   font-weight: 600;
-}
-
-.ct-models__checks {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--ct-space-1) var(--ct-space-4);
-  margin: var(--ct-space-2) 0 0;
-  padding: 0;
-  border: 0;
-}
-
-.ct-models__checks legend {
-  width: 100%;
-  margin-bottom: var(--ct-space-1);
 }
 
 /* The dailies note box under the screening's player (ADR-0066). */
@@ -7216,21 +7390,13 @@ ct-screen-summary {
   min-height: var(--ct-touch);
 }
 
-/* Query field definition (ADR-0070): the choices stack like form fields; a row holds a label and its buttons. */
-.ct-query-editor {
-  display: grid;
-  gap: var(--ct-space-2);
-}
+/* Query field definition (ADR-0070): its rows are the section's rows; a row holds a label and its buttons. */
 .ct-query-editor__row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--ct-space-2);
 }
-.ct-query-editor__row > .ct-form__field {
-  flex: 1 1 12rem;
-}
-
 /* Record layouts shared per role (ADR-0069). */
 .ct-record__sections {
   display: flex;

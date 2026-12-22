@@ -101,7 +101,7 @@ export async function renderTemplates(el) {
         { key: "auto", label: t("templateAdmin.auto"), type: "checkbox", value: draft.auto },
         { key: "projects", label: t("templateAdmin.projects"), type: "checks", value: draft.projects.map(String), options: projects.map((p) => ({ value: String(p.id), label: projectName(p) })) },
         { key: "condition", label: t("templateAdmin.condition"), type: "textarea", code: true, value: draft.condition, hint: t("templateAdmin.conditionHint") },
-        { key: "items", label: t("templateAdmin.items"), type: "custom", element: editor.element, read: () => null },
+        { key: "items", label: t("templateAdmin.items"), type: "custom", wide: true, element: editor.element, read: () => null },
       ],
       submit: async (values) => {
         draft.name = String(values.name ?? "");

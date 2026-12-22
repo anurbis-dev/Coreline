@@ -15,7 +15,7 @@ import {
   startsDeletingOriginals,
 } from "../lib/admin-settings.js";
 import { h, render } from "../lib/dom.js";
-import { confirmAction, errorText, FormError, openForm } from "../lib/form.js";
+import { confirmAction, errorText, formRow, formSection, FormError, openForm } from "../lib/form.js";
 import { button, reload } from "./admin-schema.js";
 import { mountModels } from "./admin-models.js";
 
@@ -62,8 +62,7 @@ const bytesText = (bytes) => {
 function settingInput(spec, value, fallback, onchange) {
   const id = `ct-setting-${spec.key.replace(/\W/g, "-")}`;
   const hints = [spec.hint ? t(spec.hint) : "", t("settings.default", { value: valueText(spec, fallback) })].filter(Boolean).join(" ");
-  const field = (/** @type {HTMLElement} */ control) =>
-    h("div", { class: "ct-form__field" }, h("label", { class: "ct-label", for: id }, t(spec.label)), control, h("p", { class: "ct-form__hint ct-muted" }, hints));
+  const field = (/** @type {HTMLElement} */ control) => formRow(t(spec.label), control, { id, hint: hints });
   if (spec.kind === "choice") {
     const select = h(
       "select",
@@ -115,17 +114,17 @@ export async function renderSettings(el, message = "") {
   let originals = null;
   const markWarning = () => warning.classList.toggle("ct-settings__warning--active", originals?.value === "delete");
   const groups = [...new Set(SETTING_SPECS.map((s) => s.group))].map((group) =>
-    h(
-      "fieldset",
-      { class: "ct-settings__group" },
-      h("legend", { class: "ct-admin__subtitle" }, t(group)),
-      group === "settings.video" ? h("p", { class: "ct-form__hint ct-muted" }, t("settings.mediaApplies")) : null,
-      SETTING_SPECS.filter((s) => s.group === group).flatMap((spec) => {
-        const input = settingInput(spec, settings[spec.key], defaults[spec.key], markWarning);
-        readers.set(spec.key, input.read);
-        if (spec.key === ORIGINALS) originals = input.el.querySelector("select");
-        return spec.key === ORIGINALS ? [input.el, warning] : input.el;
-      }),
+    formSection(
+      t(group),
+      [
+        group === "settings.video" ? h("p", { class: "ct-form__note" }, t("settings.mediaApplies")) : null,
+        ...SETTING_SPECS.filter((s) => s.group === group).flatMap((spec) => {
+          const input = settingInput(spec, settings[spec.key], defaults[spec.key], markWarning);
+          readers.set(spec.key, input.read);
+          if (spec.key === ORIGINALS) originals = input.el.querySelector("select");
+          return spec.key === ORIGINALS ? [input.el, warning] : input.el;
+        }),
+      ],
     ),
   );
   markWarning();

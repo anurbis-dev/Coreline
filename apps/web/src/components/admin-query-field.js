@@ -56,7 +56,7 @@ export function queryEditor(schema, parent, typeLabel, initial) {
     /** Keys after the first, which the form does not show; kept while the first key stays. */
     sortRest: initial?.sort?.slice(1) ?? [],
   };
-  const element = h("div", { class: "ct-query-editor" });
+  const element = h("div", { class: "ct-form__rows ct-query-editor" });
   const child = () => state.link.split(".")[0] ?? "";
   const select = (/** @type {string} */ id, /** @type {string} */ label, /** @type {{ value: string, label: string }[]} */ options, /** @type {string} */ value, /** @type {(v: string) => void} */ set) =>
     h(
@@ -95,14 +95,12 @@ export function queryEditor(schema, parent, typeLabel, initial) {
           ? select("ct-query-field", t("queryField.field"), fields.map((f) => ({ value: f.key, label: f.label })), state.field, (v) => (state.field = v))
           : h("p", { class: "ct-form__error", role: "alert" }, t("queryField.noFields", { op: opLabel(state.op) })),
       state.op === "latest"
-        ? h(
-            "div",
-            { class: "ct-query-editor__row" },
+        ? [
             select("ct-query-sort", t("queryField.sortBy"), [{ value: "", label: t("queryField.sortNewest") }, ...sorts.map((f) => ({ value: f.key, label: f.label }))], state.sortField, (v) => ((state.sortField = v), (state.sortRest = []))),
             state.sortField
               ? select("ct-query-dir", t("queryField.sortDir"), [{ value: "desc", label: t("queryField.desc") }, { value: "asc", label: t("queryField.asc") }], state.sortDir, (v) => (state.sortDir = v))
               : null,
-          )
+          ]
         : null,
       h(
         "div",
@@ -163,7 +161,7 @@ export function addQueryField(schema, type, typeLabel, projectDefaultInput) {
       { key: "key", label: t("admin.key"), type: "text", required: true, hint: t("admin.keyHint") },
       { key: "description", label: t("admin.description"), type: "textarea" },
       ...projectDefaultInput(type, true),
-      { key: "query", label: t("queryField.definition"), type: "custom", element: editor.element, read: editor.read },
+      { key: "query", label: t("queryField.definition"), type: "custom", section: true, element: editor.element, read: editor.read },
     ],
     submit: (v) =>
       api("POST", `/schema/entity-types/${type.key}/fields`, {
@@ -193,7 +191,7 @@ export function editQueryField(schema, type, field, typeLabel, projectDefaultInp
       { key: "label", label: t("admin.label"), type: "text", required: true, value: field.label },
       { key: "description", label: t("admin.description"), type: "textarea", value: field.description },
       ...(field.projectDefault === undefined ? [] : projectDefaultInput(type, field.projectDefault)),
-      { key: "query", label: t("queryField.definition"), type: "custom", element: editor.element, read: editor.read },
+      { key: "query", label: t("queryField.definition"), type: "custom", section: true, element: editor.element, read: editor.read },
     ],
     submit: (v) =>
       api("PATCH", `/schema/entity-types/${type.key}/fields/${field.key}`, {

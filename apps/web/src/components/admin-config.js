@@ -230,7 +230,6 @@ function editSoftware(loaded, row, used) {
     h("option", { value: "" }, t("config.customSoftware")),
   );
   const customKey = h("input", { class: "ct-input", id: "ct-form-customKey", autocomplete: "off", spellcheck: "false", placeholder: "comper" });
-  const customField = h("div", { class: "ct-form__field" }, h("label", { class: "ct-label", for: "ct-form-customKey" }, t("config.customKey")), customKey, h("p", { class: "ct-form__hint ct-muted" }, t("config.customKeyHint")));
   const keyOf = () => (row ? row.key : program.value || customKey.value.trim());
 
   // Plugins: one checkbox per plugin the program can have; the list follows the chosen program.
@@ -243,8 +242,10 @@ function editSoftware(loaded, row, used) {
     boxes = available.map((p) => h("input", { type: "checkbox", value: p, checked: chosen.has(p) }));
     render(pluginBox, boxes.length ? boxes.map((b) => h("label", { class: "ct-check" }, b, pluginLabel(b.value))) : h("p", { class: "ct-muted" }, t("config.noPluginsAvailable")));
   };
+  // The custom key's row is drawn by the form: it is found once the form is open.
   const syncProgram = () => {
-    customField.hidden = Boolean(program.value);
+    const customRow = customKey.closest(".ct-form__field");
+    if (customRow instanceof HTMLElement) customRow.hidden = Boolean(program.value);
     drawPlugins();
   };
   program.addEventListener("change", syncProgram);
@@ -257,20 +258,22 @@ function editSoftware(loaded, row, used) {
     ...(row
       ? []
       : /** @type {import("../lib/form.js").FormField[]} */ ([
-          { key: "program", label: t("config.program"), type: "custom", element: h("div", { class: "ct-form" }, program, customField), read: () => null },
+          { key: "program", label: t("config.program"), type: "custom", element: program, read: () => null },
+          { key: "customKey", label: t("config.customKey"), type: "custom", element: customKey, read: () => null, hint: t("config.customKeyHint") },
         ])),
     { key: "label", label: t("config.label"), type: "text", value: form.label, placeholder: row ? softwareLabel(row.key, null) : "", hint: studioHint("label") ?? t("config.labelHint") },
     { key: "versions", label: t("config.versions"), type: "text", value: form.versions, placeholder: "4.2, 4.3", hint: studioHint("versions") ?? t("config.versionsHint") },
     { key: "plugins", label: t("config.plugins"), type: "custom", element: pluginBox, read: () => boxes.filter((b) => b.checked).map((b) => b.value), ...(pluginsHint ? { hint: pluginsHint } : {}) },
-    { key: "env", label: t("config.env"), type: "textarea", code: true, value: form.env, placeholder: "OCIO=/studio/ocio/config.ocio", hint: studioHint("env") ?? t("config.envHint") },
-    { key: "args", label: t("config.args"), type: "textarea", code: true, value: form.args, hint: studioHint("args") ?? t("config.argsHint") },
-    ...OSES.map((os) => /** @type {import("../lib/form.js").FormField} */ ({ key: os, label: t(OS_LABELS[os]), type: "textarea", code: true, value: form[os], hint: studioHint(os) ?? t("config.pathsHint") })),
+    { key: "env", label: t("config.env"), type: "textarea", code: true, wide: false, value: form.env, placeholder: "OCIO=/studio/ocio/config.ocio", hint: studioHint("env") ?? t("config.envHint") },
+    { key: "args", label: t("config.args"), type: "textarea", code: true, wide: false, value: form.args, hint: studioHint("args") ?? t("config.argsHint") },
+    ...OSES.map((os) => /** @type {import("../lib/form.js").FormField} */ ({ key: os, label: t(OS_LABELS[os]), type: "textarea", code: true, wide: false, value: form[os], hint: studioHint(os) ?? t("config.pathsHint") })),
   ];
 
-  return openForm({
+  const opened = openForm({
     title: row ? t("config.editTitle", { name: softwareLabel(row.key, row.entry) }) : t("config.addSoftware"),
     submitLabel: row ? t("form.save") : t("admin.add"),
     fields,
+    columns: true,
     submit: async (v) => {
       const key = keyOf();
       if (!row) {
@@ -296,4 +299,6 @@ function editSoftware(loaded, row, used) {
       await saveEntry(loaded, "software", key, r.entry);
     },
   });
+  syncProgram();
+  return opened;
 }
