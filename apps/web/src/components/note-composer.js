@@ -5,7 +5,7 @@
 import { t } from "../i18n/index.js";
 import { api, errorMessageKey } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
-import { FormError } from "../lib/form.js";
+import { FormError, formRow } from "../lib/form.js";
 import { assignLinks, composerFields, insertMention, linkTypes, mentionAt, pastedName, targetsOf } from "../lib/note-composer.js";
 import { fileSize } from "../lib/note-cards.js";
 import { NOTE } from "../lib/notes.js";
@@ -167,7 +167,9 @@ async function searchRecords(q, types, projectId) {
 
 export class NoteComposer {
   /**
-   * @param {{ fields: CField[], projectId: number | null, reply?: boolean, links?: Named[] }} o
+   * `label` lays the composer out as rows of the form it is in (P18): the text under that label, About, To and Cc
+   * as labelled rows, lined up with the form's other rows. Without it the composer is a block of its own (a reply).
+   * @param {{ fields: CField[], projectId: number | null, reply?: boolean, links?: Named[], label?: string }} o
    */
   constructor(o) {
     this.projectId = o.projectId;
@@ -215,25 +217,32 @@ export class NoteComposer {
       for (const f of files) this.attach(new File([f], pastedName(new Date(), f.type), { type: f.type }));
     });
 
+    const inForm = o.label !== undefined;
+    /** A labelled row: a form row inside a form, the composer's own row otherwise. */
+    const row = (/** @type {string} */ label, /** @type {import("../lib/dom.js").Child[]} */ controls) =>
+      inForm ? formRow(label, h("div", { class: "ct-composer__row" }, controls)) : h("div", { class: "ct-composer__row" }, h("span", { class: "ct-composer__label" }, label), controls);
     const rows = [];
     if (this.linkFields.length) {
       const p = picker({ label: t("composer.addLink"), placeholder: t("composer.addLink"), types: linkTypes(this.linkFields), projectId: this.projectId, pick: (r) => this.addLink(r) });
-      rows.push(h("div", { class: "ct-composer__row" }, h("span", { class: "ct-composer__label" }, t("composer.links")), this.linkChips, p.element));
+      rows.push(row(t("composer.links"), [this.linkChips, p.element]));
     }
     for (const f of this.peopleFields) {
       const p = picker({ label: f.label, placeholder: t("composer.addPerson"), types: targetsOf(f), projectId: null, pick: (r) => this.addPerson(f.key, r) });
-      rows.push(h("div", { class: "ct-composer__row" }, h("span", { class: "ct-composer__label" }, f.label), this.peopleChips.get(f.key), p.element));
+      rows.push(row(f.label, [this.peopleChips.get(f.key), p.element]));
     }
     const attachBtn = this.fileFields.length
       ? h("button", { type: "button", class: "ct-button ct-button--quiet", onclick: () => this.fileInput.click() }, icon("plus"), t("composer.attach"))
       : null;
+    const text = h("div", { class: "ct-composer__text" }, this.body, this.mentionList);
+    const attachRow = h("div", { class: "ct-composer__row" }, attachBtn, this.fileList, this.fileInput);
+    const attachHint = h("p", { class: "ct-form__hint ct-muted" }, t("composer.attachHint"));
     this.element = h(
       "div",
-      { class: "ct-composer" },
-      h("div", { class: "ct-composer__text" }, this.body, this.mentionList),
+      { class: inForm ? "ct-form__rows ct-composer" : "ct-composer" },
+      inForm ? formRow(/** @type {string} */ (o.label), text) : text,
       rows,
-      this.fileFields.length ? h("div", { class: "ct-composer__row" }, attachBtn, this.fileList, this.fileInput) : null,
-      this.fileFields.length ? h("p", { class: "ct-form__hint ct-muted" }, t("composer.attachHint")) : null,
+      // In a form the attachments sit in the control column, under the rows' controls.
+      this.fileFields.length ? (inForm ? h("div", { class: "ct-form__field ct-form__field--check" }, attachRow, attachHint) : [attachRow, attachHint]) : null,
       this.status,
     );
     // Files dropped anywhere on the composer are attached.

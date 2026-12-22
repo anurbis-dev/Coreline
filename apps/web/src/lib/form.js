@@ -15,9 +15,11 @@ import { rowKind, useColumns } from "./form-layout.js";
  *   | { type: "checks", value?: string[], options: Option[] }
  *   | { type: "custom", element: HTMLElement, read: () => unknown, section?: boolean }
  *   | { type: "note" }
+ *   | { type: "rows", element: HTMLElement, read: () => unknown }
  * )} FormField
  * `wide`: the label above and the control across the whole form; `section`: a custom editor in a boxed frame titled
- * by the label; `note`: the label as a paragraph across the form (a confirmation's text).
+ * by the label; `note`: the label as a paragraph across the form (a confirmation's text); `rows`: an editor drawn as
+ * rows of the form itself (a `.ct-form__rows` element with labelled rows of its own), placed without a row around it.
  */
 
 /**
@@ -79,6 +81,8 @@ function input(f) {
   switch (f.type) {
     case "note":
       return { el: h("p", { class: "ct-form__note" }, f.label), read: () => null };
+    case "rows":
+      return { el: f.element, read: f.read };
     case "checkbox": {
       const box = h("input", { type: "checkbox", id, checked: Boolean(f.value), disabled: f.disabled });
       return {

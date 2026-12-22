@@ -20,6 +20,8 @@ export const COLUMNS_FROM = 9;
  */
 export function rowKind(f) {
   if (f.type === "note") return "note";
+  // An editor whose rows join the form: it is laid out across the form, like a wide row.
+  if (f.type === "rows") return "wide";
   if (f.type === "custom" && f.section) return "section";
   // Code is wide unless the form says otherwise (short snippets in a two-column form).
   if (f.wide ?? (f.type === "textarea" && f.code)) return "wide";

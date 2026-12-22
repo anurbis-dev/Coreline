@@ -6,7 +6,8 @@ import { t } from "../../i18n/index.js";
 import { api } from "../../lib/api.js";
 import { createOp, formFields, formGroups, missingValues } from "../../lib/create-form.js";
 import { h, render } from "../../lib/dom.js";
-import { errorText } from "../../lib/form.js";
+import { errorText, formSection } from "../../lib/form.js";
+import { useColumns } from "../../lib/form-layout.js";
 import { sharedLayouts } from "../../lib/shared-layouts.js";
 import { NAMES_EVENT, links } from "../../lib/links.js";
 import { editField, fieldInput, fieldText, fieldView } from "../../ui/fields.js";
@@ -202,14 +203,20 @@ export function openCreateRecord(o) {
       .then((shared) => {
         if (!dialog.open) return;
         const groups = formGroups(type, fields, shared?.form?.layout.sections);
+        // Many shown fields are laid out in two columns (P18): folded groups and long text do not count.
+        const shown = groups.filter((g) => !g.collapsed).flatMap((g) => g.fields);
+        const twoColumns = useColumns(shown.map((f) => ({ type: "text", wide: f.type === "longtext" })));
+        dialog.classList.toggle("ct-create--columns", twoColumns);
         render(
           body,
           fields.length ? null : h("p", { class: "ct-muted" }, t("create.noFields")),
           groups.map((g) => {
             const label = g.other ? t("create.moreFields") : g.title;
-            const rows = g.fields.map(row);
-            if (g.collapsed) return h("details", { class: "ct-create__group" }, h("summary", { class: "ct-create__group-title" }, label ?? t("record.untitledSection")), rows);
-            return h("section", { class: "ct-create__group" }, label ? h("h3", { class: "ct-create__group-title" }, label) : null, rows);
+            const rows = h("div", { class: twoColumns ? "ct-form ct-form--columns" : "ct-form" }, g.fields.map(row));
+            // The layout's titled sections are boxed; an untitled group is just its rows (its controls line up all the same).
+            if (g.collapsed) return h("details", { class: "ct-form__section ct-create__group" }, h("summary", { class: "ct-form__section-title ct-create__group-title" }, label ?? t("record.untitledSection")), rows);
+            if (label) return formSection(label, [rows], { className: "ct-create__group" });
+            return rows;
           }),
         );
         body.removeAttribute("aria-busy");

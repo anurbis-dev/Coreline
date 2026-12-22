@@ -88,7 +88,7 @@ export class CtAccount extends HTMLElement {
       ...fresh.elements,
       h("label", { class: "ct-check" }, others, t("account.signOutOthersToo")),
       message,
-      h("div", {}, submit),
+      h("div", { class: "ct-form__actions" }, submit),
     );
     form.addEventListener("submit", async (e) => {
       e.preventDefault();

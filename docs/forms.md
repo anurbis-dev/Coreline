@@ -25,9 +25,11 @@ do not give a screen its own label and spacing rules.
 
 - A dialog form: `openForm({ title, fields, submit })` from `lib/form.js`. A field may set `wide: true` (label above),
   `section: true` (a custom editor in a boxed frame titled by its label), or be `type: "note"` (a paragraph across the
-  form, such as a confirmation's text). Code textareas are wide unless `wide: false`.
+  form, such as a confirmation's text) or `type: "rows"` (a custom element whose children are rows of the form,
+  built with `.ct-form__rows` and `formRow`). Code textareas are wide unless `wide: false`.
 - A row in other markup: `formRow(label, control, { id, hint, wide })`. A section: `formSection(title, children)`.
 - Containers: `.ct-form` is the grid of rows. `.ct-form__rows` is a wrapper whose children are rows of the enclosing
   form or section (`display: contents`), for an editor drawn as a group of rows. `.ct-form--columns` lays rows out in two
   columns.
 - A group of checkboxes: `fieldset.ct-form__checks` with a `legend.ct-label`; the legend goes in the label column.
+- Buttons of a page form (not a dialog): `div.ct-form__actions`, which lines them up with the controls.

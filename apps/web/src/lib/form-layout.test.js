@@ -16,6 +16,7 @@ test("each kind of form field gets its row (P18)", () => {
   assert.equal(rowKind({ type: "custom", section: true }), "section");
   assert.equal(rowKind({ type: "custom", section: true, wide: true }), "section");
   assert.equal(rowKind({ type: "note" }), "note");
+  assert.equal(rowKind({ type: "rows" }), "wide");
   // Only a custom editor is drawn as a section.
   assert.equal(rowKind({ type: "text", section: true }), "field");
 });
