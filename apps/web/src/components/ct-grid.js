@@ -15,7 +15,7 @@ import { fromDefinition, toDefinition } from "../lib/saved-views.js";
 import { usedFields } from "../lib/project-settings.js";
 import { STATE_EVENT, SCHEMA_EVENT, realtime } from "../lib/realtime.js";
 import { recordHref } from "../lib/record-paths.js";
-import { keepScroll, replaceAddress, restoredScroll } from "../lib/router.js";
+import { keepScroll, navigate, replaceAddress, restoredScroll } from "../lib/router.js";
 import { markFirstRows } from "../lib/timing.js";
 import { saveField } from "../lib/save.js";
 import { choicesOf, entityType, loadSchema } from "../lib/schema.js";
@@ -51,6 +51,8 @@ import { CardsView } from "./entity/cards-view.js";
 import { activeFilterCount, createFacets, filterButtonMenu, listKeys, openFacets } from "./entity/facets.js";
 import { ViewsMenu } from "./entity/views-menu.js";
 import { RecordList } from "./entity/record-list.js";
+import { openRowMenu, selectedInOrder } from "./entity/row-menu.js";
+import { openedByKey } from "../ui/long-press.js";
 import { createRecordView } from "./entity/record-view.js";
 import { editFormat, editRules } from "./entity/rules-dialog.js";
 import { TableView } from "./entity/table-view.js";
@@ -264,6 +266,19 @@ export class CtGrid extends HTMLElement {
     );
   };
   onKey = (/** @type {KeyboardEvent} */ e) => {
+    // The ContextMenu key or Shift+F10 opens the row menu on the active row, when the focus is in this page's rows.
+    // The active row must still be in the view (a search or a delete may have taken it out).
+    const active = this.inspected;
+    if ((e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) && active !== null && !document.querySelector("dialog[open]")) {
+      const focus = document.activeElement;
+      if (focus instanceof Element && this.body.contains(focus) && focus.closest(".ct-table, .ct-record-list") && !focus.closest("[role=columnheader], input, textarea, select")) {
+        e.preventDefault();
+        if (!this.order().includes(active)) return;
+        openedByKey();
+        this.openRowMenuAt(active, null);
+        return;
+      }
+    }
     // Escape clears a selection; anything open on top has already taken the key.
     if (e.key === "Escape" && this.selected.size > 1 && !document.querySelector("dialog[open]")) {
       this.selected = new Set();
@@ -1171,6 +1186,49 @@ export class CtGrid extends HTMLElement {
     });
   }
 
+  /**
+   * Opens a record from the row menu: on a phone over the page, as a tap does; elsewhere its page.
+   * @param {number} id
+   * @param {string} href
+   */
+  openRecord(id, href) {
+    if (this.phone.matches) this.openInSheet(id);
+    else navigate(href);
+  }
+
+  /**
+   * The drawn table cell of a row's column, if it is on screen.
+   * @param {number} id
+   * @param {string} key
+   * @returns {HTMLElement | null}
+   */
+  cellElement(id, key) {
+    const row = this.table?.el.querySelector(`.ct-table__row[data-id="${id}"]`);
+    return /** @type {HTMLElement | null} */ (row ? [...row.querySelectorAll("[data-field]")].find((c) => /** @type {HTMLElement} */ (c).dataset.field === key) ?? null : null);
+  }
+
+  /**
+   * Opens the row menu from the keyboard or a row's "⋯" button: under the row (its cell of the column when given), or
+   * at the button.
+   * @param {number} id
+   * @param {string | null} field
+   * @param {Element} [button]
+   */
+  openRowMenuAt(id, field, button) {
+    if (button) return openRowMenu(this, id, { field, anchor: button });
+    const row = /** @type {HTMLElement | null} */ (this.body.querySelector(`[data-id="${id}"]`));
+    const r = (field ? this.cellElement(id, field) : null)?.getBoundingClientRect() ?? row?.getBoundingClientRect() ?? this.body.getBoundingClientRect();
+    return openRowMenu(this, id, { field, point: { x: r.left + 24, y: Math.min(r.bottom, window.innerHeight - 8) } });
+  }
+
+  /** "Add to…" a list (ADR-0043) with the selection in the order on screen; collapsed groups are left out of `shown`. */
+  addToList() {
+    const type = this.type;
+    if (!type || !this.schema) return;
+    const shown = this.view?.ready ? [...this.order()] : [];
+    void openAddToList({ schema: /** @type {any} */ (this.schema), typeKey: type.key, projectId: this.projectId, selected: selectedInOrder(this), shown });
+  }
+
   /** @param {RecordData} record */
   titleHref(record) {
     // The projects directory: a project's name goes into the project.
@@ -1284,6 +1342,7 @@ export class CtGrid extends HTMLElement {
         drawn: (first, last) => this.rowsDrawn(first, last),
         draw: (id) => this.drawListRow(id),
         onClick: (id, e) => this.onRowClick(id, e),
+        onMenu: (id, at) => void openRowMenu(this, id, at),
       });
       const pane = h("div", { class: "ct-page__list-pane" }, this.list.el);
       pane.style.width = this.phone.matches ? "100%" : `${config.listWidth}px`;
@@ -1458,7 +1517,12 @@ export class CtGrid extends HTMLElement {
         "div",
         { class: "ct-record-row__top" },
         h("span", { class: "ct-table__title" }, display ? fieldText(this.schema, display, record.fields[display.key]) || `#${id}` : `#${id}`),
-        status && record.fields[status.key] ? fieldView(status, record, this.fieldCtx) : null,
+        h(
+          "span",
+          { class: "ct-record-row__end" },
+          status && record.fields[status.key] ? fieldView(status, record, this.fieldCtx) : null,
+          h("button", { type: "button", class: "ct-row-more ct-record-row__more", tabindex: "-1", title: t("rowMenu.label"), "aria-label": t("rowMenu.label"), "aria-haspopup": "menu", "data-row-menu": "" }, icon("more", { size: 16 })),
+        ),
       ),
       // The description, or the first link when there is none: something that tells rows apart.
       h("p", { class: "ct-record-row__text" }, this.subtitle(record) || (link ? fieldText(this.schema, link, record.fields[link.key]) : "")),
@@ -1575,13 +1639,7 @@ export class CtGrid extends HTMLElement {
             icon: "list-plus",
             label: t("addToList.title"),
             haspopup: true,
-            onclick: () => {
-              // The order on screen: grouped rows as grouped (collapsed groups are left out, as on screen).
-              const shown = this.view?.ready ? [...this.order()] : [];
-              const order = new Map(shown.map((id, i) => [id, i]));
-              const selected = [...this.selected].sort((a, b) => (order.get(a) ?? Infinity) - (order.get(b) ?? Infinity));
-              void openAddToList({ schema: /** @type {any} */ (this.schema), typeKey: type.key, projectId: this.projectId, selected, shown });
-            },
+            onclick: () => this.addToList(),
           })
         : null,
       iconButton({

@@ -3,6 +3,7 @@
 import { t } from "../../i18n/index.js";
 import { h } from "../../lib/dom.js";
 import { scrollKeeper } from "../../lib/router.js";
+import { contextMenuTaken, justLongPressed, openedByKey, watchLongPress } from "../../ui/long-press.js";
 import { Windowed } from "./windowed.js";
 
 const ROW = 68;
@@ -11,8 +12,10 @@ export class RecordList {
   /**
    * @param {{ count: () => number, idAt: (i: number) => number, draw: (id: number) => Node[], isActive: (id: number) => boolean,
    *   ready: () => boolean, drawn: (first: number, last: number) => void, onClick: (id: number, e: MouseEvent | KeyboardEvent) => void,
-   *   keepsScroll?: boolean }} o `keepsScroll`: the list is the page's scroller and gives its position back on Back,
-   *   Forward and reload (a page that keeps its own scroll position leaves it off)
+   *   keepsScroll?: boolean, onMenu?: (id: number, at: { point?: { x: number, y: number }, anchor?: Element }) => void }} o
+   *   `keepsScroll`: the list is the page's scroller and gives its position back on Back, Forward and reload (a page
+   *   that keeps its own scroll position leaves it off). `onMenu`: a row's menu, from a right-click, a long press, the
+   *   ContextMenu key or Shift+F10 on a row, or a `[data-row-menu]` button the row draws
    */
   constructor(o) {
     this.o = o;
@@ -43,13 +46,41 @@ export class RecordList {
     this.el.classList.add("ct-record-list");
     this.win.rows.addEventListener("click", (e) => {
       const target = /** @type {Element} */ (e.target);
+      const more = target.closest("[data-row-menu]");
+      const moreRow = /** @type {HTMLElement | null} */ (more?.closest("[data-id]") ?? null);
+      if (more && moreRow && o.onMenu) {
+        o.onMenu(Number(moreRow.dataset.id), { anchor: more });
+        return;
+      }
+      if (o.onMenu && justLongPressed()) return;
       if (target.closest("a, button, input")) return;
       const row = /** @type {HTMLElement | null} */ (target.closest("[data-id]"));
       if (row) o.onClick(Number(row.dataset.id), /** @type {MouseEvent} */ (e));
     });
+    const onMenu = o.onMenu;
+    if (onMenu) {
+      const rowOf = (/** @type {Event} */ e) => /** @type {HTMLElement | null} */ (/** @type {Element} */ (e.target).closest("[data-id]"));
+      this.win.rows.addEventListener("contextmenu", (e) => {
+        const row = rowOf(e);
+        if (!row || /** @type {Element} */ (e.target).closest("input, textarea, select")) return;
+        e.preventDefault();
+        if (!contextMenuTaken()) onMenu(Number(row.dataset.id), { point: { x: e.clientX, y: e.clientY } });
+      });
+      this.win.rows.addEventListener("pointerdown", (e) => {
+        const row = rowOf(e);
+        if (row && !/** @type {Element} */ (e.target).closest("a, button, input")) watchLongPress(e, (x, y) => onMenu(Number(row.dataset.id), { point: { x, y } }));
+      });
+    }
     this.win.rows.addEventListener("keydown", (e) => {
-      if (e.key !== "Enter" && e.key !== " ") return;
       const row = /** @type {HTMLElement} */ (e.target);
+      if (onMenu && row.dataset.id !== undefined && (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey))) {
+        e.preventDefault();
+        e.stopPropagation();
+        openedByKey();
+        onMenu(Number(row.dataset.id), { anchor: row });
+        return;
+      }
+      if (e.key !== "Enter" && e.key !== " ") return;
       if (row.dataset.id === undefined) return;
       e.preventDefault();
       o.onClick(Number(row.dataset.id), e);

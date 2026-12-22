@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { clickSelection, marqueeSelection } from "./selection.js";
+import { clickSelection, contextSelection, marqueeSelection } from "./selection.js";
 
 const order = [1, 2, 3, 4, 5];
 
@@ -36,4 +36,11 @@ test("Shift without an anchor in view acts like a plain click", () => {
 test("a marquee toggles, or adds with Shift", () => {
   assert.deepEqual([...marqueeSelection(new Set([1, 2]), [2, 3], false)].sort(), [1, 3]);
   assert.deepEqual([...marqueeSelection(new Set([1, 2]), [2, 3], true)].sort(), [1, 2, 3]);
+});
+
+test("a context menu keeps a selection holding the row, and selects a row outside it alone", () => {
+  const selected = new Set([1, 2, 3]);
+  assert.equal(contextSelection(selected, 2), selected);
+  assert.deepEqual([...contextSelection(selected, 5)], [5]);
+  assert.deepEqual([...contextSelection(new Set(), 4)], [4]);
 });

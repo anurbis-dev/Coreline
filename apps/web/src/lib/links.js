@@ -42,6 +42,22 @@ class LinkNames extends EventTarget {
     return kept;
   }
 
+  /**
+   * Loads the names not known yet and waits for them, for text that must be whole at once (copied rows).
+   * @param {Iterable<{ type: string, id: number }>} refs
+   */
+  async load(refs) {
+    let asked = false;
+    for (const ref of refs) {
+      const key = `${ref.type}:${ref.id}`;
+      if (typeof this.names.get(key) === "string") continue;
+      if (!this.names.has(key)) this.names.set(key, /** @type {Record<string, string> | undefined} */ (store.doc("names"))?.[key] ?? null);
+      this.enqueue(ref);
+      asked = true;
+    }
+    if (asked) await this.flush();
+  }
+
   /** @param {{ type: string, id: number }} ref */
   enqueue(ref) {
     if (!this.queue.has(ref.type)) this.queue.set(ref.type, new Set());

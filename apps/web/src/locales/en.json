@@ -1016,6 +1016,27 @@
     "one": "Apply to {count} record",
     "other": "Apply to {count} records"
   },
+  "rowMenu.label": "Actions for the selected rows",
+  "rowMenu.title": {
+    "one": "{count} record",
+    "other": "{count} {type}"
+  },
+  "rowMenu.open": "Open",
+  "rowMenu.openNewTab": "Open in new tab",
+  "rowMenu.copyLink": "Copy link",
+  "rowMenu.linkCopied": "Link copied",
+  "rowMenu.setField": "Set {field}…",
+  "rowMenu.copyRow": "Copy row",
+  "rowMenu.copyRows": {
+    "one": "Copy {count} row",
+    "other": "Copy {count} rows"
+  },
+  "rowMenu.rowsCopied": {
+    "one": "{count} row copied, with column names",
+    "other": "{count} rows copied, with column names"
+  },
+  "rowMenu.noClipboard": "The browser did not allow copying. Allow clipboard access for this site and try again.",
+  "rowMenu.addToList": "Add to list…",
   "deck.openIn": "Open in",
   "deck.offline": "Coreline Deck is not running on your workstation",
   "deck.gone": "Coreline Deck on {device} disconnected before it answered.",
