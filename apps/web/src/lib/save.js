@@ -124,3 +124,23 @@ export async function saveBulk(type, ids, set) {
     return false;
   }
 }
+
+/**
+ * Writes versioned updates as one batch: one journal transaction, so the toast's undo takes all of them back
+ * (ADR-0017). A record changed by someone meanwhile refuses the whole batch (409); the realtime view shows its value.
+ * @param {object[]} ops `/api/batch` operations, each with the version it was made against
+ * @param {string} message the toast's text on success
+ * @returns {Promise<RecordData[] | null>} the saved records, or null when the batch was refused
+ */
+export async function saveBatch(ops, message) {
+  try {
+    const res = await api("POST", "/batch", { ops, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone });
+    const tx = res.seq?.first;
+    if (tx === null || tx === undefined) showMessage(message);
+    else showUndo(message, () => api("POST", "/undo", { tx }));
+    return res.records ?? [];
+  } catch (e) {
+    showError(saveErrorText(e));
+    return null;
+  }
+}

@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { computeWorkload, dayOfDate, mondayOf, isWorkday, workdaysBetween } from "./workload.ts";
+import { isWorkday, workdaysBetween } from "@coreline/shared";
+import { computeWorkload, dayOfDate, mondayOf } from "./workload.ts";
 
 const mon = dayOfDate("2027-01-04");
 const ann = { id: 1, name: "Ann", group: null };

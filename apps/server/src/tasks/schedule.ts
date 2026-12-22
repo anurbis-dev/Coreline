@@ -9,7 +9,7 @@ import { applyBatch, ConflictError, type WriteOp } from "../data/write.ts";
 import { canonical, type StoredRecord } from "../data/records.ts";
 import { loadSettings } from "../settings.ts";
 import { isTasksModel, modelFor } from "./model.ts";
-import { dayNumber, fitPauses, normalizeFieldValue, shiftSplit, type DayRange } from "@coreline/shared";
+import { addWorkdaysTo, dayNumber, fitPauses, normalizeFieldValue, shiftSplit, shiftWorkdays, workdayDiffOf, type DayRange } from "@coreline/shared";
 
 export const MAX_SHIFTED = 2000;
 /** Tasks moved together by one call (ADR-0071: a multi-selection on the Gantt). */
@@ -29,7 +29,14 @@ export interface ScheduleMove {
 }
 
 /** One task (the fields of a move), or several moved together (`moves`, ADR-0071) as one batch with one undo. */
-export type ScheduleInput = (ScheduleMove | { moves: ScheduleMove[] }) & { shift?: "none" | "dependents" };
+export type ScheduleInput = (ScheduleMove | { moves: ScheduleMove[] }) & {
+  shift?: "none" | "dependents";
+  /**
+   * How dependents shift (ADR-0071): `calendar` (the default) by the same days; `working` by the same working days of
+   * the studio calendar, each from its own dates, keeping its length in working days. Working days need date fields.
+   */
+  days?: "calendar" | "working";
+};
 
 export interface ScheduleResult {
   tx: number | null;
@@ -139,11 +146,13 @@ export async function scheduleTask(pool: pg.Pool, schema: LoadedSchema, access: 
   const task = schema.types.get(type)!;
   // One amount for every date of every dependent: whole days when either field holds dates, so a duration never changes.
   const days = task.fields.get(start)!.def.type === "date" || task.fields.get(end)!.def.type === "date";
+  const working = input.days === "working";
+  if (working && !(task.fields.get(start)!.def.type === "date" && task.fields.get(end)!.def.type === "date")) throw new QueryError("working days need date start and end fields (ADR-0071)");
 
   const found = await queryRecords(pool, schema, { type, filter: { field: "id", op: "in", value: moves.map((m) => m.id) }, limit: moves.length }, access);
   const byId = new Map(found.records.map((r) => [r.id, r]));
   const ops: WriteOp[] = [];
-  /** How far each moved task's dependents move, in milliseconds. */
+  /** How far each moved task's dependents move: milliseconds, or working days with `days: "working"`. */
   const amounts = new Map<number, number>();
   for (const [i, m] of moves.entries()) {
     const current = byId.get(m.id);
@@ -169,21 +178,27 @@ export async function scheduleTask(pool: pg.Pool, schema: LoadedSchema, access: 
         const ds = diffDays(s0, s1);
         const de = diffDays(e0, e1);
         const now = current.fields[pauses] as DayRange[] | null;
-        next = fitPauses(s1, e1, ds !== null && ds === de && ds !== 0 && now ? shiftSplit({ start: s0 as string, end: e0 as string, pauses: now }, ds).pauses : now);
+        // In working days, a move that keeps every segment's working days takes the pauses along segment by segment.
+        const wd = working && now && ds !== 0 ? workdayDiffOf(s0, s1) : null;
+        const along = wd ? shiftWorkdays({ start: s0 as string, end: e0 as string, pauses: now }, wd) : null;
+        if (along && along.start === s1 && along.end === e1) next = fitPauses(s1, e1, along.pauses);
+        else next = fitPauses(s1, e1, ds !== null && ds === de && ds !== 0 && now ? shiftSplit({ start: s0 as string, end: e0 as string, pauses: now }, ds).pauses : now);
       }
       // jsonb keeps its own key order, so values are compared in canonical form.
       if (canonical(next) !== canonical(current.fields[pauses] ?? null)) fields[pauses] = next;
     }
     ops.push({ op: "update", type, id: m.id, version: m.version, fields });
-    // How far the task moved: by its end, or by its start when it has no end before or after.
+    // How far the task moved: by its end, or by its start when it has no end before or after. In working days, the
+    // working days passed; otherwise milliseconds.
     const by = (k: string) => {
       if (!(k in fields)) return null;
+      if (working) return workdayDiffOf(current.fields[k], fields[k]);
       const a = ms(current.fields[k]);
       const b = ms(fields[k]);
       return a !== null && b !== null ? b - a : null;
     };
     const raw = by(end) ?? (ms(current.fields[end]) === null || fields[end] === null ? by(start) : null) ?? 0;
-    amounts.set(m.id, days ? Math.sign(raw) * Math.round(Math.abs(raw) / DAY) * DAY : raw);
+    amounts.set(m.id, days && !working ? Math.sign(raw) * Math.round(Math.abs(raw) / DAY) * DAY : raw);
   }
 
   let shifted = 0;
@@ -209,17 +224,42 @@ export async function scheduleTask(pool: pg.Pool, schema: LoadedSchema, access: 
         const known = new Set(dependents.map((r) => r.id));
         if (again.length !== known.size || again.some((r) => !known.has(r.id))) throw new ConflictError(0, null);
       }
+      /** A dependent moved by `delta` milliseconds; a split one keeps its pauses, which move with it (ADR-0071). */
+      const calendarShift = (v: Record<string, unknown>, delta: number): Record<string, unknown> | null => {
+        const f: Record<string, unknown> = {};
+        for (const k of [start, end]) if (ms(v[k]) !== null) f[k] = moved(v[k], delta);
+        if (!Object.keys(f).length) return null;
+        // Pauses need date fields, so delta is whole days.
+        if (pauses && Array.isArray(v[pauses])) f[pauses] = shiftSplit({ start: "1970-01-01", end: "1970-01-01", pauses: v[pauses] as DayRange[] }, Math.round(delta / DAY)).pauses;
+        return f;
+      };
+      /**
+       * A dependent moved by `n` working days from its own dates: each segment keeps its working days, so its length
+       * in working days stays and every date lands on a working day. A task with one date moves that date.
+       */
+      const workdayShift = (v: Record<string, unknown>, n: number): Record<string, unknown> | null => {
+        const s0 = dayNumber(v[start]) !== null ? (v[start] as string) : null;
+        const e0 = dayNumber(v[end]) !== null ? (v[end] as string) : null;
+        if (s0 && e0 && s0 <= e0) {
+          const next = shiftWorkdays({ start: s0, end: e0, pauses: pauses ? fitPauses(s0, e0, v[pauses]) : null }, n);
+          const f: Record<string, unknown> = { [start]: next.start, [end]: next.end };
+          if (pauses && canonical(next.pauses) !== canonical(v[pauses] ?? null)) f[pauses] = next.pauses;
+          return f;
+        }
+        // Inverted or with one date: each date on its own.
+        const f: Record<string, unknown> = {};
+        if (s0) f[start] = addWorkdaysTo(s0, n);
+        if (e0) f[end] = addWorkdaysTo(e0, n);
+        return Object.keys(f).length ? f : null;
+      };
       const upstreamOf = (r: StoredRecord) => (Array.isArray(r.fields[deps]) ? (r.fields[deps] as Array<{ id: number }>).map((x) => x.id) : []);
       const shiftBy = shiftAmounts(amounts, dependents.map((r) => ({ id: r.id, upstream: upstreamOf(r) })));
       const more: WriteOp[] = [];
       for (const r of dependents) {
         const delta = shiftBy.get(r.id) ?? 0;
         if (delta === 0) continue;
-        const f: Record<string, unknown> = {};
-        for (const k of [start, end]) if (ms(r.fields[k]) !== null) f[k] = moved(r.fields[k], delta);
-        if (!Object.keys(f).length) continue;
-        // A split dependent keeps its pauses: they move with it (ADR-0071). Pauses need date fields, so delta is whole days.
-        if (pauses && Array.isArray(r.fields[pauses])) f[pauses] = shiftSplit({ start: "1970-01-01", end: "1970-01-01", pauses: r.fields[pauses] as DayRange[] }, Math.round(delta / DAY)).pauses;
+        const f = working ? workdayShift(r.fields, delta) : calendarShift(r.fields, delta);
+        if (!f) continue;
         more.push({ op: "update", type, id: r.id, version: r.version, fields: f });
       }
       if (more.length > MAX_SHIFTED) throw new QueryError(`this would move ${more.length} tasks; at most ${MAX_SHIFTED} at once`);

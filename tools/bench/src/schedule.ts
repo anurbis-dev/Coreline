@@ -13,7 +13,7 @@ import { adminAccess } from "../../../apps/server/src/auth/permissions.ts";
 import { updateSettings } from "../../../apps/server/src/settings.ts";
 import { scheduleTask } from "../../../apps/server/src/tasks/schedule.ts";
 import type { TasksModel } from "../../../apps/server/src/tasks/model.ts";
-import { addDays, splitAt, joinPause, type SplitDates } from "../../../packages/shared/src/schedule.ts";
+import { addDays, splitAt, joinPause, shiftWorkdays, type SplitDates } from "../../../packages/shared/src/schedule.ts";
 import { summarize, type Summary } from "./stats.ts";
 
 const argv = process.argv.slice(2);
@@ -93,15 +93,16 @@ async function load(id: number) {
   const r = (await pool.query(`SELECT version, f_start::text AS s, f_due::text AS e FROM e_task WHERE id = $1`, [id])).rows[0];
   state.set(id, { version: Number(r.version), dates: { start: r.s, end: r.e, pauses: null } });
 }
-async function save(id: number, next: SplitDates, shift: boolean, withPauses: boolean) {
-  const res = await scheduleTask(pool, schema, admin, { id, version: state.get(id)!.version, start: next.start, end: next.end, ...(withPauses ? { pauses: next.pauses } : {}), shift: shift ? "dependents" : "none" });
+async function save(id: number, next: SplitDates, shift: boolean, withPauses: boolean, working = false) {
+  const res = await scheduleTask(pool, schema, admin, { id, version: state.get(id)!.version, start: next.start, end: next.end, ...(withPauses ? { pauses: next.pauses } : {}), shift: shift ? "dependents" : "none", ...(working ? { days: "working" as const } : {}) });
   state.set(id, { version: res.record.version, dates: next });
   return res;
 }
-const nudge = (id: number, i: number) => {
+const nudge = (id: number, i: number, working = false) => {
   const d = state.get(id)!.dates;
   const by = i % 2 === 0 ? 1 : -1;
-  return { start: addDays(d.start, by), end: addDays(d.end, by), pauses: d.pauses };
+  // In working days (ADR-0071) the task keeps its working days, as the Gantt moves it.
+  return working ? shiftWorkdays(d, by) : { start: addDays(d.start, by), end: addDays(d.end, by), pauses: d.pauses };
 };
 
 const MOVE = 50_001; // the first of a chain, with three tasks after it
@@ -109,9 +110,9 @@ const SPLIT = 60_001;
 /** A multi-selection on the Gantt (ADR-0071): the first tasks of 50 chains. */
 const SELECTED = Array.from({ length: 50 }, (_, i) => 70_001 + 4 * i);
 for (const id of [1, MOVE, SPLIT, ...SELECTED]) await load(id);
-async function saveMany(ids: number[], i: number) {
-  const next = new Map(ids.map((id) => [id, nudge(id, i)]));
-  const res = await scheduleTask(pool, schema, admin, { moves: ids.map((id) => ({ id, version: state.get(id)!.version, start: next.get(id)!.start, end: next.get(id)!.end })), shift: "dependents" });
+async function saveMany(ids: number[], i: number, working = false) {
+  const next = new Map(ids.map((id) => [id, nudge(id, i, working)]));
+  const res = await scheduleTask(pool, schema, admin, { moves: ids.map((id) => ({ id, version: state.get(id)!.version, start: next.get(id)!.start, end: next.get(id)!.end })), shift: "dependents", ...(working ? { days: "working" as const } : {}) });
   res.records.forEach((r, k) => state.set(ids[k]!, { version: r.version, dates: next.get(ids[k]!)! }));
   return res;
 }
@@ -129,9 +130,14 @@ const cases: Array<[string, number, (i: number) => Promise<unknown>]> = [
   ],
   [`Move the hub task with its ${FAN} dependents`, 300, (i) => save(1, nudge(1, i), true, false)],
   [`Move ${SELECTED.length} selected tasks together with their ${SELECTED.length * 3} dependents`, 300, (i) => saveMany(SELECTED, i)],
+  [`Move the hub task with its ${FAN} dependents, in working days`, 300, (i) => save(1, nudge(1, i, true), true, false, true)],
+  [`Move ${SELECTED.length} selected tasks with their ${SELECTED.length * 3} dependents, in working days`, 300, (i) => saveMany(SELECTED, i, true)],
 ];
 const rows: Array<[string, Summary, number]> = [];
 for (const [name, budget, fn] of cases) {
+  // Each case starts from a vacuumed table, as autovacuum keeps it: otherwise the dead rows of the cases before it
+  // (every save writes new row versions) are measured as part of the later cases.
+  await pool.query("VACUUM ANALYZE e_task");
   const s = await measure(fn);
   rows.push([name, s, budget]);
   console.log(`${name.padEnd(56)} p50 ${s.p50.toFixed(1)} ms  p95 ${s.p95.toFixed(1)} ms`);
@@ -144,7 +150,7 @@ if (OUT) {
     "",
     "`tools/bench/src/schedule.ts`: schema through `MetaService`, data bulk-loaded with SQL, every measured call through the server's `scheduleTask` (ADR-0059, ADR-0071) as an administrator, as a Gantt drag saves it.",
     "",
-    `Dataset: ${TASKS.toLocaleString("en")} tasks in one project, in chains of four, one task with ${FAN} tasks waiting for it. ${version}. ${RUNS} runs after ${WARMUP} warm-up runs.`,
+    `Dataset: ${TASKS.toLocaleString("en")} tasks in one project, in chains of four, one task with ${FAN} tasks waiting for it. ${version}. ${RUNS} runs after ${WARMUP} warm-up runs; the task table is vacuumed before each case.`,
     "",
     "| Save | p50 ms | p95 ms | max ms | Budget |",
     "|---|---|---|---|---|",

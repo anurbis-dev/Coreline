@@ -6,7 +6,7 @@ import { dirname } from "node:path";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { WebSocket } from "ws";
-import { addDays, availablePlugins, edlRows, enabledPlugins, joinAll, joinPause, parseCsv, parseEdl, PathError, pauseAt, splitAt, type DayRange, type SoftwareDef, type SplitDates } from "@coreline/shared";
+import { addDays, addWorkdaysTo, availablePlugins, edlRows, enabledPlugins, joinAll, joinPause, parseCsv, parseEdl, PathError, pauseAt, shiftWorkdays, splitAt, type DayRange, type SoftwareDef, type SplitDates } from "@coreline/shared";
 import { envVar, makeFolders, nextWorkFile, publishFile, TargetExistsError, type ApiCall } from "@coreline/shared/node";
 
 export const EXIT = { ok: 0, usage: 1, auth: 2, notFound: 3, conflict: 4, invalid: 5, server: 6 } as const;
@@ -63,9 +63,9 @@ Records      query TYPE [--filter JSON] [--sort f,-g] [--limit N] [--all] [--del
              create TYPE --set k=v... [--tz ZONE] | update TYPE ID --version N --set k=v... | delete TYPE ID --version N
              restore TYPE ID --version N | batch FILE|-
 Tasks        tasks templates [TYPE] | tasks apply-template TYPE --ids 1,2,3 [--template ID]   (ADR-0058; undo with the printed tx)
-             tasks schedule ID [--start D] [--end D] [--pauses JSON|none] [--shift] [--version V]   (ADR-0059; --shift moves the tasks that wait for it)
+             tasks schedule ID [--start D] [--end D] [--pauses JSON|none] [--shift] [--working-days] [--version V]   (ADR-0059; --shift moves the tasks that wait for it, by working days with --working-days)
              tasks split ID --at DATE [--days N] [--shift] | tasks join ID (--at DATE | --all) [--shift]   (ADR-0071; split tasks)
-             tasks move ID[,ID...] --days N [--shift]   (ADR-0071; moves several tasks by N days as one change with one undo)
+             tasks move ID[,ID...] --days N [--working-days] [--shift]   (ADR-0071; moves several tasks by N days, or N working days, as one change with one undo)
              tasks log TASK DURATION [--date D] [--note TEXT] | tasks time TASK...   (ADR-0059; DURATION like 1h30m, 90m, 5400)
 Workload     workload [--from DATE] [--weeks N] [--project ID] [--people 1,2] [--group ID] [--tz ZONE]   (ADR-0064; people × weeks)
 Bulk         bulk TYPE (--ids 1,2,3 | --filter JSON) [--set k=v...] [--add field=N...] [--append field=JSON...]
@@ -830,7 +830,7 @@ async function workload(rest: string[], io: Io): Promise<unknown> {
 /** Task templates (ADR-0058): list them, or apply them to records as one batch with undo. */
 async function tasks(rest: string[], io: Io): Promise<unknown> {
   const [sub, ...more] = rest;
-  const usage = "tasks templates [TYPE] | tasks apply-template TYPE --ids 1,2,3 [--template ID] | tasks schedule ID [--start D] [--end D] [--pauses JSON|none] [--shift] [--version V] | tasks split ID --at DATE [--days N] [--shift] | tasks join ID (--at DATE | --all) [--shift] | tasks move ID[,ID...] --days N [--shift] | tasks log TASK DURATION [--date D] [--note TEXT] | tasks time TASK...";
+  const usage = "tasks templates [TYPE] | tasks apply-template TYPE --ids 1,2,3 [--template ID] | tasks schedule ID [--start D] [--end D] [--pauses JSON|none] [--shift] [--working-days] [--version V] | tasks split ID --at DATE [--days N] [--shift] | tasks join ID (--at DATE | --all) [--shift] | tasks move ID[,ID...] --days N [--working-days] [--shift] | tasks log TASK DURATION [--date D] [--note TEXT] | tasks time TASK...";
   const api = await client(io);
   if (sub === "templates") {
     const [type] = parse(more, {}).positionals;
@@ -894,7 +894,7 @@ async function tasks(rest: string[], io: Io): Promise<unknown> {
     return api.call("POST", "/api/batch", { ops: [{ op: "create", type: tl.type, fields }] });
   }
   if (sub === "schedule") {
-    const { values, positionals } = parse(more, { start: { type: "string" }, end: { type: "string" }, pauses: { type: "string" }, shift: { type: "boolean" }, version: { type: "string" } });
+    const { values, positionals } = parse(more, { start: { type: "string" }, end: { type: "string" }, pauses: { type: "string" }, shift: { type: "boolean" }, "working-days": { type: "boolean" }, version: { type: "string" } });
     const [idText] = need(positionals, 1, usage);
     const id = int(idText!, "ID");
     if (values.start === undefined && values.end === undefined && values.pauses === undefined) throw new CliError(EXIT.usage, `usage: coreline ${usage}`);
@@ -921,11 +921,13 @@ async function tasks(rest: string[], io: Io): Promise<unknown> {
       ...(values.end !== undefined ? { end: date(values.end) } : {}),
       ...(values.pauses !== undefined ? { pauses } : {}),
       ...(values.shift ? { shift: "dependents" } : {}),
+      ...(values["working-days"] ? { days: "working" } : {}),
     });
   }
   if (sub === "move") {
     // Several tasks by the same number of days, as a multi-selection on the Gantt moves them (ADR-0071).
-    const { values, positionals } = parse(more, { days: { type: "string" }, shift: { type: "boolean" } });
+    const { values, positionals } = parse(more, { days: { type: "string" }, shift: { type: "boolean" }, "working-days": { type: "boolean" } });
+    const working = values["working-days"] === true;
     const ids = positionals.flatMap((p) => p.split(",")).filter(Boolean).map((x) => int(x, "ID"));
     if (!ids.length || values.days === undefined) throw new CliError(EXIT.usage, `usage: coreline ${usage}`);
     if (ids.length > 500) throw new CliError(EXIT.usage, "at most 500 tasks at once");
@@ -933,14 +935,15 @@ async function tasks(rest: string[], io: Io): Promise<unknown> {
     if (twice !== undefined) throw new CliError(EXIT.usage, `task ${twice} is named twice`);
     const days = Number(values.days);
     if (!Number.isInteger(days) || days === 0) throw new CliError(EXIT.usage, "--days expects a whole number of days, not 0");
-    const model = ((await api.call("GET", "/api/ui-settings")) as { settings: { "tasks.model": { type: string; start: string | null; end: string | null } | null } }).settings["tasks.model"];
+    const model = ((await api.call("GET", "/api/ui-settings")) as { settings: { "tasks.model": { type: string; start: string | null; end: string | null; pauses?: string | null } | null } }).settings["tasks.model"];
     if (!model?.start || !model.end) throw new CliError(EXIT.invalid, "scheduling is off: set tasks.model with start and end (ADR-0059)");
     const found = (await api.call("POST", "/api/query", { type: model.type, filter: { field: "id", op: "in", value: ids }, limit: ids.length })) as { records: Array<{ id: number; version: number; fields: Record<string, unknown> }> };
     const byId = new Map(found.records.map((r) => [r.id, r]));
-    // A date moves by whole days; a date-time by as many 24-hour days.
+    // A date moves by whole days (working days with --working-days); a date-time by as many 24-hour days.
     const shifted = (v: unknown, id: number) => {
       if (typeof v !== "string") return undefined;
-      if (/^\d{4}-\d{2}-\d{2}$/.test(v)) return addDays(v, days);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(v)) return working ? addWorkdaysTo(v, days) : addDays(v, days);
+      if (working) throw new CliError(EXIT.invalid, `task ${id}: --working-days needs date fields, not date-times`);
       const t = Date.parse(v);
       if (!Number.isFinite(t)) throw new CliError(EXIT.invalid, `task ${id} has a date that cannot be read: ${v}`);
       return new Date(t + days * 86_400_000).toISOString();
@@ -948,12 +951,20 @@ async function tasks(rest: string[], io: Io): Promise<unknown> {
     const moves = ids.map((id) => {
       const r = byId.get(id);
       if (!r) throw new CliError(EXIT.notFound, `task ${id} not found`);
-      const start = shifted(r.fields[model.start!], id);
-      const end = shifted(r.fields[model.end!], id);
+      const s0 = r.fields[model.start!];
+      const e0 = r.fields[model.end!];
+      // In working days, a task with both dates keeps its working days, segment by segment when it is split: the same
+      // dates the server takes its pauses along to (ADR-0071).
+      if (working && typeof s0 === "string" && typeof e0 === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s0) && /^\d{4}-\d{2}-\d{2}$/.test(e0) && s0 <= e0) {
+        const next = shiftWorkdays({ start: s0, end: e0, pauses: model.pauses ? ((r.fields[model.pauses] as DayRange[] | null | undefined) ?? null) : null }, days);
+        return { id, version: r.version, start: next.start, end: next.end };
+      }
+      const start = shifted(s0, id);
+      const end = shifted(e0, id);
       if (start === undefined && end === undefined) throw new CliError(EXIT.invalid, `task ${id} has no dates to move`);
       return { id, version: r.version, ...(start !== undefined ? { start } : {}), ...(end !== undefined ? { end } : {}) };
     });
-    return api.call("POST", "/api/tasks/schedule", { moves, ...(values.shift ? { shift: "dependents" } : {}) });
+    return api.call("POST", "/api/tasks/schedule", { moves, ...(values.shift ? { shift: "dependents" } : {}), ...(working ? { days: "working" } : {}) });
   }
   if (sub === "split" || sub === "join") {
     // Split tasks (ADR-0071): the new dates and pauses come from the shared functions the web Gantt uses.

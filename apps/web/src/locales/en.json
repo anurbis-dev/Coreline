@@ -1862,6 +1862,8 @@
   "gantt.today": "Today",
   "gantt.shift": "Move waiting tasks too",
   "gantt.shiftHint": "When a task moves, the tasks that wait for it move by the same amount",
+  "gantt.workdays": "Working days",
+  "gantt.workdaysHint": "Moves count working days (Monday to Friday) and skip weekends; a moved task keeps its working days",
   "gantt.close": "Close the schedule",
   "gantt.moved": "Task moved",
   "gantt.split": "Task split",
@@ -2133,5 +2135,30 @@
   "regenerate.startedPartly": {
     "one": "Regenerating the previews of {count} file in the background. {failed} could not be queued and show as failed: try them again later.",
     "other": "Regenerating the previews of {count} files in the background. {failed} could not be queued and show as failed: try them again later."
-  }
+  },
+  "grid.viewBoard": "Board",
+  "board.columnsBy": "Columns by",
+  "board.cardFields": "Card fields",
+  "board.noFields": "This type has no status, choice or link field to make columns from.",
+  "board.loading": "Loading…",
+  "board.loadingCount": "Loading records for the board: {done} of {total}…",
+  "board.tooMany": "The board shows up to {max} records. Narrow the filter to see them as a board.",
+  "board.unassigned": "Unassigned",
+  "board.emptyColumn": "No records",
+  "board.collapse": "Collapse column",
+  "board.expand": "Expand column",
+  "board.moveTo": "Move to…",
+  "board.moveCount": {
+    "one": "Move 1 card to…",
+    "other": "Move {count} cards to…"
+  },
+  "board.moveOther": "Other…",
+  "board.moved": {
+    "one": "Moved 1 card to {column}",
+    "other": "Moved {count} cards to {column}"
+  },
+  "board.tooManyToMove": "One move takes at most {max} cards. Select fewer.",
+  "board.oneAtATime": "{column} asks for the time spent: move cards there one at a time.",
+  "board.loadFailed": "Could not read the board's records: {reason}",
+  "board.retry": "Retry"
 }

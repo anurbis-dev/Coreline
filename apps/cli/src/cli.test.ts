@@ -988,4 +988,18 @@ describe("coreline tasks on the starter setup (ADR-0059)", { skip: skipWithoutDb
     const after = [await read(ids.a!), await read(ids.b!)].map((f) => [f.start, f.due]);
     assert.deepEqual(after, before.map(([s, e]) => [addDays(s, 2), addDays(e, 2)]));
   });
+
+  test("move by working days, with the tasks that wait (ADR-0071)", async () => {
+    const read = async (id: number) => (await cli(["get", "task", String(id)])).fields;
+    assert.deepEqual([(await read(ids.a!)).start, (await read(ids.a!)).due, (await read(ids.b!)).start, (await read(ids.b!)).due], ["2027-01-06", "2027-01-12", "2027-01-17", "2027-01-21"]);
+    // a (Wed–Tue, five working days) three working days later: Mon–Fri. Its end passed three working days, so b (Sun–Thu,
+    // four working days) moves three working days from its own start: Wed to the next Mon.
+    const r = await cli(["tasks", "move", String(ids.a), "--days", "3", "--working-days", "--shift"]);
+    assert.equal(r.shifted, 1);
+    assert.deepEqual([(await read(ids.a!)).start, (await read(ids.a!)).due, (await read(ids.b!)).start, (await read(ids.b!)).due], ["2027-01-11", "2027-01-15", "2027-01-20", "2027-01-25"]);
+    // tasks schedule passes the mode on: a's end one working day earlier (Fri to Thu) pulls b back one working day.
+    const back = await cli(["tasks", "schedule", String(ids.a), "--end", "2027-01-14", "--shift", "--working-days"]);
+    assert.equal(back.shifted, 1);
+    assert.deepEqual([(await read(ids.b!)).start, (await read(ids.b!)).due], ["2027-01-19", "2027-01-22"]);
+  });
 });
