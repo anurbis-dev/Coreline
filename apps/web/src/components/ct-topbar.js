@@ -289,6 +289,8 @@ export class CtTopbar extends HTMLElement {
           has("project") ? this.navLink("/projects", "projects", t("nav.projects"), this.projectsBadge) : null,
           has("person") ? this.navLink("/data/person", "people", t("nav.people")) : null,
           this.workload ? this.navLink("/workload", "activity", t("nav.workload")) : null,
+          // Studio dashboards (ADR-0074): every signed-in user may keep their own.
+          this.navLink("/dashboards", "layout", t("nav.dashboards")),
           studio.length
             ? h(
                 "button",
@@ -414,7 +416,8 @@ export class CtTopbar extends HTMLElement {
       const hrefOf = (/** @type {import("../lib/schema.js").EntityType} */ x) => (notes && x.key === notes.type.key ? `/projects/${projectId}/notes` : `/projects/${projectId}/${x.key}`);
       // The overview is the project's own address: it is "here" only there, not on every page under it (ADR-0062).
       const overviewHref = widgetsOf(ui, projectId).length ? `/projects/${projectId}` : null;
-      const isHere = (/** @type {string} */ href) => path === href || (href !== overviewHref && path.startsWith(`${href}/`));
+      // The project's dashboards are tabs of the overview's page (ADR-0074).
+      const isHere = (/** @type {string} */ href) => path === href || (href !== overviewHref ? path.startsWith(`${href}/`) : path.startsWith(`${href}/dashboards/`));
       // A type under "More" that is open now is named on the button, so the bar always says where you are.
       const current = more.find((x) => isHere(hrefOf(x)));
       const name = links.name({ type: "project", id: projectId }) ?? t("grid.project");

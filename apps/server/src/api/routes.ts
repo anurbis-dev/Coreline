@@ -36,6 +36,7 @@ import { BulkError, bulkUpdate, MAX_BULK, undoTransaction, type BulkInput } from
 import { registerPipelineRoutes } from "./pipeline-routes.ts";
 import { registerSchemaAdminRoutes } from "./schema-admin-routes.ts";
 import { registerViewRoutes } from "./view-routes.ts";
+import { registerDashboardRoutes } from "./dashboard-routes.ts";
 import { registerSearchRoutes } from "./search-routes.ts";
 import { registerJournalRoutes } from "./journal-routes.ts";
 import { JournalError } from "../data/journal-log.ts";
@@ -156,6 +157,13 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
           const row = (await deps.pool.query(`SELECT ${USER_COLUMNS} FROM users u WHERE u.id = $1 AND u.active`, [id])).rows[0];
           return row ? deps.perms.accessFor(rowToUser(row), await schemas.get()) : null;
         },
+      });
+      registerDashboardRoutes(api, {
+        pool: deps.pool,
+        accessOf,
+        projectVisible: async (access, project) =>
+          access.schema.types.has(PROJECT_TYPE) &&
+          (await queryRecords(deps.pool, access.schema, { type: PROJECT_TYPE, filter: { field: "id", op: "is", value: project }, limit: 1 }, access)).records.length > 0,
       });
       registerSearchRoutes(api, { pool: deps.pool, accessOf });
       registerJournalRoutes(api, { pool: deps.pool, requireAdmin });
