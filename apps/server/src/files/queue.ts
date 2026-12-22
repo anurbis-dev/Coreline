@@ -7,6 +7,15 @@ export const MEDIA_QUEUE = "media.process";
 /** Moves a file to another storage (ADR-0024). */
 export const MOVE_QUEUE = "files.move";
 
+/** Media jobs: three retries with backoff; one may run six hours. */
+const MEDIA_RETRY = { retryLimit: 3, retryDelay: 30, retryBackoff: true, expireInSeconds: 6 * 3600 } as const;
+
+/** A media job: a file to process, and the regenerate job it belongs to, if any. */
+export interface MediaJobData {
+  fileId: number;
+  jobId?: number;
+}
+
 export class PgBossMediaQueue implements MediaQueue {
   readonly boss: PgBoss;
   private started: Promise<void> | null = null;
@@ -27,7 +36,17 @@ export class PgBossMediaQueue implements MediaQueue {
 
   async enqueue(fileId: number, priority = 0): Promise<void> {
     await this.start();
-    await this.boss.send(MEDIA_QUEUE, { fileId }, { priority, retryLimit: 3, retryDelay: 30, retryBackoff: true, expireInSeconds: 6 * 3600 });
+    await this.boss.send(MEDIA_QUEUE, { fileId }, { priority, ...MEDIA_RETRY });
+  }
+
+  async enqueueRegenerate(fileIds: readonly number[], jobId: number): Promise<void> {
+    await this.start();
+    // Below every upload (those get 0..1000), so a studio-wide regenerate never holds up new work; inserted in batches.
+    for (let i = 0; i < fileIds.length; i += 1000) {
+      await this.boss.insert(
+        fileIds.slice(i, i + 1000).map((fileId) => ({ name: MEDIA_QUEUE, data: { fileId, jobId }, priority: -1, ...MEDIA_RETRY })),
+      );
+    }
   }
 
   async enqueueMove(fileId: number, to: string): Promise<void> {

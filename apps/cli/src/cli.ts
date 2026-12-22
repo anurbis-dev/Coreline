@@ -115,6 +115,8 @@ Review       review get TYPE ID FIELD | review export TYPE ID FIELD [--out FILE]
                                                        (review notes mirrored into note records, ADR-0042)
 Files        upload FILE [--attach TYPE:ID:FIELD --version N] [--wait]   (resumable, 8 MB chunks)
              files show ID | files limits | files members ID   (a .zip's members; ADR-0040)
+             files regenerate ID... | --project P | --before DATE [--dry-run]   (previews again with the current media settings;
+                  a project or a date: administrators; ADR-0072)   files jobs [ID]   (regenerate progress)
 Live         watch TYPE [--filter JSON] [--sort f,-g] [--aggregates JSON]   (JSON lines until Ctrl+C; --aggregates '{"paths":[...],"project":ID}' adds aggregates_stale, "project" for one project's)
 Admin        users list | users add LOGIN --name N [--email E] [--password-stdin] [--must-change] [--admin] [--person type:id]
              users update ID [--login L] [--name N] [--email E|none] [--active true|false] [--admin true|false] [--password-stdin] [--person type:id|none]
@@ -238,8 +240,10 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
       return review(rest, io);
     case "files": {
       const [sub, id] = rest;
+      if (sub === "regenerate") return regenerateFiles(rest.slice(1), io);
+      if (sub === "jobs") return (await client(io)).call("GET", id ? `/api/files/jobs/${int(id, "ID")}` : "/api/files/jobs");
       if (sub === "limits") return (await client(io)).call("GET", "/api/uploads/limits");
-      if ((sub !== "show" && sub !== "members") || !id) throw new CliError(EXIT.usage, "files show ID | files limits | files members ID");
+      if ((sub !== "show" && sub !== "members") || !id) throw new CliError(EXIT.usage, "files show ID | files limits | files members ID | files regenerate | files jobs");
       const api = await client(io);
       const file = (await api.call("GET", `/api/files/${int(id, "ID")}`)) as { urls?: { zip?: string } };
       if (sub === "show") return file;
@@ -1110,6 +1114,21 @@ async function paths(rest: string[], io: Io): Promise<unknown> {
     ...(values.template ? { templates: values.template } : {}),
     ...(values.project ? { project: int(values.project, "--project") } : {}),
   });
+}
+
+/** `files regenerate`: renditions made again in the worker; prints the job and what was left out (ADR-0072 amendment). */
+async function regenerateFiles(rest: string[], io: Io): Promise<unknown> {
+  const { values, positionals } = parse(rest, { project: { type: "string" }, before: { type: "string" }, "dry-run": { type: "boolean" } });
+  const usage = "files regenerate ID... | --project P | --before DATE [--dry-run]";
+  const scoped = values.project !== undefined || values.before !== undefined;
+  if (positionals.length ? scoped : !scoped) throw new CliError(EXIT.usage, `usage: coreline ${usage}`);
+  const body = {
+    ...(positionals.length ? { files: positionals.map((p) => int(p, "ID")) } : {}),
+    ...(values.project !== undefined ? { project: int(values.project, "--project") } : {}),
+    ...(values.before !== undefined ? { before: values.before } : {}),
+    ...(values["dry-run"] ? { dryRun: true } : {}),
+  };
+  return (await client(io)).call("POST", "/api/files/regenerate", body);
 }
 
 async function storage(rest: string[], io: Io): Promise<unknown> {

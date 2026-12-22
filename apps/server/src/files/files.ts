@@ -34,6 +34,8 @@ export interface MediaQueue {
   enqueue(fileId: number, priority?: number): Promise<void>;
   /** Moves a file to another storage in the worker (ADR-0024). */
   enqueueMove?(fileId: number, to: string): Promise<void>;
+  /** Makes files' renditions again as items of a regenerate job (ADR-0072 amendment), after new uploads. */
+  enqueueRegenerate?(fileIds: readonly number[], jobId: number): Promise<void>;
 }
 
 /** Upload limits for one user, and what is left of the daily volume (ADR-0015). */
@@ -63,7 +65,8 @@ export interface FileRow {
   fps: number | null;
   error: string | null;
   uploaded_by: number | null;
-  processed_at: Date | null;
+  /** An ISO time (the pool reads timestamps as strings). */
+  processed_at: string | null;
   skipped: string | null;
   original_deleted_at: Date | null;
 }
@@ -259,7 +262,8 @@ export class FileService {
     const f = await this.get(fileId);
     if (!f) return null;
     const exp = Math.floor(Date.now() / 1000) + URL_SECONDS;
-    const url = (kind: string) => `${baseUrl}/api/media/${f.id}/${kind}?exp=${exp}&sig=${this.sign(f.id, kind, exp)}`;
+    const v = renditionVersion(f.processed_at);
+    const url = (kind: string) => `${baseUrl}/api/media/${f.id}/${kind}?exp=${exp}&sig=${this.sign(f.id, kind, exp)}${kind === "original" ? "" : v}`;
     const renditions = await this.renditions(f.id);
     return {
       id: f.id,
@@ -275,6 +279,7 @@ export class FileService {
       fps: f.fps,
       error: f.error,
       skipped: f.skipped,
+      processedAt: f.processed_at ? new Date(f.processed_at).toISOString() : null,
       originalDeleted: f.original_deleted_at !== null,
       urls: {
         ...(f.original_deleted_at ? {} : { original: url("original") }),
@@ -296,14 +301,15 @@ export class FileService {
     const out = new Map<number, Picture>();
     if (!fileIds.length) return out;
     const r = await this.pool.query(
-      `SELECT f.id, f.mime, f.size, f.width, f.height, f.status, f.original_deleted_at, r.kind, r.mime AS r_mime, r.width AS r_width, r.height AS r_height, r.extra AS r_extra
+      `SELECT f.id, f.mime, f.size, f.width, f.height, f.status, f.processed_at, f.original_deleted_at, r.kind, r.mime AS r_mime, r.width AS r_width, r.height AS r_height, r.extra AS r_extra
          FROM files f LEFT JOIN renditions r ON r.file_id = f.id AND r.kind IN ('thumb', 'poster', 'web', 'scrub')
         WHERE f.id = ANY($1::bigint[])`,
       [fileIds],
     );
     // The same URLs for an hour, so browsers keep thumbnails cached across refreshes; still valid five hours or more.
     const exp = (Math.floor(Date.now() / 1000 / 3600) + 1) * 3600 + URL_SECONDS - 3600;
-    const signed = (id: number, kind: string) => `${baseUrl}/api/media/${id}/${kind}?exp=${exp}&sig=${this.sign(id, kind, exp)}`;
+    const versions = new Map<number, string>();
+    const signed = (id: number, kind: string) => `${baseUrl}/api/media/${id}/${kind}?exp=${exp}&sig=${this.sign(id, kind, exp)}${kind === "original" ? "" : (versions.get(id) ?? "")}`;
     const rank = (kind: string) => PICTURE_KINDS.indexOf(kind);
     const best = new Map<number, { kind: string; width: number | null; height: number | null }>();
     const processing = new Set<number>();
@@ -311,6 +317,7 @@ export class FileService {
     for (const row of r.rows) {
       const id = Number(row.id);
       if (row.status === "processing") processing.add(id);
+      versions.set(id, renditionVersion(row.processed_at));
       if (row.kind === "scrub") {
         const layout = scrubLayout(row.r_extra);
         if (layout) scrubs.set(id, layout);
@@ -327,7 +334,14 @@ export class FileService {
     for (const [id, b] of best) {
       // Hover scrubbing goes with a video's poster; not while the file is processed again, as its sprite may change.
       const layout = b.kind === "poster" && !processing.has(id) ? scrubs.get(id) : undefined;
-      out.set(id, { url: signed(id, b.kind), width: b.width, height: b.height, ...(layout ? { scrub: { url: signed(id, "scrub"), ...layout } } : {}) });
+      // A picture shown while the file is processed again carries the mark too, so the thumbnail can say so.
+      out.set(id, {
+        url: signed(id, b.kind),
+        width: b.width,
+        height: b.height,
+        ...(layout ? { scrub: { url: signed(id, "scrub"), ...layout } } : {}),
+        ...(processing.has(id) ? { processing: true as const } : {}),
+      });
     }
     for (const id of processing) if (!out.has(id)) out.set(id, { processing: true });
     return out;
@@ -400,6 +414,11 @@ export class FileService {
 
   storage(name: string) {
     return this.storages.get(name);
+  }
+
+  /** The worker's queue, or null without a worker (tests, tools). */
+  get mediaQueue(): MediaQueue | null {
+    return this.queue;
   }
 
   /** Storages, which one new files go to, and how much each holds (ADR-0024). */
@@ -476,6 +495,16 @@ export class FileService {
     if (!r.rowCount) throw new FileError(404, "no such upload (it may have expired)");
     return r.rows[0];
   }
+}
+
+/**
+ * The `v` part of a rendition's URL (ADR-0072 amendment): renditions made again keep their storage key, so the URL
+ * changes with the time they were made and browsers fetch the new ones instead of a cached copy. The signature does not
+ * cover it: it only names a version of what the signature already allows.
+ */
+export function renditionVersion(processedAt: Date | string | null): string {
+  const ms = processedAt === null ? NaN : new Date(processedAt).getTime();
+  return Number.isFinite(ms) ? `&v=${ms.toString(36)}` : "";
 }
 
 /** Passes at most `limit` bytes through, so a client cannot write past its declared range. */

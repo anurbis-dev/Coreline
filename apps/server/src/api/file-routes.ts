@@ -6,6 +6,7 @@ import type { Authenticated } from "../auth/auth.ts";
 import type { Access } from "../auth/permissions.ts";
 import { FileError, MAX_CHUNK, type FileService } from "../files/files.ts";
 import { ZipError } from "../files/zip.ts";
+import { listJobs, MAX_REGENERATE, MAX_REGENERATE_RECORDS, regenerate, type RegenerateInput } from "../files/regenerate.ts";
 import { queryRecords } from "../data/query.ts";
 import type { LoadedSchema } from "../meta/meta.ts";
 
@@ -88,6 +89,50 @@ export function registerFileRoutes(api: FastifyInstance, ctx: Context): void {
     const f = await files().get(id);
     if (!f || (!a.user.isAdmin && Number(f.uploaded_by) !== a.user.id)) return reply.code(404).send({ error: { code: "not_found", message: `file ${id} does not exist` } });
     return files().describe(id);
+  });
+
+  // Regenerating renditions with the current media settings (ADR-0072 amendment). Permissions are checked per file in
+  // regenerate(): edit on a record holding it, or administrator; a project or a date is for administrators.
+  api.post(
+    "/files/regenerate",
+    {
+      schema: {
+        body: {
+          type: "object",
+          additionalProperties: false,
+          properties: {
+            files: { type: "array", maxItems: MAX_REGENERATE, items: { type: "integer", minimum: 1 } },
+            records: {
+              type: "object",
+              required: ["type", "ids"],
+              additionalProperties: false,
+              properties: { type: KEY, ids: { type: "array", minItems: 1, maxItems: MAX_REGENERATE_RECORDS, items: { type: "integer", minimum: 1 } }, field: KEY },
+            },
+            project: { type: "integer", minimum: 1 },
+            before: { type: "string", maxLength: 40 },
+            dryRun: { type: "boolean" },
+          },
+        },
+      },
+    },
+    async (req, reply) => {
+      const result = await regenerate(ctx.pool, await ctx.schema(), await ctx.accessOf(req), files().mediaQueue, req.body as RegenerateInput);
+      return reply.code(result.job ? 202 : 200).send(result);
+    },
+  );
+
+  // Regenerate jobs with their progress: everyone's for administrators, otherwise one's own.
+  api.get("/files/jobs", { schema: { querystring: { type: "object", properties: { limit: { type: "integer", minimum: 1, maximum: 200 } } } } }, async (req) => {
+    const a = ctx.signedIn(req);
+    const limit = (req.query as { limit?: number }).limit;
+    return { jobs: await listJobs(ctx.pool, { actorId: a.user.id, admin: a.user.isAdmin }, limit ? { limit } : {}) };
+  });
+
+  api.get("/files/jobs/:id", { schema: { params: { type: "object", properties: { id: { type: "integer", minimum: 1 } } } } }, async (req, reply) => {
+    const a = ctx.signedIn(req);
+    const id = (req.params as { id: number }).id;
+    const [job] = await listJobs(ctx.pool, { actorId: a.user.id, admin: a.user.isAdmin }, { id });
+    return job ?? reply.code(404).send({ error: { code: "not_found", message: `no job ${id}` } });
   });
 
   // Signed URLs for a file field, only for records and fields the user may see.
@@ -180,7 +225,8 @@ export function registerFileRoutes(api: FastifyInstance, ctx: Context): void {
     {
       schema: {
         params: { type: "object", properties: { id: { type: "integer", minimum: 1 }, kind: { type: "string", pattern: "^[a-z_]{1,32}$" } } },
-        querystring: { type: "object", required: ["exp", "sig"], properties: { exp: { type: "integer" }, sig: { type: "string", maxLength: 100 } } },
+        // v: the renditions' version (ADR-0072 amendment), for caches only.
+        querystring: { type: "object", required: ["exp", "sig"], properties: { exp: { type: "integer" }, sig: { type: "string", maxLength: 100 }, v: { type: "string", maxLength: 20 } } },
       },
     },
     async (req, reply) => {

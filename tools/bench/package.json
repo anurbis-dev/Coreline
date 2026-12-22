@@ -12,7 +12,8 @@
     "realtime": "node src/realtime.ts",
     "facets": "node src/facets.ts",
     "workload": "node src/workload.ts",
-    "query-fields": "node src/query-fields.ts"
+    "query-fields": "node src/query-fields.ts",
+    "regenerate": "node src/regenerate.ts"
   },
   "dependencies": {
     "pg": "^8.23.1",

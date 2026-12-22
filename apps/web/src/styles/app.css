@@ -1666,6 +1666,27 @@ textarea.ct-field__input {
   animation: ct-thumbnail-busy 1.2s ease-in-out infinite;
 }
 
+/* Previews made again (ADR-0072 amendment): the old picture stays, a moving bar runs along its bottom edge. */
+.ct-thumbnail:has(> .ct-thumbnail__again) {
+  position: relative;
+}
+
+.ct-thumbnail__again {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 3px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--ct-bg-elevated) 70%, transparent);
+}
+
+.ct-thumbnail__again .ct-thumbnail__fill {
+  width: 35%;
+  transition: none;
+  animation: ct-thumbnail-busy 1.2s ease-in-out infinite;
+}
+
 @keyframes ct-thumbnail-busy {
   from {
     transform: translateX(-100%);
@@ -1749,7 +1770,8 @@ textarea.ct-field__input {
     animation: none;
   }
 
-  .ct-thumbnail__bar--unknown .ct-thumbnail__fill {
+  .ct-thumbnail__bar--unknown .ct-thumbnail__fill,
+  .ct-thumbnail__again .ct-thumbnail__fill {
     width: 100%;
     opacity: 0.5;
     animation: none;
@@ -4729,6 +4751,97 @@ ct-review {
 .ct-record__review {
   font-size: var(--ct-text-sm);
   color: var(--ct-accent-highlight);
+}
+
+/* A media file's previews on the record page (ADR-0072 amendment): being made, or failed with the reason. */
+.ct-record__file-state {
+  display: inline-flex;
+  gap: 0.375rem;
+  align-items: center;
+  max-width: 100%;
+  overflow: hidden;
+  font-size: var(--ct-text-sm);
+  color: var(--ct-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+
+.ct-record__regenerate,
+.ct-record__file-state {
+  margin-left: 0.5rem;
+}
+
+.ct-record__file-state--failed {
+  color: var(--ct-danger);
+}
+
+.ct-record__file-spinner {
+  flex: none;
+  width: 0.75rem;
+  height: 0.75rem;
+  border: 2px solid var(--ct-border-secondary);
+  border-top-color: var(--ct-accent-highlight);
+  border-radius: 50%;
+  animation: ct-file-spin 0.9s linear infinite;
+}
+
+@keyframes ct-file-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ct-record__file-spinner {
+    animation: none;
+  }
+}
+
+/* The regenerate confirmation's count, and the admin's regenerate jobs with their progress. */
+.ct-regenerate__count p {
+  margin: 0 0 0.25rem;
+}
+
+.ct-regenerate__head {
+  margin: 0.75rem 0 0.25rem;
+  font-size: var(--ct-text-sm);
+  font-weight: 600;
+}
+
+.ct-regenerate__jobs {
+  display: grid;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ct-regenerate__job {
+  display: grid;
+  gap: 0.25rem;
+  font-size: var(--ct-text-sm);
+}
+
+.ct-regenerate__bar {
+  height: 4px;
+  overflow: hidden;
+  background: var(--ct-border-secondary);
+  border-radius: 2px;
+}
+
+.ct-regenerate__bar > i {
+  display: block;
+  height: 100%;
+  background: var(--ct-accent-highlight);
+  transition: width 0.3s ease-out;
+}
+
+.ct-regenerate__errors {
+  margin: 0;
+  padding-left: 1rem;
+  color: var(--ct-danger);
+  overflow-wrap: anywhere;
 }
 
 /* The video bar under the player (Sight's video-bar.js paints and wires it; the layout is Coreline's). */

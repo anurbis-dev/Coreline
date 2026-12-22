@@ -5,7 +5,8 @@
 import { createPool } from "../../server/src/db/pool.ts";
 import { migrate } from "../../server/src/db/migrate.ts";
 import { storagesFromEnv } from "../../server/src/files/storage-config.ts";
-import { MEDIA_QUEUE, MOVE_QUEUE, PgBossMediaQueue } from "../../server/src/files/queue.ts";
+import { MEDIA_QUEUE, MOVE_QUEUE, PgBossMediaQueue, type MediaJobData } from "../../server/src/files/queue.ts";
+import { finishJobItem } from "../../server/src/files/regenerate.ts";
 import { deleteDueOriginals, moveFile } from "../../server/src/files/files.ts";
 import { markFailed, processFile, runTool } from "./media.ts";
 
@@ -28,12 +29,13 @@ const queue = new PgBossMediaQueue(databaseUrl);
 await queue.start();
 
 for (let i = 0; i < concurrency; i++) {
-  await queue.boss.work<{ fileId: number }>(MEDIA_QUEUE, { batchSize: 1, pollingIntervalSeconds: 2 }, async ([job]) => {
+  await queue.boss.work<MediaJobData>(MEDIA_QUEUE, { batchSize: 1, pollingIntervalSeconds: 2, includeMetadata: true }, async ([job]) => {
     if (!job) return;
     const started = Date.now();
     try {
       await processFile(pool, storages, job.data.fileId);
       console.log(`file ${job.data.fileId}: done in ${((Date.now() - started) / 1000).toFixed(1)} s`);
+      if (job.data.jobId) await finishJobItem(pool, job.data.jobId, job.data.fileId, null);
       // Processed on the staging disk (fast, no download); now off to the default storage. A failed move is
       // retried by its own job: the file stays readable where it is meanwhile.
       if (storages.defaultName !== storages.staging.name) {
@@ -47,6 +49,8 @@ for (let i = 0; i < concurrency; i++) {
       console.error(`file ${job.data.fileId}: ${message}`);
       // pg-boss retries; the file shows "failed" now and turns "ready" if a retry succeeds.
       await markFailed(pool, job.data.fileId, message);
+      // A regenerate job counts the file as failed only after its last try.
+      if (job.data.jobId && job.retryCount >= job.retryLimit) await finishJobItem(pool, job.data.jobId, job.data.fileId, message);
       throw e;
     }
   });
