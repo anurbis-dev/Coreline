@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { barOf, dayOf, defaultRange, dragDates, drawnTaskFields, farLinks, ganttModelOf, partAt, pausesOf, splitDatesOf, startsTooEarly, upstreamOf, valueOf } from "./gantt.js";
+import { barOf, dayOf, defaultRange, dragDates, drawnTaskFields, farLinks, ganttModelOf, groupDrag, marqueeHits, partAt, pausesOf, splitDatesOf, startsTooEarly, upstreamOf, valueOf } from "./gantt.js";
 
 const f = (/** @type {string} */ key, /** @type {string} */ type) => ({ key, label: key, type, required: false, filterable: true, unique: false, builtin: false, description: "" });
 const task = { key: "task", fields: [f("name", "text"), f("start", "date"), f("due", "date"), f("upstream_tasks", "multi_entity"), f("pauses", "date_ranges")] };
@@ -109,4 +109,23 @@ test("a task drawn on a row: the days dragged, the row's link and group fields (
   // Grouped by link (or step): the row stands for that step of that shot.
   assert.deepEqual(drawnTaskFields(withLink, d("2027-01-04"), d("2027-01-05"), row, ["entity"]), { entity: { type: "shot", id: 4 }, step: { type: "step", id: 2 }, start: "2027-01-04", due: "2027-01-04" });
   assert.deepEqual(drawnTaskFields(gm, d("2027-01-04"), d("2027-01-05"), null, []), { start: "2027-01-04", due: "2027-01-04" });
+});
+
+test("a drag on a selected bar moves every selected bar by the same days; a marquee picks the bars it touches (ADR-0071)", () => {
+  const a = /** @type {any} */ (barOf({ start: "2027-01-04", due: "2027-01-05" }, gm));
+  const b = /** @type {any} */ (barOf({ start: "2027-01-06", due: "2027-01-06", pauses: null }, gm));
+  const moved = groupDrag([{ id: 1, bar: a }, { id: 2, bar: b }], gm, "move", 2);
+  assert.deepEqual(moved, [
+    { id: 1, dates: { start: "2027-01-06", end: "2027-01-07" } },
+    { id: 2, dates: { start: "2027-01-08", end: "2027-01-08" } },
+  ]);
+  // A resize that one bar cannot take (a one-day task's end before its start) leaves that bar out.
+  assert.deepEqual(groupDrag([{ id: 1, bar: a }, { id: 2, bar: b }], gm, "end", -1).map((m) => m.id), [1]);
+  assert.deepEqual(groupDrag([{ id: 1, bar: a }], gm, "move", 0), []);
+  const rows = [{ id: 1, bar: a }, null, { id: 2, bar: b }, { id: 3, bar: null }];
+  const at = (/** @type {number} */ i) => rows[i] ?? null;
+  const day = (/** @type {string} */ d) => /** @type {number} */ (dayOf(d, "date"));
+  assert.deepEqual(marqueeHits(at, 0, 3, day("2027-01-05"), day("2027-01-07")), [1, 2]);
+  assert.deepEqual(marqueeHits(at, 3, 0, day("2027-01-07"), day("2027-01-06")), [2], "either direction; the day after a's end is not a's");
+  assert.deepEqual(marqueeHits(at, 2, 3, day("2027-01-01"), day("2027-01-03")), []);
 });

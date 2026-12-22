@@ -289,3 +289,42 @@ export function drawnTaskFields(gm, from, to, row, groupKeys) {
   out[gm.end.key] = valueOf(gm.end.type === "date" ? to - 1 : to, gm.end.type);
   return out;
 }
+
+/**
+ * A drag of one selected bar applied to every selected bar (ADR-0071): each moves or resizes by the same days. Bars
+ * the drag leaves as they are (an end that cannot pass its start, a task without dates) are left out.
+ * @param {ReadonlyArray<{ id: number, bar: Bar }>} bars
+ * @param {GanttModel} gm
+ * @param {DragMode} mode
+ * @param {number} days
+ * @returns {{ id: number, dates: ScheduleDates }[]}
+ */
+export function groupDrag(bars, gm, mode, days) {
+  /** @type {{ id: number, dates: ScheduleDates }[]} */
+  const out = [];
+  for (const { id, bar } of bars) {
+    const dates = dragDates(bar, gm, mode, days);
+    if (dates) out.push({ id, dates });
+  }
+  return out;
+}
+
+/**
+ * The tasks whose bars a marquee touches: rows `first` to `last` (both included) and the days from `from` to `to`
+ * (`to` excluded), in row order.
+ * @param {(index: number) => { id: number, bar: Bar | null } | null} rowAt a task row's id and bar; null for a group
+ * @param {number} first
+ * @param {number} last
+ * @param {number} from
+ * @param {number} to
+ * @returns {number[]}
+ */
+export function marqueeHits(rowAt, first, last, from, to) {
+  /** @type {number[]} */
+  const out = [];
+  for (let i = Math.min(first, last); i <= Math.max(first, last); i++) {
+    const row = rowAt(i);
+    if (row?.bar && row.bar.from < Math.max(from, to) && row.bar.to > Math.min(from, to)) out.push(row.id);
+  }
+  return out;
+}

@@ -469,7 +469,7 @@ Gantt fast planning (owner request, ADR-0071; five PRs, `stage/p19-gantt-*`):
   - **Measured** (`tools/bench/src/schedule.ts`, `docs/benchmarks/2026-12-21-gantt-save.md`, 100k tasks):
     - a move, a split, or a move with 3 dependents saves in under 40 ms p95;
     - a task with 200 dependents takes 455 ms p95, over the 300 ms delivery budget. This is the existing shift, not the split: `applyBatch` writes 201 updates one by one.
-  - **Follow-up:** multi-row updates in `applyBatch`.
+  - **Follow-up:** multi-row updates in `applyBatch` (done in PR 3).
   - **Screenshot:** `docs/plans/shotgrid-parity/p19/gantt-split.png`.
 - **(2) Create a task by dragging (`stage/p19-gantt-create-drag`, 2026-12-21)**:
   - **How.** With a mouse, drag across the empty part of a task row. A dashed ghost bar follows the pointer over whole days. On release, the create dialog (`create-record.js`) opens prefilled.
@@ -479,7 +479,15 @@ Gantt fast planning (owner request, ADR-0071; five PRs, `stage/p19-gantt-*`):
   - **What stays the same.** A short drag does nothing. Touch and pen drags still scroll.
   - **Why the dialog.** ADR-0071 explains why the drag opens the dialog instead of creating the task at once. The dialog brings defaults, required fields, the role's form and undo. The new bar arrives through the live view.
   - **Screenshots:** `docs/plans/shotgrid-parity/p19/gantt-draw-ghost.png`, `gantt-draw-dialog.png`.
-- Next: (3) multi-select and move together, (4) working days, (5) hover tooltip.
+- **(3) Multi-select and move together (`stage/p19-gantt-multiselect`, 2026-12-22)**:
+  - **Web.** Bars are selected as the grid's rows: Ctrl/Cmd+click toggles, Shift+click adds a range. Shift+drag over empty space, or a drag from a group band, draws a marquee (with Ctrl/Cmd it adds to the selection). A plain drag on empty space still draws a task. Selected bars have an accent ring. Dragging a selected bar moves or resizes all selected bars by the same days, as one call; the toast says "N tasks moved" with undo. The arrow keys still move one bar. Pure helpers `groupDrag` and `marqueeHits` in `lib/gantt.js`; `CtGrid.selectRows`.
+  - **Server.** `POST /api/tasks/schedule { moves: [{ id, version, start?, end?, pauses? }], shift? }` (at most 500), one batch and one undo; the response adds `records`. Dependents are walked once and move by the signed largest amount among the tasks they wait for (`shiftAmounts`). A moved task keeps its own move.
+  - **Walk in the transaction.** `applyBatch` takes a `plan` step inside the transaction. The schedule route walks the dependents there, locks their rows, then takes the dependency lock (the order other dependency writers use, so no deadlock). It walks again only when the journal shows a dependency write since the walk began; a task that started waiting meanwhile still refuses the move (409).
+  - **Multi-row updates.** `applyOpsIn` writes consecutive updates of one type with one locking read, one `UPDATE … FROM jsonb_to_recordset` and one permission check. Each row sets only its own columns, and each operation keeps its own checks, event and error index. Updates of unique fields, and runs under row conditions that read links or query fields, still go one by one.
+  - **CLI.** `coreline tasks move ID[,ID...] --days N [--shift]`.
+  - **Measured** (`docs/benchmarks/2026-12-22-gantt-save.md`, 100k tasks): the hub task with 200 dependents takes 102 ms p95 (the budget is 300 ms; it was 276 ms on the same machine before this change, and the 2026-12-21 report measured 455 ms). 50 selected tasks with 150 dependents take 170 ms p95. The walk's `@> ANY` GIN query is now most of the cost.
+  - ADR-0071 has an amendment with the details. Screenshots: `docs/plans/shotgrid-parity/p19/gantt-multiselect-marquee.png`, `gantt-multiselect-moved.png`.
+- Next: (4) working days, (5) hover tooltip.
 
 ShotGrid parity stage 12 (B5 bookings and workload, ADR-0064; then B9 role layouts, then A6 dailies after checking with the owner):
 - **(1) Bookings and workload (`stage/p12-workload`)**:

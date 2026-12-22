@@ -1199,6 +1199,17 @@ export class CtGrid extends HTMLElement {
     this.selectionChanged();
   }
 
+  /**
+   * Selects these rows, or adds them to the selection with `add` (ADR-0071: a marquee over the Gantt's bars).
+   * @param {readonly number[]} ids
+   * @param {boolean} add
+   */
+  selectRows(ids, add) {
+    this.selected = add ? new Set([...this.selected, ...ids]) : new Set(ids);
+    if (ids.length) this.anchor = /** @type {number} */ (ids[0]);
+    this.selectionChanged();
+  }
+
   /** @param {number} id */
   inspect(id) {
     if (this.inspected === id) return;

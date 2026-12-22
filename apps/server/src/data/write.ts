@@ -84,7 +84,7 @@ export async function applyBatch(
   pool: pg.Pool,
   schema: LoadedSchema,
   actorId: number | null,
-  ops: readonly WriteOp[],
+  given: readonly WriteOp[],
   access?: Access,
   options: {
     maxOps?: number;
@@ -102,13 +102,19 @@ export async function applyBatch(
      * (ADR-0063: a copy's switches): upgrading a share lock later would deadlock against another such batch.
      */
     lockMeta?: boolean;
+    /**
+     * More operations planned inside the transaction before any is applied, appended to `ops` (ADR-0071: the tasks a
+     * Gantt move shifts are walked under the dependency lock, so the plan cannot go stale before it is written).
+     */
+    plan?: (client: pg.ClientBase) => Promise<readonly WriteOp[]>;
     /** Every check and write is made, then rolled back (ADR-0063: an import's dry run); `seq` is null. */
     dryRun?: boolean;
   } = {},
 ): Promise<WriteResult> {
-  if (ops.length === 0) return { seq: null, records: [] };
+  if (given.length === 0) return { seq: null, records: [] };
   const maxOps = options.maxOps ?? MAX_BATCH;
-  if (ops.length > maxOps) throw new WriteError(maxOps, `a batch holds at most ${maxOps} operations`);
+  if (given.length > maxOps) throw new WriteError(maxOps, `a batch holds at most ${maxOps} operations`);
+  let ops = given;
   const timeZone = options.timeZone ?? "UTC";
   try {
     new Intl.DateTimeFormat("en", { timeZone });
@@ -120,6 +126,11 @@ export async function applyBatch(
   try {
     await client.query("BEGIN");
     if (options.lockMeta) await client.query("SELECT 1 FROM meta_version FOR UPDATE");
+    if (options.plan) {
+      const more = await options.plan(client);
+      if (more.length) ops = [...given, ...more];
+      if (ops.length > maxOps) throw new WriteError(maxOps, `a batch holds at most ${maxOps} operations`);
+    }
     await lockMirroredReviews(client, ops);
     const results = await applyOpsIn(client, schema, actorId, ops, access, { timeZone, current });
     // A task may not end up upstream of itself (ADR-0058), whatever path wrote its dependencies.
@@ -228,8 +239,16 @@ export async function applyOpsIn(
 
   const refs = new Map<string, EntityRef>();
   const results: OpResult[] = [];
-  for (const [index, op] of ops.entries()) {
+  for (let index = 0; index < ops.length; index++) {
+    const op = ops[index]!;
     current.index = index;
+    // Updates of one type in a row are written with one statement (ADR-0071: a Gantt move with many dependents).
+    const run = updateRun(schema, ops, index, access);
+    if (run > 1) {
+      results.push(...(await applyUpdateRun(client, schema, actorId, ops, index, run, access, refs, current)));
+      index += run - 1;
+      continue;
+    }
     const type = schema.types.get(op.type);
     if (!type) throw new WriteError(index, `unknown entity type "${op.type}"`);
     if (!access) {
@@ -270,6 +289,160 @@ export async function applyOpsIn(
 }
 
 const FALSE = { kind: "or", children: [] } as const;
+
+/**
+ * How many operations from `start` can be written as one multi-row update: plain updates of one type, each record
+ * once, that keep their project and write no unique field. The user's row conditions must read only the record itself
+ * (no link paths, no query fields), and so must not depend on what another update of the run writes. Each operation
+ * then gets the checks applyOne makes; only the reads, locks and writes are shared.
+ */
+function updateRun(schema: LoadedSchema, ops: readonly WriteOp[], start: number, access: Access | undefined): number {
+  const first = ops[start]!;
+  if (first.op !== "update") return 0;
+  const type = schema.types.get(first.type);
+  if (!type) return 0;
+  if (access) {
+    for (const op of ["view", "edit"] as const) {
+      const rows = access.rows(type.key, op);
+      if (rows !== null && rows !== "deny" && !readsOnlyItself(schema, type.key, rows)) return 0;
+    }
+  }
+  const ids = new Set<number>();
+  let n = 0;
+  for (let i = start; i < ops.length && n < MAX_BATCH; i++, n++) {
+    const op = ops[i]!;
+    if (op.op !== "update" || op.type !== first.type || "project" in op.fields || ids.has(op.id)) break;
+    if ([...Object.keys(op.fields), ...Object.keys(op.compute ?? {})].some((k) => type.fields.get(k)?.unique)) break;
+    ids.add(op.id);
+  }
+  return n;
+}
+
+/** Whether a row condition reads only fields stored on the record itself. */
+function readsOnlyItself(schema: LoadedSchema, typeKey: string, f: ResolvedFilter): boolean {
+  if (f.kind === "and" || f.kind === "or") return f.children.every((c) => readsOnlyItself(schema, typeKey, c));
+  if (f.kind === "not") return readsOnlyItself(schema, typeKey, f.child);
+  return f.steps.length === 0 && schema.types.get(typeKey)?.fields.get(f.field.key)?.storage.kind !== "query";
+}
+
+/** A run of updates found by updateRun, applied with one locking read, one write and one check after. */
+async function applyUpdateRun(
+  c: pg.ClientBase,
+  schema: LoadedSchema,
+  actorId: number | null,
+  ops: readonly WriteOp[],
+  start: number,
+  count: number,
+  access: Access | undefined,
+  refs: Map<string, EntityRef>,
+  current: { index: number },
+): Promise<OpResult[]> {
+  const run = ops.slice(start, start + count) as Array<Extract<WriteOp, { op: "update" }>>;
+  const type = schema.types.get(run[0]!.type)!;
+  const view = access?.schema.types.get(type.key);
+  const allowed = access ? access.rows(type.key, "edit") : null;
+  if (access) {
+    if (!view) throw new WriteError(start, `unknown entity type "${type.key}"`);
+    if (allowed === "deny") throw new PermissionError(`operation ${start}: you may not edit ${type.key} records`);
+    run.forEach((op, i) => {
+      for (const key of [...Object.keys(op.fields), ...Object.keys(op.compute ?? {})]) {
+        if (!view.fields.has(key)) throw new WriteError(start + i, `unknown field on "${type.key}"`, key);
+        if (!access.canEditField(type.key, key)) throw new PermissionError(`operation ${start + i}: field "${key}" is not editable for you`);
+      }
+    });
+  }
+  // The records the user may see and edit, locked in id order (so two such batches cannot deadlock).
+  const seen = access ? access.rows(type.key, "view") : null;
+  const conditions = access ? [seen === "deny" ? FALSE : seen, allowed as ResolvedFilter | null] : [];
+  const where = (offset: number) => {
+    const parts: string[] = [];
+    const params: unknown[] = [];
+    for (const cond of conditions) {
+      if (!cond) continue;
+      const compiled = compileFilter(cond, schema.storage, { alias: "t", entityType: type.key, paramOffset: offset + params.length });
+      parts.push(`AND ${compiled.sql}`);
+      params.push(...compiled.params);
+    }
+    return { sql: parts.join(" "), params };
+  };
+  const ids = run.map((op) => op.id);
+  const w = where(1);
+  const locked = await c.query(`SELECT ${selectColumns(type, "t")} FROM "${type.table}" t WHERE t.id = ANY($1::bigint[]) ${w.sql} ORDER BY t.id FOR UPDATE`, [ids, ...w.params]);
+  const befores = new Map<number, StoredRecord>(locked.rows.map((row) => [Number(row.id), rowToRecord(type, row)]));
+
+  const out: OpResult[] = [];
+  const pending: Array<{ index: number; before: StoredRecord; changed: Record<string, unknown>; changes: Record<string, unknown> }> = [];
+  for (const [i, op] of run.entries()) {
+    const index = start + i;
+    current.index = index;
+    const before = befores.get(op.id);
+    if (!before) throw new ConflictError(index, null);
+    if (op.version !== undefined && before.version !== op.version) throw new ConflictError(index, view ? strip(before, view) : before);
+    if (before.deleted) throw new WriteError(index, "record is deleted; restore it first");
+    const projectId = before.projectId;
+    for (const key of Object.keys(op.compute ?? {})) {
+      if (projectId !== null && type.fields.has(key) && !schema.fieldEnabledIn(projectId, type.key, key)) throw new WriteError(index, `not used in project ${projectId}`, key);
+    }
+    const input = op.compute ? { ...op.fields, ...computeFields(type, before.fields, op.fields, op.compute, index) } : op.fields;
+    const values = await prepareFields(c, schema, type, input, index, refs, "update", { id: actorId, admin: access ? access.admin : true }, before.fields, projectId);
+    const changed: Record<string, unknown> = {};
+    const changes: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(values)) {
+      if (canonical(before.fields[key] ?? null) === canonical(value)) continue;
+      changed[key] = value;
+      changes[key] = [before.fields[key] ?? null, value];
+    }
+    if (Object.keys(changes).length === 0) {
+      out.push({ record: before, visible: view ? strip(before, view) : before, before, event: null });
+      continue;
+    }
+    pending.push({ index, before, changed, changes });
+    out.push(null as unknown as OpResult);
+  }
+  if (!pending.length) return out;
+
+  // One statement for every changed record. A row sets only the columns it changes: the others keep the stored value.
+  const names = new Set<string>();
+  const rows = pending.map((p) => {
+    const r: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(p.changed)) {
+      const f = type.fields.get(key)!;
+      if (f.storage.kind !== "column") continue;
+      if (f.def.type === "entity") {
+        const ref = value as EntityRef | null;
+        r[f.storage.column] = ref?.id ?? null;
+        if (f.storage.typeColumn) r[f.storage.typeColumn] = ref?.type ?? null;
+      } else r[f.storage.column] = value;
+    }
+    for (const n of Object.keys(r)) names.add(n);
+    const json = jsonPart(type, p.changed);
+    const removed = Object.keys(json).filter((k) => json[k] === null);
+    for (const k of removed) delete json[k];
+    return { _id: p.before.id, _j: json, _rm: removed, _r: r };
+  });
+  const sets = [...names].map((n) => `, "${n}" = CASE WHEN x._set ? '${n}' THEN (x._r)."${n}" ELSE t."${n}" END`).join("");
+  const res = await c.query(
+    `UPDATE "${type.table}" t SET data = (t.data || x._j) - x._rm, version = t.version + 1, updated_at = now(), updated_by = $2${sets}
+     FROM (SELECT v._id, v._j, v._rm, v._r AS _set, jsonb_populate_record(NULL::"${type.table}", v._r) AS _r
+           FROM jsonb_to_recordset($1::jsonb) AS v(_id bigint, _j jsonb, _rm text[], _r jsonb)) x
+     WHERE t.id = x._id RETURNING ${selectColumns(type, "t")}`,
+    [JSON.stringify(rows), actorId],
+  );
+  const written = new Map<number, StoredRecord>(res.rows.map((row) => [Number(row.id), rowToRecord(type, row)]));
+  if (access && allowed) {
+    // The result must still be inside what the user may edit, as applyOne checks each record.
+    const after = compileFilter(allowed as ResolvedFilter, schema.storage, { alias: "t", entityType: type.key, paramOffset: 1 });
+    const inside = await c.query(`SELECT t.id FROM "${type.table}" t WHERE t.id = ANY($1::bigint[]) AND ${after.sql}`, [pending.map((p) => p.before.id), ...after.params]);
+    const ok = new Set(inside.rows.map((row) => Number(row.id)));
+    const bad = pending.find((p) => !ok.has(p.before.id));
+    if (bad) throw new PermissionError(`operation ${bad.index}: the result is outside what you may edit`);
+  }
+  for (const p of pending) {
+    const record = written.get(p.before.id)!;
+    out[p.index - start] = { record, visible: view ? strip(record, view) : record, before: p.before, event: { entityType: type.key, entityId: record.id, op: "update", projectId: p.before.projectId, changes: p.changes } };
+  }
+  return out;
+}
 
 /** Whether a record satisfies all given row conditions (null = no condition). Locks the row for the transaction. */
 async function rowMatches(
