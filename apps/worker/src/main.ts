@@ -6,7 +6,7 @@ import { createPool } from "../../server/src/db/pool.ts";
 import { migrate } from "../../server/src/db/migrate.ts";
 import { storagesFromEnv } from "../../server/src/files/storage-config.ts";
 import { MEDIA_QUEUE, MOVE_QUEUE, PgBossMediaQueue, type MediaJobData } from "../../server/src/files/queue.ts";
-import { finishJobItem, itemCancelled, sweepDroppedItems } from "../../server/src/files/regenerate.ts";
+import { finishJobItem, itemCancelled, jobCancelled, sweepDroppedItems } from "../../server/src/files/regenerate.ts";
 import { deleteDueOriginals, emptyTrash, moveFile } from "../../server/src/files/files.ts";
 import { markFailed, processFile, runTool } from "./media.ts";
 
@@ -57,8 +57,11 @@ for (let i = 0; i < concurrency; i++) {
       console.error(`file ${job.data.fileId}: ${message}`);
       // pg-boss retries; the file shows "failed" now and turns "ready" if a retry succeeds.
       await markFailed(pool, job.data.fileId, message);
-      // A regenerate job counts the file as failed only after its last try.
-      if (job.data.jobId && job.retryCount >= job.retryLimit) await finishJobItem(pool, job.data.jobId, job.data.fileId, message);
+      // A regenerate job counts the file as failed only after its last try, or at once when the job was cancelled
+      // meanwhile: a cancelled job tries nothing again (ADR-0072 amendment "cancel").
+      const cancelled = Boolean(job.data.jobId) && (await jobCancelled(pool, job.data.jobId!));
+      if (job.data.jobId && (cancelled || job.retryCount >= job.retryLimit)) await finishJobItem(pool, job.data.jobId, job.data.fileId, message);
+      if (cancelled) return;
       throw e;
     }
   });

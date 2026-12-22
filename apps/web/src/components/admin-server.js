@@ -220,7 +220,10 @@ async function mountRegenerate(el) {
         class: "ct-button ct-regenerate__cancel",
         title: t("regenerate.cancelHint"),
         disabled: cancelling.has(job.id),
-        onclick: async () => {
+        onclick: async (/** @type {Event} */ e) => {
+          // One request per job: a double tap must not send a second one, whose refusal would look like a failure.
+          if (cancelling.has(job.id)) return;
+          /** @type {HTMLButtonElement} */ (e.currentTarget).disabled = true;
           cancelling.add(job.id);
           cancelErrors.delete(job.id);
           void drawJobs();
