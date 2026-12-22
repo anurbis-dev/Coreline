@@ -193,6 +193,8 @@ test("tooltip: dates, working days, status, assignees", () => {
   assert.equal(one.end, false);
   // A start after the end: no duration.
   assert.equal(ganttTip({ name: "x", bar: /** @type {any} */ (barOf({ start: "2026-12-09", due: "2026-12-07" }, gm)) }).workdays, null);
+  // Date-time tasks: no working days (their days are UTC days, not the reader's).
+  assert.equal(ganttTip({ name: "x", bar, wholeDays: false }).workdays, null);
   // A weekend task has no working days.
   assert.equal(ganttTip({ name: "x", bar: /** @type {any} */ (barOf({ start: "2026-12-12", due: "2026-12-13" }, gm)) }).workdays, 0);
 });

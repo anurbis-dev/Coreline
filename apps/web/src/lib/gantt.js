@@ -409,7 +409,7 @@ export function marqueeHits(rowAt, first, last, from, to) {
  */
 
 /**
- * The working days a span of days touches: a date-time span counts each day it reaches into.
+ * The working days of a span of whole days.
  * @param {number} from
  * @param {number} to `to` excluded
  */
@@ -421,12 +421,14 @@ function spanWorkdays(from, to) {
  * What a bar's tooltip says (ADR-0071), from the loaded record only: nothing is fetched. The caller gives the names and
  * labels it can read (from the permission-filtered view and schema), so a field the reader may not see is not passed.
  * @param {{ name: string, bar: Bar, day?: number | null, status?: string | null, assignees?: string[],
- *   upstream?: { name: string, bar: Bar | null }[] }} o `day`: the day under the pointer (null on keyboard focus)
+ *   upstream?: { name: string, bar: Bar | null }[], wholeDays?: boolean }} o `day`: the day under the pointer (null on
+ *   keyboard focus); `wholeDays`: start and end are date fields. Date-time tasks get no working days: their day
+ *   positions are UTC days, which are not the reader's days.
  * @returns {GanttTip}
  */
-export function ganttTip({ name, bar, day = null, status = null, assignees = [], upstream = [] }) {
+export function ganttTip({ name, bar, day = null, status = null, assignees = [], upstream = [], wholeDays = true }) {
   const segments = (bar.segments ?? []).map((s) => ({ from: s.from, to: s.to, workdays: spanWorkdays(s.from, s.to) }));
-  const both = bar.start && bar.end && !bar.inverted;
+  const both = wholeDays && bar.start && bar.end && !bar.inverted;
   const workdays = !both ? null : segments.length ? segments.reduce((n, s) => n + s.workdays, 0) : spanWorkdays(bar.from, bar.to);
   /** @type {GanttTip["part"]} */
   let part = null;

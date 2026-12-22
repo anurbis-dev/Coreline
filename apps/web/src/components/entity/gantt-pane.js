@@ -76,6 +76,8 @@ export class GanttPane {
   index = { rows: null, dependents: null };
   /** The bars' tooltip (ADR-0071): one element, reused for every bar. */
   tip = h("div", { class: "ct-gantt__tip", role: "tooltip", id: `ct-gantt-tip-${++tipIds}`, hidden: true });
+  /** The bars' key hint, described along with the tooltip while it shows (`aria-describedby` hides `aria-description`). */
+  keyHint = h("span", { id: `ct-gantt-keys-${tipIds}`, hidden: true });
   /**
    * The tooltip's bar and where it shows: at the mouse (`x`, `y`, the day under it) or under the focused bar; `key`
    * is what it was drawn from, so a move over the same part only moves it; `size` its last measured size.
@@ -106,7 +108,8 @@ export class GanttPane {
     this.svg.classList.add("ct-gantt__arrows");
     this.svg.setAttribute("aria-hidden", "true");
     this.win.rows.append(this.svg);
-    this.el.append(this.bar, this.win.scroller, this.tip);
+    this.keyHint.textContent = this.canSplit() ? `${t("gantt.keyHint")} ${t("gantt.splitHint")}` : t("gantt.keyHint");
+    this.el.append(this.bar, this.win.scroller, this.tip, this.keyHint);
     this.win.scroller.addEventListener("scroll", () => {
       this.hideTip();
       this.followTable();
@@ -687,6 +690,8 @@ export class GanttPane {
     const record = at ? this.page.view?.records.get(at.id) : null;
     const barEl = at ? /** @type {HTMLElement | null} */ (this.win.rows.querySelector(`[data-task="${at.id}"]`)) : null;
     if (!at || !record || !barEl) return this.hideTip();
+    // A redraw can drop the focus without a focusout (the focused bar was removed): its tooltip goes with it.
+    if (at.by === "focus" && document.activeElement !== barEl) return this.hideTip();
     const content = this.tipContent(record, at.day);
     if (!content) return this.hideTip();
     if (force || content.key !== at.key) {
@@ -696,7 +701,7 @@ export class GanttPane {
       at.size = { w: this.tip.offsetWidth, h: this.tip.offsetHeight };
     }
     // The bar may have been drawn again since.
-    barEl.setAttribute("aria-describedby", this.tip.id);
+    barEl.setAttribute("aria-describedby", `${this.tip.id} ${this.keyHint.id}`);
     const size = at.size ?? { w: 0, h: 0 };
     const gap = 12;
     let x;
@@ -752,7 +757,7 @@ export class GanttPane {
       const up = page.view?.records.get(id);
       return { name: this.taskName(id), bar: up ? barOf({ ...up.fields, ...this.pendingFields(up) }, gm) : null };
     });
-    const tip = ganttTip({ name: this.taskName(record.id), bar, day, status, assignees, upstream });
+    const tip = ganttTip({ name: this.taskName(record.id), bar, day, status, assignees, upstream, wholeDays: workdaysOn(gm, true) });
     const fmt = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
     const span = (/** @type {{ from: number, to: number }} */ s) => (s.to - s.from <= 1 ? fmt.format(new Date(s.from * 86_400_000)) : fmt.formatRange(new Date(s.from * 86_400_000), new Date((s.to - 1) * 86_400_000)));
     const text = (/** @type {import("../../lib/schema.js").Field} */ f) => fieldText(page.schema, f, fields[f.key]);
