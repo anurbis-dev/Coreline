@@ -5961,6 +5961,20 @@ a.ct-overview__part:focus-visible {
   outline-offset: 1px;
 }
 
+/* A selected bar (ADR-0071): a drag on any selected bar moves them all. */
+.ct-gantt__task--selected {
+  box-shadow: 0 0 0 2px var(--ct-accent);
+}
+
+.ct-gantt__marquee {
+  position: absolute;
+  z-index: 3;
+  box-sizing: border-box;
+  pointer-events: none;
+  background: color-mix(in srgb, var(--ct-accent) 10%, transparent);
+  border: 1px solid var(--ct-accent);
+}
+
 .ct-gantt__task--saving {
   opacity: 0.6;
 }

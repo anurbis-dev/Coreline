@@ -14,7 +14,7 @@ import { checkTasksModel, isTasksModel, modelFor, type TasksModel } from "../tas
 import { checkWorkloadModel, isWorkloadModel, workloadFor } from "../people/workload-model.ts";
 import { MAX_PEOPLE, MAX_WEEKS, readWorkload } from "../people/workload.ts";
 import { applyTemplates, autoTemplates, MAX_APPLY_RECORDS } from "../tasks/templates.ts";
-import { scheduleTask, type ScheduleInput } from "../tasks/schedule.ts";
+import { MAX_MOVES, scheduleTask, type ScheduleInput } from "../tasks/schedule.ts";
 import { importRecords, MAX_IMPORT_ROWS, type ImportInput } from "../data/import.ts";
 import { inContext, overviewFor, READS, readRequest, type ReadKind } from "./overview.ts";
 
@@ -609,29 +609,39 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
           }),
       );
 
-      // Moving a task on the Gantt, with the tasks that wait for it on request, as one batch with undo (ADR-0059).
+      // Moving a task on the Gantt, with the tasks that wait for it on request, as one batch with undo (ADR-0059). Several
+      // tasks move together with `moves` (ADR-0071: a multi-selection), still one batch and one undo.
       const dateValue = { anyOf: [{ type: "string", maxLength: 40 }, { type: "null" }] };
+      const moveProps = {
+        id: { type: "integer", minimum: 1 },
+        version: { type: "integer", minimum: 1 },
+        start: dateValue,
+        end: dateValue,
+        // Split tasks (ADR-0071): checked by the field's type on write.
+        pauses: { anyOf: [{ type: "array", maxItems: 100, items: { type: "object" } }, { type: "null" }] },
+      };
       api.post(
         "/tasks/schedule",
         {
           schema: {
             body: {
               type: "object",
-              required: ["id", "version"],
               additionalProperties: false,
               properties: {
-                id: { type: "integer", minimum: 1 },
-                version: { type: "integer", minimum: 1 },
-                start: dateValue,
-                end: dateValue,
-                // Split tasks (ADR-0071): checked by the field's type on write.
-                pauses: { anyOf: [{ type: "array", maxItems: 100, items: { type: "object" } }, { type: "null" }] },
+                ...moveProps,
+                moves: { type: "array", minItems: 1, maxItems: MAX_MOVES, items: { type: "object", required: ["id", "version"], additionalProperties: false, properties: moveProps } },
                 shift: { enum: ["none", "dependents"] },
               },
             },
           },
         },
-        async (req) => withSchemaRetry(req, (schema, access) => scheduleTask(deps.pool, schema, access, req.body as ScheduleInput)),
+        async (req) => {
+          const body = req.body as Record<string, unknown>;
+          const one = body.id !== undefined || body.version !== undefined;
+          if (one === (body.moves !== undefined) || (one && (body.id === undefined || body.version === undefined))) throw new QueryError("expected id and version, or moves");
+          if (!one && ["start", "end", "pauses"].some((k) => k in body)) throw new QueryError("with moves, start, end and pauses go in each move");
+          return withSchemaRetry(req, (schema, access) => scheduleTask(deps.pool, schema, access, body as unknown as ScheduleInput));
+        },
       );
 
       const queryBody = {

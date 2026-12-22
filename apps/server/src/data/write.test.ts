@@ -4,6 +4,7 @@ import { MetaService, type LoadedSchema } from "../meta/meta.ts";
 import { createTestDb, skipWithoutDb, type TestDb } from "../db/testing.ts";
 import { applyBatch, ConflictError, StaleSchemaError, WriteError } from "./write.ts";
 import { appendEvents } from "../journal.ts";
+import type { StoredRecord } from "./records.ts";
 
 describe("batch writes with journal", { skip: skipWithoutDb }, () => {
   let db: TestDb;
@@ -25,6 +26,8 @@ describe("batch writes with journal", { skip: skipWithoutDb }, () => {
     await meta.createField(null, "shot", { key: "code", label: "Code", type: "text", required: true, filterable: true });
     await meta.createField(null, "shot", { key: "cut_in", label: "Cut in", type: "number" });
     await meta.createField(null, "asset", { key: "code", label: "Code", type: "text" });
+    await meta.createField(null, "asset", { key: "slug", label: "Slug", type: "text", filterable: true });
+    await meta.updateField(null, "asset", "slug", { unique: true });
     await meta.createField(null, "task", { key: "name", label: "Name", type: "text", required: true });
     await meta.createField(null, "task", { key: "status", label: "Status", type: "status", filterable: true, settings: { statusList: "st" } });
     await meta.createField(null, "task", { key: "entity", label: "Link", type: "entity", filterable: true, settings: { targets: ["shot", "asset"] } });
@@ -95,6 +98,62 @@ describe("batch writes with journal", { skip: skipWithoutDb }, () => {
       (e: unknown) => e instanceof ConflictError && e.current?.version === 2 && e.current.fields.bid === 1,
     );
     await assert.rejects(applyBatch(db.pool, schema, 2, [{ op: "delete", type: "task", id: 999999, version: 1 }]), ConflictError);
+  });
+
+  test("updates of one type in a row are written together, each with its own change, event and checks", async () => {
+    const made = await applyBatch(db.pool, schema, 1, [
+      { op: "create", type: "shot", ref: "s", fields: { project: P, code: "sh900" } },
+      ...[1, 2, 3, 4].map((i) => ({ op: "create" as const, type: "task", fields: { project: P, name: `run${i}`, bid: i, notes: `n${i}`, tags: ["a"] } })),
+    ]);
+    const [shot, a, b, c, d] = made.records as [StoredRecord, StoredRecord, StoredRecord, StoredRecord, StoredRecord];
+    const start = await maxSeq();
+    // Different fields per record: columns (bid, due, link, tags) and JSON (notes) mixed, one unchanged, one computed.
+    const res = await applyBatch(db.pool, schema, 3, [
+      { op: "update", type: "task", id: a.id, version: a.version, fields: { bid: 10, notes: null } },
+      { op: "update", type: "task", id: b.id, version: b.version, fields: { due: "2027-01-02", entity: { type: "shot", id: shot.id } } },
+      { op: "update", type: "task", id: c.id, version: c.version, fields: { bid: 3 } },
+      { op: "update", type: "task", id: d.id, fields: { tags: ["a", "b"] }, compute: { bid: { add: 1 } } },
+    ]);
+    const [ra, rb, rc, rd] = res.records;
+    assert.deepEqual([ra!.fields.bid, ra!.fields.notes, ra!.version], [10, null, a.version + 1]);
+    assert.deepEqual([rb!.fields.bid, rb!.fields.due, rb!.fields.entity, rb!.fields.notes], [2, "2027-01-02", { type: "shot", id: shot.id }, "n2"]);
+    assert.equal(rc!.version, c.version, "no change, no new version");
+    assert.deepEqual([rd!.fields.bid, rd!.fields.tags, rd!.fields.notes], [5, ["a", "b"], "n4"]);
+    const ev = await events(start);
+    assert.deepEqual(ev.map((e) => Number(e.entity_id)), [a.id, b.id, d.id]);
+    assert.deepEqual(ev[0].changes, { bid: [1, 10], notes: ["n1", null] });
+    assert.deepEqual(Object.keys(ev[1].changes).sort(), ["due", "entity"]);
+    assert.equal((await db.pool.query("SELECT updated_by FROM e_task WHERE id = $1", [b.id])).rows[0].updated_by, 3);
+    // The first failing operation is named, and nothing is written.
+    const now = await maxSeq();
+    await assert.rejects(
+      applyBatch(db.pool, schema, 3, [
+        { op: "update", type: "task", id: a.id, fields: { bid: 11 } },
+        { op: "update", type: "task", id: b.id, version: 1, fields: { bid: 12 } },
+      ]),
+      (e: unknown) => e instanceof ConflictError && e.index === 1 && e.current?.id === b.id,
+    );
+    await assert.rejects(applyBatch(db.pool, schema, 3, [{ op: "update", type: "task", id: a.id, fields: { bid: 11 } }, { op: "update", type: "task", id: 999999, fields: { bid: 1 } }]), (e: unknown) => e instanceof ConflictError && e.index === 1 && e.current === null);
+    await assert.rejects(applyBatch(db.pool, schema, 3, [{ op: "update", type: "task", id: a.id, fields: { bid: 11 } }, { op: "update", type: "task", id: b.id, fields: { name: null } }]), (e: unknown) => e instanceof WriteError && e.index === 1 && e.field === "name");
+    await applyBatch(db.pool, schema, 3, [{ op: "delete", type: "task", id: c.id }]);
+    await assert.rejects(applyBatch(db.pool, schema, 3, [{ op: "update", type: "task", id: a.id, fields: { bid: 11 } }, { op: "update", type: "task", id: c.id, fields: { bid: 1 } }]), /deleted/);
+    assert.equal(await maxSeq(), now + 1, "only the delete was written");
+    assert.equal((await db.pool.query("SELECT f_bid FROM e_task WHERE id = $1", [a.id])).rows[0].f_bid, 10);
+    // A column a row does not change keeps its stored value exactly, even when another row of the run changes it.
+    await db.pool.query("UPDATE e_task SET f_bid = 12345678901234567.89 WHERE id = $1", [d.id]);
+    const dv = Number((await db.pool.query("SELECT version FROM e_task WHERE id = $1", [d.id])).rows[0].version);
+    await applyBatch(db.pool, schema, 3, [{ op: "update", type: "task", id: a.id, fields: { bid: 30 } }, { op: "update", type: "task", id: d.id, version: dv, fields: { notes: "kept" } }]);
+    assert.equal((await db.pool.query("SELECT f_bid::text AS b FROM e_task WHERE id = $1", [d.id])).rows[0].b, "12345678901234567.89");
+    // Updates that swap unique values are applied one by one, so each sees the one before it.
+    const [x, y] = (await applyBatch(db.pool, schema, 1, [{ op: "create", type: "asset", fields: { project: P, slug: "x" } }, { op: "create", type: "asset", fields: { project: P, slug: "y" } }])).records as [StoredRecord, StoredRecord];
+    const swapped = await applyBatch(db.pool, schema, 1, [
+      { op: "update", type: "asset", id: x.id, fields: { slug: "z" } },
+      { op: "update", type: "asset", id: y.id, fields: { slug: "x" } },
+    ]);
+    assert.deepEqual(swapped.records.map((r) => r.fields.slug), ["z", "x"]);
+    // The same record twice in a row is applied in order, the second on top of the first.
+    const twice = await applyBatch(db.pool, schema, 3, [{ op: "update", type: "task", id: a.id, fields: { bid: 20 } }, { op: "update", type: "task", id: a.id, fields: {}, compute: { bid: { add: 1 } } }]);
+    assert.equal(twice.records[1]!.fields.bid, 21);
   });
 
   test("a failing operation rolls back the whole batch and writes no events", async () => {

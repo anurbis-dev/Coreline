@@ -1821,6 +1821,15 @@
     "one": "Task moved, and {count} task waiting for it",
     "other": "Task moved, and {count} tasks waiting for it"
   },
+  "gantt.movedMany": {
+    "one": "{count} task moved",
+    "other": "{count} tasks moved"
+  },
+  "gantt.movedManyWith": {
+    "one": "{count} task moved, and the tasks waiting for it ({shifted})",
+    "other": "{count} tasks moved, and the tasks waiting for them ({shifted})"
+  },
+  "gantt.selectHint": "Ctrl/Cmd+click or Shift+click bars to select several, or Shift+drag over empty space; drag a selected bar to move them all.",
   "gantt.earlyHint": "{task} starts before a task it waits for ends",
   "gantt.linkHint": "Drag to another task to make it wait for this one",
   "gantt.waitsFor": "Waits for",
