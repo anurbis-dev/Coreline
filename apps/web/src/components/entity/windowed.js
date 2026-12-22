@@ -30,6 +30,18 @@ export class Windowed {
     this.frame = requestAnimationFrame(() => this.draw());
   }
 
+  /**
+   * Scrolls item `index` into sight when it is out of it, a third of the way down.
+   * @param {number} index
+   */
+  reveal(index) {
+    const height = this.o.height();
+    const top = Math.floor(index / Math.max(1, this.o.perRow?.() ?? 1)) * height;
+    const head = this.headHeight();
+    const s = this.scroller;
+    if (top < s.scrollTop || top > s.scrollTop + s.clientHeight - head - height) s.scrollTop = Math.max(0, top - Math.round((s.clientHeight - head) / 3));
+  }
+
   /** The list's rows for what is in view: items per row (cards) count as one row. */
   draw() {
     const { o } = this;
