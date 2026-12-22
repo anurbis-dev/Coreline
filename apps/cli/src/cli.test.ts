@@ -1012,6 +1012,12 @@ describe("coreline tasks on the starter setup (ADR-0059)", { skip: skipWithoutDb
     const byPerson = await cli(["board", "task", "--by", "assignees", "--project", String(ids.project), "--load", "--lanes", "status"]);
     assert.equal(byPerson.total, 2);
     assert.deepEqual(byPerson.columns.map((c: { count: number; load: unknown }) => [c.count, c.load]), [[2, { open: 1, bid: 2 }]], "a finished task is no load");
+    assert.match(byPerson.weekOf, /^\d{4}-\d{2}-\d{2}$/, "--load adds the current week");
+    assert.equal(typeof byPerson.columns[0].week.capacity, "number");
+    // This week's capacity (ADR-0073 amendment): task a, open, 2 days spread over 2027-01-04..10, all in that week.
+    const week = await cli(["board", "task", "--by", "assignees", "--load", "--week", "2027-01-06", "--tz", "UTC"]);
+    assert.equal(week.weekOf, "2027-01-04");
+    assert.deepEqual(week.columns.map((c: { week: unknown }) => c.week), [{ used: 2, capacity: 5, tasks: 2, booked: 0, leave: 0, level: "normal" }]);
     assert.deepEqual(byPerson.lanes.map((l: { value: string; count: number; columns: unknown[] }) => [l.value, l.count, l.columns.length]).sort(), [["fin", 1, 1], ["ip", 1, 1]]);
     const byStatus = await cli(["board", "task", "--by", "status"]);
     assert.deepEqual(byStatus.columns.map((c: { value: string; count: number }) => [c.value, c.count]).sort(), [["fin", 1], ["ip", 1]]);

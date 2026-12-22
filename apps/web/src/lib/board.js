@@ -9,12 +9,18 @@ import { groupKey } from "./summaries.js";
  * @typedef {import("./live-view.js").RecordData} RecordData
  * @typedef {{ key: string, label: string, color?: string, value: unknown }} BoardColumn `key` "" is the empty column;
  *   `value` is what a card dropped there gets (a choice key, a link), null for the empty column
- * @typedef {{ field: string | null, lanes: string | null, collapsed: string[], collapsedLanes: string[] }} BoardConfig
- *   `collapsed` holds column keys, `collapsedLanes` lane keys
+ * @typedef {{ field: string | null, lanes: string | null, collapsed: string[], collapsedLanes: string[], showEmptyLanes: boolean }}
+ *   BoardConfig `collapsed` holds column keys, `collapsedLanes` lane keys; `showEmptyLanes` draws lanes with no card
  * @typedef {import("./ui-settings.js").WorkloadModel} WorkloadModel
  * @typedef {import("./ui-settings.js").TasksModel} TasksModel
  * @typedef {{ count: number, days: number | null }} ColumnLoad open tasks in a column and their summed bid in days
+ * @typedef {{ capacity: number, taskDays: number, booked: number, leave: number, load: number | null, over: boolean }} WeekCell
+ *   one person's week as `/api/workload` gives it (ADR-0064)
+ * @typedef {"normal" | "full" | "over"} WeekLevel under 100 %, 100–120 %, above 120 % (or work with no capacity)
  */
+
+/** The most people one workload read takes (the server's `MAX_PEOPLE`). */
+export const WEEK_PEOPLE = 500;
 
 /** The most records a board places: it needs every record's value, as grouping does (ADR-0034). */
 export const BOARD_LIMIT = 5000;
@@ -55,7 +61,7 @@ export function normalizeBoard(raw, fields) {
   const keys = (/** @type {unknown} */ list) => (Array.isArray(list) ? [...new Set(list.filter((k) => typeof k === "string"))] : []);
   const collapsed = field ? keys(r?.collapsed) : [];
   const collapsedLanes = lanes ? keys(r?.collapsedLanes) : [];
-  return { field, lanes, collapsed, collapsedLanes };
+  return { field, lanes, collapsed, collapsedLanes, showEmptyLanes: r?.showEmptyLanes === true };
 }
 
 /**
@@ -254,4 +260,75 @@ export function columnLoads(res, o) {
     out.set(groupKey(g.by[0]), { count: g.count, days: days === null ? null : Math.round(days * 10) / 10 });
   }
   return out;
+}
+
+/**
+ * The lanes a board draws: those holding a card, or all of them when empty lanes are asked for (ADR-0073 amendment).
+ * @template {{ key: string }} L
+ * @param {L[]} lanes
+ * @param {Map<string, number[]>} byLane
+ * @param {boolean} showEmpty
+ * @returns {L[]}
+ */
+export function shownLanes(lanes, byLane, showEmpty) {
+  return showEmpty ? lanes : lanes.filter((l) => (byLane.get(l.key)?.length ?? 0) > 0);
+}
+
+/**
+ * The week read for the people columns' capacity (ADR-0073 amendment): one `POST /api/workload` of one week for the
+ * people with a column, at most `WEEK_PEOPLE` of them, in every project (a person's week is shared by all of them).
+ * Null when the board has no capacity: no workload model visible to the reader (the server leaves it out), a task model
+ * without dates, another type, or a column field that does not link to the model's person type.
+ * @param {{ workload: WorkloadModel | null, tasks: TasksModel | null, typeKey: string, field: Field, columnKeys: string[],
+ *   from: string, timeZone: string }} o `from`: the Monday of the week; `columnKeys`: the columns in order
+ * @returns {{ from: string, weeks: 1, people: number[], timeZone: string } | null}
+ */
+export function weekQuery(o) {
+  const { workload, tasks, field } = o;
+  if (!workload || !tasks?.start || !tasks.end || tasks.type !== o.typeKey) return null;
+  if (field.type !== "entity" && field.type !== "multi_entity") return null;
+  if (!(field.targets ?? []).includes(workload.person)) return null;
+  const prefix = `${workload.person}:`;
+  const people = [];
+  for (const key of o.columnKeys) {
+    if (!key.startsWith(prefix)) continue;
+    const id = Number(key.slice(prefix.length));
+    if (Number.isInteger(id) && id > 0) people.push(id);
+    if (people.length === WEEK_PEOPLE) break;
+  }
+  if (!people.length) return null;
+  return { from: o.from, weeks: 1, people: [...new Set(people)].sort((a, b) => a - b), timeZone: o.timeZone };
+}
+
+/**
+ * Each person's week from the workload answer, by column key (`person:id`).
+ * @param {{ people?: { id: number, weeks: WeekCell[] }[] }} res
+ * @param {string} personType
+ * @returns {Map<string, WeekCell>}
+ */
+export function weekLoads(res, personType) {
+  /** @type {Map<string, WeekCell>} */
+  const out = new Map();
+  for (const p of res.people ?? []) if (p.weeks[0]) out.set(`${personType}:${p.id}`, p.weeks[0]);
+  return out;
+}
+
+/**
+ * What a week cell counts as used: task days, or bookings when they are more (as the workload grid counts it).
+ * @param {WeekCell} cell
+ */
+export const weekUsed = (cell) => Math.round(Math.max(cell.taskDays, cell.booked) * 10) / 10;
+
+/**
+ * How full a person's week is, for its colour: under 100 % normal, 100–120 % full, above 120 % over. Work with no
+ * capacity left (a week of leave) is over.
+ * @param {WeekCell} cell
+ * @returns {WeekLevel}
+ */
+export function weekLevel(cell) {
+  const used = Math.max(cell.taskDays, cell.booked);
+  if (cell.capacity <= 0) return used > 0 ? "over" : "normal";
+  const share = used / cell.capacity;
+  if (share > 1.2 + 1e-9) return "over";
+  return share >= 1 - 1e-9 ? "full" : "normal";
 }

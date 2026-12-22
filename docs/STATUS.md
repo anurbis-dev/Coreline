@@ -630,5 +630,11 @@ Board view (owner request "Доска", ADR-0073; two or three PRs, `stage/p21-b
   - **CLI.** `coreline board TYPE --by FIELD [--project ID] [--filter JSON] [--lanes FIELD] [--load]`.
   - **Measured** (`docs/benchmarks/2026-12-22-board-lanes-load.md`, 100k tasks, 5,000 on the board): load read 11 ms p95, lanes placement 13 ms p95 (columns alone 4 ms), a drop across lanes 6 ms p95.
   - **Screenshots:** `board-load.png`, `board-lanes.png`, `board-phone-long-press.png` in `docs/plans/shotgrid-parity/p21/`.
-  - **Open for the owner:** load against capacity (this week's share per person from `/api/workload`) if wanted; empty choice lanes are shown (so cards can be dropped there), which can be long for status lists with many unused values.
+  - **Open for the owner:** settled in (3).
+- **(3) Weekly capacity and empty lanes (`stage/p21-board-capacity`, 2026-12-22; ADR-0073 amendment)**:
+  - **This week.** People column heads add a second line "This week: 3.5 / 5 d": used days against capacity from `/api/workload` (one week, the people with a column, all projects, the viewer's time zone; `weekQuery`, `weekLoads`, `weekLevel` in `lib/board.js`). Neutral under 100 %, warning 100–120 %, danger above. Hover lists tasks, bookings and leave. Only for readers given the workload model; one request for all columns (at most 500 people); live through stale watches on tasks and bookings; a failed read says so with Retry.
+  - **Empty lanes** are hidden unless "Show empty lanes" (toolbar checkbox, `layout.board.showEmptyLanes`, checked by the server as a boolean). "Move to… › Lane" still lists them. Choice columns keep every value, as before.
+  - **CLI.** `coreline board ... --load [--week DATE] [--tz ZONE]` adds `weekOf` and each person column's `week`.
+  - **Measured** (`docs/benchmarks/2026-12-22-board-capacity.md`, 100k tasks with dates, 600 bookings): the week of 60 columns 80 ms p95; hiding empty lanes 0.6 ms.
+  - **Screenshots:** `board-capacity.png`, `board-capacity-phone.png`, `board-lanes-hidden.png`, `board-lanes-empty-shown.png` in `docs/plans/shotgrid-parity/p21/`.
 - Follow-up: the grid's grouping (`computeGroups`) also reads every record 200 at a time; it could take `BOARD_PAGE` too.

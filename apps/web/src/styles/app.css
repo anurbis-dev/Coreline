@@ -2866,6 +2866,45 @@ ct-record-view {
   display: none;
 }
 
+/* This week's capacity of a people column (ADR-0073 amendment): a second line under the head's title. */
+.ct-board__col-head:has(.ct-board__week) {
+  flex-wrap: wrap;
+  row-gap: 0;
+  padding-bottom: var(--ct-space-1);
+}
+
+.ct-board__week {
+  flex: 1 0 100%;
+  padding-left: calc(var(--ct-space-1) + 1.5rem);
+  font-size: var(--ct-text-xs);
+  font-weight: 400;
+  color: var(--ct-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ct-board__week--full {
+  color: var(--ct-text);
+  font-weight: 600;
+  text-decoration: underline 2px color-mix(in srgb, #f2c94c 80%, transparent);
+  text-underline-offset: 3px;
+}
+
+.ct-board__week--over {
+  color: var(--ct-danger);
+  font-weight: 600;
+}
+
+.ct-board__col--collapsed .ct-board__week {
+  display: none;
+}
+
+.ct-board__empty-lanes {
+  font-size: var(--ct-text-sm);
+  white-space: nowrap;
+}
+
 /* Swimlanes: the column heads on top, then one band per lane with the same columns. */
 .ct-board--lanes {
   display: block;

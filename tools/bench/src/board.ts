@@ -2,6 +2,7 @@
 // - Opening: the view's id list (as the realtime hub makes it), then every record in requests of 200 one after the
 //   other, as the page's live view reads them (`LiveView.ensure`), then the client's placement of the cards.
 // - Moving: a drop of 1 and of 50 cards, written as one versioned batch (`applyBatch`, as `POST /api/batch`).
+// - Capacity: this week's workload of every people column, one `readWorkload` of one week (as `POST /api/workload`).
 // The open is held to the cold-start budget (800 ms); a drop is saved before the change reaches others, so it is held
 // to the read budget (150 ms) for one card and the delivery budget (300 ms) for 50 (docs/ARCHITECTURE.md).
 // Usage: DATABASE_URL=... node src/board.ts [--tasks 100000] [--board 5000] [--out report.md]
@@ -15,9 +16,10 @@ import { adminAccess } from "../../../apps/server/src/auth/permissions.ts";
 import { queryIds, queryRecords } from "../../../apps/server/src/data/query.ts";
 import { applyBatch, type WriteOp } from "../../../apps/server/src/data/write.ts";
 import { runAggregates } from "../../../apps/server/src/data/aggregate.ts";
+import { readWorkload } from "../../../apps/server/src/people/workload.ts";
 // The web client's own placement code, run in Node (plain ES modules without browser APIs).
 // @ts-ignore -- a JavaScript module of the web client, typed with JSDoc there
-import { boardColumns, cellKeys, columnLoads, loadQuery, moveOps, placeCards, valueKeys } from "../../../apps/web/src/lib/board.js";
+import { boardColumns, cellKeys, columnLoads, loadQuery, moveOps, placeCards, shownLanes, valueKeys, weekLoads, weekQuery } from "../../../apps/web/src/lib/board.js";
 import { summarize, type Summary } from "./stats.ts";
 
 const argv = process.argv.slice(2);
@@ -65,6 +67,13 @@ await step("schema via MetaService", async () => {
   await f("status", "status", { statusList: "task_status" });
   await f("assignees", "multi_entity", { targets: ["person"] });
   await f("bid", "number");
+  await f("start", "date");
+  await f("due", "date");
+  // Bookings, so the week read takes them into account as on a real studio.
+  await meta.createEntityType(null, { key: "booking", label: "Booking", projectScoped: false });
+  await meta.createField(null, "booking", { key: "person", label: "Person", type: "entity", filterable: true, settings: { targets: ["person"] } } as never);
+  await meta.createField(null, "booking", { key: "from", label: "From", type: "date", filterable: true });
+  await meta.createField(null, "booking", { key: "to", label: "To", type: "date", filterable: true });
 });
 
 await step(`bulk load ${TASKS.toLocaleString("en")} tasks`, async () => {
@@ -73,15 +82,22 @@ await step(`bulk load ${TASKS.toLocaleString("en")} tasks`, async () => {
   await pool.query(`INSERT INTO e_project (id, data) SELECT i, jsonb_build_object('name', 'P' || i) FROM generate_series(1, ${projects}) i`);
   await pool.query(`INSERT INTO e_person (id, data) SELECT i, jsonb_build_object('name', 'Person ' || lpad(i::text, 3, '0')) FROM generate_series(1, ${PEOPLE}) i`);
   // Project 1 holds the board's tasks. One in five unassigned, one in ten with two assignees.
-  await pool.query(`INSERT INTO e_task (id, project_id, created_at, updated_at, f_name, f_status, f_assignees, f_bid)
+  await pool.query(`INSERT INTO e_task (id, project_id, created_at, updated_at, f_name, f_status, f_assignees, f_bid, f_start, f_due)
     SELECT i, 1 + ((i - 1) / ${BOARD}), now(), now(), 'task_' || i,
       (ARRAY['${STATUSES.join("','")}'])[1 + floor(random() * ${STATUSES.length})::int],
       CASE WHEN r < 0.2 THEN '[]'::jsonb
            WHEN r < 0.3 THEN jsonb_build_array(jsonb_build_object('type', 'person', 'id', a), jsonb_build_object('type', 'person', 'id', 1 + (a % ${PEOPLE})))
            ELSE jsonb_build_array(jsonb_build_object('type', 'person', 'id', a)) END,
-      round((random() * 10)::numeric, 1)
-    FROM (SELECT i, random() AS r, 1 + floor(random() * ${PEOPLE})::int AS a FROM generate_series(1, ${TASKS}) i) g`);
-  for (const t of ["project", "person", "task"]) await pool.query(`SELECT setval(pg_get_serial_sequence('e_${t}', 'id'), (SELECT max(id) FROM e_${t}))`);
+      round((random() * 10)::numeric, 1),
+      -- Dates over half a year around the measured week, one task in ten without dates (unscheduled).
+      CASE WHEN r2 < 0.1 THEN NULL ELSE DATE '2026-10-01' + s END,
+      CASE WHEN r2 < 0.1 THEN NULL ELSE DATE '2026-10-01' + s + floor(random() * 15)::int END
+    FROM (SELECT i, random() AS r, random() AS r2, floor(random() * 180)::int AS s, 1 + floor(random() * ${PEOPLE})::int AS a FROM generate_series(1, ${TASKS}) i) g`);
+  // Ten bookings per person over the same half year, each one to five days.
+  await pool.query(`INSERT INTO e_booking (id, created_at, updated_at, f_person_id, f_from, f_to)
+    SELECT i, now(), now(), 1 + (i % ${PEOPLE}), DATE '2026-10-01' + d, DATE '2026-10-01' + d + floor(random() * 5)::int
+    FROM (SELECT i, floor(random() * 180)::int AS d FROM generate_series(1, ${PEOPLE * 10}) i) g`);
+  for (const t of ["project", "person", "task", "booking"]) await pool.query(`SELECT setval(pg_get_serial_sequence('e_${t}', 'id'), (SELECT max(id) FROM e_${t}))`);
 });
 await step("vacuum analyze", () => pool.query("VACUUM ANALYZE"));
 const schema = await meta.load();
@@ -170,6 +186,10 @@ const placeLanes = (records: Rec[]) => {
 let laned = placeLanes(held);
 await run(`Place ${BOARD.toLocaleString("en")} cards in lanes by status and columns (web client code)`, null, async () => (laned = placeLanes(held)));
 console.log(`lanes: ${laned.lanes.length}, cells: ${laned.cells.size}`);
+await run(`Hide empty lanes of ${laned.lanes.length} (web client code)`, null, async () => {
+  const byLane = placeCards(held.map((r) => r.id), (id: number) => valueKeys(status, byId.get(id)?.fields.status));
+  shownLanes(laned.lanes, byLane, false);
+});
 
 // The people columns' load: open tasks and summed bid per assignee, the request the web client sends.
 const workload = { person: "person", group: null, tasks: { assignees: "assignees", bid: "bid", closed: ["fin", "omt"] }, bookings: null, hoursPerDay: 8 };
@@ -181,6 +201,18 @@ await run("Column load: open tasks and bid per person (aggregate)", 150, async (
   loads = columnLoads(res as never, { duration: false, hoursPerDay: 8 });
 });
 console.log(`load columns: ${loads.size}`);
+
+// This week's capacity of the people columns: the web client's request, read by the server's workload code over every
+// project's tasks (a person's week is all of them) and the bookings.
+const weekModel = { ...workload, bookings: { type: "booking", person: "person", project: null, kind: null, leave: [], from: "from", to: "to", percent: null } };
+const weekTasks = { ...tasksModel, start: "start", end: "due" };
+const weekBody = weekQuery({ workload: weekModel, tasks: weekTasks, typeKey: "task", field: assignees as never, columnKeys: shape.columns.map((c: { key: string }) => c.key), from: "2026-12-21", timeZone: "UTC" })!;
+let weeks = new Map();
+await run(`This week's capacity of ${weekBody.people.length} people columns (workload, ${TASKS.toLocaleString("en")} tasks)`, 150, async () => {
+  const grid = await readWorkload(pool, schema, admin, { model: weekModel as never, tasks: weekTasks as never }, weekBody);
+  weeks = weekLoads(grid as never, "person");
+});
+console.log(`week cells: ${weeks.size}`);
 
 // A drop in another lane writes both fields in one update.
 const toRev = { key: "rev", label: "rev", value: "rev" };
