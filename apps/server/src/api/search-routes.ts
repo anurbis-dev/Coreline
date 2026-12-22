@@ -57,6 +57,9 @@ export function registerSearchRoutes(api: FastifyInstance, ctx: Context): void {
             from: { type: "string", format: "date-time" },
             to: { type: "string", format: "date-time" },
             field: KEY,
+            // The feed rules (ADR-0079) and the reader's quick filter.
+            feed: { type: "boolean" },
+            show: { type: "string", pattern: "^((notes|statuses|changes)(,(notes|statuses|changes))*)?$" },
           },
         },
       },

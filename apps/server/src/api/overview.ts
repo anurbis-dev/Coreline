@@ -346,6 +346,8 @@ export function readRequest(read: ReadKind, body: Record<string, unknown>): { me
   if (read === "activity") {
     const q = new URLSearchParams();
     for (const k of ["project", "type", "id", "related", "before", "limit"]) if (body[k] !== undefined && body[k] !== null) q.set(k, String(body[k]));
+    // An overview feed shows what the feed rules show (ADR-0079).
+    q.set("feed", "true");
     return { method: "GET", url: `/api/activity?${q}` };
   }
   if (read === "members") return { method: "GET", url: `/api/projects/${encodeURIComponent(String(body.project ?? ""))}/members` };

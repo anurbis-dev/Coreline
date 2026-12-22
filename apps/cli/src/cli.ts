@@ -115,6 +115,9 @@ Layouts      layouts get TYPE [--project ID]           (the record page and crea
 Search       search TEXT [--project ID] [--types a,b] [--limit N]
 Activity     activity [--project ID] [--type T --id N [--related]] [--before SEQ] [--limit N]   (--related: with its tasks, versions, notes, ADR-0062)
              activity ... [--actor USER_ID] [--op create|update|delete|restore] [--from D] [--to D] [--field F]   (the journal as you may see it; --field needs --type, ADR-0068)
+             activity ... --feed [--show notes,statuses,changes]   (only what the feed rules show, ADR-0079)
+Feeds        feeds show [--type T] [--project ID]      (activity feed rules per type, ADR-0079; the default rule and noise fields)
+             feeds set TYPE --rule JSON|@FILE [--project ID] | feeds reset TYPE [--project ID]
              related TYPE ID [--depth 1|2] [--types a,b]   (records linking to it, and to those; ADR-0062)
 Overview     overview PROJECT                          (ADR-0062: the project's overview widgets with their data, one request)
              overview PROJECT --set FILE|- | --reset   (ADR-0063: the project's own widget list, such as charts; --reset: the studio's)
@@ -315,6 +318,8 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
       return views(rest, io);
     case "layouts":
       return layouts(rest, io);
+    case "feeds":
+      return feeds(rest, io);
     case "search": {
       const { values, positionals } = parse(rest, { project: { type: "string" }, types: { type: "string" }, limit: { type: "string" } });
       const q = positionals.join(" ");
@@ -338,6 +343,8 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
         from: { type: "string" },
         to: { type: "string" },
         field: { type: "string" },
+        feed: { type: "boolean" },
+        show: { type: "string" },
       });
       const params = new URLSearchParams();
       for (const k of ["project", "id", "before", "limit", "actor"] as const) if (values[k]) params.set(k, String(int(values[k]!, `--${k}`)));
@@ -346,6 +353,12 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
       for (const k of ["op", "field"] as const) if (values[k]) params.set(k, values[k]!);
       for (const k of ["from", "to"] as const) if (values[k]) params.set(k, isoTime(values[k]!, `--${k}`));
       if (values.related) params.set("related", "true");
+      // The feed rules (ADR-0079), narrowed like the quick filter.
+      if (values.feed) params.set("feed", "true");
+      if (values.show !== undefined) {
+        if (!values.feed) throw new CliError(EXIT.usage, "--show needs --feed");
+        params.set("show", values.show);
+      }
       return (await client(io)).call("GET", `/api/activity?${params}`);
     }
     case "journal":
@@ -2053,6 +2066,41 @@ async function layouts(rest: string[], io: Io): Promise<unknown> {
     case "check":
       if (!values.user) throw new CliError(EXIT.usage, "layouts check needs --user ID");
       return (await client(io)).call("GET", `/api/record-layouts/check?${at}&user=${int(values.user, "--user")}`);
+    default:
+      throw new CliError(EXIT.usage, usage);
+  }
+}
+
+/** Activity feed rules (ADR-0079): show them, set or reset one type's rule, studio-wide or for a project. */
+async function feeds(rest: string[], io: Io): Promise<unknown> {
+  const { values, positionals } = parse(rest, { type: { type: "string" }, project: { type: "string" }, rule: { type: "string" } });
+  const [action, type] = positionals;
+  const usage = "feeds show [--type T] [--project ID] | feeds set TYPE --rule JSON|@FILE [--project ID] | feeds reset TYPE [--project ID]";
+  const project = values.project ? int(values.project, "--project") : null;
+  switch (action) {
+    case "show": {
+      const all = (await (await client(io)).call("GET", "/api/activity/feeds")) as {
+        feeds: { types: Record<string, unknown>; projects: Record<string, Record<string, unknown>> };
+        defaultRule: unknown;
+        noteType: string;
+        noise: Record<string, string[]>;
+      };
+      if (!values.type && project === null) return all;
+      const studio = all.feeds.types;
+      const own = project === null ? {} : (all.feeds.projects[String(project)] ?? {});
+      const keys = values.type ? [values.type] : [...new Set([...Object.keys(studio), ...Object.keys(own)])];
+      // Each type's rule as it applies, and where it comes from.
+      return Object.fromEntries(
+        keys.map((k) => [k, own[k] ? { from: "project", rule: own[k] } : studio[k] ? { from: "studio", rule: studio[k] } : { from: "default", rule: all.defaultRule }]),
+      );
+    }
+    case "set":
+    case "reset": {
+      if (!type) throw new CliError(EXIT.usage, usage);
+      if (action === "set" && !values.rule) throw new CliError(EXIT.usage, "feeds set needs --rule JSON|@FILE");
+      const rule = action === "set" ? await json(values.rule!, io) : null;
+      return (await client(io)).call("PUT", `/api/activity/feeds/${enc(type)}`, { rule, ...(project === null ? {} : { project }) });
+    }
     default:
       throw new CliError(EXIT.usage, usage);
   }

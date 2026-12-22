@@ -462,6 +462,21 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     assert.equal((await cli("admin", ["trash", "empty"])).code, EXIT.usage);
   });
 
+  test("feed rules and the ruled feed (ADR-0079)", async () => {
+    const set = await ok("admin", ["feeds", "set", "task", "--rule", '{"statuses":true}']);
+    assert.deepEqual(set.rule, { statuses: true });
+    assert.deepEqual(await ok("admin", ["feeds", "show", "--type", "task"]), { task: { from: "studio", rule: { statuses: true } } });
+    assert.equal((await ok("admin", ["feeds", "show", "--type", "shot"])).shot.from, "default");
+    const ruled = await ok("admin", ["activity", "--type", "task", "--feed", "--show", "statuses", "--limit", "5"]);
+    assert.equal(ruled.notes, false, "notes are not asked for");
+    assert.ok(ruled.events.every((e: { op: string; changes: object }) => e.op === "update" && Object.keys(e.changes).join() === "status"));
+    assert.equal((await cli("admin", ["activity", "--show", "notes"])).code, EXIT.usage, "--show needs --feed");
+    assert.equal((await cli("admin", ["feeds", "set", "task", "--rule", '{"fields":["updated_at"]}'])).code, EXIT.invalid);
+    assert.equal((await cli("admin", ["feeds", "set", "task"])).code, EXIT.usage);
+    assert.equal((await ok("admin", ["feeds", "reset", "task"])).rule, null);
+    assert.ok("defaultRule" in (await ok("admin", ["feeds", "show"])));
+  });
+
   test("CSV and EDL import (ADR-0063)", async () => {
     await ok("admin", ["schema", "add-type", "plate", "--label", "Plate", "--global"]);
     await ok("admin", ["schema", "add-field", "plate", "code", "--label", "Code", "--type", "text"]);
