@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { boardColumns, boardFields, cellKey, cellKeys, columnLoads, defaultBoardField, loadQuery, movedValue, moveOps, normalizeBoard, placeCards, valueKeys } from "./board.js";
+import { boardColumns, boardFields, cellKey, cellKeys, columnLoads, defaultBoardField, loadQuery, movedValue, moveOps, normalizeBoard, placeCards, shownLanes, valueKeys, weekLevel, weekLoads, weekQuery, weekUsed } from "./board.js";
 
 /** @param {string} key @param {string} type @param {object} [more] */
 const f = (key, type, more = {}) => /** @type {any} */ ({ key, label: key, type, required: false, filterable: true, unique: false, builtin: false, description: "", ...more });
@@ -24,11 +24,13 @@ test("board fields: choices and links, single or several, not computed or free t
 });
 
 test("a stored board config fits today's fields", () => {
-  assert.deepEqual(normalizeBoard({ field: "assignees", lanes: "status", collapsed: ["", "person:1", "", 4], collapsedLanes: ["ip", 1, "ip"] }, fields), { field: "assignees", lanes: "status", collapsed: ["", "person:1"], collapsedLanes: ["ip"] });
-  assert.deepEqual(normalizeBoard({ field: "tags", lanes: "nope", collapsed: ["x"], collapsedLanes: ["y"] }, fields), { field: null, lanes: null, collapsed: [], collapsedLanes: [] }, "not a board field");
-  assert.deepEqual(normalizeBoard({ field: "status", lanes: "status", collapsedLanes: ["ip"] }, fields), { field: "status", lanes: null, collapsed: [], collapsedLanes: [] }, "lanes by the column field are no lanes");
-  assert.deepEqual(normalizeBoard(null, fields), { field: null, lanes: null, collapsed: [], collapsedLanes: [] });
-  assert.deepEqual(normalizeBoard([], fields), { field: null, lanes: null, collapsed: [], collapsedLanes: [] });
+  assert.deepEqual(normalizeBoard({ field: "assignees", lanes: "status", collapsed: ["", "person:1", "", 4], collapsedLanes: ["ip", 1, "ip"] }, fields), { field: "assignees", lanes: "status", collapsed: ["", "person:1"], collapsedLanes: ["ip"], showEmptyLanes: false });
+  assert.deepEqual(normalizeBoard({ field: "tags", lanes: "nope", collapsed: ["x"], collapsedLanes: ["y"] }, fields), { field: null, lanes: null, collapsed: [], collapsedLanes: [], showEmptyLanes: false }, "not a board field");
+  assert.deepEqual(normalizeBoard({ field: "status", lanes: "status", collapsedLanes: ["ip"] }, fields), { field: "status", lanes: null, collapsed: [], collapsedLanes: [], showEmptyLanes: false }, "lanes by the column field are no lanes");
+  assert.deepEqual(normalizeBoard(null, fields), { field: null, lanes: null, collapsed: [], collapsedLanes: [], showEmptyLanes: false });
+  assert.deepEqual(normalizeBoard([], fields), { field: null, lanes: null, collapsed: [], collapsedLanes: [], showEmptyLanes: false });
+  assert.equal(normalizeBoard({ field: "status", showEmptyLanes: true }, fields).showEmptyLanes, true);
+  assert.equal(normalizeBoard({ field: "status", showEmptyLanes: "yes" }, fields).showEmptyLanes, false, "only true shows them");
 });
 
 test("value keys: one per element of a list, empty as the empty column", () => {
@@ -162,4 +164,43 @@ test("column load: open tasks and summed bid of a people field on the workload's
   const res = { groups: [{ by: [ann], count: 3, values: { bid: 4.25 } }, { by: [null], count: 2, values: { bid: null } }, { by: [bob, "x"], count: 1, values: {} }] };
   assert.deepEqual([...columnLoads(res, { duration: false, hoursPerDay: 8 })], [["person:1", { count: 3, days: 4.3 }], ["", { count: 2, days: null }]]);
   assert.deepEqual(columnLoads({ groups: [{ by: [ann], count: 1, values: { bid: 57600 } }] }, { duration: true, hoursPerDay: 8 }).get("person:1"), { count: 1, days: 2 }, "seconds in days of 8 hours");
+});
+
+test("empty lanes are hidden unless asked for; choice columns stay, empty or not", () => {
+  const lanes = [{ key: "" }, { key: "ip" }, { key: "fin" }];
+  const byLane = new Map([["ip", [1, 2]], ["", []]]);
+  assert.deepEqual(shownLanes(lanes, byLane, false).map((l) => l.key), ["ip"]);
+  assert.deepEqual(shownLanes(lanes, byLane, true).map((l) => l.key), ["", "ip", "fin"]);
+  // Columns of a choice field: every visible choice, even with no card, so a card can be dropped there.
+  const choices = [{ key: "wtg", label: "Waiting" }, { key: "ip", label: "In progress" }, { key: "fin", label: "Final" }];
+  assert.deepEqual(boardColumns(status, [rec(1, { status: "ip" })], { choices, label, noValue: "-" }).map((c) => c.key), ["wtg", "ip", "fin"]);
+});
+
+test("this week's capacity: one workload read for the people columns", () => {
+  /** @type {any} */
+  const workload = { person: "person", group: null, tasks: { assignees: "assignees", bid: "bid", closed: [] }, bookings: null, hoursPerDay: 8 };
+  /** @type {any} */
+  const tasks = { type: "task", status: "status", start: "start", end: "end" };
+  const o = { workload, tasks, typeKey: "task", field: assignees, columnKeys: ["", "person:3", "person:1", "group:4", "person:3"], from: "2026-12-21", timeZone: "Europe/Berlin" };
+  assert.deepEqual(weekQuery(o), { from: "2026-12-21", weeks: 1, people: [1, 3], timeZone: "Europe/Berlin" });
+  assert.equal(weekQuery({ ...o, field: step }), null, "not a people field");
+  assert.equal(weekQuery({ ...o, typeKey: "shot" }), null, "not the task type");
+  assert.equal(weekQuery({ ...o, workload: null }), null, "no workload model for this reader");
+  assert.equal(weekQuery({ ...o, tasks: { ...tasks, end: null } }), null, "no task dates");
+  assert.equal(weekQuery({ ...o, columnKeys: [""] }), null, "no people columns");
+  const many = Array.from({ length: 600 }, (_, i) => `person:${i + 1}`);
+  assert.equal(weekQuery({ ...o, columnKeys: many })?.people.length, 500, "at most the server's 500 people");
+
+  const cell = (/** @type {object} */ x) => ({ capacity: 5, taskDays: 0, booked: 0, leave: 0, load: 0, over: false, ...x });
+  const res = { people: [{ id: 1, weeks: [cell({ taskDays: 3.5 })] }, { id: 3, weeks: [] }] };
+  assert.deepEqual([...weekLoads(res, "person").keys()], ["person:1"]);
+  assert.equal(weekUsed(cell({ taskDays: 3.46, booked: 2 })), 3.5);
+  assert.equal(weekUsed(cell({ taskDays: 1, booked: 4 })), 4, "bookings when they are more");
+  assert.equal(weekLevel(cell({ taskDays: 4.9 })), "normal");
+  assert.equal(weekLevel(cell({ taskDays: 5 })), "full", "100 %");
+  assert.equal(weekLevel(cell({ taskDays: 6 })), "full", "120 %");
+  assert.equal(weekLevel(cell({ taskDays: 6.1 })), "over");
+  assert.equal(weekLevel(cell({ capacity: 3, leave: 2, taskDays: 3 })), "full", "leave lowers the capacity");
+  assert.equal(weekLevel(cell({ capacity: 0, leave: 5, taskDays: 1 })), "over", "work in a week of leave");
+  assert.equal(weekLevel(cell({ capacity: 0, leave: 5 })), "normal");
 });

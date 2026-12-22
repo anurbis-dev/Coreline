@@ -4,7 +4,8 @@
 
 import { t } from "../../i18n/index.js";
 import { errorMessageKey } from "../../lib/api.js";
-import { BOARD_LIMIT, BOARD_PAGE, boardColumns, boardFields, cellKey, cellKeys, columnLoads, defaultBoardField, isMultiField, loadQuery, moveOps, placeCards, valueKeys } from "../../lib/board.js";
+import { BOARD_LIMIT, BOARD_PAGE, boardColumns, boardFields, cellKey, cellKeys, columnLoads, defaultBoardField, isMultiField, loadQuery, moveOps, placeCards, shownLanes, valueKeys, weekLevel, weekLoads, weekQuery, weekUsed } from "../../lib/board.js";
+import { mondayOf, today } from "../../lib/workload.js";
 import { api } from "../../lib/api.js";
 import { viewFilter } from "../../lib/grid-state.js";
 import { createStaleWatch } from "../../lib/stale-watch.js";
@@ -86,6 +87,12 @@ export class BoardView {
   load = /** @type {{ key: string, field: string, loads: Map<string, ColumnLoad> | null, error: string | null, ticket: number }} */ ({ key: "", field: "", loads: null, error: null, ticket: 0 });
   /** @type {ReturnType<typeof createStaleWatch> | null} */
   loadWatch = null;
+  /** This week's capacity of the people columns (ADR-0073 amendment): the request it answers, its answer, or why it failed. */
+  week = /** @type {{ key: string, field: string, cells: Map<string, import("../../lib/board.js").WeekCell> | null, error: string | null, ticket: number }} */ ({ key: "", field: "", cells: null, error: null, ticket: 0 });
+  /** @type {ReturnType<typeof createStaleWatch>[]} tasks and bookings, in every project: a person's week is all of them */
+  weekWatches = [];
+  /** @type {BoardColumn[]} every lane, the empty ones too, for "Move to…" */
+  allLanes = [];
   /** Set once the page let the board go: late answers and settings then change nothing. */
   disposed = false;
 
@@ -189,6 +196,14 @@ export class BoardView {
       options.length ? select : h("span", { class: "ct-muted" }, t("board.noFields")),
       options.length > 1 ? h("span", { class: "ct-cards__chooser-label" }, t("board.lanesBy")) : null,
       options.length > 1 ? lanes : null,
+      lane
+        ? h(
+            "label",
+            { class: "ct-check ct-board__empty-lanes" },
+            h("input", { type: "checkbox", checked: config.board.showEmptyLanes, onchange: (/** @type {Event} */ e) => this.setShowEmptyLanes(/** @type {HTMLInputElement} */ (e.target).checked) }),
+            t("board.showEmptyLanes"),
+          )
+        : null,
       iconButton({
         icon: "layout",
         label: t("grid.cardFields"),
@@ -219,7 +234,7 @@ export class BoardView {
     const config = this.page.config;
     if (!config || config.board.field === key) return;
     const lanesGo = config.board.lanes === key;
-    config.board = { field: key, lanes: lanesGo ? null : config.board.lanes, collapsed: [], collapsedLanes: lanesGo ? [] : config.board.collapsedLanes };
+    config.board = { ...config.board, field: key, lanes: lanesGo ? null : config.board.lanes, collapsed: [], collapsedLanes: lanesGo ? [] : config.board.collapsedLanes };
     this.page.saveConfig();
     this.drawHead();
     this.draw(true);
@@ -232,6 +247,15 @@ export class BoardView {
     config.board = { ...config.board, field: this.field()?.key ?? null, lanes: key || null, collapsedLanes: [] };
     this.page.saveConfig();
     this.drawHead();
+    this.draw(true);
+  }
+
+  /** @param {boolean} on */
+  setShowEmptyLanes(on) {
+    const config = this.page.config;
+    if (!config || config.board.showEmptyLanes === on) return;
+    config.board = { ...config.board, field: this.field()?.key ?? null, showEmptyLanes: on };
+    this.page.saveConfig();
     this.draw(true);
   }
 
@@ -302,6 +326,69 @@ export class BoardView {
       (e) => {
         if (ticket !== this.load.ticket) return;
         this.load = { ...this.load, loads: null, error: t(errorMessageKey(e)) };
+        this.draw();
+      },
+    );
+  }
+
+  /**
+   * Asks for this week's capacity of the people columns when the columns, the week or the models changed: one
+   * `POST /api/workload` of one week for every person with a column, in every project, under the reader's permissions
+   * (ADR-0073 amendment). Kept live by tasks and bookings changing, as the Workload page is. Without a workload model the
+   * reader may use, task dates, or a people column field, nothing is asked and the line is hidden.
+   * @param {Field} field
+   * @param {BoardColumn[]} columns
+   * @param {boolean} [again] ask even when the request is the same: the numbers went stale
+   */
+  loadWeek(field, columns, again = false) {
+    const page = this.page;
+    const type = page.type;
+    const settings = this.settings;
+    if (!type || !settings || this.disposed) return;
+    const workload = workloadModelOf(settings);
+    const tasks = tasksModelOf(settings);
+    const body = weekQuery({
+      workload,
+      tasks,
+      typeKey: type.key,
+      field,
+      columnKeys: columns.map((c) => c.key),
+      from: mondayOf(today()),
+      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    });
+    if (!body || !workload || !tasks) {
+      for (const w of this.weekWatches) w.stop();
+      this.weekWatches = [];
+      this.week = { key: "", field: "", cells: null, error: null, ticket: this.week.ticket + 1 };
+      return;
+    }
+    const key = JSON.stringify(body);
+    if (key === this.week.key && !again) return;
+    if (!this.weekWatches.length) {
+      const stale = () => {
+        const f = this.field();
+        if (f) this.loadWeek(f, [...this.cols.values()].map((c) => c.column), true);
+      };
+      for (const k of [tasks.type, workload.bookings?.type]) {
+        if (!k) continue;
+        const w = createStaleWatch(stale);
+        w.set(k, [], undefined);
+        this.weekWatches.push(w);
+      }
+    }
+    const ticket = this.week.ticket + 1;
+    // A known answer for the same field stays drawn while it is read again.
+    const keep = this.week.field === field.key ? this.week.cells : null;
+    this.week = { key, field: field.key, cells: keep, error: null, ticket };
+    api("POST", "/workload", body).then(
+      (/** @type {{ people?: { id: number, weeks: import("../../lib/board.js").WeekCell[] }[] }} */ res) => {
+        if (ticket !== this.week.ticket) return;
+        this.week = { ...this.week, cells: weekLoads(res, workload.person), error: null };
+        this.draw();
+      },
+      (e) => {
+        if (ticket !== this.week.ticket) return;
+        this.week = { ...this.week, cells: null, error: t(errorMessageKey(e)) };
         this.draw();
       },
     );
@@ -384,12 +471,6 @@ export class BoardView {
       return;
     }
     this.loadError = null;
-    this.loadLoad(field);
-    if (this.load.error) {
-      // The cards are right; only the load is missing. It is read again when tasks change, or now on Retry.
-      const retry = h("button", { type: "button", class: "ct-link-button", onclick: () => this.loadLoad(field, true) }, t("board.retry"));
-      say(t("board.loadUnread", { reason: this.load.error }), retry);
-    } else say("");
     const records = view.ids.map((id) => this.withPending(/** @type {RecordData} */ (view.records.get(id))));
     const named = (/** @type {Field} */ f) => ({
       choices: choicesOf(page.schema, f),
@@ -397,13 +478,28 @@ export class BoardView {
       noValue: t(f.type === "entity" || f.type === "multi_entity" ? "board.unassigned" : "filter.noValue"),
     });
     const columns = boardColumns(field, records, named(field));
+    this.loadLoad(field);
+    this.loadWeek(field, columns);
+    if (this.load.error) {
+      // The cards are right; only the load is missing. It is read again when tasks change, or now on Retry.
+      const retry = h("button", { type: "button", class: "ct-link-button", onclick: () => this.loadLoad(field, true) }, t("board.retry"));
+      say(t("board.loadUnread", { reason: this.load.error }), retry);
+    } else if (this.week.error) {
+      const retry = h("button", { type: "button", class: "ct-link-button", onclick: () => this.loadWeek(field, columns, true) }, t("board.retry"));
+      say(t("board.weekUnread", { reason: this.week.error }), retry);
+    } else say("");
     const laneField = this.laneField();
-    const lanes = laneField ? boardColumns(laneField, records, named(laneField)) : [{ key: "", label: "", value: null }];
     const recordOf = (/** @type {number} */ id) => /** @type {RecordData} */ (view.records.get(id));
     const colKeys = (/** @type {number} */ id) => valueKeys(field, this.valueOf(recordOf(id), field));
     const laneKeys = (/** @type {number} */ id) => (laneField ? valueKeys(laneField, this.valueOf(recordOf(id), laneField)) : [""]);
     const byCol = placeCards(view.ids, colKeys);
     const byLane = laneField ? placeCards(view.ids, laneKeys) : new Map([["", view.ids]]);
+    // Lanes with no card are left out unless the view asks for them (ADR-0073 amendment); "Move to…" still offers them.
+    const allLanes = laneField ? boardColumns(laneField, records, named(laneField)) : [{ key: "", label: "", value: null }];
+    this.allLanes = allLanes;
+    const lanes = laneField ? shownLanes(allLanes, byLane, Boolean(page.config?.board.showEmptyLanes)) : allLanes;
+    // Every lane hidden for want of cards: said, so the board is not just blank under its heads.
+    if (laneField && !lanes.length && !this.load.error && !this.week.error) say(t("board.allLanesEmpty"));
     const byCell = placeCards(view.ids, (id) => cellKeys(laneKeys(id), colKeys(id)));
     const keys = JSON.stringify([laneField?.key ?? null, columns.map((c) => c.key), laneField ? lanes.map((l) => l.key) : []]);
     const collapsed = new Set(page.config?.board.collapsed ?? []);
@@ -561,7 +657,8 @@ export class BoardView {
     const { column } = col;
     col.el.classList.toggle("ct-board__col--collapsed", collapsed);
     const load = this.columnLoad(column.key, field);
-    col.el.setAttribute("aria-label", `${column.label}: ${col.ids.length}${load ? `, ${load.title}` : ""}`);
+    const week = this.columnWeek(column.key, field);
+    col.el.setAttribute("aria-label", `${column.label}: ${col.ids.length}${load ? `, ${load.title}` : ""}${week ? `, ${week.title}` : ""}`);
     const dot = column.color ? h("span", { class: "ct-chip__dot", "aria-hidden": "true" }) : null;
     if (dot && column.color) dot.style.background = column.color;
     render(
@@ -582,7 +679,29 @@ export class BoardView {
       h("span", { class: `ct-board__col-title${column.key === "" ? " ct-muted" : ""}`, title: `${field.label}: ${column.label}` }, column.label),
       load ? h("span", { class: "ct-board__load ct-num", title: load.title }, load.text) : null,
       h("span", { class: "ct-board__count ct-num" }, col.ids.length.toLocaleString()),
+      week ? h("span", { class: `ct-board__week ct-num ct-board__week--${week.level}`, title: week.title }, week.text) : null,
     );
+  }
+
+  /**
+   * A people column's week as its head shows it (ADR-0073 amendment): used days against capacity, coloured by how full,
+   * what is counted on hover. Nothing for a column without a person, a board without capacity, or before the first answer.
+   * @param {string} key
+   * @param {Field} field
+   * @returns {{ text: string, title: string, level: string } | null}
+   */
+  columnWeek(key, field) {
+    const cells = this.week.field === field.key ? this.week.cells : null;
+    const cell = cells?.get(key);
+    if (!cell) return null;
+    const n = (/** @type {number} */ x) => x.toLocaleString(undefined, { maximumFractionDigits: 1 });
+    const used = n(weekUsed(cell));
+    const capacity = n(cell.capacity);
+    return {
+      text: t("board.week", { used, capacity }),
+      title: t("board.weekTitle", { used, capacity, tasks: n(cell.taskDays), booked: n(cell.booked), leave: n(cell.leave) }),
+      level: weekLevel(cell),
+    };
   }
 
   /**
@@ -844,9 +963,9 @@ export class BoardView {
           ? [
               { separator: true },
               { heading: t("board.moveToLane", { field: laneField.label }) },
-              ...[...this.lanes.values()]
-                .filter((l) => l.column.key !== fromLane)
-                .map((l) => ({ label: l.column.label, ...(l.column.color ? { color: l.column.color } : {}), onSelect: () => void this.move(again(), null, l.column) })),
+              ...this.allLanes
+                .filter((l) => l.key !== fromLane)
+                .map((l) => ({ label: l.label, ...(l.color ? { color: l.color } : {}), onSelect: () => void this.move(again(), null, l) })),
             ]
           : []),
       ],
@@ -1054,6 +1173,9 @@ export class BoardView {
     this.loadWatch?.stop();
     this.loadWatch = null;
     this.load.ticket++;
+    for (const w of this.weekWatches) w.stop();
+    this.weekWatches = [];
+    this.week.ticket++;
   }
 }
 
