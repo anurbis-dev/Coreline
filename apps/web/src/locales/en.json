@@ -1036,6 +1036,30 @@
   },
   "rowMenu.noClipboard": "The browser did not allow copying. Allow clipboard access for this site and try again.",
   "rowMenu.addToList": "Add to list…",
+  "duplicate.actionOne": "Duplicate",
+  "duplicate.action": {
+    "one": "Duplicate {count} record",
+    "other": "Duplicate {count} records"
+  },
+  "duplicate.suffix": " (copy)",
+  "duplicate.numbered": " (copy {n})",
+  "duplicate.running": {
+    "one": "Duplicating {count} record…",
+    "other": "Duplicating {count} records…"
+  },
+  "duplicate.done": {
+    "one": "Duplicated {count} record",
+    "other": "Duplicated {count} records"
+  },
+  "duplicate.forbidden": "Nothing was duplicated: you may not create these records, or a value they need. Ask an administrator for the right.",
+  "duplicate.gone": {
+    "one": "Nothing was duplicated: {count} selected record was deleted or is hidden from you meanwhile. Select again and try again.",
+    "other": "Nothing was duplicated: {count} selected records were deleted or are hidden from you meanwhile. Select again and try again."
+  },
+  "duplicate.notCopied": "These records cannot be duplicated: {field} is required, and a copy does not take it (its values are unique, or you may not set it). Ask an administrator to give it a default.",
+  "duplicate.selectionChanged": "Nothing was duplicated: the selection changed. Select again and try again.",
+  "duplicate.refusedField": "Nothing was duplicated: {field} of the copy of {record} was refused ({reason}). Leave the record out or change it first.",
+  "duplicate.refused": "Nothing was duplicated: the copy of {record} was refused ({reason}). Leave the record out or change it first.",
   "bulkEdit.action": {
     "one": "Edit {count} record…",
     "other": "Edit {count} records…"

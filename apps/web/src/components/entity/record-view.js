@@ -24,7 +24,9 @@ import { linkFilter, linkingFields, needsProjectSchema, recordHref } from "../..
 import { saveField } from "../../lib/save.js";
 import { isRolledUp, noteRollupFilter, SIDE_PANEL_MIN } from "../../lib/record-rollup.js";
 import { entityType, loadSchema } from "../../lib/schema.js";
-import { keepScroll, restoredScroll } from "../../lib/router.js";
+import { keepScroll, navigate, restoredScroll } from "../../lib/router.js";
+import { canDuplicate } from "../../lib/duplicate.js";
+import { duplicateRecords } from "./duplicate.js";
 import { currentUser } from "../../lib/session.js";
 import { THUMBNAIL_COLUMN, THUMBNAIL_KEY } from "../../lib/thumbnails.js";
 import { checkItem, chip, iconButton } from "../../ui/controls.js";
@@ -1217,10 +1219,22 @@ export class CtRecordView extends HTMLElement {
   openPageMenu(anchor) {
     const layouts = /** @type {import("../../lib/record-layout.js").RecordLayouts} */ (this.layouts);
     const { type } = /** @type {RecordProps} */ (this.props);
+    const record = this.record();
+    const schema = /** @type {RecordProps} */ (this.props).schema;
     openMenu({
       anchor,
       align: "end",
       items: [
+        // The record itself: a copy opens in its place, with Undo in the toast.
+        ...(record && canDuplicate(type)
+          ? [
+              {
+                label: t("duplicate.actionOne"),
+                onSelect: () => void this.duplicate(record, schema),
+              },
+              { separator: true },
+            ]
+          : []),
         { heading: t("record.switchView") },
         ...layouts.views.map((v) => ({
           label: v.name ?? t("record.defaultView"),
@@ -1283,6 +1297,20 @@ export class CtRecordView extends HTMLElement {
           : []),
       ],
     });
+  }
+
+  /**
+   * Duplicates the record and opens the copy.
+   * @param {RecordData} record
+   * @param {Schema} schema
+   */
+  async duplicate(record, schema) {
+    const props = /** @type {RecordProps} */ (this.props);
+    const display = props.type.fields.find((f) => f.key === props.type.displayField);
+    const name = display ? fieldText(schema, display, record.fields[display.key]) : "";
+    const copies = await duplicateRecords(props.type, [record.id], new Map(name ? [[record.id, name]] : []));
+    const copy = copies?.[0];
+    if (copy !== undefined && this.props === props) navigate(recordHref(schema, { type: props.type.key, id: copy }, props.projectId ?? record.projectId));
   }
 
   /** The bar that edits the current view: header fields, tabs, and saving as a new view. */
