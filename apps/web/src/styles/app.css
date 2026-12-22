@@ -245,6 +245,84 @@ ct-topbar {
   background: var(--ct-bg-secondary);
 }
 
+/* A project banner (ADR-0078) tints the project bar outside the overview: the small picture, blurred and darkened,
+   under a scrim, so light tab text reads on any picture in either theme; the banner's colour runs as a strip under
+   the bar. Painted behind the bar's content; nothing changes size, so nothing moves when it arrives. */
+.ct-bar--project {
+  position: relative;
+  isolation: isolate;
+}
+
+.ct-bar__backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  display: none;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.ct-bar--banner .ct-bar__backdrop {
+  display: block;
+}
+
+.ct-bar__backdrop-img {
+  position: absolute;
+  inset: -1.5rem;
+  width: calc(100% + 3rem);
+  height: calc(100% + 3rem);
+  object-fit: cover;
+  opacity: 0;
+  filter: blur(14px) saturate(1.2) brightness(0.6);
+  transition: opacity 0.4s ease-out;
+}
+
+.ct-bar__backdrop-img--shown {
+  opacity: 1;
+}
+
+/* The scrim: dark enough that white text keeps 4.5:1 over a white picture (white x 0.6 x 0.68 = #686868: 5.6:1). */
+.ct-bar__backdrop::after {
+  position: absolute;
+  inset: 0;
+  content: "";
+  background: linear-gradient(90deg, rgb(0 0 0 / 45%), rgb(0 0 0 / 32%));
+}
+
+.ct-bar--banner {
+  --ct-text-secondary: rgb(255 255 255 / 85%);
+  --ct-text-primary: #fff;
+  --ct-accent-highlight: #fff;
+  --ct-hover-text: #fff;
+  --ct-hover-bg: rgb(255 255 255 / 14%);
+  --ct-border-secondary: rgb(255 255 255 / 28%);
+  color: #fff;
+  background: color-mix(in srgb, var(--ct-banner-color, #3a3f4b) 45%, #111);
+  border-bottom-color: transparent;
+  transition: background-color 0.3s ease-out;
+}
+
+.ct-bar--banner::after {
+  position: absolute;
+  right: 0;
+  bottom: -1px;
+  left: 0;
+  height: 3px;
+  content: "";
+  background: var(--ct-banner-color, transparent);
+}
+
+.ct-bar--banner .ct-bar__tab--active {
+  color: #fff;
+  background: rgb(255 255 255 / 18%);
+  border-color: rgb(255 255 255 / 50%);
+}
+
+.ct-bar--banner .ct-tool {
+  color: rgb(255 255 255 / 85%);
+  background: rgb(0 0 0 / 25%);
+}
+
 .ct-bar__start,
 .ct-bar__end,
 .ct-bar__nav {
@@ -6033,6 +6111,209 @@ ct-deck {
 }
 
 /* --- Project overview (ADR-0062, plan B1) -------------------------------------------------- */
+
+/* The project overview's header (ADR-0078): fixed heights, reserved before the picture arrives, so nothing moves. */
+.ct-cover {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: flex-end;
+  overflow: hidden;
+  isolation: isolate;
+  border-bottom: 1px solid var(--ct-border);
+}
+
+.ct-cover--image {
+  height: 13.5rem;
+  color: #fff;
+  background: var(--ct-cover-color, var(--ct-bg-elevated));
+}
+
+.ct-cover--plain {
+  min-height: 4.5rem;
+  background: var(--ct-bg-secondary);
+}
+
+.ct-cover__img {
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center;
+  opacity: 0;
+  transition: opacity 0.4s ease-out;
+}
+
+.ct-cover__img--shown {
+  opacity: 1;
+}
+
+/* Bottom gradient: the name, status and dates read on any picture (white on at least 70 % black at the text). */
+.ct-cover__scrim {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: linear-gradient(180deg, rgb(0 0 0 / 0%) 25%, rgb(0 0 0 / 45%) 55%, rgb(0 0 0 / 78%) 100%);
+}
+
+.ct-cover__body {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  gap: var(--ct-space-2) var(--ct-space-4);
+  align-items: flex-end;
+  justify-content: space-between;
+  min-width: 0;
+  padding: var(--ct-space-3) var(--ct-space-4);
+}
+
+.ct-cover__text {
+  min-width: 0;
+}
+
+.ct-cover__name {
+  margin: 0;
+  overflow: hidden;
+  font-size: 1.375rem;
+  font-weight: 700;
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ct-cover--image .ct-cover__name {
+  font-size: 1.75rem;
+  text-shadow: 0 1px 2px rgb(0 0 0 / 50%);
+}
+
+.ct-cover__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ct-space-1) var(--ct-space-3);
+  align-items: center;
+  margin: var(--ct-space-1) 0 0;
+  font-size: var(--ct-text-sm);
+  color: var(--ct-text-secondary);
+}
+
+.ct-cover--image .ct-cover__meta {
+  --ct-text-primary: #fff;
+  --ct-text-muted: #cbd5e1;
+  color: rgb(255 255 255 / 90%);
+}
+
+/* A status chip stays readable on the picture: its colour over a dark base. */
+.ct-cover--image .ct-chip {
+  background: color-mix(in srgb, var(--ct-chip-color) 35%, rgb(0 0 0 / 55%));
+}
+
+.ct-cover__actions {
+  display: flex;
+  flex: none;
+  gap: var(--ct-space-1);
+}
+
+.ct-cover--image .ct-cover__button {
+  color: #fff;
+  background: rgb(0 0 0 / 45%);
+  border-color: rgb(255 255 255 / 40%);
+  backdrop-filter: blur(4px);
+}
+
+.ct-cover--image .ct-cover__button:hover:not(:disabled) {
+  background: rgb(0 0 0 / 65%);
+}
+
+/* Upload, save and preview progress over the picture, centred. */
+.ct-cover__busy {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  display: flex;
+  width: min(16rem, 70%);
+  padding: var(--ct-space-2);
+  font-size: var(--ct-text-sm);
+  color: #fff;
+  background: rgb(0 0 0 / 60%);
+  border-radius: var(--ct-radius);
+  transform: translate(-50%, -50%);
+}
+
+.ct-cover__busy .ct-thumbnail__busy {
+  font-size: var(--ct-text-sm);
+}
+
+.ct-cover__busy .ct-thumbnail__bar {
+  background: rgb(255 255 255 / 30%);
+}
+
+.ct-cover__busy .ct-thumbnail__fill {
+  background: #fff;
+}
+
+@media (max-width: 40rem) {
+  .ct-cover--image {
+    height: 9.25rem;
+  }
+
+  .ct-cover--plain {
+    min-height: 3.5rem;
+  }
+
+  .ct-cover__body {
+    padding: var(--ct-space-2) var(--ct-space-3);
+  }
+
+  .ct-cover__name {
+    font-size: 1.125rem;
+  }
+
+  .ct-cover--image .ct-cover__name {
+    font-size: 1.25rem;
+  }
+
+  .ct-cover__button {
+    padding-inline: var(--ct-space-2);
+    font-size: var(--ct-text-sm);
+  }
+
+  /* On a phone the buttons sit in the picture's top corner, so the name keeps the bottom to itself. */
+  .ct-cover--image .ct-cover__actions {
+    position: absolute;
+    top: var(--ct-space-2);
+    right: var(--ct-space-2);
+  }
+}
+
+/* A short screen (a phone held sideways): a low header, so the widgets keep the room to scroll. */
+@media (max-height: 32rem) {
+  .ct-cover--image {
+    height: 5.5rem;
+  }
+
+  .ct-cover--plain {
+    min-height: 3rem;
+  }
+
+  .ct-cover__meta {
+    display: none;
+  }
+
+  .ct-cover--image .ct-cover__actions {
+    position: absolute;
+    top: var(--ct-space-2);
+    right: var(--ct-space-2);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ct-cover__img,
+  .ct-bar__backdrop-img {
+    transition: none;
+  }
+}
 
 .ct-overview {
   flex: 1;

@@ -241,7 +241,7 @@ const COLOR_GRID = 24;
 
 /**
  * A picture's dominant colour as `#rrggbb` (ADR-0078), from its pixels as RGB triplets: pixels are grouped in 512
- * buckets (3 bits per channel), each weighted by its saturation so grey, near-black and near-white count little; the
+ * buckets (3 bits per channel), each weighted by its chroma so grey, near-black and near-white count little; the
  * heaviest bucket wins and its mean is the colour. Null without pixels.
  */
 export function dominantColor(rgb: Uint8Array): string | null {
@@ -256,11 +256,12 @@ export function dominantColor(rgb: Uint8Array): string | null {
     const b = rgb[i * 3 + 2]!;
     const max = Math.max(r, g, b);
     const min = Math.min(r, g, b);
-    const saturation = max ? (max - min) / max : 0;
+    // Chroma rather than saturation: a vivid sky outweighs a dark, barely tinted ground that covers more of it.
+    const chroma = (max - min) / 255;
     // Very dark or very light pixels carry little colour, whatever their saturation reads.
     const tone = max < 32 || min > 235 ? 0.1 : 1;
     const bucket = ((r >> 5) << 6) | ((g >> 5) << 3) | (b >> 5);
-    weight[bucket]! += (0.1 + saturation) * tone;
+    weight[bucket]! += (0.05 + chroma) * tone;
     counts[bucket]! += 1;
     sums[bucket * 3]! += r;
     sums[bucket * 3 + 1]! += g;
