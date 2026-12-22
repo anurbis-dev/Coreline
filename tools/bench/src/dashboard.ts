@@ -14,6 +14,9 @@ import { countRecords } from "../../../apps/server/src/data/query.ts";
 import { AuthService } from "../../../apps/server/src/auth/auth.ts";
 import { PermissionService } from "../../../apps/server/src/auth/permissions.ts";
 import { buildApp } from "../../../apps/server/src/app.ts";
+import { updateSettings } from "../../../apps/server/src/settings.ts";
+import { createView } from "../../../apps/server/src/data/views.ts";
+import { adminAccess } from "../../../apps/server/src/auth/permissions.ts";
 import { summarize, type Summary } from "./stats.ts";
 
 const argv = process.argv.slice(2);
@@ -51,8 +54,11 @@ const meta = new MetaService(pool);
 await step("schema via MetaService", async () => {
   await meta.ensureBuiltins();
   await meta.createStatusList(null, { key: "task_status", label: "Task status", statuses: ["wtg", "rdy", "ip", "rev", "apr", "fin", "hld", "omt"].map((k) => ({ key: k, label: k })) });
+  await meta.createEntityType(null, { key: "department", label: "Department", projectScoped: false });
+  await meta.createField(null, "department", { key: "name", label: "Name", type: "text" });
   await meta.createEntityType(null, { key: "person", label: "Person", projectScoped: false });
   await meta.createField(null, "person", { key: "name", label: "Name", type: "text" });
+  await meta.createField(null, "person", { key: "department", label: "Department", type: "entity", filterable: true, settings: { targets: ["department"] } });
   await meta.createEntityType(null, { key: "sequence", label: "Sequence" });
   await meta.createField(null, "sequence", { key: "code", label: "Code", type: "text", filterable: true });
   await meta.createEntityType(null, { key: "shot", label: "Shot" });
@@ -68,6 +74,7 @@ await step("schema via MetaService", async () => {
   await f("assignees", "multi_entity", { targets: ["person"] });
   await f("tags", "tags");
   await f("due", "date");
+  await f("start", "date");
   await f("started_at", "datetime");
   await f("bid", "number");
   // The same values in JSONB, for comparison with fields that are not fast filters.
@@ -78,7 +85,8 @@ await step("schema via MetaService", async () => {
 await step(`bulk load ${(TASKS * 2).toLocaleString("en")} tasks`, async () => {
   await pool.query("SELECT setseed(0.42)");
   await pool.query(`INSERT INTO e_project (id, data) SELECT i, jsonb_build_object('name', 'P' || i) FROM generate_series(1, 5) i`);
-  await pool.query(`INSERT INTO e_person (id, data) SELECT i, jsonb_build_object('name', 'Person ' || i) FROM generate_series(1, ${PEOPLE}) i`);
+  await pool.query(`INSERT INTO e_department (id, data) SELECT i, jsonb_build_object('name', 'Dept ' || i) FROM generate_series(1, 12) i`);
+  await pool.query(`INSERT INTO e_person (id, data, f_department_id) SELECT i, jsonb_build_object('name', 'Person ' || i), 1 + (i % 12) FROM generate_series(1, ${PEOPLE}) i`);
   await pool.query(`INSERT INTO e_sequence (id, project_id, f_code) SELECT i, 1 + (i % 5), 'sq' || lpad(i::text, 3, '0') FROM generate_series(1, ${SEQUENCES * 5}) i`);
   // Shots 1..SHOTS are project 1's, the rest spread over projects 2 to 5, each in its project's sequences
   // (sequence s belongs to project 1 + s % 5); one shot in ten has no sequence.
@@ -96,10 +104,17 @@ await step(`bulk load ${(TASKS * 2).toLocaleString("en")} tasks`, async () => {
             (ARRAY['fin','fin','fin','apr','omt','hld','wtg','wtg','rdy','ip','ip','rev'])[1 + floor(random() * 12)::int] AS st,
             CASE WHEN random() < 0.1 THEN NULL ELSE round((random() * 10)::numeric, 1) END AS b
           FROM generate_series(1, ${TASKS * 2}) i) g JOIN e_shot s ON s.id = g.shot_id`);
-  for (const t of ["project", "person", "sequence", "shot", "task"]) await pool.query(`SELECT setval(pg_get_serial_sequence('e_${t}', 'id'), (SELECT max(id) FROM e_${t}))`);
+  // Workload (ADR-0064, the PR 4 heatmap): a start 1 to 15 days before the due date.
+  await pool.query(`UPDATE e_task SET f_start = f_due - (1 + (id % 15))::int WHERE f_due IS NOT NULL`);
+  for (const t of ["project", "department", "person", "sequence", "shot", "task"]) await pool.query(`SELECT setval(pg_get_serial_sequence('e_${t}', 'id'), (SELECT max(id) FROM e_${t}))`);
 });
 await step("vacuum analyze", () => pool.query("VACUUM ANALYZE"));
 const schema: LoadedSchema = await meta.load();
+// The models the workload heatmap reads (ADR-0064); no bookings type in this data.
+await updateSettings(pool, null, {
+  "tasks.model": { type: "task", link: "entity", step: null, name: "name", status: "status", start: "start", end: "due", dependencies: null, templates: null },
+  "workload.model": { person: "person", group: "department", tasks: { assignees: "assignees", bid: "bid", closed: ["fin", "omt"] }, bookings: null, hoursPerDay: 8 },
+});
 const projectTasks = await countRecords(pool, schema, { type: "task", filter: { field: "project", op: "is", value: { type: "project", id: 1 } } });
 
 // The reader: a producer who sees every project and person, and the tasks of project 1 (a row condition).
@@ -134,12 +149,26 @@ const widgets: Array<{ key: string; body: Record<string, unknown> }> = [
   { key: "bar_people", body: { type: "task", groupBy: ["assignees"], aggregates: count, order: "count", limit: 10 } },
   { key: "bar_seq_status", body: { type: "task", groupBy: ["entity:shot.sequence", "status"], aggregates: [{ key: "m", op: "max", field: "bid" }] } },
 ];
-const readMany = async (list = widgets) => {
+// PR 4 (ADR-0074): the same page with three widgets swapped for a saved view's grid (25 rows, a linked column), the
+// workload heatmap (8 weeks from a week in the data) and a note (which reads nothing, so it is not sent).
+// Owned by the producer (user 1), shared.
+const view = await createView(pool, schema, adminAccess({ id: producer.id, login: "producer", name: "Bench", email: null, isAdmin: true, active: true, person: null, mustChangePassword: false }, schema), {
+  entityType: "task",
+  name: "Open tasks",
+  shared: true,
+  definition: { filter: { field: "status", op: "in", value: ["wtg", "rdy", "ip", "rev"] }, sort: [{ field: "due", dir: "asc" }], fields: ["name", "status", "bid", "due", "assignees"], columns: [{ key: "entity:shot.code", path: "entity:shot.code" }] },
+});
+const others: Array<{ key: string; read: string; body: Record<string, unknown> }> = [
+  { key: "grid_view", read: "view", body: { view: view.id, limit: 25 } },
+  { key: "workload", read: "workload", body: { from: "2026-05-04", weeks: 8 } },
+];
+const pr4 = [...widgets.filter((w) => !["pie_step", "burndown", "kpi_open"].includes(w.key)).map((w) => ({ ...w, read: "aggregate" })), ...others];
+const readMany = async (list: Array<{ key: string; read?: string; body: Record<string, unknown> }> = widgets) => {
   const res = await app.inject({
     method: "POST",
     url: "/api/read-many",
     headers: { authorization: `Bearer ${token}` },
-    payload: { project: 1, timeZone: "Europe/Berlin", requests: list.map((w) => ({ key: w.key, read: "aggregate", body: w.body })) },
+    payload: { project: 1, timeZone: "Europe/Berlin", requests: list.map((w) => ({ key: w.key, read: w.read ?? "aggregate", body: w.body })) },
   });
   if (res.statusCode !== 200) throw new Error(`read-many: ${res.statusCode} ${res.body}`);
   const results = (res.json() as { results: Record<string, { status: number; body: unknown }> }).results;
@@ -177,13 +206,21 @@ const refreshTimes: number[] = [];
 const rows: Array<[string, number | null, Summary]> = [];
 const cases: Array<[string, number | null, () => Promise<unknown>]> = [
   ["Dashboard: 12 widgets, one read-many (first load)", 1000, () => readMany()],
+  ["PR 4 page: 9 charts + saved view grid + workload heatmap + note (first load)", 1000, () => readMany(pr4)],
   ["Refresh after a task change (12 widgets read tasks; write not timed)", null, async () => {
     await touch();
     const t = performance.now();
     await readMany();
     refreshTimes.push(performance.now() - t);
   }],
+  ["PR 4 page: refresh after a task change (write not timed)", null, async () => {
+    await touch();
+    const t = performance.now();
+    await readMany(pr4);
+    pr4Refresh.push(performance.now() - t);
+  }],
 ];
+const pr4Refresh: number[] = [];
 for (const [name, budget, fn] of cases) {
   const s = await measure(fn);
   rows.push([name, budget, s]);
@@ -193,10 +230,15 @@ for (const [name, budget, fn] of cases) {
     rows.push(["Refresh alone: the read-many after the change", 500, r]);
     console.log(`${"Refresh alone".padEnd(60)} p50 ${r.p50.toFixed(1)} ms  p95 ${r.p95.toFixed(1)} ms`);
   }
+  if (name.startsWith("PR 4 page: refresh")) {
+    const r = summarize(pr4Refresh.slice(-RUNS));
+    rows.push(["PR 4 page: refresh alone, the read-many after the change", 500, r]);
+    console.log(`${"PR 4 refresh alone".padEnd(60)} p50 ${r.p50.toFixed(1)} ms  p95 ${r.p95.toFixed(1)} ms`);
+  }
 }
 // Each widget alone, to show where the time goes.
 const single: Array<[string, Summary]> = [];
-for (const w of widgets) {
+for (const w of [...widgets, ...others]) {
   const s = await measure(() => readMany([w]));
   single.push([w.key, s]);
   console.log(`${`  ${w.key}`.padEnd(60)} p50 ${s.p50.toFixed(1)} ms  p95 ${s.p95.toFixed(1)} ms`);
@@ -215,7 +257,7 @@ const version = (await (async () => {
 const report = [
   `# Dashboard benchmark, ${new Date().toISOString().slice(0, 10)}`,
   "",
-  "`tools/bench/src/dashboard.ts` (ADR-0074): the data of `facets.ts`; a 12-widget dashboard (KPI, KPI over this week and the last, bars, stacked bars, a pie of sums, a line, a line with series, a pivot of averages, burn-up, burn-down, people top 10, sequence by status) read in one `POST /api/read-many` through the HTTP routes, as a producer whose row condition keeps project 1's tasks. The server runs 4 reads at a time.",
+  "`tools/bench/src/dashboard.ts` (ADR-0074): the data of `facets.ts`; a 12-widget dashboard (KPI, KPI over this week and the last, bars, stacked bars, a pie of sums, a line, a line with series, a pivot of averages, burn-up, burn-down, people top 10, sequence by status) read in one `POST /api/read-many` through the HTTP routes, as a producer whose row condition keeps project 1's tasks. The server runs 4 reads at a time. The PR 4 page swaps the open-tasks KPI, the pie and the burn-down for a saved view's grid (25 rows of open tasks by due date with a linked shot code) and the workload heatmap (8 weeks, the project's people; no bookings in this data), plus a note that reads nothing.",
   "",
   `Dataset: ${projectTasks.toLocaleString("en")} tasks in the measured project (${(TASKS * 2).toLocaleString("en")} in all), ${PEOPLE} people, ${(SHOTS * 2).toLocaleString("en")} shots, ${SEQUENCES * 5} sequences. ${version}. ${RUNS} runs after ${WARMUP} warm-up runs, warm database cache, times include the Node.js server code and the routes. First load in a fresh server process: ${cold.toFixed(0)} ms (once).`,
   "",

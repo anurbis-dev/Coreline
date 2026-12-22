@@ -5,7 +5,26 @@
 
 import { t } from "../i18n/index.js";
 import { api, errorMessageKey } from "../lib/api.js";
-import { COLOR_VALUES, doneFields, EDITOR_BUCKETS, EDITOR_DISPLAYS, fieldsOfKind, fitState, groupLevels, newState, optionKeys, opsFor, problemOf, stateOf, widgetOf } from "../lib/widget-editor.js";
+import {
+  COLOR_VALUES,
+  doneFields,
+  EDITOR_BUCKETS,
+  EDITOR_DISPLAYS,
+  fieldsOfKind,
+  fitState,
+  groupLevels,
+  HEAT_STARTS,
+  HEAT_WEEK_CHOICES,
+  isChartDisplay,
+  MAX_VIEW_ROWS,
+  newState,
+  NOTE_MAX,
+  optionKeys,
+  opsFor,
+  problemOf,
+  stateOf,
+  widgetOf,
+} from "../lib/widget-editor.js";
 import { measureFields, newKey, valueKey } from "../lib/charts.js";
 import { h, render } from "../lib/dom.js";
 import { FormError, formRow, formSection, hintLine, openForm } from "../lib/form.js";
@@ -13,6 +32,7 @@ import { countConditions } from "../lib/grid-state.js";
 import { NAMES_EVENT, links } from "../lib/links.js";
 import { MAX_WIDGETS, readManyBody } from "../lib/overview.js";
 import { choicesOf } from "../lib/schema.js";
+import { loadUiSettings, workloadModelOf } from "../lib/ui-settings.js";
 import { editFilter } from "./ct-filter-dialog.js";
 import { icon } from "../ui/icons.js";
 
@@ -133,7 +153,8 @@ export function openWidgetEditor(page, base) {
         // A read the server refused (a field gone, a filter that no longer fits): its reason, the card hidden.
         answer = null;
         card.hidden = true;
-        say(r?.body?.message ? `${t("overview.failed")} ${t("error.details", { details: String(r.body.message) })}` : t(r?.status === 403 ? "overview.forbidden" : "overview.failed"), true);
+        const view = w.read === "view" ? (r?.status === 404 ? t("viewWidget.gone") : r?.status === 403 ? t("viewWidget.forbidden") : null) : null;
+        say(view ?? (r?.body?.message ? `${t("overview.failed")} ${t("error.details", { details: String(r.body.message) })}` : t(r?.status === 403 ? "overview.forbidden" : "overview.failed")), true);
         drawColors();
       }
     } catch (e) {
@@ -153,6 +174,16 @@ export function openWidgetEditor(page, base) {
       answer = null;
       card.hidden = true;
       say(t(problem));
+      drawColors();
+      return;
+    }
+    // A note reads nothing: it is drawn as typed.
+    if (s.display === "note") {
+      seq++;
+      answer = null;
+      say("");
+      page.drawPreview(card, previewWidget(), null);
+      card.hidden = false;
       drawColors();
       return;
     }
@@ -261,7 +292,10 @@ export function openWidgetEditor(page, base) {
 
   /** @param {Partial<EditorState>} change */
   const update = (change) => {
-    s = fitState({ ...s, ...change }, fieldsOf(change.type ?? s.type));
+    const next = { ...s, ...change };
+    // A note or heatmap names no records: a grid or a chart made from one starts with the first type.
+    if ((next.display === "grid" || isChartDisplay(next.display)) && !types.some((x) => x.key === next.type)) next.type = types[0]?.key ?? "";
+    s = fitState(next, fieldsOf(next.type));
   };
 
   /** @param {string} key */
@@ -275,8 +309,187 @@ export function openWidgetEditor(page, base) {
     return h("div", { class: "ct-form__field ct-form__field--check" }, h("label", { class: "ct-check" }, box, t(spec.label)));
   };
 
+  /** Saved views per type, for a grid widget: loading, failed, or the ones this reader may use. @type {Map<string, { views: { id: number, name: string, shared: boolean }[] | null, failed: boolean }>} */
+  const viewLists = new Map();
+  /** @param {string} type */
+  const loadViews = (type) => {
+    viewLists.set(type, { views: null, failed: false });
+    const project = page.projectId;
+    api("GET", `/views?type=${encodeURIComponent(type)}${project !== null ? `&project=${project}` : ""}`).then(
+      (r) => {
+        const views = (Array.isArray(r?.views) ? r.views : []).filter((/** @type {any} */ v) => v.fits !== false).map((/** @type {any} */ v) => ({ id: v.id, name: v.name, shared: v.shared }));
+        viewLists.set(type, { views, failed: false });
+        if (s.display === "grid" && s.type === type) draw();
+      },
+      () => {
+        viewLists.set(type, { views: null, failed: true });
+        if (s.display === "grid" && s.type === type) draw();
+      },
+    );
+  };
+
+  /**
+   * A heatmap's groups of people (the workload model's group field), read once: loading, failed, off (no workload
+   * model), or the groups by name. @type {{ state: "loading" | "failed" | "off" | "ready", groups: { id: number, name: string }[] } | null}
+   */
+  let heatGroups = null;
+  const loadGroups = () => {
+    heatGroups = { state: "loading", groups: [] };
+    loadUiSettings()
+      .then(async (ui) => {
+        const model = workloadModelOf(ui);
+        if (!model) return { state: /** @type {const} */ ("off"), groups: [] };
+        const groupType = model.group ? schema.entityTypes.find((x) => x.key === model.person)?.fields.find((f) => f.key === model.group)?.targets?.[0] : undefined;
+        if (!groupType) return { state: /** @type {const} */ ("ready"), groups: [] };
+        const display = schema.entityTypes.find((x) => x.key === groupType)?.displayField;
+        const r = await api("POST", "/query", { type: groupType, limit: 500 });
+        const groups = (r.records ?? [])
+          .map((/** @type {any} */ x) => ({ id: x.id, name: String((display ? x.fields[display] : null) ?? x.fields.name ?? x.fields.code ?? `#${x.id}`) }))
+          .sort((/** @type {{ name: string }} */ a, /** @type {{ name: string }} */ b) => a.name.localeCompare(b.name));
+        return { state: /** @type {const} */ ("ready"), groups };
+      })
+      .then(
+        (next) => {
+          heatGroups = next;
+          if (s.display === "workload") draw();
+        },
+        () => {
+          heatGroups = { state: "failed", groups: [] };
+          if (s.display === "workload") draw();
+        },
+      );
+  };
+
+  /** The settings of a heatmap: how many weeks, from which, and whose. */
+  function heatRows() {
+    if (!heatGroups) loadGroups();
+    const g = /** @type {NonNullable<typeof heatGroups>} */ (heatGroups);
+    const weekChoices = [...new Set([...HEAT_WEEK_CHOICES, s.weeks])].sort((a, b) => a - b);
+    const weeks = select("weeks", weekChoices.map((n) => ({ value: String(n), label: t("workload.weekCount", { count: n }) })), String(s.weeks), (v) => {
+      s = { ...s, weeks: Number(v) };
+    });
+    const startChoices = [...new Set([...HEAT_STARTS, s.start])].sort((a, b) => a - b);
+    const start = select(
+      "start",
+      startChoices.map((n) => ({ value: String(n), label: n === 0 ? t("heatWidget.thisWeek") : n > 0 ? t("heatWidget.startWeek", { count: n }) : t("heatWidget.startBack", { count: -n }) })),
+      String(s.start),
+      (v) => {
+        s = { ...s, start: Number(v) };
+      },
+    );
+    /** @type {HTMLElement | null} */
+    let group = null;
+    if (g.state === "loading") group = h("span", { class: "ct-muted", role: "status" }, t("heatWidget.groupsLoading"));
+    else if (g.state === "failed")
+      group = h(
+        "span",
+        { class: "ct-form__error", role: "alert" },
+        t("overview.failed"),
+        " ",
+        h("button", { type: "button", class: "ct-button ct-button--quiet", onclick: () => (loadGroups(), draw()) }, t("overview.retry")),
+      );
+    else if (g.groups.length || s.group !== null) {
+      const known = g.groups.some((x) => x.id === s.group);
+      group = select(
+        "group",
+        [
+          { value: "", label: t("heatWidget.everyone") },
+          ...(s.group !== null && !known ? [{ value: String(s.group), label: `#${s.group}` }] : []),
+          ...g.groups.map((x) => ({ value: String(x.id), label: x.name })),
+        ],
+        s.group === null ? "" : String(s.group),
+        (v) => {
+          s = { ...s, group: v ? Number(v) : null };
+        },
+      );
+    }
+    return [
+      formRow(t("heatWidget.weeks"), weeks, { id: weeks.id }),
+      formRow(t("heatWidget.start"), start, { id: start.id }),
+      group ? formRow(t("heatWidget.group"), group, { id: idOf("group") }) : null,
+      g.state === "off" ? hintLine(t("heatWidget.off")) : null,
+    ];
+  }
+
+  /** The settings of a grid or a note (PR 4): a saved view and its rows, or the note's text. */
+  function otherRows() {
+    if (s.display === "workload") return heatRows();
+    if (s.display === "note") {
+      const text = /** @type {HTMLTextAreaElement} */ (h("textarea", { class: "ct-input ct-widget-editor__text", id: idOf("text"), rows: "10", maxlength: String(NOTE_MAX) }));
+      text.value = s.text;
+      text.addEventListener("input", () => {
+        s = { ...s, text: text.value };
+        refresh();
+      });
+      return [formRow(t("noteWidget.text"), text, { id: text.id, wide: true, hint: t("noteWidget.hint") })];
+    }
+    const typeSelect = select("type", types.map((x) => ({ value: x.key, label: x.labelPlural })), s.type, (v) => {
+      s = { ...s, type: v, view: null };
+    });
+    const list = viewLists.get(s.type);
+    if (s.type && !list) loadViews(s.type);
+    /** @type {HTMLElement} */
+    let viewControl;
+    if (!s.type) viewControl = h("span", { class: "ct-muted" }, t("widgetEditor.noType"));
+    else if (!list || (list.views === null && !list.failed)) viewControl = h("span", { class: "ct-muted", role: "status" }, t("viewWidget.loadingViews"));
+    else if (list.failed)
+      viewControl = h(
+        "span",
+        { class: "ct-form__error", role: "alert" },
+        t("viewWidget.viewsFailed"),
+        " ",
+        h("button", { type: "button", class: "ct-button ct-button--quiet", onclick: () => (loadViews(s.type), draw()) }, t("overview.retry")),
+      );
+    else if (!list.views?.length) viewControl = h("span", { class: "ct-muted" }, t("viewWidget.noViews"));
+    else {
+      const views = list.views;
+      // A view no longer listed (deleted, not shared any more) is named so the choice is not silently changed.
+      const missing = s.view !== null && !views.some((v) => v.id === s.view);
+      viewControl = select(
+        "view",
+        [
+          ...(s.view === null ? [{ value: "", label: t("viewWidget.pickView") }] : []),
+          ...(missing ? [{ value: String(s.view), label: t("viewWidget.missingView", { id: String(s.view) }) }] : []),
+          ...views.map((v) => ({ value: String(v.id), label: v.shared ? v.name : t("viewWidget.personal", { name: v.name }) })),
+        ],
+        s.view === null ? "" : String(s.view),
+        (v) => {
+          s = { ...s, view: v ? Number(v) : null };
+        },
+      );
+    }
+    const rows = /** @type {HTMLInputElement} */ (h("input", { class: "ct-input ct-widget-editor__top", id: idOf("rows"), type: "number", min: "1", max: String(MAX_VIEW_ROWS), step: "1" }));
+    rows.value = String(s.rows);
+    rows.addEventListener("change", () => {
+      const n = Math.round(Number(rows.value));
+      s = { ...s, rows: Number.isFinite(n) ? Math.min(MAX_VIEW_ROWS, Math.max(1, n)) : s.rows };
+      rows.value = String(s.rows);
+      refresh();
+    });
+    return [
+      formRow(t("widgetEditor.type"), typeSelect, { id: typeSelect.id }),
+      formRow(t("viewWidget.view"), viewControl, { id: idOf("view"), hint: t("viewWidget.viewHint") }),
+      formRow(t("viewWidget.rows"), rows, { id: rows.id, hint: t("viewWidget.rowsHint", { max: MAX_VIEW_ROWS }) }),
+    ];
+  }
+
   /** Draws the settings for the choices as they are now; focus returns to the control that changed. @param {string} [focus] */
   function draw(focus) {
+    if (!isChartDisplay(s.display)) {
+      render(
+        element,
+        formRow(t("widgetEditor.title"), title, { id: title.id }),
+        formRow(
+          t("widgetEditor.display"),
+          select("display", EDITOR_DISPLAYS.map((d) => ({ value: d, label: t(`widgetEditor.display.${d}`) })), s.display, (v) => update({ display: v })),
+          { id: idOf("display") },
+        ),
+        ...otherRows(),
+      );
+      if (focus) /** @type {HTMLElement | null} */ (element.querySelector(`#${focus}`))?.focus();
+      refresh();
+      return;
+    }
     const fields = fieldsOf(s.type);
     const levels = groupLevels(s.display);
     const labels = LEVEL_LABELS[s.display] ?? [];

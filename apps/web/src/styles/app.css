@@ -4541,7 +4541,7 @@ a.ct-button {
 }
 
 .ct-secret__value {
-  font-family: var(--ct-font-mono, monospace);
+  font-family: var(--ct-font-mono);
   font-size: var(--ct-text-md);
   letter-spacing: 0.05em;
 }
@@ -7663,6 +7663,201 @@ a.ct-chart__seg:focus-visible {
 .ct-pivot__link:hover,
 .ct-pivot__link:focus-visible {
   text-decoration: underline;
+}
+
+/* A saved view's rows on a dashboard (ADR-0074): a compact table that scrolls inside its card; a row opens its record. */
+.ct-viewgrid {
+  max-width: 100%;
+  overflow: auto;
+}
+
+.ct-viewgrid__table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--ct-text-sm);
+}
+
+.ct-viewgrid__table th,
+.ct-viewgrid__table td {
+  padding: 2px var(--ct-space-2);
+  border-bottom: 1px solid var(--ct-border);
+  white-space: nowrap;
+  max-width: 16rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: left;
+}
+
+.ct-viewgrid__table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--ct-bg-elevated);
+  font-weight: 600;
+  color: var(--ct-text-muted);
+}
+
+.ct-viewgrid__table .ct-num {
+  text-align: right;
+}
+
+.ct-viewgrid__row {
+  cursor: pointer;
+}
+
+.ct-viewgrid__row:hover {
+  background: var(--ct-row-hover);
+}
+
+.ct-viewgrid__link {
+  color: inherit;
+  text-decoration: none;
+}
+
+.ct-viewgrid__link:hover,
+.ct-viewgrid__link:focus-visible {
+  text-decoration: underline;
+}
+
+.ct-viewgrid__table .ct-chip {
+  vertical-align: middle;
+}
+
+/* The workload heatmap on a dashboard (ADR-0074): people × weeks, a cell's colour says how full the week is, in the
+   workload page's colours; leave is hatched. The table scrolls inside its card, names stay in view. */
+.ct-heat {
+  max-width: 100%;
+  overflow: auto;
+}
+
+.ct-heat__table {
+  border-collapse: separate;
+  border-spacing: 2px;
+  font-size: var(--ct-text-sm);
+}
+
+.ct-heat__table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--ct-bg-elevated);
+  font-weight: normal;
+  color: var(--ct-text-muted);
+  white-space: nowrap;
+  padding: 0 var(--ct-space-1);
+}
+
+.ct-heat__name {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  max-width: 10rem;
+  padding-right: var(--ct-space-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+  font-weight: normal;
+  background: var(--ct-surface);
+}
+
+.ct-heat__td {
+  padding: 0;
+}
+
+.ct-heat__cell {
+  display: block;
+  width: 100%;
+  min-width: 3rem;
+  min-height: 1.75rem;
+  padding: 0 var(--ct-space-1);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  color: var(--ct-text);
+  cursor: pointer;
+  background: var(--ct-bg-secondary);
+  border: 1px solid transparent;
+  border-radius: var(--ct-radius);
+}
+
+.ct-heat__cell:hover:not(:disabled) {
+  border-color: var(--ct-border-secondary);
+}
+
+.ct-heat__cell:disabled {
+  cursor: default;
+}
+
+.ct-heat__cell--light {
+  background: color-mix(in srgb, var(--ct-accent) 18%, var(--ct-bg-secondary));
+}
+
+.ct-heat__cell--normal {
+  background: color-mix(in srgb, var(--ct-accent) 38%, var(--ct-bg-secondary));
+}
+
+.ct-heat__cell--full {
+  background: color-mix(in srgb, #f2c94c 50%, var(--ct-bg-secondary));
+}
+
+.ct-heat__cell--over {
+  background: color-mix(in srgb, #eb5757 55%, var(--ct-bg-secondary));
+  border-color: #eb5757;
+}
+
+.ct-heat__cell--leave {
+  background-image: repeating-linear-gradient(135deg, transparent 0 6px, color-mix(in srgb, var(--ct-text-muted) 22%, transparent) 6px 8px);
+}
+
+@media (pointer: coarse) {
+  .ct-heat__cell {
+    min-height: var(--ct-touch);
+  }
+}
+
+/* A note on a dashboard (ADR-0074): headings, paragraphs and lists, long words wrap. */
+.ct-note-widget {
+  overflow-wrap: anywhere;
+  font-size: var(--ct-text-sm);
+}
+
+.ct-note-widget > :first-child {
+  margin-top: 0;
+}
+
+.ct-note-widget h3,
+.ct-note-widget h4,
+.ct-note-widget h5 {
+  margin: var(--ct-space-2) 0 var(--ct-space-1);
+}
+
+.ct-note-widget h3 {
+  font-size: var(--ct-text-lg);
+}
+
+.ct-note-widget h4 {
+  font-size: var(--ct-text-md);
+}
+
+.ct-note-widget h5 {
+  font-size: var(--ct-text-sm);
+}
+
+.ct-note-widget p,
+.ct-note-widget ul,
+.ct-note-widget ol {
+  margin: 0 0 var(--ct-space-2);
+}
+
+.ct-note-widget ul,
+.ct-note-widget ol {
+  padding-left: 1.25rem;
+}
+
+.ct-widget-editor__text {
+  width: 100%;
+  font-family: var(--ct-font-mono);
+  resize: vertical;
 }
 
 /* Status rollup rules in the field form (ADR-0058, ADR-0063). */

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { addWeeks, cellLevel, groupPeople, mondayOf, rowOffsets, windowRange } from "./workload.js";
+import { workloadHref, addWeeks, cellLevel, groupPeople, mondayOf, rowOffsets, windowRange } from "./workload.js";
 
 test("weeks start on Monday", () => {
   assert.equal(mondayOf("2027-01-06"), "2027-01-04");
@@ -33,4 +33,10 @@ test("the rows a windowed grid draws for a view", () => {
   assert.deepEqual(windowRange(offsets, -100, 50, 2), { first: 0, last: 3 }, "above the first row: from the top");
   assert.deepEqual(windowRange(offsets, 500, 50, 0), { first: 5, last: 6 }, "past the end: the last row");
   assert.deepEqual(windowRange([0], 0, 100, 3), { first: 0, last: 0 }, "no rows");
+});
+
+test("a dashboard heatmap opens the workload page at its weeks (ADR-0074)", () => {
+  assert.equal(workloadHref(7, { from: "2026-12-23", weeks: 8 }), "/projects/7/workload?from=2026-12-21&weeks=8");
+  assert.equal(workloadHref(null, { from: "2026-12-21", weeks: 4, group: 3 }), "/workload?from=2026-12-21&weeks=4&group=3");
+  assert.equal(workloadHref(null, {}), "/workload");
 });
