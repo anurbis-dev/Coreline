@@ -20,7 +20,7 @@ import { h, render } from "../../lib/dom.js";
 import { canCreateHere, formFields } from "../../lib/create-form.js";
 import { openCreateRecord } from "./create-record.js";
 import { barOf, defaultRange, dragDates, drawnTaskFields, farLinks, ganttTip, groupDrag, marqueeHits, partAt, splitDatesOf, startsTooEarly, todayDay, upstreamOf, valueOf, workdayDrag, workdaysOn } from "../../lib/gantt.js";
-import { isWorkday } from "/shared/calendar.ts";
+import { holidayName, isWorkday, NO_HOLIDAYS } from "/shared/calendar.ts";
 import { joinPause, moveSegment, splitAt } from "/shared/schedule.ts";
 import { NAMES_EVENT, links } from "../../lib/links.js";
 import { saveField } from "../../lib/save.js";
@@ -59,6 +59,8 @@ export class GanttPane {
   range = defaultRange(todayDay());
   /** The zoom and range the scale was last drawn for. */
   headKey = "";
+  /** @type {import("/shared/calendar.ts").HolidaySet | null} the holidays the scale was drawn with */
+  headHolidays = null;
   /** Whether the timeline was scrolled to today, which waits for the pane's width. */
   placed = false;
   /**
@@ -154,7 +156,7 @@ export class GanttPane {
    * @param {number} days
    */
   dragDays(bar, mode, days) {
-    return this.workdays() ? workdayDrag(bar, mode, days) : days;
+    return this.workdays() ? workdayDrag(bar, mode, days, this.holidays()) : days;
   }
 
   /** @param {number} day */
@@ -292,11 +294,13 @@ export class GanttPane {
     let saturday = this.range.from;
     while (new Date(saturday * 86_400_000).getUTCDay() !== 6) saturday++;
     this.el.style.setProperty("--ct-gantt-weekend", `${this.x(saturday)}px`);
-    // The scale changes only with the zoom and the range.
+    // The scale and the holiday bands change only with the zoom, the range and the holidays.
     const headKey = `${this.dayWidth()}:${this.range.from}:${this.range.to}`;
-    if (headKey !== this.headKey) {
+    if (headKey !== this.headKey || this.holidays() !== this.headHolidays) {
       this.headKey = headKey;
+      this.headHolidays = this.holidays();
       this.drawHead();
+      this.drawHolidays();
     }
     this.win.draw();
     this.matchHeight();
@@ -306,6 +310,32 @@ export class GanttPane {
       this.placed = true;
       this.win.scroller.scrollLeft = Math.max(0, this.x(todayDay()) - this.win.scroller.clientWidth / 4);
     }
+  }
+
+  /** The studio's holidays (ADR-0071 amendment "holidays"), from the Gantt model. */
+  holidays() {
+    return this.gm.holidays ?? NO_HOLIDAYS;
+  }
+
+  /**
+   * Holidays shaded under the rows like weekends: one gradient across the range with a band per holiday in it, so the
+   * rows draw nothing for them. Holidays on weekends are not in the set, so no day is shaded twice.
+   */
+  drawHolidays() {
+    const { days } = this.holidays();
+    const w = this.dayWidth();
+    /** @type {string[]} */
+    const stops = [];
+    let last = 0;
+    for (const d of days) {
+      if (d < this.range.from) continue;
+      if (d >= this.range.to) break;
+      const x = this.x(d);
+      stops.push(`transparent ${last}px ${x}px`, `var(--ct-gantt-off) ${x}px ${x + w}px`);
+      last = x + w;
+    }
+    this.el.style.setProperty("--ct-gantt-holidays", stops.length ? `linear-gradient(to right, ${stops.join(", ")}, transparent ${last}px)` : "none");
+    this.el.style.setProperty("--ct-gantt-holidays-width", `${Math.max(1, last)}px`);
   }
 
   /** The scale: months, and days or weeks under them by zoom. */
@@ -319,7 +349,16 @@ export class GanttPane {
       const date = new Date(d * 86_400_000);
       if (date.getUTCDate() === 1 || d === this.range.from) marks.push(h("span", { class: "ct-gantt__month", style: `left:${this.x(d)}px` }, fmtMonth.format(date)));
       // Weeks start on Monday.
-      if (step === 1 || date.getUTCDay() === 1) marks.push(h("span", { class: `ct-gantt__day${step === 1 && !isWorkday(d) ? " ct-gantt__day--off" : ""}`, style: `left:${this.x(d)}px;width:${step * w}px` }, String(date.getUTCDate())));
+      if (step === 1 || date.getUTCDay() === 1) {
+        const holiday = step === 1 ? holidayName(d, this.holidays()) : null;
+        marks.push(
+          h(
+            "span",
+            { class: `ct-gantt__day${step === 1 && !isWorkday(d, this.holidays()) ? " ct-gantt__day--off" : ""}${holiday ? " ct-gantt__day--holiday" : ""}`, style: `left:${this.x(d)}px;width:${step * w}px`, ...(holiday ? { title: holiday } : {}) },
+            String(date.getUTCDate()),
+          ),
+        );
+      }
     }
     render(this.head, marks);
   }
@@ -757,7 +796,7 @@ export class GanttPane {
       const up = page.view?.records.get(id);
       return { name: this.taskName(id), bar: up ? barOf({ ...up.fields, ...this.pendingFields(up) }, gm) : null };
     });
-    const tip = ganttTip({ name: this.taskName(record.id), bar, day, status, assignees, upstream, wholeDays: workdaysOn(gm, true) });
+    const tip = ganttTip({ name: this.taskName(record.id), bar, day, status, assignees, upstream, wholeDays: workdaysOn(gm, true), holidays: this.holidays() });
     const fmt = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
     const span = (/** @type {{ from: number, to: number }} */ s) => (s.to - s.from <= 1 ? fmt.format(new Date(s.from * 86_400_000)) : fmt.formatRange(new Date(s.from * 86_400_000), new Date((s.to - 1) * 86_400_000)));
     const text = (/** @type {import("../../lib/schema.js").Field} */ f) => fieldText(page.schema, f, fields[f.key]);
@@ -767,6 +806,7 @@ export class GanttPane {
     if (tip.part && "segment" in tip.part) {
       rows.push([t("gantt.tipPart", { n: tip.part.segment + 1, count: tip.segments.length }), `${span(tip.part)} · ${workdays(tip.part.workdays)}`]);
     } else if (tip.part) rows.push([t("gantt.tipPause"), span(tip.part)]);
+    if (tip.holiday) rows.push([t("gantt.tipHoliday"), tip.holiday]);
     if (tip.start && tip.end && !bar.inverted) rows.push([t("gantt.tipDates"), `${text(gm.start)} – ${text(gm.end)}`]);
     else {
       if (tip.start) rows.push([gm.start.label, text(gm.start)]);
@@ -859,7 +899,7 @@ export class GanttPane {
       const dx = m.clientX - startX;
       if (wd) {
         // Snapped to working days, as it will be saved.
-        const dates = dragDates(bar, this.gm, mode, workdayDrag(bar, mode, dx / this.dayWidth()), true);
+        const dates = dragDates(bar, this.gm, mode, workdayDrag(bar, mode, dx / this.dayWidth(), this.holidays()), true);
         const next = dates ? barOf({ ...record.fields, ...this.datesFields(dates) }, this.gm) : bar;
         if (next) {
           barEl.style.left = `${this.x(next.from)}px`;

@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { holidaySet } from "/shared/calendar.ts";
 import { barOf, dayOf, defaultRange, dragDates, drawnTaskFields, farLinks, ganttModelOf, ganttTip, groupDrag, marqueeHits, partAt, pausesOf, splitDatesOf, startsTooEarly, upstreamOf, valueOf, workdayDrag, workdaysOn } from "./gantt.js";
 
 const f = (/** @type {string} */ key, /** @type {string} */ type) => ({ key, label: key, type, required: false, filterable: true, unique: false, builtin: false, description: "" });
@@ -220,4 +221,25 @@ test("tooltip: the tasks it waits for, marked when it starts before they end", (
   const tip = ganttTip({ name: "x", bar, upstream: [{ name: "Layout", bar: up }, { name: "Model", bar: done }, { name: "#9", bar: null }] });
   assert.deepEqual(tip.waitsFor, [{ name: "Layout", early: true }, { name: "Model", early: false }, { name: "#9", early: false }]);
   assert.equal(tip.early, true);
+});
+
+test("studio holidays: drags skip them like weekends; the tooltip leaves them out and names the one under the pointer", () => {
+  // Wednesday 2027-01-06 off.
+  const holidays = holidaySet([{ date: "2027-01-06", name: "Studio day" }]);
+  const hm = /** @type {any} */ (ganttModelOf(schema, model, "task", null, holidays));
+  assert.equal(hm.holidays, holidays);
+  const bar = /** @type {any} */ (barOf({ start: "2027-01-04", due: "2027-01-05" }, hm));
+  // A pointer over the holiday moves the start nothing yet: Monday → Wednesday passes one working day (Tuesday).
+  assert.equal(workdayDrag(bar, "move", 2, holidays), 1);
+  assert.equal(workdayDrag(bar, "move", 2), 2);
+  // One working day later: Tuesday and Thursday, keeping two working days.
+  assert.deepEqual(dragDates(bar, hm, "move", 1, true), { start: "2027-01-05", end: "2027-01-07" });
+  assert.deepEqual(dragDates(bar, gm, "move", 1, true), { start: "2027-01-05", end: "2027-01-06" });
+  assert.deepEqual(dragDates(bar, hm, "end", 1, true), { end: "2027-01-07" });
+  const week = /** @type {any} */ (barOf({ start: "2027-01-04", due: "2027-01-08" }, hm));
+  const tip = ganttTip({ name: "Comp", bar: week, day: /** @type {number} */ (dayOf("2027-01-06", "date")) + 0.5, holidays });
+  assert.equal(tip.workdays, 4);
+  assert.equal(tip.holiday, "Studio day");
+  assert.equal(ganttTip({ name: "Comp", bar: week, day: /** @type {number} */ (dayOf("2027-01-07", "date")), holidays }).holiday, null);
+  assert.equal(ganttTip({ name: "Comp", bar: week }).workdays, 5);
 });
