@@ -9,7 +9,11 @@ import { groupKey } from "./summaries.js";
  * @typedef {import("./live-view.js").RecordData} RecordData
  * @typedef {{ key: string, label: string, color?: string, value: unknown }} BoardColumn `key` "" is the empty column;
  *   `value` is what a card dropped there gets (a choice key, a link), null for the empty column
- * @typedef {{ field: string | null, lanes: string | null, collapsed: string[] }} BoardConfig
+ * @typedef {{ field: string | null, lanes: string | null, collapsed: string[], collapsedLanes: string[] }} BoardConfig
+ *   `collapsed` holds column keys, `collapsedLanes` lane keys
+ * @typedef {import("./ui-settings.js").WorkloadModel} WorkloadModel
+ * @typedef {import("./ui-settings.js").TasksModel} TasksModel
+ * @typedef {{ count: number, days: number | null }} ColumnLoad open tasks in a column and their summed bid in days
  */
 
 /** The most records a board places: it needs every record's value, as grouping does (ADR-0034). */
@@ -48,8 +52,10 @@ export function normalizeBoard(raw, fields) {
   const ok = (/** @type {unknown} */ k) => typeof k === "string" && fields.some((f) => f.key === k && isBoardField(f));
   const field = ok(r?.field) ? /** @type {string} */ (r?.field) : null;
   const lanes = ok(r?.lanes) && r?.lanes !== field ? /** @type {string} */ (r?.lanes) : null;
-  const collapsed = field && Array.isArray(r?.collapsed) ? [...new Set(r.collapsed.filter((k) => typeof k === "string"))] : [];
-  return { field, lanes, collapsed };
+  const keys = (/** @type {unknown} */ list) => (Array.isArray(list) ? [...new Set(list.filter((k) => typeof k === "string"))] : []);
+  const collapsed = field ? keys(r?.collapsed) : [];
+  const collapsedLanes = lanes ? keys(r?.collapsedLanes) : [];
+  return { field, lanes, collapsed, collapsedLanes };
 }
 
 /**
@@ -143,6 +149,16 @@ export function placeCards(ids, keysOf) {
   return out;
 }
 
+/** The key of a cell: a lane and a column. @param {string} lane @param {string} column */
+export const cellKey = (lane, column) => `${lane}\u0000${column}`;
+
+/**
+ * A record's cell keys: each of its lanes with each of its columns. Without lanes, the lane key is "".
+ * @param {string[]} lanes
+ * @param {string[]} columns
+ */
+export const cellKeys = (lanes, columns) => lanes.flatMap((l) => columns.map((c) => cellKey(l, c)));
+
 /**
  * A record's value after its card moves from one column to another. A single value becomes the target's; a list
  * loses the source's element and gains the target's, so the other elements (co-assignees) stay. Undefined when nothing
@@ -168,20 +184,74 @@ export function movedValue(field, value, from, to) {
 
 /**
  * The batch that moves cards (ADR-0073): one update per record that changes, with the version it was read at, so the
- * whole move is one journal transaction and one undo.
+ * whole move is one journal transaction and one undo. With `lane`, a drop in another lane also writes the lane field
+ * in the same update; a card whose source lane is unknown (`fromLane` undefined) keeps its lanes.
  * @param {Field} field
- * @param {{ record: RecordData, from: string }[]} cards each card with the column it leaves
+ * @param {{ record: RecordData, from: string, fromLane?: string }[]} cards each card with the column (and lane) it leaves
  * @param {BoardColumn} to
+ * @param {{ field: Field, to: BoardColumn }} [lane] the lane field and the lane dropped in
  * @returns {{ op: "update", type: string, id: number, version: number, fields: Record<string, unknown> }[]}
  */
-export function moveOps(field, cards, to) {
-  /** @type {Map<number, { record: RecordData, value: unknown }>} */
+export function moveOps(field, cards, to, lane) {
+  /** @type {Map<number, { record: RecordData, fields: Record<string, unknown> }>} */
   const next = new Map();
-  for (const { record, from } of cards) {
+  for (const { record, from, fromLane } of cards) {
     // A record dragged from two of its columns at once moves from each, one after the other.
-    const current = next.get(record.id)?.value ?? record.fields[field.key];
-    const moved = movedValue(field, current, from, to);
-    if (moved) next.set(record.id, { record, value: moved.value });
+    const entry = next.get(record.id) ?? { record, fields: {} };
+    const current = (/** @type {Field} */ f) => (f.key in entry.fields ? entry.fields[f.key] : record.fields[f.key]);
+    const moved = movedValue(field, current(field), from, to);
+    if (moved) entry.fields[field.key] = moved.value;
+    if (lane && fromLane !== undefined) {
+      const movedLane = movedValue(lane.field, current(lane.field), fromLane, lane.to);
+      if (movedLane) entry.fields[lane.field.key] = movedLane.value;
+    }
+    if (Object.keys(entry.fields).length) next.set(record.id, entry);
   }
-  return [...next.values()].map(({ record, value }) => ({ op: "update", type: record.type, id: record.id, version: record.version, fields: { [field.key]: value } }));
+  return [...next.values()].map(({ record, fields }) => ({ op: "update", type: record.type, id: record.id, version: record.version, fields }));
+}
+
+/**
+ * The aggregate read of a board's column load (ADR-0073, ADR-0064): open tasks and their summed bid per column, for a
+ * column field on the workload model's task type that links to its person type. Null when the board has no load: no
+ * model, another type or field, or a bid field the reader cannot see (the server leaves such a model out or the field
+ * out of the reader's schema).
+ * @param {{ workload: WorkloadModel | null, tasks: TasksModel | null, typeKey: string, field: Field, filter: unknown,
+ *   closed: string[], has: (key: string) => boolean }} o `closed`: the status values whose tasks no longer count
+ * @returns {Record<string, unknown> | null}
+ */
+export function loadQuery(o) {
+  const { workload, tasks, field } = o;
+  if (!workload || !tasks || tasks.type !== o.typeKey) return null;
+  if (field.type !== "entity" && field.type !== "multi_entity") return null;
+  if (!(field.targets ?? []).includes(workload.person) || !o.has(workload.tasks.bid)) return null;
+  const parts = [];
+  if (o.filter) parts.push(o.filter);
+  if (tasks.status && o.closed.length && o.has(tasks.status)) parts.push({ field: tasks.status, op: "not_in", value: o.closed });
+  return {
+    type: o.typeKey,
+    ...(parts.length ? { filter: parts.length === 1 ? parts[0] : { and: parts } } : {}),
+    aggregates: [{ key: "bid", op: "sum", field: workload.tasks.bid }],
+    groupBy: [{ field: field.key }],
+    limit: BOARD_LIMIT,
+  };
+}
+
+/**
+ * The load of each column from the aggregate's answer, by column key. A duration bid (seconds) counts in days of
+ * `hoursPerDay` hours, as the workload grid counts it.
+ * @param {{ groups?: { by: unknown[], count: number, values: Record<string, unknown> }[] }} res
+ * @param {{ duration: boolean, hoursPerDay: number }} o
+ * @returns {Map<string, ColumnLoad>}
+ */
+export function columnLoads(res, o) {
+  /** @type {Map<string, ColumnLoad>} */
+  const out = new Map();
+  for (const g of res.groups ?? []) {
+    if (g.by.length !== 1) continue;
+    const raw = g.values.bid;
+    const sum = typeof raw === "number" ? raw : null;
+    const days = sum === null ? null : o.duration ? sum / 3600 / (o.hoursPerDay || 8) : sum;
+    out.set(groupKey(g.by[0]), { count: g.count, days: days === null ? null : Math.round(days * 10) / 10 });
+  }
+  return out;
 }

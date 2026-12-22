@@ -143,7 +143,7 @@ export function defaultConfig(fields, displayField, options = {}) {
     ganttDay: 16,
     ganttShift: false,
     ganttWidth: 560,
-    board: { field: null, lanes: null, collapsed: [] },
+    board: { field: null, lanes: null, collapsed: [], collapsedLanes: [] },
   };
 }
 

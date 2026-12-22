@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { boardColumns, boardFields, defaultBoardField, movedValue, moveOps, normalizeBoard, placeCards, valueKeys } from "./board.js";
+import { boardColumns, boardFields, cellKey, cellKeys, columnLoads, defaultBoardField, loadQuery, movedValue, moveOps, normalizeBoard, placeCards, valueKeys } from "./board.js";
 
 /** @param {string} key @param {string} type @param {object} [more] */
 const f = (key, type, more = {}) => /** @type {any} */ ({ key, label: key, type, required: false, filterable: true, unique: false, builtin: false, description: "", ...more });
@@ -24,11 +24,11 @@ test("board fields: choices and links, single or several, not computed or free t
 });
 
 test("a stored board config fits today's fields", () => {
-  assert.deepEqual(normalizeBoard({ field: "assignees", lanes: "status", collapsed: ["", "person:1", "", 4] }, fields), { field: "assignees", lanes: "status", collapsed: ["", "person:1"] });
-  assert.deepEqual(normalizeBoard({ field: "tags", lanes: "nope", collapsed: ["x"] }, fields), { field: null, lanes: null, collapsed: [] }, "not a board field");
-  assert.deepEqual(normalizeBoard({ field: "status", lanes: "status" }, fields), { field: "status", lanes: null, collapsed: [] }, "lanes by the column field are no lanes");
-  assert.deepEqual(normalizeBoard(null, fields), { field: null, lanes: null, collapsed: [] });
-  assert.deepEqual(normalizeBoard([], fields), { field: null, lanes: null, collapsed: [] });
+  assert.deepEqual(normalizeBoard({ field: "assignees", lanes: "status", collapsed: ["", "person:1", "", 4], collapsedLanes: ["ip", 1, "ip"] }, fields), { field: "assignees", lanes: "status", collapsed: ["", "person:1"], collapsedLanes: ["ip"] });
+  assert.deepEqual(normalizeBoard({ field: "tags", lanes: "nope", collapsed: ["x"], collapsedLanes: ["y"] }, fields), { field: null, lanes: null, collapsed: [], collapsedLanes: [] }, "not a board field");
+  assert.deepEqual(normalizeBoard({ field: "status", lanes: "status", collapsedLanes: ["ip"] }, fields), { field: "status", lanes: null, collapsed: [], collapsedLanes: [] }, "lanes by the column field are no lanes");
+  assert.deepEqual(normalizeBoard(null, fields), { field: null, lanes: null, collapsed: [], collapsedLanes: [] });
+  assert.deepEqual(normalizeBoard([], fields), { field: null, lanes: null, collapsed: [], collapsedLanes: [] });
 });
 
 test("value keys: one per element of a list, empty as the empty column", () => {
@@ -96,4 +96,62 @@ test("a move is one batch of versioned updates, records that do not change left 
   // One record dragged from both of its columns: one update with both moves.
   const both = rec(4, { assignees: [ann, cy] });
   assert.deepEqual(moveOps(assignees, [{ record: both, from: "person:1" }, { record: both, from: "person:3" }], toBob), [{ op: "update", type: "task", id: 4, version: 3, fields: { assignees: [bob] } }]);
+});
+
+test("swimlanes: a card goes in each cell of its lanes and columns, in the view's order", () => {
+  assert.deepEqual(cellKeys(["ip"], ["person:1", "person:2"]), [cellKey("ip", "person:1"), cellKey("ip", "person:2")]);
+  const records = new Map([
+    [1, rec(1, { status: "ip", assignees: [ann, bob] })],
+    [2, rec(2, { status: "wtg", assignees: [] })],
+    [3, rec(3, { status: "ip", assignees: [ann] })],
+  ]);
+  const keysOf = (/** @type {number} */ id) => {
+    const r = /** @type {any} */ (records.get(id));
+    return cellKeys(valueKeys(status, r.fields.status), valueKeys(assignees, r.fields.assignees));
+  };
+  const placed = placeCards([3, 2, 1], keysOf);
+  assert.deepEqual(placed.get(cellKey("ip", "person:1")), [3, 1]);
+  assert.deepEqual(placed.get(cellKey("ip", "person:2")), [1]);
+  assert.deepEqual(placed.get(cellKey("wtg", "")), [2]);
+});
+
+test("a drop in another lane writes both fields in one update; a card of unknown lane keeps its lanes", () => {
+  const r = rec(1, { status: "ip", assignees: [ann, cy] });
+  const toBob = { key: "person:2", label: "Bob", value: bob };
+  const lane = { field: status, to: { key: "rev", label: "rev", value: "rev" } };
+  assert.deepEqual(moveOps(assignees, [{ record: r, from: "person:1", fromLane: "ip" }], toBob, lane), [
+    { op: "update", type: "task", id: 1, version: 3, fields: { assignees: [cy, bob], status: "rev" } },
+  ]);
+  assert.deepEqual(moveOps(assignees, [{ record: r, from: "person:1" }], toBob, lane), [{ op: "update", type: "task", id: 1, version: 3, fields: { assignees: [cy, bob] } }]);
+  assert.deepEqual(
+    moveOps(assignees, [{ record: r, from: "person:2", fromLane: "ip" }], toBob, lane),
+    [{ op: "update", type: "task", id: 1, version: 3, fields: { status: "rev" } }],
+    "the same column in another lane writes the lane field only",
+  );
+  assert.deepEqual(moveOps(assignees, [{ record: r, from: "person:2", fromLane: "rev" }], toBob, lane), [], "nothing changes");
+});
+
+test("column load: open tasks and summed bid of a people field on the workload's task type", () => {
+  /** @type {any} */
+  const workload = { person: "person", group: null, tasks: { assignees: "assignees", bid: "bid", closed: ["fin"] }, bookings: null, hoursPerDay: 8 };
+  /** @type {any} */
+  const tasks = { type: "task", status: "status" };
+  const has = (/** @type {string} */ k) => k !== "hidden";
+  const filter = { field: "project", op: "is", value: { type: "project", id: 1 } };
+  assert.deepEqual(loadQuery({ workload, tasks, typeKey: "task", field: assignees, filter, closed: ["fin", "omt"], has }), {
+    type: "task",
+    filter: { and: [filter, { field: "status", op: "not_in", value: ["fin", "omt"] }] },
+    aggregates: [{ key: "bid", op: "sum", field: "bid" }],
+    groupBy: [{ field: "assignees" }],
+    limit: 5000,
+  });
+  assert.equal(loadQuery({ workload, tasks, typeKey: "task", field: step, filter, closed: [], has }), null, "not a people field");
+  assert.equal(loadQuery({ workload, tasks, typeKey: "shot", field: assignees, filter, closed: [], has }), null, "not the task type");
+  assert.equal(loadQuery({ workload: { ...workload, tasks: { ...workload.tasks, bid: "hidden" } }, tasks, typeKey: "task", field: assignees, filter, closed: [], has }), null, "a bid the reader cannot see");
+  assert.equal(loadQuery({ workload: null, tasks, typeKey: "task", field: assignees, filter, closed: [], has }), null);
+  assert.deepEqual(loadQuery({ workload, tasks, typeKey: "task", field: assignees, filter: undefined, closed: [], has })?.filter, undefined, "no filter, nothing closed");
+
+  const res = { groups: [{ by: [ann], count: 3, values: { bid: 4.25 } }, { by: [null], count: 2, values: { bid: null } }, { by: [bob, "x"], count: 1, values: {} }] };
+  assert.deepEqual([...columnLoads(res, { duration: false, hoursPerDay: 8 })], [["person:1", { count: 3, days: 4.3 }], ["", { count: 2, days: null }]]);
+  assert.deepEqual(columnLoads({ groups: [{ by: [ann], count: 1, values: { bid: 57600 } }] }, { duration: true, hoursPerDay: 8 }).get("person:1"), { count: 1, days: 2 }, "seconds in days of 8 hours");
 });
