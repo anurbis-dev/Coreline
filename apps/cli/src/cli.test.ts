@@ -462,6 +462,17 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     assert.equal((await cli("admin", ["trash", "empty"])).code, EXIT.usage);
   });
 
+  test("duplicate (stage p27)", async () => {
+    const tasks = (await ok("admin", ["query", "task", "--all"])).records as Array<{ id: number }>;
+    const two = tasks.slice(0, 2).map((t) => t.id);
+    const r = await ok("admin", ["duplicate", "task", "--ids", two.join(","), "--expect", "2", "--suffix", " (2)"]);
+    assert.equal(r.ids.length, 2);
+    assert.ok(r.tx);
+    assert.equal((await cli("admin", ["duplicate", "task", "--ids", two.join(","), "--expect", "3"])).code, EXIT.conflict);
+    assert.equal((await cli("admin", ["duplicate", "task"])).code, EXIT.usage);
+    assert.equal((await ok("admin", ["undo", String(r.tx)])).undone, 2);
+  });
+
   test("CSV and EDL import (ADR-0063)", async () => {
     await ok("admin", ["schema", "add-type", "plate", "--label", "Plate", "--global"]);
     await ok("admin", ["schema", "add-field", "plate", "code", "--label", "Code", "--type", "text"]);

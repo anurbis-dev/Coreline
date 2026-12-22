@@ -101,6 +101,8 @@ function breakdownBar(schema, field, parts) {
   return bar;
 }
 
+/** How long new copies are waited for in the view before what arrived of them is selected (milliseconds). */
+const SELECT_WAIT = 5000;
 /** Linked columns one view may ask for (the server's limit, ADR-0020). */
 const MAX_COLUMNS = 20;
 /** Field types a column through links does not show (no value to read in a cell). */
@@ -128,6 +130,12 @@ export class CtGrid extends HTMLElement {
   config = null;
   /** @type {Set<number>} */
   selected = new Set();
+  /**
+   * Rows to select once the view shows them (new copies arrive by realtime delta after the request returns), until a
+   * time; the person's own selection replaces it.
+   * @type {{ ids: number[], until: number } | null}
+   */
+  pendingSelection = null;
   /** @type {number | null} */
   anchor = null;
   /** The record shown in the inspector or the list's right pane. @type {number | null} */
@@ -986,6 +994,7 @@ export class CtGrid extends HTMLElement {
     this.view = view;
     this.unsubscribe = release;
     this.selected = new Set();
+    this.pendingSelection = null;
     this.batch.draw();
     // Signed picture URLs last five hours or more; fetching them hourly keeps an open grid's pictures working.
     clearInterval(this.thumbnailTimer);
@@ -1261,6 +1270,7 @@ export class CtGrid extends HTMLElement {
    * @param {MouseEvent | KeyboardEvent} e
    */
   onRowClick(id, e) {
+    this.pendingSelection = null;
     const result = clickSelection(this.selected, this.order(), id, { ctrl: e.ctrlKey || e.metaKey, shift: e.shiftKey }, this.anchor);
     this.selected = result.selected;
     this.anchor = result.anchor;
@@ -1275,9 +1285,52 @@ export class CtGrid extends HTMLElement {
    * @param {boolean} add
    */
   selectRows(ids, add) {
+    this.pendingSelection = null;
     this.selected = add ? new Set([...this.selected, ...ids]) : new Set(ids);
     if (ids.length) this.anchor = /** @type {number} */ (ids[0]);
     this.selectionChanged();
+  }
+
+  /**
+   * Selects these rows as soon as the view shows them all (or what it shows of them after a few seconds: a copy the
+   * view's filter leaves out never comes), and scrolls the first into sight.
+   * @param {readonly number[]} ids
+   */
+  selectWhenShown(ids) {
+    this.pendingSelection = ids.length ? { ids: [...ids], until: Date.now() + SELECT_WAIT } : null;
+    this.scheduleDraw();
+    // A last look when nothing else draws the grid meanwhile.
+    setTimeout(() => this.pendingSelection && this.scheduleDraw(), SELECT_WAIT + 50);
+  }
+
+  /**
+   * Applies the pending selection when its rows are in the view. Returns the first selected row, or null when the
+   * selection did not change.
+   * @param {import("../lib/live-view.js").LiveView} view
+   */
+  takePendingSelection(view) {
+    const pending = this.pendingSelection;
+    if (!pending || !view.ready) return null;
+    const shown = pending.ids.filter((id) => view.has(id));
+    if (shown.length < pending.ids.length && Date.now() < pending.until) return null;
+    this.pendingSelection = null;
+    if (!shown.length) return null;
+    const first = /** @type {number} */ (shown[0]);
+    this.selected = new Set(shown);
+    this.anchor = first;
+    this.inspect(first);
+    return first;
+  }
+
+  /**
+   * Scrolls a record's row into sight in the table, the list or the cards when it is out of it.
+   * @param {number} id
+   */
+  reveal(id) {
+    const flat = this.view?.position(id) ?? -1;
+    // The table draws group rows among the records; the list and the cards draw the records alone.
+    const index = this.table && this.groups ? this.groups.findIndex((r) => r.kind === "record" && r.id === id) : flat;
+    if (index >= 0) (this.table ?? this.list ?? this.cards)?.win.reveal(index);
   }
 
   /** @param {number} id */
@@ -1288,6 +1341,8 @@ export class CtGrid extends HTMLElement {
   }
 
   selectionChanged() {
+    // The person's own selection replaces copies still on their way (Escape, the batch bar's Clear, a marquee).
+    this.pendingSelection = null;
     this.batch.draw();
     this.drawFooter();
     this.scheduleDraw();
@@ -1756,12 +1811,18 @@ export class CtGrid extends HTMLElement {
     // The server's message is English and for diagnosis; the person sees a translated one.
     if (view.error) console.warn(`view refused: ${view.error}`);
     // Records that left the view leave the selection, so a bulk edit never counts them.
+    const taken = this.takePendingSelection(view);
     const selectedBefore = this.selected.size;
     for (const id of this.selected) if (view.ready && !view.has(id)) this.selected.delete(id);
-    if (this.selected.size !== selectedBefore) this.batch.draw();
+    if (taken !== null || this.selected.size !== selectedBefore) {
+      this.batch.draw();
+      this.drawFooter();
+    }
     this.computeGroups();
     this.table?.drawHead();
     this.drawRows();
+    // Scrolled to once the rows (and the scroller's height) include the copies.
+    if (taken !== null) this.reveal(taken);
     if (view.ready && view.ids.length) {
       markFirstRows(view.hydrated ? "cache" : "network", view.ids.slice(0, 20).every((id) => view.records.has(id)));
       const scroller = this.scrollerEl();
