@@ -35,6 +35,8 @@ import { showError } from "../../ui/toast.js";
 import { openCreateRecord } from "./create-record.js";
 import { canCreateLinked, linkValue } from "../../lib/create-form.js";
 import { Thumbnails } from "./thumbnail.js";
+import { canRegenerate, FileStates, isMediaValue } from "../../lib/regenerate.js";
+import { confirmRegenerate } from "../regenerate-dialog.js";
 
 /**
  * @typedef {import("../../lib/schema.js").Schema} Schema
@@ -91,6 +93,8 @@ export class CtRecordView extends HTMLElement {
       return record ? this.save(record, field, value) : false;
     },
   });
+  /** Processing state of the files shown (ADR-0072 amendment): "Making previews…" until the worker is done. */
+  fileStates = new FileStates({ onChange: () => this.schedule() });
   /** @type {import("../../ui/fields.js").FieldContext | null} */
   ctx = null;
   composer = h("textarea", { class: "ct-input ct-record__composer-input", rows: 2 });
@@ -148,6 +152,7 @@ export class CtRecordView extends HTMLElement {
   notesNext = null;
 
   connectedCallback() {
+    if (this.fileStates.stopped) this.fileStates = new FileStates({ onChange: () => this.schedule() });
     this.resize.observe(this);
     links.addEventListener(NAMES_EVENT, this.onChange);
     // "Open in" follows the person's Coreline Decks coming and going (ADR-0050).
@@ -163,6 +168,7 @@ export class CtRecordView extends HTMLElement {
     links.removeEventListener(NAMES_EVENT, this.onChange);
     realtime.removeEventListener(DECKS_EVENT, this.onChange);
     this.closeSubs();
+    this.fileStates.stop();
     cancelAnimationFrame(this.frame);
   }
 
@@ -798,6 +804,9 @@ export class CtRecordView extends HTMLElement {
         " ",
         h("a", { class: "ct-record__review", href: `/review/${encodeURIComponent(record.type)}/${record.id}/${encodeURIComponent(field.key)}`, title: t("review.openTitle", { field: field.label }) }, t("review.open")),
       );
+      const value = record.fields[field.key];
+      // File fields are not edited in place (isEditable), but the reader's edit right on them is what regenerating needs.
+      if (isMediaValue(value)) cell.append(...this.fileActions(field, record, /** @type {{ id: number }} */ (value).id, canRegenerate(field)));
     }
     // An ordered list of records (ADR-0043): play it when its records have media, and change its order.
     if (field.type === "multi_entity" && this.props?.schema && itemsOf(record.fields[field.key]).length) {
@@ -817,6 +826,50 @@ export class CtRecordView extends HTMLElement {
       });
     }
     return cell;
+  }
+
+  /**
+   * A media file's previews: "Making previews…" while the worker runs, the reason when they failed, and Regenerate
+   * for someone who may edit the field (the server checks again).
+   * @param {Field} field
+   * @param {RecordData} record
+   * @param {number} fileId
+   * @param {boolean} editable
+   * @returns {(Node | string)[]}
+   */
+  fileActions(field, record, fileId, editable) {
+    const state = this.fileStates.get(record.type, record.id, field.key, fileId);
+    /** @type {(Node | string)[]} */
+    const out = [];
+    if (state.status === "processing") out.push(" ", h("span", { class: "ct-record__file-state", role: "status" }, h("span", { class: "ct-record__file-spinner", "aria-hidden": "true" }), t("regenerate.processing")));
+    else if (state.done) out.push(" ", h("span", { class: "ct-record__file-state", role: "status" }, t("regenerate.done")));
+    else if (state.status === "failed")
+      out.push(" ", h("span", { class: "ct-record__file-state ct-record__file-state--failed", role: "status", title: state.error ?? "" }, t("regenerate.failed", { reason: (state.error ?? t("regenerate.noReason")).slice(0, 160) })));
+    if (editable && state.status !== "processing" && state.status !== "loading") {
+      out.push(
+        " ",
+        h(
+          "button",
+          {
+            type: "button",
+            class: "ct-link-button ct-record__review ct-record__regenerate",
+            title: t("regenerate.titleFor", { field: field.label }),
+            onclick: async (/** @type {Event} */ e) => {
+              const b = /** @type {HTMLButtonElement} */ (e.currentTarget);
+              b.disabled = true;
+              try {
+                const r = await confirmRegenerate({ records: { type: record.type, ids: [record.id], field: field.key } });
+                if (r) this.fileStates.mark(record.type, record.id, field.key, fileId);
+              } finally {
+                b.disabled = false;
+              }
+            },
+          },
+          t("regenerate.action"),
+        ),
+      );
+    }
+    return out;
   }
 
   /**
