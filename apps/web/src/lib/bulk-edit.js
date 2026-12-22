@@ -43,6 +43,8 @@ export function bulkChanges(rows) {
     if (key in set || key in compute) throw editError("twice", field);
     switch (op) {
       case "set":
+        // An untouched "Set to" must not empty the field on every record: emptying is "Clear", said on purpose.
+        if (field.type !== "checkbox" && (value === null || value === undefined || value === "" || (Array.isArray(value) && !value.length))) throw editError("emptySet", field);
         set[key] = value;
         break;
       case "clear":
@@ -97,12 +99,12 @@ export function valuesHint(values, text, few = 3) {
 }
 
 /**
- * Where a refused batch stopped: the write path names the operation (the position in the selected ids) and the reason,
- * as "operation 3, field "code": this value is already used". Null for other messages.
+ * Where a refused batch stopped: the write path names the operation (the position in the selected ids), sometimes the
+ * field, and the reason, as 'operation 3, field "code": this value is already used'. Null for other messages.
  * @param {string} message
- * @returns {{ index: number, reason: string } | null}
+ * @returns {{ index: number, field: string | null, reason: string } | null}
  */
 export function refusedAt(message) {
-  const at = /^operation (\d+)(?:, field "[^"]+")?: (.*)$/s.exec(message);
-  return at ? { index: Number(at[1]), reason: /** @type {string} */ (at[2]) } : null;
+  const at = /^operation (\d+)(?:, field "([^"]+)")?: (.*)$/s.exec(message);
+  return at ? { index: Number(at[1]), field: at[2] ?? null, reason: /** @type {string} */ (at[3]) } : null;
 }

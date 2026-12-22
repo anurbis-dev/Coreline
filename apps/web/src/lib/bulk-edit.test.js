@@ -45,6 +45,10 @@ test("rows the server would refuse are caught first", () => {
   assert.equal(code([{ field: f("n", "number"), op: "shift", value: 0 }]), "shiftNumber");
   assert.equal(code([{ field: f("d", "date"), op: "shift", value: 1.5 }]), "shiftWhole");
   assert.equal(code([{ field: f("t", "tags"), op: "add", value: [] }]), "noItems");
+  assert.equal(code([{ field: f("s", "status"), op: "set", value: null }]), "emptySet");
+  assert.equal(code([{ field: f("d", "text"), op: "set", value: "" }]), "emptySet");
+  assert.equal(code([{ field: f("a", "multi_entity"), op: "set", value: [] }]), "emptySet");
+  assert.equal(code([{ field: f("c", "checkbox"), op: "set", value: false }]), null);
 });
 
 test("the hint says empty, the value, a few values or mixed", () => {
@@ -57,7 +61,7 @@ test("the hint says empty, the value, a few values or mixed", () => {
 });
 
 test("a refusal names the operation it stopped at and why", () => {
-  assert.deepEqual(refusedAt('operation 2, field "code": this value is already used by another record'), { index: 2, reason: "this value is already used by another record" });
-  assert.deepEqual(refusedAt("operation 0: record is deleted; restore it first"), { index: 0, reason: "record is deleted; restore it first" });
+  assert.deepEqual(refusedAt('operation 2, field "code": this value is already used by another record'), { index: 2, field: "code", reason: "this value is already used by another record" });
+  assert.deepEqual(refusedAt("operation 0: record is deleted; restore it first"), { index: 0, field: null, reason: "record is deleted; restore it first" });
   assert.equal(refusedAt("a bulk edit changes at most 5000 records"), null);
 });

@@ -42,9 +42,11 @@ export async function openEditDialog(page, ids, first = null) {
   // (deleted or changed by someone else meanwhile).
   /** @type {Map<number, string>} */
   const names = new Map();
-  for (const id of ids) {
+  // The display field may be hidden from this reader (their role leaves it out of the type's fields): ids then.
+  const display = type.fields.find((f) => f.key === type.displayField);
+  for (const id of display ? ids : []) {
     const r = page.view?.records.get(id);
-    const name = r && type.displayField ? fieldText(schema, /** @type {Field} */ (type.fields.find((f) => f.key === type.displayField)), r.fields[type.displayField]) : "";
+    const name = r && display ? fieldText(schema, display, r.fields[display.key]) : "";
     if (name) names.set(id, name);
   }
   /** @type {Row[]} */
@@ -160,7 +162,7 @@ export async function openEditDialog(page, ids, first = null) {
       try {
         await saveBulkChanges(type.key, ids, changes.set, changes.compute);
       } catch (e) {
-        throw new FormError(refusalText(ids, names, e));
+        throw new FormError(refusalText(ids, names, fields, e));
       }
     },
   });
@@ -197,21 +199,24 @@ function hintText(page, field, ids) {
 }
 
 /**
- * Why the server refused the edit, naming the record it stopped at (`operation N` is the N-th selected id). Nothing
- * was written in any case.
+ * Why the server refused the edit, naming the record it stopped at (`operation N` is the N-th selected id) and the
+ * field when the server named one. Nothing was written in any case.
  * @param {number[]} ids
  * @param {Map<number, string>} names
+ * @param {Field[]} fields
  * @param {unknown} e
  */
-export function refusalText(ids, names, e) {
+export function refusalText(ids, names, fields, e) {
   if (!(e instanceof ApiError)) return errorText(e);
-  if (e.status === 409) return t("bulkEdit.selectionChanged");
   const at = refusedAt(e.message);
-  if (!at || (e.status !== 400 && e.status !== 403)) return errorText(e);
+  if (!at || (e.status !== 400 && e.status !== 403 && e.status !== 409)) return e.status === 409 ? t("bulkEdit.selectionChanged") : errorText(e);
   const id = ids[at.index];
-  const name = id === undefined ? "" : (names.get(id) ?? `#${id}`);
+  const record = id === undefined ? "" : (names.get(id) ?? `#${id}`);
+  // 409 on an update without a version: the record is gone or outside the reader's row rules (ADR-0017).
+  if (e.status === 409) return t("bulkEdit.unreachable", { record });
   const reason = e.status === 403 ? t("bulkEdit.notAllowed") : at.reason;
-  return t("bulkEdit.refused", { record: name, reason });
+  const label = at.field ? (fields.find((f) => f.key === at.field)?.label ?? at.field) : null;
+  return label ? t("bulkEdit.refusedField", { record, field: label, reason }) : t("bulkEdit.refused", { record, reason });
 }
 
 /**
@@ -251,7 +256,8 @@ export function valueEditor(page, field) {
     const select = h(
       "select",
       { class: "ct-input" },
-      field.required ? null : h("option", { value: "" }, "—"),
+      // No choice made yet, also for a required field (else its first choice would be written unasked).
+      h("option", { value: "", selected: true, disabled: field.required }, "—"),
       choicesOf(page.schema, field)
         .filter((c) => !c.hidden)
         .map((c) => h("option", { value: c.key }, c.label ?? c.key)),

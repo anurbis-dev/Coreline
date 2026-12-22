@@ -133,7 +133,8 @@ export function rowMenuItems(page, id, fieldKey) {
   }
   if (actions.length) groups.push(actions);
 
-  const title = one ? (record && type.displayField ? fieldText(schema, /** @type {Field} */ (type.fields.find((f) => f.key === type.displayField)), record.fields[type.displayField]) : "") || `${type.label} #${id}` : t("rowMenu.title", { count, type: type.labelPlural || type.label });
+  const display = type.fields.find((f) => f.key === type.displayField);
+  const title = one ? (record && display ? fieldText(schema, display, record.fields[display.key]) : "") || `${type.label} #${id}` : t("rowMenu.title", { count, type: type.labelPlural || type.label });
   return [{ heading: title }, ...groups.flatMap((g, i) => (i ? [{ separator: true }, ...g] : g))];
 }
 
