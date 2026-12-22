@@ -1027,6 +1027,9 @@ export function describeSchema(s: LoadedSchema, project?: number, access?: Acces
       thumbnailSources: thumbnailSources(t),
       // Whether the reader may create records of the type, so clients offer "New" only where it can work (ADR-0069).
       ...(access ? { creatable: creatable(t.key) } : {}),
+      // Whether the reader may move records of the type to the Trash and restore them (a delete grant), so clients
+      // offer "Move to Trash" only where it can work (ADR-0077); the row condition is checked on the write.
+      ...(access ? { deletable: access.rows(t.key, "delete") !== "deny" } : {}),
       ...(project !== undefined && t.projectScoped ? { enabled: s.enabledIn(project, t.key), enabledOverride: t.core ? null : s.switchIn(project, t.key) } : {}),
       fields: [...t.fields.values()].map((f) => ({
         key: f.def.key,
