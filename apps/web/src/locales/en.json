@@ -1996,6 +1996,17 @@
     "one": "{count} task moved, and the tasks waiting for it ({shifted})",
     "other": "{count} tasks moved, and the tasks waiting for them ({shifted})"
   },
+  "gantt.summarySpan": "{from} – {to}",
+  "gantt.summaryTasks": {
+    "one": "{count} task",
+    "other": "{count} tasks"
+  },
+  "gantt.summaryUndated": {
+    "one": "{count} without dates",
+    "other": "{count} without dates"
+  },
+  "gantt.summaryHint": "Drag to move every task of the group; click to select them.",
+  "gantt.groupTooBig": "A group of more than {max} tasks cannot be moved at once. Move its smaller groups, or select fewer tasks.",
   "gantt.selectHint": "Ctrl/Cmd+click or Shift+click bars to select several, or Shift+drag over empty space; drag a selected bar to move them all.",
   "gantt.earlyHint": "{task} is earlier than a task it waits for allows",
   "gantt.linkHint": "Drag to another task to make it wait for this one",

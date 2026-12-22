@@ -16,6 +16,9 @@ export interface SplitDates {
   pauses: DayRange[] | null;
 }
 
+/** Tasks moved together by one schedule call (ADR-0071: a selection on the Gantt; ADR-0075: a group's summary). */
+export const MAX_MOVES = 500;
+
 const DAY = 86_400_000;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 

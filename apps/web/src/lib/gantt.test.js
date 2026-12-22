@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { holidaySet } from "/shared/calendar.ts";
-import { barEdges, barOf, dayOf, defaultRange, dragDates, drawnTaskFields, farLinks, ganttModelOf, ganttTip, groupDrag, isMilestone, linkLate, linkPath, linksOf, marqueeHits, missedMilestones, partAt, pausesOf, splitDatesOf, startsTooEarly, TAP_HOLD, TAP_MOVE, tapShowsTip, tipPlace, upstreamOf, valueOf, workdayDrag, workdaysOn } from "./gantt.js";
+import { barEdges, barOf, dayOf, defaultRange, dragDates, drawnTaskFields, farLinks, ganttModelOf, ganttTip, groupDrag, isMilestone, linkLate, linkPath, linksOf, marqueeHits, missedMilestones, partAt, pausesOf, splitDatesOf, startsTooEarly, summaryBar, summaryOf, TAP_HOLD, TAP_MOVE, tapShowsTip, tipPlace, upstreamOf, valueOf, workdayDrag, workdaysOn } from "./gantt.js";
 
 const f = (/** @type {string} */ key, /** @type {string} */ type) => ({ key, label: key, type, required: false, filterable: true, unique: false, builtin: false, description: "" });
 const task = { key: "task", fields: [f("name", "text"), f("start", "date"), f("due", "date"), f("upstream_tasks", "multi_entity"), f("pauses", "date_ranges")] };
@@ -344,4 +344,34 @@ test("milestones (ADR-0075): a diamond on the end's day, moved whole, flagged li
   // A link between plain tasks is no milestone's; a milestone misses nothing itself.
   assert.deepEqual(missedMilestones(late, [], [{ ...waitingM, milestone: false }], true), []);
   assert.deepEqual(missedMilestones(m, [], [{ ...waitingM, bar: late }], true), []);
+});
+
+test("a group's summary (ADR-0075): its tasks' span, milestones as points, tasks without dates counted apart", () => {
+  const d = (/** @type {string} */ s) => /** @type {number} */ (dayOf(s, "date"));
+  const box = f("milestone", "checkbox");
+  const mgm = /** @type {any} */ (ganttModelOf({ entityTypes: [{ ...task, fields: [...task.fields, box] }] }, { ...model, milestone: "milestone" }, "task"));
+  const bars = [
+    barOf({ start: "2027-01-04", due: "2027-01-05" }, mgm),
+    barOf({ start: "2027-01-11" }, mgm),
+    barOf({ due: "2027-01-15", milestone: true }, mgm),
+    barOf({}, mgm),
+  ];
+  assert.deepEqual(summaryOf(bars), { from: d("2027-01-04"), to: d("2027-01-16"), milestones: [d("2027-01-15") + 0.5], dated: 3, undated: 1 });
+  assert.equal(summaryOf([null, null]), null);
+  assert.equal(summaryOf([]), null);
+  // On date-times a milestone is an instant: a group of one milestone has no length, and its point is the instant.
+  const dt = { ...task, fields: [f("start", "datetime"), f("due", "datetime"), box] };
+  const tgm = /** @type {any} */ (ganttModelOf({ entityTypes: [dt] }, { type: "task", start: "start", end: "due", milestone: "milestone" }, "task"));
+  const at = /** @type {number} */ (dayOf("2027-01-15T12:00:00Z", "datetime"));
+  assert.deepEqual(summaryOf([barOf({ due: "2027-01-15T12:00:00Z", milestone: true }, tgm)]), { from: at, to: at, milestones: [at], dated: 1, undated: 0 });
+  // The drag counts working days from the summary's start, as a bar there would; one with no length still has a day.
+  assert.deepEqual(summaryBar({ from: 10, to: 20, milestones: [], dated: 2, undated: 0 }), { from: 10, to: 20, start: true, end: true });
+  assert.deepEqual(summaryBar({ from: at, to: at, milestones: [at], dated: 1, undated: 0 }), { from: at, to: at + 1, start: true, end: true });
+  // A summary drag moves every dated task the same days, a milestone whole (both dates to its new day).
+  const moved = groupDrag(bars.flatMap((bar, i) => (bar ? [{ id: i + 1, bar }] : [])), mgm, "move", 3, true);
+  assert.deepEqual(moved, [
+    { id: 1, dates: { start: "2027-01-07", end: "2027-01-08" } },
+    { id: 2, dates: { start: "2027-01-14" } },
+    { id: 3, dates: { start: "2027-01-20", end: "2027-01-20" } },
+  ]);
 });
