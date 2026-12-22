@@ -20,7 +20,7 @@ import { button, reload } from "./admin-schema.js";
 import { mountModels } from "./admin-models.js";
 import { loadProjects } from "./admin-projects.js";
 import { confirmRegenerate } from "./regenerate-dialog.js";
-import { jobProgress, jobTitle, loadJobs } from "../lib/regenerate.js";
+import { cancelJob, jobProgress, jobTitle, loadJobs } from "../lib/regenerate.js";
 
 /**
  * @typedef {import("../lib/admin-settings.js").SettingSpec} SettingSpec
@@ -207,6 +207,38 @@ async function mountRegenerate(el) {
   let timer;
   let failedReads = 0;
   let reads = 0;
+  /** Jobs whose cancel request is on its way: "Cancelling…" until the server answers. */
+  const cancelling = new Set();
+  /** @type {Map<number, string>} a cancel the server refused, shown on its job until the next one */
+  const cancelErrors = new Map();
+  /** @param {import("../lib/regenerate.js").FileJob} job */
+  const cancelButton = (job) =>
+    h(
+      "button",
+      {
+        type: "button",
+        class: "ct-button ct-regenerate__cancel",
+        title: t("regenerate.cancelHint"),
+        disabled: cancelling.has(job.id),
+        onclick: async (/** @type {Event} */ e) => {
+          // One request per job: a double tap must not send a second one, whose refusal would look like a failure.
+          if (cancelling.has(job.id)) return;
+          /** @type {HTMLButtonElement} */ (e.currentTarget).disabled = true;
+          cancelling.add(job.id);
+          cancelErrors.delete(job.id);
+          void drawJobs();
+          try {
+            await cancelJob(job.id);
+          } catch (e) {
+            cancelErrors.set(job.id, errorText(e));
+          } finally {
+            cancelling.delete(job.id);
+            await drawJobs();
+          }
+        },
+      },
+      cancelling.has(job.id) ? t("regenerate.cancelling") : t("regenerate.cancel"),
+    );
   const drawJobs = async () => {
     clearTimeout(timer);
     const read = ++reads;
@@ -230,7 +262,14 @@ async function mountRegenerate(el) {
                   { class: "ct-regenerate__job" },
                   h("span", {}, h("strong", {}, jobTitle(job, (id) => names.get(id) ?? `#${id}`)), " ", h("span", { class: "ct-muted ct-num" }, new Date(job.createdAt).toLocaleString())),
                   h("span", { class: "ct-regenerate__bar", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": String(job.total), "aria-valuenow": String(job.done + job.failed) }, fill),
-                  h("span", { class: p.finished ? "ct-muted" : "" }, p.text),
+                  h(
+                    "span",
+                    { class: "ct-regenerate__state" },
+                    h("span", { class: p.finished ? "ct-muted" : "" }, cancelling.has(job.id) && !p.cancelled ? t("regenerate.cancelling") : p.text),
+                    // A job still running may be cancelled; once asked, the line above says how it goes.
+                    !p.finished && !p.cancelled ? cancelButton(job) : null,
+                  ),
+                  cancelErrors.has(job.id) ? h("p", { class: "ct-form__error", role: "alert" }, cancelErrors.get(job.id)) : null,
                   job.errors.length
                     ? h("ul", { class: "ct-regenerate__errors" }, job.errors.map((e) => h("li", {}, t("regenerate.fileError", { file: e.file, reason: e.error ?? t("regenerate.noReason") }))))
                     : null,

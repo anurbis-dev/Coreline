@@ -208,4 +208,4 @@ A cell's popover shows the grid's sums at once and "Loading tasks…" until the 
 
 The answer is a third of its size, and drawing the grid takes 35 to 65 ms.
 
-**Holidays.** When the calendar gets holidays (ADR-0071), the sums pick them up through the shared `workdaysBetween`. None of the calendar is computed in SQL.
+**Holidays** (ADR-0071 amendment). The sums count working days with the studio's holidays: the shared `workdaysBetween` for a task's whole span, and prefix sums over the range for weeks and capacity. The cell read uses the same holidays. None of the calendar is computed in SQL, so a change of holidays needs no change here.

@@ -10,9 +10,11 @@
  * @typedef {import("./schema.js").Field} Field
  * @typedef {import("./schema.js").EntityType} EntityType
  * @typedef {{ type: EntityType, start: Field, end: Field, dependencies: Field | null, name: Field | null, status: Field | null,
- *   pauses: Field | null, link: Field | null, step: Field | null, assignees: Field | null }} GanttModel `link`: the record a
- *   task belongs to (a shot); `pauses`: the split task's pauses (ADR-0071), only with date start and end; `assignees`:
- *   the people a task is assigned to, from the workload model (ADR-0064), shown in the bar's tooltip
+ *   pauses: Field | null, link: Field | null, step: Field | null, assignees: Field | null,
+ *   holidays: import("/shared/calendar.ts").HolidaySet }} GanttModel `link`: the record a task belongs to (a shot);
+ *   `pauses`: the split task's pauses (ADR-0071), only with date start and end; `assignees`: the people a task is
+ *   assigned to, from the workload model (ADR-0064), shown in the bar's tooltip; `holidays`: the studio's holidays,
+ *   which working days skip (ADR-0071 amendment "holidays")
  * @typedef {{ from: number, to: number }} Span days, `to` excluded
  * @typedef {{ from: number, to: number, start: boolean, end: boolean, inverted?: boolean, segments?: Span[] }} Bar
  *   `from`/`to` in days; `start`/`end`: whether that date is set (a bar with one date is one day long); `inverted`: the
@@ -21,7 +23,7 @@
  * @typedef {{ start?: string, end?: string, pauses?: import("/shared/schedule.ts").DayRange[] | null }} ScheduleDates
  */
 
-import { addWorkdays, workdayDiff, workdaysBetween } from "/shared/calendar.ts";
+import { addWorkdays, holidayName, NO_HOLIDAYS, workdayDiff, workdaysBetween } from "/shared/calendar.ts";
 import { dayNumber, fitPauses, segmentsOf, shiftWorkdays } from "/shared/schedule.ts";
 
 const DAY = 86_400_000;
@@ -32,9 +34,10 @@ const DAY = 86_400_000;
  * @param {import("./ui-settings.js").TasksModel | null} model
  * @param {string} typeKey
  * @param {string | null} [assignees] the workload model's assignee field (`tasks.assignees`), when the reader gets it
+ * @param {import("/shared/calendar.ts").HolidaySet} [holidays] the studio's holidays (`holidaysOf` in ui-settings.js)
  * @returns {GanttModel | null}
  */
-export function ganttModelOf(schema, model, typeKey, assignees = null) {
+export function ganttModelOf(schema, model, typeKey, assignees = null, holidays = NO_HOLIDAYS) {
   if (!model || model.type !== typeKey || !model.start || !model.end) return null;
   const type = schema.entityTypes.find((t) => t.key === typeKey && t.enabled !== false);
   const field = (/** @type {string | null} */ key) => (key ? (type?.fields.find((f) => f.key === key && f.enabled !== false) ?? null) : null);
@@ -55,6 +58,7 @@ export function ganttModelOf(schema, model, typeKey, assignees = null) {
     link: field(model.link),
     step: field(model.step),
     assignees: field(assignees),
+    holidays,
   };
 }
 
@@ -120,14 +124,15 @@ export function workdaysOn(gm, on) {
 
 /**
  * The working days a pointer drag of `days` calendar days gives a bar, counted from the edge dragged (the start for a
- * move): the edge snaps from working day to working day, and a weekend under the pointer moves nothing yet.
+ * move): the edge snaps from working day to working day, and a weekend or holiday under the pointer moves nothing yet.
  * @param {Bar} bar
  * @param {DragMode} mode
  * @param {number} days
+ * @param {import("/shared/calendar.ts").HolidaySet} [holidays]
  */
-export function workdayDrag(bar, mode, days) {
+export function workdayDrag(bar, mode, days, holidays = NO_HOLIDAYS) {
   const from = mode === "end" ? bar.to - 1 : bar.from;
-  return workdayDiff(from, from + Math.round(days));
+  return workdayDiff(from, from + Math.round(days), holidays);
 }
 
 /**
@@ -147,7 +152,7 @@ export function dragDates(bar, gm, mode, days, workdays = false) {
   const by = whole ? Math.round(days) : days;
   // A start after the end is fixed in the table first: a drag would write dates nobody chose.
   if (by === 0 || bar.inverted) return null;
-  if (workdays && workdaysOn(gm, true)) return workdayDates(bar, mode, by);
+  if (workdays && workdaysOn(gm, true)) return workdayDates(bar, mode, by, gm.holidays ?? NO_HOLIDAYS);
   const endValue = (/** @type {number} */ to) => valueOf(gm.end.type === "date" ? to - 1 : to, gm.end.type);
   /** @type {ScheduleDates} */
   const out = {};
@@ -178,15 +183,16 @@ export function dragDates(bar, gm, mode, days, workdays = false) {
  * @param {Bar} bar
  * @param {DragMode} mode
  * @param {number} by
+ * @param {import("/shared/calendar.ts").HolidaySet} holidays
  * @returns {ScheduleDates | null}
  */
-function workdayDates(bar, mode, by) {
+function workdayDates(bar, mode, by, holidays) {
   const date = (/** @type {number} */ d) => valueOf(d, "date");
   /** @type {ScheduleDates} */
   const out = {};
   if (mode === "move") {
     if (bar.start && bar.end) {
-      const next = shiftWorkdays({ start: date(bar.from), end: date(bar.to - 1), pauses: bar.segments ? pausesOf(bar) : null }, by);
+      const next = shiftWorkdays({ start: date(bar.from), end: date(bar.to - 1), pauses: bar.segments ? pausesOf(bar) : null }, by, holidays);
       // Weekend work moves by whole weeks: a short drag leaves it where it is.
       if (next.start === date(bar.from) && next.end === date(bar.to - 1)) return null;
       out.start = next.start;
@@ -194,17 +200,17 @@ function workdayDates(bar, mode, by) {
       if (bar.segments) out.pauses = next.pauses;
       return out;
     }
-    if (bar.start) out.start = date(addWorkdays(bar.from, by));
-    else if (bar.end) out.end = date(addWorkdays(bar.to - 1, by));
+    if (bar.start) out.start = date(addWorkdays(bar.from, by, holidays));
+    else if (bar.end) out.end = date(addWorkdays(bar.to - 1, by, holidays));
     else return null;
     return out;
   }
   if (mode === "start") {
-    const from = Math.min(addWorkdays(bar.from, by), bar.to - 1);
+    const from = Math.min(addWorkdays(bar.from, by, holidays), bar.to - 1);
     if (from === bar.from) return null;
     out.start = date(from);
   } else {
-    const last = Math.max(addWorkdays(bar.to - 1, by), bar.from);
+    const last = Math.max(addWorkdays(bar.to - 1, by, holidays), bar.from);
     if (last === bar.to - 1) return null;
     out.end = date(last);
   }
@@ -402,34 +408,37 @@ export function marqueeHits(rowAt, first, last, from, to) {
 /**
  * @typedef {{ from: number, to: number, workdays: number }} TipSpan days, `to` excluded, with the working days in them
  * @typedef {{ name: string, start: boolean, end: boolean, workdays: number | null, segments: TipSpan[],
- *   part: ({ segment: number } & TipSpan) | ({ pause: number } & TipSpan) | null, status: string | null,
+ *   part: ({ segment: number } & TipSpan) | ({ pause: number } & TipSpan) | null, holiday: string | null, status: string | null,
  *   assignees: string[], waitsFor: { name: string, early: boolean }[], early: boolean }} GanttTip
  *   `workdays`: the task's working days (the segments' sum when split; null without both dates, or with a start after
- *   the end); `segments`: a split task's parts; `part`: the part, or pause, under the pointer of a split task
+ *   the end); `segments`: a split task's parts; `part`: the part, or pause, under the pointer of a split task;
+ *   `holiday`: the name of the studio holiday under the pointer, inside the bar
  */
 
 /**
  * The working days of a span of whole days.
  * @param {number} from
  * @param {number} to `to` excluded
+ * @param {import("/shared/calendar.ts").HolidaySet} holidays
  */
-function spanWorkdays(from, to) {
-  return workdaysBetween(Math.floor(from), Math.ceil(to) - 1);
+function spanWorkdays(from, to, holidays) {
+  return workdaysBetween(Math.floor(from), Math.ceil(to) - 1, holidays);
 }
 
 /**
  * What a bar's tooltip says (ADR-0071), from the loaded record only: nothing is fetched. The caller gives the names and
  * labels it can read (from the permission-filtered view and schema), so a field the reader may not see is not passed.
  * @param {{ name: string, bar: Bar, day?: number | null, status?: string | null, assignees?: string[],
- *   upstream?: { name: string, bar: Bar | null }[], wholeDays?: boolean }} o `day`: the day under the pointer (null on
- *   keyboard focus); `wholeDays`: start and end are date fields. Date-time tasks get no working days: their day
+ *   upstream?: { name: string, bar: Bar | null }[], wholeDays?: boolean, holidays?: import("/shared/calendar.ts").HolidaySet }} o
+ *   `day`: the day under the pointer (null on keyboard focus); `wholeDays`: start and end are date fields; `holidays`:
+ *   the studio's, left out of the working days. Date-time tasks get no working days: their day
  *   positions are UTC days, which are not the reader's days.
  * @returns {GanttTip}
  */
-export function ganttTip({ name, bar, day = null, status = null, assignees = [], upstream = [], wholeDays = true }) {
-  const segments = (bar.segments ?? []).map((s) => ({ from: s.from, to: s.to, workdays: spanWorkdays(s.from, s.to) }));
+export function ganttTip({ name, bar, day = null, status = null, assignees = [], upstream = [], wholeDays = true, holidays = NO_HOLIDAYS }) {
+  const segments = (bar.segments ?? []).map((s) => ({ from: s.from, to: s.to, workdays: spanWorkdays(s.from, s.to, holidays) }));
   const both = wholeDays && bar.start && bar.end && !bar.inverted;
-  const workdays = !both ? null : segments.length ? segments.reduce((n, s) => n + s.workdays, 0) : spanWorkdays(bar.from, bar.to);
+  const workdays = !both ? null : segments.length ? segments.reduce((n, s) => n + s.workdays, 0) : spanWorkdays(bar.from, bar.to, holidays);
   /** @type {GanttTip["part"]} */
   let part = null;
   const at = segments.length && day !== null ? partAt(bar, Math.floor(day)) : null;
@@ -437,8 +446,10 @@ export function ganttTip({ name, bar, day = null, status = null, assignees = [],
   else if (at && "pause" in at) {
     const before = /** @type {TipSpan} */ (segments[at.pause]);
     const after = /** @type {TipSpan} */ (segments[at.pause + 1]);
-    part = { pause: at.pause, from: before.to, to: after.from, workdays: spanWorkdays(before.to, after.from) };
+    part = { pause: at.pause, from: before.to, to: after.from, workdays: spanWorkdays(before.to, after.from, holidays) };
   }
   const waitsFor = upstream.map((u) => ({ name: u.name, early: u.bar !== null && startsTooEarly(bar, u.bar) }));
-  return { name, start: bar.start, end: bar.end, workdays, segments, part, status, assignees, waitsFor, early: waitsFor.some((w) => w.early) };
+  // The holiday under the pointer, inside the bar: the day the task does not count.
+  const holiday = wholeDays && day !== null && Math.floor(day) >= bar.from && Math.floor(day) < bar.to ? holidayName(Math.floor(day), holidays) : null;
+  return { name, start: bar.start, end: bar.end, workdays, segments, part, holiday, status, assignees, waitsFor, early: waitsFor.some((w) => w.early) };
 }

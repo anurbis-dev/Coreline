@@ -310,6 +310,9 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     assert.equal((await cli("admin", ["files", "regenerate", String(file.id), "--project", "1"])).code, EXIT.usage);
     assert.deepEqual(await ok("admin", ["files", "jobs"]), { jobs: [] });
     assert.equal((await cli("admin", ["files", "jobs", "5"])).code, EXIT.notFound);
+    // Cancelling (ADR-0072 amendment "cancel"; the flow itself is tested on the server with the real queue).
+    assert.equal((await cli("admin", ["files", "jobs", "cancel", "5"])).code, EXIT.notFound);
+    assert.equal((await cli("admin", ["files", "jobs", "cancel"])).code, EXIT.usage);
   });
 
   test("review get, export and import (ADR-0037)", async () => {
@@ -361,6 +364,27 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     await ok("admin", ["settings", "reset", "ui.projectNav"]);
     assert.equal((await ok("admin", ["settings", "reset", "media.originals", "uploads.maxActivePerUser"])).settings["media.originals"], "keep");
     assert.equal((await ok("ann", ["files", "limits"])).maxActive, 20);
+  });
+
+  test("studio holidays", async () => {
+    // ADR-0071 amendment "holidays": anyone signed in lists them, administrators add and remove; each change is journaled.
+    assert.deepEqual((await ok("ann", ["calendar", "holidays", "list"])).holidays, []);
+    const added = await ok("admin", ["calendar", "holidays", "add", "2027-12-25", "Christmas", "Day", "--yearly"]);
+    assert.deepEqual(added, { holidays: [{ date: "2027-12-25", name: "Christmas Day", yearly: true }], replaced: false });
+    await ok("admin", ["calendar", "holidays", "add", "2027-01-06", "Studio day"]);
+    const renamed = await ok("admin", ["calendar", "holidays", "add", "2027-01-06", "Studio party"]);
+    assert.equal(renamed.replaced, true);
+    assert.deepEqual(renamed.holidays.map((h: { date: string }) => h.date), ["2027-01-06", "2027-12-25"]);
+    assert.deepEqual((await ok("ann", ["settings", "ui"])).settings["calendar.holidays"][0], { date: "2027-01-06", name: "Studio party" });
+    assert.equal((await cli("ann", ["calendar", "holidays", "add", "2027-02-01", "Mine"])).code, EXIT.auth);
+    assert.equal((await cli("admin", ["calendar", "holidays", "add", "2027-02-30", "Nope"])).code, EXIT.invalid);
+    assert.equal((await cli("admin", ["calendar", "holidays", "add", "2027-02-01"])).code, EXIT.usage);
+    assert.equal((await cli("admin", ["calendar", "holidays", "remove", "2027-03-01"])).code, EXIT.notFound);
+    const journal = await ok("admin", ["journal", "--type", "_settings"]);
+    assert.ok(journal.events.some((e: { changes: Record<string, unknown> }) => "calendar.holidays" in e.changes));
+    assert.deepEqual((await ok("admin", ["calendar", "holidays", "remove", "2027-01-06"])).holidays.map((h: { date: string }) => h.date), ["2027-12-25"]);
+    await ok("admin", ["settings", "reset", "calendar.holidays"]);
+    assert.equal((await cli("admin", ["calendar", "nope"])).code, EXIT.usage);
   });
 
   test("pipeline configuration and paths", async () => {
@@ -1051,5 +1075,14 @@ describe("coreline tasks on the starter setup (ADR-0059)", { skip: skipWithoutDb
     const back = await cli(["tasks", "schedule", String(ids.a), "--end", "2027-01-14", "--shift", "--working-days"]);
     assert.equal(back.shifted, 1);
     assert.deepEqual([(await read(ids.b!)).start, (await read(ids.b!)).due], ["2027-01-19", "2027-01-22"]);
+    // Studio holidays are skipped too (ADR-0071 amendment "holidays"): with Tuesday the 12th off, a (Mon–Thu, three
+    // working days) one working day later starts on Wednesday and keeps three working days.
+    await cli(["calendar", "holidays", "add", "2027-01-12", "Studio day"]);
+    try {
+      await cli(["tasks", "move", String(ids.a), "--days", "1", "--working-days"]);
+      assert.deepEqual([(await read(ids.a!)).start, (await read(ids.a!)).due], ["2027-01-13", "2027-01-15"]);
+    } finally {
+      await cli(["calendar", "holidays", "remove", "2027-01-12"]);
+    }
   });
 });

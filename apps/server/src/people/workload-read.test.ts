@@ -7,6 +7,7 @@ import { MetaService, type LoadedSchema } from "../meta/meta.ts";
 import { createTestDb, skipWithoutDb, type TestDb } from "../db/testing.ts";
 import { applyBatch } from "../data/write.ts";
 import { adminAccess, compileAccess } from "../auth/permissions.ts";
+import { holidaySet } from "@coreline/shared";
 import { dayOfDate, readTasks, readWorkload, readWorkloadCell, WorkloadSum } from "./workload.ts";
 import type { WorkloadModel } from "./workload-model.ts";
 import type { TasksModel } from "../tasks/model.ts";
@@ -110,6 +111,16 @@ describe("workload read", { skip: skipWithoutDb }, () => {
     assert.deepEqual([hidden?.cell.taskDays, hidden?.cell.count, hidden?.tasks], [0, 0, []]);
     const grid = await readWorkload(db.pool, schema, noRows, { model, tasks }, { from: "2027-01-04", weeks: 1 });
     assert.deepEqual([grid.people[0]!.weeks[0]!.taskDays, grid.people[0]!.unscheduled.count], [0, 0]);
+  });
+
+  test("the cell counts holidays as the grid does", async () => {
+    const tasks: TasksModel = { type: "task_c", link: null, step: null, name: "name", status: null, start: "start", end: "due", dependencies: null, templates: null };
+    const model: WorkloadModel = { person: "person", group: null, tasks: { assignees: "owner", bid: "bid", closed: [] }, bookings: null, hoursPerDay: 8 };
+    const holidays = holidaySet([{ date: "2027-01-06", name: "Studio day" }]);
+    const cell = await readWorkloadCell(db.pool, schema, admin(), { model, tasks, holidays }, { week: "2027-01-04", person: 1 });
+    const grid = await readWorkload(db.pool, schema, admin(), { model, tasks, holidays }, { from: "2027-01-04", weeks: 1, people: [1] });
+    assert.deepEqual([cell?.cell.capacity, cell?.cell.load], [4, 1]);
+    assert.deepEqual(cell?.cell, grid.people[0]!.weeks[0]);
   });
 
   test("past the limit, the first tasks by id are kept, and the cut says so", async () => {

@@ -6,6 +6,7 @@
 import { api } from "./api.js";
 import { sameValue, storedThenFresh } from "./local-store.js";
 import { onSessionChange } from "./session.js";
+import { holidaySet } from "/shared/calendar.ts";
 
 /** The key of the project bar setting on the server (apps/server/src/settings.ts). */
 export const PROJECT_NAV = 'ui.projectNav';
@@ -88,6 +89,26 @@ export function workloadModelOf(settings) {
   const m = /** @type {any} */ (settings[WORKLOAD_MODEL]);
   if (!m || typeof m !== "object" || typeof m.person !== "string" || !m.tasks || typeof m.tasks.assignees !== "string") return null;
   return /** @type {WorkloadModel} */ (m);
+}
+
+/** The key of the studio holidays on the server (ADR-0071 amendment "holidays"). */
+export const HOLIDAYS = 'calendar.holidays';
+
+/** @type {{ list: unknown, set: import("/shared/calendar.ts").HolidaySet } | null} */
+let lastHolidays = null;
+
+/**
+ * The studio's holidays, precomputed for the shared calendar; the same set while the settings are the same.
+ * @param {UiSettings} settings
+ * @returns {import("/shared/calendar.ts").HolidaySet}
+ */
+export function holidaysOf(settings) {
+  const list = settings[HOLIDAYS];
+  const last = lastHolidays;
+  if (last && last.list === list) return last.set;
+  const set = holidaySet(list);
+  lastHolidays = { list, set };
+  return set;
 }
 
 /** @type {Promise<UiSettings> | null} */

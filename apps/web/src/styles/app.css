@@ -5238,6 +5238,15 @@ ct-review {
   font-size: var(--ct-text-sm);
 }
 
+/* The job's line with its Cancel button (ADR-0072 amendment "cancel"); wraps on a phone. */
+.ct-regenerate__state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ct-space-2);
+}
+
 .ct-regenerate__bar {
   height: 4px;
   overflow: hidden;
@@ -6514,14 +6523,25 @@ a.ct-overview__part:focus-visible {
   opacity: 0.55;
 }
 
-/* Weekends shaded under the rows when moves count working days (ADR-0071): from each Saturday, two days in seven. */
+/* Weekends shaded under the rows when moves count working days (ADR-0071): from each Saturday, two days in seven.
+   Studio holidays are one more layer, a band per holiday drawn by the pane (`--ct-gantt-holidays`). */
+.ct-gantt--workdays {
+  /* On the pane, where `--ct-gantt-holidays` is set, so the bands resolve it. */
+  --ct-gantt-off: color-mix(in srgb, var(--ct-text-muted) 9%, transparent);
+}
+
 .ct-gantt--workdays .ct-gantt__scroller {
   background-image:
     linear-gradient(to right, var(--ct-accent) 0 2px, transparent 2px),
-    linear-gradient(to right, color-mix(in srgb, var(--ct-text-muted) 9%, transparent) 0 calc(2 * var(--ct-gantt-day)), transparent 0);
-  background-repeat: no-repeat, repeat-x;
-  background-size: auto, calc(7 * var(--ct-gantt-day)) 100%;
-  background-position: var(--ct-gantt-today) 0, var(--ct-gantt-weekend) 0;
+    var(--ct-gantt-holidays, none),
+    linear-gradient(to right, var(--ct-gantt-off) 0 calc(2 * var(--ct-gantt-day)), transparent 0);
+  background-repeat: no-repeat, no-repeat, repeat-x;
+  background-size: auto, var(--ct-gantt-holidays-width, 1px) 100%, calc(7 * var(--ct-gantt-day)) 100%;
+  background-position: var(--ct-gantt-today) 0, 0 0, var(--ct-gantt-weekend) 0;
+}
+
+.ct-gantt__day--holiday {
+  text-decoration: underline dotted;
 }
 
 .ct-gantt__scroller .ct-window__rows {
@@ -7377,6 +7397,175 @@ a:focus-visible > .ct-chart__hit {
   font-size: var(--ct-text-sm);
 }
 
+/* Dashboard displays (ADR-0074): bars by two groupings, donut total, areas, KPI, pivot. */
+.ct-chart__bar--parts {
+  padding: 3px 0;
+}
+
+.ct-chart__bars--stacked .ct-chart__track {
+  position: relative;
+  overflow: hidden;
+  border-radius: 0 4px 4px 0;
+}
+
+.ct-chart__bars--stacked .ct-chart__seg {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  box-shadow: inset -1px 0 0 var(--ct-bg-elevated);
+}
+
+.ct-chart__bars--grouped .ct-chart__track {
+  display: grid;
+  gap: 1px;
+  height: auto;
+}
+
+.ct-chart__bars--grouped .ct-chart__seg {
+  display: block;
+  height: 0.45rem;
+  min-width: 2px;
+  border-radius: 0 3px 3px 0;
+}
+
+a.ct-chart__seg:hover,
+a.ct-chart__seg:focus-visible {
+  filter: brightness(1.25);
+}
+
+.ct-chart__series-legend {
+  margin: 0;
+}
+
+/* On a dashboard's grid a line chart takes the height its card has: the plot shrinks or grows, the rest keeps its own. */
+.ct-dash__card.ct-overview__card--line,
+.ct-dash__card.ct-overview__card--burnup,
+.ct-dash__card.ct-overview__card--burndown {
+  display: flex;
+  flex-direction: column;
+}
+
+.ct-dash__card > .ct-chart__line-wrap {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-height: 7rem;
+}
+
+.ct-dash__card > .ct-chart__line-wrap > .ct-chart__line {
+  flex: 1 1 0;
+  height: 0;
+  min-height: 4rem;
+}
+
+.ct-chart__pie-total {
+  fill: var(--ct-text);
+  font-size: 0.32px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.ct-chart__area {
+  opacity: 0.18;
+  stroke: none;
+}
+
+.ct-chart__stroke--dashed {
+  stroke-dasharray: 6 4;
+}
+
+.ct-kpi {
+  display: grid;
+  gap: var(--ct-space-1);
+  align-content: center;
+  min-height: 4rem;
+}
+
+.ct-kpi__value {
+  font-size: 2.25rem;
+  font-weight: 600;
+  line-height: 1.1;
+}
+
+.ct-kpi__link {
+  color: inherit;
+  text-decoration: none;
+}
+
+.ct-kpi__link:hover .ct-kpi__value,
+.ct-kpi__link:focus-visible .ct-kpi__value {
+  text-decoration: underline;
+}
+
+.ct-kpi__period,
+.ct-kpi__change {
+  margin: 0;
+  font-size: var(--ct-text-sm);
+}
+
+.ct-kpi__change--up {
+  color: var(--ct-series-3);
+}
+
+.ct-kpi__change--down {
+  color: var(--ct-series-8);
+}
+
+.ct-pivot {
+  max-width: 100%;
+  overflow: auto;
+}
+
+.ct-pivot__table {
+  border-collapse: collapse;
+  font-size: var(--ct-text-sm);
+}
+
+.ct-pivot__table th,
+.ct-pivot__table td {
+  padding: 2px var(--ct-space-2);
+  border-bottom: 1px solid var(--ct-border);
+  white-space: nowrap;
+}
+
+.ct-pivot__table thead th {
+  position: sticky;
+  top: 0;
+  background: var(--ct-bg-elevated);
+  text-align: right;
+}
+
+.ct-pivot__table tbody th,
+.ct-pivot__table tfoot th {
+  position: sticky;
+  left: 0;
+  background: var(--ct-surface);
+  max-width: 12rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: left;
+  font-weight: normal;
+}
+
+.ct-pivot__table td {
+  text-align: right;
+}
+
+.ct-pivot__table tfoot,
+.ct-pivot__total {
+  font-weight: 600;
+}
+
+.ct-pivot__link {
+  color: inherit;
+  text-decoration: none;
+}
+
+.ct-pivot__link:hover,
+.ct-pivot__link:focus-visible {
+  text-decoration: underline;
+}
+
 /* Status rollup rules in the field form (ADR-0058, ADR-0063). */
 .ct-rollup__body {
   display: grid;
@@ -8228,4 +8417,21 @@ details.ct-create__group:not([open]) {
 .ct-create__required {
   margin-left: 0.2em;
   color: var(--ct-muted);
+}
+
+/* Admin → Calendar (ADR-0071 amendment "holidays"): the add form wraps on a phone. */
+.ct-calendar__add {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ct-space-2);
+  margin-block: var(--ct-space-3);
+}
+
+.ct-calendar__add .ct-input {
+  width: auto;
+}
+
+.ct-calendar__add .ct-input[type="text"] {
+  flex: 1 1 12rem;
 }

@@ -6,7 +6,7 @@ import { dirname } from "node:path";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { WebSocket } from "ws";
-import { addDays, addWorkdaysTo, availablePlugins, edlRows, enabledPlugins, joinAll, joinPause, parseCsv, parseEdl, PathError, pauseAt, shiftWorkdays, splitAt, type DayRange, type SoftwareDef, type SplitDates } from "@coreline/shared";
+import { addDays, addWorkdaysTo, availablePlugins, holidaySet, edlRows, enabledPlugins, joinAll, joinPause, parseCsv, parseEdl, PathError, pauseAt, shiftWorkdays, splitAt, type DayRange, type SoftwareDef, type SplitDates, widgetReadBody } from "@coreline/shared";
 import { envVar, makeFolders, nextWorkFile, publishFile, TargetExistsError, type ApiCall } from "@coreline/shared/node";
 
 export const EXIT = { ok: 0, usage: 1, auth: 2, notFound: 3, conflict: 4, invalid: 5, server: 6 } as const;
@@ -67,6 +67,8 @@ Tasks        tasks templates [TYPE] | tasks apply-template TYPE --ids 1,2,3 [--t
              tasks split ID --at DATE [--days N] [--shift] | tasks join ID (--at DATE | --all) [--shift]   (ADR-0071; split tasks)
              tasks move ID[,ID...] --days N [--working-days] [--shift]   (ADR-0071; moves several tasks by N days, or N working days, as one change with one undo)
              tasks log TASK DURATION [--date D] [--note TEXT] | tasks time TASK...   (ADR-0059; DURATION like 1h30m, 90m, 5400)
+Calendar     calendar holidays list | calendar holidays add DATE NAME... [--yearly] | calendar holidays remove DATE
+                  (studio holidays: days off for working days and workload; adding a date again renames it; ADR-0071)
 Workload     workload [--from DATE] [--weeks N] [--project ID] [--people 1,2] [--group ID] [--tz ZONE]   (ADR-0064; people × weeks, sums per cell)
              workload --cell PERSON [--from DATE] [--project ID] [--tz ZONE]   (one person's week with its tasks and bookings)
 Board        board TYPE --by FIELD [--project ID] [--filter JSON] [--lanes FIELD] [--load [--week DATE] [--tz ZONE]]   (ADR-0073; columns, counts, lanes, people's open tasks, bid and this week)
@@ -125,6 +127,7 @@ Files        upload FILE [--attach TYPE:ID:FIELD --version N] [--wait]   (resuma
              files show ID | files limits | files members ID   (a .zip's members; ADR-0040)
              files regenerate ID... | --project P | --before DATE [--dry-run]   (previews again with the current media settings;
                   a project or a date: administrators; ADR-0072)   files jobs [ID]   (regenerate progress)
+             files jobs cancel ID   (waiting files go back to their previous state; files being processed finish)
 Live         watch TYPE [--filter JSON] [--sort f,-g] [--aggregates JSON]   (JSON lines until Ctrl+C; --aggregates '{"paths":[...],"project":ID}' adds aggregates_stale, "project" for one project's)
 Admin        users list | users add LOGIN --name N [--email E] [--password-stdin] [--must-change] [--admin] [--person type:id]
              users update ID [--login L] [--name N] [--email E|none] [--active true|false] [--admin true|false] [--password-stdin] [--person type:id|none]
@@ -249,9 +252,13 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
     case "files": {
       const [sub, id] = rest;
       if (sub === "regenerate") return regenerateFiles(rest.slice(1), io);
+      if (sub === "jobs" && id === "cancel") {
+        const [job] = need(rest.slice(2), 1, "files jobs cancel ID");
+        return (await client(io)).call("POST", `/api/files/jobs/${int(job, "ID")}/cancel`);
+      }
       if (sub === "jobs") return (await client(io)).call("GET", id ? `/api/files/jobs/${int(id, "ID")}` : "/api/files/jobs");
       if (sub === "limits") return (await client(io)).call("GET", "/api/uploads/limits");
-      if ((sub !== "show" && sub !== "members") || !id) throw new CliError(EXIT.usage, "files show ID | files limits | files members ID | files regenerate | files jobs");
+      if ((sub !== "show" && sub !== "members") || !id) throw new CliError(EXIT.usage, "files show ID | files limits | files members ID | files regenerate | files jobs [ID] | files jobs cancel ID");
       const api = await client(io);
       const file = (await api.call("GET", `/api/files/${int(id, "ID")}`)) as { urls?: { zip?: string } };
       if (sub === "show") return file;
@@ -270,6 +277,8 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
       return tasks(rest, io);
     case "workload":
       return workload(rest, io);
+    case "calendar":
+      return calendar(rest, io);
     case "board":
       return board(rest, io);
     case "storage":
@@ -798,7 +807,7 @@ async function overview(rest: string[], io: Io): Promise<unknown> {
   const widgets = setting.projects[String(project)]?.widgets ?? setting.widgets;
   if (!widgets.length) return { widgets: [] };
   // The server limits each read to the project and counts relative dates in this machine's zone.
-  const requests = widgets.map((w) => ({ key: w.key, read: w.read, body: w.body }));
+  const requests = widgets.map((w) => ({ key: w.key, read: w.read, body: widgetReadBody(w) }));
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const { results } = (await api.call("POST", "/api/read-many", { project, ...(timeZone ? { timeZone } : {}), requests })) as { results: Record<string, { status: number; body: unknown }> };
   return { widgets: widgets.map((w) => ({ key: w.key, title: w.title ?? w.titleKey ?? null, display: w.display, type: w.type ?? null, filter: w.filter ?? null, status: results[w.key]?.status ?? null, data: results[w.key]?.body ?? null })) };
@@ -845,7 +854,8 @@ async function dashboards(rest: string[], io: Io): Promise<unknown> {
       // A dashboard of every project reads in the project given; the server limits each read to it (ADR-0062).
       const where = d.project ?? project;
       if (d.scope === "project" && where === undefined) throw new CliError(EXIT.usage, "this dashboard is for every project: --data needs --project ID");
-      const requests = d.definition.widgets.filter((w) => w.read !== "none").map((w) => ({ key: w.key, read: w.read, body: w.body }));
+      // The same bodies as the web client sends (a KPI over a date bucket reads its two periods, ADR-0074).
+      const requests = d.definition.widgets.filter((w) => w.read !== "none").map((w) => ({ key: w.key, read: w.read, body: widgetReadBody(w) }));
       if (!requests.length) return { ...d, data: {} };
       const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
       const { results } = (await api.call("POST", "/api/read-many", { ...(d.scope === "project" ? { project: where } : {}), ...(timeZone ? { timeZone } : {}), requests })) as {
@@ -1143,14 +1153,17 @@ async function tasks(rest: string[], io: Io): Promise<unknown> {
     if (twice !== undefined) throw new CliError(EXIT.usage, `task ${twice} is named twice`);
     const days = Number(values.days);
     if (!Number.isInteger(days) || days === 0) throw new CliError(EXIT.usage, "--days expects a whole number of days, not 0");
-    const model = ((await api.call("GET", "/api/ui-settings")) as { settings: { "tasks.model": { type: string; start: string | null; end: string | null; pauses?: string | null } | null } }).settings["tasks.model"];
+    const ui = ((await api.call("GET", "/api/ui-settings")) as { settings: { "tasks.model": { type: string; start: string | null; end: string | null; pauses?: string | null } | null; "calendar.holidays"?: unknown } }).settings;
+    const model = ui["tasks.model"];
     if (!model?.start || !model.end) throw new CliError(EXIT.invalid, "scheduling is off: set tasks.model with start and end (ADR-0059)");
+    // Working days skip the studio's holidays, as on the server and the Gantt (ADR-0071 amendment "holidays").
+    const holidays = holidaySet(ui["calendar.holidays"]);
     const found = (await api.call("POST", "/api/query", { type: model.type, filter: { field: "id", op: "in", value: ids }, limit: ids.length })) as { records: Array<{ id: number; version: number; fields: Record<string, unknown> }> };
     const byId = new Map(found.records.map((r) => [r.id, r]));
     // A date moves by whole days (working days with --working-days); a date-time by as many 24-hour days.
     const shifted = (v: unknown, id: number) => {
       if (typeof v !== "string") return undefined;
-      if (/^\d{4}-\d{2}-\d{2}$/.test(v)) return working ? addWorkdaysTo(v, days) : addDays(v, days);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(v)) return working ? addWorkdaysTo(v, days, holidays) : addDays(v, days);
       if (working) throw new CliError(EXIT.invalid, `task ${id}: --working-days needs date fields, not date-times`);
       const t = Date.parse(v);
       if (!Number.isFinite(t)) throw new CliError(EXIT.invalid, `task ${id} has a date that cannot be read: ${v}`);
@@ -1164,7 +1177,7 @@ async function tasks(rest: string[], io: Io): Promise<unknown> {
       // In working days, a task with both dates keeps its working days, segment by segment when it is split: the same
       // dates the server takes its pauses along to (ADR-0071).
       if (working && typeof s0 === "string" && typeof e0 === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s0) && /^\d{4}-\d{2}-\d{2}$/.test(e0) && s0 <= e0) {
-        const next = shiftWorkdays({ start: s0, end: e0, pauses: model.pauses ? ((r.fields[model.pauses] as DayRange[] | null | undefined) ?? null) : null }, days);
+        const next = shiftWorkdays({ start: s0, end: e0, pauses: model.pauses ? ((r.fields[model.pauses] as DayRange[] | null | undefined) ?? null) : null }, days, holidays);
         return { id, version: r.version, start: next.start, end: next.end };
       }
       const start = shifted(s0, id);
@@ -1995,6 +2008,24 @@ async function filesOnDisk(command: string, rest: string[], io: Io): Promise<unk
     if (e instanceof PathError) throw new CliError(EXIT.invalid, e.message);
     throw e;
   }
+}
+
+async function calendar(rest: string[], io: Io): Promise<unknown> {
+  const usage = "calendar holidays list | calendar holidays add DATE NAME... [--yearly] | calendar holidays remove DATE";
+  const [area, sub, ...more] = rest;
+  if (area !== "holidays") throw new CliError(EXIT.usage, usage);
+  if (sub === "list") return (await client(io)).call("GET", "/api/calendar/holidays");
+  if (sub === "add") {
+    const { values, positionals } = parse(more, { yearly: { type: "boolean" } });
+    const [date, ...name] = positionals;
+    if (!date || !name.length) throw new CliError(EXIT.usage, "calendar holidays add DATE NAME... [--yearly]");
+    return (await client(io)).call("POST", "/api/calendar/holidays", { date, name: name.join(" "), ...(values.yearly ? { yearly: true } : {}) });
+  }
+  if (sub === "remove") {
+    const [date] = need(more, 1, "calendar holidays remove DATE");
+    return (await client(io)).call("DELETE", `/api/calendar/holidays/${enc(date)}`);
+  }
+  throw new CliError(EXIT.usage, usage);
 }
 
 async function settings(rest: string[], io: Io): Promise<unknown> {

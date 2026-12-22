@@ -7,7 +7,7 @@ import type { LoadedSchema } from "../meta/meta.ts";
 import { queryRecords, QueryError } from "../data/query.ts";
 import { applyBatch, ConflictError, type WriteOp } from "../data/write.ts";
 import { canonical, type StoredRecord } from "../data/records.ts";
-import { loadSettings } from "../settings.ts";
+import { holidaysOf, loadSettings } from "../settings.ts";
 import { isTasksModel, modelFor } from "./model.ts";
 import { addWorkdaysTo, dayNumber, fitPauses, normalizeFieldValue, shiftSplit, shiftWorkdays, workdayDiffOf, type DayRange } from "@coreline/shared";
 
@@ -124,7 +124,9 @@ export function shiftAmounts(moved: ReadonlyMap<number, number>, dependents: Rea
 }
 
 export async function scheduleTask(pool: pg.Pool, schema: LoadedSchema, access: Access, input: ScheduleInput): Promise<ScheduleResult> {
-  const stored = (await loadSettings(pool))["tasks.model"];
+  const settings = await loadSettings(pool);
+  const stored = settings["tasks.model"];
+  const holidays = holidaysOf(settings);
   const model = isTasksModel(stored) ? modelFor(stored, access) : null;
   if (!model || !model.start || !model.end) throw new QueryError("scheduling needs tasks.model with start and end fields you may see (ADR-0059)");
   const shift = input.shift ?? "none";
@@ -179,8 +181,8 @@ export async function scheduleTask(pool: pg.Pool, schema: LoadedSchema, access: 
         const de = diffDays(e0, e1);
         const now = current.fields[pauses] as DayRange[] | null;
         // In working days, a move that keeps every segment's working days takes the pauses along segment by segment.
-        const wd = working && now && ds !== 0 ? workdayDiffOf(s0, s1) : null;
-        const along = wd ? shiftWorkdays({ start: s0 as string, end: e0 as string, pauses: now }, wd) : null;
+        const wd = working && now && ds !== 0 ? workdayDiffOf(s0, s1, holidays) : null;
+        const along = wd ? shiftWorkdays({ start: s0 as string, end: e0 as string, pauses: now }, wd, holidays) : null;
         if (along && along.start === s1 && along.end === e1) next = fitPauses(s1, e1, along.pauses);
         else next = fitPauses(s1, e1, ds !== null && ds === de && ds !== 0 && now ? shiftSplit({ start: s0 as string, end: e0 as string, pauses: now }, ds).pauses : now);
       }
@@ -192,7 +194,7 @@ export async function scheduleTask(pool: pg.Pool, schema: LoadedSchema, access: 
     // working days passed; otherwise milliseconds.
     const by = (k: string) => {
       if (!(k in fields)) return null;
-      if (working) return workdayDiffOf(current.fields[k], fields[k]);
+      if (working) return workdayDiffOf(current.fields[k], fields[k], holidays);
       const a = ms(current.fields[k]);
       const b = ms(fields[k]);
       return a !== null && b !== null ? b - a : null;
@@ -241,15 +243,15 @@ export async function scheduleTask(pool: pg.Pool, schema: LoadedSchema, access: 
         const s0 = dayNumber(v[start]) !== null ? (v[start] as string) : null;
         const e0 = dayNumber(v[end]) !== null ? (v[end] as string) : null;
         if (s0 && e0 && s0 <= e0) {
-          const next = shiftWorkdays({ start: s0, end: e0, pauses: pauses ? fitPauses(s0, e0, v[pauses]) : null }, n);
+          const next = shiftWorkdays({ start: s0, end: e0, pauses: pauses ? fitPauses(s0, e0, v[pauses]) : null }, n, holidays);
           const f: Record<string, unknown> = { [start]: next.start, [end]: next.end };
           if (pauses && canonical(next.pauses) !== canonical(v[pauses] ?? null)) f[pauses] = next.pauses;
           return f;
         }
         // Inverted or with one date: each date on its own.
         const f: Record<string, unknown> = {};
-        if (s0) f[start] = addWorkdaysTo(s0, n);
-        if (e0) f[end] = addWorkdaysTo(e0, n);
+        if (s0) f[start] = addWorkdaysTo(s0, n, holidays);
+        if (e0) f[end] = addWorkdaysTo(e0, n, holidays);
         return Object.keys(f).length ? f : null;
       };
       const upstreamOf = (r: StoredRecord) => (Array.isArray(r.fields[deps]) ? (r.fields[deps] as Array<{ id: number }>).map((x) => x.id) : []);

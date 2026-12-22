@@ -9,7 +9,7 @@ import { fieldValueExpr, linkExpressions } from "../filter/compile.ts";
 import type { StoredRecord } from "../data/records.ts";
 import type { TasksModel } from "../tasks/model.ts";
 import { workloadFor, type WorkloadModel } from "./workload-model.ts";
-import { weekday, workdaysBetween } from "@coreline/shared";
+import { isWorkday, NO_HOLIDAYS, weekday, workdaysBetween, type HolidaySet } from "@coreline/shared";
 
 const DAY = 86_400_000;
 export const MAX_WEEKS = 26;
@@ -93,8 +93,9 @@ type GridOut<C> = { weeks: string[]; people: Array<WorkPerson & { unscheduled: {
  * The grid for weeks starting at `firstMonday`, summed task by task as they are read: each task's bid spread evenly
  * over the working days from its start to its end and shared between its assignees (one date: that day), bookings
  * counted at their share of each working day, leave taken off the capacity. Tasks without dates or bid are
- * unscheduled. Cells hold sums and a task count; with `detail`, each also lists its tasks (ADR-0064 amendment of
- * 2026-12-22: the grid leaves them to the cell read). Nothing is kept per task, so tasks need no objects.
+ * unscheduled. Holidays are not working days: a week's capacity is its working days less leave. Cells hold sums and a
+ * task count; with `detail`, each also lists its tasks (ADR-0064 amendment of 2026-12-22: the grid leaves them to the
+ * cell read). Nothing is kept per task, so tasks need no objects.
  */
 export class WorkloadSum {
   readonly rangeEnd: number;
@@ -106,16 +107,25 @@ export class WorkloadSum {
   private readonly lists: Array<Map<number, number>> | null;
   private readonly unscheduled: { count: number; days: number }[];
   private readonly rows: number[] = [];
+  private readonly holidays: HolidaySet;
+  /** Working days before each day of the range, so a span inside it is counted with two reads, holidays or not. */
+  private readonly before: Int32Array;
+  /** Working days of each week. */
+  private readonly weekDays: number[];
 
   readonly firstMonday: number;
   readonly weeks: number;
   readonly people: WorkPerson[];
 
-  constructor(firstMonday: number, weeks: number, people: WorkPerson[], detail = false) {
+  constructor(firstMonday: number, weeks: number, people: WorkPerson[], detail = false, holidays: HolidaySet = NO_HOLIDAYS) {
     this.firstMonday = firstMonday;
     this.weeks = weeks;
     this.people = people;
+    this.holidays = holidays;
     this.rangeEnd = firstMonday + weeks * 7 - 1;
+    this.before = new Int32Array(this.rangeEnd - firstMonday + 2);
+    for (let d = firstMonday; d <= this.rangeEnd; d++) this.before[d - firstMonday + 1] = this.before[d - firstMonday]! + (isWorkday(d, holidays) ? 1 : 0);
+    this.weekDays = Array.from({ length: weeks }, (_, w) => this.inRange(firstMonday + w * 7, firstMonday + w * 7 + 6));
     this.index = new Map(people.map((p, i) => [p.id, i]));
     // Flat arrays, a slot per person and week: tens of thousands of tasks add into them.
     const size = people.length * weeks;
@@ -125,6 +135,11 @@ export class WorkloadSum {
     this.count = new Uint32Array(size);
     this.lists = detail ? Array.from({ length: size }, () => new Map()) : null;
     this.unscheduled = people.map(() => ({ count: 0, days: 0 }));
+  }
+
+  /** Working days from `from` to `to`, both in the range. */
+  private inRange(from: number, to: number): number {
+    return this.before[to - this.firstMonday + 1]! - this.before[from - this.firstMonday]!;
   }
 
   /** Adds a task. `assignees` is not kept, so a caller may reuse the array. `shares`: how many share the bid. */
@@ -150,9 +165,9 @@ export class WorkloadSum {
     const to = Math.max(start ?? end!, end ?? start!);
     if (to < firstMonday || from > rangeEnd) return;
     // The bid is spread over all the task's working days (counted, however long the task); in the range, each week
-    // takes its share by the working days it holds, counted without walking the days. A task only on a weekend counts
+    // takes its share by the working days it holds, counted without walking the days. A task only on days off counts
     // on its days as they are.
-    const total = workdaysBetween(from, to);
+    const total = workdaysBetween(from, to, this.holidays);
     const weekendOnly = total === 0;
     const perDay = bid / (weekendOnly ? to - from + 1 : total) / shares;
     const lo = Math.max(from, firstMonday);
@@ -160,7 +175,7 @@ export class WorkloadSum {
     for (let w = Math.floor((lo - firstMonday) / 7); w <= Math.floor((hi - firstMonday) / 7); w++) {
       const ws = Math.max(lo, firstMonday + w * 7);
       const we = Math.min(hi, firstMonday + w * 7 + 6);
-      const days = weekendOnly ? we - ws + 1 : workdaysBetween(ws, we);
+      const days = weekendOnly ? we - ws + 1 : this.inRange(ws, we);
       if (days <= 0) continue;
       const share = micro(perDay * days);
       for (const i of rows) {
@@ -190,7 +205,7 @@ export class WorkloadSum {
     const lo = Math.max(b.from, firstMonday);
     const hi = Math.min(b.to, rangeEnd);
     for (let w = Math.floor((lo - firstMonday) / 7); lo <= hi && w <= Math.floor((hi - firstMonday) / 7); w++) {
-      const days = workdaysBetween(Math.max(lo, firstMonday + w * 7), Math.min(hi, firstMonday + w * 7 + 6));
+      const days = this.inRange(Math.max(lo, firstMonday + w * 7), Math.min(hi, firstMonday + w * 7 + 6));
       if (b.leave) this.leave[i * weeks + w]! += b.share * days;
       else this.booked[i * weeks + w]! += b.share * days;
     }
@@ -200,7 +215,8 @@ export class WorkloadSum {
     const taskDays = this.taskDays[k]! / MICRO;
     const booked = this.booked[k]!;
     const leave = this.leave[k]!;
-    const capacity = Math.max(0, 5 - leave);
+    const weekDays = this.weekDays[k % this.weeks]!;
+    const capacity = Math.max(0, weekDays - leave);
     const used = Math.max(taskDays, booked);
     const load = capacity > 0 ? used / capacity : used > 0 ? null : 0;
     return {
@@ -210,7 +226,7 @@ export class WorkloadSum {
       leave: round(leave),
       load: load === null ? null : round(load),
       // Over when the work passes what is left after leave, or bookings and leave pass the week.
-      over: load === null || load > 1 + 1e-9 || booked + leave > 5 + 1e-9,
+      over: load === null || load > 1 + 1e-9 || booked + leave > weekDays + 1e-9,
       count: this.lists ? this.lists[k]!.size : this.count[k]!,
     };
   }
@@ -244,10 +260,10 @@ export class WorkloadSum {
 }
 
 /** The grid from tasks and bookings at hand (the pure form of `WorkloadSum`). */
-export function computeWorkload(firstMonday: number, weeks: number, people: WorkPerson[], tasks: WorkTask[], bookings: WorkBooking[]): GridOut<WorkCell>;
-export function computeWorkload(firstMonday: number, weeks: number, people: WorkPerson[], tasks: WorkTask[], bookings: WorkBooking[], options: { detail: true }): GridOut<WorkCellDetail>;
-export function computeWorkload(firstMonday: number, weeks: number, people: WorkPerson[], tasks: WorkTask[], bookings: WorkBooking[], options?: { detail: true }) {
-  const sum = new WorkloadSum(firstMonday, weeks, people, options?.detail === true);
+export function computeWorkload(firstMonday: number, weeks: number, people: WorkPerson[], tasks: WorkTask[], bookings: WorkBooking[], holidays?: HolidaySet): GridOut<WorkCell>;
+export function computeWorkload(firstMonday: number, weeks: number, people: WorkPerson[], tasks: WorkTask[], bookings: WorkBooking[], holidays: HolidaySet | undefined, options: { detail: true }): GridOut<WorkCellDetail>;
+export function computeWorkload(firstMonday: number, weeks: number, people: WorkPerson[], tasks: WorkTask[], bookings: WorkBooking[], holidays: HolidaySet = NO_HOLIDAYS, options?: { detail: true }) {
+  const sum = new WorkloadSum(firstMonday, weeks, people, options?.detail === true, holidays);
   for (const t of tasks) sum.task(t.id, t.assignees, t.shares ?? t.assignees.length, t.bid, t.start, t.end);
   for (const b of bookings) sum.booking(b);
   return options?.detail ? sum.detailed() : sum.result();
@@ -500,7 +516,7 @@ interface Parts {
  * The grid read under the reader's permissions: its people, their tasks and bookings, summed as they come. `detail`
  * keeps each cell's tasks (a cell read).
  */
-async function readParts(pool: pg.Pool, schema: LoadedSchema, access: Access, all: { model: WorkloadModel | null; tasks: TasksModel | null }, input: WorkloadInput, detail = false): Promise<Parts> {
+async function readParts(pool: pg.Pool, schema: LoadedSchema, access: Access, all: { model: WorkloadModel | null; tasks: TasksModel | null; holidays?: HolidaySet }, input: WorkloadInput, detail = false): Promise<Parts> {
   const model = workloadFor(all.model, all.tasks, access);
   const tm = all.tasks;
   if (!model || !tm?.start || !tm.end) throw new QueryError("the workload is off: workload.model and tasks.model with start and end are needed, and visible to you");
@@ -533,7 +549,7 @@ async function readParts(pool: pg.Pool, schema: LoadedSchema, access: Access, al
       return { id: r.id, name: String((display ? r.fields[display] : null) ?? `#${r.id}`), group: group !== undefined && groupType ? { type: groupType, id: group } : null };
     })
     .sort((a, b) => a.name.localeCompare(b.name) || a.id - b.id);
-  const sum = new WorkloadSum(firstMonday, input.weeks, people, detail);
+  const sum = new WorkloadSum(firstMonday, input.weeks, people, detail, all.holidays);
   if (!people.length) return { sum, bookingRecords: [], truncated: peopleRead.cut };
   const refs = people.map((p) => ({ type: model.person, id: p.id }));
   // Every person the reader sees is a row: no need to narrow the tasks to them in SQL.
@@ -618,7 +634,7 @@ async function readBookings(
 }
 
 /** Reads the grid (ADR-0064) under the reader's permissions: sums per cell, without the tasks behind them. */
-export async function readWorkload(pool: pg.Pool, schema: LoadedSchema, access: Access, all: { model: WorkloadModel | null; tasks: TasksModel | null }, input: WorkloadInput): Promise<WorkloadGrid> {
+export async function readWorkload(pool: pg.Pool, schema: LoadedSchema, access: Access, all: { model: WorkloadModel | null; tasks: TasksModel | null; holidays?: HolidaySet }, input: WorkloadInput): Promise<WorkloadGrid> {
   const parts = await readParts(pool, schema, access, all, input);
   return { ...parts.sum.result(), truncated: parts.truncated };
 }
@@ -666,7 +682,7 @@ export interface WorkloadCell {
  * same rules and permissions as the grid, for one person and one week, so its sums match the grid's cell. Null when
  * the reader cannot see the person.
  */
-export async function readWorkloadCell(pool: pg.Pool, schema: LoadedSchema, access: Access, all: { model: WorkloadModel | null; tasks: TasksModel | null }, input: WorkloadCellInput): Promise<WorkloadCell | null> {
+export async function readWorkloadCell(pool: pg.Pool, schema: LoadedSchema, access: Access, all: { model: WorkloadModel | null; tasks: TasksModel | null; holidays?: HolidaySet }, input: WorkloadCellInput): Promise<WorkloadCell | null> {
   const parts = await readParts(pool, schema, access, all, { from: input.week, weeks: 1, people: [input.person], ...(input.project !== undefined ? { project: input.project } : {}), ...(input.timeZone ? { timeZone: input.timeZone } : {}) }, true);
   const person = parts.sum.people[0];
   if (!person) return null;
