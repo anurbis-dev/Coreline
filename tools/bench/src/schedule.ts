@@ -13,7 +13,7 @@ import { adminAccess } from "../../../apps/server/src/auth/permissions.ts";
 import { updateSettings } from "../../../apps/server/src/settings.ts";
 import { scheduleTask } from "../../../apps/server/src/tasks/schedule.ts";
 import type { TasksModel } from "../../../apps/server/src/tasks/model.ts";
-import { addDays, splitAt, joinPause, shiftWorkdays, type SplitDates } from "../../../packages/shared/src/schedule.ts";
+import { addDays, MAX_MOVES, splitAt, joinPause, shiftWorkdays, type SplitDates } from "../../../packages/shared/src/schedule.ts";
 import { summarize, type Summary } from "./stats.ts";
 
 const argv = process.argv.slice(2);
@@ -81,10 +81,11 @@ const admin = adminAccess({ id: 1, login: "bench", name: "Bench", email: null, i
 
 const WARMUP = 3;
 const RUNS = 30;
-async function measure(fn: (i: number) => Promise<unknown>): Promise<Summary> {
+async function measure(fn: (i: number) => Promise<unknown>, before?: () => Promise<unknown>): Promise<Summary> {
   for (let i = 0; i < WARMUP; i++) await fn(i);
   const sample: number[] = [];
   for (let i = 0; i < RUNS; i++) {
+    if (before) await before();
     const t = performance.now();
     await fn(WARMUP + i);
     sample.push(performance.now() - t);
@@ -114,14 +115,18 @@ const MOVE = 50_001; // the first of a chain, with three tasks after it
 const SPLIT = 60_001;
 /** A multi-selection on the Gantt (ADR-0071): the first tasks of 50 chains. */
 const SELECTED = Array.from({ length: 50 }, (_, i) => 70_001 + 4 * i);
-for (const id of [1, MOVE, SPLIT, ...SELECTED]) await load(id);
-async function saveMany(ids: number[], i: number, working = false) {
+/** A group dragged by its summary bar (ADR-0075): as many tasks as one call moves, the first tasks of 500 chains. */
+const GROUP = Array.from({ length: MAX_MOVES }, (_, i) => 80_001 + 4 * i);
+for (const id of [1, MOVE, SPLIT, ...SELECTED, ...GROUP]) await load(id);
+async function saveMany(ids: number[], i: number, working = false, shift: "dependents" | "none" = "dependents") {
   const next = new Map(ids.map((id) => [id, nudge(id, i, working)]));
-  const res = await scheduleTask(pool, schema, admin, { moves: ids.map((id) => ({ id, version: state.get(id)!.version, start: next.get(id)!.start, end: next.get(id)!.end })), shift: "dependents", ...(working ? { days: "working" as const } : {}) });
+  const res = await scheduleTask(pool, schema, admin, { moves: ids.map((id) => ({ id, version: state.get(id)!.version, start: next.get(id)!.start, end: next.get(id)!.end })), shift, ...(working ? { days: "working" as const } : {}) });
   res.records.forEach((r, k) => state.set(ids[k]!, { version: r.version, dates: next.get(ids[k]!)! }));
   return res;
 }
-const cases: Array<[string, number, (i: number) => Promise<unknown>]> = [
+/** Not measured: the table vacuumed before a save, which merges the GIN indexes' pending entries (as autovacuum does). */
+const vacuumed = () => pool.query("VACUUM e_task");
+const cases: Array<[string, number, (i: number) => Promise<unknown>, (() => Promise<unknown>)?]> = [
   ["Move one task", 150, (i) => save(MOVE, nudge(MOVE, i), false, false)],
   ["Move one task with its 3 dependents", 150, (i) => save(MOVE, nudge(MOVE, i), true, false)],
   [
@@ -140,13 +145,22 @@ const cases: Array<[string, number, (i: number) => Promise<unknown>]> = [
   // ADR-0075: the push walks the same tasks and moves each only as far as its link's kind and lag need. The hub moves
   // a week later each time, so every save pushes the tasks its last push left at their bounds.
   [`Push from the hub task, ${FAN} dependents of every kind and lag, in working days`, 300, () => save(1, shiftWorkdays(state.get(1)!.dates, 5), "push", false, true)],
+  // ADR-0075: a group's summary dragged, the most tasks one call moves (waiting tasks left), in working days.
+  [`Move a group of ${GROUP.length} tasks by its summary, in working days`, 1000, (i) => saveMany(GROUP, i, true, "none")],
+  // Back to back, each save's 2,000 new row versions add pending entries to the dependency list's GIN index, which every
+  // walk query scans until the list is merged: the worst case. The second case merges it before each save, as
+  // autovacuum does between drags minutes apart.
+  [`Move a group of ${GROUP.length} tasks by its summary with their ${GROUP.length * 3} dependents, in working days, back to back`, 2000, (i) => saveMany(GROUP, i, true)],
+  [`Move a group of ${GROUP.length} tasks by its summary with their ${GROUP.length * 3} dependents, in working days, index merged`, 1000, (i) => saveMany(GROUP, i, true), vacuumed],
 ];
 const rows: Array<[string, Summary, number]> = [];
-for (const [name, budget, fn] of cases) {
+const ONLY = arg("--only", "");
+for (const [name, budget, fn, before] of cases) {
+  if (ONLY && !name.includes(ONLY)) continue;
   // Each case starts from a vacuumed table, as autovacuum keeps it: otherwise the dead rows of the cases before it
   // (every save writes new row versions) are measured as part of the later cases.
   await pool.query("VACUUM ANALYZE e_task");
-  const s = await measure(fn);
+  const s = await measure(fn, before);
   rows.push([name, s, budget]);
   console.log(`${name.padEnd(56)} p50 ${s.p50.toFixed(1)} ms  p95 ${s.p95.toFixed(1)} ms`);
 }

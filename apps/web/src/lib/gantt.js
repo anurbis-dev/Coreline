@@ -478,6 +478,51 @@ export function groupDrag(bars, gm, mode, days, workdays = false) {
 }
 
 /**
+ * @typedef {{ from: number, to: number, milestones: number[], dated: number, undated: number }} Summary
+ *   `from`/`to`: the group's span in days (`to` excluded); `milestones`: the days of its milestones' points, sorted
+ *   (the middle of the day on dates, the instant on date-times, as `barEdges` draws them); `dated`/`undated`: how many
+ *   of its tasks have a bar and how many have none
+ */
+
+/**
+ * A group's summary bar (ADR-0075 amendment "group summary bars"): the earliest start to the latest end of its tasks'
+ * bars. A milestone counts as its point (on date-times its `from` equals its `to`); a task with no dates is counted
+ * apart. Null when no task of the group has a date.
+ * @param {Iterable<Bar | null>} bars one per task of the group
+ * @returns {Summary | null}
+ */
+export function summaryOf(bars) {
+  let from = Infinity;
+  let to = -Infinity;
+  let dated = 0;
+  let undated = 0;
+  /** @type {number[]} */
+  const milestones = [];
+  for (const bar of bars) {
+    if (!bar) {
+      undated++;
+      continue;
+    }
+    dated++;
+    if (bar.from < from) from = bar.from;
+    if (bar.to > to) to = bar.to;
+    if (bar.milestone) milestones.push((bar.from + bar.to) / 2);
+  }
+  if (!dated) return null;
+  milestones.sort((a, b) => a - b);
+  return { from, to, milestones, dated, undated };
+}
+
+/**
+ * The working-day drag of a summary: the bar the days are counted from, its start, as a moved bar of the group would be.
+ * @param {Summary} summary
+ * @returns {Bar}
+ */
+export function summaryBar(summary) {
+  return { from: summary.from, to: Math.max(summary.to, summary.from + 1), start: true, end: true };
+}
+
+/**
  * The tasks whose bars a marquee touches: rows `first` to `last` (both included) and the days from `from` to `to`
  * (`to` excluded), in row order.
  * @param {(index: number) => { id: number, bar: Bar | null } | null} rowAt a task row's id and bar; null for a group
