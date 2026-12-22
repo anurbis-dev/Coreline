@@ -15,7 +15,7 @@ import { confirmRegenerate } from "../regenerate-dialog.js";
 
 /** @typedef {import("../ct-grid.js").CtGrid} Page */
 
-const MAX_BULK = 5000;
+export const MAX_BULK = 5000;
 
 export class BatchBar {
   el = h("div", { class: "ct-batch", role: "toolbar", hidden: true });

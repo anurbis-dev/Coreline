@@ -39,3 +39,14 @@ export function marqueeSelection(selected, rows, additive) {
   }
   return next;
 }
+
+/**
+ * The selection a context menu acts on (Finder, Airtable): a row inside the selection keeps it; a row outside it is
+ * selected alone first. Returns the same set when it is kept.
+ * @param {Set<number>} selected
+ * @param {number} id the row the menu opened on
+ * @returns {Set<number>}
+ */
+export function contextSelection(selected, id) {
+  return selected.has(id) ? selected : new Set([id]);
+}
