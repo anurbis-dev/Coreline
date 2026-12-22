@@ -14,6 +14,8 @@ export const UPLOAD_HOURS = 24;
 export const URL_SECONDS = 6 * 3600;
 /** Thumbnail picture kinds, best first (ADR-0028). */
 const PICTURE_KINDS = ["thumb", "poster", "web", "original"];
+/** The big picture of a file, best first (ADR-0078): a header's picture. */
+const LARGE_PICTURE_KINDS = ["web", "poster", "original", "thumb"];
 const BROWSER_IMAGES: ReadonlySet<string> = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
 const MAX_ORIGINAL_PICTURE = 10 * 1024 ** 2;
 /** Archive directories kept in memory (ADR-0040): the last ones read, by file and stored key. */
@@ -296,8 +298,10 @@ export class FileService {
    * A small picture per file for thumbnails (ADR-0028): the thumb rendition, a video's poster, an image's web
    * rendition, or the original when browsers show it and it is small. A file the media worker is still processing
    * and that has none of these yet is marked `processing` (ADR-0061); other files without one are left out.
+   * A picture carries its dominant colour when the worker found one (ADR-0078). With `large`, it also carries the best
+   * big picture: the web rendition, a video's poster, a browser original up to 10 MB, else the small one.
    */
-  async pictures(fileIds: number[], baseUrl = ""): Promise<Map<number, Picture>> {
+  async pictures(fileIds: number[], baseUrl = "", options: { large?: boolean } = {}): Promise<Map<number, Picture>> {
     const out = new Map<number, Picture>();
     if (!fileIds.length) return out;
     const r = await this.pool.query(
@@ -312,6 +316,9 @@ export class FileService {
     const signed = (id: number, kind: string) => `${baseUrl}/api/media/${id}/${kind}?exp=${exp}&sig=${this.sign(id, kind, exp)}${kind === "original" ? "" : (versions.get(id) ?? "")}`;
     const rank = (kind: string) => PICTURE_KINDS.indexOf(kind);
     const best = new Map<number, { kind: string; width: number | null; height: number | null }>();
+    const large = new Map<number, { kind: string; width: number | null; height: number | null }>();
+    const largeRank = (kind: string) => LARGE_PICTURE_KINDS.indexOf(kind);
+    const colors = new Map<number, string>();
     const processing = new Set<number>();
     const scrubs = new Map<number, Omit<ScrubSprite, "url">>();
     for (const row of r.rows) {
@@ -323,22 +330,30 @@ export class FileService {
         if (layout) scrubs.set(id, layout);
         continue;
       }
-      const options: Array<{ kind: string; width: number | null; height: number | null }> = [];
-      if (row.kind && String(row.r_mime).startsWith("image/")) options.push({ kind: row.kind, width: row.r_width, height: row.r_height });
-      if (!row.original_deleted_at && BROWSER_IMAGES.has(row.mime) && Number(row.size) <= MAX_ORIGINAL_PICTURE) options.push({ kind: "original", width: row.width, height: row.height });
-      for (const o of options) {
+      const color = (row.r_extra as { color?: unknown } | null)?.color;
+      if (typeof color === "string" && /^#[0-9a-f]{6}$/.test(color) && (row.kind === "thumb" || !colors.has(id))) colors.set(id, color);
+      const choices: Array<{ kind: string; width: number | null; height: number | null }> = [];
+      if (row.kind && String(row.r_mime).startsWith("image/")) choices.push({ kind: row.kind, width: row.r_width, height: row.r_height });
+      if (!row.original_deleted_at && BROWSER_IMAGES.has(row.mime) && Number(row.size) <= MAX_ORIGINAL_PICTURE) choices.push({ kind: "original", width: row.width, height: row.height });
+      for (const o of choices) {
         const current = best.get(id);
         if (!current || rank(o.kind) < rank(current.kind)) best.set(id, o);
+        const big = large.get(id);
+        if (options.large && (!big || largeRank(o.kind) < largeRank(big.kind))) large.set(id, o);
       }
     }
     for (const [id, b] of best) {
       // Hover scrubbing goes with a video's poster; not while the file is processed again, as its sprite may change.
       const layout = b.kind === "poster" && !processing.has(id) ? scrubs.get(id) : undefined;
       // A picture shown while the file is processed again carries the mark too, so the thumbnail can say so.
+      const big = large.get(id);
+      const color = colors.get(id);
       out.set(id, {
         url: signed(id, b.kind),
         width: b.width,
         height: b.height,
+        ...(color ? { color } : {}),
+        ...(big ? { large: { url: signed(id, big.kind), width: big.width, height: big.height } } : {}),
         ...(layout ? { scrub: { url: signed(id, "scrub"), ...layout } } : {}),
         ...(processing.has(id) ? { processing: true as const } : {}),
       });

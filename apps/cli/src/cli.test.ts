@@ -622,6 +622,14 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     assert.equal((await cli("admin", ["query", "task", "--columns", '[{"path":"nope.x"}]'])).code, EXIT.invalid);
   });
 
+  test("a project banner field and its picture column (ADR-0078)", async () => {
+    await ok("admin", ["schema", "add-field", "project", "banner", "--label", "Banner", "--type", "image"]);
+    const r = await ok("admin", ["query", "project", "--columns", '[{"picture":{"field":"banner","large":true}}]']);
+    assert.ok(r.records.length > 0);
+    assert.equal(r.records[0].columns["@picture:banner"], null, "no banner uploaded yet");
+    assert.equal((await cli("admin", ["query", "project", "--columns", '[{"picture":{"field":"name"}}]'])).code, EXIT.invalid);
+  });
+
   test("views, search, and activity", async () => {
     const v = await ok("admin", ["views", "create", "task", "--name", "Mine", "--shared", "true", "--definition", '{"filter":{"search":"anim"},"fields":["name","status"]}']);
     assert.equal((await ok("ann", ["views", "list", "task"])).views[0].name, "Mine");

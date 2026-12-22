@@ -248,6 +248,14 @@
           "settings": {
             "decimals": 3
           }
+        },
+        {
+          "key": "banner",
+          "label": "Banner",
+          "type": "image",
+          "required": false,
+          "filterable": false,
+          "settings": {}
         }
       ]
     },
