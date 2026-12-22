@@ -93,3 +93,22 @@ export function windowRange(offsets, top, height, margin) {
   if (rows <= 0) return { first: 0, last: 0 };
   return { first: Math.max(0, rowAt(top) - margin), last: Math.min(rows, rowAt(top + height) + 1 + margin) };
 }
+
+/** People a dashboard's heatmap draws at most (ADR-0074); the workload page shows them all. */
+export const HEAT_PEOPLE = 100;
+
+/**
+ * Where a dashboard's heatmap leads: the workload page of the project (or the studio's), from the heatmap's first
+ * week, with its number of weeks and its group, which the page keeps in its address.
+ * @param {number | null} projectId
+ * @param {{ from?: unknown, weeks?: unknown, group?: unknown }} read the heatmap's read body
+ */
+export function workloadHref(projectId, read) {
+  const q = new URLSearchParams();
+  if (typeof read.from === "string") q.set("from", mondayOf(read.from));
+  if (typeof read.weeks === "number") q.set("weeks", String(read.weeks));
+  if (typeof read.group === "number") q.set("group", String(read.group));
+  const base = projectId === null ? "/workload" : `/projects/${projectId}/workload`;
+  const query = q.toString();
+  return query ? `${base}?${query}` : base;
+}

@@ -13,6 +13,8 @@ import {
   fieldsOfKind,
   fitState,
   groupLevels,
+  HEAT_STARTS,
+  HEAT_WEEK_CHOICES,
   isChartDisplay,
   MAX_VIEW_ROWS,
   newState,
@@ -30,6 +32,7 @@ import { countConditions } from "../lib/grid-state.js";
 import { NAMES_EVENT, links } from "../lib/links.js";
 import { MAX_WIDGETS, readManyBody } from "../lib/overview.js";
 import { choicesOf } from "../lib/schema.js";
+import { loadUiSettings, workloadModelOf } from "../lib/ui-settings.js";
 import { editFilter } from "./ct-filter-dialog.js";
 import { icon } from "../ui/icons.js";
 
@@ -322,8 +325,92 @@ export function openWidgetEditor(page, base) {
     );
   };
 
+  /**
+   * A heatmap's groups of people (the workload model's group field), read once: loading, failed, off (no workload
+   * model), or the groups by name. @type {{ state: "loading" | "failed" | "off" | "ready", groups: { id: number, name: string }[] } | null}
+   */
+  let heatGroups = null;
+  const loadGroups = () => {
+    heatGroups = { state: "loading", groups: [] };
+    loadUiSettings()
+      .then(async (ui) => {
+        const model = workloadModelOf(ui);
+        if (!model) return { state: /** @type {const} */ ("off"), groups: [] };
+        const groupType = model.group ? schema.entityTypes.find((x) => x.key === model.person)?.fields.find((f) => f.key === model.group)?.targets?.[0] : undefined;
+        if (!groupType) return { state: /** @type {const} */ ("ready"), groups: [] };
+        const display = schema.entityTypes.find((x) => x.key === groupType)?.displayField;
+        const r = await api("POST", "/query", { type: groupType, limit: 500 });
+        const groups = (r.records ?? [])
+          .map((/** @type {any} */ x) => ({ id: x.id, name: String((display ? x.fields[display] : null) ?? x.fields.name ?? x.fields.code ?? `#${x.id}`) }))
+          .sort((/** @type {{ name: string }} */ a, /** @type {{ name: string }} */ b) => a.name.localeCompare(b.name));
+        return { state: /** @type {const} */ ("ready"), groups };
+      })
+      .then(
+        (next) => {
+          heatGroups = next;
+          if (s.display === "workload") draw();
+        },
+        () => {
+          heatGroups = { state: "failed", groups: [] };
+          if (s.display === "workload") draw();
+        },
+      );
+  };
+
+  /** The settings of a heatmap: how many weeks, from which, and whose. */
+  function heatRows() {
+    if (!heatGroups) loadGroups();
+    const g = /** @type {NonNullable<typeof heatGroups>} */ (heatGroups);
+    const weekChoices = [...new Set([...HEAT_WEEK_CHOICES, s.weeks])].sort((a, b) => a - b);
+    const weeks = select("weeks", weekChoices.map((n) => ({ value: String(n), label: t("workload.weekCount", { count: n }) })), String(s.weeks), (v) => {
+      s = { ...s, weeks: Number(v) };
+    });
+    const startChoices = [...new Set([...HEAT_STARTS, s.start])].sort((a, b) => a - b);
+    const start = select(
+      "start",
+      startChoices.map((n) => ({ value: String(n), label: n === 0 ? t("heatWidget.thisWeek") : n > 0 ? t("heatWidget.startWeek", { count: n }) : t("heatWidget.startBack", { count: -n }) })),
+      String(s.start),
+      (v) => {
+        s = { ...s, start: Number(v) };
+      },
+    );
+    /** @type {HTMLElement | null} */
+    let group = null;
+    if (g.state === "loading") group = h("span", { class: "ct-muted", role: "status" }, t("heatWidget.groupsLoading"));
+    else if (g.state === "failed")
+      group = h(
+        "span",
+        { class: "ct-form__error", role: "alert" },
+        t("overview.failed"),
+        " ",
+        h("button", { type: "button", class: "ct-button ct-button--quiet", onclick: () => (loadGroups(), draw()) }, t("overview.retry")),
+      );
+    else if (g.groups.length || s.group !== null) {
+      const known = g.groups.some((x) => x.id === s.group);
+      group = select(
+        "group",
+        [
+          { value: "", label: t("heatWidget.everyone") },
+          ...(s.group !== null && !known ? [{ value: String(s.group), label: `#${s.group}` }] : []),
+          ...g.groups.map((x) => ({ value: String(x.id), label: x.name })),
+        ],
+        s.group === null ? "" : String(s.group),
+        (v) => {
+          s = { ...s, group: v ? Number(v) : null };
+        },
+      );
+    }
+    return [
+      formRow(t("heatWidget.weeks"), weeks, { id: weeks.id }),
+      formRow(t("heatWidget.start"), start, { id: start.id }),
+      group ? formRow(t("heatWidget.group"), group, { id: idOf("group") }) : null,
+      g.state === "off" ? hintLine(t("heatWidget.off")) : null,
+    ];
+  }
+
   /** The settings of a grid or a note (PR 4): a saved view and its rows, or the note's text. */
   function otherRows() {
+    if (s.display === "workload") return heatRows();
     if (s.display === "note") {
       const text = /** @type {HTMLTextAreaElement} */ (h("textarea", { class: "ct-input ct-widget-editor__text", id: idOf("text"), rows: "10", maxlength: String(NOTE_MAX) }));
       text.value = s.text;

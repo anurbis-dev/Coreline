@@ -7686,6 +7686,98 @@ a.ct-chart__seg:focus-visible {
   vertical-align: middle;
 }
 
+/* The workload heatmap on a dashboard (ADR-0074): people × weeks, a cell's colour says how full the week is, in the
+   workload page's colours; leave is hatched. The table scrolls inside its card, names stay in view. */
+.ct-heat {
+  max-width: 100%;
+  overflow: auto;
+}
+
+.ct-heat__table {
+  border-collapse: separate;
+  border-spacing: 2px;
+  font-size: var(--ct-text-sm);
+}
+
+.ct-heat__table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--ct-bg-elevated);
+  font-weight: normal;
+  color: var(--ct-text-muted);
+  white-space: nowrap;
+  padding: 0 var(--ct-space-1);
+}
+
+.ct-heat__name {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  max-width: 10rem;
+  padding-right: var(--ct-space-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+  font-weight: normal;
+  background: var(--ct-surface);
+}
+
+.ct-heat__td {
+  padding: 0;
+}
+
+.ct-heat__cell {
+  display: block;
+  width: 100%;
+  min-width: 3rem;
+  min-height: 1.75rem;
+  padding: 0 var(--ct-space-1);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  color: var(--ct-text);
+  cursor: pointer;
+  background: var(--ct-bg-secondary);
+  border: 1px solid transparent;
+  border-radius: var(--ct-radius);
+}
+
+.ct-heat__cell:hover:not(:disabled) {
+  border-color: var(--ct-border-secondary);
+}
+
+.ct-heat__cell:disabled {
+  cursor: default;
+}
+
+.ct-heat__cell--light {
+  background: color-mix(in srgb, var(--ct-accent) 18%, var(--ct-bg-secondary));
+}
+
+.ct-heat__cell--normal {
+  background: color-mix(in srgb, var(--ct-accent) 38%, var(--ct-bg-secondary));
+}
+
+.ct-heat__cell--full {
+  background: color-mix(in srgb, #f2c94c 50%, var(--ct-bg-secondary));
+}
+
+.ct-heat__cell--over {
+  background: color-mix(in srgb, #eb5757 55%, var(--ct-bg-secondary));
+  border-color: #eb5757;
+}
+
+.ct-heat__cell--leave {
+  background-image: repeating-linear-gradient(135deg, transparent 0 6px, color-mix(in srgb, var(--ct-text-muted) 22%, transparent) 6px 8px);
+}
+
+@media (pointer: coarse) {
+  .ct-heat__cell {
+    min-height: var(--ct-touch);
+  }
+}
+
 /* A note on a dashboard (ADR-0074): headings, paragraphs and lists, long words wrap. */
 .ct-note-widget {
   overflow-wrap: anywhere;

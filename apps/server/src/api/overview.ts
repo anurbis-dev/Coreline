@@ -5,7 +5,7 @@ import { validateFilter } from "@coreline/shared";
 import type { Access } from "../auth/permissions.ts";
 
 /** Reads a widget, or a read-many request, may name, and the route each one runs through. */
-export const READS = ["query", "count", "aggregate", "group-counts", "columns", "activity", "members", "view"] as const;
+export const READS = ["query", "count", "aggregate", "group-counts", "columns", "activity", "members", "view", "workload"] as const;
 export type ReadKind = (typeof READS)[number];
 /** What a widget may read: a read of `read-many`, or nothing (`none`, a note: ADR-0074), which is never sent. */
 export type WidgetRead = ReadKind | "none";
@@ -108,11 +108,26 @@ export function isWidget(v: unknown): v is Widget {
   // Displays tied to one read (ADR-0074): a saved view's grid, the workload heatmap, and a note that reads nothing.
   const body = o.body as Record<string, unknown>;
   if (o.display === "grid" || o.read === "view") return o.display === "grid" && o.read === "view" && typeof body.view === "number";
+  if (o.display === "workload" || o.read === "workload") return o.display === "workload" && o.read === "workload" && isWorkloadBody(body);
   if (o.read === "none" || o.display === "note") return o.display === "note" && o.read === "none" && Object.keys(body).length === 0;
   return !(CHART_DISPLAYS as readonly string[]).includes(o.display) || isChart(o.display, o.read, o.body as Record<string, unknown>);
 }
 
 type Obj = Record<string, unknown>;
+
+/**
+ * A workload heatmap's stored body (ADR-0074): how many weeks (1–26), from which week relative to the reader's
+ * current one (`start`, -26–26, default 0), and optionally one group of people. The client turns it into the grid's
+ * read (`from`, `weeks`, `group`) when it reads; the workload route checks that read and its permissions.
+ */
+export function isWorkloadBody(b: Obj): boolean {
+  return (
+    Object.keys(b).every((k) => ["weeks", "start", "group"].includes(k)) &&
+    isInt(b.weeks, 1, 26) &&
+    (b.start === undefined || isInt(b.start, -26, 26)) &&
+    (b.group === undefined || isInt(b.group, 1, Number.MAX_SAFE_INTEGER))
+  );
+}
 
 /** A grouping's field and bucket, or null when it is neither a field path nor `{ field, bucket? }`. */
 function groupOf(g: unknown): { field: string; bucket?: unknown } | null {
@@ -245,6 +260,7 @@ function bodyOk(schema: Schema, read: WidgetRead, b: Obj): boolean {
   if (read === "none") return Object.keys(b).length === 0;
   if (read === "members") return only(b, ["project"]);
   // The saved view itself is checked when its rows are read (404 when not visible, 403 when it does not fit).
+  if (read === "workload") return isWorkloadBody(b);
   if (read === "view") return only(b, ["view", "limit"]) && isInt(b.view, 1, Number.MAX_SAFE_INTEGER) && (b.limit === undefined || isInt(b.limit, 1, 50));
   if (read === "activity")
     return (
@@ -309,7 +325,7 @@ export function overviewFor(setting: OverviewSetting, access: Access, visiblePro
 export function inContext(schema: Schema, read: ReadKind, body: Obj, ctx: { project?: number; timeZone?: string }): Obj {
   const out: Obj = { ...body };
   if (ctx.project !== undefined) {
-    if (read === "activity" || read === "members" || read === "view") out.project ??= ctx.project;
+    if (read === "activity" || read === "members" || read === "view" || read === "workload") out.project ??= ctx.project;
     else if (read !== "columns" && typeof out.type === "string" && schema.types.get(out.type)?.projectScoped) {
       const own = { field: "project", op: "is", value: { type: "project", id: ctx.project } };
       out.filter = out.filter ? { and: [out.filter, own] } : own;

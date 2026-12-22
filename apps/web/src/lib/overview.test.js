@@ -52,6 +52,12 @@ test("which widgets a change makes stale, and what to watch", () => {
   assert.deepEqual(staleWidgets([grid, note], "version"), ["g"]);
   assert.deepEqual(staleWidgets([grid, note], "shot"), []);
   assert.deepEqual(readManyBody([grid, note], 7).requests, [{ key: "g", read: "view", body: { view: 3 } }]);
+  // A workload heatmap: tasks and bookings, from the workload model.
+  const heat = { key: "h", display: "workload", read: "workload", body: { weeks: 4 } };
+  assert.deepEqual(watchedTypes([heat], [], ["task", "booking"]), ["booking", "task"]);
+  assert.deepEqual(watchedTypes([grid], [], ["task", "booking"]), ["version"]);
+  assert.deepEqual(staleWidgets([heat, grid], "booking", ["task", "booking"]), ["h"]);
+  assert.match(readManyBody([heat], null).requests[0]?.body.from, /^\d{4}-\d{2}-\d{2}$/);
 });
 
 test("record pages: notes on their page, the project on its overview, studio types under /data", () => {

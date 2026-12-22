@@ -116,7 +116,7 @@ Dashboards   dashboards list --project ID | --studio      (ADR-0074: pages of wi
              dashboards create --name N (--project ID | --all-projects | --studio) [--shared | --role KEY...] FILE|-
              dashboards update ID [--name N] [--shared | --private | --role KEY...] [--version N] [FILE|-]
              dashboards delete ID                      (FILE: { "widgets": [...] }, widgets as in the overview with grid and options)
-             read-many FILE|-                          ({ "requests": [{ "key", "read": query|count|aggregate|group-counts|columns|activity|members|view, "body" }] })
+             read-many FILE|-                          ({ "requests": [{ "key", "read": query|count|aggregate|group-counts|columns|activity|members|view|workload, "body" }] })
 Journal      journal [--actor LOGIN|ID] [--type T [--id N]] [--project ID] [--op OP] [--from ISO] [--to ISO]
                      [--limit N] [--before CURSOR]   (admin; every event as stored, newest first; T may be _schema,
                      _settings...; CURSOR is the "next" of the previous page)

@@ -175,3 +175,15 @@ test("grid and note widgets (PR 4): their own settings, built in the server's sh
   assert.equal(isEditable(n), true);
   assert.equal(isEditable({ display: "note", read: "count" }), false);
 });
+
+test("a workload heatmap (PR 4): weeks, a start from this week, a group", () => {
+  const start = { ...newState([{ key: "shot", fields: [] }]), display: "workload" };
+  assert.equal(problemOf(start, []), null);
+  assert.deepEqual(widgetOf(start, "h"), { key: "h", display: "workload", read: "workload", body: { weeks: 8 } });
+  const w = widgetOf({ ...start, weeks: 40, start: -2, group: 5, title: "Load" }, "h");
+  assert.deepEqual(w, { key: "h", display: "workload", read: "workload", title: "Load", body: { weeks: 26, start: -2, group: 5 } });
+  const back = stateOf(w);
+  assert.deepEqual([back.weeks, back.start, back.group], [26, -2, 5]);
+  assert.equal(isEditable(w), true);
+  assert.equal(fitsEditor(w, []), true);
+});

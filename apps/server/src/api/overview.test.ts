@@ -60,6 +60,12 @@ test("chart shapes (ADR-0074): each display's groupings and measures are checked
   assert.equal(isWidget({ key: "n", display: "note", read: "none", body: { type: "shot" } }), false);
   assert.equal(isWidget({ key: "n", display: "list", read: "none", body: {} }), false);
   assert.equal(isWidget({ key: "n", display: "note", read: "none", body: {}, options: { text: "x".repeat(4001) } }), false);
+  // The workload heatmap: weeks, a start relative to this week, a group.
+  assert.equal(isWidget({ key: "w", display: "workload", read: "workload", body: { weeks: 8 } }), true);
+  assert.equal(isWidget({ key: "w", display: "workload", read: "workload", body: { weeks: 8, start: -2, group: 4 } }), true);
+  assert.equal(isWidget({ key: "w", display: "workload", read: "workload", body: { weeks: 27 } }), false);
+  assert.equal(isWidget({ key: "w", display: "workload", read: "workload", body: { weeks: 8, from: "2026-01-01" } }), false, "a fixed date is not stored");
+  assert.equal(isWidget({ key: "w", display: "list", read: "workload", body: { weeks: 8 } }), false);
   // Reads other than aggregate never draw a chart.
   assert.equal(isWidget({ key: "c", display: "kpi", read: "count", body: { type: "shot" } }), false);
 });
@@ -221,6 +227,20 @@ describe("project overview", { skip: skipWithoutDb }, () => {
       const seen = (await call("ann", "GET", "/api/ui-settings")).body.settings["ui.overview"].projects[String(project)];
       assert.deepEqual(seen.widgets.map((x: Widget) => x.key), ["grid", "note"]);
       assert.equal((await call("admin", "POST", "/api/read-many", { requests: [{ key: "n", read: "none", body: {} }] })).status, 400, "a note is never read");
+    } finally {
+      assert.equal((await call("admin", "PUT", `/api/projects/${project}/overview`, { widgets: null })).status, 200);
+    }
+  });
+
+  test("a workload heatmap widget reads the grid's sums in the project (ADR-0074)", async () => {
+    const r = await call("admin", "POST", "/api/read-many", { project, timeZone: "Europe/Berlin", requests: [{ key: "w", read: "workload", body: { from: "2026-12-21", weeks: 2 } }] });
+    assert.equal(r.body.results.w.status, 200, JSON.stringify(r.body));
+    assert.deepEqual(r.body.results.w.body.weeks, ["2026-12-21", "2026-12-28"]);
+    assert.ok(Array.isArray(r.body.results.w.body.people));
+    const w = { key: "load", display: "workload", read: "workload", body: { weeks: 4, start: -1 } };
+    assert.equal((await call("admin", "PUT", `/api/projects/${project}/overview`, { widgets: [w] })).status, 200);
+    try {
+      assert.deepEqual((await call("ann", "GET", "/api/ui-settings")).body.settings["ui.overview"].projects[String(project)].widgets, [w]);
     } finally {
       assert.equal((await call("admin", "PUT", `/api/projects/${project}/overview`, { widgets: null })).status, 200);
     }

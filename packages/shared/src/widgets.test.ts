@@ -16,3 +16,10 @@ test("a KPI over a date bucket reads only this period and the previous one", () 
   assert.equal(widgetReadBody({ display: "kpi", body: plain }), plain);
   assert.equal(widgetReadBody({ display: "line", body }), body);
 });
+
+test("a workload heatmap reads from its week relative to today (ADR-0074)", () => {
+  assert.deepEqual(widgetReadBody({ display: "workload", body: { weeks: 8 } }, "2026-12-23"), { from: "2026-12-23", weeks: 8 });
+  assert.deepEqual(widgetReadBody({ display: "workload", body: { weeks: 4, start: -2, group: 5 } }, "2026-12-23"), { from: "2026-12-09", weeks: 4, group: 5 });
+  assert.deepEqual(widgetReadBody({ display: "workload", body: { weeks: 4, start: 1 } }, "2026-12-30"), { from: "2027-01-06", weeks: 4 });
+  assert.match(String(widgetReadBody({ display: "workload", body: { weeks: 1 } }).from), /^\d{4}-\d{2}-\d{2}$/);
+});

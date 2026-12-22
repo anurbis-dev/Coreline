@@ -2256,6 +2256,7 @@
   "widgetEditor.display.burndown": "Burn-down",
   "widgetEditor.display.grid": "Saved view",
   "widgetEditor.display.note": "Text note",
+  "widgetEditor.display.workload": "Workload heatmap",
   "widgetEditor.type": "Records",
   "widgetEditor.by": "By",
   "widgetEditor.splitBy": "Split by",
@@ -2343,5 +2344,23 @@
   "noteWidget.text": "Text",
   "noteWidget.hint": "# Heading, **bold**, *italic*, - list, 1. list, [link](https://…)",
   "noteWidget.noText": "Write the note's text.",
-  "noteWidget.empty": "This note is empty."
+  "noteWidget.empty": "This note is empty.",
+  "heatWidget.empty": "Nobody to show for these weeks.",
+  "heatWidget.cut": "The first {shown} of {count} people; the workload page shows everyone.",
+  "heatWidget.open": "Open workload",
+  "heatWidget.weeks": "Weeks",
+  "heatWidget.start": "Starting",
+  "heatWidget.startWeek": {
+    "one": "{count} week from this week",
+    "other": "{count} weeks from this week"
+  },
+  "heatWidget.startBack": {
+    "one": "{count} week ago",
+    "other": "{count} weeks ago"
+  },
+  "heatWidget.thisWeek": "This week",
+  "heatWidget.group": "Group",
+  "heatWidget.everyone": "Everyone",
+  "heatWidget.groupsLoading": "Loading groups…",
+  "heatWidget.off": "The workload is off in this studio (workload.model and tasks.model settings)."
 }

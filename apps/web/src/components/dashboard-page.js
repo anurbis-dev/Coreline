@@ -28,6 +28,7 @@ import {
   newKey,
   pivotTable,
   pointFilter,
+  readBodyOf,
   valueKey,
 } from "../lib/charts.js";
 import { compact, dragCells, keyMove, layoutOf, moveTo, readingOrder, withPlaces } from "../lib/dashboard-layout.js";
@@ -39,6 +40,9 @@ import { fitsEditor } from "../lib/widget-editor.js";
 import { noteBlocks } from "../lib/note-markdown.js";
 import { applyRowChanges, cellValue, rowsSpec, viewHref } from "../lib/view-widget.js";
 import { resolvePath } from "../lib/field-paths.js";
+import { loadUiSettings, tasksModelOf, workloadModelOf } from "../lib/ui-settings.js";
+import { HEAT_PEOPLE, cellLevel, workloadHref } from "../lib/workload.js";
+import { openWorkloadCell } from "./workload-cell.js";
 import { openWidgetEditor } from "./widget-editor.js";
 import { openMenu } from "../ui/popover.js";
 import { icon } from "../ui/icons.js";
@@ -91,6 +95,10 @@ export class DashboardPage extends HTMLElement {
   cards = new Map();
   /** @type {Array<() => void>} */
   unwatch = [];
+  /** The workload and task models, for a heatmap's cells (ADR-0074), once read. @type {{ model: import("../lib/ui-settings.js").WorkloadModel, tasks: import("../lib/ui-settings.js").TasksModel } | null} */
+  workloadModels = null;
+  /** The task and booking types a heatmap sums: their changes refresh it. @type {string[]} */
+  workloadTypes = [];
   /** Grid widgets' live rows (ADR-0074): one subscription per widget to its shown rows, by key. @type {Map<string, { spec: string, stop: () => void }>} */
   rowSubs = new Map();
   /** Widget keys waiting for a refresh. */
@@ -364,6 +372,29 @@ export class DashboardPage extends HTMLElement {
     this.redraw();
     if (widgets.some((w) => w.read !== "none")) void this.load(widgets.map((w) => w.key));
     this.watch();
+    if (widgets.some((w) => w.read === "workload")) void this.loadWorkloadModels();
+  }
+
+  /**
+   * The workload model a heatmap needs: which types to watch (tasks, bookings) and how a cell's tasks open. The cards
+   * draw without it; it only adds the watch and the cell popover.
+   */
+  async loadWorkloadModels() {
+    const generation = this.generation;
+    try {
+      const ui = await loadUiSettings();
+      if (!this.isConnected || generation !== this.generation) return;
+      const model = workloadModelOf(ui);
+      const tasks = tasksModelOf(ui);
+      this.workloadModels = model && tasks ? { model, tasks } : null;
+      this.workloadTypes = model && tasks ? [tasks.type, ...(model.bookings?.type ? [model.bookings.type] : [])] : [];
+      // Watch the new types too: the subscriptions are made again.
+      for (const stop of this.unwatch) stop();
+      this.unwatch = [];
+      this.watch();
+    } catch {
+      // Without the settings a heatmap still draws; it refreshes with the page and its cells do not open.
+    }
   }
 
   /** Draws the page around the cards; answers already known are drawn again at once, nothing is loaded. */
@@ -543,7 +574,8 @@ export class DashboardPage extends HTMLElement {
   watch() {
     // A KPI over a date bucket counts "this period": when the day turns (the page left open overnight, a laptop
     // waking), its periods are read again, though nothing changed.
-    const periodic = this.widgets.filter((w) => w.display === "kpi" && chartShape(w).groups[0]?.bucket);
+    // A workload heatmap starts at this week, which a new day may change.
+    const periodic = this.widgets.filter((w) => (w.display === "kpi" && chartShape(w).groups[0]?.bucket) || w.display === "workload");
     clearInterval(this.dayTimer);
     this.dayTimer = periodic.length
       ? setInterval(() => {
@@ -551,13 +583,13 @@ export class DashboardPage extends HTMLElement {
           if (turned.length) this.markStale(turned.map((w) => w.key));
         }, 60_000)
       : undefined;
-    for (const type of watchedTypes(this.widgets, this.schema?.entityTypes ?? [])) {
+    for (const type of watchedTypes(this.widgets, this.schema?.entityTypes ?? [], this.workloadTypes)) {
       let first = true;
       const stop = realtime.subscribe({ type, filter: { field: "id", op: "is", value: 0 }, aggregates: this.projectId === null ? {} : { project: this.projectId } }, (msg) => {
-        if (msg.t === "aggregates_stale") this.markStale(staleWidgets(this.widgets, type));
+        if (msg.t === "aggregates_stale") this.markStale(staleWidgets(this.widgets, type, this.workloadTypes));
         else if (msg.t === "view") {
           // The first view confirms the subscription; later ones follow a reconnect, when changes may have been missed.
-          if (!first) this.markStale(staleWidgets(this.widgets, type));
+          if (!first) this.markStale(staleWidgets(this.widgets, type, this.workloadTypes));
           first = false;
         }
       });
@@ -599,6 +631,7 @@ export class DashboardPage extends HTMLElement {
   /** @param {Widget} w */
   titleOf(w) {
     if (w.display === "note" && !w.title && !w.titleKey) return t("noteWidget.title");
+    if (w.display === "workload" && !w.title && !w.titleKey) return t("workload.title");
     return (w.titleKey ? tOptional(w.titleKey) : null) ?? w.title ?? (w.type ? (this.schema && entityType(this.schema, w.type)?.labelPlural) ?? w.type : w.key);
   }
 
@@ -608,7 +641,7 @@ export class DashboardPage extends HTMLElement {
    * @param {string | number | null} [count]
    */
   header(w, count = null) {
-    const href = w.read === "view" ? this.viewLink(w) : gridHref(w, this.projectId, { notesType: this.notesType });
+    const href = w.read === "view" ? this.viewLink(w) : w.read === "workload" ? workloadHref(this.projectId, readBodyOf(w)) : gridHref(w, this.projectId, { notesType: this.notesType });
     const title = this.titleOf(w);
     const preview = this.previewing;
     const editing = this.editPlaces !== null && !preview;
@@ -761,6 +794,8 @@ export class DashboardPage extends HTMLElement {
         return render(card, ...this.viewGrid(w, body));
       case "note":
         return render(card, ...this.note(w));
+      case "workload":
+        return render(card, ...this.heatmap(w, body));
     }
   }
 
@@ -1722,6 +1757,80 @@ export class DashboardPage extends HTMLElement {
         ),
       ),
       open ? h("a", { class: "ct-overview__more", href: open }, body.nextCursor ? t("viewWidget.openMore") : t("viewWidget.open")) : null,
+    ];
+  }
+
+  /**
+   * People × weeks of the workload grid (ADR-0064, ADR-0074): each cell coloured by how full the week is (light,
+   * normal, full, over; leave hatched), a click opens the week's tasks and bookings. At most 100 people are drawn;
+   * the workload page shows them all.
+   * @param {Widget} w
+   * @param {any} body the workload grid's answer
+   */
+  heatmap(w, body) {
+    const weeks = /** @type {string[]} */ (Array.isArray(body?.weeks) ? body.weeks : []);
+    const people = /** @type {{ id: number, name: string, weeks: import("./workload-cell.js").Cell[] }[]} */ (Array.isArray(body?.people) ? body.people : []);
+    if (!weeks.length || !people.length) return [this.header(w, 0), h("p", { class: "ct-muted ct-overview__state" }, t("heatWidget.empty"))];
+    const shown = people.slice(0, HEAT_PEOPLE);
+    const fmt = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", timeZone: "UTC" });
+    const open = workloadHref(this.projectId, readBodyOf(w));
+    const preview = this.previewing;
+    /** @param {{ id: number, name: string }} person @param {import("./workload-cell.js").Cell} cell @param {string} week */
+    const cellButton = (person, cell, week) => {
+      const level = cellLevel(cell);
+      const pct = cell.load === null ? "∞" : `${Math.round(cell.load * 100)}%`;
+      const hint = t("workload.cellHint", { tasks: cell.taskDays, booked: cell.booked, leave: cell.leave, capacity: cell.capacity });
+      return h(
+        "td",
+        { class: "ct-heat__td" },
+        h(
+          "button",
+          {
+            type: "button",
+            class: `ct-heat__cell ct-heat__cell--${level}${cell.leave > 0 ? " ct-heat__cell--leave" : ""}`,
+            title: hint,
+            "aria-label": `${person.name}, ${fmt.format(new Date(`${week}T00:00:00Z`))}: ${pct}. ${hint}`,
+            disabled: preview,
+            onclick: (/** @type {Event} */ e) => {
+              const models = this.workloadModels;
+              if (!models || !this.schema) return;
+              openWorkloadCell({ anchor: /** @type {HTMLElement} */ (e.currentTarget), schema: this.schema, model: models.model, tasks: models.tasks, person, cell, week, projectId: this.projectId });
+            },
+          },
+          level === "empty" && cell.leave === 0 ? "" : cell.leave >= 5 ? t("workload.onLeave") : pct,
+        ),
+      );
+    };
+    return [
+      this.header(w, people.length),
+      h(
+        "div",
+        { class: "ct-heat" },
+        h(
+          "table",
+          { class: "ct-heat__table" },
+          h("caption", { class: "ct-visually-hidden" }, this.titleOf(w)),
+          h("thead", {}, h("tr", {}, h("td"), weeks.map((wk) => h("th", { scope: "col", class: "ct-num" }, fmt.format(new Date(`${wk}T00:00:00Z`)))))),
+          h(
+            "tbody",
+            {},
+            shown.map((p) =>
+              h(
+                "tr",
+                {},
+                h("th", { scope: "row", class: "ct-heat__name", title: p.name }, p.name),
+                weeks.map((wk, i) => {
+                  const cell = p.weeks?.[i];
+                  return cell ? cellButton(p, cell, wk) : h("td", { class: "ct-heat__td" });
+                }),
+              ),
+            ),
+          ),
+        ),
+      ),
+      people.length > shown.length ? h("p", { class: "ct-muted ct-chart__note" }, t("heatWidget.cut", { shown: shown.length, count: people.length })) : null,
+      body.truncated ? h("p", { class: "ct-muted ct-chart__note" }, t("workload.truncated")) : null,
+      h("a", { class: "ct-overview__more", href: open }, t("heatWidget.open")),
     ];
   }
 
