@@ -106,7 +106,7 @@ describe("saved views, global search, activity", { skip: skipWithoutDb }, () => 
       group: [{ field: "status", dir: "asc" }],
       facets: { status: ["ip"] },
       filter: { field: "name", op: "contains", value: "lay" },
-      board: { field: "status", lanes: "entity:shot.code", collapsed: ["fin", ""], collapsedLanes: ["x"] },
+      board: { field: "status", lanes: "entity:shot.code", collapsed: ["fin", ""], collapsedLanes: ["x"], showEmptyLanes: true },
     };
     const paged = await call("ann", "POST", "/api/views", { entityType: "task", name: "Layout", definition: { groupBy: [{ field: "status", dir: "desc" }, { field: "entity:shot.code", dir: "asc" }], layout } });
     assert.equal(paged.status, 201, JSON.stringify(paged.body));
@@ -135,6 +135,7 @@ describe("saved views, global search, activity", { skip: skipWithoutDb }, () => 
       { layout: { board: { field: 3 } } },
       { layout: { board: { field: "status", collapsed: [1] } } },
       { layout: { board: { field: "status", collapsedLanes: "x" } } },
+      { layout: { board: { field: "status", showEmptyLanes: "yes" } } },
       { groupBy: [{ field: "status", dir: "up" }] },
       { groupBy: [{ field: "status", dir: "asc" }, { field: "name", dir: "asc" }, { field: "entity", dir: "asc" }, { field: "step", dir: "asc" }] },
     ];
@@ -147,7 +148,7 @@ describe("saved views, global search, activity", { skip: skipWithoutDb }, () => 
     assert.deepEqual(bobsView.groupBy, [{ field: "status", dir: "desc" }]);
     assert.deepEqual(bobsView.layout.summaries, {});
     assert.deepEqual(bobsView.layout.filterSections, [{ field: "status" }, "entity"]);
-    assert.deepEqual(bobsView.layout.board, { field: "status", lanes: null, collapsed: ["fin", ""], collapsedLanes: [] }, "a lane field the reader cannot see goes, with its collapsed lanes");
+    assert.deepEqual(bobsView.layout.board, { field: "status", lanes: null, collapsed: ["fin", ""], collapsedLanes: [], showEmptyLanes: true }, "a lane field the reader cannot see goes, with its collapsed lanes");
     assert.deepEqual((await call("ann", "GET", `/api/views/${paged.body.id}`)).body.definition.layout.summaries, layout.summaries, "the author still sees all");
     assert.equal((await call("bob", "GET", `/api/views/${paged.body.id}`)).body.fits, true);
     // A filter through a field the reader cannot see is not sent to them at all.

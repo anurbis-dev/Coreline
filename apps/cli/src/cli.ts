@@ -68,7 +68,7 @@ Tasks        tasks templates [TYPE] | tasks apply-template TYPE --ids 1,2,3 [--t
              tasks move ID[,ID...] --days N [--working-days] [--shift]   (ADR-0071; moves several tasks by N days, or N working days, as one change with one undo)
              tasks log TASK DURATION [--date D] [--note TEXT] | tasks time TASK...   (ADR-0059; DURATION like 1h30m, 90m, 5400)
 Workload     workload [--from DATE] [--weeks N] [--project ID] [--people 1,2] [--group ID] [--tz ZONE]   (ADR-0064; people × weeks)
-Board        board TYPE --by FIELD [--project ID] [--filter JSON] [--lanes FIELD] [--load]   (ADR-0073; columns, counts, lanes, people's open tasks and bid)
+Board        board TYPE --by FIELD [--project ID] [--filter JSON] [--lanes FIELD] [--load [--week DATE] [--tz ZONE]]   (ADR-0073; columns, counts, lanes, people's open tasks, bid and this week)
 Bulk         bulk TYPE (--ids 1,2,3 | --filter JSON) [--set k=v...] [--add field=N...] [--append field=JSON...]
                   [--remove field=JSON...] [--expect COUNT]      (one transaction; prints its tx for undo)
                   [--move field=JSON...] [--before field=JSON...]   (ADR-0043: place appended / moved list items)
@@ -933,12 +933,13 @@ type AggregateGroups = { count: number; groups: Array<{ by: unknown[]; count: nu
  * column's open tasks and summed bid from the workload model (ADR-0064). Fields the reader cannot see are refused.
  */
 async function board(rest: string[], io: Io): Promise<unknown> {
-  const { values, positionals } = parse(rest, { by: { type: "string" }, project: { type: "string" }, filter: { type: "string" }, lanes: { type: "string" }, load: { type: "boolean" } });
-  const usage = "board TYPE --by FIELD [--project ID] [--filter JSON] [--lanes FIELD] [--load]";
+  const { values, positionals } = parse(rest, { by: { type: "string" }, project: { type: "string" }, filter: { type: "string" }, lanes: { type: "string" }, load: { type: "boolean" }, tz: { type: "string" }, week: { type: "string" } });
+  const usage = "board TYPE --by FIELD [--project ID] [--filter JSON] [--lanes FIELD] [--load [--week DATE] [--tz ZONE]]";
   const [type] = need(positionals, 1, usage);
   const by = values.by;
   if (!by) throw new CliError(EXIT.usage, `usage: coreline ${usage}`);
   if (values.lanes === by) throw new CliError(EXIT.usage, "--lanes needs another field than --by");
+  if (values.week !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(values.week)) throw new CliError(EXIT.usage, "--week is a date: YYYY-MM-DD");
   const parts: unknown[] = [];
   if (values.project !== undefined) parts.push({ field: "project", op: "is", value: { type: "project", id: int(values.project, "--project") } });
   if (values.filter) parts.push(await json(values.filter, io));
@@ -949,8 +950,13 @@ async function board(rest: string[], io: Io): Promise<unknown> {
   const read = (groupBy: string[], more: Record<string, unknown> = {}, where = filter) =>
     api.call("POST", "/api/aggregate", { type, ...(where !== undefined ? { filter: where } : {}), groupBy: groupBy.map((field) => ({ field })), limit, aggregates: [], ...more }) as Promise<AggregateGroups>;
   let load: Promise<{ groups: AggregateGroups; duration: boolean; hoursPerDay: number }> | null = null;
+  // This week's capacity of the people columns (ADR-0073 amendment): asked once the columns are known.
+  let week: { person: string; timeZone: string | undefined } | null = null;
   if (values.load) {
-    type Settings = { "workload.model": { tasks: { bid: string; closed?: string[] }; hoursPerDay?: number } | null; "tasks.model": { type: string; status: string | null } | null };
+    type Settings = {
+      "workload.model": { person: string; tasks: { bid: string; closed?: string[] }; hoursPerDay?: number } | null;
+      "tasks.model": { type: string; status: string | null; start?: string | null; end?: string | null } | null;
+    };
     const settings = ((await api.call("GET", "/api/ui-settings")) as { settings: Settings }).settings;
     const model = settings["workload.model"];
     const tasks = settings["tasks.model"];
@@ -961,9 +967,34 @@ async function board(rest: string[], io: Io): Promise<unknown> {
     const schema = (await api.call("GET", "/api/schema")) as { entityTypes: Array<{ key: string; fields: Array<{ key: string; type: string }> }> };
     const duration = schema.entityTypes.find((t) => t.key === type)?.fields.find((f) => f.key === model.tasks.bid)?.type === "duration";
     load = read([by], { aggregates: [{ key: "bid", op: "sum", field: model.tasks.bid }] }, where).then((groups) => ({ groups, duration, hoursPerDay: model.hoursPerDay ?? 8 }));
+    if (tasks.start && tasks.end) week = { person: model.person, timeZone: values.tz };
   }
   const [columns, lanes, loaded] = await Promise.all([read([by]), values.lanes ? read([values.lanes, by]) : null, load]);
   const key = (v: unknown) => JSON.stringify(v ?? null);
+  // One workload read of the current week for every person with a column, in every project, as the web board asks.
+  type WeekCell = { capacity: number; taskDays: number; booked: number; leave: number };
+  const weeks = new Map<number, WeekCell>();
+  let weekOf: string | null = null;
+  if (week) {
+    const people = [...new Set(columns.groups.map((g) => g.by[0] as { type?: unknown; id?: unknown } | null).filter((v) => v?.type === week!.person).map((v) => Number(v!.id)))].slice(0, 500);
+    if (people.length) {
+      const zone = week.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+      // The week holding --week, by default today's in the reader's zone; the server takes its Monday.
+      const from = values.week ?? new Intl.DateTimeFormat("en-CA", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+      const grid = (await api.call("POST", "/api/workload", { from, weeks: 1, people, timeZone: zone })) as { weeks: string[]; people: Array<{ id: number; weeks: WeekCell[] }> };
+      weekOf = grid.weeks[0] ?? null;
+      for (const p of grid.people) if (p.weeks[0]) weeks.set(p.id, p.weeks[0]);
+    }
+  }
+  const weekFor = (v: unknown) => {
+    const ref = v as { type?: unknown; id?: unknown } | null;
+    const cell = week && ref?.type === week.person ? weeks.get(Number(ref.id)) : undefined;
+    if (!cell) return {};
+    const used = Math.round(Math.max(cell.taskDays, cell.booked) * 10) / 10;
+    const share = cell.capacity > 0 ? used / cell.capacity : used > 0 ? Infinity : 0;
+    const level = share > 1.2 + 1e-9 ? "over" : share >= 1 - 1e-9 ? "full" : "normal";
+    return { week: { used, capacity: cell.capacity, tasks: cell.taskDays, booked: cell.booked, leave: cell.leave, level } };
+  };
   const loads = new Map<string, { open: number; bid: number | null }>();
   for (const g of loaded?.groups.groups ?? []) {
     const sum = typeof g.values.bid === "number" ? g.values.bid : null;
@@ -974,7 +1005,8 @@ async function board(rest: string[], io: Io): Promise<unknown> {
     type,
     by,
     total: columns.count,
-    columns: columns.groups.map((g) => ({ value: g.by[0] ?? null, count: g.count, ...(loaded ? { load: loads.get(key(g.by[0])) ?? { open: 0, bid: 0 } } : {}) })),
+    ...(weekOf ? { weekOf } : {}),
+    columns: columns.groups.map((g) => ({ value: g.by[0] ?? null, count: g.count, ...(loaded ? { load: loads.get(key(g.by[0])) ?? { open: 0, bid: 0 } } : {}), ...weekFor(g.by[0]) })),
     ...(lanes
       ? {
           lanes: lanes.groups
