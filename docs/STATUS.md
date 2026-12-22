@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-21
+Last updated: 2026-12-22
 
 ## Current stage
 
@@ -563,3 +563,32 @@ Performance, ten heavy filter-panel sections (`stage/p14-perf-heavy-sections`, 2
 - **Result** on the same data in this container: 10 sections, nothing ticked, 144 → 105 ms p95; the default panel 100 → 69 ms; the sequence-code path 65 → 37 ms. This container was faster than the one of 2026-12-15 (194 ms before there), so only the ratio carries over.
 - **Not done:** pre-aggregated counts, rejected in the amendment (writes, filters, row conditions). Next, if needed: an index on `(project_id, link)` for project-scoped types (a migration of its own).
 - **Tests.** Web and bench tests now have a per-test timeout, as the other packages already did. `--test-force-exit` was tried against hangs from open handles and rejected: it silently drops tests registered after an `await` (shared: 124 of 164 ran). Every server, worker, agent and CLI test file was run on its own and exits right after its tests, so the CI hang on #197 was not reproduced here.
+
+Board view (owner request "Доска", ADR-0073; two or three PRs, `stage/p21-board-*`):
+- **ADR-0073** decides the board as a whole: columns by any status, choice or link field, a multi-link (assignees) included; moves as one versioned batch with one undo; the page's one live view read whole up to 5,000 records; `layout.board` in saved views; load headers and swimlanes in the next PR.
+- **(1) Board, drag and undo (`stage/p21-board-rendering`, 2026-12-22)**:
+  - **Where.** A fourth view mode, "Board", beside table, thumbnails and list (`entity/board-view.js`, `lib/board.js`). "Columns by" chooses the field: `status`, `enum`, `entity`, `multi_entity`, `multi_enum`, not query fields. The default is the first status field. "Card fields" chooses the card's lines, shared with the thumbnails view.
+  - **Columns.** Choices come in the list's order; a hidden choice gets a column only while a record holds it. Links held by the records come by name. A multi-value field puts a card in each of its values' columns. The empty column ("Unassigned" for links, "(no value)" for choices) comes first. A link field always shows it; a choice field only while a record is in it. Headers show the count. A column collapses to a strip with its name and count, kept in `board.collapsed`.
+  - **Cards** reuse the thumbnails view's card: the picture with hover scrub, the title link and the card fields. Each column is windowed (`Windowed`), so 5,000 records put about 70 cards in the DOM.
+  - **Moving.**
+    - With a mouse, drag a card to another column. The column under the pointer is outlined, and the board and columns scroll near their edges. Escape cancels. A plain click still selects, and a link click still opens.
+    - Ctrl or Shift selected cards move together.
+    - Every card has a "Move to…" button (also the M key on a focused card): the other columns, and "Other…" for a link field. "Other…" opens the link picker, so a task can go to a person who has no column yet. This is how phones and the keyboard move cards; touch never starts a drag.
+    - A move is one `/api/batch` of versioned updates (`moveOps`, `saveBatch` in `lib/save.js`), so the toast's undo is one `/api/undo`. A lone card on a single-value field goes through `saveField`, so a status that asks for logged time still asks.
+    - A multi-value field swaps the source value for the target's, so co-assignees stay. Moving to the empty column removes only the source value.
+    - Cards are drawn in the target column, dimmed, while the save runs, and go back if it is refused.
+    - Dragging and the button are offered only when the reader may edit the field (`field.editable`). The server still checks every record.
+  - **Saved views.** `layout.board` (`{ field, lanes, collapsed }`) is saved with the view. The server checks that `field` and `lanes` are fields the author can see. A reader who cannot see one of them gets the view with it set to null (`readerDefinition`).
+  - **Loading.** The board reads every record of the view, 1,000 per request (`BOARD_PAGE`; `LiveView.ensure` takes a page size). It says "Loading records for the board: N of M…" meanwhile. Past 5,000 records it asks for a narrower filter instead of showing part of the data.
+  - **Measured** (`tools/bench/src/board.ts`, `docs/benchmarks/2026-12-22-board.md`):
+    - 100k tasks, 5,000 on the board: opening costs 120 ms p95 server-side, and placing the cards 3 ms;
+    - a 1-card drop takes 3 ms p95, a 50-card drop 35 ms;
+    - in Chromium, a new profile draws the board in 440 to 510 ms;
+    - a move reaches a second viewer in 185 ms.
+  - **Screenshots:** `docs/plans/shotgrid-parity/p21/` (assignees, drag, status with a collapsed column, the "Move to…" menu, phone).
+  - **Next (PR2):**
+    - column load for people columns (tasks and summed bid through `/api/aggregate`, per-reader field visibility);
+    - swimlanes by a second field (`board.lanes`, already in the config and the server check);
+    - a long press for "Move to…" on phones;
+    - a `coreline board` command that prints a board's columns and load.
+- Follow-up: the grid's grouping (`computeGroups`) also reads every record 200 at a time; it could take `BOARD_PAGE` too.

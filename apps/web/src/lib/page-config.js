@@ -6,6 +6,7 @@
 import { cleanSpec } from "./filter-panel.js";
 import { cleanSummaries, groupKey } from "./summaries.js";
 import { readPersonal, writePersonal } from "./personal-storage.js";
+import { normalizeBoard } from "./board.js";
 
 /**
  * Stored sections, cleaned: bad entries dropped, one per field.
@@ -23,7 +24,7 @@ function cleanSections(raw) {
 
 /**
  * @typedef {import("./schema.js").Field} Field
- * @typedef {"table" | "cards" | "list"} ViewMode
+ * @typedef {"table" | "cards" | "list" | "board"} ViewMode
  * @typedef {"compact" | "comfortable" | "media"} Density
  * @typedef {{ phone?: boolean, widthOf?: (field: Field) => number | undefined, pathField?: (key: string) => Field | undefined }} ConfigOptions
  *   `widthOf` gives a field's default width when it depends on the schema (a status column as wide as its longest
@@ -36,18 +37,19 @@ function cleanSections(raw) {
  *   collapsed: Record<string, boolean>, cardFields: string[], inspector: boolean, inspectorWidth: number, listWidth: number,
  *   density: Density, version: number, filters: boolean, filterSections: import("./filter-panel.js").SectionSpec[] | null,
  *   summaries: Record<string, import("./summaries.js").Summary>, fromView: number | null, fromDefault: boolean, stepFields: string[] | null,
- *   gantt: boolean, ganttDay: number, ganttShift: boolean, ganttWidth: number, ganttWorkdays: boolean }}
+ *   gantt: boolean, ganttDay: number, ganttShift: boolean, ganttWidth: number, ganttWorkdays: boolean, board: import("./board.js").BoardConfig }}
  *   PageConfig `summaries`: a column's summary in the footer row and the group headers (plan F3), by column key;
  *   `fromView`: the saved view this layout was last taken from (ADR-0021), so a page opened from that view again keeps
  *   its unsaved changes; `fromDefault`: the layout is the reader's default view as the page applied it, not one they
  *   made (ADR-0065), so the page keeps following their default until they change something; `stepFields`: the task fields a step column's cells show (plan B2), null for the status;
  *   `gantt`, `ganttDay`, `ganttShift`, `ganttWidth`: the tasks page's Gantt panel (plan B4) is open, its day width, whether a
  *   move takes the tasks waiting along, its width; `ganttWorkdays`: moves count working days (ADR-0071, on by default)
+ *   `board`: the board view's column and lane fields and its collapsed columns (ADR-0073)
  *   `filters`: the Filters panel is docked on the right, in the inspector's place (plan F1); `filterSections`: the
  *   person's own section list, null for the type's defaults (lib/filter-panel.js)
  */
 
-export const VIEW_MODES = /** @type {const} */ (["table", "cards", "list"]);
+export const VIEW_MODES = /** @type {const} */ (["table", "cards", "list", "board"]);
 
 /**
  * Row densities of the table (plan A2): compact for work with a mouse, comfortable with a second line, media with
@@ -142,6 +144,7 @@ export function defaultConfig(fields, displayField, options = {}) {
     ganttShift: false,
     ganttWidth: 560,
     ganttWorkdays: true,
+    board: { field: null, lanes: null, collapsed: [] },
   };
 }
 
@@ -201,6 +204,7 @@ export function normalizeConfig(saved, fields, displayField, options = {}) {
     ganttShift: Boolean(raw.ganttShift),
     ganttWidth: Number(raw.ganttWidth) || 560,
     ganttWorkdays: raw.ganttWorkdays !== false,
+    board: normalizeBoard(raw.board, fields),
     stepFields: Array.isArray(raw.stepFields) && raw.stepFields.every((k) => typeof k === "string") && raw.stepFields.length ? raw.stepFields : null,
   };
 }

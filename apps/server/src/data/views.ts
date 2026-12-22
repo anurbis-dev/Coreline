@@ -174,6 +174,17 @@ function checkLayout(layout: unknown, usable: (path: unknown) => boolean, hasRol
     if (typeof l.facets !== "object" || l.facets === null || Array.isArray(l.facets)) throw new ViewError(400, "layout.facets must be an object");
     named.push(...Object.keys(l.facets));
   }
+  // The board (ADR-0073): its column and lane fields; collapsed columns are value keys, not fields.
+  if (l.board !== undefined && l.board !== null) {
+    if (typeof l.board !== "object" || Array.isArray(l.board)) throw new ViewError(400, "layout.board must be an object");
+    const b = l.board as Record<string, unknown>;
+    for (const key of ["field", "lanes"] as const) {
+      if (b[key] === undefined || b[key] === null) continue;
+      if (typeof b[key] !== "string") throw new ViewError(400, `layout.board.${key} must be a field key`);
+      named.push(b[key]);
+    }
+    if (b.collapsed !== undefined && (!Array.isArray(b.collapsed) || b.collapsed.some((k) => typeof k !== "string"))) throw new ViewError(400, "layout.board.collapsed must be a list of strings");
+  }
   // The thumbnail column is the page's own, not a field.
   for (const path of named) if (path !== "@thumbnail" && !usable(path)) throw new ViewError(400, `unknown field in layout "${String(path)}"`);
   if (l.filter !== undefined && l.filter !== null && !validFilter(l.filter)) throw new ViewError(400, "invalid filter in layout");
@@ -216,6 +227,16 @@ export function readerDefinition(d: ViewDefinition, access: Access, type: string
     if (Array.isArray(l.group)) l.group = l.group.filter(item("field"));
     if (Array.isArray(l.cardFields)) l.cardFields = l.cardFields.filter(own);
     if (Array.isArray(l.sort)) l.sort = l.sort.filter(item("field"));
+    // A board field the reader cannot see goes; without its column field the board keeps nothing that names it.
+    if (l.board && typeof l.board === "object" && !Array.isArray(l.board)) {
+      const b: Record<string, unknown> = { ...(l.board as Record<string, unknown>) };
+      if (typeof b.lanes === "string" && !usable(b.lanes)) b.lanes = null;
+      if (typeof b.field === "string" && !usable(b.field)) {
+        b.field = null;
+        b.collapsed = [];
+      }
+      l.board = b;
+    }
     out.layout = l;
   }
   const fits = valid(d.filter) && valid((d.layout as Record<string, unknown> | undefined)?.filter);
