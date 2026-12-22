@@ -74,7 +74,7 @@ export class CtWorkload extends HTMLElement {
   status = h("p", { class: "ct-muted ct-workload__status", role: "status" });
   /**
    * The drawn part of the grid: row tops, the head, the spacers around the drawn rows, and the rows drawn.
-   * @type {{ offsets: number[], head: HTMLElement, top: HTMLElement, rows: HTMLElement, bottom: HTMLElement, draw: (i: number) => HTMLElement, drawn: Map<number, HTMLElement>, first: number, last: number } | null}
+   * @type {{ offsets: number[], isGroup: boolean[], groupHeight: number, personHeight: number, head: HTMLElement, top: HTMLElement, rows: HTMLElement, bottom: HTMLElement, draw: (i: number) => HTMLElement, drawn: Map<number, HTMLElement>, first: number, last: number } | null}
    */
   window = null;
   frame = 0;
@@ -286,6 +286,8 @@ export class CtWorkload extends HTMLElement {
       );
     };
     // Only the rows near the view are drawn: a whole studio's 26 weeks are 13,000 cells, too many to lay out at once.
+    // A read again (live changes, choices) keeps the place the reader scrolled to.
+    const scrolled = this.body.scrollTop;
     const top = h("div", { "aria-hidden": "true" });
     const rows = h("div", { class: "ct-workload__rows" });
     const bottom = h("div", { "aria-hidden": "true" });
@@ -298,9 +300,34 @@ export class CtWorkload extends HTMLElement {
     rows.replaceChildren();
     const groupHeight = (firstGroup >= 0 ? measured.shift() : 0) || 32;
     const personHeight = measured.shift() || 42;
-    const offsets = rowOffsets(items.map((x) => ("group" in x ? groupHeight : personHeight)));
-    this.window = { offsets, head, top, rows, bottom, draw: drawItem, drawn: new Map(), first: -1, last: -1 };
+    const isGroup = items.map((x) => "group" in x);
+    const offsets = rowOffsets(isGroup.map((g) => (g ? groupHeight : personHeight)));
+    this.window = { offsets, isGroup, groupHeight, personHeight, head, top, rows, bottom, draw: drawItem, drawn: new Map(), first: -1, last: -1 };
+    bottom.style.height = `${offsets[offsets.length - 1] ?? 0}px`;
+    this.body.scrollTop = scrolled;
     this.drawWindow();
+  }
+
+  /**
+   * Row heights change with zoom, fonts loading late or a narrower window: measured again from the rows drawn, and the
+   * row tops rebuilt when they differ, so the spacers keep matching the rows.
+   * @param {NonNullable<CtWorkload["window"]>} win
+   */
+  remeasure(win) {
+    let group = 0;
+    let person = 0;
+    for (const [i, el] of win.drawn) {
+      if (win.isGroup[i] ? group : person) continue;
+      if (win.isGroup[i]) group = el.offsetHeight;
+      else person = el.offsetHeight;
+      if (group && person) break;
+    }
+    if ((!group || group === win.groupHeight) && (!person || person === win.personHeight)) return;
+    win.groupHeight = group || win.groupHeight;
+    win.personHeight = person || win.personHeight;
+    win.offsets = rowOffsets(win.isGroup.map((g) => (g ? win.groupHeight : win.personHeight)));
+    win.first = -1;
+    win.last = -1;
   }
 
   /**
@@ -310,6 +337,7 @@ export class CtWorkload extends HTMLElement {
   drawWindow() {
     const win = this.window;
     if (!win) return;
+    this.remeasure(win);
     const view = this.body.clientHeight || window.innerHeight;
     const top = this.body.scrollTop - win.head.offsetHeight;
     const seen = windowRange(win.offsets, top, view, 0);

@@ -187,17 +187,6 @@ export class WorkloadSum {
     }
   }
 
-  /** Adds `count` tasks without dates, assigned alike, whose bids sum to `bids` (null: none has one). */
-  undated(assignees: readonly number[], shares: number, count: number, bids: number | null): void {
-    for (const a of assignees) {
-      const i = this.index.get(a);
-      if (i === undefined) continue;
-      const u = this.unscheduled[i]!;
-      u.count += count;
-      u.days += micro((bids ?? 0) / shares);
-    }
-  }
-
   booking(b: WorkBooking): void {
     const { firstMonday, rangeEnd, weeks } = this;
     const i = this.index.get(b.person);
@@ -377,44 +366,31 @@ export async function readTasks(
       : `CASE WHEN ${shares} = 1 THEN CASE WHEN ${list}->0->>'type' = ${personType()} THEN ${list}->0->>'id' END ELSE ${list}::text END`;
   const start = dayOf(input.start);
   const end = dayOf(input.end);
-  const inner = (extra: string | null) => `SELECT t.id, ${assignees} AS a, ${shares} AS n, ${bid} AS b, ${start} AS s, ${end} AS e
-    FROM "${type.table}" t WHERE ${[...conds, ...(extra ? [extra] : [])].join(" AND ")}`;
+  const inner = `SELECT t.id, ${assignees} AS a, ${shares} AS n, ${bid} AS b, ${start} AS s, ${end} AS e
+    FROM "${type.table}" t WHERE ${conds.join(" AND ")}`;
   const ids = input.people ? "array_to_string(x.a, ',')" : "x.a";
   // A line per task: [id] n bid start end assignees (empty for none, ids joined by commas, or a JSON list). Days count
   // from the grid's first Monday, so they are short.
   const fm = sum.firstMonday;
   const line = `concat(${input.ids ? "x.id, ' ', " : ""}x.n, ' ', x.b, ' ', x.s - ${fm}, ' ', x.e - ${fm}, ' ', ${ids})`;
-  const from = (extra: string | null) => `(${inner(extra)}${input.people ? " OFFSET 0" : ""}) x${peopleParam ? ` WHERE x.a && ${peopleParam}` : ""}`;
+  const from = `(${inner}${input.people ? " OFFSET 0" : ""}) x${peopleParam ? ` WHERE x.a && ${peopleParam}` : ""}`;
   const run = async (text: string) => (await pool.query({ text, values: params, rowMode: "array" })).rows[0] as [string | null, string];
   const scale = b?.type === "duration" ? 1 / 3600 / input.hoursPerDay : 1;
   const parse = (text: string | null) =>
     parseTaskLines(text ?? "", input.ids === true, input.personType, scale, (id, as, n, bd, st, en) => sum.task(id, as, n, bd, st === null ? null : st + fm, en === null ? null : en + fm));
-  if (!input.ids) {
-    // The grid: tasks without dates only count per person, so they come summed by assignee list, as lines of the same
-    // form (the count where the id goes, the bids' sum as the bid). Both statements run side by side.
-    const [dated, undated] = await Promise.all([
-      run(`SELECT string_agg(${line}, E'\\n'), count(*) FROM ${from(`(${start} IS NOT NULL OR ${end} IS NOT NULL)`)}`),
-      run(`SELECT string_agg(concat(x.c, ' ', x.n, ' ', x.b, '   ', ${ids}), E'\\n'), sum(x.c) FROM (SELECT x.a, x.n, count(*) AS c, sum(x.b) AS b FROM ${from(`${start} IS NULL AND ${end} IS NULL`)} GROUP BY x.a, x.n) x`),
-    ]);
-    if (Number(dated[1]) + Number(undated[1] ?? 0) <= max) {
-      parse(dated[0]);
-      parseTaskLines(undated[0] ?? "", true, input.personType, scale, (count, as, n, bd) => sum.undated(as, n, count, bd));
-      return { cut: false };
-    }
-  } else {
-    const row = await run(`SELECT string_agg(${line}, E'\\n'), count(*) FROM ${from(null)}`);
-    if (Number(row[1]) <= max) {
-      parse(row[0]);
-      return { cut: false };
-    }
+  // At most the limit and one, so the text stays bounded; past the limit, the grid is cut below.
+  const row = await run(`SELECT string_agg(${line}, E'\\n'), count(*) FROM (SELECT * FROM ${from} LIMIT ${max + 1}) x`);
+  if (Number(row[1]) <= max) {
+    parse(row[0]);
+    return { cut: false };
   }
   // More than the limit: the first tasks by id, one by one, so a cut grid always keeps the same ones.
   parse(
     (
       await run(
         peopleParam
-          ? `SELECT string_agg(${line}, E'\\n') FROM (SELECT * FROM (${inner(null)} OFFSET 0) x WHERE x.a && ${peopleParam} ORDER BY x.id LIMIT ${max}) x`
-          : `SELECT string_agg(${line}, E'\\n') FROM (${inner(null)} ORDER BY t.id LIMIT ${max}) x`,
+          ? `SELECT string_agg(${line}, E'\\n') FROM (SELECT * FROM (${inner} OFFSET 0) x WHERE x.a && ${peopleParam} ORDER BY x.id LIMIT ${max}) x`
+          : `SELECT string_agg(${line}, E'\\n') FROM (${inner} ORDER BY t.id LIMIT ${max}) x`,
       )
     )[0],
   );
@@ -580,7 +556,7 @@ async function readParts(pool: pg.Pool, schema: LoadedSchema, access: Access, al
       },
     ],
   };
-  // Tasks and bookings are read side by side: the bookings' read costs less than the tasks', and is hidden by it.
+  // Tasks and bookings are read side by side (two connections): the bookings cost less than the tasks and are hidden.
   const [read, booked] = await Promise.all([
     readTasks(pool, schema, access, { type: tm.type, filter: taskFilter, timeZone, assignees: model.tasks.assignees, bid: model.tasks.bid, start: s, end: e, people: everyone ? null : people.map((p) => p.id), personType: model.person, ids: detail, hoursPerDay: model.hoursPerDay }, MAX_TASKS, sum),
     readBookings(pool, schema, access, model, { refs, firstMonday, lastDay, project: input.project, timeZone }),

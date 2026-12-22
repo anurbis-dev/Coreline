@@ -53,7 +53,7 @@ describe("workload read", { skip: skipWithoutDb }, () => {
         { op: "create", type, fields: { project: P, name: "t1", owner: { type: "person", id: 1 }, crew: [{ type: "person", id: 1 }, { type: "vendor", id: 1 }], bid: 4, start: "2027-01-04", due: "2027-01-08" } },
         { op: "create", type, fields: { project: P, name: "t2", owner: { type: "person", id: 2 }, crew: [{ type: "person", id: 2 }], bid: 2, start: "2027-01-04", due: "2027-01-08" } },
         { op: "create", type, fields: { project: P, name: "nobody", bid: 9, start: "2027-01-04", due: "2027-01-08" } },
-        // No dates: unscheduled, summed by assignee list in SQL for the grid.
+        // No dates: unscheduled, counted per person whatever the week.
         { op: "create", type, fields: { project: P, name: "later", owner: { type: "person", id: 1 }, crew: [{ type: "person", id: 1 }], bid: 3 } },
         { op: "create", type, fields: { project: P, name: "later2", owner: { type: "person", id: 1 }, crew: [{ type: "person", id: 1 }], bid: 1.5 } },
       ]);
@@ -133,7 +133,7 @@ describe("workload read", { skip: skipWithoutDb }, () => {
       // t1 is the first task_c: Ann's 4 days; Bob's t2 is cut.
       assert.deepEqual(g.people.map((p) => p.weeks[0]!.tasks.length), [1, 0]);
       const grid = new WorkloadSum(mon, 1, [{ id: 1, name: "Ann", group: null }]);
-      assert.equal((await readTasks(db.pool, schema, admin(), { type: "task_c", filter: undefined, timeZone: "UTC", assignees: "owner", bid: "bid", start: "start", end: "due", people, personType: "person", hoursPerDay: 8 }, 2, grid)).cut, true, "dated and undated tasks count together");
+      assert.equal((await readTasks(db.pool, schema, admin(), { type: "task_c", filter: undefined, timeZone: "UTC", assignees: "owner", bid: "bid", start: "start", end: "due", people, personType: "person", hoursPerDay: 8 }, 2, grid)).cut, true, "tasks with and without dates count together");
     }
   });
 

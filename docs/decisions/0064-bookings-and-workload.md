@@ -174,11 +174,21 @@ The owner chose the response change left open on 2026-12-15. Measured again on 5
   - It is 404 when the reader cannot see the person.
 - CLI: `coreline workload --cell PERSON [--from DATE] [--project ID] [--tz ZONE]`.
 
+**The grid's shape, for other readers** (the board's weekly line, a dashboard heatmap). `POST /api/workload` takes `{ from, weeks (1–26), project?, people?, group?, timeZone? }` and answers:
+
+- `weeks`: the Mondays shown, as dates;
+- `people`: `{ id, name, group, unscheduled: { count, days }, weeks }` in the order asked, `weeks` a cell per week;
+- each cell `{ capacity, taskDays, booked, leave, load, over, count }`: days, `load` a ratio (1 is a full week, null when there is no capacity), `over` a boolean;
+- `truncated`: true when more tasks matched than are summed.
+
+A heatmap colours `load` per cell and opens a cell with `/api/workload/cell`. These fields are stable; new fields may be added.
+
 **How the grid is read.**
 
 - **Tasks as one text.** The tasks' values (assignees, sharers, bid, start and end relative to the first Monday) come back as one `string_agg` text, built by PostgreSQL's parallel workers. A scanner reads it character by character and adds each task to the sums at once, with no object per task. Row-by-row results cost more to send and parse than the grid's arithmetic.
-- **Tasks without dates** are summed in SQL by assignee list (count and bids), in a second statement run beside the first.
-- **Bookings** are read beside the tasks.
+- **Tasks without dates** come in the same text and are counted as unscheduled.
+- **Bookings** are read beside the tasks: two pool connections per read.
+- **The text is capped**: the statement reads at most the task limit plus one row.
 - **Sums** go into flat arrays, a slot per person and week, as whole millionths of a day. The database hands tasks over in no fixed order, and floating sums in another order could round a cell to another hundredth from one read to the next.
 - **A few people** (50 or fewer: a cell, the board's columns, a small group) are found through the assignee index first: a containment test per person on a multi-link (GIN), the column on a single link.
 - **A cut grid** (more than 200,000 tasks) still keeps the first tasks by id: a second, ordered statement reads them.
@@ -194,17 +204,19 @@ The owner chose the response change left open on 2026-12-15. Measured again on 5
 - only rows near the view are drawn (row heights measured once, spacers around them), so about 50 rows are in the page;
 - rows still in range are kept while scrolling, so a focused cell stays focused.
 
+A redraw (live changes, other choices) keeps the scroll position, and row heights are measured again when they change (zoom, a narrower window).
+
 A cell's popover shows the grid's sums at once and "Loading tasks…" until the cell read answers; a failed read says so with Try again.
 
 **Result (p95, server, JSON included):**
 
 | Request | Before | After |
 |---|---|---|
-| Whole studio, 26 weeks | 431 ms | 136 ms |
-| Whole studio, 12 weeks | 231 ms | 95 ms |
-| One project, 26 weeks | 239 ms | 90 ms |
-| One department | 116 ms | 55 ms |
-| A cell | — | 34 to 52 ms |
+| Whole studio, 26 weeks | 431 ms | 122 to 130 ms |
+| Whole studio, 12 weeks | 231 ms | 82 ms |
+| One project, 26 weeks | 239 ms | 71 ms |
+| One department | 116 ms | 72 to 92 ms |
+| A cell | — | 27 to 39 ms |
 
 The answer is a third of its size, and drawing the grid takes 35 to 65 ms.
 

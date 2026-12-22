@@ -663,16 +663,16 @@ Performance, the whole-studio workload grid (`stage/p24-workload-speed`, 2026-12
 - **Server (`apps/server/src/people/workload.ts`):**
   - cells are `{ capacity, taskDays, booked, leave, load, over, count }`, without task lists;
   - tasks come back as one `string_agg` text (parallel in PostgreSQL), scanned by `parseTaskLines` straight into `WorkloadSum`: flat arrays, whole millionths of a day, so the order rows arrive in cannot change a rounded cell;
-  - tasks without dates are summed by assignee list in a second statement run beside the first;
-  - bookings are read beside the tasks;
+  - tasks without dates come in the same text; the text is capped at the task limit plus one;
+  - bookings are read beside the tasks (two pool connections per read);
   - 50 people or fewer use the assignee index (`@>` per person, or the link column);
   - a cut grid still keeps the first tasks by id.
 - **Cell read.** `POST /api/workload/cell { week, person, project?, timeZone? }` (`readWorkloadCell`) returns the same sums, the tasks with names and days (500 at most, then `more`) and the person's bookings that week, under the reader's permissions. It is 404 for a person the reader cannot see. CLI: `coreline workload --cell PERSON [--from DATE] [--project ID] [--tz ZONE]`.
 - **Web (`ct-workload.js`):**
   - the popover shows the sums at once, then "Loading tasks…", then the list; a failure says so with Try again;
-  - the grid scrolls inside the page (it used to be clipped in the wide layout) and draws only the rows near the view (`rowOffsets`, `windowRange` in `lib/workload.js`), keeping rows in range while scrolling;
+  - the grid scrolls inside the page (it used to be clipped in the wide layout) and draws only the rows near the view (`rowOffsets`, `windowRange` in `lib/workload.js`), keeping rows in range while scrolling, the scroll position on a redraw, and measuring row heights again after zoom or resize;
   - live refresh is unchanged (stale watches read the grid again).
-- **After (p95, server):** whole studio 26 weeks 136 ms (p50 122), 12 weeks 95 ms, 4 weeks 86 ms; a 100k-task project 90 ms (26 weeks) and 59 ms (12 weeks); one department 55 ms; the board's week of 60 people 55 ms; a cell 34–52 ms.
+- **After (p95, server):** whole studio 26 weeks 122–130 ms (p50 100), 12 weeks 82 ms, 4 weeks 61 ms; a 100k-task project 71 ms (26 weeks) and 46 ms (12 weeks); one department 72–92 ms; the board's week of 60 people 57 ms; a cell 27–39 ms.
 - **After (browser):** the answer is 1.2 MB; the grid is drawn in 35–65 ms (about 50 rows in the page); a 60 px scroll step is p95 10 ms.
 - **Board.** Its weekly capacity line (ADR-0073) reads the same fields and is unchanged.
 - **Margin.** The 26-week whole studio has the least: it relies on PostgreSQL's two default parallel workers. Without them the tasks statement takes about 120 ms instead of 60.
