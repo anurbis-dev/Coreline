@@ -102,6 +102,7 @@ Storage      storage status | storage check NAME | storage move --to NAME [--fro
              storage gdrive-auth --client-id ID --client-secret SECRET
                                                        (signs in to Google, creates the files folder, prints GDRIVE_ values)
 Views        views list TYPE [--project ID] | views show ID | views delete ID
+             views rows ID [--project ID] [--limit N] [--cursor C]   (its columns and up to 50 rows, as a dashboard grid widget reads them; ADR-0074)
              views create TYPE --name N [--project ID] [--shared true|false] --definition JSON|@FILE
              views update ID [--name N] [--shared true|false] [--project ID|none] [--definition JSON] [--version N]
              views default list|set|clear|check TYPE [--project ID] [--role KEY] [--view ID] [--user ID]   (ADR-0065)
@@ -120,7 +121,7 @@ Dashboards   dashboards list --project ID | --studio      (ADR-0074: pages of wi
              dashboards create --name N (--project ID | --all-projects | --studio) [--shared | --role KEY...] FILE|-
              dashboards update ID [--name N] [--shared | --private | --role KEY...] [--version N] [FILE|-]
              dashboards delete ID                      (FILE: { "widgets": [...] }, widgets as in the overview with grid and options)
-             read-many FILE|-                          ({ "requests": [{ "key", "read": query|count|aggregate|group-counts|columns|activity|members, "body" }] })
+             read-many FILE|-                          ({ "requests": [{ "key", "read": query|count|aggregate|group-counts|columns|activity|members|view|workload, "body" }] })
 Journal      journal [--actor LOGIN|ID] [--type T [--id N]] [--project ID] [--op OP] [--from ISO] [--to ISO]
                      [--limit N] [--before CURSOR]   (admin; every event as stored, newest first; T may be _schema,
                      _settings...; CURSOR is the "next" of the previous page)
@@ -816,7 +817,9 @@ async function overview(rest: string[], io: Io): Promise<unknown> {
   const widgets = setting.projects[String(project)]?.widgets ?? setting.widgets;
   if (!widgets.length) return { widgets: [] };
   // The server limits each read to the project and counts relative dates in this machine's zone.
-  const requests = widgets.map((w) => ({ key: w.key, read: w.read, body: widgetReadBody(w) }));
+  // A note reads nothing (ADR-0074).
+  const requests = widgets.filter((w) => w.read !== "none").map((w) => ({ key: w.key, read: w.read, body: widgetReadBody(w) }));
+  if (!requests.length) return { widgets: widgets.map((w) => ({ key: w.key, title: w.title ?? w.titleKey ?? null, display: w.display, status: null, data: null })) };
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const { results } = (await api.call("POST", "/api/read-many", { project, ...(timeZone ? { timeZone } : {}), requests })) as { results: Record<string, { status: number; body: unknown }> };
   return { widgets: widgets.map((w) => ({ key: w.key, title: w.title ?? w.titleKey ?? null, display: w.display, type: w.type ?? null, filter: w.filter ?? null, status: results[w.key]?.status ?? null, data: results[w.key]?.body ?? null })) };
@@ -1934,6 +1937,8 @@ async function views(rest: string[], io: Io): Promise<unknown> {
     view: { type: "string" },
     role: { type: "string" },
     user: { type: "string" },
+    limit: { type: "string" },
+    cursor: { type: "string" },
   });
   switch (sub) {
     case "default":
@@ -1945,6 +1950,18 @@ async function views(rest: string[], io: Io): Promise<unknown> {
     case "show": {
       const [id] = need(positionals, 1, "views show ID");
       return api.call("GET", `/api/views/${int(id, "ID")}`);
+    }
+    case "rows": {
+      // A dashboard grid widget's read (ADR-0074): the view's columns and one page of its rows, as you may see them.
+      const [id] = need(positionals, 1, "views rows ID [--project ID] [--limit N] [--cursor C]");
+      const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      return api.call("POST", "/api/view", {
+        view: int(id, "ID"),
+        ...(values.project ? { project: int(values.project, "--project") } : {}),
+        ...(values.limit ? { limit: int(values.limit, "--limit") } : {}),
+        ...(values.cursor ? { cursor: values.cursor } : {}),
+        ...(timeZone ? { timeZone } : {}),
+      });
     }
     case "create": {
       const [type] = need(positionals, 1, "views create TYPE --name N [--project ID] [--shared true|false] --definition JSON|@FILE");
@@ -1973,7 +1990,7 @@ async function views(rest: string[], io: Io): Promise<unknown> {
       return { deleted: Number(id) };
     }
     default:
-      throw new CliError(EXIT.usage, "views list | show | create | update | delete | default");
+      throw new CliError(EXIT.usage, "views list | show | rows | create | update | delete | default");
   }
 }
 

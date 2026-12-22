@@ -358,3 +358,51 @@ export async function deleteView(pool: pg.Pool, access: Access, id: number): Pro
   });
 }
 
+
+/** At most this many rows of a saved view per widget read (ADR-0074). */
+export const MAX_VIEW_ROWS = 50;
+/** At most this many columns a widget shows of a view. */
+export const MAX_VIEW_COLUMNS = 12;
+
+/** A column of a view's widget: an own field, or a path through links (computed as a path column). */
+export interface ViewColumn {
+  key: string;
+  path?: string;
+}
+
+/**
+ * What a dashboard's grid widget reads of a saved view (ADR-0074): the view as the reader may see and use it, its
+ * columns in the page's order (own fields and linked paths the reader can see, at most 12), and the query that lists
+ * its rows. A view the reader may not see answers 404, one whose filter names a field hidden from them 403.
+ * `project` (the dashboard's, else the view's own) narrows a project-scoped type to that project, as the grid page does.
+ */
+export async function viewRead(
+  pool: pg.Pool,
+  access: Access,
+  id: number,
+  project: number | null,
+): Promise<{ view: Pick<SavedView, "id" | "name" | "entityType" | "project">; columns: ViewColumn[]; filter: unknown; sort: SortKey[] }> {
+  const v = await getView(pool, access, id);
+  if (!v.fits) throw new ViewError(403, `view ${id} filters by a field you cannot see`);
+  const d = v.definition;
+  const t = access.schema.types.get(v.entityType)!;
+  const usable = usableFor(access, v.entityType);
+  const fields = (Array.isArray(d.fields) ? d.fields : []).filter((f) => t.fields.has(f));
+  const paths = (Array.isArray(d.columns) ? d.columns : []).map((c) => (c as { path?: unknown }).path).filter((p): p is string => typeof p === "string" && usable(p));
+  const known = new Set([...fields, ...paths]);
+  // The page's own order when its layout lists the columns; then whatever the definition adds.
+  const layoutKeys = Array.isArray(d.layout?.columns)
+    ? (d.layout.columns as unknown[]).map((c) => (typeof c === "string" ? c : (c as { key?: unknown } | null)?.key)).filter((k): k is string => typeof k === "string" && known.has(k))
+    : [];
+  let order = [...new Set([...layoutKeys, ...fields, ...paths])].slice(0, MAX_VIEW_COLUMNS);
+  // A view that names no columns (made through the API with a filter only) shows the record's name.
+  if (!order.length && t.displayField && t.fields.has(t.displayField)) {
+    order = [t.displayField];
+    fields.push(t.displayField);
+  }
+  const columns = order.map((key) => (fields.includes(key) ? { key } : { key, path: key }));
+  const scope = project ?? v.project;
+  const own = scope !== null && t.projectScoped ? { field: "project", op: "is", value: { type: "project", id: scope } } : null;
+  const filter = d.filter && own ? { and: [d.filter, own] } : (own ?? d.filter ?? null);
+  return { view: { id: v.id, name: v.name, entityType: v.entityType, project: v.project }, columns, filter, sort: Array.isArray(d.sort) ? d.sort : [] };
+}
