@@ -13,7 +13,7 @@ import { canonical, type StoredRecord } from "./records.ts";
 export const MAX_IMPORT_ROWS = 5000;
 /** Rows described in the answer; the counts cover all of them. */
 const MAX_ROWS_SHOWN = 500;
-const NOT_IMPORTABLE = new Set(["file", "image", "date_ranges"]);
+const NOT_IMPORTABLE = new Set(["file", "image", "date_ranges", "link_terms"]);
 
 export interface ImportInput {
   type: string;

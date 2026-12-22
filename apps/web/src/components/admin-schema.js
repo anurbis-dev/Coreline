@@ -23,7 +23,7 @@ import { defaultChoices, defaultKind, defaultShown, defaultToForm, formToDefault
 const QUERY_CHOICE = "query";
 
 /** Field types offered when adding a field, in the order people look for them. */
-const FIELD_TYPES = ["text", "longtext", "number", "percent", "currency", "duration", "timecode", "checkbox", "date", "datetime", "date_ranges", "enum", "multi_enum", "status", "entity", "multi_entity", "tags", "url", "email", "color", "file", "image"];
+const FIELD_TYPES = ["text", "longtext", "number", "percent", "currency", "duration", "timecode", "checkbox", "date", "datetime", "date_ranges", "link_terms", "enum", "multi_enum", "status", "entity", "multi_entity", "tags", "url", "email", "color", "file", "image"];
 
 /** @type {Record<string, string>} */
 const TYPE_LABELS = {
@@ -38,6 +38,7 @@ const TYPE_LABELS = {
   date: "admin.fieldType.date",
   datetime: "admin.fieldType.datetime",
   date_ranges: "admin.fieldType.dateRanges",
+  link_terms: "admin.fieldType.linkTerms",
   enum: "admin.fieldType.enum",
   multi_enum: "admin.fieldType.multiEnum",
   status: "admin.fieldType.status",

@@ -55,21 +55,25 @@ await step("schema via MetaService", async () => {
   await f("due", "date", true);
   await f("upstream_tasks", "multi_entity", true, { targets: ["task"] });
   await f("pauses", "date_ranges", false);
+  await f("dependency_terms", "link_terms", false);
 });
 
 await step(`bulk load ${TASKS.toLocaleString("en")} tasks`, async () => {
   await pool.query(`INSERT INTO e_project (id, data) VALUES (1, '{"name":"P1"}')`);
   // Chains of four (a shot's pipeline): each task but the first of a chain waits for the one before. Task 1 is the hub:
   // tasks 2 to FAN + 1 wait for it.
-  await pool.query(`INSERT INTO e_task (id, project_id, created_at, updated_at, f_name, f_start, f_due, f_upstream_tasks)
+  // The hub's dependents have every kind of link with lags of 0 to 2 days (ADR-0075).
+  await pool.query(`INSERT INTO e_task (id, project_id, created_at, updated_at, f_name, f_start, f_due, f_upstream_tasks, data)
     SELECT i, 1, now(), now(), 'task_' || i, d, d + 4,
       CASE WHEN i BETWEEN 2 AND ${FAN + 1} THEN '[{"type":"task","id":1}]'::jsonb
-           WHEN i % 4 <> 1 THEN jsonb_build_array(jsonb_build_object('type', 'task', 'id', i - 1)) END
+           WHEN i % 4 <> 1 THEN jsonb_build_array(jsonb_build_object('type', 'task', 'id', i - 1)) END,
+      CASE WHEN i BETWEEN 2 AND ${FAN + 1} THEN jsonb_build_object('dependency_terms', jsonb_build_array(jsonb_build_object('id', 1, 'kind', (ARRAY['ss', 'ff', 'fs', 'sf'])[i % 4 + 1], 'lag', i % 3)))
+           ELSE '{}'::jsonb END
     FROM (SELECT i, date '2027-01-04' + (i % 300) AS d FROM generate_series(1, ${TASKS}) i) g`);
   await pool.query(`SELECT setval(pg_get_serial_sequence('e_task', 'id'), ${TASKS})`);
 });
 await step("vacuum analyze", () => pool.query("VACUUM ANALYZE"));
-const model: TasksModel = { type: "task", link: null, step: null, name: "name", status: null, start: "start", end: "due", dependencies: "upstream_tasks", pauses: "pauses", templates: null };
+const model: TasksModel = { type: "task", link: null, step: null, name: "name", status: null, start: "start", end: "due", dependencies: "upstream_tasks", pauses: "pauses", dependencyTerms: "dependency_terms", templates: null };
 await updateSettings(pool, null, { "tasks.model": model });
 const schema = await meta.load();
 const admin = adminAccess({ id: 1, login: "bench", name: "Bench", email: null, isAdmin: true, active: true, person: null, mustChangePassword: false }, schema);
@@ -93,8 +97,8 @@ async function load(id: number) {
   const r = (await pool.query(`SELECT version, f_start::text AS s, f_due::text AS e FROM e_task WHERE id = $1`, [id])).rows[0];
   state.set(id, { version: Number(r.version), dates: { start: r.s, end: r.e, pauses: null } });
 }
-async function save(id: number, next: SplitDates, shift: boolean, withPauses: boolean, working = false) {
-  const res = await scheduleTask(pool, schema, admin, { id, version: state.get(id)!.version, start: next.start, end: next.end, ...(withPauses ? { pauses: next.pauses } : {}), shift: shift ? "dependents" : "none", ...(working ? { days: "working" as const } : {}) });
+async function save(id: number, next: SplitDates, shift: boolean | "push", withPauses: boolean, working = false) {
+  const res = await scheduleTask(pool, schema, admin, { id, version: state.get(id)!.version, start: next.start, end: next.end, ...(withPauses ? { pauses: next.pauses } : {}), shift: shift === "push" ? "push" : shift ? "dependents" : "none", ...(working ? { days: "working" as const } : {}) });
   state.set(id, { version: res.record.version, dates: next });
   return res;
 }
@@ -132,6 +136,9 @@ const cases: Array<[string, number, (i: number) => Promise<unknown>]> = [
   [`Move ${SELECTED.length} selected tasks together with their ${SELECTED.length * 3} dependents`, 300, (i) => saveMany(SELECTED, i)],
   [`Move the hub task with its ${FAN} dependents, in working days`, 300, (i) => save(1, nudge(1, i, true), true, false, true)],
   [`Move ${SELECTED.length} selected tasks with their ${SELECTED.length * 3} dependents, in working days`, 300, (i) => saveMany(SELECTED, i, true)],
+  // ADR-0075: the push walks the same tasks and moves each only as far as its link's kind and lag need. The hub moves
+  // a week later each time, so every save pushes the tasks its last push left at their bounds.
+  [`Push from the hub task, ${FAN} dependents of every kind and lag, in working days`, 300, () => save(1, shiftWorkdays(state.get(1)!.dates, 5), "push", false, true)],
 ];
 const rows: Array<[string, Summary, number]> = [];
 for (const [name, budget, fn] of cases) {

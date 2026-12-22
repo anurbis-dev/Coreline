@@ -9,7 +9,7 @@ import { applyBatch, ConflictError, type WriteOp } from "../data/write.ts";
 import { canonical, type StoredRecord } from "../data/records.ts";
 import { holidaysOf, loadSettings } from "../settings.ts";
 import { isTasksModel, modelFor } from "./model.ts";
-import { addWorkdaysTo, dayNumber, fitPauses, normalizeFieldValue, shiftSplit, shiftWorkdays, workdayDiffOf, type DayRange } from "@coreline/shared";
+import { addWorkdaysTo, dayNumber, fitPauses, linkBound, linkFrom, normalizeFieldValue, PLAIN_TERM, shiftSplit, shiftWorkdays, termsById, workdayDiff, workdayDiffOf, type DayRange, type HolidaySet, type LinkKind, type Span } from "@coreline/shared";
 
 export const MAX_SHIFTED = 2000;
 /** Tasks moved together by one call (ADR-0071: a multi-selection on the Gantt). */
@@ -30,7 +30,11 @@ export interface ScheduleMove {
 
 /** One task (the fields of a move), or several moved together (`moves`, ADR-0071) as one batch with one undo. */
 export type ScheduleInput = (ScheduleMove | { moves: ScheduleMove[] }) & {
-  shift?: "none" | "dependents";
+  /**
+   * `dependents`: the tasks waiting move by as much as the side of the moved task their link starts from (ADR-0075),
+   * keeping their gaps; `push`: they move later only as far as their links' kind and lag need, never earlier.
+   */
+  shift?: "none" | "dependents" | "push";
   /**
    * How dependents shift (ADR-0071): `calendar` (the default) by the same days; `working` by the same working days of
    * the studio calendar, each from its own dates, keeping its length in working days. Working days need date fields.
@@ -102,11 +106,19 @@ async function dependentsOf(db: pg.Pool | pg.ClientBase, schema: LoadedSchema, a
  * The largest is the one that keeps every wait: later when they move later, the least early when they move earlier.
  * `moved` holds the moved tasks' own amounts; tasks outside the walk do not count, as before.
  */
-export function shiftAmounts(moved: ReadonlyMap<number, number>, dependents: ReadonlyArray<{ id: number; upstream: readonly number[] }>): Map<number, number> {
+export function shiftAmounts(
+  moved: ReadonlyMap<number, number | { start: number; end: number }>,
+  dependents: ReadonlyArray<{ id: number; upstream: ReadonlyArray<number | { id: number; from: "start" | "end" }> }>,
+): Map<number, number> {
   const upstream = new Map(dependents.map((d) => [d.id, d.upstream]));
   const out = new Map<number, number>();
-  const amount = (id: number, depth: number): number | null => {
-    if (moved.has(id)) return moved.get(id)!;
+  // A link starts from its predecessor's start or end (ADR-0075); a moved task may have moved them by different amounts.
+  const amount = (ref: number | { id: number; from: "start" | "end" }, depth: number): number | null => {
+    const id = typeof ref === "number" ? ref : ref.id;
+    if (moved.has(id)) {
+      const m = moved.get(id)!;
+      return typeof m === "number" ? m : typeof ref === "number" || ref.from === "end" ? m.end : m.start;
+    }
     if (out.has(id)) return out.get(id)!;
     const ups = upstream.get(id);
     // Not in the walk, or deeper than any acyclic graph of these tasks (a cycle is refused on write, ADR-0058).
@@ -123,6 +135,87 @@ export function shiftAmounts(moved: ReadonlyMap<number, number>, dependents: Rea
   return out;
 }
 
+/** One task waiting in a push: its current dates as positions and its links to tasks in the walk. */
+export interface PushTask {
+  id: number;
+  span: Span;
+  upstream: ReadonlyArray<{ id: number; kind: LinkKind; lag: number }>;
+}
+
+/**
+ * The push (ADR-0075): each waiting task, taken in dependency order, moves later only as far as its links to moved or
+ * pushed tasks need, never earlier. `move(task, need)` moves a task so its bound side is at least `need` days later
+ * and returns its new dates, or null when it cannot move (no dates); it is called again with a larger need while a
+ * link still does not hold (a working-day move can land short). Only what a move made a link lack counts: a link that
+ * already did not hold before (`before`: the moved tasks' dates before the move) is pushed by no more than the move
+ * added to it, so moving a task earlier pushes nothing. Returns the new dates of the tasks that move.
+ */
+export function pushPlan(
+  moved: ReadonlyMap<number, Span>,
+  before: ReadonlyMap<number, Span>,
+  tasks: readonly PushTask[],
+  wholeDays: boolean,
+  holidays: HolidaySet,
+  move: (task: PushTask, need: number) => Span | null,
+): Map<number, Span> {
+  const byId = new Map(tasks.map((t) => [t.id, t]));
+  // Dependency order inside the walk (Kahn); a cycle is refused on write (ADR-0058), and whatever is left is skipped.
+  const indegree = new Map<number, number>(tasks.map((t) => [t.id, 0]));
+  const after = new Map<number, number[]>();
+  for (const t of tasks) {
+    for (const u of t.upstream) {
+      if (!byId.has(u.id) || u.id === t.id) continue;
+      indegree.set(t.id, indegree.get(t.id)! + 1);
+      const list = after.get(u.id);
+      if (list) list.push(t.id);
+      else after.set(u.id, [t.id]);
+    }
+  }
+  const queue = tasks.filter((t) => indegree.get(t.id) === 0).map((t) => t.id);
+  const out = new Map<number, Span>();
+  const now = (id: number) => out.get(id) ?? moved.get(id) ?? null;
+  const was = (id: number) => before.get(id) ?? byId.get(id)?.span ?? null;
+  for (let i = 0; i < queue.length; i++) {
+    const t = byId.get(queue[i]!)!;
+    for (const next of after.get(t.id) ?? []) {
+      const n = indegree.get(next)! - 1;
+      indegree.set(next, n);
+      if (n === 0) queue.push(next);
+    }
+    if (moved.has(t.id)) continue;
+    const links = t.upstream.filter((u) => u.id !== t.id && now(u.id) !== null);
+    if (!links.length) continue;
+    const lack = (pred: Span | null, span: Span, kind: LinkKind, lag: number): number => {
+      const b = pred && linkBound(kind, lag, pred, wholeDays, holidays);
+      const v = b && (b.side === "start" ? (span.start ?? span.end) : (span.end ?? span.start));
+      return b && v !== null && v !== undefined ? b.min - v : 0;
+    };
+    // What each link lacked before the move, which the push leaves as it was.
+    const already = links.map((u) => Math.max(0, lack(was(u.id), t.span, u.kind, u.lag)));
+    const shortfall = (span: Span): number => {
+      let need = 0;
+      links.forEach((u, i) => {
+        const n = lack(now(u.id), span, u.kind, u.lag) - already[i]!;
+        if (n > need) need = n;
+      });
+      return need;
+    };
+    let need = shortfall(t.span);
+    if (need <= 1e-9) continue;
+    let next: Span | null = null;
+    // Each round moves at least a day further, and the bound is fixed, so it ends; the cap is a guard.
+    for (let total = need, round = 0; round < 1000; round++) {
+      next = move(t, total);
+      if (!next) break;
+      need = shortfall(next);
+      if (need <= 1e-9) break;
+      total += wholeDays ? Math.max(1, Math.ceil(need)) : need;
+    }
+    if (next) out.set(t.id, next);
+  }
+  return out;
+}
+
 export async function scheduleTask(pool: pg.Pool, schema: LoadedSchema, access: Access, input: ScheduleInput): Promise<ScheduleResult> {
   const settings = await loadSettings(pool);
   const stored = settings["tasks.model"];
@@ -130,7 +223,7 @@ export async function scheduleTask(pool: pg.Pool, schema: LoadedSchema, access: 
   const model = isTasksModel(stored) ? modelFor(stored, access) : null;
   if (!model || !model.start || !model.end) throw new QueryError("scheduling needs tasks.model with start and end fields you may see (ADR-0059)");
   const shift = input.shift ?? "none";
-  if (shift === "dependents" && !model.dependencies) throw new QueryError("shifting dependents needs tasks.model.dependencies (ADR-0059)");
+  if (shift !== "none" && !model.dependencies) throw new QueryError("shifting dependents needs tasks.model.dependencies (ADR-0059)");
   const many = "moves" in input;
   const moves: ScheduleMove[] = many ? input.moves : [input];
   if (!moves.length) throw new QueryError("expected at least one move");
@@ -156,6 +249,11 @@ export async function scheduleTask(pool: pg.Pool, schema: LoadedSchema, access: 
   const ops: WriteOp[] = [];
   /** How far each moved task's dependents move: milliseconds, or working days with `days: "working"`. */
   const amounts = new Map<number, number>();
+  const startAmounts = new Map<number, number>();
+  /** Each moved task's fields after the move (for the push). */
+  const newFields = new Map<number, Record<string, unknown>>();
+  // Kind and lag per link (ADR-0075), when the caller may see them; otherwise every link is plain, as they see it.
+  const termsKey = model.dependencyTerms ?? null;
   for (const [i, m] of moves.entries()) {
     const current = byId.get(m.id);
     // As a batch answers for a missing or hidden record.
@@ -200,12 +298,18 @@ export async function scheduleTask(pool: pg.Pool, schema: LoadedSchema, access: 
       return a !== null && b !== null ? b - a : null;
     };
     const raw = by(end) ?? (ms(current.fields[end]) === null || fields[end] === null ? by(start) : null) ?? 0;
-    amounts.set(m.id, days && !working ? Math.sign(raw) * Math.round(Math.abs(raw) / DAY) * DAY : raw);
+    // Links from the start (start-to-start, start-to-finish, ADR-0075) move by the start's amount the same way.
+    const rawStart = by(start) ?? (ms(current.fields[start]) === null || fields[start] === null ? by(end) : null) ?? 0;
+    const round = (a: number) => (days && !working ? Math.sign(a) * Math.round(Math.abs(a) / DAY) * DAY : a);
+    amounts.set(m.id, round(raw));
+    startAmounts.set(m.id, round(rawStart));
+    newFields.set(m.id, { ...current.fields, ...fields });
   }
 
   let shifted = 0;
   let plan: ((client: pg.ClientBase) => Promise<WriteOp[]>) | undefined;
-  if (shift === "dependents" && [...amounts.values()].some((a) => a !== 0)) {
+  // A start that moved matters only to links from the start (start-to-start, start-to-finish), which need the terms.
+  if (shift !== "none" && ([...amounts.values()].some((a) => a !== 0) || (termsKey !== null && [...startAmounts.values()].some((a) => a !== 0)))) {
     const deps = model.dependencies!;
     // Planned inside the write's transaction. Locks are taken in the order every dependency writer takes them (rows,
     // then the dependency lock, ADR-0058), so the two cannot deadlock: the walk, the rows it found, then the lock. A
@@ -254,15 +358,57 @@ export async function scheduleTask(pool: pg.Pool, schema: LoadedSchema, access: 
         if (e0) f[end] = addWorkdaysTo(e0, n, holidays);
         return Object.keys(f).length ? f : null;
       };
-      const upstreamOf = (r: StoredRecord) => (Array.isArray(r.fields[deps]) ? (r.fields[deps] as Array<{ id: number }>).map((x) => x.id) : []);
-      const shiftBy = shiftAmounts(amounts, dependents.map((r) => ({ id: r.id, upstream: upstreamOf(r) })));
+      const linksOf = (r: StoredRecord) => {
+        const ids = Array.isArray(r.fields[deps]) ? (r.fields[deps] as Array<{ id: number }>).map((x) => x.id) : [];
+        const terms = termsKey ? termsById(r.fields[termsKey]) : null;
+        return ids.map((id) => ({ id, ...(terms?.get(id) ?? PLAIN_TERM) }));
+      };
       const more: WriteOp[] = [];
-      for (const r of dependents) {
-        const delta = shiftBy.get(r.id) ?? 0;
-        if (delta === 0) continue;
-        const f = working ? workdayShift(r.fields, delta) : calendarShift(r.fields, delta);
-        if (!f) continue;
-        more.push({ op: "update", type, id: r.id, version: r.version, fields: f });
+      if (shift === "push") {
+        const wholeDays = task.fields.get(start)!.def.type === "date" && task.fields.get(end)!.def.type === "date";
+        const spanOf = (v: Record<string, unknown>): Span => {
+          const at = (k: string, last: boolean): number | null => {
+            if (wholeDays) return dayNumber(v[k]);
+            const d = dayNumber(v[k]);
+            if (d !== null) return last ? d + 1 : d;
+            const t = ms(v[k]);
+            return t === null ? null : t / DAY;
+          };
+          return { start: at(start, false), end: at(end, true) };
+        };
+        const fieldsOf = new Map<number, Record<string, unknown>>();
+        const movedSpans = new Map([...newFields].map(([id, f]) => [id, spanOf(f)]));
+        const beforeSpans = new Map(found.records.map((r) => [r.id, spanOf(r.fields)]));
+        const pushTasks = dependents.map((r) => ({ id: r.id, span: spanOf(r.fields), upstream: linksOf(r), fields: r.fields }));
+        const pushed = pushPlan(movedSpans, beforeSpans, pushTasks, wholeDays, holidays, (t, need) => {
+          const v = (t as (typeof pushTasks)[number]).fields;
+          let f: Record<string, unknown> | null;
+          if (working) {
+            // Working days from the bound side to the bound, at least one; the plan asks again when it lands short.
+            const side = t.span.start ?? t.span.end;
+            f = side === null ? null : workdayShift(v, Math.max(1, workdayDiff(side, Math.ceil(side + need - 1e-9), holidays)));
+          } else {
+            const delta = days ? Math.ceil(need - 1e-9) * DAY : Math.ceil(need * DAY);
+            f = calendarShift(v, delta);
+          }
+          if (!f) return null;
+          fieldsOf.set(t.id, f);
+          return spanOf({ ...v, ...f });
+        });
+        for (const r of dependents) {
+          const f = pushed.has(r.id) ? fieldsOf.get(r.id) : null;
+          if (f) more.push({ op: "update", type, id: r.id, version: r.version, fields: f });
+        }
+      } else {
+        const moved = new Map([...amounts].map(([id, a]) => [id, { start: startAmounts.get(id) ?? a, end: a }]));
+        const shiftBy = shiftAmounts(moved, dependents.map((r) => ({ id: r.id, upstream: linksOf(r).map((l) => ({ id: l.id, from: linkFrom(l.kind) })) })));
+        for (const r of dependents) {
+          const delta = shiftBy.get(r.id) ?? 0;
+          if (delta === 0) continue;
+          const f = working ? workdayShift(r.fields, delta) : calendarShift(r.fields, delta);
+          if (!f) continue;
+          more.push({ op: "update", type, id: r.id, version: r.version, fields: f });
+        }
       }
       if (more.length > MAX_SHIFTED) throw new QueryError(`this would move ${more.length} tasks; at most ${MAX_SHIFTED} at once`);
       shifted = more.length;

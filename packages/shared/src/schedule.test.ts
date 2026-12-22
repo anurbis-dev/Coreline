@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { fitPauses, joinAll, joinPause, moveSegment, pauseAt, segmentsOf, shiftSplit, splitAt, type SplitDates } from "./schedule.ts";
+import { fitPauses, joinAll, linkBound, linkHolds, termsById, withTerm, joinPause, moveSegment, pauseAt, segmentsOf, shiftSplit, splitAt, type SplitDates } from "./schedule.ts";
 import { normalizeFieldValue } from "./values.ts";
 
 const task = (start: string, end: string, pauses: [string, string][] | null = null): SplitDates => ({ start, end, pauses: pauses && pauses.map(([from, to]) => ({ from, to })) });
@@ -77,4 +77,41 @@ test("date_ranges values are sorted and merged", () => {
   for (const v of ["x", [{ from: "2027-01-02", to: "2027-01-01" }], [{ from: "2027-02-30", to: "2027-03-01" }], [{ from: "2027-01-01" }], [{ from: "2027-01-01", to: "2027-01-01", x: 1 }], [null], Array(101).fill({ from: "2027-01-01", to: "2027-01-01" })]) {
     assert.equal(normalizeFieldValue(def, v).ok, false, JSON.stringify(v).slice(0, 80));
   }
+});
+
+test("link_terms values: sorted by id, plain links dropped, bad entries refused (ADR-0075)", () => {
+  const def = { key: "t", type: "link_terms" as const };
+  assert.deepEqual(normalizeFieldValue(def, [{ id: 9, kind: "ss", lag: 2 }, { id: 3, kind: "fs", lag: 0 }, { id: 4, kind: "ff" }]), { ok: true, value: [{ id: 4, kind: "ff", lag: 0 }, { id: 9, kind: "ss", lag: 2 }] });
+  assert.deepEqual(normalizeFieldValue(def, [{ id: 3, kind: "fs", lag: 0 }]), { ok: true, value: null });
+  for (const bad of [[{ id: 1, kind: "xx", lag: 0 }], [{ id: 0, kind: "ss", lag: 0 }], [{ id: 1, kind: "ss", lag: 1.5 }], [{ id: 1, kind: "ss", lag: 366 }], [{ id: 1, kind: "ss", lag: 0, x: 1 }], [{ id: 1, kind: "ss" }, { id: 1, kind: "ff" }], "ss"]) {
+    assert.equal(normalizeFieldValue(def, bad).ok, false, JSON.stringify(bad));
+  }
+});
+
+test("withTerm sets, clears and drops the terms of links that are gone", () => {
+  const now = [{ id: 2, kind: "ss", lag: 1 }, { id: 5, kind: "ff", lag: 0 }];
+  assert.deepEqual(withTerm(now, 3, { kind: "sf", lag: -2 }, [2, 3, 5]), [{ id: 2, kind: "ss", lag: 1 }, { id: 3, kind: "sf", lag: -2 }, { id: 5, kind: "ff", lag: 0 }]);
+  assert.deepEqual(withTerm(now, 2, { kind: "fs", lag: 0 }, [2, 5]), [{ id: 5, kind: "ff", lag: 0 }]);
+  assert.equal(withTerm(now, 5, null, [5]), null);
+  assert.deepEqual([...termsById([{ id: 1, kind: "zz", lag: 0 }, null, { id: 2, kind: "ss", lag: 3 }])], [[2, { kind: "ss", lag: 3 }]]);
+});
+
+test("linkBound and linkHolds: the four kinds on whole days with working-day lags, and on instants", () => {
+  // Monday 2027-04-05 is day 20913; P runs Monday to Friday.
+  const mon = 20913;
+  const p = { start: mon, end: mon + 4 };
+  assert.deepEqual(linkBound("fs", 0, p, true), { side: "start", min: mon + 5 }, "the day after the last day, a Saturday");
+  assert.deepEqual(linkBound("fs", 2, p, true), { side: "start", min: mon + 9 }, "after Tuesday, two working days after Friday");
+  assert.deepEqual(linkBound("fs", -1, p, true), { side: "start", min: mon + 4 }, "a lead of one day overlaps the Friday");
+  assert.deepEqual(linkBound("ss", 2, p, true), { side: "start", min: mon + 2 });
+  assert.deepEqual(linkBound("ff", 1, p, true), { side: "end", min: mon + 7 }, "the next Monday");
+  assert.deepEqual(linkBound("sf", 0, p, true), { side: "end", min: mon - 1 });
+  assert.deepEqual(linkBound("fs", 1.5, { start: 1, end: 3.25 }, false), { side: "start", min: 4.75 });
+  assert.equal(linkBound("fs", 0, { start: null, end: null }, true), null);
+  // A predecessor with one date stands for both sides.
+  assert.deepEqual(linkBound("ss", 0, { start: null, end: mon }, true), { side: "start", min: mon });
+  assert.equal(linkHolds("fs", 0, p, { start: mon + 5, end: mon + 6 }, true), true);
+  assert.equal(linkHolds("fs", 0, p, { start: mon + 4, end: mon + 6 }, true), false);
+  assert.equal(linkHolds("ff", 0, p, { start: mon, end: mon + 3 }, true), false);
+  assert.equal(linkHolds("ff", 0, p, { start: null, end: null }, true), true);
 });

@@ -19,9 +19,11 @@ import { api } from "../../lib/api.js";
 import { h, render } from "../../lib/dom.js";
 import { canCreateHere, formFields } from "../../lib/create-form.js";
 import { openCreateRecord } from "./create-record.js";
-import { barOf, defaultRange, dragDates, drawnTaskFields, farLinks, ganttTip, groupDrag, marqueeHits, partAt, splitDatesOf, startsTooEarly, tapShowsTip, tipPlace, todayDay, upstreamOf, valueOf, workdayDrag, workdaysOn } from "../../lib/gantt.js";
+import { barOf, defaultRange, dragDates, drawnTaskFields, farLinks, ganttTip, groupDrag, linkLate, linkPath, linksOf, marqueeHits, partAt, splitDatesOf, tapShowsTip, tipPlace, todayDay, upstreamOf, valueOf, workdayDrag, workdaysOn } from "../../lib/gantt.js";
 import { holidayName, isWorkday, NO_HOLIDAYS } from "/shared/calendar.ts";
-import { joinPause, moveSegment, splitAt } from "/shared/schedule.ts";
+import { joinPause, LINK_KINDS, moveSegment, splitAt, withTerm } from "/shared/schedule.ts";
+import { linkTermLabel } from "../../lib/format.js";
+import { FormError, openForm } from "../../lib/form.js";
 import { NAMES_EVENT, links } from "../../lib/links.js";
 import { saveField } from "../../lib/save.js";
 import { choicesOf } from "../../lib/schema.js";
@@ -147,6 +149,11 @@ export class GanttPane {
     links.addEventListener(NAMES_EVENT, this.onNames);
     this.win.rows.addEventListener("pointerdown", (e) => this.onPointerDown(e));
     this.win.rows.addEventListener("contextmenu", (e) => this.onContextMenu(e));
+    // A click or tap on a link's arrow opens its menu (ADR-0075); a right click or long press does too (onContextMenu).
+    this.win.rows.addEventListener("click", (e) => {
+      const hit = /** @type {Element} */ (e.target).closest("[data-link-task]");
+      if (hit) this.openLinkMenu(/** @type {SVGElement} */ (hit), e);
+    });
     this.win.rows.addEventListener("keydown", (e) => this.onKeyDown(e));
     this.drawBar();
   }
@@ -242,16 +249,25 @@ export class GanttPane {
       this.gm.dependencies
         ? h(
             "label",
-            { class: "ct-check ct-gantt__shift", title: t("gantt.shiftHint") },
-            h("input", {
-              type: "checkbox",
-              checked: config.ganttShift,
-              onchange: (e) => {
-                config.ganttShift = /** @type {HTMLInputElement} */ (e.target).checked;
-                this.page.saveConfig();
+            { class: "ct-gantt__shift", title: t("gantt.shiftHint") },
+            h("span", { class: "ct-gantt__shift-label" }, t("gantt.shift")),
+            // Waiting tasks: stay, keep their gaps, or are pushed only as far as their links need (ADR-0075).
+            h(
+              "select",
+              {
+                class: "ct-input ct-input--small",
+                onchange: (e) => {
+                  const v = /** @type {HTMLSelectElement} */ (e.target).value;
+                  config.ganttShift = v === "push" ? "push" : v === "keep";
+                  this.page.saveConfig();
+                },
               },
-            }),
-            t("gantt.shift"),
+              ...[
+                ["none", t("gantt.shiftNone")],
+                ["keep", t("gantt.shiftKeep")],
+                ["push", t("gantt.shiftPush")],
+              ].map(([value, label]) => h("option", { value, selected: (config.ganttShift === "push" ? "push" : config.ganttShift ? "keep" : "none") === value }, label)),
+            ),
           )
         : null,
       workdaysOn(this.gm, true)
@@ -458,10 +474,10 @@ export class GanttPane {
     const name = gm.name ? fields[gm.name.key] : null;
     const label = typeof name === "string" && name ? name : `#${record.id}`;
     // Marked when it starts before a task it waits for ends (both on this page).
-    const early = upstreamOf(fields, gm).some((id) => {
-      const up = page.view?.records.get(id);
+    const early = linksOf(fields, gm).some((link) => {
+      const up = page.view?.records.get(link.id);
       const upBar = up ? barOf({ ...up.fields, ...this.pendingFields(up) }, gm) : null;
-      return upBar !== null && startsTooEarly(bar, upBar);
+      return upBar !== null && linkLate(bar, upBar, link, workdaysOn(gm, true), this.holidays());
     });
     const status = gm.status ?? page.type?.fields.find((f) => f.type === "status");
     const color = status ? choicesOf(page.schema, status).find((c) => c.key === fields[status.key])?.color : undefined;
@@ -504,16 +520,19 @@ export class GanttPane {
     this.svg.setAttribute("height", String(height));
     /** @type {string[]} */
     const paths = [];
+    /** @type {{ d: string, task: number, up: number, kind: string, label: string, x: number, y: number, end: boolean }[]} */
+    const hits = [];
     for (const [id, to] of placed) {
       const record = page.view?.records.get(id);
       if (!record) continue;
-      for (const upId of upstreamOf(record.fields, gm)) {
-        const from = placed.get(upId);
+      for (const link of linksOf(record.fields, gm)) {
+        const from = placed.get(link.id);
         if (!from) continue;
-        const x1 = this.x(from.bar.to);
-        const x2 = this.x(to.bar.from);
-        const bend = Math.max(x1 + 6, Math.min(x2 - 6, x1 + 12));
-        paths.push(`M${x1},${from.y} H${bend} V${to.y} H${x2}`);
+        // From the predecessor's side to this task's side, by the link's kind (ADR-0075).
+        const d = linkPath(link.kind, { x0: this.x(from.bar.from), x1: this.x(from.bar.to), y: from.y }, { x0: this.x(to.bar.from), x1: this.x(to.bar.to), y: to.y });
+        paths.push(d);
+        const end = link.kind === "ff" || link.kind === "sf";
+        hits.push({ d, task: id, up: link.id, kind: link.kind, label: linkTermLabel(link.kind, link.lag), x: this.x(end ? to.bar.to : to.bar.from), y: to.y, end });
       }
     }
     /** @type {string[]} */
@@ -559,7 +578,27 @@ export class GanttPane {
       p.setAttribute("class", cls);
       return p;
     };
-    this.svg.replaceChildren(...paths.map((d) => path(d, "ct-gantt__arrow")), ...stubs.map((d) => path(d, "ct-gantt__arrow ct-gantt__arrow--off")));
+    // Each link drawn between two bars has a wider, invisible line to press (its menu), and a label when it is not a
+    // plain finish-to-start (ADR-0075).
+    const hitPaths = hits.map((hit) => {
+      const p = path(hit.d, "ct-gantt__arrow-hit");
+      p.dataset.linkTask = String(hit.task);
+      p.dataset.linkUp = String(hit.up);
+      const title = document.createElementNS(SVG, "title");
+      title.textContent = t("gantt.linkTitle", { from: this.taskName(hit.up), to: this.taskName(hit.task), kind: t(`gantt.kind.${hit.kind}`) });
+      p.append(title);
+      return p;
+    });
+    const labels = hits.filter((hit) => hit.label).map((hit) => {
+      const text = document.createElementNS(SVG, "text");
+      text.setAttribute("class", "ct-gantt__link-label");
+      text.setAttribute("x", String(hit.end ? hit.x + 3 : hit.x - 3));
+      text.setAttribute("y", String(hit.y - 5));
+      text.setAttribute("text-anchor", hit.end ? "start" : "end");
+      text.textContent = hit.label;
+      return text;
+    });
+    this.svg.replaceChildren(...paths.map((d) => path(d, "ct-gantt__arrow")), ...stubs.map((d) => path(d, "ct-gantt__arrow ct-gantt__arrow--off")), ...labels, ...hitPaths);
   }
 
   /** The page's row of each task. */
@@ -846,9 +885,9 @@ export class GanttPane {
       const ref = /** @type {{ type?: unknown, id?: unknown }} */ (r);
       return ref && typeof ref.type === "string" && typeof ref.id === "number" ? [links.name({ type: ref.type, id: ref.id }) ?? "…"] : [];
     });
-    const upstream = upstreamOf(fields, gm).map((id) => {
-      const up = page.view?.records.get(id);
-      return { name: this.taskName(id), bar: up ? barOf({ ...up.fields, ...this.pendingFields(up) }, gm) : null };
+    const upstream = linksOf(fields, gm).map((link) => {
+      const up = page.view?.records.get(link.id);
+      return { name: this.taskName(link.id), bar: up ? barOf({ ...up.fields, ...this.pendingFields(up) }, gm) : null, kind: link.kind, lag: link.lag };
     });
     const tip = ganttTip({ name: this.taskName(record.id), bar, day, status, assignees, upstream, wholeDays: workdaysOn(gm, true), holidays: this.holidays() });
     const fmt = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
@@ -878,7 +917,7 @@ export class GanttPane {
             "div",
             { class: "ct-gantt__tip-waits" },
             h("span", { class: "ct-gantt__tip-label" }, t("gantt.waitsFor")),
-            h("ul", {}, ...tip.waitsFor.map((w) => h("li", w.early ? { class: "ct-gantt__tip-late" } : {}, w.name))),
+            h("ul", {}, ...tip.waitsFor.map((w) => h("li", w.early ? { class: "ct-gantt__tip-late" } : {}, linkTermLabel(w.kind, w.lag) ? `${w.name} (${linkTermLabel(w.kind, w.lag)})` : w.name))),
           )
         : null,
     ].filter((n) => n !== null);
@@ -1288,7 +1327,8 @@ export class GanttPane {
    * @param {boolean} [whole]
    */
   shiftBody(whole = true) {
-    return { shift: this.page.config?.ganttShift && this.gm.dependencies ? "dependents" : "none", ...(whole && this.workdays() ? { days: "working" } : {}) };
+    const mode = this.page.config?.ganttShift;
+    return { shift: mode && this.gm.dependencies ? (mode === "push" ? "push" : "dependents") : "none", ...(whole && this.workdays() ? { days: "working" } : {}) };
   }
 
   /**
@@ -1380,7 +1420,118 @@ export class GanttPane {
     if (!deps) return;
     const now = upstreamOf(target.fields, this.gm);
     if (now.includes(source.id)) return;
-    await saveField(target, deps, [...(Array.isArray(target.fields[deps.key]) ? target.fields[deps.key] : []), { type: this.gm.type.key, id: source.id }], (saved) => this.took(saved));
+    const list = [...(Array.isArray(target.fields[deps.key]) ? target.fields[deps.key] : []), { type: this.gm.type.key, id: source.id }];
+    // Terms left behind by an earlier link to the same task would come back with it (ADR-0075): a new link is plain.
+    const terms = this.gm.terms;
+    if (terms && terms.editable !== false && linksOf({ ...target.fields, [deps.key]: list }, this.gm).some((l) => l.id === source.id && (l.kind !== "fs" || l.lag !== 0))) {
+      try {
+        const res = await api("POST", "/batch", {
+          ops: [{ op: "update", type: target.type, id: target.id, version: target.version, fields: { [deps.key]: list, [terms.key]: withTerm(target.fields[terms.key], source.id, null, list.map((r) => Number(r.id))) } }],
+        });
+        if (res.records?.[0]) this.took(res.records[0]);
+        const tx = res.seq?.first;
+        if (tx !== null && tx !== undefined) showUndo(t("undo.fieldChanged", { field: deps.label }), () => api("POST", "/undo", { tx }));
+      } catch (e) {
+        showError(e);
+      }
+      return;
+    }
+    await saveField(target, deps, list, (saved) => this.took(saved));
+  }
+
+  /** Whether the reader may set a link's kind and lag (ADR-0075). */
+  canEditLinks() {
+    return this.gm.terms !== null && this.gm.terms.editable !== false;
+  }
+
+  /**
+   * A link's menu, from its arrow (ADR-0075): what it ties, edit its kind and lag, or remove it.
+   * @param {SVGElement} hit
+   * @param {MouseEvent} e
+   */
+  openLinkMenu(hit, e) {
+    const record = this.page.view?.records.get(Number(hit.dataset.linkTask));
+    const up = Number(hit.dataset.linkUp);
+    if (!record || !this.gm.dependencies) return;
+    const link = linksOf(record.fields, this.gm).find((l) => l.id === up);
+    if (!link) return;
+    const label = linkTermLabel(link.kind, link.lag);
+    void openMenu({
+      point: { x: e.clientX, y: e.clientY },
+      items: [
+        { heading: t("gantt.linkHeading", { from: this.taskName(up), to: this.taskName(record.id), kind: label ? `${t(`gantt.kind.${link.kind}`)} ${label}` : t(`gantt.kind.${link.kind}`) }) },
+        ...(this.canEditLinks() ? [{ label: t("gantt.editLink"), onSelect: () => void this.editLink(record, up) }] : []),
+        { label: t("gantt.removeLink"), onSelect: () => void this.removeLink(record, up) },
+      ],
+    });
+  }
+
+  /**
+   * The small form for a link's kind and lag (ADR-0075), saved as one update of the task.
+   * @param {RecordData} record the task waiting
+   * @param {number} up the task it waits for
+   */
+  async editLink(record, up) {
+    const link = linksOf(record.fields, this.gm).find((l) => l.id === up);
+    if (!link) return;
+    const whole = workdaysOn(this.gm, true);
+    await openForm({
+      title: t("gantt.editLinkTitle", { from: this.taskName(up), to: this.taskName(record.id) }),
+      columns: false,
+      fields: [
+        { key: "kind", label: t("gantt.linkKind"), type: "select", value: link.kind, options: LINK_KINDS.map((k) => ({ value: k, label: t(`gantt.kind.${k}`) })) },
+        { key: "lag", label: whole ? t("gantt.lagWorkdays") : t("gantt.lagDays"), type: "number", value: link.lag, hint: t("gantt.lagHint") },
+      ],
+      submit: async (v) => {
+        const lag = v.lag === null ? 0 : Number(v.lag);
+        if (!Number.isInteger(lag) || Math.abs(lag) > 365) throw new FormError(t("gantt.lagInvalid"));
+        // The task as loaded now: a live change since the menu opened gives the newer version.
+        const now = this.page.view?.records.get(record.id) ?? record;
+        await this.saveLink(now, up, { kind: /** @type {import("/shared/schedule.ts").LinkKind} */ (v.kind), lag }, t("gantt.linkSaved"));
+      },
+    });
+  }
+
+  /**
+   * Stops a task waiting for another: the link and its terms go in one update.
+   * @param {RecordData} record
+   * @param {number} up
+   */
+  async removeLink(record, up) {
+    try {
+      await this.saveLink(record, up, null, t("gantt.linkRemoved"));
+    } catch (e) {
+      showError(e);
+    }
+  }
+
+  /**
+   * One update of a task's links (ADR-0075): with `term` the link's kind and lag, without it the link removed with its
+   * terms. Terms of links that are gone are dropped on the way. Throws for the caller to show; undo by the transaction.
+   * @param {RecordData} record
+   * @param {number} up
+   * @param {{ kind: import("/shared/schedule.ts").LinkKind, lag: number } | null} term
+   * @param {string} message
+   */
+  async saveLink(record, up, term, message) {
+    const deps = /** @type {import("../../lib/schema.js").Field} */ (this.gm.dependencies);
+    const list = Array.isArray(record.fields[deps.key]) ? /** @type {{ type: string, id: number }[]} */ (record.fields[deps.key]) : [];
+    const keep = term ? list : list.filter((r) => Number(r?.id) !== up);
+    /** @type {Record<string, unknown>} */
+    const fields = term ? {} : { [deps.key]: keep };
+    const terms = this.gm.terms;
+    if (terms && terms.editable !== false) {
+      const next = withTerm(record.fields[terms.key], up, term, keep.map((r) => Number(r.id)));
+      if (JSON.stringify(next) !== JSON.stringify(record.fields[terms.key] ?? null)) fields[terms.key] = next;
+    }
+    if (!Object.keys(fields).length) return;
+    const res = /** @type {{ records?: RecordData[], seq?: { first: number } | null }} */ (
+      await api("POST", "/batch", { ops: [{ op: "update", type: record.type, id: record.id, version: record.version, fields }] })
+    );
+    const saved = res.records?.[0];
+    if (saved) this.took(saved);
+    const tx = res.seq?.first;
+    if (tx !== null && tx !== undefined) showUndo(message, () => api("POST", "/undo", { tx }));
   }
 
   /**
@@ -1392,6 +1543,12 @@ export class GanttPane {
     this.hideTip();
     // A long press on a touch screen opens the menu while the finger is down: its release is not a tap.
     this.press.menu = true;
+    const hit = /** @type {Element} */ (e.target).closest("[data-link-task]");
+    if (hit) {
+      e.preventDefault();
+      this.openLinkMenu(/** @type {SVGElement} */ (hit), e);
+      return;
+    }
     const barEl = /** @type {HTMLElement | null} */ (/** @type {HTMLElement} */ (e.target).closest("[data-task]"));
     const deps = this.gm.dependencies;
     if (!barEl || (!deps && !this.canSplit())) return;
@@ -1424,13 +1581,13 @@ export class GanttPane {
         ...(ups.length
         ? [
             { heading: t("gantt.waitsFor") },
-            ...ups.map((id) => ({
-              label: t("gantt.stopWaiting", { task: nameOf(id) }),
-              onSelect: () => {
-                const list = Array.isArray(record.fields[deps.key]) ? /** @type {{ id: number }[]} */ (record.fields[deps.key]) : [];
-                void saveField(record, deps, list.filter((r) => Number(r?.id) !== id), (saved) => this.took(saved));
+            ...ups.flatMap((id) => [
+              ...(this.canEditLinks() ? [{ label: t("gantt.editLinkTo", { task: nameOf(id) }), onSelect: () => void this.editLink(record, id) }] : []),
+              {
+                label: t("gantt.stopWaiting", { task: nameOf(id) }),
+                onSelect: () => void this.removeLink(record, id),
               },
-            })),
+            ]),
           ]
         : [{ heading: t("gantt.waitsForNothing") }]),
       ],

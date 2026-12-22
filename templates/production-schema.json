@@ -904,6 +904,14 @@
           "required": false,
           "filterable": false,
           "settings": {}
+        },
+        {
+          "key": "dependency_terms",
+          "label": "Dependency types",
+          "type": "link_terms",
+          "required": false,
+          "filterable": false,
+          "settings": {}
         }
       ],
       "core": true,
