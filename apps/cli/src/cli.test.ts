@@ -306,6 +306,9 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     assert.equal((await cli("admin", ["files", "regenerate", String(file.id), "--project", "1"])).code, EXIT.usage);
     assert.deepEqual(await ok("admin", ["files", "jobs"]), { jobs: [] });
     assert.equal((await cli("admin", ["files", "jobs", "5"])).code, EXIT.notFound);
+    // Cancelling (ADR-0072 amendment "cancel"; the flow itself is tested on the server with the real queue).
+    assert.equal((await cli("admin", ["files", "jobs", "cancel", "5"])).code, EXIT.notFound);
+    assert.equal((await cli("admin", ["files", "jobs", "cancel"])).code, EXIT.usage);
   });
 
   test("review get, export and import (ADR-0037)", async () => {

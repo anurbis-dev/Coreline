@@ -10,7 +10,8 @@ import { AuthService } from "../auth/auth.ts";
 import { PermissionService } from "../auth/permissions.ts";
 import { DiskStorage, StorageRegistry } from "../files/storage.ts";
 import { FileService, renditionVersion, type MediaQueue } from "../files/files.ts";
-import { finishJobItem, sweepDroppedItems } from "../files/regenerate.ts";
+import { finishJobItem, itemCancelled, sweepDroppedItems } from "../files/regenerate.ts";
+import { MEDIA_QUEUE, PgBossMediaQueue } from "../files/queue.ts";
 import { createTestDb, skipWithoutDb, type TestDb } from "../db/testing.ts";
 
 describe("regenerating renditions", { skip: skipWithoutDb }, () => {
@@ -256,6 +257,53 @@ describe("regenerating renditions", { skip: skipWithoutDb }, () => {
     assert.deepEqual([end.done, end.failed], [1, 1]);
     await db.pool.query("DROP SCHEMA pgboss CASCADE");
     await setReady([f["a.mov"]!, f["e.mov"]!]);
+  });
+
+  test("cancelling a job: waiting files go back to their old state, the one being processed finishes (ADR-0072 cancel)", async () => {
+    // b.exr failed before: it goes back to failed with its reason. a.mov and e.mov were ready.
+    await db.pool.query("UPDATE files SET status = 'failed', error = 'old failure' WHERE id = $1", [f["b.exr"]]);
+    const r = await call("ann", "POST", "/api/files/regenerate", { files: [f["a.mov"], f["b.exr"], f["e.mov"]] });
+    assert.equal(r.status, 202, JSON.stringify(r.body));
+    const job = r.body.job as number;
+    // The real queue: the three are inserted, the worker has taken one (a.mov) and is processing it.
+    const real = new PgBossMediaQueue(db.url);
+    await real.start();
+    try {
+      await real.enqueueRegenerate([f["a.mov"]!, f["b.exr"]!, f["e.mov"]!], job);
+      await db.pool.query("UPDATE pgboss.job SET state = 'active', started_on = now() WHERE name = $1 AND (data->>'fileId')::bigint = $2", [MEDIA_QUEUE, f["a.mov"]]);
+      // Only the author or an administrator may cancel; others do not see the job.
+      assert.equal((await call("bob", "POST", `/api/files/jobs/${job}/cancel`)).status, 404);
+      const c = await call("ann", "POST", `/api/files/jobs/${job}/cancel`);
+      assert.equal(c.status, 200, JSON.stringify(c.body));
+      assert.deepEqual([c.body.cancelled, c.body.processing], [2, 1]);
+      assert.deepEqual([c.body.job.cancelled, c.body.job.queued, c.body.job.finishedAt], [2, 1, null]);
+      assert.ok(c.body.job.cancelledAt);
+      assert.deepEqual(await status(f["b.exr"]!), { status: "failed", error: "old failure" });
+      assert.deepEqual(await status(f["e.mov"]!), { status: "ready", error: null });
+      assert.equal((await status(f["a.mov"]!)).status, "processing");
+      const states = await db.pool.query("SELECT (data->>'fileId')::bigint AS file, state::text FROM pgboss.job WHERE name = $1 ORDER BY 1", [MEDIA_QUEUE]);
+      assert.deepEqual(states.rows.map((x) => [Number(x.file), x.state]), [[f["a.mov"], "active"], [f["b.exr"], "cancelled"], [f["e.mov"], "cancelled"]].sort((x, y) => (x[0] as number) - (y[0] as number)));
+      assert.equal(await itemCancelled(db.pool, job, f["e.mov"]!), true, "the worker skips it if it still gets it");
+      assert.equal(await itemCancelled(db.pool, job, f["a.mov"]!), false);
+      // Journaled.
+      const ev = await db.pool.query("SELECT op, changes FROM events WHERE entity_type = '_file_job' AND entity_id = $1 ORDER BY seq", [job]);
+      assert.deepEqual(ev.rows.map((x) => x.op), ["create", "update"]);
+      assert.deepEqual(ev.rows[1].changes.cancel, [null, { cancelled: 2, processing: 1 }]);
+      // The file being processed ends: the job is finished, "Cancelled (1 done, 2 cancelled)".
+      await finishJobItem(db.pool, job, f["a.mov"]!, null);
+      const end = (await call("ann", "GET", `/api/files/jobs/${job}`)).body;
+      assert.deepEqual([end.done, end.cancelled, end.queued, Boolean(end.finishedAt), Boolean(end.cancelledAt)], [1, 2, 0, true, true]);
+      assert.equal((await call("admin", "POST", `/api/files/jobs/${job}/cancel`)).status, 409, "nothing left to cancel");
+      // A job whose files all wait finishes at once.
+      const r2 = await call("admin", "POST", "/api/files/regenerate", { files: [f["e.mov"]] });
+      const c2 = await call("admin", "POST", `/api/files/jobs/${r2.body.job}/cancel`);
+      assert.deepEqual([c2.body.cancelled, c2.body.processing, Boolean(c2.body.job.finishedAt)], [1, 0, true]);
+      assert.deepEqual(await status(f["e.mov"]!), { status: "ready", error: null });
+    } finally {
+      await real.stop();
+      await db.pool.query("DROP SCHEMA pgboss CASCADE");
+      await setReady([f["a.mov"]!, f["b.exr"]!, f["e.mov"]!]);
+    }
   });
 
   test("media URLs carry the renditions' version, so regenerated previews are fetched again", async () => {

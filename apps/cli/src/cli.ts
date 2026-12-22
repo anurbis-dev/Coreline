@@ -124,6 +124,7 @@ Files        upload FILE [--attach TYPE:ID:FIELD --version N] [--wait]   (resuma
              files show ID | files limits | files members ID   (a .zip's members; ADR-0040)
              files regenerate ID... | --project P | --before DATE [--dry-run]   (previews again with the current media settings;
                   a project or a date: administrators; ADR-0072)   files jobs [ID]   (regenerate progress)
+             files jobs cancel ID   (waiting files go back to their previous state; files being processed finish)
 Live         watch TYPE [--filter JSON] [--sort f,-g] [--aggregates JSON]   (JSON lines until Ctrl+C; --aggregates '{"paths":[...],"project":ID}' adds aggregates_stale, "project" for one project's)
 Admin        users list | users add LOGIN --name N [--email E] [--password-stdin] [--must-change] [--admin] [--person type:id]
              users update ID [--login L] [--name N] [--email E|none] [--active true|false] [--admin true|false] [--password-stdin] [--person type:id|none]
@@ -248,9 +249,13 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
     case "files": {
       const [sub, id] = rest;
       if (sub === "regenerate") return regenerateFiles(rest.slice(1), io);
+      if (sub === "jobs" && id === "cancel") {
+        const [job] = need(rest.slice(2), 1, "files jobs cancel ID");
+        return (await client(io)).call("POST", `/api/files/jobs/${int(job, "ID")}/cancel`);
+      }
       if (sub === "jobs") return (await client(io)).call("GET", id ? `/api/files/jobs/${int(id, "ID")}` : "/api/files/jobs");
       if (sub === "limits") return (await client(io)).call("GET", "/api/uploads/limits");
-      if ((sub !== "show" && sub !== "members") || !id) throw new CliError(EXIT.usage, "files show ID | files limits | files members ID | files regenerate | files jobs");
+      if ((sub !== "show" && sub !== "members") || !id) throw new CliError(EXIT.usage, "files show ID | files limits | files members ID | files regenerate | files jobs [ID] | files jobs cancel ID");
       const api = await client(io);
       const file = (await api.call("GET", `/api/files/${int(id, "ID")}`)) as { urls?: { zip?: string } };
       if (sub === "show") return file;

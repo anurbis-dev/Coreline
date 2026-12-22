@@ -6,7 +6,7 @@ import { createPool } from "../../server/src/db/pool.ts";
 import { migrate } from "../../server/src/db/migrate.ts";
 import { storagesFromEnv } from "../../server/src/files/storage-config.ts";
 import { MEDIA_QUEUE, MOVE_QUEUE, PgBossMediaQueue, type MediaJobData } from "../../server/src/files/queue.ts";
-import { finishJobItem, sweepDroppedItems } from "../../server/src/files/regenerate.ts";
+import { finishJobItem, itemCancelled, sweepDroppedItems } from "../../server/src/files/regenerate.ts";
 import { deleteDueOriginals, emptyTrash, moveFile } from "../../server/src/files/files.ts";
 import { markFailed, processFile, runTool } from "./media.ts";
 
@@ -31,6 +31,11 @@ await queue.start();
 for (let i = 0; i < concurrency; i++) {
   await queue.boss.work<MediaJobData>(MEDIA_QUEUE, { batchSize: 1, pollingIntervalSeconds: 2, includeMetadata: true }, async ([job]) => {
     if (!job) return;
+    // A regenerate job cancelled after this file was queued: its file is back in its old state (ADR-0072 amendment).
+    if (job.data.jobId && (await itemCancelled(pool, job.data.jobId, job.data.fileId))) {
+      console.log(`file ${job.data.fileId}: regenerate job ${job.data.jobId} was cancelled, skipped`);
+      return;
+    }
     const started = Date.now();
     try {
       await processFile(pool, storages, job.data.fileId);

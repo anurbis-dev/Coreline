@@ -12,10 +12,14 @@ import { api } from "./api.js";
  * `failed`: files the queue refused part way, marked failed with `error`; the others were queued.
  * @typedef {{ files?: number[], records?: { type: string, ids: number[], field?: string }, project?: number, before?: string }} RegenerateScope
  * @typedef {{ id: number, scope: Record<string, unknown>, projectId: number | null, createdBy: number | null, createdAt: string,
- *   finishedAt: string | null, total: number, done: number, failed: number, queued: number,
- *   errors: { file: number, error: string | null }[] }} FileJob
- * @typedef {{ status: "loading" | "processing" | "ready" | "failed" | "unknown", error: string | null, done?: true }} FileState
- * `done`: seen processing on this page, now ready: the page says the previews were made.
+ *   finishedAt: string | null, total: number, done: number, failed: number, queued: number, cancelled?: number,
+ *   cancelledAt?: string | null, errors: { file: number, error: string | null }[] }} FileJob `cancelled`: items cancelled
+ *   before the worker took them; `cancelledAt`: when a cancel was asked for (items being processed then still finish)
+ * @typedef {{ status: "loading" | "processing" | "ready" | "failed" | "unknown", error: string | null, done?: true,
+ *   processedAt?: string | null | undefined }} FileState
+ * `done`: seen processing on this page, now ready with new previews: the page says the previews were made (a cancelled
+ * regenerate leaves the file ready with its old previews, and says nothing); `processedAt`: when its previews were made
+ * (undefined when not read yet).
  */
 
 /** The grid's bulk limit, which the server keeps too. */
@@ -76,15 +80,32 @@ export function startedText(r) {
 /**
  * A job's progress: the share finished (done or failed) and its line of text.
  * @param {FileJob} job
- * @returns {{ fraction: number, text: string, finished: boolean }}
+ * @returns {{ fraction: number, text: string, finished: boolean, cancelled: boolean }}
  */
 export function jobProgress(job) {
   const finished = job.finishedAt !== null;
-  const fraction = job.total ? (job.done + job.failed) / job.total : 1;
+  const cancelled = job.cancelled ?? 0;
+  const fraction = job.total ? (job.done + job.failed + cancelled) / job.total : 1;
+  // A cancelled job (ADR-0072 amendment "cancel"): "Cancelling…" while the files the worker holds finish, then what
+  // happened to every file.
+  if (job.cancelledAt) {
+    const parts = [finished ? t("regenerate.cancelled", { done: job.done, cancelled }) : t("regenerate.cancellingProcessing", { count: job.queued })];
+    if (job.failed) parts.push(t("regenerate.failedCount", { count: job.failed }));
+    return { fraction, text: parts.join(" · "), finished, cancelled: true };
+  }
   const parts = [t("regenerate.progress", { done: job.done + job.failed, total: job.total })];
   if (job.failed) parts.push(t("regenerate.failedCount", { count: job.failed }));
   if (finished) parts.push(t("regenerate.finished"));
-  return { fraction, text: parts.join(" · "), finished };
+  return { fraction, text: parts.join(" · "), finished, cancelled: false };
+}
+
+/**
+ * Cancels a job: files still waiting go back to their state before it; files being processed finish.
+ * @param {number} id
+ * @returns {Promise<{ job: FileJob, cancelled: number, processing: number }>}
+ */
+export function cancelJob(id) {
+  return api("POST", `/files/jobs/${id}/cancel`);
 }
 
 /**
@@ -107,9 +128,18 @@ export function jobTitle(job, projectName = (id) => `#${id}`) {
  * @param {boolean} dryRun
  * @returns {Promise<RegenerateResult>}
  */
-export function requestRegenerate(scope, dryRun) {
-  return api("POST", "/files/regenerate", { ...scope, ...(dryRun ? { dryRun: true } : {}) });
+export async function requestRegenerate(scope, dryRun) {
+  /** @type {RegenerateResult} */
+  const r = await api("POST", "/files/regenerate", { ...scope, ...(dryRun ? { dryRun: true } : {}) });
+  if (!dryRun && r.job !== null) regenerateQueued.dispatchEvent(new CustomEvent("queued", { detail: scope }));
+  return r;
 }
+
+/**
+ * Fires `queued` (detail: the `RegenerateScope`) when this client queued a regenerate, from any screen: open record
+ * pages and inspectors follow the files it names (a selection's batch bar, the admin panel).
+ */
+export const regenerateQueued = new EventTarget();
 
 /** @returns {Promise<FileJob[]>} */
 export async function loadJobs() {
@@ -128,12 +158,32 @@ export class FileStates {
   stopped = false;
 
   /**
-   * @param {{ load?: (type: string, id: number, field: string) => Promise<{ id: number, status: string, error: string | null }>, onChange: () => void, pollMs?: number }} o
+   * @param {{ load?: (type: string, id: number, field: string) => Promise<{ id: number, status: string, error: string | null, processedAt?: string | null }>,
+   *   onChange: () => void, pollMs?: number, events?: EventTarget }} o `events`: where queued regenerates are announced
+   *   (`regenerateQueued`)
    */
   constructor(o) {
     this.load = o.load ?? ((type, id, field) => api("GET", `/records/${encodeURIComponent(type)}/${id}/files/${encodeURIComponent(field)}`));
     this.onChange = o.onChange;
     this.pollMs = o.pollMs ?? 3000;
+    this.queued = (/** @type {Event} */ e) => this.refresh(/** @type {CustomEvent<RegenerateScope>} */ (e).detail);
+    (o.events ?? regenerateQueued).addEventListener("queued", this.queued);
+    this.events = o.events ?? regenerateQueued;
+  }
+
+  /**
+   * A regenerate was queued elsewhere on this client (the grid's batch bar, the admin panel): the files it names that
+   * this page shows are read again at once, and followed while they are processed.
+   * @param {RegenerateScope} scope
+   */
+  refresh(scope) {
+    if (this.stopped) return;
+    for (const key of this.states.keys()) {
+      const [type, id, field, fileId] = key.split(" ");
+      const r = scope.records;
+      const hit = r ? r.type === type && r.ids.includes(Number(id)) && (!r.field || r.field === field) : scope.files ? scope.files.includes(Number(fileId)) : true;
+      if (hit) void this.read(key, /** @type {string} */ (type), Number(id), /** @type {string} */ (field), Number(fileId));
+    }
   }
 
   /**
@@ -163,13 +213,14 @@ export class FileStates {
    */
   mark(type, id, field, fileId) {
     const key = `${type} ${id} ${field} ${fileId}`;
-    this.states.set(key, { status: "processing", error: null });
+    this.states.set(key, { status: "processing", error: null, processedAt: this.states.get(key)?.processedAt });
     this.onChange();
     this.follow(key, type, id, field, fileId);
   }
 
   stop() {
     this.stopped = true;
+    this.events.removeEventListener("queued", this.queued);
     for (const timer of this.timers.values()) clearTimeout(timer);
     this.timers.clear();
   }
@@ -188,16 +239,20 @@ export class FileStates {
       const f = await this.load(type, id, field);
       // The field may hold another file by now: that one gets its own key when it is drawn.
       if (f.id !== fileId) return;
-      next = { status: f.status === "processing" || f.status === "failed" || f.status === "ready" ? f.status : "unknown", error: f.error ?? null };
+      next = { status: f.status === "processing" || f.status === "failed" || f.status === "ready" ? f.status : "unknown", error: f.error ?? null, processedAt: f.processedAt };
     } catch {
       // Not knowing is not a failure of the file: nothing is shown for it, and the next draw does not ask again.
       next = { status: "unknown", error: null };
     }
     if (this.stopped) return;
     const was = this.states.get(key);
-    if (was?.status === "processing" && next.status === "ready") next.done = true;
+    // Ready again with new previews: "Previews updated". A cancelled regenerate gives the file back with the previews it
+    // had, so nothing is claimed (both times known and equal).
+    if (was?.status === "processing" && next.status === "ready" && !(was.processedAt !== undefined && next.processedAt !== undefined && was.processedAt === next.processedAt)) next.done = true;
+    // The time the old previews were made is kept while the file is processed, to tell a cancel from a new encode.
+    if (next.status === "processing" && was?.processedAt !== undefined) next.processedAt = was.processedAt;
     this.states.set(key, next);
-    if (!was || was.status !== next.status || was.error !== next.error) this.onChange();
+    if (!was || was.status !== next.status || was.error !== next.error || Boolean(was.done) !== Boolean(next.done)) this.onChange();
     if (next.status === "processing") this.follow(key, type, id, field, fileId);
   }
 
