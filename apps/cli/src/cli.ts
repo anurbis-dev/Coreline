@@ -69,7 +69,8 @@ Tasks        tasks templates [TYPE] | tasks apply-template TYPE --ids 1,2,3 [--t
              tasks log TASK DURATION [--date D] [--note TEXT] | tasks time TASK...   (ADR-0059; DURATION like 1h30m, 90m, 5400)
 Calendar     calendar holidays list | calendar holidays add DATE NAME... [--yearly] | calendar holidays remove DATE
                   (studio holidays: days off for working days and workload; adding a date again renames it; ADR-0071)
-Workload     workload [--from DATE] [--weeks N] [--project ID] [--people 1,2] [--group ID] [--tz ZONE]   (ADR-0064; people × weeks)
+Workload     workload [--from DATE] [--weeks N] [--project ID] [--people 1,2] [--group ID] [--tz ZONE]   (ADR-0064; people × weeks, sums per cell)
+             workload --cell PERSON [--from DATE] [--project ID] [--tz ZONE]   (one person's week with its tasks and bookings)
 Board        board TYPE --by FIELD [--project ID] [--filter JSON] [--lanes FIELD] [--load [--week DATE] [--tz ZONE]]   (ADR-0073; columns, counts, lanes, people's open tasks, bid and this week)
 Bulk         bulk TYPE (--ids 1,2,3 | --filter JSON) [--set k=v...] [--add field=N...] [--append field=JSON...]
                   [--remove field=JSON...] [--expect COUNT]      (one transaction; prints its tx for undo)
@@ -914,14 +915,31 @@ export function parseDuration(text: string): number {
   return seconds;
 }
 
-/** The workload grid (ADR-0064): people × weeks from task bids, dates and bookings, from today's week by default. */
+/**
+ * The workload grid (ADR-0064): people × weeks from task bids, dates and bookings, from today's week by default; the
+ * cells carry sums. `--cell PERSON` reads one person's week (the week of --from) with the tasks behind it and their
+ * bookings, as the web page's cell popover does (ADR-0064 amendment of 2026-12-22).
+ */
 async function workload(rest: string[], io: Io): Promise<unknown> {
-  const { values, positionals } = parse(rest, { from: { type: "string" }, weeks: { type: "string" }, project: { type: "string" }, people: { type: "string" }, group: { type: "string" }, tz: { type: "string" } });
-  if (positionals.length) throw new CliError(EXIT.usage, "usage: coreline workload [--from DATE] [--weeks N] [--project ID] [--people 1,2] [--group ID] [--tz ZONE]");
+  const usage = "usage: coreline workload [--from DATE] [--weeks N] [--project ID] [--people 1,2] [--group ID] [--tz ZONE] | workload --cell PERSON [--from DATE] [--project ID] [--tz ZONE]";
+  const { values, positionals } = parse(rest, { from: { type: "string" }, weeks: { type: "string" }, project: { type: "string" }, people: { type: "string" }, group: { type: "string" }, tz: { type: "string" }, cell: { type: "string" } });
+  if (positionals.length) throw new CliError(EXIT.usage, usage);
   if (values.from !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(values.from)) throw new CliError(EXIT.usage, "--from is a date: YYYY-MM-DD");
+  const from = values.from ?? new Date().toISOString().slice(0, 10);
+  if (values.cell !== undefined) {
+    if (values.weeks !== undefined || values.people !== undefined || values.group !== undefined) throw new CliError(EXIT.usage, `--cell reads one week of one person: ${usage}`);
+    const person = int(values.cell, "--cell");
+    const api = await client(io);
+    return api.call("POST", "/api/workload/cell", {
+      week: from,
+      person,
+      ...(values.project !== undefined ? { project: int(values.project, "--project") } : {}),
+      ...(values.tz !== undefined ? { timeZone: values.tz } : {}),
+    });
+  }
   const api = await client(io);
   return api.call("POST", "/api/workload", {
-    from: values.from ?? new Date().toISOString().slice(0, 10),
+    from,
     weeks: values.weeks === undefined ? 8 : int(values.weeks, "--weeks"),
     ...(values.project !== undefined ? { project: int(values.project, "--project") } : {}),
     ...(values.people !== undefined ? { people: values.people.split(",").map((x) => int(x.trim(), "--people")) } : {}),

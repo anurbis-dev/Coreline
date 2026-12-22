@@ -12,7 +12,7 @@ import { AGGREGATE_OPS, facetCounts, groupCountsWithLimit, MAX_AGGREGATES, MAX_F
 import { SchemaCache } from "./schema-cache.ts";
 import { checkTasksModel, isTasksModel, modelFor, type TasksModel } from "../tasks/model.ts";
 import { checkWorkloadModel, isWorkloadModel, workloadFor } from "../people/workload-model.ts";
-import { MAX_PEOPLE, MAX_WEEKS, readWorkload } from "../people/workload.ts";
+import { MAX_PEOPLE, MAX_WEEKS, readWorkload, readWorkloadCell } from "../people/workload.ts";
 import { applyTemplates, autoTemplates, MAX_APPLY_RECORDS } from "../tasks/templates.ts";
 import { MAX_MOVES, scheduleTask, type ScheduleInput } from "../tasks/schedule.ts";
 import { importRecords, MAX_IMPORT_ROWS, type ImportInput } from "../data/import.ts";
@@ -632,6 +632,35 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
           withSchemaRetry(req, async (schema, access) => {
             const all = await loadSettings(deps.pool);
             return readWorkload(deps.pool, schema, access, { model: all["workload.model"], tasks: all["tasks.model"], holidays: holidaysOf(all) }, req.body as Parameters<typeof readWorkload>[4]);
+          }),
+      );
+
+      // One cell of the workload grid with the tasks behind it and the person's bookings that week, read when the cell
+      // is opened (ADR-0064 amendment of 2026-12-22: the grid carries sums only). 404 when the reader cannot see the person.
+      api.post(
+        "/workload/cell",
+        {
+          schema: {
+            body: {
+              type: "object",
+              required: ["week", "person"],
+              additionalProperties: false,
+              properties: {
+                week: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$" },
+                person: { type: "integer", minimum: 1 },
+                project: { type: "integer", minimum: 1 },
+                timeZone: TIME_ZONE,
+              },
+            },
+          },
+        },
+        async (req, reply) =>
+          withSchemaRetry(req, async (schema, access) => {
+            const all = await loadSettings(deps.pool);
+            const b = req.body as Parameters<typeof readWorkloadCell>[4];
+            const cell = await readWorkloadCell(deps.pool, schema, access, { model: all["workload.model"], tasks: all["tasks.model"], holidays: holidaysOf(all) }, b);
+            if (!cell) return reply.code(404).send({ error: { code: "not_found", message: `person ${b.person} does not exist` } });
+            return cell;
           }),
       );
 

@@ -1,7 +1,8 @@
 // The workload page (ADR-0064, plan B5): people × weeks from task bids, dates and bookings, overbooked weeks in red,
 // leave shaded. A click on a week lists its tasks (with days) and the person's bookings that week. Studio-wide at
 // /workload, or one project's at /projects/:project/workload. The numbers come from `POST /api/workload` under the
-// reader's permissions, and are read again when tasks or bookings change (ADR-0048 aggregates_stale).
+// reader's permissions, and are read again when tasks or bookings change (ADR-0048 aggregates_stale). The grid holds
+// sums only; a cell's tasks come from `POST /api/workload/cell` when it is opened (ADR-0064 amendment of 2026-12-22).
 
 import { t } from "../i18n/index.js";
 import { api, errorMessageKey } from "../lib/api.js";
@@ -10,18 +11,22 @@ import { recordHref } from "../lib/record-paths.js";
 import { choicesOf, loadSchema } from "../lib/schema.js";
 import { createStaleWatch } from "../lib/stale-watch.js";
 import { loadUiSettings, tasksModelOf, workloadModelOf } from "../lib/ui-settings.js";
-import { addWeeks, cellLevel, groupPeople, mondayOf, today } from "../lib/workload.js";
+import { addWeeks, cellLevel, groupPeople, mondayOf, rowOffsets, today, windowRange } from "../lib/workload.js";
 import { iconButton } from "../ui/controls.js";
 import { navigate } from "../lib/router.js";
 import { openPopover } from "../ui/popover.js";
 
 /**
- * @typedef {{ capacity: number, taskDays: number, booked: number, leave: number, load: number | null, over: boolean, tasks: { id: number, days: number }[] }} Cell
+ * @typedef {{ capacity: number, taskDays: number, booked: number, leave: number, load: number | null, over: boolean, count: number }} Cell
+ * @typedef {{ id: number, projectId: number | null, fields: Record<string, unknown> }} BookingRecord
+ * @typedef {{ week: string, cell: Cell, tasks: { id: number, name: string | null, projectId: number | null, days: number }[], more: number, bookings: BookingRecord[] }} CellDetail
  * @typedef {{ id: number, name: string, group: { type: string, id: number } | null, unscheduled: { count: number, days: number }, weeks: Cell[] }} Row
  * @typedef {{ weeks: string[], people: Row[], truncated: boolean }} Grid
  */
 
 const WEEK_CHOICES = [4, 8, 12, 26];
+/** Rows drawn above and below the view. */
+const WINDOW_MARGIN = 12;
 
 /**
  * A value of the page's address, when it has the expected form.
@@ -53,13 +58,26 @@ export class CtWorkload extends HTMLElement {
   error = null;
   loading = false;
   ticket = 0;
+  /** @type {ResizeObserver | undefined} */
+  resize;
   /** @type {{ id: number, name: string }[]} */
   projects = [];
   /** @type {Map<number, string>} */
   groups = new Map();
   controls = h("div", { class: "ct-workload__controls" });
   body = h("div", { class: "ct-workload__body" });
+  /** Scrolling or resizing draws the rows in view, once a frame. */
+  scheduleWindow = () => {
+    cancelAnimationFrame(this.frame);
+    this.frame = requestAnimationFrame(() => this.drawWindow());
+  };
   status = h("p", { class: "ct-muted ct-workload__status", role: "status" });
+  /**
+   * The drawn part of the grid: row tops, the head, the spacers around the drawn rows, and the rows drawn.
+   * @type {{ offsets: number[], isGroup: boolean[], groupHeight: number, personHeight: number, head: HTMLElement, top: HTMLElement, rows: HTMLElement, bottom: HTMLElement, draw: (i: number) => HTMLElement, drawn: Map<number, HTMLElement>, first: number, last: number } | null}
+   */
+  window = null;
+  frame = 0;
   /** Tasks and bookings changing read the grid again, at most once a second. */
   watches = [createStaleWatch(() => this.load()), createStaleWatch(() => this.load())];
 
@@ -78,6 +96,8 @@ export class CtWorkload extends HTMLElement {
 
   disconnectedCallback() {
     for (const w of this.watches) w.stop();
+    this.resize?.disconnect();
+    cancelAnimationFrame(this.frame);
     this.ticket++;
   }
 
@@ -96,6 +116,9 @@ export class CtWorkload extends HTMLElement {
       return;
     }
     render(this, h("div", { class: "ct-workload" }, h("div", { class: "ct-workload__top" }, title, this.controls), this.status, this.body));
+    this.body.addEventListener("scroll", this.scheduleWindow, { passive: true });
+    this.resize = new ResizeObserver(this.scheduleWindow);
+    this.resize.observe(this.body);
     // The project and group choices, read once; the grid does not wait for them.
     void this.loadChoices();
     for (const [i, type] of [this.tasks.type, this.model.bookings?.type].entries()) if (type) this.watches[i]?.set(type, [], undefined);
@@ -230,6 +253,7 @@ export class CtWorkload extends HTMLElement {
     const grid = this.grid;
     if (!grid) return;
     if (!grid.people.length) {
+      this.window = null;
       render(this.body, h("p", { class: "ct-muted" }, t("workload.nobody")));
       return;
     }
@@ -238,33 +262,102 @@ export class CtWorkload extends HTMLElement {
     const cols = `minmax(10rem, 14rem) repeat(${grid.weeks.length}, minmax(4.5rem, 1fr)) minmax(5rem, 6rem)`;
     const head = h(
       "div",
-      { class: "ct-workload__row ct-workload__row--head", role: "row", style: `grid-template-columns:${cols}` },
+      { class: "ct-workload__row ct-workload__row--head", role: "row", "aria-rowindex": "1", style: `grid-template-columns:${cols}` },
       h("div", { class: "ct-workload__name", role: "columnheader" }, t("workload.person")),
       grid.weeks.map((w) => h("div", { class: `ct-workload__week${w === thisWeek ? " ct-workload__week--now" : ""}`, role: "columnheader" }, fmt.format(new Date(`${w}T00:00:00Z`)))),
       h("div", { class: "ct-workload__week", role: "columnheader", title: t("workload.unscheduledHint") }, t("workload.unscheduled")),
     );
     const groups = groupPeople(grid.people, (id) => this.groups.get(id) ?? `#${id}`);
     const showGroups = groups.length > 1 || (groups[0]?.id ?? null) !== null;
-    render(
-      this.body,
-      h(
+    /** @type {Array<{ group: string } | { person: Row }>} */
+    const items = groups.flatMap((g) => [...(showGroups ? [{ group: g.name || t("workload.noGroup") }] : []), ...g.people.map((person) => ({ person }))]);
+    /** @param {number} i */
+    const drawItem = (i) => {
+      const item = /** @type {{ group: string } | { person: Row }} */ (items[i]);
+      const index = String(i + 2);
+      if ("group" in item) return h("div", { class: "ct-workload__group", role: "row", "aria-rowindex": index }, item.group);
+      const p = item.person;
+      return h(
         "div",
-        { class: "ct-workload__grid", role: "grid", "aria-label": t("workload.title") },
-        head,
-        groups.flatMap((g) => [
-          ...(showGroups ? [h("div", { class: "ct-workload__group", role: "row" }, g.name || t("workload.noGroup"))] : []),
-          ...g.people.map((p) =>
-            h(
-              "div",
-              { class: "ct-workload__row", role: "row", style: `grid-template-columns:${cols}` },
-              h("div", { class: "ct-workload__name", role: "rowheader" }, h("a", { href: this.schema ? recordHref(this.schema, { type: this.model?.person ?? "", id: p.id }) : "#" }, p.name)),
-              p.weeks.map((c, i) => this.drawCell(p, c, grid.weeks[i] ?? "")),
-              h("div", { class: "ct-workload__unscheduled ct-num ct-muted", role: "gridcell" }, p.unscheduled.count ? t("workload.unscheduledCount", { count: p.unscheduled.count, days: p.unscheduled.days }) : ""),
-            ),
-          ),
-        ]),
-      ),
-    );
+        { class: "ct-workload__row", role: "row", "aria-rowindex": index, style: `grid-template-columns:${cols}` },
+        h("div", { class: "ct-workload__name", role: "rowheader" }, h("a", { href: this.schema ? recordHref(this.schema, { type: this.model?.person ?? "", id: p.id }) : "#" }, p.name)),
+        p.weeks.map((c, w) => this.drawCell(p, c, grid.weeks[w] ?? "")),
+        h("div", { class: "ct-workload__unscheduled ct-num ct-muted", role: "gridcell" }, p.unscheduled.count ? t("workload.unscheduledCount", { count: p.unscheduled.count, days: p.unscheduled.days }) : ""),
+      );
+    };
+    // Only the rows near the view are drawn: a whole studio's 26 weeks are 13,000 cells, too many to lay out at once.
+    // A read again (live changes, choices) keeps the place the reader scrolled to.
+    const scrolled = this.body.scrollTop;
+    const top = h("div", { "aria-hidden": "true" });
+    const rows = h("div", { class: "ct-workload__rows" });
+    const bottom = h("div", { "aria-hidden": "true" });
+    render(this.body, h("div", { class: "ct-workload__grid", role: "grid", "aria-label": t("workload.title"), "aria-rowcount": String(items.length + 1) }, head, top, rows, bottom));
+    // Row heights come from the page's styles: one row of each kind drawn and measured (a fallback while hidden).
+    const firstGroup = items.findIndex((x) => "group" in x);
+    const firstPerson = items.findIndex((x) => "person" in x);
+    render(rows, [firstGroup, firstPerson].filter((i) => i >= 0).map(drawItem));
+    const measured = [...rows.children].map((el) => /** @type {HTMLElement} */ (el).offsetHeight);
+    rows.replaceChildren();
+    const groupHeight = (firstGroup >= 0 ? measured.shift() : 0) || 32;
+    const personHeight = measured.shift() || 42;
+    const isGroup = items.map((x) => "group" in x);
+    const offsets = rowOffsets(isGroup.map((g) => (g ? groupHeight : personHeight)));
+    this.window = { offsets, isGroup, groupHeight, personHeight, head, top, rows, bottom, draw: drawItem, drawn: new Map(), first: -1, last: -1 };
+    bottom.style.height = `${offsets[offsets.length - 1] ?? 0}px`;
+    this.body.scrollTop = scrolled;
+    this.drawWindow();
+  }
+
+  /**
+   * Row heights change with zoom, fonts loading late or a narrower window: measured again from the rows drawn, and the
+   * row tops rebuilt when they differ, so the spacers keep matching the rows.
+   * @param {NonNullable<CtWorkload["window"]>} win
+   */
+  remeasure(win) {
+    let group = 0;
+    let person = 0;
+    for (const [i, el] of win.drawn) {
+      if (win.isGroup[i] ? group : person) continue;
+      if (win.isGroup[i]) group = el.offsetHeight;
+      else person = el.offsetHeight;
+      if (group && person) break;
+    }
+    if ((!group || group === win.groupHeight) && (!person || person === win.personHeight)) return;
+    win.groupHeight = group || win.groupHeight;
+    win.personHeight = person || win.personHeight;
+    win.offsets = rowOffsets(win.isGroup.map((g) => (g ? win.groupHeight : win.personHeight)));
+    win.first = -1;
+    win.last = -1;
+  }
+
+  /**
+   * Draws the rows in view and `WINDOW_MARGIN` more on each side, once the view leaves the rows drawn. Rows still in
+   * range are kept as they are.
+   */
+  drawWindow() {
+    const win = this.window;
+    if (!win) return;
+    this.remeasure(win);
+    const view = this.body.clientHeight || window.innerHeight;
+    const top = this.body.scrollTop - win.head.offsetHeight;
+    const seen = windowRange(win.offsets, top, view, 0);
+    if (win.last > win.first && seen.first >= win.first && seen.last <= win.last) return;
+    const { first, last } = windowRange(win.offsets, top, view, WINDOW_MARGIN);
+    win.first = first;
+    win.last = last;
+    win.top.style.height = `${win.offsets[first]}px`;
+    win.bottom.style.height = `${(win.offsets[win.offsets.length - 1] ?? 0) - (win.offsets[last] ?? 0)}px`;
+    // Rows still in range stay in the page untouched, so a focused cell (keyboard use) keeps its focus.
+    const kept = new Map();
+    for (let i = first; i < last; i++) kept.set(i, win.drawn.get(i) ?? win.draw(i));
+    for (const [i, el] of win.drawn) if (!kept.has(i)) el.remove();
+    let next = null;
+    for (let i = last - 1; i >= first; i--) {
+      const el = kept.get(i);
+      if (el.parentNode !== win.rows) win.rows.insertBefore(el, next);
+      next = el;
+    }
+    win.drawn = kept;
   }
 
   /**
@@ -285,7 +378,7 @@ export class CtWorkload extends HTMLElement {
         role: "gridcell",
         title,
         "aria-label": `${person.name}, ${week}: ${pct}. ${title}`,
-        onclick: (e) => void this.openCell(/** @type {HTMLElement} */ (e.currentTarget), person, cell, week),
+        onclick: (e) => this.openCell(/** @type {HTMLElement} */ (e.currentTarget), person, cell, week),
       },
       h("span", { class: "ct-workload__bar", style: `height:${fill}%` }),
       level === "empty" && cell.leave === 0 ? "" : h("span", { class: "ct-workload__pct ct-num" }, cell.leave >= 5 ? t("workload.onLeave") : pct),
@@ -293,85 +386,106 @@ export class CtWorkload extends HTMLElement {
   }
 
   /**
-   * The tasks behind a week and the person's bookings in it, read when asked.
+   * The tasks behind a week and the person's bookings in it, read when the cell is opened: the grid holds sums only.
+   * The popover says "Loading…" meanwhile, and a failed read says so with Try again.
    * @param {HTMLElement} anchor
    * @param {Row} person
    * @param {Cell} cell
    * @param {string} week
    */
-  async openCell(anchor, person, cell, week) {
+  openCell(anchor, person, cell, week) {
     const schema = this.schema;
     const model = this.model;
     const tm = this.tasks;
     if (!schema || !model || !tm) return;
-    const box = h("div", { class: "ct-workload__detail" }, h("p", { class: "ct-muted" }, t("app.loading")));
-    openPopover({ anchor, content: box });
-    const end = addWeeks(week, 1);
-    const lastDay = new Date(new Date(`${end}T00:00:00Z`).getTime() - 86_400_000).toISOString().slice(0, 10);
-    try {
-      const ids = cell.tasks.map((x) => x.id);
-      const b = model.bookings;
-      const [tasks, bookings] = await Promise.all([
-        ids.length ? api("POST", "/query", { type: tm.type, filter: { field: "id", op: "in", value: ids }, limit: ids.length }) : Promise.resolve({ records: [] }),
-        b
-          ? api("POST", "/query", {
-              type: b.type,
-              filter: { and: [{ field: b.person, op: "is", value: { type: model.person, id: person.id } }, { field: b.from, op: "lte", value: lastDay }, { field: b.to, op: "gte", value: week }] },
-              limit: 50,
-            })
-          : Promise.resolve({ records: [] }),
-      ]);
-      const byId = new Map(tasks.records.map((/** @type {any} */ r) => [r.id, r]));
-      // A booking's kind by its label in the schema.
-      const kindField = b?.kind ? schema.entityTypes.find((x) => x.key === b.type)?.fields.find((f) => f.key === b.kind) : undefined;
-      const kindLabel = (/** @type {any} */ r) => {
-        const v = kindField ? r.fields[kindField.key] : null;
-        if (!kindField || v === null || v === undefined) return "";
-        return choicesOf(schema, kindField).find((c) => c.key === v)?.label ?? String(v);
-      };
-      const name = (/** @type {any} */ r, /** @type {string} */ typeKey) => {
-        const display = schema.entityTypes.find((x) => x.key === typeKey)?.displayField ?? tm.name;
-        return String((display ? r.fields[display] : null) ?? `#${r.id}`);
-      };
-      render(
-        box,
-        h("h3", { class: "ct-workload__detail-title" }, t("workload.detailTitle", { person: person.name, week: new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", timeZone: "UTC" }).format(new Date(`${week}T00:00:00Z`)) })),
-        h("p", { class: "ct-muted" }, t("workload.cellHint", { tasks: cell.taskDays, booked: cell.booked, leave: cell.leave, capacity: cell.capacity })),
-        cell.tasks.length
-          ? h(
+    const fmt = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", timeZone: "UTC" });
+    const title = h("h3", { class: "ct-workload__detail-title" }, t("workload.detailTitle", { person: person.name, week: fmt.format(new Date(`${week}T00:00:00Z`)) }));
+    const box = h("div", { class: "ct-workload__detail", "aria-busy": "true" });
+    // The sums are known from the grid; the lists below them are read now.
+    const sums = (/** @type {Cell} */ c) => h("p", { class: "ct-muted" }, t("workload.cellHint", { tasks: c.taskDays, booked: c.booked, leave: c.leave, capacity: c.capacity }));
+    const pop = openPopover({ anchor, content: box });
+    if (!pop) return;
+    const read = () => {
+      render(box, title, sums(cell), h("p", { class: "ct-muted", role: "status" }, t("workload.cellLoading")));
+      box.setAttribute("aria-busy", "true");
+      api("POST", "/workload/cell", {
+        week,
+        person: person.id,
+        timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+        ...(this.projectId !== null ? { project: this.projectId } : {}),
+      }).then(
+        (/** @type {CellDetail} */ detail) => {
+          box.removeAttribute("aria-busy");
+          if (box.isConnected) render(box, title, sums(detail.cell), this.drawDetail(detail));
+        },
+        (e) => {
+          box.removeAttribute("aria-busy");
+          if (!box.isConnected) return;
+          render(
+            box,
+            title,
+            sums(cell),
+            h("p", { class: "ct-form__error", role: "alert" }, t("workload.cellFailed", { error: t(errorMessageKey(e)) })),
+            h("button", { type: "button", class: "ct-button", onclick: read }, t("workload.retry")),
+          );
+        },
+      );
+    };
+    read();
+  }
+
+  /**
+   * A cell's tasks and bookings, as read.
+   * @param {CellDetail} detail
+   */
+  drawDetail(detail) {
+    const schema = this.schema;
+    const model = this.model;
+    const tm = this.tasks;
+    if (!schema || !model || !tm) return null;
+    const b = model.bookings;
+    // A booking's kind by its label in the schema.
+    const kindField = b?.kind ? schema.entityTypes.find((x) => x.key === b.type)?.fields.find((f) => f.key === b.kind) : undefined;
+    const kindLabel = (/** @type {BookingRecord} */ r) => {
+      const v = kindField ? r.fields[kindField.key] : null;
+      if (!kindField || v === null || v === undefined) return "";
+      return choicesOf(schema, kindField).find((c) => c.key === v)?.label ?? String(v);
+    };
+    return h(
+      "div",
+      {},
+      detail.tasks.length
+        ? h(
+            "ul",
+            { class: "ct-workload__list" },
+            detail.tasks.map((x) =>
+              h(
+                "li",
+                {},
+                h("a", { href: recordHref(schema, { type: tm.type, id: x.id }, x.projectId ?? this.projectId) }, x.name ?? `#${x.id}`),
+                h("span", { class: "ct-num ct-muted" }, t("workload.days", { days: x.days })),
+              ),
+            ),
+          )
+        : h("p", { class: "ct-muted" }, t("workload.noTasks")),
+      detail.more > 0 ? h("p", { class: "ct-muted" }, t("workload.moreTasks", { count: detail.more })) : null,
+      detail.bookings.length && b
+        ? [
+            h("h4", { class: "ct-workload__detail-sub" }, t("workload.bookings")),
+            h(
               "ul",
               { class: "ct-workload__list" },
-              cell.tasks.map((x) => {
-                const r = byId.get(x.id);
-                return h(
+              detail.bookings.map((r) =>
+                h(
                   "li",
                   {},
-                  r ? h("a", { href: recordHref(schema, { type: tm.type, id: x.id }, r.projectId ?? this.projectId) }, name(r, tm.type)) : h("span", { class: "ct-muted" }, `#${x.id}`),
-                  h("span", { class: "ct-num ct-muted" }, t("workload.days", { days: x.days })),
-                );
-              }),
-            )
-          : h("p", { class: "ct-muted" }, t("workload.noTasks")),
-        bookings.records.length
-          ? [
-              h("h4", { class: "ct-workload__detail-sub" }, t("workload.bookings")),
-              h(
-                "ul",
-                { class: "ct-workload__list" },
-                bookings.records.map((/** @type {any} */ r) =>
-                  h(
-                    "li",
-                    {},
-                    h("a", { href: recordHref(schema, { type: b?.type ?? "", id: r.id }) }, t("workload.bookingLine", { kind: kindLabel(r), from: String(r.fields[b?.from ?? ""] ?? ""), to: String(r.fields[b?.to ?? ""] ?? "") })),
-                    b?.percent && r.fields[b.percent] !== null && r.fields[b.percent] !== undefined ? h("span", { class: "ct-num ct-muted" }, `${r.fields[b.percent]}%`) : null,
-                  ),
+                  h("a", { href: recordHref(schema, { type: b.type, id: r.id }) }, t("workload.bookingLine", { kind: kindLabel(r), from: String(r.fields[b.from] ?? ""), to: String(r.fields[b.to] ?? "") })),
+                  b.percent && r.fields[b.percent] !== null && r.fields[b.percent] !== undefined ? h("span", { class: "ct-num ct-muted" }, `${r.fields[b.percent]}%`) : null,
                 ),
               ),
-            ]
-          : null,
-      );
-    } catch (e) {
-      render(box, h("p", { class: "ct-form__error", role: "alert" }, t(errorMessageKey(e))));
-    }
+            ),
+          ]
+        : null,
+    );
   }
 }
