@@ -86,6 +86,7 @@ export const OPERATORS_BY_TYPE: Readonly<Record<FieldType, readonly Operator[]>>
   timecode: ORDERED_OPS,
   multi_enum: LIST_OPS,
   image: NULL_OPS,
+  date_ranges: NULL_OPS,
 };
 
 /** Operators whose result is the exact complement of a positive operator, so they match empty values. */

@@ -8,7 +8,7 @@
  */
 
 /** Field types the server cannot import (ADR-0063). */
-const NOT_IMPORTABLE = new Set(["file", "image"]);
+const NOT_IMPORTABLE = new Set(["file", "image", "date_ranges"]);
 
 /** The most rows one import takes (the server's MAX_IMPORT_ROWS). */
 export const MAX_ROWS = 5000;

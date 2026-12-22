@@ -95,7 +95,7 @@ export const SETTINGS = {
   "ui.filterSections": { default: {} as FilterSections, check: isFilterSections, hint: `{ "<type>": [up to ${MAX_FILTER_SECTIONS} { "field": "<path>", "bucket"? }] }` },
   // The task model (ADR-0058): which types and fields are tasks, steps, dependencies, templates; null switches those
   // features off. Checked against the schema by the settings route.
-  "tasks.model": { default: null as TasksModel | null, check: isTasksModel, hint: '{ "type": "<task type>", "link"?, "step"?, "name"?, "status"?, "start"?, "end"?, "dependencies"?, "templates"?: { "type", "itemType" }, "timeLogs"?: { "type", "task", "person", "date", "duration", "description"?, "askOn": [statuses] } }' },
+  "tasks.model": { default: null as TasksModel | null, check: isTasksModel, hint: '{ "type": "<task type>", "link"?, "step"?, "name"?, "status"?, "start"?, "end"?, "dependencies"?, "pauses"?, "templates"?: { "type", "itemType" }, "timeLogs"?: { "type", "task", "person", "date", "duration", "description"?, "askOn": [statuses] } }' },
   // The workload model (ADR-0064): the person type, the task fields that assign and bid, the booking type and fields;
   // null switches the workload off. Checked against the schema by the settings route.
   "workload.model": {
