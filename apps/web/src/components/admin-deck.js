@@ -70,7 +70,7 @@ export async function renderDeck(el, message = "") {
       title: t(`deckAdmin.${kind}Title`, { version: r.version, channel }),
       submitLabel: t(`deckAdmin.${kind}`),
       fields: [
-        { key: "text", label: t(`deckAdmin.${kind}Text`, { version: r.version, channel, current: current?.version ?? "" }), type: "custom", element: h("span"), read: () => null },
+        { key: "text", label: t(`deckAdmin.${kind}Text`, { version: r.version, channel, current: current?.version ?? "" }), type: "note" },
         { key: "mandatory", label: t("deckAdmin.mandatory"), hint: t("deckAdmin.mandatoryHint"), type: "checkbox", value: false },
       ],
       submit: (v) => api("PUT", `/admin/deck/channels/${encodeURIComponent(channel)}`, { version: r.version, ...(v.mandatory ? { mandatory: true } : {}) }),

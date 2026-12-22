@@ -462,7 +462,7 @@ function filterableSwitches(type, newest, redraw) {
     box.checked = !on;
     const ok = await openForm({
       title: t(on ? "admin.filterableOnTitle" : "admin.filterableOffTitle", { name: field.label }),
-      fields: [{ key: "text", label: t(on ? "admin.filterableOnText" : "admin.filterableOffText"), type: "custom", element: h("span"), read: () => null }],
+      fields: [{ key: "text", label: t(on ? "admin.filterableOnText" : "admin.filterableOffText"), type: "note" }],
       submitLabel: t(on ? "admin.filterableOn" : "admin.filterableOff"),
       submit: async () => {
         /** @type {FieldJob} */
@@ -826,7 +826,7 @@ export function editField(schema, type, field) {
   // A status or choice field's value suggested from its linked records (ADR-0058).
   if (field.type === "status" || field.type === "enum") {
     const rollup = rollupEditor(schema, type, field, () => choices());
-    extra.push({ key: "rollup", label: t("rollup.section"), type: "custom", element: rollup.element, read: rollup.read });
+    extra.push({ key: "rollup", label: t("rollup.section"), type: "custom", section: true, element: rollup.element, read: rollup.read });
   }
   const before = field.settings?.default;
   const defaultField = defaultInput(schema, field.type, before, { choices: () => choices(), targets: () => field.targets ?? [] });

@@ -128,7 +128,7 @@ function ruleEditor(schema, rule) {
     values: new Set((rule?.values ?? []).map(String)),
     enabled: rule?.enabled ?? true,
   };
-  const box = h("div", { class: "ct-form" });
+  const box = h("div", { class: "ct-form__rows" });
   const select = (/** @type {string} */ label, /** @type {string} */ value, /** @type {{ value: string, label: string }[]} */ options, /** @type {(v: string) => void} */ set) =>
     h(
       "label",
@@ -209,7 +209,7 @@ function editRule(schema, rule) {
     fields: [
       { key: "label", label: t("admin.label"), type: "text", required: true, value: rule?.label ?? "", placeholder: t("notify.labelExample") },
       ...(rule ? [] : [/** @type {import("../lib/form.js").FormField} */ ({ key: "key", label: t("admin.key"), type: "text", required: true, hint: t("admin.keyHint"), placeholder: "task_assigned" })]),
-      { key: "rule", label: t("notify.what"), type: "custom", element: editor.element, read: editor.read },
+      { key: "rule", label: t("notify.what"), type: "custom", section: true, element: editor.element, read: editor.read },
     ],
     submit: async (v) => {
       const key = rule ? rule.key : String(v.key).trim();

@@ -8,7 +8,7 @@
 import { t } from "../i18n/index.js";
 import { api, ApiError } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
-import { confirmAction, errorText } from "../lib/form.js";
+import { confirmAction, errorText, formRow, hintLine } from "../lib/form.js";
 import { BOOKING_SLOTS, problemPath, slotFields, TASK_SLOTS, TIME_LOG_SLOTS, WORKLOAD_GROUP_SLOT, WORKLOAD_TASK_SLOTS } from "../lib/model-forms.js";
 import { choicesOf, loadSchema } from "../lib/schema.js";
 import { showError } from "../ui/toast.js";
@@ -165,7 +165,7 @@ function modelDialog(o) {
   };
   const dialog = h(
     "dialog",
-    { class: "ct-dialog", "aria-label": o.title },
+    { class: "ct-dialog ct-dialog--wide", "aria-label": o.title },
     h(
       "form",
       {
@@ -221,7 +221,7 @@ function select(o) {
     // A value that no longer fits (a field retyped or retired) stays visible, so the save says what is wrong with it.
     o.value && !known ? h("option", { value: o.value, selected: true }, t("models.stale", { key: o.value })) : null,
   );
-  return h("div", { class: "ct-form__field" }, h("label", { class: "ct-label", for: id }, o.label), el, o.hint ? h("p", { class: "ct-form__hint ct-muted" }, o.hint) : null);
+  return formRow(o.label, el, { id, hint: o.hint });
 }
 
 /**
@@ -251,7 +251,7 @@ function slotSelect(type, slot, path, value, onchange, context) {
 function valueChecks(o) {
   return h(
     "fieldset",
-    { class: "ct-form__field ct-models__checks", "data-path": o.path, tabindex: "-1" },
+    { class: "ct-form__field ct-form__checks ct-models__checks", "data-path": o.path, tabindex: "-1" },
     h("legend", { class: "ct-label" }, o.label),
     o.choices.length || o.value.length
       ? [...o.choices, ...o.value.filter((v) => !o.choices.some((c) => c.key === v)).map((v) => ({ key: v, label: t("models.stale", { key: v }) }))].map((c) =>
@@ -267,7 +267,7 @@ function valueChecks(o) {
           ),
         )
       : h("p", { class: "ct-muted" }, t("models.noValues")),
-    o.hint ? h("p", { class: "ct-form__hint ct-muted" }, o.hint) : null,
+    hintLine(o.hint),
   );
 }
 
@@ -324,16 +324,16 @@ function editTasks(schema, current, saved) {
       };
       return [
         select({ label: t("models.taskType"), path: "type", value: m.type, options: typeOptions(schema), none: t("models.choose"), onchange: set("type") }),
-        task ? h("div", { class: "ct-models__grid" }, TASK_SLOTS.map((s) => slotSelect(task, s, s.key, m[s.key], set(s.key)))) : null,
+        task ? h("div", { class: "ct-form ct-form--columns ct-models__grid" }, TASK_SLOTS.map((s) => slotSelect(task, s, s.key, m[s.key], set(s.key)))) : null,
         task
           ? h(
               "div",
-              { class: "ct-models__part-box" },
+              { class: "ct-form__section ct-models__part-box" },
               partSwitch(t("models.templates"), Boolean(m.templates), (on) => set("templates")(on ? { type: null, itemType: null } : null)),
               m.templates
                 ? h(
                     "div",
-                    { class: "ct-models__grid" },
+                    { class: "ct-form ct-form--columns ct-models__grid" },
                     select({ label: t("models.templateType"), path: 'templates.type', value: m.templates.type, options: typeOptions(schema), none: t("models.choose"), onchange: (v) => ((m.templates.type = v), redraw()) }),
                     select({ label: t("models.templateItemType"), path: 'templates.itemType', value: m.templates.itemType, options: typeOptions(schema), none: t("models.choose"), onchange: (v) => ((m.templates.itemType = v), redraw()) }),
                   )
@@ -343,7 +343,7 @@ function editTasks(schema, current, saved) {
         task
           ? h(
               "div",
-              { class: "ct-models__part-box" },
+              { class: "ct-form__section ct-models__part-box" },
               partSwitch(t("models.timeLogs"), Boolean(m.timeLogs), (on) => set("timeLogs")(on ? { type: null, askOn: [] } : null)),
               m.timeLogs
                 ? [
@@ -357,7 +357,7 @@ function editTasks(schema, current, saved) {
                     }),
                     h(
                       "div",
-                      { class: "ct-models__grid" },
+                      { class: "ct-form ct-form--columns ct-models__grid" },
                       TIME_LOG_SLOTS.map((s) => slotSelect(typeOf(schema, m.timeLogs.type), s, `timeLogs.${s.key}`, m.timeLogs[s.key], (v) => ((m.timeLogs[s.key] = v), redraw()), { task: m.type })),
                     ),
                     m.status
@@ -425,7 +425,7 @@ function editWorkload(schema, current, tasks, saved) {
         h("p", { class: "ct-muted" }, t("models.workloadTasks", { type: task?.labelPlural ?? tasks.type })),
         h(
           "div",
-          { class: "ct-models__grid" },
+          { class: "ct-form ct-form--columns ct-models__grid" },
           select({ label: t("models.personType"), path: "person", value: m.person, options: typeOptions(schema), none: t("models.choose"), onchange: (v) => ((m.person = v), redraw()) }),
           slotSelect(person, WORKLOAD_GROUP_SLOT, "group", m.group, (v) => ((m.group = v), redraw())),
           WORKLOAD_TASK_SLOTS.map((s) => slotSelect(task, s, `tasks.${s.key}`, m.tasks[s.key], (v) => ((m.tasks[s.key] = v), redraw()), { person: m.person })),
@@ -436,7 +436,7 @@ function editWorkload(schema, current, tasks, saved) {
           : null,
         h(
           "div",
-          { class: "ct-models__part-box" },
+          { class: "ct-form__section ct-models__part-box" },
           partSwitch(t("models.bookings"), Boolean(m.bookings), (on) => {
             m.bookings = on ? { type: null, person: null, project: null, kind: null, leave: [], from: null, to: null, percent: null } : null;
             redraw();
@@ -446,7 +446,7 @@ function editWorkload(schema, current, tasks, saved) {
                 select({ label: t("models.bookingType"), path: "bookings", value: m.bookings.type, options: typeOptions(schema), none: t("models.choose"), onchange: (v) => ((m.bookings.type = v), redraw()) }),
                 h(
                   "div",
-                  { class: "ct-models__grid" },
+                  { class: "ct-form ct-form--columns ct-models__grid" },
                   BOOKING_SLOTS.map((s) => slotSelect(booking, s, `bookings.${s.key}`, m.bookings[s.key], (v) => ((m.bookings[s.key] = v), redraw()), { person: m.person })),
                 ),
                 kind ? valueChecks({ label: t("models.leave"), hint: t("models.leaveHint"), path: 'bookings.leave', choices: choicesOf(schema, kind), value: m.bookings.leave ?? [], onchange: (v) => ((m.bookings.leave = v), redraw()) }) : null,
