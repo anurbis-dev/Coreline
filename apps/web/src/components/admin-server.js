@@ -18,6 +18,9 @@ import { h, render } from "../lib/dom.js";
 import { confirmAction, errorText, formRow, formSection, FormError, openForm } from "../lib/form.js";
 import { button, reload } from "./admin-schema.js";
 import { mountModels } from "./admin-models.js";
+import { loadProjects } from "./admin-projects.js";
+import { confirmRegenerate } from "./regenerate-dialog.js";
+import { jobProgress, jobTitle, loadJobs } from "../lib/regenerate.js";
 
 /**
  * @typedef {import("../lib/admin-settings.js").SettingSpec} SettingSpec
@@ -105,6 +108,9 @@ export async function renderSettings(el, message = "") {
   // The studio models as forms (plan A7): a section of its own, loaded and drawn again on its own.
   const models = h("div", { class: "ct-models__mount", "aria-live": "polite" });
   void mountModels(models, settings);
+  // Previews of existing files made again with these settings (ADR-0072 amendment), with the jobs' progress.
+  const regenerate = h("div", { class: "ct-regenerate" });
+  void mountRegenerate(regenerate);
   const status = h("span", { class: "ct-muted", role: "status" }, message);
   const error = h("p", { class: "ct-form__error", role: "alert" });
   const warning = h("p", { class: "ct-settings__warning" }, t("settings.originalsWarning"));
@@ -174,8 +180,127 @@ export async function renderSettings(el, message = "") {
       error,
       h("div", { class: "ct-settings__actions" }, save, status),
     ),
+    regenerate,
     models,
   );
+}
+
+// --- Regenerating previews -----------------------------------------------------------------------
+
+/** How often open jobs are read again while the section is on screen. */
+const JOB_POLL_MS = 3000;
+
+/**
+ * The "Regenerate previews" section: a project and/or a date, then a confirmation with the count; below it every
+ * recent job with its progress, read again every few seconds while one runs and the page is open (rule 4 of
+ * docs/ui-states.md: a long operation stays visible to the end).
+ * @param {HTMLElement} el
+ */
+async function mountRegenerate(el) {
+  const project = h("select", { class: "ct-input", id: "ct-regen-project" }, h("option", { value: "" }, t("regenerate.anyProject")));
+  const before = h("input", { class: "ct-input", id: "ct-regen-before", type: "date" });
+  const problem = h("p", { class: "ct-form__error", role: "alert" });
+  const jobs = h("div", { class: "ct-regenerate__list", "aria-live": "polite" });
+  /** @type {Map<number, string>} */
+  const names = new Map();
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let timer;
+  let failedReads = 0;
+  let reads = 0;
+  const drawJobs = async () => {
+    clearTimeout(timer);
+    const read = ++reads;
+    try {
+      const list = await loadJobs();
+      // A newer read is on its way: it draws and decides about the next one.
+      if (read !== reads) return;
+      failedReads = 0;
+      render(
+        jobs,
+        list.length
+          ? h(
+              "ul",
+              { class: "ct-regenerate__jobs" },
+              list.slice(0, 10).map((job) => {
+                const p = jobProgress(job);
+                const fill = h("i");
+                fill.style.width = `${Math.round(p.fraction * 100)}%`;
+                return h(
+                  "li",
+                  { class: "ct-regenerate__job" },
+                  h("span", {}, h("strong", {}, jobTitle(job, (id) => names.get(id) ?? `#${id}`)), " ", h("span", { class: "ct-muted ct-num" }, new Date(job.createdAt).toLocaleString())),
+                  h("span", { class: "ct-regenerate__bar", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": String(job.total), "aria-valuenow": String(job.done + job.failed) }, fill),
+                  h("span", { class: p.finished ? "ct-muted" : "" }, p.text),
+                  job.errors.length
+                    ? h("ul", { class: "ct-regenerate__errors" }, job.errors.map((e) => h("li", {}, t("regenerate.fileError", { file: e.file, reason: e.error ?? t("regenerate.noReason") }))))
+                    : null,
+                );
+              }),
+            )
+          : h("p", { class: "ct-muted" }, t("regenerate.noJobs")),
+      );
+      if (list.some((j) => j.finishedAt === null)) timer = setTimeout(again, JOB_POLL_MS);
+    } catch (e) {
+      if (read !== reads) return;
+      // The list on screen stays (rule 9); after a few failed reads in a row, say so and keep trying.
+      failedReads++;
+      if (failedReads >= 3 || !jobs.childNodes.length) render(jobs, h("p", { class: "ct-form__error" }, errorText(e), " ", t("regenerate.retrying")));
+      timer = setTimeout(again, JOB_POLL_MS * 2);
+    }
+  };
+  // Reading stops once the section has left the page (another admin tab, another screen).
+  const again = () => {
+    if (el.isConnected) void drawJobs();
+  };
+  const start = h(
+    "button",
+    {
+      type: "button",
+      class: "ct-button",
+      onclick: async () => {
+        problem.textContent = "";
+        if (!project.value && !before.value) {
+          problem.textContent = t("regenerate.chooseScope");
+          return;
+        }
+        start.disabled = true;
+        try {
+          const r = await confirmRegenerate({ ...(project.value ? { project: Number(project.value) } : {}), ...(before.value ? { before: before.value } : {}) });
+          if (r) await drawJobs();
+        } finally {
+          start.disabled = false;
+        }
+      },
+    },
+    t("regenerate.action"),
+  );
+  render(
+    el,
+    formSection(t("regenerate.title"), [
+      h("p", { class: "ct-form__note" }, t("regenerate.intro")),
+      h(
+        "div",
+        { class: "ct-form" },
+        formRow(t("regenerate.project"), project, { id: "ct-regen-project" }),
+        formRow(t("regenerate.before"), before, { id: "ct-regen-before", hint: t("regenerate.beforeHint") }),
+      ),
+      problem,
+      h("div", { class: "ct-form__actions" }, start),
+      h("h3", { class: "ct-regenerate__head" }, t("regenerate.jobs")),
+      jobs,
+    ]),
+  );
+  void drawJobs();
+  try {
+    for (const p of await loadProjects()) {
+      names.set(p.id, p.name);
+      project.append(h("option", { value: String(p.id) }, p.name));
+    }
+    // Jobs of a project show its name now.
+    if (names.size) void drawJobs();
+  } catch {
+    // Without the list only the date can be chosen; the jobs still show project numbers.
+  }
 }
 
 // --- Storage -------------------------------------------------------------------------------------

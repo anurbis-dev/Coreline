@@ -47,3 +47,8 @@ The owner asked for server-side media processing: stream-friendly versions of vi
 - The sprite is fetched only when meant: after the mouse rests on a thumbnail for 120 ms and moves (rows scrolling under a still pointer fetch nothing), or when a touch drag starts scrubbing. One decoded copy per URL is kept (16 at most). While it loads, a moving bar appears after 300 ms (docs/ui-states.md rule 9); a failed load leaves the poster as it is and is tried again on a hover 30 s later.
 - Touch: thumbnails take `touch-action: pan-y`, so a sideways drag scrubs (after 8 px, mostly sideways) and the click that follows is swallowed, so neither the record nor the upload picker opens; a vertical drag scrolls as before; a tap still opens. Inside rows that scroll sideways (the table, the overview strip) thumbnails keep `touch-action: auto` and touch scrubbing is off, so a swipe still scrolls them; the mouse scrubs everywhere.
 - Pages that keep thumbnails without reading them again (the inbox, the screening strip) stop offering a sprite four hours after the read, before its signed URL runs out; the grid reads its thumbnail column again every hour and note cards before their addresses get old.
+
+## Amendment (2026-12-22): versioned rendition URLs
+
+- Rendition URLs carry `&v=` with the time the file was last processed (`files.processed_at`), so previews made again (ADR-0072 amendment, regenerating renditions) are not served from a browser's cache under the same address. The original's URL has none. The signature does not cover `v`.
+- The thumbnail column keeps a file's picture while the file is processed again and marks it `processing`.

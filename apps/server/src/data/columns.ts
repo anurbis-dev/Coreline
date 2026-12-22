@@ -42,7 +42,11 @@ export interface ScrubSprite {
   tileHeight: number;
 }
 
-export type Picture = { url: string; width: number | null; height: number | null; scrub?: ScrubSprite } | { processing: true };
+/**
+ * A thumbnail: a picture (with `processing` while its renditions are made again, ADR-0072 amendment), or a file that
+ * has none yet and is being processed.
+ */
+export type Picture = { url: string; width: number | null; height: number | null; scrub?: ScrubSprite; processing?: true } | { processing: true };
 
 export const THUMBNAIL_KEY = "@thumbnail";
 

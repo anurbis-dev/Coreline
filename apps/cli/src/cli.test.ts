@@ -285,6 +285,21 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     await writeFile(zipPath, makeZip([{ name: "car/car.gltf", data: "{}" }, { name: "car/tex.png", data: "png", deflate: true }]));
     const zip = await ok("admin", ["upload", zipPath]);
     assert.deepEqual((await ok("admin", ["files", "members", String(zip.id)])).members, [{ path: "car/car.gltf", size: 2 }, { path: "car/tex.png", size: 3 }]);
+    // Previews made again (ADR-0072 amendment): counted first; this server has no worker, so queueing is refused.
+    await db.pool.query("UPDATE files SET kind = 'video', processed_at = '2026-01-01' WHERE id = $1", [file.id]);
+    assert.deepEqual(await ok("admin", ["files", "regenerate", String(file.id), "--dry-run"]), {
+      job: null,
+      queued: 1,
+      skipped: { processing: 0, noOriginal: 0, notMedia: 0, notAllowed: 0 },
+      dryRun: true,
+    });
+    assert.equal((await ok("admin", ["files", "regenerate", "--before", "2026-02-01", "--dry-run"])).queued, 1);
+    assert.equal((await ok("admin", ["files", "regenerate", "--before", "2025-12-01", "--dry-run"])).queued, 0);
+    assert.equal((await cli("admin", ["files", "regenerate", String(file.id)])).code, EXIT.server, "no media worker");
+    assert.equal((await cli("admin", ["files", "regenerate"])).code, EXIT.usage);
+    assert.equal((await cli("admin", ["files", "regenerate", String(file.id), "--project", "1"])).code, EXIT.usage);
+    assert.deepEqual(await ok("admin", ["files", "jobs"]), { jobs: [] });
+    assert.equal((await cli("admin", ["files", "jobs", "5"])).code, EXIT.notFound);
   });
 
   test("review get, export and import (ADR-0037)", async () => {

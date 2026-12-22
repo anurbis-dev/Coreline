@@ -226,7 +226,30 @@ Media processing settings (ADR-0072, `stage/p20-media-settings`, 2026-12-22; reg
 - **Worker (`apps/worker/src/media.ts`).** Size caps both sides in either orientation (`fitBox`); H.264 High, capped CRF, GOP = fps × seconds; BT.709 conversion and tags on the web version, BT.601 full range for posters and filmstrips, the source matrix read from ffprobe (untagged: BT.709 for HD), HDR sources keep their own tags; AAC down-mixed to stereo.
 - **Admin → Settings:** two new boxed sections (compact form helpers, `formSection`), "Video previews" and "Poster and filmstrip" (`lib/admin-settings.js`). Screenshots: `docs/plans/shotgrid-parity/p20/media-settings*.png` (1280×900 and 390×844, no horizontal scroll).
 - **Measured** (ADR-0072, three Xiph clips): ordinary footage +40–50 % size with slightly higher SSIM, busy footage −30 % under the cap; encode about 1.7× the old `veryfast`; colour of RGB sources and of every poster fixed (red 192,32,32 came back as 207,46,31 and 178,15,34 before).
-- Existing renditions keep the old encode until made again (next PR: regenerate action, `coreline files regenerate`, versioned media URLs).
+- Existing renditions keep the old encode until made again (regenerating them: the next entry).
+
+Regenerating renditions (ADR-0072 amendment, `stage/p20-media-regenerate`, 2026-12-22):
+- **Where:**
+  - "Regenerate previews" beside a media file on the record page;
+  - in the grid's batch bar for a selection (up to 5,000 records);
+  - Admin → Settings, "Regenerate previews": a project, files processed before a date, or both (administrators).
+  - A confirmation counts first (dry run): how many files, what is left out and why (already processing, original deleted, not media, records the person may not change), and that it runs in the background.
+- **CLI:** `coreline files regenerate ID... | --project P | --before DATE [--dry-run]`, `coreline files jobs [ID]`.
+- **Server (`apps/server/src/files/regenerate.ts`, `POST /api/files/regenerate`, `GET /api/files/jobs[/:id]`).**
+  - Permission: edit on the file field of a live record holding the file (view and edit row conditions, field rights), or administrator; a project or a date is for administrators only.
+  - One transaction marks the files processing, writes `file_jobs` / `file_job_items` (migration 0029) and one `_file_job` journal event; then pg-boss inserts in batches of 1,000 at priority −1 (below uploads).
+  - A queue refusing a batch marks that batch and the rest failed with the reason; batches already queued run (202 with `failed`; 503 when nothing was queued). Files with a queued item are not queued twice.
+  - Queue jobs kept 90 days; the worker's ten-minute sweep (`sweepDroppedItems`) closes items whose pg-boss job is gone.
+- **Worker:** `includeMetadata`; reports `finishJobItem` done after processing, failed only after the last retry; the job finishes when nothing is queued. Renditions made again go under new keys (the row moves; the old object goes to `storage_trash` and the worker removes it after the six-hour signed-link lifetime: nothing rewritten or removed while it is read). A storage move skips files waiting in a regenerate and switches a file only if its rendition keys did not change meanwhile. Only files still on the staging disk move to the default storage after processing. The originals sweep re-checks `status = 'ready'` under its lock.
+- **Honest states:**
+  - the record page shows "Making previews…" (read every 3 s while processing), then "Previews updated" or "Previews failed: reason";
+  - thumbnails keep the old picture with a moving bar while processing (`processing` alongside `url` in the thumbnail column);
+  - the admin's job list shows progress and failures and is read every 3 s until the end.
+  - Jobs over 5,000 files are not announced to views file by file (hub cost); each file's end still is.
+- **Versioned media URLs:** rendition URLs end in `&v=<processed_at base 36>` (not signed; not on originals), so regenerated posters, sprites and web versions are fetched again.
+- **Measured** (`docs/benchmarks/2026-12-22-regenerate.md`, 100k files): count for one record 1.3 ms p95, a 5,000 selection 55 ms, 50k by date 96 ms, a 60k project 207 ms (an admin confirmation, over the 150 ms read budget, written down in the ADR); queueing 60k files 2.6 s.
+- **Checked in the browser** against a real server and worker (ffmpeg): record page, batch bar, admin job list at 1280×900; the record page and the confirmation on an iPhone 13 profile, no horizontal scroll. Screenshots: `docs/plans/shotgrid-parity/p20/regenerate-*.png`.
+- **Not done:** the record page's inspector in the grid does not follow a file regenerated from the batch bar (it shows the state it read when it opened); a cancel button for a running job.
 
 ## Done
 
@@ -316,8 +339,8 @@ Compact forms (P18, asked for by the owner: "forms and dialogs are too big"; two
 
 ShotGrid-style media (p18, 2026-12-21; asked for by the owner), three PRs in order:
 - **PR 1, hover scrub on video thumbnails (`stage/p18-hover-scrub`).** The thumbnail column carries a video's scrub sprite (`scrub: { url, frames, columns, rows, tileWidth, tileHeight }`, not while the file is processed again). One shared helper, `lib/scrub.js` (frame math, tested) plus `ui/scrub.js` (document listeners, `scrubAttrs(pic)` marks an element), used by grid thumbnails in every density, cards, the record header and inspector (`Thumbnails.draw`), note cards, the inbox, the overview strip and the screening strip. Mouse: the position across the thumbnail picks the frame, back to the poster on leave; touch: a sideways drag scrubs without opening the record. The sprite loads on first hover only (120 ms dwell, no requests while scrolling), a loading bar after 300 ms, a failed load leaves the poster. Checked in Chromium at 1440×900 and Pixel 7 against a local server and worker (one request per sprite, no request while scrolling, swipe does not open the record, tap still does); screenshots in `docs/plans/shotgrid-parity/p18/`. ADR-0013 amendment.
-- **PR 2, media processing settings as data** (next): ADR, CLI, journal event, admin form; modern H.264 defaults with a measured comparison.
-- **PR 3, regenerate renditions** after a settings change (UI per file and selection, `coreline files regenerate`). It must keep the sprite URL from serving a stale cached copy (the URL is the same for an hour): PR 1 already hides the sprite while a file is processing.
+- **PR 2, media processing settings as data** (done, ADR-0072): ADR, CLI, journal event, admin form; modern H.264 defaults with a measured comparison.
+- **PR 3, regenerate renditions** (done, ADR-0072 amendment, `stage/p20-media-regenerate`): UI per file, selection, project and date, `coreline files regenerate`, jobs with progress, versioned media URLs so cached sprites and posters refresh.
 
 ## Next steps
 

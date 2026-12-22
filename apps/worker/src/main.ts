@@ -5,8 +5,9 @@
 import { createPool } from "../../server/src/db/pool.ts";
 import { migrate } from "../../server/src/db/migrate.ts";
 import { storagesFromEnv } from "../../server/src/files/storage-config.ts";
-import { MEDIA_QUEUE, MOVE_QUEUE, PgBossMediaQueue } from "../../server/src/files/queue.ts";
-import { deleteDueOriginals, moveFile } from "../../server/src/files/files.ts";
+import { MEDIA_QUEUE, MOVE_QUEUE, PgBossMediaQueue, type MediaJobData } from "../../server/src/files/queue.ts";
+import { finishJobItem, sweepDroppedItems } from "../../server/src/files/regenerate.ts";
+import { deleteDueOriginals, emptyTrash, moveFile } from "../../server/src/files/files.ts";
 import { markFailed, processFile, runTool } from "./media.ts";
 
 const databaseUrl = process.env.DATABASE_URL;
@@ -28,15 +29,19 @@ const queue = new PgBossMediaQueue(databaseUrl);
 await queue.start();
 
 for (let i = 0; i < concurrency; i++) {
-  await queue.boss.work<{ fileId: number }>(MEDIA_QUEUE, { batchSize: 1, pollingIntervalSeconds: 2 }, async ([job]) => {
+  await queue.boss.work<MediaJobData>(MEDIA_QUEUE, { batchSize: 1, pollingIntervalSeconds: 2, includeMetadata: true }, async ([job]) => {
     if (!job) return;
     const started = Date.now();
     try {
       await processFile(pool, storages, job.data.fileId);
       console.log(`file ${job.data.fileId}: done in ${((Date.now() - started) / 1000).toFixed(1)} s`);
+      if (job.data.jobId) await finishJobItem(pool, job.data.jobId, job.data.fileId, null);
       // Processed on the staging disk (fast, no download); now off to the default storage. A failed move is
       // retried by its own job: the file stays readable where it is meanwhile.
-      if (storages.defaultName !== storages.staging.name) {
+      // Only a file still on the staging disk moves: one an administrator placed elsewhere stays there when it is
+      // regenerated (ADR-0072 amendment).
+      const on = (await pool.query("SELECT storage FROM files WHERE id = $1", [job.data.fileId])).rows[0]?.storage;
+      if (storages.defaultName !== storages.staging.name && on === storages.staging.name) {
         await moveFile(pool, storages, job.data.fileId, storages.defaultName).catch(async (e: unknown) => {
           console.error(`file ${job.data.fileId}: move to ${storages.defaultName} failed: ${(e as Error).message}`);
           await queue.enqueueMove(job.data.fileId, storages.defaultName);
@@ -47,6 +52,8 @@ for (let i = 0; i < concurrency; i++) {
       console.error(`file ${job.data.fileId}: ${message}`);
       // pg-boss retries; the file shows "failed" now and turns "ready" if a retry succeeds.
       await markFailed(pool, job.data.fileId, message);
+      // A regenerate job counts the file as failed only after its last try.
+      if (job.data.jobId && job.retryCount >= job.retryLimit) await finishJobItem(pool, job.data.jobId, job.data.fileId, message);
       throw e;
     }
   });
@@ -57,13 +64,28 @@ await queue.boss.work<{ fileId: number; to: string }>(MOVE_QUEUE, { batchSize: 1
 });
 console.log(`media worker: ${concurrency} at a time, new files go to storage "${storages.defaultName}" (${storages.names().join(", ")} configured)`);
 
-// In "delete" mode, originals of processed media are removed after the configured delay (ADR-0015).
+// In "delete" mode, originals of processed media are removed after the configured delay (ADR-0015). Regenerate items
+// whose queue job is gone (dropped or expired by pg-boss) are closed as failed, and renditions they replaced are
+// removed once their signed links have expired (ADR-0072 amendment).
 const sweep = async () => {
+  // Each on its own: one failing does not stop the others.
   try {
     const n = await deleteDueOriginals(pool, storages);
     if (n) console.log(`deleted ${n} originals that have web versions`);
   } catch (e) {
     console.error(`original cleanup: ${(e as Error).message}`);
+  }
+  try {
+    const dropped = await sweepDroppedItems(pool);
+    if (dropped) console.log(`${dropped} regenerate items had no job left in the queue: marked failed`);
+  } catch (e) {
+    console.error(`regenerate sweep: ${(e as Error).message}`);
+  }
+  try {
+    const removed = await emptyTrash(pool, storages);
+    if (removed) console.log(`removed ${removed} replaced renditions`);
+  } catch (e) {
+    console.error(`trash: ${(e as Error).message}`);
   }
 };
 void sweep();

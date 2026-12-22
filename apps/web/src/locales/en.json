@@ -832,7 +832,7 @@
   "settings.filmstripFrames": "Filmstrip frames",
   "settings.filmstripFramesHint": "Frames shown when hovering over a thumbnail.",
   "settings.filmstripTileWidth": "Filmstrip frame width",
-  "settings.mediaApplies": "New values apply to files processed from now on.",
+  "settings.mediaApplies": "New values apply to files processed from now on. To apply them to existing files, regenerate their previews below.",
   "settings.originalsMode": "What happens to originals",
   "settings.originalsKeep": "Keep originals",
   "settings.originalsDelete": "Delete originals of videos and images",
@@ -2071,6 +2071,71 @@
   "queryField.summary": "{op} of {type} by {via}",
   "queryField.summaryOf": "{op} of {field} of {type} by {via}",
   "queryField.filtered": "filtered",
+  "regenerate.title": "Regenerate previews",
+  "regenerate.titleFor": "Make the previews of {field} again with the current media settings",
+  "regenerate.action": "Regenerate previews",
+  "regenerate.start": "Regenerate",
+  "regenerate.files": "Files",
+  "regenerate.counting": "Counting files…",
+  "regenerate.willQueue": {
+    "one": "{count} file will get new previews with the current media settings. This runs in the background: you can keep working, and each file shows its progress.",
+    "other": "{count} files will get new previews with the current media settings. This runs in the background: you can keep working, and each file shows its progress."
+  },
+  "regenerate.nothing": "There is nothing to regenerate here.",
+  "regenerate.skippedProcessing": {
+    "one": "{count} file is being processed already and is left as it is.",
+    "other": "{count} files are being processed already and are left as they are."
+  },
+  "regenerate.skippedNoOriginal": {
+    "one": "{count} file has no original any more (deleted after processing), so its previews cannot be made again.",
+    "other": "{count} files have no original any more (deleted after processing), so their previews cannot be made again."
+  },
+  "regenerate.skippedNotMedia": {
+    "one": "{count} file is neither a video nor an image and has no previews.",
+    "other": "{count} files are neither videos nor images and have no previews."
+  },
+  "regenerate.skippedNotAllowed": {
+    "one": "{count} record is left out: you may not change its files.",
+    "other": "{count} records are left out: you may not change their files."
+  },
+  "regenerate.started": {
+    "one": "Regenerating the previews of {count} file in the background.",
+    "other": "Regenerating the previews of {count} files in the background."
+  },
+  "regenerate.processing": "Making previews…",
+  "regenerate.failed": "Previews failed: {reason}",
+  "regenerate.noReason": "no reason given",
+  "regenerate.progress": "{done} of {total} files",
+  "regenerate.failedCount": {
+    "one": "{count} failed",
+    "other": "{count} failed"
+  },
+  "regenerate.finished": "finished",
+  "regenerate.scopeProject": "project {project}",
+  "regenerate.scopeBefore": "processed before {date}",
+  "regenerate.scopeRecords": {
+    "one": "{count} record",
+    "other": "{count} records"
+  },
+  "regenerate.scopeFiles": {
+    "one": "{count} file",
+    "other": "{count} files"
+  },
+  "regenerate.intro": "Makes the previews of existing files again with the settings above, in the background: every file of a project, every file processed before a date, or both.",
+  "regenerate.project": "Project",
+  "regenerate.anyProject": "Every project",
+  "regenerate.before": "Processed before",
+  "regenerate.beforeHint": "For example the day the settings changed. Empty: any time.",
+  "regenerate.chooseScope": "Choose a project, a date, or both.",
+  "regenerate.jobs": "Recent jobs",
+  "regenerate.noJobs": "No previews have been regenerated yet.",
+  "regenerate.fileError": "File {file}: {reason}",
+  "regenerate.retrying": "Trying again…",
+  "regenerate.done": "Previews updated",
+  "regenerate.startedPartly": {
+    "one": "Regenerating the previews of {count} file in the background. {failed} could not be queued and show as failed: try them again later.",
+    "other": "Regenerating the previews of {count} files in the background. {failed} could not be queued and show as failed: try them again later."
+  },
   "grid.viewBoard": "Board",
   "board.columnsBy": "Columns by",
   "board.cardFields": "Card fields",
