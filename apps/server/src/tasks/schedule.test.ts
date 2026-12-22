@@ -38,7 +38,7 @@ describe("task scheduling", { skip: skipWithoutDb }, () => {
   const tokens: Record<string, string> = {};
   const ids: Record<string, number> = {};
   let adminUser: Awaited<ReturnType<AuthService["createUser"]>>;
-  const call = async (who: string, method: "GET" | "POST" | "PATCH", url: string, json?: unknown) => {
+  const call = async (who: string, method: "GET" | "POST" | "PATCH" | "DELETE", url: string, json?: unknown) => {
     const res = await app.inject({ method, url, headers: { authorization: `Bearer ${tokens[who]}` }, ...(json !== undefined ? { payload: json as object } : {}) });
     return { status: res.statusCode, body: res.json() as Record<string, any> };
   };
@@ -378,6 +378,16 @@ describe("task scheduling", { skip: skipWithoutDb }, () => {
     // Its segments Fri–Mon and Wed–Thu.
     assert.deepEqual((await get("wz")).fields.pauses, [{ from: "2027-05-18", to: "2027-05-18" }]);
     assert.equal((await schedule("wx", { end: "2027-05-07", days: "weekdays" })).status, 400);
+    // Studio holidays are not working days (ADR-0071 amendment "holidays"): with Monday the 17th off, z's first segment
+    // (Fri–Mon) moved one working day starts on Tuesday, not Monday.
+    assert.equal((await call("admin", "POST", "/api/calendar/holidays", { date: "2027-05-17", name: "Studio day" })).status, 200);
+    try {
+      const h = await schedule("wy", { end: "2027-05-12", shift: "dependents", days: "working" });
+      assert.equal(h.status, 200, JSON.stringify(h.body));
+      assert.deepEqual(await dates("wy", "wz"), [["2027-05-07", "2027-05-12"], ["2027-05-18", "2027-05-21"]]);
+    } finally {
+      assert.equal((await call("admin", "DELETE", "/api/calendar/holidays/2027-05-17")).status, 200);
+    }
   });
 
   test("bad requests", async () => {
