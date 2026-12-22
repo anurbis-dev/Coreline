@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { barOf, dayOf, defaultRange, dragDates, drawnTaskFields, farLinks, ganttModelOf, groupDrag, marqueeHits, partAt, pausesOf, splitDatesOf, startsTooEarly, upstreamOf, valueOf, workdayDrag, workdaysOn } from "./gantt.js";
+import { barOf, dayOf, defaultRange, dragDates, drawnTaskFields, farLinks, ganttModelOf, ganttTip, groupDrag, marqueeHits, partAt, pausesOf, splitDatesOf, startsTooEarly, upstreamOf, valueOf, workdayDrag, workdaysOn } from "./gantt.js";
 
 const f = (/** @type {string} */ key, /** @type {string} */ type) => ({ key, label: key, type, required: false, filterable: true, unique: false, builtin: false, description: "" });
 const task = { key: "task", fields: [f("name", "text"), f("start", "date"), f("due", "date"), f("upstream_tasks", "multi_entity"), f("pauses", "date_ranges")] };
@@ -165,4 +165,57 @@ test("working days (ADR-0071): a drag snaps to working days and a moved bar keep
     { id: 2, dates: { start: "2027-01-08", end: "2027-01-08" } },
   ]);
   assert.equal(day("2027-01-11") - day("2027-01-08"), 3);
+});
+
+test("the model: assignees from the workload model, when the field is there", () => {
+  const people = { ...task, fields: [...task.fields, f("assignees", "multi_entity")] };
+  const s = /** @type {any} */ ({ entityTypes: [people] });
+  assert.equal(ganttModelOf(s, model, "task", "assignees")?.assignees?.key, "assignees");
+  assert.equal(ganttModelOf(s, model, "task")?.assignees, null);
+  // A field the reader may not see is not in their schema.
+  assert.equal(ganttModelOf(schema, model, "task", "assignees")?.assignees, null);
+});
+
+test("tooltip: dates, working days, status, assignees", () => {
+  // Monday 2026-12-07 to Monday 2026-12-14: six working days.
+  const bar = /** @type {any} */ (barOf({ start: "2026-12-07", due: "2026-12-14" }, gm));
+  const tip = ganttTip({ name: "Anim", bar, status: "In progress", assignees: ["Ann", "Bob"] });
+  assert.equal(tip.workdays, 6);
+  assert.equal(tip.name, "Anim");
+  assert.equal(tip.status, "In progress");
+  assert.deepEqual(tip.assignees, ["Ann", "Bob"]);
+  assert.deepEqual(tip.segments, []);
+  assert.equal(tip.part, null);
+  assert.equal(tip.early, false);
+  // One date: no duration.
+  const one = ganttTip({ name: "x", bar: /** @type {any} */ (barOf({ start: "2026-12-07" }, gm)) });
+  assert.equal(one.workdays, null);
+  assert.equal(one.end, false);
+  // A start after the end: no duration.
+  assert.equal(ganttTip({ name: "x", bar: /** @type {any} */ (barOf({ start: "2026-12-09", due: "2026-12-07" }, gm)) }).workdays, null);
+  // A weekend task has no working days.
+  assert.equal(ganttTip({ name: "x", bar: /** @type {any} */ (barOf({ start: "2026-12-12", due: "2026-12-13" }, gm)) }).workdays, 0);
+});
+
+test("tooltip: a split task shows the part under the pointer and the total", () => {
+  // Mon 7 to Fri 18, paused Thu 10 to Tue 15: parts Mon 7–Wed 9 (3) and Wed 16–Fri 18 (3).
+  const bar = /** @type {any} */ (barOf({ start: "2026-12-07", due: "2026-12-18", pauses: [{ from: "2026-12-10", to: "2026-12-15" }] }, gm));
+  const d = (/** @type {string} */ s) => /** @type {number} */ (dayOf(s, "date"));
+  const tip = ganttTip({ name: "x", bar, day: d("2026-12-17") + 0.4 });
+  assert.equal(tip.workdays, 6);
+  assert.deepEqual(tip.segments.map((s) => s.workdays), [3, 3]);
+  assert.deepEqual(tip.part, { segment: 1, from: d("2026-12-16"), to: d("2026-12-19"), workdays: 3 });
+  const pause = ganttTip({ name: "x", bar, day: d("2026-12-11") });
+  assert.deepEqual(pause.part, { pause: 0, from: d("2026-12-10"), to: d("2026-12-16"), workdays: 4 });
+  // On keyboard focus there is no pointer: the total only.
+  assert.equal(ganttTip({ name: "x", bar }).part, null);
+});
+
+test("tooltip: the tasks it waits for, marked when it starts before they end", () => {
+  const bar = /** @type {any} */ (barOf({ start: "2026-12-08", due: "2026-12-09" }, gm));
+  const up = /** @type {any} */ (barOf({ start: "2026-12-07", due: "2026-12-08" }, gm));
+  const done = /** @type {any} */ (barOf({ start: "2026-12-01", due: "2026-12-02" }, gm));
+  const tip = ganttTip({ name: "x", bar, upstream: [{ name: "Layout", bar: up }, { name: "Model", bar: done }, { name: "#9", bar: null }] });
+  assert.deepEqual(tip.waitsFor, [{ name: "Layout", early: true }, { name: "Model", early: false }, { name: "#9", early: false }]);
+  assert.equal(tip.early, true);
 });

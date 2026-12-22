@@ -494,7 +494,15 @@ Gantt fast planning (owner request, ADR-0071; five PRs, `stage/p19-gantt-*`):
   - **CLI.** `coreline tasks move IDS --days N --working-days`, `coreline tasks schedule ... --working-days`.
   - **Measured** (`docs/benchmarks/2026-12-22-gantt-working-days.md`, 100k tasks): working-day moves cost as calendar ones (hub with 200 dependents 182 ms p95, 50 selected with 150 dependents 156 ms p95; budget 300 ms). The bench now vacuums the task table before each case (earlier cases' dead rows were inflating later ones).
   - ADR-0071 amendment "working days details". Screenshots: `docs/plans/shotgrid-parity/p19/gantt-workdays.png`, `gantt-workdays-moved.png`.
-- Next: (5) hover tooltip on bars (name, dates, duration in working days via `workdaysBetween`, assignees, status, waits for; segment under the pointer for split tasks; keyboard focus too; none on touch).
+- **(5) Hover tooltip (`stage/p19-gantt-tooltip`, 2026-12-22)**:
+  - **Web.** A bar shows a tooltip after the mouse rests on it (450 ms) or on keyboard focus: name, dates, duration in working days, status label, assignees, the tasks it waits for (late ones marked) and the "starts before a task it waits for ends" warning, which was the bar's `title` before. On a split task it adds the part or pause under the pointer with its dates and working days, and the total. Never on touch or pen; hidden on press, drag, right click, scroll and Escape. One reused `role="tooltip"` element, kept inside the viewport, measured only when its content changes.
+  - **Assignees** come from the workload model's `tasks.assignees` (`ganttModelOf(..., assignees)`), only when the reader's schema has that field. Everything shown comes from the permission-filtered view and schema; nothing is fetched.
+  - Pure builder `ganttTip` in `lib/gantt.js` (tested). ADR-0071 amendment "tooltip details". Screenshots: `docs/plans/shotgrid-parity/p19/gantt-tooltip.png`, `gantt-tooltip-focus.png`.
+- **Gantt fast planning is complete.** Follow-ups, not started:
+  - holidays in the shared calendar (a studio setting; `calendar.ts` is the one place to add them);
+  - an assignee slot in `tasks.model`, so the tooltip does not depend on the workload model;
+  - the walk's `@> ANY` GIN query, now most of the cost of a move with many dependents;
+  - a tooltip on touch (long press opens the menu today, so it needs its own gesture or a details sheet).
 
 ShotGrid parity stage 12 (B5 bookings and workload, ADR-0064; then B9 role layouts, then A6 dailies after checking with the owner):
 - **(1) Bookings and workload (`stage/p12-workload`)**:
