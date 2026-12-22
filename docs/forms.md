@@ -27,6 +27,8 @@ do not give a screen its own label and spacing rules.
   `section: true` (a custom editor in a boxed frame titled by its label), or be `type: "note"` (a paragraph across the
   form, such as a confirmation's text) or `type: "rows"` (a custom element whose children are rows of the form,
   built with `.ct-form__rows` and `formRow`). Code textareas are wide unless `wide: false`.
+- A form beside a live preview: `openForm({ ..., aside })` puts the element beside the fields (under them on a phone)
+  in a wider dialog; the widget editor uses it.
 - A row in other markup: `formRow(label, control, { id, hint, wide })`. A section: `formSection(title, children)`.
 - Containers: `.ct-form` is the grid of rows. `.ct-form__rows` is a wrapper whose children are rows of the enclosing
   form or section (`display: contents`), for an editor drawn as a group of rows. `.ct-form--columns` lays rows out in two

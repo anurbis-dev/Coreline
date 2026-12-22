@@ -137,15 +137,18 @@ function input(f) {
  * Shows a form; `submit` gets the values by key. The dialog closes when it resolves and shows the error when it
  * rejects. Resolves true after a successful submit, false when cancelled.
  * The dialog sizes to its content; `columns` lays the fields out in two columns ("auto": when there are many).
- * @param {{ title: string, fields: FormField[], submitLabel?: string, submit: (values: Record<string, any>) => Promise<unknown>, danger?: boolean, columns?: boolean | "auto" }} options
+ * `aside` is a panel beside the fields (a live preview), under them on a phone; the dialog is then wider.
+ * @param {{ title: string, fields: FormField[], submitLabel?: string, submit: (values: Record<string, any>) => Promise<unknown>, danger?: boolean, columns?: boolean | "auto", aside?: HTMLElement }} options
  * @returns {Promise<boolean>}
  */
-export function openForm({ title, fields, submitLabel, submit, danger, columns = "auto" }) {
+export function openForm({ title, fields, submitLabel, submit, danger, columns = "auto", aside }) {
   const inputs = fields.map((f) => ({ f, ...input(f) }));
   const twoColumns = useColumns(fields, columns);
   const error = h("p", { class: "ct-form__error", role: "alert" });
   const button = h("button", { type: "submit", class: danger ? "ct-button ct-button--danger" : "ct-button ct-button--primary" }, submitLabel ?? t("form.save"));
-  const dialog = h("dialog", { class: twoColumns ? "ct-dialog ct-dialog--fit ct-dialog--columns" : "ct-dialog ct-dialog--fit", "aria-label": title });
+  const kind = aside ? " ct-dialog--aside" : twoColumns ? " ct-dialog--columns" : "";
+  const dialog = h("dialog", { class: `ct-dialog ct-dialog--fit${kind}`, "aria-label": title });
+  const body = h("div", { class: twoColumns ? "ct-dialog__body ct-form ct-form--columns" : "ct-dialog__body ct-form" }, inputs.map((i) => i.el), error);
   let saved = false;
   render(
     dialog,
@@ -172,7 +175,7 @@ export function openForm({ title, fields, submitLabel, submit, danger, columns =
         },
       },
       h("h2", { class: "ct-dialog__title" }, title),
-      h("div", { class: twoColumns ? "ct-dialog__body ct-form ct-form--columns" : "ct-dialog__body ct-form" }, inputs.map((i) => i.el), error),
+      aside ? h("div", { class: "ct-dialog__split" }, body, h("div", { class: "ct-dialog__aside" }, aside)) : body,
       h(
         "div",
         { class: "ct-dialog__actions" },

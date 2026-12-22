@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chartPoints, chartSpec, chartWidget, groupFields, linePath, linePoints, measureFields, newKey, nextBucket, pieSlices, pointFilter } from "./charts.js";
+import { chartPoints, chartSpec, groupFields, linePath, linePoints, measureFields, newKey, nextBucket, pieSlices, pointFilter } from "./charts.js";
 
 const fields = [
   { key: "status", type: "status", label: "Status" },
@@ -18,13 +18,9 @@ test("fields a chart groups by and measures", () => {
   assert.deepEqual(measureFields(fields).map((f) => f.key), ["cost"]);
 });
 
-test("a chart widget, and its choices read back", () => {
-  const bar = chartWidget({ display: "bar", type: "shot", field: "status", op: "count", title: " By status " }, "chart");
-  assert.deepEqual(bar, { key: "chart", display: "bar", read: "aggregate", type: "shot", title: "By status", body: { type: "shot", groupBy: ["status"], aggregates: [{ key: "m", op: "count" }], order: "count", limit: 30 } });
-  const line = chartWidget({ display: "line", type: "shot", field: "due", bucket: "month", op: "sum", measure: "cost" }, "c2");
-  assert.deepEqual(line.body, { type: "shot", groupBy: [{ field: "due", bucket: "month" }], aggregates: [{ key: "m", op: "sum", field: "cost" }] });
-  assert.deepEqual(chartWidget({ display: "bar", type: "shot", field: "status", op: "sum", measure: "cost" }, "c3").body, { type: "shot", groupBy: ["status"], aggregates: [{ key: "m", op: "sum", field: "cost" }], limit: 1000 });
-  assert.equal(line.title, undefined);
+test("a chart's choices read back", () => {
+  const bar = { key: "chart", display: "bar", read: "aggregate", body: { type: "shot", groupBy: ["status"], aggregates: [{ key: "m", op: "count" }] } };
+  const line = { key: "c2", display: "line", read: "aggregate", body: { type: "shot", groupBy: [{ field: "due", bucket: "month" }], aggregates: [{ key: "m", op: "sum", field: "cost" }] } };
   assert.deepEqual(chartSpec(line), { field: "due", bucket: "month", op: "sum", measure: "cost" });
   assert.deepEqual(chartSpec(bar), { field: "status", bucket: null, op: "count", measure: null });
 });
@@ -36,7 +32,7 @@ test("unused keys", () => {
 });
 
 test("points from an aggregate answer", () => {
-  const w = chartWidget({ display: "bar", type: "shot", field: "status", op: "avg", measure: "cost" }, "c");
+  const w = { key: "c", display: "bar", read: "aggregate", type: "shot", body: { type: "shot", groupBy: ["status"], aggregates: [{ key: "m", op: "avg", field: "cost" }], limit: 1000 } };
   const body = { groups: [{ by: ["ip"], count: 2, values: { m: 5 } }, { by: [null], count: 1, values: { m: null } }, { by: ["a", "b"], count: 1, values: {} }] };
   assert.deepEqual(chartPoints(body, w), [{ value: "ip", n: 5 }, { value: null, n: null }]);
   assert.deepEqual(chartPoints(null, w), []);

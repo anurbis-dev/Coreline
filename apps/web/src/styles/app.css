@@ -777,6 +777,42 @@ ct-topbar {
   max-width: min(60rem, calc(100vw - 2 * var(--ct-space-4)));
 }
 
+/* A form beside a panel (the widget editor's live preview): both scroll on their own; a phone stacks them. */
+.ct-dialog--fit.ct-dialog--aside {
+  width: min(68rem, calc(100vw - 2 * var(--ct-space-4)));
+  max-width: calc(100vw - 2 * var(--ct-space-4));
+}
+
+.ct-dialog__split {
+  display: grid;
+  grid-template-columns: minmax(0, 27rem) minmax(0, 1fr);
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.ct-dialog__aside {
+  overflow: auto;
+  padding: var(--ct-space-3) var(--ct-space-4);
+  border-left: 1px solid var(--ct-border);
+}
+
+@media (max-width: 40rem) {
+  .ct-dialog__split {
+    grid-template-columns: minmax(0, 1fr);
+    overflow: auto;
+  }
+
+  .ct-dialog__split > .ct-dialog__body {
+    overflow: visible;
+  }
+
+  .ct-dialog__aside {
+    overflow: visible;
+    border-left: 0;
+    border-top: 1px solid var(--ct-border);
+  }
+}
+
 .ct-dialog__spacer {
   flex: 1;
 }
@@ -8417,4 +8453,48 @@ details.ct-create__group:not([open]) {
 
 .ct-calendar__add .ct-input[type="text"] {
   flex: 1 1 12rem;
+}
+
+/* --- Widget editor (ADR-0074) ---------------------------------------------------------------- */
+
+.ct-widget-editor__inline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ct-space-2);
+  align-items: center;
+  min-width: 0;
+}
+
+.ct-widget-editor__inline > select {
+  flex: 1 1 6rem;
+  min-width: 0;
+}
+
+.ct-widget-editor__top {
+  max-width: 8rem;
+}
+
+.ct-widget-editor__heading {
+  margin: 0 0 var(--ct-space-2);
+}
+
+.ct-widget-editor__state {
+  min-height: 1.5em;
+  margin: 0 0 var(--ct-space-2);
+}
+
+/* The preview is the size of a typical card: 6 columns by 4 rows of the grid. */
+.ct-widget-editor__card {
+  height: 22rem;
+}
+
+@media (max-width: 40rem) {
+  .ct-widget-editor__card {
+    height: auto;
+    min-height: 14rem;
+  }
+}
+
+.ct-overview__menu {
+  margin-left: auto;
 }
