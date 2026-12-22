@@ -21,9 +21,9 @@ import { api } from "../../lib/api.js";
 import { h, render } from "../../lib/dom.js";
 import { canCreateHere, formFields } from "../../lib/create-form.js";
 import { openCreateRecord } from "./create-record.js";
-import { barEdges, barOf, dayOf, defaultRange, dragDates, drawnTaskFields, farLinks, ganttTip, groupDrag, isMilestone, linkLate, linkPath, linksOf, marqueeHits, missedMilestones, partAt, splitDatesOf, tapShowsTip, tipPlace, todayDay, upstreamOf, valueOf, workdayDrag, workdaysOn } from "../../lib/gantt.js";
+import { barEdges, barOf, dayOf, defaultRange, dragDates, drawnTaskFields, farLinks, ganttTip, groupDrag, isMilestone, linkLate, linkPath, linksOf, marqueeHits, missedMilestones, partAt, splitDatesOf, summaryBar, summaryOf, tapShowsTip, tipPlace, todayDay, upstreamOf, valueOf, workdayDrag, workdaysOn } from "../../lib/gantt.js";
 import { holidayName, isWorkday, NO_HOLIDAYS } from "/shared/calendar.ts";
-import { joinPause, LINK_KINDS, moveSegment, splitAt, withTerm } from "/shared/schedule.ts";
+import { joinPause, LINK_KINDS, MAX_MOVES, moveSegment, splitAt, withTerm } from "/shared/schedule.ts";
 import { linkTermLabel } from "../../lib/format.js";
 import { FormError, openForm } from "../../lib/form.js";
 import { NAMES_EVENT, links } from "../../lib/links.js";
@@ -81,9 +81,10 @@ export class GanttPane {
   /**
    * The page's rows by task, and the tasks waiting for each task: built when first needed after a redraw of the data
    * (`draw`), and reused by the scroll frames, which draw only other rows.
-   * @type {{ rows: Map<number, number> | null, dependents: Map<number, number[]> | null }}
+   * Also each task's bar as drawn (with dates being saved) and each group's summary (ADR-0075), by group path.
+   * @type {{ rows: Map<number, number> | null, dependents: Map<number, number[]> | null, bars: Map<number, Bar | null> | null, summaries: Map<string, import("../../lib/gantt.js").Summary | null> }}
    */
-  index = { rows: null, dependents: null };
+  index = { rows: null, dependents: null, bars: null, summaries: new Map() };
   /** The bars' tooltip (ADR-0071): one element, reused for every bar. */
   tip = h("div", { class: "ct-gantt__tip", role: "tooltip", id: `ct-gantt-tip-${++tipIds}`, hidden: true });
   /** The bars' key hint, described along with the tooltip while it shows (`aria-describedby` hides `aria-description`). */
@@ -317,7 +318,7 @@ export class GanttPane {
   /** Redraws the scale and the rows. */
   draw() {
     // The data or the rows may have changed: the indexes are built again when needed.
-    this.index = { rows: null, dependents: null };
+    this.index = { rows: null, dependents: null, bars: null, summaries: new Map() };
     this.fitRange();
     const width = (this.range.to - this.range.from) * this.dayWidth();
     this.win.spacer.style.width = `${width}px`;
@@ -420,7 +421,7 @@ export class GanttPane {
     for (let i = first; i < last; i++) {
       const row = page.rowAt(i);
       if (row.kind === "group") {
-        rows.push(h("div", { class: "ct-gantt__row ct-gantt__row--group" }));
+        rows.push(h("div", { class: "ct-gantt__row ct-gantt__row--group" }, this.drawSummary(row)));
         continue;
       }
       const record = page.view?.records.get(row.id);
@@ -688,6 +689,68 @@ export class GanttPane {
       this.index.rows = rows;
     }
     return this.index.rows;
+  }
+
+  /**
+   * A loaded task's bar as drawn (its dates being saved included), read once per redraw of the data.
+   * @param {number} id
+   */
+  drawnBar(id) {
+    if (!this.index.bars) this.index.bars = new Map();
+    const bars = this.index.bars;
+    if (bars.has(id)) return /** @type {Bar | null} */ (bars.get(id));
+    const r = this.page.view?.records.get(id);
+    const bar = r ? barOf({ ...r.fields, ...this.pendingFields(r) }, this.gm) : null;
+    bars.set(id, bar);
+    return bar;
+  }
+
+  /**
+   * A group's summary (ADR-0075 amendment "group summary bars"): the span of its tasks' bars, folded once per redraw.
+   * @param {import("../../lib/grouping.js").GroupRow} row
+   */
+  summary(row) {
+    const summaries = this.index.summaries;
+    if (!summaries.has(row.path)) summaries.set(row.path, summaryOf(row.ids.map((id) => this.drawnBar(id))));
+    return /** @type {import("../../lib/gantt.js").Summary | null} */ (summaries.get(row.path));
+  }
+
+  /**
+   * A group band's summary bar: its span, its milestones as small diamonds, how many tasks it holds in its name.
+   * @param {import("../../lib/grouping.js").GroupRow} row
+   */
+  drawSummary(row) {
+    const sum = this.summary(row);
+    if (!sum) return null;
+    const x0 = this.x(sum.from);
+    const x1 = this.x(sum.to);
+    const fmt = (/** @type {number} */ d) => fieldText(this.page.schema, this.gm.end, valueOf(d, this.gm.end.type));
+    // A date end is the last day: the summary's last day is the one before its `to`.
+    const last = this.gm.end.type === "date" ? sum.to - 1 : sum.to;
+    const title = [
+      row.label,
+      sum.from === last ? fmt(sum.from) : t("gantt.summarySpan", { from: fmt(sum.from), to: fmt(last) }),
+      t("gantt.summaryTasks", { count: sum.dated + sum.undated }),
+      ...(sum.undated ? [t("gantt.summaryUndated", { count: sum.undated })] : []),
+    ].join(" · ");
+    const saving = row.ids.some((id) => this.pending.has(id));
+    const movable = this.canMoveGroups();
+    return h(
+      "div",
+      {
+        class: `ct-gantt__summary${saving ? " ct-gantt__summary--saving" : ""}${movable ? " ct-gantt__summary--movable" : ""}`,
+        "data-group": row.path,
+        title: `${title}${movable ? `\n${t("gantt.summaryHint")}` : ""}`,
+        "aria-label": title,
+        style: `left:${x0}px;width:${Math.max(6, x1 - x0)}px`,
+      },
+      ...sum.milestones.map((d) => h("span", { class: "ct-gantt__summary-milestone", style: `left:${this.x(d) - x0}px` })),
+    );
+  }
+
+  /** Whether the reader may move a group by its summary: a move writes both dates, so both are theirs to edit. */
+  canMoveGroups() {
+    return this.gm.start.editable !== false && this.gm.end.editable !== false;
   }
 
   /** The loaded tasks waiting for each task. */
@@ -1018,6 +1081,12 @@ export class GanttPane {
     if (!barEl) {
       // With a mouse (the Gantt is a desktop panel; touch and pen drags scroll): Shift+drag over empty space, or a drag
       // from a group band, selects bars with a marquee; a plain drag on the empty part of a task row draws a new task.
+      // A group's summary moves the group with a mouse (ADR-0075); touch and pen drags scroll, as on the band.
+      const summaryEl = /** @type {HTMLElement | null} */ (target.closest("[data-group]"));
+      if (summaryEl && e.pointerType === "mouse") {
+        this.dragSummary(e, summaryEl);
+        return;
+      }
       if (e.pointerType !== "mouse") return;
       const rowEl = /** @type {HTMLElement | null} */ (target.closest(".ct-gantt__row[data-id]"));
       const band = target.closest(".ct-gantt__row--group");
@@ -1164,6 +1233,103 @@ export class GanttPane {
     barEl.addEventListener("pointermove", move);
     barEl.addEventListener("pointerup", up);
     barEl.addEventListener("pointercancel", up);
+  }
+
+  /**
+   * Moves a group by its summary bar (ADR-0075): every dated task of the group by the same days, previewed on the bars
+   * drawn, saved as one `moves` call with one undo. A short press selects the group's tasks (Ctrl/Cmd adds them).
+   * @param {PointerEvent} e
+   * @param {HTMLElement} el the summary
+   */
+  dragSummary(e, el) {
+    const page = this.page;
+    const records = page.view?.records;
+    const path = el.dataset.group;
+    const row = page.groups?.find((g) => g.kind === "group" && g.path === path);
+    if (!records || !row || row.kind !== "group" || page.editing) return;
+    // A move made with the keys is saved first; that redraws the rows, so the summary pressed is found again.
+    if (this.nudge) {
+      this.commitNudge();
+      const again = /** @type {HTMLElement | null} */ ([...this.win.rows.querySelectorAll("[data-group]")].find((n) => /** @type {HTMLElement} */ (n).dataset.group === path) ?? null);
+      if (!again) return;
+      el = again;
+    }
+    // Not while one of its tasks is saved: the drag would start from dates (and versions) about to change.
+    if (row.ids.some((id) => this.pending.has(id))) return;
+    const sum = this.summary(row);
+    if (!sum) return;
+    /** @type {{ id: number, bar: Bar }[]} */
+    const bars = [];
+    for (const id of row.ids) {
+      const r = records.get(id);
+      const bar = r ? barOf(r.fields, this.gm) : null;
+      if (bar) bars.push({ id, bar });
+    }
+    const movable = this.canMoveGroups() && bars.length <= MAX_MOVES;
+    const members = new Set(row.ids);
+    // The group's bars drawn now, each previewed at the dates the drag gives it.
+    const drawn = [...this.win.rows.querySelectorAll("[data-task]")].flatMap((node) => {
+      const id = Number(/** @type {HTMLElement} */ (node).dataset.task);
+      const bar = members.has(id) ? bars.find((b) => b.id === id)?.bar : undefined;
+      return bar ? [{ el: /** @type {HTMLElement} */ (node), id }] : [];
+    });
+    e.preventDefault();
+    el.setPointerCapture(e.pointerId);
+    const startX = e.clientX;
+    // Working days are counted from the summary's start, and every task moves by as many from its own dates.
+    const wd = this.workdays();
+    const origin = summaryBar(sum);
+    const days = (/** @type {number} */ dx) => this.dragDays(origin, "move", dx / this.dayWidth());
+    page.editing = true;
+    const move = (/** @type {PointerEvent} */ m) => {
+      if (!movable) return;
+      const dx = m.clientX - startX;
+      if (Math.abs(dx) < CLICK) return;
+      const by = days(dx);
+      /** @type {Map<number, Bar>} */
+      const next = new Map();
+      for (const { id, bar } of bars) {
+        const dates = dragDates(bar, this.gm, "move", by, wd);
+        next.set(id, (dates ? barOf({ ...records.get(id)?.fields, ...this.datesFields(dates) }, this.gm) : null) ?? bar);
+      }
+      for (const { el: barEl, id } of drawn) {
+        const bar = next.get(id);
+        if (bar) barEl.style.cssText += `;${this.barStyle(bar)}`;
+      }
+      // The summary previewed from its tasks' new bars (working days can stretch it across weekends).
+      const preview = summaryOf(next.values());
+      if (!preview) return;
+      const x0 = this.x(preview.from);
+      el.style.left = `${x0}px`;
+      el.style.width = `${Math.max(6, this.x(preview.to) - x0)}px`;
+      el.querySelectorAll(".ct-gantt__summary-milestone").forEach((m, i) => {
+        const d = preview.milestones[i];
+        if (d !== undefined) /** @type {HTMLElement} */ (m).style.left = `${this.x(d) - x0}px`;
+      });
+    };
+    const up = (/** @type {PointerEvent} */ u) => {
+      el.removeEventListener("pointermove", move);
+      el.removeEventListener("pointerup", up);
+      el.removeEventListener("pointercancel", up);
+      page.editing = false;
+      page.scheduleDraw();
+      if (u.type !== "pointerup") return this.draw();
+      const dx = u.clientX - startX;
+      if (Math.abs(dx) < CLICK) {
+        page.selectRows(row.ids, u.ctrlKey || u.metaKey);
+        return;
+      }
+      if (bars.length > MAX_MOVES) {
+        showError(t("gantt.groupTooBig", { max: MAX_MOVES }));
+        return;
+      }
+      const moves = movable ? groupDrag(bars, this.gm, "move", days(dx), wd) : [];
+      if (moves.length) void this.scheduleMany(moves);
+      else this.draw();
+    };
+    el.addEventListener("pointermove", move);
+    el.addEventListener("pointerup", up);
+    el.addEventListener("pointercancel", up);
   }
 
   /**

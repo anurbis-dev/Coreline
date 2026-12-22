@@ -5,7 +5,8 @@
 export const GROUP_LIMIT = 5000;
 
 /**
- * @typedef {{ kind: "group", path: string, depth: number, field: string, label: string, count: number, collapsed: boolean }} GroupRow
+ * @typedef {{ kind: "group", path: string, depth: number, field: string, label: string, count: number, collapsed: boolean, ids: number[] }} GroupRow
+ *   `ids`: every record in the group, its nested groups included (the Gantt's summary bar, ADR-0075)
  * @typedef {{ kind: "record", id: number, index: number }} RecordRow
  * @typedef {GroupRow | RecordRow} Row
  * @typedef {{ field: string, dir: "asc" | "desc" }} Rule
@@ -50,7 +51,7 @@ export function groupRows(ids, rules, valueOf, collapsed) {
     for (const [key, g] of sorted) {
       const path = `${parent}/${rule.field}=${key}`;
       const isCollapsed = Boolean(collapsed[path]);
-      out.push({ kind: "group", path, depth, field: rule.field, label: g.label, count: g.ids.length, collapsed: isCollapsed });
+      out.push({ kind: "group", path, depth, field: rule.field, label: g.label, count: g.ids.length, collapsed: isCollapsed, ids: g.ids });
       if (!isCollapsed) walk(g.ids, depth + 1, path);
       else index += g.ids.length;
     }
