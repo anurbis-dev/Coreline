@@ -256,7 +256,8 @@ export async function scheduleTask(pool: pg.Pool, schema: LoadedSchema, access: 
   // Kind and lag per link (ADR-0075), when the caller may see them; otherwise every link is plain, as they see it.
   const termsKey = model.dependencyTerms ?? null;
   // Milestones (ADR-0075), when the caller may see the box: one date, their end, on both sides.
-  const msKeys = model.milestone && milestoneKeysOf(schema, stored) ? { start, end, milestone: model.milestone } : null;
+  // Only for a caller who may edit both dates, as the write path aligns them (otherwise a milestone moves as a task).
+  const msKeys = model.milestone && milestoneKeysOf(schema, stored) && access.canEditField(type, start) && access.canEditField(type, end) ? { start, end, milestone: model.milestone } : null;
   const isMilestone = (v: Record<string, unknown>) => msKeys !== null && v[msKeys.milestone] === true;
   /** A task's fields as the schedule reads them: a milestone's start and end are its date (its end, else its start). */
   const asPlanned = (v: Record<string, unknown>): Record<string, unknown> => {

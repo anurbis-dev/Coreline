@@ -1614,9 +1614,10 @@ export class GanttPane {
     if (tx !== null && tx !== undefined) showUndo(message, () => api("POST", "/undo", { tx }));
   }
 
-  /** Whether the reader may make tasks milestones and back (ADR-0075). */
+  /** Whether the reader may make tasks milestones and back (ADR-0075): the box and both dates. */
   canEditMilestone() {
-    return this.gm.milestone !== null && this.gm.milestone.editable !== false;
+    // The server keeps a milestone on one date only for a writer who may edit both.
+    return this.gm.milestone !== null && this.gm.milestone.editable !== false && this.gm.start.editable !== false && this.gm.end.editable !== false;
   }
 
   /**
@@ -1634,7 +1635,7 @@ export class GanttPane {
 
   /**
    * Makes a task a milestone, or a milestone a task (ADR-0075): one update of the box, with undo. The server sets the
-   * milestone's start to its end; a split task's pauses go (a milestone has no parts).
+   * milestone's start to its end and drops a split task's pauses (a milestone has no parts).
    * @param {RecordData} record
    * @param {boolean} on
    */
@@ -1643,7 +1644,6 @@ export class GanttPane {
     const now = this.page.view?.records.get(record.id) ?? record;
     /** @type {Record<string, unknown>} */
     const fields = { [box.key]: on };
-    if (on && this.gm.pauses && this.canSplit() && now.fields[this.gm.pauses.key]) fields[this.gm.pauses.key] = null;
     try {
       const res = /** @type {{ records?: RecordData[], seq?: { first: number } | null }} */ (
         await api("POST", "/batch", { ops: [{ op: "update", type: now.type, id: now.id, version: now.version, fields }] })

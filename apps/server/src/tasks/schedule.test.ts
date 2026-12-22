@@ -543,6 +543,28 @@ describe("task scheduling", { skip: skipWithoutDb }, () => {
     assert.equal(keep.status, 200, JSON.stringify(keep.body));
     assert.deepEqual(await dates("m1", "after_m1"), [["2027-06-11", "2027-06-11"], ["2027-06-12", "2027-06-13"]]);
 
+    // A split task made a milestone loses its pauses in the same update.
+    const sp = await call("admin", "POST", "/api/batch", { ops: [{ op: "create", type: "task", fields: { project: p, name: "split_m", start: "2027-07-05", due: "2027-07-16", pauses: [{ from: "2027-07-08", to: "2027-07-09" }] } }] });
+    const spr = sp.body.records[0];
+    ids.split_m = spr.id;
+    await call("admin", "POST", "/api/batch", { ops: [{ op: "update", type: "task", id: spr.id, version: spr.version, fields: { milestone: true } }] });
+    const spNow = (await call("admin", "POST", "/api/query", { type: "task", filter: { field: "id", op: "is", value: spr.id } })).body.records[0].fields;
+    assert.deepEqual([spNow.start, spNow.due, spNow.pauses], ["2027-07-16", "2027-07-16", null]);
+
+    // A caller who may edit the end only moves a milestone's end, as a task's: no start is written for them.
+    const endOnly = await new AuthService(db.pool).createUser({ login: "endonly", name: "End only", password: "endonly-password-1" });
+    await new PermissionService(db.pool).saveRole("endonly", "End only", [
+      { entityType: "task", ops: ["view"] },
+      { entityType: "task", ops: ["edit"], fields: { edit: ["due"] } },
+      ...["project", "shot"].map((t) => ({ entityType: t, ops: ["view"] as const })),
+    ]);
+    await new PermissionService(db.pool).assignRole("endonly", { userId: endOnly.id });
+    tokens.endonly = (await new AuthService(db.pool).login("endonly", "endonly-password-1"))!.token;
+    const byEnd = await schedule("split_m", { end: "2027-07-19" }, "endonly");
+    assert.equal(byEnd.status, 200, JSON.stringify(byEnd.body));
+    const seNow = (await call("admin", "POST", "/api/query", { type: "task", filter: { field: "id", op: "is", value: spr.id } })).body.records[0].fields;
+    assert.deepEqual([seNow.start, seNow.due], ["2027-07-16", "2027-07-19"]);
+
     // A writer who may not see the box gets no alignment: their move writes the dates they send.
     const auth = new AuthService(db.pool);
     const perms = new PermissionService(db.pool);

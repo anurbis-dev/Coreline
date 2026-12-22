@@ -147,7 +147,8 @@ export async function applyBatch(
     if (options.verify) await options.verify(client, results.map((r) => r.record), verified);
     let allOps: readonly WriteOp[] = ops;
     let all = results;
-    const more = options.extend ? await options.extend.plan(client, results) : [];
+    // Derived creates (templates) keep milestones on one date too (ADR-0075).
+    const more = options.extend ? await alignMilestones(client, schema, await options.extend.plan(client, results), access, tasksModel) : [];
     if (more.length) {
       // Derived writes (ADR-0058: tasks of "apply on create" templates) commit with the batch, but when they are refused
       // the batch's own operations still go through, and the extension is told why.

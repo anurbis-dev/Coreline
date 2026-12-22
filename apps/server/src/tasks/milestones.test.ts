@@ -24,3 +24,12 @@ test("milestoneAlign: nothing for a task, an unchecked box, an aligned milestone
   assert.equal(milestoneAlign({ milestone: true }, { start: null, due: null, milestone: false }, k), null);
   assert.equal(milestoneAlign({ start: null, due: null }, { start: "2027-01-04", due: "2027-01-04", milestone: true }, k), null);
 });
+
+test("milestoneAlign: a milestone's pauses are cleared; a create reads the box's default", () => {
+  const kp = { ...k, pauses: "pauses" };
+  const split = { start: "2027-01-04", due: "2027-01-15", milestone: false, pauses: [{ from: "2027-01-07", to: "2027-01-08" }] };
+  assert.deepEqual(milestoneAlign({ milestone: true }, split, kp), { start: "2027-01-15", pauses: null });
+  // Without a pauses key the writer may edit, they stay.
+  assert.deepEqual(milestoneAlign({ milestone: true }, split, k), { start: "2027-01-15" });
+  assert.deepEqual(milestoneAlign({ start: "2027-01-04", due: "2027-01-06" }, { milestone: true }, k), { start: "2027-01-06" });
+});

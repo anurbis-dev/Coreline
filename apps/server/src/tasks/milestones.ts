@@ -14,6 +14,8 @@ export interface MilestoneKeys {
   start: string;
   end: string;
   milestone: string;
+  /** The split task's pauses (ADR-0071), which a milestone does not have; null when the writer may not edit them. */
+  pauses?: string | null;
 }
 
 const isSet = (v: unknown) => v !== null && v !== undefined;
@@ -21,7 +23,8 @@ const isSet = (v: unknown) => v !== null && v !== undefined;
 /**
  * The date fields an operation must also write so a milestone keeps start equal to end, or null when none: the date
  * is the one the operation wrote (its end, else its start), or, when it wrote neither and checked the box, the stored
- * end, else the stored start. `stored` is the record before the operation (null for a create).
+ * end, else the stored start. A milestone's pauses are cleared. `stored` is the record before the operation (for a
+ * create, null or the defaults that matter).
  */
 export function milestoneAlign(written: Readonly<Record<string, unknown>>, stored: Readonly<Record<string, unknown>> | null, k: MilestoneKeys): Record<string, unknown> | null {
   const checked = k.milestone in written ? written[k.milestone] === true : stored?.[k.milestone] === true;
@@ -30,10 +33,10 @@ export function milestoneAlign(written: Readonly<Record<string, unknown>>, store
   if (k.end in written && isSet(written[k.end])) date = written[k.end];
   else if (k.start in written && isSet(written[k.start])) date = written[k.start];
   else if (k.milestone in written && !(k.end in written) && !(k.start in written)) date = isSet(stored?.[k.end]) ? stored![k.end] : (stored?.[k.start] ?? null);
-  if (!isSet(date)) return null;
   const after = (key: string) => (key in written ? written[key] : (stored?.[key] ?? null));
   const out: Record<string, unknown> = {};
-  for (const key of [k.start, k.end]) if (after(key) !== date) out[key] = date;
+  if (isSet(date)) for (const key of [k.start, k.end]) if (after(key) !== date) out[key] = date;
+  if (k.pauses && isSet(after(k.pauses))) out[k.pauses] = null;
   return Object.keys(out).length ? out : null;
 }
 
@@ -50,7 +53,8 @@ export function milestoneKeysOf(schema: LoadedSchema, model: unknown): (Mileston
   const e = type?.fields.get(model.end)?.def;
   const m = type?.fields.get(model.milestone)?.def;
   if (!s || !e || m?.type !== "checkbox" || s.type !== e.type || (s.type !== "date" && s.type !== "datetime")) return null;
-  return { type: model.type, start: model.start, end: model.end, milestone: model.milestone };
+  const pauses = model.pauses && type!.fields.get(model.pauses)?.def.type === "date_ranges" ? model.pauses : null;
+  return { type: model.type, start: model.start, end: model.end, milestone: model.milestone, pauses };
 }
 
 /**
@@ -61,11 +65,15 @@ export function milestoneKeysOf(schema: LoadedSchema, model: unknown): (Mileston
  */
 export async function alignMilestones(c: pg.ClientBase, schema: LoadedSchema, ops: readonly WriteOp[], access?: Access, stored?: { model: unknown }): Promise<readonly WriteOp[]> {
   if (!ops.some((op) => (op.op === "create" || op.op === "update") && Object.keys(op.fields).length > 0)) return ops;
-  const k = milestoneKeysOf(schema, stored ? stored.model : await readTasksModel(c));
-  if (!k) return ops;
-  if (access && !(access.canEditField(k.type, k.start) && access.canEditField(k.type, k.end) && access.schema.types.get(k.type)?.fields.has(k.milestone))) return ops;
+  const keys = milestoneKeysOf(schema, stored ? stored.model : await readTasksModel(c));
+  if (!keys) return ops;
+  if (access && !(access.canEditField(keys.type, keys.start) && access.canEditField(keys.type, keys.end) && access.schema.types.get(keys.type)?.fields.has(keys.milestone))) return ops;
+  // Pauses the writer may not edit stay (they lie outside the milestone's day, where nothing draws them).
+  const k = { ...keys, pauses: keys.pauses && (!access || access.canEditField(keys.type, keys.pauses)) ? keys.pauses : null };
+  // A create whose box defaults to checked is a milestone too (other defaults are resolved later, on the dates written).
+  const boxDefault = schema.types.get(k.type)!.fields.get(k.milestone)!.settings.default === true;
   const touches = (op: WriteOp): op is Extract<WriteOp, { op: "create" | "update" }> =>
-    (op.op === "create" || op.op === "update") && op.type === k.type && (k.start in op.fields || k.end in op.fields || k.milestone in op.fields);
+    (op.op === "create" || op.op === "update") && op.type === k.type && (k.start in op.fields || k.end in op.fields || k.milestone in op.fields || (op.op === "create" && boxDefault));
   if (!ops.some(touches)) return ops;
   const ids = ops.flatMap((op) => (touches(op) && op.op === "update" ? [op.id] : []));
   const checking = ops.flatMap((op) => (touches(op) && op.op === "update" && op.fields[k.milestone] === true ? [op.id] : []));
@@ -81,7 +89,7 @@ export async function alignMilestones(c: pg.ClientBase, schema: LoadedSchema, op
   return ops.map((op) => {
     if (!touches(op)) return op;
     // An update of a record not read is of a task that stays one (its box unchecked, and not checked by the update).
-    const more = milestoneAlign(op.fields, op.op === "update" ? (rows.get(op.id) ?? { [k.milestone]: false }) : null, k);
+    const more = milestoneAlign(op.fields, op.op === "update" ? (rows.get(op.id) ?? { [k.milestone]: false }) : { [k.milestone]: boxDefault }, k);
     return more ? { ...op, fields: { ...op.fields, ...more } } : op;
   });
 }
