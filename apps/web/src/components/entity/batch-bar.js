@@ -10,6 +10,8 @@ import { choicesOf } from "../../lib/schema.js";
 import { fieldInput, isEditable, openLinkPicker, readInput } from "../../ui/fields.js";
 import { openMenu } from "../../ui/popover.js";
 import { MAX_APPLY } from "../../lib/task-templates.js";
+import { MAX_REGENERATE_RECORDS, regenerableFields } from "../../lib/regenerate.js";
+import { confirmRegenerate } from "../regenerate-dialog.js";
 
 /** @typedef {import("../ct-grid.js").CtGrid} Page */
 
@@ -96,6 +98,28 @@ export class BatchBar {
                 }),
             },
             t("batch.more"),
+          )
+        : null,
+      // Previews made again with the current media settings (ADR-0072 amendment); the server checks each record.
+      regenerableFields(type).length
+        ? h(
+            "button",
+            {
+              type: "button",
+              class: "ct-button",
+              disabled: count > MAX_REGENERATE_RECORDS,
+              title: count > MAX_REGENERATE_RECORDS ? t("batch.tooMany", { max: MAX_REGENERATE_RECORDS }) : "",
+              onclick: async (/** @type {Event} */ e) => {
+                const b = /** @type {HTMLButtonElement} */ (e.currentTarget);
+                b.disabled = true;
+                try {
+                  await confirmRegenerate({ records: { type: type.key, ids: [...page.selected] } });
+                } finally {
+                  b.disabled = false;
+                }
+              },
+            },
+            t("regenerate.action"),
           )
         : null,
       h(

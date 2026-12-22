@@ -8,6 +8,7 @@ import { DiskStorage, StorageRegistry } from "../../server/src/files/storage.ts"
 import { MEDIA_QUEUE, PgBossMediaQueue } from "../../server/src/files/queue.ts";
 import { fit, fitBox, isWideColour, makeVideoRenditions, probe, processFile, runTool, sourceMatrix, webVideoArgs } from "./media.ts";
 import { mediaOptions } from "../../server/src/files/media-settings.ts";
+import { emptyTrash } from "../../server/src/files/files.ts";
 import { loadSettings, SETTINGS } from "../../server/src/settings.ts";
 import { deleteDueOriginals, FileService } from "../../server/src/files/files.ts";
 import { updateSettings } from "../../server/src/settings.ts";
@@ -194,6 +195,21 @@ describe("media processing", { skip: skipWithoutDb || (hasFfmpeg ? false : "ffmp
     }
     const thumb = (await db.pool.query("SELECT r.width, r.height FROM renditions r JOIN files f ON f.id = r.file_id WHERE f.name = 'still.png' AND r.kind = 'thumb'")).rows[0];
     assert.deepEqual(thumb, { width: 480, height: 240 });
+    // Made again (a regenerate): new keys, the rows moved to them, the old objects removed; nothing overwritten in place.
+    const still = Number((await db.pool.query("SELECT id FROM files WHERE name = 'still.png'")).rows[0].id);
+    const before = (await db.pool.query("SELECT kind, key FROM renditions WHERE file_id = $1 ORDER BY kind", [still])).rows;
+    await processFile(db.pool, storages, still);
+    const after = (await db.pool.query("SELECT kind, key FROM renditions WHERE file_id = $1 ORDER BY kind", [still])).rows;
+    assert.deepEqual(after.map((x) => x.kind), ["thumb", "web"]);
+    for (const [i, b] of before.entries()) {
+      assert.notEqual(after[i].key, b.key);
+      assert.ok(await storages.default.stat(b.key), `old ${b.kind} still readable while signed links to it last`);
+      assert.ok(await storages.default.stat(after[i].key), `new ${b.kind} stored`);
+    }
+    assert.equal(await emptyTrash(db.pool, storages), 0, "not due yet");
+    await db.pool.query("UPDATE storage_trash SET remove_after = now() - interval '1 second'");
+    assert.equal(await emptyTrash(db.pool, storages), 2);
+    for (const b of before) assert.equal(await storages.default.stat(b.key), null, `old ${b.kind} removed`);
     const id = await addFile(join(src, "notes.txt"), "notes.txt", "text/plain");
     await processFile(db.pool, storages, id);
     const f = (await db.pool.query("SELECT status, kind FROM files WHERE id = $1", [id])).rows[0];

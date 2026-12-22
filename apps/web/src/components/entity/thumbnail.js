@@ -79,7 +79,9 @@ export class Thumbnails {
     const field = type ? uploadField(type) : null;
     // Hover scrubbing over a video's poster (ADR-0013).
     const scrub = !busy && pic?.url ? scrubAttrs(pic) : {};
-    if (!field || busy) return h("span", { class: `ct-thumbnail ${className}`, ...scrub }, content);
+    // Previews being made again (ADR-0072 amendment): the old picture stays, with a moving bar along its bottom.
+    const again = !busy && pic?.url && pic.processing ? h("span", { class: "ct-thumbnail__again", role: "status", title: t("grid.processing"), "aria-label": t("grid.processing") }, h("i", { class: "ct-thumbnail__fill" })) : null;
+    if (!field || busy) return h("span", { class: `ct-thumbnail ${className}`, ...scrub }, content, again);
     const label = t(pic ? "grid.replaceThumbnail" : "grid.addThumbnail");
     return h(
       "button",
@@ -95,6 +97,7 @@ export class Thumbnails {
         },
       },
       content,
+      again,
     );
   }
 

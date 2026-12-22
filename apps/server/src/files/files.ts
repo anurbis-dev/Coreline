@@ -34,6 +34,8 @@ export interface MediaQueue {
   enqueue(fileId: number, priority?: number): Promise<void>;
   /** Moves a file to another storage in the worker (ADR-0024). */
   enqueueMove?(fileId: number, to: string): Promise<void>;
+  /** Makes files' renditions again as items of a regenerate job (ADR-0072 amendment), after new uploads. */
+  enqueueRegenerate?(fileIds: readonly number[], jobId: number): Promise<void>;
 }
 
 /** Upload limits for one user, and what is left of the daily volume (ADR-0015). */
@@ -63,7 +65,8 @@ export interface FileRow {
   fps: number | null;
   error: string | null;
   uploaded_by: number | null;
-  processed_at: Date | null;
+  /** An ISO time (the pool reads timestamps as strings). */
+  processed_at: string | null;
   skipped: string | null;
   original_deleted_at: Date | null;
 }
@@ -259,7 +262,8 @@ export class FileService {
     const f = await this.get(fileId);
     if (!f) return null;
     const exp = Math.floor(Date.now() / 1000) + URL_SECONDS;
-    const url = (kind: string) => `${baseUrl}/api/media/${f.id}/${kind}?exp=${exp}&sig=${this.sign(f.id, kind, exp)}`;
+    const v = renditionVersion(f.processed_at);
+    const url = (kind: string) => `${baseUrl}/api/media/${f.id}/${kind}?exp=${exp}&sig=${this.sign(f.id, kind, exp)}${kind === "original" ? "" : v}`;
     const renditions = await this.renditions(f.id);
     return {
       id: f.id,
@@ -275,6 +279,7 @@ export class FileService {
       fps: f.fps,
       error: f.error,
       skipped: f.skipped,
+      processedAt: f.processed_at ? new Date(f.processed_at).toISOString() : null,
       originalDeleted: f.original_deleted_at !== null,
       urls: {
         ...(f.original_deleted_at ? {} : { original: url("original") }),
@@ -296,14 +301,15 @@ export class FileService {
     const out = new Map<number, Picture>();
     if (!fileIds.length) return out;
     const r = await this.pool.query(
-      `SELECT f.id, f.mime, f.size, f.width, f.height, f.status, f.original_deleted_at, r.kind, r.mime AS r_mime, r.width AS r_width, r.height AS r_height, r.extra AS r_extra
+      `SELECT f.id, f.mime, f.size, f.width, f.height, f.status, f.processed_at, f.original_deleted_at, r.kind, r.mime AS r_mime, r.width AS r_width, r.height AS r_height, r.extra AS r_extra
          FROM files f LEFT JOIN renditions r ON r.file_id = f.id AND r.kind IN ('thumb', 'poster', 'web', 'scrub')
         WHERE f.id = ANY($1::bigint[])`,
       [fileIds],
     );
     // The same URLs for an hour, so browsers keep thumbnails cached across refreshes; still valid five hours or more.
     const exp = (Math.floor(Date.now() / 1000 / 3600) + 1) * 3600 + URL_SECONDS - 3600;
-    const signed = (id: number, kind: string) => `${baseUrl}/api/media/${id}/${kind}?exp=${exp}&sig=${this.sign(id, kind, exp)}`;
+    const versions = new Map<number, string>();
+    const signed = (id: number, kind: string) => `${baseUrl}/api/media/${id}/${kind}?exp=${exp}&sig=${this.sign(id, kind, exp)}${kind === "original" ? "" : (versions.get(id) ?? "")}`;
     const rank = (kind: string) => PICTURE_KINDS.indexOf(kind);
     const best = new Map<number, { kind: string; width: number | null; height: number | null }>();
     const processing = new Set<number>();
@@ -311,6 +317,7 @@ export class FileService {
     for (const row of r.rows) {
       const id = Number(row.id);
       if (row.status === "processing") processing.add(id);
+      versions.set(id, renditionVersion(row.processed_at));
       if (row.kind === "scrub") {
         const layout = scrubLayout(row.r_extra);
         if (layout) scrubs.set(id, layout);
@@ -327,7 +334,14 @@ export class FileService {
     for (const [id, b] of best) {
       // Hover scrubbing goes with a video's poster; not while the file is processed again, as its sprite may change.
       const layout = b.kind === "poster" && !processing.has(id) ? scrubs.get(id) : undefined;
-      out.set(id, { url: signed(id, b.kind), width: b.width, height: b.height, ...(layout ? { scrub: { url: signed(id, "scrub"), ...layout } } : {}) });
+      // A picture shown while the file is processed again carries the mark too, so the thumbnail can say so.
+      out.set(id, {
+        url: signed(id, b.kind),
+        width: b.width,
+        height: b.height,
+        ...(layout ? { scrub: { url: signed(id, "scrub"), ...layout } } : {}),
+        ...(processing.has(id) ? { processing: true as const } : {}),
+      });
     }
     for (const id of processing) if (!out.has(id)) out.set(id, { processing: true });
     return out;
@@ -402,6 +416,11 @@ export class FileService {
     return this.storages.get(name);
   }
 
+  /** The worker's queue, or null without a worker (tests, tools). */
+  get mediaQueue(): MediaQueue | null {
+    return this.queue;
+  }
+
   /** Storages, which one new files go to, and how much each holds (ADR-0024). */
   async storageSummary(): Promise<{ default: string; storages: Array<{ name: string; files: number; bytes: number }> }> {
     const r = await this.pool.query(
@@ -445,12 +464,13 @@ export class FileService {
 
   /**
    * Moves files from other storages to `to`: through the worker when there is one, otherwise right away.
-   * Files still being processed are left out (they move when processing ends).
+   * Files still being processed, or waiting in a regenerate job, are left out (they move when processing ends).
    */
   async moveFiles(to: string, options: { from?: string; limit?: number } = {}): Promise<{ queued: number; moved: number }> {
     if (!this.storages.names().includes(to)) throw new FileError(404, `storage "${to}" is not configured`);
     const r = await this.pool.query(
-      `SELECT id FROM files WHERE storage <> $1 AND ($2::text IS NULL OR storage = $2) AND status <> 'processing' ORDER BY id LIMIT $3`,
+      `SELECT id FROM files f WHERE storage <> $1 AND ($2::text IS NULL OR storage = $2) AND status <> 'processing'
+         AND NOT EXISTS (SELECT 1 FROM file_job_items i WHERE i.file_id = f.id AND i.state = 'queued') ORDER BY id LIMIT $3`,
       [to, options.from ?? null, Math.min(Math.max(options.limit ?? 1000, 1), 100_000)],
     );
     let queued = 0;
@@ -476,6 +496,40 @@ export class FileService {
     if (!r.rowCount) throw new FileError(404, "no such upload (it may have expired)");
     return r.rows[0];
   }
+}
+
+/** Puts an object in the trash: the worker removes it once every signed link to it has expired (URL_SECONDS). */
+export async function trashLater(db: pg.Pool | pg.ClientBase, storage: string, key: string): Promise<void> {
+  await db.query("INSERT INTO storage_trash (storage, key, remove_after) VALUES ($1, $2, now() + make_interval(secs => $3))", [storage, key, URL_SECONDS]);
+}
+
+/**
+ * Removes trashed objects that are due. One that cannot be removed now (a storage down or no longer configured) is tried
+ * again a day later. Returns how many were removed.
+ */
+export async function emptyTrash(pool: pg.Pool, storages: StorageRegistry, limit = 1000): Promise<number> {
+  const due = await pool.query("SELECT id, storage, key FROM storage_trash WHERE remove_after <= now() ORDER BY remove_after LIMIT $1", [limit]);
+  let n = 0;
+  for (const t of due.rows) {
+    try {
+      await storages.get(t.storage).remove(t.key);
+      await pool.query("DELETE FROM storage_trash WHERE id = $1", [t.id]);
+      n++;
+    } catch {
+      await pool.query("UPDATE storage_trash SET remove_after = now() + interval '1 day' WHERE id = $1", [t.id]);
+    }
+  }
+  return n;
+}
+
+/**
+ * The `v` part of a rendition's URL (ADR-0072 amendment): renditions made again keep their storage key, so the URL
+ * changes with the time they were made and browsers fetch the new ones instead of a cached copy. The signature does not
+ * cover it: it only names a version of what the signature already allows.
+ */
+export function renditionVersion(processedAt: Date | string | null): string {
+  const ms = processedAt === null ? NaN : new Date(processedAt).getTime();
+  return Number.isFinite(ms) ? `&v=${ms.toString(36)}` : "";
 }
 
 /** Passes at most `limit` bytes through, so a client cannot write past its declared range. */
@@ -516,7 +570,8 @@ export async function deleteDueOriginals(pool: pg.Pool, storages: StorageRegistr
     let marked = false;
     try {
       await c.query("BEGIN");
-      const row = await c.query("SELECT 1 FROM files WHERE id = $1 AND original_deleted_at IS NULL FOR UPDATE", [f.id]);
+      // Still ready: a regenerate may have marked the file processing since it was picked (ADR-0072 amendment).
+      const row = await c.query("SELECT 1 FROM files WHERE id = $1 AND original_deleted_at IS NULL AND status = 'ready' FOR UPDATE", [f.id]);
       const shot = row.rowCount ? await c.query("SELECT 1 FROM review_shots WHERE file_id = $1 LIMIT 1", [f.id]) : null;
       if (row.rowCount && !shot?.rowCount) {
         await c.query("UPDATE files SET original_deleted_at = now(), updated_at = now() WHERE id = $1", [f.id]);
@@ -554,8 +609,18 @@ export async function moveFile(pool: pg.Pool, storages: StorageRegistry, fileId:
     const copied = await dest.stat(key);
     if (copied?.size !== st.size) throw new FileError(500, `file ${fileId}: ${key} has ${copied?.size ?? "no"} bytes in "${dest.name}", expected ${st.size}`);
   }
-  const switched = await pool.query("UPDATE files SET storage = $3, updated_at = now() WHERE id = $1 AND storage = $2", [fileId, f.storage, to]);
-  if (!switched.rowCount) return false;
+  // Switched only if no rendition changed meanwhile (a regenerate writes new keys on the old storage, ADR-0072
+  // amendment): otherwise the copies are dropped and the file stays where it is, whole.
+  const renditionKeys = keys.slice(f.original_deleted_at ? 0 : 1).sort();
+  const switched = await pool.query(
+    `UPDATE files SET storage = $3, updated_at = now() WHERE id = $1 AND storage = $2
+        AND coalesce((SELECT array_agg(key ORDER BY key) FROM renditions WHERE file_id = $1), '{}') = $4::text[]`,
+    [fileId, f.storage, to, renditionKeys],
+  );
+  if (!switched.rowCount) {
+    for (const key of keys) await dest.remove(key).catch(() => {});
+    return false;
+  }
   for (const key of keys) await from.remove(key).catch(() => {});
   return true;
 }
