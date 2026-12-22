@@ -7358,7 +7358,28 @@ a.ct-chart__seg:focus-visible {
 }
 
 .ct-chart__series-legend {
-  margin-top: var(--ct-space-2);
+  margin: 0;
+}
+
+/* On a dashboard's grid a line chart takes the height its card has: the plot shrinks or grows, the rest keeps its own. */
+.ct-dash__card.ct-overview__card--line,
+.ct-dash__card.ct-overview__card--burnup,
+.ct-dash__card.ct-overview__card--burndown {
+  display: flex;
+  flex-direction: column;
+}
+
+.ct-dash__card > .ct-chart__line-wrap {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-height: 7rem;
+}
+
+.ct-dash__card > .ct-chart__line-wrap > .ct-chart__line {
+  flex: 1 1 0;
+  height: 0;
+  min-height: 4rem;
 }
 
 .ct-chart__pie-total {
@@ -7440,6 +7461,9 @@ a.ct-chart__seg:focus-visible {
 
 .ct-pivot__table tbody th,
 .ct-pivot__table tfoot th {
+  position: sticky;
+  left: 0;
+  background: var(--ct-surface);
   max-width: 12rem;
   overflow: hidden;
   text-overflow: ellipsis;

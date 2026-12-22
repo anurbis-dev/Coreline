@@ -1272,12 +1272,17 @@ export class DashboardPage extends HTMLElement {
         h("div", { class: "ct-chart__dates ct-num ct-muted" }, h("span", {}, first ? formatDay(first) : ""), h("span", {}, last && last !== first ? formatDay(last) : "")),
       ),
       opts.legend === false || lines.length < 2 ? null : this.seriesLegend(lines.map((l) => ({ text: l.text, color: l.color }))),
+      // A table cannot be shrunk to the hidden box's size, so a wrapper hides it (else the card scrolls).
       h(
-        "table",
+        "div",
         { class: "ct-visually-hidden" },
-        h("caption", {}, this.titleOf(w)),
-        lines.length > 1 ? h("thead", {}, h("tr", {}, h("td"), lines.map((l) => h("th", { scope: "col" }, l.text)))) : null,
-        h("tbody", {}, dates.map((d, i) => h("tr", {}, h("th", { scope: "row" }, formatDay(d)), lines.map((l) => h("td", {}, show(l.ns[i] ?? null)))))),
+        h(
+          "table",
+          {},
+          h("caption", {}, this.titleOf(w)),
+          lines.length > 1 ? h("thead", {}, h("tr", {}, h("td"), lines.map((l) => h("th", { scope: "col" }, l.text)))) : null,
+          h("tbody", {}, dates.map((d, i) => h("tr", {}, h("th", { scope: "row" }, formatDay(d)), lines.map((l) => h("td", {}, show(l.ns[i] ?? null)))))),
+        ),
       ),
     ];
   }
@@ -1361,8 +1366,14 @@ export class DashboardPage extends HTMLElement {
     const f2 = this.fieldOf(type, g2?.field);
     const p = pivotTable(body, w);
     if (!p.rows.length) return this.empty(w);
-    const rows = /** @type {import("../lib/charts.js").MatrixRow[]} */ (arrange(p.rows, shape.op, this.orderFor(w, f1, g1?.bucket ?? null)));
-    const columns = arrange(p.columns, shape.op, { ...this.orderFor(w, f2, g2?.bucket ?? null), sort: this.orderFor(w, f2, g2?.bucket ?? null).sort ?? "value_desc" });
+    // Rows and columns read like a table: choices in their order, dates by date, other values as the server orders
+    // them (by value), unless the widget asks for a sort.
+    const tableOrder = (/** @type {import("../lib/schema.js").Field | null} */ f, /** @type {string | null | undefined} */ b) => {
+      const x = this.orderFor(w, f, b ?? null);
+      return { ...x, sort: this.optionsOf(w).sort ?? (x.order ? "order" : b ? "label" : undefined) };
+    };
+    const rows = /** @type {import("../lib/charts.js").MatrixRow[]} */ (arrange(p.rows, shape.op, tableOrder(f1, g1?.bucket)));
+    const columns = arrange(p.columns, shape.op, tableOrder(f2, g2?.bucket));
     const text = (/** @type {import("../lib/schema.js").Field | null} */ f, /** @type {unknown} */ v, /** @type {string | null | undefined} */ b) => (b && typeof v === "string" ? formatDay(v) : this.label(f, v).text);
     const cellLink = (/** @type {string} */ label, /** @type {string | null} */ href) => (href ? h("a", { href, class: "ct-pivot__link" }, label) : label);
     return [
