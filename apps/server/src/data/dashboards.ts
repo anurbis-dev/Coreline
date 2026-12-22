@@ -1,0 +1,303 @@
+// Dashboards (ADR-0074): pages of widgets for one project, every project, or the studio; private, shared with
+// everyone, or shared with roles. A reader gets only the dashboards they may see, and on each only the widgets whose
+// types and fields they may see (the overview's check, ADR-0062). Every change is journaled as a "_dashboard" event.
+
+import type pg from "pg";
+import type { Access } from "../auth/permissions.ts";
+import { appendEvents, inTransaction, notifyEvents } from "../journal.ts";
+import { isWidget, widgetVisible, type Widget } from "../api/overview.ts";
+import { ViewError } from "./views.ts";
+
+export const SCOPES = ["project", "studio"] as const;
+export type Scope = (typeof SCOPES)[number];
+export const VISIBILITIES = ["private", "shared", "roles"] as const;
+export type Visibility = (typeof VISIBILITIES)[number];
+
+/** One `read-many` loads a dashboard: as many widgets as it takes requests. */
+export const MAX_DASHBOARD_WIDGETS = 20;
+export const MAX_DASHBOARDS_PER_USER = 200;
+const MAX_DEFINITION_BYTES = 64 * 1024;
+const MAX_ROLES = 20;
+
+export interface DashboardDefinition {
+  widgets: Widget[];
+}
+
+export interface DashboardSummary {
+  id: number;
+  scope: Scope;
+  /** Scope "project": the project, or null for every project. */
+  project: number | null;
+  name: string;
+  owner: { id: number; name: string };
+  visibility: Visibility;
+  /** Role keys, for visibility "roles". */
+  roles: string[];
+  version: number;
+  updatedAt: string;
+  /** Whether the reader may change it: its owner, or an administrator. */
+  editable: boolean;
+}
+
+export interface Dashboard extends DashboardSummary {
+  definition: DashboardDefinition;
+}
+
+export interface DashboardContext {
+  pool: pg.Pool;
+  /** Whether the reader may see a project (its record); dashboards of one project need it. */
+  projectVisible(access: Access, project: number): Promise<boolean>;
+}
+
+/** Checks a definition's shape (widgets as the overview's, with grid places and options), as the author saves it. */
+export function checkDefinition(d: unknown): DashboardDefinition {
+  if (d === null || typeof d !== "object" || Array.isArray(d)) throw new ViewError(400, "definition must be an object");
+  const extra = Object.keys(d).filter((k) => k !== "widgets");
+  if (extra.length) throw new ViewError(400, `unknown definition keys: ${extra.join(", ")}`);
+  const widgets = (d as { widgets?: unknown }).widgets;
+  if (!Array.isArray(widgets)) throw new ViewError(400, "definition.widgets must be a list");
+  if (widgets.length > MAX_DASHBOARD_WIDGETS) throw new ViewError(400, `at most ${MAX_DASHBOARD_WIDGETS} widgets per dashboard`);
+  if (Buffer.byteLength(JSON.stringify(d)) > MAX_DEFINITION_BYTES) throw new ViewError(400, `a definition is at most ${MAX_DEFINITION_BYTES} bytes`);
+  const keys = new Set<string>();
+  widgets.forEach((w, i) => {
+    const key = (w as { key?: unknown } | null)?.key;
+    if (!isWidget(w)) throw new ViewError(400, `widget ${i + 1}${typeof key === "string" ? ` ("${key}")` : ""} is not a valid widget (ADR-0062, ADR-0074)`);
+    if (keys.has(w.key)) throw new ViewError(400, `widget key "${w.key}" is used twice`);
+    keys.add(w.key);
+  });
+  return { widgets: widgets as Widget[] };
+}
+
+/** The widgets of a definition this reader may see (rule 3): one naming a hidden type or field is left out. */
+export function readerDefinition(d: unknown, access: Access): DashboardDefinition {
+  const widgets = d !== null && typeof d === "object" && Array.isArray((d as { widgets?: unknown }).widgets) ? ((d as { widgets: unknown[] }).widgets as unknown[]) : [];
+  return { widgets: widgets.filter((w): w is Widget => isWidget(w) && widgetVisible(access, w)) };
+}
+
+const SELECT = `
+  SELECT d.*, u.name AS owner_name,
+    coalesce((SELECT array_agg(r.key ORDER BY r.key) FROM dashboard_roles dr JOIN roles r ON r.id = dr.role_id WHERE dr.dashboard_id = d.id), '{}') AS role_keys
+  FROM dashboards d JOIN users u ON u.id = d.owner_id`;
+
+/**
+ * Who may see a row, in SQL ($1 the reader's id, $2 whether they are an administrator): the owner; anyone when shared;
+ * holders of one of its roles, studio-wide or in the dashboard's project, directly or through a group (as default
+ * views, ADR-0065); administrators every one that is not private. For a dashboard of every project, a role held in
+ * the project being viewed counts ($3, null outside a project).
+ */
+const VISIBLE = `(
+  d.owner_id = $1 OR d.visibility = 'shared' OR ($2 AND d.visibility <> 'private')
+  OR (d.visibility = 'roles' AND EXISTS (
+    SELECT 1 FROM dashboard_roles dr JOIN role_assignments ra ON ra.role_id = dr.role_id
+    WHERE dr.dashboard_id = d.id
+      AND (ra.user_id = $1 OR ra.group_id IN (SELECT group_id FROM group_members WHERE user_id = $1))
+      AND (ra.project_id IS NULL OR ra.project_id = coalesce(d.project_id, $3::bigint)))))`;
+
+function isAdmin(access: Access): boolean {
+  return access.admin || access.user.isAdmin;
+}
+
+function toSummary(r: Record<string, any>, access: Access): DashboardSummary {
+  return {
+    id: Number(r.id),
+    scope: r.scope,
+    project: r.project_id === null ? null : Number(r.project_id),
+    name: r.name,
+    owner: { id: Number(r.owner_id), name: r.owner_name },
+    visibility: r.visibility,
+    roles: r.role_keys ?? [],
+    version: r.version,
+    updatedAt: new Date(r.updated_at).toISOString(),
+    editable: isAdmin(access) || Number(r.owner_id) === access.user.id,
+  };
+}
+
+function toDashboard(r: Record<string, any>, access: Access): Dashboard {
+  return { ...toSummary(r, access), definition: readerDefinition(r.definition, access) };
+}
+
+/**
+ * The dashboards a reader may see on a page: a project's (its own and those of every project; the project must be
+ * visible to them) or the studio's. Shared ones first, then by name.
+ */
+export async function listDashboards(ctx: DashboardContext, access: Access, scope: Scope, project: number | null): Promise<DashboardSummary[]> {
+  if (scope === "project") {
+    if (project === null) throw new ViewError(400, "a project's dashboards need the project");
+    if (!(await ctx.projectVisible(access, project))) throw new ViewError(404, `project ${project} does not exist`);
+  }
+  const r = await ctx.pool.query(
+    `${SELECT} WHERE d.scope = $4 AND ($4 = 'studio' OR d.project_id IS NULL OR d.project_id = $3::bigint) AND ${VISIBLE}
+     ORDER BY d.visibility = 'private', lower(d.name), d.id`,
+    [access.user.id, isAdmin(access), project, scope],
+  );
+  return r.rows.map((row) => toSummary(row, access));
+}
+
+async function visibleRow(ctx: DashboardContext, db: pg.Pool | pg.ClientBase, access: Access, id: number, opts: { project?: number | null; lock?: boolean } = {}): Promise<Record<string, any>> {
+  const lock = opts.lock ? " FOR UPDATE OF d" : "";
+  // Administrators open any dashboard by its id, private ones included, to manage it.
+  const r = await db.query(`${SELECT} WHERE d.id = $4 AND ($2 OR ${VISIBLE})${lock}`, [access.user.id, isAdmin(access), opts.project ?? null, id]);
+  const row = r.rows[0];
+  if (!row) throw new ViewError(404, `dashboard ${id} does not exist`);
+  // A dashboard of one project is not even named to a reader who may not see the project.
+  if (row.project_id !== null && !isAdmin(access) && !(await ctx.projectVisible(access, Number(row.project_id)))) throw new ViewError(404, `dashboard ${id} does not exist`);
+  return row;
+}
+
+/** One dashboard with the widgets the reader may see. `project`: the project it is viewed in, for role checks. */
+export async function getDashboard(ctx: DashboardContext, access: Access, id: number, project: number | null = null): Promise<Dashboard> {
+  return toDashboard(await visibleRow(ctx, ctx.pool, access, id, { project }), access);
+}
+
+/**
+ * The roles a person may share a dashboard with: every role for administrators; for others the roles they hold
+ * themselves, studio-wide or in the project (null: studio-wide only), so a list never names roles they do not know.
+ */
+export async function shareableRoles(db: pg.Pool | pg.ClientBase, access: Access, project: number | null): Promise<Array<{ key: string; name: string }>> {
+  const r = isAdmin(access)
+    ? await db.query("SELECT key, name FROM roles ORDER BY builtin DESC, key")
+    : await db.query(
+        `SELECT DISTINCT r.key, r.name, r.builtin FROM roles r JOIN role_assignments ra ON ra.role_id = r.id
+         WHERE (ra.user_id = $1 OR ra.group_id IN (SELECT group_id FROM group_members WHERE user_id = $1))
+           AND (ra.project_id IS NULL OR ra.project_id = $2::bigint)
+         ORDER BY r.builtin DESC, r.key`,
+        [access.user.id, project],
+      );
+  return r.rows.map((x) => ({ key: x.key as string, name: x.name as string }));
+}
+
+async function roleIds(c: pg.ClientBase, access: Access, project: number | null, keys: string[]): Promise<number[]> {
+  if (keys.length > MAX_ROLES) throw new ViewError(400, `at most ${MAX_ROLES} roles`);
+  const unique = [...new Set(keys)];
+  if (!unique.length) return [];
+  const r = await c.query("SELECT id, key FROM roles WHERE key = ANY($1::text[])", [unique]);
+  const found = new Map(r.rows.map((x) => [x.key as string, Number(x.id)]));
+  const allowed = new Set((await shareableRoles(c, access, project)).map((x) => x.key));
+  // A role the person does not hold reads as unknown: the answer does not tell which roles exist.
+  const missing = unique.filter((k) => !found.has(k) || !allowed.has(k));
+  if (missing.length) throw new ViewError(400, `unknown role ${missing.map((k) => `"${k}"`).join(", ")} (you may share with the roles you hold)`);
+  return unique.map((k) => found.get(k)!);
+}
+
+async function journal(c: pg.ClientBase, actorId: number, id: number, projectId: number | null, op: "create" | "update" | "delete", changes: Record<string, unknown>): Promise<void> {
+  const { last } = await appendEvents(c, actorId, [{ entityType: "_dashboard", entityId: id, op, projectId, changes }]);
+  await notifyEvents(c, last);
+}
+
+function checkName(name: unknown): string {
+  const n = typeof name === "string" ? name.trim() : "";
+  if (!n || n.length > 200) throw new ViewError(400, "a name of 1 to 200 characters is required");
+  return n;
+}
+
+function checkPlace(scope: Scope, project: number | null): void {
+  if (scope === "studio" && project !== null) throw new ViewError(400, "a studio dashboard belongs to no project");
+}
+
+export interface DashboardInput {
+  scope: Scope;
+  project?: number | null;
+  name: string;
+  visibility?: Visibility;
+  roles?: string[];
+  definition: unknown;
+}
+
+export async function createDashboard(ctx: DashboardContext, access: Access, input: DashboardInput): Promise<Dashboard> {
+  const project = input.project ?? null;
+  checkPlace(input.scope, project);
+  const name = checkName(input.name);
+  const definition = checkDefinition(input.definition);
+  const visibility = input.visibility ?? (input.roles?.length ? "roles" : "private");
+  if (project !== null && !(await ctx.projectVisible(access, project))) throw new ViewError(404, `project ${project} does not exist`);
+  return inTransaction(ctx.pool, async (c) => {
+    const n = await c.query("SELECT count(*)::int AS n FROM dashboards WHERE owner_id = $1", [access.user.id]);
+    if (n.rows[0].n >= MAX_DASHBOARDS_PER_USER) throw new ViewError(400, `at most ${MAX_DASHBOARDS_PER_USER} dashboards per person`);
+    const roles = await roleIds(c, access, project, input.roles ?? []);
+    const r = await c.query("INSERT INTO dashboards (scope, project_id, owner_id, visibility, name, definition) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id", [
+      input.scope,
+      project,
+      access.user.id,
+      visibility,
+      name,
+      JSON.stringify(definition),
+    ]);
+    const id = Number(r.rows[0].id);
+    if (roles.length) await c.query("INSERT INTO dashboard_roles (dashboard_id, role_id) SELECT $1, unnest($2::bigint[])", [id, roles]);
+    const roleKeys = [...new Set(input.roles ?? [])].sort();
+    await journal(c, access.user.id, id, project, "create", { dashboard: [null, { name, scope: input.scope, project, visibility, roles: roleKeys, definition }] });
+    return toDashboard((await c.query(`${SELECT} WHERE d.id = $1`, [id])).rows[0], access);
+  });
+}
+
+export interface DashboardPatch {
+  name?: string;
+  visibility?: Visibility;
+  roles?: string[];
+  project?: number | null;
+  definition?: unknown;
+  version?: number;
+}
+
+/** Changes a dashboard; only its owner or an administrator may. `version` guards against overwriting a newer save. */
+export async function updateDashboard(ctx: DashboardContext, access: Access, id: number, patch: DashboardPatch): Promise<Dashboard> {
+  const definition = patch.definition === undefined ? undefined : checkDefinition(patch.definition);
+  const name = patch.name === undefined ? undefined : checkName(patch.name);
+  if (patch.project !== undefined && patch.project !== null && !(await ctx.projectVisible(access, patch.project))) throw new ViewError(404, `project ${patch.project} does not exist`);
+  return inTransaction(ctx.pool, async (c) => {
+    const row = await visibleRow(ctx, c, access, id, { lock: true });
+    if (!isAdmin(access) && Number(row.owner_id) !== access.user.id) throw new ViewError(403, "only the dashboard's owner or an administrator may change it");
+    if (patch.version !== undefined && patch.version !== row.version) throw new ViewError(409, `the dashboard changed (now version ${row.version})`);
+    const project = patch.project === undefined ? (row.project_id === null ? null : Number(row.project_id)) : patch.project;
+    checkPlace(row.scope, project);
+    const before = { name: row.name as string, project: row.project_id === null ? null : Number(row.project_id), visibility: row.visibility as Visibility, roles: (row.role_keys ?? []) as string[] };
+    const after = {
+      name: name ?? before.name,
+      project,
+      visibility: patch.visibility ?? (patch.roles?.length && patch.visibility === undefined ? "roles" : before.visibility),
+      roles: patch.roles === undefined ? before.roles : [...new Set(patch.roles)].sort(),
+    };
+    // Widgets the person saving may not see were not sent to them: they stay as they were (rule 3 cuts what is
+    // shown, not what is stored), after the widgets sent.
+    let stored = definition;
+    if (definition) {
+      const sent = new Set(definition.widgets.map((w) => w.key));
+      const kept = readerDefinition(row.definition, access).widgets.map((w) => w.key);
+      const hidden = ((row.definition?.widgets ?? []) as Widget[]).filter((w) => !sent.has(w.key) && !kept.includes(w.key));
+      if (hidden.length) {
+        stored = { widgets: [...definition.widgets, ...hidden] };
+        if (stored.widgets.length > MAX_DASHBOARD_WIDGETS) throw new ViewError(400, `at most ${MAX_DASHBOARD_WIDGETS} widgets per dashboard (${hidden.length} you cannot see are kept)`);
+      }
+    }
+    if (patch.roles !== undefined) {
+      const ids = await roleIds(c, access, after.project, patch.roles);
+      await c.query("DELETE FROM dashboard_roles WHERE dashboard_id = $1", [id]);
+      if (ids.length) await c.query("INSERT INTO dashboard_roles (dashboard_id, role_id) SELECT $1, unnest($2::bigint[])", [id, ids]);
+    }
+    await c.query("UPDATE dashboards SET name = $2, visibility = $3, project_id = $4, definition = $5, version = version + 1, updated_at = now() WHERE id = $1", [
+      id,
+      after.name,
+      after.visibility,
+      after.project,
+      JSON.stringify(stored ?? row.definition),
+    ]);
+    await journal(c, access.user.id, id, after.project ?? before.project, "update", {
+      dashboard: [
+        { ...before, ...(definition ? { definition: row.definition } : {}) },
+        { ...after, ...(stored ? { definition: stored } : {}) },
+      ],
+    });
+    return toDashboard((await c.query(`${SELECT} WHERE d.id = $1`, [id])).rows[0], access);
+  });
+}
+
+export async function deleteDashboard(ctx: DashboardContext, access: Access, id: number): Promise<void> {
+  await inTransaction(ctx.pool, async (c) => {
+    const row = await visibleRow(ctx, c, access, id, { lock: true });
+    if (!isAdmin(access) && Number(row.owner_id) !== access.user.id) throw new ViewError(403, "only the dashboard's owner or an administrator may delete it");
+    await c.query("DELETE FROM dashboards WHERE id = $1", [id]);
+    await journal(c, access.user.id, id, row.project_id === null ? null : Number(row.project_id), "delete", {
+      dashboard: [{ name: row.name, scope: row.scope, project: row.project_id === null ? null : Number(row.project_id), visibility: row.visibility, roles: row.role_keys ?? [], definition: row.definition }, null],
+    });
+  });
+}

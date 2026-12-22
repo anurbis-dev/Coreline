@@ -28,6 +28,57 @@ export interface Widget {
   /** What a click opens in the grid. */
   type?: string;
   filter?: unknown;
+  /** Place on a dashboard's 12-column grid (ADR-0074); without it the client places the widget. */
+  grid?: GridPlace;
+  /** How the answer is drawn (ADR-0074): display-only, never what is read. */
+  options?: Record<string, unknown>;
+}
+
+export interface GridPlace {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** The dashboard grid (ADR-0074): 12 columns, rows numbered from 0. */
+export const GRID = { columns: 12, maxY: 199, maxH: 12 } as const;
+
+const isInt = (v: unknown, min: number, max: number): v is number => typeof v === "number" && Number.isInteger(v) && v >= min && v <= max;
+
+/** A widget's grid place: integers inside the 12 columns. */
+export function isGridPlace(v: unknown): v is GridPlace {
+  if (v === null || typeof v !== "object" || Array.isArray(v)) return false;
+  const g = v as Record<string, unknown>;
+  if (Object.keys(g).some((k) => !["x", "y", "w", "h"].includes(k))) return false;
+  return isInt(g.x, 0, GRID.columns - 1) && isInt(g.w, 1, GRID.columns) && (g.x as number) + (g.w as number) <= GRID.columns && isInt(g.y, 0, GRID.maxY) && isInt(g.h, 1, GRID.maxH);
+}
+
+const COLOR = /^#[0-9a-fA-F]{6}$/;
+const SORTS = ["value_desc", "value_asc", "label", "order"];
+const COMPARES = ["previous"];
+/** Option keys and their checks (ADR-0074). Options only change how an answer is drawn. */
+const OPTION_CHECKS: Record<string, (v: unknown) => boolean> = {
+  stacked: (v) => typeof v === "boolean",
+  percent: (v) => typeof v === "boolean",
+  labels: (v) => typeof v === "boolean",
+  legend: (v) => typeof v === "boolean",
+  donut: (v) => typeof v === "boolean",
+  cumulative: (v) => typeof v === "boolean",
+  area: (v) => typeof v === "boolean",
+  others: (v) => typeof v === "boolean",
+  top: (v) => isInt(v, 1, 50),
+  sort: (v) => typeof v === "string" && SORTS.includes(v),
+  compare: (v) => typeof v === "string" && COMPARES.includes(v),
+  text: (v) => typeof v === "string" && v.length <= 4000,
+  colors: (v) =>
+    v !== null && typeof v === "object" && !Array.isArray(v) && Object.keys(v).length <= 50 && Object.entries(v).every(([k, c]) => k.length <= 200 && typeof c === "string" && COLOR.test(c)),
+};
+
+/** A widget's display options: known keys with values of their kind. */
+export function isWidgetOptions(v: unknown): v is Record<string, unknown> {
+  if (v === null || typeof v !== "object" || Array.isArray(v)) return false;
+  return Object.entries(v).every(([k, x]) => OPTION_CHECKS[k]?.(x) === true);
 }
 
 export interface OverviewSetting {
@@ -37,10 +88,10 @@ export interface OverviewSetting {
 
 export const EMPTY_OVERVIEW: OverviewSetting = { widgets: [], projects: {} };
 
-function isWidget(v: unknown): v is Widget {
+export function isWidget(v: unknown): v is Widget {
   if (v === null || typeof v !== "object" || Array.isArray(v)) return false;
   const o = v as Record<string, unknown>;
-  const allowed = new Set(["key", "display", "read", "body", "title", "titleKey", "type", "filter"]);
+  const allowed = new Set(["key", "display", "read", "body", "title", "titleKey", "type", "filter", "grid", "options"]);
   if (Object.keys(o).some((k) => !allowed.has(k))) return false;
   if (typeof o.key !== "string" || !KEY.test(o.key)) return false;
   if (typeof o.display !== "string" || !KEY.test(o.display)) return false;
@@ -50,6 +101,8 @@ function isWidget(v: unknown): v is Widget {
   if (o.titleKey !== undefined && (typeof o.titleKey !== "string" || !/^[a-z][a-zA-Z0-9_.]{0,79}$/.test(o.titleKey))) return false;
   if (o.type !== undefined && (typeof o.type !== "string" || !KEY.test(o.type))) return false;
   if (o.filter !== undefined && o.filter !== null && (typeof o.filter !== "object" || JSON.stringify(o.filter).length > MAX_BODY)) return false;
+  if (o.grid !== undefined && !isGridPlace(o.grid)) return false;
+  if (o.options !== undefined && !isWidgetOptions(o.options)) return false;
   return !(CHART_DISPLAYS as readonly string[]).includes(o.display) || isChart(o.display, o.read, o.body as Record<string, unknown>);
 }
 
@@ -70,8 +123,8 @@ function isChart(display: string, read: unknown, b: Record<string, unknown>): bo
   return a.op === "count" ? a.field === undefined : typeof a.field === "string";
 }
 
-function isWidgetList(v: unknown): v is Widget[] {
-  return Array.isArray(v) && v.length <= MAX_WIDGETS && v.every(isWidget) && new Set(v.map((w) => (w as Widget).key)).size === v.length;
+export function isWidgetList(v: unknown, max: number = MAX_WIDGETS): v is Widget[] {
+  return Array.isArray(v) && v.length <= max && v.every(isWidget) && new Set(v.map((w) => (w as Widget).key)).size === v.length;
 }
 
 /** Shape only (setting check, ADR-0015); type keys and fields are checked per reader when the setting is read. */
@@ -177,7 +230,7 @@ function bodyOk(schema: Schema, read: ReadKind, b: Obj): boolean {
 }
 
 /** Whether this reader may see everything a widget names: its types, filters and field paths. */
-function widgetVisible(access: Access, w: Widget): boolean {
+export function widgetVisible(access: Access, w: Widget): boolean {
   const schema = access.schema;
   if (w.type !== undefined && (!schema.types.has(w.type) || !filterOk(schema, w.type, w.filter))) return false;
   if (w.type === undefined && w.filter !== undefined && w.filter !== null) return false;

@@ -5774,13 +5774,106 @@ ct-deck {
   padding: var(--ct-space-4);
 }
 
-.ct-overview__grid {
+/* Dashboards (ADR-0074): a 12-column grid; each card sits at its place (--ct-dash-x/y/w/h, 1-based), so a phone's
+   one column ignores the places and keeps the reading order of the markup. */
+.ct-dash__grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(22rem, 1fr));
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  grid-auto-rows: 5rem;
   gap: var(--ct-space-4);
-  align-items: start;
   max-width: 120rem;
   margin-inline: auto;
+}
+
+.ct-dash__card {
+  position: relative;
+  grid-column: var(--ct-dash-x, auto) / span var(--ct-dash-w, 4);
+  grid-row: var(--ct-dash-y, auto) / span var(--ct-dash-h, 3);
+  align-content: start;
+  overflow: auto;
+}
+
+.ct-dash__grid--editing .ct-dash__card {
+  outline: 1px dashed var(--ct-border-strong, var(--ct-border));
+  outline-offset: 2px;
+  user-select: none;
+}
+
+.ct-dash__grid--editing .ct-dash__card:focus-visible {
+  outline: 2px solid var(--ct-accent);
+}
+
+.ct-dash__card--dragging {
+  z-index: 2;
+  box-shadow: 0 0.5rem 1.5rem rgb(0 0 0 / 0.25);
+}
+
+.ct-dash__handle {
+  cursor: move;
+  touch-action: none;
+}
+
+.ct-dash__resize {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 1rem;
+  height: 1rem;
+  cursor: nwse-resize;
+  touch-action: none;
+  background: linear-gradient(135deg, transparent 50%, var(--ct-text-muted) 50%, var(--ct-text-muted) 60%, transparent 60%, transparent 75%, var(--ct-text-muted) 75%, var(--ct-text-muted) 85%, transparent 85%);
+}
+
+.ct-dash__hint {
+  margin: 0;
+  padding: var(--ct-space-2) var(--ct-space-4) 0;
+}
+
+.ct-dash__tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ct-space-1);
+  align-items: center;
+  padding: 0 var(--ct-space-4);
+  border-bottom: 1px solid var(--ct-border);
+}
+
+.ct-dash__tab {
+  padding: var(--ct-space-2) var(--ct-space-3);
+  color: var(--ct-text-muted);
+  text-decoration: none;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+}
+
+.ct-dash__tab:hover,
+.ct-dash__tab:focus-visible {
+  color: var(--ct-text);
+}
+
+.ct-dash__tab--active {
+  color: var(--ct-text);
+  border-bottom-color: var(--ct-accent);
+}
+
+/* Phones: one column in reading order, cards as tall as their content; arranging needs a wider screen. */
+@media (max-width: 40rem) {
+  .ct-dash__grid {
+    grid-template-columns: minmax(0, 1fr);
+    grid-auto-rows: auto;
+  }
+
+  .ct-dash__card {
+    grid-column: auto;
+    grid-row: auto;
+    overflow: visible;
+  }
+
+  /* Arranging and changing a page is for wider screens; a phone reads it. */
+  .ct-dash__edit,
+  .ct-dash__desktop {
+    display: none;
+  }
 }
 
 .ct-overview__card {
@@ -5791,15 +5884,6 @@ ct-deck {
   background: var(--ct-surface);
   border: 1px solid var(--ct-border);
   border-radius: var(--ct-radius);
-}
-
-/* Wide displays take two columns where there is room for two (2 × 22rem, gaps and padding): never an extra column
-   that would make the page scroll sideways. */
-@media (min-width: 48rem) {
-  .ct-overview__card--progress,
-  .ct-overview__card--strip {
-    grid-column: span 2;
-  }
 }
 
 .ct-overview__head {
