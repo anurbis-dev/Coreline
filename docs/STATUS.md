@@ -522,7 +522,7 @@ Gantt fast planning (owner request, ADR-0071; five PRs, `stage/p19-gantt-*`):
   - **Assignees** come from the workload model's `tasks.assignees` (`ganttModelOf(..., assignees)`), only when the reader's schema has that field. Everything shown comes from the permission-filtered view and schema; nothing is fetched.
   - Pure builder `ganttTip` in `lib/gantt.js` (tested). ADR-0071 amendment "tooltip details". Screenshots: `docs/plans/shotgrid-parity/p19/gantt-tooltip.png`, `gantt-tooltip-focus.png`.
 - **Gantt fast planning is complete.** Follow-ups, not started:
-  - holidays in the shared calendar (a studio setting; `calendar.ts` is the one place to add them);
+  - holidays in the shared calendar: done in stage 23 (1);
   - an assignee slot in `tasks.model`, so the tooltip does not depend on the workload model;
   - the walk's `@> ANY` GIN query, now most of the cost of a move with many dependents;
   - a tooltip on touch (long press opens the menu today, so it needs its own gesture or a details sheet).
@@ -627,3 +627,12 @@ Board view (owner request "Доска", ADR-0073; two or three PRs, `stage/p21-b
   - **Screenshots:** `board-load.png`, `board-lanes.png`, `board-phone-long-press.png` in `docs/plans/shotgrid-parity/p21/`.
   - **Open for the owner:** load against capacity (this week's share per person from `/api/workload`) if wanted; empty choice lanes are shown (so cards can be dropped there), which can be long for status lists with many unused values.
 - Follow-up: the grid's grouping (`computeGroups`) also reads every record 200 at a time; it could take `BOARD_PAGE` too.
+
+Stage 23, Gantt and media follow-ups (three PRs, `stage/p23-*`, in order: holidays, cancel regenerate, Gantt tooltip on touch):
+- **(1) Studio holidays (`stage/p23-holidays`, 2026-12-22; ADR-0071 amendment "holidays")**:
+  - **Data.** The public studio setting `calendar.holidays`: `{ date, name, yearly? }`, distinct dates, at most 300; a yearly one repeats from its own year on. `GET /api/calendar/holidays` (anyone signed in), `POST` (add or rename by date) and `DELETE /api/calendar/holidays/:date` (administrators), each one transaction under the settings lock with a `_settings` journal event (`apps/server/src/calendar.ts`). Admin → Calendar (`components/admin-calendar.js`): add with date, name and "Every year", remove per row, "Saving…"/"Removing…" until the server answers, errors shown in place. CLI: `coreline calendar holidays list | add DATE NAME... [--yearly] | remove DATE`.
+  - **Shared calendar.** `holidaySet(list)` precomputes the weekday holidays (sorted `Int32Array` plus names); `isWorkday`, `workdaysBetween`, `workdayDiff`, `addWorkdays`, `shiftWorkdays`, `addWorkdaysTo`, `workdayDiffOf` take it as a last argument (default none). A segment whose weekdays are all holidays moves as working days (only a segment with no weekday is weekend work). Server and web keep the last set while the setting is unchanged (`holidaysOf`).
+  - **Used by** task moves by working days and their dependents (server), `coreline tasks move --working-days`, the Gantt (model carries `gm.holidays`: drags, arrow keys, tooltip counts and a "Holiday" line under the pointer, holiday bands under the rows like weekends, dimmed day numbers with the name as title), and the workload (capacity = the week's working days less leave; bids and bookings only on working days).
+  - **Measured.** 30 yearly holidays: set built in 2.0 ms; `workdaysBetween` 0.11 µs, `addWorkdays` 0.24 µs. The workload's pure grid (500 people, 200k tasks, 26 weeks) went from 321 ms to 224 ms without holidays and 246 ms with 12 yearly ones (spans inside the grid are counted from a prefix sum).
+  - **Screenshots:** `docs/plans/shotgrid-parity/p23/` (`admin-calendar.png`, `admin-calendar-phone.png`, `gantt-holidays.png`: 25 December and 1 January shaded with the weekends after them).
+  - **Not done:** per-project or per-person calendars (leave stays a booking); other clients pick up a changed list on their next load of the screen settings, as with every public setting.

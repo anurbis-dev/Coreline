@@ -6,7 +6,7 @@ import { dirname } from "node:path";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { WebSocket } from "ws";
-import { addDays, addWorkdaysTo, availablePlugins, edlRows, enabledPlugins, joinAll, joinPause, parseCsv, parseEdl, PathError, pauseAt, shiftWorkdays, splitAt, type DayRange, type SoftwareDef, type SplitDates } from "@coreline/shared";
+import { addDays, addWorkdaysTo, availablePlugins, holidaySet, edlRows, enabledPlugins, joinAll, joinPause, parseCsv, parseEdl, PathError, pauseAt, shiftWorkdays, splitAt, type DayRange, type SoftwareDef, type SplitDates } from "@coreline/shared";
 import { envVar, makeFolders, nextWorkFile, publishFile, TargetExistsError, type ApiCall } from "@coreline/shared/node";
 
 export const EXIT = { ok: 0, usage: 1, auth: 2, notFound: 3, conflict: 4, invalid: 5, server: 6 } as const;
@@ -1007,14 +1007,17 @@ async function tasks(rest: string[], io: Io): Promise<unknown> {
     if (twice !== undefined) throw new CliError(EXIT.usage, `task ${twice} is named twice`);
     const days = Number(values.days);
     if (!Number.isInteger(days) || days === 0) throw new CliError(EXIT.usage, "--days expects a whole number of days, not 0");
-    const model = ((await api.call("GET", "/api/ui-settings")) as { settings: { "tasks.model": { type: string; start: string | null; end: string | null; pauses?: string | null } | null } }).settings["tasks.model"];
+    const ui = ((await api.call("GET", "/api/ui-settings")) as { settings: { "tasks.model": { type: string; start: string | null; end: string | null; pauses?: string | null } | null; "calendar.holidays"?: unknown } }).settings;
+    const model = ui["tasks.model"];
     if (!model?.start || !model.end) throw new CliError(EXIT.invalid, "scheduling is off: set tasks.model with start and end (ADR-0059)");
+    // Working days skip the studio's holidays, as on the server and the Gantt (ADR-0071 amendment "holidays").
+    const holidays = holidaySet(ui["calendar.holidays"]);
     const found = (await api.call("POST", "/api/query", { type: model.type, filter: { field: "id", op: "in", value: ids }, limit: ids.length })) as { records: Array<{ id: number; version: number; fields: Record<string, unknown> }> };
     const byId = new Map(found.records.map((r) => [r.id, r]));
     // A date moves by whole days (working days with --working-days); a date-time by as many 24-hour days.
     const shifted = (v: unknown, id: number) => {
       if (typeof v !== "string") return undefined;
-      if (/^\d{4}-\d{2}-\d{2}$/.test(v)) return working ? addWorkdaysTo(v, days) : addDays(v, days);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(v)) return working ? addWorkdaysTo(v, days, holidays) : addDays(v, days);
       if (working) throw new CliError(EXIT.invalid, `task ${id}: --working-days needs date fields, not date-times`);
       const t = Date.parse(v);
       if (!Number.isFinite(t)) throw new CliError(EXIT.invalid, `task ${id} has a date that cannot be read: ${v}`);
@@ -1028,7 +1031,7 @@ async function tasks(rest: string[], io: Io): Promise<unknown> {
       // In working days, a task with both dates keeps its working days, segment by segment when it is split: the same
       // dates the server takes its pauses along to (ADR-0071).
       if (working && typeof s0 === "string" && typeof e0 === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s0) && /^\d{4}-\d{2}-\d{2}$/.test(e0) && s0 <= e0) {
-        const next = shiftWorkdays({ start: s0, end: e0, pauses: model.pauses ? ((r.fields[model.pauses] as DayRange[] | null | undefined) ?? null) : null }, days);
+        const next = shiftWorkdays({ start: s0, end: e0, pauses: model.pauses ? ((r.fields[model.pauses] as DayRange[] | null | undefined) ?? null) : null }, days, holidays);
         return { id, version: r.version, start: next.start, end: next.end };
       }
       const start = shifted(s0, id);

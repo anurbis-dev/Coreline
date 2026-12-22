@@ -169,14 +169,17 @@ export function shiftSplit(t: SplitDates, days: number): SplitDates {
  * A task moved by `n` working days (ADR-0071, `days: "working"`): each segment's first day moves by `n` working days
  * and the segment keeps its length in working days, so every date lands on a working day and the task keeps its work.
  * A pause made only of days off can close (the segments join); a segment never runs into the one before it.
- * A segment with no working day (weekend work) keeps its days of the week: it moves by the whole weeks nearest to how
- * far the working day before it moves, so it stays weekend work of the same length.
+ * A segment with no weekday (weekend work) keeps its days of the week: it moves by the whole weeks nearest to how far
+ * the working day before it moves, so it stays weekend work of the same length. A segment whose weekdays are all
+ * holidays moves as one of that many working days, so it can leave the holiday.
  */
 export function shiftWorkdays(t: SplitDates, n: number, h: HolidaySet = NO_HOLIDAYS): SplitDates {
   if (n === 0) return t;
   const out: [number, number][] = [];
   for (const [a, b] of segmentDays(t)) {
-    const len = workdaysBetween(a, b, h);
+    // A segment only on holidays (and weekends) was planned on weekdays: it keeps that many days, on working days. Only
+    // a segment with no weekday at all is weekend work.
+    const len = workdaysBetween(a, b, h) || workdaysBetween(a, b);
     let from: number;
     let to: number;
     if (len > 0) {

@@ -176,6 +176,11 @@ test("a task moved by working days skips holidays and keeps its working days", (
   assert.deepEqual(shiftWorkdays({ start: "2027-01-04", end: "2027-01-05", pauses: null }, 1, h), { start: "2027-01-05", end: "2027-01-07", pauses: null });
   assert.equal(addWorkdaysTo("2027-01-05", 1, h), "2027-01-07");
   assert.equal(workdayDiffOf("2027-01-05", "2027-01-07", h), 1);
+  // A task left on a holiday moves off it one working day at a time, both ways.
+  assert.deepEqual(shiftWorkdays({ start: "2027-01-06", end: "2027-01-06", pauses: null }, 1, h), { start: "2027-01-07", end: "2027-01-07", pauses: null });
+  assert.deepEqual(shiftWorkdays({ start: "2027-01-06", end: "2027-01-06", pauses: null }, -1, h), { start: "2027-01-05", end: "2027-01-05", pauses: null });
+  // Weekend work still keeps its days of the week.
+  assert.deepEqual(shiftWorkdays({ start: "2027-01-09", end: "2027-01-10", pauses: null }, 1, h), { start: "2027-01-09", end: "2027-01-10", pauses: null });
 });
 
 test("holiday lookups stay fast", () => {
