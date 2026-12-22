@@ -7,6 +7,7 @@ import { EventBuffer, type NewEvent } from "../journal.ts";
 import { lockMirroredReviews, noteWriteHook } from "../review/mirror.ts";
 import { dependencyCycle, pruneLinkTerms } from "../tasks/dependencies.ts";
 import { alignMilestones, readTasksModel } from "../tasks/milestones.ts";
+import { cascadeTrash, cascadeVia } from "./trash-cascade.ts";
 import { PROJECT_TYPE, type EntityTypeMeta, type LoadedSchema } from "../meta/meta.ts";
 import { canonical, rowToRecord, selectColumns, type StoredRecord } from "./records.ts";
 import { PermissionError, type Access, type Op } from "../auth/permissions.ts";
@@ -133,7 +134,12 @@ export async function applyBatch(
       if (ops.length > maxOps) throw new WriteError(maxOps, `a batch holds at most ${maxOps} operations`);
     }
     // The task model, read once for both, when an operation writes fields.
-    const tasksModel = ops.some((op) => (op.op === "create" || op.op === "update") && Object.keys(op.fields).length > 0) ? { model: await readTasksModel(client) } : undefined;
+    const tasksModel = ops.some((op) => ((op.op === "create" || op.op === "update") && Object.keys(op.fields).length > 0) || op.op === "delete" || op.op === "restore")
+      ? { model: await readTasksModel(client) }
+      : undefined;
+    // A parent's tasks go to the Trash with it and come back with it (ADR-0076).
+    if (tasksModel) ops = await cascadeTrash(client, schema, ops, tasksModel);
+    if (ops.length > maxOps) throw new WriteError(maxOps, `a batch holds at most ${maxOps} operations, the records that go with it included`);
     // A link removed from the dependency list takes its kind and lag along (ADR-0075).
     ops = await pruneLinkTerms(client, schema, ops, access, tasksModel);
     // A milestone keeps start equal to end, whatever wrote its dates (ADR-0075).
@@ -525,10 +531,13 @@ async function applyOne(
   if (op.op === "delete" || op.op === "restore") {
     const deleting = op.op === "delete";
     if (before.deleted === deleting) throw new WriteError(index, deleting ? "record is already deleted" : "record is not deleted");
+    if (!deleting) await checkParentRestored(c, schema, table, op.id, index);
+    // Who moved it to the Trash, and the record it went with (ADR-0076); a restore clears both.
     const res = await c.query(
-      `UPDATE ${table} SET deleted_at = ${deleting ? "now()" : "NULL"}, version = version + 1, updated_at = now(), updated_by = $2
+      `UPDATE ${table} SET deleted_at = ${deleting ? "now()" : "NULL"}, deleted_by = ${deleting ? "$2" : "NULL"}, deleted_via = $3,
+       version = version + 1, updated_at = now(), updated_by = $2
        WHERE id = $1 RETURNING ${cols}`,
-      [op.id, actorId],
+      [op.id, actorId, deleting ? cascadeVia(op) : null],
     );
     return { record: rowToRecord(type, res.rows[0]), before, event: { entityType: type.key, entityId: op.id, op: op.op, projectId: before.projectId, changes: {} } };
   }
@@ -568,6 +577,18 @@ async function applyOne(
     [op.id, JSON.stringify(json), removed, projectId, ...params, actorId],
   );
   return { record: rowToRecord(type, res.rows[0]), before, event: { entityType: type.key, entityId: op.id, op: "update", projectId, changes } };
+}
+
+/** A record that went to the Trash with another comes back only with it, or after it (ADR-0076). */
+async function checkParentRestored(c: pg.ClientBase, schema: LoadedSchema, table: string, id: number, index: number): Promise<void> {
+  const via = (await c.query(`SELECT deleted_via FROM ${table} WHERE id = $1`, [id])).rows[0]?.deleted_via as string | null | undefined;
+  if (!via) return;
+  const at = via.lastIndexOf(":");
+  const parent = schema.types.get(via.slice(0, at));
+  const parentId = Number(via.slice(at + 1));
+  if (!parent || !Number.isSafeInteger(parentId)) return;
+  const r = await c.query(`SELECT deleted_at IS NOT NULL AS trashed FROM "${parent.table}" WHERE id = $1`, [parentId]);
+  if (r.rows[0]?.trashed) throw new WriteError(index, `this record went to the Trash with ${parent.key} ${parentId}; restore ${parent.key} ${parentId} first`);
 }
 
 const DAY_MS = 86_400_000;

@@ -235,11 +235,16 @@ export class MetaService {
         created_by  bigint,
         updated_by  bigint,
         deleted_at  timestamptz,
+        deleted_by  bigint,
+        deleted_via text,
         data        jsonb       NOT NULL DEFAULT '{}'
       )`);
       await c.query(
         `CREATE INDEX "${table}_updated" ON "${table}" (${projectScoped ? "project_id, " : ""}updated_at DESC, id DESC) WHERE deleted_at IS NULL`,
       );
+      // The Trash list and restoring what went with a record (ADR-0076).
+      await c.query(`CREATE INDEX "${table}_trash" ON "${table}" (deleted_at DESC, id DESC) WHERE deleted_at IS NOT NULL`);
+      await c.query(`CREATE INDEX "${table}_trash_via" ON "${table}" (deleted_via) WHERE deleted_via IS NOT NULL`);
       const { thumbnailField: _, ...created } = input;
       await schemaEvent(c, actorId, {
         entity_type: [null, { ...created, projectScoped }],

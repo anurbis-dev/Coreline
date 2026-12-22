@@ -443,6 +443,25 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     assert.equal(undone.undone, r.changed);
   });
 
+  test("trash put, list and restore (ADR-0076)", async () => {
+    const tasks = (await ok("admin", ["query", "task", "--all"])).records as Array<{ id: number }>;
+    const two = tasks.slice(0, 2).map((t) => t.id);
+    const put = await ok("admin", ["trash", "put", "task", "--ids", two.join(","), "--expect", "2"]);
+    assert.equal(put.matched, 2);
+    assert.ok(put.tx);
+    const list = await ok("admin", ["trash", "list", "--type", "task", "--limit", "1"]);
+    assert.equal(list.entries.length, 1);
+    assert.ok(list.nextCursor, "a second page");
+    const all = await ok("admin", ["trash", "list", "--type", "task", "--limit", "1", "--all"]);
+    assert.deepEqual((Array.isArray(all) ? all : [all]).map((e: { id: number }) => e.id).sort((a: number, b: number) => a - b), [...two].sort((a, b) => a - b));
+    assert.equal((await cli("admin", ["trash", "put", "task", "--ids", String(two[0])])).code, EXIT.invalid, "already in the Trash");
+    const back = await ok("admin", ["trash", "restore", "task", "--ids", two.join(",")]);
+    assert.equal(back.changed, 2);
+    assert.equal((await ok("admin", ["trash", "list", "--type", "task"])).entries.length, 0);
+    assert.equal((await cli("admin", ["trash", "put", "task"])).code, EXIT.usage);
+    assert.equal((await cli("admin", ["trash", "empty"])).code, EXIT.usage);
+  });
+
   test("CSV and EDL import (ADR-0063)", async () => {
     await ok("admin", ["schema", "add-type", "plate", "--label", "Plate", "--global"]);
     await ok("admin", ["schema", "add-field", "plate", "code", "--label", "Code", "--type", "text"]);
