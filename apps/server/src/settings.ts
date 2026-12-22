@@ -7,6 +7,7 @@ import { isWorkloadModel, type WorkloadModel } from "./people/workload-model.ts"
 import { isTasksModel, type TasksModel } from "./tasks/model.ts";
 import { EMPTY_OVERVIEW, isOverview, MAX_WIDGETS, type OverviewSetting } from "./api/overview.ts";
 import { CHANNEL_RE, SEMVER_RE } from "./deck/release-files.ts";
+import { holidaySet, isHolidayList, MAX_HOLIDAYS, type Holiday, type HolidaySet } from "@coreline/shared";
 import { isVideoPreset, isVideoSize, VIDEO_PRESETS, VIDEO_SIZES } from "./files/media-settings.ts";
 
 const GiB = 1024 ** 3;
@@ -123,6 +124,9 @@ export const SETTINGS = {
     check: isOverview,
     hint: `{ "widgets": [up to ${MAX_WIDGETS} { "key", "display", "read": query|count|aggregate|group-counts|columns|activity|members, "body", "title"?, "type"?, "filter"? }], "projects": { "<id>": { "widgets": [...] } } }; a bar, pie or line chart reads aggregate with one groupBy and one count, sum or avg`,
   },
+  // Studio holidays (ADR-0071 amendment "holidays"): days off on top of weekends, for the Gantt's working days, task
+  // moves by working days and workload capacity. A yearly holiday comes back on the same month and day.
+  "calendar.holidays": { default: [] as Holiday[], check: isHolidayList, hint: `up to ${MAX_HOLIDAYS} { "date": "YYYY-MM-DD", "name", "yearly"?: boolean } with distinct dates` },
   // Coreline Deck updates (ADR-0053): the channel Decks follow, where they look (null: this server), the oldest Deck
   // this server accepts (on top of the one in the code), and how many releases are kept.
   "deck.channel": { default: "stable", check: (v) => typeof v === "string" && CHANNEL_RE.test(v), hint: "a channel name (a-z, 0-9, -)" },
@@ -132,12 +136,22 @@ export const SETTINGS = {
 } satisfies Record<string, Spec>;
 
 /** Settings every signed-in user may read, because screens are drawn from them (ADR-0045, ADR-0048). */
-export const PUBLIC_SETTINGS = ["ui.projectNav", "ui.filterSections", "tasks.model", "ui.overview", "workload.model"] as const satisfies readonly SettingKey[];
+export const PUBLIC_SETTINGS = ["ui.projectNav", "ui.filterSections", "tasks.model", "ui.overview", "workload.model", "calendar.holidays"] as const satisfies readonly SettingKey[];
 
 export type SettingKey = keyof typeof SETTINGS;
 export type Settings = { [K in SettingKey]: (typeof SETTINGS)[K]["default"] };
 
 export class SettingsError extends Error {}
+
+let lastHolidays: { key: string; set: HolidaySet } | null = null;
+
+/** The studio's holidays, precomputed; the last set is kept while the setting is unchanged. */
+export function holidaysOf(settings: Pick<Settings, "calendar.holidays">): HolidaySet {
+  const list = settings["calendar.holidays"];
+  const key = JSON.stringify(list);
+  if (lastHolidays?.key !== key) lastHolidays = { key, set: holidaySet(list) };
+  return lastHolidays.set;
+}
 
 /** JSON with object keys sorted: jsonb reorders keys, so a stored object reads back in another order. */
 function canonical(v: unknown): string {

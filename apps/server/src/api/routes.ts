@@ -23,7 +23,8 @@ const READ_PARALLEL = 4;
 import { exportSchema, importSchema, planImport } from "../meta/transfer.ts";
 import { FieldJobs } from "../meta/field-jobs.ts";
 import { recordHistory } from "../data/history.ts";
-import { loadSettings, PUBLIC_SETTINGS, SETTINGS, SettingsError, updateSettings } from "../settings.ts";
+import { addHoliday, removeHoliday } from "../calendar.ts";
+import { holidaysOf, loadSettings, PUBLIC_SETTINGS, SETTINGS, SettingsError, updateSettings } from "../settings.ts";
 import { checkMirrorShape, resolveMirror, type NoteMirrorConfig } from "../review/mirror-config.ts";
 import { AuthError, rowToUser, USER_COLUMNS, type Authenticated, type AuthService } from "../auth/auth.ts";
 import { PermissionError, type Access, type PermissionService } from "../auth/permissions.ts";
@@ -234,6 +235,23 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
         }
         const settings = await updateSettings(deps.pool, actor, body);
         return { settings };
+      });
+
+      // Studio holidays (ADR-0071 amendment "holidays"): every signed-in user reads them (the Gantt and workload count
+      // with them); administrators add and remove one at a time.
+      api.get("/calendar/holidays", async (req) => {
+        signedIn(req);
+        return { holidays: (await loadSettings(deps.pool))["calendar.holidays"] };
+      });
+      api.post("/calendar/holidays", { schema: { body: { type: "object" } } }, async (req) => {
+        const actor = requireAdmin(req);
+        return addHoliday(deps.pool, actor, req.body);
+      });
+      api.delete<{ Params: { date: string } }>("/calendar/holidays/:date", async (req, reply) => {
+        const actor = requireAdmin(req);
+        const holidays = await removeHoliday(deps.pool, actor, req.params.date);
+        if (!holidays) return reply.code(404).send({ error: { code: "not_found", message: `no holiday on ${req.params.date}` } });
+        return { holidays };
       });
 
       api.post(
@@ -605,7 +623,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
         async (req) =>
           withSchemaRetry(req, async (schema, access) => {
             const all = await loadSettings(deps.pool);
-            return readWorkload(deps.pool, schema, access, { model: all["workload.model"], tasks: all["tasks.model"] }, req.body as Parameters<typeof readWorkload>[4]);
+            return readWorkload(deps.pool, schema, access, { model: all["workload.model"], tasks: all["tasks.model"], holidays: holidaysOf(all) }, req.body as Parameters<typeof readWorkload>[4]);
           }),
       );
 

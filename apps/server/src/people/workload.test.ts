@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { isWorkday, workdaysBetween } from "@coreline/shared";
+import { holidaySet, isWorkday, workdaysBetween } from "@coreline/shared";
 import { computeWorkload, dayOfDate, mondayOf } from "./workload.ts";
 
 const mon = dayOfDate("2027-01-04");
@@ -51,4 +51,15 @@ test("working days are counted however long the task; its days in the range get 
   assert.equal(weekend.people[0]!.weeks[0]!.taskDays, 2, "a weekend task counts on its days");
   const noBid = computeWorkload(mon, 1, [ann], [{ id: 3, assignees: [1], bid: null, start: mon, end: mon + 2 }], []);
   assert.deepEqual([noBid.people[0]!.weeks[0]!.taskDays, noBid.people[0]!.unscheduled.count], [0, 0], "dated without a bid: no load, not unscheduled");
+});
+
+test("holidays are not working days: they leave the capacity and the bid spreads over the other days", () => {
+  // Wednesday 6 January off: a 4-day bid over the week fills the four working days; capacity is 4.
+  const h = holidaySet([{ date: "2027-01-06", name: "Studio day" }]);
+  const g = computeWorkload(mon, 2, [ann], [{ id: 1, assignees: [1], bid: 4, start: mon, end: mon + 4 }], [{ person: 1, leave: false, from: mon, to: mon + 13, share: 1 }], h);
+  const [w1, w2] = g.people[0]!.weeks;
+  assert.deepEqual([w1!.capacity, w1!.taskDays, w1!.booked, w1!.load, w1!.over], [4, 4, 4, 1, false]);
+  assert.deepEqual([w2!.capacity, w2!.booked], [5, 5]);
+  // Without the holiday the same week has room left.
+  assert.equal(computeWorkload(mon, 1, [ann], [{ id: 1, assignees: [1], bid: 4, start: mon, end: mon + 4 }], []).people[0]!.weeks[0]!.load, 0.8);
 });

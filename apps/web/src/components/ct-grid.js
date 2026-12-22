@@ -24,7 +24,7 @@ import { currentUser } from "../lib/session.js";
 import { THUMBNAIL_COLUMN, THUMBNAIL_KEY } from "../lib/thumbnails.js";
 import { createStaleWatch } from "../lib/stale-watch.js";
 import { MAX_SUMMARIES, MAX_SUMMARY_LEVELS, aggregateSpecs, groupPath, groupsComparable, summaryOps } from "../lib/summaries.js";
-import { filterSectionsOf, loadUiSettings, tasksModelOf, workloadModelOf } from "../lib/ui-settings.js";
+import { filterSectionsOf, holidaysOf, loadUiSettings, tasksModelOf, workloadModelOf } from "../lib/ui-settings.js";
 import { sameValue, storedThenFresh } from "../lib/local-store.js";
 import { MAX_TEMPLATES, templateTypeFor, templatesHere } from "../lib/task-templates.js";
 import { applyTemplates, loadTemplates } from "./entity/templates.js";
@@ -197,6 +197,8 @@ export class CtGrid extends HTMLElement {
   tasksModel = null;
   /** @type {string | null} the workload model's assignee field, shown in the Gantt's tooltip (ADR-0071) */
   assigneesKey = null;
+  /** @type {import("/shared/calendar.ts").HolidaySet | undefined} the studio's holidays, which the Gantt's working days skip */
+  holidays = undefined;
   /** Rows whose templates are being applied now. */
   applying = new Set();
   /** Step cells creating a task now, by `row:step`. */
@@ -284,7 +286,8 @@ export class CtGrid extends HTMLElement {
         this.loadTemplateList(schema, tasksModelOf(ui));
         this.tasksModel = tasksModelOf(ui);
         this.assigneesKey = workloadModelOf(ui)?.tasks.assignees ?? null;
-        this.ganttModel = ganttModelOf(schema, this.tasksModel, this.params.type ?? "", this.assigneesKey);
+        this.holidays = holidaysOf(ui);
+        this.ganttModel = ganttModelOf(schema, this.tasksModel, this.params.type ?? "", this.assigneesKey, this.holidays);
         this.start(schema);
       },
       (e) => render(this, h("p", { class: "ct-form__error", role: "alert" }, t(errorMessageKey(e)))),
@@ -489,7 +492,7 @@ export class CtGrid extends HTMLElement {
     });
     if (firstTime) return;
     // The Gantt follows the schema's date and dependency fields.
-    this.ganttModel = ganttModelOf(schema, this.tasksModel, type.key, this.assigneesKey);
+    this.ganttModel = ganttModelOf(schema, this.tasksModel, type.key, this.assigneesKey, this.holidays);
     this.buildBody();
     // Compared with what the live view was opened with: the schema may have made a path readable or not.
     if (this.subscribedColumns !== this.columnsKey()) this.subscribe();

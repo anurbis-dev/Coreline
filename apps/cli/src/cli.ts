@@ -67,6 +67,8 @@ Tasks        tasks templates [TYPE] | tasks apply-template TYPE --ids 1,2,3 [--t
              tasks split ID --at DATE [--days N] [--shift] | tasks join ID (--at DATE | --all) [--shift]   (ADR-0071; split tasks)
              tasks move ID[,ID...] --days N [--working-days] [--shift]   (ADR-0071; moves several tasks by N days, or N working days, as one change with one undo)
              tasks log TASK DURATION [--date D] [--note TEXT] | tasks time TASK...   (ADR-0059; DURATION like 1h30m, 90m, 5400)
+Calendar     calendar holidays list | calendar holidays add DATE NAME... [--yearly] | calendar holidays remove DATE
+                  (studio holidays: days off for working days and workload; adding a date again renames it; ADR-0071)
 Workload     workload [--from DATE] [--weeks N] [--project ID] [--people 1,2] [--group ID] [--tz ZONE]   (ADR-0064; people × weeks)
 Bulk         bulk TYPE (--ids 1,2,3 | --filter JSON) [--set k=v...] [--add field=N...] [--append field=JSON...]
                   [--remove field=JSON...] [--expect COUNT]      (one transaction; prints its tx for undo)
@@ -263,6 +265,8 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
       return tasks(rest, io);
     case "workload":
       return workload(rest, io);
+    case "calendar":
+      return calendar(rest, io);
     case "storage":
       return storage(args.slice(1), io);
     case "notifications":
@@ -1787,6 +1791,24 @@ async function filesOnDisk(command: string, rest: string[], io: Io): Promise<unk
     if (e instanceof PathError) throw new CliError(EXIT.invalid, e.message);
     throw e;
   }
+}
+
+async function calendar(rest: string[], io: Io): Promise<unknown> {
+  const usage = "calendar holidays list | calendar holidays add DATE NAME... [--yearly] | calendar holidays remove DATE";
+  const [area, sub, ...more] = rest;
+  if (area !== "holidays") throw new CliError(EXIT.usage, usage);
+  if (sub === "list") return (await client(io)).call("GET", "/api/calendar/holidays");
+  if (sub === "add") {
+    const { values, positionals } = parse(more, { yearly: { type: "boolean" } });
+    const [date, ...name] = positionals;
+    if (!date || !name.length) throw new CliError(EXIT.usage, "calendar holidays add DATE NAME... [--yearly]");
+    return (await client(io)).call("POST", "/api/calendar/holidays", { date, name: name.join(" "), ...(values.yearly ? { yearly: true } : {}) });
+  }
+  if (sub === "remove") {
+    const [date] = need(more, 1, "calendar holidays remove DATE");
+    return (await client(io)).call("DELETE", `/api/calendar/holidays/${enc(date)}`);
+  }
+  throw new CliError(EXIT.usage, usage);
 }
 
 async function settings(rest: string[], io: Io): Promise<unknown> {

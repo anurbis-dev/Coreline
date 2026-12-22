@@ -2,7 +2,7 @@
 // "YYYY-MM-DD" dates, used by the server's schedule route, the web Gantt and the CLI, so all three split, join and move
 // segments the same way. Both days of a range are included; every segment is at least one day long.
 
-import { addWorkdays, isWorkday, workdayDiff, workdaysBetween } from "./calendar.ts";
+import { addWorkdays, isWorkday, NO_HOLIDAYS, workdayDiff, workdaysBetween, type HolidaySet } from "./calendar.ts";
 
 export interface DayRange {
   from: string;
@@ -172,20 +172,20 @@ export function shiftSplit(t: SplitDates, days: number): SplitDates {
  * A segment with no working day (weekend work) keeps its days of the week: it moves by the whole weeks nearest to how
  * far the working day before it moves, so it stays weekend work of the same length.
  */
-export function shiftWorkdays(t: SplitDates, n: number): SplitDates {
+export function shiftWorkdays(t: SplitDates, n: number, h: HolidaySet = NO_HOLIDAYS): SplitDates {
   if (n === 0) return t;
   const out: [number, number][] = [];
   for (const [a, b] of segmentDays(t)) {
-    const len = workdaysBetween(a, b);
+    const len = workdaysBetween(a, b, h);
     let from: number;
     let to: number;
     if (len > 0) {
-      from = addWorkdays(a, n);
-      to = addWorkdays(from, len - 1);
+      from = addWorkdays(a, n, h);
+      to = addWorkdays(from, len - 1, h);
     } else {
       let anchor = a;
-      while (!isWorkday(anchor)) anchor--;
-      const by = Math.round((addWorkdays(anchor, n) - anchor) / 7) * 7;
+      while (!isWorkday(anchor, h)) anchor--;
+      const by = Math.round((addWorkdays(anchor, n, h) - anchor) / 7) * 7;
       from = a + by;
       to = b + by;
     }
@@ -200,13 +200,13 @@ export function shiftWorkdays(t: SplitDates, n: number): SplitDates {
 }
 
 /** A single date ("YYYY-MM-DD") moved by `n` working days. */
-export function addWorkdaysTo(s: string, n: number): string {
-  return dateOfDay(addWorkdays(dayNumber(s) as number, n));
+export function addWorkdaysTo(s: string, n: number, h: HolidaySet = NO_HOLIDAYS): string {
+  return dateOfDay(addWorkdays(dayNumber(s) as number, n, h));
 }
 
 /** Working days passed from one date to another (positive later); null unless both are dates. */
-export function workdayDiffOf(a: unknown, b: unknown): number | null {
+export function workdayDiffOf(a: unknown, b: unknown, h: HolidaySet = NO_HOLIDAYS): number | null {
   const x = dayNumber(a);
   const y = dayNumber(b);
-  return x !== null && y !== null ? workdayDiff(x, y) : null;
+  return x !== null && y !== null ? workdayDiff(x, y, h) : null;
 }

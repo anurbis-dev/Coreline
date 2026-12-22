@@ -9,7 +9,7 @@ import { fieldValueExpr, linkExpressions } from "../filter/compile.ts";
 import type { StoredRecord } from "../data/records.ts";
 import type { TasksModel } from "../tasks/model.ts";
 import { workloadFor, type WorkloadModel } from "./workload-model.ts";
-import { weekday, workdaysBetween } from "@coreline/shared";
+import { isWorkday, NO_HOLIDAYS, weekday, workdaysBetween, type HolidaySet } from "@coreline/shared";
 
 const DAY = 86_400_000;
 export const MAX_WEEKS = 26;
@@ -76,10 +76,16 @@ const round = (n: number) => Math.round(n * 100) / 100;
 /**
  * The grid for weeks starting at `firstMonday`: each task's bid spread evenly over the working days from its start to
  * its end and shared between its assignees (one date: that day), bookings counted at their share of each working
- * day, leave taken off the capacity. Tasks without dates or bid are unscheduled.
+ * day, leave taken off the capacity. Tasks without dates or bid are unscheduled. Holidays are not working days: a week's
+ * capacity is its working days less leave.
  */
-export function computeWorkload(firstMonday: number, weeks: number, people: WorkPerson[], tasks: WorkTask[], bookings: WorkBooking[]): Omit<WorkloadGrid, "truncated"> {
+export function computeWorkload(firstMonday: number, weeks: number, people: WorkPerson[], tasks: WorkTask[], bookings: WorkBooking[], holidays: HolidaySet = NO_HOLIDAYS): Omit<WorkloadGrid, "truncated"> {
   const rangeEnd = firstMonday + weeks * 7 - 1;
+  // Working days before each day of the range, so a span inside it is counted with two reads, holidays or not.
+  const before = new Int32Array(rangeEnd - firstMonday + 2);
+  for (let d = firstMonday; d <= rangeEnd; d++) before[d - firstMonday + 1] = before[d - firstMonday]! + (isWorkday(d, holidays) ? 1 : 0);
+  const inRange = (from: number, to: number) => before[to - firstMonday + 1]! - before[from - firstMonday]!;
+  const weekDays = Array.from({ length: weeks }, (_, w) => inRange(firstMonday + w * 7, firstMonday + w * 7 + 6));
   const index = new Map(people.map((p, i) => [p.id, i]));
   const grid = people.map(() => Array.from({ length: weeks }, () => ({ taskDays: 0, booked: 0, leave: 0, tasks: new Map<number, number>() })));
   const unscheduled = people.map(() => ({ count: 0, days: 0 }));
@@ -100,9 +106,9 @@ export function computeWorkload(firstMonday: number, weeks: number, people: Work
     const to = Math.max(t.start ?? t.end!, t.end ?? t.start!);
     if (to < firstMonday || from > rangeEnd) continue;
     // The bid is spread over all the task's working days (counted, however long the task); in the range, each week
-    // takes its share by the working days it holds, counted without walking the days. A task only on a weekend counts
+    // takes its share by the working days it holds, counted without walking the days. A task only on days off counts
     // on its days as they are.
-    const total = workdaysBetween(from, to);
+    const total = workdaysBetween(from, to, holidays);
     const weekendOnly = total === 0;
     const perDay = t.bid / (weekendOnly ? to - from + 1 : total) / (t.shares ?? t.assignees.length);
     const lo = Math.max(from, firstMonday);
@@ -110,7 +116,7 @@ export function computeWorkload(firstMonday: number, weeks: number, people: Work
     for (let w = Math.floor((lo - firstMonday) / 7); w <= Math.floor((hi - firstMonday) / 7); w++) {
       const ws = Math.max(lo, firstMonday + w * 7);
       const we = Math.min(hi, firstMonday + w * 7 + 6);
-      const days = weekendOnly ? we - ws + 1 : workdaysBetween(ws, we);
+      const days = weekendOnly ? we - ws + 1 : inRange(ws, we);
       if (days <= 0) continue;
       const share = perDay * days;
       for (const id of who) {
@@ -126,7 +132,7 @@ export function computeWorkload(firstMonday: number, weeks: number, people: Work
     const lo = Math.max(b.from, firstMonday);
     const hi = Math.min(b.to, rangeEnd);
     for (let w = Math.floor((lo - firstMonday) / 7); lo <= hi && w <= Math.floor((hi - firstMonday) / 7); w++) {
-      const days = workdaysBetween(Math.max(lo, firstMonday + w * 7), Math.min(hi, firstMonday + w * 7 + 6));
+      const days = inRange(Math.max(lo, firstMonday + w * 7), Math.min(hi, firstMonday + w * 7 + 6));
       const cell = grid[i]![w]!;
       if (b.leave) cell.leave += b.share * days;
       else cell.booked += b.share * days;
@@ -137,8 +143,8 @@ export function computeWorkload(firstMonday: number, weeks: number, people: Work
     people: people.map((p, i) => ({
       ...p,
       unscheduled: { count: unscheduled[i]!.count, days: round(unscheduled[i]!.days) },
-      weeks: grid[i]!.map((c) => {
-        const capacity = Math.max(0, 5 - c.leave);
+      weeks: grid[i]!.map((c, w) => {
+        const capacity = Math.max(0, weekDays[w]! - c.leave);
         const used = Math.max(c.taskDays, c.booked);
         const load = capacity > 0 ? used / capacity : used > 0 ? null : 0;
         return {
@@ -148,7 +154,7 @@ export function computeWorkload(firstMonday: number, weeks: number, people: Work
           leave: round(c.leave),
           load: load === null ? null : round(load),
           // Over when the work passes what is left after leave, or bookings and leave pass the week.
-          over: load === null || load > 1 + 1e-9 || c.booked + c.leave > 5 + 1e-9,
+          over: load === null || load > 1 + 1e-9 || c.booked + c.leave > weekDays[w]! + 1e-9,
           tasks: [...c.tasks]
             .sort((a, b) => b[1] - a[1] || a[0] - b[0])
             .slice(0, MAX_CELL_TASKS)
@@ -274,7 +280,7 @@ async function readTasks(
 }
 
 /** Reads the grid (ADR-0064) under the reader's permissions. */
-export async function readWorkload(pool: pg.Pool, schema: LoadedSchema, access: Access, all: { model: WorkloadModel | null; tasks: TasksModel | null }, input: WorkloadInput): Promise<WorkloadGrid> {
+export async function readWorkload(pool: pg.Pool, schema: LoadedSchema, access: Access, all: { model: WorkloadModel | null; tasks: TasksModel | null; holidays?: HolidaySet }, input: WorkloadInput): Promise<WorkloadGrid> {
   const model = workloadFor(all.model, all.tasks, access);
   const tm = all.tasks;
   if (!model || !tm?.start || !tm.end) throw new QueryError("the workload is off: workload.model and tasks.model with start and end are needed, and visible to you");
@@ -307,7 +313,7 @@ export async function readWorkload(pool: pg.Pool, schema: LoadedSchema, access: 
       return { id: r.id, name: String((display ? r.fields[display] : null) ?? `#${r.id}`), group: group !== undefined && groupType ? { type: groupType, id: group } : null };
     })
     .sort((a, b) => a.name.localeCompare(b.name) || a.id - b.id);
-  if (!people.length) return { ...computeWorkload(firstMonday, input.weeks, [], [], []), truncated: peopleRead.cut };
+  if (!people.length) return { ...computeWorkload(firstMonday, input.weeks, [], [], [], all.holidays), truncated: peopleRead.cut };
   const refs = people.map((p) => ({ type: model.person, id: p.id }));
   // Every person the reader sees is a row: no need to narrow the tasks to them in SQL.
   const everyone = !input.people?.length && input.group === undefined && !peopleRead.cut;
@@ -379,5 +385,5 @@ export async function readWorkload(pool: pg.Pool, schema: LoadedSchema, access: 
       })
       .filter((x) => x.from <= x.to);
   }
-  return { ...computeWorkload(firstMonday, input.weeks, people, tasks, bookings), truncated: peopleRead.cut || tasksRead.cut || bookingsCut };
+  return { ...computeWorkload(firstMonday, input.weeks, people, tasks, bookings, all.holidays), truncated: peopleRead.cut || tasksRead.cut || bookingsCut };
 }
