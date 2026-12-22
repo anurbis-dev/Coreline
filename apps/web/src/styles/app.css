@@ -6370,6 +6370,68 @@ a.ct-overview__part:focus-visible {
   white-space: nowrap;
 }
 
+/* A bar's tooltip (ADR-0071): one element, placed in the viewport by a transform, never under the pointer. */
+.ct-gantt__tip {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 120;
+  max-width: min(22rem, calc(100vw - 8px));
+  padding: var(--ct-space-2) var(--ct-space-3);
+  font-size: var(--ct-text-sm);
+  color: var(--ct-text);
+  pointer-events: none;
+  background: var(--ct-menu-bg);
+  border: 1px solid var(--ct-border);
+  border-radius: 6px;
+  box-shadow: var(--ct-shadow);
+}
+
+.ct-gantt__tip[hidden] {
+  display: none;
+}
+
+.ct-gantt__tip-name {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.ct-gantt__tip-early {
+  margin: var(--ct-space-1) 0 0;
+  color: var(--ct-danger, #eb5757);
+}
+
+.ct-gantt__tip-rows {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px var(--ct-space-3);
+  margin: var(--ct-space-2) 0 0;
+}
+
+.ct-gantt__tip-rows dt,
+.ct-gantt__tip-label {
+  color: var(--ct-text-secondary);
+}
+
+.ct-gantt__tip-rows dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.ct-gantt__tip-waits {
+  margin-top: var(--ct-space-2);
+}
+
+.ct-gantt__tip-waits ul {
+  margin: 2px 0 0;
+  padding-left: 1.1em;
+}
+
+.ct-gantt__tip-late {
+  color: var(--ct-danger, #eb5757);
+}
+
 .ct-gantt__handle {
   flex: none;
   width: 6px;
