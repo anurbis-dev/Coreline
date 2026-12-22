@@ -24,6 +24,11 @@ export interface Probe {
   hasAudio: boolean;
   /** The video stream's colour matrix as ffprobe names it (`bt709`, `smpte170m`, ...), or null when untagged. */
   colorSpace?: string | null;
+  /** The stream's primaries and transfer as ffprobe names them, or null when untagged. */
+  colorPrimaries?: string | null;
+  colorTransfer?: string | null;
+  /** The picture's own length, when the stream says; audio can run longer than the container's duration shows. */
+  videoDuration?: number | null;
 }
 
 export interface Rendition {
@@ -80,8 +85,20 @@ export async function probe(path: string): Promise<Probe> {
   const frames = Number(video.nb_frames) || null;
   // Still images come as one-frame "videos" from image codecs.
   const isImage = IMAGE_CODECS.has(String(video.codec_name)) && (frames === null || frames <= 1) && (duration === null || duration < 0.1 || String(info.format?.format_name ?? "").includes("_pipe") || String(info.format?.format_name ?? "").startsWith("image2"));
-  const space = typeof video.color_space === "string" && video.color_space !== "unknown" ? video.color_space : null;
-  return { kind: isImage ? "image" : "video", width, height, duration: isImage ? null : duration, fps: isImage ? null : fps, hasAudio, colorSpace: space };
+  const tag = (v: unknown) => (typeof v === "string" && v !== "unknown" && v !== "unspecified" ? v : null);
+  const videoDuration = Number(video.duration) || null;
+  return {
+    kind: isImage ? "image" : "video",
+    width,
+    height,
+    duration: isImage ? null : duration,
+    fps: isImage ? null : fps,
+    hasAudio,
+    colorSpace: tag(video.color_space),
+    colorPrimaries: tag(video.color_primaries),
+    colorTransfer: tag(video.color_transfer),
+    videoDuration: isImage ? null : videoDuration,
+  };
 }
 
 const even = (n: number) => Math.max(2, Math.round(n / 2) * 2);
@@ -98,29 +115,49 @@ export function fitBox(width: number, height: number, long: number, short: numbe
   return { width: even(width * scale), height: even(height * scale) };
 }
 
-/** Matrices swscale can read a YUV source with, by ffprobe's name. */
-const MATRICES: Record<string, string> = { bt709: "bt709", smpte170m: "smpte170m", bt470bg: "bt470bg", bt2020nc: "bt2020", bt2020c: "bt2020", fcc: "fcc", smpte240m: "smpte240m" };
+/** swscale's matrix constants (`auto`, `bt601`, `bt470`, `smpte170m`, `bt709`, `fcc`, `smpte240m`, `bt2020`), by ffprobe's name. */
+const MATRICES: Record<string, string> = { bt709: "bt709", smpte170m: "smpte170m", bt470bg: "bt601", bt2020nc: "bt2020", bt2020c: "bt2020", fcc: "fcc", smpte240m: "smpte240m" };
 
 /**
- * The matrix to read the source's YUV with. Untagged sources are read as players do: BT.709 from 720 lines up, BT.601
- * below. RGB sources have none (the matrix is ignored).
+ * Whether the source is HDR or wide gamut (BT.2020 primaries, PQ or HLG). Converting only its matrix to BT.709 and
+ * tagging it BT.709 would show it flat and washed out, so its own tags are kept until tone mapping exists (ADR-0072).
  */
-export function sourceMatrix(p: Pick<Probe, "colorSpace" | "height">): string {
-  return (p.colorSpace && MATRICES[p.colorSpace]) || ((p.height ?? 1080) >= 720 ? "bt709" : "smpte170m");
+export function isWideColour(p: Pick<Probe, "colorPrimaries" | "colorTransfer" | "colorSpace">): boolean {
+  return p.colorPrimaries === "bt2020" || p.colorTransfer === "smpte2084" || p.colorTransfer === "arib-std-b67" || p.colorSpace === "bt2020nc" || p.colorSpace === "bt2020c";
+}
+
+/**
+ * The matrix to read the source's YUV with. Untagged sources are read as players do: BT.709 for HD (1280 wide or more,
+ * or taller than 576 lines), BT.601 below. RGB sources have none (the matrix is ignored).
+ */
+export function sourceMatrix(p: Pick<Probe, "colorSpace" | "width" | "height">): string {
+  const hd = (p.width ?? 1920) >= 1280 || (p.height ?? 1080) > 576;
+  return (p.colorSpace && MATRICES[p.colorSpace]) || (hd ? "bt709" : "smpte170m");
 }
 
 /** ffmpeg arguments for the web version: H.264 High, capped CRF, keyframes every N seconds, BT.709 tagged (ADR-0072). */
 export function webVideoArgs(input: string, output: string, p: Probe, o: MediaOptions): { args: string[]; width: number; height: number } {
   const web = fitBox(p.width ?? 1920, p.height ?? 1080, o.long, o.short);
   const gop = Math.max(1, Math.round((p.fps && p.fps > 0 ? p.fps : 25) * o.keyframeSeconds));
+  const matrix = sourceMatrix(p);
+  const wide = isWideColour(p);
+  // Wide-colour sources keep the tags they came with (only the ones they have); everything else becomes BT.709.
+  const colourTags = wide
+    ? [
+        ...(p.colorSpace ? ["-colorspace", p.colorSpace] : []),
+        ...(p.colorPrimaries ? ["-color_primaries", p.colorPrimaries] : []),
+        ...(p.colorTransfer ? ["-color_trc", p.colorTransfer] : []),
+        "-color_range", "tv",
+      ]
+    : ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"];
   const args = [
     "-v", "error", "-y", "-i", input,
     "-map", "0:v:0", "-map", "0:a:0?",
-    "-vf", `scale=${web.width}:${web.height}:flags=lanczos:in_color_matrix=${sourceMatrix(p)}:out_color_matrix=bt709:out_range=tv,format=yuv420p`,
+    "-vf", `scale=${web.width}:${web.height}:flags=lanczos:in_color_matrix=${matrix}:out_color_matrix=${wide ? matrix : "bt709"}:out_range=tv,format=yuv420p`,
     "-c:v", "libx264", "-preset", o.preset, "-crf", String(o.crf), "-profile:v", "high",
     "-maxrate", `${o.maxrate}k`, "-bufsize", `${o.maxrate * 2}k`,
     "-g", String(gop), "-keyint_min", String(gop),
-    "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
+    ...colourTags,
     "-c:a", "aac", "-b:a", `${o.audioBitrate}k`, "-ac", "2",
     "-movflags", "+faststart",
     output,
@@ -140,11 +177,16 @@ export async function makeVideoRenditions(input: string, dir: string, p: Probe, 
   await runTool("ffmpeg", web.args);
   out.push({ kind: "web", file: join(dir, "web.mp4"), mime: "video/mp4", width: web.width, height: web.height });
 
-  const duration = p.duration ?? 0;
+  // The picture's own length: audio may run on past the last frame.
+  const duration = p.videoDuration ?? p.duration ?? 0;
   // A frame at the very end may not decode: stay a little before it.
   const posterAt = duration > 0 ? Math.min(duration * (o.posterPosition / 100), Math.max(0, duration - 0.1)) : 0;
   const poster = fit(w, h, o.posterWidth);
-  await runTool("ffmpeg", ["-v", "error", "-y", "-ss", posterAt.toFixed(3), "-i", input, "-frames:v", "1", "-vf", jpegScale(poster.width, poster.height, p), "-q:v", "3", join(dir, "poster.jpg")]);
+  const posterFile = join(dir, "poster.jpg");
+  const grab = (at: number) => runTool("ffmpeg", ["-v", "error", "-y", "-ss", at.toFixed(3), "-i", input, "-frames:v", "1", "-vf", jpegScale(poster.width, poster.height, p), "-q:v", "3", posterFile]);
+  await grab(posterAt);
+  // A seek past the last frame writes nothing and still succeeds: take the first frame then.
+  if (posterAt > 0 && !(await stat(posterFile).catch(() => null))) await grab(0);
   out.push({ kind: "poster", file: join(dir, "poster.jpg"), mime: "image/jpeg", width: poster.width, height: poster.height });
 
   // Scrub sprite: frames evenly spread over the clip, tiled in a grid; the client picks frame floor(x / width * frames).

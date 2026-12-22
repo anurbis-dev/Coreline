@@ -45,9 +45,10 @@ How the worker uses them:
 - **Size.** The size caps the long and the short side, whichever the orientation: 1080p fits 1920 × 1080 landscape and 1080 × 1920 portrait. Nothing is upscaled. Before, only the width was capped, so a portrait clip stayed 1080 × 1920 and a 2.39:1 scope clip was 1920 × 804. Both are still the same.
 - **Bitrate.** H.264 High at the chosen CRF, capped with `-maxrate` and `-bufsize` (twice the peak). Simple scenes stay at their CRF size; only busy ones hit the cap.
 - **Keyframes.** `-g` and `-keyint_min` are the frame rate × the keyframe interval (24 at 23.976 fps): seeking and frame stepping in the player decode at most one second. Scene cuts still add keyframes.
-- **Colour.** The source matrix is read from ffprobe. An untagged source is read as players read it: BT.709 from 720 lines up, BT.601 below.
+- **Colour.** The source matrix is read from ffprobe. An untagged source is read as players read it: BT.709 for HD (1280 px wide or more, or taller than 576 lines), BT.601 below.
   - The web version is converted to BT.709 limited range and tagged `bt709` (matrix, primaries, transfer, range).
   - Posters and filmstrips are converted to BT.601 full range, which is what JPEG viewers read.
+- **Poster time.** The poster and the filmstrip use the picture's own length, not the container's: audio can run on longer. A seek past the last frame writes nothing and still succeeds, so the worker then takes the first frame.
 - **Audio.** AAC, down-mixed to stereo: a browser plays 5.1 AAC badly or not at all, and review needs stereo.
 - **Layout.** Filmstrip tiles stay 10 per row. The layout is stored with the sprite (ADR-0013 amendment), so any frame count works with the existing client.
 
@@ -112,6 +113,6 @@ Posters and filmstrips: the old defaults and the new ones are the same (10 %, 12
 - **Files.** Ordinary footage makes web versions about 40–50 % larger than before, and busy footage smaller. An administrator who prefers small files sets CRF 21–23 or a 2 s keyframe interval.
 - **Encode time.** About 1.7× the old `veryfast` time. `veryfast` stays available.
 - **Colour.** RGB sources and every poster and filmstrip now show the right colours. Earlier renditions keep the shift until they are made again.
-- **HDR.** Sources (BT.2020 with PQ or HLG) are converted to BT.709 without tone mapping and look flat. That was wrong before too. Tone mapping is a later rendition option.
+- **HDR.** Sources with BT.2020 primaries or a PQ or HLG transfer are not converted. They keep their own matrix and tags, as they did before, so browsers that understand HDR show them right. Their JPEG posters and filmstrips still look flat. Tone mapping to SDR (zscale with tonemap) is a later option.
 - **CLI.** `coreline settings set media.videoSize=2160p media.videoQuality=18` works through the existing settings command. `coreline settings reset media.videoSize` goes back to the default.
 - **Measurements.** The numbers above come from 6 s clips on a 4-vCPU container. They give ratios, not absolute times on the studio's server.

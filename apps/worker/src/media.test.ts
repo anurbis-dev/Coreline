@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { createTestDb, skipWithoutDb, type TestDb } from "../../server/src/db/testing.ts";
 import { DiskStorage, StorageRegistry } from "../../server/src/files/storage.ts";
 import { MEDIA_QUEUE, PgBossMediaQueue } from "../../server/src/files/queue.ts";
-import { fit, fitBox, probe, processFile, runTool, sourceMatrix, webVideoArgs } from "./media.ts";
+import { fit, fitBox, isWideColour, makeVideoRenditions, probe, processFile, runTool, sourceMatrix, webVideoArgs } from "./media.ts";
 import { mediaOptions } from "../../server/src/files/media-settings.ts";
 import { loadSettings, SETTINGS } from "../../server/src/settings.ts";
 import { deleteDueOriginals, FileService } from "../../server/src/files/files.ts";
@@ -33,11 +33,23 @@ test("fitBox caps the long and the short side in either orientation, never upsca
   assert.deepEqual(fitBox(640, 360, 3840, 2160), { width: 640, height: 360 });
 });
 
-test("untagged sources are read as players read them: BT.709 from 720 lines, BT.601 below", () => {
-  assert.equal(sourceMatrix({ colorSpace: null, height: 1080 }), "bt709");
-  assert.equal(sourceMatrix({ colorSpace: null, height: 576 }), "smpte170m");
-  assert.equal(sourceMatrix({ colorSpace: "bt470bg", height: 1080 }), "bt470bg");
-  assert.equal(sourceMatrix({ colorSpace: "bt2020nc", height: 2160 }), "bt2020");
+test("untagged sources are read as players read them: BT.709 for HD, BT.601 below", () => {
+  assert.equal(sourceMatrix({ colorSpace: null, width: 1920, height: 1080 }), "bt709");
+  assert.equal(sourceMatrix({ colorSpace: null, width: 1280, height: 534 }), "bt709", "widescreen HD below 720 lines");
+  assert.equal(sourceMatrix({ colorSpace: null, width: 720, height: 576 }), "smpte170m");
+  assert.equal(sourceMatrix({ colorSpace: "bt470bg", width: 1920, height: 1080 }), "bt601", "swscale's constant name");
+  assert.equal(sourceMatrix({ colorSpace: "bt2020nc", width: 3840, height: 2160 }), "bt2020");
+});
+
+test("HDR and wide-gamut sources keep their own colour tags instead of a BT.709 label", () => {
+  const hlg = { kind: "video" as const, width: 1920, height: 1080, duration: 4, fps: 30, hasAudio: false, colorSpace: "bt2020nc", colorPrimaries: "bt2020", colorTransfer: "arib-std-b67" };
+  assert.equal(isWideColour(hlg), true);
+  assert.equal(isWideColour({ colorSpace: "bt709", colorPrimaries: "bt709", colorTransfer: "bt709" }), false);
+  const defaults = Object.fromEntries(Object.entries(SETTINGS).map(([k, v]) => [k, v.default])) as unknown as Parameters<typeof mediaOptions>[0];
+  const { args } = webVideoArgs("in.mov", "web.mp4", hlg, mediaOptions(defaults));
+  const after = (flag: string) => args[args.indexOf(flag) + 1];
+  assert.deepEqual([after("-colorspace"), after("-color_primaries"), after("-color_trc")], ["bt2020nc", "bt2020", "arib-std-b67"]);
+  assert.match(after("-vf")!, /in_color_matrix=bt2020:out_color_matrix=bt2020/);
 });
 
 test("the default settings give H.264 High, CRF 20 capped at 16 Mbit/s, 1 s keyframes, BT.709 tags, AAC 128k", () => {
@@ -156,6 +168,18 @@ describe("media processing", { skip: skipWithoutDb || (hasFfmpeg ? false : "ffmp
     assert.deepEqual([r.scrub.extra.columns, r.scrub.extra.rows, r.scrub.extra.tileWidth], [10, 2, 160]);
     assert.equal(r.poster.width, 320);
     assert.equal((await loadSettings(db.pool))["media.filmstripFrames"], 60);
+  });
+
+  test("a poster asked for past the last frame (audio longer than the picture) falls back to the first frame", async () => {
+    const clip = join(src, "short-picture.mov");
+    await runTool("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=25:duration=2", "-f", "lavfi", "-i", "sine=frequency=440:duration=4", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", clip]);
+    const p = await probe(clip);
+    assert.ok(p.videoDuration! < 2.5 && p.duration! > 3.5, "the picture is shorter than the container");
+    const dir = await mkdtemp(join(tmpdir(), "media-poster-"));
+    const defaults = Object.fromEntries(Object.entries(SETTINGS).map(([k, v]) => [k, v.default])) as unknown as Parameters<typeof mediaOptions>[0];
+    // Taken from the container's duration, 90 % would be 3.6 s: past the picture.
+    const out = await makeVideoRenditions(clip, dir, { ...p, videoDuration: null }, { ...mediaOptions(defaults), posterPosition: 90 });
+    assert.equal((await probe(out.find((r) => r.kind === "poster")!.file)).kind, "image");
   });
 
   test("images get web and thumbnail versions; other files are kept as they are", async () => {
