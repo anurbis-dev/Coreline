@@ -174,6 +174,50 @@ describe("thumbnails (ADR-0028)", { skip: skipWithoutDb }, () => {
     await db.pool.query("UPDATE renditions SET extra = $2 WHERE file_id = $1 AND kind = 'scrub'", [mov.id, JSON.stringify({ frames: 60, columns: 10, rows: 5 })]);
     assert.equal((await thumbs("admin", "shot"))[shot].scrub, undefined, "an incomplete layout is left out");
   });
+  test("a project's banner as a picture column: small and large pictures, its colour, the reader's permissions (ADR-0078)", async () => {
+    await meta.createField(null, "project", { key: "banner", label: "Banner", type: "image" });
+    const pano = await file("pano.png", "image/png", 50 * 1024 ** 2, [
+      ["thumb", "image/webp"],
+      ["web", "image/webp"],
+    ]);
+    await db.pool.query("UPDATE renditions SET extra = $2 WHERE file_id = $1 AND kind = 'thumb'", [pano.id, JSON.stringify({ color: "#3366aa" })]);
+    const hidden = await call("admin", "POST", "/api/batch", { ops: [{ op: "create", type: "project", fields: { name: "Hidden", banner: { id: pano.id } } }] });
+    assert.equal(hidden.status, 200, JSON.stringify(hidden.body));
+    const current = (await call("admin", "POST", "/api/query", { type: "project", filter: { field: "id", op: "is", value: ids.project } })).body.records[0];
+    const set = await call("admin", "POST", "/api/batch", { ops: [{ op: "update", type: "project", id: ids.project, version: current.version, fields: { banner: { id: pano.id } } }] });
+    assert.equal(set.status, 200, JSON.stringify(set.body));
+    const read = async (who: string, columns: unknown[]) => call(who, "POST", "/api/query", { type: "project", sort: [{ field: "id" }], columns });
+
+    const big = await read("admin", [{ picture: { field: "banner", large: true } }]);
+    assert.equal(big.status, 200, JSON.stringify(big.body));
+    const pic = big.body.records.find((r: { id: number }) => r.id === ids.project).columns["@picture:banner"];
+    assert.equal(pic.file, pano.id);
+    assert.equal(pic.color, "#3366aa");
+    assert.match(pic.url, new RegExp(`^/api/media/${pano.id}/thumb\\?`));
+    assert.match(pic.large.url, new RegExp(`^/api/media/${pano.id}/web\\?`), "the web rendition, never the 50 MB original");
+    // Without `large` only the small picture; the thumbnail column carries the colour too.
+    const small = (await read("admin", [{ picture: { field: "banner" }, key: "b" }])).body.records.find((r: { id: number }) => r.id === ids.project).columns.b;
+    assert.equal(small.large, undefined);
+    assert.equal((await call("admin", "POST", "/api/columns", { type: "project", ids: [ids.project], columns: [{ picture: { field: "banner" } }] })).body.values[ids.project!]["@picture:banner"].color, "#3366aa");
+
+    // Only readers of the project get its banner; a reader who may not see the field cannot ask for it.
+    await perms.saveRole("one_project", "One project", [{ entityType: "project", ops: ["view"], where: { field: "id", op: "is", value: ids.project } }]);
+    await perms.saveRole("no_banner", "No banner", [{ entityType: "project", ops: ["view"], fields: { view: ["name"] } }]);
+    await auth.createUser({ login: "cid", name: "Cid", password: "cid-password-1" });
+    await auth.createUser({ login: "dee", name: "Dee", password: "dee-password-1" });
+    await perms.assignRole("one_project", { userId: 3 });
+    await perms.assignRole("no_banner", { userId: 4 });
+    tokens.cid = (await auth.login("cid", "cid-password-1"))!.token;
+    tokens.dee = (await auth.login("dee", "dee-password-1"))!.token;
+    const cid = await read("cid", [{ picture: { field: "banner", large: true } }]);
+    assert.deepEqual(cid.body.records.map((r: { id: number }) => r.id), [ids.project], "the other project is not read at all");
+    assert.equal((await read("dee", [{ picture: { field: "banner" } }])).status, 400);
+
+    // Bad specs are refused.
+    for (const spec of [{ picture: { field: "name" } }, { picture: { field: "nope" } }, { picture: "banner" }, { picture: { field: "banner", size: 1 } }, { picture: { field: "banner", large: "yes" } }])
+      assert.equal((await read("admin", [spec])).status, 400, JSON.stringify(spec));
+  });
+
   test("realtime marks thumbnails stale when their sources change, and export keeps the sources", async () => {
     const schema = await meta.load();
     const access = await perms.accessFor({ id: 1, isAdmin: true } as Parameters<PermissionService["accessFor"]>[0], schema);

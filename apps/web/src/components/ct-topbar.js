@@ -1,6 +1,7 @@
 // The top of every page (ADR-0034): the global bar (inbox, my tasks, projects, people, studio data, search, the user's
 // menu) and, inside a project, the project bar: a project switcher and the project's entity types, ordered by the
-// studio's `ui.projectNav` setting (ADR-0045), with the rest under "More".
+// studio's `ui.projectNav` setting (ADR-0045), with the rest under "More". With a project banner (ADR-0078) the bar is
+// tinted with it, blurred and darkened, outside the overview, with the banner's colour as a strip under it.
 
 import { t } from "../i18n/index.js";
 import { api } from "../lib/api.js";
@@ -14,6 +15,7 @@ import { SCHEMA_EVENT, UNREAD_EVENT, realtime } from "../lib/realtime.js";
 import { recordHref } from "../lib/record-paths.js";
 import { navigate } from "../lib/router.js";
 import { addRecent, cleanRecent, projectTabs, switcherProjects } from "../lib/project-nav.js";
+import { BANNER_FIELD, bannerField, isOverviewPath, watchProject } from "../lib/project-banner.js";
 import { widgetsOf } from "../lib/overview.js";
 import { readPersonal, writePersonal } from "../lib/personal-storage.js";
 import { loadSchema } from "../lib/schema.js";
@@ -72,20 +74,30 @@ const SWITCHER_LIMIT = 50;
  * Projects the reader may see (the server filters by permissions), not only those they are a member of: an
  * administrator is often a member of none. The recent ones, wherever they are, and the ones changed last.
  * @param {number[]} recent
- * @returns {Promise<{ id: number, display: string }[]>}
+ * Each with its banner's colour when known (ADR-0078): the small picture's column, so no big picture is signed.
+ * @returns {Promise<{ id: number, display: string, color?: string }[]>}
  */
 async function switchableProjects(recent) {
   const schema = await loadSchema();
   const field = schema.entityTypes.find((x) => x.key === "project")?.displayField ?? null;
+  const columns = bannerField(schema) ? [{ key: "color", picture: { field: BANNER_FIELD } }] : [];
   /** @param {object} body */
-  const query = async (body) => /** @type {{ records: { id: number, fields: Record<string, unknown> }[] }} */ (await api("POST", "/query", { type: "project", ...body })).records;
+  const query = async (body) =>
+    /** @type {{ records: { id: number, fields: Record<string, unknown>, columns?: Record<string, any> }[] }} */ (await api("POST", "/query", { type: "project", ...body, ...(columns.length ? { columns } : {}) })).records;
   const [latest, visited] = await Promise.all([
     query({ sort: [{ field: "updated_at", dir: "desc" }], limit: SWITCHER_LIMIT }),
     recent.length ? query({ filter: { field: "id", op: "in", value: recent }, limit: recent.length }) : [],
   ]);
-  /** @type {Map<number, { id: number, display: string }>} */
+  /** @type {Map<number, { id: number, display: string, color?: string }>} */
   const out = new Map();
-  for (const r of [...visited, ...latest]) out.set(r.id, { id: r.id, display: field && typeof r.fields[field] === "string" ? /** @type {string} */ (r.fields[field]) : `#${r.id}` });
+  for (const r of [...visited, ...latest]) {
+    const color = r.columns?.color?.color;
+    out.set(r.id, {
+      id: r.id,
+      display: field && typeof r.fields[field] === "string" ? /** @type {string} */ (r.fields[field]) : `#${r.id}`,
+      ...(typeof color === "string" && /^#[0-9a-fA-F]{6}$/.test(color) ? { color } : {}),
+    });
+  }
   return [...out.values()];
 }
 
@@ -178,6 +190,16 @@ export class CtTopbar extends HTMLElement {
    * @type {{ projectId: number, schema: unknown, ui: unknown, name: string, admin: boolean, current: unknown, overviewHref: string | null } | null}
    */
   projectDrawn = null;
+  /** The project whose banner is watched, as `id:withBanner`, and how to stop. */
+  bannerKey = "";
+  /** @type {(() => void) | null} */
+  stopBanner = null;
+  /** @type {import("../lib/project-banner.js").Banner | null} */
+  banner = null;
+  /** The blurred picture behind the project bar: one element, kept across redraws so it does not load again. */
+  backdrop = h("span", { class: "ct-bar__backdrop", "aria-hidden": "true" });
+  /** @type {HTMLImageElement} */
+  backdropImg = /** @type {HTMLImageElement} */ (h("img", { class: "ct-bar__backdrop-img", alt: "", decoding: "async", fetchpriority: "low" }));
   onUnread = () => this.drawCounts();
   onNames = () => void this.drawProject();
   /** Whether the reader has the workload page. */
@@ -217,6 +239,9 @@ export class CtTopbar extends HTMLElement {
     links.removeEventListener(NAMES_EVENT, this.onNames);
     realtime.removeEventListener(SCHEMA_EVENT, this.onSchema);
     uiSettings.removeEventListener("change", this.onUiSettings);
+    this.watchBanner(null, false);
+    // Drawn afresh when attached again, so the banner is watched again too.
+    this.projectDrawn = null;
     this.stopTasks?.();
     this.stopTasks = null;
   }
@@ -403,6 +428,7 @@ export class CtTopbar extends HTMLElement {
     if (projectId === null) {
       this.project.hidden = true;
       this.projectDrawn = null;
+      this.watchBanner(null, false);
       render(this.project);
       return;
     }
@@ -433,6 +459,7 @@ export class CtTopbar extends HTMLElement {
           if (here) a.setAttribute("aria-current", "page");
           else a.removeAttribute("aria-current");
         }
+        this.applyBanner(projectId);
         return;
       }
       this.projectDrawn = drawn;
@@ -494,9 +521,61 @@ export class CtTopbar extends HTMLElement {
         ),
         admin ? iconButton({ icon: "settings", label: t("nav.projectSettings"), onclick: () => navigate(`/admin/projects/${projectId}`) }) : null,
       );
+      // The banner is read after the bar is drawn, so it never delays it; its picture fades in when loaded.
+      this.project.prepend(this.backdrop);
+      this.watchBanner(projectId, Boolean(bannerField(schema)));
+      this.applyBanner(projectId);
     } catch {
       this.project.hidden = true;
     }
+  }
+
+  /**
+   * Watches the project's banner (ADR-0078) while its pages are open; null stops.
+   * @param {number | null} projectId
+   * @param {boolean} withBanner whether the reader's schema has the banner field
+   */
+  watchBanner(projectId, withBanner) {
+    const key = projectId === null ? "" : `${projectId}:${withBanner}`;
+    if (key === this.bannerKey) return;
+    this.stopBanner?.();
+    this.stopBanner = null;
+    this.bannerKey = key;
+    this.banner = null;
+    if (projectId === null) return this.applyBanner(null);
+    this.applyBanner(projectId);
+    this.stopBanner = watchProject(projectId, withBanner, (state) => {
+      this.banner = state.banner;
+      this.applyBanner(projectId);
+    });
+  }
+
+  /**
+   * Tints the bar with the banner outside the overview (whose large header shows it): the small picture, blurred and
+   * darkened behind a scrim (CSS), and the banner's colour as a strip under the bar. Without a picture the bar is plain.
+   * @param {number | null} projectId
+   */
+  applyBanner(projectId) {
+    const b = this.banner;
+    const url = projectId !== null && b?.url && !isOverviewPath(location.pathname, projectId) ? b.url : null;
+    const bar = this.project;
+    bar.classList.toggle("ct-bar--banner", url !== null);
+    if (url && b?.color) bar.style.setProperty("--ct-banner-color", b.color);
+    else bar.style.removeProperty("--ct-banner-color");
+    const img = this.backdropImg;
+    if (!url) {
+      img.classList.remove("ct-bar__backdrop-img--shown");
+      return;
+    }
+    if (img.getAttribute("src") === url) return;
+    img.classList.remove("ct-bar__backdrop-img--shown");
+    img.onload = () => {
+      if (img.getAttribute("src") === url) img.classList.add("ct-bar__backdrop-img--shown");
+    };
+    // A picture that cannot be loaded leaves the scrim over the bar's own colour: tabs stay readable.
+    img.onerror = null;
+    img.src = url;
+    if (!this.backdrop.contains(img)) this.backdrop.append(img);
   }
 
   /**
@@ -514,7 +593,12 @@ export class CtTopbar extends HTMLElement {
       // Without the list the menu still offers the details and all projects.
     }
     const { recent, others } = switcherProjects(visible, visited);
-    const item = (/** @type {{ id: number, display: string }} */ p) => ({ label: p.display, active: p.id === projectId, onSelect: () => navigate(`/projects/${p.id}`) });
+    const item = (/** @type {{ id: number, display: string, color?: string }} */ p) => ({
+      label: p.display,
+      active: p.id === projectId,
+      ...(p.color ? { swatch: p.color } : {}),
+      onSelect: () => navigate(`/projects/${p.id}`),
+    });
     anchor.setAttribute("aria-expanded", "true");
     openMenu({
       anchor,
