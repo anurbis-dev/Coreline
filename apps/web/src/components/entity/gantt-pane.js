@@ -8,12 +8,15 @@
 // it waits for ends is marked. A focused bar moves with the arrow keys (Shift: its end, Alt: its start), saved once
 // the keys rest. A split task (ADR-0071) is drawn as its segments joined by a line across each pause: dragging a
 // segment moves it alone, dragging the line moves the whole task; Alt+click or the menu splits it at a day, and the
-// menu joins the parts around a pause.
+// menu joins the parts around a pause. Dragging across the empty part of a row opens the create dialog for a new task
+// on the days dragged, with the row's link and group fields filled in (ADR-0071).
 
 import { t } from "../../i18n/index.js";
 import { api } from "../../lib/api.js";
 import { h, render } from "../../lib/dom.js";
-import { barOf, defaultRange, dragDates, farLinks, partAt, splitDatesOf, startsTooEarly, todayDay, upstreamOf, valueOf } from "../../lib/gantt.js";
+import { canCreateHere, formFields } from "../../lib/create-form.js";
+import { openCreateRecord } from "./create-record.js";
+import { barOf, defaultRange, dragDates, drawnTaskFields, farLinks, partAt, splitDatesOf, startsTooEarly, todayDay, upstreamOf, valueOf } from "../../lib/gantt.js";
 import { joinPause, moveSegment, splitAt } from "/shared/schedule.ts";
 import { saveField } from "../../lib/save.js";
 import { choicesOf } from "../../lib/schema.js";
@@ -159,7 +162,7 @@ export class GanttPane {
     const zoom = ZOOMS.indexOf(this.dayWidth());
     render(
       this.bar,
-      h("span", { class: "ct-gantt__title" }, t("gantt.title")),
+      h("span", { class: "ct-gantt__title", title: t("gantt.drawHint") }, t("gantt.title")),
       iconButton({ icon: "minus", label: t("gantt.zoomOut"), onclick: () => this.setZoom(Math.max(0, zoom - 1)) }),
       iconButton({ icon: "plus", label: t("gantt.zoomIn"), onclick: () => this.setZoom(Math.min(ZOOMS.length - 1, zoom + 1)) }),
       h("button", { type: "button", class: "ct-button ct-gantt__today", onclick: () => this.scrollToDay(todayDay()) }, t("gantt.today")),
@@ -215,6 +218,8 @@ export class GanttPane {
     this.head.style.height = headHeight;
     this.bar.style.height = headHeight;
     this.el.style.setProperty("--ct-gantt-day", `${this.dayWidth()}px`);
+    // Empty parts of rows draw new tasks for readers who may create them.
+    this.el.classList.toggle("ct-gantt--draw", this.canDrawTask());
     this.el.style.setProperty("--ct-table-row", `${this.rowHeight()}px`);
     this.el.style.setProperty("--ct-gantt-today", `${this.x(todayDay())}px`);
     // The scale changes only with the zoom and the range.
@@ -539,7 +544,12 @@ export class GanttPane {
     if (e.button !== 0) return;
     let target = /** @type {HTMLElement} */ (e.target);
     let barEl = /** @type {HTMLElement | null} */ (target.closest("[data-task]"));
-    if (!barEl) return;
+    if (!barEl) {
+      // A mouse drag on an empty part draws a new task (the Gantt is a desktop panel); touch and pen drags scroll.
+      const rowEl = /** @type {HTMLElement | null} */ (target.closest(".ct-gantt__row[data-id]"));
+      if (rowEl && e.pointerType === "mouse" && this.canDrawTask()) this.drawTask(e, rowEl);
+      return;
+    }
     const id = Number(barEl.dataset.task);
     // The keys follow the bar pressed now, not the one moved with them before; it keeps the focus through redraws.
     this.focusTask = id;
@@ -609,6 +619,74 @@ export class GanttPane {
     barEl.addEventListener("pointermove", move);
     barEl.addEventListener("pointerup", up);
     barEl.addEventListener("pointercancel", up);
+  }
+
+  /** Whether the reader may create tasks on this page with their dates, which drawing one needs. */
+  canDrawTask() {
+    const type = this.page.type;
+    if (!type || !this.page.schema || this.page.editing || !canCreateHere(type, this.page.projectId)) return false;
+    // Dates the reader's create form cannot set would be dropped from the dialog: the drag would look like nothing.
+    const form = formFields(type);
+    return form.some((f) => f.key === this.gm.start.key) && form.some((f) => f.key === this.gm.end.key);
+  }
+
+  /**
+   * Draws a new task across the empty part of a row: a ghost bar follows the pointer over whole days, and on release
+   * the create dialog opens with those days as its dates and what the row implies (`drawnTaskFields`). On the row of
+   * a task without dates, the drag gives that task its dates instead. A short drag is nothing.
+   * The dialog is the one way records are created (defaults, required fields, the role's form, undo).
+   * @param {PointerEvent} e
+   * @param {HTMLElement} rowEl
+   */
+  drawTask(e, rowEl) {
+    e.preventDefault();
+    rowEl.setPointerCapture(e.pointerId);
+    const startX = e.clientX;
+    const first = this.dayAt(startX);
+    const ghost = h("div", { class: "ct-gantt__ghost", "aria-hidden": "true" });
+    /** @param {number} x */
+    const span = (x) => {
+      const day = this.dayAt(x);
+      return { from: Math.min(first, day), to: Math.max(first, day) + 1 };
+    };
+    const place = (/** @type {number} */ x) => {
+      const s = span(x);
+      ghost.style.left = `${this.x(s.from)}px`;
+      ghost.style.width = `${(s.to - s.from) * this.dayWidth()}px`;
+    };
+    // Rows are not redrawn meanwhile, so the ghost stays.
+    this.page.editing = true;
+    const move = (/** @type {PointerEvent} */ m) => {
+      if (Math.abs(m.clientX - startX) < CLICK) return;
+      if (!ghost.isConnected) rowEl.append(ghost);
+      place(m.clientX);
+    };
+    const up = (/** @type {PointerEvent} */ u) => {
+      rowEl.removeEventListener("pointermove", move);
+      rowEl.removeEventListener("pointerup", up);
+      rowEl.removeEventListener("pointercancel", up);
+      ghost.remove();
+      this.page.editing = false;
+      this.page.scheduleDraw();
+      if (u.type !== "pointerup" || Math.abs(u.clientX - startX) < CLICK) return;
+      const { from, to } = span(u.clientX);
+      const record = this.page.view?.records.get(Number(rowEl.dataset.id));
+      // The row's own task has no dates yet: the drag schedules it rather than making a second task for its shot.
+      if (record && !barOf(record.fields, this.gm)) {
+        const dates = drawnTaskFields(this.gm, from, to, null, []);
+        void this.schedule(record, { start: /** @type {string} */ (dates[this.gm.start.key]), end: /** @type {string} */ (dates[this.gm.end.key]) });
+        return;
+      }
+      const groupKeys = this.page.config?.group.map((g) => g.field) ?? [];
+      const type = this.page.type;
+      const schema = this.page.schema;
+      if (!type || !schema) return;
+      const initial = drawnTaskFields(this.gm, from, to, record?.fields ?? null, groupKeys);
+      void openCreateRecord({ schema, type, projectId: this.page.projectId, initial }).catch((err) => showError(err));
+    };
+    rowEl.addEventListener("pointermove", move);
+    rowEl.addEventListener("pointerup", up);
+    rowEl.addEventListener("pointercancel", up);
   }
 
   /**

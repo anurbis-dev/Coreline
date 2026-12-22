@@ -6007,6 +6007,22 @@ a.ct-overview__part:focus-visible {
   opacity: 1;
 }
 
+/* Drawing a new task across the empty part of a row (ADR-0071). */
+.ct-gantt--draw .ct-gantt__row:not(.ct-gantt__row--group) {
+  cursor: crosshair;
+}
+
+.ct-gantt__ghost {
+  position: absolute;
+  top: 20%;
+  height: 60%;
+  box-sizing: border-box;
+  pointer-events: none;
+  background: color-mix(in srgb, var(--ct-accent) 15%, transparent);
+  border: 1px dashed var(--ct-accent);
+  border-radius: 4px;
+}
+
 /* A split task (ADR-0071): its segments over a line across the pauses. The label lets presses through to the part
    under it, so a press on a segment moves the segment and one on the line moves the whole task. */
 .ct-gantt__task--split {
