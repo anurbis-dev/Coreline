@@ -57,3 +57,39 @@ export function groupPeople(people, groupName) {
     .map(([id, list]) => ({ id, name: id === null ? "" : groupName(id), people: list }))
     .sort((a, b) => (a.id === null ? 1 : b.id === null ? -1 : a.name.localeCompare(b.name)));
 }
+
+/**
+ * Where each row of a windowed grid starts, from the rows' heights: `offsets[i]` is row i's top, the last entry the
+ * total height (ADR-0064 amendment of 2026-12-22: a whole studio has too many cells to draw at once).
+ * @param {number[]} heights
+ */
+export function rowOffsets(heights) {
+  const out = [0];
+  for (const h of heights) out.push((out[out.length - 1] ?? 0) + h);
+  return out;
+}
+
+/**
+ * The rows to draw for a view from `top` to `top + height` (pixels from the first row), with `margin` rows more on
+ * each side: `first` included, `last` excluded.
+ * @param {number[]} offsets from `rowOffsets`
+ * @param {number} top
+ * @param {number} height
+ * @param {number} margin
+ */
+export function windowRange(offsets, top, height, margin) {
+  const rows = offsets.length - 1;
+  // The last row starting at or above a position.
+  const rowAt = (/** @type {number} */ y) => {
+    let lo = 0;
+    let hi = rows - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if ((offsets[mid] ?? 0) <= y) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo;
+  };
+  if (rows <= 0) return { first: 0, last: 0 };
+  return { first: Math.max(0, rowAt(top) - margin), last: Math.min(rows, rowAt(top + height) + 1 + margin) };
+}

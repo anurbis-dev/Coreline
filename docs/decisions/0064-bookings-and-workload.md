@@ -159,3 +159,53 @@ Details kept from before:
 - a cell's tasks are read when it is opened.
 
 That is a product choice (the cell popover would wait for its tasks), so it is not taken here. Stored weekly rows (option 2) are not needed yet.
+
+## Amendment (2026-12-22): the grid carries sums, a cell's tasks are read when it is opened
+
+The owner chose the response change left open on 2026-12-15. Measured again on 500 people and 200,000 tasks (`docs/benchmarks/2026-12-22-workload-cells.md`), a whole studio over 26 weeks took 431 ms p95 on the server and close to a second to draw in the browser.
+
+**The response.**
+
+- `POST /api/workload` cells hold `capacity`, `taskDays`, `booked`, `leave`, `load`, `over` and `count` (the tasks with work in the week). They no longer list their tasks. The board's weekly line (ADR-0073) reads the same fields and is unchanged.
+- `POST /api/workload/cell` `{ week, person, project?, timeZone? }` returns one person's week under the same rules and permissions:
+  - `cell`: the same sums as the grid's cell;
+  - `tasks`: `{ id, name, projectId, days }`, most days first, at most 500, `more` for the rest; `name` is null when the reader cannot see the name field;
+  - `bookings`: the person's bookings that week as records the reader may see.
+  - It is 404 when the reader cannot see the person.
+- CLI: `coreline workload --cell PERSON [--from DATE] [--project ID] [--tz ZONE]`.
+
+**How the grid is read.**
+
+- **Tasks as one text.** The tasks' values (assignees, sharers, bid, start and end relative to the first Monday) come back as one `string_agg` text, built by PostgreSQL's parallel workers. A scanner reads it character by character and adds each task to the sums at once, with no object per task. Row-by-row results cost more to send and parse than the grid's arithmetic.
+- **Tasks without dates** are summed in SQL by assignee list (count and bids), in a second statement run beside the first.
+- **Bookings** are read beside the tasks.
+- **Sums** go into flat arrays, a slot per person and week, as whole millionths of a day. The database hands tasks over in no fixed order, and floating sums in another order could round a cell to another hundredth from one read to the next.
+- **A few people** (50 or fewer: a cell, the board's columns, a small group) are found through the assignee index first: a containment test per person on a multi-link (GIN), the column on a single link.
+- **A cut grid** (more than 200,000 tasks) still keeps the first tasks by id: a second, ordered statement reads them.
+
+**Rejected, with measurements:**
+
+- **The whole aggregation in SQL**, as the 2026-12-15 note expected: 250 to 450 ms. A row per task, person and week costs more in PostgreSQL than the JavaScript sums.
+- **Stored weekly rows** (option 2): still not needed.
+
+**The page.** It drew all 13,000 cells of a whole studio, which took 820 to 980 ms in Chromium. Now:
+
+- the grid scrolls inside the page;
+- only rows near the view are drawn (row heights measured once, spacers around them), so about 50 rows are in the page;
+- rows still in range are kept while scrolling, so a focused cell stays focused.
+
+A cell's popover shows the grid's sums at once and "Loading tasks…" until the cell read answers; a failed read says so with Try again.
+
+**Result (p95, server, JSON included):**
+
+| Request | Before | After |
+|---|---|---|
+| Whole studio, 26 weeks | 431 ms | 136 ms |
+| Whole studio, 12 weeks | 231 ms | 95 ms |
+| One project, 26 weeks | 239 ms | 90 ms |
+| One department | 116 ms | 55 ms |
+| A cell | — | 34 to 52 ms |
+
+The answer is a third of its size, and drawing the grid takes 35 to 65 ms.
+
+**Holidays.** When the calendar gets holidays (ADR-0071), the sums pick them up through the shared `workdaysBetween`. None of the calendar is computed in SQL.

@@ -6971,10 +6971,20 @@ a.ct-overview__part:focus-visible {
 }
 
 /* The workload page (ADR-0064): people × weeks, the load as a bar, overbooked weeks in red. */
+/* The page fills the main area; the grid scrolls inside it, and only its rows in view are drawn. */
+ct-workload {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
 .ct-workload {
   display: flex;
+  flex: 1;
   flex-direction: column;
   gap: var(--ct-space-3);
+  min-height: 0;
   padding: var(--ct-space-4);
 }
 
@@ -7003,7 +7013,14 @@ a.ct-overview__part:focus-visible {
 }
 
 .ct-workload__body {
-  overflow-x: auto;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.ct-workload__rows {
+  display: contents;
 }
 
 .ct-workload__grid {

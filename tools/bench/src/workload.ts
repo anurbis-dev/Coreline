@@ -1,7 +1,8 @@
-// Workload benchmark (ADR-0064): POST /api/workload's server code on a project of 100k tasks, 300 people and their
-// bookings. The ADR asks the per-read computation to stay within the read budget of docs/ARCHITECTURE.md (150 ms
-// server-side); stored weekly rows (its option 2) come only if it does not.
-// Usage: DATABASE_URL=... node src/workload.ts [--tasks 100000] [--out report.md]
+// Workload benchmark (ADR-0064): POST /api/workload's server code on a project of 100k tasks (200k in all), 500 people
+// and their bookings, and POST /api/workload/cell's (a cell's tasks, read when it is opened). The ADR asks the
+// per-read computation to stay within the read budget of docs/ARCHITECTURE.md (150 ms server-side). Each measured call
+// includes JSON.stringify of the answer, as the route sends it.
+// Usage: DATABASE_URL=... node src/workload.ts [--tasks 100000] [--people 500] [--out report.md]
 // The target database is wiped. Bulk data is loaded with SQL; everything measured goes through server code.
 
 import { writeFile } from "node:fs/promises";
@@ -9,7 +10,7 @@ import { createPool } from "../../../apps/server/src/db/pool.ts";
 import { migrate } from "../../../apps/server/src/db/migrate.ts";
 import { MetaService } from "../../../apps/server/src/meta/meta.ts";
 import { adminAccess } from "../../../apps/server/src/auth/permissions.ts";
-import { readWorkload } from "../../../apps/server/src/people/workload.ts";
+import * as workload from "../../../apps/server/src/people/workload.ts";
 import type { WorkloadModel } from "../../../apps/server/src/people/workload-model.ts";
 import type { TasksModel } from "../../../apps/server/src/tasks/model.ts";
 import { summarize, type Summary } from "./stats.ts";
@@ -22,7 +23,7 @@ const arg = (name: string, fallback: string) => {
 /** Tasks in the measured project; as many again are spread over four other projects. */
 const TASKS = Number(arg("--tasks", "100000"));
 const OUT = arg("--out", "");
-const PEOPLE = 300;
+const PEOPLE = Number(arg("--people", "500"));
 const DEPARTMENTS = 7;
 const BOOKINGS = 3000;
 const BUDGET = 150;
@@ -108,7 +109,7 @@ const admin = adminAccess({ id: 1, login: "bench", name: "Bench", email: null, i
 const models = { model: workloadModel, tasks: tasksModel };
 
 const WARMUP = 3;
-const RUNS = 20;
+const RUNS = 30;
 async function measure(fn: () => Promise<unknown>): Promise<Summary> {
   for (let i = 0; i < WARMUP; i++) await fn();
   const sample: number[] = [];
@@ -121,19 +122,34 @@ async function measure(fn: () => Promise<unknown>): Promise<Summary> {
 }
 
 const from = "2026-05-04";
-const cases: Array<[string, () => Promise<{ people: unknown[]; truncated: boolean }>]> = [
-  ["Studio, all 300 people, 12 weeks", () => readWorkload(pool, schema, admin, models, { from, weeks: 12 })],
-  ["Studio, all 300 people, 26 weeks", () => readWorkload(pool, schema, admin, models, { from, weeks: 26 })],
-  ["Project 1 (100k tasks), all people, 12 weeks", () => readWorkload(pool, schema, admin, models, { from, weeks: 12, project: 1 })],
-  ["Project 1, one department, 12 weeks", () => readWorkload(pool, schema, admin, models, { from, weeks: 12, project: 1, group: 1 })],
-  ["Studio, all people, 4 weeks", () => readWorkload(pool, schema, admin, models, { from, weeks: 4 })],
+const { readWorkload } = workload;
+// The cell read is new in the amendment of 2026-12-22; this file also runs against the code before it.
+const readCell = (workload as { readWorkloadCell?: typeof workload.readWorkloadCell }).readWorkloadCell;
+const served = async (p: Promise<unknown>) => JSON.stringify(await p);
+// The board's weekly capacity line (ADR-0073): one week for the people with a column.
+const columns = Array.from({ length: 60 }, (_, i) => 1 + i * 5);
+const cases: Array<[string, () => Promise<string>]> = [
+  [`Studio, all ${PEOPLE} people, 26 weeks`, () => served(readWorkload(pool, schema, admin, models, { from, weeks: 26 }))],
+  [`Studio, all ${PEOPLE} people, 12 weeks`, () => served(readWorkload(pool, schema, admin, models, { from, weeks: 12 }))],
+  [`Studio, all ${PEOPLE} people, 4 weeks`, () => served(readWorkload(pool, schema, admin, models, { from, weeks: 4 }))],
+  ["Project 1 (100k tasks), all people, 26 weeks", () => served(readWorkload(pool, schema, admin, models, { from, weeks: 26, project: 1 }))],
+  ["Project 1 (100k tasks), all people, 12 weeks", () => served(readWorkload(pool, schema, admin, models, { from, weeks: 12, project: 1 }))],
+  ["Project 1, one department, 12 weeks", () => served(readWorkload(pool, schema, admin, models, { from, weeks: 12, project: 1, group: 1 }))],
+  ["Board week: 60 people, 1 week", () => served(readWorkload(pool, schema, admin, models, { from, weeks: 1, people: columns }))],
+  ...(readCell
+    ? ([
+        ["Cell: one person's week, studio", () => served(readCell(pool, schema, admin, models, { week: "2026-06-08", person: 7 }))],
+        ["Cell: one person's week, project 1", () => served(readCell(pool, schema, admin, models, { week: "2026-06-08", person: 7, project: 1 }))],
+      ] as Array<[string, () => Promise<string>]>)
+    : []),
 ];
-const rows: Array<[string, Summary, boolean]> = [];
+const rows: Array<[string, Summary, boolean, number]> = [];
 for (const [name, fn] of cases) {
-  const truncated = (await fn()).truncated;
+  const first = await fn();
+  const truncated = (JSON.parse(first) as { truncated?: boolean }).truncated === true;
   const s = await measure(fn);
-  rows.push([name, s, truncated]);
-  console.log(`${name.padEnd(48)} p50 ${s.p50.toFixed(1)} ms  p95 ${s.p95.toFixed(1)} ms${truncated ? "  (truncated)" : ""}`);
+  rows.push([name, s, truncated, first.length]);
+  console.log(`${name.padEnd(48)} p50 ${s.p50.toFixed(1)} ms  p95 ${s.p95.toFixed(1)} ms  ${(first.length / 1024).toFixed(0)} KB${truncated ? "  (truncated)" : ""}`);
 }
 
 if (OUT) {
@@ -141,13 +157,13 @@ if (OUT) {
   const lines = [
     `# Workload benchmark, ${new Date().toISOString().slice(0, 10)}`,
     "",
-    "`tools/bench/src/workload.ts`: schema through `MetaService`, data bulk-loaded with SQL, every measured call through the server's `readWorkload` (ADR-0064) as an administrator.",
+    "`tools/bench/src/workload.ts`: schema through `MetaService`, data bulk-loaded with SQL, every measured call through the server's `readWorkload` / `readWorkloadCell` (ADR-0064) as an administrator, including `JSON.stringify` of the answer.",
     "",
     `Dataset: ${TASKS.toLocaleString("en")} tasks in project 1 (${(TASKS * 2).toLocaleString("en")} in all) over 2026, ${PEOPLE} people in ${DEPARTMENTS} departments, ${BOOKINGS.toLocaleString("en")} bookings. ${version}. ${RUNS} runs after ${WARMUP} warm-up runs.`,
     "",
-    "| Request | p50 ms | p95 ms | max ms | Budget |",
-    "|---|---|---|---|---|",
-    ...rows.map(([name, s, cut]) => `| ${name}${cut ? " (truncated)" : ""} | ${s.p50.toFixed(1)} | ${s.p95.toFixed(1)} | ${s.max.toFixed(1)} | ${s.p95 <= BUDGET ? "pass" : "**fail**"} (${BUDGET}) |`),
+    "| Request | p50 ms | p95 ms | max ms | Answer | Budget |",
+    "|---|---|---|---|---|---|",
+    ...rows.map(([name, s, cut, size]) => `| ${name}${cut ? " (truncated)" : ""} | ${s.p50.toFixed(1)} | ${s.p95.toFixed(1)} | ${s.max.toFixed(1)} | ${(size / 1024).toFixed(0)} KB | ${s.p95 <= BUDGET ? "pass" : "**fail**"} (${BUDGET}) |`),
     "",
   ];
   await writeFile(OUT, lines.join("\n"));

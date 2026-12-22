@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { isWorkday, workdaysBetween } from "@coreline/shared";
-import { computeWorkload, dayOfDate, mondayOf } from "./workload.ts";
+import { computeWorkload, dayOfDate, mondayOf, parseTaskLines, WorkloadSum, type WorkTask } from "./workload.ts";
 
 const mon = dayOfDate("2027-01-04");
 const ann = { id: 1, name: "Ann", group: null };
@@ -22,8 +22,55 @@ test("a bid spreads over working days and assignees; one date counts on that day
   ], []);
   const a = g.people[0]!;
   assert.deepEqual(a.weeks.map((w) => w.taskDays), [2.2, 1.8]);
-  assert.deepEqual(a.weeks[0]!.tasks, [{ id: 10, days: 1.2 }, { id: 11, days: 1 }]);
+  assert.deepEqual(a.weeks.map((w) => w.count), [2, 1], "the grid counts a cell's tasks");
+  assert.equal("tasks" in a.weeks[0]!, false, "and does not list them (ADR-0064 amendment of 2026-12-22)");
   assert.deepEqual(g.people[1]!.unscheduled, { count: 1, days: 2 });
+});
+
+test("with detail, a cell lists its tasks, most days first", () => {
+  const g = computeWorkload(mon, 1, [ann], [
+    { id: 10, assignees: [1, 2], bid: 6, start: mon + 3, end: mon + 9 },
+    { id: 11, assignees: [1], bid: 1, start: mon, end: null },
+  ], [], { detail: true });
+  const w = g.people[0]!.weeks[0]!;
+  assert.deepEqual(w.tasks, [{ id: 10, days: 1.2 }, { id: 11, days: 1 }]);
+  assert.equal(w.count, 2);
+  assert.throws(() => new WorkloadSum(mon, 1, [ann]).detailed(), /detail/);
+});
+
+test("the sums do not depend on the order tasks come in", () => {
+  // Thirds of a day add up to other hundredths in another order as floats; whole millionths do not.
+  const tasks: WorkTask[] = Array.from({ length: 300 }, (_, i) => ({ id: i + 1, assignees: [1], shares: 3, bid: 1 + (i % 7) / 3, start: mon + (i % 5), end: mon + 4 + (i % 9) }));
+  const json = (list: WorkTask[]) => JSON.stringify(computeWorkload(mon, 3, [ann], list, []));
+  const first = json(tasks);
+  for (let k = 0; k < 5; k++) {
+    const shuffled = tasks.map((t) => [Math.sin(t.id * (k + 1)), t] as const).sort((x, y) => x[0] - y[0]).map(([, t]) => t);
+    assert.equal(json(shuffled), first);
+  }
+});
+
+test("task lines: ids, bids, missing values, lists of people and of other types", () => {
+  const seen: unknown[][] = [];
+  const visit = (...v: unknown[]) => seen.push([v[0], [...(v[1] as number[])], ...v.slice(2)]);
+  const text = [
+    "7 1 4.5 0 4 12",
+    "8 2 2   3,4",
+    "9 1  -3 2 ",
+    '10 3 6 1 1 [{"id": 5, "type": "person"}, {"id": 1, "type": "vendor"}, {"id": 6, "type": "person"}]',
+  ].join("\n");
+  parseTaskLines(text, true, "person", 1, visit);
+  assert.deepEqual(seen, [
+    [7, [12], 1, 4.5, 0, 4],
+    [8, [3, 4], 2, 2, null, null],
+    [9, [], 1, null, -3, 2],
+    [10, [5, 6], 3, 6, 1, 1],
+  ]);
+  seen.length = 0;
+  parseTaskLines("1 7200 10 11 3", false, "person", 1 / 3600 / 8, visit);
+  assert.deepEqual(seen, [[0, [3], 1, 0.25, 10, 11]], "a duration bid in days; no id");
+  seen.length = 0;
+  parseTaskLines("", false, "person", 1, visit);
+  assert.deepEqual(seen, []);
 });
 
 test("leave lowers capacity; bookings are planned load; overbooking", () => {

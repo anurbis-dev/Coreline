@@ -638,3 +638,26 @@ Board view (owner request "Доска", ADR-0073; two or three PRs, `stage/p21-b
   - **Measured** (`docs/benchmarks/2026-12-22-board-capacity.md`, 100k tasks with dates, 600 bookings): the week of 60 columns 80 ms p95; hiding empty lanes 0.6 ms.
   - **Screenshots:** `board-capacity.png`, `board-capacity-phone.png`, `board-lanes-hidden.png`, `board-lanes-empty-shown.png` in `docs/plans/shotgrid-parity/p21/`.
 - Follow-up: the grid's grouping (`computeGroups`) also reads every record 200 at a time; it could take `BOARD_PAGE` too.
+
+Performance, the whole-studio workload grid (`stage/p24-workload-speed`, 2026-12-22; ADR-0064 amendment of 2026-12-22, `docs/benchmarks/2026-12-22-workload-cells.md`):
+- **Owner's choice.** The grid carries sums only; a cell's tasks load when it is opened.
+- **Before** (500 people, 200k tasks, 3,000 bookings, JSON included): whole studio over 26 weeks 431 ms p95 on the server, 3.8 MB answer, 820–980 ms to draw in Chromium.
+- **Server (`apps/server/src/people/workload.ts`):**
+  - cells are `{ capacity, taskDays, booked, leave, load, over, count }`, without task lists;
+  - tasks come back as one `string_agg` text (parallel in PostgreSQL), scanned by `parseTaskLines` straight into `WorkloadSum`: flat arrays, whole millionths of a day, so the order rows arrive in cannot change a rounded cell;
+  - tasks without dates are summed by assignee list in a second statement run beside the first;
+  - bookings are read beside the tasks;
+  - 50 people or fewer use the assignee index (`@>` per person, or the link column);
+  - a cut grid still keeps the first tasks by id.
+- **Cell read.** `POST /api/workload/cell { week, person, project?, timeZone? }` (`readWorkloadCell`) returns the same sums, the tasks with names and days (500 at most, then `more`) and the person's bookings that week, under the reader's permissions. It is 404 for a person the reader cannot see. CLI: `coreline workload --cell PERSON [--from DATE] [--project ID] [--tz ZONE]`.
+- **Web (`ct-workload.js`):**
+  - the popover shows the sums at once, then "Loading tasks…", then the list; a failure says so with Try again;
+  - the grid scrolls inside the page (it used to be clipped in the wide layout) and draws only the rows near the view (`rowOffsets`, `windowRange` in `lib/workload.js`), keeping rows in range while scrolling;
+  - live refresh is unchanged (stale watches read the grid again).
+- **After (p95, server):** whole studio 26 weeks 136 ms (p50 122), 12 weeks 95 ms, 4 weeks 86 ms; a 100k-task project 90 ms (26 weeks) and 59 ms (12 weeks); one department 55 ms; the board's week of 60 people 55 ms; a cell 34–52 ms.
+- **After (browser):** the answer is 1.2 MB; the grid is drawn in 35–65 ms (about 50 rows in the page); a 60 px scroll step is p95 10 ms.
+- **Board.** Its weekly capacity line (ADR-0073) reads the same fields and is unchanged.
+- **Margin.** The 26-week whole studio has the least: it relies on PostgreSQL's two default parallel workers. Without them the tasks statement takes about 120 ms instead of 60.
+- **Rejected after measuring:** the full aggregation in SQL (250–450 ms) and `json_agg`. Details in the benchmark note.
+- **Screenshots:** `docs/plans/shotgrid-parity/p24/` (grid, cell loading, cell, failed cell read, phone).
+- **Holidays (p23).** They come through the shared `workdaysBetween`; nothing of the calendar is in SQL.

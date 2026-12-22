@@ -1753,6 +1753,13 @@
   "workload.days": "{days} d",
   "workload.thisProject": "This project",
   "workload.bookingLine": "{kind} {from} – {to}",
+  "workload.cellLoading": "Loading tasks…",
+  "workload.cellFailed": "Could not read this week's tasks: {error}",
+  "workload.retry": "Try again",
+  "workload.moreTasks": {
+    "one": "and {count} more task",
+    "other": "and {count} more tasks"
+  },
   "admin.templates": "Task templates",
   "templateAdmin.off": "Task templates are off: the task model names no template types. Set them in the tasks.model setting (coreline settings set tasks.model=…).",
   "templateAdmin.intro": "A template is a set of tasks for one type. Applying it creates the missing tasks with their steps and order; applying again adds only what is missing.",
