@@ -87,7 +87,7 @@ Trash        trash list [--type T] [--project ID] [--limit N] [--all]   (ADR-007
              trash put TYPE --ids 1,2 [--expect N] | trash restore TYPE --ids 1,2 [--expect N]   (a parent's tasks go and come back with it; prints tx for undo)
              trash purge TYPE --ids 1,2 --yes   (ADR-0081; administrators; deletes records in the Trash for good, with what went along; cannot be undone)
 Duplicate    duplicate TYPE --ids 1,2 [--expect N] [--suffix TEXT]   (copies the fields you may see and edit; names get " (copy)"; prints tx for undo)
-Import       import TYPE FILE|- [--map COLUMN=field,...] [--match FIELD] [--project ID] [--dry-run] [--tz ZONE]   (ADR-0063; CSV with a header row)
+Import       import TYPE FILE|- [--map COLUMN=field,...] [--match FIELD|id] [--blanks skip|clear] [--project ID] [--dry-run] [--tz ZONE]   (ADR-0063, ADR-0083; CSV with a header row)
              import TYPE FILE.edl --edl --fps N [--start FRAME] [--handles N] --map name=code,cut_in=cut_in,... (EDL columns: order, name, reel,
                   clip, duration, source_in, source_out, record_in, record_out, head_in, cut_in, cut_out, tail_out; undo with the printed tx)
 Lists        links TYPE ID FIELD                          (an ordered list field, e.g. a playlist's versions; ADR-0043)
@@ -426,6 +426,7 @@ async function importFile(rest: string[], io: Io): Promise<unknown> {
   const { values, positionals } = parse(rest, {
     map: { type: "string" },
     match: { type: "string" },
+    blanks: { type: "string" },
     project: { type: "string" },
     "dry-run": { type: "boolean" },
     tz: { type: "string" },
@@ -434,7 +435,7 @@ async function importFile(rest: string[], io: Io): Promise<unknown> {
     start: { type: "string" },
     handles: { type: "string" },
   });
-  const [type, file] = need(positionals, 2, "import TYPE FILE|- [--map COLUMN=field,...] [--match FIELD] [--project ID] [--dry-run]");
+  const [type, file] = need(positionals, 2, "import TYPE FILE|- [--map COLUMN=field,...] [--match FIELD|id] [--blanks skip|clear] [--project ID] [--dry-run]");
   const text = file === "-" ? await io.readStdin() : await readFile(file!, "utf8");
   let header: string[];
   let rows: string[][];
@@ -472,6 +473,7 @@ async function importFile(rest: string[], io: Io): Promise<unknown> {
     rows,
     ...(values.project ? { project: int(values.project, "--project") } : {}),
     ...(values.match ? { match: values.match } : {}),
+    ...(values.blanks ? { blanks: values.blanks } : {}),
     ...(values["dry-run"] ? { dryRun: true } : {}),
     // Date-times without an offset are read in this computer's zone unless --tz says otherwise.
     timeZone: values.tz ?? Intl.DateTimeFormat().resolvedOptions().timeZone,

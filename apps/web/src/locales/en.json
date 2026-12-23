@@ -2696,5 +2696,52 @@
   "settings.trash": "Trash",
   "settings.retentionDays": "Delete from the Trash after",
   "settings.retentionDaysHint": "0 keeps records in the Trash until someone deletes them (the default). Otherwise a daily job deletes records in the Trash longer than this, with files nothing else uses.",
-  "settings.retentionOff": "Off"
+  "settings.retentionOff": "Off",
+  "cells.gridLabel": "Records. Arrows move between cells, Enter or F2 edits, Ctrl+C and Ctrl+V copy and paste.",
+  "cells.fillHandle": "Drag down to repeat these cells",
+  "cells.readOnly": "This cell cannot be edited here.",
+  "cells.readOnlyAll": "None of these columns can be changed here.",
+  "cells.tooMany": "At most {count} rows at once: select fewer rows.",
+  "cells.copied": {
+    "one": "Copied {count} cell",
+    "other": "Copied {count} cells"
+  },
+  "cells.copying": "Copying… loading the rows",
+  "cells.copyFailed": "Could not copy: the browser refused the clipboard. Try again with Ctrl+C.",
+  "cells.busy": "Still saving the last change; try again in a moment.",
+  "cells.pasting": {
+    "one": "Pasting {count} cell…",
+    "other": "Pasting {count} cells…"
+  },
+  "cells.filling": {
+    "one": "Filling {count} cell…",
+    "other": "Filling {count} cells…"
+  },
+  "cells.clearing": {
+    "one": "Clearing {count} cell…",
+    "other": "Clearing {count} cells…"
+  },
+  "cells.pasted": {
+    "one": "Pasted into {count} record.",
+    "other": "Pasted into {count} records."
+  },
+  "cells.filled": {
+    "one": "Filled {count} record.",
+    "other": "Filled {count} records."
+  },
+  "cells.cleared": {
+    "one": "Cleared cells of {count} record.",
+    "other": "Cleared cells of {count} records."
+  },
+  "cells.nothingChanged": "Nothing changed: the cells already hold these values.",
+  "cells.skipped": {
+    "one": "{count} column cannot be changed here and was left out.",
+    "other": "{count} columns cannot be changed here and were left out."
+  },
+  "cells.cut": "What did not fit past the last row or column was left out.",
+  "cells.refused": {
+    "one": "Nothing was changed: {count} cell was refused (marked in red).",
+    "other": "Nothing was changed: {count} cells were refused (marked in red)."
+  },
+  "cells.fillFailed": "Could not read the cells to repeat; try again."
 }
