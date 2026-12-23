@@ -12,6 +12,7 @@ import { AGGREGATE_OPS, facetCounts, groupCountsWithLimit, MAX_AGGREGATES, MAX_F
 import { SchemaCache } from "./schema-cache.ts";
 import { checkTasksModel, isTasksModel, modelFor, type TasksModel } from "../tasks/model.ts";
 import { checkWorkloadModel, isWorkloadModel, workloadFor } from "../people/workload-model.ts";
+import { checkMoneyModel, isMoneyModel, moneyFor } from "../money/model.ts";
 import { MAX_PEOPLE, MAX_WEEKS, readWorkload, readWorkloadCell } from "../people/workload.ts";
 import { applyTemplates, autoTemplates, MAX_APPLY_RECORDS } from "../tasks/templates.ts";
 import { MAX_MOVES, scheduleTask, type ScheduleInput } from "../tasks/schedule.ts";
@@ -46,6 +47,8 @@ import { registerDashboardRoutes } from "./dashboard-routes.ts";
 import { registerBaselineRoutes } from "./baseline-routes.ts";
 import { registerAutomationRoutes } from "./automation-routes.ts";
 import { AutomationError } from "../automation/service.ts";
+import { registerMoneyRoutes } from "./money-routes.ts";
+import { RateError } from "../money/rates.ts";
 import { registerSearchRoutes } from "./search-routes.ts";
 import { registerJournalRoutes } from "./journal-routes.ts";
 import { JournalError } from "../data/journal-log.ts";
@@ -219,6 +222,8 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
         settings["tasks.model"] = modelFor(all["tasks.model"], access);
         // The workload model as this reader sees it (ADR-0064).
         settings["workload.model"] = workloadFor(all["workload.model"], all["tasks.model"], access);
+        // The money model only for finance holders (ADR-0088).
+        settings["money.model"] = moneyFor(all["money.model"], all["tasks.model"], access);
         // Overview widgets naming a type or field the reader may not see are left out (ADR-0062).
         const overrides = Object.keys(all["ui.overview"].projects).map(Number);
         const seen = overrides.length
@@ -253,6 +258,17 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
             const checked = body["workload.model"] !== undefined ? workload : { ...workload, tasks: { ...workload.tasks, closed: [] } };
             const problem = checkWorkloadModel(await schemas.get(), checked, tasks);
             if (problem) throw new SettingsError(`workload.model: ${problem}`);
+          }
+        }
+        // The money model names schema keys and needs the task model's time logs (ADR-0088): checked when either changes.
+        if (body["money.model"] !== undefined || body["tasks.model"] !== undefined) {
+          const stored = await loadSettings(deps.pool);
+          const money = body["money.model"] !== undefined ? body["money.model"] : stored["money.model"];
+          const tasks = body["tasks.model"] !== undefined ? (body["tasks.model"] as TasksModel | null) : stored["tasks.model"];
+          if (money !== null && money !== undefined && isMoneyModel(money)) {
+            const problem = checkMoneyModel(await schemas.get(), money, tasks);
+            // A task model changed alone may switch costing off; the follower then says why (`/api/money/status`).
+            if (problem && body["money.model"] !== undefined) throw new SettingsError(`money.model: ${problem}`);
           }
         }
         // Feed rules name schema keys: checked against the schema they will run on (ADR-0079).
@@ -870,6 +886,9 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
         accessInProject: async (access, project) => deps.perms.accessInProject(access.user, await schemas.get(), project),
       });
 
+      // Money (ADR-0088): rates and costing, for finance holders.
+      registerMoneyRoutes(api, { pool: deps.pool, withSchemaRetry });
+
       const queryBody = {
         type: "object",
         required: ["type"],
@@ -1218,6 +1237,7 @@ function sendError(reply: FastifyReply, err: unknown): FastifyReply {
     const code = { 400: "invalid", 404: "not_found" }[err.status] ?? "invalid";
     return reply.code(err.status).send({ error: { code, message: err.message } });
   }
+  if (err instanceof RateError) return reply.code(err.status).send({ error: { code: err.status === 403 ? "forbidden" : err.status === 404 ? "not_found" : err.status === 409 ? "conflict" : "invalid", message: err.message } });
   if (err instanceof ExportBusyError) return reply.code(429).send({ error: { code: "busy", message: err.message } });
   if (err instanceof ViewError) {
     const code = { 400: "invalid", 403: "forbidden", 404: "not_found", 409: "conflict" }[err.status] ?? "invalid";

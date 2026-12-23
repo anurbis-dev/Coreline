@@ -3,7 +3,7 @@
 
 import { EMPTY_AUTOMATION, buildAutomation, type AutomationIndex, type RuleRow } from "../automation/rules.ts";
 import type pg from "pg";
-import { FIELD_TYPES, LIST_TYPES, NUMBER_TYPES, PUBLISH_FIELDS, TEXT_TYPES, checkFieldDefault, isEntityRef, type EntityTypeDef, type FieldDef, type FieldType, type Schema } from "@coreline/shared";
+import { FIELD_TYPES, LIST_TYPES, NUMBER_TYPES, PUBLISH_FIELDS, TEXT_TYPES, checkFieldDefault, isEntityRef, minorUnits, type EntityTypeDef, type FieldDef, type FieldType, type Schema } from "@coreline/shared";
 import type { FieldStorage, StorageResolver } from "../filter/compile.ts";
 import { appendEvents, inTransaction, notifyEvents, type NewEvent } from "../journal.ts";
 import { checkThumbnailSources, thumbnailSources, type ThumbnailSource } from "./thumbnail.ts";
@@ -285,6 +285,7 @@ export class MetaService {
       const dup = await c.query("SELECT 1 FROM fields WHERE entity_type = $1 AND key = $2", [entityType, input.key]);
       if (dup.rowCount) throw new MetaError(`field "${input.key}" already exists on "${entityType}"`);
       await checkSettings(c, input.type, settings);
+      checkFlags(settings, input.required ?? false, false);
       if ("default" in settings) {
         const value = await checkDefault(c, input.type, settings, settings.default);
         if (value === null) delete settings.default;
@@ -365,8 +366,9 @@ export class MetaService {
     await inTransaction(this.pool, async (c) => {
       const t = await this.liveType(c, key);
       if (patch.displayField !== undefined && patch.displayField !== null) {
-        const f = await c.query("SELECT type FROM fields WHERE entity_type = $1 AND key = $2 AND deleted_at IS NULL AND storage <> 'query'", [key, patch.displayField]);
+        const f = await c.query("SELECT type, settings FROM fields WHERE entity_type = $1 AND key = $2 AND deleted_at IS NULL AND storage <> 'query'", [key, patch.displayField]);
         if (!f.rowCount || !TEXT_TYPES.has(f.rows[0].type)) throw new MetaError(`display field "${patch.displayField}" must be a text field of "${key}"`);
+        if (f.rows[0].settings?.finance === true || f.rows[0].settings?.readOnly === true) throw new MetaError("a finance or read-only field cannot be the display field");
       }
       if (patch.core === false && key === PROJECT_TYPE) throw new MetaError("the project type is always a base type");
       const sets: Record<string, unknown> = {
@@ -426,6 +428,7 @@ export class MetaService {
         if (reason) throw new MetaError(`${entityType}.${key} is always used: it is ${ALWAYS_ON_TEXT[reason]}`);
       }
       const settings = patch.settings ? await mergeSettings(c, f, patch.settings) : f.settings;
+      checkFlags(settings, patch.required ?? f.required, t.display_field === key);
       // A unique field cannot have a default: the second record would clash (ADR-0030).
       if ((patch.unique ?? f.is_unique) && settings.default !== undefined) throw new MetaError("a unique field cannot have a default value");
       if (patch.unique !== undefined && patch.unique !== f.is_unique) {
@@ -637,8 +640,8 @@ export class MetaService {
     };
   }
 
-  private async liveType(c: pg.ClientBase, key: string): Promise<{ label: string; core: boolean; project_scoped: boolean; table_name: string }> {
-    const r = await c.query("SELECT label, core, project_scoped, table_name FROM entity_types WHERE key = $1 AND deleted_at IS NULL", [key]);
+  private async liveType(c: pg.ClientBase, key: string): Promise<{ label: string; core: boolean; project_scoped: boolean; table_name: string; display_field: string | null }> {
+    const r = await c.query("SELECT label, core, project_scoped, table_name, display_field FROM entity_types WHERE key = $1 AND deleted_at IS NULL", [key]);
     if (!r.rowCount) throw new MetaError(`unknown entity type "${key}"`);
     return r.rows[0];
   }
@@ -703,6 +706,8 @@ export class MetaService {
       if (Array.isArray(settings.targets)) def.targets = (settings.targets as string[]).filter((t) => types.has(t));
       if (f.type === "enum" || f.type === "multi_enum") def.values = ((settings.values as Array<{ key: string }> | undefined) ?? []).map((v) => v.key);
       if (typeof settings.decimals === "number") def.decimals = settings.decimals;
+      // Money rounds to its currency's minor unit unless the field says otherwise (ADR-0088).
+      else if (f.type === "currency" && typeof settings.currency === "string") def.decimals = minorUnits(settings.currency);
       if (f.type === "status") def.values = (statusLists.get(settings.statusList as string)?.statuses ?? []).map((s) => s.key);
       // The column layout is fixed when the field is created: a type column exists when it had several targets.
       const multiTarget = ((settings.targets as string[] | undefined)?.length ?? 0) > 1;
@@ -732,7 +737,7 @@ export class MetaService {
     // Default display field: name, code, or the first text field.
     for (const t of types.values()) {
       if (t.displayField && t.fields.has(t.displayField)) continue;
-      const text = [...t.fields.values()].filter((f) => !f.builtin && !f.def.computed && TEXT_TYPES.has(f.def.type) && f.def.type !== "longtext");
+      const text = [...t.fields.values()].filter((f) => !f.builtin && !f.def.computed && TEXT_TYPES.has(f.def.type) && f.def.type !== "longtext" && f.settings.finance !== true);
       (t as { displayField: string | null }).displayField = (text.find((f) => f.def.key === "name") ?? text.find((f) => f.def.key === "code") ?? text[0])?.def.key ?? null;
     }
     // Fields every project uses whatever the switches say (ADR-0031): what names a record and where its picture is.
@@ -854,6 +859,11 @@ async function mergeSettings(c: pg.ClientBase, f: { type: FieldType; settings: R
       if (v === null) delete out.rollup;
       else if (!isRollupShape(v)) throw new MetaError("rollup must be { type, via, field, rules: [{ all | any: [values], then }], else?, auto? }");
       else out.rollup = v;
+    } else if (k === "finance" || k === "readOnly") {
+      // ADR-0088: finance fields are seen by finance holders only; read-only fields are written by the server only.
+      if (v !== null && typeof v !== "boolean") throw new MetaError(`${k} must be true or false`);
+      if (v === true) out[k] = true;
+      else delete out[k];
     } else if (k === "fps" && f.type === "timecode") {
       if (!(typeof v === "number" && v > 0 && v <= 240)) throw new MetaError("fps must be above 0 and at most 240");
       out.fps = v;
@@ -902,6 +912,22 @@ async function checkDefault(c: pg.ClientBase, type: FieldType, settings: Record<
 
 function checkKey(key: string, what: string): void {
   if (!KEY_RE.test(key)) throw new MetaError(`${what} key "${key}" must be lowercase letters, digits and _, starting with a letter, at most 40 characters`);
+}
+
+/** The finance and read-only flags (ADR-0088): booleans; a finance field is neither required nor the display field. */
+function checkFlags(settings: Record<string, unknown>, required: boolean, display: boolean): void {
+  for (const k of ["finance", "readOnly"]) {
+    if (settings[k] === undefined) continue;
+    if (typeof settings[k] !== "boolean") throw new MetaError(`${k} must be true or false`);
+    if (settings[k] === false) delete settings[k];
+  }
+  // Nobody could give a value to a read-only field that a create needs, or name a record by it.
+  if (settings.readOnly === true && required && settings.default === undefined) throw new MetaError("a read-only field cannot be required without a default");
+  if (settings.readOnly === true && display) throw new MetaError("a read-only field cannot be the display field");
+  if (settings.finance !== true) return;
+  // Others could not create a record without it, nor name one: a finance field must be invisible to them without loss.
+  if (required) throw new MetaError("a finance field cannot be required: people without the finance ability could not create records");
+  if (display) throw new MetaError("a finance field cannot be the display field");
 }
 
 async function checkSettings(c: pg.ClientBase, type: FieldType, settings: Record<string, unknown>): Promise<void> {

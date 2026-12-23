@@ -156,6 +156,8 @@ export async function applyBatch(
      * Creates and updates only; `verify`, `extend` and `plan` are not run, nor the review note mirror.
      */
     collect?: boolean;
+    /** Why the batch's events were written (ADR-0079), when it is not a plain change: `cost` for the cost follower (ADR-0088). */
+    source?: string;
   } = {},
 ): Promise<WriteResult> {
   try {
@@ -277,8 +279,12 @@ async function applyBatchOnce(
       }
     }
     const events = new EventBuffer();
-    // A rule's change on a shifted task keeps its own source: Undo reverts it as the system (ADR-0087).
-    for (const r of all) if (r.event) events.add(!r.event.source && planned.has(`${r.event.entityType}:${r.event.entityId}`) ? { ...r.event, source: "cascade" } : r.event);
+    // A rule's change keeps its own source, also on a shifted task: Undo reverts it as the system (ADR-0087).
+    for (const r of all) {
+      if (!r.event) continue;
+      const source = r.event.source ?? (planned.has(`${r.event.entityType}:${r.event.entityId}`) ? "cascade" : options.source);
+      events.add(source ? { ...r.event, source } : r.event);
+    }
     // Notes mirrored from a review send their state and replies back to it in this transaction (ADR-0042).
     await noteWriteHook(client, schema, access, actorId, allOps, all, events);
     const seq = await events.flush(client, actorId);

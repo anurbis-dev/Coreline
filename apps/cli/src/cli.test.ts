@@ -1318,4 +1318,19 @@ describe("coreline tasks on the starter setup (ADR-0059)", { skip: skipWithoutDb
     assert.deepEqual(await cli(["baseline", "delete", String(made.id)]), { id: made.id, deleted: true });
     assert.deepEqual((await cli(["baseline", "list", "--project", String(ids.project)])).baselines, []);
   });
+
+  test("rates set|list|delete|status: rates with history (ADR-0088)", async () => {
+    const subject = `person:${ids.person}`;
+    const set = await cli(["rates", "set", subject, "62.5", "--from", "2026-01-01", "--bill", "120", "--note", "Senior"]);
+    assert.deepEqual([set.rate.cost, set.rate.bill, set.rate.unit, set.rate.effectiveFrom], ["62.5000", "120.0000", "hour", "2026-01-01"]);
+    await cli(["rates", "set", subject, "500", "--from", "2026-07-01", "--unit", "day"]);
+    const history = await cli(["rates", "list", "--subject", subject]);
+    assert.deepEqual(history.rates.map((r: { effectiveFrom: string }) => r.effectiveFrom), ["2026-07-01", "2026-01-01"]);
+    const current = await cli(["rates", "list", "--current", "--on", "2026-03-01"]);
+    assert.deepEqual(current.rates.map((r: { cost: string }) => r.cost), ["62.5000"]);
+    await cli(["rates", "delete", String(history.rates[0].id)]);
+    assert.equal((await cli(["rates", "list"])).rates.length, 1);
+    const status = await cli(["rates", "status"]);
+    assert.equal(status.on, false, "no money model on the starter setup yet");
+  });
 });
