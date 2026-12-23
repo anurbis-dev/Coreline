@@ -56,6 +56,7 @@ import { MemberError } from "../projects/members.ts";
 import { registerNotificationRoutes } from "./notification-routes.ts";
 import { NotificationError } from "../notifications/notifications.ts";
 import { MAX_VIEW_ROWS, ViewError, viewRead } from "../data/views.ts";
+import { ExportBusyError, registerExportRoutes } from "./export-routes.ts";
 import { PipelineError, PipelineService } from "../pipeline/pipeline.ts";
 import { PathError } from "@coreline/shared";
 import { FileError, type FileService } from "../files/files.ts";
@@ -70,6 +71,8 @@ export interface ApiDeps {
   secureCookies: boolean;
   /** Uploads and media (ADR-0013); without it file routes answer 503. */
   files?: FileService;
+  /** CSV exports (ADR-0084): how long a client may read nothing before its export ends; tests shorten it. */
+  exportIdleMs?: number;
   /** Login signed in without a password from this machine (ADR-0029); unset in every deployment. */
   localSignIn?: string;
   /** Path templates (ADR-0016); one is created when not given. */
@@ -175,6 +178,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
           (await queryRecords(deps.pool, access.schema, { type: PROJECT_TYPE, filter: { field: "id", op: "is", value: project }, limit: 1 }, access)).records.length > 0,
       });
       registerSearchRoutes(api, { pool: deps.pool, accessOf });
+      registerExportRoutes(api, { pool: deps.pool, accessOf, schema: () => schemas.get(), ...(deps.files ? { files: deps.files } : {}), ...(deps.exportIdleMs ? { idleMs: deps.exportIdleMs } : {}) });
       registerJournalRoutes(api, { pool: deps.pool, requireAdmin });
       registerMemberRoutes(api, { pool: deps.pool, perms: deps.perms, accessOf, requireAdmin, schema: () => schemas.get(), reload: () => schemas.reload() });
       registerDeckRoutes(api, { pool: deps.pool, decks: deps.decks ?? new DeckRouter(), signedIn, accessOf });
@@ -676,6 +680,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
                 columns: { type: "array", minItems: 1, maxItems: 200, items: { anyOf: [KEY, { type: "null" }] } },
                 rows: { type: "array", maxItems: MAX_IMPORT_ROWS, items: { type: "array", maxItems: 200, items: { type: "string", maxLength: 100000 } } },
                 match: KEY,
+                blanks: { type: "string", enum: ["skip", "clear"] },
                 dryRun: { type: "boolean" },
                 timeZone: TIME_ZONE,
               },
@@ -1168,6 +1173,7 @@ function sendError(reply: FastifyReply, err: unknown): FastifyReply {
     const code = { 400: "invalid", 404: "not_found" }[err.status] ?? "invalid";
     return reply.code(err.status).send({ error: { code, message: err.message } });
   }
+  if (err instanceof ExportBusyError) return reply.code(429).send({ error: { code: "busy", message: err.message } });
   if (err instanceof ViewError) {
     const code = { 400: "invalid", 403: "forbidden", 404: "not_found", 409: "conflict" }[err.status] ?? "invalid";
     return reply.code(err.status).send({ error: { code, message: err.message } });

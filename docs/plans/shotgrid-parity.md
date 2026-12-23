@@ -20,7 +20,7 @@ Gap: none / S (one PR) / M (2–3 PRs) / L (4+ PRs). Advice: take, rethink, skip
 | 4 | Keyboard in the grid | Arrows move the active cell, Enter edits, Tab next, type-to-edit | Double-click to edit only; the grid's key handler is Escape only (`ct-grid.js` `onKey`); no active cell | M | take |
 | 5 | Copy, paste, fill down | Copy cells, paste into a column of selected rows, drag-fill | No clipboard in the grid. `/api/import` already converts text cells per field type and links by name (`data/import.ts`) | M | take (copy as TSV, paste through the import converter); skip drag-fill handles, use "Fill down" in the menu |
 | 6 | Duplicate records | "Duplicate" on the menu | Absent | S | take (copy own fields, not links to children; optional "with tasks" via templates) |
-| 7 | Export CSV / Excel | Export the page as CSV or Excel | Absent (`packages/shared/src/csv.ts` parses only) | S | take CSV of the page's columns as the reader sees them, through a server route plus `coreline export`; skip a native .xlsx writer (CSV opens in Excel) |
+| 7 | Export CSV / Excel | Export the page as CSV or Excel | Done (ADR-0084, `stage/p29-csv-export`): streamed `POST /api/export/csv`, toolbar / selection / row menu, `coreline export csv` | S | take CSV of the page's columns as the reader sees them, through a server route plus `coreline export`; skip a native .xlsx writer (CSV opens in Excel) |
 | 8 | Import from Excel | CSV and Excel paste | CSV and EDL (`ct-import.js`, ADR-0063). No .xlsx; no paste of a copied spreadsheet range | S | take paste of tab-separated text into the import page; skip .xlsx parsing (a dependency for little gain) |
 | 9 | Fast bulk create | Blank row at the top of the grid, type and Tab on | Create dialog per record (`entity/create-record.js`), import for many | S | rethink: "Add another" in the create dialog plus paste-to-create in the grid; no blank editable row |
 | 10 | Drop a file on a cell or thumbnail | Drag a picture onto the thumbnail to set it | Upload only from the record page or the field editor; drops handled in review and the note composer only | S | take |
@@ -62,7 +62,7 @@ Best practice taken from ShotGrid (menu on the selection), Airtable (right-click
 | # | Stage | PRs (each small) |
 |---|---|---|
 | 1 | `stage/p27-row-menu` | (1) row context menu with the selection rule, Open / new tab / copy link, and the batch bar's existing actions moved in; (2) multi-field edit dialog on `bulk/update` (set, clear, shift, add/remove), then its dry run listing refused records; (3) delete and restore: bulk delete route + CLI, confirmation, Undo, "Show deleted" toggle |
-| 2 | `stage/p28-grid-keys` | (1) active cell, arrows, Enter / F2 edit, Tab, Escape; (2) copy as TSV, paste into a column through the import converter (`match` by id, dry run first); "Fill down"; (3) duplicate |
+| 2 | `stage/p28-grid-keyboard` (done, ADR-0083) | active cell, arrows, Enter / F2 edit, Tab, Escape; copy as TSV, paste into a range through the import converter (`match` by id, one request, Undo); fill down, clear, fill handle (duplicate was done in p27) |
 | 3 | `stage/p29-export` | (1) CSV export route of a view as the reader sees it + `coreline export`; (2) paste a spreadsheet range into the import page; "Add another" in the create dialog |
 | 4 | `stage/p30-email` | (1) SMTP adapter and per-person email setting; (2) digests and email for notification rules |
 | 5 | `stage/p31-webhooks` | ADR; (1) webhooks on journal events with a filter, signed, retried by pg-boss, CLI; (2) "when X then set Y" automations as data |

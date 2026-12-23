@@ -3,6 +3,7 @@
 // selection is selected first (`contextSelection`). Items the reader may not use are hidden; the server checks anyway.
 
 import { t } from "../../i18n/index.js";
+import { exportCsv } from "./export-csv.js";
 import { usedFields } from "../../lib/project-settings.js";
 import { MAX_REGENERATE_RECORDS, regenerableFields } from "../../lib/regenerate.js";
 import { MAX_BULK } from "../../lib/bulk-edit.js";
@@ -112,7 +113,11 @@ export function rowMenuItems(page, id, fieldKey) {
   if (edits.length) groups.push(edits);
 
   // 3. Copy the rows as tab-separated text of the visible columns, for a spreadsheet.
-  groups.push([{ label: one ? t("rowMenu.copyRow") : t("rowMenu.copyRows", { count }), disabled: tooMany, onSelect: () => void copyRows(page, ids) }]);
+  groups.push([
+    { label: one ? t("rowMenu.copyRow") : t("rowMenu.copyRows", { count }), disabled: tooMany, onSelect: () => void copyRows(page, ids) },
+    // The rows as a CSV file, through the server (ADR-0084): no row limit, values as the reader may see them.
+    { label: t("exportCsv.actionRows", { count }), disabled: Boolean(page.exporting), onSelect: () => void exportCsv(page, ids) },
+  ]);
 
   // 4. Actions moved in from the batch bar and the toolbar, shown when they apply.
   /** @type {MenuItem[]} */

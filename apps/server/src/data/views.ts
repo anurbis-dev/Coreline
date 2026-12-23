@@ -381,7 +381,9 @@ export async function viewRead(
   access: Access,
   id: number,
   project: number | null,
-): Promise<{ view: Pick<SavedView, "id" | "name" | "entityType" | "project">; columns: ViewColumn[]; filter: unknown; sort: SortKey[] }> {
+  /** A CSV export (ADR-0084) takes every column; a dashboard widget the first MAX_VIEW_COLUMNS. */
+  maxColumns = MAX_VIEW_COLUMNS,
+): Promise<{ view: Pick<SavedView, "id" | "name" | "entityType" | "project">; columns: ViewColumn[]; filter: unknown; sort: SortKey[]; groupBy: GroupLevel[] }> {
   const v = await getView(pool, access, id);
   if (!v.fits) throw new ViewError(403, `view ${id} filters by a field you cannot see`);
   const d = v.definition;
@@ -394,7 +396,7 @@ export async function viewRead(
   const layoutKeys = Array.isArray(d.layout?.columns)
     ? (d.layout.columns as unknown[]).map((c) => (typeof c === "string" ? c : (c as { key?: unknown } | null)?.key)).filter((k): k is string => typeof k === "string" && known.has(k))
     : [];
-  let order = [...new Set([...layoutKeys, ...fields, ...paths])].slice(0, MAX_VIEW_COLUMNS);
+  let order = [...new Set([...layoutKeys, ...fields, ...paths])].slice(0, maxColumns);
   // A view that names no columns (made through the API with a filter only) shows the record's name.
   if (!order.length && t.displayField && t.fields.has(t.displayField)) {
     order = [t.displayField];
@@ -404,5 +406,6 @@ export async function viewRead(
   const scope = project ?? v.project;
   const own = scope !== null && t.projectScoped ? { field: "project", op: "is", value: { type: "project", id: scope } } : null;
   const filter = d.filter && own ? { and: [d.filter, own] } : (own ?? d.filter ?? null);
-  return { view: { id: v.id, name: v.name, entityType: v.entityType, project: v.project }, columns, filter, sort: Array.isArray(d.sort) ? d.sort : [] };
+  const groupBy: GroupLevel[] = Array.isArray(d.groupBy) ? d.groupBy : typeof d.groupBy === "string" ? [{ field: d.groupBy, dir: "asc" }] : [];
+  return { view: { id: v.id, name: v.name, entityType: v.entityType, project: v.project }, columns, filter, sort: Array.isArray(d.sort) ? d.sort : [], groupBy: groupBy.filter((g) => usable(g.field)) };
 }
