@@ -59,6 +59,8 @@ import { DeckReleaseError, DeckReleases } from "../deck/releases.ts";
 import { DeckError, DeckRouter } from "../realtime/decks.ts";
 import { MemberError } from "../projects/members.ts";
 import { registerNotificationRoutes } from "./notification-routes.ts";
+import { registerMarkRoutes } from "./mark-routes.ts";
+import { MarkError } from "../people/marks.ts";
 import { NotificationError } from "../notifications/notifications.ts";
 import { MAX_VIEW_ROWS, ViewError, viewRead } from "../data/views.ts";
 import { ExportBusyError, registerExportRoutes } from "./export-routes.ts";
@@ -189,6 +191,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
       registerDeckRoutes(api, { pool: deps.pool, decks: deps.decks ?? new DeckRouter(), signedIn, accessOf });
       registerDeckReleaseRoutes(api, { releases: new DeckReleases(deps.pool, deps.files), files: deps.files, signedIn, requireAdmin });
       registerNotificationRoutes(api, { pool: deps.pool, accessOf, requireAdmin, schema: () => schemas.get() });
+      registerMarkRoutes(api, { pool: deps.pool, accessOf });
       registerSchemaAdminRoutes(api, { meta: deps.meta, requireAdmin, schema: () => schemas.get(), reload: () => schemas.reload(), describe: describeSchema });
 
       // Server settings (ADR-0015): administrators only; `null` resets a key to its default.
@@ -1233,7 +1236,7 @@ function sendError(reply: FastifyReply, err: unknown): FastifyReply {
     const code = { 400: "invalid", 403: "forbidden", 404: "not_found", 409: "conflict", 503: "unavailable" }[err.status] ?? "invalid";
     return reply.code(err.status).send({ error: { code, message: err.message } });
   }
-  if (err instanceof MemberError || err instanceof NotificationError) {
+  if (err instanceof MemberError || err instanceof NotificationError || err instanceof MarkError) {
     const code = { 400: "invalid", 404: "not_found" }[err.status] ?? "invalid";
     return reply.code(err.status).send({ error: { code, message: err.message } });
   }

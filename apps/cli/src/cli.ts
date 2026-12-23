@@ -125,6 +125,8 @@ Notifications notifications [--unread] [--reason mention|direct|following] [--li
              notifications rules | notifications rule-set KEY --json JSON|@FILE | notifications rule-delete KEY
              notifications import-rules FILE|-         (templates/notification-rules.json: { "rules": { KEY: rule } })
              follow TYPE ID [--remove] | follows
+Favourites   favourites | favourite TYPE ID [--remove]   (your starred records, ADR-0090; at most 500)
+             recents [--limit N] | recent TYPE ID       (records you opened last, at most 50; \`recent\` records an open)
 Storage      storage status | storage check NAME | storage move --to NAME [--from NAME] [--limit N]   (admin; ADR-0024)
              storage gdrive-auth --client-id ID --client-secret SECRET
                                                        (signs in to Google, creates the files folder, prints GDRIVE_ values)
@@ -343,6 +345,22 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
     }
     case "follows":
       return (await client(io)).call("GET", "/api/follows");
+    case "favourite": {
+      const { values, positionals } = parse(args.slice(1), { remove: { type: "boolean" } });
+      const [type, id] = need(positionals, 2, "favourite TYPE ID [--remove]");
+      await (await client(io)).call(values.remove ? "DELETE" : "PUT", `/api/me/favourites/${type}/${int(id, "ID")}`);
+      return { [values.remove ? "unstarred" : "starred"]: { type, id: Number(id) } };
+    }
+    case "favourites":
+      return (await client(io)).call("GET", "/api/me/favourites");
+    case "recent": {
+      const [type, id] = need(args.slice(1), 2, "recent TYPE ID");
+      return (await client(io)).call("PUT", `/api/me/recents/${type}/${int(id, "ID")}`);
+    }
+    case "recents": {
+      const { values } = parse(args.slice(1), { limit: { type: "string" } });
+      return (await client(io)).call("GET", `/api/me/recents${values.limit ? `?limit=${int(values.limit, "--limit")}` : ""}`);
+    }
     case "projects":
       return projects(args.slice(1), io);
     case "decks":
