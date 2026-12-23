@@ -45,14 +45,14 @@ How the Gantt reads a baseline:
   - A "Baseline" menu button in the Gantt bar (shown when the model has start and end fields): "None", the project's baselines (name and day taken), "Save baseline…" (a form with a name, default "Baseline <day>"; for readers who may edit both dates) and "Delete baseline <name>…" for the one shown (confirm). The choice is kept in the page config (`config.ganttBaseline`, an id).
   - Each task in the baseline gets a thin bar along the bottom of its row, from its baseline start to its end (one day wide for a milestone's one date; a tick on date-times), drawn under the live bar; it is in the variance color when the live end is later.
   - Tooltip: "Baseline" with its days, "Start" and "Finish" variance in working days on date fields (the studio calendar, `workdayDiff`, so Friday to Monday is one) or days on date-time fields, `+` later and `−` earlier; "Not in the baseline" for a task added since.
-  - A status line beside the critical path's: "Reading baseline…" only after 300 ms; an error with "Try again"; "Baseline <name> was deleted"; "Baseline <name> was taken on other date fields"; otherwise the baseline's name and how many tasks finish later than it.
+  - A status line under the critical path's: "Reading baseline…" only after 300 ms; an error with "Try again"; "Baseline <name> was deleted"; "Baseline <name> was taken on other date fields"; otherwise the baseline's name and how many tasks finish later than it.
   - The pane reads entries for the loaded tasks it has not read yet (5,000 per call), after the loaded rows rest (as the critical path does); entries never change, so an entry once read is kept until the choice changes.
 - **Phone.** The Gantt is a desktop panel (ADR-0059 amendment); the CLI and the API serve baselines anywhere.
 - **CLI.** `coreline baseline create [--project ID] --name NAME`, `coreline baseline list [--project ID]`, `coreline baseline show ID [--tasks] [--limit N]`, `coreline baseline delete ID`.
 
 ## Consequences
 
-- Budgets (no row of `docs/ARCHITECTURE.md` covers a snapshot; these are set here and measured in `docs/benchmarks/2026-12-23-gantt-baselines.md`): taking a baseline of 100,000 tasks under 3 s (a deliberate, rare action whose progress the Gantt shows); reading the entries of 5,000 loaded tasks under 300 ms (part of the Gantt's cold render, 800 ms); deleting a 100,000-task baseline under 3 s.
+- Budgets (no row of `docs/ARCHITECTURE.md` covers a snapshot; these are set here): taking a baseline of 100,000 tasks under 3 s (a deliberate, rare action whose progress the save form shows); reading the entries of 5,000 loaded tasks under 300 ms (part of the Gantt's cold render, 800 ms); deleting a 100,000-task baseline under 3 s. Measured in `docs/benchmarks/2026-12-23-gantt-baselines.md` (100,000 tasks, three runs): take 452–492 ms p50, read 16–21 ms, show with the visible count 27–74 ms, delete 28–32 ms. Migration 0036 ran in about 0.1 s on a populated 100,000-task copy after a `pg_dump` backup.
 - Each baseline of 100,000 tasks is 100,000 rows (about 10 MB with its index); 20 per project bounds a project at 2 million rows.
 - A baseline taken on fields the model no longer names stays readable (CLI, API) but is not drawn.
 - Variance is computed where the live dates are (the Gantt), not stored; the CLI shows the baseline's own dates.
