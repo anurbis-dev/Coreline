@@ -143,6 +143,8 @@ export async function applyBatch(
      * Creates and updates only; `verify`, `extend` and `plan` are not run, nor the review note mirror.
      */
     collect?: boolean;
+    /** Why the batch's events were written (ADR-0079), when it is not a plain change: `cost` for the cost follower (ADR-0088). */
+    source?: string;
   } = {},
 ): Promise<WriteResult> {
   if (given.length === 0) return { seq: null, records: [] };
@@ -220,7 +222,7 @@ export async function applyBatch(
       }
     }
     const events = new EventBuffer();
-    for (const r of all) if (r.event) events.add(planned.has(`${r.event.entityType}:${r.event.entityId}`) ? { ...r.event, source: "cascade" } : r.event);
+    for (const r of all) if (r.event) events.add(planned.has(`${r.event.entityType}:${r.event.entityId}`) ? { ...r.event, source: "cascade" } : options.source ? { ...r.event, source: options.source } : r.event);
     // Notes mirrored from a review send their state and replies back to it in this transaction (ADR-0042).
     await noteWriteHook(client, schema, access, actorId, allOps, all, events);
     const seq = await events.flush(client, actorId);
@@ -475,6 +477,7 @@ function updateRun(schema: LoadedSchema, ops: readonly WriteOp[], start: number,
 function readsOnlyItself(schema: LoadedSchema, typeKey: string, f: ResolvedFilter): boolean {
   if (f.kind === "and" || f.kind === "or") return f.children.every((c) => readsOnlyItself(schema, typeKey, c));
   if (f.kind === "not") return readsOnlyItself(schema, typeKey, f.child);
+  if (f.kind === "related") return false;
   return f.steps.length === 0 && schema.types.get(typeKey)?.fields.get(f.field.key)?.storage.kind !== "query";
 }
 

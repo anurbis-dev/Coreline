@@ -5,6 +5,7 @@ import { appendEvents, inTransaction, notifyEvents, type NewEvent } from "./jour
 import { DEFAULT_NOTE_MIRROR, checkMirrorShape } from "./review/mirror-config.ts";
 import { isWorkloadModel, type WorkloadModel } from "./people/workload-model.ts";
 import { isTasksModel, type TasksModel } from "./tasks/model.ts";
+import { isMoneyModel, type MoneyModel } from "./money/model.ts";
 import { EMPTY_FEEDS, isFeedSetting, type FeedSetting } from "./data/feed-rules.ts";
 import { EMPTY_OVERVIEW, isOverview, MAX_WIDGETS, type OverviewSetting } from "./api/overview.ts";
 import { CHANNEL_RE, SEMVER_RE } from "./deck/release-files.ts";
@@ -121,6 +122,13 @@ export const SETTINGS = {
     check: isWorkloadModel,
     hint: '{ "person": "<type>", "group"?, "tasks": { "assignees", "bid" }, "bookings"?: { "type", "person", "project"?, "kind"?, "leave"?: [values], "from", "to", "percent"? }, "hoursPerDay"? }',
   },
+  // The money model (ADR-0088): the time log's cost and bill fields, the rate paths, the budgets; null switches costing
+  // off. Checked against the schema by the settings route; read by finance holders only.
+  "money.model": {
+    default: null as MoneyModel | null,
+    check: isMoneyModel,
+    hint: '{ "cost": "<money field of the time log>", "bill"?, "rateFrom": ["<link path from the time log>", ...], "hoursPerDay"?, "budgets"?: [{ "type", "field", "path" }] }',
+  },
   // The project overview (ADR-0062): widgets as data, each an existing read and a display; per-project overrides.
   "ui.overview": {
     default: EMPTY_OVERVIEW as OverviewSetting,
@@ -146,7 +154,7 @@ export const SETTINGS = {
 } satisfies Record<string, Spec>;
 
 /** Settings every signed-in user may read, because screens are drawn from them (ADR-0045, ADR-0048). */
-export const PUBLIC_SETTINGS = ["ui.projectNav", "ui.filterSections", "tasks.model", "ui.overview", "workload.model", "calendar.holidays"] as const satisfies readonly SettingKey[];
+export const PUBLIC_SETTINGS = ["ui.projectNav", "ui.filterSections", "tasks.model", "ui.overview", "workload.model", "calendar.holidays", "money.model"] as const satisfies readonly SettingKey[];
 
 export type SettingKey = keyof typeof SETTINGS;
 export type Settings = { [K in SettingKey]: (typeof SETTINGS)[K]["default"] };

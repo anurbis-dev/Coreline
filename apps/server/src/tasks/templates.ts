@@ -340,5 +340,6 @@ export async function autoTemplates(pool: pg.Pool, schema: LoadedSchema, access:
 function usesComputed(f: ResolvedFilter): boolean {
   if (f.kind === "condition") return !!f.field.computed;
   if (f.kind === "not") return usesComputed(f.child);
+  if (f.kind === "related") return usesComputed(f.where);
   return f.children.some(usesComputed);
 }

@@ -62,6 +62,7 @@ Changing the cost field's currency relabels the amounts. It does not convert the
      - realtime deltas, the agent's sync and the web cache;
      - CSV export (ADR-0084), filters and sorts (a finance field is an unknown field to others);
      - the schema itself: others do not learn that the field exists.
+   - A finance field cannot be required (others could not create records) or be a type's display field.
 
 A finance ability held only through a project role does not count in v1. Field visibility is per type, not per row (ADR-0009). "Sees money only in project P" would need per-row stripping on every path. Project producers who see only their own project's money are recorded as later work. This is the same gap as per-row field rights in general.
 
@@ -107,7 +108,10 @@ Amounts are `numeric(18,4)` and never negative. A rate holds from its date until
 - **The computation.** For the affected logs, the follower resolves the rate paths and computes `cost` and `bill`. It writes only where a value differs: an ordinary journaled update by the server (actor null, `source: "cost"`, ADR-0079), in batches of 500 per transaction.
   - A log changed meanwhile (version conflict) is read again.
   - A log with no applicable rate gets `cost: null`. The budget view counts such logs as "hours without a rate", so a missing rate is visible and not silently zero.
-- **Writes to these fields from anyone else are refused:** they belong to the server, like the built-in fields.
+- **Writes to these fields from anyone else are refused.** The cost and bill fields carry a second field flag, `settings.readOnly: true`, which saving the model requires. No one may edit a read-only field in place, administrators included; only the server's own writes (no access context) set it. The flag is generic: automation-owned fields (ADR-0087) can use it too.
+- **Large recomputes are queued.** Affected log ids go into `money_pending` (one row per log) in the same transaction that advances the cursor. The follower then takes them 2,000 at a time and writes in chunks of 500, so a retroactive rate change over a year of logs never runs as one transaction. `GET /api/money/status` reports the queue, the last run and the last problem; `POST /api/money/recompute` queues every live log, or one project's.
+- **A change of `money.model` or `tasks.model` queues every live log.** A schema change that breaks or repairs the model does not: costing switches off with a reason in the status, and `coreline rates recompute` re-runs it once fixed.
+- **A query field (ADR-0070) that reads a finance field counts as one.** It is hidden from readers without the ability, in the same place as the field it reads.
 
 The cost of a new log appears a moment after the log itself, as a realtime delta. A cost cell that is empty while its log is younger than a few seconds is shown as pending, not as "no rate". A cost computed in the write transaction would be immediate. But the same calculation would then exist twice, once in `applyBatch` and once in the follower for rate changes. One path is simpler and is the same for imports, undo and the agent.
 
@@ -146,16 +150,16 @@ The studio setting `money.model` (ADR-0015, journaled; readable through `GET /ap
   "budgets": [{ "type": "project", "field": "budget", "path": "project" }] }
 ```
 
-- It needs `tasks.model.timeLogs` (ADR-0059). The time log type and its date, duration and person fields come from there.
+- It needs `tasks.model.timeLogs` (ADR-0059). The time log type and its date, duration and person fields come from there. The duration must be a `duration` field (seconds); a plain number would leave its unit to guess.
 - Saving checks the following:
-  - `cost` and `bill` are currency fields of the time log type with the finance flag.
+  - `cost` and `bill` are stored currency fields of the time log type with the finance and read-only flags, in one currency.
   - `rateFrom` paths are single-link paths from the time log, at most 3 hops.
   - Each budget is a currency field in the cost field's currency, and its path from the time log ends at the budget's type.
   - `hoursPerDay` is between 1 and 24.
 - A reader without the finance ability gets `money.model` as null.
 - A model that no longer fits the schema switches off costing. The follower stops writing and logs why. Nothing else breaks.
 - The starter setup (ADR-0044) adds, for new servers:
-  - a `cost` field (finance, in USD) on time logs;
+  - a `cost` field (finance, read-only, in USD) on time logs;
   - a `budget` field (finance) on projects;
   - a `finance` role holding the ability plus view rights on time logs and projects;
   - `money.model` filled.
@@ -203,7 +207,7 @@ Sections 1 to 10, in four pull requests:
 
 1. This ADR.
 2. Server, part one:
-   - migration 0039: the `rates` table and the `money_cursor` row;
+   - migration 0038: the `rates` table and the `money_cursor` row;
    - the `finance` ability and the finance field flag in `compileAccess`;
    - `money.model` and its checks;
    - the rates API and `coreline rates`;

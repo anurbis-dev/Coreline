@@ -4,6 +4,7 @@ import type pg from "pg";
 import { validateFilter, type EntityTypeDef, type ResolvedFilter } from "@coreline/shared";
 import { PROJECT_TYPE, type EntityTypeMeta, type FieldMeta, type LoadedSchema } from "../meta/meta.ts";
 import { ADMIN_ROLE, type User } from "./auth.ts";
+import { queryReferences } from "../data/query-fields.ts";
 import { appendEvents, inTransaction, notifyEvents } from "../journal.ts";
 
 /** Serializes changes that could remove the last administrator (ADR-0044). */
@@ -35,8 +36,32 @@ export interface RoleRule {
 
 export class PermissionError extends Error {}
 
-/** Abilities a role grants besides record rules. `project_views`: set default views (ADR-0065); `project_layouts`: set record page and form layouts (ADR-0069). */
-export const ROLE_ABILITIES = ["project_views", "project_layouts"] as const;
+/**
+ * Abilities a role grants besides record rules. `project_views`: set default views (ADR-0065); `project_layouts`: set
+ * record page and form layouts (ADR-0069); `finance`: see finance fields and edit rates (ADR-0088), counted only from
+ * studio-wide assignments.
+ */
+export const ROLE_ABILITIES = ["project_views", "project_layouts", "finance"] as const;
+export const FINANCE = "finance";
+
+/** A field only finance holders see (ADR-0088). */
+export function isFinanceField(f: FieldMeta): boolean {
+  return f.settings.finance === true && !f.builtin;
+}
+
+/** A query field (ADR-0070) that summarizes, filters or sorts by a finance field. */
+function readsFinance(schema: LoadedSchema, f: FieldMeta): boolean {
+  if (f.storage.kind !== "query") return false;
+  return queryReferences(schema, f.storage.spec).some((r) => {
+    const ref = r.field === null ? undefined : schema.types.get(r.type)?.fields.get(r.field);
+    return ref !== undefined && isFinanceField(ref);
+  });
+}
+
+/** A field nobody edits in place: the server writes it (ADR-0088, a time log's cost). */
+export function isReadOnlyField(f: FieldMeta): boolean {
+  return f.settings.readOnly === true;
+}
 export type RoleAbility = (typeof ROLE_ABILITIES)[number];
 
 /** Checks a role's abilities before they are saved. */
@@ -59,6 +84,8 @@ export interface Access {
   reviewRows(entityType: string, field: string, cap: ReviewCap): ResolvedFilter | null | "deny";
   /** Projects the user is a member of (ADR-0022): `{ "myProjects": true }` in filters. */
   myProjects: readonly number[];
+  /** Holds the finance ability (ADR-0088): sees finance fields their rules grant, and edits rates. */
+  finance: boolean;
 }
 
 interface TypeGrant {
@@ -75,7 +102,11 @@ interface TypeGrant {
 }
 
 export function adminAccess(user: User, schema: LoadedSchema, myProjects: readonly number[] = []): Access {
-  return { user, admin: true, schema, rows: () => null, canEditField: () => true, reviewRows: () => null, myProjects };
+  const canEditField = (entityType: string, field: string) => {
+    const f = schema.types.get(entityType)?.fields.get(field);
+    return !f || !isReadOnlyField(f);
+  };
+  return { user, admin: true, schema, rows: () => null, canEditField, reviewRows: () => null, myProjects, finance: true };
 }
 
 /** Checks rules before they are saved: anything malformed is refused with a message naming the rule. */
@@ -140,8 +171,10 @@ export function compileAccess(
   schema: LoadedSchema,
   assignments: Array<{ rules: RoleRule[]; projectId: number | null }>,
   myProjects: readonly number[] = [],
+  options: { finance?: boolean } = {},
 ): Access {
   if (user.isAdmin) return adminAccess(user, schema, myProjects);
+  const finance = options.finance === true;
   const grants = new Map<string, TypeGrant>();
   const grantFor = (type: string): TypeGrant => {
     let g = grants.get(type);
@@ -176,7 +209,8 @@ export function compileAccess(
           const v = validateFilter(parts.length === 1 ? parts[0] : { and: parts }, schema.schema, typeKey, { me: user.person, relativeDates: false, myProjects });
           // A row condition cannot read a query field (ADR-0070): its value depends on the reader's own rows.
           // Such a rule grants nothing, as an invalid one does.
-          if (!v.ok || usesComputed(v.filter)) continue;
+          // Nor, without the finance ability, a finance field (ADR-0088): the rows seen would tell its values.
+          if (!v.ok || usesComputed(v.filter) || (!finance && usesFinance(schema, v.filter))) continue;
           condition = v.filter;
         }
         const g = grantFor(typeKey);
@@ -212,6 +246,9 @@ export function compileAccess(
   const visible = (typeKey: string, field: FieldMeta) => {
     const g = grants.get(typeKey);
     if (!g || g.rows.view.length === 0) return false;
+    // A finance field is not even named to a reader without the ability, whatever their rules say (ADR-0088), nor is a
+    // query field that reads one (ADR-0070).
+    if (!finance && (isFinanceField(field) || readsFinance(schema, field))) return false;
     return field.builtin || g.view === "all" || g.view.has(field.def.key);
   };
 
@@ -233,6 +270,7 @@ export function compileAccess(
     admin: false,
     schema: { ...schema, types, schema: restricted },
     myProjects,
+    finance,
     rows,
     reviewRows: (entityType, field, cap) => {
       const g = grants.get(entityType);
@@ -251,7 +289,7 @@ export function compileAccess(
     canEditField: (entityType, field) => {
       const g = grants.get(entityType);
       const f = types.get(entityType)?.fields.get(field);
-      if (!g || !f || f.builtin) return false;
+      if (!g || !f || f.builtin || isReadOnlyField(f)) return false;
       return g.edit === "all" || g.edit.has(field);
     },
   };
@@ -362,8 +400,8 @@ export class PermissionService {
     const hit = cache.get(key);
     if (hit) return hit;
     // Memberships change the permissions version too (ADR-0022), so this cache key covers them.
-    const { assignments, myProjects } = await this.load(user);
-    const access = compileAccess(user, schema, projectId === null ? assignments : assignmentsInProject(schema, assignments, projectId), myProjects);
+    const { assignments, myProjects, finance } = await this.load(user);
+    const access = compileAccess(user, schema, projectId === null ? assignments : assignmentsInProject(schema, assignments, projectId), myProjects, { finance });
     if (cache.size > 5000) cache.clear();
     cache.set(key, access);
     return access;
@@ -371,17 +409,17 @@ export class PermissionService {
 
   /** What a user may do, as a matrix; inside one project when `projectId` is given. Not cached: an admin's question. */
   async report(user: User, schema: LoadedSchema, projectId: number | null): Promise<AccessReport> {
-    const { assignments, myProjects } = await this.load(user);
-    const access = compileAccess(user, schema, projectId === null ? assignments : assignmentsInProject(schema, assignments, projectId), myProjects);
+    const { assignments, myProjects, finance } = await this.load(user);
+    const access = compileAccess(user, schema, projectId === null ? assignments : assignmentsInProject(schema, assignments, projectId), myProjects, { finance });
     return describeAccess(access, schema, projectId);
   }
 
   /** A user's memberships and role assignments (none for an admin, who bypasses rules). */
-  private async load(user: User): Promise<{ assignments: Array<{ rules: RoleRule[]; projectId: number | null }>; myProjects: number[] }> {
+  private async load(user: User): Promise<{ assignments: Array<{ rules: RoleRule[]; projectId: number | null }>; myProjects: number[]; finance: boolean }> {
     const myProjects = (await this.pool.query("SELECT project_id FROM project_members WHERE user_id = $1 ORDER BY project_id", [user.id])).rows.map((x) => Number(x.project_id));
-    if (user.isAdmin) return { assignments: [], myProjects };
+    if (user.isAdmin) return { assignments: [], myProjects, finance: true };
     const r = await this.pool.query(
-      `SELECT r.key, r.rules, ra.project_id FROM role_assignments ra JOIN roles r ON r.id = ra.role_id
+      `SELECT r.key, r.rules, r.abilities, ra.project_id FROM role_assignments ra JOIN roles r ON r.id = ra.role_id
        WHERE ra.user_id = $1 OR ra.group_id IN (SELECT group_id FROM group_members WHERE user_id = $1)`,
       [user.id],
     );
@@ -394,7 +432,9 @@ export class PermissionService {
       }
       return { rules, projectId: row.project_id as number | null };
     });
-    return { assignments, myProjects };
+    // Finance counts only from studio-wide assignments (ADR-0088): field visibility is per type, not per project.
+    const finance = r.rows.some((row) => row.project_id === null && Array.isArray(row.abilities) && row.abilities.includes(FINANCE));
+    return { assignments, myProjects, finance };
   }
 
   async createGroup(key: string, name: string): Promise<number> {
@@ -498,8 +538,21 @@ async function deleteAssignment(db: pg.Pool | pg.ClientBase, roleKey: string, to
   );
 }
 
+function usesFinance(schema: LoadedSchema, f: ResolvedFilter): boolean {
+  if (f.kind === "condition") {
+    const hidden = (owner: string, key: string) => {
+      const m = schema.types.get(owner)?.fields.get(key);
+      return m !== undefined && (isFinanceField(m) || readsFinance(schema, m));
+    };
+    return hidden(f.owner, f.field.key) || f.steps.some((st) => hidden(st.from, st.field.key));
+  }
+  if (f.kind === "not") return usesFinance(schema, f.child);
+  return f.children.some((c) => usesFinance(schema, c));
+}
+
 function usesComputed(f: ResolvedFilter): boolean {
   if (f.kind === "condition") return !!f.field.computed || f.steps.some((st) => !!st.field.computed);
   if (f.kind === "not") return usesComputed(f.child);
+  if (f.kind === "related") return usesComputed(f.where);
   return f.children.some(usesComputed);
 }
