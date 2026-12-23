@@ -15,9 +15,11 @@
 // bar by the same days, saved as one call with one undo (ADR-0071). A milestone (ADR-0075) is a diamond on its day that
 // a drag moves; a task whose link to or from a milestone does not hold is flagged, and the menus make, unmake and create
 // milestones. The critical path (ADR-0075) is read from the server on request and highlighted on the bars and arrows.
+// A baseline (ADR-0082), a saved copy of the plan's dates, is drawn as a thin bar under each live bar, with the
+// variance in the tooltip; the "Baseline" menu picks, saves and deletes them.
 
 import { t } from "../../i18n/index.js";
-import { api } from "../../lib/api.js";
+import { api, ApiError } from "../../lib/api.js";
 import { h, render } from "../../lib/dom.js";
 import { canCreateHere, formFields } from "../../lib/create-form.js";
 import { openCreateRecord } from "./create-record.js";
@@ -25,14 +27,15 @@ import { barEdges, barOf, dayOf, defaultRange, dragDates, drawnTaskFields, farLi
 import { holidayName, isWorkday, NO_HOLIDAYS } from "/shared/calendar.ts";
 import { joinPause, LINK_KINDS, MAX_MOVES, moveSegment, splitAt, withTerm } from "/shared/schedule.ts";
 import { linkTermLabel } from "../../lib/format.js";
-import { FormError, openForm } from "../../lib/form.js";
+import { baselineBar, baselineMatches, baselineVariance, idsToRead } from "../../lib/baseline.js";
+import { confirmAction, FormError, openForm } from "../../lib/form.js";
 import { NAMES_EVENT, links } from "../../lib/links.js";
 import { saveField } from "../../lib/save.js";
 import { choicesOf } from "../../lib/schema.js";
 import { fieldText } from "../../ui/fields.js";
 import { iconButton } from "../../ui/controls.js";
 import { openMenu } from "../../ui/popover.js";
-import { showError, showUndo } from "../../ui/toast.js";
+import { showError, showMessage, showUndo } from "../../ui/toast.js";
 import { Windowed } from "./windowed.js";
 
 /**
@@ -133,6 +136,17 @@ export class GanttPane {
   /** Each read's number: an answer to an older read is dropped. */
   criticalRead = 0;
   status = h("span", { class: "ct-gantt__status", role: "status" });
+  /** The baseline's state, beside the critical path's (ADR-0082). */
+  baseStatus = h("span", { class: "ct-gantt__status ct-gantt__status--baseline", role: "status" });
+  /**
+   * The baseline drawn (ADR-0082): its id and server record once read, its tasks' dates read so far (null: the task is
+   * not in it), and the reading state: `loading` shows after a moment; `error` until retried; `gone` (deleted),
+   * `other` (taken on other date fields) and `hidden` (on fields the reader may not see) until another choice. A
+   * baseline never changes, so dates once read are kept until the choice changes.
+   * @type {{ id: number | null, meta: import("../../lib/baseline.js").Baseline | null, dates: Map<number, import("../../lib/baseline.js").BaselineDates | null>,
+   *   state: "idle" | "loading" | "error" | "gone" | "other" | "hidden", busy: boolean, timer: ReturnType<typeof setTimeout> | null, quiet: ReturnType<typeof setTimeout> | null, read: number }}
+   */
+  base = { id: null, meta: null, dates: new Map(), state: "idle", busy: false, timer: null, quiet: null, read: 0 };
   onNames = () => {
     if (this.tipAt && !this.tip.hidden) this.drawTip(true);
   };
@@ -158,7 +172,7 @@ export class GanttPane {
     this.svg.setAttribute("aria-hidden", "true");
     this.win.rows.append(this.svg);
     this.keyHint.textContent = this.canSplit() ? `${t("gantt.keyHint")} ${t("gantt.splitHint")}` : t("gantt.keyHint");
-    this.el.append(this.bar, this.win.scroller, this.status, this.tip, this.keyHint);
+    this.el.append(this.bar, this.win.scroller, h("div", { class: "ct-gantt__statuses" }, this.status, this.baseStatus), this.tip, this.keyHint);
     this.win.scroller.addEventListener("scroll", () => {
       this.hideTip();
       this.followTable();
@@ -325,10 +339,24 @@ export class GanttPane {
             t("gantt.critical"),
           )
         : null,
+      // Baselines (ADR-0082): pick one to draw under the bars, save the plan as one, delete one.
+      h(
+        "button",
+        {
+          type: "button",
+          class: "ct-button ct-gantt__baseline-menu",
+          "aria-haspopup": "menu",
+          "aria-pressed": config.ganttBaseline !== null ? "true" : "false",
+          title: t("gantt.baselineHint"),
+          onclick: (/** @type {Event} */ e) => void this.openBaselineMenu(/** @type {HTMLButtonElement} */ (e.currentTarget)),
+        },
+        config.ganttBaseline !== null && this.base.meta?.id === config.ganttBaseline ? t("gantt.baselineNamed", { name: this.base.meta.name }) : t("gantt.baseline"),
+      ),
       h("span", { class: "ct-gantt__spacer" }),
       iconButton({ icon: "x", label: t("gantt.close"), onclick: () => this.page.setGantt(false) }),
     );
     this.drawStatus();
+    this.drawBaseStatus();
   }
 
   /** @param {number} index */
@@ -464,6 +492,259 @@ export class GanttPane {
     );
   }
 
+  /**
+   * Whether a baseline is drawn: one is chosen, its record read, taken on the model's own date fields.
+   */
+  showsBaseline() {
+    const b = this.base;
+    return b.meta !== null && b.id === (this.page.config?.ganttBaseline ?? null) && (b.state === "idle" || b.state === "loading");
+  }
+
+  /**
+   * Draws a baseline under the bars, or none (ADR-0082).
+   * @param {number | null} id
+   */
+  setBaseline(id) {
+    const config = this.page.config;
+    if (!config) return;
+    config.ganttBaseline = id;
+    this.page.saveConfig();
+    this.resetBaseline();
+    this.drawBar();
+    this.draw();
+  }
+
+  /** Forgets the baseline read; an answer to an earlier read is dropped. */
+  resetBaseline() {
+    const b = this.base;
+    if (b.timer) clearTimeout(b.timer);
+    if (b.quiet) clearTimeout(b.quiet);
+    this.base = { id: null, meta: null, dates: new Map(), state: "idle", busy: false, timer: null, quiet: null, read: b.read + 1 };
+  }
+
+  /**
+   * Reads the chosen baseline's record, then the dates of loaded tasks not read yet, once the loaded rows rest (the
+   * first time at once), as the critical path follows them.
+   */
+  followBaseline() {
+    const id = this.page.config?.ganttBaseline ?? null;
+    if (id === null) {
+      if (this.base.id !== null) this.resetBaseline();
+      return;
+    }
+    if (this.base.id !== id) {
+      this.resetBaseline();
+      this.base.id = id;
+    }
+    const b = this.base;
+    const records = this.page.view?.records;
+    if (!records || !this.page.view?.ready || b.busy || (b.state !== "idle" && b.state !== "loading")) return;
+    const first = b.meta === null;
+    if (!first && !idsToRead(records.keys(), b.dates).length) return;
+    if (b.timer) clearTimeout(b.timer);
+    b.timer = setTimeout(() => void this.readBaseline(), first ? 0 : CRITICAL_REST);
+  }
+
+  async readBaseline() {
+    const b = this.base;
+    b.timer = null;
+    const id = b.id;
+    if (id === null) return;
+    const read = ++b.read;
+    b.busy = true;
+    // "Reading…" only for a wait long enough to see (docs/ui-states.md rule 9).
+    if (b.quiet) clearTimeout(b.quiet);
+    b.quiet = setTimeout(() => {
+      if (read !== this.base.read) return;
+      this.base.state = "loading";
+      this.drawBaseStatus();
+    }, CRITICAL_QUIET);
+    try {
+      if (!b.meta) {
+        const meta = /** @type {import("../../lib/baseline.js").Baseline} */ (await api("GET", `/baselines/${id}`));
+        if (read !== this.base.read) return;
+        b.meta = meta;
+        if (!baselineMatches(meta, this.gm)) {
+          b.state = "other";
+          return;
+        }
+      }
+      const records = this.page.view?.records;
+      for (const ids of idsToRead(records ? records.keys() : [], b.dates)) {
+        const res = /** @type {{ entries: { id: number, start: string | null, end: string | null }[] }} */ (await api("POST", `/baselines/${id}/tasks`, { ids }));
+        if (read !== this.base.read) return;
+        for (const i of ids) b.dates.set(i, null);
+        for (const e of res.entries) b.dates.set(e.id, { start: e.start, end: e.end });
+      }
+      b.state = "idle";
+    } catch (err) {
+      if (read !== this.base.read) return;
+      const status = err instanceof ApiError ? err.status : 0;
+      // A deleted baseline reads as missing; fields the reader may not see as a bad request.
+      b.state = status === 404 ? "gone" : status === 400 ? "hidden" : "error";
+      if (b.state === "error") console.warn("baseline refused", err);
+    } finally {
+      if (read === this.base.read) {
+        b.busy = false;
+        if (b.quiet) clearTimeout(b.quiet);
+        b.quiet = null;
+      }
+    }
+    if (read !== this.base.read) return;
+    this.drawBar();
+    this.draw();
+    if (this.tipAt && !this.tip.hidden) this.drawTip(true);
+  }
+
+  /** The baseline's state: reading, its name and how many loaded tasks finish later than it, or what went wrong. */
+  drawBaseStatus() {
+    const b = this.base;
+    if ((this.page.config?.ganttBaseline ?? null) === null) {
+      render(this.baseStatus);
+      return;
+    }
+    const name = b.meta?.name ?? "";
+    if (b.state === "error") {
+      render(
+        this.baseStatus,
+        h("span", { class: "ct-gantt__status-error" }, t("gantt.baselineFailed")),
+        h(
+          "button",
+          {
+            type: "button",
+            class: "ct-button ct-button--small",
+            onclick: () => {
+              this.base.state = "idle";
+              void this.readBaseline();
+            },
+          },
+          t("gantt.retry"),
+        ),
+      );
+      return;
+    }
+    if (b.state === "gone" || b.state === "other" || b.state === "hidden") {
+      const text = b.state === "gone" ? t("gantt.baselineGone") : b.state === "other" ? t("gantt.baselineOther", { name }) : t("gantt.baselineHidden");
+      render(this.baseStatus, h("span", {}, text), h("button", { type: "button", class: "ct-button ct-button--small", onclick: () => this.setBaseline(null) }, t("gantt.baselineHide")));
+      return;
+    }
+    if (!b.meta) {
+      render(this.baseStatus, b.state === "loading" ? t("gantt.baselineLoading") : "");
+      return;
+    }
+    let late = 0;
+    for (const r of this.page.view?.records.values() ?? []) {
+      const d = b.dates.get(r.id);
+      if (!d) continue;
+      const v = baselineVariance(r.fields, d, this.gm, this.holidays());
+      if (v.finish !== null && v.finish > 0) late++;
+    }
+    render(
+      this.baseStatus,
+      h("span", { class: late ? "ct-gantt__status-late" : "" }, `${t("gantt.baselineNamed", { name })} · ${late ? t("gantt.baselineLate", { count: late }) : t("gantt.baselineOnTrack")}`),
+      b.state === "loading" ? h("span", { class: "ct-gantt__status-busy", "aria-label": t("gantt.baselineLoading") }) : null,
+    );
+  }
+
+  /**
+   * A task's baseline as a thin bar along the bottom of its row (ADR-0082); in the late color when its live finish is
+   * later.
+   * @param {RecordData} record
+   * @param {Record<string, unknown>} fields the live fields, with dates being saved
+   */
+  drawBaselineOf(record, fields) {
+    if (!this.showsBaseline()) return null;
+    const dates = this.base.dates.get(record.id);
+    const bar = dates ? baselineBar(dates, this.gm) : null;
+    if (!dates || !bar) return null;
+    const v = baselineVariance(fields, dates, this.gm, this.holidays());
+    const x0 = this.x(bar.from);
+    const x1 = this.x(bar.to);
+    return h("span", { class: `ct-gantt__baseline${v.finish !== null && v.finish > 0 ? " ct-gantt__baseline--late" : ""}`, "aria-hidden": "true", style: `left:${x0}px;width:${Math.max(2, x1 - x0)}px` });
+  }
+
+  /** Whether the reader may save and delete baselines: they may edit both dates here (the server checks it again). */
+  canBaseline() {
+    return this.gm.start.editable !== false && this.gm.end.editable !== false;
+  }
+
+  /**
+   * The "Baseline" menu (ADR-0082): none, the project's baselines, save the plan as one, delete the one drawn. The
+   * list is read when the menu opens (baselines are not live).
+   * @param {HTMLButtonElement} anchor
+   */
+  async openBaselineMenu(anchor) {
+    if (anchor.disabled) return;
+    const project = this.page.type?.projectScoped ? this.page.projectId : null;
+    anchor.disabled = true;
+    const slow = setTimeout(() => {
+      anchor.textContent = t("gantt.baselineListLoading");
+    }, CRITICAL_QUIET);
+    /** @type {import("../../lib/baseline.js").Baseline[]} */
+    let list;
+    try {
+      list = /** @type {{ baselines: import("../../lib/baseline.js").Baseline[] }} */ (await api("GET", `/baselines${project !== null && project !== undefined ? `?project=${project}` : ""}`)).baselines;
+    } catch (err) {
+      showError(err);
+      return;
+    } finally {
+      clearTimeout(slow);
+      anchor.disabled = false;
+      this.drawBar();
+    }
+    const current = this.page.config?.ganttBaseline ?? null;
+    const shown = list.find((b) => b.id === current) ?? null;
+    const fmt = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
+    const edit = this.canBaseline();
+    // The button was drawn again: anchor the menu to the new one.
+    const button = this.bar.querySelector(".ct-gantt__baseline-menu") ?? anchor;
+    void openMenu({
+      anchor: button,
+      align: "end",
+      items: [
+        { heading: t("gantt.baselineHeading") },
+        { label: t("gantt.baselineNone"), checked: current === null, onSelect: () => this.setBaseline(null) },
+        ...list.map((b) => ({ label: b.name, hint: fmt.format(new Date(b.createdAt)), checked: b.id === current, onSelect: () => this.setBaseline(b.id) })),
+        ...(list.length ? [] : [{ label: t("gantt.baselineEmpty"), disabled: true }]),
+        ...(edit ? [{ separator: true }, { label: t("gantt.baselineSave"), onSelect: () => void this.saveBaseline(project) }] : []),
+        ...(edit && shown ? [{ label: t("gantt.baselineDelete", { name: shown.name }), danger: true, onSelect: () => void this.deleteBaseline(shown) }] : []),
+      ],
+    });
+  }
+
+  /**
+   * Saves the plan's dates as a new baseline and draws it (ADR-0082).
+   * @param {number | null | undefined} project
+   */
+  async saveBaseline(project) {
+    const fmt = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
+    await openForm({
+      title: t("gantt.baselineSaveTitle"),
+      columns: false,
+      submitLabel: t("gantt.baselineSaveAction"),
+      fields: [{ key: "name", label: t("gantt.baselineName"), type: "text", value: t("gantt.baselineDefaultName", { date: fmt.format(new Date()) }), required: true, hint: t("gantt.baselineSaveHint") }],
+      submit: async (v) => {
+        const name = String(v.name ?? "").trim();
+        if (!name) throw new FormError(t("gantt.baselineNameMissing"));
+        const made = /** @type {{ id: number, name: string, tasks: number }} */ (await api("POST", "/baselines", { name, ...(project !== null && project !== undefined ? { project } : {}) }));
+        this.setBaseline(made.id);
+        showMessage(t("gantt.baselineSaved", { name: made.name, count: made.tasks }));
+      },
+    });
+  }
+
+  /**
+   * Deletes a baseline after asking (it cannot be undone).
+   * @param {import("../../lib/baseline.js").Baseline} baseline
+   */
+  async deleteBaseline(baseline) {
+    await confirmAction(t("gantt.baselineDeleteTitle", { name: baseline.name }), t("gantt.baselineDeleteText"), t("gantt.baselineDeleteAction"), async () => {
+      await api("DELETE", `/baselines/${baseline.id}`);
+      if (this.page.config?.ganttBaseline === baseline.id) this.setBaseline(null);
+      showMessage(t("gantt.baselineDeleted", { name: baseline.name }));
+    });
+  }
+
   /** @param {number} day */
   scrollToDay(day) {
     this.win.scroller.scrollTo({ left: Math.max(0, this.x(day) - this.win.scroller.clientWidth / 4), behavior: "smooth" });
@@ -488,6 +769,7 @@ export class GanttPane {
     this.el.style.setProperty("--ct-gantt-today", `${this.x(todayDay())}px`);
     // Weekends shaded when moves count working days: a band from each Saturday, every seven days.
     this.el.classList.toggle("ct-gantt--workdays", this.workdays());
+    this.el.classList.toggle("ct-gantt--baseline", this.showsBaseline());
     let saturday = this.range.from;
     while (new Date(saturday * 86_400_000).getUTCDay() !== 6) saturday++;
     this.el.style.setProperty("--ct-gantt-weekend", `${this.x(saturday)}px`);
@@ -503,6 +785,8 @@ export class GanttPane {
     this.matchHeight();
     this.syncFrom();
     this.followCritical();
+    this.followBaseline();
+    this.drawBaseStatus();
     // Today a quarter of the way in, the first time the pane has a width.
     if (!this.placed && this.win.scroller.clientWidth > 0) {
       this.placed = true;
@@ -588,6 +872,7 @@ export class GanttPane {
           "div",
           { class: `ct-gantt__row${page.selected.has(row.id) ? " ct-gantt__row--selected" : ""}`, "data-id": row.id },
           bar && record && fields ? this.drawBarOf(record, fields, bar) : null,
+          record && fields ? this.drawBaselineOf(record, fields) : null,
         ),
       );
     }
@@ -1018,6 +1303,7 @@ export class GanttPane {
     this.criticalRead++;
     if (this.criticalTimer) clearTimeout(this.criticalTimer);
     if (this.criticalQuiet) clearTimeout(this.criticalQuiet);
+    this.resetBaseline();
     this.focusTask = null;
     this.hideTip();
     links.removeEventListener(NAMES_EVENT, this.onNames);
@@ -1212,6 +1498,18 @@ export class GanttPane {
     // On the critical path (ADR-0075): no slack, or how late its path already is.
     const slack = this.critical?.slack.get(record.id);
     if (slack !== undefined) rows.push([t("gantt.critical"), slack < 0 ? t(this.critical?.unit === "days" ? "gantt.criticalLateDays" : "gantt.criticalLateWorkdays", { count: Math.round(-slack * 10) / 10 }) : t("gantt.criticalNoSlack")]);
+    // The baseline (ADR-0082): its days, and how far the live start and finish moved from it.
+    const based = this.showsBaseline() ? this.base.dates.get(record.id) : undefined;
+    if (based === null) rows.push([t("gantt.baseline"), t("gantt.baselineNotIn")]);
+    else if (based) {
+      const was = baselineBar(based, gm);
+      if (was) rows.push([t("gantt.baseline"), span(was)]);
+      const v = baselineVariance(fields, based, gm, this.holidays());
+      const moved = (/** @type {number} */ n, /** @type {string} */ type) =>
+        n === 0 ? t("gantt.varianceNone") : t(`gantt.variance${n > 0 ? "Later" : "Earlier"}${type === "date" ? "Workdays" : "Days"}`, { count: Math.abs(n) });
+      if (v.start !== null) rows.push([t("gantt.varianceStart"), moved(v.start, gm.start.type)]);
+      if (v.finish !== null) rows.push([t("gantt.varianceFinish"), moved(v.finish, gm.end.type)]);
+    }
     // Milestones missed (ADR-0075); a milestone lists the tasks that miss it.
     const misses = this.misses(record, bar).map((m) => t(m.side === "awaited" ? "gantt.missesMilestone" : "gantt.breaksMilestone", { milestone: this.taskName(m.id) }));
     const missedBy = this.missedBy(record, bar).map((id) => this.taskName(id));
