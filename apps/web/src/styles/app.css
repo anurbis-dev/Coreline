@@ -9428,4 +9428,209 @@ details.ct-create__group:not([open]) {
   .ct-feeds__mode {
     width: 100%;
   }
+/* Trash (ADR-0077): filters, a bar with Restore, the rows as a table; on a phone each row is a card. */
+.ct-trash {
+  display: grid;
+  gap: var(--ct-space-3);
+  max-width: 72rem;
+}
+
+.ct-trash__intro,
+.ct-trash__filters {
+  margin: 0;
+}
+
+.ct-trash__filters {
+  max-width: 30rem;
+}
+
+.ct-trash__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ct-space-2) var(--ct-space-3);
+}
+
+.ct-trash__actions:empty,
+.ct-trash__notice:empty,
+.ct-trash__status:empty {
+  display: none;
+}
+
+.ct-trash__all {
+  min-height: var(--ct-touch);
+}
+
+.ct-trash__count {
+  margin-right: auto;
+}
+
+.ct-trash__readonly {
+  margin: 0;
+}
+
+.ct-trash__status p {
+  margin: 0;
+}
+
+.ct-trash__empty {
+  display: grid;
+  justify-items: center;
+  gap: var(--ct-space-2);
+  padding: var(--ct-space-8) var(--ct-space-4);
+  color: var(--ct-text-muted);
+  border: 1px dashed var(--ct-border);
+  border-radius: var(--ct-radius);
+}
+
+.ct-trash__empty p {
+  margin: 0;
+}
+
+.ct-trash__partial {
+  padding: var(--ct-space-2) var(--ct-space-3);
+  border: 1px solid var(--ct-danger);
+  border-radius: var(--ct-radius);
+}
+
+.ct-trash__partial p,
+.ct-trash__partial ul {
+  margin: 0 0 var(--ct-space-1);
+}
+
+.ct-trash__table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--ct-text-sm);
+}
+
+.ct-trash__table th {
+  text-align: left;
+  font-weight: 500;
+  color: var(--ct-text-muted);
+  padding: var(--ct-space-1) var(--ct-space-2);
+  border-bottom: 1px solid var(--ct-border);
+  white-space: nowrap;
+}
+
+.ct-trash__table td {
+  padding: var(--ct-space-2);
+  border-bottom: 1px solid var(--ct-border-secondary);
+  vertical-align: middle;
+}
+
+.ct-trash__row:hover {
+  background: var(--ct-row-hover);
+}
+
+.ct-trash__row--selected,
+.ct-trash__row--selected:hover {
+  background: var(--ct-accent-highlight);
+}
+
+.ct-trash__check {
+  width: 2.5rem;
+}
+
+.ct-trash__check input {
+  width: 1.125rem;
+  height: 1.125rem;
+}
+
+.ct-trash__name {
+  overflow-wrap: anywhere;
+}
+
+.ct-trash__by,
+.ct-trash__at {
+  white-space: nowrap;
+}
+
+.ct-trash__more {
+  justify-self: start;
+  margin-top: var(--ct-space-3);
+}
+
+@media (max-width: 40rem) {
+  .ct-trash__filters {
+    max-width: none;
+  }
+
+  .ct-trash__table thead {
+    display: none;
+  }
+
+  .ct-trash__table,
+  .ct-trash__table tbody {
+    display: block;
+  }
+
+  /* A card per row: the checkbox on the left, the cells stacked beside it with their labels. */
+  .ct-trash__row {
+    display: grid;
+    grid-template-columns: var(--ct-touch) 1fr;
+    column-gap: var(--ct-space-1);
+    padding: var(--ct-space-2) 0;
+    border-bottom: 1px solid var(--ct-border-secondary);
+  }
+
+  .ct-trash__table td {
+    grid-column: 2;
+    padding: 0;
+    border: 0;
+  }
+
+  .ct-trash__table td.ct-trash__check {
+    grid-column: 1;
+    grid-row: 1 / span 5;
+    width: auto;
+    display: flex;
+    justify-content: center;
+    padding-top: var(--ct-space-1);
+  }
+
+  .ct-trash__check input {
+    width: 1.375rem;
+    height: 1.375rem;
+  }
+
+  .ct-trash__table td.ct-trash__name {
+    font-size: var(--ct-text-md);
+    order: -1;
+  }
+
+  .ct-trash__table td[data-label]:not(.ct-trash__name):not(.ct-trash__type)::before {
+    content: attr(data-label) ": ";
+    color: var(--ct-text-muted);
+  }
+
+  .ct-trash__by,
+  .ct-trash__at {
+    white-space: normal;
+  }
+}
+
+/* A record in the Trash, opened from a link: what happened, Restore, the way to the Trash. */
+.ct-record__trashed {
+  display: grid;
+  justify-items: start;
+  align-content: start;
+  gap: var(--ct-space-2);
+  padding: var(--ct-space-6) var(--ct-space-4);
+  max-width: 40rem;
+}
+
+.ct-record__trashed p {
+  margin: 0;
+}
+
+.ct-record__trashed-icon {
+  color: var(--ct-text-muted);
+}
+
+.ct-record__trashed-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ct-space-3);
 }

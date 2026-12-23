@@ -16,7 +16,7 @@ import { NOTE } from "./notes.js";
  * @typedef {{ key: string, label: string, before: string, after: string, pair: true } | { key: string, label: string, value: string, pair: false }} ChangeRow
  */
 
-export const OPS = ["create", "update", "delete", "restore", "schema"];
+export const OPS = ["create", "update", "delete", "restore", "purge", "schema"];
 
 /** Event types the server writes for changes that are not records, with their translation keys. */
 export const SYSTEM_TYPES = [
@@ -218,7 +218,8 @@ export function eventLink(event, schema) {
  * @param {JournalEvent} event
  */
 export function undoable(event) {
-  return !event.entityType.startsWith("_");
+  // A permanent delete cannot be undone (ADR-0081).
+  return !event.entityType.startsWith("_") && event.op !== "purge";
 }
 
 /**

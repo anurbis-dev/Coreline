@@ -2565,5 +2565,115 @@
   "feeds.resetProjectTitle": "Remove this project's rule for {name}?",
   "feeds.resetProjectText": "The project uses the studio rule again.",
   "feeds.resetProjectDone": "This project uses the studio rule for {name} again.",
-  "feeds.resetting": "Resetting…"
+  "feeds.resetting": "Resetting…",
+  "nav.projectMenu": "Project menu",
+  "trash.title": "Trash",
+  "trash.projectTrash": "Trash",
+  "trash.intro": "Records moved to the Trash that you may see. Restoring one brings back what went with it.",
+  "trash.introProject": "Records of this project moved to the Trash that you may see. Restoring one brings back what went with it.",
+  "trash.refresh": "Refresh",
+  "trash.type": "Type",
+  "trash.anyType": "Any",
+  "trash.project": "Project",
+  "trash.anyProject": "Any",
+  "trash.name": "Name",
+  "trash.deletedBy": "Deleted by",
+  "trash.deletedAt": "Deleted",
+  "trash.studio": "Studio",
+  "trash.unknownUser": "Unknown",
+  "trash.loadFailed": "The Trash could not be loaded: {reason}",
+  "trash.refreshFailed": "The list could not be refreshed: {reason} It shows what was loaded before.",
+  "trash.retry": "Retry",
+  "trash.empty": "The Trash is empty.",
+  "trash.emptyProject": "This project's Trash is empty.",
+  "trash.emptyFiltered": "Nothing in the Trash matches this filter.",
+  "trash.select": "Select",
+  "trash.selectOne": "Select {name}",
+  "trash.selectAll": "Select all",
+  "trash.selectLoaded": "Select all shown",
+  "trash.selected": {
+    "one": "{count} selected",
+    "other": "{count} selected"
+  },
+  "trash.cannotRestore": "You may not restore this",
+  "trash.withLinked": {
+    "one": "and {count} linked record",
+    "other": "and {count} linked records"
+  },
+  "trash.more": "Show more",
+  "trash.restore": "Restore",
+  "trash.restoreCount": {
+    "one": "Restore {count}",
+    "other": "Restore {count}"
+  },
+  "trash.restoring": "Restoring…",
+  "trash.restored": {
+    "one": "Restored {count} record",
+    "other": "Restored {count} records"
+  },
+  "trash.restoredOne": "Restored {name}",
+  "trash.nothingRestored": "Nothing restored: the records were already back.",
+  "trash.partial": {
+    "one": "Restored {count} record. These could not be restored:",
+    "other": "Restored {count} records. These could not be restored:"
+  },
+  "trash.refused": "Nothing was restored:",
+  "trash.dismiss": "Dismiss",
+  "trash.move": "Move to Trash",
+  "trash.moveCount": {
+    "one": "Move {count} to Trash",
+    "other": "Move {count} to Trash"
+  },
+  "trash.moving": {
+    "one": "Moving {count} record to the Trash…",
+    "other": "Moving {count} records to the Trash…"
+  },
+  "trash.moved": {
+    "one": "Moved {count} {type} to the Trash",
+    "other": "Moved {count} {type} to the Trash"
+  },
+  "trash.movedOne": "Moved {name} to the Trash",
+  "trash.movedWith": {
+    "one": "with {count} linked record",
+    "other": "with {count} linked records"
+  },
+  "trash.nothingMoved": "Nothing moved: the records were already in the Trash.",
+  "trash.recordInTrash": "This {type} is in the Trash. Restore it to see and edit it again.",
+  "trash.open": "Open the Trash",
+  "trash.refusedBecause": "Refused: {reason}",
+  "trash.readOnly": "You may see these records but not restore them. Ask someone who may delete them, or an administrator.",
+  "trash.opening": "Restored, opening…",
+  "record.checkFailed": "This record is not in the list, and the server could not be asked whether it is in the Trash.",
+  "journal.op.purge": "Deleted permanently",
+  "history.op.purge": "The record was deleted permanently",
+  "overview.eventPurged": "deleted the {type} permanently",
+  "record.purged": "Deleted this {type} permanently",
+  "trash.purge": "Delete permanently",
+  "trash.purgeCount": {
+    "one": "Delete {count} permanently",
+    "other": "Delete {count} permanently"
+  },
+  "trash.purgeTitle": {
+    "one": "Delete {count} record permanently?",
+    "other": "Delete {count} records permanently?"
+  },
+  "trash.purgeText": {
+    "one": "{count} record will be deleted for good.",
+    "other": "{count} records will be deleted for good."
+  },
+  "trash.purgeWith": {
+    "one": "{count} linked record that went to the Trash with them goes too.",
+    "other": "{count} linked records that went to the Trash with them go too."
+  },
+  "trash.purgeWarning": "This cannot be undone. Their history stays in the journal; files nothing else uses are removed.",
+  "trash.purged": {
+    "one": "Deleted {count} record permanently",
+    "other": "Deleted {count} records permanently"
+  },
+  "trash.purgeTooMany": "At most {max} records at once",
+  "trash.recordPurged": "This {type} was deleted permanently on {when}. Its history stays in the journal.",
+  "settings.trash": "Trash",
+  "settings.retentionDays": "Delete from the Trash after",
+  "settings.retentionDaysHint": "0 keeps records in the Trash until someone deletes them (the default). Otherwise a daily job deletes records in the Trash longer than this, with files nothing else uses.",
+  "settings.retentionOff": "Off"
 }

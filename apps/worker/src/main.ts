@@ -5,7 +5,11 @@
 import { createPool } from "../../server/src/db/pool.ts";
 import { migrate } from "../../server/src/db/migrate.ts";
 import { storagesFromEnv } from "../../server/src/files/storage-config.ts";
-import { MEDIA_QUEUE, MOVE_QUEUE, PgBossMediaQueue, type MediaJobData } from "../../server/src/files/queue.ts";
+import { CLEANUP_QUEUE, MEDIA_QUEUE, MOVE_QUEUE, PgBossMediaQueue, RETENTION_QUEUE, type MediaJobData } from "../../server/src/files/queue.ts";
+import { cleanupFiles } from "../../server/src/files/cleanup.ts";
+import { purgeExpired } from "../../server/src/data/trash-purge.ts";
+import { MetaService } from "../../server/src/meta/meta.ts";
+import { loadSettings } from "../../server/src/settings.ts";
 import { finishJobItem, itemCancelled, jobCancelled, sweepDroppedItems } from "../../server/src/files/regenerate.ts";
 import { deleteDueOriginals, emptyTrash, moveFile } from "../../server/src/files/files.ts";
 import { markFailed, processFile, runTool } from "./media.ts";
@@ -70,6 +74,22 @@ await queue.boss.work<{ fileId: number; to: string }>(MOVE_QUEUE, { batchSize: 1
   if (!job) return;
   if (await moveFile(pool, storages, job.data.fileId, job.data.to)) console.log(`file ${job.data.fileId}: moved to ${job.data.to}`);
 });
+// Files a permanent delete left without references (ADR-0081): one run works the whole list.
+const cleanup = async () => {
+  const { removed, kept } = await cleanupFiles(pool);
+  if (removed || kept) console.log(`file cleanup: removed ${removed} unreferenced files, kept ${kept} still referenced`);
+};
+await queue.boss.work(CLEANUP_QUEUE, { batchSize: 1, pollingIntervalSeconds: 5 }, async () => cleanup());
+// Trash retention (ADR-0081): daily, records in the Trash longer than `trash.retentionDays` are purged as the system.
+// A long run must not be started again while it still runs: expiry well past any run, no retry the same day.
+await queue.boss.schedule(RETENTION_QUEUE, "23 3 * * *", {}, { expireInSeconds: 6 * 3600, retryLimit: 0, singletonKey: "trash-retention" });
+await queue.boss.work(RETENTION_QUEUE, { batchSize: 1, pollingIntervalSeconds: 60 }, async () => {
+  const days = (await loadSettings(pool))["trash.retentionDays"];
+  if (!days) return;
+  const schema = await new MetaService(pool).load();
+  const n = await purgeExpired(pool, schema, days, { queue });
+  if (n) console.log(`trash retention: deleted ${n} records in the Trash for more than ${days} days`);
+});
 console.log(`media worker: ${concurrency} at a time, new files go to storage "${storages.defaultName}" (${storages.names().join(", ")} configured)`);
 
 // In "delete" mode, originals of processed media are removed after the configured delay (ADR-0015). Regenerate items
@@ -90,8 +110,13 @@ const sweep = async () => {
     console.error(`regenerate sweep: ${(e as Error).message}`);
   }
   try {
+    await cleanup();
+  } catch (e) {
+    console.error(`file cleanup: ${(e as Error).message}`);
+  }
+  try {
     const removed = await emptyTrash(pool, storages);
-    if (removed) console.log(`removed ${removed} replaced renditions`);
+    if (removed) console.log(`removed ${removed} stored objects (replaced renditions, files no longer referenced)`);
   } catch (e) {
     console.error(`trash: ${(e as Error).message}`);
   }

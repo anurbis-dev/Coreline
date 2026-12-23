@@ -396,6 +396,8 @@ export class CtTopbar extends HTMLElement {
         { label: t("account.mine"), icon: "user", onSelect: () => navigate("/account") },
         // The journal as the reader may see it (ADR-0068); administrators also have the full one in Admin.
         { label: t("history.title"), icon: "activity", onSelect: () => navigate("/history") },
+        // Records moved to the Trash that the reader may see (ADR-0077); restoring needs the delete right.
+        { label: t("trash.title"), icon: "trash", onSelect: () => navigate("/trash") },
         { label: t("nav.theme"), icon: "palette", onSelect: () => navigate("/settings/theme") },
         { label: t("nav.downloadDeck"), icon: "download", onSelect: () => navigate("/deck") },
         ...(user?.isAdmin ? [{ label: t("admin.title"), icon: "shield", onSelect: () => navigate("/admin") }] : []),
@@ -519,7 +521,21 @@ export class CtTopbar extends HTMLElement {
           tabs.map(tab),
           moreButton,
         ),
-        admin ? iconButton({ icon: "settings", label: t("nav.projectSettings"), onclick: () => navigate(`/admin/projects/${projectId}`) }) : null,
+        // The project's settings menu: its Trash for every member (ADR-0077), its settings for administrators.
+        iconButton({
+          icon: "settings",
+          label: t("nav.projectMenu"),
+          haspopup: true,
+          onclick: (e) =>
+            void openMenu({
+              anchor: /** @type {Element} */ (e.currentTarget),
+              align: "end",
+              items: [
+                ...(admin ? [{ label: t("nav.projectSettings"), icon: "settings", onSelect: () => navigate(`/admin/projects/${projectId}`) }] : []),
+                { label: t("trash.projectTrash"), icon: "trash", onSelect: () => navigate(`/projects/${projectId}/trash`) },
+              ],
+            }),
+        }),
       );
       // The banner is read after the bar is drawn, so it never delays it; its picture fades in when loaded.
       this.project.prepend(this.backdrop);
