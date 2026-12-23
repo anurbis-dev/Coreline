@@ -538,7 +538,8 @@ async function deleteAssignment(db: pg.Pool | pg.ClientBase, roleKey: string, to
   );
 }
 
-function usesFinance(schema: LoadedSchema, f: ResolvedFilter): boolean {
+/** Whether a filter names a finance field anywhere: a condition, a link path, or inside a related node (ADR-0087). */
+export function usesFinance(schema: LoadedSchema, f: ResolvedFilter): boolean {
   if (f.kind === "condition") {
     const hidden = (owner: string, key: string) => {
       const m = schema.types.get(owner)?.fields.get(key);
@@ -547,8 +548,11 @@ function usesFinance(schema: LoadedSchema, f: ResolvedFilter): boolean {
     return hidden(f.owner, f.field.key) || f.steps.some((st) => hidden(st.from, st.field.key));
   }
   if (f.kind === "not") return usesFinance(schema, f.child);
-  // A related-record condition (ADR-0087) reads the related records' fields.
-  if (f.kind === "related") return usesFinance(schema, f.where);
+  // A related condition (ADR-0087) over a finance field of the related type, or one reached through its link.
+  if (f.kind === "related") {
+    const via = schema.types.get(f.type)?.fields.get(f.via.key);
+    return (via !== undefined && isFinanceField(via)) || usesFinance(schema, f.where);
+  }
   return f.children.some((c) => usesFinance(schema, c));
 }
 
