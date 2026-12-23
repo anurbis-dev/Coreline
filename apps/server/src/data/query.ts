@@ -161,6 +161,30 @@ export async function queryRecords(db: pg.Pool | pg.ClientBase, schema: LoadedSc
 }
 
 /**
+ * The whole ordered read of a view as one statement, without limit or cursor, for a server-side cursor that streams it
+ * (CSV export, ADR-0084): the same filter, row conditions, sort and query field values as queryRecords. `onlyIds`
+ * narrows it to some records (an export of a selection).
+ */
+export async function recordsSql(
+  db: pg.Pool | pg.ClientBase,
+  schema: LoadedSchema,
+  input: { type: string; filter?: unknown; sort?: readonly SortKey[]; onlyIds?: readonly number[]; timeZone?: string },
+  access?: Access,
+): Promise<{ type: EntityTypeMeta; sql: string; params: unknown[] }> {
+  const { type, where, params } = prepare(schema, input, access);
+  if (input.onlyIds) {
+    params.push(input.onlyIds);
+    where.push(`${ALIAS}.id = ANY($${params.length}::bigint[])`);
+  }
+  const selective = await selectiveTypes(db, schema, access, type.key, input.sort);
+  const { order, joins } = sortOrder(schema, type, input.sort, access, params, input.timeZone, where.slice(), selective);
+  const computedValues = querySelects(schema, type, access, params, ALIAS, input.timeZone);
+  const sql = `SELECT ${[selectColumns(type, ALIAS), ...computedValues].join(", ")} FROM "${type.table}" ${ALIAS} ${joins.join(" ")}
+    ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY ${order.join(", ")}`;
+  return { type, sql, params };
+}
+
+/**
  * Sort keys: fields of the type, or paths through single links (ADR-0048). A path is a correlated subquery per hop,
  * under the reader's row condition for the linked type, so a hidden or missing record sorts as empty.
  */
