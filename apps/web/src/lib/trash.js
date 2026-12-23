@@ -158,7 +158,7 @@ export function restoredText(result) {
 
 /**
  * What a permanent delete of the selection names, in screen order, and how many records that went along go with it
- * (ADR-0080).
+ * (ADR-0081).
  * @param {readonly TrashEntry[]} entries in screen order
  * @param {ReadonlySet<string>} selected entry keys
  * @returns {{ items: { type: string, id: number }[], linked: number }}

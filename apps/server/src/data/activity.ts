@@ -219,7 +219,7 @@ export async function activity(
       const list = [...ids];
       const res = await queryRecords(pool, access.schema, { type, filter: { field: "id", op: "in", value: list }, includeDeleted: true, limit: list.length }, access);
       for (const rec of res.records) visible.set(`${type}:${rec.id}`, t.displayField ? ((rec.fields[t.displayField] as string | null) ?? null) : null);
-      // Records deleted permanently keep their history (ADR-0080): shown to readers with unconditional view of the
+      // Records deleted permanently keep their history (ADR-0081): shown to readers with unconditional view of the
       // type, named by the value their purge event kept (the display field only when the reader may see it).
       const gone = list.filter((id) => !visible.has(`${type}:${id}`));
       if (gone.length && seesPurged(access, type)) {

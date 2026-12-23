@@ -501,7 +501,7 @@ export class CtTrash extends HTMLElement {
         },
         this.restoring ? t("trash.restoring") : count ? t("trash.restoreCount", { count }) : t("trash.restore"),
       ),
-      // Administrators only (ADR-0080): asks first, with the count and that it cannot be undone.
+      // Administrators only (ADR-0081): asks first, with the count and that it cannot be undone.
       currentUser()?.isAdmin
         ? h(
             "button",

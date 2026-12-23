@@ -1,4 +1,4 @@
-// Removing files that a permanent delete left without any reference (ADR-0080). The purge writes candidates to
+// Removing files that a permanent delete left without any reference (ADR-0081). The purge writes candidates to
 // `file_cleanup` in its own transaction; this works the list in the worker (a pg-boss job after each purge, and the
 // periodic sweep). A file is removed only when, under a lock on its row, no record (live, in the Trash, of a retired
 // type or field), review still or Deck release references it. Its row goes at once; its stored objects go through

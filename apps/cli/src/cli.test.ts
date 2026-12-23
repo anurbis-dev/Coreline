@@ -460,7 +460,7 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     assert.equal((await ok("admin", ["trash", "list", "--type", "task"])).entries.length, 0);
     assert.equal((await cli("admin", ["trash", "put", "task"])).code, EXIT.usage);
     assert.equal((await cli("admin", ["trash", "empty"])).code, EXIT.usage);
-    // Permanent delete (ADR-0080): needs --yes, then the records are gone and the journal says so.
+    // Permanent delete (ADR-0081): needs --yes, then the records are gone and the journal says so.
     const doomed = (await ok("admin", ["create", "task", "--set", 'project={"type":"project","id":1}', "--set", "name=Doomed"])).records[0].id as number;
     await ok("admin", ["trash", "put", "task", "--ids", String(doomed)]);
     assert.equal((await cli("admin", ["trash", "purge", "task", "--ids", String(doomed)])).code, EXIT.usage, "--yes is required");

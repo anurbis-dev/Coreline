@@ -74,13 +74,13 @@ await queue.boss.work<{ fileId: number; to: string }>(MOVE_QUEUE, { batchSize: 1
   if (!job) return;
   if (await moveFile(pool, storages, job.data.fileId, job.data.to)) console.log(`file ${job.data.fileId}: moved to ${job.data.to}`);
 });
-// Files a permanent delete left without references (ADR-0080): one run works the whole list.
+// Files a permanent delete left without references (ADR-0081): one run works the whole list.
 const cleanup = async () => {
   const { removed, kept } = await cleanupFiles(pool);
   if (removed || kept) console.log(`file cleanup: removed ${removed} unreferenced files, kept ${kept} still referenced`);
 };
 await queue.boss.work(CLEANUP_QUEUE, { batchSize: 1, pollingIntervalSeconds: 5 }, async () => cleanup());
-// Trash retention (ADR-0080): daily, records in the Trash longer than `trash.retentionDays` are purged as the system.
+// Trash retention (ADR-0081): daily, records in the Trash longer than `trash.retentionDays` are purged as the system.
 // A long run must not be started again while it still runs: expiry well past any run, no retry the same day.
 await queue.boss.schedule(RETENTION_QUEUE, "23 3 * * *", {}, { expireInSeconds: 6 * 3600, retryLimit: 0, singletonKey: "trash-retention" });
 await queue.boss.work(RETENTION_QUEUE, { batchSize: 1, pollingIntervalSeconds: 60 }, async () => {

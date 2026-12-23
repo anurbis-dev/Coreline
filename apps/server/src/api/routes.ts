@@ -76,7 +76,7 @@ export interface ApiDeps {
   version?: string;
   /** Coreline Decks online, shared with the realtime hub (ADR-0050); without it no Deck is ever online. */
   decks?: DeckRouter;
-  /** Sends the file cleanup job after a permanent delete (ADR-0080); without it the worker's sweep picks the files up. */
+  /** Sends the file cleanup job after a permanent delete (ADR-0081); without it the worker's sweep picks the files up. */
   cleanupQueue?: CleanupQueue;
 }
 
@@ -533,7 +533,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
         },
         async (req) => withSchemaRetry(req, (schema, access) => listTrash(deps.pool, schema, access, req.query as TrashInput)),
       );
-      // Permanent delete (ADR-0080): administrators only; a `purge` event per record; cannot be undone.
+      // Permanent delete (ADR-0081): administrators only; a `purge` event per record; cannot be undone.
       api.post(
         "/trash/purge",
         {
@@ -1033,7 +1033,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
         const res = await queryRecords(deps.pool, await schemas.get(), { type, filter: { field: "id", op: "is", value: id }, limit: 1, includeDeleted: true }, access);
         const record = res.records[0];
         if (!record) {
-          // Deleted for good (ADR-0080): when and, for a reader who may see it, its name, so a link says so.
+          // Deleted for good (ADR-0081): when and, for a reader who may see it, its name, so a link says so.
           const purged = access.rows(type, "view") === "deny" ? null : await purgedRecord(deps.pool, await schemas.get(), access, type, id);
           return reply.code(404).send({ error: { code: "not_found", message: purged ? `${type} ${id} was deleted permanently` : `${type} ${id} does not exist`, ...(purged ? { details: { purged } } : {}) } });
         }

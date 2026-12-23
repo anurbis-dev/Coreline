@@ -1,4 +1,4 @@
-// Permanent delete from the Trash (ADR-0076, ADR-0080): administrators only, one transaction, a `purge` event per
+// Permanent delete from the Trash (ADR-0076, ADR-0081): administrators only, one transaction, a `purge` event per
 // record (past events stay), records that went to the Trash with an item purged with it, and the files they held
 // queued for the cleanup job. Retention purges old entries the same way, as the system.
 
@@ -142,7 +142,7 @@ export async function purgeTrash(
 const RETENTION_BATCH = 1000;
 
 /**
- * Purges records trashed directly more than `days` days ago, as the system (ADR-0080). Projects that still hold
+ * Purges records trashed directly more than `days` days ago, as the system (ADR-0081). Projects that still hold
  * records are skipped. Returns how many records were purged, those that went along included.
  */
 export async function purgeExpired(pool: pg.Pool, schema: LoadedSchema, days: number, options: { queue?: CleanupQueue | null } = {}): Promise<number> {

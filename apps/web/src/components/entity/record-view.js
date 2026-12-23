@@ -132,7 +132,7 @@ export class CtRecordView extends HTMLElement {
    * @type {"checking" | "trash" | "restored" | "missing" | "purged" | "failed" | null}
    */
   absence = null;
-  /** When a record deleted for good was purged, and its name when the reader may see it (ADR-0080). @type {{ at: string, name: unknown } | null} */
+  /** When a record deleted for good was purged, and its name when the reader may see it (ADR-0081). @type {{ at: string, name: unknown } | null} */
   purged = null;
   /** A Restore from the "In the Trash" state is running. */
   restoring = false;
@@ -686,7 +686,7 @@ export class CtRecordView extends HTMLElement {
     );
   }
 
-  /** The page of a record deleted for good: its name and when, from the journal's `purge` event (ADR-0080). */
+  /** The page of a record deleted for good: its name and when, from the journal's `purge` event (ADR-0081). */
   drawPurged() {
     const { type, id } = /** @type {RecordProps} */ (this.props);
     const info = /** @type {{ at: string, name: unknown }} */ (this.purged);

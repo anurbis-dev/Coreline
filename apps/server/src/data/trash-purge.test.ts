@@ -1,4 +1,4 @@
-// Permanent delete from the Trash (ADR-0080): administrators only, what goes along, `purge` events with past events
+// Permanent delete from the Trash (ADR-0081): administrators only, what goes along, `purge` events with past events
 // kept, no undo, projects that still hold records, the file cleanup, retention, and a purged record's 404.
 
 import { after, before, describe, test } from "node:test";

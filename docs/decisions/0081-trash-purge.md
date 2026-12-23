@@ -1,4 +1,4 @@
-# ADR-0080: Permanent delete, file cleanup and retention of the Trash
+# ADR-0081: Permanent delete, file cleanup and retention of the Trash
 
 - Status: accepted
 - Date: 2026-12-22
