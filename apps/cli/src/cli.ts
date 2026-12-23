@@ -81,6 +81,8 @@ Baselines    baseline create --name NAME [--project ID] | baseline list [--proje
 Rates        rates list [--subject TYPE:ID] [--current] [--on DATE] | rates set TYPE:ID AMOUNT [--from DATE] [--unit hour|day]
                   [--bill AMOUNT] [--note TEXT] | rates delete ID | rates status | rates recompute [--project ID]
                   (ADR-0088; finance holders; a rate holds from its date until the subject's next; costs follow)
+Budget       budget PROJECT [--type TYPE]   (ADR-0088; finance holders; budget, spent, remaining, burn, cost per week, the
+                  logged time without a rate, and the budgeted records of TYPE, most over budget first)
 Calendar     calendar holidays list | calendar holidays add DATE NAME... [--yearly] | calendar holidays remove DATE
                   (studio holidays: days off for working days and workload; adding a date again renames it; ADR-0071)
 Workload     workload [--from DATE] [--weeks N] [--project ID] [--people 1,2] [--group ID] [--tz ZONE]   (ADR-0064; people × weeks, sums per cell)
@@ -321,6 +323,8 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
     case "rates":
     case "rate":
       return rates(rest, io);
+    case "budget":
+      return budget(rest, io);
     case "workload":
       return workload(rest, io);
     case "calendar":
@@ -1367,6 +1371,15 @@ async function rates(rest: string[], io: Io): Promise<unknown> {
     default:
       throw new CliError(EXIT.usage, `usage: coreline ${usage}`);
   }
+}
+
+/** A project's budget report (ADR-0088): `GET /api/money/budget`. */
+async function budget(rest: string[], io: Io): Promise<unknown> {
+  const { values, positionals } = parse(rest, { type: { type: "string" } });
+  const [project] = need(positionals, 1, "budget PROJECT [--type TYPE]");
+  const q = new URLSearchParams({ project: String(int(project, "PROJECT")) });
+  if (values.type !== undefined) q.set("type", values.type);
+  return (await client(io)).call("GET", `/api/money/budget?${q}`);
 }
 
 async function milestones(rest: string[], io: Io): Promise<unknown> {

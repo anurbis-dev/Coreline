@@ -81,10 +81,9 @@ describe("money", { skip: skipWithoutDb }, () => {
     db = await createTestDb();
     meta = new MetaService(db.pool);
     await meta.ensureBuiltins();
+    // The starter schema has the cost field and the budgets (ADR-0088).
     await importSchema(db.pool, meta, null, JSON.parse(await readFile(new URL("production-schema.json", templates), "utf8")));
-    await meta.createField(null, "time_log", { key: "cost", label: "Cost", type: "currency", settings: { currency: "USD", finance: true, readOnly: true } });
     await meta.createField(null, "time_log", { key: "bill", label: "Bill", type: "currency", filterable: true, settings: { currency: "USD", finance: true, readOnly: true } });
-    await meta.createField(null, "project", { key: "budget", label: "Budget", type: "currency", settings: { currency: "USD", finance: true } });
     await updateSettings(db.pool, null, { "tasks.model": STARTER_TASKS_MODEL });
     const auth = new AuthService(db.pool);
     perms = new PermissionService(db.pool);
@@ -127,7 +126,7 @@ describe("money", { skip: skipWithoutDb }, () => {
       [{ ...MODEL, cost: "duration" }, /not a stored money field/],
       [{ ...MODEL, rateFrom: ["task.entity.sequence"] }, /several types/],
       [{ ...MODEL, rateFrom: ["nope"] }, /no field/],
-      [{ ...MODEL, budgets: [{ type: "shot", field: "budget", path: "task.entity" }] }, /no field/],
+      [{ ...MODEL, budgets: [{ type: "sequence", field: "budget", path: "task.entity:shot.sequence" }] }, /no field/],
       [{ ...MODEL, budgets: [{ type: "project", field: "budget", path: "person" }] }, /does not reach/],
     ] as const) {
       const r = await call("admin", "PATCH", "/api/settings", { "money.model": bad });
