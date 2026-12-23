@@ -48,7 +48,7 @@ export function emptyHistoryFilter() {
   return { project: "", type: "", op: "", from: "", to: "", mine: false, field: "" };
 }
 
-const OPS = ["create", "update", "delete", "restore"];
+const OPS = ["create", "update", "delete", "restore", "purge"];
 const DAY = /^(\d{4})-(\d{2})-(\d{2})$/;
 const ID = /^\d+$/;
 

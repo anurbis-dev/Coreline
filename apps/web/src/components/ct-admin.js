@@ -17,6 +17,7 @@ import { renderNotificationRules } from "./admin-notifications.js";
 import { renderFields, renderStatusLists, renderTypes } from "./admin-schema.js";
 import { renderSettings, renderStorage } from "./admin-server.js";
 import { renderDeck } from "./admin-deck.js";
+import { renderFeeds } from "./admin-feeds.js";
 import { watchListSearch } from "./admin-list-search.js";
 import { renderTrash } from "./ct-trash.js";
 
@@ -35,6 +36,7 @@ export const ADMIN_SECTIONS = [
   { key: "journal", label: "admin.journal", draw: renderJournal },
   { key: "trash", label: "trash.title", draw: renderTrash },
   { key: "notifications", label: "admin.notifications", draw: renderNotificationRules },
+  { key: "feeds", label: "admin.feeds", draw: renderFeeds },
   { key: "storage", label: "admin.storage", draw: renderStorage },
   { key: "deck", label: "admin.deck", draw: renderDeck },
   { key: "settings", label: "admin.settings", draw: renderSettings },
@@ -70,6 +72,8 @@ export class CtAdmin extends HTMLElement {
       ),
       body,
     );
+    // The tabs scroll sideways on a narrow window: the open section stays in sight.
+    this.querySelector('.ct-tabs__tab[aria-current="page"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
     this.stopSearch?.();
     this.stopSearch = watchListSearch(body);
     if (!section) {

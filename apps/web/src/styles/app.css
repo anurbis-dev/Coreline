@@ -9382,6 +9382,135 @@ details.ct-create__group:not([open]) {
   }
 }
 
+/* The activity feed's "Show" menu button and its older-events button (ADR-0079). */
+.ct-record__show {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ct-space-1);
+}
+
+.ct-record__show--narrowed {
+  color: var(--ct-accent-highlight);
+  font-weight: 600;
+}
+
+.ct-record__more {
+  margin: 0;
+  text-align: center;
+}
+
+/* --- Activity feeds admin (ADR-0079) ------------------------------------------------------- */
+
+.ct-admin__links {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--ct-space-2) var(--ct-space-4);
+}
+
+.ct-feeds__pickers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ct-space-2);
+}
+
+.ct-feeds {
+  display: grid;
+  gap: var(--ct-space-3);
+  max-width: 56rem;
+}
+
+.ct-feeds__source {
+  margin: 0;
+  font-weight: 600;
+}
+
+.ct-feeds__card {
+  display: grid;
+  gap: var(--ct-space-2);
+  padding: var(--ct-space-3) var(--ct-space-4);
+  background: var(--ct-bg-secondary);
+  border: 1px solid var(--ct-border);
+  border-radius: var(--ct-radius);
+}
+
+.ct-feeds__title,
+.ct-feeds__heading {
+  margin: 0;
+  font-size: var(--ct-text-md);
+}
+
+.ct-feeds__heading {
+  margin-top: var(--ct-space-3);
+}
+
+.ct-feeds__card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ct-space-2);
+}
+
+.ct-feeds__type {
+  font-weight: 600;
+}
+
+.ct-feeds__mode {
+  width: auto;
+  min-width: 12rem;
+}
+
+.ct-feeds__row,
+.ct-feeds__picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--ct-space-4);
+}
+
+.ct-feeds__fields {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.ct-feeds__legend {
+  padding: 0;
+  font-size: var(--ct-text-sm);
+  font-weight: 600;
+  color: var(--ct-text-secondary);
+}
+
+.ct-feeds__picker {
+  padding: var(--ct-space-1) var(--ct-space-3);
+  border-left: 2px solid var(--ct-border);
+}
+
+.ct-feeds__check input {
+  flex: none;
+}
+
+.ct-feeds__hint {
+  margin: 0;
+  font-size: var(--ct-text-sm);
+}
+
+.ct-feeds__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ct-space-2);
+  margin-top: var(--ct-space-2);
+}
+
+@media (max-width: 40rem) {
+  .ct-feeds__pickers,
+  .ct-feeds__pickers .ct-admin__switch,
+  .ct-feeds__mode {
+    width: 100%;
+  }
+}
+
 /* Trash (ADR-0077): filters, a bar with Restore, the rows as a table; on a phone each row is a card. */
 .ct-trash {
   display: grid;

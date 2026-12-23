@@ -38,6 +38,8 @@ export const DURATION_UNITS = /** @type {const} */ ([
   { name: "unit.hours", amount: "unit.hoursAmount", factor: 3600 },
 ]);
 
+/** Days only: the Trash's retention (ADR-0081). */
+export const DAY_UNITS = /** @type {const} */ ([{ name: "unit.days", amount: "unit.daysAmount", factor: 1 }]);
 export const HOUR_UNITS = /** @type {const} */ ([
   { name: "unit.hours", amount: "unit.hoursAmount", factor: 1 },
   { name: "unit.days", amount: "unit.daysAmount", factor: 24 },
@@ -118,6 +120,8 @@ export const SETTING_SPECS = [
     ],
   },
   { key: DELETE_AFTER, group: "settings.originals", label: "settings.deleteAfter", hint: "settings.deleteAfterHint", kind: "amount", units: HOUR_UNITS, min: 0, max: 24 * 365 },
+  // Records in the Trash longer than this are deleted permanently by a daily job (ADR-0081); 0 = off, the default.
+  { key: 'trash.retentionDays', group: "settings.trash", label: "settings.retentionDays", hint: "settings.retentionDaysHint", kind: "amount", units: DAY_UNITS, min: 0, max: 3650, zeroLabel: "settings.retentionOff" },
 ];
 
 /**
