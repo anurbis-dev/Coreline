@@ -45,6 +45,8 @@ import { registerSchemaAdminRoutes } from "./schema-admin-routes.ts";
 import { registerViewRoutes } from "./view-routes.ts";
 import { registerDashboardRoutes } from "./dashboard-routes.ts";
 import { registerBaselineRoutes } from "./baseline-routes.ts";
+import { registerAutomationRoutes } from "./automation-routes.ts";
+import { AutomationError } from "../automation/service.ts";
 import { registerMoneyRoutes } from "./money-routes.ts";
 import { RateError } from "../money/rates.ts";
 import { registerSearchRoutes } from "./search-routes.ts";
@@ -856,6 +858,24 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
         async (req) => withSchemaRetry(req, (schema, access) => readCriticalPath(deps.pool, schema, access, req.query as { project?: number })),
       );
 
+      // Automation rules (ADR-0087), administrators only.
+      registerAutomationRoutes(api, {
+        pool: deps.pool,
+        requireAdmin,
+        schema: () => schemas.get(),
+        withMeta: async (fn, reload) => {
+          let out;
+          try {
+            out = await fn(await schemas.get());
+          } catch (e) {
+            if (!(e instanceof StaleSchemaError)) throw e;
+            out = await fn(await schemas.reload());
+          }
+          if (reload) await schemas.reload();
+          return out;
+        },
+      });
+
       // Gantt baselines (ADR-0082): saved copies of a project's plan, read through the reader's rows and fields.
       registerBaselineRoutes(api, {
         pool: deps.pool,
@@ -1222,6 +1242,10 @@ function sendError(reply: FastifyReply, err: unknown): FastifyReply {
   if (err instanceof ViewError) {
     const code = { 400: "invalid", 403: "forbidden", 404: "not_found", 409: "conflict" }[err.status] ?? "invalid";
     return reply.code(err.status).send({ error: { code, message: err.message } });
+  }
+  if (err instanceof AutomationError) {
+    const code = { 400: "invalid", 404: "not_found", 409: "conflict" }[err.status] ?? "invalid";
+    return reply.code(err.status).send({ error: { code, message: err.message, ...(err.details ? { details: err.details } : {}) } });
   }
   if (err instanceof BulkError) {
     const code = { 400: "invalid", 404: "not_found", 409: "conflict" }[err.status] ?? "invalid";

@@ -1,0 +1,128 @@
+// Automation rules over HTTP (ADR-0087), administrators only: rules run as the system, so managing them is a
+// standing permission to write.
+
+import type { FastifyInstance, FastifyRequest } from "fastify";
+import type pg from "pg";
+import type { LoadedSchema } from "../meta/meta.ts";
+import { createRule, deleteRule, getRule, listRules, listRuns, orderRules, recentErrors, testRule, updateRule, type RuleInput, type RulePatch } from "../automation/service.ts";
+
+interface Context {
+  pool: pg.Pool;
+  /** The signed-in administrator's id; throws 403 for anyone else. */
+  requireAdmin(req: FastifyRequest): number;
+  schema(): Promise<LoadedSchema>;
+  /** Reloads the schema after a rule change (its compiled rules), and retries once on a stale schema. */
+  withMeta<T>(fn: (schema: LoadedSchema) => Promise<T>, reload?: boolean): Promise<T>;
+}
+
+const KEY = { type: "string", pattern: "^[a-z][a-z0-9_]{0,39}$" } as const;
+const ID = { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER } as const;
+const PARAMS = { type: "object", required: ["key"], properties: { key: KEY } } as const;
+const NAME = { type: "string", minLength: 1, maxLength: 200 } as const;
+const DESCRIPTION = { type: "string", maxLength: 2000 } as const;
+
+export function registerAutomationRoutes(api: FastifyInstance, ctx: Context): void {
+  api.get("/automation/rules", async (req) => {
+    ctx.requireAdmin(req);
+    const schema = await ctx.schema();
+    const [rules, errors] = await Promise.all([listRules(ctx.pool, schema), recentErrors(ctx.pool)]);
+    return { rules: rules.map((r) => ({ ...r, errors24h: errors[r.key] ?? 0 })) };
+  });
+
+  api.get("/automation/rules/:key", { schema: { params: PARAMS } }, async (req) => {
+    ctx.requireAdmin(req);
+    return { rule: await getRule(ctx.pool, await ctx.schema(), (req.params as { key: string }).key) };
+  });
+
+  api.post(
+    "/automation/rules",
+    {
+      schema: {
+        body: {
+          type: "object",
+          required: ["key", "name", "type", "definition"],
+          additionalProperties: false,
+          properties: { key: KEY, name: NAME, description: DESCRIPTION, type: KEY, enabled: { type: "boolean" }, position: { type: "integer", minimum: 0, maximum: 1_000_000 }, definition: { type: "object" } },
+        },
+      },
+    },
+    async (req, reply) => {
+      const actor = ctx.requireAdmin(req);
+      const rule = await ctx.withMeta((schema) => createRule(ctx.pool, schema, actor, req.body as RuleInput), true);
+      return reply.code(201).send({ rule });
+    },
+  );
+
+  api.patch(
+    "/automation/rules/:key",
+    {
+      schema: {
+        params: PARAMS,
+        body: {
+          type: "object",
+          required: ["version"],
+          additionalProperties: false,
+          properties: { version: { type: "integer", minimum: 1 }, name: NAME, description: DESCRIPTION, type: KEY, enabled: { type: "boolean" }, definition: { type: "object" } },
+        },
+      },
+    },
+    async (req) => {
+      const actor = ctx.requireAdmin(req);
+      return { rule: await ctx.withMeta((schema) => updateRule(ctx.pool, schema, actor, (req.params as { key: string }).key, req.body as RulePatch), true) };
+    },
+  );
+
+  api.delete("/automation/rules/:key", { schema: { params: PARAMS } }, async (req) => {
+    const actor = ctx.requireAdmin(req);
+    await ctx.withMeta((schema) => deleteRule(ctx.pool, schema, actor, (req.params as { key: string }).key), true);
+    return { deleted: true };
+  });
+
+  api.put(
+    "/automation/order",
+    { schema: { body: { type: "object", required: ["keys"], additionalProperties: false, properties: { keys: { type: "array", minItems: 1, maxItems: 1000, items: KEY } } } } },
+    async (req) => {
+      const actor = ctx.requireAdmin(req);
+      return { rules: await ctx.withMeta((schema) => orderRules(ctx.pool, schema, actor, (req.body as { keys: string[] }).keys), true) };
+    },
+  );
+
+  api.post(
+    "/automation/test",
+    {
+      schema: {
+        body: {
+          type: "object",
+          required: ["id"],
+          additionalProperties: false,
+          properties: {
+            id: ID,
+            key: KEY,
+            rule: { type: "object", required: ["type", "definition"], additionalProperties: false, properties: { type: KEY, definition: { type: "object" }, key: KEY, name: NAME } },
+          },
+        },
+      },
+    },
+    async (req) => {
+      const actor = ctx.requireAdmin(req);
+      return ctx.withMeta((schema) => testRule(ctx.pool, schema, actor, req.body as Parameters<typeof testRule>[3]));
+    },
+  );
+
+  api.get(
+    "/automation/runs",
+    {
+      schema: {
+        querystring: {
+          type: "object",
+          additionalProperties: false,
+          properties: { rule: KEY, outcome: { type: "string", enum: ["changed", "error"] }, before: ID, limit: { type: "integer", minimum: 1, maximum: 500 } },
+        },
+      },
+    },
+    async (req) => {
+      ctx.requireAdmin(req);
+      return listRuns(ctx.pool, req.query as Parameters<typeof listRuns>[1]);
+    },
+  );
+}
