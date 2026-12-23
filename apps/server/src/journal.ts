@@ -14,6 +14,8 @@ export interface NewEvent {
   changes: Record<string, unknown>;
   /** Why the event was written, when it is not a plain change (ADR-0079): `cascade` for changes another change caused. */
   source?: string;
+  /** The automation rule whose action wrote the event (source `automation`, ADR-0087). */
+  ruleId?: number;
 }
 
 /** Inserts events with consecutive seq numbers; returns the first and last seq. */
@@ -23,15 +25,15 @@ export async function appendEvents(client: pg.ClientBase, actorId: number | null
   const last = Number(res.rows[0].seq);
   const first = last - events.length + 1;
   await client.query(
-    `INSERT INTO events (seq, tx_seq, actor_id, entity_type, entity_id, op, project_id, changes, source)
-     SELECT $1::bigint + i - 1, $1, $2, e.entity_type, e.entity_id, e.op, e.project_id, e.changes, e.source
+    `INSERT INTO events (seq, tx_seq, actor_id, entity_type, entity_id, op, project_id, changes, source, rule_id)
+     SELECT $1::bigint + i - 1, $1, $2, e.entity_type, e.entity_id, e.op, e.project_id, e.changes, e.source, e.rule_id
      FROM jsonb_array_elements($3::jsonb) WITH ORDINALITY AS x(e_json, i),
-          jsonb_to_record(e_json) AS e(entity_type text, entity_id bigint, op text, project_id bigint, changes jsonb, source text)`,
+          jsonb_to_record(e_json) AS e(entity_type text, entity_id bigint, op text, project_id bigint, changes jsonb, source text, rule_id bigint)`,
     [
       first,
       actorId,
       JSON.stringify(
-        events.map((e) => ({ entity_type: e.entityType, entity_id: e.entityId, op: e.op, project_id: e.projectId, changes: e.changes, source: e.source ?? null })),
+        events.map((e) => ({ entity_type: e.entityType, entity_id: e.entityId, op: e.op, project_id: e.projectId, changes: e.changes, source: e.source ?? null, rule_id: e.ruleId ?? null })),
       ),
     ],
   );

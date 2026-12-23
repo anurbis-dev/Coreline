@@ -47,7 +47,7 @@ Option 2: rules are metadata, run by the server inside the transaction of the ch
 
 ### A rule (schema is data)
 
-Rules live in the metadata table `automation_rules` (migration 0038), edited in Admin → Automation and with `coreline automation`, never in code. A rule has a stable `key` (`KEY_RE`, unique, never reused while the rule exists, retired rules included), a display `name`, an optional `description`, the entity type it is about (its **subject** type), `enabled`, a `position` (run order) and a definition:
+Rules live in the metadata table `automation_rules` (migration 0037), edited in Admin → Automation and with `coreline automation`, never in code. A rule has a stable `key` (`KEY_RE`, unique, never reused while the rule exists, retired rules included), a display `name`, an optional `description`, the entity type it is about (its **subject** type), `enabled`, a `position` (run order) and a definition:
 
 ```json
 {
@@ -97,8 +97,8 @@ Rules live in the metadata table `automation_rules` (migration 0038), edited in 
   - `{ "related": "<type>.<link>", "where"?: <filter> }`: the subject's related records of that type, optionally filtered ("all tasks of the shot that are not Final").
 - `set`: `{ field: value }`. A value is
   - a literal, checked against the target field when the rule is saved (a status key must be one of the list's statuses, a link must name a live record);
-  - a dynamic value as for field defaults (ADR-0030): `{ "today": true }`, `{ "now": true }`, `{ "me": true }` (the acting user's person; empty for a write with no user);
-  - a copy from the subject, `{ "copy": "<path on the subject>" }`, optionally shifted, `{ "copy": "start", "add": 5 }` (numbers, durations; days on dates), with the field types matching (checked on save);
+  - a dynamic value as for field defaults (ADR-0030): `{ "today": true }`, `{ "now": true }`, `{ "me": true }` (the acting user's person; on a write with no user, or by a user with no person, the field is left as it is rather than cleared);
+  - a copy from the subject, `{ "copy": "<path on the subject>" }`, optionally shifted, `{ "copy": "start", "add": 5 }` (numbers, durations; days on dates), with the field types matching (checked on save); a query field (ADR-0070) cannot be copied, since it is computed when read and the stored record a rule reads does not hold it;
   - `null` to clear.
 - `compute`: the write path's own computed changes (ADR-0017, ADR-0043): `{ "add": n }`, `{ "append": [...] }`, `{ "remove": [...] }`.
 - A target field may not be built in (`id`, `created_at`, `updated_at`), `project` (a rule never moves records between projects), a query field, or a file / image field.
@@ -113,7 +113,7 @@ Saving a rule validates it against the schema: types, links, fields, operators a
 
 1. **Changes of round 0** are the batch's own results (record before and after, changed fields).
 2. **Matching triggers** is done in memory: rules are compiled when the schema loads (`LoadedSchema.automation`, indexed by subject type and by `via` type), so a write whose types no rule watches pays nothing: no query, no allocation beyond a map lookup.
-3. **For each triggered rule, in order** (`position`, then id), its subjects (deduplicated, in id order) are locked (`SELECT ... FOR NO KEY UPDATE`, which also makes concurrent writers of children take turns on the parent, see Concurrency), then the condition is evaluated for all of them in **one statement** (`WHERE id = ANY($1) AND <condition>`), in SQL, inside the transaction, so it sees the batch's uncommitted changes.
+3. **Triggered rules, in order** (`position`, then id). The round's subjects are locked first, one statement per subject type (`SELECT ... FOR NO KEY UPDATE`, in type then id order, which also makes concurrent writers of children take turns on the parent, see Concurrency). Then the conditions of **all** the round's rules are read in **one statement per subject type**: each rule's condition is a column restricted to its own subjects, in SQL, inside the transaction, so it sees the batch's uncommitted changes. After a rule writes, the conditions of the rules after it are read again, so each rule sees the writes of the rules before it, exactly as if they ran one by one; the subjects of one rule are evaluated together. (Measured: one lock and one condition statement per rule cost about 1.1 ms a rule, +48 ms at 50 rules, over the budget; reading them together costs about 0.2 ms a rule.)
 4. **Actions** of matching subjects are turned into ordinary write operations (`update` without version, last write wins, as bulk edits do) and run through `applyOpsIn` without an `Access` (see Permissions), inside a savepoint per rule. Every value goes through the same validation as any write (choices, required, unique, project field switches, dependency cycles). Unchanged values write nothing.
 5. **The changes rules made** are round 1; rules triggered by them run, and so on.
 
@@ -132,8 +132,8 @@ Saving a rule validates it against the schema: types, links, fields, operators a
 ### Journal, attribution and Undo
 
 - Every change a rule makes is an ordinary event in the **same journal transaction** (`tx_seq`) as the triggering change: appended in the same `EventBuffer`, so commit order stays `seq` order (ADR-0007).
-- **Attribution:** the event's `actor_id` is the user who made the triggering change (null for system writes), `source` is `automation`, and the new nullable column `events.rule_id` (migration 0038; nullable without a default, so no table rewrite) names the rule. The journal, the activity feed and field history show "by rule *name*, on behalf of Ann" to administrators and "by automation, on behalf of Ann" to others (rule names are configuration and may mention fields a reader cannot see).
-- **Undo** of the transaction reverts the user's changes and the rules' changes together (it is one journal transaction). The author check (author or administrator) holds since rule events carry the author's id. Fields that only rules changed in that transaction are reverted without the user's permission checks (they go back to their exact earlier values, which the user's action caused; this grants no new power), and their undo events keep `source = automation` and the `rule_id`, so a redo treats them the same way. Fields the user changed are reverted with their permissions as today. Conflicts (a field changed again since) are reported as today. Undo runs no rules.
+- **Attribution:** the event's `actor_id` is the user who made the triggering change (null for system writes), `source` is `automation`, and the new nullable column `events.rule_id` (migration 0037; nullable without a default, so no table rewrite) names the rule. The journal, the activity feed and field history show "by rule *name*, on behalf of Ann" to administrators and "by automation, on behalf of Ann" to others (rule names are configuration and may mention fields a reader cannot see).
+- **Undo** of the transaction reverts the user's changes and the rules' changes together (it is one journal transaction). The author check (author or administrator) holds since rule events carry the author's id. Fields that only rules changed in that transaction are reverted without the user's permission checks (they go back to their exact earlier values, which the user's action caused; this grants no new power), and their undo events keep `source = automation` and the `rule_id`, so a redo treats them the same way. Fields the user changed are reverted with their permissions as today. Conflicts (a field changed again since) are reported as today, except that a conflict on a change only a rule made is named only to an administrator: rules run as the system, so the field or record may be one the user cannot see; for anyone else that change is left as it is and the rest is undone. Undo runs no rules.
 
 ### Permissions
 
@@ -154,7 +154,7 @@ Saving a rule validates it against the schema: types, links, fields, operators a
 
 - **Rollup suggestions (ADR-0058)** stay: a read-time, per-reader summary is a different thing from a stored value.
 - **Rollup automation (`settings.rollup.auto`)** is superseded by rules. It keeps working for servers that use it (the follower stays), but new configurations use rules. The field dialog's "write automatically" checkbox is replaced by "Create automation rules from this rollup", which writes the equivalent rules (one per rollup rule, each with the negated conditions of the rules before it, and one for `else`, all triggered by `related` changes of the rollup's `field` and links) and switches `auto` off, in one transaction; `coreline automation from-rollup TYPE FIELD` does the same. The follower is removed in a later release once no server uses `auto`.
-- **Code-level invariants stay in code:** the Trash cascade, dependency checks, link terms, milestone alignment, the review note mirror and template tasks are not studio policy; turning them into editable rules would let a studio break the data model. Rules run after them and see their results.
+- **Code-level invariants stay in code:** the Trash cascade, dependency checks, link terms, milestone alignment, the review note mirror and template tasks are not studio policy; turning them into editable rules would let a studio break the data model. Rules run after them and see their results. A rule does not change a note mirrored from a review (ADR-0042): the mirror locks the review before the records, and a rule writes once the records are locked, so taking the review then could deadlock; such an action is refused and logged like any other refusal.
 
 ### Admin panel
 
@@ -168,7 +168,7 @@ Admin → Automation (desktop first; on a phone the list and the editor stack in
 
 ### Run log
 
-`automation_runs` (migration 0038): rule, transaction (`tx_seq`, null for an error in a rolled-back write), time, subject, round, outcome (`changed` or `error`), number of changes, acting user, message. Insert-only (no hot row shared by every writer; counters per rule would be). Evaluations whose condition did not hold write nothing. Rows older than 30 days are pruned by an hourly timer in the server, as expired uploads are. Errors of a write that is rolled back as a whole leave no row: the user's write failed and they saw why.
+`automation_runs` (migration 0037): rule, transaction (`tx_seq`, null for an error in a rolled-back write), time, subject, round, outcome (`changed` or `error`), number of changes, acting user, message. Insert-only (no hot row shared by every writer; counters per rule would be). Evaluations whose condition did not hold write nothing. Rows older than 30 days are pruned by an hourly timer in the server, as expired uploads are. Errors of a write that is rolled back as a whole leave no row: the user's write failed and they saw why.
 
 ### Rule changes are journaled and invalidate caches
 
@@ -195,7 +195,16 @@ Added to `docs/ARCHITECTURE.md`:
 | One-record write, 50 triggered rules whose conditions do not hold | under +40 ms p50 |
 | A rule cascade writing 500 child records | under 500 ms |
 
-The engine PR measures these on the test machine (with 0, 10 and 50 rules, and a shot with 500 tasks) and records the numbers here and in `docs/ARCHITECTURE.md`. If a number misses its budget, the engine is changed or this decision revisited before merge.
+**Measured** (`apps/server/src/automation/automation-bench.test.ts`, the test container, local PostgreSQL 16; 200 one-task writes after a warm-up, each changing the task's bid; rules on the shot triggered by its tasks' bids, with the condition "all tasks are Final" that does not hold; the cascade is a shot status copied to its 500 tasks):
+
+| Case | p50 | p95 | Added p50 | Budget |
+|---|---|---|---|---|
+| No rule | 4.1–4.3 ms | 6.0–6.4 ms | – | – |
+| 10 triggered rules | 7.6–8.0 ms | 10.2–10.4 ms | +3.5 ms | +10 ms |
+| 50 triggered rules | 15.0–15.1 ms | 18.5–18.7 ms | +11 ms | +40 ms |
+| Cascade writing 500 tasks | 32–37 ms (median) | | | 500 ms |
+
+A write whose types no rule watches runs no automation code beyond a set lookup. The first engine version (one lock and one condition statement per rule) measured +12 ms at 10 rules and +48 ms at 50, over budget; reading the conditions together fixed it.
 
 ### Delivery
 
@@ -203,7 +212,7 @@ Small PRs on `stage/p32-automation-<part>`:
 
 1. this ADR and the status records;
 2. the `related` node in the filter language (shared validator, evaluator, cases; SQL compiler);
-3. migration 0038, rule metadata (validation, compile, journal), the engine in `applyBatch`, undo, API, CLI, measurements;
+3. migration 0037, rule metadata (validation, compile, journal), the engine in `applyBatch`, undo, API, CLI, measurements;
 4. the admin panel (list, editor, test, runs);
 5. rollups: "Create automation rules from this rollup" and `from-rollup`.
 
