@@ -52,8 +52,12 @@ describe("trash purge", { skip: skipWithoutDb }, () => {
     const perms = new PermissionService(db.pool);
     await auth.createUser({ login: "admin", name: "Admin", password: "admin-password", isAdmin: true });
     await auth.createUser({ login: "ann", name: "Ann", password: "ann-password-1" });
+    await auth.createUser({ login: "bob", name: "Bob", password: "bob-password-1" });
     await perms.saveRole("lead", "Lead", [{ entityType: "*", ops: ["view", "create", "edit", "delete"] }]);
     await perms.assignRole("lead", { userId: 2 });
+    // Bob sees only shots of his own projects (he is in none): a row condition the purged row can no longer answer.
+    await perms.saveRole("member", "Member", [{ entityType: "shot", ops: ["view"], where: { field: "project", op: "in", value: { myProjects: true } } }]);
+    await perms.assignRole("member", { userId: 3 });
     app = buildApp({
       checkDatabase: async () => {},
       version: "test",
@@ -63,6 +67,7 @@ describe("trash purge", { skip: skipWithoutDb }, () => {
     for (const [who, pw] of [
       ["admin", "admin-password"],
       ["ann", "ann-password-1"],
+      ["bob", "bob-password-1"],
     ] as const)
       tokens[who] = (await auth.login(who, pw))!.token;
     assert.equal((await call("admin", "PATCH", "/api/settings", { "tasks.model": { type: "task", link: "entity", name: "name" } })).status, 200);
@@ -126,6 +131,24 @@ describe("trash purge", { skip: skipWithoutDb }, () => {
     assert.equal(page.status, 404);
     assert.equal(page.body.error.details.purged.name, "SH010");
     assert.equal((await call("ann", "GET", "/api/records/shot/999999")).body.error.details, undefined);
+    // A reader whose view of shots has a row condition learns nothing: the row cannot be checked any more.
+    const bob = await call("bob", "GET", `/api/records/shot/${shot!.id}`);
+    assert.equal(bob.status, 404);
+    assert.equal(bob.body.error.details, undefined);
+    assert.doesNotMatch(bob.body.error.message, /permanently/);
+    // The history stays readable: the purge and the earlier events, named by the purge event.
+    const feed = await call("ann", "GET", `/api/activity?type=shot&id=${shot!.id}`);
+    assert.equal(feed.status, 200, JSON.stringify(feed.body));
+    assert.deepEqual(
+      feed.body.events.map((e: Body) => [e.op, e.display]),
+      [
+        ["purge", "SH010"],
+        ["delete", "SH010"],
+        ["create", "SH010"],
+      ],
+    );
+    assert.deepEqual((await call("ann", "GET", "/api/activity?op=purge&type=shot")).body.events.map((e: Body) => e.id), [shot!.id]);
+    assert.deepEqual((await call("bob", "GET", `/api/activity?type=shot&id=${shot!.id}`)).body.events, []);
     // Unreferenced now: the cleanup removes the file row and hands its object to the storage trash.
     assert.deepEqual(await cleanupFiles(db.pool), { removed: 1, kept: 0 });
     assert.equal(await exists("files", pic), false);
@@ -161,6 +184,27 @@ describe("trash purge", { skip: skipWithoutDb }, () => {
     assert.equal(await exists("files", shared), true);
     assert.equal((await call("admin", "POST", "/api/trash/purge", { items: [{ type: "shot", id: b!.id }] })).status, 200);
     assert.deepEqual(await cleanupFiles(db.pool), { removed: 1, kept: 0 });
+  });
+
+  test("a file held only in a retired field is queued too, and files still processing do not hold up the rest", async () => {
+    await meta.createField(null, "shot", { key: "old_pic", label: "Old picture", type: "image" });
+    const oldPic = await file("old.png");
+    const [shot] = await batch([{ op: "create", type: "shot", fields: { project: P(1), code: "SH050", old_pic: { id: oldPic } } }]);
+    await meta.retireField(null, "shot", "old_pic");
+    await trash("shot", [shot!.id]);
+    // Earlier in the list: files a job is still processing, more than one cleanup batch of them.
+    const busy: number[] = [];
+    for (let i = 0; i < 3; i++) busy.push(await file(`busy${i}.png`));
+    await db.pool.query("UPDATE files SET status = 'processing' WHERE id = ANY($1::bigint[])", [busy]);
+    await db.pool.query("INSERT INTO file_cleanup (file_id, queued_at) SELECT unnest($1::bigint[]), now() - interval '1 day'", [busy]);
+    const res = await call("admin", "POST", "/api/trash/purge", { items: [{ type: "shot", id: shot!.id }] });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.equal(res.body.files, 1);
+    assert.deepEqual(await cleanupFiles(db.pool, 2), { removed: 1, kept: 0 });
+    assert.equal(await exists("files", oldPic), false);
+    assert.equal(Number((await db.pool.query("SELECT count(*) FROM file_cleanup")).rows[0].count), 3, "busy files wait for a later run");
+    await db.pool.query("UPDATE files SET status = 'ready' WHERE id = ANY($1::bigint[])", [busy]);
+    assert.deepEqual(await cleanupFiles(db.pool, 2), { removed: 3, kept: 0 });
   });
 
   test("a project is purged only when it holds no records", async () => {
@@ -202,6 +246,28 @@ describe("trash purge", { skip: skipWithoutDb }, () => {
     assert.equal(await exists("e_shot", kept!.id), true);
     const ev = (await db.pool.query("SELECT actor_id FROM events WHERE entity_type = 'shot' AND entity_id = $1 AND op = 'purge'", [old!.id])).rows[0];
     assert.equal(ev.actor_id, null, "purged by the system");
+    // One entry that cannot go (too much went with it) does not stop the others in its batch.
+    const [big, small] = await batch([
+      { op: "create", type: "shot", fields: { project: P(1), code: "BIG" } },
+      { op: "create", type: "shot", fields: { project: P(1), code: "SMALL" } },
+    ]);
+    const [stuck] = await batch([{ op: "create", type: "project", fields: { name: "Stuck" } }]);
+    await batch([{ op: "create", type: "shot", fields: { project: P(stuck!.id), code: "STUCK" } }]);
+    await trash("shot", [big!.id, small!.id]);
+    await db.pool.query("UPDATE e_shot SET deleted_at = now() - interval '40 days' WHERE id = ANY($1::bigint[])", [[big!.id, small!.id]]);
+    // Stands in for any refusal of one entry: a project that went along with BIG still holds a live shot.
+    await db.pool.query("UPDATE e_project SET deleted_at = now(), deleted_via = $1 WHERE id = $2", [`shot:${big!.id}`, stuck!.id]);
+    const warn = console.warn;
+    const warned: string[] = [];
+    console.warn = (m: string) => void warned.push(m);
+    try {
+      assert.equal(await purgeExpired(db.pool, await meta.load(), 30), 1);
+    } finally {
+      console.warn = warn;
+    }
+    assert.equal(await exists("e_shot", big!.id), true);
+    assert.match(warned.join("\n"), new RegExp(`kept shot ${big!.id}: project ${stuck!.id} still holds`));
+    assert.equal(await exists("e_shot", small!.id), false);
   });
 
   test("the retention setting is checked", async () => {
