@@ -26,3 +26,7 @@ ADR-0080: `fastupdate = off` on the GIN indexes of list fields (the dependency l
 - **Back to back** (33 saves of 2,000 rows in a row): 431–491 ms p50 against 2.5 s on main, within the 2 s budget. Reads no longer scan a pending list that grows with every save.
 - **The 200-dependent cascades** get faster too (60–72 ms p50 against 98–128 ms): on main they paid for the pending entries the cases before them had left in the dependency index.
 - **Write cost.** Single edits and the 100-task batch are unchanged within this machine's noise. The one case that pays is a save writing 2,000 rows on a merged index: 325–345 ms p50 against 296–306 ms (about 10%), because each new row version inserts its index entries at once instead of appending them to the pending list. Budget 1,000 ms.
+
+## Migration 0034 on a populated database
+
+The bench database after main's run (100,000 tasks, the dependency index built with `fastupdate = on`, schema at migration 0032), with 20,000 more task updates to leave entries pending. Backup first: `pg_dump -Fc` (1.0 s, 2.9 MB). `migrate()` applied 0033 and 0034 in 84 ms together; the index then reads `fastupdate=off`, and `@>` lookups return the same rows (217 tasks waiting for the hub).
