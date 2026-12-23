@@ -12,6 +12,7 @@ import { MetaService } from "../../../apps/server/src/meta/meta.ts";
 import { adminAccess } from "../../../apps/server/src/auth/permissions.ts";
 import { updateSettings } from "../../../apps/server/src/settings.ts";
 import { scheduleTask } from "../../../apps/server/src/tasks/schedule.ts";
+import { readCriticalPath } from "../../../apps/server/src/tasks/critical-path.ts";
 import { applyBatch } from "../../../apps/server/src/data/write.ts";
 import type { TasksModel } from "../../../apps/server/src/tasks/model.ts";
 import { addDays, MAX_MOVES, splitAt, joinPause, shiftWorkdays, type SplitDates } from "../../../packages/shared/src/schedule.ts";
@@ -168,6 +169,9 @@ const cases: Array<[string, number, (i: number) => Promise<unknown>, (() => Prom
   ["Edit one task's name (single edit)", 150, (i) => edit(i, (id) => ({ name: `task_${id}_${i}` }))],
   ["Edit one task's dependency list (single edit)", 150, (i) => edit(i, (id) => ({ upstream_tasks: i % 2 === 0 ? [{ type: "task", id: id - 1 }, { type: "task", id: 1 }] : [{ type: "task", id: id - 1 }] }))],
   ["Edit the names of 100 tasks in one batch", 300, (i) => editMany(i)],
+  // ADR-0075: the critical path of the whole project, read on request (every task, its dates and links, then the
+  // shared criticalPath in memory).
+  [`Critical path of the project (${TASKS.toLocaleString("en")} tasks)`, 800, () => readCriticalPath(pool, schema, admin, { project: 1 })],
 ];
 const rows: Array<[string, Summary, number]> = [];
 const ONLY = arg("--only", "");

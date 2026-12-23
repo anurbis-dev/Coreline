@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { fitPauses, joinAll, linkBound, linkHolds, termsById, withTerm, joinPause, moveSegment, pauseAt, segmentsOf, shiftSplit, splitAt, type SplitDates } from "./schedule.ts";
+import { criticalPath, dayNumber, fitPauses, joinAll, linkBound, linkHolds, termsById, withTerm, joinPause, moveSegment, pauseAt, segmentsOf, shiftSplit, splitAt, type SplitDates } from "./schedule.ts";
 import { normalizeFieldValue } from "./values.ts";
 
 const task = (start: string, end: string, pauses: [string, string][] | null = null): SplitDates => ({ start, end, pauses: pauses && pauses.map(([from, to]) => ({ from, to })) });
@@ -114,4 +114,64 @@ test("linkBound and linkHolds: the four kinds on whole days with working-day lag
   assert.equal(linkHolds("fs", 0, p, { start: mon + 4, end: mon + 6 }, true), false);
   assert.equal(linkHolds("ff", 0, p, { start: mon, end: mon + 3 }, true), false);
   assert.equal(linkHolds("ff", 0, p, { start: null, end: null }, true), true);
+});
+
+test("critical path: the chain that sets the finish, with slack in working days", () => {
+  const d = (s: string) => dayNumber(s)!;
+  const span = (a: string, b: string) => ({ start: d(a), end: d(b) });
+  // A (Mon-Wed) -> B (Thu-Fri) -> D (next Mon-Tue): the finish. A -> C (Thu only): C has 3 working days to spare.
+  const tasks = [
+    { id: 1, span: span("2027-01-04", "2027-01-06"), upstream: [] },
+    { id: 2, span: span("2027-01-07", "2027-01-08"), upstream: [{ id: 1, kind: "fs" as const, lag: 0 }] },
+    { id: 3, span: span("2027-01-07", "2027-01-07"), upstream: [{ id: 1, kind: "fs" as const, lag: 0 }] },
+    // Starts on Monday after B ends on Friday: no working day between, so the link is tight.
+    { id: 4, span: span("2027-01-11", "2027-01-12"), upstream: [{ id: 2, kind: "fs" as const, lag: 0 }] },
+    // Undated: left out.
+    { id: 5, span: { start: null, end: null }, upstream: [{ id: 4, kind: "fs" as const, lag: 0 }] },
+  ];
+  const cp = criticalPath(tasks, true);
+  assert.equal(cp.finish, d("2027-01-12"));
+  assert.deepEqual(cp.tasks, [1, 2, 4]);
+  assert.deepEqual(cp.links, [{ from: 1, to: 2 }, { from: 2, to: 4 }]);
+  assert.equal(cp.slack.get(3), 3);
+  assert.equal(cp.slack.has(5), false);
+  // A lag of one working day on B -> D makes the link late: negative slack runs up the chain.
+  const late = criticalPath(tasks.map((t) => (t.id === 4 ? { ...t, upstream: [{ id: 2, kind: "fs" as const, lag: 1 }] } : t)), true);
+  assert.equal(late.slack.get(2), -1);
+  assert.equal(late.slack.get(1), -1);
+  assert.equal(late.slack.get(4), 0);
+  assert.deepEqual(late.tasks, [1, 2, 4]);
+});
+
+test("critical path: start-to-start and finish-to-finish links, instants, loops", () => {
+  // Instants in days: B starts two days after A starts (SS +2), B ends with A (FF): A sets the finish alone.
+  const tasks = [
+    { id: 1, span: { start: 0, end: 10 }, upstream: [] },
+    { id: 2, span: { start: 2, end: 10 }, upstream: [{ id: 1, kind: "ss" as const, lag: 2 }] },
+    { id: 3, span: { start: 1, end: 5 }, upstream: [{ id: 1, kind: "ff" as const, lag: -6 }] },
+  ];
+  const cp = criticalPath(tasks, false);
+  assert.deepEqual(cp.tasks, [1, 2]);
+  assert.deepEqual(cp.links, [{ from: 1, to: 2 }]);
+  // C ends at 5; FF -6 asks for at least 4, so the link has 1 day; C's own gap to the finish is 5.
+  assert.equal(cp.slack.get(3), 5);
+  const loop = criticalPath([
+    { id: 1, span: { start: 0, end: 1 }, upstream: [{ id: 2, kind: "fs" as const, lag: 0 }] },
+    { id: 2, span: { start: 1, end: 2 }, upstream: [{ id: 1, kind: "fs" as const, lag: 0 }] },
+    { id: 3, span: { start: 0, end: 3 }, upstream: [] },
+  ], false);
+  assert.equal(loop.looped, 2);
+  assert.deepEqual(loop.tasks, [3]);
+  // A task after a loop, and one before it, are still taken: 4 waits for the loop and sets the finish; 5 leads to 4.
+  const around = criticalPath([
+    { id: 1, span: { start: 0, end: 1 }, upstream: [{ id: 2, kind: "fs" as const, lag: 0 }] },
+    { id: 2, span: { start: 1, end: 2 }, upstream: [{ id: 1, kind: "fs" as const, lag: 0 }, { id: 5, kind: "fs" as const, lag: 0 }] },
+    { id: 4, span: { start: 6, end: 9 }, upstream: [{ id: 2, kind: "fs" as const, lag: 0 }, { id: 5, kind: "fs" as const, lag: 0 }] },
+    { id: 5, span: { start: 2, end: 6 }, upstream: [] },
+  ], false);
+  assert.equal(around.looped, 2);
+  assert.deepEqual(around.tasks, [5, 4]);
+  assert.deepEqual(around.links, [{ from: 5, to: 4 }]);
+  assert.equal(around.finish, 9);
+  assert.deepEqual(criticalPath([], true), { finish: null, slack: new Map(), tasks: [], links: [], looped: 0 });
 });

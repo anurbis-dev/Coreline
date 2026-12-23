@@ -2018,6 +2018,27 @@
   "gantt.lagInvalid": "Enter a whole number of days from -365 to 365",
   "gantt.linkSaved": "Link changed",
   "gantt.linkRemoved": "Link removed",
+  "gantt.critical": "Critical path",
+  "gantt.criticalHint": "Highlight the tasks with no slack before the plan's finish, and the links that leave them none",
+  "gantt.criticalLoading": "Finding the critical path…",
+  "gantt.criticalFailed": "Could not find the critical path.",
+  "gantt.criticalNone": "No critical path: no task with dates sets the finish",
+  "gantt.criticalNoDates": "No critical path: no task has dates",
+  "gantt.criticalCount": {
+    "one": "{count} critical task",
+    "other": "{count} critical tasks"
+  },
+  "gantt.criticalFinish": "finish {finish}",
+  "gantt.criticalNoSlack": "No slack",
+  "gantt.criticalLateWorkdays": {
+    "one": "{count} working day behind its links",
+    "other": "{count} working days behind its links"
+  },
+  "gantt.criticalLateDays": {
+    "one": "{count} day behind its links",
+    "other": "{count} days behind its links"
+  },
+  "gantt.retry": "Try again",
   "gantt.workdays": "Working days",
   "gantt.workdaysHint": "Moves count working days (Monday to Friday) and skip weekends; a moved task keeps its working days",
   "gantt.close": "Close the schedule",

@@ -43,6 +43,8 @@
   --ct-accent: var(--ct-accent-primary);
   --ct-accent-text: #ffffff;
   --ct-danger: #f87171;
+  /* The Gantt's critical path (ADR-0075). */
+  --ct-critical: #ff922b;
   --ct-focus: color-mix(in srgb, var(--ct-accent-highlight) 50%, transparent);
 
   --ct-font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -90,6 +92,7 @@
 
 html[data-scheme="light"] {
   --ct-danger: #c62f2f;
+  --ct-critical: #d9480f;
   --ct-shadow: 0 12px 32px #0003;
 }
 
@@ -6845,6 +6848,62 @@ a.ct-overview__part:focus-visible {
   width: var(--ct-space-1);
 }
 
+/* The critical path's state (ADR-0075): a chip over the bottom left of the rows, so the pane's bar keeps its room. */
+.ct-gantt__status {
+  position: absolute;
+  bottom: var(--ct-space-2);
+  left: var(--ct-space-2);
+  z-index: 3;
+  display: inline-flex;
+  gap: var(--ct-space-2);
+  align-items: center;
+  max-width: calc(100% - 2 * var(--ct-space-2));
+  box-sizing: border-box;
+  padding: 0.25rem var(--ct-space-2);
+  overflow: hidden;
+  font-size: var(--ct-text-sm);
+  color: var(--ct-text);
+  white-space: nowrap;
+  background: var(--ct-bg-secondary);
+  border: 1px solid var(--ct-border);
+  border-left: 3px solid var(--ct-critical);
+  border-radius: 4px;
+}
+
+.ct-gantt__status:empty {
+  display: none;
+}
+
+.ct-gantt__status > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ct-gantt__critical-toggle {
+  white-space: nowrap;
+}
+
+.ct-gantt__status-late,
+.ct-gantt__status-error {
+  color: var(--ct-danger);
+}
+
+.ct-gantt__status-busy {
+  flex: none;
+  width: 0.75rem;
+  height: 0.75rem;
+  border: 2px solid currentcolor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: ct-file-spin 0.8s linear infinite;
+}
+
+.ct-gantt__critical-toggle[aria-pressed="true"] {
+  border-color: var(--ct-critical);
+  color: var(--ct-critical);
+}
+
+
 .ct-gantt__shift {
   display: inline-flex;
   align-items: center;
@@ -7258,6 +7317,28 @@ a.ct-overview__part:focus-visible {
 
 .ct-gantt__task--milestone.ct-gantt__task--selected {
   box-shadow: none;
+}
+
+/* A critical task (ADR-0075): a band along its bottom edge, under any other mark (late, selected, saving). */
+.ct-gantt__task--critical {
+  background-image: linear-gradient(to top, var(--ct-critical) 3px, transparent 3px);
+}
+
+.ct-gantt__task--critical.ct-gantt__task--split .ct-gantt__seg {
+  background-image: linear-gradient(to top, var(--ct-critical) 3px, transparent 3px);
+}
+
+.ct-gantt__task--milestone.ct-gantt__task--critical {
+  background-image: none;
+}
+
+.ct-gantt__task--milestone.ct-gantt__task--critical::before {
+  border: 2px solid var(--ct-critical);
+}
+
+.ct-gantt__arrow--critical {
+  stroke: var(--ct-critical);
+  stroke-width: 2.25;
 }
 
 .ct-gantt__task--milestone.ct-gantt__task--selected::before {

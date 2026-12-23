@@ -72,6 +72,8 @@ Dependencies deps list ID | deps add ID --on ID [--type fs|ss|ff|sf] [--lag N] |
              deps remove ID --on ID | deps setup   (ADR-0075; lag in working days, a lead as --lag=-2; setup adds the terms field)
 Milestones   milestones list [--project ID] | milestones set ID [--off] | milestones setup   (ADR-0075; a checked task is a
                   milestone on its end's day; list names the tasks that miss each; setup adds the checkbox)
+Gantt        gantt critical-path [--project ID]   (ADR-0075; the tasks with no slack before the plan's finish, and the links that
+                  leave none; slack in working days, below 0 when a link does not hold)
 Calendar     calendar holidays list | calendar holidays add DATE NAME... [--yearly] | calendar holidays remove DATE
                   (studio holidays: days off for working days and workload; adding a date again renames it; ADR-0071)
 Workload     workload [--from DATE] [--weeks N] [--project ID] [--people 1,2] [--group ID] [--tz ZONE]   (ADR-0064; people × weeks, sums per cell)
@@ -292,6 +294,8 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
       return deps(rest, io);
     case "milestones":
       return milestones(rest, io);
+    case "gantt":
+      return gantt(rest, io);
     case "workload":
       return workload(rest, io);
     case "calendar":
@@ -1141,6 +1145,16 @@ async function deps(rest: string[], io: Io): Promise<unknown> {
  * to end). `list` gives each with its date and the tasks that miss it, by the shared link rules; `set` checks or
  * unchecks the box (one update, undo by its tx); `setup` adds the checkbox and names it in tasks.model.
  */
+async function gantt(rest: string[], io: Io): Promise<unknown> {
+  const [sub, ...more] = rest;
+  const usage = "gantt critical-path [--project ID]";
+  if (sub !== "critical-path") throw new CliError(EXIT.usage, `usage: coreline ${usage}`);
+  const { values } = parse(more, { project: { type: "string" } });
+  const api = await client(io);
+  const q = values.project !== undefined ? `?project=${int(values.project, "--project")}` : "";
+  return api.call("GET", `/api/tasks/critical-path${q}`);
+}
+
 async function milestones(rest: string[], io: Io): Promise<unknown> {
   const [sub, ...more] = rest;
   const usage = "milestones list [--project ID] | milestones set ID [--off] | milestones setup";
