@@ -38,6 +38,10 @@ describe("bulk dry run", { skip: skipWithoutDb }, () => {
     await meta.createField(null, "shot", { key: "slate", label: "Slate", type: "text" });
     await meta.updateField(null, "shot", "slate", { unique: true });
     await meta.createField(null, "shot", { key: "secret", label: "Secret", type: "text" });
+    await meta.createEntityType(null, { key: "task", label: "Task" });
+    await meta.createField(null, "task", { key: "name", label: "Name", type: "text" });
+    await meta.createField(null, "task", { key: "deps", label: "Upstream", type: "multi_entity", settings: { targets: ["task"] } });
+    await db.pool.query("INSERT INTO settings (key, value) VALUES ('tasks.model', $1) ON CONFLICT (key) DO UPDATE SET value = $1", [JSON.stringify({ type: "task", dependencies: "deps" })]);
     const auth = new AuthService(db.pool);
     const perms = new PermissionService(db.pool);
     await auth.createUser({ login: "admin", name: "Admin", password: "admin-password", isAdmin: true });
@@ -159,6 +163,23 @@ describe("bulk dry run", { skip: skipWithoutDb }, () => {
     console.log(
       `# dry run of 5000 records: none refused ${Math.round(t1 - t0)} ms, 4001 refused ${Math.round(t3 - t2)} ms, 11 of 1010 refused ${Math.round(t5 - t4)} ms; real write of 4999 plus its undo ${Math.round(t7 - t6)} ms`,
     );
+  });
+
+  test("every dependency loop is listed, by the operation that closes it", async () => {
+    const P = { type: "project", id: project };
+    const made = await call("admin", "/api/batch", { ops: [1, 2, 3, 4].map((i) => ({ op: "create", type: "task", fields: { project: P, name: `t${i}` } })) });
+    const [a, b, c, d] = made.body.records.map((x: { id: number }) => x.id);
+    // Two separate loops: a ⇄ b and c ⇄ d.
+    const rows = [[String(a), `#${b}`], [String(b), `#${a}`], [String(c), `#${d}`], [String(d), `#${c}`]];
+    const body = { type: "task", project, columns: ["id", "deps"], match: "id" };
+    const dry = await call("admin", "/api/import", { ...body, rows, dryRun: true });
+    assert.equal(dry.status, 200, JSON.stringify(dry.body));
+    assert.deepEqual(dry.body.errors.map((e: { row: number; code: string }) => [e.row, e.code]), [[2, "cycle"], [4, "cycle"]]);
+    assert.equal(dry.body.updates, 2);
+    // The others go through together.
+    const ok = await call("admin", "/api/import", { ...body, rows: [rows[0], rows[2]] });
+    assert.equal(ok.status, 200, JSON.stringify(ok.body));
+    assert.deepEqual([ok.body.errors, ok.body.updates], [[], 2]);
   });
 
   test("an import by id lists refused cells and records of every kind", async () => {

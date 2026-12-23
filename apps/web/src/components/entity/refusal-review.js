@@ -33,6 +33,9 @@ export function openRefusalReview(o) {
   const allowed = summary.allowed;
   /** @type {"applied" | "cancelled" | "jumped"} */
   let outcome = "cancelled";
+  // While the others are written the review stays to the end (docs/ui-states.md rule 4): names do nothing, and a
+  // close by Escape (the browser lets a page refuse only one per user action) opens it again.
+  let applying = false;
   const title = t("refusals.title", { count: summary.total, total: count });
   const dialog = h("dialog", { class: "ct-dialog ct-dialog--fit ct-refusals", "aria-label": title });
   const error = h("p", { class: "ct-form__error", role: "alert" });
@@ -47,6 +50,10 @@ export function openRefusalReview(o) {
         ...(o.jump ? {} : { target: "_blank", rel: "noopener" }),
         onclick: (/** @type {Event} */ ev) => {
           const e = /** @type {MouseEvent} */ (ev);
+          if (applying) {
+            e.preventDefault();
+            return;
+          }
           if (!o.jump) {
             if (!href) e.preventDefault();
             return;
@@ -83,6 +90,7 @@ export function openRefusalReview(o) {
         onsubmit: async (/** @type {Event} */ e) => {
           e.preventDefault();
           if (!allowed.length || apply.disabled) return;
+          applying = true;
           apply.disabled = true;
           cancel.disabled = true;
           error.textContent = "";
@@ -90,12 +98,14 @@ export function openRefusalReview(o) {
           try {
             await o.apply(allowed);
             outcome = "applied";
+            applying = false;
             dialog.close();
           } catch (err) {
             // Still open, nothing written: the write is all or nothing.
             error.textContent = err instanceof FormError ? err.message : t("refusals.applyFailed", { reason: errorText(err) });
             apply.textContent = t("refusals.apply", { count: allowed.length });
           } finally {
+            applying = false;
             apply.disabled = false;
             cancel.disabled = false;
           }
@@ -113,12 +123,15 @@ export function openRefusalReview(o) {
       h("div", { class: "ct-dialog__actions" }, h("span", { class: "ct-dialog__spacer" }), cancel, apply),
     ),
   );
-  // Escape while applying would hide a write still running: it stays open to the end (docs/ui-states.md rule 4).
   dialog.addEventListener("cancel", (e) => {
-    if (apply.disabled && allowed.length) e.preventDefault();
+    if (applying) e.preventDefault();
   });
   return new Promise((resolve) => {
     dialog.addEventListener("close", () => {
+      if (applying) {
+        dialog.showModal();
+        return;
+      }
       dialog.remove();
       resolve(outcome);
     });

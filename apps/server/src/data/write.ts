@@ -138,7 +138,8 @@ export async function applyBatch(
     dryRun?: boolean;
     /**
      * A dry run that goes on past a refused operation and returns every refusal in `refused` (ADR-0085): operations
-     * run in savepoints, in chunks, and a refused chunk again one operation at a time; then everything is rolled back.
+     * run in savepoints, in chunks, and a refused chunk again one operation at a time (dependency loops checked in
+     * each); then everything is rolled back.
      * Creates and updates only; `verify`, `extend` and `plan` are not run, nor the review note mirror.
      */
     collect?: boolean;
@@ -281,7 +282,7 @@ export function refusalOf(index: number, e: unknown): BatchRefusal {
 /**
  * Runs the operations inside the caller's transaction, each chunk in a savepoint; a refused chunk is rolled back and
  * run again one operation at a time, so every refused operation is found and the accepted ones stay applied (a later
- * operation sees them, as in the real write). The dependency cycle check then runs over the accepted ones.
+ * operation sees them, as in the real write). The dependency cycle check runs in each savepoint.
  */
 async function collectRefusals(
   client: pg.ClientBase,
@@ -292,13 +293,16 @@ async function collectRefusals(
   timeZone: string,
 ): Promise<{ results: OpResult[]; refused: BatchRefusal[] }> {
   const results: OpResult[] = [];
-  const accepted: number[] = [];
   const refused: BatchRefusal[] = [];
   /** Runs `slice` in a savepoint: its results, or the refusal (rolled back). */
   const attempt = async (slice: readonly WriteOp[]): Promise<OpResult[] | { error: unknown }> => {
     await client.query("SAVEPOINT collect_refusals");
     try {
       const r = await applyOpsIn(client, schema, actorId, slice, access, { timeZone });
+      // A dependency loop is checked here, with what was accepted before: the operation closing a loop is refused and
+      // rolled back, so the others go through together as the real write would take them.
+      const cycle = await dependencyCycle(client, schema, slice, r.map((x) => x.record.id));
+      if (cycle) throw new WriteError(cycle.index, "these dependencies would make a cycle: a task would wait for itself", cycle.field, "cycle");
       await client.query("RELEASE SAVEPOINT collect_refusals");
       return r;
     } catch (e) {
@@ -313,15 +317,12 @@ async function collectRefusals(
     const all = await attempt(chunk);
     if (Array.isArray(all)) {
       results.push(...all);
-      chunk.forEach((_, i) => accepted.push(start + i));
       continue;
     }
     for (let i = 0; i < chunk.length; i++) {
       const one = chunk.length === 1 ? all : await attempt([chunk[i]!]);
-      if (Array.isArray(one)) {
-        results.push(...one);
-        accepted.push(start + i);
-      } else refused.push(refusalOf(start + i, one.error));
+      if (Array.isArray(one)) results.push(...one);
+      else refused.push(refusalOf(start + i, one.error));
     }
   }
   // A record the reader sees but may not change is said so, not called missing (the write path cannot tell them apart).
@@ -334,13 +335,6 @@ async function collectRefusals(
       const visible = seen ? await rowMatchesRead(client, schema, type, op.id, seen) : ((await client.query(`SELECT 1 FROM "${type.table}" WHERE id = $1`, [op.id])).rowCount ?? 0) > 0;
       if (visible) Object.assign(r, { code: "forbidden", message: `you may not ${op.op === "update" ? "edit" : "change"} this record` });
     }
-  }
-  const acceptedOps = accepted.map((i) => ops[i]!);
-  const cycle = await dependencyCycle(client, schema, acceptedOps, results.map((r) => r.record.id));
-  if (cycle) {
-    const index = accepted[cycle.index] ?? 0;
-    refused.push({ index, code: "cycle", ...(cycle.field ? { field: cycle.field } : {}), message: "these dependencies would make a cycle: a task would wait for itself" });
-    refused.sort((a, b) => a.index - b.index);
   }
   return { results, refused };
 }

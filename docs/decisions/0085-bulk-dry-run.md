@@ -34,9 +34,10 @@ Option 3, as `collect` on `applyBatch` (`data/write.ts` `collectRefusals`):
 
 - After the batch's planning steps (milestones, dependency terms), the operations run in chunks of 100, each in a
   savepoint. A chunk that throws a refusal (`WriteError`, `PermissionError`, `ConflictError`, a unique index violation)
-  is rolled back to its savepoint and run again one operation per savepoint; each refused one is recorded. Other errors
-  (a stale schema, a database failure) fail the request as before. The dependency cycle check then runs over the
-  accepted operations. Everything is rolled back; no event is appended and the journal counter is not touched (so a
+  is rolled back to its savepoint and run again one operation per savepoint; each refused one is recorded. The dependency
+  cycle check runs inside each savepoint, so the operation that closes a loop is the one refused and rolled back, and
+  every separate loop is listed. Other errors (a stale schema, a database failure) fail the request as before.
+  Everything is rolled back; no event is appended and the journal counter is not touched (so a
   dry run does not hold the counter lock that serializes writers).
 - A right missing for the whole type or for a written field still refuses the request (403), as the real write
   does: it is the same for every record and not a list.
@@ -65,8 +66,9 @@ instead of two, and the person sees the same thing either way, since the write i
   changed yet", the list (name, field, translated reason, the server's detail where it names the value or rule; the
   list scrolls, "And K more records, not listed" past 500), Cancel and "Apply to the other 26 records" (hidden when none
   would go through). Applying sends the same write for the others only (one transaction, one Undo toast); a refusal
-  then (something changed since the check) keeps the review open and says nothing was written. Escape is ignored while
-  applying, so the dialog stays until the write ends.
+  then (something changed since the check) keeps the review open and says nothing was written. While applying, names
+  do nothing and the dialog reopens if Escape closes it (a page may refuse only one Escape per user action), so it
+  stays until the write ends.
 - A record's name is a link to the record page. In the edit dialog it opens in a new tab (the dialog keeps its rows);
   for a paste a plain click closes the review and makes the record's refused cell active, with the refused cells
   outlined for a few seconds (Ctrl/Cmd-click still opens the page).
