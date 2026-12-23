@@ -8,9 +8,11 @@ import type { LoadedSchema } from "../meta/meta.ts";
 import { PROJECT_TYPE } from "../meta/meta.ts";
 import { queryIds, queryRecords } from "./query.ts";
 import { canonical } from "./records.ts";
-import { applyBatch, MAX_CASCADED_BATCH, type FieldChange, type WriteOp } from "./write.ts";
+import { applyBatch, MAX_CASCADED_BATCH, type FieldChange, type RefusalCode, type WriteOp } from "./write.ts";
 
 export const MAX_BULK = 5000;
+/** Refusals a dry run describes (ADR-0085); `refusedTotal` counts all of them. */
+export const MAX_REFUSALS_SHOWN = 500;
 
 export class BulkError extends Error {
   readonly status: number;
@@ -33,13 +35,30 @@ export interface BulkInput {
   compute?: Record<string, FieldChange>;
   /** How many records the user saw selected; the edit is refused if the selection now holds a different number. */
   expectedCount?: number;
+  /** Check every record and write nothing (ADR-0085): the answer lists every refused record. */
+  dryRun?: boolean;
+}
+
+/** A record a dry run would refuse (ADR-0085). */
+export interface BulkRefusal {
+  id: number;
+  code: RefusalCode;
+  field?: string;
+  message: string;
 }
 
 export interface BulkResult {
   /** Journal transaction of this edit (pass it to undo); null when nothing changed. */
   tx: number | null;
   matched: number;
+  /** Records changed; on a dry run, the records not refused that would change. */
   changed: number;
+  /** Dry run only: the refused records, the first MAX_REFUSALS_SHOWN of them in selection order, and how many in all. */
+  dryRun?: true;
+  refused?: BulkRefusal[];
+  refusedTotal?: number;
+  /** Dry run only: every refused record's id, also past the described ones (to apply to the others). */
+  refusedIds?: number[];
 }
 
 /** Applies the same change to every selected record, all or nothing, with the user's permissions. */
@@ -58,8 +77,21 @@ export async function bulkUpdate(pool: pg.Pool, schema: LoadedSchema, access: Ac
   if (ids.length > MAX_BULK) throw new BulkError(400, `a bulk edit changes at most ${MAX_BULK} records; this selection has ${ids.length}`);
   if (input.expectedCount !== undefined && input.expectedCount !== ids.length)
     throw new BulkError(409, `the selection now holds ${ids.length} records, not ${input.expectedCount}`, { matched: ids.length });
-  if (!ids.length) return { tx: null, matched: 0, changed: 0 };
+  if (!ids.length) return { tx: null, matched: 0, changed: 0, ...(input.dryRun ? { dryRun: true as const, refused: [], refusedTotal: 0, refusedIds: [] } : {}) };
   const ops: WriteOp[] = ids.map((id) => ({ op: "update", type: input.type, id, fields: set, ...(Object.keys(compute).length ? { compute } : {}) }));
+  if (input.dryRun) {
+    const res = await applyBatch(pool, schema, access.user.id, ops, access, { maxOps: MAX_BULK, collect: true });
+    const refused = res.refused ?? [];
+    return {
+      tx: null,
+      matched: ids.length,
+      changed: res.changed ?? 0,
+      dryRun: true,
+      refused: refused.slice(0, MAX_REFUSALS_SHOWN).map((r) => ({ id: ids[r.index]!, code: r.code, ...(r.field ? { field: r.field } : {}), message: r.message })),
+      refusedTotal: refused.length,
+      refusedIds: [...new Set(refused.map((r) => ids[r.index]!))],
+    };
+  }
   const res = await applyBatch(pool, schema, access.user.id, ops, access, { maxOps: MAX_BULK });
   const changed = res.seq ? res.seq.last - res.seq.first + 1 : 0;
   return { tx: res.seq?.first ?? null, matched: ids.length, changed };

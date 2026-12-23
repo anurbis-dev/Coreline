@@ -439,6 +439,9 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     assert.ok(costs.every((t: { fields: { status: string } }) => t.fields.status === "ip"));
     assert.equal((await cli("admin", ["bulk", "task", "--ids", ids, "--add", "cost=x"])).code, EXIT.usage);
     assert.equal((await cli("admin", ["bulk", "task", "--ids", ids, "--set", "status=ip", "--expect", "999"])).code, EXIT.conflict);
+    // A dry run (ADR-0085) writes nothing and lists every refused record.
+    const dry = await ok("admin", ["bulk", "task", "--ids", `${ids},999999`, "--add", "cost=1", "--dry-run"]);
+    assert.deepEqual([dry.dryRun, dry.tx, dry.refusedTotal, dry.refused[0].id, dry.refused[0].code], [true, null, 1, 999999, "not_found"]);
     const undone = await ok("admin", ["undo", String(r.tx)]);
     assert.equal(undone.undone, r.changed);
   });
@@ -1241,5 +1244,21 @@ describe("coreline tasks on the starter setup (ADR-0059)", { skip: skipWithoutDb
     assert.deepEqual(cp.tasks, [ids.a, ids.b]);
     assert.deepEqual(cp.links, [{ from: ids.a, to: ids.b }]);
     assert.deepEqual(cp.slack, [0, 0]);
+  });
+
+  test("baseline create|list|show|delete: a saved copy of the plan's dates (ADR-0082)", async () => {
+    const made = await cli(["baseline", "create", "--project", String(ids.project), "--name", "Bid"]);
+    assert.equal(made.name, "Bid");
+    assert.ok(made.tasks >= 2);
+    const listed = await cli(["baseline", "list", "--project", String(ids.project)]);
+    assert.deepEqual(listed.baselines.map((b: { id: number }) => b.id), [made.id]);
+    const shown = await cli(["baseline", "show", String(made.id), "--tasks", "--limit", "1"]);
+    assert.equal(shown.entries.length, 1);
+    const all = await cli(["baseline", "show", String(made.id), "--tasks"]);
+    assert.equal(all.entries.length, made.tasks);
+    const a = all.entries.find((e: { id: number }) => e.id === ids.a);
+    assert.equal(a.start, (await cli(["get", "task", String(ids.a)])).fields.start);
+    assert.deepEqual(await cli(["baseline", "delete", String(made.id)]), { id: made.id, deleted: true });
+    assert.deepEqual((await cli(["baseline", "list", "--project", String(ids.project)])).baselines, []);
   });
 });

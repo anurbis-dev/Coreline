@@ -76,6 +76,8 @@ Milestones   milestones list [--project ID] | milestones set ID [--off] | milest
                   milestone on its end's day; list names the tasks that miss each; setup adds the checkbox)
 Gantt        gantt critical-path [--project ID]   (ADR-0075; the tasks with no slack before the plan's finish, and the links that
                   leave none; slack in working days, below 0 when a link does not hold)
+Baselines    baseline create --name NAME [--project ID] | baseline list [--project ID] | baseline show ID [--tasks] [--limit N]
+             baseline delete ID   (ADR-0082; a saved copy of the plan's start and end dates; needs edit rights on both dates)
 Calendar     calendar holidays list | calendar holidays add DATE NAME... [--yearly] | calendar holidays remove DATE
                   (studio holidays: days off for working days and workload; adding a date again renames it; ADR-0071)
 Workload     workload [--from DATE] [--weeks N] [--project ID] [--people 1,2] [--group ID] [--tz ZONE]   (ADR-0064; people × weeks, sums per cell)
@@ -83,6 +85,7 @@ Workload     workload [--from DATE] [--weeks N] [--project ID] [--people 1,2] [-
 Board        board TYPE --by FIELD [--project ID] [--filter JSON] [--lanes FIELD] [--load [--week DATE] [--tz ZONE]]   (ADR-0073; columns, counts, lanes, people's open tasks, bid and this week)
 Bulk         bulk TYPE (--ids 1,2,3 | --filter JSON) [--set k=v...] [--add field=N...] [--append field=JSON...]
                   [--remove field=JSON...] [--expect COUNT]      (one transaction; prints its tx for undo)
+                  [--dry-run]   (ADR-0085: writes nothing, lists every refused record: id, code, field, message)
                   [--move field=JSON...] [--before field=JSON...]   (ADR-0043: place appended / moved list items)
              undo TX [--partial]
 Trash        trash list [--type T] [--project ID] [--limit N] [--all]   (ADR-0076; newest first, records trashed directly)
@@ -92,7 +95,8 @@ Duplicate    duplicate TYPE --ids 1,2 [--expect N] [--suffix TEXT]   (copies the
 Export       export csv TYPE [--filter JSON] [--sort f,-g] [--columns a,b,link.field] [--ids 1,2] | export csv --view ID [--project ID] [--columns ...]
                   [--out FILE] [--separator ,|;|tab] [--no-bom] [--tz ZONE]   (ADR-0084; rows and fields as you may see them, values as shown;
                   without --columns every field you may see; to stdout without --out)
-Import       import TYPE FILE|- [--map COLUMN=field,...] [--match FIELD|id] [--blanks skip|clear] [--project ID] [--dry-run] [--tz ZONE]   (ADR-0063, ADR-0083; CSV with a header row)
+Import       import TYPE FILE|- [--map COLUMN=field,...] [--match FIELD|id] [--blanks skip|clear] [--project ID] [--dry-run] [--tz ZONE]   (ADR-0063, ADR-0083; CSV with a header row;
+                  --dry-run lists every refused cell and record, ADR-0085)
              import TYPE FILE.edl --edl --fps N [--start FRAME] [--handles N] --map name=code,cut_in=cut_in,... (EDL columns: order, name, reel,
                   clip, duration, source_in, source_out, record_in, record_out, head_in, cut_in, cut_out, tail_out; undo with the printed tx)
 Lists        links TYPE ID FIELD                          (an ordered list field, e.g. a playlist's versions; ADR-0043)
@@ -301,6 +305,9 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
       return milestones(rest, io);
     case "gantt":
       return gantt(rest, io);
+    case "baseline":
+    case "baselines":
+      return baseline(rest, io);
     case "workload":
       return workload(rest, io);
     case "calendar":
@@ -1242,6 +1249,52 @@ async function gantt(rest: string[], io: Io): Promise<unknown> {
   const api = await client(io);
   const q = values.project !== undefined ? `?project=${int(values.project, "--project")}` : "";
   return api.call("GET", `/api/tasks/critical-path${q}`);
+}
+
+/**
+ * Gantt baselines (ADR-0082): `create` saves the plan's dates (every dated task of the project), `list` gives the
+ * project's baselines, `show` one with how many tasks you may see in it (and its entries with --tasks, paged by the
+ * server), `delete` removes one.
+ */
+async function baseline(rest: string[], io: Io): Promise<unknown> {
+  const [sub, ...more] = rest;
+  const usage = "baseline create --name NAME [--project ID] | baseline list [--project ID] | baseline show ID [--tasks] [--limit N] | baseline delete ID";
+  const api = await client(io);
+  switch (sub) {
+    case "create": {
+      const { values } = parse(more, { name: { type: "string" }, project: { type: "string" } });
+      if (!values.name) throw new CliError(EXIT.usage, `usage: coreline ${usage}`);
+      return api.call("POST", "/api/baselines", { name: values.name, ...(values.project !== undefined ? { project: int(values.project, "--project") } : {}) });
+    }
+    case "list": {
+      const { values } = parse(more, { project: { type: "string" } });
+      return api.call("GET", `/api/baselines${values.project !== undefined ? `?project=${int(values.project, "--project")}` : ""}`);
+    }
+    case "show": {
+      const { values, positionals } = parse(more, { tasks: { type: "boolean" }, limit: { type: "string" } });
+      const [id] = need(positionals, 1, `baseline show ID [--tasks] [--limit N]`);
+      const n = int(id, "ID");
+      const shown = (await api.call("GET", `/api/baselines/${n}`)) as Record<string, unknown>;
+      if (!values.tasks) return shown;
+      // Entries in pages of the server's size, up to --limit (default every entry).
+      const limit = values.limit !== undefined ? int(values.limit, "--limit") : Infinity;
+      const entries: unknown[] = [];
+      let after = 0;
+      while (entries.length < limit) {
+        const page = (await api.call("POST", `/api/baselines/${n}/tasks`, { after, limit: Math.min(5000, limit - entries.length) })) as { entries: Array<{ id: number }>; next: number | null };
+        entries.push(...page.entries);
+        if (page.next === null) break;
+        after = page.next;
+      }
+      return { ...shown, entries };
+    }
+    case "delete": {
+      const [id] = need(more, 1, "baseline delete ID");
+      return api.call("DELETE", `/api/baselines/${int(id, "ID")}`);
+    }
+    default:
+      throw new CliError(EXIT.usage, `usage: coreline ${usage}`);
+  }
 }
 
 async function milestones(rest: string[], io: Io): Promise<unknown> {
@@ -2272,7 +2325,7 @@ async function duplicate(rest: string[], io: Io): Promise<unknown> {
 
 async function bulk(rest: string[], io: Io): Promise<unknown> {
   const many = { type: "string", multiple: true } as const;
-  const { values, positionals } = parse(rest, { ids: { type: "string" }, filter: { type: "string" }, set: many, add: many, append: many, remove: many, move: many, before: many, expect: { type: "string" } });
+  const { values, positionals } = parse(rest, { ids: { type: "string" }, filter: { type: "string" }, set: many, add: many, append: many, remove: many, move: many, before: many, expect: { type: "string" }, "dry-run": { type: "boolean" } });
   const [type] = need(positionals, 1, "bulk TYPE (--ids 1,2,3 | --filter JSON) ...");
   const pairs = (list: string[] | undefined, flag: string) =>
     (list ?? []).map((pair) => {
@@ -2302,6 +2355,7 @@ async function bulk(rest: string[], io: Io): Promise<unknown> {
   if (Object.keys(set).length) body.set = set;
   if (Object.keys(compute).length) body.compute = compute;
   if (values.expect !== undefined) body.expectedCount = int(values.expect, "--expect");
+  if (values["dry-run"]) body.dryRun = true;
   return (await client(io)).call("POST", "/api/bulk/update", body);
 }
 

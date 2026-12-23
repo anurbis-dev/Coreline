@@ -45,6 +45,8 @@
   --ct-danger: #f87171;
   /* The Gantt's critical path (ADR-0075). */
   --ct-critical: #ff922b;
+  /* Gantt baselines (ADR-0082): the saved plan under the live bars. */
+  --ct-baseline: #8b95a5;
   --ct-focus: color-mix(in srgb, var(--ct-accent-highlight) 50%, transparent);
 
   --ct-font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -93,6 +95,7 @@
 html[data-scheme="light"] {
   --ct-danger: #c62f2f;
   --ct-critical: #d9480f;
+  --ct-baseline: #6b7280;
   --ct-shadow: 0 12px 32px #0003;
 }
 
@@ -6873,16 +6876,27 @@ a.ct-overview__part:focus-visible {
   width: var(--ct-space-1);
 }
 
-/* The critical path's state (ADR-0075): a chip over the bottom left of the rows, so the pane's bar keeps its room. */
-.ct-gantt__status {
+/* The critical path's and the baseline's states (ADR-0075, ADR-0082): chips over the bottom left of the rows, so the
+   pane's bar keeps its room. */
+.ct-gantt__statuses {
   position: absolute;
   bottom: var(--ct-space-2);
   left: var(--ct-space-2);
   z-index: 3;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  align-items: flex-start;
+  max-width: calc(100% - 2 * var(--ct-space-2));
+  pointer-events: none;
+}
+
+.ct-gantt__status {
+  pointer-events: auto;
   display: inline-flex;
   gap: var(--ct-space-2);
   align-items: center;
-  max-width: calc(100% - 2 * var(--ct-space-2));
+  max-width: 100%;
   box-sizing: border-box;
   padding: 0.25rem var(--ct-space-2);
   overflow: hidden;
@@ -6904,8 +6918,46 @@ a.ct-overview__part:focus-visible {
   text-overflow: ellipsis;
 }
 
-.ct-gantt__critical-toggle {
+.ct-gantt__critical-toggle,
+.ct-gantt__baseline-menu {
   white-space: nowrap;
+}
+
+.ct-gantt__baseline-menu {
+  max-width: 14rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ct-gantt__baseline-menu[aria-pressed="true"] {
+  border-color: var(--ct-baseline);
+}
+
+.ct-gantt__status--baseline {
+  border-left-color: var(--ct-baseline);
+}
+
+/* A baseline shown (ADR-0082): live bars move up a little to leave a thin line under them for the saved plan. */
+.ct-gantt--baseline .ct-gantt__task {
+  top: 12%;
+  height: 58%;
+}
+
+.ct-gantt__baseline {
+  position: absolute;
+  bottom: 10%;
+  z-index: 1;
+  height: 4px;
+  min-width: 2px;
+  box-sizing: border-box;
+  pointer-events: none;
+  background: var(--ct-baseline);
+  border-radius: 2px;
+}
+
+/* The live finish is later than the baseline's. */
+.ct-gantt__baseline--late {
+  background: var(--ct-danger);
 }
 
 .ct-gantt__status-late,
@@ -9796,5 +9848,57 @@ details.ct-create__group:not([open]) {
 @media (pointer: coarse) {
   .ct-table__fill {
     display: none;
+  }
+}
+
+/* "N of M records would be refused" (ADR-0085): the dry run's list of refused records, scrolling inside the dialog;
+   name, field and reason on one line where they fit, the server's detail under them. */
+.ct-refusals {
+  max-width: min(44rem, calc(100vw - 2 * var(--ct-space-3)));
+}
+
+.ct-refusals__list {
+  display: grid;
+  gap: var(--ct-space-1);
+  max-height: min(22rem, 50vh);
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+  overscroll-behavior: contain;
+}
+
+.ct-refusals__item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--ct-space-2);
+  padding: var(--ct-space-1) var(--ct-space-2);
+  border-left: 3px solid var(--ct-danger);
+  background: var(--ct-hover-bg);
+  border-radius: 4px;
+}
+
+.ct-refusals__name {
+  min-height: var(--ct-touch);
+  display: inline-flex;
+  align-items: center;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.ct-refusals__field {
+  color: var(--ct-muted);
+}
+
+.ct-refusals__detail {
+  flex-basis: 100%;
+  font-size: 0.85em;
+  overflow-wrap: anywhere;
+}
+
+@media (pointer: fine) {
+  .ct-refusals__name {
+    min-height: 0;
   }
 }

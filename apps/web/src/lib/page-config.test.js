@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { CONFIG_VERSION, DENSITY_ROWS, INDEX_WIDTH, choiceWidth, configToStore, defaultConfig, isOwnLayout, keepUnofferedColumns, migrateCollapsed, moveColumn, normalizeConfig, pinnedOffsets, thumbnailWidth, visibleColumns } from "./page-config.js";
+import { baselineChoices, CONFIG_VERSION, DENSITY_ROWS, INDEX_WIDTH, choiceWidth, configToStore, defaultConfig, isOwnLayout, keepUnofferedColumns, migrateCollapsed, moveColumn, normalizeConfig, pinnedOffsets, thumbnailWidth, visibleColumns } from "./page-config.js";
 
 const field = (key, type = "text", builtin = false) => ({ key, label: key, type, builtin, required: false, filterable: false, unique: false, description: "" });
 const fields = [field("id", "number", true), field("@thumbnail", "thumbnail"), field("code"), field("status", "status"), field("description", "longtext"), field("cut_in", "number")];
@@ -162,4 +162,11 @@ test("a layout applied from a default view is not the person's own until they ch
   const fields = [{ key: "name", label: "Name", type: "text" }];
   assert.equal(normalizeConfig({ fromDefault: true }, fields, "name").fromDefault, true);
   assert.equal(normalizeConfig({ fromDefault: "yes" }, fields, "name").fromDefault, false);
+});
+
+test("the baseline drawn is kept per project (ADR-0082), anything else dropped", () => {
+  assert.deepEqual(baselineChoices({ 12: 3, all: 4, x: 5, 7: -1, 8: 1.5, 9: "2" }), { 12: 3, all: 4 });
+  assert.deepEqual(baselineChoices(null), {});
+  assert.deepEqual(baselineChoices([1, 2]), {});
+  assert.equal(Object.keys(baselineChoices(Object.fromEntries(Array.from({ length: 150 }, (_, i) => [String(i + 1), 1])))).length, 100);
 });

@@ -7,12 +7,14 @@ import { isEntityRef, tcToFrames, type EntityRef, type FieldDef } from "@corelin
 import type { Access } from "../auth/permissions.ts";
 import type { EntityTypeMeta, FieldMeta, LoadedSchema } from "../meta/meta.ts";
 import { queryRecords, QueryError } from "./query.ts";
-import { applyBatch, ConflictError, WriteError, type WriteOp } from "./write.ts";
+import { applyBatch, ConflictError, refusalOf, WriteError, type RefusalCode, type WriteOp } from "./write.ts";
 import { canonical, type StoredRecord } from "./records.ts";
 
 export const MAX_IMPORT_ROWS = 5000;
 /** Rows described in the answer; the counts cover all of them. */
 const MAX_ROWS_SHOWN = 500;
+/** Refused cells described in the answer (ADR-0085); `errorsTotal` and `refusedRows` count all of them. */
+const MAX_ERRORS_SHOWN = 1000;
 const NOT_IMPORTABLE = new Set(["file", "image", "date_ranges", "link_terms"]);
 /** The match key that maps a column of record ids (ADR-0083). */
 const ID = "id";
@@ -42,11 +44,23 @@ export interface ImportRow {
   changes: Record<string, [unknown, unknown]>;
 }
 
+export interface ImportError {
+  row: number;
+  column?: number;
+  /** Why, as a stable code a client can translate (ADR-0085); "invalid" for text that is not a value of the field. */
+  code: RefusalCode;
+  message: string;
+}
+
 export interface ImportResult {
   creates: number;
   updates: number;
   unchanged: number;
-  errors: Array<{ row: number; column?: number; message: string }>;
+  /** Refused cells and rows, in row order; the first MAX_ERRORS_SHOWN. A dry run lists every refusal (ADR-0085). */
+  errors: ImportError[];
+  /** How many errors in all, and every row they refuse (row numbers, also past the described errors). */
+  errorsTotal: number;
+  refusedRows: number[];
   rows: ImportRow[];
   /** The transaction to undo, when written. */
   tx?: number;
@@ -244,7 +258,7 @@ export async function importRecords(pool: pg.Pool, schema: LoadedSchema, access:
   const matchCol = input.match === undefined || byId ? -1 : input.columns.indexOf(input.match);
   if (input.match !== undefined && !byId && matchCol < 0) throw new QueryError(`the match field "${input.match}" is not mapped to a column`);
 
-  const errors: ImportResult["errors"] = [];
+  const errors: ImportError[] = [];
   // Converted rows: field → value (links still as text).
   const converted = input.rows.map((cells, r) => {
     const out: Record<string, unknown> = {};
@@ -259,7 +273,7 @@ export async function importRecords(pool: pg.Pool, schema: LoadedSchema, access:
       }
       const cell = convert(schema, f, text, input.timeZone);
       if (cell.ok) out[f.def.key] = cell.value;
-      else errors.push({ row: r + 1, column: c + 1, message: cell.message });
+      else errors.push({ row: r + 1, column: c + 1, code: "invalid", message: cell.message });
     });
     return out;
   });
@@ -295,7 +309,7 @@ export async function importRecords(pool: pg.Pool, schema: LoadedSchema, access:
       const text = (cells[idCol] ?? "").trim().replace(/^#/, "");
       const id = /^\d{1,15}$/.test(text) ? Number(text) : null;
       rowIds.push(id);
-      if (id === null && (cells ?? []).some((c) => c.trim())) errors.push({ row: i + 1, column: idCol + 1, message: text ? `"${text}" is not a record id` : "the record id is empty" });
+      if (id === null && (cells ?? []).some((c) => c.trim())) errors.push({ row: i + 1, column: idCol + 1, code: "invalid", message: text ? `"${text}" is not a record id` : "the record id is empty" });
     });
     const wanted = [...new Set(rowIds.filter((id): id is number => id !== null))];
     for (let i = 0; i < wanted.length; i += 1000) {
@@ -322,26 +336,26 @@ export async function importRecords(pool: pg.Pool, schema: LoadedSchema, access:
       if (id === null || id === undefined) return;
       target = byIdFound.get(id) ?? null;
       if (!target) {
-        errors.push({ row: r, column: idCol + 1, message: `record #${id} is not there or you may not see it` });
+        errors.push({ row: r, column: idCol + 1, code: "not_found", message: `record #${id} is not there or you may not see it` });
         return;
       }
     } else if (matchCol >= 0) {
       const mf = fields[matchCol]!;
       if (values[mf.def.key] === undefined) {
-        errors.push({ row: r, column: matchCol + 1, message: `${mf.label} is empty: the row cannot be matched` });
+        errors.push({ row: r, column: matchCol + 1, code: "invalid", message: `${mf.label} is empty: the row cannot be matched` });
         return;
       }
       const key = canonical(values[mf.def.key]);
       const found = existing.get(key) ?? [];
       if (found.length > 1) {
-        errors.push({ row: r, column: matchCol + 1, message: `${found.length} records have this ${mf.label}` });
+        errors.push({ row: r, column: matchCol + 1, code: "invalid", message: `${found.length} records have this ${mf.label}` });
         return;
       }
       target = found[0] ?? null;
       if (!target) {
         const first = creating.get(key);
         if (first !== undefined) {
-          errors.push({ row: r, column: matchCol + 1, message: `row ${first} has the same ${mf.label}` });
+          errors.push({ row: r, column: matchCol + 1, code: "invalid", message: `row ${first} has the same ${mf.label}` });
           return;
         }
         creating.set(key, r);
@@ -368,27 +382,50 @@ export async function importRecords(pool: pg.Pool, schema: LoadedSchema, access:
   for (const row of rows) {
     if (row.op !== "update" || row.id === undefined) continue;
     const before = seen.get(row.id);
-    if (before !== undefined) errors.push({ row: row.row, message: `this row updates the same record as row ${before}` });
+    if (before !== undefined) errors.push({ row: row.row, code: "invalid", message: `this row updates the same record as row ${before}` });
     else seen.set(row.id, row.row);
   }
 
-  const result = (tx?: number): ImportResult => ({
-    creates: rows.filter((x) => x.op === "create").length,
-    updates: rows.filter((x) => x.op === "update").length,
-    unchanged: rows.filter((x) => x.op === "unchanged").length,
-    errors: errors.sort((a, b) => a.row - b.row || (a.column ?? -1) - (b.column ?? -1)),
-    rows: rows.sort((a, b) => a.row - b.row).slice(0, MAX_ROWS_SHOWN),
-    ...(tx !== undefined ? { tx } : {}),
-  });
+  const result = (tx?: number): ImportResult => {
+    errors.sort((a, b) => a.row - b.row || (a.column ?? -1) - (b.column ?? -1));
+    // Counts of the rows that would go through: a row the write path refused is counted among the errors only.
+    const refused = new Set(errors.map((e) => e.row));
+    const count = (op: ImportRow["op"]) => rows.filter((x) => x.op === op && !refused.has(x.row)).length;
+    return {
+      creates: count("create"),
+      updates: count("update"),
+      unchanged: count("unchanged"),
+      errors: errors.slice(0, MAX_ERRORS_SHOWN),
+      errorsTotal: errors.length,
+      refusedRows: [...new Set(errors.map((e) => e.row))],
+      rows: rows.sort((a, b) => a.row - b.row).slice(0, MAX_ROWS_SHOWN),
+      ...(tx !== undefined ? { tx } : {}),
+    };
+  };
+  const batchOptions = { maxOps: MAX_IMPORT_ROWS, ...(input.timeZone ? { timeZone: input.timeZone } : {}) };
+  if (input.dryRun) {
+    // Every refusal (ADR-0085): the rows whose cells passed are checked by the write path too, each on its own.
+    const refusedRows = new Set(errors.map((e) => e.row));
+    const keep = ops.map((_, i) => i).filter((i) => !refusedRows.has(opRow[i]!));
+    if (!keep.length) return result();
+    const res = await applyBatch(pool, schema, access.user.id, keep.map((i) => ops[i]!), access, { ...batchOptions, collect: true });
+    for (const r of res.refused ?? []) {
+      const column = r.field ? input.columns.indexOf(r.field) : -1;
+      errors.push({ row: opRow[keep[r.index]!]!, ...(column >= 0 ? { column: column + 1 } : {}), code: r.code, message: r.message });
+    }
+    return result();
+  }
   if (errors.length || !ops.length) return result();
-  // The batch itself (permissions, required fields, unique values), rolled back on a dry run.
+  // The batch itself (permissions, required fields, unique values): all or nothing.
   try {
-    const res = await applyBatch(pool, schema, access.user.id, ops, access, { maxOps: MAX_IMPORT_ROWS, ...(input.timeZone ? { timeZone: input.timeZone } : {}), ...(input.dryRun ? { dryRun: true } : {}) });
-    return result(input.dryRun ? undefined : (res.seq?.first ?? undefined));
+    const res = await applyBatch(pool, schema, access.user.id, ops, access, batchOptions);
+    return result(res.seq?.first ?? undefined);
   } catch (e) {
     if (e instanceof WriteError || e instanceof ConflictError) {
       const row = opRow[e.index] ?? 1;
-      errors.push({ row, message: e instanceof ConflictError ? "the record changed meanwhile; check again" : e.message.replace(/^operation \d+(, |: )?/, "") });
+      const r = refusalOf(e.index, e);
+      const column = r.field ? input.columns.indexOf(r.field) : -1;
+      errors.push({ row, ...(column >= 0 ? { column: column + 1 } : {}), code: r.code, message: e instanceof ConflictError ? "the record changed meanwhile; check again" : r.message });
       return result();
     }
     throw e;
@@ -407,7 +444,7 @@ async function resolveLinks(
   project: number | null,
   fields: Array<FieldMeta | null>,
   rows: Array<Record<string, unknown>>,
-  errors: ImportResult["errors"],
+  errors: ImportError[],
 ): Promise<void> {
   // Names wanted per target type.
   const wanted = new Map<string, Set<string>>();
@@ -457,7 +494,7 @@ async function resolveLinks(
         const types = it.type ? [it.type] : (f.def.targets ?? []);
         if (it.id !== undefined) {
           if (types.length !== 1) {
-            errors.push({ row: r + 1, column: c + 1, message: `#${it.id}: name the type, like ${types[0]}:#${it.id}` });
+            errors.push({ row: r + 1, column: c + 1, code: "invalid", message: `#${it.id}: name the type, like ${types[0]}:#${it.id}` });
             continue;
           }
           refs.push({ type: types[0]!, id: it.id });
@@ -467,8 +504,8 @@ async function resolveLinks(
         const hits = named.flatMap((t) => (byName.get(t)!.get(it.name!) ?? []).map((id) => ({ type: t, id })));
         if (hits.length === 1) refs.push(hits[0]!);
         else if (!hits.length && !named.length && types.some((t) => view.types.get(t)?.projectScoped && project === null))
-          errors.push({ row: r + 1, column: c + 1, message: `"${it.name}" is in a project: give it as ${types[0]}:#id` });
-        else errors.push({ row: r + 1, column: c + 1, message: hits.length ? `${hits.length} records are named "${it.name}"` : `no record named "${it.name}"` });
+          errors.push({ row: r + 1, column: c + 1, code: "invalid", message: `"${it.name}" is in a project: give it as ${types[0]}:#id` });
+        else errors.push({ row: r + 1, column: c + 1, code: "invalid", message: hits.length ? `${hits.length} records are named "${it.name}"` : `no record named "${it.name}"` });
       }
       values[f.def.key] = f.def.type === "entity" ? (refs[0] ?? null) : refs;
     }

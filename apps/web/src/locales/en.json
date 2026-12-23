@@ -2056,6 +2056,60 @@
     "one": "{count} day behind its links",
     "other": "{count} days behind its links"
   },
+  "gantt.baseline": "Baseline",
+  "gantt.baselineHint": "Draw a saved copy of the plan under the bars, or save the plan as one",
+  "gantt.baselineNamed": "Baseline: {name}",
+  "gantt.baselineHeading": "Baselines",
+  "gantt.baselineNone": "None",
+  "gantt.baselineEmpty": "No baseline saved yet",
+  "gantt.baselineListLoading": "Loading baselines…",
+  "gantt.baselineSave": "Save baseline…",
+  "gantt.baselineSaveTitle": "Save baseline",
+  "gantt.baselineSaveAction": "Save",
+  "gantt.baselineName": "Name",
+  "gantt.baselineDefaultName": "Baseline {date}",
+  "gantt.baselineSaveHint": "Keeps every dated task's start and end as they are now",
+  "gantt.baselineNameMissing": "Enter a name.",
+  "gantt.baselineSaved": {
+    "one": "Baseline {name} saved: {count} task",
+    "other": "Baseline {name} saved: {count} tasks"
+  },
+  "gantt.baselineDelete": "Delete baseline {name}…",
+  "gantt.baselineDeleteTitle": "Delete baseline {name}?",
+  "gantt.baselineDeleteText": "The saved dates are deleted for everyone. The tasks do not change. This cannot be undone.",
+  "gantt.baselineDeleteAction": "Delete",
+  "gantt.baselineDeleted": "Baseline {name} deleted",
+  "gantt.baselineLoading": "Reading the baseline…",
+  "gantt.baselineFailed": "Could not read the baseline.",
+  "gantt.baselineGone": "The baseline shown was deleted.",
+  "gantt.baselineOther": "Baseline {name} was saved on other date fields and cannot be compared.",
+  "gantt.baselineHidden": "This baseline was saved on date fields you may not see.",
+  "gantt.baselineHide": "Hide",
+  "gantt.baselineLate": {
+    "one": "{count} task finishes later",
+    "other": "{count} tasks finish later"
+  },
+  "gantt.baselineOnTrack": "no task finishes later",
+  "gantt.baselineNotIn": "Not in the baseline",
+  "gantt.varianceStart": "Start vs baseline",
+  "gantt.varianceFinish": "Finish vs baseline",
+  "gantt.varianceNone": "On the baseline",
+  "gantt.varianceLaterWorkdays": {
+    "one": "{count} working day later",
+    "other": "{count} working days later"
+  },
+  "gantt.varianceEarlierWorkdays": {
+    "one": "{count} working day earlier",
+    "other": "{count} working days earlier"
+  },
+  "gantt.varianceLaterDays": {
+    "one": "{count} day later",
+    "other": "{count} days later"
+  },
+  "gantt.varianceEarlierDays": {
+    "one": "{count} day earlier",
+    "other": "{count} days earlier"
+  },
   "gantt.retry": "Try again",
   "gantt.workdays": "Working days",
   "gantt.workdaysHint": "Moves count working days (Monday to Friday) and skip weekends; a moved task keeps its working days",
@@ -2761,5 +2815,46 @@
     "one": "Nothing was changed: {count} cell was refused (marked in red).",
     "other": "Nothing was changed: {count} cells were refused (marked in red)."
   },
-  "cells.fillFailed": "Could not read the cells to repeat; try again."
+  "cells.fillFailed": "Could not read the cells to repeat; try again.",
+  "refusals.title": {
+    "one": "{count} of {total} records would be refused",
+    "other": "{count} of {total} records would be refused"
+  },
+  "refusals.note": {
+    "one": "Nothing has been changed yet. You can apply the change to the other {count} record only, or cancel.",
+    "other": "Nothing has been changed yet. You can apply the change to the other {count} records only, or cancel."
+  },
+  "refusals.noneAllowed": "Nothing has been changed. None of the records can take this change; see why below.",
+  "refusals.listLabel": "Records that would be refused",
+  "refusals.more": {
+    "one": "And {count} more record, not listed.",
+    "other": "And {count} more records, not listed."
+  },
+  "refusals.apply": {
+    "one": "Apply to the other {count} record",
+    "other": "Apply to the other {count} records"
+  },
+  "refusals.applying": {
+    "one": "Applying to {count} record…",
+    "other": "Applying to {count} records…"
+  },
+  "refusals.applyFailed": "Nothing was changed: {reason}",
+  "refusals.checking": {
+    "one": "Checking which record would be refused…",
+    "other": "Checking which of {count} records would be refused…"
+  },
+  "refusals.notApplied": {
+    "one": "Nothing was changed: {count} of {total} records would be refused.",
+    "other": "Nothing was changed: {count} of {total} records would be refused."
+  },
+  "refusals.notShown": "That record is not shown in this view.",
+  "refusals.code.invalid": "Value not accepted",
+  "refusals.code.required": "A value is required",
+  "refusals.code.unique": "Value already used",
+  "refusals.code.deleted": "In the Trash",
+  "refusals.code.not_in_project": "Field not used in its project",
+  "refusals.code.cycle": "Would make a dependency loop",
+  "refusals.code.forbidden": "You may not change it",
+  "refusals.code.not_found": "Gone or out of reach",
+  "refusals.code.conflict": "Changed meanwhile"
 }

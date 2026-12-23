@@ -19,7 +19,7 @@ import { hideToast, showUndo } from "../ui/toast.js";
  * @typedef {import("../lib/schema.js").EntityType} EntityType
  * @typedef {import("../lib/import-map.js").Table} Table
  * @typedef {{ row: number, op: "create" | "update" | "unchanged", id?: number, changes: Record<string, [unknown, unknown]> }} ImportRow
- * @typedef {{ creates: number, updates: number, unchanged: number, errors: { row: number, column?: number, message: string }[], rows: ImportRow[], tx?: number }} ImportResult
+ * @typedef {{ creates: number, updates: number, unchanged: number, errors: { row: number, column?: number, message: string }[], errorsTotal?: number, rows: ImportRow[], tx?: number }} ImportResult
  */
 
 /** Problems listed at once; the count says how many there are. */
@@ -357,7 +357,7 @@ export class CtImport extends HTMLElement {
       ? h(
           "div",
           { class: "ct-import__errors" },
-          h("p", { class: "ct-form__error", role: "alert" }, t("import.errorCount", { count: result.errors.length })),
+          h("p", { class: "ct-form__error", role: "alert" }, t("import.errorCount", { count: result.errorsTotal ?? result.errors.length })),
           h(
             "ul",
             { class: "ct-import__list" },
