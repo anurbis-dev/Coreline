@@ -70,8 +70,10 @@ export function registerExportRoutes(
         const sort = [...groups, ...read.sort.filter((s) => !groups.some((g) => g.field === s.field))];
         input = { type: read.view.entityType, filter: read.filter ?? undefined, sort, columns: b.columns ?? read.columns.map((c) => c.key) };
       } else {
-        if (!b.type || !b.columns) throw new QueryError("give type and columns, or a view");
-        input = { type: b.type, filter: b.filter, sort: b.sort ?? [], columns: b.columns };
+        if (!b.type) throw new QueryError("give a type, or a view");
+        // Without columns: every field the reader may see, in the type's order.
+        const columns = b.columns ?? [...(access.schema.types.get(b.type)?.fields.keys() ?? [])];
+        input = { type: b.type, filter: b.filter, sort: b.sort ?? [], columns };
       }
       if (b.ids) input.ids = b.ids;
       if (b.timeZone) input.timeZone = b.timeZone;

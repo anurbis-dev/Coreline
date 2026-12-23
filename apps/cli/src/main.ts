@@ -5,6 +5,7 @@ import { run } from "./cli.ts";
 const interrupted = new Promise<void>((resolve) => process.once("SIGINT", () => resolve()));
 const code = await run(process.argv.slice(2), {
   out: (text) => process.stdout.write(text + "\n"),
+  write: (chunk) => process.stdout.write(chunk),
   err: (text) => process.stderr.write(text + "\n"),
   readStdin: async () => {
     const chunks: Buffer[] = [];
