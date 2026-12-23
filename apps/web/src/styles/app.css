@@ -9428,6 +9428,8 @@ details.ct-create__group:not([open]) {
   .ct-feeds__mode {
     width: 100%;
   }
+}
+
 /* Trash (ADR-0077): filters, a bar with Restore, the rows as a table; on a phone each row is a card. */
 .ct-trash {
   display: grid;
