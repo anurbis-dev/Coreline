@@ -1,6 +1,7 @@
 // A record, live: the whole page (header, configurable views, tabs) or, compact, the inspector beside a grid. The same
 // element serves the record page, the inspector, the list's right pane, the inbox, My Tasks, and the phone's sheet.
 
+import { byLabel } from "../../lib/automation.js";
 import { hasHistory, historyButton } from "../field-history.js";
 import { isScreenable, itemsOf, screenHref } from "../../lib/playlists.js";
 import { openListOrder } from "./list-order.js";
@@ -1211,7 +1212,7 @@ export class CtRecordView extends HTMLElement {
       });
     }
     for (const event of this.shownEvents()) {
-      items.push({ at: String(event.at), node: this.activityItem(event.actor?.name ?? t("record.unknownAuthor"), String(event.at), this.describeEvent(event, schema)) });
+      items.push({ at: String(event.at), node: this.activityItem(byLabel(event.actor?.name ?? t("record.unknownAuthor"), event.automation), String(event.at), this.describeEvent(event, schema)) });
     }
     items.sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
     const canPost = !!notesInfo && !!noteAnchor(notesInfo, props.type.key) && this.projectOf(record) !== null;

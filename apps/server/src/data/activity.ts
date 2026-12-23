@@ -23,6 +23,11 @@ export interface ActivityEvent {
   project: number | null;
   actor: { id: number; login: string; name: string } | null;
   changes: Record<string, unknown>;
+  /**
+   * Written by an automation rule on behalf of `actor` (ADR-0087). The rule is named to administrators only: rule
+   * names are configuration and may mention fields a reader cannot see.
+   */
+  automation?: { rule: { key: string; name: string } | null };
 }
 
 const BATCH = 200;
@@ -162,7 +167,7 @@ export async function activity(
   const out: ActivityEvent[] = [];
   let before = input.before ?? null;
   let exhausted = false;
-  const columns = "e.seq, e.tx_seq, e.created_at, e.op, e.entity_type, e.entity_id, e.project_id, e.changes, e.source, e.actor_id";
+  const columns = "e.seq, e.tx_seq, e.created_at, e.op, e.entity_type, e.entity_id, e.project_id, e.changes, e.source, e.rule_id, e.actor_id";
   for (let b = 0; b < MAX_BATCHES && out.length < limit; b++) {
     // A record feed reads the events of its records (a bounded set, through the per-record index) with the rules in
     // the query: one pass, however rarely they match. A project or type feed reads a window of the newest journal rows
@@ -197,10 +202,11 @@ export async function activity(
     const shown = rules && !records ? rules.sql(params) : "TRUE";
     const r = await pool.query(
       `WITH w AS MATERIALIZED (${window})
-       SELECT m.floor, m.n, x.*, u.id AS uid, u.login, u.name
+       SELECT m.floor, m.n, x.*, u.id AS uid, u.login, u.name, ar.key AS rule_key, ar.name AS rule_name
        FROM (SELECT min(seq) AS floor, count(*) AS n FROM w) m
        LEFT JOIN LATERAL (SELECT e.* FROM w e WHERE ${shown} ORDER BY e.seq DESC LIMIT ${BATCH}) x ON TRUE
        LEFT JOIN users u ON u.id = x.actor_id
+       LEFT JOIN automation_rules ar ON ar.id = x.rule_id
        ORDER BY x.seq DESC`,
       params,
     );
@@ -260,6 +266,7 @@ export async function activity(
         project: row.project_id === null ? null : Number(row.project_id),
         actor: row.uid ? { id: Number(row.uid), login: row.login, name: row.name } : null,
         changes,
+        ...(row.source === "automation" ? { automation: { rule: access.admin && row.rule_key ? { key: row.rule_key as string, name: row.rule_name as string } : null } } : {}),
       });
       if (out.length >= limit) {
         stopped = true;

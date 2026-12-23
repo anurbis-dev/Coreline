@@ -8,6 +8,7 @@ import { errorText } from "../lib/form.js";
 import { currentUser } from "../lib/session.js";
 import { renderGroups, renderRoles, renderUserAccount, renderUsers } from "./admin-access.js";
 import { renderProjectConfig } from "./admin-config.js";
+import { renderAutomation } from "./admin-automation.js";
 import { renderJournal } from "./admin-journal.js";
 import { renderNavigation } from "./admin-navigation.js";
 import { renderCalendar } from "./admin-calendar.js";
@@ -35,6 +36,7 @@ export const ADMIN_SECTIONS = [
   { key: "roles", label: "admin.roles", draw: renderRoles },
   { key: "journal", label: "admin.journal", draw: renderJournal },
   { key: "trash", label: "trash.title", draw: renderTrash },
+  { key: "automation", label: "admin.automation", draw: renderAutomation },
   { key: "notifications", label: "admin.notifications", draw: renderNotificationRules },
   { key: "feeds", label: "admin.feeds", draw: renderFeeds },
   { key: "storage", label: "admin.storage", draw: renderStorage },

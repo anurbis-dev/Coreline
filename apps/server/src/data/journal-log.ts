@@ -15,6 +15,9 @@ export interface JournalEntry {
   projectId: number | null;
   /** As stored: { field: [before, after] } for records, free-form for system events. */
   changes: Record<string, unknown>;
+  /** What wrote it besides the actor: `automation` (with the rule, ADR-0087), `cascade`, … ; null for the actor's own write. */
+  source: string | null;
+  rule: { key: string; name: string } | null;
 }
 
 export interface JournalFilter {
@@ -82,9 +85,10 @@ export async function journalPage(pool: pg.Pool, input: JournalFilter): Promise<
   let r: pg.QueryResult;
   try {
     r = await pool.query(
-      `SELECT e.seq, e.tx_seq, e.created_at, e.entity_type, e.entity_id, e.op, e.project_id, e.changes, u.id AS uid, u.login, u.name,
+      `SELECT e.seq, e.tx_seq, e.created_at, e.entity_type, e.entity_id, e.op, e.project_id, e.changes, e.source, u.id AS uid, u.login, u.name,
+              ar.key AS rule_key, ar.name AS rule_name,
               to_char(e.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_at
-       FROM events e LEFT JOIN users u ON u.id = e.actor_id
+       FROM events e LEFT JOIN users u ON u.id = e.actor_id LEFT JOIN automation_rules ar ON ar.id = e.rule_id
        ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
        ORDER BY ${byTime ? "e.created_at DESC, e.seq DESC" : "e.seq DESC"} LIMIT ${p(limit + 1)}`,
       params,
@@ -104,6 +108,8 @@ export async function journalPage(pool: pg.Pool, input: JournalFilter): Promise<
     op: row.op,
     projectId: row.project_id === null ? null : Number(row.project_id),
     changes: row.changes ?? {},
+    source: row.source ?? null,
+    rule: row.rule_key ? { key: row.rule_key, name: row.rule_name } : null,
   }));
   const last = rows[rows.length - 1];
   const next = r.rows.length > limit && last ? (byTime ? `${last.cursor_at}|${Number(last.seq)}` : String(Number(last.seq))) : null;
