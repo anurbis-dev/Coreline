@@ -1202,4 +1202,20 @@ describe("coreline tasks on the starter setup (ADR-0059)", { skip: skipWithoutDb
     assert.deepEqual(cp.links, [{ from: ids.a, to: ids.b }]);
     assert.deepEqual(cp.slack, [0, 0]);
   });
+
+  test("baseline create|list|show|delete: a saved copy of the plan's dates (ADR-0082)", async () => {
+    const made = await cli(["baseline", "create", "--project", String(ids.project), "--name", "Bid"]);
+    assert.equal(made.name, "Bid");
+    assert.ok(made.tasks >= 2);
+    const listed = await cli(["baseline", "list", "--project", String(ids.project)]);
+    assert.deepEqual(listed.baselines.map((b: { id: number }) => b.id), [made.id]);
+    const shown = await cli(["baseline", "show", String(made.id), "--tasks", "--limit", "1"]);
+    assert.equal(shown.entries.length, 1);
+    const all = await cli(["baseline", "show", String(made.id), "--tasks"]);
+    assert.equal(all.entries.length, made.tasks);
+    const a = all.entries.find((e: { id: number }) => e.id === ids.a);
+    assert.equal(a.start, (await cli(["get", "task", String(ids.a)])).fields.start);
+    assert.deepEqual(await cli(["baseline", "delete", String(made.id)]), { id: made.id, deleted: true });
+    assert.deepEqual((await cli(["baseline", "list", "--project", String(ids.project)])).baselines, []);
+  });
 });
