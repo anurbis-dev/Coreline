@@ -241,6 +241,13 @@ describe("task templates", { skip: skipWithoutDb }, () => {
     assert.deepEqual(copied.map((t) => t.fields.name).sort(), ["lookdev", "model", "rig"], "three tasks, not six");
     const model = copied.find((t) => t.fields.name === "model")!;
     assert.deepEqual(copied.find((t) => t.fields.name === "rig")!.fields.upstream_tasks, [{ type: "task", id: model.id }], "the copy waits for the copied model");
+    // Together with an asset whose tasks were removed: its copy gets the template's tasks, the other its copied ones.
+    const bare = (await call("admin", "POST", "/api/batch", { ops: [{ op: "create", type: "asset", fields: { project: { type: "project", id: ids.project }, code: "bare", asset_type: "char" } }] })).body.records[0].id as number;
+    assert.equal((await call("admin", "POST", "/api/bulk/delete", { type: "task", ids: (await tasksOf(bare)).map((t) => t.id) })).status, 200);
+    const both = await call("admin", "POST", "/api/bulk/duplicate", { type: "asset", ids: [twin, bare], with: [{ type: "task", link: "entity" }] });
+    assert.equal(both.status, 200, JSON.stringify(both.body));
+    assert.equal((await tasksOf(both.body.ids[0])).length, 3, "copied, not made again");
+    assert.equal((await tasksOf(both.body.ids[1])).length, 3, "made by the template: nothing to copy");
     // A plain copy gets its tasks from the template, as any new record.
     const plain = await call("admin", "POST", "/api/bulk/duplicate", { type: "asset", ids: [twin] });
     assert.equal(plain.status, 200, JSON.stringify(plain.body));

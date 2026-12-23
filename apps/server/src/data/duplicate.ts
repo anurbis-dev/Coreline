@@ -136,6 +136,13 @@ export async function relatedCounts(
   if (!type) throw new BulkError(400, `unknown entity type "${input.type}"`);
   const ids = [...new Set(input.ids)];
   if (ids.length > MAX_DUPLICATE) throw new BulkError(400, `at most ${MAX_DUPLICATE} records are duplicated at once; this selection has ${ids.length}`);
+  const visible = new Set<number>();
+  for (let i = 0; i < ids.length; i += CHUNK) {
+    const chunk = ids.slice(i, i + CHUNK);
+    for (const r of (await queryRecords(pool, schema, { type: type.key, filter: { field: "id", op: "in", value: chunk }, limit: chunk.length }, access)).records) visible.add(r.id);
+  }
+  const missing = ids.filter((id) => !visible.has(id));
+  if (missing.length) throw new BulkError(409, `${missing.length} of the selected records no longer exist or are hidden from you (${missing.slice(0, 10).join(", ")})`, { missing });
   const pairs = relatedPairs(access, type);
   // The task model's link (ADR-0058) is the pair a dialog checks first: "Duplicate with tasks".
   const model = pairs.length ? (await pool.query("SELECT value FROM settings WHERE key = 'tasks.model'")).rows[0]?.value : null;
@@ -210,9 +217,12 @@ export async function duplicateRecords(pool: pg.Pool, schema: LoadedSchema, acce
   const ops: WriteOp[] = originals.map((o, i) => ({ op: "create", type: type.key, ...(related.length ? { ref: `p${i}` } : {}), fields: copyOf(o, i) }));
   if (related.length) ops.push(...linkRelated(originals, related, related.map((o, i) => copyOf(o, originals.length + i)), input.keepLinks !== false));
   await dropTrashedLinks(pool, schema, ops);
-  // The copied tasks stand for the tasks a template would make: templates run only when no task is copied.
+  // Copied tasks stand for the tasks a template would make: the templates run for every copy that gets no task copied
+  // through the task model's link. The others are left out by a placeholder that keeps the operations' indexes.
   const model = pairs.length ? await templateModel(pool, schema) : null;
-  const auto = model && pairs.some((p) => p.type === model.type) ? null : await autoTemplates(pool, schema, access, ops.slice(0, originals.length));
+  const withTasks = new Set(model ? related.filter((o) => o.type.key === model.type && o.parent!.link === model.link).map((o) => o.parent!.index) : []);
+  const forTemplates = ops.slice(0, originals.length).map((op, i): WriteOp => (withTasks.has(i) ? { op: "restore", type: type.key, id: 0 } : op));
+  const auto = await autoTemplates(pool, schema, access, forTemplates);
   const res = await applyBatch(pool, schema, access.user.id, ops, access, { maxOps: MAX_DUPLICATE_TOTAL, ...(input.timeZone ? { timeZone: input.timeZone } : {}), ...(auto ? { extend: auto.extension } : {}) }).catch((e: unknown) => {
     // A refused related copy is named by its original, which the client knows (the operation order is the server's).
     const index = e instanceof WriteError ? e.index : e instanceof PermissionError ? Number(/^operation (\d+)/.exec(e.message)?.[1] ?? -1) : -1;
@@ -315,11 +325,12 @@ function linkRelated(originals: Original[], related: Original[], copies: Array<R
       }
       return { ref };
     };
+    // The link to the parent is the copy's place, whatever reset or the field list left out.
+    copy[o.parent!.link] = { ref: `p${o.parent!.index}` };
     for (const [key, value] of Object.entries(copy)) {
-      if (key === "project") continue;
+      if (key === "project" || key === o.parent!.link) continue;
       const f = o.type.fields.get(key)!;
-      if (key === o.parent!.link) copy[key] = { ref: `p${o.parent!.index}` };
-      else if (f.def.type === "entity" && isRef(value)) copy[key] = relink(value, key) ?? null;
+      if (f.def.type === "entity" && isRef(value)) copy[key] = relink(value, key) ?? null;
       else if (f.def.type === "multi_entity" && Array.isArray(value)) copy[key] = value.flatMap((r) => (isRef(r) ? [relink(r, key)].filter((x) => x !== undefined) : [r]));
       else if (f.def.type === "link_terms" && Array.isArray(value)) {
         // Terms name records of the field's own type by id (the dependencies of a task, ADR-0075).
@@ -408,8 +419,8 @@ async function nameCopies(
     const display = o.type.displayField ? o.type.fields.get(o.type.displayField) : undefined;
     if (!display || !NAME_TYPES.has(display.def.type) || !fieldsOf.get(o.type.key)!.includes(display)) return;
     if (mode(o) === "unique" && !display.unique) return;
-    const key = `${o.type.key}:${mode(o)}`;
-    groups.set(key, [...(groups.get(key) ?? []), i]);
+    // One group per type, so the copies of a type made both as selected and as related never take the same name.
+    groups.set(o.type.key, [...(groups.get(o.type.key) ?? []), i]);
   });
   for (const at of groups.values()) {
     const t = all[at[0]!]!.type;

@@ -27,7 +27,8 @@ Option 2, one level deep.
 
 - `POST /api/bulk/duplicate` takes `with: [{ type, link }]` (up to 10), `keepLinks` (default true) and
   `reset: ["status" | "dates" | "people"]`. `POST /api/bulk/duplicate/related` `{ type, ids }` lists the pairs the reader
-  may copy with how many records each holds under the selection (what they see), for the dialog.
+  may copy with how many records each holds under the selection (what they see; selected records they cannot see are
+  refused as for Duplicate), for the dialog; the task model's link is marked `suggested`.
 - A pair qualifies when the reader sees the type, may create its records, and may see and edit `link`, a single
   `entity` field (a multi link is not a hierarchy: one task under two shots would be copied twice or not at all).
   Projects never qualify. The related records are read as the reader sees them (row conditions, hidden fields absent,
@@ -44,8 +45,8 @@ Option 2, one level deep.
 - `reset` leaves these fields out of every copy so they take their defaults: `status` fields; `date`, `datetime` and
   `date_ranges` fields; links to people (fields whose targets include a type that users are linked to as their person).
   A required field without a default keeps its value.
-- "Apply on create" task templates run for the selected records' copies unless the request also copies records of the
-  template model's task type (the tasks are copied instead of made twice).
+- "Apply on create" task templates run for each selected record's copy unless tasks are copied under it through the
+  task model's link (the tasks are copied instead of made twice); a copy with no task to copy gets the template's.
 - Everything is one `applyBatch`: one transaction, one journal transaction (one Undo), permissions checked per
   operation and field by the write path, realtime as any create.
 - Limits: the selection stays at 1,000 (`MAX_DUPLICATE`); copies in all at 5,000 (`MAX_DUPLICATE_TOTAL`), counted

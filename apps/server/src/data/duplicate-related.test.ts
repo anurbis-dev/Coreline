@@ -62,6 +62,10 @@ describe("duplicate with related records", { skip: skipWithoutDb }, () => {
     await meta.createEntityType(null, { key: "note", label: "Note" });
     await meta.createField(null, "note", { key: "links", label: "Links", type: "multi_entity", settings: { targets: ["shot"] } });
     await meta.createField(null, "note", { key: "about", label: "About", type: "entity", settings: { targets: ["shot"] } });
+    // Bookings hang under a person: with "people" reset, the link to the person's copy must stay.
+    await meta.createEntityType(null, { key: "booking", label: "Booking" });
+    await meta.createField(null, "booking", { key: "person", label: "Person", type: "entity", settings: { targets: ["person"] } });
+    await meta.createField(null, "booking", { key: "days", label: "Days", type: "number" });
 
     const auth = new AuthService(db.pool);
     const perms = new PermissionService(db.pool);
@@ -106,6 +110,7 @@ describe("duplicate with related records", { skip: skipWithoutDb }, () => {
           fields: { project: P, name: "comp", entity: { type: "shot", ref: "a" }, status: "wtg", deps: [{ type: "task", ref: "anim" }, { type: "task", ref: "bg" }], terms: [{ ref: "anim", kind: "ss", lag: 1 }, { ref: "bg", kind: "ff", lag: 0 }] },
         },
         { op: "create", type: "note", fields: { project: P, links: [{ type: "shot", ref: "a" }], about: { type: "shot", ref: "a" } } },
+        { op: "create", type: "booking", fields: { project: P, person: { type: "person", ref: "kim" }, days: 3 } },
       ],
     });
     assert.equal(res.status, 200, JSON.stringify(res.body));
@@ -210,6 +215,17 @@ describe("duplicate with related records", { skip: skipWithoutDb }, () => {
     assert.equal(cy.status, 400, "Cy may not create tasks");
     assert.equal((await call("admin", "/api/bulk/duplicate", { type: "shot", ids: [ids.a], with: [{ type: "note", link: "links" }] })).status, 400, "a multi link does not qualify");
     assert.equal((await call("admin", "/api/bulk/duplicate", { type: "shot", ids: [ids.a], with: [{ type: "task", link: "deps" }] })).status, 400);
+  });
+
+  test("a related copy keeps its link to the parent's copy even when its group is reset", async () => {
+    const r = await call("admin", "/api/bulk/duplicate", { type: "person", ids: [ids.kim], with: [{ type: "booking", link: "person" }], reset: ["people"] });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    const copies = await query("booking", { field: "person", op: "is", value: { type: "person", id: r.body.ids[0] } });
+    assert.deepEqual(copies.map((b) => b.fields.days), [3]);
+    await call("admin", "/api/undo", { tx: r.body.tx });
+    const gone = await call("admin", "/api/bulk/duplicate/related", { type: "shot", ids: [999999] });
+    assert.equal(gone.status, 409, "counts only under records the reader sees");
+    assert.deepEqual(gone.body.error.details.missing, [999999]);
   });
 
   test("several shots: a task under one shot waiting for a task under another selected shot follows its copy", async () => {
