@@ -930,7 +930,7 @@ async function prepareFields(
     if (f.builtin) throw new WriteError(index, "built-in fields cannot be written", key);
     if (f.storage.kind === "query") throw new WriteError(index, "a query field is computed from linked records and cannot be written", key);
     if (!used(key)) throw new WriteError(index, `not used in project ${projectId}`, key, "not_in_project");
-    const resolved = resolveRefs(raw, refs, index, key);
+    const resolved = resolveRefs(raw, refs, index, key, f.def.type === "link_terms");
     const r = normalizeFieldValue(f.def, resolved);
     if (!r.ok) throw new WriteError(index, r.message, key);
     if (f.required && isEmptyFieldValue(r.value)) throw new WriteError(index, "a value is required", key, "required");
@@ -1021,12 +1021,17 @@ async function projectOf(
   return raw.id;
 }
 
-function resolveRefs(value: unknown, refs: Map<string, EntityRef>, index: number, field: string): unknown {
+/**
+ * Replaces `{ ref }` with the record an earlier create of the batch named. In a `link_terms` value an entry
+ * `{ ref, kind, lag }` becomes `{ id, kind, lag }` (ADR-0086: a copied task's terms name its copied upstream tasks).
+ */
+function resolveRefs(value: unknown, refs: Map<string, EntityRef>, index: number, field: string, terms = false): unknown {
   const one = (v: unknown): unknown => {
     if (v && typeof v === "object" && !Array.isArray(v) && "ref" in v) {
-      const r = refs.get(String((v as { ref: unknown }).ref));
-      if (!r) throw new WriteError(index, `unknown ref "${String((v as { ref: unknown }).ref)}"`, field);
-      return r;
+      const { ref, ...rest } = v as { ref: unknown };
+      const r = refs.get(String(ref));
+      if (!r) throw new WriteError(index, `unknown ref "${String(ref)}"`, field);
+      return terms ? { id: r.id, ...rest } : r;
     }
     return v;
   };

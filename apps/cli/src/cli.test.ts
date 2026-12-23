@@ -528,6 +528,32 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     assert.equal((await cli("admin", ["duplicate", "task", "--ids", two.join(","), "--expect", "3"])).code, EXIT.conflict);
     assert.equal((await cli("admin", ["duplicate", "task"])).code, EXIT.usage);
     assert.equal((await ok("admin", ["undo", String(r.tx)])).undone, 2);
+
+    // With the records linked under it (ADR-0086): the one link of "cjob" to "cshot" is found without naming it.
+    await ok("admin", ["schema", "add-type", "cshot", "--label", "Shot", "--global"]);
+    await ok("admin", ["schema", "add-field", "cshot", "code", "--label", "Code", "--type", "text"]);
+    await ok("admin", ["schema", "add-type", "cjob", "--label", "Job", "--global"]);
+    await ok("admin", ["schema", "add-field", "cjob", "name", "--label", "Name", "--type", "text"]);
+    await ok("admin", ["schema", "add-field", "cjob", "shot", "--label", "Shot", "--type", "entity", "--filterable", "--settings", '{"targets":["cshot"]}']);
+    await ok("admin", ["schema", "add-field", "cjob", "after", "--label", "After", "--type", "multi_entity", "--settings", '{"targets":["cjob"]}']);
+    const shot = (await ok("admin", ["create", "cshot", "--set", "code=cli_dup"])).records[0].id as number;
+    const link = `shot={"type":"cshot","id":${shot}}`;
+    const up = (await ok("admin", ["create", "cjob", "--set", "name=up", "--set", link])).records[0].id as number;
+    await ok("admin", ["create", "cjob", "--set", "name=down", "--set", link, "--set", `after=[{"type":"cjob","id":${up}}]`]);
+    const related = (await ok("admin", ["duplicate", "related", "cshot", "--ids", String(shot)])).related as Array<{ type: string; link: string; count: number }>;
+    assert.deepEqual(related, [{ type: "cjob", link: "shot", count: 2 }]);
+    const w = await ok("admin", ["duplicate", "cshot", "--ids", String(shot), "--with", "cjob", "--reset", "status,dates"]);
+    assert.deepEqual(w.related, { cjob: 2 });
+    const copies = (await ok("admin", ["query", "cjob", "--filter", JSON.stringify({ field: "shot", op: "is", value: { type: "cshot", id: w.ids[0] } })])).records as Array<{ id: number; fields: Record<string, any> }>;
+    const upCopy = copies.find((t) => t.fields.name === "up")!;
+    assert.deepEqual(copies.find((t) => t.fields.name === "down")!.fields.after, [{ type: "cjob", id: upCopy.id }]);
+    assert.equal((await ok("admin", ["undo", String(w.tx)])).undone, 3);
+    const unlinked = await ok("admin", ["duplicate", "cshot", "--ids", String(shot), "--with", "cjob.shot", "--no-links"]);
+    const loose = (await ok("admin", ["query", "cjob", "--filter", JSON.stringify({ field: "shot", op: "is", value: { type: "cshot", id: unlinked.ids[0] } })])).records as Array<{ fields: Record<string, any> }>;
+    assert.equal(loose.find((t) => t.fields.name === "down")!.fields.after ?? null, null);
+    assert.equal((await cli("admin", ["duplicate", "cshot", "--ids", String(shot), "--with", "cjob.nope"])).code, EXIT.invalid);
+    assert.equal((await cli("admin", ["duplicate", "cshot", "--ids", String(shot), "--with", "task"])).code, EXIT.invalid, "no link of task to cshot");
+    assert.equal((await cli("admin", ["duplicate", "cshot", "--ids", String(shot), "--with", "a.b.c"])).code, EXIT.usage);
   });
 
   test("CSV and EDL import (ADR-0063)", async () => {

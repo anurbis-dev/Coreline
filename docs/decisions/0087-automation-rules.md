@@ -132,7 +132,7 @@ Saving a rule validates it against the schema: types, links, fields, operators a
 ### Journal, attribution and Undo
 
 - Every change a rule makes is an ordinary event in the **same journal transaction** (`tx_seq`) as the triggering change: appended in the same `EventBuffer`, so commit order stays `seq` order (ADR-0007).
-- **Attribution:** the event's `actor_id` is the user who made the triggering change (null for system writes), `source` is `automation`, and the new nullable column `events.rule_id` (migration 0038; nullable without a default, so no table rewrite) names the rule. The journal, the activity feed and field history show "by rule *name*, on behalf of Ann" to administrators and "by automation, on behalf of Ann" to others (rule names are configuration and may mention fields a reader cannot see).
+- **Attribution:** the event's `actor_id` is the user who made the triggering change (null for system writes), `source` is `automation`, and the new nullable column `events.rule_id` (migration 0037; nullable without a default, so no table rewrite) names the rule. The journal, the activity feed and field history show "by rule *name*, on behalf of Ann" to administrators and "by automation, on behalf of Ann" to others (rule names are configuration and may mention fields a reader cannot see).
 - **Undo** of the transaction reverts the user's changes and the rules' changes together (it is one journal transaction). The author check (author or administrator) holds since rule events carry the author's id. Fields that only rules changed in that transaction are reverted without the user's permission checks (they go back to their exact earlier values, which the user's action caused; this grants no new power), and their undo events keep `source = automation` and the `rule_id`, so a redo treats them the same way. Fields the user changed are reverted with their permissions as today. Conflicts (a field changed again since) are reported as today. Undo runs no rules.
 
 ### Permissions
@@ -168,7 +168,7 @@ Admin → Automation (desktop first; on a phone the list and the editor stack in
 
 ### Run log
 
-`automation_runs` (migration 0038): rule, transaction (`tx_seq`, null for an error in a rolled-back write), time, subject, round, outcome (`changed` or `error`), number of changes, acting user, message. Insert-only (no hot row shared by every writer; counters per rule would be). Evaluations whose condition did not hold write nothing. Rows older than 30 days are pruned by an hourly timer in the server, as expired uploads are. Errors of a write that is rolled back as a whole leave no row: the user's write failed and they saw why.
+`automation_runs` (migration 0037): rule, transaction (`tx_seq`, null for an error in a rolled-back write), time, subject, round, outcome (`changed` or `error`), number of changes, acting user, message. Insert-only (no hot row shared by every writer; counters per rule would be). Evaluations whose condition did not hold write nothing. Rows older than 30 days are pruned by an hourly timer in the server, as expired uploads are. Errors of a write that is rolled back as a whole leave no row: the user's write failed and they saw why.
 
 ### Rule changes are journaled and invalidate caches
 
@@ -203,7 +203,7 @@ Small PRs on `stage/p32-automation-<part>`:
 
 1. this ADR and the status records;
 2. the `related` node in the filter language (shared validator, evaluator, cases; SQL compiler);
-3. migration 0038, rule metadata (validation, compile, journal), the engine in `applyBatch`, undo, API, CLI, measurements;
+3. migration 0037, rule metadata (validation, compile, journal), the engine in `applyBatch`, undo, API, CLI, measurements;
 4. the admin panel (list, editor, test, runs);
 5. rollups: "Create automation rules from this rollup" and `from-rollup`.
 
