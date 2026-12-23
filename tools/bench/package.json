@@ -17,7 +17,8 @@
     "board": "node src/board.ts",
     "dashboard": "node src/dashboard.ts",
     "activity": "node src/activity.ts",
-    "export": "node --expose-gc src/export.ts"
+    "export": "node --expose-gc src/export.ts",
+    "money": "node src/money.ts"
   },
   "dependencies": {
     "pg": "^8.23.1",

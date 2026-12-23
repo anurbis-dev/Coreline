@@ -127,6 +127,24 @@ describe("uploads and media delivery", { skip: skipWithoutDb }, () => {
     await new PermissionService(db.pool).unassignRole("editor", { userId: 3 });
     await new PermissionService(db.pool).assignRole("blind", { userId: 3 });
     assert.equal((await call("bob", "GET", `/api/records/version/${rec.id}/files/movie`)).status, 404);
+
+    // A file dropped on a cell (gap audit row 10) is an upload and a field write: without the edit right on the field
+    // the schema says so (the web shows no drop target) and the write is refused.
+    await new PermissionService(db.pool).saveRole("reader", "Reader", [{ entityType: "version", ops: ["view", "edit"], fields: { edit: ["code"] } }]);
+    await new PermissionService(db.pool).unassignRole("blind", { userId: 3 });
+    await new PermissionService(db.pool).assignRole("reader", { userId: 3 });
+    const schema = (await call("bob", "GET", "/api/schema")).body;
+    const movie = schema.entityTypes.find((t: { key: string }) => t.key === "version").fields.find((f: { key: string }) => f.key === "movie");
+    assert.deepEqual([movie.editable, schema.entityTypes.find((t: { key: string }) => t.key === "version").fields.find((f: { key: string }) => f.key === "code").editable], [false, true]);
+    const up = await call("bob", "POST", "/api/uploads", { json: { name: "drop.png", size: 4, mime: "image/png" } });
+    assert.equal(up.status, 201);
+    assert.equal((await call("bob", "PUT", `/api/uploads/${up.body.id}`, { body: Buffer.from("abcd"), headers: { "content-range": "bytes 0-3/4" } })).status, 200);
+    const dropped = await call("bob", "POST", `/api/uploads/${up.body.id}/complete`, { json: {} });
+    assert.equal(dropped.status, 200, JSON.stringify(dropped.body));
+    const current = (await call("ann", "POST", "/api/query", { json: { type: "version", filter: { field: "id", op: "is", value: rec.id } } })).body.records[0];
+    const refused = await call("bob", "POST", "/api/batch", { json: { ops: [{ op: "update", type: "version", id: rec.id, version: current.version, fields: { movie: { id: dropped.body.id } } }] } });
+    assert.equal(refused.status, 403, JSON.stringify(refused.body));
+    assert.equal((await call("ann", "POST", "/api/query", { json: { type: "version", filter: { field: "id", op: "is", value: rec.id } } })).body.records[0].fields.movie.id, fileId, "unchanged");
   });
 
   test("uploads need a signed-in user and sane input", async () => {

@@ -15,6 +15,7 @@ import { sectionProblem } from "../data/aggregate.ts";
 import { checkTasksModel, type TasksModel } from "../tasks/model.ts";
 import { checkWorkloadModel, type WorkloadModel } from "../people/workload-model.ts";
 import type { OverviewSetting } from "../api/overview.ts";
+import { checkMoneyModel, type MoneyModel } from "../money/model.ts";
 
 export const TEMPLATES_DIR = new URL("../../../../templates/", import.meta.url);
 
@@ -68,6 +69,22 @@ export const STARTER_FEEDS: Record<string, FeedRule> = {
   sequence: PRODUCTION_FEED,
   episode: PRODUCTION_FEED,
   task: { notes: true, lifecycle: true, statuses: true, fields: "all", cascades: false, related: { version: { lifecycle: true, statuses: true }, time_log: { lifecycle: true } } },
+};
+
+/**
+ * The starter schema's money model (ADR-0088): costs on time logs from the person's rate, else their department's;
+ * budgets on projects, shots and assets. The fields and the finance role come from the templates.
+ */
+export const STARTER_MONEY_MODEL: MoneyModel = {
+  cost: "cost",
+  bill: null,
+  rateFrom: ["person", "person.department"],
+  hoursPerDay: 8,
+  budgets: [
+    { type: "project", field: "budget", path: "project" },
+    { type: "shot", field: "budget", path: "task.entity:shot" },
+    { type: "asset", field: "budget", path: "task.entity:asset" },
+  ],
 };
 
 /** The starter schema's workload model (ADR-0064): people by department, tasks by bid in days, bookings. */
@@ -216,6 +233,8 @@ export async function ensureStarterSetup(pool: pg.Pool, meta: MetaService, perms
     await updateSettings(pool, null, { "ui.overview": STARTER_OVERVIEW });
     // The workload model of the starter schema (ADR-0064), when the schema and the task model fit it.
     if (schema.types.has(STARTER_WORKLOAD_MODEL.person) && checkWorkloadModel(schema, STARTER_WORKLOAD_MODEL, STARTER_TASKS_MODEL) === null) await updateSettings(pool, null, { "workload.model": STARTER_WORKLOAD_MODEL });
+    // The money model (ADR-0088), when the schema and the task model fit it.
+    if (checkMoneyModel(schema, STARTER_MONEY_MODEL, STARTER_TASKS_MODEL) === null) await updateSettings(pool, null, { "money.model": STARTER_MONEY_MODEL });
     // Feed rules for the production types (ADR-0079); a related type the schema lacks drops out of a rule.
     const feeds = Object.fromEntries(
       Object.entries(STARTER_FEEDS)
@@ -224,7 +243,7 @@ export async function ensureStarterSetup(pool: pg.Pool, meta: MetaService, perms
         .filter(([type, rule]) => checkFeedRule(schema, type, rule, "note") === null),
     );
     if (Object.keys(feeds).length) await updateSettings(pool, null, { "activity.feeds": { types: feeds, projects: {} } });
-    console.log("starter setup applied: schema, notification rules, roles, departments, project bar, filter sections, task model, overview, workload, feed rules (ADR-0044, ADR-0045, ADR-0048, ADR-0058, ADR-0062, ADR-0064, ADR-0079)");
+    console.log("starter setup applied: schema, notification rules, roles, departments, project bar, filter sections, task model, overview, workload, feed rules, money (ADR-0044, ADR-0045, ADR-0048, ADR-0058, ADR-0062, ADR-0064, ADR-0079, ADR-0088)");
     return true;
   } finally {
     await lock.query("SELECT pg_advisory_unlock($1)", [SETUP_LOCK]).catch(() => {});

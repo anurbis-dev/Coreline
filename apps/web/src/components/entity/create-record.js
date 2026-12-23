@@ -139,7 +139,9 @@ export function openCreateRecord(o) {
             const made = res.records[0];
             created = made?.id ?? null;
             dialog.close();
-            if (made) showUndo(t("create.done", { type: type.label }), () => api("POST", "/batch", { ops: [{ op: "delete", type: type.key, id: made.id, version: made.version }] }));
+            // No version on the undo: server-side writes such as a time log's cost (ADR-0088) change the new record a
+            // moment later, and undoing a creation moves the record to the Trash, where it can be restored.
+            if (made) showUndo(t("create.done", { type: type.label }), () => api("POST", "/batch", { ops: [{ op: "delete", type: type.key, id: made.id }] }));
           } catch (err) {
             error.textContent = errorText(err);
           } finally {
