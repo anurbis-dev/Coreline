@@ -1007,6 +1007,24 @@
   "batch.tooMany": "At most {max} records at once",
   "batch.setField": "Set {field}…",
   "batch.clear": "Clear",
+  "exportCsv.action": "Export CSV",
+  "exportCsv.actionRows": {
+    "one": "Export {count} row to CSV",
+    "other": "Export {count} rows to CSV"
+  },
+  "exportCsv.running": "Exporting…",
+  "exportCsv.preparing": "Preparing the export…",
+  "exportCsv.progress": "Exporting… {count} of {total} rows",
+  "exportCsv.stop": "Stop",
+  "exportCsv.stopped": "Export stopped. Nothing was saved.",
+  "exportCsv.done": {
+    "one": "Exported {count} row to {name}.",
+    "other": "Exported {count} rows to {name}."
+  },
+  "exportCsv.failed": "The export failed: {reason}",
+  "exportCsv.busy": "The server is busy with other exports. Try again in a moment.",
+  "exportCsv.interrupted": "The export stopped before its end, so nothing was saved. Try again.",
+  "exportCsv.noColumns": "Show at least one column to export.",
   "batch.nothingChosen": "Nothing chosen",
   "batch.chosenCount": {
     "one": "{count} chosen",

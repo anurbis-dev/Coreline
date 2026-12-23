@@ -46,6 +46,7 @@ import { canAddToList, openAddToList } from "./entity/add-to-list.js";
 import { openCreateRecord } from "./entity/create-record.js";
 import { canCreateHere } from "../lib/create-form.js";
 import { BatchBar } from "./entity/batch-bar.js";
+import { exportCsv } from "./entity/export-csv.js";
 import { BoardView } from "./entity/board-view.js";
 import { CardsView } from "./entity/cards-view.js";
 import { activeFilterCount, createFacets, filterButtonMenu, listKeys, openFacets } from "./entity/facets.js";
@@ -228,6 +229,8 @@ export class CtGrid extends HTMLElement {
     },
   });
   batch = new BatchBar(this);
+  /** The CSV export running from this page (ADR-0084), to stop it; null when none. @type {AbortController | null} */
+  exporting = null;
   /** Saved views (ADR-0021, plan point 10). */
   viewsMenu = new ViewsMenu({
     typeKey: () => this.type?.key ?? this.params.type ?? null,
@@ -1614,6 +1617,8 @@ export class CtGrid extends HTMLElement {
                     ...DENSITIES.map((d) => ({ label: t(DENSITY_LABELS[d]), active: d === config.density, onSelect: () => this.setDensity(d) })),
                   ]
                 : []),
+              // A phone's toolbar has no room for the export button: it is here, in the menu always on screen (ADR-0084).
+              ...(this.phone.matches ? [{ separator: true }, { label: this.exporting ? t("exportCsv.running") : t("exportCsv.action"), icon: "download", disabled: Boolean(this.exporting), onSelect: () => void exportCsv(this) }] : []),
             ],
           }),
       }),
@@ -1708,6 +1713,16 @@ export class CtGrid extends HTMLElement {
             items: this.fieldItems(),
           }),
       }),
+      // The page as CSV: its filter, sort, visible columns and groups (ADR-0084). Busy while one runs. On a phone it is
+      // in the view menu instead.
+      !this.phone.matches ? (() => {
+        const b = iconButton({ icon: "download", label: this.exporting ? t("exportCsv.running") : t("exportCsv.action"), onclick: () => void exportCsv(this) });
+        if (this.exporting) {
+          b.disabled = true;
+          b.setAttribute("aria-busy", "true");
+        }
+        return b;
+      })() : null,
       // Import records into this type from a CSV or an edit list (ADR-0063).
       !this.phone.matches
         ? h("a", { class: "ct-tool", href: importPath(type.key, this.projectId), title: t("grid.import"), "aria-label": t("grid.import") }, icon("list-plus"))

@@ -21,7 +21,7 @@ import { createTestDb, skipWithoutDb, type TestDb } from "../../server/src/db/te
 import { ensureStarterSetup } from "../../server/src/setup/starter.ts";
 import { applyBatch } from "../../server/src/data/write.ts";
 import { EXIT, parseDuration, run, UPLOAD_CHUNK, USAGE } from "./cli.ts";
-import { addDays } from "@coreline/shared";
+import { addDays, parseCsv } from "@coreline/shared";
 import { DiskStorage, StorageRegistry } from "../../server/src/files/storage.ts";
 import { FileService } from "../../server/src/files/files.ts";
 import { makeZip } from "../../server/src/files/zip-testing.ts";
@@ -521,6 +521,41 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     assert.equal((await cli("admin", ["import", "plate", "-", "--blanks", "maybe"], { stdin: csv })).code, EXIT.invalid);
     assert.equal((await cli("admin", ["import", "plate", "-", "--edl", "--map", "name=code"], { stdin: edl })).code, EXIT.usage);
     assert.equal((await cli("admin", ["import", "plate", "-", "--map", "nope=code"], { stdin: csv })).code, EXIT.usage);
+  });
+
+  test("CSV export of records and of a saved view (ADR-0084)", async () => {
+    // The plates the import test left: pl010 with no cut in (cleared by id), pl020 at 1009.
+    const file = join(dir, "plates.csv");
+    const written = await ok("admin", ["export", "csv", "plate", "--columns", "code,cut_in", "--sort=-cut_in", "--out", file]);
+    assert.equal(written.written, file);
+    const text = await readFile(file, "utf8");
+    assert.ok(text.startsWith("\uFEFF"));
+    // Descending puts empty values first, as the grid does.
+    assert.deepEqual(parseCsv(text), [["Code", "Cut in"], ["pl010", ""], ["pl020", "1009"]]);
+    // To stdout, raw (not JSON), with a filter, a separator for European spreadsheets and no byte order mark.
+    let raw = "";
+    const code = await run(["export", "csv", "plate", "--columns", "code", "--filter", '{"field":"cut_in","op":"gt","value":1000}', "--separator", ";", "--no-bom"], {
+      out: (t) => (raw += t),
+      write: (t) => (raw += t),
+      err: () => {},
+      readStdin: async () => "",
+      env: {},
+      configPath: join(dir, "admin.json"),
+    });
+    assert.equal(code, EXIT.ok);
+    assert.equal(raw, "Code\r\npl020\r\n");
+    const view = await ok("admin", ["views", "create", "plate", "--name", "Plates", "--definition", JSON.stringify({ fields: ["code"], sort: [{ field: "code", dir: "desc" }] })]);
+    await ok("admin", ["export", "csv", "plate", "--view", String(view.id), "--out", file]);
+    assert.deepEqual(parseCsv(await readFile(file, "utf8")), [["Code"], ["pl020"], ["pl010"]]);
+    await ok("admin", ["export", "csv", "--view", String(view.id), "--out", file]);
+    assert.equal((await cli("admin", ["export", "csv", "task", "--view", String(view.id)])).code, EXIT.invalid, "the view lists plates");
+    assert.equal((await cli("admin", ["export", "csv"])).code, EXIT.usage);
+    assert.equal((await cli("admin", ["export", "xlsx", "plate"])).code, EXIT.usage);
+    assert.equal((await cli("admin", ["export", "csv", "plate", "--separator", "|"])).code, EXIT.usage);
+    assert.equal((await cli("admin", ["export", "csv", "plate", "--view", "1", "--filter", "{}"])).code, EXIT.usage);
+    assert.equal((await cli("admin", ["export", "csv", "plate", "--columns", "nope"])).code, EXIT.invalid);
+    const unwritable = await cli("admin", ["export", "csv", "plate", "--out", join(dir, "no-such-folder", "x.csv")]);
+    assert.deepEqual([unwritable.code, /cannot write/.test(unwritable.error.message)], [EXIT.usage, true]);
   });
 
   test("ordered lists of links (ADR-0043)", async () => {

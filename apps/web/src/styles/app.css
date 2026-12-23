@@ -1390,6 +1390,22 @@ ct-topbar {
   opacity: 0.6;
 }
 
+.ct-toast__spinner {
+  flex: none;
+  width: 0.75rem;
+  height: 0.75rem;
+  border: 2px solid var(--ct-border-secondary);
+  border-top-color: var(--ct-accent-highlight);
+  border-radius: 50%;
+  animation: ct-file-spin 0.9s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ct-toast__spinner {
+    animation: none;
+  }
+}
+
 .ct-toast__close {
   display: inline-flex;
   flex: none;
