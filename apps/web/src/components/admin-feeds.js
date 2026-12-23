@@ -163,10 +163,12 @@ export async function renderFeeds(el) {
   const body = h("div", { class: "ct-feeds" });
 
   const current = () => ruleOf(data.feeds, data.defaultRule, typeKey, scope);
-  const dirty = () => !sameRule(ruleOfDraft(draft), current().rule);
+  /** What applies now, without keys the schema no longer has (the server ignores them when it reads the rule). */
+  const applied = () => withoutStale(current().rule, schema.entityTypes, typeKey);
+  const dirty = () => !sameRule(ruleOfDraft(draft), applied());
   /** Starts editing what applies now, without keys the schema no longer has. */
   const startDraft = () => {
-    draft = editable(withoutStale(current().rule, schema.entityTypes, typeKey));
+    draft = editable(applied());
   };
   const address = () => replaceAddress(`/admin/feeds?type=${encodeURIComponent(typeKey)}${scope ? `&project=${scope}` : ""}`);
 
@@ -338,7 +340,11 @@ export async function renderFeeds(el) {
               onchange: () => {
                 if (picker.value === "inherit") delete draft.related[rt.key];
                 else if (picker.value === "hide") draft.related[rt.key] = hiddenPart();
-                else draft.related[rt.key] = any ? { ...any, fields: any.fields === "all" ? "all" : [] } : { lifecycle: true, statuses: true, fields: [], cascades: false };
+                else {
+                  // Starts from "every other type" when that shows something, so "own settings" never opens empty.
+                  const from = any && !isHidden(any) ? { ...any, fields: any.fields === "all" ? /** @type {"all"} */ ("all") : [] } : null;
+                  draft.related[rt.key] = from ?? { lifecycle: true, statuses: true, fields: [], cascades: false };
+                }
                 changed();
               },
             },

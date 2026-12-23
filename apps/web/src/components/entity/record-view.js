@@ -494,14 +494,15 @@ export class CtRecordView extends HTMLElement {
     const key = this.extrasKey();
     const props = this.props;
     store.opened("docs", key);
-    /** @param {{ events?: any[], nextBefore?: number | null, notes?: boolean, show?: string, counts?: Record<string, number> } | undefined} kept */
+    /** @param {{ feed?: { events?: any[], nextBefore?: number | null, notes?: boolean, show?: string } | null, counts?: Record<string, number> } | undefined} kept */
     const apply = (kept) => {
       if (!kept || this.props !== props) return;
       // A feed kept under another quick filter is not this one: the fresh read fills it.
-      if (this.activityState === "loading" && Array.isArray(kept.events) && kept.show === showParam(this.show)) {
-        this.events = kept.events;
-        this.nextBefore = kept.nextBefore ?? null;
-        this.feedNotes = kept.notes ?? true;
+      const feed = kept.feed;
+      if (this.activityState === "loading" && feed && Array.isArray(feed.events) && feed.show === showParam(this.show)) {
+        this.events = feed.events;
+        this.nextBefore = feed.nextBefore ?? null;
+        this.feedNotes = feed.notes ?? true;
         this.activityState = "ready";
       }
       if (kept.counts) this.counts = { ...kept.counts, ...this.counts };
@@ -517,7 +518,11 @@ export class CtRecordView extends HTMLElement {
    * @param {number} generation `store.generation` when the requests started
    */
   keepExtras(generation) {
-    store.putDoc(this.extrasKey(), { events: this.events, nextBefore: this.nextBefore, notes: this.feedNotes, show: showParam(this.show), counts: this.counts }, generation);
+    // The feed is kept only once it has been read: a copy saved before (counts arriving first) would later pass for an
+    // empty feed. Until then the feed kept last time stays.
+    const key = this.extrasKey();
+    const feed = this.activityState === "ready" ? { events: this.events, nextBefore: this.nextBefore, notes: this.feedNotes, show: showParam(this.show) } : (store.doc(key)?.feed ?? null);
+    store.putDoc(key, { feed, counts: this.counts }, generation);
   }
 
   async loadCounts() {
@@ -843,7 +848,7 @@ export class CtRecordView extends HTMLElement {
   tabBadge(key) {
     // The open linked tab has a live view: its size is the count, kept for when another tab is chosen.
     if (key === this.tab && this.linked?.ready) this.counts[key] = this.linked.ids.length;
-    const count = key === TAB_ACTIVITY ? (this.notes?.ids.length ?? 0) + this.shownEvents().length : this.counts[key];
+    const count = key === TAB_ACTIVITY ? (this.feedNotes ? (this.notes?.ids.length ?? 0) : 0) + this.shownEvents().length : this.counts[key];
     return count === undefined ? null : h("span", { class: "ct-record__tab-count ct-num" }, count);
   }
 

@@ -74,14 +74,29 @@ export function ruleOf(feeds, defaultRule, type, project) {
 export const listableFields = (type) => type.fields.filter((f) => !f.builtin && !f.computed && f.type !== "status");
 
 /**
- * Types whose records link to this type (ADR-0062 related), except the note type (its events are `notes`).
+ * Types whose records can be in a record's feed (ADR-0062 related, as the server walks it: records linking to it, and
+ * records linking to those, through non-built-in link fields, a type's links to itself skipped), nearest first, except
+ * the note type (its events are `notes`).
  * @param {EntityType[]} types
  * @param {string} typeKey
  * @param {string} noteType
+ * @param {number} [depth] the server's related depth
  * @returns {EntityType[]}
  */
-export function relatedTypes(types, typeKey, noteType) {
-  return types.filter((x) => x.key !== noteType && x.fields.some((f) => !f.builtin && (f.targets ?? f.settings?.targets ?? []).includes(typeKey)));
+export function relatedTypes(types, typeKey, noteType, depth = 2) {
+  /** @param {EntityType} x @param {string} target */
+  const links = (x, target) => x.key !== target && x.fields.some((f) => !f.builtin && (f.type === "entity" || f.type === "multi_entity") && (f.targets ?? f.settings?.targets ?? []).includes(target));
+  /** @type {EntityType[]} */
+  const found = [];
+  const seen = new Set([typeKey]);
+  let frontier = [typeKey];
+  for (let level = 0; level < depth && frontier.length; level++) {
+    const next = types.filter((x) => !seen.has(x.key) && frontier.some((target) => links(x, target)));
+    for (const x of next) seen.add(x.key);
+    found.push(...next);
+    frontier = next.map((x) => x.key);
+  }
+  return found.filter((x) => x.key !== noteType);
 }
 
 /**
@@ -93,7 +108,8 @@ export function editable(rule) {
   /** @param {FeedPart} p */
   const part = (p) => ({ lifecycle: !!p.lifecycle, statuses: !!p.statuses, fields: p.fields === "all" ? /** @type {"all"} */ ("all") : [...(p.fields ?? [])], cascades: !!p.cascades });
   return {
-    notes: !!rule.notes,
+    // As the server reads it: notes show unless the rule says false.
+    notes: rule.notes !== false,
     ...part(rule),
     related: Object.fromEntries(Object.entries(rule.related ?? {}).map(([k, p]) => [k, part(p)])),
   };

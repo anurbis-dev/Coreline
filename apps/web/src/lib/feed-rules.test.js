@@ -40,14 +40,20 @@ test("a project rule replaces the studio rule, which replaces the default", () =
 test("a rule lists only plain fields; related types are those linking to the type", () => {
   const shot = type("shot", [field("id", { builtin: true }), field("status", { type: "status" }), field("count", { computed: true }), field("due", { type: "date" })]);
   assert.deepEqual(listableFields(shot).map((f) => f.key), ["due"]);
-  const task = type("task", [field("entity", { type: "link", targets: ["shot", "asset"] })]);
-  const note = type("note", [field("about", { type: "link", targets: ["shot"] })]);
-  const version = type("version", [field("shot", { type: "link", settings: { targets: ["shot"] } })]);
-  assert.deepEqual(relatedTypes([shot, task, note, version], "shot", "note").map((x) => x.key), ["task", "version"]);
+  const task = type("task", [field("entity", { type: "entity", targets: ["shot", "asset"] }), field("upstream", { type: "multi_entity", targets: ["task"] })]);
+  const note = type("note", [field("about", { type: "entity", targets: ["shot"] })]);
+  const version = type("version", [field("shot", { type: "entity", settings: { targets: ["shot"] } })]);
+  const timeLog = type("time_log", [field("task", { type: "entity", targets: ["task"] })]);
+  const review = type("review", [field("log", { type: "entity", targets: ["time_log"] })]);
+  const owner = type("person", [field("shot", { type: "entity", targets: ["shot"], builtin: true })]);
+  // Two levels, as the server walks them: a time log of a shot's task is in the shot's feed; three levels are not.
+  assert.deepEqual(relatedTypes([shot, task, note, version, timeLog, review, owner], "shot", "note").map((x) => x.key), ["task", "version", "time_log"]);
 });
 
 test("rules compare by what they show, and stale keys are dropped before a save", () => {
   assert.ok(sameRule({ notes: true, fields: [] }, { notes: true, lifecycle: false }));
+  assert.ok(sameRule({}, { notes: true }), "notes show unless the rule says false, as on the server");
+  assert.ok(!sameRule({}, { notes: false }));
   assert.ok(!sameRule({ fields: "all" }, { fields: [] }));
   assert.deepEqual(editable({ related: { "*": { statuses: true } } }).related["*"], { lifecycle: false, statuses: true, fields: [], cascades: false });
   assert.equal(fieldsMode({ fields: "all" }), "all");
