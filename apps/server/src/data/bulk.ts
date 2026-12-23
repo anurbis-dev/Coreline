@@ -137,7 +137,8 @@ export async function undoTransaction(
 
   // One net change per record: the earliest "before" and the latest "after" of each field. A field only automation rules
   // changed (ADR-0087) is reverted as the system, journaled as written by the last rule that changed it.
-  const net = new Map<string, { type: string; id: number; created: boolean; deleted: boolean | null; fields: Map<string, [unknown, unknown]>; rules: Map<string, number | null> }>();
+  type NetChange = { type: string; id: number; created: boolean; deleted: boolean | null; fields: Map<string, [unknown, unknown]>; rules: Map<string, number | null> };
+  const net = new Map<string, NetChange>();
   for (const e of events) {
     const key = `${e.entity_type}:${e.entity_id}`;
     const n = net.get(key) ?? { type: e.entity_type, id: e.entity_id, created: false, deleted: null, fields: new Map(), rules: new Map() };
@@ -170,29 +171,36 @@ export async function undoTransaction(
   const ops: WriteOp[] = [];
   const systemOps: Array<{ op: WriteOp; ruleId: number }> = [];
   const conflicts: UndoConflict[] = [];
+  // A change only an automation rule made is not the user's own: the user may not be allowed to see that record or
+  // field (rules run as the system, ADR-0087). When it cannot be undone, it is left as it is and named only to an
+  // administrator.
+  const report = (n: NetChange, c: UndoConflict) => {
+    const byRule = c.field !== undefined ? n.rules.get(c.field) != null : !n.created && n.deleted === null && n.fields.size > 0 && [...n.rules.values()].every((r) => r !== null);
+    if (access.admin || !byRule) conflicts.push(c);
+  };
   for (const [key, n] of net) {
     const now = current.get(key);
     if (!now) {
-      conflicts.push({ type: n.type, id: n.id, reason: "the record no longer exists" });
+      report(n, { type: n.type, id: n.id, reason: "the record no longer exists" });
       continue;
     }
     if (n.created) {
-      if (now.deleted) conflicts.push({ type: n.type, id: n.id, reason: "already deleted" });
+      if (now.deleted) report(n, { type: n.type, id: n.id, reason: "already deleted" });
       else ops.push({ op: "delete", type: n.type, id: n.id });
       continue;
     }
     if (n.deleted === true) {
-      if (!now.deleted) conflicts.push({ type: n.type, id: n.id, reason: "restored since" });
+      if (!now.deleted) report(n, { type: n.type, id: n.id, reason: "restored since" });
       else ops.push({ op: "restore", type: n.type, id: n.id });
       continue;
     }
     if (n.deleted === false) {
-      if (now.deleted) conflicts.push({ type: n.type, id: n.id, reason: "deleted since" });
+      if (now.deleted) report(n, { type: n.type, id: n.id, reason: "deleted since" });
       else ops.push({ op: "delete", type: n.type, id: n.id });
       continue;
     }
     if (now.deleted) {
-      conflicts.push({ type: n.type, id: n.id, reason: "deleted since" });
+      report(n, { type: n.type, id: n.id, reason: "deleted since" });
       continue;
     }
     const fields: Record<string, unknown> = {};
@@ -205,12 +213,12 @@ export async function undoTransaction(
     const projectId = typeof project?.id === "number" ? project.id : null;
     for (const [field, [before, after]] of n.fields) {
       if (field !== "project" && projectId !== null && !schema.fieldEnabledIn(projectId, n.type, field)) {
-        conflicts.push({ type: n.type, id: n.id, field, reason: `not used in project ${projectId}` });
+        report(n, { type: n.type, id: n.id, field, reason: `not used in project ${projectId}` });
         continue;
       }
       const value = field === "project" ? now.fields.project ?? null : now.fields[field] ?? null;
       if (canonical(value) !== canonical(after ?? null)) {
-        conflicts.push({ type: n.type, id: n.id, field, reason: "changed again since" });
+        report(n, { type: n.type, id: n.id, field, reason: "changed again since" });
         continue;
       }
       const undone = field === "project" && before && typeof before === "object" ? { type: PROJECT_TYPE, id: (before as { id: number }).id } : before;

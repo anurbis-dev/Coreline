@@ -251,7 +251,10 @@ async function applyBatchOnce(
       }
     }
     if (options.systemOps?.length) {
-      const system = await applyOpsIn(client, schema, actorId, options.systemOps.map((s) => s.op), undefined, { timeZone, current: { index: 0 } });
+      const sysOps = options.systemOps.map((s) => s.op);
+      const system = await applyOpsIn(client, schema, actorId, sysOps, undefined, { timeZone, current: { index: 0 } });
+      const loop = await dependencyCycle(client, schema, sysOps, system.map((r) => r.record.id));
+      if (loop) throw new WriteError(ops.length + loop.index, "these dependencies would make a cycle: a task would wait for itself", loop.field, "cycle");
       for (const [i, r] of system.entries()) if (r.event) r.event = { ...r.event, source: "automation", ruleId: options.systemOps[i]!.ruleId };
       allOps = [...allOps, ...options.systemOps.map((s) => s.op)];
       all = [...all, ...system];
@@ -274,7 +277,8 @@ async function applyBatchOnce(
       }
     }
     const events = new EventBuffer();
-    for (const r of all) if (r.event) events.add(planned.has(`${r.event.entityType}:${r.event.entityId}`) ? { ...r.event, source: "cascade" } : r.event);
+    // A rule's change on a shifted task keeps its own source: Undo reverts it as the system (ADR-0087).
+    for (const r of all) if (r.event) events.add(!r.event.source && planned.has(`${r.event.entityType}:${r.event.entityId}`) ? { ...r.event, source: "cascade" } : r.event);
     // Notes mirrored from a review send their state and replies back to it in this transaction (ADR-0042).
     await noteWriteHook(client, schema, access, actorId, allOps, all, events);
     const seq = await events.flush(client, actorId);

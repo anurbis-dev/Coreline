@@ -138,6 +138,9 @@ export async function runAutomation(client: pg.ClientBase, schema: LoadedSchema,
   }
   return out;
 
+  /** `round:plan index` of the rules whose condition was found broken (reported once). */
+  const reported = new Set<string>();
+
   function fail(rule: CompiledRule, subjectId: number, round: number, message: string): void {
     const ref = { id: rule.id, key: rule.key, name: rule.name };
     out.failed.push({ rule: ref, subject: { type: rule.type, id: subjectId }, round, message });
@@ -171,7 +174,9 @@ export async function runAutomation(client: pg.ClientBase, schema: LoadedSchema,
         const v = validateFilter(rule.condition, schema.schema, rule.type, { related: true, now, me: person });
         if (!v.ok) {
           broken.add(i);
-          for (const id of own) fail(rule, id, round, `the condition no longer fits the schema: ${v.errors[0]!.message}`);
+          // Evaluation runs again after each rule that writes: a broken rule is reported once a round.
+          if (!reported.has(`${round}:${i}`)) for (const id of own) fail(rule, id, round, `the condition no longer fits the schema: ${v.errors[0]!.message}`);
+          reported.add(`${round}:${i}`);
           continue;
         }
         params.push(own);
@@ -216,6 +221,7 @@ export async function runAutomation(client: pg.ClientBase, schema: LoadedSchema,
         let ops: readonly WriteOp[] = [];
         for (const action of rule.actions) ops = [...ops, ...(await actionOps(action, subject))];
         if (written + ops.length > RULE_LIMITS.opsPerTransaction) throw new LimitError(`rules may write at most ${RULE_LIMITS.opsPerTransaction} records in one change`);
+        await refuseMirroredNotes(ops);
         if (options.prepare) ops = await options.prepare(ops);
         const results = ops.length ? await applyOpsIn(client, schema, actorId, ops, undefined, { timeZone: options.timeZone }) : [];
         const cycle = await dependencyCycle(client, schema, ops, results.map((r) => r.record.id));
@@ -248,13 +254,33 @@ export async function runAutomation(client: pg.ClientBase, schema: LoadedSchema,
     return produced;
   }
 
+  /**
+   * Notes mirrored from a review (ADR-0042) are changed on the review screen or by a person's write, which locks the
+   * review before the records; a rule writes after the records are locked, so it leaves those notes alone.
+   */
+  async function refuseMirroredNotes(ops: readonly WriteOp[]): Promise<void> {
+    const named = ops.filter((o): o is Extract<WriteOp, { op: "update" }> => o.op === "update");
+    if (!named.length) return;
+    const r = await client.query(
+      `SELECT l.note_type, l.note_id FROM review_note_links l JOIN unnest($1::text[], $2::bigint[]) AS n(type, id) ON n.type = l.note_type AND n.id = l.note_id LIMIT 1`,
+      [named.map((o) => o.type), named.map((o) => o.id)],
+    );
+    if (r.rows[0]) throw new LimitError(`${r.rows[0].note_type} ${r.rows[0].note_id} mirrors a review note: rules do not change mirrored notes`);
+  }
+
   /** The update operations one action makes for one subject. */
   async function actionOps(action: CompiledAction, subject: StoredRecord): Promise<WriteOp[]> {
     const ids = await targetsOf(action, subject);
     if (!ids.length) return [];
     const fields: Record<string, unknown> = {};
-    for (const [key, { def, value }] of action.set) fields[key] = await valueOf(value, def, subject);
+    for (const [key, { def, value }] of action.set) {
+      const v = await valueOf(value, def, subject);
+      // A dynamic value with nothing to resolve to ({ me } on a write with no person) leaves the field as it is.
+      if (v === undefined) continue;
+      fields[key] = v;
+    }
     const compute = Object.keys(action.compute).length ? { compute: { ...action.compute } } : {};
+    if (!Object.keys(fields).length && !Object.keys(compute).length) return [];
     return ids.map((id) => ({ op: "update" as const, type: action.target.type, id, fields: { ...fields }, ...compute }));
   }
 
@@ -305,7 +331,7 @@ export async function runAutomation(client: pg.ClientBase, schema: LoadedSchema,
 
   async function valueOf(spec: ValueSpec, def: FieldDef, subject: StoredRecord): Promise<unknown> {
     if (spec.kind === "literal") return spec.value;
-    if (spec.kind === "dynamic") return resolveFieldDefault(def, spec.value, { now, timeZone: options.timeZone, me: await actorPerson() }) ?? null;
+    if (spec.kind === "dynamic") return resolveFieldDefault(def, spec.value, { now, timeZone: options.timeZone, me: await actorPerson() }) ?? undefined;
     let rec: StoredRecord | null = subject;
     for (const step of spec.steps) rec = await follow(rec, step.field, step.to);
     const value = rec?.fields[spec.field.key] ?? null;

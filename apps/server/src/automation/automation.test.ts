@@ -330,4 +330,41 @@ describe("automation rules (ADR-0087)", { skip: skipWithoutDb }, () => {
     const again = await call("admin", "POST", "/api/automation/rules", { key: "uses_notes", name: "Again", type: "shot", definition: { triggers: [{ on: "create" }], actions: [{ target: "self", set: { notes: "x" } }] } });
     assert.equal(again.status, 409, "a deleted rule's key stays taken");
   });
+  test("Undo leaves a rule's change made again since, and names it only to an administrator", async () => {
+    await rule({ key: "mark_secret", name: "Mark secret", type: "task", definition: { triggers: [{ on: "update", fields: ["due"] }], actions: [{ target: { link: "entity" }, set: { secret: "marked" } }] } });
+    const { shot, tasks } = await shotWith(["ip"]);
+    const done = await batch("ann", [{ op: "update", type: "task", id: tasks[0]!.id, version: tasks[0]!.version, fields: { due: "2027-01-05" } }]);
+    let s = await one("shot", shot.id);
+    assert.equal(s.fields.secret, "marked");
+    await batch("admin", [{ op: "update", type: "shot", id: shot.id, version: s.version, fields: { secret: "changed" } }]);
+    const asAdmin = await call("admin", "POST", "/api/undo", { tx: done.seq!.first });
+    assert.equal(asAdmin.status, 409);
+    assert.ok(JSON.stringify(asAdmin.body).includes("secret"), "an administrator is told about the rule's field");
+    const undo = await call("ann", "POST", "/api/undo", { tx: done.seq!.first });
+    assert.equal(undo.status, 200, JSON.stringify(undo.body));
+    assert.ok(!JSON.stringify(undo.body).includes("secret"), "a field Ann may not see is never named to her");
+    assert.equal((await one("task", tasks[0]!.id)).fields.due, null);
+    s = await one("shot", shot.id);
+    assert.equal(s.fields.secret, "changed");
+    await disable("mark_secret");
+  });
+
+  test("copying a query field is refused, and { me } on a write with no person leaves the field", async () => {
+    await meta.createField(null, "shot", { key: "n_tasks", label: "Tasks", settings: { query: { type: "task", via: "entity", op: "count" } } } as never);
+    const bad = await call("admin", "POST", "/api/automation/rules", { key: "copy_query", name: "Copy query", type: "shot", definition: { triggers: [{ on: "create" }], actions: [{ target: "self", set: { n0: { copy: "n_tasks" } } }] } });
+    assert.equal(bad.status, 400, JSON.stringify(bad.body));
+    assert.match(JSON.stringify(bad.body), /query field/);
+
+    await meta.createEntityType(null, { key: "person", label: "Person", projectScoped: false });
+    await meta.createField(null, "shot", { key: "owner", label: "Owner", type: "entity", settings: { targets: ["person"] } });
+    await rule({ key: "owner_me", name: "Owner me", type: "shot", definition: { triggers: [{ on: "update", fields: ["n9"] }], actions: [{ target: "self", set: { owner: { me: true }, n8: 1 } }] } });
+    const person = (await batch("admin", [{ op: "create", type: "person", fields: {} }])).records[0]!;
+    const { shot } = await shotWith([], { owner: { type: "person", id: person.id } });
+    const { applyBatch } = await import("../data/write.ts");
+    const res = await applyBatch(db.pool, await meta.load(), null, [{ op: "update", type: "shot", id: shot.id, version: shot.version, fields: { n9: 5 } }]);
+    assert.equal(res.automation?.changed, 1, JSON.stringify(res.automation));
+    const after = await one("shot", shot.id);
+    assert.deepEqual([after.fields.owner?.id, after.fields.n8], [person.id, 1]);
+    await disable("owner_me");
+  });
 });

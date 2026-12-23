@@ -282,6 +282,8 @@ export function compileRule(schema: LoadedSchema, meta: { id: number; key: strin
       if (Object.keys(value).some((k) => k !== "copy" && k !== "add")) return fail(at, '"copy" takes only "add"');
       const p = path(value.copy, meta.type, `${at}/copy`);
       if (!p) return undefined;
+      // A query field is computed when read (ADR-0070); the stored record a rule reads does not hold it.
+      if (p.field.computed) return fail(`${at}/copy`, `"${p.field.key}" is a query field: it cannot be copied`);
       if (!compatible(p.field, def)) return fail(`${at}/copy`, `a ${p.field.type} field cannot be copied into a ${def.type} field`);
       let add: number | null = null;
       if (value.add !== undefined) {
