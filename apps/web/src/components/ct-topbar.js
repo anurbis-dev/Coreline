@@ -21,7 +21,7 @@ import { readPersonal, writePersonal } from "../lib/personal-storage.js";
 import { loadSchema } from "../lib/schema.js";
 import { loadTheme, saveTheme, schemeOf, switchScheme } from "../lib/theme.js";
 import { loadUiSettings, projectNavOf, uiSettings, workloadModelOf } from "../lib/ui-settings.js";
-import { holdsFinance } from "../lib/money.js";
+import { holdsFinance, moneyModelOf } from "../lib/money.js";
 import { currentUser, onSessionChange, signOut } from "../lib/session.js";
 import { iconButton } from "../ui/controls.js";
 import { icon } from "../ui/icons.js";
@@ -457,9 +457,11 @@ export class CtTopbar extends HTMLElement {
       const current = more.find((x) => isHere(hrefOf(x)));
       const name = links.name({ type: "project", id: projectId }) ?? t("grid.project");
       const admin = Boolean(currentUser()?.isAdmin);
+      // The project's budget (ADR-0088), for finance holders when the money model budgets something.
+      const budgetHref = holdsFinance(ui) && (moneyModelOf(ui)?.budgets.length ?? 0) > 0 ? `/projects/${projectId}/budget` : null;
       // Moving between tabs of the same project only moves the highlight: the bar is not rebuilt, so nothing in it
       // flickers or loses hover and focus.
-      const drawn = { projectId, schema, ui, name, admin, current, overviewHref };
+      const drawn = { projectId, schema, ui, name, admin, current, overviewHref, budgetHref };
       const last = this.projectDrawn;
       if (last && !this.project.hidden && Object.entries(drawn).every(([k, v]) => last[/** @type {keyof typeof last} */ (k)] === v)) {
         for (const a of this.project.querySelectorAll("a.ct-bar__tab")) {
@@ -527,6 +529,13 @@ export class CtTopbar extends HTMLElement {
             : null,
           tabs.map(tab),
           moreButton,
+          budgetHref
+            ? h(
+                "a",
+                { class: `ct-bar__tab${isHere(budgetHref) ? " ct-bar__tab--active" : ""}`, href: budgetHref, "data-label": t("budget.title"), "aria-current": isHere(budgetHref) ? "page" : null },
+                t("budget.title"),
+              )
+            : null,
         ),
         // The project's settings menu: its Trash for every member (ADR-0077), its settings for administrators.
         iconButton({

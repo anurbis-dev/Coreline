@@ -2959,5 +2959,50 @@
   "rates.more": "Only the first {count} are listed. Set the others with coreline rates.",
   "rates.errorDate": "Enter the date the rate starts.",
   "rates.errorAmount": "Enter a rate of 0 or more, with at most four decimals.",
-  "rates.errorBill": "The bill rate must be 0 or more, with at most four decimals."
+  "rates.errorBill": "The bill rate must be 0 or more, with at most four decimals.",
+  "budget.title": "Budget",
+  "budget.financeOnly": "The budget is for people with the Finance ability.",
+  "budget.updating": "Updating…",
+  "budget.loadFailed": "Could not load the budget: {error}",
+  "budget.refreshFailed": "Could not update the budget; showing the last figures. {error}",
+  "budget.retry": "Try again",
+  "budget.notConfigured": "Money tracking is not set up for this project, so there is no budget to show.",
+  "budget.budget": "Budget",
+  "budget.noBudget": "Not set",
+  "budget.noBudgetHint": "Give the project a budget on its page to compare spending with it.",
+  "budget.spent": "Spent",
+  "budget.hours": {
+    "one": "{hours} h in {count} time log",
+    "other": "{hours} h in {count} time logs"
+  },
+  "budget.remaining": "Remaining",
+  "budget.over": "Over budget",
+  "budget.burn": "Burn",
+  "budget.burnLabel": "{pct}% of the budget spent",
+  "budget.pending": {
+    "one": "Costs are being calculated: {count} time log is waiting. The figures update when it is done.",
+    "other": "Costs are being calculated: {count} time logs are waiting. The figures update when it is done."
+  },
+  "budget.unrated": {
+    "one": "{hours} h in {count} time log has no cost: no rate applies on its date. It is not in Spent.",
+    "other": "{hours} h in {count} time logs have no cost: no rate applies on their dates. They are not in Spent."
+  },
+  "budget.showLogs": "Show these logs",
+  "budget.chartTitle": "Spent over time",
+  "budget.noLogs": "No time has been logged in this project yet.",
+  "budget.weekTip": "Week of {week}: {weekCost} this week, {spent} in all",
+  "budget.legendSpent": "Spent, cumulative",
+  "budget.legendBudget": "Budget {amount}",
+  "budget.week": "Week",
+  "budget.weekCost": "Cost this week",
+  "budget.overCount": {
+    "one": "{count} over budget",
+    "other": "{count} over budget"
+  },
+  "budget.noRows": "No {type} with a budget or time logged yet.",
+  "budget.colName": "Name",
+  "budget.colBudget": "Budget",
+  "budget.colVariance": "Variance",
+  "budget.noBudgetShort": "No budget",
+  "budget.truncated": "Only the {count} most over budget are listed."
 }
