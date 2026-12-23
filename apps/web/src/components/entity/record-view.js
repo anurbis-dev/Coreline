@@ -5,7 +5,7 @@ import { hasHistory, historyButton } from "../field-history.js";
 import { isScreenable, itemsOf, screenHref } from "../../lib/playlists.js";
 import { openListOrder } from "./list-order.js";
 import { t } from "../../i18n/index.js";
-import { api, errorMessageKey } from "../../lib/api.js";
+import { ApiError, api, errorMessageKey } from "../../lib/api.js";
 import { h, render } from "../../lib/dom.js";
 import { errorText } from "../../lib/form.js";
 import { NAMES_EVENT, links } from "../../lib/links.js";
@@ -33,12 +33,14 @@ import { checkItem, chip, iconButton } from "../../ui/controls.js";
 import { editField, fieldText, fieldView, isEditable } from "../../ui/fields.js";
 import { icon } from "../../ui/icons.js";
 import { openMenu } from "../../ui/popover.js";
-import { showError } from "../../ui/toast.js";
+import { showError, showUndo } from "../../ui/toast.js";
 import { openCreateRecord } from "./create-record.js";
 import { canCreateLinked, linkValue } from "../../lib/create-form.js";
 import { Thumbnails } from "./thumbnail.js";
 import { canRegenerate, FileStates, isMediaValue } from "../../lib/regenerate.js";
 import { confirmRegenerate } from "../regenerate-dialog.js";
+import { canTrash } from "../../lib/trash.js";
+import { moveToTrash, trashErrorText } from "./trash-actions.js";
 
 /**
  * @typedef {import("../../lib/schema.js").Schema} Schema
@@ -123,6 +125,15 @@ export class CtRecordView extends HTMLElement {
       this.schedule();
     }
   });
+  /**
+   * What the page knows about a record its live view does not hold (ADR-0077): "checking" while the single-record read
+   * runs, "trash" when it is in the Trash, "restored" once a Restore here succeeded (until the record comes back by
+   * delta), "missing" when the server says it does not exist or is hidden, "failed" when asking failed, null before.
+   * @type {"checking" | "trash" | "restored" | "missing" | "failed" | null}
+   */
+  absence = null;
+  /** A Restore from the "In the Trash" state is running. */
+  restoring = false;
   /** @type {ReturnType<typeof setTimeout> | undefined} */
   rollupTimer = undefined;
   /**
@@ -261,6 +272,7 @@ export class CtRecordView extends HTMLElement {
       },
     };
     this.failure = null;
+    this.absence = null;
     this.events = [];
     this.loadedVersion = -1;
     this.counts = {};
@@ -565,9 +577,25 @@ export class CtRecordView extends HTMLElement {
     const view = this.view;
     if (!props || !view || this.editing) return;
     if (view.ready && view.ids.length === 0) {
-      render(this, h("p", { class: "ct-record__empty ct-muted" }, t("record.notFound")));
+      // Not in the live view: in the Trash (a link, a notification, Back after Move to Trash) or gone. The single-record
+      // read says which; until it answers the page says it is checking, not "not found" (docs/ui-states.md).
+      if (this.absence === null) void this.checkAbsence();
+      if (this.absence === "trash" || this.absence === "restored") render(this, this.drawTrashed());
+      else if (this.absence === "failed")
+        render(
+          this,
+          h(
+            "p",
+            { class: "ct-form__error", role: "alert" },
+            t("record.checkFailed"),
+            " ",
+            h("button", { type: "button", class: "ct-link-button", onclick: () => ((this.absence = null), this.schedule()) }, t("trash.retry")),
+          ),
+        );
+      else render(this, h("p", { class: "ct-record__empty ct-muted" }, t(this.absence === "missing" ? "record.notFound" : "app.loading")));
       return;
     }
+    this.absence = null;
     if (view.ready && !this.record()) {
       view.ensure(0, 1).catch((e) => {
         this.failure = errorMessageKey(e);
@@ -605,6 +633,79 @@ export class CtRecordView extends HTMLElement {
     if (typing) {
       typing.focus();
       typing.setSelectionRange(caret, caret);
+    }
+  }
+
+  /** Asks the single-record read whether a record the live view does not hold is in the Trash (ADR-0076). */
+  async checkAbsence() {
+    const props = this.props;
+    if (!props) return;
+    this.absence = "checking";
+    try {
+      const rec = await api("GET", `/records/${encodeURIComponent(props.type.key)}/${props.id}`);
+      if (this.props !== props || this.absence !== "checking") return;
+      this.absence = rec?.deleted ? "trash" : "missing";
+      const display = props.type.fields.find((f) => f.key === props.type.displayField);
+      const name = rec?.deleted && display ? fieldText(props.schema, display, rec.fields?.[display.key]) : "";
+      if (name) links.remember(props.type.key, props.id, name);
+    } catch (e) {
+      if (this.props !== props || this.absence !== "checking") return;
+      // Only the server's answer makes it "not found"; a failed request says so, with Retry (docs/ui-states.md rule 1).
+      this.absence = e instanceof ApiError && e.status === 404 ? "missing" : "failed";
+    }
+    this.schedule();
+  }
+
+  /** The page of a record in the Trash: what happened, Restore when the reader may, and the way to the Trash. */
+  drawTrashed() {
+    const { type, projectId } = /** @type {RecordProps} */ (this.props);
+    const name = links.name({ type: type.key, id: /** @type {RecordProps} */ (this.props).id });
+    const trashHref = projectId !== null ? `/projects/${projectId}/trash` : "/trash";
+    return h(
+      "div",
+      { class: "ct-record__trashed", role: "status" },
+      icon("trash", { size: 24, class: "ct-record__trashed-icon" }),
+      h("h1", { class: "ct-record__title", tabindex: "-1" }, name ?? `${type.label} #${/** @type {RecordProps} */ (this.props).id}`),
+      h("p", {}, t("trash.recordInTrash", { type: type.label })),
+      h(
+        "div",
+        { class: "ct-record__trashed-actions" },
+        canTrash(type)
+          ? h(
+              "button",
+              { type: "button", class: "ct-button ct-button--primary", disabled: this.restoring || this.absence === "restored", onclick: () => void this.restoreHere() },
+              this.absence === "restored" ? t("trash.opening") : this.restoring ? t("trash.restoring") : t("trash.restore"),
+            )
+          : null,
+        h("a", { class: "ct-link", href: trashHref }, t("trash.open")),
+      ),
+    );
+  }
+
+  /** Restores the record shown; it comes back into the live view by delta, and the page draws it. */
+  async restoreHere() {
+    const props = this.props;
+    if (!props || this.restoring) return;
+    this.restoring = true;
+    this.schedule();
+    try {
+      const res = await api("POST", "/bulk/restore", { type: props.type.key, ids: [props.id], expectedCount: 1 });
+      const tx = res.tx;
+      // Restored: the button stays off until the record arrives by delta and the page draws it.
+      if (this.props === props) this.absence = "restored";
+      if (tx !== null && tx !== undefined) showUndo(t("trash.restoredOne", { name: links.name({ type: props.type.key, id: props.id }) ?? `#${props.id}` }), async () => {
+          await api("POST", "/undo", { tx });
+          // Back in the Trash: asked again, whether or not the record was drawn meanwhile.
+          if (this.props === props) {
+            this.absence = null;
+            this.schedule();
+          }
+        });
+    } catch (e) {
+      showError(trashErrorText(e));
+    } finally {
+      this.restoring = false;
+      this.schedule();
     }
   }
 
@@ -1291,6 +1392,21 @@ export class CtRecordView extends HTMLElement {
                       if (changed) void this.loadShared();
                     })
                     .catch((e) => showError(errorText(e)));
+                },
+              },
+            ]
+          : []),
+        // Move to Trash (ADR-0077): the page then says "In the Trash" and offers Restore; Undo is in the toast too.
+        ...(canTrash(type) && this.record()
+          ? [
+              { separator: true },
+              {
+                label: t("trash.move"),
+                icon: "trash",
+                danger: true,
+                onSelect: () => {
+                  const record = this.record();
+                  if (record) void moveToTrash(type, [record.id], { name: this.titleOf(record) });
                 },
               },
             ]

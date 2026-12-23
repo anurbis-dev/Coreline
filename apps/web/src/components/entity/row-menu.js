@@ -18,6 +18,8 @@ import { openMenu } from "../../ui/popover.js";
 import { showError, showMessage } from "../../ui/toast.js";
 import { confirmRegenerate } from "../regenerate-dialog.js";
 import { canAddToList } from "./add-to-list.js";
+import { canTrash } from "../../lib/trash.js";
+import { moveToTrash } from "./trash-actions.js";
 import { editableFields, openEditDialog } from "./edit-dialog.js";
 
 /**
@@ -148,6 +150,9 @@ export function rowMenuItems(page, id, fieldKey) {
     ]);
   }
 
+  // 6. Move to the Trash (ADR-0077), last and apart: one request, Undo in the toast, no confirm.
+  if (canTrash(type)) groups.push([trashItem(page, ids, record)]);
+
   const display = type.fields.find((f) => f.key === type.displayField);
   const title = one ? (record && display ? fieldText(schema, display, record.fields[display.key]) : "") || `${type.label} #${id}` : t("rowMenu.title", { count, type: type.labelPlural || type.label });
   return [{ heading: title }, ...groups.flatMap((g, i) => (i ? [{ separator: true }, ...g] : g))];
@@ -172,6 +177,28 @@ async function duplicateRows(page, ids) {
   }
   const copies = await duplicateRecords(type, ids, names);
   if (copies?.length && page.type === type) page.selectWhenShown(copies);
+}
+
+/**
+ * "Move to Trash" for the selection; a single row's toast says its name.
+ * @param {Page} page
+ * @param {number[]} ids
+ * @param {RecordData | undefined} record the row acted on, when one row is selected
+ * @returns {MenuItem}
+ */
+export function trashItem(page, ids, record) {
+  const type = /** @type {import("../../lib/schema.js").EntityType} */ (page.type);
+  const tooMany = ids.length > MAX_BULK;
+  const display = type.fields.find((f) => f.key === type.displayField);
+  const name = ids.length === 1 && record && display && page.schema ? fieldText(page.schema, display, record.fields[display.key]) || null : null;
+  return {
+    label: ids.length === 1 ? t("trash.move") : t("trash.moveCount", { count: ids.length }),
+    icon: "trash",
+    danger: true,
+    disabled: tooMany,
+    ...(tooMany ? { hint: t("batch.tooMany", { max: MAX_BULK }) } : {}),
+    onSelect: () => void moveToTrash(type, ids, { name }),
+  };
 }
 
 /**
