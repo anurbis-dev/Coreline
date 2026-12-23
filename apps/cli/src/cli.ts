@@ -78,6 +78,9 @@ Gantt        gantt critical-path [--project ID]   (ADR-0075; the tasks with no s
                   leave none; slack in working days, below 0 when a link does not hold)
 Baselines    baseline create --name NAME [--project ID] | baseline list [--project ID] | baseline show ID [--tasks] [--limit N]
              baseline delete ID   (ADR-0082; a saved copy of the plan's start and end dates; needs edit rights on both dates)
+Rates        rates list [--subject TYPE:ID] [--current] [--on DATE] | rates set TYPE:ID AMOUNT [--from DATE] [--unit hour|day]
+                  [--bill AMOUNT] [--note TEXT] | rates delete ID | rates status | rates recompute [--project ID]
+                  (ADR-0088; finance holders; a rate holds from its date until the subject's next; costs follow)
 Calendar     calendar holidays list | calendar holidays add DATE NAME... [--yearly] | calendar holidays remove DATE
                   (studio holidays: days off for working days and workload; adding a date again renames it; ADR-0071)
 Workload     workload [--from DATE] [--weeks N] [--project ID] [--people 1,2] [--group ID] [--tz ZONE]   (ADR-0064; people × weeks, sums per cell)
@@ -308,6 +311,9 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
     case "baseline":
     case "baselines":
       return baseline(rest, io);
+    case "rates":
+    case "rate":
+      return rates(rest, io);
     case "workload":
       return workload(rest, io);
     case "calendar":
@@ -1291,6 +1297,63 @@ async function baseline(rest: string[], io: Io): Promise<unknown> {
     case "delete": {
       const [id] = need(more, 1, "baseline delete ID");
       return api.call("DELETE", `/api/baselines/${int(id, "ID")}`);
+    }
+    default:
+      throw new CliError(EXIT.usage, `usage: coreline ${usage}`);
+  }
+}
+
+/** A record reference written TYPE:ID. */
+function subjectRef(text: string): { type: string; id: number } {
+  const m = /^([a-z][a-z0-9_]{0,39}):(\d+)$/.exec(text);
+  if (!m) throw new CliError(EXIT.usage, `expected a record as TYPE:ID, like person:12, not "${text}"`);
+  return { type: m[1]!, id: int(m[2]!, "ID") };
+}
+
+/**
+ * Rates (ADR-0088): `list` gives rates (one subject's history with --subject, the rate holding today or --on with
+ * --current), `set` adds or changes the subject's rate from a date (today without --from), `delete` removes one row,
+ * `status` shows the cost follower, `recompute` costs every log (or one project's) again.
+ */
+async function rates(rest: string[], io: Io): Promise<unknown> {
+  const [sub, ...more] = rest;
+  const usage = "rates list [--subject TYPE:ID] [--current] [--on DATE] | rates set TYPE:ID AMOUNT [--from DATE] [--unit hour|day] [--bill AMOUNT] [--note TEXT] | rates delete ID | rates status | rates recompute [--project ID]";
+  const api = await client(io);
+  switch (sub) {
+    case "list": {
+      const { values } = parse(more, { subject: { type: "string" }, current: { type: "boolean" }, on: { type: "string" } });
+      const q = new URLSearchParams();
+      if (values.subject !== undefined) {
+        const ref = subjectRef(values.subject);
+        q.set("subjectType", ref.type);
+        q.set("subjectId", String(ref.id));
+      }
+      if (values.current) q.set("current", "true");
+      if (values.on !== undefined) q.set("on", values.on);
+      return api.call("GET", `/api/money/rates${q.size ? `?${q}` : ""}`);
+    }
+    case "set": {
+      const { values, positionals } = parse(more, { from: { type: "string" }, unit: { type: "string" }, bill: { type: "string" }, note: { type: "string" } });
+      const [subject, amount] = need(positionals, 2, "rates set TYPE:ID AMOUNT [--from DATE] [--unit hour|day] [--bill AMOUNT] [--note TEXT]");
+      if (values.unit !== undefined && values.unit !== "hour" && values.unit !== "day") throw new CliError(EXIT.usage, "--unit is hour or day");
+      return api.call("PUT", "/api/money/rates", {
+        subject: subjectRef(subject),
+        effectiveFrom: values.from ?? new Date().toISOString().slice(0, 10),
+        cost: amount,
+        ...(values.unit !== undefined ? { unit: values.unit } : {}),
+        ...(values.bill !== undefined ? { bill: values.bill } : {}),
+        ...(values.note !== undefined ? { note: values.note } : {}),
+      });
+    }
+    case "delete": {
+      const [id] = need(more, 1, "rates delete ID");
+      return api.call("DELETE", `/api/money/rates/${int(id, "ID")}`);
+    }
+    case "status":
+      return api.call("GET", "/api/money/status");
+    case "recompute": {
+      const { values } = parse(more, { project: { type: "string" } });
+      return api.call("POST", "/api/money/recompute", values.project !== undefined ? { project: int(values.project, "--project") } : {});
     }
     default:
       throw new CliError(EXIT.usage, `usage: coreline ${usage}`);

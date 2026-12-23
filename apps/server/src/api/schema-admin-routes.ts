@@ -102,6 +102,9 @@ export function registerSchemaAdminRoutes(api: FastifyInstance, ctx: Context): v
                 default: {},
                 // A status rollup (ADR-0058); null removes it.
                 rollup: {},
+                // Finance and read-only flags (ADR-0088); false or null removes them.
+                finance: { type: ["boolean", "null"] },
+                readOnly: { type: ["boolean", "null"] },
               },
             },
           },
