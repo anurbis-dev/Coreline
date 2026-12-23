@@ -252,7 +252,7 @@ export class TableView {
           else {
             cell.classList.add("ct-table__cell--drop");
             cell.title = t("drop.cellHint", { field: field.label });
-            page.thumbs.dropTarget(cell, record.id, field, false);
+            page.thumbs.dropTarget(cell, record.id, field);
           }
         }
         if (left !== undefined) cell.style.left = `${left}px`;

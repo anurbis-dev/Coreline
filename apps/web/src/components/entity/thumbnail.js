@@ -4,7 +4,7 @@
 import { t } from "../../i18n/index.js";
 import { ApiError, errorMessageKey } from "../../lib/api.js";
 import { h } from "../../lib/dom.js";
-import { chooseDropped, isFileDrag } from "../../lib/file-drop.js";
+import { chooseDropped, isFileDrag, watchInPageDrags } from "../../lib/file-drop.js";
 import { LruMap } from "../../lib/lru.js";
 import { uploadField, uploadFile } from "../../lib/thumbnails.js";
 import { scrubAttrs } from "../../ui/scrub.js";
@@ -14,6 +14,9 @@ import { showError } from "../../ui/toast.js";
  * @typedef {import("../../lib/schema.js").EntityType} EntityType
  * @typedef {import("../../lib/schema.js").Field} Field
  */
+
+// A picture dragged from a row must not count as a file from outside (it carries "Files" in Chrome).
+watchInPageDrags();
 
 /** Decoded pictures kept: a few screens of rows. Scrolling through 100,000 records must not keep them all. */
 const MAX_IMAGES = 400;
@@ -103,7 +106,7 @@ export class Thumbnails {
       content,
       again,
     );
-    this.dropTarget(button, id, field, true);
+    this.dropTarget(button, id, field);
     return button;
   }
 
@@ -113,9 +116,8 @@ export class Thumbnails {
    * @param {HTMLElement} el
    * @param {number} id
    * @param {Field} field
-   * @param {boolean} picture whether the element shows a picture (a thumbnail), which takes pictures only
    */
-  dropTarget(el, id, field, picture) {
+  dropTarget(el, id, field) {
     const off = () => el.classList.remove("ct-drop-target--over");
     el.addEventListener("dragover", (e) => {
       if (!isFileDrag(e.dataTransfer) || this.uploading.has(uploadKey(id, field.key))) return;
@@ -133,7 +135,7 @@ export class Thumbnails {
       e.stopPropagation();
       off();
       if (this.uploading.has(uploadKey(id, field.key))) return;
-      const choice = chooseDropped(e.dataTransfer?.files ?? [], field, picture);
+      const choice = e.dataTransfer ? chooseDropped(e.dataTransfer, field) : { error: "drop.noFile" };
       if ("error" in choice) showError(t(choice.error, { field: field.label }));
       else void this.upload(id, field, choice.file);
     });
@@ -159,7 +161,7 @@ export class Thumbnails {
     let img = this.images.get(key);
     if (!img) {
       for (const k of this.images.keys()) if (k.startsWith(prefix)) this.images.delete(k);
-      img = h("img", { class: "ct-thumbnail__img", src: url, alt: "", decoding: "async" });
+      img = h("img", { class: "ct-thumbnail__img", src: url, alt: "", decoding: "async", draggable: "false" });
       this.images.set(key, img);
     }
     return img;
