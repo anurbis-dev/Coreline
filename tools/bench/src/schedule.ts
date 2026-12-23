@@ -13,6 +13,8 @@ import { adminAccess } from "../../../apps/server/src/auth/permissions.ts";
 import { updateSettings } from "../../../apps/server/src/settings.ts";
 import { scheduleTask } from "../../../apps/server/src/tasks/schedule.ts";
 import { readCriticalPath } from "../../../apps/server/src/tasks/critical-path.ts";
+import { baselineEntries, createBaseline, deleteBaseline, getBaseline, type BaselineContext } from "../../../apps/server/src/tasks/baselines.ts";
+import { AuthService } from "../../../apps/server/src/auth/auth.ts";
 import { applyBatch } from "../../../apps/server/src/data/write.ts";
 import type { TasksModel } from "../../../apps/server/src/tasks/model.ts";
 import { addDays, MAX_MOVES, splitAt, joinPause, shiftWorkdays, type SplitDates } from "../../../packages/shared/src/schedule.ts";
@@ -173,6 +175,36 @@ const cases: Array<[string, number, (i: number) => Promise<unknown>, (() => Prom
   // shared criticalPath in memory).
   [`Critical path of the project (${TASKS.toLocaleString("en")} tasks)`, 800, () => readCriticalPath(pool, schema, admin, { project: 1 })],
 ];
+// ADR-0082: baselines of the whole project. The bench's access is user 1, created here (a baseline names its creator).
+if (!(await pool.query("SELECT 1 FROM users WHERE id = 1")).rows.length) await new AuthService(pool).createUser({ login: "bench", name: "Bench", password: "bench-password-1", isAdmin: true });
+const bctx: BaselineContext = { pool, projectVisible: async () => true, accessInProject: async (a) => a };
+const takeBaseline = (i: number) => createBaseline(bctx, schema, admin, { project: 1, name: `Bench ${i}` });
+const queued: number[] = [];
+let readId = 0;
+const READ_IDS = 5000;
+cases.push(
+  [`Take a baseline of the project (${TASKS.toLocaleString("en")} tasks)`, 3000, (i) => takeBaseline(i), () => pool.query("DELETE FROM baselines")],
+  [
+    `Read ${READ_IDS.toLocaleString("en")} loaded tasks' baseline dates (the Gantt's rows)`,
+    300,
+    async (i) => {
+      if (!readId) readId = (await takeBaseline(i)).id;
+      const from = ((i * READ_IDS) % TASKS) + 1;
+      return baselineEntries(bctx, schema, admin, readId, { ids: Array.from({ length: READ_IDS }, (_, k) => from + k) });
+    },
+  ],
+  [`Show a baseline with its visible task count (${TASKS.toLocaleString("en")} tasks)`, 800, async (i) => getBaseline(bctx, schema, admin, readId || (readId = (await takeBaseline(i)).id))],
+  [
+    `Delete a baseline of ${TASKS.toLocaleString("en")} tasks`,
+    3000,
+    async (i) => deleteBaseline(bctx, admin, queued.pop() ?? (await takeBaseline(i)).id),
+    async () => {
+      await pool.query("DELETE FROM baselines");
+      readId = 0;
+      queued.push((await takeBaseline(0)).id);
+    },
+  ],
+);
 const rows: Array<[string, Summary, number]> = [];
 const ONLY = arg("--only", "");
 for (const [name, budget, fn, before] of cases) {

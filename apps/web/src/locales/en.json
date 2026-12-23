@@ -2056,6 +2056,60 @@
     "one": "{count} day behind its links",
     "other": "{count} days behind its links"
   },
+  "gantt.baseline": "Baseline",
+  "gantt.baselineHint": "Draw a saved copy of the plan under the bars, or save the plan as one",
+  "gantt.baselineNamed": "Baseline: {name}",
+  "gantt.baselineHeading": "Baselines",
+  "gantt.baselineNone": "None",
+  "gantt.baselineEmpty": "No baseline saved yet",
+  "gantt.baselineListLoading": "Loading baselines…",
+  "gantt.baselineSave": "Save baseline…",
+  "gantt.baselineSaveTitle": "Save baseline",
+  "gantt.baselineSaveAction": "Save",
+  "gantt.baselineName": "Name",
+  "gantt.baselineDefaultName": "Baseline {date}",
+  "gantt.baselineSaveHint": "Keeps every dated task's start and end as they are now",
+  "gantt.baselineNameMissing": "Enter a name.",
+  "gantt.baselineSaved": {
+    "one": "Baseline {name} saved: {count} task",
+    "other": "Baseline {name} saved: {count} tasks"
+  },
+  "gantt.baselineDelete": "Delete baseline {name}…",
+  "gantt.baselineDeleteTitle": "Delete baseline {name}?",
+  "gantt.baselineDeleteText": "The saved dates are deleted for everyone. The tasks do not change. This cannot be undone.",
+  "gantt.baselineDeleteAction": "Delete",
+  "gantt.baselineDeleted": "Baseline {name} deleted",
+  "gantt.baselineLoading": "Reading the baseline…",
+  "gantt.baselineFailed": "Could not read the baseline.",
+  "gantt.baselineGone": "The baseline shown was deleted.",
+  "gantt.baselineOther": "Baseline {name} was saved on other date fields and cannot be compared.",
+  "gantt.baselineHidden": "This baseline was saved on date fields you may not see.",
+  "gantt.baselineHide": "Hide",
+  "gantt.baselineLate": {
+    "one": "{count} task finishes later",
+    "other": "{count} tasks finish later"
+  },
+  "gantt.baselineOnTrack": "no task finishes later",
+  "gantt.baselineNotIn": "Not in the baseline",
+  "gantt.varianceStart": "Start vs baseline",
+  "gantt.varianceFinish": "Finish vs baseline",
+  "gantt.varianceNone": "On the baseline",
+  "gantt.varianceLaterWorkdays": {
+    "one": "{count} working day later",
+    "other": "{count} working days later"
+  },
+  "gantt.varianceEarlierWorkdays": {
+    "one": "{count} working day earlier",
+    "other": "{count} working days earlier"
+  },
+  "gantt.varianceLaterDays": {
+    "one": "{count} day later",
+    "other": "{count} days later"
+  },
+  "gantt.varianceEarlierDays": {
+    "one": "{count} day earlier",
+    "other": "{count} days earlier"
+  },
   "gantt.retry": "Try again",
   "gantt.workdays": "Working days",
   "gantt.workdaysHint": "Moves count working days (Monday to Friday) and skip weekends; a moved task keeps its working days",
