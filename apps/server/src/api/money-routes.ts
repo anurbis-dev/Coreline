@@ -54,7 +54,7 @@ export function registerMoneyRoutes(api: FastifyInstance, ctx: Context): void {
           type: "object",
           required: ["subject", "effectiveFrom", "cost"],
           additionalProperties: false,
-          properties: { subject: REF, effectiveFrom: DATE, unit: { enum: ["hour", "day"] }, cost: AMOUNT, bill: { anyOf: [AMOUNT, { type: "null" }] }, note: { type: "string", maxLength: 500 } },
+          properties: { subject: REF, effectiveFrom: DATE, unit: { enum: ["hour", "day"] }, cost: AMOUNT, bill: { anyOf: [{ type: "null" }, AMOUNT] }, note: { type: "string", maxLength: 500 } },
         },
       },
     },

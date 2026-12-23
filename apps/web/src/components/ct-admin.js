@@ -17,6 +17,9 @@ import { renderNotificationRules } from "./admin-notifications.js";
 import { renderFields, renderStatusLists, renderTypes } from "./admin-schema.js";
 import { renderSettings, renderStorage } from "./admin-server.js";
 import { renderDeck } from "./admin-deck.js";
+import { renderRates } from "./admin-rates.js";
+import { holdsFinance } from "../lib/money.js";
+import { loadUiSettings } from "../lib/ui-settings.js";
 import { renderFeeds } from "./admin-feeds.js";
 import { watchListSearch } from "./admin-list-search.js";
 import { renderTrash } from "./ct-trash.js";
@@ -33,6 +36,7 @@ export const ADMIN_SECTIONS = [
   { key: "users", label: "admin.users", draw: renderUsers },
   { key: "groups", label: "admin.groups", draw: renderGroups },
   { key: "roles", label: "admin.roles", draw: renderRoles },
+  { key: "rates", label: "admin.rates", draw: renderRates },
   { key: "journal", label: "admin.journal", draw: renderJournal },
   { key: "trash", label: "trash.title", draw: renderTrash },
   { key: "notifications", label: "admin.notifications", draw: renderNotificationRules },
@@ -56,7 +60,7 @@ export class CtAdmin extends HTMLElement {
   connectedCallback() {
     document.title = `${t("admin.title")} · ${t("app.name")}`;
     if (!currentUser()?.isAdmin) {
-      render(this, h("h1", { class: "ct-page-title", tabindex: "-1" }, t("admin.title")), h("p", {}, t("admin.adminsOnly")));
+      void this.financeOnly();
       return;
     }
     const current = this.params.type ? "types" : this.params.project ? "projects" : this.params.user ? "users" : (this.params.section ?? "types");
@@ -88,5 +92,25 @@ export class CtAdmin extends HTMLElement {
           ? renderUserAccount(body, Number(this.params.user))
           : section.draw(body);
     draw.catch((e) => render(body, h("p", { class: "ct-form__error", role: "alert" }, errorText(e))));
+  }
+
+  /**
+   * A finance holder who is not an administrator gets the rates section alone (ADR-0088); anyone else is told the
+   * panel is for administrators.
+   */
+  async financeOnly() {
+    render(this, h("h1", { class: "ct-page-title", tabindex: "-1" }, t("admin.title")), h("p", { class: "ct-muted" }, t("app.loading")));
+    const finance = holdsFinance(await loadUiSettings());
+    if (!this.isConnected) return;
+    if (!finance || (this.params.section !== undefined && this.params.section !== "rates") || this.params.type || this.params.project || this.params.user) {
+      render(this, h("h1", { class: "ct-page-title", tabindex: "-1" }, t("admin.title")), h("p", {}, t(finance ? "admin.financeSectionOnly" : "admin.adminsOnly")), finance ? h("p", {}, h("a", { class: "ct-link", href: "/admin/rates" }, t("admin.rates"))) : null);
+      return;
+    }
+    document.title = `${t("admin.rates")} · ${t("app.name")}`;
+    const body = h("div", { class: "ct-admin__body" }, h("p", { class: "ct-muted" }, t("app.loading")));
+    render(this, h("h1", { class: "ct-page-title", tabindex: "-1" }, t("admin.rates")), body);
+    this.stopSearch?.();
+    this.stopSearch = watchListSearch(body);
+    renderRates(body, { heading: false }).catch((e) => render(body, h("p", { class: "ct-form__error", role: "alert" }, errorText(e))));
   }
 }

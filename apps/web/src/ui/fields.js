@@ -7,6 +7,7 @@ import { h, render } from "../lib/dom.js";
 import { parseFieldText } from "../lib/field-input.js";
 import { formatValue } from "../lib/format.js";
 import { links } from "../lib/links.js";
+import { amountState, isReadOnlyField } from "../lib/money.js";
 import { recordHref } from "../lib/record-paths.js";
 import { choicesOf } from "../lib/schema.js";
 import { chip } from "./controls.js";
@@ -136,6 +137,8 @@ export function fieldView(field, record, ctx) {
       return typeof value === "string" && /^https?:\/\//i.test(value) ? h("a", { href: value, target: "_blank", rel: "noopener noreferrer", class: "ct-link" }, value) : fieldText(schema, field, value);
     case "email":
       return typeof value === "string" && value ? h("a", { href: `mailto:${value}`, class: "ct-link" }, value) : "";
+    case "currency":
+      return moneyView(field, record, schema);
     case "percent": {
       const n = Number(value);
       if (value === null || value === undefined || value === "") return "";
@@ -149,6 +152,33 @@ export function fieldView(field, record, ctx) {
       return NUMBER_TYPES.has(field.type) ? h("span", { class: "ct-num" }, text) : text;
     }
   }
+}
+
+/**
+ * A money amount (ADR-0088), right-aligned by its column with tabular figures. A server-written amount (a time log's
+ * cost, read-only) says so on hover; without a value it is pending while the record is fresh (the cost follower
+ * writes it a moment later, as a realtime delta), then a dash that says no rate applied.
+ * @param {Field} field
+ * @param {RecordData} record
+ * @param {Schema} schema
+ * @returns {Node | string}
+ */
+function moneyView(field, record, schema) {
+  const readOnly = isReadOnlyField(field);
+  const s = amountState(field, record);
+  if (s.state === "empty") return "";
+  if (s.state === "value") {
+    const text = fieldText(schema, field, record.fields[field.key]);
+    return readOnly ? h("span", { class: "ct-num ct-field__computed", title: t("money.computedHint", { field: field.label }) }, text) : h("span", { class: "ct-num" }, text);
+  }
+  const none = () => h("span", { class: "ct-muted ct-field__no-rate", title: t("money.noRateHint") }, h("span", { "aria-hidden": "true" }, "—"), h("span", { class: "ct-visually-hidden" }, t("money.noRate")));
+  if (s.state === "none") return none();
+  const el = h("span", { class: "ct-field__pending", title: t("money.pendingHint"), role: "status" }, h("span", { class: "ct-field__spinner", "aria-hidden": "true" }), h("span", { class: "ct-visually-hidden" }, t("money.pending")));
+  // Still empty when the wait is over: no rate applied. A delta with the cost redraws the cell before then.
+  setTimeout(() => {
+    if (el.isConnected) el.replaceWith(none());
+  }, Math.max(0, (s.until ?? 0) - Date.now()));
+  return el;
 }
 
 /**

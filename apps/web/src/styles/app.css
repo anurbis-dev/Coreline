@@ -9909,3 +9909,172 @@ details.ct-create__group:not([open]) {
     min-height: 0;
   }
 }
+
+/* Money (ADR-0088): server-written amounts, the pending cost, "no rate", the rate editor. */
+.ct-field__computed {
+  text-decoration: underline dotted var(--ct-border-secondary);
+  text-underline-offset: 0.2em;
+  cursor: help;
+}
+
+.ct-field__no-rate {
+  cursor: help;
+}
+
+.ct-field__pending {
+  display: inline-flex;
+  align-items: center;
+  cursor: progress;
+}
+
+.ct-field__spinner {
+  display: inline-block;
+  flex: none;
+  width: 0.75rem;
+  height: 0.75rem;
+  border: 2px solid var(--ct-border-secondary);
+  border-top-color: var(--ct-accent-highlight);
+  border-radius: 50%;
+  animation: ct-file-spin 0.9s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ct-field__spinner {
+    animation: none;
+  }
+}
+
+.ct-rules__warning {
+  margin: var(--ct-space-1) 0 0;
+  padding: var(--ct-space-1) var(--ct-space-2);
+  color: var(--ct-critical);
+  border-left: 3px solid var(--ct-critical);
+}
+
+.ct-rates__status:empty {
+  display: none;
+}
+
+.ct-rates__working,
+.ct-rates__done,
+.ct-rates__off {
+  display: flex;
+  align-items: center;
+  gap: var(--ct-space-2);
+  margin: 0 0 var(--ct-space-3);
+  padding: var(--ct-space-2) var(--ct-space-3);
+  border-left: 3px solid var(--ct-accent-highlight);
+  background: var(--ct-surface);
+}
+
+.ct-rates__off {
+  border-left-color: var(--ct-critical);
+}
+
+.ct-rates__sections {
+  display: grid;
+  gap: var(--ct-space-6);
+  margin-top: var(--ct-space-4);
+}
+
+.ct-rates__heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--ct-space-2);
+  margin: 0 0 var(--ct-space-2);
+  font-size: var(--ct-text-md);
+}
+
+.ct-rates__order {
+  font-size: var(--ct-text-sm);
+  font-weight: 400;
+}
+
+.ct-rates__row {
+  display: grid;
+  grid-template-columns: minmax(10rem, 1fr) minmax(0, 2fr) auto;
+  align-items: center;
+  gap: var(--ct-space-2) var(--ct-space-3);
+}
+
+.ct-rates__current {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--ct-space-1) var(--ct-space-3);
+  min-width: 0;
+}
+
+.ct-rates__since,
+.ct-rates__bill {
+  font-size: var(--ct-text-sm);
+}
+
+.ct-rates__history {
+  display: grid;
+  gap: var(--ct-space-1);
+  margin: var(--ct-space-2) 0 0;
+  padding: var(--ct-space-2) 0 0 var(--ct-space-4);
+  list-style: none;
+  border-top: 1px solid var(--ct-border);
+}
+
+.ct-rates__entry {
+  display: grid;
+  grid-template-columns: 8rem 9rem 9rem minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--ct-space-3);
+  font-size: var(--ct-text-sm);
+}
+
+.ct-rates__entry--current {
+  font-weight: 600;
+}
+
+.ct-rates__note {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 40rem) {
+  .ct-rates__row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ct-rates__history {
+    padding-left: 0;
+  }
+
+  .ct-rates__entry {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas: "date amount delete" "bill note note";
+    gap: 0 var(--ct-space-3);
+  }
+
+  .ct-rates__entry > :first-child {
+    grid-area: date;
+  }
+
+  .ct-rates__entry > :nth-child(2) {
+    grid-area: amount;
+  }
+
+  .ct-rates__entry-bill {
+    grid-area: bill;
+  }
+
+  .ct-rates__note {
+    grid-area: note;
+  }
+
+  .ct-rates__delete {
+    grid-area: delete;
+  }
+
+  .ct-rates__entry-bill:empty,
+  .ct-rates__note:empty {
+    display: none;
+  }
+}
