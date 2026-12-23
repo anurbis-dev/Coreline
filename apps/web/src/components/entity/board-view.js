@@ -768,6 +768,7 @@ export class BoardView {
           {
             class: `ct-card-item ct-board__card${page.selected.has(id) ? " ct-card-item--selected" : ""}${this.pending.has(id) ? " ct-board__card--saving" : ""}${movable ? " ct-board__card--movable" : ""}`,
             "data-id": id,
+            "data-hl": page.marksFor(record).row?.color ?? null,
             "data-from": cell.col,
             "data-lane": cell.lane,
             tabindex: "0",

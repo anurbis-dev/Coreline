@@ -7,6 +7,7 @@ import { cleanSpec } from "./filter-panel.js";
 import { cleanSummaries, groupKey } from "./summaries.js";
 import { readPersonal, writePersonal } from "./personal-storage.js";
 import { normalizeBoard } from "./board.js";
+import { cleanHighlights } from "./highlights.js";
 
 /**
  * Stored sections, cleaned: bad entries dropped, one per field.
@@ -37,7 +38,8 @@ function cleanSections(raw) {
  *   collapsed: Record<string, boolean>, cardFields: string[], inspector: boolean, inspectorWidth: number, listWidth: number,
  *   density: Density, version: number, filters: boolean, filterSections: import("./filter-panel.js").SectionSpec[] | null,
  *   summaries: Record<string, import("./summaries.js").Summary>, fromView: number | null, fromDefault: boolean, stepFields: string[] | null,
- *   gantt: boolean, ganttDay: number, ganttShift: boolean | "push", ganttWidth: number, ganttWorkdays: boolean, ganttCritical: boolean, ganttBaseline: Record<string, number>, board: import("./board.js").BoardConfig }}
+ *   gantt: boolean, ganttDay: number, ganttShift: boolean | "push", ganttWidth: number, ganttWorkdays: boolean, ganttCritical: boolean, ganttBaseline: Record<string, number>, board: import("./board.js").BoardConfig,
+ *   highlights: import("./highlights.js").HighlightRule[] }}
  *   PageConfig `summaries`: a column's summary in the footer row and the group headers (plan F3), by column key;
  *   `fromView`: the saved view this layout was last taken from (ADR-0021), so a page opened from that view again keeps
  *   its unsaved changes; `fromDefault`: the layout is the reader's default view as the page applied it, not one they
@@ -48,6 +50,7 @@ function cleanSections(raw) {
  *   `ganttBaseline`: the baseline drawn under the bars (ADR-0082), by project id (`all` for a task type with no project);
  *   the page config is per entity type, and a baseline belongs to one project
  *   `board`: the board view's column and lane fields and its collapsed columns (ADR-0073)
+ *   `highlights`: conditional formatting, rules "filter → colour" for the row or a cell, in order (ADR-0089)
  *   `filters`: the Filters panel is docked on the right, in the inspector's place (plan F1); `filterSections`: the
  *   person's own section list, null for the type's defaults (lib/filter-panel.js)
  */
@@ -128,6 +131,7 @@ export function defaultConfig(fields, displayField, options = {}) {
     viewMode: options.phone ? "list" : "table",
     columns,
     formats: {},
+    highlights: [],
     group: [],
     collapsed: {},
     cardFields: fields.filter((f) => shown(f) && f.key !== displayField && f.type !== "thumbnail" && f.type !== "longtext").slice(0, 4).map((f) => f.key),
@@ -190,6 +194,7 @@ export function normalizeConfig(saved, fields, displayField, options = {}) {
     viewMode: VIEW_MODES.includes(/** @type {ViewMode} */ (raw.viewMode)) ? /** @type {ViewMode} */ (raw.viewMode) : base.viewMode,
     columns: columns.length ? columns : base.columns,
     formats: raw.formats && typeof raw.formats === "object" ? raw.formats : {},
+    highlights: cleanHighlights(raw.highlights, (k) => known.has(k)),
     group: Array.isArray(raw.group) ? raw.group.filter((g) => known.has(g?.field)).map((g) => ({ field: g.field, dir: g.dir === "desc" ? "desc" : "asc" })) : [],
     collapsed: raw.collapsed && typeof raw.collapsed === "object" ? migrateCollapsed(raw.collapsed) : {},
     cardFields: Array.isArray(raw.cardFields) ? raw.cardFields.filter((k) => known.has(k)) : base.cardFields,

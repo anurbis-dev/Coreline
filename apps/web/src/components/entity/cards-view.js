@@ -100,7 +100,7 @@ export class CardsView {
       out.push(
         h(
           "article",
-          { class: `ct-card-item${page.selected.has(id) ? " ct-card-item--selected" : ""}`, "data-id": id },
+          { class: `ct-card-item${page.selected.has(id) ? " ct-card-item--selected" : ""}`, "data-id": id, "data-hl": record ? (page.marksFor(record).row?.color ?? null) : null },
           page.thumbs.draw(id, page.view?.columns.get(id)?.[THUMBNAIL_KEY], "ct-card-item__thumb"),
           record
             ? [

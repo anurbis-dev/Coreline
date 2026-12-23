@@ -11,6 +11,19 @@
   --ct-series-6: #0aac23;
   --ct-series-7: #9887ef;
   --ct-series-8: #eb6263;
+  /* Conditional formatting (ADR-0089): one hue per rule colour, mixed into the row's own background at a low share so
+     text keeps its contrast; a full-strength stripe beside the row says the same without relying on the tint. */
+  --ct-hl-red: #f87171;
+  --ct-hl-orange: #fb923c;
+  --ct-hl-yellow: #facc15;
+  --ct-hl-green: #4ade80;
+  --ct-hl-teal: #2dd4bf;
+  --ct-hl-blue: #60a5fa;
+  --ct-hl-purple: #c084fc;
+  --ct-hl-gray: #a1a1aa;
+  /* Shares checked for 4.5:1 with the secondary text on every hue, on the row, hover and selected backgrounds. */
+  --ct-hl-mix: 14%;
+  --ct-hl-cell-mix: 16%;
   --ct-bg-primary: #090a0f;
   --ct-bg-secondary: #0d0f15;
   --ct-bg-elevated: #12151f;
@@ -93,6 +106,16 @@
 }
 
 html[data-scheme="light"] {
+  --ct-hl-red: #dc2626;
+  --ct-hl-orange: #ea580c;
+  --ct-hl-yellow: #ca8a04;
+  --ct-hl-green: #16a34a;
+  --ct-hl-teal: #0d9488;
+  --ct-hl-blue: #2563eb;
+  --ct-hl-purple: #9333ea;
+  --ct-hl-gray: #6b7280;
+  --ct-hl-mix: 14%;
+  --ct-hl-cell-mix: 22%;
   --ct-danger: #c62f2f;
   --ct-critical: #d9480f;
   --ct-baseline: #6b7280;
@@ -3472,6 +3495,140 @@ ct-record-view {
 
 .ct-button .ct-icon {
   margin-right: var(--ct-space-1);
+}
+
+/* --- Conditional formatting (ADR-0089) ------------------------------------------------------ */
+
+[data-hl="red"] { --ct-hl: var(--ct-hl-red); }
+[data-hl="orange"] { --ct-hl: var(--ct-hl-orange); }
+[data-hl="yellow"] { --ct-hl: var(--ct-hl-yellow); }
+[data-hl="green"] { --ct-hl: var(--ct-hl-green); }
+[data-hl="teal"] { --ct-hl: var(--ct-hl-teal); }
+[data-hl="blue"] { --ct-hl: var(--ct-hl-blue); }
+[data-hl="purple"] { --ct-hl: var(--ct-hl-purple); }
+[data-hl="gray"] { --ct-hl: var(--ct-hl-gray); }
+
+.ct-table__row[data-hl] {
+  --ct-row-bg: color-mix(in srgb, var(--ct-hl) var(--ct-hl-mix), var(--ct-bg));
+}
+
+.ct-table__row[data-hl]:hover {
+  --ct-row-bg: color-mix(in srgb, var(--ct-hl) var(--ct-hl-mix), var(--ct-row-hover));
+}
+
+/* The selection stays the strongest signal; the stripe keeps the rule's colour in sight. */
+.ct-table__row--selected[data-hl],
+.ct-table__row--selected[data-hl]:hover {
+  --ct-row-bg: var(--ct-row-selected);
+}
+
+.ct-table__row[data-hl] > .ct-table__cell--index {
+  box-shadow: inset 3px 0 0 var(--ct-hl);
+}
+
+.ct-table__cell[data-hl] {
+  /* Mixed into the page background, not the row's, so a cell rule inside a coloured row shows its own colour. */
+  background: color-mix(in srgb, var(--ct-hl) var(--ct-hl-cell-mix), var(--ct-bg));
+}
+
+.ct-hl-bold {
+  font-weight: 600;
+}
+
+.ct-record-row[data-hl] {
+  background: color-mix(in srgb, var(--ct-hl) var(--ct-hl-mix), var(--ct-bg));
+  box-shadow: inset 3px 0 0 var(--ct-hl);
+}
+
+.ct-record-row--active[data-hl],
+.ct-record-row--active[data-hl]:hover {
+  background: var(--ct-row-selected);
+}
+
+.ct-card-item[data-hl] {
+  background: color-mix(in srgb, var(--ct-hl) var(--ct-hl-mix), var(--ct-bg-secondary));
+  box-shadow: inset 3px 0 0 var(--ct-hl);
+}
+
+.ct-card-item--selected[data-hl] {
+  background: var(--ct-row-selected);
+}
+
+.ct-highlights {
+  display: grid;
+  gap: var(--ct-space-2);
+}
+
+.ct-highlights__hint {
+  margin: 0;
+  font-size: var(--ct-text-sm);
+}
+
+.ct-highlights__list {
+  display: grid;
+  gap: var(--ct-space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ct-highlights__rule {
+  display: grid;
+  gap: var(--ct-space-2);
+  padding: var(--ct-space-2);
+  background: color-mix(in srgb, var(--ct-hl) var(--ct-hl-mix), var(--ct-bg-elevated));
+  border: 1px solid var(--ct-border-secondary);
+  border-left: 3px solid var(--ct-hl);
+  border-radius: var(--ct-radius);
+}
+
+.ct-highlights__top,
+.ct-highlights__bottom {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ct-space-2);
+}
+
+.ct-highlights__condition {
+  flex: 1 1 6rem;
+  min-width: 0;
+  justify-content: flex-start;
+}
+
+.ct-highlights__text {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.ct-highlights__target {
+  flex: 1 1 9rem;
+  max-width: 14rem;
+  min-width: 0;
+}
+
+.ct-highlights__colors {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ct-space-1);
+}
+
+.ct-highlights__swatch {
+  width: var(--ct-touch);
+  min-width: 1.5rem;
+  height: var(--ct-touch);
+  min-height: 1.5rem;
+  padding: 0;
+  background: var(--ct-hl);
+  border: 2px solid var(--ct-bg-elevated);
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.ct-highlights__swatch[aria-pressed="true"] {
+  outline: 2px solid var(--ct-text-primary);
+  outline-offset: 1px;
 }
 
 /* --- Filter panel --------------------------------------------------------------------------- */
