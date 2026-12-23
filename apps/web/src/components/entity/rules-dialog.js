@@ -17,7 +17,7 @@ import { icon } from "../../ui/icons.js";
  * @param {string} title
  * @param {Node} body
  */
-function openDialog(title, body) {
+export function openDialog(title, body) {
   const dialog = h(
     "dialog",
     { class: "ct-dialog ct-dialog--narrow", "aria-label": title },
