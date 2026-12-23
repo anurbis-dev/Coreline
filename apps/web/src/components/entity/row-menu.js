@@ -9,8 +9,8 @@ import { MAX_REGENERATE_RECORDS, regenerableFields } from "../../lib/regenerate.
 import { MAX_BULK } from "../../lib/bulk-edit.js";
 import { links } from "../../lib/links.js";
 import { contextSelection } from "../../lib/selection.js";
-import { MAX_DUPLICATE, canDuplicate } from "../../lib/duplicate.js";
-import { duplicateRecords } from "./duplicate.js";
+import { MAX_DUPLICATE, canDuplicate, hasRelated } from "../../lib/duplicate.js";
+import { duplicateRecords, duplicateWithRelated } from "./duplicate.js";
 import { MAX_APPLY } from "../../lib/task-templates.js";
 import { THUMBNAIL_KEY } from "../../lib/thumbnails.js";
 import { toTsv } from "../../lib/tsv.js";
@@ -150,8 +150,19 @@ export function rowMenuItems(page, id, fieldKey) {
         label: one ? t("duplicate.actionOne") : t("duplicate.action", { count }),
         disabled: over,
         ...(over ? { hint: t("batch.tooMany", { max: MAX_DUPLICATE }) } : {}),
-        onSelect: () => void duplicateRows(page, ids),
+        onSelect: () => void duplicateRows(page, ids, false),
       },
+      // With the records linked under them (ADR-0086), when the schema and the reader's rights allow any.
+      ...(hasRelated(schema, type)
+        ? [
+            {
+              label: t("duplicate.withAction"),
+              disabled: over,
+              ...(over ? { hint: t("batch.tooMany", { max: MAX_DUPLICATE }) } : {}),
+              onSelect: () => void duplicateRows(page, ids, true),
+            },
+          ]
+        : []),
     ]);
   }
 
@@ -164,11 +175,12 @@ export function rowMenuItems(page, id, fieldKey) {
 }
 
 /**
- * Duplicates the rows; the copies are selected when the view shows them.
+ * Duplicates the rows, alone or with the records linked under them; the copies are selected when the view shows them.
  * @param {Page} page
  * @param {number[]} ids
+ * @param {boolean} withRelated ask which linked records to copy with them (ADR-0086)
  */
-async function duplicateRows(page, ids) {
+async function duplicateRows(page, ids, withRelated) {
   const type = page.type;
   const schema = page.schema;
   if (!type || !schema) return;
@@ -180,7 +192,7 @@ async function duplicateRows(page, ids) {
     const text = r && display ? fieldText(schema, display, r.fields[display.key]) : "";
     if (text) names.set(id, text);
   }
-  const copies = await duplicateRecords(type, ids, names);
+  const copies = withRelated ? await duplicateWithRelated(schema, type, ids, names) : await duplicateRecords(type, ids, names);
   if (copies?.length && page.type === type) page.selectWhenShown(copies);
 }
 
