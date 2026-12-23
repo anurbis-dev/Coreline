@@ -367,4 +367,20 @@ describe("automation rules (ADR-0087)", { skip: skipWithoutDb }, () => {
     assert.deepEqual([after.fields.owner?.id, after.fields.n8], [person.id, 1]);
     await disable("owner_me");
   });
+
+  test("a finance value is copied only into a finance field (ADR-0088)", async () => {
+    await meta.createField(null, "shot", { key: "cost", label: "Cost", type: "currency", settings: { currency: "USD", finance: true } });
+    await meta.createField(null, "shot", { key: "cost_copy", label: "Cost copy", type: "currency", settings: { currency: "USD", finance: true } });
+    await meta.createField(null, "shot", { key: "price", label: "Price", type: "currency", settings: { currency: "USD" } });
+    await meta.createField(null, "task", { key: "price", label: "Price", type: "currency", settings: { currency: "USD" } });
+    const def = (set: Record<string, unknown>, target: unknown = "self") => ({ triggers: [{ on: "create" }], actions: [{ target, set }] });
+    const leak = await call("admin", "POST", "/api/automation/rules", { key: "leak", name: "Leak", type: "shot", definition: def({ price: { copy: "cost" } }) });
+    assert.equal(leak.status, 400, JSON.stringify(leak.body));
+    assert.match(JSON.stringify(leak.body), /finance field/);
+    const down = await call("admin", "POST", "/api/automation/rules", { key: "leak_down", name: "Leak down", type: "task", definition: def({ price: { copy: "entity.cost" } }) });
+    assert.equal(down.status, 400, "a copy through a link reads the finance field too");
+    const ok = await call("admin", "POST", "/api/automation/rules", { key: "fin_copy", name: "Finance copy", type: "shot", definition: def({ cost_copy: { copy: "cost" } }) });
+    assert.equal(ok.status, 201, JSON.stringify(ok.body));
+    await disable("fin_copy");
+  });
 });

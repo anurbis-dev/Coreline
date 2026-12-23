@@ -3,6 +3,7 @@
 
 import { FILE_TYPES, LIST_TYPES, NUMBER_TYPES, checkFieldDefault, dynamicDefault, findField, validateFilter, type FieldDef, type FilterError, type PathStep, type ResolvedCondition, type Schema } from "@coreline/shared";
 import type { LoadedSchema } from "../meta/meta.ts";
+import { isFinanceField } from "../auth/permissions.ts";
 import type { FieldChange } from "../data/write.ts";
 
 export const RULE_LIMITS = { triggers: 10, actions: 10, setFields: 30, linkHops: 3, targetsPerAction: 5_000, rounds: 8, opsPerTransaction: 20_000 } as const;
@@ -220,7 +221,7 @@ export function compileRule(schema: LoadedSchema, meta: { id: number; key: strin
         const where = `${at}/set/${key}`;
         const def = writable(key, where);
         if (!def) continue;
-        const spec = valueSpec(def, value, where);
+        const spec = valueSpec(def, value, where, target.type);
         if (spec) set.set(key, { def, value: spec });
       }
       for (const [key, change] of computeEntries) {
@@ -277,13 +278,21 @@ export function compileRule(schema: LoadedSchema, meta: { id: number; key: strin
     return fail(at, 'expected "self", { "link": path } or { "related": "<type>.<link>" }');
   }
 
-  function valueSpec(def: FieldDef, value: unknown, at: string): ValueSpec | undefined {
+  function valueSpec(def: FieldDef, value: unknown, at: string, targetType: string): ValueSpec | undefined {
     if (isObject(value) && "copy" in value) {
       if (Object.keys(value).some((k) => k !== "copy" && k !== "add")) return fail(at, '"copy" takes only "add"');
       const p = path(value.copy, meta.type, `${at}/copy`);
       if (!p) return undefined;
       // A query field is computed when read (ADR-0070); the stored record a rule reads does not hold it.
       if (p.field.computed) return fail(`${at}/copy`, `"${p.field.key}" is a query field: it cannot be copied`);
+      // A finance value (ADR-0088) is copied only into a finance field: anywhere else people without the finance
+      // ability would read it (AGENTS.md rule 3).
+      const finance = (owner: string, key: string) => {
+        const m = schema.types.get(owner)?.fields.get(key);
+        return m !== undefined && isFinanceField(m);
+      };
+      const read = [...p.steps.map((st) => [st.from, st.field.key] as const), [p.owner, p.field.key] as const].find(([o, k]) => finance(o, k));
+      if (read && !finance(targetType, def.key)) return fail(`${at}/copy`, `"${read[1]}" is a finance field: it can be copied only into a finance field`);
       if (!compatible(p.field, def)) return fail(`${at}/copy`, `a ${p.field.type} field cannot be copied into a ${def.type} field`);
       let add: number | null = null;
       if (value.add !== undefined) {
