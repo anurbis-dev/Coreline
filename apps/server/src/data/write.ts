@@ -39,19 +39,38 @@ export interface WriteResult {
   /** Journal range written by this batch; null when nothing changed. */
   seq: { first: number; last: number } | null;
   records: StoredRecord[];
+  /** With `collect`: every refused operation, in order of index. */
+  refused?: BatchRefusal[];
+  /** With `collect`: how many of the operations not refused would change their record. */
+  changed?: number;
+}
+
+/** One refused operation of a batch checked with `collect` (ADR-0085). */
+export interface BatchRefusal {
+  /** The operation's index in the batch. */
+  index: number;
+  code: RefusalCode;
+  field?: string;
+  /** The server's reason in English, without the "operation N" prefix. */
+  message: string;
 }
 
 export const MAX_BATCH = 1000;
 /** The most operations a batch holds once the records going to the Trash with its own are added (ADR-0076). */
 export const MAX_CASCADED_BATCH = 20_000;
 
+/** Why an operation was refused, as a stable code a client can translate (ADR-0085). */
+export type RefusalCode = "invalid" | "required" | "unique" | "deleted" | "not_in_project" | "cycle" | "forbidden" | "not_found" | "conflict";
+
 export class WriteError extends Error {
   readonly index: number;
   readonly field: string | undefined;
-  constructor(index: number, message: string, field?: string) {
+  readonly code: RefusalCode;
+  constructor(index: number, message: string, field?: string, code: RefusalCode = "invalid") {
     super(`operation ${index}${field ? `, field "${field}"` : ""}: ${message}`);
     this.index = index;
     this.field = field;
+    this.code = code;
   }
 }
 
@@ -117,6 +136,12 @@ export async function applyBatch(
     plan?: (client: pg.ClientBase) => Promise<readonly WriteOp[]>;
     /** Every check and write is made, then rolled back (ADR-0063: an import's dry run); `seq` is null. */
     dryRun?: boolean;
+    /**
+     * A dry run that goes on past a refused operation and returns every refusal in `refused` (ADR-0085): operations
+     * run in savepoints, in chunks, and a refused chunk again one operation at a time; then everything is rolled back.
+     * Creates and updates only; `verify`, `extend` and `plan` are not run, nor the review note mirror.
+     */
+    collect?: boolean;
   } = {},
 ): Promise<WriteResult> {
   if (given.length === 0) return { seq: null, records: [] };
@@ -156,10 +181,19 @@ export async function applyBatch(
     // A milestone keeps start equal to end, whatever wrote its dates (ADR-0075).
     ops = await alignMilestones(client, schema, ops, access, tasksModel);
     await lockMirroredReviews(client, ops);
+    if (options.collect) {
+      // Every refusal, not only the first (ADR-0085); nothing is kept and no event is appended.
+      if (ops.length !== given.length) throw new Error("a batch that collects refusals takes creates and updates only");
+      // A right missing for the whole type or field refuses the request itself (403), not each record.
+      if (access) for (const [index, op] of ops.entries()) requestRights(access, op, index);
+      const checked = await collectRefusals(client, schema, actorId, ops, access, timeZone);
+      await client.query("ROLLBACK");
+      return { seq: null, records: checked.results.map((r) => r.visible), refused: checked.refused, changed: checked.results.filter((r) => r.event).length };
+    }
     const results = await applyOpsIn(client, schema, actorId, ops, access, { timeZone, current });
     // A task may not end up upstream of itself (ADR-0058), whatever path wrote its dependencies.
     const cycle = await dependencyCycle(client, schema, ops, results.map((r) => r.record.id));
-    if (cycle) throw new WriteError(cycle.index, "these dependencies would make a cycle: a task would wait for itself", cycle.field);
+    if (cycle) throw new WriteError(cycle.index, "these dependencies would make a cycle: a task would wait for itself", cycle.field, "cycle");
     const verified: NewEvent[] = [];
     if (options.verify) await options.verify(client, results.map((r) => r.record), verified);
     let allOps: readonly WriteOp[] = ops;
@@ -173,7 +207,7 @@ export async function applyBatch(
       try {
         const extra = await applyOpsIn(client, schema, actorId, more, access, { timeZone, current: { index: 0 } });
         const loop = await dependencyCycle(client, schema, more, extra.map((r) => r.record.id));
-        if (loop) throw new WriteError(loop.index, "these dependencies would make a cycle: a task would wait for itself", loop.field);
+        if (loop) throw new WriteError(loop.index, "these dependencies would make a cycle: a task would wait for itself", loop.field, "cycle");
         await client.query("RELEASE SAVEPOINT batch_extension");
         allOps = [...ops, ...more];
         all = [...results, ...extra];
@@ -206,11 +240,109 @@ export async function applyBatch(
     await client.query("ROLLBACK").catch(() => {});
     // A concurrent writer took the same unique value between our check and the insert (ADR-0019).
     const pgErr = e as { code?: string; constraint?: string };
-    if (pgErr.code === "23505" && pgErr.constraint?.startsWith("uq_")) throw new WriteError(current.index, "this value is already used by another record");
+    if (pgErr.code === "23505" && pgErr.constraint?.startsWith("uq_")) throw new WriteError(current.index, "this value is already used by another record", undefined, "unique");
     throw e;
   } finally {
     client.release();
   }
+}
+
+/** The type's operation and the written fields must be allowed at all, whatever the record. */
+function requestRights(access: Access, op: WriteOp, index: number): void {
+  const permOp: Op = op.op === "create" ? "create" : op.op === "update" ? "edit" : "delete";
+  if (access.rows(op.type, permOp) === "deny") throw new PermissionError(`operation ${index}: you may not ${permOp} ${op.type} records`);
+  if (op.op !== "create" && op.op !== "update") return;
+  for (const key of [...Object.keys(op.fields), ...Object.keys((op.op === "update" && op.compute) || {})]) {
+    if (key !== "project" && access.schema.types.get(op.type)?.fields.has(key) && !access.canEditField(op.type, key)) throw new PermissionError(`operation ${index}: field "${key}" is not editable for you`);
+  }
+}
+
+/** Operations run together before a refused chunk is run again one by one (ADR-0085, measured there). */
+const COLLECT_CHUNK = 100;
+
+/** Whether an error refuses one operation (and so is collected), rather than failing the whole batch. */
+function isRefusal(e: unknown): e is WriteError | PermissionError | ConflictError {
+  if (e instanceof WriteError || e instanceof PermissionError || e instanceof ConflictError) return true;
+  const pgErr = e as { code?: string; constraint?: string };
+  return pgErr?.code === "23505" && !!pgErr.constraint?.startsWith("uq_");
+}
+
+/** A refusal as a client shows it: a stable code, the field when known, the reason without the operation prefix. */
+export function refusalOf(index: number, e: unknown): BatchRefusal {
+  if (e instanceof WriteError) return { index, code: e.code, ...(e.field ? { field: e.field } : {}), message: e.message.replace(/^operation \d+(, field "[^"]*")?: /, "") };
+  if (e instanceof PermissionError) {
+    const field = /field "([^"]+)"/.exec(e.message)?.[1];
+    return { index, code: "forbidden", ...(field ? { field } : {}), message: e.message.replace(/^operation \d+: /, "") };
+  }
+  if (e instanceof ConflictError) return e.current ? { index, code: "conflict", message: "the record changed meanwhile" } : { index, code: "not_found", message: "the record is not there or you may not see it" };
+  return { index, code: "unique", message: "this value is already used by another record" };
+}
+
+/**
+ * Runs the operations inside the caller's transaction, each chunk in a savepoint; a refused chunk is rolled back and
+ * run again one operation at a time, so every refused operation is found and the accepted ones stay applied (a later
+ * operation sees them, as in the real write). The dependency cycle check then runs over the accepted ones.
+ */
+async function collectRefusals(
+  client: pg.ClientBase,
+  schema: LoadedSchema,
+  actorId: number | null,
+  ops: readonly WriteOp[],
+  access: Access | undefined,
+  timeZone: string,
+): Promise<{ results: OpResult[]; refused: BatchRefusal[] }> {
+  const results: OpResult[] = [];
+  const accepted: number[] = [];
+  const refused: BatchRefusal[] = [];
+  /** Runs `slice` in a savepoint: its results, or the refusal (rolled back). */
+  const attempt = async (slice: readonly WriteOp[]): Promise<OpResult[] | { error: unknown }> => {
+    await client.query("SAVEPOINT collect_refusals");
+    try {
+      const r = await applyOpsIn(client, schema, actorId, slice, access, { timeZone });
+      await client.query("RELEASE SAVEPOINT collect_refusals");
+      return r;
+    } catch (e) {
+      if (!isRefusal(e)) throw e;
+      await client.query("ROLLBACK TO SAVEPOINT collect_refusals");
+      await client.query("RELEASE SAVEPOINT collect_refusals");
+      return { error: e };
+    }
+  };
+  for (let start = 0; start < ops.length; start += COLLECT_CHUNK) {
+    const chunk = ops.slice(start, start + COLLECT_CHUNK);
+    const all = await attempt(chunk);
+    if (Array.isArray(all)) {
+      results.push(...all);
+      chunk.forEach((_, i) => accepted.push(start + i));
+      continue;
+    }
+    for (let i = 0; i < chunk.length; i++) {
+      const one = chunk.length === 1 ? all : await attempt([chunk[i]!]);
+      if (Array.isArray(one)) {
+        results.push(...one);
+        accepted.push(start + i);
+      } else refused.push(refusalOf(start + i, one.error));
+    }
+  }
+  // A record the reader sees but may not change is said so, not called missing (the write path cannot tell them apart).
+  if (access) {
+    for (const r of refused) {
+      const op = ops[r.index]!;
+      const type = schema.types.get(op.type);
+      const seen = access.rows(op.type, "view");
+      if (r.code !== "not_found" || op.op === "create" || !type || seen === "deny") continue;
+      const visible = seen ? await rowMatchesRead(client, schema, type, op.id, seen) : ((await client.query(`SELECT 1 FROM "${type.table}" WHERE id = $1`, [op.id])).rowCount ?? 0) > 0;
+      if (visible) Object.assign(r, { code: "forbidden", message: `you may not ${op.op === "update" ? "edit" : "change"} this record` });
+    }
+  }
+  const acceptedOps = accepted.map((i) => ops[i]!);
+  const cycle = await dependencyCycle(client, schema, acceptedOps, results.map((r) => r.record.id));
+  if (cycle) {
+    const index = accepted[cycle.index] ?? 0;
+    refused.push({ index, code: "cycle", ...(cycle.field ? { field: cycle.field } : {}), message: "these dependencies would make a cycle: a task would wait for itself" });
+    refused.sort((a, b) => a.index - b.index);
+  }
+  return { results, refused };
 }
 
 /**
@@ -405,10 +537,10 @@ async function applyUpdateRun(
     const before = befores.get(op.id);
     if (!before) throw new ConflictError(index, null);
     if (op.version !== undefined && before.version !== op.version) throw new ConflictError(index, view ? strip(before, view) : before);
-    if (before.deleted) throw new WriteError(index, "record is deleted; restore it first");
+    if (before.deleted) throw new WriteError(index, "record is deleted; restore it first", undefined, "deleted");
     const projectId = before.projectId;
     for (const key of Object.keys(op.compute ?? {})) {
-      if (projectId !== null && type.fields.has(key) && !schema.fieldEnabledIn(projectId, type.key, key)) throw new WriteError(index, `not used in project ${projectId}`, key);
+      if (projectId !== null && type.fields.has(key) && !schema.fieldEnabledIn(projectId, type.key, key)) throw new WriteError(index, `not used in project ${projectId}`, key, "not_in_project");
     }
     const input = op.compute ? { ...op.fields, ...computeFields(type, before.fields, op.fields, op.compute, index) } : op.fields;
     const values = await prepareFields(c, schema, type, input, index, refs, "update", { id: actorId, admin: access ? access.admin : true }, before.fields, projectId);
@@ -557,12 +689,12 @@ async function applyOne(
     return { record: rowToRecord(type, res.rows[0]), before, event: { entityType: type.key, entityId: op.id, op: op.op, projectId: before.projectId, changes: {} } };
   }
 
-  if (before.deleted) throw new WriteError(index, "record is deleted; restore it first");
+  if (before.deleted) throw new WriteError(index, "record is deleted; restore it first", undefined, "deleted");
   // Fields are checked against the project the record is in after this change (ADR-0031), computed ones included:
   // a computed change on an empty value writes nothing, but is refused all the same.
   const projectId = "project" in op.fields ? await projectOf(c, type, op.fields, index, refs, false) : before.projectId;
   for (const key of Object.keys(op.compute ?? {})) {
-    if (projectId !== null && type.fields.has(key) && !schema.fieldEnabledIn(projectId, type.key, key)) throw new WriteError(index, `not used in project ${projectId}`, key);
+    if (projectId !== null && type.fields.has(key) && !schema.fieldEnabledIn(projectId, type.key, key)) throw new WriteError(index, `not used in project ${projectId}`, key, "not_in_project");
   }
   const input = op.compute ? { ...op.fields, ...computeFields(type, before.fields, op.fields, op.compute, index) } : op.fields;
   const values = await prepareFields(c, schema, type, input, index, refs, "update", { id: actorId, admin }, before.fields, projectId);
@@ -699,7 +831,7 @@ async function checkUnique(c: pg.ClientBase, schema: LoadedSchema, type: EntityT
       params.push(projectId);
       sql += ` AND t.project_id = $2`;
     }
-    if ((await c.query(`${sql} LIMIT 1`, params)).rowCount) throw new WriteError(index, `"${String(value)}" is already used by another ${type.label}`, key);
+    if ((await c.query(`${sql} LIMIT 1`, params)).rowCount) throw new WriteError(index, `"${String(value)}" is already used by another ${type.label}`, key, "unique");
   }
 }
 
@@ -729,11 +861,11 @@ async function prepareFields(
     if (!f) throw new WriteError(index, `unknown field on "${type.key}"`, key);
     if (f.builtin) throw new WriteError(index, "built-in fields cannot be written", key);
     if (f.storage.kind === "query") throw new WriteError(index, "a query field is computed from linked records and cannot be written", key);
-    if (!used(key)) throw new WriteError(index, `not used in project ${projectId}`, key);
+    if (!used(key)) throw new WriteError(index, `not used in project ${projectId}`, key, "not_in_project");
     const resolved = resolveRefs(raw, refs, index, key);
     const r = normalizeFieldValue(f.def, resolved);
     if (!r.ok) throw new WriteError(index, r.message, key);
-    if (f.required && isEmptyFieldValue(r.value)) throw new WriteError(index, "a value is required", key);
+    if (f.required && isEmptyFieldValue(r.value)) throw new WriteError(index, "a value is required", key, "required");
     out[key] = FILE_TYPES.has(f.def.type) && r.value !== null ? await fileValue(c, (r.value as { id: number }).id, actor, current[key], index, key, f.def.type === "image") : r.value;
     const list = Array.isArray(r.value) ? r.value : [r.value];
     for (const item of list) if (isEntityRef(item)) links.set(item.type, (links.get(item.type) ?? new Set()).add(item.id));
@@ -752,7 +884,7 @@ async function prepareFields(
         }
       }
       const r = normalizeFieldValue(f.def, undefined);
-      if (f.required) throw new WriteError(index, "a value is required", f.def.key);
+      if (f.required) throw new WriteError(index, "a value is required", f.def.key, "required");
       if (r.ok && !isEmptyFieldValue(r.value)) out[f.def.key] = r.value;
     }
   }

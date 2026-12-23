@@ -439,6 +439,9 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     assert.ok(costs.every((t: { fields: { status: string } }) => t.fields.status === "ip"));
     assert.equal((await cli("admin", ["bulk", "task", "--ids", ids, "--add", "cost=x"])).code, EXIT.usage);
     assert.equal((await cli("admin", ["bulk", "task", "--ids", ids, "--set", "status=ip", "--expect", "999"])).code, EXIT.conflict);
+    // A dry run (ADR-0085) writes nothing and lists every refused record.
+    const dry = await ok("admin", ["bulk", "task", "--ids", `${ids},999999`, "--add", "cost=1", "--dry-run"]);
+    assert.deepEqual([dry.dryRun, dry.tx, dry.refusedTotal, dry.refused[0].id, dry.refused[0].code], [true, null, 1, 999999, "not_found"]);
     const undone = await ok("admin", ["undo", String(r.tx)]);
     assert.equal(undone.undone, r.changed);
   });

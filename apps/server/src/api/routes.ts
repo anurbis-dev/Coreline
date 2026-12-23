@@ -481,6 +481,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
                   },
                 },
                 expectedCount: { type: "integer", minimum: 0 },
+                dryRun: { type: "boolean" },
               },
             },
           },
