@@ -292,6 +292,11 @@ Bulk dry run that lists every refused record (stage p27 follow-up from the "Gap 
 - Review fixes (`/code-review high`): the cycle check moved into each savepoint (it listed only the first of several separate loops and counted the refused one in `changed`); the review ignores name clicks while applying and reopens if a second Escape closes it mid-write.
 - Not in this step: applying to the others for a paste keeps whole records out (not single cells); the Trash routes (`bulk/delete`, `bulk/restore`) have no dry run (`collect` takes creates and updates only).
 
+Built-in automation rules (owner's decision 2026-12-23, ADR-0087, branches `stage/p32-automation-<part>`), in progress:
+- **Owner's decisions (2026-12-23):** built-in automation comes before webhooks ("change a field by a condition on the state of other fields, on its own entity and on other entities"); money tracking yes, as a separate later task; email notifications not now. Recorded in `docs/plans/shotgrid-parity.md` (gap audit rows 11, 12, 20, stage order, answers).
+- **PR 1 (`stage/p32-automation-adr`): ADR-0087.** Rules are metadata (`automation_rules`, migration 0038 reserved): subject type, triggers (create; update of chosen fields; changes of related records through a link), a condition in the shared filter language with a new `related` node (any / all / none / count of the records linking here, accepted only where the caller allows it: automation for now), actions setting fields on the record, on records up its links, or on its related records (literal, today / now / me, copy with shift, compute). Run inside the triggering write transaction, after the batch's own operations and template tasks: rounds, a rule acts at most once per subject, at most 8 rounds and 20,000 operations, deterministic order, subjects locked before their condition (no write skew), a failing rule rolled back to its savepoint and logged. Events in the same journal transaction with `source = automation`, `events.rule_id`, the user as actor; one Undo takes back the user's change and the rules' changes (rule-only fields reverted without the user's permission checks); rules run as the system, so only administrators manage them. Run log `automation_runs` (insert-only, 30 days). Rollup suggestions stay; `rollup.auto` is superseded (a converter to rules in PR 5). Budgets: +10 ms p50 with 10 triggered rules, +40 ms with 50, 500-child cascade under 500 ms, measured in PR 3.
+- **Next:** PR 2 `related` node in the filter language (shared validator, evaluator, cases, SQL compiler); PR 3 migration 0038, rules service, engine in `applyBatch`, undo, API, `coreline automation`, measurements; PR 4 admin panel (list, editor with the filter builder, test on a record, last runs); PR 5 rollups to rules.
+
 
 ## Done
 
@@ -510,6 +515,7 @@ Technical items left for later:
 - Distribution: for the owner's studio and other studios by contract or subscription; closed source; model to be decided.
 - Media player and transcoding are after MVP.
 - Expected load: about 100 records per day for the studio, planned with headroom for 500 per day; refine from a real ShotGrid studio.
+- Owner, 2026-12-23: built-in automation rules before webhooks (ADR-0087); money tracking yes, later as its own task; email notifications not now.
 
 ## Open items
 
