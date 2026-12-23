@@ -45,6 +45,12 @@ test("a rule with \"my projects\" waits for the reader's projects, then uses the
   assert.equal(marksOf(after, rec(2)).row?.color, "red");
 });
 
+test("a related-record condition is flagged: the client does not hold the related records", () => {
+  const filter = { related: { type: "task", via: "entity", match: "any", where: { field: "status", op: "is", value: "ip" } } };
+  const compiled = compileHighlights([{ filter, color: "red", target: "row" }], CASE_SCHEMA, "shot", CASE_CONTEXT);
+  assert.deepEqual([...compiled.broken], [0]);
+});
+
 // Rule 4: the client's path through the shared evaluator agrees with the shared cases (those on a record's own
 // fields; rules do not follow links on the client).
 for (const c of FILTER_CASES) {

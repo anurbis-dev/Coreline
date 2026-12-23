@@ -115,13 +115,15 @@ export function usesMyProjects(node) {
 }
 
 /**
- * Whether a resolved filter has a condition through a link.
+ * Whether a resolved filter has a condition through a link or on related records.
  * @param {import("/shared/filter/validate.ts").ResolvedFilter} f
  * @returns {boolean}
  */
 function followsLink(f) {
   if (f.kind === "and" || f.kind === "or") return f.children.some(followsLink);
   if (f.kind === "not") return followsLink(f.child);
+  // Related records (ADR-0087) are not held either; the validator only accepts them where a caller allows them.
+  if (f.kind === "related") return true;
   return f.steps.length > 0;
 }
 

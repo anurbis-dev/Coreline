@@ -547,6 +547,8 @@ function usesFinance(schema: LoadedSchema, f: ResolvedFilter): boolean {
     return hidden(f.owner, f.field.key) || f.steps.some((st) => hidden(st.from, st.field.key));
   }
   if (f.kind === "not") return usesFinance(schema, f.child);
+  // A related-record condition (ADR-0087) reads the related records' fields.
+  if (f.kind === "related") return usesFinance(schema, f.where);
   return f.children.some((c) => usesFinance(schema, c));
 }
 
