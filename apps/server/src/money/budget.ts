@@ -16,8 +16,6 @@ import { RateError, requireFinance } from "./rates.ts";
 
 /** Budgeted records listed per type, most over budget first. */
 export const MAX_BUDGET_ROWS = 500;
-/** Records of a budgeted type the per-type table considers at most. */
-const MAX_CANDIDATES = 5000;
 
 export interface BudgetFigures {
   /** Null when the record has no budget. */
@@ -51,7 +49,7 @@ export interface BudgetReport {
   unrated?: { logs: number; seconds: number };
   /** Logs waiting for the cost follower, studio-wide. */
   pending?: number;
-  /** Cost per week (week starting Monday), with no gaps between the first and the last week. */
+  /** Cost per week (week starting Monday), with no gaps between the first and the last week (over at most 20 years). */
   weeks?: Array<{ week: string; cost: number; cumulative: number }>;
   /** One table per budgeted type other than the project. */
   types?: Array<{ type: string; field: string; path: string; rows: BudgetRow[]; truncated: boolean }>;
@@ -99,17 +97,31 @@ async function names(db: pg.Pool, schema: LoadedSchema, access: Access, type: st
   return out;
 }
 
-/** Budget values (minor units) of a type's records the reader may see: these ids, plus every budgeted one in the project. */
-async function budgets(db: pg.Pool, schema: LoadedSchema, access: Access, type: string, field: string, project: number, ids: number[], decimals: number): Promise<Map<number, bigint | null>> {
+/**
+ * Budget values (minor units) of a type's records the reader may see: these ids, plus the budgeted ones of the project
+ * not among them that would rank first (the smallest budgets: with no spend, their variance is −budget), at most `top`.
+ */
+async function budgets(db: pg.Pool, schema: LoadedSchema, access: Access, type: string, field: string, project: number, ids: number[], decimals: number, top: number): Promise<Map<number, bigint | null>> {
   const t = access.schema.types.get(type)!;
-  const inProject = t.projectScoped ? [{ and: [{ field: "project", op: "is", value: { type: PROJECT_TYPE, id: project } }, { field, op: "is_not_null" }] }] : [];
-  const p = prepare(schema, { type, filter: { or: [{ field: "id", op: "in", value: ids.length ? ids : [0] }, ...inProject] } }, access);
-  const value = fieldValueExpr(schema.storage, "t", type, t.fields.get(field)!.def).expr;
-  const r = await db.query(`SELECT t.id, (${value})::numeric::text AS b FROM "${p.type.table}" t WHERE ${p.where.join(" AND ")} LIMIT ${MAX_CANDIDATES + ids.length}`, p.params);
+  const value = (alias: string) => fieldValueExpr(schema.storage, alias, type, t.fields.get(field)!.def).expr;
   const out = new Map<number, bigint | null>();
-  for (const row of r.rows) out.set(Number(row.id), row.b === null ? null : minor(row.b, decimals));
+  const read = async (filter: unknown, tail: string) => {
+    const p = prepare(schema, { type, filter }, access);
+    const r = await db.query(`SELECT t.id, (${value("t")})::numeric::text AS b FROM "${p.type.table}" t WHERE ${p.where.join(" AND ")} ${tail}`, p.params);
+    for (const row of r.rows) out.set(Number(row.id), row.b === null ? null : minor(row.b, decimals));
+  };
+  if (ids.length) await read({ field: "id", op: "in", value: ids }, "");
+  if (t.projectScoped && top > 0) {
+    const others = [{ field: "project", op: "is", value: { type: PROJECT_TYPE, id: project } }, { field, op: "is_not_null" }, ...(ids.length ? [{ not: { field: "id", op: "in", value: ids } }] : [])];
+    await read({ and: others }, `ORDER BY (${value("t")})::numeric, t.id LIMIT ${top}`);
+  }
   return out;
 }
+
+/** Whether a week key is a plain ISO date (a BC date or a junk value is not charted). */
+const WEEK_RE = /^\d{4}-\d{2}-\d{2}$/;
+/** Gaps are filled only over a span this long (20 years); a stray date further away gives the weeks with logs only. */
+const MAX_FILLED_WEEKS = 1040;
 
 /**
  * The budget report of one project (`GET /api/money/budget`). Finance holders only. With `only`, the per-type tables
@@ -117,6 +129,7 @@ async function budgets(db: pg.Pool, schema: LoadedSchema, access: Access, type: 
  */
 export async function budgetReport(db: pg.Pool, schema: LoadedSchema, access: Access, settings: { "money.model": MoneyModel | null; "tasks.model": TasksModel | null }, project: number, only?: string): Promise<BudgetReport> {
   requireFinance(access);
+  if (!access.schema.types.has(PROJECT_TYPE)) throw new RateError(404, `project ${project} not found`);
   const projects = await names(db, schema, access, PROJECT_TYPE, [project]);
   if (!projects.has(project)) throw new RateError(404, `project ${project} not found`);
   const head = { project: { id: project, name: projects.get(project) ?? null } };
@@ -127,7 +140,11 @@ export async function budgetReport(db: pg.Pool, schema: LoadedSchema, access: Ac
   const logType = access.schema.types.get(logs.type)!;
   if (!logType.projectScoped) return { ...head, configured: false, reason: `"${logs.type}" is not project-scoped` };
   const currency = moneyCurrency(access.schema, model, tasks)!;
-  const decimals = logType.fields.get(model.cost)!.def.decimals ?? 2;
+  // Amounts are added at the finest precision among the cost and the budget fields, so no budget is rounded.
+  const decimals = Math.max(
+    logType.fields.get(model.cost)!.def.decimals ?? 2,
+    ...model.budgets.map((b) => access.schema.types.get(b.type)!.fields.get(b.field)!.def.decimals ?? 2),
+  );
   const tables = model.budgets.filter((b) => b.type !== PROJECT_TYPE && (only === undefined || b.type === only));
   if (only !== undefined && !model.budgets.some((b) => b.type === only)) throw new RateError(400, `"${only}" is not a budgeted type`);
 
@@ -149,21 +166,21 @@ export async function budgetReport(db: pg.Pool, schema: LoadedSchema, access: Ac
   // The project's own budget, when one is on the project type.
   const projectEntry = model.budgets.find((b) => b.type === PROJECT_TYPE);
   let projectBudget: bigint | null = null;
-  if (projectEntry) projectBudget = (await budgets(db, schema, access, PROJECT_TYPE, projectEntry.field, project, [project], decimals)).get(project) ?? null;
+  if (projectEntry) projectBudget = (await budgets(db, schema, access, PROJECT_TYPE, projectEntry.field, project, [project], decimals, 0)).get(project) ?? null;
   const spent = minor(all!.values[costKey], decimals);
 
   // Weeks without logs are filled, so the cumulative line has even steps.
   const weeks: NonNullable<BudgetReport["weeks"]> = [];
-  const byWeek = new Map(weekly!.groups.filter((g) => typeof g.by[0] === "string").map((g) => [g.by[0] as string, minor(g.values[costKey], decimals)]));
+  const byWeek = new Map(weekly!.groups.filter((g) => typeof g.by[0] === "string" && WEEK_RE.test(g.by[0])).map((g) => [g.by[0] as string, minor(g.values[costKey], decimals)]));
   const ordered = [...byWeek.keys()].sort();
+  const span = ordered.length ? (Date.parse(`${ordered[ordered.length - 1]}T00:00:00Z`) - Date.parse(`${ordered[0]}T00:00:00Z`)) / (7 * 86_400_000) : 0;
+  const filled: string[] = [];
+  if (ordered.length && span <= MAX_FILLED_WEEKS) for (let w = ordered[0]!; w <= ordered[ordered.length - 1]!; w = nextWeek(w)) filled.push(w);
   let running = 0n;
-  if (ordered.length) {
-    const last = ordered[ordered.length - 1]!;
-    for (let w = ordered[0]!; w <= last; w = nextWeek(w)) {
-      const c = byWeek.get(w) ?? 0n;
-      running += c;
-      weeks.push({ week: w, cost: fromMinor(c, decimals), cumulative: fromMinor(running, decimals) });
-    }
+  for (const w of filled.length ? filled : ordered) {
+    const c = byWeek.get(w) ?? 0n;
+    running += c;
+    weeks.push({ week: w, cost: fromMinor(c, decimals), cumulative: fromMinor(running, decimals) });
   }
 
   const types: NonNullable<BudgetReport["types"]> = [];
@@ -175,7 +192,7 @@ export async function budgetReport(db: pg.Pool, schema: LoadedSchema, access: Ac
       if (!ref || ref.type !== b.type || typeof ref.id !== "number") continue;
       spentBy.set(ref.id, { spent: minor(g.values[costKey], decimals), seconds: secondsOf(g.values[secondsKey]) });
     }
-    const budgetBy = await budgets(db, schema, access, b.type, b.field, project, [...spentBy.keys()], decimals);
+    const budgetBy = await budgets(db, schema, access, b.type, b.field, project, [...spentBy.keys()], decimals, MAX_BUDGET_ROWS + 1);
     // Only records the reader may see: a spend through a hidden record is in the project's total, not in a row.
     const rows = [...budgetBy.entries()].map(([id, budget]) => {
       const s = spentBy.get(id) ?? { spent: 0n, seconds: 0 };
