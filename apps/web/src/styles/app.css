@@ -9773,3 +9773,55 @@ details.ct-create__group:not([open]) {
     display: none;
   }
 }
+
+/* "N of M records would be refused" (ADR-0085): the dry run's list of refused records, scrolling inside the dialog;
+   name, field and reason on one line where they fit, the server's detail under them. */
+.ct-refusals {
+  max-width: min(44rem, calc(100vw - 2 * var(--ct-space-3)));
+}
+
+.ct-refusals__list {
+  display: grid;
+  gap: var(--ct-space-1);
+  max-height: min(22rem, 50vh);
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+  overscroll-behavior: contain;
+}
+
+.ct-refusals__item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--ct-space-2);
+  padding: var(--ct-space-1) var(--ct-space-2);
+  border-left: 3px solid var(--ct-danger);
+  background: var(--ct-hover-bg);
+  border-radius: 4px;
+}
+
+.ct-refusals__name {
+  min-height: var(--ct-touch);
+  display: inline-flex;
+  align-items: center;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.ct-refusals__field {
+  color: var(--ct-muted);
+}
+
+.ct-refusals__detail {
+  flex-basis: 100%;
+  font-size: 0.85em;
+  overflow-wrap: anywhere;
+}
+
+@media (pointer: fine) {
+  .ct-refusals__name {
+    min-height: 0;
+  }
+}

@@ -7,8 +7,11 @@ import { api, ApiError, errorMessageKey } from "../../lib/api.js";
 import { fromHtml, importText, moveCell, parseTsv, pasteSize, rectOf, rectSize, toHtml, toTsv } from "../../lib/grid-cells.js";
 import { INDEX_WIDTH } from "../../lib/page-config.js";
 import { THUMBNAIL_KEY } from "../../lib/thumbnails.js";
+import { FormError } from "../../lib/form.js";
+import { importRefusals, refusedCells } from "../../lib/refusals.js";
 import { editField, fieldText, isEditable } from "../../ui/fields.js";
-import { showError, showMessage, showUndo } from "../../ui/toast.js";
+import { hideToast, showError, showMessage, showUndo } from "../../ui/toast.js";
+import { openRefusalReview } from "./refusal-review.js";
 
 /**
  * @typedef {import("./table-view.js").TableView} TableView
@@ -16,6 +19,7 @@ import { showError, showMessage, showUndo } from "../../ui/toast.js";
  * @typedef {import("../../lib/live-view.js").RecordData} RecordData
  * @typedef {import("../../lib/grid-cells.js").Pos} Pos
  * @typedef {import("../../lib/grid-cells.js").Rect} Rect
+ * @typedef {{ updates: number, unchanged: number, errors: Array<{ row: number, column?: number, code?: string, message: string }>, refusedRows?: number[], tx?: number }} ImportAnswer
  * A cell by record and column, with where it was last seen (for a row that left the view).
  * @typedef {{ id: number, key: string, row: number, col: number }} Cell
  */
@@ -751,23 +755,34 @@ export class TableCells {
       showError(t("cells.readOnlyAll"));
       return;
     }
-    const rows = ids.map((id, r) => [String(id), ...writable.map((w) => text(r, w.c))]);
+    /** @type {Map<number, string[]>} */
+    const rowOf = new Map(ids.map((id, r) => [id, [String(id), ...writable.map((w) => text(r, w.c))]]));
+    const keysWritten = writable.map((w) => w.key);
+    /**
+     * One import of these records' rows.
+     * @param {number[]} only
+     * @param {boolean} dryRun
+     * @returns {Promise<ImportAnswer>}
+     */
+    const post = (only, dryRun) =>
+      api("POST", "/import", {
+        type: type.key,
+        ...(this.page.projectId !== null ? { project: this.page.projectId } : {}),
+        columns: ["id", ...keysWritten],
+        rows: only.map((id) => rowOf.get(id)),
+        match: "id",
+        blanks: "clear",
+        ...(dryRun ? { dryRun: true } : {}),
+        timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      });
     this.writing = true;
     this.setRefused([]);
     const count = ids.length * writable.length;
     const timer = setTimeout(() => showMessage(t(VERBS[o.verb].busy, { count }), 0), QUIET);
-    /** @type {{ updates: number, unchanged: number, errors: Array<{ row: number, column?: number, message: string }>, tx?: number }} */
+    /** @type {ImportAnswer} */
     let result;
     try {
-      result = await api("POST", "/import", {
-        type: type.key,
-        ...(this.page.projectId !== null ? { project: this.page.projectId } : {}),
-        columns: ["id", ...writable.map((w) => w.key)],
-        rows,
-        match: "id",
-        blanks: "clear",
-        timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-      });
+      result = await post(ids, false);
     } catch (e) {
       clearTimeout(timer);
       showError(t(errorMessageKey(e)));
@@ -776,21 +791,125 @@ export class TableCells {
       this.writing = false;
     }
     clearTimeout(timer);
-    if (result.errors.length) {
-      const named = result.errors.map((err) => ({ id: ids[err.row - 1], key: err.column !== undefined && err.column > 1 ? writable[err.column - 2]?.key : undefined, message: err.message }));
-      this.setRefused(named.filter((x) => x.id !== undefined).flatMap((x) => (x.key ? [`${x.id}:${x.key}`] : writable.map((w) => `${x.id}:${w.key}`))));
-      const first = /** @type {{ id: number | undefined, key: string | undefined, message: string }} */ (named[0]);
-      const where = first.key ? `${this.page.fieldOf(first.key)?.label ?? first.key}, #${first.id}` : `#${first.id}`;
-      showError(`${t("cells.refused", { count: result.errors.length })} ${where}: ${first.message}`);
+    const notes = [skipped ? t("cells.skipped", { count: skipped }) : "", o.cut ? t("cells.cut") : ""].filter(Boolean).join(" ");
+    if (!result.errors.length) {
+      this.written(result, o, notes);
       return;
     }
-    const notes = [skipped ? t("cells.skipped", { count: skipped }) : "", o.cut ? t("cells.cut") : ""].filter(Boolean).join(" ");
+    // Several records: a dry run lists every record the write would refuse, to apply to the others (ADR-0085).
+    if (ids.length > 1 && (await this.review(ids, keysWritten, post, o, notes))) return;
+    this.refusedNotice(ids, keysWritten, result.errors);
+  }
+
+  /**
+   * Outlines the refused cells and names the first one: nothing was written.
+   * @param {number[]} ids
+   * @param {string[]} keys
+   * @param {ImportAnswer["errors"]} errors
+   */
+  refusedNotice(ids, keys, errors) {
+    this.setRefused(refusedCells(ids, keys, errors));
+    const first = /** @type {ImportAnswer["errors"][number]} */ (errors[0]);
+    const key = first.column !== undefined && first.column > 1 ? keys[first.column - 2] : undefined;
+    const id = ids[first.row - 1];
+    const where = key ? `${this.page.fieldOf(key)?.label ?? key}, #${id}` : `#${id}`;
+    showError(`${t("cells.refused", { count: errors.length })} ${where}: ${first.message}`);
+  }
+
+  /**
+   * The notice after a write: what changed, with Undo, or that nothing did.
+   * @param {ImportAnswer} result
+   * @param {{ verb: "paste" | "fill" | "clear" }} o
+   * @param {string} notes
+   */
+  written(result, o, notes) {
     if (result.tx === undefined) {
       showMessage([t("cells.nothingChanged"), notes].filter(Boolean).join(" "));
       return;
     }
     const tx = result.tx;
     showUndo([t(VERBS[o.verb].done, { count: result.updates }), notes].filter(Boolean).join(" "), () => api("POST", "/undo", { tx }));
+  }
+
+  /**
+   * After a refused write of several records: the dry run's list of every refused record, and the choice to write the
+   * others only. False when there is no list to show (the dry run failed, or refuses nothing now): the caller then
+   * names the first refusal.
+   * @param {number[]} ids
+   * @param {string[]} keys
+   * @param {(only: number[], dryRun: boolean) => Promise<ImportAnswer>} post
+   * @param {{ verb: "paste" | "fill" | "clear" }} o
+   * @param {string} notes
+   */
+  async review(ids, keys, post, o, notes) {
+    this.writing = true;
+    const timer = setTimeout(() => showMessage(t("refusals.checking", { count: ids.length }), 0), QUIET);
+    /** @type {ImportAnswer | null} */
+    let dry = null;
+    try {
+      dry = await post(ids, true);
+    } catch {
+      dry = null;
+    } finally {
+      clearTimeout(timer);
+      this.writing = false;
+    }
+    const summary = dry ? importRefusals(ids, keys, dry) : null;
+    if (!dry || !summary?.total) return false;
+    hideToast();
+    const cells = refusedCells(ids, keys, dry.errors);
+    this.setRefused(cells);
+    const page = this.page;
+    const display = page.type?.fields.find((f) => f.key === page.type?.displayField);
+    const outcome = await openRefusalReview({
+      summary,
+      count: ids.length,
+      name: (id) => {
+        const r = page.view?.records.get(id);
+        return r && display && page.schema ? fieldText(page.schema, display, r.fields[display.key]) : "";
+      },
+      fieldLabel: (key) => page.fieldOf(key)?.label ?? key,
+      href: (id) => {
+        const r = page.view?.records.get(id);
+        return r ? page.titleHref(r) : null;
+      },
+      jump: (id, field) => this.jumpTo(id, field ?? keys[0] ?? null),
+      apply: async (allowed) => {
+        this.writing = true;
+        try {
+          const res = await post(allowed, false);
+          // Changed since the check: still all or nothing, so nothing was written.
+          if (res.errors.length) throw new FormError(`${t("cells.refused", { count: res.errors.length })} ${res.errors[0]?.message ?? ""}`);
+          this.written(res, o, notes);
+        } finally {
+          this.writing = false;
+        }
+      },
+    });
+    // Back in the grid with nothing written: the refused cells stay outlined for a while.
+    if (outcome !== "applied") {
+      this.setRefused(cells);
+      if (outcome === "cancelled") showMessage(t("refusals.notApplied", { count: summary.total, total: ids.length }));
+    }
+    return true;
+  }
+
+  /**
+   * Makes a record's cell active and scrolls to it (a refused record chosen in the review).
+   * @param {number} id
+   * @param {string | null} key
+   */
+  jumpTo(id, key) {
+    const page = this.page;
+    const flat = page.view?.position(id) ?? -1;
+    const row = page.groups ? page.groups.findIndex((r) => r.kind === "record" && r.id === id) : flat;
+    if (row < 0) {
+      showMessage(t("refusals.notShown"));
+      return;
+    }
+    const col = Math.max(0, this.table.drawn.findIndex((c) => c.key === key));
+    this.setActive({ row, col });
+    this.table.el.focus({ preventScroll: true });
   }
 
   /**
