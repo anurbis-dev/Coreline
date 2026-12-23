@@ -1030,5 +1030,8 @@ function strip(record: StoredRecord, view: EntityTypeMeta): StoredRecord {
 function collectPathTypes(f: ResolvedFilter, out: Set<string>): void {
   if (f.kind === "condition") for (const s of f.steps) out.add(s.to);
   else if (f.kind === "not") collectPathTypes(f.child, out);
-  else for (const c of f.children) collectPathTypes(c, out);
+  else if (f.kind === "related") {
+    out.add(f.type);
+    collectPathTypes(f.where, out);
+  } else for (const c of f.children) collectPathTypes(c, out);
 }

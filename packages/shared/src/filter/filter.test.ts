@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { evaluateFilter, resolveRelative, validateFilter } from "./index.ts";
 import { CASE_CONTEXT } from "./cases.ts";
-import { CASE_RECORDS, CASE_SCHEMA, FILTER_CASES } from "./cases.ts";
+import { CASE_RECORDS, CASE_SCHEMA, FILTER_CASES, RELATED_CASES } from "./cases.ts";
 import type { EntityRecord } from "../schema.ts";
 
 const byKey = new Map(CASE_RECORDS.map((r) => [`${r.type}:${r.id}`, r]));
@@ -17,6 +17,79 @@ for (const c of FILTER_CASES) {
     assert.deepEqual(got, c.expect);
   });
 }
+
+/** Live records of `type` whose `via` points at `parent` (a list holding it, for a multi link). */
+const relatedOf = (type: string, via: string, parent: { type: string; id: number }): EntityRecord[] =>
+  CASE_RECORDS.filter((r) => {
+    if (r.type !== type) return false;
+    const v = r.fields[via];
+    const isParent = (x: unknown) => typeof x === "object" && x !== null && (x as { type?: unknown }).type === parent.type && (x as { id?: unknown }).id === parent.id;
+    return Array.isArray(v) ? v.some(isParent) : isParent(v);
+  });
+
+for (const c of RELATED_CASES) {
+  test(`shared related case: ${c.name}`, () => {
+    const v = validateFilter(c.filter, CASE_SCHEMA, c.type, { ...CASE_CONTEXT, related: true });
+    assert.ok(v.ok, JSON.stringify(!v.ok && v.errors));
+    const got = CASE_RECORDS.filter((r) => r.type === c.type && evaluateFilter(v.filter, r, lookup, relatedOf)).map((r) => r.id);
+    assert.deepEqual(got, c.expect);
+  });
+}
+
+test("related case names are unique", () => {
+  assert.equal(new Set(RELATED_CASES.map((c) => c.name)).size, RELATED_CASES.length);
+});
+
+test("related nodes are refused unless the caller allows them", () => {
+  const v = validateFilter({ related: "task.entity", match: "any" }, CASE_SCHEMA, "shot");
+  assert.equal(v.ok, false);
+  if (!v.ok) assert.match(v.errors[0]!.message, /not allowed here/);
+  // Also nested inside a group.
+  const nested = validateFilter({ and: [{ field: "code", op: "is", value: "x" }, { related: "task.entity", match: "any" }] }, CASE_SCHEMA, "shot");
+  assert.equal(nested.ok, false);
+});
+
+const invalidRelated: Array<[string, unknown, string, string]> = [
+  ["no dot", { related: "task", match: "any" }, "/related", "<type>.<link field>"],
+  ["unknown type", { related: "nope.entity", match: "any" }, "/related", "unknown entity type"],
+  ["unknown link", { related: "task.nope", match: "any" }, "/related", "unknown field"],
+  ["not a link", { related: "task.name", match: "any" }, "/related", "not a link"],
+  ["link to another type", { related: "task.assignees", match: "any" }, "/related", "not a link"],
+  ["both match and count", { related: "task.entity", match: "any", count: { op: "is", value: 1 } }, "", "either"],
+  ["neither match nor count", { related: "task.entity" }, "", "either"],
+  ["bad match", { related: "task.entity", match: "most" }, "/match", "expected"],
+  ["bad count op", { related: "task.entity", count: { op: "between", value: 1 } }, "/count/op", "expected"],
+  ["negative count", { related: "task.entity", count: { op: "is", value: -1 } }, "/count/value", "whole number"],
+  ["fractional count", { related: "task.entity", count: { op: "is", value: 1.5 } }, "/count/value", "whole number"],
+  ["huge count", { related: "task.entity", count: { op: "lt", value: 1e21 } }, "/count/value", "whole number"],
+  ["extra keys", { related: "task.entity", match: "any", foo: 1 }, "", "unknown keys"],
+  ["where checked against the related type", { related: "task.entity", match: "any", where: { field: "code", op: "is", value: "x" } }, "/where/field", "unknown field"],
+];
+for (const [name, filter, at, message] of invalidRelated) {
+  test(`rejects related: ${name}`, () => {
+    const v = validateFilter(filter, CASE_SCHEMA, "shot", { related: true });
+    assert.equal(v.ok, false);
+    if (!v.ok) {
+      assert.equal(v.errors[0]?.at, at, JSON.stringify(v.errors));
+      assert.ok(v.errors[0]!.message.includes(message), v.errors[0]!.message);
+    }
+  });
+}
+
+test("related nodes nest at most three levels", () => {
+  const tree = { node: { key: "node", fields: [{ key: "parent", type: "entity" as const, targets: ["node"] }] } };
+  const level = (where?: object): object => ({ related: "node.parent", match: "any", ...(where ? { where } : {}) });
+  assert.equal(validateFilter(level(level(level())), tree, "node", { related: true }).ok, true);
+  const four = validateFilter(level(level(level(level()))), tree, "node", { related: true });
+  assert.equal(four.ok, false);
+  if (!four.ok) assert.equal(four.errors[0]!.at, "/where/where/where");
+});
+
+test("evaluating a related node without a lookup throws", () => {
+  const v = validateFilter({ related: "task.entity", match: "any" }, CASE_SCHEMA, "shot", { related: true });
+  assert.ok(v.ok);
+  assert.throws(() => evaluateFilter(v.filter, CASE_RECORDS.find((r) => r.type === "shot")!, lookup), /lookup/);
+});
 
 test("case names are unique", () => {
   assert.equal(new Set(FILTER_CASES.map((c) => c.name)).size, FILTER_CASES.length);

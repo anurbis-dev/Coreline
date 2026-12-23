@@ -2,21 +2,56 @@
 
 import { isEntityRef, type EntityRecord, type FieldDef } from "../schema.ts";
 import { NEGATIVE_OF, type Operator } from "./types.ts";
-import type { ResolvedCondition, ResolvedFilter } from "./validate.ts";
+import type { ResolvedCondition, ResolvedFilter, ResolvedRelated } from "./validate.ts";
 
 /** Looks up a linked record in the local cache; undefined means unknown or deleted. */
 export type RecordLookup = (type: string, id: number) => EntityRecord | undefined;
 
-export function evaluateFilter(filter: ResolvedFilter, record: EntityRecord, lookup: RecordLookup): boolean {
+/**
+ * The live records of `type` whose link `via` points at `parent` (for a multi link: whose list holds it), for related
+ * nodes (ADR-0087). The evaluator applies the node's own filter to them.
+ */
+export type RelatedLookup = (type: string, via: string, parent: { type: string; id: number }) => readonly EntityRecord[];
+
+/**
+ * `record.type` names the record's type where a related node needs it (the link must point at that type); without a
+ * `related` lookup, a filter with a related node throws: it cannot be evaluated here.
+ */
+export function evaluateFilter(filter: ResolvedFilter, record: EntityRecord, lookup: RecordLookup, related?: RelatedLookup): boolean {
   switch (filter.kind) {
     case "and":
-      return filter.children.every((c) => evaluateFilter(c, record, lookup));
+      return filter.children.every((c) => evaluateFilter(c, record, lookup, related));
     case "or":
-      return filter.children.some((c) => evaluateFilter(c, record, lookup));
+      return filter.children.some((c) => evaluateFilter(c, record, lookup, related));
     case "not":
-      return !evaluateFilter(filter.child, record, lookup);
+      return !evaluateFilter(filter.child, record, lookup, related);
+    case "related":
+      return evaluateRelated(filter, record, lookup, related);
     case "condition":
       return evaluateCondition(filter, record, lookup);
+  }
+}
+
+function evaluateRelated(r: ResolvedRelated, record: EntityRecord, lookup: RecordLookup, related: RelatedLookup | undefined): boolean {
+  if (!related) throw new Error("a filter on related records needs a lookup for them");
+  const all = related(r.type, r.via.key, { type: r.parent, id: record.id });
+  const matching = all.filter((x) => evaluateFilter(r.where, x, lookup, related)).length;
+  switch (r.match) {
+    case "any":
+      return matching > 0;
+    case "none":
+      return matching === 0;
+    case "all":
+      return all.length > 0 && matching === all.length;
+    case "count": {
+      const { op, value } = r.count!;
+      if (op === "is") return matching === value;
+      if (op === "is_not") return matching !== value;
+      if (op === "gt") return matching > value;
+      if (op === "gte") return matching >= value;
+      if (op === "lt") return matching < value;
+      return matching <= value;
+    }
   }
 }
 

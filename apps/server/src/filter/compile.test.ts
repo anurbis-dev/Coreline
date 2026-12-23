@@ -4,7 +4,7 @@
 import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import pg from "pg";
-import { CASE_CONTEXT, CASE_RECORDS, CASE_SCHEMA, FILTER_CASES, validateFilter, type EntityRecord, type FieldDef } from "@coreline/shared";
+import { CASE_CONTEXT, CASE_RECORDS, CASE_SCHEMA, FILTER_CASES, RELATED_CASES, validateFilter, type EntityRecord, type FieldDef } from "@coreline/shared";
 import { compileFilter, escapeLike, type FieldStorage, type StorageResolver } from "./compile.ts";
 
 test("escapeLike escapes wildcards and backslash", () => {
@@ -85,6 +85,9 @@ for (const variant of ["json", "columns"] as const) {
       for (const r of CASE_RECORDS) await insert(r);
       // A soft-deleted shot that a task must not reach through a path.
       await client.query(`INSERT INTO "${schemaName}"."e_shot" (id, deleted_at, data) VALUES (99, now(), '{"sequence":"sq01"}')`);
+      // Soft-deleted tasks that related nodes must not count: an "ip" task of shot 3 and of person 2 (ADR-0087).
+      await insert({ type: "task", id: 99, fields: { name: "Deleted", status: "ip", entity: { type: "shot", id: 3 }, assignees: [{ type: "person", id: 2 }] } });
+      await client.query(`UPDATE "${schemaName}"."e_task" SET deleted_at = now() WHERE id = 99`);
     });
 
     after(async () => {
@@ -138,5 +141,29 @@ for (const variant of ["json", "columns"] as const) {
         );
       });
     }
+
+    for (const c of RELATED_CASES) {
+      test(`related: ${c.name}`, async () => {
+        const v = validateFilter(c.filter, CASE_SCHEMA, c.type, { ...CASE_CONTEXT, related: true });
+        assert.ok(v.ok, JSON.stringify(!v.ok && v.errors));
+        const where = compileFilter(v.filter, resolver, { alias: "t", entityType: c.type, paramOffset: 0 });
+        const res = await client.query(`SELECT t.id FROM "${schemaName}"."e_${c.type}" t WHERE t.deleted_at IS NULL AND ${where.sql} ORDER BY t.id`, where.params);
+        assert.deepEqual(
+          res.rows.map((row) => Number(row.id)),
+          c.expect,
+          where.sql,
+        );
+      });
+    }
+
+    test("related: row permissions limit the records counted", async () => {
+      const v = validateFilter({ related: "task.entity", count: { op: "gte", value: 2 } }, CASE_SCHEMA, "shot", { related: true });
+      assert.ok(v.ok);
+      const onlyIp = validateFilter({ field: "status", op: "is", value: "ip" }, CASE_SCHEMA, "task");
+      assert.ok(onlyIp.ok);
+      const where = compileFilter(v.filter, resolver, { alias: "t", entityType: "shot", rowFilter: (t) => (t === "task" ? onlyIp.filter : null) });
+      const res = await client.query(`SELECT t.id FROM "${schemaName}"."e_shot" t WHERE t.deleted_at IS NULL AND ${where.sql} ORDER BY t.id`, where.params);
+      assert.deepEqual(res.rows.map((row) => Number(row.id)), [], "shot 1 has one visible task, not two");
+    });
   });
 }

@@ -160,5 +160,8 @@ export class CountsCache {
 function collectTypes(f: ResolvedFilter, out: Set<string>): void {
   if (f.kind === "condition") for (const s of f.steps) out.add(s.to);
   else if (f.kind === "not") collectTypes(f.child, out);
-  else for (const c of f.children) collectTypes(c, out);
+  else if (f.kind === "related") {
+    out.add(f.type);
+    collectTypes(f.where, out);
+  } else for (const c of f.children) collectTypes(c, out);
 }

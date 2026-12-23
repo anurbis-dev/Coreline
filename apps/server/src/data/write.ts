@@ -475,6 +475,7 @@ function updateRun(schema: LoadedSchema, ops: readonly WriteOp[], start: number,
 function readsOnlyItself(schema: LoadedSchema, typeKey: string, f: ResolvedFilter): boolean {
   if (f.kind === "and" || f.kind === "or") return f.children.every((c) => readsOnlyItself(schema, typeKey, c));
   if (f.kind === "not") return readsOnlyItself(schema, typeKey, f.child);
+  if (f.kind === "related") return false;
   return f.steps.length === 0 && schema.types.get(typeKey)?.fields.get(f.field.key)?.storage.kind !== "query";
 }
 
