@@ -290,3 +290,122 @@ export function linkHolds(kind: LinkKind, lag: number, pred: Span, task: Span, w
   const v = b.side === "start" ? (task.start ?? task.end) : (task.end ?? task.start);
   return v === null || v >= b.min - 1e-9;
 }
+
+// Critical path (ADR-0075 amendment "critical path"). Tasks keep the dates they are planned on; a task's slack is how
+// far it can move later, whole, before it pushes the plan's finish (the latest end of the tasks taken) through its links
+// or by itself. Critical tasks have no slack (or less than none, when a link already does not hold).
+
+/** One task for the critical path: its dates as positions and the links to the tasks it waits for. */
+export interface PathTask {
+  id: number;
+  span: Span;
+  upstream: ReadonlyArray<{ id: number; kind: LinkKind; lag: number }>;
+}
+
+export interface CriticalPath {
+  /** The plan's finish: the latest end (or single date) of the tasks taken; null when none has a date. */
+  finish: number | null;
+  /** Each dated task's slack: working days on whole days, days on instants. */
+  slack: Map<number, number>;
+  /** Critical tasks (slack at most 0), in dependency order. */
+  tasks: number[];
+  /** Critical links: both tasks critical and the link is the one that leaves the predecessor no slack. */
+  links: Array<{ from: number; to: number }>;
+  /** Tasks left out because they are on a dependency loop (refused on write, ADR-0058, so only in old data). */
+  looped: number;
+}
+
+/**
+ * The critical path of a set of tasks, with the same `linkBound` as the cascade. A link's slack is how far its waiting
+ * task's bound side is past the bound (working days of the calendar on whole days, counted without the days off
+ * between; negative when the link does not hold); a task's slack is the least of its own gap to the finish and, for
+ * each task waiting for it, the link's slack plus that task's slack. Links to tasks not in the set, or with no dates,
+ * are ignored. Linear in tasks and links.
+ */
+export function criticalPath(tasks: readonly PathTask[], wholeDays: boolean, h: HolidaySet = NO_HOLIDAYS): CriticalPath {
+  // Tasks by position (dense arrays, no per-task maps or sets: the 100k bench, ADR-0075 amendment "critical path").
+  const dated = tasks.filter((t) => t.span.start !== null || t.span.end !== null);
+  const n = dated.length;
+  const index = new Map<number, number>();
+  for (let i = 0; i < n; i++) index.set(dated[i]!.id, i);
+  const endOf = (s: Span) => (s.end ?? s.start) as number;
+  let finish: number | null = null;
+  for (const t of dated) if (finish === null || endOf(t.span) > finish) finish = endOf(t.span);
+  // Successor links as a compact adjacency list (CSR): for predecessor i, entries head[i] .. head[i + 1].
+  const indegree = new Int32Array(n);
+  const count = new Int32Array(n + 1);
+  const edges: Array<{ from: number; to: number; kind: LinkKind; lag: number }> = [];
+  for (let i = 0; i < n; i++) {
+    const t = dated[i]!;
+    const ups = t.upstream;
+    for (let k = 0; k < ups.length; k++) {
+      const u = ups[k]!;
+      const from = index.get(u.id);
+      if (from === undefined || from === i) continue;
+      // A repeated predecessor counts once (the dependency field stores each link once; this guards old data).
+      let repeated = false;
+      for (let j = 0; j < k; j++) if (ups[j]!.id === u.id) repeated = true;
+      if (repeated) continue;
+      edges.push({ from, to: i, kind: u.kind, lag: u.lag });
+      indegree[i]!++;
+      count[from + 1]!++;
+    }
+  }
+  for (let i = 0; i < n; i++) count[i + 1]! += count[i]!;
+  const head = count.slice();
+  const succ = new Int32Array(edges.length);
+  const fill = count.slice(0, n);
+  for (let e = 0; e < edges.length; e++) succ[fill[edges[e]!.from]!++] = e;
+  // Dependency order (Kahn); tasks on a loop are never reached.
+  const order = new Int32Array(n);
+  let len = 0;
+  for (let i = 0; i < n; i++) if (indegree[i] === 0) order[len++] = i;
+  for (let q = 0; q < len; q++) {
+    const i = order[q]!;
+    for (let k = head[i]!; k < head[i + 1]!; k++) {
+      const to = edges[succ[k]!]!.to;
+      if (--indegree[to]! === 0) order[len++] = to;
+    }
+  }
+  /** Working days (or days) from `a` up to `b`: positive when `b` is later, the days off between not counted. */
+  const gap = (a: number, b: number): number => (!wholeDays ? b - a : b >= a ? workdaysBetween(a, b - 1, h) : -workdaysBetween(b, a - 1, h));
+  // A whole-day end is the task's last day: its gap to the finish counts the working days after it.
+  const toFinish = (t: PathTask) => (wholeDays ? gap(endOf(t.span) + 1, (finish as number) + 1) : (finish as number) - endOf(t.span));
+  const slackAt = new Float64Array(n).fill(Infinity);
+  /** Each link's slack plus its waiting task's slack, by edge. */
+  const through = new Float64Array(edges.length).fill(Infinity);
+  for (let q = len - 1; q >= 0; q--) {
+    const i = order[q]!;
+    const t = dated[i]!;
+    let best = toFinish(t);
+    for (let k = head[i]!; k < head[i + 1]!; k++) {
+      const e = succ[k]!;
+      const l = edges[e]!;
+      const b = linkBound(l.kind, l.lag, t.span, wholeDays, h);
+      if (!b) continue;
+      const s = dated[l.to]!.span;
+      const v = (b.side === "start" ? (s.start ?? s.end) : (s.end ?? s.start)) as number;
+      const total = gap(b.min, v) + slackAt[l.to]!;
+      through[e] = total;
+      if (total < best) best = total;
+    }
+    slackAt[i] = best;
+  }
+  const slack = new Map<number, number>();
+  const out: number[] = [];
+  const links: Array<{ from: number; to: number }> = [];
+  const critical = (i: number) => slackAt[i]! <= 1e-9;
+  for (let q = 0; q < len; q++) {
+    const i = order[q]!;
+    slack.set(dated[i]!.id, slackAt[i]!);
+    if (!critical(i)) continue;
+    out.push(dated[i]!.id);
+    // The links that leave the predecessor no more slack than it has.
+    for (let k = head[i]!; k < head[i + 1]!; k++) {
+      const e = succ[k]!;
+      const to = edges[e]!.to;
+      if (critical(to) && through[e]! <= slackAt[i]! + 1e-9) links.push({ from: dated[i]!.id, to: dated[to]!.id });
+    }
+  }
+  return { finish, slack, tasks: out, links, looped: n - len };
+}

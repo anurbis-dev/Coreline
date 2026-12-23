@@ -14,7 +14,7 @@
 // from a group band) draws a marquee over the bars to select. Dragging a selected bar moves or resizes every selected
 // bar by the same days, saved as one call with one undo (ADR-0071). A milestone (ADR-0075) is a diamond on its day that
 // a drag moves; a task whose link to or from a milestone does not hold is flagged, and the menus make, unmake and create
-// milestones.
+// milestones. The critical path (ADR-0075) is read from the server on request and highlighted on the bars and arrows.
 
 import { t } from "../../i18n/index.js";
 import { api } from "../../lib/api.js";
@@ -56,6 +56,10 @@ const TIP_DELAY = 450;
 const SHEET = "(max-width: 40rem), (max-height: 32rem)";
 /** A milestone's diamond, in pixels (ADR-0075). */
 const DIAMOND = 14;
+/** The critical path is read again this long after the loaded tasks last changed (ADR-0075). */
+const CRITICAL_REST = 800;
+/** A wait for the critical path shorter than this shows no "Finding…" (docs/ui-states.md rule 9). */
+const CRITICAL_QUIET = 300;
 let tipIds = 0;
 
 export class GanttPane {
@@ -112,6 +116,23 @@ export class GanttPane {
     if (e.type === "scroll" && target instanceof Element && !target.contains(this.tipBar())) return;
     this.hideTip();
   };
+  /**
+   * The critical path as last read (ADR-0075): critical tasks with their slack, critical links as "from>to", the plan's
+   * finish, and how many dated tasks were taken. Kept while it is read again, so nothing flickers.
+   * @type {{ slack: Map<number, number>, links: Set<string>, finish: string | null, unit: "workdays" | "days", considered: number } | null}
+   */
+  critical = null;
+  /** Reading it: `loading` shows after a moment; `error` until the next read. @type {"idle" | "loading" | "error"} */
+  criticalState = "idle";
+  /** What the loaded tasks were when it was last asked for, so it is read again only when they change. */
+  criticalKey = "";
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  criticalTimer = null;
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  criticalQuiet = null;
+  /** Each read's number: an answer to an older read is dropped. */
+  criticalRead = 0;
+  status = h("span", { class: "ct-gantt__status", role: "status" });
   onNames = () => {
     if (this.tipAt && !this.tip.hidden) this.drawTip(true);
   };
@@ -137,7 +158,7 @@ export class GanttPane {
     this.svg.setAttribute("aria-hidden", "true");
     this.win.rows.append(this.svg);
     this.keyHint.textContent = this.canSplit() ? `${t("gantt.keyHint")} ${t("gantt.splitHint")}` : t("gantt.keyHint");
-    this.el.append(this.bar, this.win.scroller, this.tip, this.keyHint);
+    this.el.append(this.bar, this.win.scroller, this.status, this.tip, this.keyHint);
     this.win.scroller.addEventListener("scroll", () => {
       this.hideTip();
       this.followTable();
@@ -291,9 +312,23 @@ export class GanttPane {
             t("gantt.workdays"),
           )
         : null,
+      this.gm.dependencies
+        ? h(
+            "button",
+            {
+              type: "button",
+              class: `ct-button ct-gantt__critical-toggle${config.ganttCritical ? " ct-button--active" : ""}`,
+              "aria-pressed": config.ganttCritical ? "true" : "false",
+              title: t("gantt.criticalHint"),
+              onclick: () => this.setCritical(!config.ganttCritical),
+            },
+            t("gantt.critical"),
+          )
+        : null,
       h("span", { class: "ct-gantt__spacer" }),
       iconButton({ icon: "x", label: t("gantt.close"), onclick: () => this.page.setGantt(false) }),
     );
+    this.drawStatus();
   }
 
   /** @param {number} index */
@@ -308,6 +343,122 @@ export class GanttPane {
     this.drawBar();
     this.draw();
     this.win.scroller.scrollLeft = Math.max(0, this.x(middle) - this.win.scroller.clientWidth / 2);
+  }
+
+  /**
+   * Turns the critical path's highlight on or off (ADR-0075).
+   * @param {boolean} on
+   */
+  setCritical(on) {
+    const config = this.page.config;
+    if (!config) return;
+    config.ganttCritical = on;
+    this.page.saveConfig();
+    if (!on) {
+      this.critical = null;
+      this.criticalKey = "";
+      this.criticalState = "idle";
+      this.criticalRead++;
+      if (this.criticalTimer) clearTimeout(this.criticalTimer);
+      if (this.criticalQuiet) clearTimeout(this.criticalQuiet);
+      this.criticalTimer = this.criticalQuiet = null;
+    }
+    this.drawBar();
+    this.draw();
+  }
+
+  /**
+   * Asks for the critical path again once the loaded tasks rest after a change (the first time at once). Its key is
+   * the loaded tasks' ids and versions: a change of a task's dates or links arrives as a new version.
+   */
+  followCritical() {
+    if (!this.page.config?.ganttCritical || !this.gm.dependencies) return;
+    const records = this.page.view?.records;
+    if (!records || !this.page.view?.ready) return;
+    let sum = 0;
+    for (const r of records.values()) sum = (sum + r.id * 31 + r.version * 1_000_003) % 2_147_483_647;
+    const key = `${records.size}:${sum}`;
+    if (key === this.criticalKey) return;
+    const first = this.criticalKey === "";
+    this.criticalKey = key;
+    if (this.criticalTimer) clearTimeout(this.criticalTimer);
+    this.criticalTimer = setTimeout(() => void this.readCritical(), first ? 0 : CRITICAL_REST);
+  }
+
+  async readCritical() {
+    this.criticalTimer = null;
+    const read = ++this.criticalRead;
+    // "Finding…" only for a wait long enough to see, and only when there is no answer to keep showing meanwhile.
+    if (this.criticalQuiet) clearTimeout(this.criticalQuiet);
+    this.criticalQuiet = setTimeout(() => {
+      if (read !== this.criticalRead) return;
+      this.criticalState = "loading";
+      this.drawStatus();
+    }, CRITICAL_QUIET);
+    const project = this.page.projectId;
+    try {
+      const res = /** @type {{ finish: string | null, tasks: number[], slack: number[], links: { from: number, to: number }[], unit: "workdays" | "days", considered: number }} */ (
+        await api("GET", `/tasks/critical-path${project !== null && project !== undefined ? `?project=${project}` : ""}`)
+      );
+      if (read !== this.criticalRead) return;
+      this.critical = {
+        slack: new Map(res.tasks.map((id, i) => [id, res.slack[i] ?? 0])),
+        links: new Set(res.links.map((l) => `${l.from}>${l.to}`)),
+        finish: res.finish,
+        unit: res.unit,
+        considered: res.considered,
+      };
+      this.criticalState = "idle";
+    } catch (err) {
+      if (read !== this.criticalRead) return;
+      console.warn("critical path refused", err);
+      this.criticalState = "error";
+    } finally {
+      if (read === this.criticalRead && this.criticalQuiet) {
+        clearTimeout(this.criticalQuiet);
+        this.criticalQuiet = null;
+      }
+    }
+    this.drawStatus();
+    this.win.draw();
+    if (this.tipAt && !this.tip.hidden) this.drawTip(true);
+  }
+
+  /** The critical path's state beside its toggle: finding, what it found, or that it failed with a way to retry. */
+  drawStatus() {
+    const cp = this.critical;
+    if (!this.page.config?.ganttCritical) {
+      render(this.status);
+      return;
+    }
+    if (this.criticalState === "error") {
+      render(
+        this.status,
+        h("span", { class: "ct-gantt__status-error" }, t("gantt.criticalFailed")),
+        h("button", { type: "button", class: "ct-button ct-button--small", onclick: () => void this.readCritical() }, t("gantt.retry")),
+      );
+      return;
+    }
+    if (!cp) {
+      render(this.status, this.criticalState === "loading" ? t("gantt.criticalLoading") : "");
+      return;
+    }
+    if (!cp.slack.size) {
+      render(this.status, t(cp.considered ? "gantt.criticalNone" : "gantt.criticalNoDates"));
+      return;
+    }
+    const late = Math.min(0, ...cp.slack.values());
+    const fmt = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", timeZone: cp.unit === "workdays" ? "UTC" : undefined });
+    const finish = cp.finish ? fmt.format(new Date(cp.unit === "workdays" ? `${cp.finish}T00:00:00Z` : cp.finish)) : "";
+    // Separate phrases, each with its own plural: how many, how late (when a link on the path does not hold), the finish.
+    const parts = [t("gantt.criticalCount", { count: cp.slack.size })];
+    if (late < 0) parts.push(t(cp.unit === "days" ? "gantt.criticalLateDays" : "gantt.criticalLateWorkdays", { count: Math.round(-late * 10) / 10 }));
+    if (finish) parts.push(t("gantt.criticalFinish", { finish }));
+    render(
+      this.status,
+      h("span", { class: late < 0 ? "ct-gantt__status-late" : "" }, parts.join(" · ")),
+      this.criticalState === "loading" ? h("span", { class: "ct-gantt__status-busy", "aria-label": t("gantt.criticalLoading") }) : null,
+    );
   }
 
   /** @param {number} day */
@@ -348,6 +499,7 @@ export class GanttPane {
     this.win.draw();
     this.matchHeight();
     this.syncFrom();
+    this.followCritical();
     // Today a quarter of the way in, the first time the pane has a width.
     if (!this.placed && this.win.scroller.clientWidth > 0) {
       this.placed = true;
@@ -495,7 +647,7 @@ export class GanttPane {
     const el = h(
       "div",
       {
-        class: `ct-gantt__task${milestone ? " ct-gantt__task--milestone" : ""}${segments ? " ct-gantt__task--split" : ""}${early ? " ct-gantt__task--early" : ""}${misses ? " ct-gantt__task--misses" : ""}${this.pending.has(record.id) ? " ct-gantt__task--saving" : ""}${page.selected.has(record.id) ? " ct-gantt__task--selected" : ""}`,
+        class: `ct-gantt__task${milestone ? " ct-gantt__task--milestone" : ""}${segments ? " ct-gantt__task--split" : ""}${early ? " ct-gantt__task--early" : ""}${misses ? " ct-gantt__task--misses" : ""}${this.critical?.slack.has(record.id) ? " ct-gantt__task--critical" : ""}${this.pending.has(record.id) ? " ct-gantt__task--saving" : ""}${page.selected.has(record.id) ? " ct-gantt__task--selected" : ""}`,
         "aria-selected": page.selected.has(record.id) ? "true" : "false",
         "data-task": record.id,
         tabindex: "0",
@@ -594,6 +746,8 @@ export class GanttPane {
     this.svg.setAttribute("height", String(height));
     /** @type {string[]} */
     const paths = [];
+    /** Links on the critical path (ADR-0075), drawn over the others. @type {string[]} */
+    const criticalPaths = [];
     /** @type {{ d: string, task: number, up: number, kind: string, label: string, x: number, y: number, end: boolean }[]} */
     const hits = [];
     for (const [id, to] of placed) {
@@ -606,7 +760,8 @@ export class GanttPane {
         const fromEdges = this.edges(from.bar);
         const toEdges = this.edges(to.bar);
         const d = linkPath(link.kind, { ...fromEdges, y: from.y }, { ...toEdges, y: to.y });
-        paths.push(d);
+        if (this.critical?.links.has(`${link.id}>${id}`)) criticalPaths.push(d);
+        else paths.push(d);
         const end = link.kind === "ff" || link.kind === "sf";
         hits.push({ d, task: id, up: link.id, kind: link.kind, label: linkTermLabel(link.kind, link.lag), x: end ? toEdges.x1 : toEdges.x0, y: to.y, end });
       }
@@ -675,7 +830,7 @@ export class GanttPane {
       text.textContent = hit.label;
       return text;
     });
-    this.svg.replaceChildren(...paths.map((d) => path(d, "ct-gantt__arrow")), ...stubs.map((d) => path(d, "ct-gantt__arrow ct-gantt__arrow--off")), ...labels, ...hitPaths);
+    this.svg.replaceChildren(...paths.map((d) => path(d, "ct-gantt__arrow")), ...criticalPaths.map((d) => path(d, "ct-gantt__arrow ct-gantt__arrow--critical")), ...stubs.map((d) => path(d, "ct-gantt__arrow ct-gantt__arrow--off")), ...labels, ...hitPaths);
   }
 
   /** The page's row of each task. */
@@ -857,6 +1012,9 @@ export class GanttPane {
   /** The pane is replaced or closed: a move made with the keys is saved now. */
   dispose() {
     if (this.nudge) this.commitNudge();
+    this.criticalRead++;
+    if (this.criticalTimer) clearTimeout(this.criticalTimer);
+    if (this.criticalQuiet) clearTimeout(this.criticalQuiet);
     this.focusTask = null;
     this.hideTip();
     links.removeEventListener(NAMES_EVENT, this.onNames);
@@ -1048,6 +1206,9 @@ export class GanttPane {
     if (tip.workdays !== null) rows.push([tip.segments.length ? t("gantt.tipTotal", { count: tip.segments.length }) : t("gantt.tipDuration"), workdays(tip.workdays)]);
     if (statusField && tip.status) rows.push([statusField.label, tip.status]);
     if (gm.assignees) rows.push([gm.assignees.label, tip.assignees.length ? tip.assignees.join(", ") : t("gantt.tipNobody")]);
+    // On the critical path (ADR-0075): no slack, or how late its path already is.
+    const slack = this.critical?.slack.get(record.id);
+    if (slack !== undefined) rows.push([t("gantt.critical"), slack < 0 ? t(this.critical?.unit === "days" ? "gantt.criticalLateDays" : "gantt.criticalLateWorkdays", { count: Math.round(-slack * 10) / 10 }) : t("gantt.criticalNoSlack")]);
     // Milestones missed (ADR-0075); a milestone lists the tasks that miss it.
     const misses = this.misses(record, bar).map((m) => t(m.side === "awaited" ? "gantt.missesMilestone" : "gantt.breaksMilestone", { milestone: this.taskName(m.id) }));
     const missedBy = this.missedBy(record, bar).map((id) => this.taskName(id));

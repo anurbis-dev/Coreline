@@ -1185,4 +1185,13 @@ describe("coreline tasks on the starter setup (ADR-0059)", { skip: skipWithoutDb
     await cli(["milestones", "set", String(ids.b), "--off"]);
     assert.deepEqual([(await read(ids.b!)).start, (await read(ids.b!)).due, (await read(ids.b!)).milestone], ["2027-02-08", "2027-02-08", false]);
   });
+
+  test("gantt critical-path: the chain to the plan's finish (ADR-0075)", async () => {
+    // After the milestone test: a runs Mon 1 to Fri 5 February, b waits for it on Monday the 8th, the last day of the plan.
+    const cp = await cli(["gantt", "critical-path", "--project", String(ids.project)]);
+    assert.equal(cp.finish, "2027-02-08");
+    assert.deepEqual(cp.tasks, [ids.a, ids.b]);
+    assert.deepEqual(cp.links, [{ from: ids.a, to: ids.b }]);
+    assert.deepEqual(cp.slack, [0, 0]);
+  });
 });

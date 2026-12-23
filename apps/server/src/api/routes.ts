@@ -15,6 +15,7 @@ import { checkWorkloadModel, isWorkloadModel, workloadFor } from "../people/work
 import { MAX_PEOPLE, MAX_WEEKS, readWorkload, readWorkloadCell } from "../people/workload.ts";
 import { applyTemplates, autoTemplates, MAX_APPLY_RECORDS } from "../tasks/templates.ts";
 import { MAX_MOVES, scheduleTask, type ScheduleInput } from "../tasks/schedule.ts";
+import { readCriticalPath } from "../tasks/critical-path.ts";
 import { importRecords, MAX_IMPORT_ROWS, type ImportInput } from "../data/import.ts";
 import { inContext, overviewFor, READS, readRequest, type ReadKind } from "./overview.ts";
 
@@ -773,6 +774,14 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
           if (!one && ["start", "end", "pauses"].some((k) => k in body)) throw new QueryError("with moves, start, end and pauses go in each move");
           return withSchemaRetry(req, (schema, access) => scheduleTask(deps.pool, schema, access, body as unknown as ScheduleInput));
         },
+      );
+
+      // The critical path of a project's plan (ADR-0075 amendment "critical path"), computed on request with the reader's
+      // permissions: the tasks with no slack before the plan's finish, and the links between them that leave none.
+      api.get(
+        "/tasks/critical-path",
+        { schema: { querystring: { type: "object", additionalProperties: false, properties: { project: { type: "integer", minimum: 1 } } } } },
+        async (req) => withSchemaRetry(req, (schema, access) => readCriticalPath(deps.pool, schema, access, req.query as { project?: number })),
       );
 
       const queryBody = {
