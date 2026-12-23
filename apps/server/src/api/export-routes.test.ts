@@ -7,6 +7,7 @@ import { MetaService } from "../meta/meta.ts";
 import { AuthService } from "../auth/auth.ts";
 import { PermissionService } from "../auth/permissions.ts";
 import { createTestDb, skipWithoutDb, type TestDb } from "../db/testing.ts";
+import { LinkNames } from "../data/export.ts";
 
 describe("CSV export (ADR-0084)", { skip: skipWithoutDb }, () => {
   let db: TestDb;
@@ -63,11 +64,14 @@ describe("CSV export (ADR-0084)", { skip: skipWithoutDb }, () => {
       { entityType: "asset", ops: ["view"], where: { field: "code", op: "is_not", value: "a3" } },
       { entityType: "sequence", ops: ["view"], fields: { view: ["code"] } },
     ]);
+    await auth.createUser({ login: "cy", name: "Cy", password: "cy-password-12" });
     await perms.assignRole("limited", { userId: 2 });
-    app = buildApp({ checkDatabase: async () => {}, version: "test", api: { pool: db.pool, meta, auth, perms, secureCookies: false } });
+    await perms.assignRole("limited", { userId: 3 });
+    app = buildApp({ checkDatabase: async () => {}, version: "test", api: { pool: db.pool, meta, auth, perms, secureCookies: false, exportIdleMs: 1500 } });
     for (const [who, pw] of [
       ["admin", "admin-password"],
       ["bob", "bob-password-1"],
+      ["cy", "cy-password-12"],
     ] as const)
       tokens[who] = (await auth.login(who, pw))!.token;
     const P = { type: "project", ref: "p" };
@@ -208,39 +212,62 @@ describe("CSV export (ADR-0084)", { skip: skipWithoutDb }, () => {
     assert.equal((await call("admin", "/api/export/csv", { view: id, type: "shot" })).status, 400);
   });
 
-  test("a client that goes away mid-file releases the cursor; at most two exports stream at once", async () => {
+  test("exports are limited per person and per server; a client that stops reading or goes away gives its cursor back", async () => {
     const address = await app.listen({ port: 0, host: "127.0.0.1" });
     // Files far larger than the socket buffers, so a client that stops reading holds its export open.
     await db.pool.query(`UPDATE e_shot SET data = jsonb_set(data, '{note}', to_jsonb(repeat('x', 8000))) WHERE NOT data ? 'note' OR data->'note' = 'null'`);
     const body = JSON.stringify({ type: "shot", columns: ["code", "note", "tags"], sort: [{ field: "code" }] });
-    const open = () => {
-      const ac = new AbortController();
-      const res = fetch(`${address}/api/export/csv`, { method: "POST", headers: { authorization: `Bearer ${tokens.admin}`, "content-type": "application/json" }, body, signal: ac.signal });
-      return { ac, res };
+    const post = (who: string, signal?: AbortSignal) =>
+      fetch(`${address}/api/export/csv`, { method: "POST", headers: { authorization: `Bearer ${tokens[who]}`, "content-type": "application/json" }, body, ...(signal ? { signal } : {}) });
+    const busy = async (who: string) => {
+      const r = await post(who);
+      assert.equal(r.status, 429, who);
+      assert.equal(((await r.json()) as { error: { code: string } }).error.code, "busy");
     };
-    // Two downloads that read their first bytes and then stall: the third is told to wait.
-    const a = open();
-    const b = open();
-    const readers = await Promise.all(
-      [a, b].map(async (x) => {
-        const reader = (await x.res).body!.getReader();
-        assert.ok((await reader.read()).value!.length > 0);
-        return reader;
-      }),
-    );
-    const third = await fetch(`${address}/api/export/csv`, { method: "POST", headers: { authorization: `Bearer ${tokens.admin}`, "content-type": "application/json" }, body });
-    assert.equal(third.status, 429);
-    assert.equal(((await third.json()) as { error: { code: string } }).error.code, "busy");
-    for (const [i, x] of [a, b].entries()) {
-      await readers[i]!.cancel().catch(() => {});
+    const inUse = () => db.pool.totalCount - db.pool.idleCount;
+    const settle = async () => {
+      for (let i = 0; i < 200 && inUse() > 0; i++) await new Promise((r) => setTimeout(r, 20));
+    };
+    // A download that reads its first bytes and then stalls.
+    const stall = async (who: string) => {
+      const ac = new AbortController();
+      const reader = (await post(who, ac.signal)).body!.getReader();
+      assert.ok((await reader.read()).value!.length > 0);
+      return { ac, reader };
+    };
+    const a = await stall("admin");
+    await busy("admin");
+    const b = await stall("bob");
+    await busy("cy");
+    // Nobody reads: after the idle time (1.5 s here) both exports end and give back their connections and slots.
+    await new Promise((r) => setTimeout(r, 2500));
+    await settle();
+    assert.equal(inUse(), 0, "the stalled exports' cursors are back in the pool");
+    for (const x of [a, b]) {
+      await x.reader.cancel().catch(() => {});
       x.ac.abort();
     }
-    for (let i = 0; i < 100 && db.pool.totalCount - db.pool.idleCount > 0; i++) await new Promise((r) => setTimeout(r, 20));
-    assert.equal(db.pool.totalCount - db.pool.idleCount, 0, "the cursors' connections are back in the pool");
-    const after = await fetch(`${address}/api/export/csv`, { method: "POST", headers: { authorization: `Bearer ${tokens.admin}`, "content-type": "application/json" }, body });
+    // A client that goes away mid-file.
+    const c = await stall("cy");
+    await c.reader.cancel().catch(() => {});
+    c.ac.abort();
+    await settle();
+    assert.equal(inUse(), 0, "an abandoned download's cursor is back in the pool");
+    const after = await post("admin");
     assert.equal(after.status, 200);
     assert.equal(parseCsv(await after.text()).length, 2501, "and exports run again");
     await db.pool.query(`UPDATE e_shot SET data = data - 'note' WHERE length(data->>'note') = 8000`);
+  });
+
+  test("link names stay whole across batches when the name cache starts again", async () => {
+    const schema = await new MetaService(db.pool).load();
+    const access = await new PermissionService(db.pool).accessFor((await new AuthService(db.pool).getUser(1))!, schema);
+    const [a1, a2, a3] = (await db.pool.query("SELECT id FROM e_asset ORDER BY id")).rows.map((r) => ({ type: "asset", id: Number(r.id) }));
+    const names = new LinkNames(db.pool, access, 1);
+    await names.load([a1!, a2!]);
+    // The cache is past its limit: the next batch starts it again, and still finds the name it needs.
+    await names.load([a1!, a3!]);
+    assert.deepEqual([names.get(a1!), names.get(a3!)], ["a1", "a3"]);
   });
 
   test("bad input is refused before any byte is sent", async () => {

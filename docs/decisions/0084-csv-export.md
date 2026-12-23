@@ -23,7 +23,7 @@ Measured (`tools/bench/src/export.ts`, `docs/benchmarks/2026-12-23-csv-export.md
 ### Reading the rows
 
 1. **Keyset pages through `queryRecords`** (as `/query`). Each page sorts the whole filtered set again: 2.6 s for the sorted 100k case, against 1.7 s for a cursor, and growing with the square of the row count; pages also come from different moments.
-2. **One server-side cursor** (`DECLARE ... NO SCROLL CURSOR` in a `REPEATABLE READ READ ONLY` transaction, `FETCH 1000` per step). One sort, one snapshot (every row from the same moment), flat memory. It holds a database connection for the download's length. Chosen; at most two exports stream at once per server process (`MAX_CONCURRENT_EXPORTS`, a third gets 429 `busy`), so readers and writers always keep connections.
+2. **One server-side cursor** (`DECLARE ... NO SCROLL CURSOR` in a `REPEATABLE READ READ ONLY` transaction, `FETCH 1000` per step). One sort, one snapshot (every row from the same moment), flat memory. It holds a database connection for the download's length. Chosen; at most two exports stream at once per server process (`MAX_CONCURRENT_EXPORTS`) and one per person (`MAX_EXPORTS_PER_USER`), others get 429 `busy`, so readers and writers always keep connections and one reader cannot take every slot. An export whose client reads nothing for 60 s, or that runs over 15 minutes, is ended (its cursor rolled back, its slot freed): a stalled or vanished client cannot hold a snapshot open.
 
 The statement is the same one `queryRecords` builds (`recordsSql`: the reader's row conditions, link paths under their own conditions, query field values), without limit or cursor. Path columns and the names of linked records are read per batch of 1,000 through the existing permission-checked code (`computeColumns`, `queryRecords`).
 
@@ -50,6 +50,6 @@ An export is a read. The journal records changes (rule 2) and feeds activity, no
 
 ## Consequences
 
-- A slow client holds one of two export slots and a connection while it reads; a third export waits for the slot (429, retried by the person). Watch the log line's `ms` once real studios use it.
+- A slow client holds one of two export slots and a connection while it reads, at most 60 s without reading and 15 minutes in all; a third export, or a second one of the same person, is refused with 429 and retried by the person. Watch the log line's `ms` once real studios use it.
 - The browser keeps the whole file in memory before saving it (12 MB for 100k rows); fine for the grid's 100k-row limit. A file far larger would need the File System Access API or a link, a later decision.
 - Rows changed while an export streams come as they were when it started.

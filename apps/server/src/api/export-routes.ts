@@ -14,6 +14,12 @@ import { MAX_VIEW_IDS } from "../data/query.ts";
 
 /** Exports streaming at once in this process; each holds a database connection for its cursor. */
 export const MAX_CONCURRENT_EXPORTS = 2;
+/** Exports one person may stream at once, so one reader cannot take every slot. */
+export const MAX_EXPORTS_PER_USER = 1;
+/** A client that reads nothing for this long loses its export (the cursor and the slot are given back). */
+export const EXPORT_IDLE_MS = 60_000;
+/** No export streams longer than this, however steadily it is read. */
+export const EXPORT_MAX_MS = 15 * 60_000;
 
 export class ExportBusyError extends Error {}
 
@@ -22,9 +28,12 @@ const TIME_ZONE = { type: "string", maxLength: 64, pattern: "^[A-Za-z_]+(/[A-Za-
 
 export function registerExportRoutes(
   api: FastifyInstance,
-  deps: { pool: pg.Pool; accessOf: (req: FastifyRequest) => Promise<Access>; schema: () => Promise<LoadedSchema>; files?: PictureSource },
+  deps: { pool: pg.Pool; accessOf: (req: FastifyRequest) => Promise<Access>; schema: () => Promise<LoadedSchema>; files?: PictureSource; idleMs?: number; maxMs?: number },
 ): void {
   let running = 0;
+  const perUser = new Map<number, number>();
+  const idleMs = deps.idleMs ?? EXPORT_IDLE_MS;
+  const maxMs = deps.maxMs ?? EXPORT_MAX_MS;
   api.post(
     "/export/csv",
     {
@@ -80,14 +89,19 @@ export function registerExportRoutes(
       if (b.bom !== undefined) input.bom = b.bom;
       if (b.separator) input.separator = b.separator;
 
+      const user = access.user.id;
+      if ((perUser.get(user) ?? 0) >= MAX_EXPORTS_PER_USER) throw new ExportBusyError("your other export is still running; wait for it to finish");
       if (running >= MAX_CONCURRENT_EXPORTS) throw new ExportBusyError("other exports are running; try again in a moment");
       running++;
+      perUser.set(user, (perUser.get(user) ?? 0) + 1);
       let done = false;
       const finish = () => {
-        if (!done) {
-          done = true;
-          running--;
-        }
+        if (done) return;
+        done = true;
+        running--;
+        const n = (perUser.get(user) ?? 1) - 1;
+        if (n > 0) perUser.set(user, n);
+        else perUser.delete(user);
       };
       let exp: Awaited<ReturnType<typeof exportCsv>>;
       try {
@@ -96,16 +110,40 @@ export function registerExportRoutes(
         finish();
         throw e;
       }
+      // The client may have gone while the export was prepared: its close event is past, so give the cursor back now.
+      if (reply.raw.destroyed || req.raw.socket?.destroyed) {
+        await exp.abort();
+        finish();
+        return reply;
+      }
       const stream = Readable.from(exp.chunks, { objectMode: false });
       const started = performance.now();
+      // A client that stops reading, or a download that never ends, would hold a slot and a snapshot: both end it.
+      let lastRows = -1;
+      let lastMove = started;
+      const watch = setInterval(
+        () => {
+          const now = performance.now();
+          const rows = exp.progress().rows;
+          if (rows !== lastRows) {
+            lastRows = rows;
+            lastMove = now;
+          }
+          if (now - lastMove > idleMs || now - started > maxMs) stream.destroy(new Error(now - started > maxMs ? "export took too long" : "client stopped reading"));
+        },
+        Math.min(5000, Math.max(20, idleMs / 4)),
+      );
+      watch.unref();
       stream.on("close", () => {
-        finish();
+        clearInterval(watch);
+        // A stream destroyed before its first read never ran the generator: its cursor is released here.
+        void exp.abort().finally(finish);
         // An export is a read: no journal event (ADR-0084), but a log line says who took what, for operations.
         const p = exp.progress();
         req.log.info(
           {
             export: {
-              user: access.user.id,
+              user,
               type: input.type,
               rows: p.rows,
               columns: exp.columns,
@@ -120,7 +158,6 @@ export function registerExportRoutes(
       });
       reply.raw.on("close", () => {
         if (!reply.raw.writableFinished) stream.destroy();
-        void exp.abort();
       });
       return reply
         .header("content-type", `text/csv; charset=utf-8`)

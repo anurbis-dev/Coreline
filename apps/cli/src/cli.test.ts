@@ -548,6 +548,8 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     assert.equal((await cli("admin", ["export", "csv", "plate", "--separator", "|"])).code, EXIT.usage);
     assert.equal((await cli("admin", ["export", "csv", "plate", "--view", "1", "--filter", "{}"])).code, EXIT.usage);
     assert.equal((await cli("admin", ["export", "csv", "plate", "--columns", "nope"])).code, EXIT.invalid);
+    const unwritable = await cli("admin", ["export", "csv", "plate", "--out", join(dir, "no-such-folder", "x.csv")]);
+    assert.deepEqual([unwritable.code, /cannot write/.test(unwritable.error.message)], [EXIT.usage, true]);
   });
 
   test("ordered lists of links (ADR-0043)", async () => {

@@ -69,6 +69,8 @@ export interface ApiDeps {
   secureCookies: boolean;
   /** Uploads and media (ADR-0013); without it file routes answer 503. */
   files?: FileService;
+  /** CSV exports (ADR-0084): how long a client may read nothing before its export ends; tests shorten it. */
+  exportIdleMs?: number;
   /** Login signed in without a password from this machine (ADR-0029); unset in every deployment. */
   localSignIn?: string;
   /** Path templates (ADR-0016); one is created when not given. */
@@ -174,7 +176,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
           (await queryRecords(deps.pool, access.schema, { type: PROJECT_TYPE, filter: { field: "id", op: "is", value: project }, limit: 1 }, access)).records.length > 0,
       });
       registerSearchRoutes(api, { pool: deps.pool, accessOf });
-      registerExportRoutes(api, { pool: deps.pool, accessOf, schema: () => schemas.get(), ...(deps.files ? { files: deps.files } : {}) });
+      registerExportRoutes(api, { pool: deps.pool, accessOf, schema: () => schemas.get(), ...(deps.files ? { files: deps.files } : {}), ...(deps.exportIdleMs ? { idleMs: deps.exportIdleMs } : {}) });
       registerJournalRoutes(api, { pool: deps.pool, requireAdmin });
       registerMemberRoutes(api, { pool: deps.pool, perms: deps.perms, accessOf, requireAdmin, schema: () => schemas.get(), reload: () => schemas.reload() });
       registerDeckRoutes(api, { pool: deps.pool, decks: deps.decks ?? new DeckRouter(), signedIn, accessOf });

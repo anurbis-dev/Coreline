@@ -15,7 +15,7 @@ export const EXPORT_BATCH = 1000;
 /** Columns in one export; a grid shows fewer. */
 export const MAX_EXPORT_COLUMNS = 200;
 /** Names of linked records kept during one export; past it the cache starts again (memory stays bounded). */
-const NAME_CACHE = 50_000;
+export const NAME_CACHE = 50_000;
 
 export interface ExportInput {
   type: string;
@@ -83,13 +83,15 @@ function choiceLabels(schema: LoadedSchema, f: FieldMeta | undefined): Map<strin
  * Names of linked records as the reader sees them: the display field of records their row condition lets them see,
  * nothing for the others (so a hidden record leaves no name in the file).
  */
-class LinkNames {
+export class LinkNames {
   private readonly names = new Map<string, string | null>();
   private readonly pool: pg.Pool;
   private readonly access: Access;
-  constructor(pool: pg.Pool, access: Access) {
+  private readonly limit: number;
+  constructor(pool: pg.Pool, access: Access, limit = NAME_CACHE) {
     this.pool = pool;
     this.access = access;
+    this.limit = limit;
   }
 
   get(ref: EntityRef): string | undefined {
@@ -97,6 +99,8 @@ class LinkNames {
   }
 
   async load(refs: Iterable<EntityRef>): Promise<void> {
+    // Cleared before the batch looks at it, so a name this batch finds cached is still there when its cells are written.
+    if (this.names.size > this.limit) this.names.clear();
     const want = new Map<string, Set<number>>();
     for (const r of refs) {
       if (this.names.has(`${r.type}:${r.id}`)) continue;
@@ -105,7 +109,6 @@ class LinkNames {
       ids.add(r.id);
     }
     if (!want.size) return;
-    if (this.names.size > NAME_CACHE) this.names.clear();
     for (const [type, idSet] of want) {
       const t = this.access.schema.types.get(type);
       const display = t?.displayField && t.fields.has(t.displayField) ? t.displayField : null;

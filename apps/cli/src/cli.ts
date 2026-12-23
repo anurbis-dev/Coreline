@@ -467,23 +467,26 @@ async function exportFile(rest: string[], io: Io): Promise<unknown> {
   const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
   let bytes = 0;
   if (values.out) {
+    // The file and the response as one pipeline: a failure on either side (no such folder, a full disk, a cut
+    // connection) ends both and is reported, never left unhandled.
     const { createWriteStream } = await import("node:fs");
+    const { pipeline } = await import("node:stream/promises");
+    const { Readable, Transform } = await import("node:stream");
     const file = createWriteStream(values.out);
-    const done = new Promise<void>((resolve, reject) => {
-      file.on("finish", resolve);
-      file.on("error", reject);
+    let fileError: Error | null = null;
+    file.on("error", (e) => (fileError = e));
+    const counter = new Transform({
+      transform(chunk: Buffer, _enc, cb) {
+        bytes += chunk.length;
+        cb(null, chunk);
+      },
     });
     try {
-      for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
-        bytes += chunk.length;
-        if (!file.write(chunk)) await new Promise<void>((r) => file.once("drain", () => r()));
-      }
+      await pipeline(Readable.fromWeb(res.body as import("node:stream/web").ReadableStream<Uint8Array>), counter, file);
     } catch (e) {
-      file.destroy();
+      if (fileError) throw new CliError(EXIT.usage, `cannot write ${values.out}: ${(fileError as Error).message}`);
       throw new CliError(EXIT.server, `the export stopped before its end: ${(e as Error).message}; ${values.out} is incomplete`);
     }
-    file.end();
-    await done;
     return { written: values.out, bytes };
   }
   let whole = "";
