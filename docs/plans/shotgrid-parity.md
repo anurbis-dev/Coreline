@@ -62,7 +62,7 @@ Best practice taken from ShotGrid (menu on the selection), Airtable (right-click
 | # | Stage | PRs (each small) |
 |---|---|---|
 | 1 | `stage/p27-row-menu` | (1) row context menu with the selection rule, Open / new tab / copy link, and the batch bar's existing actions moved in; (2) multi-field edit dialog on `bulk/update` (set, clear, shift, add/remove), then its dry run listing refused records; (3) delete and restore: bulk delete route + CLI, confirmation, Undo, "Show deleted" toggle |
-| 2 | `stage/p28-grid-keys` | (1) active cell, arrows, Enter / F2 edit, Tab, Escape; (2) copy as TSV, paste into a column through the import converter (`match` by id, dry run first); "Fill down"; (3) duplicate |
+| 2 | `stage/p28-grid-keyboard` (done, ADR-0083) | active cell, arrows, Enter / F2 edit, Tab, Escape; copy as TSV, paste into a range through the import converter (`match` by id, one request, Undo); fill down, clear, fill handle (duplicate was done in p27) |
 | 3 | `stage/p29-export` | (1) CSV export route of a view as the reader sees it + `coreline export`; (2) paste a spreadsheet range into the import page; "Add another" in the create dialog |
 | 4 | `stage/p30-email` | (1) SMTP adapter and per-person email setting; (2) digests and email for notification rules |
 | 5 | `stage/p31-webhooks` | ADR; (1) webhooks on journal events with a filter, signed, retried by pg-boss, CLI; (2) "when X then set Y" automations as data |

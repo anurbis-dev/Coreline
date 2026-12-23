@@ -14,6 +14,8 @@ export const MAX_IMPORT_ROWS = 5000;
 /** Rows described in the answer; the counts cover all of them. */
 const MAX_ROWS_SHOWN = 500;
 const NOT_IMPORTABLE = new Set(["file", "image", "date_ranges", "link_terms"]);
+/** The match key that maps a column of record ids (ADR-0083). */
+const ID = "id";
 
 export interface ImportInput {
   type: string;
@@ -21,8 +23,13 @@ export interface ImportInput {
   /** A field key per column, or null to skip the column. */
   columns: Array<string | null>;
   rows: string[][];
-  /** The field whose value finds the record a row updates. */
+  /**
+   * The field whose value finds the record a row updates. "id" (ADR-0083: paste into the grid) maps a column of
+   * record ids: every row then updates the record with that id and no row creates one.
+   */
   match?: string;
+  /** What an empty cell means: left as it is (the default), or cleared (a paste of empty cells, ADR-0083). */
+  blanks?: "skip" | "clear";
   dryRun?: boolean;
   timeZone?: string;
 }
@@ -176,8 +183,18 @@ function convert(schema: LoadedSchema, f: FieldMeta, text: string, timeZone: str
       const bad = keys.find(([, k]) => k === null);
       return bad ? fail(`"${bad[0]}" is not a choice of ${f.label}`) : ok(keys.map(([, k]) => k));
     }
-    case "tags":
+    case "tags": {
+      // A JSON list keeps tags holding a comma or a semicolon whole (the grid's exact values, ADR-0083).
+      if (s.startsWith("[")) {
+        try {
+          const v: unknown = JSON.parse(s);
+          if (Array.isArray(v) && v.every((x) => typeof x === "string")) return ok(v.map((x) => x.trim()).filter(Boolean));
+        } catch {
+          // Not JSON: a list as written.
+        }
+      }
       return ok(list(s));
+    }
     case "entity":
       return ok({ link: s });
     case "multi_entity":
@@ -209,8 +226,13 @@ export async function importRecords(pool: pg.Pool, schema: LoadedSchema, access:
   if (type.projectScoped && input.project === undefined) throw new QueryError(`"${type.key}" is project-scoped: give the project to import into`);
   const project = type.projectScoped ? (input.project as number) : null;
   // The mapped columns: a field each, visible, importable, used once.
+  const byId = input.match === ID;
+  const idCol = byId ? input.columns.indexOf(ID) : -1;
+  if (byId && idCol < 0) throw new QueryError(`the match field "${ID}" is not mapped to a column`);
+  if (byId && input.columns.filter((c) => c === ID).length > 1) throw new QueryError("each field may be mapped to one column");
+  const clear = input.blanks === "clear";
   const fields: Array<FieldMeta | null> = input.columns.map((key, i) => {
-    if (key === null) return null;
+    if (key === null || (byId && i === idCol)) return null;
     const f = type.fields.get(key);
     if (!f || f.builtin) throw new QueryError(`column ${i + 1}: "${type.key}" has no field "${key}" you may import`);
     if (NOT_IMPORTABLE.has(f.def.type)) throw new QueryError(`column ${i + 1}: ${f.label} is a ${f.def.type} field and cannot be imported`);
@@ -219,8 +241,8 @@ export async function importRecords(pool: pg.Pool, schema: LoadedSchema, access:
   });
   const keys = fields.filter((f): f is FieldMeta => f !== null).map((f) => f.def.key);
   if (new Set(keys).size !== keys.length) throw new QueryError("each field may be mapped to one column");
-  const matchCol = input.match === undefined ? -1 : input.columns.indexOf(input.match);
-  if (input.match !== undefined && matchCol < 0) throw new QueryError(`the match field "${input.match}" is not mapped to a column`);
+  const matchCol = input.match === undefined || byId ? -1 : input.columns.indexOf(input.match);
+  if (input.match !== undefined && !byId && matchCol < 0) throw new QueryError(`the match field "${input.match}" is not mapped to a column`);
 
   const errors: ImportResult["errors"] = [];
   // Converted rows: field → value (links still as text).
@@ -228,7 +250,13 @@ export async function importRecords(pool: pg.Pool, schema: LoadedSchema, access:
     const out: Record<string, unknown> = {};
     fields.forEach((f, c) => {
       const text = cells[c] ?? "";
-      if (!f || !text.trim()) return;
+      if (!f) return;
+      if (!text.trim()) {
+        // Lists too: the write stores an empty list as no value. The match column is never cleared: an empty key is
+        // a row that cannot be matched.
+        if (clear && c !== matchCol) out[f.def.key] = null;
+        return;
+      }
       const cell = convert(schema, f, text, input.timeZone);
       if (cell.ok) out[f.def.key] = cell.value;
       else errors.push({ row: r + 1, column: c + 1, message: cell.message });
@@ -259,6 +287,25 @@ export async function importRecords(pool: pg.Pool, schema: LoadedSchema, access:
     }
   }
 
+  // Records by id (ADR-0083), among live records of the type the reader may see (in the project).
+  const byIdFound = new Map<number, StoredRecord>();
+  const rowIds: Array<number | null> = [];
+  if (byId) {
+    input.rows.forEach((cells, i) => {
+      const text = (cells[idCol] ?? "").trim().replace(/^#/, "");
+      const id = /^\d{1,15}$/.test(text) ? Number(text) : null;
+      rowIds.push(id);
+      if (id === null && (cells ?? []).some((c) => c.trim())) errors.push({ row: i + 1, column: idCol + 1, message: text ? `"${text}" is not a record id` : "the record id is empty" });
+    });
+    const wanted = [...new Set(rowIds.filter((id): id is number => id !== null))];
+    for (let i = 0; i < wanted.length; i += 1000) {
+      const chunk = wanted.slice(i, i + 1000);
+      const filter = { and: [{ field: "id", op: "in", value: chunk }, ...(project !== null ? [{ field: "project", op: "is", value: { type: "project", id: project } }] : [])] };
+      const page = await queryRecords(pool, view, { type: type.key, filter, limit: chunk.length }, access);
+      for (const rec of page.records) byIdFound.set(rec.id, rec);
+    }
+  }
+
   const rows: ImportRow[] = [];
   const ops: WriteOp[] = [];
   const opRow: number[] = [];
@@ -270,7 +317,15 @@ export async function importRecords(pool: pg.Pool, schema: LoadedSchema, access:
     // A blank line (a spreadsheet's trailing rows) is no record.
     if (failed.has(r) || (input.rows[i] ?? []).every((c) => !c.trim())) return;
     let target: StoredRecord | null = null;
-    if (matchCol >= 0) {
+    if (byId) {
+      const id = rowIds[i];
+      if (id === null || id === undefined) return;
+      target = byIdFound.get(id) ?? null;
+      if (!target) {
+        errors.push({ row: r, column: idCol + 1, message: `record #${id} is not there or you may not see it` });
+        return;
+      }
+    } else if (matchCol >= 0) {
       const mf = fields[matchCol]!;
       if (values[mf.def.key] === undefined) {
         errors.push({ row: r, column: matchCol + 1, message: `${mf.label} is empty: the row cannot be matched` });

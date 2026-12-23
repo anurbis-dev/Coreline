@@ -74,6 +74,8 @@ Dependencies deps list ID | deps add ID --on ID [--type fs|ss|ff|sf] [--lag N] |
              deps remove ID --on ID | deps setup   (ADR-0075; lag in working days, a lead as --lag=-2; setup adds the terms field)
 Milestones   milestones list [--project ID] | milestones set ID [--off] | milestones setup   (ADR-0075; a checked task is a
                   milestone on its end's day; list names the tasks that miss each; setup adds the checkbox)
+Gantt        gantt critical-path [--project ID]   (ADR-0075; the tasks with no slack before the plan's finish, and the links that
+                  leave none; slack in working days, below 0 when a link does not hold)
 Calendar     calendar holidays list | calendar holidays add DATE NAME... [--yearly] | calendar holidays remove DATE
                   (studio holidays: days off for working days and workload; adding a date again renames it; ADR-0071)
 Workload     workload [--from DATE] [--weeks N] [--project ID] [--people 1,2] [--group ID] [--tz ZONE]   (ADR-0064; people × weeks, sums per cell)
@@ -90,7 +92,7 @@ Duplicate    duplicate TYPE --ids 1,2 [--expect N] [--suffix TEXT]   (copies the
 Export       export csv TYPE [--filter JSON] [--sort f,-g] [--columns a,b,link.field] [--ids 1,2] | export csv --view ID [--project ID] [--columns ...]
                   [--out FILE] [--separator ,|;|tab] [--no-bom] [--tz ZONE]   (ADR-0084; rows and fields as you may see them, values as shown;
                   without --columns every field you may see; to stdout without --out)
-Import       import TYPE FILE|- [--map COLUMN=field,...] [--match FIELD] [--project ID] [--dry-run] [--tz ZONE]   (ADR-0063; CSV with a header row)
+Import       import TYPE FILE|- [--map COLUMN=field,...] [--match FIELD|id] [--blanks skip|clear] [--project ID] [--dry-run] [--tz ZONE]   (ADR-0063, ADR-0083; CSV with a header row)
              import TYPE FILE.edl --edl --fps N [--start FRAME] [--handles N] --map name=code,cut_in=cut_in,... (EDL columns: order, name, reel,
                   clip, duration, source_in, source_out, record_in, record_out, head_in, cut_in, cut_out, tail_out; undo with the printed tx)
 Lists        links TYPE ID FIELD                          (an ordered list field, e.g. a playlist's versions; ADR-0043)
@@ -297,6 +299,8 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
       return deps(rest, io);
     case "milestones":
       return milestones(rest, io);
+    case "gantt":
+      return gantt(rest, io);
     case "workload":
       return workload(rest, io);
     case "calendar":
@@ -509,6 +513,7 @@ async function importFile(rest: string[], io: Io): Promise<unknown> {
   const { values, positionals } = parse(rest, {
     map: { type: "string" },
     match: { type: "string" },
+    blanks: { type: "string" },
     project: { type: "string" },
     "dry-run": { type: "boolean" },
     tz: { type: "string" },
@@ -517,7 +522,7 @@ async function importFile(rest: string[], io: Io): Promise<unknown> {
     start: { type: "string" },
     handles: { type: "string" },
   });
-  const [type, file] = need(positionals, 2, "import TYPE FILE|- [--map COLUMN=field,...] [--match FIELD] [--project ID] [--dry-run]");
+  const [type, file] = need(positionals, 2, "import TYPE FILE|- [--map COLUMN=field,...] [--match FIELD|id] [--blanks skip|clear] [--project ID] [--dry-run]");
   const text = file === "-" ? await io.readStdin() : await readFile(file!, "utf8");
   let header: string[];
   let rows: string[][];
@@ -555,6 +560,7 @@ async function importFile(rest: string[], io: Io): Promise<unknown> {
     rows,
     ...(values.project ? { project: int(values.project, "--project") } : {}),
     ...(values.match ? { match: values.match } : {}),
+    ...(values.blanks ? { blanks: values.blanks } : {}),
     ...(values["dry-run"] ? { dryRun: true } : {}),
     // Date-times without an offset are read in this computer's zone unless --tz says otherwise.
     timeZone: values.tz ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
@@ -1228,6 +1234,16 @@ async function deps(rest: string[], io: Io): Promise<unknown> {
  * to end). `list` gives each with its date and the tasks that miss it, by the shared link rules; `set` checks or
  * unchecks the box (one update, undo by its tx); `setup` adds the checkbox and names it in tasks.model.
  */
+async function gantt(rest: string[], io: Io): Promise<unknown> {
+  const [sub, ...more] = rest;
+  const usage = "gantt critical-path [--project ID]";
+  if (sub !== "critical-path") throw new CliError(EXIT.usage, `usage: coreline ${usage}`);
+  const { values } = parse(more, { project: { type: "string" } });
+  const api = await client(io);
+  const q = values.project !== undefined ? `?project=${int(values.project, "--project")}` : "";
+  return api.call("GET", `/api/tasks/critical-path${q}`);
+}
+
 async function milestones(rest: string[], io: Io): Promise<unknown> {
   const [sub, ...more] = rest;
   const usage = "milestones list [--project ID] | milestones set ID [--off] | milestones setup";

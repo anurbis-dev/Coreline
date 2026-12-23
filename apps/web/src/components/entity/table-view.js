@@ -11,6 +11,7 @@ import { icon } from "../../ui/icons.js";
 import { contextMenuTaken, justLongPressed, openedByKey, watchLongPress } from "../../ui/long-press.js";
 import { openMenu } from "../../ui/popover.js";
 import { openRowMenu } from "./row-menu.js";
+import { TableCells } from "./table-cells.js";
 import { Windowed } from "./windowed.js";
 
 /**
@@ -42,18 +43,26 @@ export class TableView {
       height: () => this.rowHeight(),
       draw: (first, last) => this.drawRows(first, last),
       empty: () => (page.view?.ready ? h("p", { class: "ct-table__empty ct-muted" }, t("grid.empty")) : null),
-      drawn: (first, last) => page.rowsDrawn(first, last),
+      drawn: (first, last) => {
+        page.rowsDrawn(first, last);
+        this.el.setAttribute("aria-rowcount", String(page.rowCount() + 1));
+        this.cells.paint();
+      },
       paused: () => page.editing,
     });
     this.win.headHeight = () => this.head.offsetHeight;
     this.win.scroller.classList.add("ct-table");
     this.win.scroller.setAttribute("role", "grid");
+    this.win.scroller.setAttribute("aria-multiselectable", "true");
+    this.win.scroller.setAttribute("aria-label", t("cells.gridLabel"));
     this.win.scroller.setAttribute("data-pan", "");
     // Focusable, so the ContextMenu key and Shift+F10 reach the row menu of the active row.
     this.win.scroller.tabIndex = 0;
     this.win.scroller.prepend(this.head);
     this.win.scroller.append(this.foot);
     this.el = this.win.scroller;
+    // The active cell and range, keys, clipboard and fill (ADR-0083).
+    this.cells = new TableCells(this);
     const rows = this.win.rows;
     rows.addEventListener("click", (e) => this.onClick(e));
     rows.addEventListener("dblclick", (e) => this.onDoubleClick(e));
@@ -101,6 +110,7 @@ export class TableView {
     this.el.style.setProperty("--ct-table-row", `${this.rowHeight()}px`);
     this.el.dataset.density = config.density;
     this.drawFoot();
+    this.el.setAttribute("aria-colcount", String(this.drawn.length + 1));
     const sort = page.state.sort;
     render(
       this.head,
@@ -208,7 +218,7 @@ export class TableView {
     const inspected = page.inspected === row.id;
     return h(
       "div",
-      { class: `ct-table__row${selected ? " ct-table__row--selected" : ""}${inspected ? " ct-table__row--inspected" : ""}`, role: "row", "aria-rowindex": i + 2, "aria-selected": String(selected), "data-id": row.id, "data-index": row.index },
+      { class: `ct-table__row${selected ? " ct-table__row--selected" : ""}${inspected ? " ct-table__row--inspected" : ""}`, role: "row", "aria-rowindex": i + 2, "aria-selected": String(selected), "data-id": row.id, "data-index": row.index, "data-i": i },
       h(
         "div",
         { class: "ct-table__cell ct-table__cell--index ct-table__cell--pinned ct-num", role: "rowheader", title: t("grid.selectRow"), "data-no-pan": "" },
@@ -227,7 +237,9 @@ export class TableView {
           {
             class: `ct-table__cell${col.pinned ? " ct-table__cell--pinned" : ""}${last ? " ct-table__cell--pin-end" : ""}${NUMERIC.has(field.type) ? " ct-table__cell--number" : ""}${format?.wrap ? " ct-table__cell--wrap" : ""}`,
             role: "gridcell",
+            "aria-colindex": c + 2,
             "data-field": col.key,
+            "data-c": c,
           },
           record ? this.drawValue(field, record) : h("span", { class: "ct-table__placeholder" }),
         );
@@ -340,17 +352,25 @@ export class TableView {
     const cell = /** @type {HTMLElement | null} */ (target.closest("[data-field]"));
     const row = /** @type {HTMLElement | null} */ (target.closest("[data-id]"));
     if (!cell || !row) return;
+    const edit = this.editTarget(cell, Number(row.dataset.id));
+    if (edit) editField(cell, edit.field, edit.record, edit.ctx);
+  }
+
+  /**
+   * What editing a cell changes: the field, the record holding its value and the context that saves it; a column
+   * through links saves on the linked record. Null when the cell cannot be edited here.
+   * @param {HTMLElement} cell
+   * @param {number} id
+   * @returns {{ field: Field, record: RecordData, ctx: import("../../ui/fields.js").FieldContext } | null}
+   */
+  editTarget(cell, id) {
     const key = cell.dataset.field ?? "";
     const field = this.page.fieldOf(key);
-    const record = this.page.view?.records.get(Number(row.dataset.id));
-    if (!field || !record || field.key === THUMBNAIL_KEY || field.type === "step_tasks" || field.type === "rollup") return;
-    if (key.includes(".")) {
-      const edit = this.page.pathEdit(record, key);
-      if (edit) editField(cell, edit.field, edit.record, edit.ctx);
-      return;
-    }
-    if (!isEditable(field)) return;
-    editField(cell, field, record, this.page.fieldCtx);
+    const record = this.page.view?.records.get(id);
+    if (!field || !record || field.key === THUMBNAIL_KEY || field.type === "step_tasks" || field.type === "rollup") return null;
+    if (key.includes(".")) return this.page.pathEdit(record, key);
+    if (!isEditable(field) || !this.page.fieldCtx.save) return null;
+    return { field, record, ctx: this.page.fieldCtx };
   }
 
   /**

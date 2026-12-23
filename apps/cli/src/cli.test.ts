@@ -514,6 +514,11 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     assert.equal(cut.creates, 1);
     assert.deepEqual(cut.rows[0].changes.cut_in, [null, 1001]);
     await ok("admin", ["undo", String(cut.tx)]);
+    // By record id, an empty cell clearing the value (ADR-0083).
+    const pl010 = (await ok("admin", ["query", "plate", "--filter", '{"field":"code","op":"is","value":"pl010"}'])).records[0];
+    const byId = await ok("admin", ["import", "plate", "-", "--match", "id", "--blanks", "clear"], { stdin: `id,cut_in\n${pl010.id},\n` });
+    assert.deepEqual([byId.updates, byId.rows[0].changes.cut_in], [1, [995, null]]);
+    assert.equal((await cli("admin", ["import", "plate", "-", "--blanks", "maybe"], { stdin: csv })).code, EXIT.invalid);
     assert.equal((await cli("admin", ["import", "plate", "-", "--edl", "--map", "name=code"], { stdin: edl })).code, EXIT.usage);
     assert.equal((await cli("admin", ["import", "plate", "-", "--map", "nope=code"], { stdin: csv })).code, EXIT.usage);
   });
@@ -1226,5 +1231,14 @@ describe("coreline tasks on the starter setup (ADR-0059)", { skip: skipWithoutDb
     assert.deepEqual((await cli(["milestones", "list"])).milestones.find((m: { id: number }) => m.id === ids.b).missedBy, []);
     await cli(["milestones", "set", String(ids.b), "--off"]);
     assert.deepEqual([(await read(ids.b!)).start, (await read(ids.b!)).due, (await read(ids.b!)).milestone], ["2027-02-08", "2027-02-08", false]);
+  });
+
+  test("gantt critical-path: the chain to the plan's finish (ADR-0075)", async () => {
+    // After the milestone test: a runs Mon 1 to Fri 5 February, b waits for it on Monday the 8th, the last day of the plan.
+    const cp = await cli(["gantt", "critical-path", "--project", String(ids.project)]);
+    assert.equal(cp.finish, "2027-02-08");
+    assert.deepEqual(cp.tasks, [ids.a, ids.b]);
+    assert.deepEqual(cp.links, [{ from: ids.a, to: ids.b }]);
+    assert.deepEqual(cp.slack, [0, 0]);
   });
 });
