@@ -1080,6 +1080,35 @@
   "duplicate.selectionChanged": "Nothing was duplicated: the selection changed. Select again and try again.",
   "duplicate.refusedField": "Nothing was duplicated: {field} of the copy of {record} was refused ({reason}). Leave the record out or change it first.",
   "duplicate.refused": "Nothing was duplicated: the copy of {record} was refused ({reason}). Leave the record out or change it first.",
+  "duplicate.withAction": "Duplicate with linked records…",
+  "duplicate.withTitleOne": "Duplicate {name} with linked records",
+  "duplicate.withTitle": {
+    "one": "Duplicate {count} record with linked records",
+    "other": "Duplicate {count} records with linked records"
+  },
+  "duplicate.withLabel": "Copy with",
+  "duplicate.withChoice": "{type} ({count})",
+  "duplicate.withChoiceVia": "{type} by {link} ({count})",
+  "duplicate.keepLinks": "Keep links between the copies",
+  "duplicate.keepLinksHint": "Copies wait for each other, not for the originals.",
+  "duplicate.resetLabel": "Start afresh",
+  "duplicate.reset.status": "Status",
+  "duplicate.reset.dates": "Dates",
+  "duplicate.reset.people": "People",
+  "duplicate.resetHint": "The copies take these fields' defaults.",
+  "duplicate.reading": "Looking for linked records…",
+  "duplicate.nothingRelated": {
+    "one": "Nothing you may copy is linked under this record. Use Duplicate to copy it alone.",
+    "other": "Nothing you may copy is linked under these records. Use Duplicate to copy them alone."
+  },
+  "duplicate.doneWith": {
+    "one": "Duplicated {count} record and {related} linked records",
+    "other": "Duplicated {count} records and {related} linked records"
+  },
+  "duplicate.tooManyRelated": "At most {max} records are copied at once; these and the records under them make {total}. Select fewer records or copy fewer kinds of linked records.",
+  "duplicate.loop": "Nothing was duplicated: the {type} records link to each other in a loop through {field}. Duplicate them without keeping the links between the copies.",
+  "duplicate.relatedForbidden": "Nothing was duplicated: you may not create the copy of {record} as it would be (its values or a field). Leave out its kind of records, or keep its values instead of starting afresh.",
+  "duplicate.notCopiedRelated": "These records cannot be copied with {type} records: {field} is required, and a copy does not take it. Ask an administrator to give it a default.",
   "bulkEdit.action": {
     "one": "Edit {count} record…",
     "other": "Edit {count} records…"

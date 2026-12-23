@@ -25,8 +25,8 @@ import { saveField } from "../../lib/save.js";
 import { isRolledUp, noteRollupFilter, SIDE_PANEL_MIN } from "../../lib/record-rollup.js";
 import { entityType, loadSchema } from "../../lib/schema.js";
 import { keepScroll, navigate, restoredScroll } from "../../lib/router.js";
-import { canDuplicate } from "../../lib/duplicate.js";
-import { duplicateRecords } from "./duplicate.js";
+import { canDuplicate, hasRelated } from "../../lib/duplicate.js";
+import { duplicateRecords, duplicateWithRelated } from "./duplicate.js";
 import { currentUser } from "../../lib/session.js";
 import { THUMBNAIL_COLUMN, THUMBNAIL_KEY } from "../../lib/thumbnails.js";
 import { checkItem, chip, iconButton } from "../../ui/controls.js";
@@ -1508,8 +1508,9 @@ export class CtRecordView extends HTMLElement {
           ? [
               {
                 label: t("duplicate.actionOne"),
-                onSelect: () => void this.duplicate(record, schema),
+                onSelect: () => void this.duplicate(record, schema, false),
               },
+              ...(hasRelated(schema, type) ? [{ label: t("duplicate.withAction"), onSelect: () => void this.duplicate(record, schema, true) }] : []),
               { separator: true },
             ]
           : []),
@@ -1593,15 +1594,17 @@ export class CtRecordView extends HTMLElement {
   }
 
   /**
-   * Duplicates the record and opens the copy.
+   * Duplicates the record, alone or with the records linked under it (ADR-0086), and opens the copy.
    * @param {RecordData} record
    * @param {Schema} schema
+   * @param {boolean} withRelated
    */
-  async duplicate(record, schema) {
+  async duplicate(record, schema, withRelated) {
     const props = /** @type {RecordProps} */ (this.props);
     const display = props.type.fields.find((f) => f.key === props.type.displayField);
     const name = display ? fieldText(schema, display, record.fields[display.key]) : "";
-    const copies = await duplicateRecords(props.type, [record.id], new Map(name ? [[record.id, name]] : []));
+    const names = new Map(name ? [[record.id, name]] : []);
+    const copies = withRelated ? await duplicateWithRelated(schema, props.type, [record.id], names) : await duplicateRecords(props.type, [record.id], names);
     const copy = copies?.[0];
     if (copy !== undefined && this.props === props) navigate(recordHref(schema, { type: props.type.key, id: copy }, props.projectId ?? record.projectId));
   }
