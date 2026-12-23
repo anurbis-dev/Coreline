@@ -2,6 +2,7 @@
 
 import { t } from "../i18n/index.js";
 import { errorMessageKey } from "../lib/api.js";
+import { refuseStrayDrop } from "../lib/file-drop.js";
 import { h, render } from "../lib/dom.js";
 import { goBack } from "../lib/router.js";
 import { entityType, loadSchema } from "../lib/schema.js";
@@ -22,6 +23,9 @@ export class CtRecord extends HTMLElement {
     const projectId = this.params.project ? Number(this.params.project) : null;
     const id = Number(this.params.id);
     window.addEventListener("keydown", this.onKey);
+    // The thumbnail takes a dropped file; one dropped beside it must not open in the tab instead of the app.
+    this.addEventListener("dragover", refuseStrayDrop);
+    this.addEventListener("drop", refuseStrayDrop);
     render(this, h("p", { class: "ct-page__loading ct-muted" }, t("app.loading")));
     loadSchema(projectId).then(
       (schema) => {
@@ -44,5 +48,7 @@ export class CtRecord extends HTMLElement {
 
   disconnectedCallback() {
     window.removeEventListener("keydown", this.onKey);
+    this.removeEventListener("dragover", refuseStrayDrop);
+    this.removeEventListener("drop", refuseStrayDrop);
   }
 }

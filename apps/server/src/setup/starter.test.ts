@@ -8,7 +8,7 @@ import { MetaService } from "../meta/meta.ts";
 import { AuthService } from "../auth/auth.ts";
 import { PermissionService } from "../auth/permissions.ts";
 import { createTestDb, skipWithoutDb, type TestDb } from "../db/testing.ts";
-import { ensureStarterSetup, STARTER_DEPARTMENTS, STARTER_PROJECT_NAV, STARTER_FILTER_SECTIONS, STARTER_OVERVIEW, STARTER_TASKS_MODEL, STARTER_WORKLOAD_MODEL } from "./starter.ts";
+import { ensureStarterSetup, STARTER_DEPARTMENTS, STARTER_PROJECT_NAV, STARTER_FILTER_SECTIONS, STARTER_OVERVIEW, STARTER_MONEY_MODEL, STARTER_TASKS_MODEL, STARTER_WORKLOAD_MODEL } from "./starter.ts";
 import { checkTasksModel } from "../tasks/model.ts";
 
 describe("starter setup", { skip: skipWithoutDb }, () => {
@@ -60,7 +60,7 @@ describe("starter setup", { skip: skipWithoutDb }, () => {
         assert.ok(schema.types.has(key), key);
       }
       const roles = (await db.pool.query("SELECT key FROM roles ORDER BY key")).rows.map((r) => r.key);
-      assert.deepEqual(roles, ["admin", "artist", "lead", "producer"]);
+      assert.deepEqual(roles, ["admin", "artist", "finance", "lead", "producer"]);
       const rules = (await db.pool.query("SELECT key FROM notification_rules ORDER BY key")).rows.map((r) => r.key);
       assert.ok(rules.includes("task_assigned") && rules.includes("note_to"));
       const departments = await call("admin", "POST", "/api/query", { type: "department", sort: [{ field: "name" }] });
@@ -86,6 +86,10 @@ describe("starter setup", { skip: skipWithoutDb }, () => {
       assert.deepEqual(res.body.settings["tasks.model"], STARTER_TASKS_MODEL);
       // The starter workload model (ADR-0064) fits it too.
       assert.deepEqual(res.body.settings["workload.model"], STARTER_WORKLOAD_MODEL);
+      // And the money model (ADR-0088), with its finance fields hidden from everyone without the ability.
+      assert.deepEqual(res.body.settings["money.model"], STARTER_MONEY_MODEL);
+      const finance = (await db.pool.query("SELECT abilities FROM roles WHERE key = 'finance'")).rows[0].abilities;
+      assert.deepEqual(finance, ["finance"]);
       for (const [type, sections] of Object.entries(STARTER_FILTER_SECTIONS)) {
         const counts = await call("admin", "POST", "/api/group-counts", { type, sections });
         assert.equal(counts.status, 200, `${type}: ${JSON.stringify(counts.body)}`);

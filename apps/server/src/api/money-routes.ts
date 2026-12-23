@@ -6,6 +6,7 @@ import type { Access } from "../auth/permissions.ts";
 import type { LoadedSchema } from "../meta/meta.ts";
 import { loadSettings } from "../settings.ts";
 import { costingOf, costStatus, queueLogs } from "../money/costs.ts";
+import { budgetReport } from "../money/budget.ts";
 import { deleteRate, listRates, RateError, requireFinance, setRate, type RateInput } from "../money/rates.ts";
 import { PROJECT_TYPE } from "../meta/meta.ts";
 
@@ -70,6 +71,17 @@ export function registerMoneyRoutes(api: FastifyInstance, ctx: Context): void {
       const k = costingOf(schema, await loadSettings(ctx.pool));
       return { ...(await costStatus(ctx.pool)), on: !("off" in k), ...("off" in k ? { off: k.off } : {}) };
     }),
+  );
+
+  // A project's budget, spent, remaining, burn, weekly cost and budgeted records (ADR-0088, section 6).
+  api.get(
+    "/money/budget",
+    { schema: { querystring: { type: "object", required: ["project"], additionalProperties: false, properties: { project: ID, type: { type: "string", pattern: "^[a-z][a-z0-9_]{0,39}$" } } } } },
+    async (req) =>
+      ctx.withSchemaRetry(req, async (schema, access) => {
+        const q = req.query as { project: number; type?: string };
+        return budgetReport(ctx.pool, schema, access, await loadSettings(ctx.pool), q.project, q.type);
+      }),
   );
 
   // Recomputes the costs of every live log, or one project's: after a schema change, or to check.

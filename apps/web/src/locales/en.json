@@ -2915,5 +2915,11 @@
   "highlights.bold": "Bold",
   "highlights.add": "Add rule",
   "highlights.clear": "Remove all rules",
-  "highlights.limit": "At most {count} rules"
+  "highlights.limit": "At most {count} rules",
+  "drop.thumbnailHint": "{action}: click, or drop a file here",
+  "drop.cellHint": "Drop a file here to set {field}",
+  "drop.noFile": "Nothing to upload in what was dropped.",
+  "drop.oneFile": "Drop one file at a time.",
+  "drop.notImage": "{field} takes pictures only.",
+  "drop.folder": "Drop a file, not a folder."
 }

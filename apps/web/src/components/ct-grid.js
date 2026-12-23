@@ -4,6 +4,7 @@
 import { t } from "../i18n/index.js";
 import { ApiError, api, errorMessageKey } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
+import { refuseStrayDrop } from "../lib/file-drop.js";
 import { GROUP_LIMIT, groupRows } from "../lib/grouping.js";
 import { fieldLabelForGroup } from "../lib/group-label.js";
 import { nextSort, readGridState, viewFilter, writeGridState } from "../lib/grid-state.js";
@@ -312,6 +313,9 @@ export class CtGrid extends HTMLElement {
 
   connectedCallback() {
     this.projectId = this.params.project ? Number(this.params.project) : null;
+    // A file dropped beside a drop target (a thumbnail or a file cell) must not open in the tab instead of the app.
+    this.addEventListener("dragover", refuseStrayDrop);
+    this.addEventListener("drop", refuseStrayDrop);
     render(this, h("p", { class: "ct-page__loading ct-muted" }, t("app.loading")));
     // The studio's default filter sections come with the screen settings (ADR-0048); without them the panel ranks fields.
     // A page opened from a saved view (`?v=`) waits for it, so it draws the view, not the person's last layout; so does
@@ -350,6 +354,8 @@ export class CtGrid extends HTMLElement {
     realtime.removeEventListener(STATE_EVENT, this.onLive);
     realtime.removeEventListener(SCHEMA_EVENT, this.onSchema);
     this.phone.removeEventListener("change", this.onLayout);
+    this.removeEventListener("dragover", refuseStrayDrop);
+    this.removeEventListener("drop", refuseStrayDrop);
     window.removeEventListener("keydown", this.onKey);
     this.sheet?.close();
   }

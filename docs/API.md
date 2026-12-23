@@ -395,3 +395,11 @@ Filters and role rules accept `{ "myProjects": true }` as the value of `in` / `n
 
 `GET /api/media/:id/:kind` answers with a 302 redirect to a short-lived presigned URL when the file is in an S3-compatible storage.
 
+
+## Money (ADR-0088), finance holders
+
+Finance fields (`settings.finance`) reach only administrators and people holding the `finance` ability through a studio-wide role assignment; for anyone else they are unknown fields on every path. `settings.readOnly` fields are written by nobody but the server. The studio setting `money.model` (`{ cost, bill?, rateFrom, hoursPerDay?, budgets? }`) is null in `/api/ui-settings` for readers without the ability.
+
+- `GET /api/money/rates[?subjectType&subjectId][&current=true][&on=DATE]`, `PUT /api/money/rates { subject, effectiveFrom, cost, unit?, bill?, note? }`, `DELETE /api/money/rates/:id`: rates with history by effective date, each change a `_rate` journal event. CLI: `coreline rates`.
+- `GET /api/money/status`: the cost follower (`pending` logs, `behind` events, `runAt`, `problem`, `on`, `off`). `POST /api/money/recompute { project? }` queues every live log (or one project's) and returns `{ queued }`.
+- `GET /api/money/budget?project=ID[&type=TYPE]` answers `{ project: { id, name }, configured }`; with `configured: false`, `reason` says why (no model, or the model names something the reader may not see). Otherwise also `currency`, `decimals`, `total { budget, spent, remaining, variance, burn, seconds, logs }` (budget null without a project budget entry; variance positive when over; burn spent ÷ budget), `unrated { logs, seconds }` (logged time without a cost: no rate on its date, or not costed yet), `pending` (logs waiting for the follower, studio-wide), `weeks [{ week, cost, cumulative }]` (weeks starting Monday, no gaps), and `types [{ type, field, path, rows, truncated }]`: per budgeted type other than the project (only `TYPE` with `type`), its records the reader may see with a budget in the project or a spend, each `{ record, name, budget, spent, remaining, variance, burn, seconds }`, most over budget first, at most 500. Amounts are added in integer minor units. 404 for a project the reader may not see, 403 without the ability. CLI: `coreline budget PROJECT [--type TYPE]`.

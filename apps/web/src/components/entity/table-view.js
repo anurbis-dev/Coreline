@@ -4,6 +4,7 @@
 import { t } from "../../i18n/index.js";
 import { h, render } from "../../lib/dom.js";
 import { NO_MARKS } from "../../lib/highlights.js";
+import { takesDrop } from "../../lib/file-drop.js";
 import { marqueeSelection } from "../../lib/selection.js";
 import { DENSITY_ROWS, MIN_COLUMN_WIDTH, INDEX_WIDTH, moveColumn, pinnedOffsets, thumbnailWidth, visibleColumns } from "../../lib/page-config.js";
 import { THUMBNAIL_KEY } from "../../lib/thumbnails.js";
@@ -12,6 +13,7 @@ import { icon } from "../../ui/icons.js";
 import { contextMenuTaken, justLongPressed, openedByKey, watchLongPress } from "../../ui/long-press.js";
 import { openMenu } from "../../ui/popover.js";
 import { openRowMenu } from "./row-menu.js";
+import { progress } from "./thumbnail.js";
 import { TableCells } from "./table-cells.js";
 import { Windowed } from "./windowed.js";
 
@@ -248,6 +250,16 @@ export class TableView {
           },
           record ? this.drawValue(field, record) : h("span", { class: "ct-table__placeholder" }),
         );
+        // A file or image column takes a dropped file for a reader who may write it (the server checks the record).
+        if (record && col.key === field.key && takesDrop(field)) {
+          const sent = page.thumbs.uploadingAt(record.id, field.key);
+          if (sent !== undefined) cell.replaceChildren(progress(t("grid.uploadingPercent", { n: Math.round(sent * 100) }), sent));
+          else {
+            cell.classList.add("ct-table__cell--drop");
+            cell.title = t("drop.cellHint", { field: field.label });
+            page.thumbs.dropTarget(cell, record.id, field);
+          }
+        }
         if (left !== undefined) cell.style.left = `${left}px`;
         // A matching rule wins over the column's fixed colours, as in a spreadsheet.
         if (format?.bg && !mark) cell.style.backgroundColor = format.bg;
