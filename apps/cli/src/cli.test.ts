@@ -157,7 +157,7 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     // Imported under other keys, so the test's own "artist" role stays as set above.
     const starter = JSON.parse(await readFile(new URL("../../../templates/roles.json", import.meta.url), "utf8"));
     starter.roles = Object.fromEntries(Object.entries(starter.roles).map(([key, role]) => [`starter_${key}`, role]));
-    assert.deepEqual((await ok("admin", ["roles", "import", "-"], { stdin: JSON.stringify(starter) })).saved, ["starter_producer", "starter_lead", "starter_artist"]);
+    assert.deepEqual((await ok("admin", ["roles", "import", "-"], { stdin: JSON.stringify(starter) })).saved, ["starter_producer", "starter_lead", "starter_artist", "starter_finance"]);
     assert.equal((await cli("admin", ["roles", "import", "-"], { stdin: JSON.stringify({ roles: {} }) })).code, EXIT.usage);
     const access = await ok("admin", ["users", "access", "Ann"]);
     assert.equal(access.user.login, "ann");
@@ -1300,6 +1300,16 @@ describe("coreline tasks on the starter setup (ADR-0059)", { skip: skipWithoutDb
     await cli(["rates", "delete", String(history.rates[0].id)]);
     assert.equal((await cli(["rates", "list"])).rates.length, 1);
     const status = await cli(["rates", "status"]);
-    assert.equal(status.on, false, "no money model on the starter setup yet");
+    assert.equal(status.on, true, "the starter setup has a money model");
+  });
+
+  test("budget PROJECT: the project's budget report (ADR-0088)", async () => {
+    const r = await cli(["budget", String(ids.project), "--type", "shot"]);
+    assert.deepEqual([r.project.id, r.configured, r.currency], [ids.project, true, "USD"]);
+    // No cost follower runs here: the logged time is not costed yet, and says so.
+    assert.equal(r.total.logs, r.unrated.logs);
+    assert.ok(r.total.logs > 0);
+    assert.deepEqual([r.total.budget, r.total.spent, r.total.burn], [null, 0, null]);
+    assert.deepEqual(r.types.map((t: { type: string }) => t.type), ["shot"]);
   });
 });

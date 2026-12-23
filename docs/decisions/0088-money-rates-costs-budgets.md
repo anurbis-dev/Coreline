@@ -194,7 +194,7 @@ The studio setting `money.model` (ADR-0015, journaled; readable through `GET /ap
 - `coreline rates set TYPE:ID AMOUNT [--from DATE] [--unit hour|day] [--bill AMOUNT] [--note TEXT]`
 - `coreline rates delete ID`
 - `coreline rates recompute [--project ID]`: re-runs costing for logs, for example after the model changed.
-- `coreline budget PROJECT [--type TYPE] [--json]`
+- `coreline budget PROJECT [--type TYPE]` (JSON, as every command prints)
 - `coreline settings set money.model=JSON`, as for other settings.
 
 ### 11. Automation rules (ADR-0087)
@@ -225,3 +225,10 @@ Sections 1 to 10, in four pull requests:
 - A cost lags its log by the follower's delay, normally under a second. The UI shows it as pending.
 - Finance rights are studio-wide in v1. Per-project finance, currency conversion, project-specific bill rates (Harvest), and invoices are later decisions.
 - Every path that strips hidden fields now also strips finance fields. A new path stays safe as long as it uses `access.schema`, which is the existing rule for hidden fields.
+
+## Amendment (2026-12-23): budget report, starter setup, measurement (PR 3)
+
+- **Budget report.** `GET /api/money/budget` answers `configured: false` with a `reason`, not an error, when there is no money model or the model names a type or field the reader may not see, so the budget view can draw that state. A project the reader may not see is a 404. The per-type tables list the records of each budgeted type (other than the project) that the reader may see and that have a budget in the project or a spend through the type's path; a spend through a record hidden from the reader stays in the project's total but is not a row. Records with a budget come first, most over budget first; records without one follow, by spend. `unrated` counts logs without a cost, which includes logs not costed yet; `pending` (the follower's queue) tells them apart. The response also carries `currency` and `decimals` for display.
+- **Starter setup.** The starter schema (`templates/production-schema.json`) has `time_log.cost` (finance, read-only, USD, filterable) and a `budget` money field (finance, filterable) on projects, **shots and assets**; `templates/roles.json` has a `finance` role with the ability and view rights on projects, time logs, tasks, shots, assets, people, departments and steps (it adds to a person's other roles). `STARTER_MONEY_MODEL` budgets all three types (`project`, `task.entity:shot`, `task.entity:asset`) with `rateFrom: ["person", "person.department"]`. Shot and asset budgets are added beyond section 7 so the budget view has per-shot and per-asset tables on a new server.
+- **CLI.** `coreline budget PROJECT [--type TYPE]`; every command already prints JSON, so there is no `--json`.
+- **Measured** (`docs/benchmarks/2026-12-23-money.md`, 100k logs in a project, 125k in all): budget report 88 ms p95; costing about 17,500 logs a second (125k in 7 s, a retroactive department rate over 12k logs in 0.7 s); a new log's cost 4 ms after the follower runs; summary column, footer and group footers 1 to 51 ms. All within the budgets of `docs/ARCHITECTURE.md`.

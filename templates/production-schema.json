@@ -256,6 +256,17 @@
           "required": false,
           "filterable": false,
           "settings": {}
+        },
+        {
+          "key": "budget",
+          "label": "Budget",
+          "type": "currency",
+          "required": false,
+          "filterable": true,
+          "settings": {
+            "currency": "USD",
+            "finance": true
+          }
         }
       ]
     },
@@ -599,6 +610,17 @@
               "asset"
             ]
           }
+        },
+        {
+          "key": "budget",
+          "label": "Budget",
+          "type": "currency",
+          "required": false,
+          "filterable": true,
+          "settings": {
+            "currency": "USD",
+            "finance": true
+          }
         }
       ],
       "thumbnail": [
@@ -727,6 +749,17 @@
           "filterable": true,
           "settings": {
             "decimals": 0
+          }
+        },
+        {
+          "key": "budget",
+          "label": "Budget",
+          "type": "currency",
+          "required": false,
+          "filterable": true,
+          "settings": {
+            "currency": "USD",
+            "finance": true
           }
         }
       ],
@@ -1719,6 +1752,18 @@
           "required": false,
           "filterable": false,
           "settings": {}
+        },
+        {
+          "key": "cost",
+          "label": "Cost",
+          "type": "currency",
+          "required": false,
+          "filterable": true,
+          "settings": {
+            "currency": "USD",
+            "finance": true,
+            "readOnly": true
+          }
         }
       ],
       "searchable": false

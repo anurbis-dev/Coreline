@@ -398,6 +398,62 @@
           }
         }
       ]
+    },
+    "finance": {
+      "name": "Finance",
+      "abilities": [
+        "finance"
+      ],
+      "rules": [
+        {
+          "entityType": "project",
+          "ops": [
+            "view"
+          ]
+        },
+        {
+          "entityType": "time_log",
+          "ops": [
+            "view"
+          ]
+        },
+        {
+          "entityType": "task",
+          "ops": [
+            "view"
+          ]
+        },
+        {
+          "entityType": "shot",
+          "ops": [
+            "view"
+          ]
+        },
+        {
+          "entityType": "asset",
+          "ops": [
+            "view"
+          ]
+        },
+        {
+          "entityType": "person",
+          "ops": [
+            "view"
+          ]
+        },
+        {
+          "entityType": "department",
+          "ops": [
+            "view"
+          ]
+        },
+        {
+          "entityType": "step",
+          "ops": [
+            "view"
+          ]
+        }
+      ]
     }
   }
 }
