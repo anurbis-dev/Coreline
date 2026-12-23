@@ -91,6 +91,11 @@ Bulk         bulk TYPE (--ids 1,2,3 | --filter JSON) [--set k=v...] [--add field
 Trash        trash list [--type T] [--project ID] [--limit N] [--all]   (ADR-0076; newest first, records trashed directly)
              trash put TYPE --ids 1,2 [--expect N] | trash restore TYPE --ids 1,2 [--expect N]   (a parent's tasks go and come back with it; prints tx for undo)
              trash purge TYPE --ids 1,2 --yes   (ADR-0081; administrators; deletes records in the Trash for good, with what went along; cannot be undone)
+Automation   automation list | show KEY | runs [KEY] [--errors] [--limit N]   (ADR-0087; administrators)
+             automation create --file RULE.json | update KEY --file RULE.json | enable KEY | disable KEY | delete KEY
+             automation order KEY...   (those rules first, in this order)
+             automation test (KEY | --file RULE.json) --id N   (a dry run on one record: what would change, nothing written)
+             RULE.json: { key, name, type, description?, enabled?, definition: { projects?, triggers, condition?, actions } }
 Duplicate    duplicate TYPE --ids 1,2 [--expect N] [--suffix TEXT]   (copies the fields you may see and edit; names get " (copy)"; prints tx for undo)
 Export       export csv TYPE [--filter JSON] [--sort f,-g] [--columns a,b,link.field] [--ids 1,2] | export csv --view ID [--project ID] [--columns ...]
                   [--out FILE] [--separator ,|;|tab] [--no-bom] [--tz ZONE]   (ADR-0084; rows and fields as you may see them, values as shown;
@@ -405,6 +410,8 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
       return trash(rest, io, print);
     case "duplicate":
       return duplicate(rest, io);
+    case "automation":
+      return automation(rest, io);
     case "undo": {
       const { values, positionals } = parse(rest, { partial: { type: "boolean" } });
       const [tx] = need(positionals, 1, "undo TX [--partial]");
@@ -2313,6 +2320,61 @@ async function trash(rest: string[], io: Io, print: (v: unknown) => void): Promi
 }
 
 /** Copies of records (stage p27): one transaction, the copies' ids in the order given. */
+/** Automation rules (ADR-0087): administrators only, enforced by the server. */
+async function automation(rest: string[], io: Io): Promise<unknown> {
+  const usage = "automation list | show KEY | runs [KEY] [--errors] [--limit N] | create --file RULE.json | update KEY --file RULE.json | enable KEY | disable KEY | delete KEY | order KEY... | test (KEY | --file RULE.json) --id N";
+  const [sub, ...more] = rest;
+  const { values, positionals } = parse(more, { file: { type: "string" }, id: { type: "string" }, errors: { type: "boolean" }, limit: { type: "string" } });
+  const api = await client(io);
+  const file = async () => {
+    if (!values.file) throw new CliError(EXIT.usage, `automation ${sub} needs --file RULE.json (or --file - for stdin)`);
+    return (await json(values.file === "-" ? "-" : `@${values.file}`, io)) as Record<string, unknown>;
+  };
+  const key = () => need(positionals, 1, usage)[0]!;
+  const current = async (k: string) => ((await api.call("GET", `/api/automation/rules/${encodeURIComponent(k)}`)) as { rule: { version: number } }).rule;
+  switch (sub) {
+    case "list":
+      return api.call("GET", "/api/automation/rules");
+    case "show":
+      return api.call("GET", `/api/automation/rules/${encodeURIComponent(key())}`);
+    case "runs": {
+      const q = new URLSearchParams();
+      if (positionals[0]) q.set("rule", positionals[0]);
+      if (values.errors) q.set("outcome", "error");
+      if (values.limit) q.set("limit", String(int(values.limit, "--limit")));
+      return api.call("GET", `/api/automation/runs${q.size ? `?${q}` : ""}`);
+    }
+    case "create":
+      return api.call("POST", "/api/automation/rules", await file());
+    case "update": {
+      const k = key();
+      const { key: _k, position: _p, ...body } = await file();
+      return api.call("PATCH", `/api/automation/rules/${encodeURIComponent(k)}`, { ...body, version: (await current(k)).version });
+    }
+    case "enable":
+    case "disable": {
+      const k = key();
+      return api.call("PATCH", `/api/automation/rules/${encodeURIComponent(k)}`, { version: (await current(k)).version, enabled: sub === "enable" });
+    }
+    case "delete":
+      return api.call("DELETE", `/api/automation/rules/${encodeURIComponent(key())}`);
+    case "order":
+      if (!positionals.length) throw new CliError(EXIT.usage, "automation order KEY...");
+      return api.call("PUT", "/api/automation/order", { keys: positionals });
+    case "test": {
+      if (!values.id) throw new CliError(EXIT.usage, "automation test needs --id N (the record to test on)");
+      const id = int(values.id, "--id");
+      if (values.file) {
+        const r = await file();
+        return api.call("POST", "/api/automation/test", { id, ...(positionals[0] ? { key: positionals[0] } : {}), rule: { type: r.type, definition: r.definition, ...(r.name ? { name: r.name } : {}), ...(r.key ? { key: r.key } : {}) } });
+      }
+      return api.call("POST", "/api/automation/test", { id, key: key() });
+    }
+    default:
+      throw new CliError(EXIT.usage, usage);
+  }
+}
+
 async function duplicate(rest: string[], io: Io): Promise<unknown> {
   const { values, positionals } = parse(rest, { ids: { type: "string" }, expect: { type: "string" }, suffix: { type: "string" } });
   const [type] = need(positionals, 1, "duplicate TYPE --ids 1,2 [--expect N] [--suffix TEXT]");

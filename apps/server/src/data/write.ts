@@ -12,6 +12,7 @@ import { PROJECT_TYPE, type EntityTypeMeta, type LoadedSchema } from "../meta/me
 import { canonical, rowToRecord, selectColumns, type StoredRecord } from "./records.ts";
 import { PermissionError, type Access, type Op } from "../auth/permissions.ts";
 import { compileFilter, fieldValueExpr } from "../filter/compile.ts";
+import { runAutomation, type AutomationFailure, type AutomationOutcome } from "../automation/engine.ts";
 
 /**
  * A change computed from the record's current value, inside the write transaction:
@@ -43,6 +44,11 @@ export interface WriteResult {
   refused?: BatchRefusal[];
   /** With `collect`: how many of the operations not refused would change their record. */
   changed?: number;
+  /**
+   * What automation rules did in this write (ADR-0087): records they changed, how many rule runs failed (rolled back),
+   * and, for administrators and system writes only, which rules failed and why (rule names may name hidden fields).
+   */
+  automation?: { changed: number; failed: number; errors?: AutomationFailure[] };
 }
 
 /** One refused operation of a batch checked with `collect` (ADR-0085). */
@@ -136,6 +142,13 @@ export async function applyBatch(
     plan?: (client: pg.ClientBase) => Promise<readonly WriteOp[]>;
     /** Every check and write is made, then rolled back (ADR-0063: an import's dry run); `seq` is null. */
     dryRun?: boolean;
+    /** False: automation rules do not run (ADR-0087: undo and redo restore an exact journaled state). */
+    automation?: boolean;
+    /**
+     * Updates written as the system after the batch's own operations, each journaled as written by `ruleId` (ADR-0087:
+     * undoing fields only rules changed, without the undoer's permission checks).
+     */
+    systemOps?: ReadonlyArray<{ op: WriteOp; ruleId: number }>;
     /**
      * A dry run that goes on past a refused operation and returns every refusal in `refused` (ADR-0085): operations
      * run in savepoints, in chunks, and a refused chunk again one operation at a time (dependency loops checked in
@@ -145,7 +158,25 @@ export async function applyBatch(
     collect?: boolean;
   } = {},
 ): Promise<WriteResult> {
-  if (given.length === 0) return { seq: null, records: [] };
+  try {
+    return await applyBatchOnce(pool, schema, actorId, given, access, options);
+  } catch (e) {
+    // Rules lock parents and children in different orders on different paths, so PostgreSQL may abort one of two
+    // writes as a deadlock (ADR-0087). A batch without callbacks is run once more from the start.
+    if ((e as { code?: string }).code !== "40P01" || options.verify || options.plan || options.extend) throw e;
+    return applyBatchOnce(pool, schema, actorId, given, access, options);
+  }
+}
+
+async function applyBatchOnce(
+  pool: pg.Pool,
+  schema: LoadedSchema,
+  actorId: number | null,
+  given: readonly WriteOp[],
+  access: Access | undefined,
+  options: Parameters<typeof applyBatch>[5] & {},
+): Promise<WriteResult> {
+  if (given.length === 0 && !options.systemOps?.length) return { seq: null, records: [] };
   const maxOps = options.maxOps ?? MAX_BATCH;
   if (given.length > maxOps) throw new WriteError(maxOps, `a batch holds at most ${maxOps} operations`);
   let ops = given;
@@ -219,11 +250,35 @@ export async function applyBatch(
         options.extend!.failed?.(e);
       }
     }
+    if (options.systemOps?.length) {
+      const system = await applyOpsIn(client, schema, actorId, options.systemOps.map((s) => s.op), undefined, { timeZone, current: { index: 0 } });
+      for (const [i, r] of system.entries()) if (r.event) r.event = { ...r.event, source: "automation", ruleId: options.systemOps[i]!.ruleId };
+      allOps = [...allOps, ...options.systemOps.map((s) => s.op)];
+      all = [...all, ...system];
+    }
+    // Automation rules (ADR-0087), only when a rule watches a type this batch changed.
+    let automation: AutomationOutcome | null = null;
+    if (options.automation !== false && schema.automation.rules.length && all.some((r) => r.event && schema.automation.watched.has(r.event.entityType))) {
+      automation = await runAutomation(client, schema, actorId, all, {
+        timeZone,
+        prepare: async (more) => alignMilestones(client, schema, await pruneLinkTerms(client, schema, more, undefined, tasksModel), undefined, tasksModel),
+      });
+      all = [...all, ...automation.results];
+      // The writer gets their records as they are after the rules, so the next edit carries the right version.
+      const finals = new Map(automation.results.map((r) => [`${r.record.type}:${r.record.id}`, r.record]));
+      for (const r of results) {
+        const final = finals.get(`${r.record.type}:${r.record.id}`);
+        if (!final) continue;
+        const view = access?.schema.types.get(final.type);
+        r.visible = access ? (view ? strip(final, view) : r.visible) : final;
+      }
+    }
     const events = new EventBuffer();
     for (const r of all) if (r.event) events.add(planned.has(`${r.event.entityType}:${r.event.entityId}`) ? { ...r.event, source: "cascade" } : r.event);
     // Notes mirrored from a review send their state and replies back to it in this transaction (ADR-0042).
     await noteWriteHook(client, schema, access, actorId, allOps, all, events);
     const seq = await events.flush(client, actorId);
+    if (automation?.runs.length) await logRuns(client, automation, seq?.first ?? null, actorId);
     // The hook's own events (settings, schema) are a journal transaction of their own, committed with the batch: an
     // Undo of the batch's records then is not refused for changes it cannot take back.
     if (verified.length) {
@@ -231,12 +286,16 @@ export async function applyBatch(
       for (const e of verified) own.add(e);
       await own.flush(client, actorId);
     }
+    const auto =
+      automation && (automation.results.length || automation.failed.length)
+        ? { automation: { changed: automation.results.length, failed: automation.failed.length, ...(!access || access.admin ? { errors: automation.failed } : {}) } }
+        : {};
     if (options.dryRun) {
       await client.query("ROLLBACK");
-      return { seq: null, records: results.map((r) => r.visible) };
+      return { seq: null, records: results.map((r) => r.visible), ...auto };
     }
     await client.query("COMMIT");
-    return { seq, records: results.map((r) => r.visible) };
+    return { seq, records: results.map((r) => r.visible), ...auto };
   } catch (e) {
     await client.query("ROLLBACK").catch(() => {});
     // A concurrent writer took the same unique value between our check and the insert (ADR-0019).
@@ -246,6 +305,20 @@ export async function applyBatch(
   } finally {
     client.release();
   }
+}
+
+/** Appends the rules' runs to their log (ADR-0087); errors carry no transaction, their changes were rolled back. */
+async function logRuns(client: pg.ClientBase, automation: AutomationOutcome, tx: number | null, actorId: number | null): Promise<void> {
+  await client.query(
+    `INSERT INTO automation_runs (rule_id, tx_seq, subject_type, subject_id, round, outcome, changes, actor_id, message)
+     SELECT r.rule_id, CASE WHEN r.outcome = 'changed' THEN $2::bigint END, r.subject_type, r.subject_id, r.round, r.outcome, r.changes, $3, r.message
+     FROM jsonb_to_recordset($1::jsonb) AS r(rule_id bigint, subject_type text, subject_id bigint, round int, outcome text, changes int, message text)`,
+    [
+      JSON.stringify(automation.runs.map((r) => ({ rule_id: r.ruleId, subject_type: r.subjectType, subject_id: r.subjectId, round: r.round, outcome: r.outcome, changes: r.changes, message: r.message }))),
+      tx,
+      actorId,
+    ],
+  );
 }
 
 /** The type's operation and the written fields must be allowed at all, whatever the record. */

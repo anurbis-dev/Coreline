@@ -1,6 +1,7 @@
 // Metadata service (ADR-0007): entity types, fields, status lists, and the loaded schema.
 // Every metadata change bumps meta_version and writes a "schema" journal event in the same transaction.
 
+import { EMPTY_AUTOMATION, buildAutomation, type AutomationIndex, type RuleRow } from "../automation/rules.ts";
 import type pg from "pg";
 import { FIELD_TYPES, LIST_TYPES, NUMBER_TYPES, PUBLISH_FIELDS, TEXT_TYPES, checkFieldDefault, isEntityRef, type EntityTypeDef, type FieldDef, type FieldType, type Schema } from "@coreline/shared";
 import type { FieldStorage, StorageResolver } from "../filter/compile.ts";
@@ -128,6 +129,8 @@ export interface LoadedSchema {
   fieldEnabledIn(projectId: number, type: string, field: string): boolean;
   /** The switch set for a field in a project, or null when the project follows the field's default. */
   fieldSwitchIn(projectId: number, type: string, field: string): boolean | null;
+  /** Automation rules compiled for this schema version (ADR-0087). */
+  automation: AutomationIndex;
 }
 
 export interface EntityTypePatch {
@@ -641,7 +644,7 @@ export class MetaService {
   }
 
   async load(): Promise<LoadedSchema> {
-    const [version, typeRows, fieldRows, statusRows, listRows, projectRows, projectFieldRows, publishRows] = await Promise.all([
+    const [version, typeRows, fieldRows, statusRows, listRows, projectRows, projectFieldRows, publishRows, ruleRows] = await Promise.all([
       this.pool.query("SELECT version FROM meta_version"),
       this.pool.query("SELECT * FROM entity_types WHERE deleted_at IS NULL ORDER BY key"),
       this.pool.query("SELECT * FROM fields WHERE deleted_at IS NULL ORDER BY entity_type, position, key"),
@@ -661,6 +664,8 @@ export class MetaService {
            JOIN pipeline_configs s ON s.project_id IS NULL AND jsonb_typeof(o.doc->'base') = 'number' AND s.id = (o.doc->>'base')::bigint
            WHERE s.doc->'publish'->>'entityType' IS NOT NULL`,
       ),
+      // Rule edits move meta_version (ADR-0087), so the rules are always those of this version.
+      this.pool.query("SELECT * FROM automation_rules WHERE deleted_at IS NULL ORDER BY position, id"),
     ]);
     const statusLists = new Map<string, { label: string; statuses: StatusMeta[] }>();
     for (const l of listRows.rows) statusLists.set(l.key, { label: l.label, statuses: [] });
@@ -800,7 +805,9 @@ export class MetaService {
       if (!t.projectScoped || f.alwaysOn) return true;
       return fieldSwitchIn(projectId, type, field) ?? f.projectDefault;
     };
-    return { version: Number(version.rows[0].version), types, schema, storage, statusLists, enabledIn, switchIn, fieldEnabledIn, fieldSwitchIn };
+    const loaded: LoadedSchema = { version: Number(version.rows[0].version), types, schema, storage, statusLists, enabledIn, switchIn, fieldEnabledIn, fieldSwitchIn, automation: EMPTY_AUTOMATION };
+    loaded.automation = buildAutomation(loaded, ruleRows.rows as RuleRow[]);
+    return loaded;
   }
 }
 

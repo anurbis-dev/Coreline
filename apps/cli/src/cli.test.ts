@@ -446,6 +446,37 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     assert.equal(undone.undone, r.changed);
   });
 
+  test("automation rules: create, list, test, disable, runs (ADR-0087)", async () => {
+    const tasks = (await ok("admin", ["query", "task", "--all"])).records as Array<{ id: number; version: number; fields: Record<string, unknown> }>;
+    const ruleFile = join(dir, "rule.json");
+    await writeFile(
+      ruleFile,
+      JSON.stringify({
+        key: "final_costs_zero",
+        name: "A Final task costs nothing more",
+        type: "task",
+        definition: { triggers: [{ on: "update", fields: ["status"] }], condition: { field: "status", op: "is", value: "fin" }, actions: [{ target: "self", set: { cost: 0 } }] },
+      }),
+    );
+    const created = await ok("admin", ["automation", "create", "--file", ruleFile]);
+    assert.equal(created.rule.key, "final_costs_zero");
+    assert.deepEqual((await ok("admin", ["automation", "list"])).rules.map((r: { key: string }) => r.key), ["final_costs_zero"]);
+    assert.equal((await ok("admin", ["automation", "show", "final_costs_zero"])).rule.enabled, true);
+    const t = tasks.find((x) => x.fields.status !== "fin")!;
+    const dry = await ok("admin", ["automation", "test", "final_costs_zero", "--id", String(t.id)]);
+    assert.equal(dry.found, true);
+    const v = (await ok("admin", ["get", "task", String(t.id)])).version as number;
+    await ok("admin", ["update", "task", String(t.id), "--version", String(v), "--set", "status=fin", "--set", "cost=5"]);
+    assert.equal((await ok("admin", ["get", "task", String(t.id)])).fields.cost, 0);
+    const runs = await ok("admin", ["automation", "runs", "final_costs_zero"]);
+    assert.equal(runs.runs[0].outcome, "changed");
+    assert.equal((await ok("admin", ["automation", "disable", "final_costs_zero"])).rule.enabled, false);
+    assert.equal((await cli("admin", ["automation", "create"])).code, EXIT.usage);
+    assert.equal((await cli("admin", ["automation", "show", "nope"])).code, EXIT.notFound);
+    assert.equal((await cli("admin", ["automation", "frobnicate"])).code, EXIT.usage);
+    await ok("admin", ["automation", "delete", "final_costs_zero"]);
+  });
+
   test("trash put, list and restore (ADR-0076)", async () => {
     const tasks = (await ok("admin", ["query", "task", "--all"])).records as Array<{ id: number }>;
     const two = tasks.slice(0, 2).map((t) => t.id);

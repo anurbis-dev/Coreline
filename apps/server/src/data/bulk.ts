@@ -126,24 +126,30 @@ export async function undoTransaction(
   tx: number,
   options: { partial?: boolean } = {},
 ): Promise<{ tx: number | null; undone: number; conflicts: UndoConflict[] }> {
-  const r = await pool.query("SELECT seq, actor_id, entity_type, entity_id, op, changes FROM events WHERE tx_seq = $1 ORDER BY seq", [tx]);
-  const events = r.rows.map((e) => ({ ...e, seq: Number(e.seq), actor_id: e.actor_id === null ? null : Number(e.actor_id), entity_id: Number(e.entity_id) })) as JournalEvent[];
+  const r = await pool.query("SELECT seq, actor_id, entity_type, entity_id, op, changes, source, rule_id FROM events WHERE tx_seq = $1 ORDER BY seq", [tx]);
+  const events = r.rows.map((e) => ({ ...e, seq: Number(e.seq), actor_id: e.actor_id === null ? null : Number(e.actor_id), entity_id: Number(e.entity_id) })) as Array<
+    JournalEvent & { source: string | null; rule_id: string | null }
+  >;
   if (!events.length) throw new BulkError(404, `transaction ${tx} is not in the journal`);
   if (events.some((e) => e.entity_type.startsWith("_"))) throw new BulkError(400, "schema, settings, and pipeline changes cannot be undone here");
   if (events.some((e) => e.op === "purge")) throw new BulkError(400, "a permanent delete cannot be undone");
   if (!access.admin && events.some((e) => e.actor_id !== access.user.id)) throw new PermissionError("only the author of a change or an administrator may undo it");
 
-  // One net change per record: the earliest "before" and the latest "after" of each field.
-  const net = new Map<string, { type: string; id: number; created: boolean; deleted: boolean | null; fields: Map<string, [unknown, unknown]> }>();
+  // One net change per record: the earliest "before" and the latest "after" of each field. A field only automation rules
+  // changed (ADR-0087) is reverted as the system, journaled as written by the last rule that changed it.
+  const net = new Map<string, { type: string; id: number; created: boolean; deleted: boolean | null; fields: Map<string, [unknown, unknown]>; rules: Map<string, number | null> }>();
   for (const e of events) {
     const key = `${e.entity_type}:${e.entity_id}`;
-    const n = net.get(key) ?? { type: e.entity_type, id: e.entity_id, created: false, deleted: null, fields: new Map() };
+    const n = net.get(key) ?? { type: e.entity_type, id: e.entity_id, created: false, deleted: null, fields: new Map(), rules: new Map() };
     if (e.op === "create") n.created = true;
     if (e.op === "delete") n.deleted = true;
     if (e.op === "restore") n.deleted = false;
+    const byRule = e.source === "automation" && e.rule_id !== null ? Number(e.rule_id) : null;
     for (const [field, [before, after]] of Object.entries(e.changes ?? {})) {
       const prev = n.fields.get(field);
       n.fields.set(field, [prev ? prev[0] : before, after]);
+      // null once anyone but a rule changed the field in this transaction.
+      n.rules.set(field, prev && n.rules.get(field) === null ? null : byRule);
     }
     net.set(key, n);
   }
@@ -162,6 +168,7 @@ export async function undoTransaction(
   }
 
   const ops: WriteOp[] = [];
+  const systemOps: Array<{ op: WriteOp; ruleId: number }> = [];
   const conflicts: UndoConflict[] = [];
   for (const [key, n] of net) {
     const now = current.get(key);
@@ -189,6 +196,7 @@ export async function undoTransaction(
       continue;
     }
     const fields: Record<string, unknown> = {};
+    const byRule = new Map<number, Record<string, unknown>>();
     // The project the record is in once undone: its earlier project when the move is undone, else its current one
     // (also when the project changed again since). A field switched off there cannot be written back (ADR-0031).
     const move = n.fields.get("project");
@@ -205,13 +213,18 @@ export async function undoTransaction(
         conflicts.push({ type: n.type, id: n.id, field, reason: "changed again since" });
         continue;
       }
-      fields[field] = field === "project" && before && typeof before === "object" ? { type: PROJECT_TYPE, id: (before as { id: number }).id } : before;
+      const undone = field === "project" && before && typeof before === "object" ? { type: PROJECT_TYPE, id: (before as { id: number }).id } : before;
+      const rule = n.rules.get(field) ?? null;
+      if (rule === null) fields[field] = undone;
+      else byRule.set(rule, { ...byRule.get(rule), [field]: undone });
     }
     if (Object.keys(fields).length) ops.push({ op: "update", type: n.type, id: n.id, fields });
+    for (const [ruleId, f] of byRule) systemOps.push({ op: { op: "update", type: n.type, id: n.id, fields: f }, ruleId });
   }
   if (conflicts.length && !options.partial) throw new BulkError(409, `${conflicts.length} changes were made again since; undo the rest with partial`, { conflicts });
-  if (!ops.length) return { tx: null, undone: 0, conflicts };
-  // A Move to Trash takes records along (ADR-0076): its undo restores as many.
-  const res = await applyBatch(pool, schema, access.user.id, ops, access, { maxOps: MAX_CASCADED_BATCH });
-  return { tx: res.seq?.first ?? null, undone: ops.length, conflicts };
+  if (!ops.length && !systemOps.length) return { tx: null, undone: 0, conflicts };
+  // A Move to Trash takes records along (ADR-0076): its undo restores as many. Undo restores an exact journaled state:
+  // no automation rule runs on it (ADR-0087).
+  const res = await applyBatch(pool, schema, access.user.id, ops, access, { maxOps: MAX_CASCADED_BATCH, automation: false, systemOps });
+  return { tx: res.seq?.first ?? null, undone: new Set([...ops, ...systemOps.map((s) => s.op)].map((o) => `${o.type}:${(o as { id: number }).id}`)).size, conflicts };
 }

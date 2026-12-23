@@ -1,0 +1,333 @@
+import { after, before, describe, test } from "node:test";
+import assert from "node:assert/strict";
+import type { FastifyInstance } from "fastify";
+import { buildApp } from "../app.ts";
+import { MetaService } from "../meta/meta.ts";
+import { AuthService } from "../auth/auth.ts";
+import { PermissionService } from "../auth/permissions.ts";
+import { createTestDb, skipWithoutDb, type TestDb } from "../db/testing.ts";
+
+type Rec = { id: number; version: number; fields: Record<string, any> };
+
+describe("automation rules (ADR-0087)", { skip: skipWithoutDb }, () => {
+  let db: TestDb;
+  let app: FastifyInstance;
+  let meta: MetaService;
+  const tokens: Record<string, string> = {};
+  let project = 0;
+
+  const call = async (who: string, method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE", url: string, json?: unknown) => {
+    const res = await app.inject({ method, url, headers: { authorization: `Bearer ${tokens[who]}` }, ...(json !== undefined ? { payload: json as object } : {}) });
+    return { status: res.statusCode, body: res.json() as Record<string, any> };
+  };
+  const batch = async (who: string, ops: unknown[]) => {
+    const r = await call(who, "POST", "/api/batch", { ops });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    return r.body as { seq: { first: number; last: number } | null; records: Rec[]; automation?: { changed: number; failed: number; errors?: unknown[] } };
+  };
+  const read = async (type: string, ids: number[]): Promise<Rec[]> => {
+    const r = await call("admin", "POST", "/api/query", { type, filter: { field: "id", op: "in", value: ids }, sort: [{ field: "id" }], limit: 1000 });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    return r.body.records;
+  };
+  const one = async (type: string, id: number) => (await read(type, [id]))[0]!;
+  const rule = async (body: Record<string, unknown>) => {
+    const r = await call("admin", "POST", "/api/automation/rules", body);
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    return r.body.rule as { key: string; version: number; id: number };
+  };
+  const disable = async (key: string) => {
+    const cur = (await call("admin", "GET", `/api/automation/rules/${key}`)).body.rule;
+    const r = await call("admin", "PATCH", `/api/automation/rules/${key}`, { version: cur.version, enabled: false });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+  };
+  /** A shot with tasks in the given statuses. */
+  const shotWith = async (statuses: string[], extra: Record<string, unknown> = {}) => {
+    const created = await batch("admin", [
+      { op: "create", type: "shot", ref: "s", fields: { project: { type: "project", id: project }, code: `sh${Math.random().toString(36).slice(2, 7)}`, status: "wtg", ...extra } },
+      ...statuses.map((status, i) => ({ op: "create", type: "task", fields: { project: { type: "project", id: project }, name: `t${i}`, status, entity: { type: "shot", ref: "s" } } })),
+    ]);
+    return { shot: created.records[0]!, tasks: created.records.slice(1) };
+  };
+
+  before(async () => {
+    db = await createTestDb();
+    meta = new MetaService(db.pool);
+    await meta.ensureBuiltins();
+    await meta.createStatusList(null, {
+      key: "st",
+      label: "Status",
+      statuses: [
+        { key: "wtg", label: "Waiting" },
+        { key: "ip", label: "In progress" },
+        { key: "fin", label: "Final" },
+        { key: "omt", label: "Omitted" },
+      ],
+    });
+    await meta.createEntityType(null, { key: "shot", label: "Shot" });
+    await meta.createField(null, "shot", { key: "code", label: "Code", type: "text", filterable: true });
+    await meta.createField(null, "shot", { key: "status", label: "Status", type: "status", filterable: true, settings: { statusList: "st" } });
+    await meta.createField(null, "shot", { key: "due", label: "Due", type: "date" });
+    await meta.createField(null, "shot", { key: "notes", label: "Notes", type: "text" });
+    await meta.createField(null, "shot", { key: "secret", label: "Secret", type: "text" });
+    for (let i = 0; i < 10; i++) await meta.createField(null, "shot", { key: `n${i}`, label: `N${i}`, type: "number" });
+    await meta.createEntityType(null, { key: "task", label: "Task" });
+    await meta.createField(null, "task", { key: "name", label: "Name", type: "text" });
+    await meta.createField(null, "task", { key: "status", label: "Status", type: "status", filterable: true, settings: { statusList: "st" } });
+    await meta.createField(null, "task", { key: "entity", label: "Link", type: "entity", filterable: true, settings: { targets: ["shot"] } });
+    await meta.createField(null, "task", { key: "due", label: "Due", type: "date" });
+    await meta.createField(null, "task", { key: "code", label: "Code", type: "text" });
+    await meta.updateField(null, "task", "code", { unique: true });
+    const auth = new AuthService(db.pool);
+    const perms = new PermissionService(db.pool);
+    await auth.createUser({ login: "admin", name: "Admin", password: "admin-password", isAdmin: true });
+    await auth.createUser({ login: "ann", name: "Ann", password: "ann-password-1" });
+    // Ann sees shots without their secret, and may edit tasks only.
+    await perms.saveRole("artist", "Artist", [
+      { entityType: "*", ops: ["view"] },
+      { entityType: "shot", ops: ["view"], fields: { view: ["code", "status", "due", "notes", ...Array.from({ length: 10 }, (_, i) => `n${i}`)] } },
+      { entityType: "task", ops: ["view", "create", "edit", "delete"] },
+    ]);
+    await perms.assignRole("artist", { userId: 2 });
+    app = buildApp({ checkDatabase: async () => {}, version: "test", api: { pool: db.pool, meta, auth, perms, secureCookies: false } });
+    for (const [who, pw] of [["admin", "admin-password"], ["ann", "ann-password-1"]] as const) tokens[who] = (await auth.login(who, pw))!.token;
+    project = (await batch("admin", [{ op: "create", type: "project", fields: { name: "Moon" } }])).records[0]!.id;
+  });
+  after(async () => {
+    await app?.close();
+    await db?.drop();
+  });
+
+  test("only administrators manage rules, and definitions are checked against the schema", async () => {
+    assert.equal((await call("ann", "GET", "/api/automation/rules")).status, 403);
+    const body = { key: "x_rule", name: "X", type: "shot", definition: { triggers: [{ on: "update" }], actions: [{ target: "self", set: { status: "fin" } }] } };
+    assert.equal((await call("ann", "POST", "/api/automation/rules", body)).status, 403);
+    const bad = await call("admin", "POST", "/api/automation/rules", {
+      ...body,
+      definition: {
+        triggers: [{ on: "related", via: "task.nope" }],
+        condition: { field: "nope", op: "is", value: 1 },
+        actions: [{ target: "self", set: { status: "nope", id: 3, project: null } }, { target: { related: "task.entity" }, set: { due: { copy: "code" } } }],
+      },
+    });
+    assert.equal(bad.status, 400);
+    const at = (bad.body.error.details.errors as Array<{ at: string }>).map((e) => e.at);
+    assert.deepEqual(at, ["/triggers/0/via", "/condition/field", "/actions/0/set/status", "/actions/0/set/id", "/actions/0/set/project", "/actions/1/set/due/copy"]);
+    const related = await call("admin", "POST", "/api/automation/rules", { ...body, definition: { ...body.definition, condition: { related: "task.entity", match: "most" } } });
+    assert.equal(related.status, 400);
+  });
+
+  test("a task change sets its shot Final when all its tasks are, as the system, in the same journal transaction", async () => {
+    await rule({
+      key: "shot_final",
+      name: "Shot Final when all tasks are",
+      type: "shot",
+      definition: {
+        triggers: [{ on: "related", via: "task.entity", fields: ["status"] }],
+        condition: { and: [{ field: "status", op: "not_in", value: ["fin", "omt"] }, { related: "task.entity", match: "all", where: { field: "status", op: "in", value: ["fin", "omt"] } }] },
+        actions: [{ target: "self", set: { status: "fin", notes: { copy: "code" } } }],
+      },
+    });
+    const { shot, tasks } = await shotWith(["fin", "ip", "omt"]);
+    assert.equal((await one("shot", shot.id)).fields.status, "wtg");
+    // Ann may not edit shots, yet her task change sets the shot: rules act as the system.
+    const done = await batch("ann", [{ op: "update", type: "task", id: tasks[1]!.id, version: tasks[1]!.version, fields: { status: "fin" } }]);
+    assert.equal(done.automation?.changed, 1);
+    assert.equal(done.automation?.errors, undefined, "rule details are for administrators");
+    const after1 = await one("shot", shot.id);
+    assert.equal(after1.fields.status, "fin");
+    assert.equal(after1.fields.notes, shot.fields.code);
+    const ev = await db.pool.query("SELECT tx_seq, actor_id, entity_type, source, rule_id FROM events WHERE tx_seq = $1 ORDER BY seq", [done.seq!.first]);
+    assert.deepEqual(
+      ev.rows.map((e) => [e.entity_type, e.source, e.rule_id === null ? null : "rule", Number(e.actor_id)]),
+      [
+        ["task", null, null, 2],
+        ["shot", "automation", "rule", 2],
+      ],
+    );
+    const runs = await call("admin", "GET", "/api/automation/runs?rule=shot_final");
+    assert.equal(runs.status, 200);
+    assert.equal(runs.body.runs[0].outcome, "changed");
+    assert.equal(runs.body.runs[0].tx, done.seq!.first);
+    assert.equal(runs.body.runs[0].subject.id, shot.id);
+
+    // One Undo by Ann takes back her change and the rule's, although she may not edit shots.
+    const undo = await call("ann", "POST", "/api/undo", { tx: done.seq!.first });
+    assert.equal(undo.status, 200, JSON.stringify(undo.body));
+    assert.equal((await one("shot", shot.id)).fields.status, "wtg");
+    assert.equal((await one("task", tasks[1]!.id)).fields.status, "ip");
+    const undoEvents = await db.pool.query("SELECT entity_type, source, rule_id FROM events WHERE tx_seq = $1 ORDER BY seq", [undo.body.tx]);
+    assert.deepEqual(
+      undoEvents.rows.map((e) => [e.entity_type, e.source]),
+      [
+        ["task", null],
+        ["shot", "automation"],
+      ],
+      "undo runs no rules and keeps the rule's attribution",
+    );
+    // Redo (undo of the undo) brings both back.
+    assert.equal((await call("ann", "POST", "/api/undo", { tx: undo.body.tx })).status, 200);
+    assert.equal((await one("shot", shot.id)).fields.status, "fin");
+  });
+
+  test("the writer gets their records after the rules, without fields they may not see", async () => {
+    await rule({
+      key: "task_touches_secret",
+      name: "Task stamps its own due and the shot's secret",
+      type: "task",
+      definition: { triggers: [{ on: "update", fields: ["name"] }], actions: [{ target: "self", set: { due: "2027-01-01" } }, { target: { link: "entity" }, set: { secret: "classified" } }] },
+    });
+    const { shot, tasks } = await shotWith(["wtg"]);
+    const res = await batch("ann", [{ op: "update", type: "task", id: tasks[0]!.id, version: tasks[0]!.version, fields: { name: "renamed" } }]);
+    assert.equal(res.records[0]!.fields.due, "2027-01-01");
+    assert.equal(res.records[0]!.version, tasks[0]!.version + 2, "the version after the rule's write");
+    assert.equal((await one("shot", shot.id)).fields.secret, "classified");
+    // Ann's next edit with the returned version goes through.
+    await batch("ann", [{ op: "update", type: "task", id: tasks[0]!.id, version: res.records[0]!.version, fields: { status: "ip" } }]);
+    await disable("task_touches_secret");
+  });
+
+  test("a shot change reaches its related tasks, and copies values with a shift", async () => {
+    await rule({
+      key: "omit_tasks",
+      name: "Omitted shot omits its open tasks",
+      type: "shot",
+      definition: {
+        triggers: [{ on: "update", fields: ["status"] }],
+        condition: { field: "status", op: "is", value: "omt" },
+        actions: [{ target: { related: "task.entity", where: { field: "status", op: "is_not", value: "fin" } }, set: { status: "omt", due: { copy: "due", add: -2 } } }],
+      },
+    });
+    const { shot, tasks } = await shotWith(["wtg", "ip", "fin"], { due: "2027-03-10" });
+    const res = await batch("admin", [{ op: "update", type: "shot", id: shot.id, version: shot.version, fields: { status: "omt" } }]);
+    assert.equal(res.automation?.changed, 2);
+    const after1 = await read("task", tasks.map((t) => t.id));
+    assert.deepEqual(after1.map((t) => [t.fields.status, t.fields.due ?? null]), [["omt", "2027-03-08"], ["omt", "2027-03-08"], ["fin", null]]);
+    await disable("omit_tasks");
+  });
+
+  test("a rule acts at most once per record, so rules that feed each other stop", async () => {
+    await rule({ key: "ping", name: "n1 follows n0", type: "shot", definition: { triggers: [{ on: "update", fields: ["n0"] }], actions: [{ target: "self", set: { n1: { copy: "n0", add: 1 } } }] } });
+    await rule({ key: "pong", name: "n0 follows n1", type: "shot", definition: { triggers: [{ on: "update", fields: ["n1"] }], actions: [{ target: "self", set: { n0: { copy: "n1", add: 1 } } }] } });
+    await rule({ key: "self_bump", name: "n2 bumps itself", type: "shot", definition: { triggers: [{ on: "update", fields: ["n2"] }], actions: [{ target: "self", compute: { n2: { add: 1 } } }] } });
+    const { shot } = await shotWith([]);
+    const res = await batch("admin", [{ op: "update", type: "shot", id: shot.id, version: shot.version, fields: { n0: 1, n2: 10 } }]);
+    const s = await one("shot", shot.id);
+    // ping: n1 = 2; pong: n0 = 3; ping again would act on the same shot: it does not.
+    assert.deepEqual([s.fields.n0, s.fields.n1, s.fields.n2], [3, 2, 11]);
+    assert.equal(res.automation?.failed, 0);
+    for (const k of ["ping", "pong", "self_bump"]) await disable(k);
+  });
+
+  test("a cascade deeper than 8 rounds stops and is logged", async () => {
+    // n0 -> n1 -> ... -> n9 needs 9 rounds.
+    for (let i = 0; i < 9; i++)
+      await rule({ key: `chain_${i}`, name: `chain ${i}`, type: "shot", definition: { triggers: [{ on: "update", fields: [`n${i}`] }], actions: [{ target: "self", set: { [`n${i + 1}`]: { copy: `n${i}` } } }] } });
+    const { shot } = await shotWith([]);
+    const res = await batch("admin", [{ op: "update", type: "shot", id: shot.id, version: shot.version, fields: { n0: 7 } }]);
+    const s = await one("shot", shot.id);
+    assert.equal(s.fields.n8, 7);
+    assert.equal(s.fields.n9 ?? null, null);
+    assert.equal(res.automation?.failed, 1);
+    assert.match(JSON.stringify(res.automation?.errors), /cascade deeper than 8 rounds/);
+    const runs = await call("admin", "GET", "/api/automation/runs?rule=chain_8&outcome=error");
+    assert.equal(runs.body.runs.length, 1);
+    assert.equal(runs.body.runs[0].tx, null);
+    for (let i = 0; i < 9; i++) await disable(`chain_${i}`);
+  });
+
+  test("a failing rule is rolled back and logged, and the user's change still commits", async () => {
+    await rule({
+      key: "dup_codes",
+      name: "Give every task the same unique code",
+      type: "shot",
+      definition: { triggers: [{ on: "update", fields: ["notes"] }], actions: [{ target: { related: "task.entity" }, set: { code: "same" } }] },
+    });
+    const { shot, tasks } = await shotWith(["wtg", "wtg"]);
+    const res = await batch("admin", [{ op: "update", type: "shot", id: shot.id, version: shot.version, fields: { notes: "go" } }]);
+    assert.equal((await one("shot", shot.id)).fields.notes, "go");
+    assert.equal(res.automation?.failed, 1);
+    assert.equal((res.automation?.errors as Array<{ rule: { key: string } }>)[0]!.rule.key, "dup_codes");
+    assert.deepEqual((await read("task", tasks.map((t) => t.id))).map((t) => t.fields.code ?? null), [null, null], "the rule's writes were rolled back");
+    await disable("dup_codes");
+  });
+
+  test("two writers finishing the last two tasks at once still set the shot Final (no write skew)", async () => {
+    const { shot, tasks } = await shotWith(["ip", "ip"]);
+    const [a, b] = await Promise.all(
+      tasks.map((t) => call("ann", "POST", "/api/batch", { ops: [{ op: "update", type: "task", id: t.id, version: t.version, fields: { status: "fin" } }] })),
+    );
+    assert.equal(a!.status, 200, JSON.stringify(a!.body));
+    assert.equal(b!.status, 200, JSON.stringify(b!.body));
+    assert.equal((await one("shot", shot.id)).fields.status, "fin");
+  });
+
+  test("Test on a record shows what would change and writes nothing", async () => {
+    const { shot, tasks } = await shotWith(["fin", "ip"]);
+    const before1 = Number((await db.pool.query("SELECT max(seq) AS s FROM events")).rows[0].s);
+    const runsBefore = Number((await db.pool.query("SELECT count(*) AS n FROM automation_runs")).rows[0].n);
+    // The saved rule: its condition does not hold (a task is in progress).
+    const saved = await call("admin", "POST", "/api/automation/test", { key: "shot_final", id: shot.id });
+    assert.equal(saved.status, 200, JSON.stringify(saved.body));
+    assert.equal(saved.body.found, true);
+    assert.equal(saved.body.matched, false);
+    assert.equal(saved.body.changed, 0);
+    // An unsaved definition whose condition holds, with the cascade it sets off (the omitted task would finish the shot).
+    const unsaved = await call("admin", "POST", "/api/automation/test", {
+      id: shot.id,
+      rule: {
+        type: "shot",
+        definition: {
+          triggers: [{ on: "update" }],
+          condition: { related: "task.entity", match: "any", where: { field: "status", op: "is", value: "ip" } },
+          actions: [{ target: { related: "task.entity", where: { field: "status", op: "is", value: "ip" } }, set: { status: "omt" } }],
+        },
+      },
+    });
+    assert.equal(unsaved.status, 200, JSON.stringify(unsaved.body));
+    assert.equal(unsaved.body.matched, true);
+    assert.equal(unsaved.body.changed, 2);
+    assert.deepEqual(
+      unsaved.body.trace.filter((t: { matched: boolean }) => t.matched).map((t: { round: number; rule: { key: string }; changes: Array<{ type: string; field: string; after: unknown }> }) => [t.round, t.rule.key, t.changes.map((c) => `${c.type}.${c.field}=${c.after}`)]),
+      [
+        [1, "unsaved", ["task.status=omt"]],
+        [2, "shot_final", [`shot.notes=${shot.fields.code}`, "shot.status=fin"]],
+      ],
+    );
+    assert.equal((await one("shot", shot.id)).fields.status, "wtg");
+    assert.equal((await one("task", tasks[1]!.id)).fields.status, "ip");
+    assert.equal(Number((await db.pool.query("SELECT max(seq) AS s FROM events")).rows[0].s), before1);
+    assert.equal(Number((await db.pool.query("SELECT count(*) AS n FROM automation_runs")).rows[0].n), runsBefore);
+    assert.equal((await call("admin", "POST", "/api/automation/test", { key: "shot_final", id: 999999 })).body.found, false);
+    assert.equal((await call("ann", "POST", "/api/automation/test", { key: "shot_final", id: shot.id })).status, 403);
+  });
+
+  test("disabled rules do not run, broken rules are listed and do not run, rule changes are journaled", async () => {
+    await disable("shot_final");
+    const { shot, tasks } = await shotWith(["ip"]);
+    await batch("ann", [{ op: "update", type: "task", id: tasks[0]!.id, version: tasks[0]!.version, fields: { status: "fin" } }]);
+    assert.equal((await one("shot", shot.id)).fields.status, "wtg");
+    const journal = await db.pool.query("SELECT op, changes FROM events WHERE entity_type = '_automation' ORDER BY seq");
+    assert.ok(journal.rows.some((e) => e.op === "create" && e.changes.key[1] === "shot_final"));
+    assert.ok(journal.rows.some((e) => e.op === "update" && e.changes.key === "shot_final" && e.changes.enabled[1] === false));
+
+    await rule({ key: "uses_notes", name: "Uses notes", type: "shot", definition: { triggers: [{ on: "update", fields: ["notes"] }], actions: [{ target: "self", set: { secret: { copy: "notes" } } }] } });
+    const field = (await call("admin", "GET", "/api/schema")).body;
+    assert.ok(field);
+    await meta.retireField(null, "shot", "notes");
+    const list = await call("admin", "GET", "/api/automation/rules");
+    const broken = list.body.rules.find((r: { key: string }) => r.key === "uses_notes");
+    assert.match(broken.broken, /notes/);
+    await meta.restoreField(null, "shot", "notes");
+    const fixed = (await call("admin", "GET", "/api/automation/rules")).body.rules.find((r: { key: string }) => r.key === "uses_notes");
+    assert.equal(fixed.broken, null);
+    // Order: the listed rules first.
+    const ordered = await call("admin", "PUT", "/api/automation/order", { keys: ["uses_notes", "shot_final"] });
+    assert.equal(ordered.status, 200, JSON.stringify(ordered.body));
+    assert.deepEqual(ordered.body.rules.slice(0, 2).map((r: { key: string }) => r.key), ["uses_notes", "shot_final"]);
+    const del = await call("admin", "DELETE", "/api/automation/rules/uses_notes");
+    assert.equal(del.status, 200);
+    const again = await call("admin", "POST", "/api/automation/rules", { key: "uses_notes", name: "Again", type: "shot", definition: { triggers: [{ on: "create" }], actions: [{ target: "self", set: { notes: "x" } }] } });
+    assert.equal(again.status, 409, "a deleted rule's key stays taken");
+  });
+});

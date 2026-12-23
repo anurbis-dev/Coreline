@@ -1,4 +1,5 @@
 import { envVar } from "@coreline/shared/node";
+import { pruneRuns } from "./automation/service.ts";
 import { buildApp } from "./app.ts";
 import { createPool } from "./db/pool.ts";
 import { migrate } from "./db/migrate.ts";
@@ -51,6 +52,8 @@ const mediaQueue = new PgBossMediaQueue(databaseUrl);
 await mediaQueue.start();
 const files = new FileService(pool, storages, sessionSecret, mediaQueue);
 setInterval(() => void files.purgeExpiredUploads().catch(() => {}), 3600_000).unref();
+// Automation run log rows older than 30 days go (ADR-0087).
+setInterval(() => void pruneRuns(pool).catch(() => {}), 3600_000).unref();
 const schemas = new SchemaCache(pool, meta);
 // Coreline Decks connect over the realtime socket; the web sends them commands over HTTP (ADR-0050).
 const decks = new DeckRouter();
