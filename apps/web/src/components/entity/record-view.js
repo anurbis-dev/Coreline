@@ -39,6 +39,7 @@ import { canCreateLinked, linkValue } from "../../lib/create-form.js";
 import { Thumbnails } from "./thumbnail.js";
 import { canRegenerate, FileStates, isMediaValue } from "../../lib/regenerate.js";
 import { confirmRegenerate } from "../regenerate-dialog.js";
+import { mergeFirstPage, readShow, SHOW_KINDS, showParam, writeShow } from "../../lib/feed-rules.js";
 
 /**
  * @typedef {import("../../lib/schema.js").Schema} Schema
@@ -49,6 +50,8 @@ import { confirmRegenerate } from "../regenerate-dialog.js";
  */
 
 const LINKED_SHOWN = 100;
+/** Events per page of the activity feed. */
+const ACTIVITY_PAGE = 40;
 
 export class CtRecordView extends HTMLElement {
   /** @type {RecordProps | null} */
@@ -83,6 +86,18 @@ export class CtRecordView extends HTMLElement {
   loadedVersion = -1;
   /** @type {any[]} */
   events = [];
+  /** The feed's cursor for older events (ADR-0079): null when everything is shown. @type {number | null} */
+  nextBefore = null;
+  /** Whether the notes list shows, as the server says from the feed rule and the reader's quick filter. */
+  feedNotes = true;
+  /** The feed's state: nothing yet, shown, or the last read failed with nothing to show. @type {"loading" | "ready" | "failed"} */
+  activityState = "loading";
+  /** Older events are being read. */
+  loadingOlder = false;
+  /** Counts the feed reads, so an answer overtaken by a newer read is dropped. */
+  activityRead = 0;
+  /** The reader's quick filter, one choice for every feed (ADR-0079), kept per person. */
+  show = readShow();
   /** @type {Record<string, number>} */
   counts = {};
   /** @type {string | null} */
@@ -262,6 +277,11 @@ export class CtRecordView extends HTMLElement {
     };
     this.failure = null;
     this.events = [];
+    this.nextBefore = null;
+    this.feedNotes = true;
+    this.activityState = "loading";
+    this.loadingOlder = false;
+    this.show = readShow();
     this.loadedVersion = -1;
     this.counts = {};
     // The activity and tab counts seen last time show at once; fresh ones replace them (ADR-0057).
@@ -474,10 +494,16 @@ export class CtRecordView extends HTMLElement {
     const key = this.extrasKey();
     const props = this.props;
     store.opened("docs", key);
-    /** @param {{ events?: any[], counts?: Record<string, number> } | undefined} kept */
+    /** @param {{ events?: any[], nextBefore?: number | null, notes?: boolean, show?: string, counts?: Record<string, number> } | undefined} kept */
     const apply = (kept) => {
       if (!kept || this.props !== props) return;
-      if (!this.events.length && Array.isArray(kept.events)) this.events = kept.events;
+      // A feed kept under another quick filter is not this one: the fresh read fills it.
+      if (this.activityState === "loading" && Array.isArray(kept.events) && kept.show === showParam(this.show)) {
+        this.events = kept.events;
+        this.nextBefore = kept.nextBefore ?? null;
+        this.feedNotes = kept.notes ?? true;
+        this.activityState = "ready";
+      }
       if (kept.counts) this.counts = { ...kept.counts, ...this.counts };
       this.schedule();
     };
@@ -491,7 +517,7 @@ export class CtRecordView extends HTMLElement {
    * @param {number} generation `store.generation` when the requests started
    */
   keepExtras(generation) {
-    store.putDoc(this.extrasKey(), { events: this.events, counts: this.counts }, generation);
+    store.putDoc(this.extrasKey(), { events: this.events, nextBefore: this.nextBefore, notes: this.feedNotes, show: showParam(this.show), counts: this.counts }, generation);
   }
 
   async loadCounts() {
@@ -511,24 +537,106 @@ export class CtRecordView extends HTMLElement {
     this.schedule();
   }
 
-  async loadActivity() {
+  /**
+   * The feed's address: the record's own events and those of its tasks, versions and notes (ADR-0062), as the feed
+   * rules and the reader's quick filter show them (ADR-0079).
+   * @param {RecordProps} props
+   * @param {number | null} before
+   */
+  activityPath(props, before) {
+    const show = showParam(this.show);
+    return `/activity?type=${encodeURIComponent(props.type.key)}&id=${props.id}&related=true&feed=true&limit=${ACTIVITY_PAGE}${show === SHOW_KINDS.join(",") ? "" : `&show=${show}`}${before !== null ? `&before=${before}` : ""}`;
+  }
+
+  /**
+   * Reads the newest page again. Older pages already shown stay when the new page reaches them.
+   * @param {{ reset?: boolean }} [o] `reset`: the quick filter changed, what is shown no longer applies
+   */
+  async loadActivity(o = {}) {
     const props = this.props;
     if (!props) return;
     const generation = store.generation;
+    const read = ++this.activityRead;
+    if (o.reset) {
+      this.events = [];
+      this.nextBefore = null;
+      this.loadingOlder = false;
+      this.activityState = "loading";
+      this.schedule();
+    }
     try {
-      // The record's own events and those of its tasks, versions and notes (ADR-0062), as one feed.
-      const { events } = await api("GET", `/activity?type=${encodeURIComponent(props.type.key)}&id=${props.id}&related=true&limit=40`);
-      if (this.props === props) {
-        this.events = events;
-        this.keepExtras(generation);
+      const page = await api("GET", this.activityPath(props, null));
+      if (this.props !== props || read !== this.activityRead) return;
+      const merged = mergeFirstPage({ events: page.events, nextBefore: page.nextBefore ?? null }, { events: this.events, nextBefore: this.nextBefore });
+      this.events = merged.events;
+      this.nextBefore = merged.nextBefore;
+      this.feedNotes = page.notes ?? true;
+      this.activityState = "ready";
+      this.keepExtras(generation);
+      this.schedule();
+    } catch {
+      // The rest of the page stands without the feed; a feed already shown stays, otherwise it says it failed.
+      if (this.props === props && read === this.activityRead && this.activityState === "loading") {
+        this.activityState = "failed";
         this.schedule();
       }
-    } catch {
-      // The feed is an extra; the rest of the page stands without it.
     } finally {
       // From here, changes under the record reload the feed.
       if (this.props === props) this.rollupArmed = true;
     }
+  }
+
+  /** Reads the next page of older events. */
+  async loadOlder() {
+    const props = this.props;
+    const before = this.nextBefore;
+    if (!props || before === null || this.loadingOlder) return;
+    const read = this.activityRead;
+    this.loadingOlder = true;
+    this.schedule();
+    try {
+      const page = await api("GET", this.activityPath(props, before));
+      // A newer first page or another quick filter replaced the list meanwhile: this page may not continue it.
+      if (this.props !== props || read !== this.activityRead || this.nextBefore !== before) return;
+      const known = new Set(this.events.map((e) => e.seq));
+      this.events = [...this.events, ...page.events.filter((/** @type {{ seq: number }} */ e) => !known.has(e.seq))];
+      this.nextBefore = page.nextBefore ?? null;
+    } catch (e) {
+      if (this.props === props) showError(t(errorMessageKey(e)));
+    } finally {
+      if (this.props === props) {
+        this.loadingOlder = false;
+        this.schedule();
+      }
+    }
+  }
+
+  /**
+   * The "Show" menu of the feed (ADR-0079): notes, status changes, other changes; kept per person.
+   * @param {HTMLElement} anchor
+   */
+  openShowMenu(anchor) {
+    const labels = { notes: "record.showNotes", statuses: "record.showStatuses", changes: "record.showChanges" };
+    openMenu({
+      anchor,
+      align: "end",
+      items: [
+        { heading: t("record.show") },
+        ...SHOW_KINDS.map((kind) => ({
+          label: t(labels[kind]),
+          checked: this.show.has(kind),
+          keepOpen: true,
+          onSelect: () => {
+            const next = new Set(this.show);
+            if (next.has(kind)) next.delete(kind);
+            else next.add(kind);
+            this.show = next;
+            writeShow(next);
+            void this.loadActivity({ reset: true });
+          },
+        })),
+      ],
+    });
   }
 
   /** The feed's events as shown: a note listed with the notes is not listed again as "created a note". */
@@ -957,7 +1065,8 @@ export class CtRecordView extends HTMLElement {
     /** @type {{ at: string, node: Node }[]} */
     const items = [];
     const notesInfo = notesOf(schema);
-    for (const id of this.notes?.ids ?? []) {
+    // The feed rule or the reader's quick filter can leave notes out (ADR-0079); the server says which.
+    for (const id of this.feedNotes ? (this.notes?.ids ?? []) : []) {
       const note = this.notes?.records.get(id);
       if (!note || !notesInfo) continue;
       const author = note.fields[NOTE.author];
@@ -987,7 +1096,27 @@ export class CtRecordView extends HTMLElement {
     return h(
       "section",
       { class: "ct-record__panel" },
-      h("h2", { class: "ct-record__panel-title" }, icon("activity"), t("record.activityTitle")),
+      h(
+        "h2",
+        { class: "ct-record__panel-title" },
+        icon("activity"),
+        t("record.activityTitle"),
+        h(
+          "span",
+          { class: "ct-record__panel-links" },
+          h(
+            "button",
+            {
+              type: "button",
+              class: `ct-link-button ct-record__panel-link ct-record__show${this.show.size < SHOW_KINDS.length ? " ct-record__show--narrowed" : ""}`,
+              "aria-haspopup": "menu",
+              onclick: (/** @type {Event} */ e) => this.openShowMenu(/** @type {HTMLElement} */ (e.currentTarget)),
+            },
+            this.show.size < SHOW_KINDS.length ? t("record.showSome", { count: this.show.size, total: SHOW_KINDS.length }) : t("record.show"),
+            icon("chevron-down", { size: 12 }),
+          ),
+        ),
+      ),
       canPost
         ? h(
             "form",
@@ -1009,7 +1138,31 @@ export class CtRecordView extends HTMLElement {
             h("button", { type: "submit", class: "ct-button ct-button--primary" }, t("record.post")),
           )
         : null,
-      items.length ? h("ul", { class: "ct-record__feed" }, items.map((x) => x.node)) : h("p", { class: "ct-muted" }, t("record.noActivity")),
+      // A failed read says so even when notes show: the changes are missing (partial).
+      this.activityState === "failed"
+        ? h(
+            "p",
+            { class: "ct-form__error", role: "alert" },
+            t("record.activityFailed"),
+            " ",
+            h("button", { type: "button", class: "ct-link-button", onclick: () => void this.loadActivity({ reset: true }) }, t("record.retry")),
+          )
+        : null,
+      items.length
+        ? h("ul", { class: "ct-record__feed" }, items.map((x) => x.node))
+        : this.activityState === "loading"
+          ? h("p", { class: "ct-muted", role: "status" }, t("app.loading"))
+          : this.activityState === "failed" || this.nextBefore !== null
+            ? null
+            : h("p", { class: "ct-muted" }, t(this.show.size < SHOW_KINDS.length ? "record.noActivityShown" : "record.noActivity")),
+      // Rules that match rarely can answer a page with few events or none and a cursor (ADR-0079): older ones load on ask.
+      this.activityState === "ready" && this.nextBefore !== null
+        ? h(
+            "p",
+            { class: "ct-record__more" },
+            h("button", { type: "button", class: "ct-link-button", disabled: this.loadingOlder, onclick: () => void this.loadOlder() }, this.loadingOlder ? t("app.loading") : t("record.showOlder")),
+          )
+        : null,
     );
   }
 
