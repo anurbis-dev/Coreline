@@ -8,7 +8,8 @@ import type { FastifyInstance } from "fastify";
 import { buildApp } from "../app.ts";
 import { MetaService } from "../meta/meta.ts";
 import { AuthService } from "../auth/auth.ts";
-import { PermissionService } from "../auth/permissions.ts";
+import { PermissionService, usesFinance } from "../auth/permissions.ts";
+import { validateFilter } from "@coreline/shared";
 import { importSchema } from "../meta/transfer.ts";
 import { SchemaCache } from "../api/schema-cache.ts";
 import { createTestDb, skipWithoutDb, type TestDb } from "../db/testing.ts";
@@ -226,6 +227,19 @@ describe("money", { skip: skipWithoutDb }, () => {
     await perms.assignRole("peek", { userId: peek.id });
     tokens.peek = (await auth.login("peek", "peek-password-1"))!.token;
     assert.equal((await call("peek", "POST", "/api/query", { type: "time_log" })).status, 400, "the type is not even visible");
+  });
+
+  test("a related condition over a finance field counts as using finance", async () => {
+    const schema = await new SchemaCache(db.pool, meta).get();
+    const resolve = (f: unknown) => {
+      const v = validateFilter(f, schema.schema, "task", { related: true });
+      assert.ok(v.ok, JSON.stringify(v));
+      return v.filter;
+    };
+    assert.equal(usesFinance(schema, resolve({ related: "time_log.task", match: "any", where: { field: "cost", op: "gt", value: 100 } })), true);
+    assert.equal(usesFinance(schema, resolve({ not: { related: "time_log.task", count: { op: "gt", value: 0 }, where: { field: "bill", op: "is_not_null" } } })), true);
+    assert.equal(usesFinance(schema, resolve({ related: "time_log.task", match: "any", where: { field: "duration", op: "gt", value: 100 } })), false);
+    assert.equal(usesFinance(schema, resolve({ field: "name", op: "is", value: "comp" })), false);
   });
 
   test("rates of records a finance holder may not see are not theirs", async () => {
