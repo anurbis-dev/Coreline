@@ -1746,6 +1746,13 @@ textarea.ct-field__input {
   border-radius: var(--ct-radius);
 }
 
+/* A file dragged over a thumbnail or a file cell that takes it (gap audit row 10). */
+.ct-drop-target--over {
+  outline: 2px dashed var(--ct-accent-highlight);
+  outline-offset: -2px;
+  background: color-mix(in srgb, var(--ct-accent-highlight) 14%, transparent);
+}
+
 .ct-thumbnail--button {
   cursor: pointer;
 }

@@ -4,6 +4,7 @@
 import { t } from "../../i18n/index.js";
 import { ApiError, errorMessageKey } from "../../lib/api.js";
 import { h } from "../../lib/dom.js";
+import { chooseDropped, isFileDrag } from "../../lib/file-drop.js";
 import { LruMap } from "../../lib/lru.js";
 import { uploadField, uploadFile } from "../../lib/thumbnails.js";
 import { scrubAttrs } from "../../ui/scrub.js";
@@ -39,9 +40,12 @@ export function imageCache() {
   return new LruMap(MAX_IMAGES);
 }
 
+/** The key of a record's field in the upload state. @param {number} id @param {string} key */
+const uploadKey = (id, key) => `${id}:${key}`;
+
 /** Keeps decoded pictures and upload state across redraws. */
 export class Thumbnails {
-  /** Records whose picture is being uploaded, with the share sent so far. @type {Map<number, number>} */
+  /** Fields being uploaded into, by `record id:field key`, with the share sent so far. @type {Map<string, number>} */
   uploading = new Map();
 
   /**
@@ -66,7 +70,9 @@ export class Thumbnails {
    * @returns {HTMLElement}
    */
   draw(id, pic, className = "") {
-    const sent = this.uploading.get(id);
+    const type = this.o.type();
+    const field = type ? uploadField(type) : null;
+    const sent = field ? this.uploading.get(uploadKey(id, field.key)) : undefined;
     const busy = sent !== undefined;
     const content = busy
       ? progress(t("grid.uploadingPercent", { n: Math.round(sent * 100) }), sent)
@@ -75,21 +81,19 @@ export class Thumbnails {
         : pic?.processing
           ? progress(t("grid.processing"), null)
           : h("span", { class: "ct-thumbnail__empty", "aria-hidden": "true" });
-    const type = this.o.type();
-    const field = type ? uploadField(type) : null;
     // Hover scrubbing over a video's poster (ADR-0013).
     const scrub = !busy && pic?.url ? scrubAttrs(pic) : {};
     // Previews being made again (ADR-0072 amendment): the old picture stays, with a moving bar along its bottom.
     const again = !busy && pic?.url && pic.processing ? h("span", { class: "ct-thumbnail__again", role: "status", title: t("grid.processing"), "aria-label": t("grid.processing") }, h("i", { class: "ct-thumbnail__fill" })) : null;
     if (!field || busy) return h("span", { class: `ct-thumbnail ${className}`, ...scrub }, content, again);
     const label = t(pic ? "grid.replaceThumbnail" : "grid.addThumbnail");
-    return h(
+    const button = h(
       "button",
       {
         type: "button",
         class: `ct-thumbnail ct-thumbnail--button ${className}`,
         ...scrub,
-        title: label,
+        title: t("drop.thumbnailHint", { action: label }),
         "aria-label": label,
         onclick: (e) => {
           e.stopPropagation();
@@ -99,6 +103,49 @@ export class Thumbnails {
       content,
       again,
     );
+    this.dropTarget(button, id, field, true);
+    return button;
+  }
+
+  /**
+   * Lets a file dropped on an element go into a record's field: the element is marked while a file is dragged over
+   * it, and the drop is uploaded like a picked file. Only called for fields the reader may write (`takesDrop`).
+   * @param {HTMLElement} el
+   * @param {number} id
+   * @param {Field} field
+   * @param {boolean} picture whether the element shows a picture (a thumbnail), which takes pictures only
+   */
+  dropTarget(el, id, field, picture) {
+    const off = () => el.classList.remove("ct-drop-target--over");
+    el.addEventListener("dragover", (e) => {
+      if (!isFileDrag(e.dataTransfer) || this.uploading.has(uploadKey(id, field.key))) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+      el.classList.add("ct-drop-target--over");
+    });
+    el.addEventListener("dragleave", (e) => {
+      if (!el.contains(/** @type {Node | null} */ (e.relatedTarget))) off();
+    });
+    el.addEventListener("drop", (e) => {
+      if (!isFileDrag(e.dataTransfer)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      off();
+      if (this.uploading.has(uploadKey(id, field.key))) return;
+      const choice = chooseDropped(e.dataTransfer?.files ?? [], field, picture);
+      if ("error" in choice) showError(t(choice.error, { field: field.label }));
+      else void this.upload(id, field, choice.file);
+    });
+  }
+
+  /**
+   * Whether a record's field is being uploaded into, and how far.
+   * @param {number} id
+   * @param {string} key
+   */
+  uploadingAt(id, key) {
+    return this.uploading.get(uploadKey(id, key));
   }
 
   /**
@@ -126,27 +173,38 @@ export class Thumbnails {
   pick(id, field) {
     const input = h("input", { type: "file", accept: "image/*", hidden: true });
     input.addEventListener("cancel", () => input.remove());
-    input.addEventListener("change", async () => {
+    input.addEventListener("change", () => {
       const file = input.files?.[0];
       input.remove();
-      if (!file) return;
-      this.uploading.set(id, 0);
-      this.o.redraw();
-      try {
-        const fileId = await uploadFile(file, (fraction) => {
-          this.uploading.set(id, fraction);
-          this.o.redraw();
-        });
-        // The view's "columns_stale" notices bring the new picture, and again once its previews are made (ADR-0061).
-        await this.o.setField(id, field, { id: fileId });
-      } catch (e) {
-        showError(e instanceof ApiError && e.status === 413 ? t("grid.tooLarge") : t(errorMessageKey(e)));
-      } finally {
-        this.uploading.delete(id);
-        this.o.redraw();
-      }
+      if (file) void this.upload(id, field, file);
     });
     document.body.append(input);
     input.click();
+  }
+
+  /**
+   * Uploads a file (resumable, through the storage adapters) and sets it on the record's field; the progress shows
+   * where the field is drawn until the save ends, and a refusal says why (the save offers undo when it succeeds).
+   * @param {number} id
+   * @param {Field} field
+   * @param {File} file
+   */
+  async upload(id, field, file) {
+    const key = uploadKey(id, field.key);
+    this.uploading.set(key, 0);
+    this.o.redraw();
+    try {
+      const fileId = await uploadFile(file, (fraction) => {
+        this.uploading.set(key, fraction);
+        this.o.redraw();
+      });
+      // The view's "columns_stale" notices bring the new picture, and again once its previews are made (ADR-0061).
+      await this.o.setField(id, field, { id: fileId });
+    } catch (e) {
+      showError(e instanceof ApiError && e.status === 413 ? t("grid.tooLarge") : t(errorMessageKey(e)));
+    } finally {
+      this.uploading.delete(key);
+      this.o.redraw();
+    }
   }
 }
