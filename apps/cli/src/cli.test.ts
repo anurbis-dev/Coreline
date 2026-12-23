@@ -524,13 +524,14 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
   });
 
   test("CSV export of records and of a saved view (ADR-0084)", async () => {
-    // The plates the import test left: pl010 at 995, pl020 at 1009.
+    // The plates the import test left: pl010 with no cut in (cleared by id), pl020 at 1009.
     const file = join(dir, "plates.csv");
     const written = await ok("admin", ["export", "csv", "plate", "--columns", "code,cut_in", "--sort=-cut_in", "--out", file]);
     assert.equal(written.written, file);
     const text = await readFile(file, "utf8");
     assert.ok(text.startsWith("\uFEFF"));
-    assert.deepEqual(parseCsv(text), [["Code", "Cut in"], ["pl020", "1009"], ["pl010", "995"]]);
+    // Descending puts empty values first, as the grid does.
+    assert.deepEqual(parseCsv(text), [["Code", "Cut in"], ["pl010", ""], ["pl020", "1009"]]);
     // To stdout, raw (not JSON), with a filter, a separator for European spreadsheets and no byte order mark.
     let raw = "";
     const code = await run(["export", "csv", "plate", "--columns", "code", "--filter", '{"field":"cut_in","op":"gt","value":1000}', "--separator", ";", "--no-bom"], {
