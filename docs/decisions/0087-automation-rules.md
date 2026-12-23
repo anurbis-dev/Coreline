@@ -47,7 +47,7 @@ Option 2: rules are metadata, run by the server inside the transaction of the ch
 
 ### A rule (schema is data)
 
-Rules live in the metadata table `automation_rules` (migration 0038), edited in Admin → Automation and with `coreline automation`, never in code. A rule has a stable `key` (`KEY_RE`, unique, never reused while the rule exists, retired rules included), a display `name`, an optional `description`, the entity type it is about (its **subject** type), `enabled`, a `position` (run order) and a definition:
+Rules live in the metadata table `automation_rules` (migration 0037), edited in Admin → Automation and with `coreline automation`, never in code. A rule has a stable `key` (`KEY_RE`, unique, never reused while the rule exists, retired rules included), a display `name`, an optional `description`, the entity type it is about (its **subject** type), `enabled`, a `position` (run order) and a definition:
 
 ```json
 {
@@ -113,7 +113,7 @@ Saving a rule validates it against the schema: types, links, fields, operators a
 
 1. **Changes of round 0** are the batch's own results (record before and after, changed fields).
 2. **Matching triggers** is done in memory: rules are compiled when the schema loads (`LoadedSchema.automation`, indexed by subject type and by `via` type), so a write whose types no rule watches pays nothing: no query, no allocation beyond a map lookup.
-3. **For each triggered rule, in order** (`position`, then id), its subjects (deduplicated, in id order) are locked (`SELECT ... FOR NO KEY UPDATE`, which also makes concurrent writers of children take turns on the parent, see Concurrency), then the condition is evaluated for all of them in **one statement** (`WHERE id = ANY($1) AND <condition>`), in SQL, inside the transaction, so it sees the batch's uncommitted changes.
+3. **Triggered rules, in order** (`position`, then id). The round's subjects are locked first, one statement per subject type (`SELECT ... FOR NO KEY UPDATE`, in type then id order, which also makes concurrent writers of children take turns on the parent, see Concurrency). Then the conditions of **all** the round's rules are read in **one statement per subject type**: each rule's condition is a column restricted to its own subjects, in SQL, inside the transaction, so it sees the batch's uncommitted changes. After a rule writes, the conditions of the rules after it are read again, so each rule sees the writes of the rules before it, exactly as if they ran one by one; the subjects of one rule are evaluated together. (Measured: one lock and one condition statement per rule cost about 1.1 ms a rule, +48 ms at 50 rules, over the budget; reading them together costs about 0.2 ms a rule.)
 4. **Actions** of matching subjects are turned into ordinary write operations (`update` without version, last write wins, as bulk edits do) and run through `applyOpsIn` without an `Access` (see Permissions), inside a savepoint per rule. Every value goes through the same validation as any write (choices, required, unique, project field switches, dependency cycles). Unchanged values write nothing.
 5. **The changes rules made** are round 1; rules triggered by them run, and so on.
 
@@ -195,7 +195,16 @@ Added to `docs/ARCHITECTURE.md`:
 | One-record write, 50 triggered rules whose conditions do not hold | under +40 ms p50 |
 | A rule cascade writing 500 child records | under 500 ms |
 
-The engine PR measures these on the test machine (with 0, 10 and 50 rules, and a shot with 500 tasks) and records the numbers here and in `docs/ARCHITECTURE.md`. If a number misses its budget, the engine is changed or this decision revisited before merge.
+**Measured** (`apps/server/src/automation/automation-bench.test.ts`, the test container, local PostgreSQL 16; 200 one-task writes after a warm-up, each changing the task's bid; rules on the shot triggered by its tasks' bids, with the condition "all tasks are Final" that does not hold; the cascade is a shot status copied to its 500 tasks):
+
+| Case | p50 | p95 | Added p50 | Budget |
+|---|---|---|---|---|
+| No rule | 4.1–4.3 ms | 6.0–6.4 ms | – | – |
+| 10 triggered rules | 7.6–8.0 ms | 10.2–10.4 ms | +3.5 ms | +10 ms |
+| 50 triggered rules | 15.0–15.1 ms | 18.5–18.7 ms | +11 ms | +40 ms |
+| Cascade writing 500 tasks | 32–37 ms (median) | | | 500 ms |
+
+A write whose types no rule watches runs no automation code beyond a set lookup. The first engine version (one lock and one condition statement per rule) measured +12 ms at 10 rules and +48 ms at 50, over budget; reading the conditions together fixed it.
 
 ### Delivery
 

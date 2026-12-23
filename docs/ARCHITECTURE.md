@@ -91,6 +91,8 @@ A local daemon with a localhost API. It keeps a local cache synchronized by `seq
 | Change delivered to another client, same region | under 300 ms |
 | Catch-up after a dropped connection (up to 10,000 events) | under 2 s |
 | Initial web client JavaScript | under 300 KB compressed |
+| Write with 10 / 50 triggered automation rules (ADR-0087) | under +10 / +40 ms p50 over the same write without rules (measured +3.5 / +11 ms) |
+| Automation cascade writing 500 records | under 500 ms (measured 32–37 ms) |
 
 CI fails a build when a measured value worsens by more than 20%.
 
