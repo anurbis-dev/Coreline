@@ -81,7 +81,7 @@ test("every server setting is described, with the server's limits", () => {
     ],
   );
   const byKey = Object.fromEntries(SETTING_SPECS.map((s) => [s.key, s]));
-  // The Trash's retention (ADR-0078): 0 is off, up to ten years.
+  // The Trash's retention (ADR-0080): 0 is off, up to ten years.
   assert.equal(settingProblem(byKey["trash.retentionDays"], 0), null);
   assert.equal(settingProblem(byKey["trash.retentionDays"], 3651)?.key, "settings.outOfRange");
   assert.equal(settingProblem(byKey["uploads.maxFileSize"], 0)?.key, "settings.outOfRange");

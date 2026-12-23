@@ -5,29 +5,13 @@
 import { createPool } from "../../server/src/db/pool.ts";
 import { migrate } from "../../server/src/db/migrate.ts";
 import { storagesFromEnv } from "../../server/src/files/storage-config.ts";
-import {
-  CLEANUP_QUEUE,
-  MEDIA_QUEUE,
-  MOVE_QUEUE,
-  PgBossMediaQueue,
-  RETENTION_QUEUE,
-  type MediaJobData,
-} from "../../server/src/files/queue.ts";
+import { CLEANUP_QUEUE, MEDIA_QUEUE, MOVE_QUEUE, PgBossMediaQueue, RETENTION_QUEUE, type MediaJobData } from "../../server/src/files/queue.ts";
 import { cleanupFiles } from "../../server/src/files/cleanup.ts";
 import { purgeExpired } from "../../server/src/data/trash-purge.ts";
 import { MetaService } from "../../server/src/meta/meta.ts";
 import { loadSettings } from "../../server/src/settings.ts";
-import {
-  finishJobItem,
-  itemCancelled,
-  jobCancelled,
-  sweepDroppedItems,
-} from "../../server/src/files/regenerate.ts";
-import {
-  deleteDueOriginals,
-  emptyTrash,
-  moveFile,
-} from "../../server/src/files/files.ts";
+import { finishJobItem, itemCancelled, jobCancelled, sweepDroppedItems } from "../../server/src/files/regenerate.ts";
+import { deleteDueOriginals, emptyTrash, moveFile } from "../../server/src/files/files.ts";
 import { markFailed, processFile, runTool } from "./media.ts";
 
 const databaseUrl = process.env.DATABASE_URL;
@@ -49,119 +33,64 @@ const queue = new PgBossMediaQueue(databaseUrl);
 await queue.start();
 
 for (let i = 0; i < concurrency; i++) {
-  await queue.boss.work<MediaJobData>(
-    MEDIA_QUEUE,
-    { batchSize: 1, pollingIntervalSeconds: 2, includeMetadata: true },
-    async ([job]) => {
-      if (!job) return;
-      // A regenerate job cancelled after this file was queued: its file is back in its old state (ADR-0072 amendment).
-      if (
-        job.data.jobId &&
-        (await itemCancelled(pool, job.data.jobId, job.data.fileId))
-      ) {
-        console.log(
-          `file ${job.data.fileId}: regenerate job ${job.data.jobId} was cancelled, skipped`,
-        );
-        return;
-      }
-      const started = Date.now();
-      try {
-        await processFile(pool, storages, job.data.fileId);
-        console.log(
-          `file ${job.data.fileId}: done in ${((Date.now() - started) / 1000).toFixed(1)} s`,
-        );
-        if (job.data.jobId)
-          await finishJobItem(pool, job.data.jobId, job.data.fileId, null);
-        // Processed on the staging disk (fast, no download); now off to the default storage. A failed move is
-        // retried by its own job: the file stays readable where it is meanwhile.
-        // Only a file still on the staging disk moves: one an administrator placed elsewhere stays there when it is
-        // regenerated (ADR-0072 amendment).
-        const on = (
-          await pool.query("SELECT storage FROM files WHERE id = $1", [
-            job.data.fileId,
-          ])
-        ).rows[0]?.storage;
-        if (
-          storages.defaultName !== storages.staging.name &&
-          on === storages.staging.name
-        ) {
-          await moveFile(
-            pool,
-            storages,
-            job.data.fileId,
-            storages.defaultName,
-          ).catch(async (e: unknown) => {
-            console.error(
-              `file ${job.data.fileId}: move to ${storages.defaultName} failed: ${(e as Error).message}`,
-            );
-            await queue.enqueueMove(job.data.fileId, storages.defaultName);
-          });
-        }
-      } catch (e) {
-        const message = (e as Error).message;
-        console.error(`file ${job.data.fileId}: ${message}`);
-        // pg-boss retries; the file shows "failed" now and turns "ready" if a retry succeeds.
-        await markFailed(pool, job.data.fileId, message);
-        // A regenerate job counts the file as failed only after its last try, or at once when the job was cancelled
-        // meanwhile: a cancelled job tries nothing again (ADR-0072 amendment "cancel").
-        const cancelled =
-          Boolean(job.data.jobId) &&
-          (await jobCancelled(pool, job.data.jobId!));
-        if (job.data.jobId && (cancelled || job.retryCount >= job.retryLimit))
-          await finishJobItem(pool, job.data.jobId, job.data.fileId, message);
-        if (cancelled) return;
-        throw e;
-      }
-    },
-  );
-}
-await queue.boss.work<{ fileId: number; to: string }>(
-  MOVE_QUEUE,
-  { batchSize: 1, pollingIntervalSeconds: 2 },
-  async ([job]) => {
+  await queue.boss.work<MediaJobData>(MEDIA_QUEUE, { batchSize: 1, pollingIntervalSeconds: 2, includeMetadata: true }, async ([job]) => {
     if (!job) return;
-    if (await moveFile(pool, storages, job.data.fileId, job.data.to))
-      console.log(`file ${job.data.fileId}: moved to ${job.data.to}`);
-  },
-);
-// Files a permanent delete left without references (ADR-0078): one run works the whole list.
+    // A regenerate job cancelled after this file was queued: its file is back in its old state (ADR-0072 amendment).
+    if (job.data.jobId && (await itemCancelled(pool, job.data.jobId, job.data.fileId))) {
+      console.log(`file ${job.data.fileId}: regenerate job ${job.data.jobId} was cancelled, skipped`);
+      return;
+    }
+    const started = Date.now();
+    try {
+      await processFile(pool, storages, job.data.fileId);
+      console.log(`file ${job.data.fileId}: done in ${((Date.now() - started) / 1000).toFixed(1)} s`);
+      if (job.data.jobId) await finishJobItem(pool, job.data.jobId, job.data.fileId, null);
+      // Processed on the staging disk (fast, no download); now off to the default storage. A failed move is
+      // retried by its own job: the file stays readable where it is meanwhile.
+      // Only a file still on the staging disk moves: one an administrator placed elsewhere stays there when it is
+      // regenerated (ADR-0072 amendment).
+      const on = (await pool.query("SELECT storage FROM files WHERE id = $1", [job.data.fileId])).rows[0]?.storage;
+      if (storages.defaultName !== storages.staging.name && on === storages.staging.name) {
+        await moveFile(pool, storages, job.data.fileId, storages.defaultName).catch(async (e: unknown) => {
+          console.error(`file ${job.data.fileId}: move to ${storages.defaultName} failed: ${(e as Error).message}`);
+          await queue.enqueueMove(job.data.fileId, storages.defaultName);
+        });
+      }
+    } catch (e) {
+      const message = (e as Error).message;
+      console.error(`file ${job.data.fileId}: ${message}`);
+      // pg-boss retries; the file shows "failed" now and turns "ready" if a retry succeeds.
+      await markFailed(pool, job.data.fileId, message);
+      // A regenerate job counts the file as failed only after its last try, or at once when the job was cancelled
+      // meanwhile: a cancelled job tries nothing again (ADR-0072 amendment "cancel").
+      const cancelled = Boolean(job.data.jobId) && (await jobCancelled(pool, job.data.jobId!));
+      if (job.data.jobId && (cancelled || job.retryCount >= job.retryLimit)) await finishJobItem(pool, job.data.jobId, job.data.fileId, message);
+      if (cancelled) return;
+      throw e;
+    }
+  });
+}
+await queue.boss.work<{ fileId: number; to: string }>(MOVE_QUEUE, { batchSize: 1, pollingIntervalSeconds: 2 }, async ([job]) => {
+  if (!job) return;
+  if (await moveFile(pool, storages, job.data.fileId, job.data.to)) console.log(`file ${job.data.fileId}: moved to ${job.data.to}`);
+});
+// Files a permanent delete left without references (ADR-0080): one run works the whole list.
 const cleanup = async () => {
   const { removed, kept } = await cleanupFiles(pool);
-  if (removed || kept)
-    console.log(
-      `file cleanup: removed ${removed} unreferenced files, kept ${kept} still referenced`,
-    );
+  if (removed || kept) console.log(`file cleanup: removed ${removed} unreferenced files, kept ${kept} still referenced`);
 };
-await queue.boss.work(
-  CLEANUP_QUEUE,
-  { batchSize: 1, pollingIntervalSeconds: 5 },
-  async () => cleanup(),
-);
-// Trash retention (ADR-0078): daily, records in the Trash longer than `trash.retentionDays` are purged as the system.
+await queue.boss.work(CLEANUP_QUEUE, { batchSize: 1, pollingIntervalSeconds: 5 }, async () => cleanup());
+// Trash retention (ADR-0080): daily, records in the Trash longer than `trash.retentionDays` are purged as the system.
 // A long run must not be started again while it still runs: expiry well past any run, no retry the same day.
-await queue.boss.schedule(
-  RETENTION_QUEUE,
-  "23 3 * * *",
-  {},
-  { expireInSeconds: 6 * 3600, retryLimit: 0, singletonKey: "trash-retention" },
-);
-await queue.boss.work(
-  RETENTION_QUEUE,
-  { batchSize: 1, pollingIntervalSeconds: 60 },
-  async () => {
-    const days = (await loadSettings(pool))["trash.retentionDays"];
-    if (!days) return;
-    const schema = await new MetaService(pool).load();
-    const n = await purgeExpired(pool, schema, days, { queue });
-    if (n)
-      console.log(
-        `trash retention: deleted ${n} records in the Trash for more than ${days} days`,
-      );
-  },
-);
-console.log(
-  `media worker: ${concurrency} at a time, new files go to storage "${storages.defaultName}" (${storages.names().join(", ")} configured)`,
-);
+await queue.boss.schedule(RETENTION_QUEUE, "23 3 * * *", {}, { expireInSeconds: 6 * 3600, retryLimit: 0, singletonKey: "trash-retention" });
+await queue.boss.work(RETENTION_QUEUE, { batchSize: 1, pollingIntervalSeconds: 60 }, async () => {
+  const days = (await loadSettings(pool))["trash.retentionDays"];
+  if (!days) return;
+  const schema = await new MetaService(pool).load();
+  const n = await purgeExpired(pool, schema, days, { queue });
+  if (n) console.log(`trash retention: deleted ${n} records in the Trash for more than ${days} days`);
+});
+console.log(`media worker: ${concurrency} at a time, new files go to storage "${storages.defaultName}" (${storages.names().join(", ")} configured)`);
 
 // In "delete" mode, originals of processed media are removed after the configured delay (ADR-0015). Regenerate items
 // whose queue job is gone (dropped or expired by pg-boss) are closed as failed, and renditions they replaced are
@@ -176,10 +105,7 @@ const sweep = async () => {
   }
   try {
     const dropped = await sweepDroppedItems(pool);
-    if (dropped)
-      console.log(
-        `${dropped} regenerate items had no job left in the queue: marked failed`,
-      );
+    if (dropped) console.log(`${dropped} regenerate items had no job left in the queue: marked failed`);
   } catch (e) {
     console.error(`regenerate sweep: ${(e as Error).message}`);
   }
@@ -190,10 +116,7 @@ const sweep = async () => {
   }
   try {
     const removed = await emptyTrash(pool, storages);
-    if (removed)
-      console.log(
-        `removed ${removed} stored objects (replaced renditions, files no longer referenced)`,
-      );
+    if (removed) console.log(`removed ${removed} stored objects (replaced renditions, files no longer referenced)`);
   } catch (e) {
     console.error(`trash: ${(e as Error).message}`);
   }

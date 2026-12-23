@@ -1,4 +1,4 @@
-// Permanent delete from the Trash (ADR-0078): administrators only, what goes along, `purge` events with past events
+// Permanent delete from the Trash (ADR-0080): administrators only, what goes along, `purge` events with past events
 // kept, no undo, projects that still hold records, the file cleanup, retention, and a purged record's 404.
 
 import { after, before, describe, test } from "node:test";
@@ -147,7 +147,10 @@ describe("trash purge", { skip: skipWithoutDb }, () => {
         ["create", "SH010"],
       ],
     );
-    assert.deepEqual((await call("ann", "GET", "/api/activity?op=purge&type=shot")).body.events.map((e: Body) => e.id), [shot!.id]);
+    assert.deepEqual(
+      (await call("ann", "GET", "/api/activity?op=purge&type=shot")).body.events.map((e: Body) => e.id),
+      [shot!.id],
+    );
     assert.deepEqual((await call("bob", "GET", `/api/activity?type=shot&id=${shot!.id}`)).body.events, []);
     // Unreferenced now: the cleanup removes the file row and hands its object to the storage trash.
     assert.deepEqual(await cleanupFiles(db.pool), { removed: 1, kept: 0 });

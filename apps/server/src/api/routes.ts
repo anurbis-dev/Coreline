@@ -24,6 +24,7 @@ import { exportSchema, importSchema, planImport } from "../meta/transfer.ts";
 import { FieldJobs } from "../meta/field-jobs.ts";
 import { recordHistory } from "../data/history.ts";
 import { addHoliday, removeHoliday } from "../calendar.ts";
+import { checkFeeds, readFeeds, setFeedRule } from "../data/feeds.ts";
 import { holidaysOf, loadSettings, PUBLIC_SETTINGS, SETTINGS, SettingsError, updateSettings } from "../settings.ts";
 import { checkMirrorShape, resolveMirror, type NoteMirrorConfig } from "../review/mirror-config.ts";
 import { AuthError, rowToUser, USER_COLUMNS, type Authenticated, type AuthService } from "../auth/auth.ts";
@@ -34,6 +35,7 @@ import { registerReviewRoutes } from "./review-routes.ts";
 import { ReviewError } from "../review/review.ts";
 import { computeColumns, MAX_COLUMN_IDS, type ColumnSpec } from "../data/columns.ts";
 import { BulkError, bulkUpdate, MAX_BULK, undoTransaction, type BulkInput } from "../data/bulk.ts";
+import { duplicateRecords, MAX_DUPLICATE, type DuplicateInput } from "../data/duplicate.ts";
 import { listTrash, MAX_TRASH_PAGE, moveTrash, type TrashInput, type TrashMoveInput } from "../data/trash.ts";
 import { purgedRecord, purgeTrash, type CleanupQueue, type PurgeItem } from "../data/trash-purge.ts";
 import { registerPipelineRoutes } from "./pipeline-routes.ts";
@@ -74,7 +76,7 @@ export interface ApiDeps {
   version?: string;
   /** Coreline Decks online, shared with the realtime hub (ADR-0050); without it no Deck is ever online. */
   decks?: DeckRouter;
-  /** Sends the file cleanup job after a permanent delete (ADR-0078); without it the worker's sweep picks the files up. */
+  /** Sends the file cleanup job after a permanent delete (ADR-0080); without it the worker's sweep picks the files up. */
   cleanupQueue?: CleanupQueue;
 }
 
@@ -245,9 +247,32 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
             if (problem) throw new SettingsError(`workload.model: ${problem}`);
           }
         }
+        // Feed rules name schema keys: checked against the schema they will run on (ADR-0079).
+        if (body["activity.feeds"] !== undefined && body["activity.feeds"] !== null) await checkFeeds(deps.pool, await schemas.get(), body["activity.feeds"]);
         const settings = await updateSettings(deps.pool, actor, body);
         return { settings };
       });
+
+      // Activity feed rules (ADR-0079): administrators read them with what the editor needs, and set one type's rule,
+      // studio-wide or for a project, at a time.
+      api.get("/activity/feeds", async (req) => {
+        requireAdmin(req);
+        return readFeeds(deps.pool, await schemas.get());
+      });
+      api.put(
+        "/activity/feeds/:type",
+        {
+          schema: {
+            params: { type: "object", properties: { type: { type: "string", pattern: "^[a-z][a-z0-9_]{0,62}$" } } },
+            body: { type: "object", required: ["rule"], additionalProperties: false, properties: { rule: { type: ["object", "null"] }, project: { type: "integer", minimum: 1 } } },
+          },
+        },
+        async (req) => {
+          const actor = requireAdmin(req);
+          const body = req.body as { rule: unknown; project?: number };
+          return setFeedRule(deps.pool, await schemas.get(), actor, (req.params as { type: string }).type, body.rule, body.project ?? null);
+        },
+      );
 
       // Studio holidays (ADR-0071 amendment "holidays"): every signed-in user reads them (the Gantt and workload count
       // with them); administrators add and remove one at a time.
@@ -462,6 +487,29 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
         async (req) => withSchemaRetry(req, (schema, access) => bulkUpdate(deps.pool, schema, access, req.body as BulkInput)),
       );
 
+      // Copies of the selected records (stage p27): the fields the reader may see and edit; one journal transaction.
+      api.post(
+        "/bulk/duplicate",
+        {
+          schema: {
+            body: {
+              type: "object",
+              required: ["type", "ids"],
+              additionalProperties: false,
+              properties: {
+                type: KEY,
+                ids: { type: "array", minItems: 1, maxItems: MAX_DUPLICATE, items: { type: "integer", minimum: 1 } },
+                expectedCount: { type: "integer", minimum: 0 },
+                suffix: { type: "string", maxLength: 40 },
+                numbered: { type: "string", maxLength: 40 },
+                timeZone: { type: "string", maxLength: 64 },
+              },
+            },
+          },
+        },
+        async (req) => withSchemaRetry(req, (schema, access) => duplicateRecords(deps.pool, schema, access, req.body as DuplicateInput)),
+      );
+
       // The Trash (ADR-0076): move many records to it and back, with what goes with them; one journal transaction.
       const trashBody = {
         type: "object",
@@ -485,7 +533,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
         },
         async (req) => withSchemaRetry(req, (schema, access) => listTrash(deps.pool, schema, access, req.query as TrashInput)),
       );
-      // Permanent delete (ADR-0078): administrators only; a `purge` event per record; cannot be undone.
+      // Permanent delete (ADR-0080): administrators only; a `purge` event per record; cannot be undone.
       api.post(
         "/trash/purge",
         {
@@ -985,7 +1033,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
         const res = await queryRecords(deps.pool, await schemas.get(), { type, filter: { field: "id", op: "is", value: id }, limit: 1, includeDeleted: true }, access);
         const record = res.records[0];
         if (!record) {
-          // Deleted for good (ADR-0078): when and, for a reader who may see it, its name, so a link says so.
+          // Deleted for good (ADR-0080): when and, for a reader who may see it, its name, so a link says so.
           const purged = access.rows(type, "view") === "deny" ? null : await purgedRecord(deps.pool, await schemas.get(), access, type, id);
           return reply.code(404).send({ error: { code: "not_found", message: purged ? `${type} ${id} was deleted permanently` : `${type} ${id} does not exist`, ...(purged ? { details: { purged } } : {}) } });
         }

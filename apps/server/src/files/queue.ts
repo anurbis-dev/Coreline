@@ -6,9 +6,9 @@ import type { MediaQueue } from "./files.ts";
 export const MEDIA_QUEUE = "media.process";
 /** Moves a file to another storage (ADR-0024). */
 export const MOVE_QUEUE = "files.move";
-/** Removes files a permanent delete left without references (ADR-0078). */
+/** Removes files a permanent delete left without references (ADR-0080). */
 export const CLEANUP_QUEUE = "files.cleanup";
-/** Daily purge of Trash entries older than `trash.retentionDays` (ADR-0078). */
+/** Daily purge of Trash entries older than `trash.retentionDays` (ADR-0080). */
 export const RETENTION_QUEUE = "trash.retention";
 
 /** Media jobs: three retries with backoff; one may run six hours. */
@@ -62,7 +62,7 @@ export class PgBossMediaQueue implements MediaQueue {
     await this.boss.send(MOVE_QUEUE, { fileId, to }, { retryLimit: 5, retryDelay: 60, retryBackoff: true, expireInSeconds: 6 * 3600, singletonKey: `move-${fileId}` });
   }
 
-  /** One cleanup run at a time; it works the whole `file_cleanup` list (ADR-0078). */
+  /** One cleanup run at a time; it works the whole `file_cleanup` list (ADR-0080). */
   async enqueueCleanup(): Promise<void> {
     await this.start();
     await this.boss.send(CLEANUP_QUEUE, {}, { retryLimit: 5, retryDelay: 60, retryBackoff: true, singletonKey: "files-cleanup" });

@@ -460,7 +460,7 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     assert.equal((await ok("admin", ["trash", "list", "--type", "task"])).entries.length, 0);
     assert.equal((await cli("admin", ["trash", "put", "task"])).code, EXIT.usage);
     assert.equal((await cli("admin", ["trash", "empty"])).code, EXIT.usage);
-    // Permanent delete (ADR-0078): needs --yes, then the records are gone and the journal says so.
+    // Permanent delete (ADR-0080): needs --yes, then the records are gone and the journal says so.
     const doomed = (await ok("admin", ["create", "task", "--set", 'project={"type":"project","id":1}', "--set", "name=Doomed"])).records[0].id as number;
     await ok("admin", ["trash", "put", "task", "--ids", String(doomed)]);
     assert.equal((await cli("admin", ["trash", "purge", "task", "--ids", String(doomed)])).code, EXIT.usage, "--yes is required");
@@ -468,6 +468,32 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     assert.equal(purged.purged, 1);
     assert.equal((await cli("admin", ["undo", String(purged.tx)])).code, EXIT.invalid, "a purge cannot be undone");
     assert.equal((await ok("admin", ["trash", "list", "--type", "task"])).entries.length, 0);
+  });
+
+  test("feed rules and the ruled feed (ADR-0079)", async () => {
+    const set = await ok("admin", ["feeds", "set", "task", "--rule", '{"statuses":true}']);
+    assert.deepEqual(set.rule, { statuses: true });
+    assert.deepEqual(await ok("admin", ["feeds", "show", "--type", "task"]), { task: { from: "studio", rule: { statuses: true } } });
+    assert.equal((await ok("admin", ["feeds", "show", "--type", "shot"])).shot.from, "default");
+    const ruled = await ok("admin", ["activity", "--type", "task", "--feed", "--show", "statuses", "--limit", "5"]);
+    assert.equal(ruled.notes, false, "notes are not asked for");
+    assert.ok(ruled.events.every((e: { op: string; changes: object }) => e.op === "update" && Object.keys(e.changes).join() === "status"));
+    assert.equal((await cli("admin", ["activity", "--show", "notes"])).code, EXIT.usage, "--show needs --feed");
+    assert.equal((await cli("admin", ["feeds", "set", "task", "--rule", '{"fields":["updated_at"]}'])).code, EXIT.invalid);
+    assert.equal((await cli("admin", ["feeds", "set", "task"])).code, EXIT.usage);
+    assert.equal((await ok("admin", ["feeds", "reset", "task"])).rule, null);
+    assert.ok("defaultRule" in (await ok("admin", ["feeds", "show"])));
+  });
+
+  test("duplicate (stage p27)", async () => {
+    const tasks = (await ok("admin", ["query", "task", "--all"])).records as Array<{ id: number }>;
+    const two = tasks.slice(0, 2).map((t) => t.id);
+    const r = await ok("admin", ["duplicate", "task", "--ids", two.join(","), "--expect", "2", "--suffix", " (2)"]);
+    assert.equal(r.ids.length, 2);
+    assert.ok(r.tx);
+    assert.equal((await cli("admin", ["duplicate", "task", "--ids", two.join(","), "--expect", "3"])).code, EXIT.conflict);
+    assert.equal((await cli("admin", ["duplicate", "task"])).code, EXIT.usage);
+    assert.equal((await ok("admin", ["undo", String(r.tx)])).undone, 2);
   });
 
   test("CSV and EDL import (ADR-0063)", async () => {
@@ -628,6 +654,14 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     assert.ok(r.records.length > 0);
     assert.equal(r.records[0].columns["project.name"], "Moon");
     assert.equal((await cli("admin", ["query", "task", "--columns", '[{"path":"nope.x"}]'])).code, EXIT.invalid);
+  });
+
+  test("a project banner field and its picture column (ADR-0078)", async () => {
+    await ok("admin", ["schema", "add-field", "project", "banner", "--label", "Banner", "--type", "image"]);
+    const r = await ok("admin", ["query", "project", "--columns", '[{"picture":{"field":"banner","large":true}}]']);
+    assert.ok(r.records.length > 0);
+    assert.equal(r.records[0].columns["@picture:banner"], null, "no banner uploaded yet");
+    assert.equal((await cli("admin", ["query", "project", "--columns", '[{"picture":{"field":"name"}}]'])).code, EXIT.invalid);
   });
 
   test("views, search, and activity", async () => {

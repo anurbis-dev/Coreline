@@ -3,7 +3,7 @@
 import { spawn } from "node:child_process";
 import { setPriority } from "node:os";
 import { createReadStream } from "node:fs";
-import { mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type pg from "pg";
@@ -197,7 +197,7 @@ export async function makeVideoRenditions(input: string, dir: string, p: Probe, 
     if (posterAt === 0 && missed !== null) throw missed;
     await grab(0);
   }
-  out.push({ kind: "poster", file: join(dir, "poster.jpg"), mime: "image/jpeg", width: poster.width, height: poster.height });
+  out.push({ kind: "poster", file: join(dir, "poster.jpg"), mime: "image/jpeg", width: poster.width, height: poster.height, ...(await colorExtra(posterFile, dir)) });
 
   // Scrub sprite: frames evenly spread over the clip, tiled in a grid; the client picks frame floor(x / width * frames).
   const totalFrames = p.fps && duration ? Math.floor(duration * p.fps) : o.filmstripFrames;
@@ -231,9 +231,61 @@ export async function makeImageRenditions(input: string, dir: string, p: Probe):
     const size = fit(w, h, max, true);
     const file = join(dir, `${kind}.webp`);
     await runTool("ffmpeg", ["-v", "error", "-y", "-i", input, "-frames:v", "1", "-vf", `scale=${size.width}:${size.height}:flags=lanczos`, "-quality", "85", file]);
-    out.push({ kind, file, mime: "image/webp", width: size.width, height: size.height });
+    out.push({ kind, file, mime: "image/webp", width: size.width, height: size.height, ...(kind === "thumb" ? await colorExtra(file, dir) : {}) });
   }
   return out;
+}
+
+/** Side of the pixel grid a picture is read back at to find its colour. */
+const COLOR_GRID = 24;
+
+/**
+ * A picture's dominant colour as `#rrggbb` (ADR-0078), from its pixels as RGB triplets: pixels are grouped in 512
+ * buckets (3 bits per channel), each weighted by its chroma so grey, near-black and near-white count little; the
+ * heaviest bucket wins and its mean is the colour. Null without pixels.
+ */
+export function dominantColor(rgb: Uint8Array): string | null {
+  const n = Math.floor(rgb.length / 3);
+  if (!n) return null;
+  const weight = new Float64Array(512);
+  const sums = new Float64Array(512 * 3);
+  const counts = new Uint32Array(512);
+  for (let i = 0; i < n; i++) {
+    const r = rgb[i * 3]!;
+    const g = rgb[i * 3 + 1]!;
+    const b = rgb[i * 3 + 2]!;
+    const max = Math.max(r, g, b);
+    const min = Math.min(r, g, b);
+    // Chroma rather than saturation: a vivid sky outweighs a dark, barely tinted ground that covers more of it.
+    const chroma = (max - min) / 255;
+    // Very dark or very light pixels carry little colour, whatever their saturation reads.
+    const tone = max < 32 || min > 235 ? 0.1 : 1;
+    const bucket = ((r >> 5) << 6) | ((g >> 5) << 3) | (b >> 5);
+    weight[bucket]! += (0.05 + chroma) * tone;
+    counts[bucket]! += 1;
+    sums[bucket * 3]! += r;
+    sums[bucket * 3 + 1]! += g;
+    sums[bucket * 3 + 2]! += b;
+  }
+  let best = 0;
+  for (let k = 1; k < 512; k++) if (weight[k]! > weight[best]!) best = k;
+  const c = counts[best]!;
+  const hex = (v: number) => Math.round(v / c).toString(16).padStart(2, "0");
+  return `#${hex(sums[best * 3]!)}${hex(sums[best * 3 + 1]!)}${hex(sums[best * 3 + 2]!)}`;
+}
+
+/** `{ extra: { color } }` for a picture the worker just made; nothing when it cannot be read (the colour is optional). */
+async function colorExtra(picture: string, dir: string): Promise<{ extra?: Record<string, unknown> }> {
+  const raw = join(dir, "color.rgb");
+  try {
+    await runTool("ffmpeg", ["-v", "error", "-y", "-i", picture, "-frames:v", "1", "-vf", `scale=${COLOR_GRID}:${COLOR_GRID}:flags=area`, "-f", "rawvideo", "-pix_fmt", "rgb24", raw]);
+    const color = dominantColor(new Uint8Array(await readFile(raw)));
+    return color ? { extra: { color } } : {};
+  } catch {
+    return {};
+  } finally {
+    await rm(raw, { force: true });
+  }
 }
 
 /**

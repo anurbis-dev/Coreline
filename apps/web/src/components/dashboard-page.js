@@ -135,6 +135,11 @@ export class DashboardPage extends HTMLElement {
     return t("overview.title");
   }
 
+  /** The page's header above the toolbar (a project's cover, ADR-0078). @returns {HTMLElement | null} */
+  cover() {
+    return null;
+  }
+
   /** Elements above the widgets, under the toolbar: the dashboards' tabs. @returns {HTMLElement | null} */
   tabs() {
     return null;
@@ -417,6 +422,7 @@ export class DashboardPage extends HTMLElement {
     this.redrawToolbar();
     render(
       this,
+      this.cover(),
       h("div", { class: "ct-toolbar" }, h("div", { class: "ct-toolbar__left" }, h("h1", { class: "ct-toolbar__title", tabindex: "-1" }, this.pageTitle()), this.status), this.toolbar),
       this.tabs(),
       this.editPlaces ? h("p", { class: "ct-muted ct-dash__hint" }, t("dashboard.editHint")) : null,

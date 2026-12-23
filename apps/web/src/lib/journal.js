@@ -218,7 +218,7 @@ export function eventLink(event, schema) {
  * @param {JournalEvent} event
  */
 export function undoable(event) {
-  // A permanent delete cannot be undone (ADR-0078).
+  // A permanent delete cannot be undone (ADR-0080).
   return !event.entityType.startsWith("_") && event.op !== "purge";
 }
 

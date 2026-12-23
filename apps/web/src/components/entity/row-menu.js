@@ -8,6 +8,8 @@ import { MAX_REGENERATE_RECORDS, regenerableFields } from "../../lib/regenerate.
 import { MAX_BULK } from "../../lib/bulk-edit.js";
 import { links } from "../../lib/links.js";
 import { contextSelection } from "../../lib/selection.js";
+import { MAX_DUPLICATE, canDuplicate } from "../../lib/duplicate.js";
+import { duplicateRecords } from "./duplicate.js";
 import { MAX_APPLY } from "../../lib/task-templates.js";
 import { THUMBNAIL_KEY } from "../../lib/thumbnails.js";
 import { toTsv } from "../../lib/tsv.js";
@@ -135,12 +137,46 @@ export function rowMenuItems(page, id, fieldKey) {
   }
   if (actions.length) groups.push(actions);
 
-  // 5. Move to the Trash (ADR-0077), last and apart: one request, Undo in the toast, no confirm.
+  // 5. Copies of the selected records, selected once they arrive.
+  if (canDuplicate(type)) {
+    const over = count > MAX_DUPLICATE;
+    groups.push([
+      {
+        label: one ? t("duplicate.actionOne") : t("duplicate.action", { count }),
+        disabled: over,
+        ...(over ? { hint: t("batch.tooMany", { max: MAX_DUPLICATE }) } : {}),
+        onSelect: () => void duplicateRows(page, ids),
+      },
+    ]);
+  }
+
+  // 6. Move to the Trash (ADR-0077), last and apart: one request, Undo in the toast, no confirm.
   if (canTrash(type)) groups.push([trashItem(page, ids, record)]);
 
   const display = type.fields.find((f) => f.key === type.displayField);
   const title = one ? (record && display ? fieldText(schema, display, record.fields[display.key]) : "") || `${type.label} #${id}` : t("rowMenu.title", { count, type: type.labelPlural || type.label });
   return [{ heading: title }, ...groups.flatMap((g, i) => (i ? [{ separator: true }, ...g] : g))];
+}
+
+/**
+ * Duplicates the rows; the copies are selected when the view shows them.
+ * @param {Page} page
+ * @param {number[]} ids
+ */
+async function duplicateRows(page, ids) {
+  const type = page.type;
+  const schema = page.schema;
+  if (!type || !schema) return;
+  const display = type.fields.find((f) => f.key === type.displayField);
+  /** @type {Map<number, string>} */
+  const names = new Map();
+  for (const id of ids) {
+    const r = page.view?.records.get(id);
+    const text = r && display ? fieldText(schema, display, r.fields[display.key]) : "";
+    if (text) names.set(id, text);
+  }
+  const copies = await duplicateRecords(type, ids, names);
+  if (copies?.length && page.type === type) page.selectWhenShown(copies);
 }
 
 /**

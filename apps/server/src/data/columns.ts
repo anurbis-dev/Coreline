@@ -26,7 +26,7 @@ export type SummaryOp = (typeof SUMMARY_OPS)[number];
  * so clients show progress (ADR-0061); other files without one are left out.
  */
 export interface PictureSource {
-  pictures(fileIds: number[]): Promise<Map<number, Picture>>;
+  pictures(fileIds: number[], baseUrl?: string, options?: { large?: boolean }): Promise<Map<number, Picture>>;
 }
 
 /**
@@ -46,7 +46,19 @@ export interface ScrubSprite {
  * A thumbnail: a picture (with `processing` while its renditions are made again, ADR-0072 amendment), or a file that
  * has none yet and is being processed.
  */
-export type Picture = { url: string; width: number | null; height: number | null; scrub?: ScrubSprite; processing?: true } | { processing: true };
+export type Picture =
+  | {
+      url: string;
+      width: number | null;
+      height: number | null;
+      /** The picture's dominant colour, `#rrggbb`, when the media worker found one (ADR-0078). */
+      color?: string;
+      /** The best big picture, asked for with `large` (ADR-0078). */
+      large?: { url: string; width: number | null; height: number | null };
+      scrub?: ScrubSprite;
+      processing?: true;
+    }
+  | { processing: true };
 
 export const THUMBNAIL_KEY = "@thumbnail";
 
@@ -77,6 +89,8 @@ export type ColumnSpec =
   | { key?: string; rollup: string }
   /** The record's thumbnail from its type's sources (ADR-0028). */
   | { key?: string; thumbnail: true }
+  /** The picture of one of the record's own image or file fields, with a big one on request (ADR-0078). */
+  | { key?: string; picture: { field: string; large?: boolean } }
   /** A field reached through single links, written like a filter path: "entity:shot.sequence.code". */
   | { key?: string; path: string }
   | {
@@ -104,6 +118,7 @@ const LIST_TYPES_OK: ReadonlySet<FieldType> = new Set([...TEXT_TYPES, ...NUMBER_
 export function columnKey(spec: ColumnSpec): string {
   if (spec.key) return spec.key;
   if ("thumbnail" in spec) return THUMBNAIL_KEY;
+  if ("picture" in spec) return `@picture:${spec.picture && typeof spec.picture === "object" ? String(spec.picture.field) : ""}`;
   if ("field" in spec) return String(spec.field);
   if ("path" in spec) return spec.path;
   if ("rollup" in spec) return `rollup:${String(spec.rollup)}`;
@@ -138,11 +153,12 @@ export function prepareColumns(
     keys.add(key);
     if (spec && typeof spec === "object" && "field" in spec && typeof spec.field === "string") return queryFieldColumn(schema, access, type, key, spec.field, i);
     if (spec && typeof spec === "object" && "thumbnail" in spec && spec.thumbnail === true) return thumbnailColumn(pool, schema, access, type, key, timeZone, pictures);
+    if (spec && typeof spec === "object" && "picture" in spec) return pictureColumn(access, type, key, spec.picture, i, pictures);
     if (spec && typeof spec === "object" && "path" in spec && typeof spec.path === "string") return pathColumn(pool, access, type, key, spec.path, i);
     if (spec && typeof spec === "object" && "summary" in spec && spec.summary) return summaryColumn(pool, schema, access, type, key, spec.summary, i, timeZone);
     if (spec && typeof spec === "object" && "stepTasks" in spec && spec.stepTasks) return stepTasksColumn(pool, schema, access, type, key, spec.stepTasks, i, timeZone);
     if (spec && typeof spec === "object" && "rollup" in spec && typeof spec.rollup === "string") return rollupColumn(pool, schema, access, type, key, spec.rollup, i);
-    throw new QueryError(`column ${i}: expected { path }, { summary }, { field }, { stepTasks }, { rollup }, or { thumbnail: true }`);
+    throw new QueryError(`column ${i}: expected { path }, { summary }, { field }, { stepTasks }, { rollup }, { picture }, or { thumbnail: true }`);
   });
 }
 
@@ -391,6 +407,43 @@ function stepTasksColumn(pool: pg.Pool, schema: LoadedSchema, access: Access, pa
         if (!groups) continue;
         const g = row._step === null ? "" : String(row._step);
         (groups[g] ??= []).push({ id: rec.id, version: rec.version, fields: Object.fromEntries(fields.map((f) => [f, rec.fields[f] ?? null])) });
+      }
+      return out;
+    },
+  };
+}
+
+/**
+ * The picture of the record's own image or file field (ADR-0078): a project's banner. The field must be one the reader
+ * may see; the records were read with the reader's permissions.
+ */
+function pictureColumn(access: Access, type: string, key: string, spec: unknown, i: number, pictures: PictureSource | undefined): PreparedColumn {
+  if (!spec || typeof spec !== "object" || Array.isArray(spec)) throw new QueryError(`column ${i}: picture must be { field, large? }`);
+  const { field, large, ...rest } = spec as { field?: unknown; large?: unknown };
+  if (Object.keys(rest).length) throw new QueryError(`column ${i}: picture takes only field and large`);
+  if (large !== undefined && typeof large !== "boolean") throw new QueryError(`column ${i}: picture.large must be true or false`);
+  const view = access.schema.types.get(type);
+  if (!view) throw new QueryError(`unknown entity type "${type}"`);
+  const f = typeof field === "string" ? view.fields.get(field) : undefined;
+  if (!f) throw new QueryError(`column ${i}: unknown field "${String(field)}" on "${type}"`);
+  if (!FILE_TYPES.has(f.def.type)) throw new QueryError(`column ${i}: "${type}.${String(field)}" is not an image or file field`);
+  const name = field as string;
+  return {
+    key,
+    dependsOn: [],
+    async compute(ids, records) {
+      const out = new Map<number, unknown>(ids.map((id) => [id, null]));
+      if (!pictures) return out;
+      const fileOf = new Map<number, number>();
+      for (const id of ids) {
+        const file = (records.get(id)?.fields[name] as { id?: unknown } | null | undefined)?.id;
+        if (typeof file === "number") fileOf.set(id, file);
+      }
+      if (!fileOf.size) return out;
+      const found = await pictures.pictures([...new Set(fileOf.values())], "", large ? { large: true } : {});
+      for (const [id, file] of fileOf) {
+        const pic = found.get(file);
+        if (pic) out.set(id, { file, ...pic });
       }
       return out;
     },
