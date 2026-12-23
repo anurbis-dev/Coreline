@@ -10,6 +10,7 @@ import { ADMIN_ROLE } from "../auth/auth.ts";
 import type { PermissionService } from "../auth/permissions.ts";
 import { applyBatch } from "../data/write.ts";
 import { updateSettings } from "../settings.ts";
+import { checkFeedRule, type FeedRule } from "../data/feed-rules.ts";
 import { sectionProblem } from "../data/aggregate.ts";
 import { checkTasksModel, type TasksModel } from "../tasks/model.ts";
 import { checkWorkloadModel, type WorkloadModel } from "../people/workload-model.ts";
@@ -42,6 +43,31 @@ export const STARTER_FILTER_SECTIONS: Record<string, Array<{ field: string; buck
   version: [{ field: "status" }, { field: "artist" }, { field: "task.step" }, { field: "entity:shot.sequence" }, { field: "tags" }],
   playlist: [{ field: "status" }, { field: "owner" }],
   note: [{ field: "status" }, { field: "author" }, { field: "note_type" }],
+};
+
+/**
+ * The starter's feed rules (ADR-0079): a shot, asset, sequence or episode shows its own changes, its tasks' lifecycle,
+ * status and assignee changes, and its versions' and publishes' lifecycle and status; a task shows its versions' and
+ * time logs'. Other types use the default rule.
+ */
+const PRODUCTION_FEED: FeedRule = {
+  notes: true,
+  lifecycle: true,
+  statuses: true,
+  fields: "all",
+  cascades: false,
+  related: {
+    task: { lifecycle: true, statuses: true, fields: ["assignees"] },
+    version: { lifecycle: true, statuses: true },
+    published_file: { lifecycle: true, statuses: true },
+  },
+};
+export const STARTER_FEEDS: Record<string, FeedRule> = {
+  shot: PRODUCTION_FEED,
+  asset: PRODUCTION_FEED,
+  sequence: PRODUCTION_FEED,
+  episode: PRODUCTION_FEED,
+  task: { notes: true, lifecycle: true, statuses: true, fields: "all", cascades: false, related: { version: { lifecycle: true, statuses: true }, time_log: { lifecycle: true } } },
 };
 
 /** The starter schema's workload model (ADR-0064): people by department, tasks by bid in days, bookings. */
@@ -190,7 +216,15 @@ export async function ensureStarterSetup(pool: pg.Pool, meta: MetaService, perms
     await updateSettings(pool, null, { "ui.overview": STARTER_OVERVIEW });
     // The workload model of the starter schema (ADR-0064), when the schema and the task model fit it.
     if (schema.types.has(STARTER_WORKLOAD_MODEL.person) && checkWorkloadModel(schema, STARTER_WORKLOAD_MODEL, STARTER_TASKS_MODEL) === null) await updateSettings(pool, null, { "workload.model": STARTER_WORKLOAD_MODEL });
-    console.log("starter setup applied: schema, notification rules, roles, departments, project bar, filter sections, task model, overview, workload (ADR-0044, ADR-0045, ADR-0048, ADR-0058, ADR-0062, ADR-0064)");
+    // Feed rules for the production types (ADR-0079); a related type the schema lacks drops out of a rule.
+    const feeds = Object.fromEntries(
+      Object.entries(STARTER_FEEDS)
+        .filter(([type]) => schema.types.has(type))
+        .map(([type, rule]) => [type, { ...rule, related: Object.fromEntries(Object.entries(rule.related ?? {}).filter(([k]) => schema.types.has(k))) }] as const)
+        .filter(([type, rule]) => checkFeedRule(schema, type, rule, "note") === null),
+    );
+    if (Object.keys(feeds).length) await updateSettings(pool, null, { "activity.feeds": { types: feeds, projects: {} } });
+    console.log("starter setup applied: schema, notification rules, roles, departments, project bar, filter sections, task model, overview, workload, feed rules (ADR-0044, ADR-0045, ADR-0048, ADR-0058, ADR-0062, ADR-0064, ADR-0079)");
     return true;
   } finally {
     await lock.query("SELECT pg_advisory_unlock($1)", [SETUP_LOCK]).catch(() => {});

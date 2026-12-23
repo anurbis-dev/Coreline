@@ -24,6 +24,7 @@ import { exportSchema, importSchema, planImport } from "../meta/transfer.ts";
 import { FieldJobs } from "../meta/field-jobs.ts";
 import { recordHistory } from "../data/history.ts";
 import { addHoliday, removeHoliday } from "../calendar.ts";
+import { checkFeeds, readFeeds, setFeedRule } from "../data/feeds.ts";
 import { holidaysOf, loadSettings, PUBLIC_SETTINGS, SETTINGS, SettingsError, updateSettings } from "../settings.ts";
 import { checkMirrorShape, resolveMirror, type NoteMirrorConfig } from "../review/mirror-config.ts";
 import { AuthError, rowToUser, USER_COLUMNS, type Authenticated, type AuthService } from "../auth/auth.ts";
@@ -243,9 +244,32 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
             if (problem) throw new SettingsError(`workload.model: ${problem}`);
           }
         }
+        // Feed rules name schema keys: checked against the schema they will run on (ADR-0079).
+        if (body["activity.feeds"] !== undefined && body["activity.feeds"] !== null) await checkFeeds(deps.pool, await schemas.get(), body["activity.feeds"]);
         const settings = await updateSettings(deps.pool, actor, body);
         return { settings };
       });
+
+      // Activity feed rules (ADR-0079): administrators read them with what the editor needs, and set one type's rule,
+      // studio-wide or for a project, at a time.
+      api.get("/activity/feeds", async (req) => {
+        requireAdmin(req);
+        return readFeeds(deps.pool, await schemas.get());
+      });
+      api.put(
+        "/activity/feeds/:type",
+        {
+          schema: {
+            params: { type: "object", properties: { type: { type: "string", pattern: "^[a-z][a-z0-9_]{0,62}$" } } },
+            body: { type: "object", required: ["rule"], additionalProperties: false, properties: { rule: { type: ["object", "null"] }, project: { type: "integer", minimum: 1 } } },
+          },
+        },
+        async (req) => {
+          const actor = requireAdmin(req);
+          const body = req.body as { rule: unknown; project?: number };
+          return setFeedRule(deps.pool, await schemas.get(), actor, (req.params as { type: string }).type, body.rule, body.project ?? null);
+        },
+      );
 
       // Studio holidays (ADR-0071 amendment "holidays"): every signed-in user reads them (the Gantt and workload count
       // with them); administrators add and remove one at a time.
