@@ -293,6 +293,10 @@ Bulk dry run that lists every refused record (stage p27 follow-up from the "Gap 
 - Not in this step: applying to the others for a paste keeps whole records out (not single cells); the Trash routes (`bulk/delete`, `bulk/restore`) have no dry run (`collect` takes creates and updates only).
 
 
+Money tracking (stage p33, owner decision 2026-12-23, ADR-0088, `stage/p33-money-*`): four PRs planned.
+- **(1) ADR-0088** (`stage/p33-money-adr`): amounts stay the `currency` type (decimal rounded to the currency's minor unit, exact SQL `numeric`, integer arithmetic in `packages/shared/src/money.ts`); one currency per field, rates in the cost field's currency, no FX; a `finance` role ability plus `settings.finance` on fields, enforced in `compileAccess` so every stripping path hides them (studio-wide assignments only in v1); rates in a system table (`subject`, `effective_from`, `unit` hour/day, `cost`, optional `bill`), the applicable rate chosen by `rateFrom` paths from the time log; cost stored on each time log by a journal follower (`money_cursor`, actor null, `source: "cost"`), recomputed on log, path and rate changes; budgets are money fields listed in `money.model` with a path from the time log; `GET /api/money/budget`, `coreline rates`, `coreline budget`. Migration 0039 is reserved for PR 2.
+- Next: (2) server part one (migration 0039, finance access, `money.model`, rates API and CLI, cost follower), (3) budget endpoint, CLI, starter setup, 100k-log measurement, (4) web.
+
 ## Done
 
 - Stage 0 and M1 are in `main` (PRs #1-#10): test runner (ADR-0004), 10M-record generator and benchmarks (`docs/benchmarks/`), storage decision (ADR-0001), install / backup / restore / move scripts tested in CI (ADR-0005), filter language (ADR-0006), data core with journal (ADR-0007), HTTP API (`docs/API.md`), schema export and import, background field storage moves (ADR-0008), GitHub Codespaces setup (`.devcontainer/`).
