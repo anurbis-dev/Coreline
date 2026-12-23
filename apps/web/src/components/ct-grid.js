@@ -1599,9 +1599,10 @@ export class CtGrid extends HTMLElement {
         label: t("grid.viewMode"),
         haspopup: true,
         class: "ct-tool--accent",
-        onclick: (e) =>
+        onclick: (e) => {
+          const anchor = /** @type {Element} */ (e.currentTarget);
           void openMenu({
-            anchor: /** @type {Element} */ (e.currentTarget),
+            anchor,
             items: [
               ...VIEW_MODES.map((mode) => ({
                 label: t(MODE_LABELS[mode]),
@@ -1617,10 +1618,11 @@ export class CtGrid extends HTMLElement {
                     ...DENSITIES.map((d) => ({ label: t(DENSITY_LABELS[d]), active: d === config.density, onSelect: () => this.setDensity(d) })),
                   ]
                 : []),
-              // A phone's toolbar has no room for the export button: it is here, in the menu always on screen (ADR-0084).
-              ...(this.phone.matches ? [{ separator: true }, { label: this.exporting ? t("exportCsv.running") : t("exportCsv.action"), icon: "download", disabled: Boolean(this.exporting), onSelect: () => void exportCsv(this) }] : []),
+              // A phone's toolbar keeps only search, New and Filter; the other tools are here, in the menu always on screen.
+              ...(this.phone.matches ? [{ separator: true }, ...this.phoneToolItems(anchor)] : []),
             ],
-          }),
+          });
+        },
       }),
       h("h1", { class: "ct-toolbar__title", tabindex: "-1" }, type.labelPlural),
       this.viewsMenu.button,
@@ -1693,8 +1695,8 @@ export class CtGrid extends HTMLElement {
           })
         : null,
       filterButton,
-      // Ordered lists that take this type's records (a playlist's versions; ADR-0043).
-      this.schema && canAddToList(this.schema, type.key, this.projectId)
+      // Ordered lists that take this type's records (a playlist's versions; ADR-0043). On a phone it is in the view menu.
+      !this.phone.matches && this.canAddToListHere()
         ? iconButton({
             icon: "list-plus",
             label: t("addToList.title"),
@@ -1702,17 +1704,20 @@ export class CtGrid extends HTMLElement {
             onclick: () => this.addToList(),
           })
         : null,
-      iconButton({
-        icon: "columns",
-        label: t("grid.fields"),
-        haspopup: true,
-        onclick: (e) =>
-          void openMenu({
-            anchor: /** @type {Element} */ (e.currentTarget),
-            align: "end",
-            items: this.fieldItems(),
-          }),
-      }),
+      // The columns menu; on a phone it is in the view menu.
+      !this.phone.matches
+        ? iconButton({
+            icon: "columns",
+            label: t("grid.fields"),
+            haspopup: true,
+            onclick: (e) =>
+              void openMenu({
+                anchor: /** @type {Element} */ (e.currentTarget),
+                align: "end",
+                items: this.fieldItems(),
+              }),
+          })
+        : null,
       // The page as CSV: its filter, sort, visible columns and groups (ADR-0084). Busy while one runs. On a phone it is
       // in the view menu instead.
       !this.phone.matches ? (() => {
@@ -1754,6 +1759,26 @@ export class CtGrid extends HTMLElement {
           })
         : null,
     );
+  }
+
+  /** Whether this type's records can go into an ordered list here (a playlist's versions; ADR-0043). */
+  canAddToListHere() {
+    return Boolean(this.schema && this.type && canAddToList(this.schema, this.type.key, this.projectId));
+  }
+
+  /**
+   * The toolbar tools a phone has no room for, as view menu items: Fields, Add to a list, Export CSV. The Fields menu
+   * opens from the view button, as its own menu rather than a submenu, which would cover the menu on a narrow screen.
+   * @param {Element} anchor the view button
+   * @returns {import("../ui/popover.js").MenuItem[]}
+   */
+  phoneToolItems(anchor) {
+    return [
+      { label: t("grid.fields"), icon: "columns", onSelect: () => void openMenu({ anchor, items: this.fieldItems() }) },
+      ...(this.canAddToListHere() ? [{ label: t("addToList.title"), icon: "list-plus", onSelect: () => this.addToList() }] : []),
+      // ADR-0084: busy while an export runs.
+      { label: this.exporting ? t("exportCsv.running") : t("exportCsv.action"), icon: "download", disabled: Boolean(this.exporting), onSelect: () => void exportCsv(this) },
+    ];
   }
 
   /** @param {import("../lib/page-config.js").ViewMode} mode */
