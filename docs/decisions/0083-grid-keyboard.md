@@ -32,7 +32,9 @@ into the grid, and fill a value down. Constraints:
 3. **Clipboard content.** (a) Display text only: a date shown as "23 Dec 2026" or a link to one of two shots both
    named "sh010" does not read back. (b) **TSV of the display text for other apps, plus an HTML table carrying the
    exact values** (`data-coreline-cells`), as Google Sheets does with its own HTML; a paste back into the same field
-   uses the exact value.
+   uses the exact value; so does a field of a type whose text means the same in every field (numbers, dates, text,
+   checkbox, tags; not choice keys, not links). Tags travel as a JSON list, which the import also reads, so a tag
+   holding a comma stays whole.
 
 ## Decision
 
@@ -50,7 +52,7 @@ into the grid, and fill a value down. Constraints:
 | Escape | collapses the range, then (as before) clears the row selection |
 | Ctrl/Cmd + A | the whole grid as the range |
 | Ctrl/Cmd + C | copy the range: TSV of what is shown, plus the exact values |
-| Ctrl/Cmd + V | paste: one cell fills the range; a block whose size divides the range repeats over it; otherwise it lands once from the range's corner, and what falls past the last row or column is cut off and said |
+| Ctrl/Cmd + V | paste: one cell fills the range; a block whose size divides the range repeats over it; otherwise it lands once from the range's corner, and what falls past the last row or column is cut off and said; sizes count records (group rows take no clipboard row) |
 | Ctrl/Cmd + D | fill down: the range's top row into the rows under it; on one row, the row above into it |
 | Delete / Backspace | clear the range |
 | Fill handle (mouse) | dragging the range's corner down repeats its rows over the rows passed (copies, no series: Airtable) |
@@ -86,5 +88,5 @@ coarse pointers.
 - Cut (Ctrl+X) and series fill (1, 2, 3…) are not in this step; a paste does not add rows past the last one.
 - Measured on the dev container (headless Chromium, 100,000 shots, 1440 px): key handler p50 0.1 ms, p95 0.7 ms; two
   frames per move including the windowed redraw (p50 33 ms at 60 Hz); Ctrl+End to row 100,000 0.2 ms in the handler;
-  a paste of 500 cells (250 rows × status and cut in) 86 ms to the server's answer and 169 ms until the delta shows
-  the new values. Within the ADR-0026 budgets.
+  a paste of 500 cells (250 rows × status and cut in) 86–140 ms to the server's answer and about 170 ms until the
+  delta shows the new values. Within the ADR-0026 budgets.
