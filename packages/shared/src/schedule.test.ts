@@ -162,5 +162,16 @@ test("critical path: start-to-start and finish-to-finish links, instants, loops"
   ], false);
   assert.equal(loop.looped, 2);
   assert.deepEqual(loop.tasks, [3]);
+  // A task after a loop, and one before it, are still taken: 4 waits for the loop and sets the finish; 5 leads to 4.
+  const around = criticalPath([
+    { id: 1, span: { start: 0, end: 1 }, upstream: [{ id: 2, kind: "fs" as const, lag: 0 }] },
+    { id: 2, span: { start: 1, end: 2 }, upstream: [{ id: 1, kind: "fs" as const, lag: 0 }, { id: 5, kind: "fs" as const, lag: 0 }] },
+    { id: 4, span: { start: 6, end: 9 }, upstream: [{ id: 2, kind: "fs" as const, lag: 0 }, { id: 5, kind: "fs" as const, lag: 0 }] },
+    { id: 5, span: { start: 2, end: 6 }, upstream: [] },
+  ], false);
+  assert.equal(around.looped, 2);
+  assert.deepEqual(around.tasks, [5, 4]);
+  assert.deepEqual(around.links, [{ from: 5, to: 4 }]);
+  assert.equal(around.finish, 9);
   assert.deepEqual(criticalPath([], true), { finish: null, slack: new Map(), tasks: [], links: [], looped: 0 });
 });

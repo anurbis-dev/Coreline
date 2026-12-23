@@ -330,7 +330,6 @@ export function criticalPath(tasks: readonly PathTask[], wholeDays: boolean, h: 
   for (let i = 0; i < n; i++) index.set(dated[i]!.id, i);
   const endOf = (s: Span) => (s.end ?? s.start) as number;
   let finish: number | null = null;
-  for (const t of dated) if (finish === null || endOf(t.span) > finish) finish = endOf(t.span);
   // Successor links as a compact adjacency list (CSR): for predecessor i, entries head[i] .. head[i + 1].
   const indegree = new Int32Array(n);
   const count = new Int32Array(n + 1);
@@ -356,16 +355,27 @@ export function criticalPath(tasks: readonly PathTask[], wholeDays: boolean, h: 
   const succ = new Int32Array(edges.length);
   const fill = count.slice(0, n);
   for (let e = 0; e < edges.length; e++) succ[fill[edges[e]!.from]!++] = e;
-  // Dependency order (Kahn); tasks on a loop are never reached.
+  // Tasks on a dependency loop (a strongly connected component of more than one task; Tarjan, without recursion) are
+  // left out with their links, so the rest is acyclic and every other task, before or after a loop, is still taken.
+  const looped = onLoops(n, head, succ, edges);
+  // Dependency order (Kahn) of the rest.
   const order = new Int32Array(n);
   let len = 0;
-  for (let i = 0; i < n; i++) if (indegree[i] === 0) order[len++] = i;
+  for (let e = 0; e < edges.length; e++) if (looped[edges[e]!.from] || looped[edges[e]!.to]) indegree[edges[e]!.to]!--;
+  for (let i = 0; i < n; i++) if (!looped[i] && indegree[i] === 0) order[len++] = i;
   for (let q = 0; q < len; q++) {
     const i = order[q]!;
     for (let k = head[i]!; k < head[i + 1]!; k++) {
       const to = edges[succ[k]!]!.to;
+      if (looped[to]) continue;
       if (--indegree[to]! === 0) order[len++] = to;
     }
+  }
+  // The finish of the tasks taken.
+  finish = null;
+  for (let q = 0; q < len; q++) {
+    const at = endOf(dated[order[q]!]!.span);
+    if (finish === null || at > finish) finish = at;
   }
   /** Working days (or days) from `a` up to `b`: positive when `b` is later, the days off between not counted. */
   const gap = (a: number, b: number): number => (!wholeDays ? b - a : b >= a ? workdaysBetween(a, b - 1, h) : -workdaysBetween(b, a - 1, h));
@@ -381,6 +391,7 @@ export function criticalPath(tasks: readonly PathTask[], wholeDays: boolean, h: 
     for (let k = head[i]!; k < head[i + 1]!; k++) {
       const e = succ[k]!;
       const l = edges[e]!;
+      if (looped[l.to]) continue;
       const b = linkBound(l.kind, l.lag, t.span, wholeDays, h);
       if (!b) continue;
       const s = dated[l.to]!.span;
@@ -404,8 +415,58 @@ export function criticalPath(tasks: readonly PathTask[], wholeDays: boolean, h: 
     for (let k = head[i]!; k < head[i + 1]!; k++) {
       const e = succ[k]!;
       const to = edges[e]!.to;
-      if (critical(to) && through[e]! <= slackAt[i]! + 1e-9) links.push({ from: dated[i]!.id, to: dated[to]!.id });
+      if (!looped[to] && critical(to) && through[e]! <= slackAt[i]! + 1e-9) links.push({ from: dated[i]!.id, to: dated[to]!.id });
     }
   }
-  return { finish, slack, tasks: out, links, looped: n - len };
+  let loopedCount = 0;
+  for (let i = 0; i < n; i++) loopedCount += looped[i]!;
+  return { finish, slack, tasks: out, links, looped: loopedCount };
+}
+
+/** Which tasks are on a dependency loop: in a strongly connected component of two or more (iterative Tarjan). */
+function onLoops(n: number, head: Int32Array, succ: Int32Array, edges: ReadonlyArray<{ to: number }>): Uint8Array {
+  const out = new Uint8Array(n);
+  const index = new Int32Array(n).fill(-1);
+  const low = new Int32Array(n);
+  const onStack = new Uint8Array(n);
+  const stack: number[] = [];
+  const next = new Int32Array(n);
+  let counter = 0;
+  for (let root = 0; root < n; root++) {
+    if (index[root] !== -1) continue;
+    const call: number[] = [root];
+    index[root] = low[root] = counter++;
+    next[root] = head[root]!;
+    stack.push(root);
+    onStack[root] = 1;
+    while (call.length) {
+      const v = call[call.length - 1]!;
+      if (next[v]! < head[v + 1]!) {
+        const w = edges[succ[next[v]!]!]!.to;
+        next[v]!++;
+        if (index[w] === -1) {
+          index[w] = low[w] = counter++;
+          next[w] = head[w]!;
+          stack.push(w);
+          onStack[w] = 1;
+          call.push(w);
+        } else if (onStack[w] && index[w]! < low[v]!) low[v] = index[w]!;
+        continue;
+      }
+      call.pop();
+      const parent = call[call.length - 1];
+      if (parent !== undefined && low[v]! < low[parent]!) low[parent] = low[v]!;
+      if (low[v] !== index[v]) continue;
+      // v is the root of a component: pop it; a component of two or more is a loop.
+      const members: number[] = [];
+      let w: number;
+      do {
+        w = stack.pop()!;
+        onStack[w] = 0;
+        members.push(w);
+      } while (w !== v);
+      if (members.length > 1) for (const m of members) out[m] = 1;
+    }
+  }
+  return out;
 }

@@ -395,7 +395,8 @@ export class GanttPane {
       this.criticalState = "loading";
       this.drawStatus();
     }, CRITICAL_QUIET);
-    const project = this.page.projectId;
+    // The project only for a project-scoped task type: the server refuses it for one that is not.
+    const project = this.page.type?.projectScoped ? this.page.projectId : null;
     try {
       const res = /** @type {{ finish: string | null, tasks: number[], slack: number[], links: { from: number, to: number }[], unit: "workdays" | "days", considered: number }} */ (
         await api("GET", `/tasks/critical-path${project !== null && project !== undefined ? `?project=${project}` : ""}`)
@@ -447,7 +448,9 @@ export class GanttPane {
       render(this.status, t(cp.considered ? "gantt.criticalNone" : "gantt.criticalNoDates"));
       return;
     }
-    const late = Math.min(0, ...cp.slack.values());
+    // A loop, not a spread: a long plan can have more critical tasks than a call takes arguments.
+    let late = 0;
+    for (const v of cp.slack.values()) if (v < late) late = v;
     const fmt = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", timeZone: cp.unit === "workdays" ? "UTC" : undefined });
     const finish = cp.finish ? fmt.format(new Date(cp.unit === "workdays" ? `${cp.finish}T00:00:00Z` : cp.finish)) : "";
     // Separate phrases, each with its own plural: how many, how late (when a link on the path does not hold), the finish.
