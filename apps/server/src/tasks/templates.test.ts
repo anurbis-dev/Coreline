@@ -226,6 +226,24 @@ describe("task templates", { skip: skipWithoutDb }, () => {
     assert.equal((await call("admin", "POST", "/api/batch", { ops: [{ op: "restore", type: "task", id: lookdev.id, version: del.body.records[0].version }] })).status, 400);
   });
 
+  test("duplicating with tasks copies the tasks instead of applying the auto template again (ADR-0086)", async () => {
+    const made = await call("admin", "POST", "/api/batch", { ops: [{ op: "create", type: "asset", fields: { project: { type: "project", id: ids.project }, code: "twin", asset_type: "char" } }] });
+    assert.equal(made.status, 200, JSON.stringify(made.body));
+    const twin = made.body.records[0].id as number;
+    assert.equal((await tasksOf(twin)).length, 3);
+    const withTasks = await call("admin", "POST", "/api/bulk/duplicate", { type: "asset", ids: [twin], with: [{ type: "task", link: "entity" }] });
+    assert.equal(withTasks.status, 200, JSON.stringify(withTasks.body));
+    assert.equal(withTasks.body.templates, undefined);
+    const copied = await tasksOf(withTasks.body.ids[0]);
+    assert.deepEqual(copied.map((t) => t.fields.name).sort(), ["lookdev", "model", "rig"], "three tasks, not six");
+    const model = copied.find((t) => t.fields.name === "model")!;
+    assert.deepEqual(copied.find((t) => t.fields.name === "rig")!.fields.upstream_tasks, [{ type: "task", id: model.id }], "the copy waits for the copied model");
+    // A plain copy gets its tasks from the template, as any new record.
+    const plain = await call("admin", "POST", "/api/bulk/duplicate", { type: "asset", ids: [twin] });
+    assert.equal(plain.status, 200, JSON.stringify(plain.body));
+    assert.equal((await tasksOf(plain.body.ids[0])).length, 3);
+  });
+
   test("off without templates in the task model", async () => {
     assert.equal((await call("admin", "PATCH", "/api/settings", { "tasks.model": { ...STARTER_TASKS_MODEL, templates: null } })).status, 200);
     assert.equal((await apply({ type: "asset", ids: [ids.box] })).status, 400);

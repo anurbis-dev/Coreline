@@ -92,6 +92,8 @@ Trash        trash list [--type T] [--project ID] [--limit N] [--all]   (ADR-007
              trash put TYPE --ids 1,2 [--expect N] | trash restore TYPE --ids 1,2 [--expect N]   (a parent's tasks go and come back with it; prints tx for undo)
              trash purge TYPE --ids 1,2 --yes   (ADR-0081; administrators; deletes records in the Trash for good, with what went along; cannot be undone)
 Duplicate    duplicate TYPE --ids 1,2 [--expect N] [--suffix TEXT]   (copies the fields you may see and edit; names get " (copy)"; prints tx for undo)
+             [--with TYPE[.LINK]]... [--no-links] [--reset status,dates,people]   (also copies the records linked under them, e.g. --with task; links among copies re-pointed unless --no-links)
+             duplicate related TYPE --ids 1,2   (what may be copied with the records, with counts)
 Export       export csv TYPE [--filter JSON] [--sort f,-g] [--columns a,b,link.field] [--ids 1,2] | export csv --view ID [--project ID] [--columns ...]
                   [--out FILE] [--separator ,|;|tab] [--no-bom] [--tz ZONE]   (ADR-0084; rows and fields as you may see them, values as shown;
                   without --columns every field you may see; to stdout without --out)
@@ -2312,15 +2314,49 @@ async function trash(rest: string[], io: Io, print: (v: unknown) => void): Promi
   }
 }
 
-/** Copies of records (stage p27): one transaction, the copies' ids in the order given. */
+/**
+ * Copies of records (stage p27): one transaction, the copies' ids in the order given. `--with TYPE[.LINK]` also copies
+ * the records of TYPE linked under them (ADR-0086); the link may be left out when only one of TYPE's links qualifies.
+ * `duplicate related TYPE --ids` lists what may be copied with the records, with counts.
+ */
 async function duplicate(rest: string[], io: Io): Promise<unknown> {
-  const { values, positionals } = parse(rest, { ids: { type: "string" }, expect: { type: "string" }, suffix: { type: "string" } });
-  const [type] = need(positionals, 1, "duplicate TYPE --ids 1,2 [--expect N] [--suffix TEXT]");
+  const usage = "duplicate TYPE --ids 1,2 [--expect N] [--suffix TEXT] [--with TYPE[.LINK]]... [--no-links] [--reset status,dates,people] | duplicate related TYPE --ids 1,2";
+  const { values, positionals } = parse(rest, {
+    ids: { type: "string" },
+    expect: { type: "string" },
+    suffix: { type: "string" },
+    with: { type: "string", multiple: true },
+    "no-links": { type: "boolean" },
+    reset: { type: "string" },
+  });
+  const related = positionals[0] === "related";
+  const [type] = need(related ? positionals.slice(1) : positionals, 1, usage);
   if (!values.ids) throw new CliError(EXIT.usage, "duplicate needs --ids 1,2,3");
-  const body: Record<string, unknown> = { type, ids: values.ids.split(",").map((x) => int(x.trim(), "--ids")) };
+  const ids = values.ids.split(",").map((x) => int(x.trim(), "--ids"));
+  const api = await client(io);
+  if (related) return api.call("POST", "/api/bulk/duplicate/related", { type, ids });
+  const body: Record<string, unknown> = { type, ids };
   if (values.expect !== undefined) body.expectedCount = int(values.expect, "--expect");
   if (values.suffix !== undefined) body.suffix = values.suffix;
-  return (await client(io)).call("POST", "/api/bulk/duplicate", body);
+  if (values.with?.length) {
+    const named = values.with.map((w) => {
+      const [t, link, more] = w.split(".");
+      if (!t || more !== undefined || link === "") throw new CliError(EXIT.usage, `--with takes TYPE or TYPE.LINK, not "${w}"`);
+      return { type: t, link };
+    });
+    let pairs: Array<{ type: string; link: string }> = [];
+    if (named.some((n) => n.link === undefined)) pairs = ((await api.call("POST", "/api/bulk/duplicate/related", { type, ids })) as { related: Array<{ type: string; link: string }> }).related;
+    body.with = named.map((n) => {
+      if (n.link !== undefined) return n;
+      const links = pairs.filter((p) => p.type === n.type).map((p) => p.link);
+      if (links.length === 1) return { type: n.type, link: links[0] };
+      if (!links.length) throw new CliError(EXIT.invalid, `no link of "${n.type}" to ${type} records can be copied with them (see duplicate related)`);
+      throw new CliError(EXIT.usage, `"${n.type}" links to ${type} records through ${links.join(", ")}: name one, e.g. --with ${n.type}.${links[0]}`);
+    });
+  }
+  if (values["no-links"]) body.keepLinks = false;
+  if (values.reset !== undefined) body.reset = values.reset.split(",").map((x) => x.trim()).filter(Boolean);
+  return api.call("POST", "/api/bulk/duplicate", body);
 }
 
 async function bulk(rest: string[], io: Io): Promise<unknown> {
