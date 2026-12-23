@@ -5,6 +5,7 @@ import { appendEvents, inTransaction, notifyEvents, type NewEvent } from "./jour
 import { DEFAULT_NOTE_MIRROR, checkMirrorShape } from "./review/mirror-config.ts";
 import { isWorkloadModel, type WorkloadModel } from "./people/workload-model.ts";
 import { isTasksModel, type TasksModel } from "./tasks/model.ts";
+import { EMPTY_FEEDS, isFeedSetting, type FeedSetting } from "./data/feed-rules.ts";
 import { EMPTY_OVERVIEW, isOverview, MAX_WIDGETS, type OverviewSetting } from "./api/overview.ts";
 import { CHANNEL_RE, SEMVER_RE } from "./deck/release-files.ts";
 import { holidaySet, isHolidayList, MAX_HOLIDAYS, type Holiday, type HolidaySet } from "@coreline/shared";
@@ -123,6 +124,13 @@ export const SETTINGS = {
     default: EMPTY_OVERVIEW as OverviewSetting,
     check: isOverview,
     hint: `{ "widgets": [up to ${MAX_WIDGETS} { "key", "display", "read": query|count|aggregate|group-counts|columns|activity|members, "body", "title"?, "type"?, "filter"? }], "projects": { "<id>": { "widgets": [...] } } }; a bar, pie or line chart reads aggregate with one groupBy and one count, sum or avg`,
+  },
+  // Activity feed rules (ADR-0079): which events each type's feed shows, with per-project overrides. Checked against
+  // the schema by the settings route.
+  "activity.feeds": {
+    default: EMPTY_FEEDS as FeedSetting,
+    check: isFeedSetting,
+    hint: '{ "types": { "<type>": { "notes"?, "lifecycle"?, "statuses"?, "fields"?: "all"|[keys], "cascades"?, "related"?: { "<type>"|"*": { "lifecycle"?, "statuses"?, "fields"?, "cascades"? } } } }, "projects": { "<id>": { "<type>": rule } } }',
   },
   // Studio holidays (ADR-0071 amendment "holidays"): days off on top of weekends, for the Gantt's working days, task
   // moves by working days and workload capacity. A yearly holiday comes back on the same month and day.

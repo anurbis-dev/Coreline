@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { createTestDb, skipWithoutDb, type TestDb } from "../../server/src/db/testing.ts";
 import { DiskStorage, StorageRegistry } from "../../server/src/files/storage.ts";
 import { MEDIA_QUEUE, PgBossMediaQueue } from "../../server/src/files/queue.ts";
-import { fit, fitBox, isWideColour, makeVideoRenditions, probe, processFile, runTool, sourceMatrix, webVideoArgs } from "./media.ts";
+import { dominantColor, fit, fitBox, isWideColour, makeVideoRenditions, probe, processFile, runTool, sourceMatrix, webVideoArgs } from "./media.ts";
 import { mediaOptions } from "../../server/src/files/media-settings.ts";
 import { emptyTrash } from "../../server/src/files/files.ts";
 import { loadSettings, SETTINGS } from "../../server/src/settings.ts";
@@ -32,6 +32,17 @@ test("fitBox caps the long and the short side in either orientation, never upsca
   assert.deepEqual(fitBox(4096, 1716, 1920, 1080), { width: 1920, height: 804 }, "scope is capped by its width");
   assert.deepEqual(fitBox(1440, 1080, 1920, 1080), { width: 1440, height: 1080 });
   assert.deepEqual(fitBox(640, 360, 3840, 2160), { width: 640, height: 360 });
+});
+
+test("the dominant colour is the most saturated bucket's mean, not the grey that covers more of the picture", () => {
+  const px = (r: number, g: number, b: number, n: number) => Array.from({ length: n }, () => [r, g, b]).flat();
+  // 60 % mid grey, 30 % orange, 10 % near-white: orange wins.
+  assert.equal(dominantColor(new Uint8Array([...px(128, 128, 128, 60), ...px(230, 120, 20, 20), ...px(226, 124, 24, 10), ...px(250, 250, 250, 10)])), "#e57915");
+  // A grey picture gives its grey; nothing gives null.
+  assert.equal(dominantColor(new Uint8Array(px(100, 100, 100, 9))), "#646464");
+  assert.equal(dominantColor(new Uint8Array(0)), null);
+  // Near-black pixels count little even when "saturated".
+  assert.equal(dominantColor(new Uint8Array([...px(20, 0, 0, 80), ...px(40, 90, 200, 20)])), "#285ac8");
 });
 
 test("untagged sources are read as players read them: BT.709 for HD, BT.601 below", () => {
@@ -147,6 +158,7 @@ describe("media processing", { skip: skipWithoutDb || (hasFfmpeg ? false : "ffmp
     assert.equal(sprite.width, 2400);
     assert.equal(sprite.height, 816);
     assert.equal((await probe(join(root, r.poster.key))).kind, "image");
+    assert.match(String(r.poster.extra.color), /^#[0-9a-f]{6}$/, "a poster carries its dominant colour (ADR-0078)");
   });
 
   test("the web version carries BT.709 tags and a keyframe every second; settings change the poster and filmstrip", async () => {
@@ -195,6 +207,10 @@ describe("media processing", { skip: skipWithoutDb || (hasFfmpeg ? false : "ffmp
     }
     const thumb = (await db.pool.query("SELECT r.width, r.height FROM renditions r JOIN files f ON f.id = r.file_id WHERE f.name = 'still.png' AND r.kind = 'thumb'")).rows[0];
     assert.deepEqual(thumb, { width: 480, height: 240 });
+    // The thumb carries the picture's dominant colour (ADR-0078); the web version does not need it.
+    const colors = (await db.pool.query("SELECT r.kind, r.extra FROM renditions r JOIN files f ON f.id = r.file_id WHERE f.name = 'still.png' ORDER BY r.kind")).rows;
+    assert.match(String(colors[0].extra.color), /^#[0-9a-f]{6}$/);
+    assert.equal(colors[1].extra.color, undefined);
     // Made again (a regenerate): new keys, the rows moved to them, the old objects removed; nothing overwritten in place.
     const still = Number((await db.pool.query("SELECT id FROM files WHERE name = 'still.png'")).rows[0].id);
     const before = (await db.pool.query("SELECT kind, key FROM renditions WHERE file_id = $1 ORDER BY kind", [still])).rows;

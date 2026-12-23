@@ -83,6 +83,7 @@ Bulk         bulk TYPE (--ids 1,2,3 | --filter JSON) [--set k=v...] [--add field
              undo TX [--partial]
 Trash        trash list [--type T] [--project ID] [--limit N] [--all]   (ADR-0076; newest first, records trashed directly)
              trash put TYPE --ids 1,2 [--expect N] | trash restore TYPE --ids 1,2 [--expect N]   (a parent's tasks go and come back with it; prints tx for undo)
+Duplicate    duplicate TYPE --ids 1,2 [--expect N] [--suffix TEXT]   (copies the fields you may see and edit; names get " (copy)"; prints tx for undo)
 Import       import TYPE FILE|- [--map COLUMN=field,...] [--match FIELD] [--project ID] [--dry-run] [--tz ZONE]   (ADR-0063; CSV with a header row)
              import TYPE FILE.edl --edl --fps N [--start FRAME] [--handles N] --map name=code,cut_in=cut_in,... (EDL columns: order, name, reel,
                   clip, duration, source_in, source_out, record_in, record_out, head_in, cut_in, cut_out, tail_out; undo with the printed tx)
@@ -115,6 +116,9 @@ Layouts      layouts get TYPE [--project ID]           (the record page and crea
 Search       search TEXT [--project ID] [--types a,b] [--limit N]
 Activity     activity [--project ID] [--type T --id N [--related]] [--before SEQ] [--limit N]   (--related: with its tasks, versions, notes, ADR-0062)
              activity ... [--actor USER_ID] [--op create|update|delete|restore] [--from D] [--to D] [--field F]   (the journal as you may see it; --field needs --type, ADR-0068)
+             activity ... --feed [--show notes,statuses,changes]   (only what the feed rules show, ADR-0079)
+Feeds        feeds show [--type T] [--project ID]      (activity feed rules per type, ADR-0079; the default rule and noise fields)
+             feeds set TYPE --rule JSON|@FILE [--project ID] | feeds reset TYPE [--project ID]
              related TYPE ID [--depth 1|2] [--types a,b]   (records linking to it, and to those; ADR-0062)
 Overview     overview PROJECT                          (ADR-0062: the project's overview widgets with their data, one request)
              overview PROJECT --set FILE|- | --reset   (ADR-0063: the project's own widget list, such as charts; --reset: the studio's)
@@ -315,6 +319,8 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
       return views(rest, io);
     case "layouts":
       return layouts(rest, io);
+    case "feeds":
+      return feeds(rest, io);
     case "search": {
       const { values, positionals } = parse(rest, { project: { type: "string" }, types: { type: "string" }, limit: { type: "string" } });
       const q = positionals.join(" ");
@@ -338,6 +344,8 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
         from: { type: "string" },
         to: { type: "string" },
         field: { type: "string" },
+        feed: { type: "boolean" },
+        show: { type: "string" },
       });
       const params = new URLSearchParams();
       for (const k of ["project", "id", "before", "limit", "actor"] as const) if (values[k]) params.set(k, String(int(values[k]!, `--${k}`)));
@@ -346,6 +354,12 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
       for (const k of ["op", "field"] as const) if (values[k]) params.set(k, values[k]!);
       for (const k of ["from", "to"] as const) if (values[k]) params.set(k, isoTime(values[k]!, `--${k}`));
       if (values.related) params.set("related", "true");
+      // The feed rules (ADR-0079), narrowed like the quick filter.
+      if (values.feed) params.set("feed", "true");
+      if (values.show !== undefined) {
+        if (!values.feed) throw new CliError(EXIT.usage, "--show needs --feed");
+        params.set("show", values.show);
+      }
       return (await client(io)).call("GET", `/api/activity?${params}`);
     }
     case "journal":
@@ -372,6 +386,8 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
       return dashboards(rest, io);
     case "trash":
       return trash(rest, io, print);
+    case "duplicate":
+      return duplicate(rest, io);
     case "undo": {
       const { values, positionals } = parse(rest, { partial: { type: "boolean" } });
       const [tx] = need(positionals, 1, "undo TX [--partial]");
@@ -2058,6 +2074,41 @@ async function layouts(rest: string[], io: Io): Promise<unknown> {
   }
 }
 
+/** Activity feed rules (ADR-0079): show them, set or reset one type's rule, studio-wide or for a project. */
+async function feeds(rest: string[], io: Io): Promise<unknown> {
+  const { values, positionals } = parse(rest, { type: { type: "string" }, project: { type: "string" }, rule: { type: "string" } });
+  const [action, type] = positionals;
+  const usage = "feeds show [--type T] [--project ID] | feeds set TYPE --rule JSON|@FILE [--project ID] | feeds reset TYPE [--project ID]";
+  const project = values.project ? int(values.project, "--project") : null;
+  switch (action) {
+    case "show": {
+      const all = (await (await client(io)).call("GET", "/api/activity/feeds")) as {
+        feeds: { types: Record<string, unknown>; projects: Record<string, Record<string, unknown>> };
+        defaultRule: unknown;
+        noteType: string;
+        noise: Record<string, string[]>;
+      };
+      if (!values.type && project === null) return all;
+      const studio = all.feeds.types;
+      const own = project === null ? {} : (all.feeds.projects[String(project)] ?? {});
+      const keys = values.type ? [values.type] : [...new Set([...Object.keys(studio), ...Object.keys(own)])];
+      // Each type's rule as it applies, and where it comes from.
+      return Object.fromEntries(
+        keys.map((k) => [k, own[k] ? { from: "project", rule: own[k] } : studio[k] ? { from: "studio", rule: studio[k] } : { from: "default", rule: all.defaultRule }]),
+      );
+    }
+    case "set":
+    case "reset": {
+      if (!type) throw new CliError(EXIT.usage, usage);
+      if (action === "set" && !values.rule) throw new CliError(EXIT.usage, "feeds set needs --rule JSON|@FILE");
+      const rule = action === "set" ? await json(values.rule!, io) : null;
+      return (await client(io)).call("PUT", `/api/activity/feeds/${enc(type)}`, { rule, ...(project === null ? {} : { project }) });
+    }
+    default:
+      throw new CliError(EXIT.usage, usage);
+  }
+}
+
 /** The Trash (ADR-0076): list it, move records to it, restore them. */
 async function trash(rest: string[], io: Io, print: (v: unknown) => void): Promise<unknown> {
   const [action, ...more] = rest;
@@ -2093,6 +2144,17 @@ async function trash(rest: string[], io: Io, print: (v: unknown) => void): Promi
     default:
       throw new CliError(EXIT.usage, usage);
   }
+}
+
+/** Copies of records (stage p27): one transaction, the copies' ids in the order given. */
+async function duplicate(rest: string[], io: Io): Promise<unknown> {
+  const { values, positionals } = parse(rest, { ids: { type: "string" }, expect: { type: "string" }, suffix: { type: "string" } });
+  const [type] = need(positionals, 1, "duplicate TYPE --ids 1,2 [--expect N] [--suffix TEXT]");
+  if (!values.ids) throw new CliError(EXIT.usage, "duplicate needs --ids 1,2,3");
+  const body: Record<string, unknown> = { type, ids: values.ids.split(",").map((x) => int(x.trim(), "--ids")) };
+  if (values.expect !== undefined) body.expectedCount = int(values.expect, "--expect");
+  if (values.suffix !== undefined) body.suffix = values.suffix;
+  return (await client(io)).call("POST", "/api/bulk/duplicate", body);
 }
 
 async function bulk(rest: string[], io: Io): Promise<unknown> {

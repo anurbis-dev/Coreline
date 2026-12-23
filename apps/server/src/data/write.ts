@@ -123,6 +123,8 @@ export async function applyBatch(
   const maxOps = options.maxOps ?? MAX_BATCH;
   if (given.length > maxOps) throw new WriteError(maxOps, `a batch holds at most ${maxOps} operations`);
   let ops = given;
+  // Records the plan added: their changes were caused by the given operations (ADR-0079 `cascade`).
+  const planned = new Set<string>();
   const timeZone = options.timeZone ?? "UTC";
   try {
     new Intl.DateTimeFormat("en", { timeZone });
@@ -137,6 +139,8 @@ export async function applyBatch(
     if (options.plan) {
       const more = await options.plan(client);
       if (more.length) ops = [...given, ...more];
+      const own = new Set(given.map((op) => (op.op === "create" ? "" : `${op.type}:${op.id}`)));
+      for (const op of more) if (op.op !== "create" && !own.has(`${op.type}:${op.id}`)) planned.add(`${op.type}:${op.id}`);
       if (ops.length > maxOps) throw new WriteError(maxOps, `a batch holds at most ${maxOps} operations`);
     }
     // The task model, read once for both, when an operation writes fields.
@@ -181,7 +185,7 @@ export async function applyBatch(
       }
     }
     const events = new EventBuffer();
-    for (const r of all) if (r.event) events.add(r.event);
+    for (const r of all) if (r.event) events.add(planned.has(`${r.event.entityType}:${r.event.entityId}`) ? { ...r.event, source: "cascade" } : r.event);
     // Notes mirrored from a review send their state and replies back to it in this transaction (ADR-0042).
     await noteWriteHook(client, schema, access, actorId, allOps, all, events);
     const seq = await events.flush(client, actorId);

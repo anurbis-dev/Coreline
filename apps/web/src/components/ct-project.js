@@ -1,6 +1,6 @@
 // A project's landing page (ADR-0062, ADR-0074): its overview (the studio's `ui.overview`, or the project's own list)
 // and its dashboards, as tabs above one page of widgets. Without an overview or dashboards, entering a project opens
-// the first tab of the project bar, as before (ADR-0045).
+// the first tab of the project bar, as before (ADR-0045). The page opens with the project's cover (ADR-0078).
 
 import { t } from "../i18n/index.js";
 import { api } from "../lib/api.js";
@@ -10,12 +10,14 @@ import { notesOf } from "../lib/notes.js";
 import { copyWidgets, dashboardHref } from "../lib/dashboards.js";
 import { drawable, editableWidgets, widgetsOf } from "../lib/overview.js";
 import { landingType } from "../lib/project-nav.js";
+import { bannerField, readProject } from "../lib/project-banner.js";
 import { navigate } from "../lib/router.js";
 import { loadSchema } from "../lib/schema.js";
 import { currentUser } from "../lib/session.js";
 import { forgetUiSettings, loadUiSettings, projectNavOf } from "../lib/ui-settings.js";
 import { showMessage } from "../ui/toast.js";
 import { DashboardPage } from "./dashboard-page.js";
+import { ProjectCover } from "./project-cover.js";
 import { dashboardTabs, deleteDashboard, openDashboardSettings } from "./dashboard-tabs.js";
 
 /**
@@ -36,6 +38,8 @@ export class CtProject extends DashboardPage {
   dashboard = null;
   /** Whether the overview has widgets for this reader (or an administrator's empty own list), so it has a tab. */
   hasOverview = false;
+  /** The project's header with its banner, made once the project is read. @type {ProjectCover | null} */
+  coverEl = null;
 
   /** @override */
   get projectId() {
@@ -70,14 +74,24 @@ export class CtProject extends DashboardPage {
     const id = this.projectId;
     const dashboardId = this.dashboardId;
     render(this, h("p", { class: "ct-page__loading ct-muted" }, t("app.loading")));
+    // The project and its banner are read with the page (the schema is usually held already), so the header's height is
+    // known before anything is drawn and nothing moves when the picture arrives.
+    // The banner is optional: a failed read draws the page with a plain header instead of failing it.
+    const project = loadSchema(id)
+      .then((schema) => readProject(id, Boolean(bannerField(schema))))
+      .catch(() => /** @type {import("../lib/project-banner.js").ProjectState} */ ({ record: null, banner: null }));
     Promise.all([
       loadSchema(id),
       loadUiSettings(),
+      project,
       api("GET", `/dashboards?scope=project&project=${id}`),
       dashboardId === null ? Promise.resolve(null) : api("GET", `/dashboards/${dashboardId}?project=${id}`),
     ]).then(
-      ([schema, ui, list, dashboard]) => {
+      ([schema, ui, state, list, dashboard]) => {
         if (!this.isConnected || this.projectId !== id || this.dashboardId !== dashboardId) return;
+        this.coverEl?.end();
+        this.coverEl = new ProjectCover(id, schema, state);
+        this.coverEl.start();
         this.ui = ui;
         this.dashboards = Array.isArray(list?.dashboards) ? list.dashboards : [];
         this.roles = Array.isArray(list?.roles) ? list.roles : [];
@@ -94,6 +108,18 @@ export class CtProject extends DashboardPage {
       },
       (e) => this.pageFailure(e),
     );
+  }
+
+  /** @override */
+  cover() {
+    return this.coverEl?.el ?? null;
+  }
+
+  /** @override */
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    this.coverEl?.end();
+    this.coverEl = null;
   }
 
   /** @override */
