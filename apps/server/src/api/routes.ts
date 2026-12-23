@@ -37,7 +37,7 @@ import { registerReviewRoutes } from "./review-routes.ts";
 import { ReviewError } from "../review/review.ts";
 import { computeColumns, MAX_COLUMN_IDS, type ColumnSpec } from "../data/columns.ts";
 import { BulkError, bulkUpdate, MAX_BULK, undoTransaction, type BulkInput } from "../data/bulk.ts";
-import { duplicateRecords, MAX_DUPLICATE, type DuplicateInput } from "../data/duplicate.ts";
+import { duplicateRecords, relatedCounts, MAX_DUPLICATE, MAX_WITH, RESET_GROUPS, type DuplicateInput } from "../data/duplicate.ts";
 import { listTrash, MAX_TRASH_PAGE, moveTrash, type TrashInput, type TrashMoveInput } from "../data/trash.ts";
 import { purgedRecord, purgeTrash, type CleanupQueue, type PurgeItem } from "../data/trash-purge.ts";
 import { registerPipelineRoutes } from "./pipeline-routes.ts";
@@ -526,11 +526,35 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
                 suffix: { type: "string", maxLength: 40 },
                 numbered: { type: "string", maxLength: 40 },
                 timeZone: { type: "string", maxLength: 64 },
+                // Related records copied with the selection (ADR-0086).
+                with: {
+                  type: "array",
+                  maxItems: MAX_WITH,
+                  items: { type: "object", required: ["type", "link"], additionalProperties: false, properties: { type: KEY, link: KEY } },
+                },
+                keepLinks: { type: "boolean" },
+                reset: { type: "array", maxItems: RESET_GROUPS.length, uniqueItems: true, items: { type: "string", enum: [...RESET_GROUPS] } },
               },
             },
           },
         },
         async (req) => withSchemaRetry(req, (schema, access) => duplicateRecords(deps.pool, schema, access, req.body as DuplicateInput)),
+      );
+
+      // What may be copied with the selection (ADR-0086): related types and links, with their counts under it.
+      api.post(
+        "/bulk/duplicate/related",
+        {
+          schema: {
+            body: {
+              type: "object",
+              required: ["type", "ids"],
+              additionalProperties: false,
+              properties: { type: KEY, ids: { type: "array", minItems: 1, maxItems: MAX_DUPLICATE, items: { type: "integer", minimum: 1 } } },
+            },
+          },
+        },
+        async (req) => withSchemaRetry(req, (schema, access) => relatedCounts(deps.pool, schema, access, req.body as { type: string; ids: number[] })),
       );
 
       // The Trash (ADR-0076): move many records to it and back, with what goes with them; one journal transaction.
