@@ -11,6 +11,7 @@ import { rowToRecord, selectColumns } from "./records.ts";
 import { viaKey } from "./trash-cascade.ts";
 import { MAX_CASCADED_BATCH } from "./write.ts";
 import { fileIdsIn } from "../files/cleanup.ts";
+import { purgeBaselines } from "../tasks/baselines.ts";
 
 export interface PurgeItem {
   type: string;
@@ -127,6 +128,11 @@ export async function purgeTrash(
           };
           buffer.add(event);
           purged++;
+        }
+        // Baselines (ADR-0082): a purged task's entries go, a purged project's baselines go with a `_baseline` event each.
+        const projectsOf = [...new Set(rows.map((row) => row.project_id).filter((p) => p !== null && p !== undefined).map(Number))];
+        for (const b of await purgeBaselines(c, type, chunk, projectsOf, PROJECT_TYPE)) {
+          buffer.add({ entityType: "_baseline", entityId: b.id, op: "delete", projectId: b.project, changes: b.changes });
         }
       }
     }

@@ -43,6 +43,7 @@ import { registerPipelineRoutes } from "./pipeline-routes.ts";
 import { registerSchemaAdminRoutes } from "./schema-admin-routes.ts";
 import { registerViewRoutes } from "./view-routes.ts";
 import { registerDashboardRoutes } from "./dashboard-routes.ts";
+import { registerBaselineRoutes } from "./baseline-routes.ts";
 import { registerSearchRoutes } from "./search-routes.ts";
 import { registerJournalRoutes } from "./journal-routes.ts";
 import { JournalError } from "../data/journal-log.ts";
@@ -808,6 +809,16 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
         { schema: { querystring: { type: "object", additionalProperties: false, properties: { project: { type: "integer", minimum: 1 } } } } },
         async (req) => withSchemaRetry(req, (schema, access) => readCriticalPath(deps.pool, schema, access, req.query as { project?: number })),
       );
+
+      // Gantt baselines (ADR-0082): saved copies of a project's plan, read through the reader's rows and fields.
+      registerBaselineRoutes(api, {
+        pool: deps.pool,
+        withSchemaRetry,
+        projectVisible: async (access, project) =>
+          access.schema.types.has(PROJECT_TYPE) &&
+          (await queryRecords(deps.pool, access.schema, { type: PROJECT_TYPE, filter: { field: "id", op: "is", value: project }, limit: 1 }, access)).records.length > 0,
+        accessInProject: async (access, project) => deps.perms.accessInProject(access.user, await schemas.get(), project),
+      });
 
       const queryBody = {
         type: "object",
