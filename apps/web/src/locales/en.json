@@ -2761,5 +2761,46 @@
     "one": "Nothing was changed: {count} cell was refused (marked in red).",
     "other": "Nothing was changed: {count} cells were refused (marked in red)."
   },
-  "cells.fillFailed": "Could not read the cells to repeat; try again."
+  "cells.fillFailed": "Could not read the cells to repeat; try again.",
+  "refusals.title": {
+    "one": "{count} of {total} records would be refused",
+    "other": "{count} of {total} records would be refused"
+  },
+  "refusals.note": {
+    "one": "Nothing has been changed yet. You can apply the change to the other {count} record only, or cancel.",
+    "other": "Nothing has been changed yet. You can apply the change to the other {count} records only, or cancel."
+  },
+  "refusals.noneAllowed": "Nothing has been changed. None of the records can take this change; see why below.",
+  "refusals.listLabel": "Records that would be refused",
+  "refusals.more": {
+    "one": "And {count} more record, not listed.",
+    "other": "And {count} more records, not listed."
+  },
+  "refusals.apply": {
+    "one": "Apply to the other {count} record",
+    "other": "Apply to the other {count} records"
+  },
+  "refusals.applying": {
+    "one": "Applying to {count} record…",
+    "other": "Applying to {count} records…"
+  },
+  "refusals.applyFailed": "Nothing was changed: {reason}",
+  "refusals.checking": {
+    "one": "Checking which record would be refused…",
+    "other": "Checking which of {count} records would be refused…"
+  },
+  "refusals.notApplied": {
+    "one": "Nothing was changed: {count} of {total} records would be refused.",
+    "other": "Nothing was changed: {count} of {total} records would be refused."
+  },
+  "refusals.notShown": "That record is not shown in this view.",
+  "refusals.code.invalid": "Value not accepted",
+  "refusals.code.required": "A value is required",
+  "refusals.code.unique": "Value already used",
+  "refusals.code.deleted": "In the Trash",
+  "refusals.code.not_in_project": "Field not used in its project",
+  "refusals.code.cycle": "Would make a dependency loop",
+  "refusals.code.forbidden": "You may not change it",
+  "refusals.code.not_found": "Gone or out of reach",
+  "refusals.code.conflict": "Changed meanwhile"
 }

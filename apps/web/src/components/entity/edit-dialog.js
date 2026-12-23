@@ -1,17 +1,23 @@
 // "Edit N records…" (stage p27): several fields of the selection in one dialog, each with its operation (set, clear,
 // shift numbers and dates, add or remove list items), applied in one `POST /api/bulk/update`: one journal transaction,
-// one Undo (ADR-0017). The server checks every record; when it refuses one, nothing is written and the dialog names it.
+// one Undo (ADR-0017). The server checks every record; when it refuses one, nothing is written, a dry run lists every
+// record it would refuse, and the person chooses to apply to the others only or to cancel (ADR-0085).
 
 import { t } from "../../i18n/index.js";
-import { ApiError } from "../../lib/api.js";
+import { ApiError, api } from "../../lib/api.js";
 import { MAX_BULK, bulkChanges, operationsFor, refusedAt, valuesHint } from "../../lib/bulk-edit.js";
 import { h, render } from "../../lib/dom.js";
 import { FormError, errorText, openForm } from "../../lib/form.js";
 import { usedFields } from "../../lib/project-settings.js";
+import { bulkRefusals, refusedForRecord } from "../../lib/refusals.js";
 import { saveBulkChanges } from "../../lib/save.js";
 import { choicesOf } from "../../lib/schema.js";
 import { fieldInput, fieldText, isEditable, openLinkPicker, readInput } from "../../ui/fields.js";
 import { icon } from "../../ui/icons.js";
+import { openRefusalReview } from "./refusal-review.js";
+
+/** A wait shorter than this shows no "Checking…" line (docs/ui-states.md rule 9). */
+const QUIET_MS = 300;
 
 /**
  * @typedef {import("../ct-grid.js").CtGrid} Page
@@ -53,7 +59,8 @@ export async function openEditDialog(page, ids, first = null) {
   const rows = [];
   const list = h("div", { class: "ct-bulk-edit" });
   const addButton = h("button", { type: "button", class: "ct-link-button ct-bulk-edit__add", onclick: () => addRow() }, icon("plus", { size: 14 }), t("bulkEdit.addField"));
-  const box = h("div", { class: "ct-form__rows ct-bulk-edit__box" }, list, addButton, h("p", { class: "ct-form__note ct-bulk-edit__count" }, t("bulkEdit.willChange", { count: ids.length })));
+  const countLine = h("p", { class: "ct-form__note ct-bulk-edit__count", "aria-live": "polite" }, t("bulkEdit.willChange", { count: ids.length }));
+  const box = h("div", { class: "ct-form__rows ct-bulk-edit__box" }, list, addButton, countLine);
 
   const redraw = () => {
     render(list, rows.map((r) => r.el));
@@ -162,10 +169,52 @@ export async function openEditDialog(page, ids, first = null) {
       try {
         await saveBulkChanges(type.key, ids, changes.set, changes.compute);
       } catch (e) {
-        throw new FormError(refusalText(ids, names, fields, e));
+        if (ids.length < 2 || !refusedForRecord(e)) throw new FormError(refusalText(ids, names, fields, e));
+        await reviewRefusals(page, ids, names, fields, changes, e, countLine);
       }
     },
   });
+}
+
+/**
+ * After the write was refused for a record: a dry run lists every record it would refuse, and the review lets the
+ * person apply to the others only. Resolves when the others were written (the edit dialog then closes); throws a
+ * FormError that keeps the edit dialog open otherwise.
+ * @param {Page} page
+ * @param {number[]} ids
+ * @param {Map<number, string>} names
+ * @param {Field[]} fields
+ * @param {{ set: Record<string, unknown>, compute: Record<string, object> }} changes
+ * @param {unknown} refusal the real write's refusal
+ * @param {HTMLElement} countLine
+ */
+async function reviewRefusals(page, ids, names, fields, changes, refusal, countLine) {
+  const type = /** @type {NonNullable<Page["type"]>} */ (page.type);
+  const body = { type: type.key, ids, expectedCount: ids.length, dryRun: true, ...(Object.keys(changes.set).length ? { set: changes.set } : {}), ...(Object.keys(changes.compute).length ? { compute: changes.compute } : {}) };
+  const timer = setTimeout(() => (countLine.textContent = t("refusals.checking", { count: ids.length })), QUIET_MS);
+  /** @type {any} */
+  let answer;
+  try {
+    answer = await api("POST", "/bulk/update", body);
+  } catch {
+    // The list could not be made: the first refusal still says what stopped the edit.
+    throw new FormError(refusalText(ids, names, fields, refusal));
+  } finally {
+    clearTimeout(timer);
+    countLine.textContent = t("bulkEdit.willChange", { count: ids.length });
+  }
+  const summary = bulkRefusals(ids, answer);
+  // Nothing refused now: the records changed since the write; say what it was refused for and let them try again.
+  if (!summary.total) throw new FormError(refusalText(ids, names, fields, refusal));
+  const outcome = await openRefusalReview({
+    summary,
+    count: ids.length,
+    name: (id) => names.get(id) ?? "",
+    fieldLabel: (key) => fields.find((f) => f.key === key)?.label ?? page.type?.fields.find((f) => f.key === key)?.label ?? key,
+    href: (id) => page.titleHref(page.view?.records.get(id) ?? /** @type {any} */ ({ type: type.key, id, projectId: page.projectId })),
+    apply: (allowed) => saveBulkChanges(type.key, allowed, changes.set, changes.compute),
+  });
+  if (outcome !== "applied") throw new FormError(t("refusals.notApplied", { count: summary.total, total: ids.length }));
 }
 
 /**

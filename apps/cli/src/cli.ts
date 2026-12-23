@@ -83,6 +83,7 @@ Workload     workload [--from DATE] [--weeks N] [--project ID] [--people 1,2] [-
 Board        board TYPE --by FIELD [--project ID] [--filter JSON] [--lanes FIELD] [--load [--week DATE] [--tz ZONE]]   (ADR-0073; columns, counts, lanes, people's open tasks, bid and this week)
 Bulk         bulk TYPE (--ids 1,2,3 | --filter JSON) [--set k=v...] [--add field=N...] [--append field=JSON...]
                   [--remove field=JSON...] [--expect COUNT]      (one transaction; prints its tx for undo)
+                  [--dry-run]   (ADR-0085: writes nothing, lists every refused record: id, code, field, message)
                   [--move field=JSON...] [--before field=JSON...]   (ADR-0043: place appended / moved list items)
              undo TX [--partial]
 Trash        trash list [--type T] [--project ID] [--limit N] [--all]   (ADR-0076; newest first, records trashed directly)
@@ -92,7 +93,8 @@ Duplicate    duplicate TYPE --ids 1,2 [--expect N] [--suffix TEXT]   (copies the
 Export       export csv TYPE [--filter JSON] [--sort f,-g] [--columns a,b,link.field] [--ids 1,2] | export csv --view ID [--project ID] [--columns ...]
                   [--out FILE] [--separator ,|;|tab] [--no-bom] [--tz ZONE]   (ADR-0084; rows and fields as you may see them, values as shown;
                   without --columns every field you may see; to stdout without --out)
-Import       import TYPE FILE|- [--map COLUMN=field,...] [--match FIELD|id] [--blanks skip|clear] [--project ID] [--dry-run] [--tz ZONE]   (ADR-0063, ADR-0083; CSV with a header row)
+Import       import TYPE FILE|- [--map COLUMN=field,...] [--match FIELD|id] [--blanks skip|clear] [--project ID] [--dry-run] [--tz ZONE]   (ADR-0063, ADR-0083; CSV with a header row;
+                  --dry-run lists every refused cell and record, ADR-0085)
              import TYPE FILE.edl --edl --fps N [--start FRAME] [--handles N] --map name=code,cut_in=cut_in,... (EDL columns: order, name, reel,
                   clip, duration, source_in, source_out, record_in, record_out, head_in, cut_in, cut_out, tail_out; undo with the printed tx)
 Lists        links TYPE ID FIELD                          (an ordered list field, e.g. a playlist's versions; ADR-0043)
@@ -2272,7 +2274,7 @@ async function duplicate(rest: string[], io: Io): Promise<unknown> {
 
 async function bulk(rest: string[], io: Io): Promise<unknown> {
   const many = { type: "string", multiple: true } as const;
-  const { values, positionals } = parse(rest, { ids: { type: "string" }, filter: { type: "string" }, set: many, add: many, append: many, remove: many, move: many, before: many, expect: { type: "string" } });
+  const { values, positionals } = parse(rest, { ids: { type: "string" }, filter: { type: "string" }, set: many, add: many, append: many, remove: many, move: many, before: many, expect: { type: "string" }, "dry-run": { type: "boolean" } });
   const [type] = need(positionals, 1, "bulk TYPE (--ids 1,2,3 | --filter JSON) ...");
   const pairs = (list: string[] | undefined, flag: string) =>
     (list ?? []).map((pair) => {
@@ -2302,6 +2304,7 @@ async function bulk(rest: string[], io: Io): Promise<unknown> {
   if (Object.keys(set).length) body.set = set;
   if (Object.keys(compute).length) body.compute = compute;
   if (values.expect !== undefined) body.expectedCount = int(values.expect, "--expect");
+  if (values["dry-run"]) body.dryRun = true;
   return (await client(io)).call("POST", "/api/bulk/update", body);
 }
 
