@@ -25,6 +25,26 @@ test("stored rules are cleaned: bad colours, filters and gone columns drop out, 
   assert.equal(cleanHighlights(many, has).length, MAX_HIGHLIGHTS);
 });
 
+test("a rule through a link is flagged, not evaluated as if the linked value were empty", () => {
+  const compiled = compileHighlights([{ filter: { field: "entity:shot.status", op: "is_not", value: "fin" }, color: "orange", target: "row" }], CASE_SCHEMA, "task", CASE_CONTEXT);
+  assert.deepEqual([...compiled.broken], [0]);
+  assert.equal(marksOf(compiled, { type: "task", id: 1, fields: {} }), NO_MARKS);
+});
+
+test("a rule with \"my projects\" waits for the reader's projects, then uses them", () => {
+  const schema = { task: { key: "task", fields: [{ key: "project", type: "entity", targets: ["project"] }] } };
+  const rule = [{ filter: { field: "project", op: "not_in", value: { myProjects: true } }, color: "red", target: "row" }];
+  const rec = (id) => ({ type: "task", id, fields: { project: { type: "project", id } } });
+  const before = compileHighlights(/** @type {any} */ (rule), /** @type {any} */ (schema), "task", {});
+  assert.equal(before.waiting, true);
+  assert.equal(before.broken.size, 0);
+  assert.equal(marksOf(before, rec(1)), NO_MARKS, "not every row red while the list is unknown");
+  const after = compileHighlights(/** @type {any} */ (rule), /** @type {any} */ (schema), "task", { myProjects: [1] });
+  assert.equal(after.waiting, false);
+  assert.equal(marksOf(after, rec(1)).row, null);
+  assert.equal(marksOf(after, rec(2)).row?.color, "red");
+});
+
 // Rule 4: the client's path through the shared evaluator agrees with the shared cases (those on a record's own
 // fields; rules do not follow links on the client).
 for (const c of FILTER_CASES) {

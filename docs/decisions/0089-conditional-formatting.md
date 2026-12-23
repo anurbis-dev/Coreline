@@ -37,8 +37,11 @@ Option 2, with named theme colours.
 - **Evaluation.** `lib/highlights.js` converts the web schema to the shared shape and compiles each rule with
   `validateFilter` (with "me", the time zone and the current time), then evaluates with `evaluateFilter` for each row
   as it is drawn. Links are not followed on the client: conditions are on the record's own fields, which is what the
-  advanced builder offers. A rule that no longer validates (field removed or hidden) is skipped and flagged in the
-  editor, never dropped silently. Rules are compiled again when the rules or the schema change, and at least once a
+  advanced builder offers. A rule that no longer validates (field removed or hidden), or whose condition goes through a
+  link (a view written through the API may hold one), is skipped and flagged in the editor, never dropped silently or
+  evaluated as if the linked value were empty. A rule with "my projects" waits for the reader's project list
+  (`GET /api/me/projects`, loaded once by the page) and colours nothing until then: without the list, "not in my
+  projects" would match every row. Rules are compiled again when the rules or the schema change, and at least once a
   minute, so relative dates move on; the page redraws once a minute while there are rules.
 - **Realtime.** Nothing extra: a delta redraws its row, which reads the rules again.
 - **Colours.** `--ct-hl-<name>` tokens with a dark and a light value, mixed into the row's own background

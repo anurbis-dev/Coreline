@@ -23,8 +23,9 @@ export const ROW_TARGET = "row";
  * @typedef {{ color: HighlightColor, bold: boolean }} Mark
  * @typedef {{ row: Mark | null, cells: Map<string, Mark> }} Marks
  * @typedef {{ resolved: import("/shared/filter/validate.ts").ResolvedFilter, color: HighlightColor, target: string, bold: boolean }} CompiledRule
- * @typedef {{ rules: CompiledRule[], broken: Set<number>, at: number }} CompiledHighlights `broken`: indexes of rules
- *   that no longer fit the schema (a field removed or hidden), skipped and flagged in the editor
+ * @typedef {{ rules: CompiledRule[], broken: Set<number>, waiting: boolean, at: number }} CompiledHighlights `broken`:
+ *   indexes of rules that no longer fit the schema (a field removed or hidden) or follow a link, skipped and flagged in
+ *   the editor; `waiting`: a rule needs the reader's projects, not given yet, and is skipped until they are
  */
 
 /** @param {unknown} v */
@@ -85,12 +86,43 @@ export function compileHighlights(rules, schema, type, context) {
   /** @type {CompiledRule[]} */
   const compiled = [];
   const broken = new Set();
+  let waiting = false;
   rules.forEach((r, i) => {
+    // "My projects" without the list would stand for no project, and "not in my projects" would then match every row.
+    if (context.myProjects === undefined && usesMyProjects(r.filter)) {
+      waiting = true;
+      return;
+    }
     const result = validateFilter(r.filter, schema, type, context);
-    if (result.ok) compiled.push({ resolved: result.filter, color: r.color, target: r.target, bold: r.bold === true });
+    // A condition through a link cannot be evaluated here (the linked record is not held): flagged, never guessed.
+    if (result.ok && !followsLink(result.filter)) compiled.push({ resolved: result.filter, color: r.color, target: r.target, bold: r.bold === true });
     else broken.add(i);
   });
-  return { rules: compiled, broken, at: context.now ?? Date.now() };
+  return { rules: compiled, broken, waiting, at: context.now ?? Date.now() };
+}
+
+/**
+ * Whether a filter names "my projects" anywhere.
+ * @param {unknown} node
+ * @returns {boolean}
+ */
+export function usesMyProjects(node) {
+  if (Array.isArray(node)) return node.some(usesMyProjects);
+  if (!isObject(node)) return false;
+  const n = /** @type {Record<string, unknown>} */ (node);
+  if (n.myProjects === true) return true;
+  return Object.values(n).some((v) => typeof v === "object" && v !== null && usesMyProjects(v));
+}
+
+/**
+ * Whether a resolved filter has a condition through a link.
+ * @param {import("/shared/filter/validate.ts").ResolvedFilter} f
+ * @returns {boolean}
+ */
+function followsLink(f) {
+  if (f.kind === "and" || f.kind === "or") return f.children.some(followsLink);
+  if (f.kind === "not") return followsLink(f.child);
+  return f.steps.length > 0;
 }
 
 /** No rule matched. @type {Marks} */

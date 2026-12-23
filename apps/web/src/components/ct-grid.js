@@ -229,6 +229,10 @@ export class CtGrid extends HTMLElement {
   highlightCache = null;
   /** Redraws the rows each minute while rules are on, so relative dates ("in the last 7 days") move on. */
   highlightTimer = 0;
+  /** The reader's project ids, for rules with "my projects": loaded when such a rule is first compiled. @type {number[] | undefined} */
+  myProjectIds = undefined;
+  /** Whether the reader's projects are being loaded. */
+  myProjectsLoading = false;
   searchInput = h("input", {
     class: "ct-input ct-toolbar__search",
     type: "search",
@@ -341,6 +345,7 @@ export class CtGrid extends HTMLElement {
     clearTimeout(this.searchTimer);
     clearInterval(this.thumbnailTimer);
     clearInterval(this.highlightTimer);
+    this.highlightTimer = 0;
     links.removeEventListener(NAMES_EVENT, this.onNames);
     realtime.removeEventListener(STATE_EVENT, this.onLive);
     realtime.removeEventListener(SCHEMA_EVENT, this.onSchema);
@@ -1037,9 +1042,28 @@ export class CtGrid extends HTMLElement {
       me: user?.person ?? null,
       now: Date.now(),
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      ...(this.myProjectIds ? { myProjects: this.myProjectIds } : {}),
     });
     this.highlightCache = { rules, schema: this.schema, compiled };
+    if (compiled.waiting) this.loadMyProjects();
     return compiled;
+  }
+
+  /** Loads the reader's projects for "my projects" rules, which are skipped until then (tried again on the next compile). */
+  loadMyProjects() {
+    if (this.myProjectsLoading) return;
+    this.myProjectsLoading = true;
+    api("GET", "/me/projects").then(
+      (/** @type {{ projects: { id: number }[] }} */ data) => {
+        this.myProjectsLoading = false;
+        this.myProjectIds = data.projects.map((p) => p.id);
+        this.highlightCache = null;
+        this.scheduleDraw();
+      },
+      () => {
+        this.myProjectsLoading = false;
+      },
+    );
   }
 
   /**
