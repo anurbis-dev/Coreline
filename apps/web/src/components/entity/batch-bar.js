@@ -17,6 +17,7 @@ import { MAX_REGENERATE_RECORDS, regenerableFields } from "../../lib/regenerate.
 import { confirmRegenerate } from "../regenerate-dialog.js";
 import { canTrash } from "../../lib/trash.js";
 import { moveToTrash } from "./trash-actions.js";
+import { exportCsv } from "./export-csv.js";
 
 /** @typedef {import("../ct-grid.js").CtGrid} Page */
 
@@ -121,6 +122,13 @@ export class BatchBar {
             t("regenerate.action"),
           )
         : null,
+      // The selected rows as CSV, in the order on screen (ADR-0084).
+      h(
+        "button",
+        { type: "button", class: "ct-button", disabled: Boolean(page.exporting), onclick: () => void exportCsv(page, selectedInOrder(page)) },
+        icon("download", { size: 14 }),
+        page.exporting ? t("exportCsv.running") : t("exportCsv.actionRows", { count }),
+      ),
       // To the Trash in one request, Undo in the toast (ADR-0077); the rows leave the grid by delta.
       canTrash(type)
         ? h(

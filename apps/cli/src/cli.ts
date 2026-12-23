@@ -13,6 +13,8 @@ export const EXIT = { ok: 0, usage: 1, auth: 2, notFound: 3, conflict: 4, invali
 
 export interface Io {
   out(text: string): void;
+  /** Raw output without a line break (a CSV export to stdout); falls back to out() of the whole text. */
+  write?(chunk: string): void;
   err(text: string): void;
   readStdin(): Promise<string>;
   env: Record<string, string | undefined>;
@@ -88,6 +90,9 @@ Trash        trash list [--type T] [--project ID] [--limit N] [--all]   (ADR-007
              trash put TYPE --ids 1,2 [--expect N] | trash restore TYPE --ids 1,2 [--expect N]   (a parent's tasks go and come back with it; prints tx for undo)
              trash purge TYPE --ids 1,2 --yes   (ADR-0081; administrators; deletes records in the Trash for good, with what went along; cannot be undone)
 Duplicate    duplicate TYPE --ids 1,2 [--expect N] [--suffix TEXT]   (copies the fields you may see and edit; names get " (copy)"; prints tx for undo)
+Export       export csv TYPE [--filter JSON] [--sort f,-g] [--columns a,b,link.field] [--ids 1,2] | export csv --view ID [--project ID] [--columns ...]
+                  [--out FILE] [--separator ,|;|tab] [--no-bom] [--tz ZONE]   (ADR-0084; rows and fields as you may see them, values as shown;
+                  without --columns every field you may see; to stdout without --out)
 Import       import TYPE FILE|- [--map COLUMN=field,...] [--match FIELD|id] [--blanks skip|clear] [--project ID] [--dry-run] [--tz ZONE]   (ADR-0063, ADR-0083; CSV with a header row;
                   --dry-run lists every refused cell and record, ADR-0085)
              import TYPE FILE.edl --edl --fps N [--start FRAME] [--handles N] --map name=code,cut_in=cut_in,... (EDL columns: order, name, reel,
@@ -402,6 +407,8 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
     }
     case "import":
       return importFile(rest, io);
+    case "export":
+      return exportFile(rest, io);
     case "folders":
     case "workfile":
     case "publish":
@@ -424,6 +431,86 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
 // --- Commands -------------------------------------------------------------------------------------
 
 /** CSV or EDL rows into POST /api/import (ADR-0063). Without --map a CSV header names the fields itself. */
+async function exportFile(rest: string[], io: Io): Promise<unknown> {
+  const [format, ...more] = rest;
+  const usage = "export csv TYPE [--filter JSON] [--sort f,-g] [--columns a,b] [--ids 1,2] | export csv --view ID [--project ID] [--out FILE] [--separator ,|;|tab] [--no-bom] [--tz ZONE]";
+  if (format !== "csv") throw new CliError(EXIT.usage, `usage: coreline ${usage}`);
+  const { values, positionals } = parse(more, {
+    view: { type: "string" },
+    project: { type: "string" },
+    filter: { type: "string" },
+    sort: { type: "string" },
+    columns: { type: "string" },
+    ids: { type: "string" },
+    out: { type: "string" },
+    separator: { type: "string" },
+    "no-bom": { type: "boolean" },
+    tz: { type: "string" },
+  });
+  if (positionals.length > 1 || (positionals.length === 0 && values.view === undefined)) throw new CliError(EXIT.usage, `usage: coreline ${usage}`);
+  const [type] = positionals;
+  if (values.view !== undefined && (values.filter !== undefined || values.sort !== undefined)) throw new CliError(EXIT.usage, "--view brings its own filter and sort");
+  if (values.project !== undefined && values.view === undefined) throw new CliError(EXIT.usage, "--project is for --view; filter by project with --filter");
+  const separator = values.separator === undefined ? undefined : values.separator === "tab" || values.separator === "\\t" ? "\t" : values.separator;
+  if (separator !== undefined && ![",", ";", "\t"].includes(separator)) throw new CliError(EXIT.usage, "--separator is , or ; or tab");
+  const api = await client(io);
+  if (values.view !== undefined && type !== undefined) {
+    // The view's own type must be the one named, so a script never exports other records than it meant to.
+    const view = (await api.call("GET", `/api/views/${int(values.view, "--view")}`)) as { entityType: string };
+    if (view.entityType !== type) throw new CliError(EXIT.invalid, `view ${values.view} lists ${view.entityType} records, not ${type}`);
+  }
+  const body = {
+    ...(values.view !== undefined ? { view: int(values.view, "--view"), ...(values.project ? { project: int(values.project, "--project") } : {}) } : { type }),
+    ...(values.filter ? { filter: await json(values.filter, io) } : {}),
+    ...(values.sort ? { sort: sortOf(values.sort) } : {}),
+    ...(values.columns ? { columns: values.columns.split(",").map((c) => c.trim()).filter(Boolean) } : {}),
+    ...(values.ids ? { ids: values.ids.split(",").map((id) => int(id.trim(), "--ids")) } : {}),
+    ...(separator ? { separator } : {}),
+    ...(values["no-bom"] ? { bom: false } : {}),
+    ...(values.tz ? { timeZone: values.tz } : {}),
+  };
+  const res = await api.stream("POST", "/api/export/csv", body);
+  const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+  let bytes = 0;
+  if (values.out) {
+    // The file and the response as one pipeline: a failure on either side (no such folder, a full disk, a cut
+    // connection) ends both and is reported, never left unhandled.
+    const { createWriteStream } = await import("node:fs");
+    const { pipeline } = await import("node:stream/promises");
+    const { Readable, Transform } = await import("node:stream");
+    const file = createWriteStream(values.out);
+    let fileError: Error | null = null;
+    file.on("error", (e) => (fileError = e));
+    const counter = new Transform({
+      transform(chunk: Buffer, _enc, cb) {
+        bytes += chunk.length;
+        cb(null, chunk);
+      },
+    });
+    try {
+      await pipeline(Readable.fromWeb(res.body as import("node:stream/web").ReadableStream<Uint8Array>), counter, file);
+    } catch (e) {
+      if (fileError) throw new CliError(EXIT.usage, `cannot write ${values.out}: ${(fileError as Error).message}`);
+      throw new CliError(EXIT.server, `the export stopped before its end: ${(e as Error).message}; ${values.out} is incomplete`);
+    }
+    return { written: values.out, bytes };
+  }
+  let whole = "";
+  try {
+    for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
+      const text = decoder.decode(chunk, { stream: true });
+      if (io.write) io.write(text);
+      else whole += text;
+    }
+  } catch (e) {
+    throw new CliError(EXIT.server, `the export stopped before its end: ${(e as Error).message}`);
+  }
+  const rest2 = decoder.decode();
+  if (io.write) io.write(rest2);
+  else io.out(whole + rest2);
+  return undefined;
+}
+
 async function importFile(rest: string[], io: Io): Promise<unknown> {
   const { values, positionals } = parse(rest, {
     map: { type: "string" },
@@ -2764,6 +2851,35 @@ class Api {
     return this.request(method, path, body === undefined ? undefined : JSON.stringify(body), body === undefined ? {} : { "content-type": "application/json" });
   }
 
+  /** A response to read as a stream (a CSV export); errors are thrown as for call(). */
+  async stream(method: string, path: string, body: unknown): Promise<Response> {
+    let res: Response;
+    try {
+      res = await fetch(this.server + path, {
+        method,
+        headers: { "content-type": "application/json", ...(this.token ? { authorization: `Bearer ${this.token}` } : {}) },
+        body: JSON.stringify(body),
+      });
+    } catch (e) {
+      throw new CliError(EXIT.server, `cannot reach ${this.server}: ${(e as Error).message}`);
+    }
+    if (res.ok && res.body) return res;
+    const text = await res.text();
+    let data: unknown = null;
+    try {
+      data = text ? JSON.parse(text) : null;
+    } catch {
+      // not JSON
+    }
+    throw Api.failure(res.status, data);
+  }
+
+  private static failure(status: number, data: unknown): CliError {
+    const error = (data as { error?: { message?: string } } | null)?.error;
+    const code = status === 401 || status === 403 ? EXIT.auth : status === 404 ? EXIT.notFound : status === 409 ? EXIT.conflict : status === 400 || status === 413 || status === 429 ? EXIT.invalid : EXIT.server;
+    return new CliError(code, error?.message ?? `HTTP ${status}`, error);
+  }
+
   /** Sends raw bytes (upload chunks). */
   send(method: string, path: string, bytes: Buffer, headers: Record<string, string>): Promise<unknown> {
     return this.request(method, path, bytes, { "content-type": "application/octet-stream", ...headers });
@@ -2783,10 +2899,7 @@ class Api {
     const text = await res.text();
     const data = text ? (JSON.parse(text) as unknown) : null;
     if (res.ok) return data;
-    const error = (data as { error?: { message?: string } } | null)?.error;
-    const code =
-      res.status === 401 || res.status === 403 ? EXIT.auth : res.status === 404 ? EXIT.notFound : res.status === 409 ? EXIT.conflict : res.status === 400 || res.status === 413 || res.status === 429 ? EXIT.invalid : EXIT.server;
-    throw new CliError(code, error?.message ?? `HTTP ${res.status}`, error);
+    throw Api.failure(res.status, data);
   }
 }
 

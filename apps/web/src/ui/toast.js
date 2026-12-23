@@ -83,6 +83,36 @@ export function showMessage(text, ms = 4000) {
   if (ms > 0) timer = setTimeout(hideToast, ms);
 }
 
+/**
+ * A long operation's progress, kept until it ends (docs/ui-states.md rule 4); with `onCancel` it has a Stop button. A
+ * later message replaces it, so the caller ends it with its result.
+ * @param {string} text
+ * @param {{ onCancel?: () => void, cancelLabel?: string }} [options]
+ * @returns {{ update: (text: string) => void, close: () => void }}
+ */
+export function showProgress(text, options = {}) {
+  const el = ensureBox();
+  clearTimeout(timer);
+  const label = h("span", { class: "ct-toast__text", "aria-live": "polite" }, text);
+  const cancel = options.onCancel;
+  render(
+    el,
+    h("span", { class: "ct-toast__spinner", "aria-hidden": "true" }),
+    label,
+    cancel ? h("button", { type: "button", class: "ct-toast__action", onclick: () => cancel() }, options.cancelLabel ?? t("dialog.cancel")) : null,
+  );
+  el.classList.remove("ct-toast--error");
+  el.hidden = false;
+  return {
+    update: (next) => {
+      if (label.isConnected) label.textContent = next;
+    },
+    close: () => {
+      if (label.isConnected) hideToast();
+    },
+  };
+}
+
 // An error about a page that is gone would only confuse; an undo offer stays, as the prototype asks.
 onNavigate(() => {
   if (box?.classList.contains("ct-toast--error")) hideToast();
