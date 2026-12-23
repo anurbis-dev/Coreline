@@ -15,7 +15,7 @@ import { onSessionChange } from "./session.js";
  *     query?: import("./query-fields.js").QuerySpec } }} Field
  *   `computed`: a query field (ADR-0070), worked out from linked records, never edited
  * @typedef {{ key: string, label: string, labelPlural: string, projectScoped: boolean, description: string,
- *   core: boolean, projectDefault: boolean, searchable: boolean, displayField: string | null, enabled?: boolean, creatable?: boolean,
+ *   core: boolean, projectDefault: boolean, searchable: boolean, displayField: string | null, enabled?: boolean, creatable?: boolean, deletable?: boolean,
  *   enabledOverride?: boolean | null,
  *   thumbnail?: import("./thumbnails.js").ThumbnailSource[] | null, thumbnailSources?: import("./thumbnails.js").ThumbnailSource[],
  *   fields: Field[] }} EntityType

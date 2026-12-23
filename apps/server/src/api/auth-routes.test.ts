@@ -191,6 +191,13 @@ describe("HTTP sign-in and access", { skip: skipWithoutDb }, () => {
     assert.equal(await creatable(nia), false);
     assert.equal((await role([{ entityType: "task", ops: ["view", "create", "edit"], fields: { edit: ["name"] } }])).status, 200);
     assert.equal(await creatable(nia), true);
+    // Whether the reader may move the type to the Trash (ADR-0077: "Move to Trash" is offered only then).
+    const deletable = async (token: string) => (await req("GET", "/api/schema", { token })).body.entityTypes.find((x: { key: string }) => x.key === "task").deletable;
+    assert.equal(await deletable(admin), true);
+    assert.equal(await deletable(nia), false);
+    assert.equal((await role([{ entityType: "task", ops: ["view", "create", "edit", "delete"], fields: { edit: ["name"] } }])).status, 200);
+    assert.equal(await deletable(nia), true);
+    assert.equal((await role([{ entityType: "task", ops: ["view", "create", "edit"], fields: { edit: ["name"] } }])).status, 200);
     // A role that may create but not edit: the fields it may set on a new record are settable, none is editable.
     assert.equal((await role([{ entityType: "task", ops: ["view", "create"], fields: { edit: ["name"] } }])).status, 200);
     const fieldsOf = async (token: string) =>

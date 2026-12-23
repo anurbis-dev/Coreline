@@ -18,6 +18,7 @@ import { renderFields, renderStatusLists, renderTypes } from "./admin-schema.js"
 import { renderSettings, renderStorage } from "./admin-server.js";
 import { renderDeck } from "./admin-deck.js";
 import { watchListSearch } from "./admin-list-search.js";
+import { renderTrash } from "./ct-trash.js";
 
 /** @type {{ key: string, label: string, draw: (el: HTMLElement) => Promise<void> }[]} */
 export const ADMIN_SECTIONS = [
@@ -32,6 +33,7 @@ export const ADMIN_SECTIONS = [
   { key: "groups", label: "admin.groups", draw: renderGroups },
   { key: "roles", label: "admin.roles", draw: renderRoles },
   { key: "journal", label: "admin.journal", draw: renderJournal },
+  { key: "trash", label: "trash.title", draw: renderTrash },
   { key: "notifications", label: "admin.notifications", draw: renderNotificationRules },
   { key: "storage", label: "admin.storage", draw: renderStorage },
   { key: "deck", label: "admin.deck", draw: renderDeck },

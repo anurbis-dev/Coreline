@@ -11,9 +11,12 @@ import { selectedInOrder } from "./row-menu.js";
 import { choicesOf } from "../../lib/schema.js";
 import { isEditable } from "../../ui/fields.js";
 import { openMenu } from "../../ui/popover.js";
+import { icon } from "../../ui/icons.js";
 import { MAX_APPLY } from "../../lib/task-templates.js";
 import { MAX_REGENERATE_RECORDS, regenerableFields } from "../../lib/regenerate.js";
 import { confirmRegenerate } from "../regenerate-dialog.js";
+import { canTrash } from "../../lib/trash.js";
+import { moveToTrash } from "./trash-actions.js";
 
 /** @typedef {import("../ct-grid.js").CtGrid} Page */
 
@@ -116,6 +119,29 @@ export class BatchBar {
               },
             },
             t("regenerate.action"),
+          )
+        : null,
+      // To the Trash in one request, Undo in the toast (ADR-0077); the rows leave the grid by delta.
+      canTrash(type)
+        ? h(
+            "button",
+            {
+              type: "button",
+              class: "ct-button ct-button--danger",
+              disabled: tooMany,
+              title: tooMany ? t("batch.tooMany", { max: MAX_BULK }) : "",
+              onclick: async (/** @type {Event} */ e) => {
+                const b = /** @type {HTMLButtonElement} */ (e.currentTarget);
+                b.disabled = true;
+                try {
+                  await moveToTrash(type, selectedInOrder(page));
+                } finally {
+                  b.disabled = false;
+                }
+              },
+            },
+            icon("trash", { size: 14 }),
+            t("trash.moveCount", { count }),
           )
         : null,
       h(

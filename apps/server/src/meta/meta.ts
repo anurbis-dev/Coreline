@@ -11,6 +11,11 @@ import { checkQuerySpec, queryReferences, QuerySpecError, type QuerySpec } from 
 
 export const KEY_RE = /^[a-z][a-z0-9_]{0,39}$/;
 /** Field keys taken by built-in fields and system columns. */
+/**
+ * Words the web client uses as pages under a project (`/projects/:id/trash`, ADR-0077), where a type's key would sit:
+ * a type with one of these keys could not open its grid there.
+ */
+export const RESERVED_TYPE_KEYS = new Set(["notes", "workload", "trash", "dashboards"]);
 export const RESERVED_FIELD_KEYS = new Set(["id", "project", "created_at", "updated_at", "created_by", "updated_by", "version", "data", "deleted_at"]);
 const NOT_FILTERABLE: ReadonlySet<FieldType> = new Set(["longtext", "file", "image", "date_ranges", "link_terms"]);
 
@@ -203,6 +208,7 @@ export class MetaService {
 
   async createEntityType(actorId: number | null, input: EntityTypeInput): Promise<void> {
     checkKey(input.key, "entity type");
+    if (RESERVED_TYPE_KEYS.has(input.key)) throw new MetaError(`"${input.key}" is the name of a page under a project; choose another key`);
     const projectScoped = input.projectScoped ?? true;
     if (projectScoped && input.key === PROJECT_TYPE) throw new MetaError("the project type cannot be project-scoped");
     const table = tableFor(input.key);
