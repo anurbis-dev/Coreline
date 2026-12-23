@@ -149,7 +149,7 @@ export function validateFilter(filter: unknown, schema: Schema, entityType: stri
       const c = f.count as { op?: unknown; value?: unknown } | null;
       if (typeof c !== "object" || c === null || Array.isArray(c) || Object.keys(c).some((k) => k !== "op" && k !== "value")) return fail(`${at}/count`, 'expected { "op", "value" }');
       if (!(COUNT_OPS as readonly unknown[]).includes(c.op)) return fail(`${at}/count/op`, `expected ${COUNT_OPS.join(", ")}`);
-      if (typeof c.value !== "number" || !Number.isInteger(c.value) || c.value < 0) return fail(`${at}/count/value`, "expected a whole number, 0 or more");
+      if (typeof c.value !== "number" || !Number.isSafeInteger(c.value) || c.value < 0 || c.value > 1_000_000_000) return fail(`${at}/count/value`, "expected a whole number from 0 to 1,000,000,000");
       match = "count";
       count = { op: c.op as CountOp, value: c.value };
     }

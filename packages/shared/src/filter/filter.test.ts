@@ -61,6 +61,7 @@ const invalidRelated: Array<[string, unknown, string, string]> = [
   ["bad count op", { related: "task.entity", count: { op: "between", value: 1 } }, "/count/op", "expected"],
   ["negative count", { related: "task.entity", count: { op: "is", value: -1 } }, "/count/value", "whole number"],
   ["fractional count", { related: "task.entity", count: { op: "is", value: 1.5 } }, "/count/value", "whole number"],
+  ["huge count", { related: "task.entity", count: { op: "lt", value: 1e21 } }, "/count/value", "whole number"],
   ["extra keys", { related: "task.entity", match: "any", foo: 1 }, "", "unknown keys"],
   ["where checked against the related type", { related: "task.entity", match: "any", where: { field: "code", op: "is", value: "x" } }, "/where/field", "unknown field"],
 ];
