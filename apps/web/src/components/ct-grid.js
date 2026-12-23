@@ -56,6 +56,8 @@ import { openRowMenu, selectedInOrder } from "./entity/row-menu.js";
 import { openedByKey } from "../ui/long-press.js";
 import { createRecordView } from "./entity/record-view.js";
 import { editFormat, editRules } from "./entity/rules-dialog.js";
+import { editHighlights } from "./entity/highlights-dialog.js";
+import { NO_MARKS, RECOMPILE_MS, compileHighlights, marksOf, sharedSchema } from "../lib/highlights.js";
 import { TableView } from "./entity/table-view.js";
 import { Thumbnails, imageCache } from "./entity/thumbnail.js";
 
@@ -220,6 +222,13 @@ export class CtGrid extends HTMLElement {
   rollupCache = { schema: null, list: [] };
   /** The docked Filters panel, when open. @type {ReturnType<typeof createFacets> | null} */
   facets = null;
+  /**
+   * Conditional formatting rules (ADR-0089) compiled for the rules, schema and minute they were compiled for.
+   * @type {{ rules: import("../lib/highlights.js").HighlightRule[], schema: Schema, compiled: import("../lib/highlights.js").CompiledHighlights } | null}
+   */
+  highlightCache = null;
+  /** Redraws the rows each minute while rules are on, so relative dates ("in the last 7 days") move on. */
+  highlightTimer = 0;
   searchInput = h("input", {
     class: "ct-input ct-toolbar__search",
     type: "search",
@@ -331,6 +340,7 @@ export class CtGrid extends HTMLElement {
     cancelAnimationFrame(this.frame);
     clearTimeout(this.searchTimer);
     clearInterval(this.thumbnailTimer);
+    clearInterval(this.highlightTimer);
     links.removeEventListener(NAMES_EVENT, this.onNames);
     realtime.removeEventListener(STATE_EVENT, this.onLive);
     realtime.removeEventListener(SCHEMA_EVENT, this.onSchema);
@@ -1010,6 +1020,66 @@ export class CtGrid extends HTMLElement {
     this.loadSummaries();
   }
 
+  // --- Conditional formatting (ADR-0089) ---------------------------------------------------------------
+
+  /**
+   * The rules compiled for now: again when the rules or the schema changed, or a minute passed (relative dates).
+   * @returns {import("../lib/highlights.js").CompiledHighlights | null}
+   */
+  compiledHighlights() {
+    const rules = this.config?.highlights;
+    const type = this.type;
+    if (!rules?.length || !type || !this.schema) return null;
+    const cache = this.highlightCache;
+    if (cache && cache.rules === rules && cache.schema === this.schema && Date.now() - cache.compiled.at < RECOMPILE_MS) return cache.compiled;
+    const user = currentUser();
+    const compiled = compileHighlights(rules, sharedSchema(this.schema), type.key, {
+      me: user?.person ?? null,
+      now: Date.now(),
+      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    });
+    this.highlightCache = { rules, schema: this.schema, compiled };
+    return compiled;
+  }
+
+  /**
+   * What a record's row and cells show: the first matching rule for each, evaluated with the shared evaluator on the
+   * rows being drawn only. A delta redraws its row, which reads the rules again.
+   * @param {import("../lib/live-view.js").RecordData} record
+   */
+  marksFor(record) {
+    const compiled = this.compiledHighlights();
+    return compiled ? marksOf(compiled, record) : NO_MARKS;
+  }
+
+  /** Keeps the minute redraw running while there are rules. */
+  watchHighlights() {
+    clearInterval(this.highlightTimer);
+    this.highlightTimer = 0;
+    if (this.config?.highlights.length) this.highlightTimer = window.setInterval(() => this.scheduleDraw(), RECOMPILE_MS);
+  }
+
+  /** Opens the rules editor; changes apply and are saved at once. */
+  openHighlights() {
+    const type = this.type;
+    if (!type || !this.config) return;
+    editHighlights({
+      schema: this.schema,
+      type,
+      rules: this.config.highlights,
+      columns: this.config.columns.filter((c) => c.visible).map((c) => ({ key: c.key, label: this.fieldOf(c.key)?.label ?? c.key })),
+      broken: () => this.compiledHighlights()?.broken ?? new Set(),
+      onChange: (rules) => {
+        if (!this.config) return;
+        this.config.highlights = rules;
+        this.saveConfig();
+        this.watchHighlights();
+        this.drawToolbar();
+        this.scheduleDraw();
+      },
+    });
+  }
+
   // --- Summaries (plan F3) ------------------------------------------------------------------------------
 
   /**
@@ -1399,6 +1469,10 @@ export class CtGrid extends HTMLElement {
         ready: () => Boolean(this.view?.ready),
         drawn: (first, last) => this.rowsDrawn(first, last),
         draw: (id) => this.drawListRow(id),
+        mark: (id) => {
+          const record = this.view?.records.get(id);
+          return record ? (this.marksFor(record).row?.color ?? null) : null;
+        },
         onClick: (id, e) => this.onRowClick(id, e),
         onMenu: (id, at) => void openRowMenu(this, id, at),
       });
@@ -1618,6 +1692,8 @@ export class CtGrid extends HTMLElement {
                     ...DENSITIES.map((d) => ({ label: t(DENSITY_LABELS[d]), active: d === config.density, onSelect: () => this.setDensity(d) })),
                   ]
                 : []),
+              { separator: true },
+              { label: t("highlights.menu"), icon: "palette", hint: config.highlights.length ? String(config.highlights.length) : "", onSelect: () => this.openHighlights() },
               // A phone's toolbar keeps only search, New and Filter; the other tools are here, in the menu always on screen.
               ...(this.phone.matches ? [{ separator: true }, ...this.phoneToolItems(anchor)] : []),
             ],
@@ -1859,6 +1935,8 @@ export class CtGrid extends HTMLElement {
       this.drawFooter();
     }
     this.computeGroups();
+    // The minute redraw follows the rules however they changed (the editor, a saved view, another tab's layout).
+    if (Boolean(this.highlightTimer) !== Boolean(this.config?.highlights.length)) this.watchHighlights();
     this.table?.drawHead();
     this.drawRows();
     // Scrolled to once the rows (and the scroller's height) include the copies.

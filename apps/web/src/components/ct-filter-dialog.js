@@ -19,7 +19,7 @@ import { onSessionChange } from "../lib/session.js";
  */
 
 /** @type {Record<string, string>} */
-const OP_LABELS = {
+export const OP_LABELS = {
   is: "filter.op.is",
   is_not: "filter.op.isNot",
   in: "filter.op.in",

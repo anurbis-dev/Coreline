@@ -107,6 +107,12 @@ describe("saved views, global search, activity", { skip: skipWithoutDb }, () => 
       facets: { status: ["ip"] },
       filter: { field: "name", op: "contains", value: "lay" },
       board: { field: "status", lanes: "entity:shot.code", collapsed: ["fin", ""], collapsedLanes: ["x"], showEmptyLanes: true },
+      highlights: [
+        { filter: { field: "status", op: "is", value: "ip" }, color: "red", target: "row", bold: true },
+        { filter: { field: "entity:shot.code", op: "contains", value: "secret" }, color: "blue", target: "row" },
+        { filter: { field: "status", op: "is", value: "fin" }, color: "green", target: "entity:shot.code" },
+        { filter: { field: "status", op: "is", value: "fin" }, color: "teal", target: "@thumbnail" },
+      ],
     };
     const paged = await call("ann", "POST", "/api/views", { entityType: "task", name: "Layout", definition: { groupBy: [{ field: "status", dir: "desc" }, { field: "entity:shot.code", dir: "asc" }], layout } });
     assert.equal(paged.status, 201, JSON.stringify(paged.body));
@@ -136,6 +142,12 @@ describe("saved views, global search, activity", { skip: skipWithoutDb }, () => 
       { layout: { board: { field: "status", collapsed: [1] } } },
       { layout: { board: { field: "status", collapsedLanes: "x" } } },
       { layout: { board: { field: "status", showEmptyLanes: "yes" } } },
+      { layout: { highlights: {} } },
+      { layout: { highlights: [{ filter: { field: "nope", op: "is", value: 1 }, color: "red", target: "row" }] } },
+      { layout: { highlights: [{ filter: { field: "status", op: "is", value: "ip" }, color: "#f00", target: "row" }] } },
+      { layout: { highlights: [{ filter: { field: "status", op: "is", value: "ip" }, color: "red", target: "nope" }] } },
+      { layout: { highlights: [{ filter: { field: "status", op: "is", value: "ip" }, color: "red", target: "row", bold: "yes" }] } },
+      { layout: { highlights: Array.from({ length: 21 }, () => ({ filter: { and: [] }, color: "red", target: "row" })) } },
       { groupBy: [{ field: "status", dir: "up" }] },
       { groupBy: [{ field: "status", dir: "asc" }, { field: "name", dir: "asc" }, { field: "entity", dir: "asc" }, { field: "step", dir: "asc" }] },
     ];
@@ -149,6 +161,8 @@ describe("saved views, global search, activity", { skip: skipWithoutDb }, () => 
     assert.deepEqual(bobsView.layout.summaries, {});
     assert.deepEqual(bobsView.layout.filterSections, [{ field: "status" }, "entity"]);
     assert.deepEqual(bobsView.layout.board, { field: "status", lanes: null, collapsed: ["fin", ""], collapsedLanes: [], showEmptyLanes: true }, "a lane field the reader cannot see goes, with its collapsed lanes");
+    assert.deepEqual(bobsView.layout.highlights, [layout.highlights[0], layout.highlights[3]], "formatting rules that name a hidden field go (ADR-0089)");
+    assert.equal(JSON.stringify(bobsView).includes("secret"), false);
     assert.deepEqual((await call("ann", "GET", `/api/views/${paged.body.id}`)).body.definition.layout.summaries, layout.summaries, "the author still sees all");
     assert.equal((await call("bob", "GET", `/api/views/${paged.body.id}`)).body.fits, true);
     // A filter through a field the reader cannot see is not sent to them at all.
