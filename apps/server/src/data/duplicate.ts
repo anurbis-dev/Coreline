@@ -20,13 +20,14 @@
 
 import type pg from "pg";
 import { FILE_TYPES } from "@coreline/shared";
-import type { Access } from "../auth/permissions.ts";
+import { PermissionError, type Access } from "../auth/permissions.ts";
 import { PROJECT_TYPE, type EntityTypeMeta, type FieldMeta, type LoadedSchema } from "../meta/meta.ts";
 import { fieldValueExpr } from "../filter/compile.ts";
 import { BulkError } from "./bulk.ts";
 import { countRecords, MAX_LIMIT, queryRecords } from "./query.ts";
 import { autoTemplates, templateModel } from "../tasks/templates.ts";
-import { applyBatch, type WriteOp } from "./write.ts";
+import { isTasksModel } from "../tasks/model.ts";
+import { applyBatch, WriteError, type WriteOp } from "./write.ts";
 
 /**
  * The most records duplicated at once. Copying is for a handful to a sequence's worth of records; more is an import or
@@ -125,13 +126,25 @@ export function relatedPairs(access: Access, parent: EntityTypeMeta): RelatedPai
 const underFilter = (pair: RelatedPair, parent: string, ids: readonly number[]) => ({ field: pair.link, op: "in", value: ids.map((id) => ({ type: parent, id })) });
 
 /** The pairs the reader may copy with the selection, with how many records each holds under it (the dialog's list). */
-export async function relatedCounts(pool: pg.Pool, schema: LoadedSchema, access: Access, input: { type: string; ids: number[] }): Promise<{ related: Array<RelatedPair & { count: number }> }> {
+export async function relatedCounts(
+  pool: pg.Pool,
+  schema: LoadedSchema,
+  access: Access,
+  input: { type: string; ids: number[] },
+): Promise<{ related: Array<RelatedPair & { count: number; suggested?: true }> }> {
   const type = access.schema.types.get(input.type);
   if (!type) throw new BulkError(400, `unknown entity type "${input.type}"`);
   const ids = [...new Set(input.ids)];
   if (ids.length > MAX_DUPLICATE) throw new BulkError(400, `at most ${MAX_DUPLICATE} records are duplicated at once; this selection has ${ids.length}`);
-  const related: Array<RelatedPair & { count: number }> = [];
-  for (const pair of relatedPairs(access, type)) related.push({ ...pair, count: ids.length ? await countRecords(pool, schema, { type: pair.type, filter: underFilter(pair, type.key, ids) }, access) : 0 });
+  const pairs = relatedPairs(access, type);
+  // The task model's link (ADR-0058) is the pair a dialog checks first: "Duplicate with tasks".
+  const model = pairs.length ? (await pool.query("SELECT value FROM settings WHERE key = 'tasks.model'")).rows[0]?.value : null;
+  const tasks = isTasksModel(model) ? { type: model.type, link: model.link } : null;
+  const related: Array<RelatedPair & { count: number; suggested?: true }> = [];
+  for (const pair of pairs) {
+    const count = ids.length ? await countRecords(pool, schema, { type: pair.type, filter: underFilter(pair, type.key, ids) }, access) : 0;
+    related.push({ ...pair, count, ...(tasks && tasks.type === pair.type && tasks.link === pair.link ? { suggested: true as const } : {}) });
+  }
   return { related };
 }
 
@@ -200,7 +213,19 @@ export async function duplicateRecords(pool: pg.Pool, schema: LoadedSchema, acce
   // The copied tasks stand for the tasks a template would make: templates run only when no task is copied.
   const model = pairs.length ? await templateModel(pool, schema) : null;
   const auto = model && pairs.some((p) => p.type === model.type) ? null : await autoTemplates(pool, schema, access, ops.slice(0, originals.length));
-  const res = await applyBatch(pool, schema, access.user.id, ops, access, { maxOps: MAX_DUPLICATE_TOTAL, ...(input.timeZone ? { timeZone: input.timeZone } : {}), ...(auto ? { extend: auto.extension } : {}) });
+  const res = await applyBatch(pool, schema, access.user.id, ops, access, { maxOps: MAX_DUPLICATE_TOTAL, ...(input.timeZone ? { timeZone: input.timeZone } : {}), ...(auto ? { extend: auto.extension } : {}) }).catch((e: unknown) => {
+    // A refused related copy is named by its original, which the client knows (the operation order is the server's).
+    const index = e instanceof WriteError ? e.index : e instanceof PermissionError ? Number(/^operation (\d+)/.exec(e.message)?.[1] ?? -1) : -1;
+    const op = index >= originals.length ? ops[index] : undefined;
+    const at = op?.op === "create" && op.ref?.startsWith("c") ? related[Number(op.ref.slice(1))] : undefined;
+    if (!at) throw e;
+    const field = e instanceof WriteError ? e.field : /^operation \d+: field "([^"]+)"/.exec((e as Error).message)?.[1];
+    const reason = (e as Error).message.replace(/^operation \d+(, field "[^"]*")?: /, "");
+    const parent = ids[at.parent!.index];
+    throw new BulkError(e instanceof PermissionError ? 403 : 400, `the copy of ${at.type.label} #${at.id} (under #${parent}) was refused${field ? ` at "${field}"` : ""}: ${reason}`, {
+      related: { type: at.type.key, id: at.id, parent, ...(field ? { field } : {}), reason },
+    });
+  });
   const made = auto && (auto.report.created || auto.report.skipped.length) ? { templates: auto.report } : {};
   const counts: Record<string, number> = {};
   for (const o of related) counts[o.type.key] = (counts[o.type.key] ?? 0) + 1;

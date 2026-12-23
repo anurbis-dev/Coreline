@@ -199,6 +199,13 @@ describe("duplicate with related records", { skip: skipWithoutDb }, () => {
     assert.deepEqual(by.anim!.fields.deps, [{ type: "task", id: by.layout!.id }]);
     await call("admin", "/api/undo", { tx: r.body.tx });
 
+    // Reset to "waiting", Ann's copies of tasks fall outside what she may create: the refusal names the task.
+    const reset = await call("ann", "/api/bulk/duplicate", { type: "shot", ids: [ids.a], with: [{ type: "task", link: "entity" }], reset: ["status"] });
+    assert.equal(reset.status, 403, JSON.stringify(reset.body));
+    assert.equal(reset.body.error.details.related.type, "task");
+    assert.ok([ids.lay, ids.anim].includes(reset.body.error.details.related.id));
+    assert.equal(reset.body.error.details.related.parent, ids.a);
+
     const cy = await call("cy", "/api/bulk/duplicate", { type: "shot", ids: [ids.a], with: [{ type: "task", link: "entity" }] });
     assert.equal(cy.status, 400, "Cy may not create tasks");
     assert.equal((await call("admin", "/api/bulk/duplicate", { type: "shot", ids: [ids.a], with: [{ type: "note", link: "links" }] })).status, 400, "a multi link does not qualify");

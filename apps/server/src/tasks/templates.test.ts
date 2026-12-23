@@ -231,6 +231,9 @@ describe("task templates", { skip: skipWithoutDb }, () => {
     assert.equal(made.status, 200, JSON.stringify(made.body));
     const twin = made.body.records[0].id as number;
     assert.equal((await tasksOf(twin)).length, 3);
+    const related = await call("admin", "POST", "/api/bulk/duplicate/related", { type: "asset", ids: [twin] });
+    assert.deepEqual(related.body.related.find((p: { type: string; link: string }) => p.type === "task" && p.link === "entity"), { type: "task", link: "entity", count: 3, suggested: true }, "the task model's link is suggested");
+    assert.ok(related.body.related.filter((p: { suggested?: boolean }) => p.suggested).length === 1);
     const withTasks = await call("admin", "POST", "/api/bulk/duplicate", { type: "asset", ids: [twin], with: [{ type: "task", link: "entity" }] });
     assert.equal(withTasks.status, 200, JSON.stringify(withTasks.body));
     assert.equal(withTasks.body.templates, undefined);
