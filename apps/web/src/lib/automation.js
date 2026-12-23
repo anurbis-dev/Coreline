@@ -85,7 +85,7 @@ export function linkPaths(schema, type) {
  * @returns {Field[]}
  */
 export function writableFields(type) {
-  return (type?.fields ?? []).filter((f) => !f.builtin && !UNWRITABLE.has(f.key) && !f.computed && !FILE_TYPES.has(/** @type {any} */ (f.type)));
+  return (type?.fields ?? []).filter((f) => !f.builtin && !UNWRITABLE.has(f.key) && !f.computed && !FILE_TYPES.has(/** @type {any} */ (f.type)) && !(/** @type {any} */ (f.settings)?.readOnly));
 }
 
 /**

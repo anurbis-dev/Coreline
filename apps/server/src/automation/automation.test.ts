@@ -403,6 +403,11 @@ describe("automation rules (ADR-0087)", { skip: skipWithoutDb }, () => {
     const finOnly = await call("admin", "POST", "/api/automation/rules", { key: "big_fin", name: "Big fin", type: "shot", definition: { ...def({ cost_copy: null }), condition: big } });
     assert.equal(finOnly.status, 201, JSON.stringify(finOnly.body));
     await disable("big_fin");
+    // A read-only field is the server's own (a time log's cost): no rule writes it.
+    await meta.createField(null, "shot", { key: "computed_cost", label: "Computed cost", type: "currency", settings: { currency: "USD", readOnly: true } });
+    const ro = await call("admin", "POST", "/api/automation/rules", { key: "ro", name: "Read-only", type: "shot", definition: def({ computed_cost: 1 }) });
+    assert.equal(ro.status, 400, JSON.stringify(ro.body));
+    assert.match(JSON.stringify(ro.body), /read-only/);
     const ok = await call("admin", "POST", "/api/automation/rules", { key: "fin_copy", name: "Finance copy", type: "shot", definition: def({ cost_copy: { copy: "cost" } }) });
     assert.equal(ok.status, 201, JSON.stringify(ok.body));
     await disable("fin_copy");

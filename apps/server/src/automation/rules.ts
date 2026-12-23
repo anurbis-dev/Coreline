@@ -219,6 +219,9 @@ export function compileRule(schema: LoadedSchema, meta: { id: number; key: strin
         if (!meta2) return fail(where, `unknown field "${key}" on "${target.type}"`);
         if (UNWRITABLE.has(key) || meta2.builtin) return fail(where, `"${key}" cannot be set by a rule`);
         if (meta2.def.computed) return fail(where, `"${key}" is a query field: it cannot be set`);
+        // A read-only field is written by the server's own follower (a time log's cost, ADR-0088), which would undo a
+        // rule's value; rules run as the system, which the read-only check does not stop.
+        if (meta2.settings.readOnly === true) return fail(where, `"${key}" is read-only: the server sets it`);
         if (FILE_TYPES.has(meta2.def.type)) return fail(where, `${meta2.def.type} fields cannot be set by a rule`);
         return meta2.def;
       };

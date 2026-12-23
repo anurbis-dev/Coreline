@@ -101,7 +101,7 @@ Rules live in the metadata table `automation_rules` (migration 0037), edited in 
   - a copy from the subject, `{ "copy": "<path on the subject>" }`, optionally shifted, `{ "copy": "start", "add": 5 }` (numbers, durations; days on dates), with the field types matching (checked on save); a query field (ADR-0070) cannot be copied, since it is computed when read and the stored record a rule reads does not hold it; a finance field (ADR-0088), or a path through one, is copied only into a finance field, since anywhere else people without the finance ability would read its value (rules are written by administrators, who hold that ability; a field made a finance field later turns such a rule broken); likewise a rule whose condition, target filter or target path reads a finance field may write only finance fields, since which records it changes would tell their amounts;
   - `null` to clear.
 - `compute`: the write path's own computed changes (ADR-0017, ADR-0043): `{ "add": n }`, `{ "append": [...] }`, `{ "remove": [...] }`.
-- A target field may not be built in (`id`, `created_at`, `updated_at`), `project` (a rule never moves records between projects), a query field, or a file / image field.
+- A target field may not be built in (`id`, `created_at`, `updated_at`), `project` (a rule never moves records between projects), a query field, a file / image field, or a read-only field (`settings.readOnly`, ADR-0088: the server's own follower writes it, such as a time log's cost, and would overwrite the rule's value; rules run as the system, which the read-only check does not stop).
 
 A rule may also be limited to `projects` (a list of project ids; null means every project): it runs only for subjects in those projects. Studio-wide types run everywhere.
 

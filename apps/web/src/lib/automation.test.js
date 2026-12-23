@@ -19,7 +19,7 @@ const schema = /** @type {any} */ ({
   statusLists: {},
   entityTypes: [
     type("sequence", [builtin("id", "number"), f("code", "text"), f("due", "date")]),
-    type("shot", [builtin("id", "number"), builtin("project", "entity"), f("code", "text"), f("status", "status", { values: ["wtg", "fin"] }), f("due", "date"), f("sequence", "entity", { targets: ["sequence"] }), f("open", "number", { computed: true }), f("thumb", "image")]),
+    type("shot", [builtin("id", "number"), builtin("project", "entity"), f("code", "text"), f("status", "status", { values: ["wtg", "fin"] }), f("due", "date"), f("sequence", "entity", { targets: ["sequence"] }), f("open", "number", { computed: true }), f("thumb", "image"), f("cost", "currency", { settings: { readOnly: true } })]),
     type("task", [builtin("id", "number"), f("name", "text"), f("status", "status", { values: ["wtg", "ip", "fin"] }), f("due", "date"), f("bid", "number"), f("entity", "entity", { targets: ["shot", "sequence"] }), f("assignees", "multi_entity", { targets: ["person"] }), f("owner", "entity", { targets: ["person"] })]),
     type("person", [builtin("id", "number"), f("name", "text")]),
   ],
