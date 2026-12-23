@@ -2885,5 +2885,11 @@
   "refusals.code.cycle": "Would make a dependency loop",
   "refusals.code.forbidden": "You may not change it",
   "refusals.code.not_found": "Gone or out of reach",
-  "refusals.code.conflict": "Changed meanwhile"
+  "refusals.code.conflict": "Changed meanwhile",
+  "drop.thumbnailHint": "{action}: click, or drop a file here",
+  "drop.cellHint": "Drop a file here to set {field}",
+  "drop.noFile": "Nothing to upload in what was dropped.",
+  "drop.oneFile": "Drop one file at a time.",
+  "drop.notImage": "{field} takes pictures only.",
+  "drop.folder": "Drop a file, not a folder."
 }
