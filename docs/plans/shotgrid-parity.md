@@ -24,8 +24,8 @@ Gap: none / S (one PR) / M (2–3 PRs) / L (4+ PRs). Advice: take, rethink, skip
 | 8 | Import from Excel | CSV and Excel paste | CSV and EDL (`ct-import.js`, ADR-0063). No .xlsx; no paste of a copied spreadsheet range | S | take paste of tab-separated text into the import page; skip .xlsx parsing (a dependency for little gain) |
 | 9 | Fast bulk create | Blank row at the top of the grid, type and Tab on | Create dialog per record (`entity/create-record.js`), import for many | S | rethink: "Add another" in the create dialog plus paste-to-create in the grid; no blank editable row |
 | 10 | Drop a file on a cell or thumbnail | Drag a picture onto the thumbnail to set it | Upload only from the record page or the field editor; drops handled in review and the note composer only | S | take |
-| 11 | Email notifications and digests | Email per rule, daily digest | In-app only (bell, inbox, ADR-0023); no mail code | M | take; one SMTP adapter, digest per person, as notification rules data |
-| 12 | Event triggers, webhooks, scripts | Event daemon (Python), webhooks, action menu items calling URLs | API keys and the CLI (`ct-account.js`, ADR-0012); the journal is the event stream; no webhooks, no automations | M–L | rethink: webhooks on journal events with a filter (data), then "when X changes, set Y" rules as data; custom menu items calling a URL later; skip a Python daemon |
+| 11 | Email notifications and digests | Email per rule, daily digest | In-app only (bell, inbox, ADR-0023); no mail code | M | take, but not now (owner, 2026-12-23); one SMTP adapter, digest per person, as notification rules data |
+| 12 | Event triggers, webhooks, scripts | Event daemon (Python), webhooks, action menu items calling URLs | API keys and the CLI (`ct-account.js`, ADR-0012); the journal is the event stream; no webhooks, no automations | M–L | rethink: built-in rules first (owner, 2026-12-23; ADR-0087, `stage/p32-automation-*`), run in the write transaction, then webhooks on journal events with a filter (data); custom menu items calling a URL later; skip a Python daemon |
 | 13 | Client review links | Client Review Site, share a playlist by link | None (no guest accounts or signed share links) | M | take later (owner's 2026-12-02 answer 4); signed read-only link to a playlist on the review screen |
 | 14 | Calculated (formula) fields | Calculated fields with formulas over own fields | Query fields over links (ADR-0070) and summaries; no formula over own fields (e.g. `bid - logged`) | M | take a small expression language in `packages/shared` (same evaluator on server, web, agent; rule 4 spirit), computed on read like query fields |
 | 15 | Conditional formatting | Highlight rows or cells by rule | Status pills and colours only | S | take as a page config rule (filter → colour), evaluated with the shared filter evaluator |
@@ -33,7 +33,7 @@ Gap: none / S (one PR) / M (2–3 PRs) / L (4+ PRs). Advice: take, rethink, skip
 | 17 | Favourite projects and recent records | Favourites, recent projects | Project list from `/api/me/projects`, global search; no favourites or recents | S | take |
 | 18 | Person page | People app, profile with tasks, bookings | Generic record page of `person`, workload grid, My Tasks | S | rethink: a role layout for `person` (ADR-0069) with tasks, bookings and time tabs; no new page |
 | 19 | Critical path, milestones, baselines | Gantt with milestones; critical path in some setups | Gantt with dependency types, lag, push scheduling, deadline control, working days (ADR-0071, ADR-0075) | S | take milestones (zero-length tasks drawn as diamonds) and critical path highlight; skip baselines for now |
-| 20 | Cost and rates | Rates on people, cost reports | Bids, time logs, workload; no rates | M | ask the owner (question 3) |
+| 20 | Cost and rates | Rates on people, cost reports | Bids, time logs, workload; no rates | M | take (owner, 2026-12-23), as a separate later task |
 | 21 | Version "latest" and review status sync | Latest version per entity, Shot status from version | Rollups (ADR-0058) and query fields can express both; nothing preset in the starter schema | S | take as starter-schema data, not code |
 | 22 | Phone | Mobile app (read, notes, review) | Every page checked "does not break" on a phone; no phone-specific flows | none now | keep "don't break it" (owner's answer 6) |
 
@@ -64,8 +64,9 @@ Best practice taken from ShotGrid (menu on the selection), Airtable (right-click
 | 1 | `stage/p27-row-menu` | (1) row context menu with the selection rule, Open / new tab / copy link, and the batch bar's existing actions moved in; (2) multi-field edit dialog on `bulk/update` (set, clear, shift, add/remove), then its dry run listing refused records; (3) delete and restore: bulk delete route + CLI, confirmation, Undo, "Show deleted" toggle |
 | 2 | `stage/p28-grid-keyboard` (done, ADR-0083) | active cell, arrows, Enter / F2 edit, Tab, Escape; copy as TSV, paste into a range through the import converter (`match` by id, one request, Undo); fill down, clear, fill handle (duplicate was done in p27) |
 | 3 | `stage/p29-export` | (1) CSV export route of a view as the reader sees it + `coreline export`; (2) paste a spreadsheet range into the import page; "Add another" in the create dialog |
-| 4 | `stage/p30-email` | (1) SMTP adapter and per-person email setting; (2) digests and email for notification rules |
-| 5 | `stage/p31-webhooks` | ADR; (1) webhooks on journal events with a filter, signed, retried by pg-boss, CLI; (2) "when X then set Y" automations as data |
+| 4 | `stage/p32-automation-*` (ADR-0087) | built-in automation rules first (owner, 2026-12-23): (1) ADR; (2) related-record aggregates in the filter language; (3) rules, engine in the write transaction, undo, API, CLI, measurements; (4) admin panel; (5) rollups to rules |
+| 5 | `stage/p31-webhooks` | ADR; webhooks on journal events with a filter, signed, retried by pg-boss, CLI |
+| – | `stage/p30-email` | not now (owner, 2026-12-23): (1) SMTP adapter and per-person email setting; (2) digests and email for notification rules |
 | 6 | `stage/p32-grid-polish` | (1) conditional formatting rules; (2) file drop on cells and thumbnails; (3) favourite projects and recents |
 | 7 | `stage/p33-formulas` | ADR; (1) shared expression language with shared test cases; (2) calculated fields in the schema editor |
 | 8 | later | tree section in the Filters panel, Gantt milestones and critical path, client review links, rates and cost (if the owner wants) |
@@ -76,6 +77,8 @@ Best practice taken from ShotGrid (menu on the selection), Airtable (right-click
 2. **Automations.** Which first: webhooks to outside tools (Slack, Discord, your scripts) or built-in rules ("when all tasks are final, set the shot final")? Built-in status rollups already cover the most common rule.
 3. **Money.** Do you need cost tracking (rates per person or role, cost from bids and time logs) in Coreline, or is that kept elsewhere?
 4. **Email.** Is email needed before the server is deployed, or is the in-app inbox enough until then?
+
+**Owner's answers (2026-12-23).** 2: built-in automation comes before webhooks, worded as "change a field by a condition on the state of other fields, on its own entity and on other entities" (ADR-0087). 3: money tracking yes, as a separate later task. 4: email notifications not now. Question 1 was settled by ADR-0076 (Trash).
 
 ---
 
