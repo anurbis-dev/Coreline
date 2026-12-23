@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { fromHtml, importText, moveCell, parseTsv, pasteRect, rectOf, toHtml, toTsv } from "./grid-cells.js";
+import { fromHtml, importText, moveCell, parseTsv, pasteSize, toHtml, toTsv } from "./grid-cells.js";
 
 const dims = { rows: 10, cols: 4, page: 3 };
 
@@ -50,14 +50,15 @@ test("TSV out and back: tabs, line breaks and quotes survive; a last line break 
   assert.deepEqual(parseTsv("a\tb\nc"), [["a", "b"], ["c", ""]], "padded to the widest row");
   assert.deepEqual(parseTsv(""), []);
   assert.deepEqual(parseTsv('5" tall\tx'), [['5" tall', "x"]], "a quote inside a cell is text");
+  assert.deepEqual(parseTsv('"Hero" shot\n5" plate'), [['"Hero" shot'], ['5" plate']], "a leading quote that does not close the cell is text");
+  assert.deepEqual(parseTsv('"\tb\nc\td'), [['"', "b"], ["c", "d"]], "a lone quote swallows nothing");
 });
 
-test("where a paste lands: one cell fills, a divisor repeats, else once from the corner, cut at the edges", () => {
-  const grid = { rows: 10, cols: 4 };
-  assert.deepEqual(pasteRect({ rows: 1, cols: 1 }, rectOf({ row: 1, col: 1 }, { row: 4, col: 2 }), grid), { rect: { top: 1, bottom: 4, left: 1, right: 2 }, cutRows: 0, cutCols: 0 });
-  assert.deepEqual(pasteRect({ rows: 2, cols: 1 }, rectOf({ row: 0, col: 0 }, { row: 5, col: 1 }), grid).rect, { top: 0, bottom: 5, left: 0, right: 1 });
-  assert.deepEqual(pasteRect({ rows: 4, cols: 3 }, rectOf({ row: 8, col: 2 }, { row: 8, col: 2 }), grid), { rect: { top: 8, bottom: 9, left: 2, right: 3 }, cutRows: 2, cutCols: 1 });
-  assert.deepEqual(pasteRect({ rows: 3, cols: 1 }, rectOf({ row: 0, col: 0 }, { row: 3, col: 0 }), grid).rect, { top: 0, bottom: 2, left: 0, right: 0 });
+test("how much of a paste lands: one cell fills, a divisor repeats, else once from the corner, cut at the edges", () => {
+  assert.deepEqual(pasteSize({ rows: 1, cols: 1 }, { rows: 4, cols: 2 }, { rows: 9, cols: 3 }), { rows: 4, cols: 2, cutRows: 0, cutCols: 0 });
+  assert.deepEqual(pasteSize({ rows: 2, cols: 1 }, { rows: 6, cols: 2 }, { rows: 10, cols: 4 }), { rows: 6, cols: 2, cutRows: 0, cutCols: 0 });
+  assert.deepEqual(pasteSize({ rows: 4, cols: 3 }, { rows: 1, cols: 1 }, { rows: 2, cols: 2 }), { rows: 2, cols: 2, cutRows: 2, cutCols: 1 });
+  assert.deepEqual(pasteSize({ rows: 3, cols: 1 }, { rows: 4, cols: 1 }, { rows: 10, cols: 4 }), { rows: 3, cols: 1, cutRows: 0, cutCols: 0 });
 });
 
 test("values as the import reads them back", () => {
@@ -67,7 +68,9 @@ test("values as the import reads them back", () => {
   assert.equal(importText("status", "ip"), "ip");
   assert.equal(importText("entity", { type: "shot", id: 12 }), "shot:#12");
   assert.equal(importText("multi_entity", [{ type: "person", id: 1 }, { type: "group", id: 2 }]), "person:#1; group:#2");
-  assert.equal(importText("tags", ["a", "b"]), "a; b");
+  assert.equal(importText("tags", ["Smith, John", "b"]), '["Smith, John","b"]');
+  assert.equal(importText("tags", []), "");
+  assert.equal(importText("multi_enum", ["a", "b"]), "a; b");
   assert.equal(importText("date", null), "");
 });
 

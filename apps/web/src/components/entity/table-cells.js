@@ -4,7 +4,7 @@
 
 import { t } from "../../i18n/index.js";
 import { api, ApiError, errorMessageKey } from "../../lib/api.js";
-import { fromHtml, importText, moveCell, parseTsv, pasteRect, rectOf, rectSize, toHtml, toTsv } from "../../lib/grid-cells.js";
+import { fromHtml, importText, moveCell, parseTsv, pasteSize, rectOf, rectSize, toHtml, toTsv } from "../../lib/grid-cells.js";
 import { INDEX_WIDTH } from "../../lib/page-config.js";
 import { THUMBNAIL_KEY } from "../../lib/thumbnails.js";
 import { editField, fieldText, isEditable } from "../../ui/fields.js";
@@ -47,6 +47,8 @@ export class TableCells {
   /** The row index of each record while grouping, rebuilt when the groups change. @type {{ rows: unknown, map: Map<number, number> } | null} */
   groupIndex = null;
   activeId = `ct-cell-${++uid}`;
+  /** Where a finger or pen went down, made active if it ends as a tap. @type {Pos | null} */
+  tapped = null;
 
   /** @param {TableView} table */
   constructor(table) {
@@ -58,6 +60,11 @@ export class TableCells {
     el.addEventListener("paste", (e) => this.onPaste(e));
     el.addEventListener("focus", () => this.onFocus());
     table.win.rows.addEventListener("pointerdown", (e) => this.onPointerDown(e));
+    table.win.rows.addEventListener("click", (e) => {
+      const pos = this.tapped;
+      this.tapped = null;
+      if (pos && !(/** @type {Element} */ (e.target).closest("a, button, input, textarea, select"))) this.setActive(pos, { reveal: false });
+    });
     // A click on a button inside a cell (a checkbox, a thumbnail, a choice) leaves the keys with the table; the click
     // itself still does its work.
     table.win.rows.addEventListener("mousedown", (e) => {
@@ -109,14 +116,12 @@ export class TableCells {
     if (!rows || !cols) return null;
     let row = this.rowOf(cell.id);
     if (row < 0) {
+      // The row that took its place; on a group row, the nearest record row below, else above.
       row = Math.min(rows - 1, cell.row);
-      // On a group row: the nearest record row.
-      const near = moveCell({ row, col: 0 }, { key: "ArrowDown" }, { rows, cols, page: 1 }, (r) => this.isGroup(r));
-      if (near && !this.isGroup(near.row)) row = near.row;
-      else {
-        const up = moveCell({ row, col: 0 }, { key: "ArrowUp" }, { rows, cols, page: 1 }, (r) => this.isGroup(r));
-        if (!up || this.isGroup(up.row)) return null;
-        row = up.row;
+      if (this.isGroup(row)) {
+        const near = moveCell({ row, col: 0 }, { key: "ArrowDown" }, { rows, cols, page: 1 }, (r) => this.isGroup(r));
+        if (!near || this.isGroup(near.row)) return null;
+        row = near.row;
       }
     }
     let col = this.table.drawn.findIndex((c) => c.key === cell.key);
@@ -145,13 +150,14 @@ export class TableCells {
   }
 
   /**
-   * The record rows of a range, top to bottom (group rows left out).
+   * The record rows of a range, top to bottom (group rows left out), at most `max`.
    * @param {Rect} r
+   * @param {number} [max]
    */
-  recordRows(r) {
+  recordRows(r, max = Infinity) {
     /** @type {number[]} */
     const ids = [];
-    for (let i = r.top; i <= r.bottom; i++) {
+    for (let i = r.top; i <= r.bottom && ids.length < max; i++) {
       const row = this.page.rowAt(i);
       if (row.kind === "record") ids.push(row.id);
     }
@@ -444,9 +450,15 @@ export class TableCells {
     const rowEl = /** @type {HTMLElement | null} */ (target.closest(".ct-table__row[data-i]"));
     if (!cellEl || !rowEl || e.ctrlKey || e.metaKey || target.closest("input, textarea, select")) return;
     const pos = { row: Number(rowEl.dataset.i), col: Number(cellEl.dataset.c) };
+    // A finger or a pen sets the cell on a tap (the click), not when it starts a scroll; touch selection of rows is
+    // by the row numbers (p27).
+    if (e.pointerType !== "mouse") {
+      this.tapped = pos;
+      return;
+    }
     this.setActive(pos, { extend: e.shiftKey && this.active !== null, reveal: false });
-    // A mouse drag over cells draws a range; a finger keeps scrolling (touch selection is by row numbers, p27).
-    if (e.pointerType !== "mouse" || target.closest("a, button")) return;
+    // A mouse drag over cells draws a range.
+    if (target.closest("a, button")) return;
     const move = (/** @type {PointerEvent} */ ev) => {
       const over = this.posAtPoint(ev.clientX, ev.clientY);
       if (!over) return;
@@ -569,7 +581,12 @@ export class TableCells {
       shown.push(s);
       exact.push(x);
     }
-    return { shown, exact, keys: cols.map((c) => c.key), types: fields.map((f) => f?.type ?? "") };
+    // Columns through links or drawn by the page carry no exact value: a paste uses their text.
+    const sources = cols.map((c, i) => {
+      const f = fields[i];
+      return !f || c.key.includes(".") || c.key === THUMBNAIL_KEY || DRAWN_TYPES.has(f.type) ? "" : `${f.type}:${c.key}`;
+    });
+    return { shown, exact, sources };
   }
 
   /** @param {ClipboardEvent} e */
@@ -585,8 +602,8 @@ export class TableCells {
     const now = this.valuesNow(r);
     if (now) {
       e.clipboardData.setData("text/plain", toTsv(now.shown));
-      e.clipboardData.setData("text/html", toHtml(now.shown, now.exact, now.keys.map((k, i) => `${now.types[i]}:${k}`)));
-      showMessage(t("cells.copied", { count: now.shown.length * now.keys.length }), 2000);
+      e.clipboardData.setData("text/html", toHtml(now.shown, now.exact, now.sources));
+      showMessage(t("cells.copied", { count: now.shown.length * now.sources.length }), 2000);
       return;
     }
     // Rows not loaded yet: fetched, then written to the clipboard (the browser allows it right after the key).
@@ -598,14 +615,18 @@ export class TableCells {
     const timer = setTimeout(() => showMessage(t("cells.copying"), 0), QUIET);
     try {
       const v = await this.values(r);
-      if (!v) return;
-      const html = toHtml(v.shown, v.exact, v.keys.map((k, i) => `${v.types[i]}:${k}`));
+      clearTimeout(timer);
+      if (!v) {
+        showError(t("cells.copyFailed"));
+        return;
+      }
+      const html = toHtml(v.shown, v.exact, v.sources);
       await navigator.clipboard.write([new ClipboardItem({ "text/plain": new Blob([toTsv(v.shown)], { type: "text/plain" }), "text/html": new Blob([html], { type: "text/html" }) })]);
-      clearTimeout(timer);
-      showMessage(t("cells.copied", { count: v.shown.length * v.keys.length }), 2000);
+      showMessage(t("cells.copied", { count: v.shown.length * v.sources.length }), 2000);
     } catch (err) {
-      clearTimeout(timer);
       showError(err instanceof ApiError ? t(errorMessageKey(err)) : t("cells.copyFailed"));
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -624,30 +645,42 @@ export class TableCells {
   }
 
   /**
-   * Pastes a block into a range: per column the exact value when it was copied from the same field, else the text.
+   * Pastes a block into a range: per column the exact value when it was copied from the same field (or a field whose
+   * exact text means the same everywhere), else the text. Sizes count records, so group rows take no clipboard row.
    * @param {Rect} range
    * @param {string[][]} shown
-   * @param {{ types: string[], rows: string[][] } | null} exact
+   * @param {{ types: string[], rows: string[][] } | null} copied
    */
-  async paste(range, shown, exact) {
-    const rows = exact && exact.rows.length === shown.length ? exact.rows.length : shown.length;
-    const cols = Math.max(0, ...shown.map((x) => x.length));
+  async paste(range, shown, copied) {
+    // A copy made here knows its own size: TSV loses a last row of empty cells.
+    const exact = copied && copied.rows.length ? copied : null;
+    const rows = exact ? exact.rows.length : shown.length;
+    const cols = exact ? Math.max(0, ...exact.rows.map((x) => x.length)) : Math.max(0, ...shown.map((x) => x.length));
     if (!rows || !cols) return;
-    const grid = this.dims();
-    const { rect, cutRows, cutCols } = pasteRect({ rows, cols }, range, grid);
-    const ids = this.recordRows(rect);
-    const keys = this.table.drawn.slice(rect.left, rect.right + 1).map((c) => c.key);
-    await this.write(ids, keys, (r, c) => {
-      const sr = r % rows;
-      const sc = c % cols;
-      const source = exact?.types[sc] ?? "";
-      const key = keys[c];
-      // The exact value only into the field it came from: a link's "shot:#12" means nothing to another field.
-      const field = key ? this.page.fieldOf(key) : undefined;
-      const same = field && source === `${field.type}:${key}`;
-      const plainSame = field && !LINK_TYPES.has(field.type) && source.split(":")[0] === field.type;
-      return (same || plainSame) && exact ? (exact.rows[sr]?.[sc] ?? "") : (shown[sr]?.[sc] ?? "");
-    }, { verb: "paste", cut: cutRows + cutCols > 0 });
+    const lastCol = this.table.drawn.length - 1;
+    const rangeIds = this.recordRows(range);
+    // Records from the range's top to the grid's end, as many as could be needed.
+    const below = this.recordRows({ ...range, bottom: this.page.rowCount() - 1 }, Math.max(rows, rangeIds.length));
+    const size = pasteSize({ rows, cols }, { rows: rangeIds.length, cols: range.right - range.left + 1 }, { rows: below.length, cols: lastCol - range.left + 1 });
+    const ids = below.slice(0, size.rows);
+    const keys = this.table.drawn.slice(range.left, range.left + size.cols).map((c) => c.key);
+    await this.write(
+      ids,
+      keys,
+      (r, c) => {
+        const sr = r % rows;
+        const sc = c % cols;
+        const source = exact?.types[sc] ?? "";
+        const key = keys[c];
+        const field = key ? this.page.fieldOf(key) : undefined;
+        // The exact value into the field it came from, or into any field of a type whose text does not depend on the
+        // field; a choice key or a link means nothing to another field.
+        const same = field && source === `${field.type}:${key}`;
+        const plainSame = field && PLAIN_TYPES.has(field.type) && source.split(":")[0] === field.type;
+        return (same || plainSame) && exact ? (exact.rows[sr]?.[sc] ?? "") : (shown[sr]?.[sc] ?? "");
+      },
+      { verb: "paste", cut: size.cutRows + size.cutCols > 0 },
+    );
   }
 
   /** Ctrl+D: the range's top row into the rows under it; on one row, the row above into it (Google Sheets). */
@@ -790,5 +823,5 @@ const VERBS = {
 };
 /** Field types edited in a text box, where typing starts the edit. */
 const TEXT_LIKE = new Set(["text", "longtext", "url", "email", "color", "number", "percent", "currency", "duration", "timecode", "tags"]);
-/** Field types whose exact text names records. */
-const LINK_TYPES = new Set(["entity", "multi_entity"]);
+/** Field types whose exact text means the same in any field of the type (not choice keys, not links). */
+const PLAIN_TYPES = new Set(["text", "longtext", "url", "email", "color", "number", "percent", "currency", "duration", "timecode", "date", "datetime", "checkbox", "tags"]);

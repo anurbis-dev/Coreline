@@ -183,8 +183,18 @@ function convert(schema: LoadedSchema, f: FieldMeta, text: string, timeZone: str
       const bad = keys.find(([, k]) => k === null);
       return bad ? fail(`"${bad[0]}" is not a choice of ${f.label}`) : ok(keys.map(([, k]) => k));
     }
-    case "tags":
+    case "tags": {
+      // A JSON list keeps tags holding a comma or a semicolon whole (the grid's exact values, ADR-0083).
+      if (s.startsWith("[")) {
+        try {
+          const v: unknown = JSON.parse(s);
+          if (Array.isArray(v) && v.every((x) => typeof x === "string")) return ok(v.map((x) => x.trim()).filter(Boolean));
+        } catch {
+          // Not JSON: a list as written.
+        }
+      }
       return ok(list(s));
+    }
     case "entity":
       return ok({ link: s });
     case "multi_entity":
@@ -242,8 +252,9 @@ export async function importRecords(pool: pg.Pool, schema: LoadedSchema, access:
       const text = cells[c] ?? "";
       if (!f) return;
       if (!text.trim()) {
-        // Lists too: the write stores an empty list as no value.
-        if (clear) out[f.def.key] = null;
+        // Lists too: the write stores an empty list as no value. The match column is never cleared: an empty key is
+        // a row that cannot be matched.
+        if (clear && c !== matchCol) out[f.def.key] = null;
         return;
       }
       const cell = convert(schema, f, text, input.timeZone);

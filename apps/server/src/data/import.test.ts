@@ -222,6 +222,11 @@ describe("import", { skip: skipWithoutDb }, () => {
     assert.equal((await call("admin", "POST", "/api/undo", { tx: done.body.tx })).status, 200);
     assert.deepEqual(await shots(), before, "one undo puts every cell back");
 
+    const json = await call("admin", "POST", "/api/import", { type: "shot", project, columns: ["id", "tags"], match: "id", rows: [[String(b.id), '["Smith, John","x"]']], dryRun: true });
+    assert.deepEqual(json.body.rows[0].changes.tags, [null, ["Smith, John", "x"]], "a JSON list keeps a tag with a comma whole");
+    const emptyKey = await call("admin", "POST", "/api/import", { type: "shot", project, columns: ["code", "cut_in"], match: "code", blanks: "clear", rows: [["", "5"]], dryRun: true });
+    assert.equal(emptyKey.status, 200, JSON.stringify(emptyKey.body));
+    assert.match(emptyKey.body.errors[0].message, /cannot be matched/, "an empty match key is a row error, also when blanks clear");
     const twice = await call("admin", "POST", "/api/import", { type: "shot", project, columns: ["id", "id"], match: "id", rows: [] });
     assert.equal(twice.status, 400);
     const noIdCol = await call("admin", "POST", "/api/import", { type: "shot", project, columns: ["code"], match: "id", rows: [] });

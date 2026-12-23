@@ -124,7 +124,7 @@ export function parseTsv(text) {
       i++;
       continue;
     }
-    if (ch === '"' && atStart) {
+    if (ch === '"' && atStart && closesCell(s, i)) {
       quoted = true;
       atStart = false;
       i++;
@@ -160,22 +160,38 @@ export function parseTsv(text) {
 }
 
 /**
- * Where a copied block lands (Google Sheets' rules): one cell fills the whole range; a block whose size divides the
- * range's is repeated over it; otherwise it is pasted once from the range's top left corner. What falls past the
- * grid's last row or column is cut off and counted.
- * @param {{ rows: number, cols: number }} clip
- * @param {Rect} range
- * @param {{ rows: number, cols: number }} grid
- * @returns {{ rect: Rect, cutRows: number, cutCols: number }}
+ * Whether the quote at `at` opens a quoted cell: its closing quote is followed by a tab, a line break or the end.
+ * Otherwise the quote is text (Excel writes `5" plate` unquoted).
+ * @param {string} s
+ * @param {number} at
  */
-export function pasteRect(clip, range, grid) {
-  const size = rectSize(range);
-  const fits = size.rows % clip.rows === 0 && size.cols % clip.cols === 0;
-  const rows = fits ? size.rows : clip.rows;
-  const cols = fits ? size.cols : clip.cols;
-  const bottom = Math.min(grid.rows - 1, range.top + rows - 1);
-  const right = Math.min(grid.cols - 1, range.left + cols - 1);
-  return { rect: { top: range.top, bottom, left: range.left, right }, cutRows: range.top + rows - 1 - bottom, cutCols: range.left + cols - 1 - right };
+function closesCell(s, at) {
+  for (let j = at + 1; j < s.length; j++) {
+    if (s[j] !== '"') continue;
+    if (s[j + 1] === '"') {
+      j++;
+      continue;
+    }
+    const next = s[j + 1];
+    return next === undefined || next === "\t" || next === "\n";
+  }
+  return false;
+}
+
+/**
+ * How much of a copied block lands (Google Sheets' rules): one cell fills the whole range; a block whose size divides
+ * the range's is repeated over it; otherwise it is pasted once from the range's top left corner. `room` is how many
+ * rows (records) and columns there are from that corner to the grid's end; what falls past it is cut off and counted.
+ * @param {{ rows: number, cols: number }} clip
+ * @param {{ rows: number, cols: number }} range
+ * @param {{ rows: number, cols: number }} room
+ * @returns {{ rows: number, cols: number, cutRows: number, cutCols: number }}
+ */
+export function pasteSize(clip, range, room) {
+  const fits = range.rows % clip.rows === 0 && range.cols % clip.cols === 0;
+  const rows = fits ? range.rows : clip.rows;
+  const cols = fits ? range.cols : clip.cols;
+  return { rows: Math.min(rows, room.rows), cols: Math.min(cols, room.cols), cutRows: Math.max(0, rows - room.rows), cutCols: Math.max(0, cols - room.cols) };
 }
 
 /**
@@ -196,8 +212,10 @@ export function importText(type, value) {
     case "multi_entity":
       return Array.isArray(value) ? value.map(ref).filter(Boolean).join("; ") : "";
     case "multi_enum":
-    case "tags":
       return Array.isArray(value) ? value.map(String).join("; ") : "";
+    case "tags":
+      // As JSON, so a tag holding a comma or a semicolon stays one tag.
+      return Array.isArray(value) && value.length ? JSON.stringify(value.map(String)) : "";
     default:
       return typeof value === "object" ? JSON.stringify(value) : String(value);
   }
