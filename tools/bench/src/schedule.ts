@@ -12,6 +12,7 @@ import { MetaService } from "../../../apps/server/src/meta/meta.ts";
 import { adminAccess } from "../../../apps/server/src/auth/permissions.ts";
 import { updateSettings } from "../../../apps/server/src/settings.ts";
 import { scheduleTask } from "../../../apps/server/src/tasks/schedule.ts";
+import { applyBatch } from "../../../apps/server/src/data/write.ts";
 import type { TasksModel } from "../../../apps/server/src/tasks/model.ts";
 import { addDays, MAX_MOVES, splitAt, joinPause, shiftWorkdays, type SplitDates } from "../../../packages/shared/src/schedule.ts";
 import { summarize, type Summary } from "./stats.ts";
@@ -126,6 +127,17 @@ async function saveMany(ids: number[], i: number, working = false, shift: "depen
 }
 /** Not measured: the table vacuumed before a save, which merges the GIN indexes' pending entries (as autovacuum does). */
 const vacuumed = () => pool.query("VACUUM e_task");
+/** A single edit through the write path (ADR-0080: what the dependency index costs a write), on tasks no case moves. */
+async function edit(i: number, fields: (id: number) => Record<string, unknown>) {
+  const id = 90_002 + 4 * (i % 2000);
+  const v = await pool.query("SELECT version FROM e_task WHERE id = $1", [id]);
+  return applyBatch(pool, schema, 1, [{ op: "update", type: "task", id, version: v.rows[0].version, fields: fields(id) }]);
+}
+async function editMany(i: number) {
+  const ids = Array.from({ length: 100 }, (_, k) => 90_003 + 4 * ((i * 100 + k) % 2000));
+  const rows = await pool.query("SELECT id, version FROM e_task WHERE id = ANY($1)", [ids]);
+  return applyBatch(pool, schema, 1, rows.rows.map((r) => ({ op: "update" as const, type: "task", id: Number(r.id), version: r.version, fields: { name: `task_${r.id}_${i}` } })));
+}
 const cases: Array<[string, number, (i: number) => Promise<unknown>, (() => Promise<unknown>)?]> = [
   ["Move one task", 150, (i) => save(MOVE, nudge(MOVE, i), false, false)],
   ["Move one task with its 3 dependents", 150, (i) => save(MOVE, nudge(MOVE, i), true, false)],
@@ -152,6 +164,10 @@ const cases: Array<[string, number, (i: number) => Promise<unknown>, (() => Prom
   // autovacuum does between drags minutes apart.
   [`Move a group of ${GROUP.length} tasks by its summary with their ${GROUP.length * 3} dependents, in working days, back to back`, 2000, (i) => saveMany(GROUP, i, true)],
   [`Move a group of ${GROUP.length} tasks by its summary with their ${GROUP.length * 3} dependents, in working days, index merged`, 1000, (i) => saveMany(GROUP, i, true), vacuumed],
+  // ADR-0080: single edits pay the dependency index's insert at once instead of in the pending list.
+  ["Edit one task's name (single edit)", 150, (i) => edit(i, (id) => ({ name: `task_${id}_${i}` }))],
+  ["Edit one task's dependency list (single edit)", 150, (i) => edit(i, (id) => ({ upstream_tasks: i % 2 === 0 ? [{ type: "task", id: id - 1 }, { type: "task", id: 1 }] : [{ type: "task", id: id - 1 }] }))],
+  ["Edit the names of 100 tasks in one batch", 300, (i) => editMany(i)],
 ];
 const rows: Array<[string, Summary, number]> = [];
 const ONLY = arg("--only", "");

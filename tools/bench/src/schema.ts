@@ -64,7 +64,7 @@ export function filterableIndexDdl(f: FilterableField, concurrently = false): st
     case "btree_bigint":
       return `CREATE INDEX ${conc}${name} ON ${table} (project_id, ${expr}) WHERE deleted_at IS NULL`;
     case "gin_array":
-      return `CREATE INDEX ${conc}${name} ON ${table} USING gin (${expr} jsonb_path_ops) WHERE deleted_at IS NULL`;
+      return `CREATE INDEX ${conc}${name} ON ${table} USING gin (${expr} jsonb_path_ops) WITH (fastupdate = off) WHERE deleted_at IS NULL`;
     case "trigram":
       return `CREATE INDEX ${conc}${name}_trgm ON ${table} USING gin (${expr} gin_trgm_ops) WHERE deleted_at IS NULL`;
   }

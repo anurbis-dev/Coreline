@@ -945,7 +945,8 @@ export function indexDdl(table: string, type: FieldType, column: string, targetC
   const prefix = projectScoped ? "project_id, " : "";
   const where = "WHERE deleted_at IS NULL";
   const name = indexName(table, column);
-  if (LIST_TYPES.has(type)) return [`CREATE INDEX CONCURRENTLY IF NOT EXISTS "${name}" ON "${table}" USING gin ("${column}" jsonb_path_ops) ${where}`];
+  // List indexes are written without a pending list (ADR-0080): the schedule walk reads them right after a save.
+  if (LIST_TYPES.has(type)) return [`CREATE INDEX CONCURRENTLY IF NOT EXISTS "${name}" ON "${table}" USING gin ("${column}" jsonb_path_ops) WITH (fastupdate = off) ${where}`];
   if (type === "entity") {
     const cols = targetCount > 1 ? `"${column}_id", "${column}_type"` : `"${column}_id"`;
     return [`CREATE INDEX CONCURRENTLY IF NOT EXISTS "${name}" ON "${table}" (${cols}) ${where}`];

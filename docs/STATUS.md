@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-22
+Last updated: 2026-12-23
 
 ## Current stage
 
@@ -739,4 +739,7 @@ Stage 25, Gantt deadline control (owner-approved, ADR-0075; four PRs, `stage/p25
   - **Server.** `MAX_MOVES` moved to `packages/shared` (re-exported by `apps/server/src/tasks/schedule.ts`). The schedule walk asks for 100 ids per query instead of 500 (`WALK_CHUNK`): with 500 the planner ran a sequential scan testing every task against every id. No new capability, so no new CLI command (`coreline tasks move ID,ID… --days N` already moves several).
   - **Measured** (`docs/benchmarks/2026-12-22-gantt-summaries.md`, main interleaved on the same machine): client fold of 520 groups over 5,000 tasks 3.4 ms p50; group of 500 by its summary 60–74 ms p50; with 1,500 waiting tasks 289–313 ms p50 on a merged index (main 318–349). Back to back (33 such saves in a row) 2.1–2.5 s p50 (main 4.9–5.3 s), over budget: the GIN pending list of the dependency index; fix is `fastupdate = off` on dependency GIN indexes (own ADR and migration, see Next).
   - **Screenshots:** `docs/plans/shotgrid-parity/p25/gantt-summaries.png` (SH020 collapsed, still showing its span and milestone), `gantt-summary-drag.png` (drag in progress), `gantt-summary-moved.png` (saved, undo toast).
-  - **Next:** (4) critical path and baselines (amendment to ADR-0075 first; baselines are stored data). Then, separately: `fastupdate = off` on the GIN indexes of dependency fields (ADR plus migration) for repeated big cascades.
+  - **Next:** (4) critical path and baselines (amendment to ADR-0075 first; baselines are stored data).
+- **List field indexes without a pending list (`stage/p25-gantt-gin`, 2026-12-23, ADR-0080)**:
+  - **Server.** `indexDdl` creates the GIN index of every promoted list field (multi link, tags, multi choice) `WITH (fastupdate = off)`. Migration 0034 sets the option on every existing GIN `jsonb_path_ops` index of an entity table and merges what was pending (`gin_clean_pending_list`); SHARE UPDATE EXCLUSIVE lock, no rewrite; back up first as always. Trigram indexes keep `fastupdate = on`. Test: `apps/server/src/db/list-index.test.ts` (new field, migration on an index with pending entries, a non-entity control index left alone). No new capability, so no CLI command.
+  - **Measured** (`docs/benchmarks/2026-12-23-list-index-fastupdate.md`, 100k tasks, main interleaved): 33 back-to-back saves of 500 tasks with 1,500 waiting tasks 431–491 ms p50 (main 2.5 s; budget 2 s, now passes); 200-dependent cascades 60–72 ms p50 (main 98–128); single edits and a 100-task batch unchanged within noise; a 2,000-row save on a merged index about 10% slower (325–345 vs 296–306 ms, budget 1,000).
