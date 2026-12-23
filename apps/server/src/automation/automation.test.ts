@@ -145,6 +145,16 @@ describe("automation rules (ADR-0087)", { skip: skipWithoutDb }, () => {
         ["shot", "automation", "rule", 2],
       ],
     );
+    // The activity feed and the journal say the rule wrote it on Ann's behalf, naming the rule to administrators only.
+    const feed = async (who: string) => (await call(who, "GET", `/api/activity?type=shot&id=${shot.id}`)).body.events.find((e: { seq: number }) => e.seq === done.seq!.last);
+    assert.deepEqual((await feed("admin")).automation, { rule: { key: "shot_final", name: "Shot Final when all tasks are" } });
+    assert.deepEqual((await feed("ann")).automation, { rule: null });
+    assert.equal((await feed("ann")).actor.login, "ann");
+    const journal = await call("admin", "GET", `/api/journal?type=shot&id=${shot.id}`);
+    assert.deepEqual(
+      journal.body.events.filter((e: { tx: number }) => e.tx === done.seq!.first).map((e: { source: string; rule: unknown }) => [e.source, e.rule]),
+      [["automation", { key: "shot_final", name: "Shot Final when all tasks are" }]],
+    );
     const runs = await call("admin", "GET", "/api/automation/runs?rule=shot_final");
     assert.equal(runs.status, 200);
     assert.equal(runs.body.runs[0].outcome, "changed");

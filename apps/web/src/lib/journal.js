@@ -10,7 +10,8 @@ import { NOTE } from "./notes.js";
  * @typedef {import("./schema.js").Field} Field
  * @typedef {{ entityTypes: { key: string, label: string }[], fields: { entityType: string, key: string, label: string }[] }} Retired
  * @typedef {{ seq: number, tx: number, at: string, actor: { id: number, login: string, name: string } | null,
- *   entityType: string, entityId: number, op: string, projectId: number | null, changes: Record<string, unknown> }} JournalEvent
+ *   entityType: string, entityId: number, op: string, projectId: number | null, changes: Record<string, unknown>,
+ *   source?: string | null, rule?: { key: string, name: string } | null }} JournalEvent
  * @typedef {{ actor: string, type: string, id: string, project: string, op: string, from: string, to: string }} JournalFilter
  *   Values as the filter bar holds them: ids as text, dates as "YYYY-MM-DD" (both days included), "" for any.
  * @typedef {{ key: string, label: string, before: string, after: string, pair: true } | { key: string, label: string, value: string, pair: false }} ChangeRow

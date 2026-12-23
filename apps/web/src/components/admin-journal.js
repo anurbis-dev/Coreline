@@ -1,6 +1,7 @@
 // Admin panel, journal (ADR-0009 "Audit"): every journal event newest first, filtered by actor, type, record,
 // project, operation and days, with each change as "field: before → after" and an undo per transaction (ADR-0017).
 
+import { byLabel } from "../lib/automation.js";
 import { t } from "../i18n/index.js";
 import { ApiError, api } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
@@ -170,7 +171,7 @@ export async function renderJournal(el) {
         "div",
         { class: "ct-journal__head" },
         h("time", { class: "ct-journal__time", datetime: ev.at }, formatDateTime(ev.at)),
-        h("span", { class: "ct-journal__actor" }, ev.actor ? ev.actor.name : t("journal.server")),
+        h("span", { class: "ct-journal__actor" }, byLabel(ev.actor ? ev.actor.name : t("journal.server"), ev.source === "automation" ? { rule: ev.rule ?? null } : null)),
         h("span", { class: "ct-badge" }, t(OP_LABELS[ev.op] ?? ev.op)),
         href ? h("a", { class: "ct-journal__subject", href }, subject) : h("span", { class: "ct-journal__subject" }, subject),
         h("span", { class: "ct-muted ct-journal__tx" }, t("journal.tx", { tx: ev.tx })),

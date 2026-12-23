@@ -138,10 +138,12 @@ function input(f) {
  * rejects. Resolves true after a successful submit, false when cancelled.
  * The dialog sizes to its content; `columns` lays the fields out in two columns ("auto": when there are many).
  * `aside` is a panel beside the fields (a live preview), under them on a phone; the dialog is then wider.
- * @param {{ title: string, fields: FormField[], submitLabel?: string, submit: (values: Record<string, any>) => Promise<unknown>, danger?: boolean, columns?: boolean | "auto", aside?: HTMLElement }} options
+ * With `keepEdits`, closing a form that was edited (typed into, or `dirty()` says so) asks before the edits are lost.
+ * @param {{ title: string, fields: FormField[], submitLabel?: string, submit: (values: Record<string, any>) => Promise<unknown>, danger?: boolean, columns?: boolean | "auto", aside?: HTMLElement,
+ *   keepEdits?: { dirty?: () => boolean } }} options
  * @returns {Promise<boolean>}
  */
-export function openForm({ title, fields, submitLabel, submit, danger, columns = "auto", aside }) {
+export function openForm({ title, fields, submitLabel, submit, danger, columns = "auto", aside, keepEdits }) {
   const inputs = fields.map((f) => ({ f, ...input(f) }));
   const twoColumns = useColumns(fields, columns);
   const error = h("p", { class: "ct-form__error", role: "alert" });
@@ -169,6 +171,8 @@ export function openForm({ title, fields, submitLabel, submit, danger, columns =
             dialog.close();
           } catch (err) {
             error.textContent = err instanceof FormError ? err.message : errorText(err);
+            // A long form scrolls: the reason it was refused is brought into sight.
+            error.scrollIntoView?.({ block: "nearest" });
           } finally {
             button.disabled = false;
           }
@@ -180,11 +184,29 @@ export function openForm({ title, fields, submitLabel, submit, danger, columns =
         "div",
         { class: "ct-dialog__actions" },
         h("span", { class: "ct-dialog__spacer" }),
-        h("button", { type: "button", class: "ct-button", onclick: () => dialog.close() }, t("dialog.cancel")),
+        h("button", { type: "button", class: "ct-button", onclick: () => leave() }, t("dialog.cancel")),
         button,
       ),
     ),
   );
+  let touched = false;
+  const leave = () => {
+    if (!keepEdits || !(touched || keepEdits.dirty?.())) {
+      dialog.close();
+      return;
+    }
+    void confirmAction(t("form.discardTitle"), t("form.discardText"), t("form.discard"), async () => {}).then((ok) => ok && dialog.close());
+  };
+  if (keepEdits) {
+    // The fields only: typing a record id into a side panel (a test) is not an edit.
+    body.addEventListener("input", () => (touched = true));
+    body.addEventListener("change", () => (touched = true));
+    // Escape asks first too.
+    dialog.addEventListener("cancel", (e) => {
+      e.preventDefault();
+      leave();
+    });
+  }
   return new Promise((resolve) => {
     dialog.addEventListener("close", () => {
       dialog.remove();

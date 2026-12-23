@@ -1,13 +1,17 @@
 // A field's history on the record page, and the reader's journal (ADR-0068), the pure part: the activity feed's
 // events (`GET /api/activity`, already limited to what the reader may see) as rows of who, when, and what changed.
 
+import { t } from "../i18n/index.js";
+import { byLabel } from "./automation.js";
 import { valueText } from "./journal.js";
 
 /**
  * @typedef {import("./schema.js").Schema} Schema
  * @typedef {import("./schema.js").Field} Field
  * @typedef {{ seq: number, tx: number, at: string, op: string, type: string, id: number, display: string | null, project: number | null,
- *   actor: { id: number, login: string, name: string } | null, changes: Record<string, unknown> }} ActivityEvent
+ *   actor: { id: number, login: string, name: string } | null, changes: Record<string, unknown>,
+ *   automation?: { rule: { key: string, name: string } | null } }} ActivityEvent
+ *   `automation`: written by a rule on the actor's behalf (ADR-0087), the rule named to administrators only
  * @typedef {{ seq: number, at: string, who: string | null, op: string, before: string, after: string }} HistoryRow
  */
 
@@ -29,7 +33,7 @@ export function fieldHistory(events, field, schema, ctx = {}) {
     rows.push({
       seq: e.seq,
       at: e.at,
-      who: e.actor?.name ?? null,
+      who: e.automation ? byLabel(e.actor?.name ?? t("history.server"), e.automation) : (e.actor?.name ?? null),
       op: e.op,
       before: pair ? valueText(change[0], field, schema, ctx) : "",
       after: valueText(pair ? change[1] : Array.isArray(change) && change.length === 2 ? change[1] : change, field, schema, ctx),
