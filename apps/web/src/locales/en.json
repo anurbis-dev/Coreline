@@ -3022,5 +3022,8 @@
   "form.discardText": "The changes you made here are not saved.",
   "form.discard": "Discard",
   "automation.byRule": "rule {rule}, on behalf of {who}",
-  "automation.byAutomation": "automation, on behalf of {who}"
+  "automation.byAutomation": "automation, on behalf of {who}",
+  "automation.unit.seconds": "seconds",
+  "automation.unit.frames": "frames",
+  "automation.unit.days": "days"
 }

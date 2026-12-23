@@ -190,14 +190,35 @@ export function openForm({ title, fields, submitLabel, submit, danger, columns =
     ),
   );
   let touched = false;
+  let asking = false;
   const leave = () => {
     if (!keepEdits || !(touched || keepEdits.dirty?.())) {
       dialog.close();
       return;
     }
-    void confirmAction(t("form.discardTitle"), t("form.discardText"), t("form.discard"), async () => {}).then((ok) => ok && dialog.close());
+    if (asking) return;
+    asking = true;
+    void confirmAction(t("form.discardTitle"), t("form.discardText"), t("form.discard"), async () => {}).then((ok) => {
+      asking = false;
+      if (ok) dialog.close();
+    });
   };
   if (keepEdits) {
+    // Escape is handled here rather than by the dialog's cancel, which a browser may stop honouring on a repeat
+    // press (close watchers) and close the dialog with the edits.
+    dialog.setAttribute("closedby", "none");
+    // On the document, not the dialog: focus can fall to the page (a button disabled while saving), and the key still
+    // belongs to the topmost open dialog.
+    const onKey = (/** @type {KeyboardEvent} */ e) => {
+      // Escape on a select closes its list, not the form.
+      if (e.key !== "Escape" || e.target instanceof HTMLSelectElement) return;
+      const open = [...document.querySelectorAll("dialog[open]")];
+      if (open[open.length - 1] !== dialog) return;
+      e.preventDefault();
+      leave();
+    };
+    document.addEventListener("keydown", onKey);
+    dialog.addEventListener("close", () => document.removeEventListener("keydown", onKey));
     // The fields only: typing a record id into a side panel (a test) is not an edit.
     body.addEventListener("input", () => (touched = true));
     body.addEventListener("change", () => (touched = true));

@@ -229,7 +229,14 @@ function ruleEditor(schema, rule, projects) {
         }
       }
       state.json = !state.json;
-      draw();
+      try {
+        draw();
+      } catch {
+        // A definition the form cannot draw after all: back to the JSON as typed.
+        state.json = true;
+        draw();
+        jsonError.textContent = t("automation.jsonOnly");
+      }
     }, "ct-button--quiet");
     if (state.json) jsonArea.value = JSON.stringify(state.definition, null, 2);
     render(
@@ -525,7 +532,7 @@ function ruleEditor(schema, rule, projects) {
       mode === "value" ? literalInput(field, set[field.key], (v) => (set[field.key] = v)) : null,
       mode === "copy" ? copyInput(field, set[field.key], sources, (v) => (set[field.key] = v)) : null,
       mode === "add"
-        ? h("input", {
+        ? withUnit(h("input", {
             class: "ct-input ct-filter__number",
             type: "number",
             step: "any",
@@ -535,7 +542,7 @@ function ruleEditor(schema, rule, projects) {
               const n = Number(/** @type {HTMLInputElement} */ (e.target).value);
               if (action.compute) action.compute[field.key] = { add: Number.isFinite(n) ? n : 0 };
             },
-          })
+          }), shiftUnit(field))
         : null,
       removeButton(t("automation.removeField"), () => {
         delete set[field.key];
@@ -569,7 +576,7 @@ function ruleEditor(schema, rule, projects) {
       return h("label", { class: "ct-check" }, h("input", { type: "checkbox", checked: value === true, onchange: (e) => set(/** @type {HTMLInputElement} */ (e.target).checked) }), t("automation.checked"));
     }
     if (["number", "percent", "duration", "currency", "timecode"].includes(field.type)) {
-      return h("input", {
+      return withUnit(h("input", {
         class: "ct-input",
         type: "number",
         step: "any",
@@ -579,14 +586,14 @@ function ruleEditor(schema, rule, projects) {
           const raw = /** @type {HTMLInputElement} */ (e.target).value;
           set(raw === "" ? "" : Number(raw));
         },
-      });
+      }), unitOf(field));
     }
     if (field.type === "date" || field.type === "datetime") {
       return h("input", {
         class: "ct-input",
         type: field.type === "date" ? "date" : "datetime-local",
         "aria-label": label,
-        value: typeof value === "string" ? (field.type === "date" ? value : value.slice(0, 16)) : "",
+        value: typeof value === "string" ? (field.type === "date" ? value : localInput(value)) : "",
         oninput: (e) => {
           const raw = /** @type {HTMLInputElement} */ (e.target).value;
           set(field.type === "date" || raw === "" ? raw : new Date(raw).toISOString());
@@ -642,7 +649,7 @@ function ruleEditor(schema, rule, projects) {
         sources.map((s) => h("option", { value: s.value, selected: s.value === current.copy }, s.label)),
       ),
       takesAdd(field)
-        ? h("input", {
+        ? withUnit(h("input", {
             class: "ct-input ct-filter__number",
             type: "number",
             step: "any",
@@ -657,7 +664,7 @@ function ruleEditor(schema, rule, projects) {
               if (!("add" in next)) delete (/** @type {any} */ (current)).add;
               set({ ...next });
             },
-          })
+          }), shiftUnit(field))
         : null,
     );
   };
@@ -708,6 +715,37 @@ function ruleEditor(schema, rule, projects) {
     peek: () => [state.type, state.json ? jsonArea.value : state.definition],
   };
 }
+
+/**
+ * A stored instant as a `datetime-local` value in the admin's own time zone (the input reads it back as local time).
+ * @param {string} iso
+ */
+function localInput(iso) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return new Date(d.getTime() - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+}
+
+/**
+ * The unit a number field stores, shown beside its box: seconds, frames, %, the currency.
+ * @param {Field} field
+ */
+function unitOf(field) {
+  if (field.type === "duration") return t("automation.unit.seconds");
+  if (field.type === "timecode") return t("automation.unit.frames");
+  if (field.type === "percent") return "%";
+  if (field.type === "currency") return field.settings?.currency ?? "";
+  return "";
+}
+
+/**
+ * @param {HTMLElement} input
+ * @param {string} unit
+ */
+const withUnit = (input, unit) => (unit ? h("span", { class: "ct-automation__inline" }, input, h("span", { class: "ct-muted" }, unit)) : input);
+
+/** A shift's unit: days on dates, else the field's own. @param {Field} field */
+const shiftUnit = (field) => (field.type === "date" ? t("automation.unit.days") : unitOf(field));
 
 // --- Test on a record ----------------------------------------------------------------------------
 
@@ -816,7 +854,10 @@ async function showRuns(schema, rule, errorsOnly) {
   const only = /** @type {HTMLInputElement} */ (h("input", { type: "checkbox", checked: errorsOnly }));
   /** @type {number | null} */
   let next = null;
+  /** The latest load: an answer to an earlier one (the filter changed meanwhile) is dropped. */
+  let current = 0;
   const load = async (/** @type {boolean} */ fresh) => {
+    const mine = ++current;
     if (fresh) {
       render(list);
       next = null;
@@ -829,12 +870,14 @@ async function showRuns(schema, rule, errorsOnly) {
       if (only.checked) q.set("outcome", "error");
       if (next !== null) q.set("before", String(next));
       const r = /** @type {{ runs: Run[], next: number | null }} */ (await api("GET", `/automation/runs?${q}`));
+      if (mine !== current) return;
       next = r.next;
       list.append(...r.runs.map((run) => runRow(schema, run)));
       state.hidden = list.childElementCount > 0;
       state.textContent = only.checked ? t("automation.noErrors") : t("automation.noRuns");
       more.hidden = next === null;
     } catch (e) {
+      if (mine !== current) return;
       state.textContent = "";
       render(state, h("span", { class: "ct-form__error", role: "alert" }, errorText(e)), " ", button(t("record.retry"), () => void load(list.childElementCount === 0), "ct-button--quiet"));
     }

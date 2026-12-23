@@ -389,6 +389,20 @@ describe("automation rules (ADR-0087)", { skip: skipWithoutDb }, () => {
     assert.match(JSON.stringify(leak.body), /finance field/);
     const down = await call("admin", "POST", "/api/automation/rules", { key: "leak_down", name: "Leak down", type: "task", definition: def({ price: { copy: "entity.cost" } }) });
     assert.equal(down.status, 400, "a copy through a link reads the finance field too");
+    // A condition (or a target's filter) on a finance field picks records by their amount: only finance fields may be written.
+    const big = { field: "cost", op: "gt", value: 100000 };
+    const flag = await call("admin", "POST", "/api/automation/rules", { key: "big_flag", name: "Big", type: "shot", definition: { ...def({ notes: "expensive" }), condition: big } });
+    assert.equal(flag.status, 400, JSON.stringify(flag.body));
+    assert.match(JSON.stringify(flag.body), /\/condition.*finance/);
+    const tasks = await call("admin", "POST", "/api/automation/rules", { key: "big_tasks", name: "Big tasks", type: "task", definition: def({ price: null }, { link: "entity" }) });
+    assert.equal(tasks.status, 201, "a plain target and value are fine");
+    await disable("big_tasks");
+    const where = await call("admin", "POST", "/api/automation/rules", { key: "big_where", name: "Big where", type: "task", definition: { triggers: [{ on: "create" }], actions: [{ target: "self", set: { name: "x" } }], condition: { field: "entity.cost", op: "gt", value: 1 } } });
+    assert.equal(where.status, 400, "a path to a finance field counts too");
+    assert.match(JSON.stringify(where.body), /finance/);
+    const finOnly = await call("admin", "POST", "/api/automation/rules", { key: "big_fin", name: "Big fin", type: "shot", definition: { ...def({ cost_copy: null }), condition: big } });
+    assert.equal(finOnly.status, 201, JSON.stringify(finOnly.body));
+    await disable("big_fin");
     const ok = await call("admin", "POST", "/api/automation/rules", { key: "fin_copy", name: "Finance copy", type: "shot", definition: def({ cost_copy: { copy: "cost" } }) });
     assert.equal(ok.status, 201, JSON.stringify(ok.body));
     await disable("fin_copy");

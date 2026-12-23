@@ -284,9 +284,21 @@ export function moved(keys, key, by) {
  * @param {Definition} d
  */
 export function editableAsForm(d) {
-  if (!Array.isArray(d.triggers) || !Array.isArray(d.actions)) return false;
+  if (!d || typeof d !== "object" || !Array.isArray(d.triggers) || !Array.isArray(d.actions)) return false;
+  if (d.projects != null && !Array.isArray(d.projects)) return false;
+  const isObject = (/** @type {unknown} */ v) => !!v && typeof v === "object" && !Array.isArray(v);
+  for (const tr of d.triggers) {
+    if (!isObject(tr) || !["create", "update", "related"].includes(tr.on)) return false;
+    if (tr.on === "related" && typeof tr.via !== "string") return false;
+    if ("fields" in tr && tr.fields !== undefined && !Array.isArray(tr.fields)) return false;
+  }
   for (const a of d.actions) {
-    for (const change of Object.values(a.compute ?? {})) if (!change || typeof change !== "object" || !("add" in change)) return false;
+    if (!isObject(a)) return false;
+    const target = a.target;
+    if (target !== "self" && !(isObject(target) && (typeof (/** @type {any} */ (target).link) === "string" || typeof (/** @type {any} */ (target).related) === "string"))) return false;
+    if (a.set !== undefined && !isObject(a.set)) return false;
+    if (a.compute !== undefined && !isObject(a.compute)) return false;
+    for (const change of Object.values(a.compute ?? {})) if (!isObject(change) || !("add" in change)) return false;
   }
   return true;
 }

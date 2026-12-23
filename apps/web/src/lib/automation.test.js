@@ -98,6 +98,9 @@ test("summary, targets, keys, order and what the form can show", () => {
   assert.equal(moved(["a", "b"], "b", 1), null);
   assert.equal(editableAsForm(rule.definition), true);
   assert.equal(editableAsForm({ ...rule.definition, actions: [{ target: "self", compute: { tags: { append: ["x"] } } }] }), false);
+  assert.equal(editableAsForm({ ...rule.definition, actions: [{ target: "parent", set: {} }] }), false, "a target the form cannot draw");
+  assert.equal(editableAsForm({ ...rule.definition, actions: [{ set: {} }] }), false);
+  assert.equal(editableAsForm({ ...rule.definition, triggers: [{ on: "related" }] }), false);
 });
 
 test("a condition reads as a sentence", async () => {
