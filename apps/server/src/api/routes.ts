@@ -674,6 +674,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
                 columns: { type: "array", minItems: 1, maxItems: 200, items: { anyOf: [KEY, { type: "null" }] } },
                 rows: { type: "array", maxItems: MAX_IMPORT_ROWS, items: { type: "array", maxItems: 200, items: { type: "string", maxLength: 100000 } } },
                 match: KEY,
+                blanks: { type: "string", enum: ["skip", "clear"] },
                 dryRun: { type: "boolean" },
                 timeZone: TIME_ZONE,
               },

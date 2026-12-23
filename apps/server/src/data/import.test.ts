@@ -175,6 +175,61 @@ describe("import", { skip: skipWithoutDb }, () => {
     assert.deepEqual([again.body.updates, again.body.unchanged], [0, 1]);
   });
 
+  test("a paste (ADR-0083): rows by record id, empty cells clear, unknown ids refused, one transaction to undo", async () => {
+    const recs = (await call("admin", "POST", "/api/query", { type: "shot", sort: [{ field: "code" }] })).body.records as Array<{ id: number; fields: Record<string, any> }>;
+    const [a, b] = recs;
+    assert.ok(a && b);
+    const before = await shots();
+    const bad = await call("admin", "POST", "/api/import", {
+      type: "shot",
+      project,
+      columns: ["id", "status", "cut_in"],
+      match: "id",
+      blanks: "clear",
+      rows: [
+        [String(a.id), "nope", "1"],
+        ["999999", "wtg", "2"],
+        ["x", "wtg", "3"],
+      ],
+    });
+    assert.equal(bad.status, 200, JSON.stringify(bad.body));
+    assert.deepEqual(
+      bad.body.errors.map((e: { row: number; column?: number }) => [e.row, e.column]),
+      [
+        [1, 2],
+        [2, 1],
+        [3, 1],
+      ],
+      "every refused cell is named",
+    );
+    assert.deepEqual(await shots(), before, "nothing written");
+
+    const done = await call("admin", "POST", "/api/import", {
+      type: "shot",
+      project,
+      columns: ["id", "cut_in", "tags"],
+      match: "id",
+      blanks: "clear",
+      rows: [
+        [`#${a.id}`, "", ""],
+        [String(b.id), "1200", "x; y"],
+      ],
+    });
+    assert.equal(done.status, 200, JSON.stringify(done.body));
+    assert.deepEqual([done.body.creates, done.body.updates, done.body.errors], [0, 2, []]);
+    const after = await shots();
+    assert.deepEqual([after[0]!.cut_in, after[0]!.tags, after[1]!.cut_in, after[1]!.tags], [null, null, 1200, ["x", "y"]]);
+    assert.equal((await call("admin", "POST", "/api/undo", { tx: done.body.tx })).status, 200);
+    assert.deepEqual(await shots(), before, "one undo puts every cell back");
+
+    const twice = await call("admin", "POST", "/api/import", { type: "shot", project, columns: ["id", "id"], match: "id", rows: [] });
+    assert.equal(twice.status, 400);
+    const noIdCol = await call("admin", "POST", "/api/import", { type: "shot", project, columns: ["code"], match: "id", rows: [] });
+    assert.equal(noIdCol.status, 400);
+    const blank = await call("admin", "POST", "/api/import", { type: "shot", project, columns: ["id", "cut_in"], match: "id", rows: [[String(b.id), ""]], dryRun: true });
+    assert.deepEqual([blank.body.updates, blank.body.unchanged], [0, 1], "without blanks: clear an empty cell is left as it is");
+  });
+
   test("never beyond the caller's rights", async () => {
     const r = await call("ann", "POST", "/api/import", { type: "shot", project, columns: ["code"], rows: [["sh090"]], dryRun: true });
     assert.equal(r.status, 403, JSON.stringify(r.body));

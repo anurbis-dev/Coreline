@@ -9507,3 +9507,59 @@ details.ct-create__group:not([open]) {
   align-items: center;
   gap: var(--ct-space-3);
 }
+
+/* The table's active cell and range (ADR-0083). The table keeps the focus; the active cell shows it. */
+.ct-table:focus {
+  outline: none;
+}
+
+.ct-table__cell--range {
+  background-color: color-mix(in srgb, var(--ct-accent-highlight) 14%, var(--ct-row-bg));
+}
+
+.ct-table__cell--active {
+  position: relative;
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--ct-accent-highlight) 55%, transparent);
+}
+
+.ct-table:focus-visible .ct-table__cell--active,
+.ct-table:focus .ct-table__cell--active {
+  box-shadow: inset 0 0 0 2px var(--ct-accent-highlight);
+}
+
+.ct-table__cell--pinned.ct-table__cell--active {
+  position: sticky;
+}
+
+.ct-table__cell--refused {
+  box-shadow: inset 0 0 0 2px var(--ct-danger);
+}
+
+.ct-table__cell--fill {
+  background-color: color-mix(in srgb, var(--ct-accent-highlight) 8%, var(--ct-row-bg));
+  outline: 1px dashed var(--ct-accent-highlight);
+  outline-offset: -2px;
+}
+
+.ct-table__fill {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  z-index: 2;
+  width: 7px;
+  height: 7px;
+  background: var(--ct-accent-highlight);
+  border: 1px solid var(--ct-row-bg);
+  cursor: crosshair;
+}
+
+.ct-table__cell--range:not(.ct-table__cell--pinned) {
+  position: relative;
+}
+
+/* A finger has no use for the handle (touch selection is by the row numbers). */
+@media (pointer: coarse) {
+  .ct-table__fill {
+    display: none;
+  }
+}

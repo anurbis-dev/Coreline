@@ -514,6 +514,11 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     assert.equal(cut.creates, 1);
     assert.deepEqual(cut.rows[0].changes.cut_in, [null, 1001]);
     await ok("admin", ["undo", String(cut.tx)]);
+    // By record id, an empty cell clearing the value (ADR-0083).
+    const pl010 = (await ok("admin", ["query", "plate", "--filter", '{"field":"code","op":"is","value":"pl010"}'])).records[0];
+    const byId = await ok("admin", ["import", "plate", "-", "--match", "id", "--blanks", "clear"], { stdin: `id,cut_in\n${pl010.id},\n` });
+    assert.deepEqual([byId.updates, byId.rows[0].changes.cut_in], [1, [995, null]]);
+    assert.equal((await cli("admin", ["import", "plate", "-", "--blanks", "maybe"], { stdin: csv })).code, EXIT.invalid);
     assert.equal((await cli("admin", ["import", "plate", "-", "--edl", "--map", "name=code"], { stdin: edl })).code, EXIT.usage);
     assert.equal((await cli("admin", ["import", "plate", "-", "--map", "nope=code"], { stdin: csv })).code, EXIT.usage);
   });
