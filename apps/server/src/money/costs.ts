@@ -8,7 +8,7 @@ import { costMinor, fromMinor, isEntityRef, rateUnits, toMinor, type EntityRef }
 import type { SchemaCache } from "../api/schema-cache.ts";
 import { fieldValueExpr, linkExpressions } from "../filter/compile.ts";
 import type { LoadedSchema } from "../meta/meta.ts";
-import { prepare } from "../data/query.ts";
+import { prepare, QueryError } from "../data/query.ts";
 import { applyBatch, ConflictError, WriteError, type WriteOp } from "../data/write.ts";
 import { loadSettings } from "../settings.ts";
 import type { TimeLogsModel } from "../tasks/model.ts";
@@ -89,7 +89,8 @@ async function readLogs(db: pg.ClientBase | pg.Pool, schema: LoadedSchema, k: Co
       }
       const next = `j${pi}_${hi}`;
       const target = schema.types.get(h.targets[0]!)!;
-      joins.push(`LEFT JOIN "${target.table}" ${next} ON ${next}.id = ${link.id}${link.type ? ` AND ${link.type} = '${h.targets[0]}'` : ""} AND ${next}.deleted_at IS NULL`);
+      // Through records in the Trash too: trashing a person who left must not rewrite their past costs.
+      joins.push(`LEFT JOIN "${target.table}" ${next} ON ${next}.id = ${link.id}${link.type ? ` AND ${link.type} = '${h.targets[0]}'` : ""}`);
       alias = next;
     });
   });
@@ -249,7 +250,7 @@ export class CostFollower {
     const c = await this.deps.pool.connect();
     try {
       await c.query("BEGIN");
-      const cur = await c.query("SELECT seq FROM money_cursor FOR UPDATE SKIP LOCKED");
+      const cur = await c.query("SELECT seq, problem FROM money_cursor FOR UPDATE SKIP LOCKED");
       if (!cur.rowCount) {
         await c.query("ROLLBACK");
         return { written: 0, more: false };
@@ -261,6 +262,7 @@ export class CostFollower {
       const k = costingOf(schema, settings);
       let next = upto;
       let more = false;
+      let queueProblem: string | null = null;
       if (upto > from) {
         const watched = "off" in k ? [] : watchedTypes(k);
         const r = await c.query(
@@ -269,16 +271,23 @@ export class CostFollower {
         );
         more = r.rowCount === CURSOR_BATCH;
         if (more) next = Number(r.rows[r.rows.length - 1].seq);
-        await this.queue(c, schema, k, r.rows as EventRow[]);
+        try {
+          await this.queue(c, schema, k, r.rows as EventRow[]);
+        } catch (e) {
+          // A filter the model cannot express must not stop the follower for good: said, and the events passed.
+          if (!(e instanceof QueryError)) throw e;
+          queueProblem = `events up to ${next} not costed: ${e.message}`;
+        }
       }
       let written = 0;
-      let problem: string | null = "off" in k ? k.off : null;
+      // Without a drain, the last problem stays: an idle run must not hide why a log was skipped.
+      let problem: string | null = "off" in k ? k.off : (queueProblem ?? (cur.rows[0].problem as string | null));
       if (!("off" in k)) {
         const pending = (await c.query(`SELECT log_id FROM money_pending ORDER BY log_id LIMIT ${DRAIN_BATCH}`)).rows.map((x) => Number(x.log_id));
         if (pending.length) {
           const result = await this.write(c, schema, k, pending);
           written = result.written;
-          problem = result.problem;
+          problem = queueProblem ?? result.problem;
           await c.query("DELETE FROM money_pending WHERE log_id = ANY($1::bigint[])", [pending]);
           if (pending.length === DRAIN_BATCH) more = true;
         }
@@ -320,10 +329,10 @@ export class CostFollower {
       for (let i = 1; i < hops.length; i++) {
         const hop = hops[i]!;
         const ids = events
-          .filter((e) => e.entity_type === hop.owner && (e.op === "delete" || e.op === "restore" || (e.op === "update" && e.changes && hop.field in e.changes)))
+          .filter((e) => e.entity_type === hop.owner && e.op === "update" && e.changes && hop.field in e.changes)
           .map((e) => Number(e.entity_id));
         if (!ids.length) continue;
-        const prefix = segments.slice(0, i).join(".");
+        const prefix = untypedLast(segments.slice(0, i).join("."));
         await queueLogs(c, schema, k, { field: prefix, op: "in", value: [...new Set(ids)].map((id) => ({ type: hop.owner, id })) });
       }
     }
@@ -336,7 +345,7 @@ export class CostFollower {
       if (!sides.length) continue;
       const subject = sides[0]!.subject;
       const since = sides.map((x) => x.effectiveFrom).sort()[0]!;
-      const reach = k.paths.filter((p) => p.hops[p.hops.length - 1]!.targets.includes(subject.type)).map((p) => ({ field: p.path, op: "is", value: subject }));
+      const reach = k.paths.filter((p) => p.hops[p.hops.length - 1]!.targets.includes(subject.type)).map((p) => ({ field: untypedLast(p.path), op: "is", value: subject }));
       if (!reach.length) continue;
       await queueLogs(c, schema, k, { and: [{ field: k.logs.date, op: "gte", value: since }, reach.length === 1 ? reach[0] : { or: reach }] });
     }
@@ -385,6 +394,13 @@ function watchedTypes(k: Costing): string[] {
   const out = new Set<string>([k.logs.type]);
   for (const { hops } of k.paths) for (const h of hops.slice(1)) out.add(h.owner);
   return [...out];
+}
+
+/** A path as the filter language takes it: no type hint on its last segment (the compared reference carries the type). */
+function untypedLast(path: string): string {
+  const segments = path.split(".");
+  segments[segments.length - 1] = segments[segments.length - 1]!.split(":")[0]!;
+  return segments.join(".");
 }
 
 /** Queues the live logs matching a filter (every live log without one). */

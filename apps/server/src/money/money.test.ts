@@ -24,6 +24,7 @@ const MODEL = { cost: "cost", bill: "bill", rateFrom: ["person", "person.departm
 test("the model's shape", () => {
   assert.equal(isMoneyModel(MODEL), true);
   assert.equal(isMoneyModel({ cost: "cost", rateFrom: ["person"] }), true);
+  for (const h of [7.5, 8.2, 9.7, 1.1]) assert.equal(isMoneyModel({ ...MODEL, hoursPerDay: h }), true, String(h));
   for (const bad of [
     { ...MODEL, rateFrom: [] },
     { ...MODEL, rateFrom: ["person", "person"] },
@@ -194,6 +195,51 @@ describe("money", { skip: skipWithoutDb }, () => {
     assert.deepEqual([status.body.on, status.body.pending, status.body.problem], [true, 0, null]);
   });
 
+  test("trashing a person on a rate path keeps their past costs", async () => {
+    const before = await costs();
+    const ann = (await call("admin", "GET", `/api/records/person/${ids.a}`)).body;
+    const del = await call("admin", "POST", "/api/batch", { ops: [{ op: "delete", type: "person", id: ids.a, version: ann.version }] });
+    assert.equal(del.status, 200);
+    await follower.runOnce();
+    assert.deepEqual(await costs(), before);
+    assert.equal((await call("admin", "POST", "/api/batch", { ops: [{ op: "restore", type: "person", id: ids.a, version: del.body.records[0].version }] })).status, 200);
+  });
+
+  test("a typed last hop on a rate path costs and queues", async () => {
+    assert.equal((await call("admin", "PATCH", "/api/settings", { "money.model": { ...MODEL, rateFrom: ["person", "task.entity:shot", "person.department"] } })).status, 200);
+    await follower.runOnce();
+    assert.equal((await rate("fin", { subject: { type: "shot", id: ids.s }, effectiveFrom: "2025-01-01", cost: 10 })).status, 200);
+    await follower.runOnce();
+    // The 2025 log had no rate; the shot's now gives it one, ahead of the department.
+    assert.deepEqual((await costs())[3], [10, null]);
+    const status = (await call("fin", "GET", "/api/money/status")).body;
+    assert.deepEqual([status.pending, status.problem], [0, null]);
+    assert.equal((await call("admin", "PATCH", "/api/settings", { "money.model": MODEL })).status, 200);
+    await follower.runOnce();
+    assert.deepEqual((await costs())[3], [null, null]);
+  });
+
+  test("a rule condition on a finance field grants nothing without the ability", async () => {
+    const auth = new AuthService(db.pool);
+    const peek = await auth.createUser({ login: "peek", name: "Peek", password: "peek-password-1" });
+    await perms.saveRole("peek", "Peek", [{ entityType: "time_log", ops: ["view"], where: { field: "cost", op: "lt", value: 100 } }]);
+    await perms.assignRole("peek", { userId: peek.id });
+    tokens.peek = (await auth.login("peek", "peek-password-1"))!.token;
+    assert.equal((await call("peek", "POST", "/api/query", { type: "time_log" })).status, 400, "the type is not even visible");
+  });
+
+  test("rates of records a finance holder may not see are not theirs", async () => {
+    const auth = new AuthService(db.pool);
+    const half = await auth.createUser({ login: "half", name: "Half", password: "half-password-1" });
+    await perms.saveRole("half", "Half", [{ entityType: "person", ops: ["view"] }], ["finance"]);
+    await perms.assignRole("half", { userId: half.id });
+    tokens.half = (await auth.login("half", "half-password-1"))!.token;
+    const listed = await call("half", "GET", "/api/money/rates");
+    assert.equal(listed.status, 200);
+    assert.ok(listed.body.rates.every((r: { subject: { type: string } }) => r.subject.type === "person"), JSON.stringify(listed.body));
+    assert.equal((await rate("half", { subject: { type: "department", id: ids.d }, effectiveFrom: "2026-01-01", cost: 1 })).status, 400);
+  });
+
   test("nobody writes a cost in place, administrators included", async () => {
     const [first] = await logs();
     for (const who of ["admin", "fin"]) {
@@ -265,6 +311,9 @@ describe("money", { skip: skipWithoutDb }, () => {
     assert.equal(r.status, 400);
     assert.match(r.body.error.message, /display field/);
     await assert.rejects(meta.createField(null, "shot", { key: "fee", label: "Fee", type: "currency", required: true, settings: { currency: "USD", finance: true } }), /cannot be required/);
+    await assert.rejects(meta.createField(null, "shot", { key: "lock", label: "Lock", type: "text", required: true, settings: { readOnly: true } }), /read-only field cannot be required/);
+    const code = await call("admin", "PATCH", "/api/schema/entity-types/shot/fields/code", { settings: { readOnly: true } });
+    assert.equal(code.status, 400, "required, display, no default");
   });
 
   test("recompute queues every log again", async () => {

@@ -42,7 +42,7 @@ export function isMoneyModel(v: unknown): v is MoneyModel {
   if (o.bill !== undefined && o.bill !== null && (typeof o.bill !== "string" || !KEY.test(o.bill))) return false;
   if (!Array.isArray(o.rateFrom) || o.rateFrom.length === 0 || o.rateFrom.length > MAX_RATE_PATHS || !o.rateFrom.every((p) => typeof p === "string" && PATH.test(p))) return false;
   if (new Set(o.rateFrom).size !== o.rateFrom.length) return false;
-  if (o.hoursPerDay !== undefined && !(typeof o.hoursPerDay === "number" && o.hoursPerDay >= 1 && o.hoursPerDay <= 24 && Math.round(o.hoursPerDay * 100) === o.hoursPerDay * 100)) return false;
+  if (o.hoursPerDay !== undefined && !(typeof o.hoursPerDay === "number" && o.hoursPerDay >= 1 && o.hoursPerDay <= 24 && Math.abs(Math.round(o.hoursPerDay * 100) - o.hoursPerDay * 100) < 1e-9)) return false;
   if (o.budgets === undefined) return true;
   return (
     Array.isArray(o.budgets) &&

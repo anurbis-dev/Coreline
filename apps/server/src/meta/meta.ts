@@ -365,7 +365,7 @@ export class MetaService {
       if (patch.displayField !== undefined && patch.displayField !== null) {
         const f = await c.query("SELECT type, settings FROM fields WHERE entity_type = $1 AND key = $2 AND deleted_at IS NULL AND storage <> 'query'", [key, patch.displayField]);
         if (!f.rowCount || !TEXT_TYPES.has(f.rows[0].type)) throw new MetaError(`display field "${patch.displayField}" must be a text field of "${key}"`);
-        if (f.rows[0].settings?.finance === true) throw new MetaError("a finance field cannot be the display field");
+        if (f.rows[0].settings?.finance === true || f.rows[0].settings?.readOnly === true) throw new MetaError("a finance or read-only field cannot be the display field");
       }
       if (patch.core === false && key === PROJECT_TYPE) throw new MetaError("the project type is always a base type");
       const sets: Record<string, unknown> = {
@@ -914,6 +914,9 @@ function checkFlags(settings: Record<string, unknown>, required: boolean, displa
     if (typeof settings[k] !== "boolean") throw new MetaError(`${k} must be true or false`);
     if (settings[k] === false) delete settings[k];
   }
+  // Nobody could give a value to a read-only field that a create needs, or name a record by it.
+  if (settings.readOnly === true && required && settings.default === undefined) throw new MetaError("a read-only field cannot be required without a default");
+  if (settings.readOnly === true && display) throw new MetaError("a read-only field cannot be the display field");
   if (settings.finance !== true) return;
   // Others could not create a record without it, nor name one: a finance field must be invisible to them without loss.
   if (required) throw new MetaError("a finance field cannot be required: people without the finance ability could not create records");

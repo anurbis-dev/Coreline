@@ -209,7 +209,8 @@ export function compileAccess(
           const v = validateFilter(parts.length === 1 ? parts[0] : { and: parts }, schema.schema, typeKey, { me: user.person, relativeDates: false, myProjects });
           // A row condition cannot read a query field (ADR-0070): its value depends on the reader's own rows.
           // Such a rule grants nothing, as an invalid one does.
-          if (!v.ok || usesComputed(v.filter)) continue;
+          // Nor, without the finance ability, a finance field (ADR-0088): the rows seen would tell its values.
+          if (!v.ok || usesComputed(v.filter) || (!finance && usesFinance(schema, v.filter))) continue;
           condition = v.filter;
         }
         const g = grantFor(typeKey);
@@ -535,6 +536,18 @@ async function deleteAssignment(db: pg.Pool | pg.ClientBase, roleKey: string, to
        AND coalesce(project_id, 0) = coalesce($4, 0)`,
     [roleKey, "userId" in to ? to.userId : null, "groupKey" in to ? to.groupKey : null, projectId],
   );
+}
+
+function usesFinance(schema: LoadedSchema, f: ResolvedFilter): boolean {
+  if (f.kind === "condition") {
+    const hidden = (owner: string, key: string) => {
+      const m = schema.types.get(owner)?.fields.get(key);
+      return m !== undefined && (isFinanceField(m) || readsFinance(schema, m));
+    };
+    return hidden(f.owner, f.field.key) || f.steps.some((st) => hidden(st.from, st.field.key));
+  }
+  if (f.kind === "not") return usesFinance(schema, f.child);
+  return f.children.some((c) => usesFinance(schema, c));
 }
 
 function usesComputed(f: ResolvedFilter): boolean {

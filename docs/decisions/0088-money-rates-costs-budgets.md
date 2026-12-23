@@ -207,7 +207,7 @@ Sections 1 to 10, in four pull requests:
 
 1. This ADR.
 2. Server, part one:
-   - migration 0039: the `rates` table and the `money_cursor` row;
+   - migration 0038: the `rates` table and the `money_cursor` row;
    - the `finance` ability and the finance field flag in `compileAccess`;
    - `money.model` and its checks;
    - the rates API and `coreline rates`;

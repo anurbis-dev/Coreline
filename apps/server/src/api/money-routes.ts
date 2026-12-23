@@ -32,11 +32,11 @@ export function registerMoneyRoutes(api: FastifyInstance, ctx: Context): void {
       },
     },
     async (req) =>
-      ctx.withSchemaRetry(req, async (_schema, access) => {
+      ctx.withSchemaRetry(req, async (schema, access) => {
         const q = req.query as { subjectType?: string; subjectId?: number; current?: boolean; on?: string };
         if ((q.subjectType === undefined) !== (q.subjectId === undefined)) throw new RateError(400, "subjectType and subjectId go together");
         return {
-          rates: await listRates(ctx.pool, access, {
+          rates: await listRates(ctx.pool, schema, access, {
             ...(q.subjectType !== undefined ? { subject: { type: q.subjectType, id: q.subjectId! } } : {}),
             ...(q.current !== undefined ? { current: q.current } : {}),
             ...(q.on !== undefined ? { on: q.on } : {}),
@@ -61,7 +61,7 @@ export function registerMoneyRoutes(api: FastifyInstance, ctx: Context): void {
   );
 
   api.delete("/money/rates/:id", { schema: { params: { type: "object", required: ["id"], properties: { id: ID } } } }, async (req) =>
-    ctx.withSchemaRetry(req, async (_schema, access) => ({ rate: await deleteRate(ctx.pool, access, (req.params as { id: number }).id) })),
+    ctx.withSchemaRetry(req, async (schema, access) => ({ rate: await deleteRate(ctx.pool, schema, access, (req.params as { id: number }).id) })),
   );
 
   api.get("/money/status", async (req) =>

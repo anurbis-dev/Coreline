@@ -7,6 +7,7 @@ import { isEntityRef, rateUnits, type EntityRef } from "@coreline/shared";
 import type { Access } from "../auth/permissions.ts";
 import { appendEvents, inTransaction, notifyEvents } from "../journal.ts";
 import type { LoadedSchema } from "../meta/meta.ts";
+import { prepare } from "../data/query.ts";
 
 export const RATE_EVENT = "_rate";
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -62,8 +63,22 @@ function row(r: Record<string, unknown>): Rate {
 
 const COLUMNS = "id, subject_type, subject_id, to_char(effective_from, 'YYYY-MM-DD') AS effective_from, unit, cost::text AS cost, bill::text AS bill, note, updated_by, updated_at";
 
-/** Rates, newest first per subject; one subject's history with `subject`, else every subject's rows. */
-export async function listRates(db: pg.Pool | pg.ClientBase, access: Access, options: { subject?: EntityRef; current?: boolean; on?: string } = {}): Promise<Rate[]> {
+/** The subjects among these that the reader may see (rule 3: a rate does not reveal a hidden record), as "type:id". */
+async function visibleSubjects(db: pg.Pool | pg.ClientBase, schema: LoadedSchema, access: Access, refs: EntityRef[]): Promise<Set<string>> {
+  const out = new Set<string>();
+  const byType = new Map<string, number[]>();
+  for (const r of refs) byType.set(r.type, [...(byType.get(r.type) ?? []), r.id]);
+  for (const [type, ids] of byType) {
+    if (!access.schema.types.has(type)) continue;
+    const p = prepare(schema, { type, filter: { field: "id", op: "in", value: [...new Set(ids)] } }, access);
+    const r = await db.query(`SELECT t.id FROM "${p.type.table}" t WHERE ${p.where.join(" AND ")}`, p.params);
+    for (const row of r.rows) out.add(`${type}:${row.id}`);
+  }
+  return out;
+}
+
+/** Rates, newest first per subject; one subject's history with `subject`, else every subject's rows. Only subjects the reader may see. */
+export async function listRates(db: pg.Pool | pg.ClientBase, schema: LoadedSchema, access: Access, options: { subject?: EntityRef; current?: boolean; on?: string } = {}): Promise<Rate[]> {
   requireFinance(access);
   const on = options.on ?? new Date().toISOString().slice(0, 10);
   if (options.on !== undefined && !DATE_RE.test(options.on)) throw new RateError(400, "on must be a date YYYY-MM-DD");
@@ -78,10 +93,15 @@ export async function listRates(db: pg.Pool | pg.ClientBase, access: Access, opt
     params.push(on);
     const sql = `SELECT DISTINCT ON (subject_type, subject_id) ${COLUMNS} FROM rates WHERE effective_from <= $${params.length}::date${where.length ? ` AND ${where.join(" AND ")}` : ""}
                  ORDER BY subject_type, subject_id, effective_from DESC`;
-    return (await db.query(sql, params)).rows.map(row);
+    return seen(db, schema, access, (await db.query(sql, params)).rows.map(row));
   }
   const sql = `SELECT ${COLUMNS} FROM rates${where.length ? ` WHERE ${where.join(" AND ")}` : ""} ORDER BY subject_type, subject_id, effective_from DESC LIMIT 10000`;
-  return (await db.query(sql, params)).rows.map(row);
+  return seen(db, schema, access, (await db.query(sql, params)).rows.map(row));
+}
+
+async function seen(db: pg.Pool | pg.ClientBase, schema: LoadedSchema, access: Access, rates: Rate[]): Promise<Rate[]> {
+  const visible = await visibleSubjects(db, schema, access, rates.map((r) => r.subject));
+  return rates.filter((r) => visible.has(`${r.subject.type}:${r.subject.id}`));
 }
 
 function amount(v: unknown, what: string): string {
@@ -93,12 +113,10 @@ function amount(v: unknown, what: string): string {
 }
 
 /** Checks an input and returns what to store. */
-async function checked(db: pg.ClientBase, schema: LoadedSchema, input: RateInput): Promise<{ subject: EntityRef; effectiveFrom: string; unit: "hour" | "day"; cost: string; bill: string | null; note: string }> {
+async function checked(db: pg.ClientBase, schema: LoadedSchema, access: Access, input: RateInput): Promise<{ subject: EntityRef; effectiveFrom: string; unit: "hour" | "day"; cost: string; bill: string | null; note: string }> {
   if (!isEntityRef(input.subject)) throw new RateError(400, "subject must be a record { type, id }");
-  const type = schema.types.get(input.subject.type);
-  if (!type) throw new RateError(400, `unknown entity type "${input.subject.type}"`);
-  const found = await db.query(`SELECT 1 FROM "${type.table}" WHERE id = $1 AND deleted_at IS NULL`, [input.subject.id]);
-  if (!found.rowCount) throw new RateError(400, `${input.subject.type} ${input.subject.id} does not exist`);
+  if (!access.schema.types.has(input.subject.type)) throw new RateError(400, `unknown entity type "${input.subject.type}"`);
+  if (!(await visibleSubjects(db, schema, access, [input.subject])).size) throw new RateError(400, `${input.subject.type} ${input.subject.id} does not exist`);
   if (typeof input.effectiveFrom !== "string" || !DATE_RE.test(input.effectiveFrom) || Number.isNaN(Date.parse(`${input.effectiveFrom}T00:00:00Z`)))
     throw new RateError(400, "effectiveFrom must be a date YYYY-MM-DD");
   const unit = input.unit ?? "hour";
@@ -127,7 +145,7 @@ function snapshot(r: Rate): Record<string, unknown> {
 export async function setRate(pool: pg.Pool, schema: LoadedSchema, access: Access, input: RateInput): Promise<Rate> {
   requireFinance(access);
   return inTransaction(pool, async (c) => {
-    const v = await checked(c, schema, input);
+    const v = await checked(c, schema, access, input);
     const before = await c.query(`SELECT ${COLUMNS} FROM rates WHERE subject_type = $1 AND subject_id = $2 AND effective_from = $3 FOR UPDATE`, [v.subject.type, v.subject.id, v.effectiveFrom]);
     const saved = await c.query(
       `INSERT INTO rates (subject_type, subject_id, effective_from, unit, cost, bill, note, updated_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
@@ -147,11 +165,11 @@ export async function setRate(pool: pg.Pool, schema: LoadedSchema, access: Acces
 }
 
 /** Removes one rate row: the subject's previous rate holds again from that date. Journaled. */
-export async function deleteRate(pool: pg.Pool, access: Access, id: number): Promise<Rate> {
+export async function deleteRate(pool: pg.Pool, schema: LoadedSchema, access: Access, id: number): Promise<Rate> {
   requireFinance(access);
   return inTransaction(pool, async (c) => {
     const r = await c.query(`DELETE FROM rates WHERE id = $1 RETURNING ${COLUMNS}`, [id]);
-    if (!r.rowCount) throw new RateError(404, `rate ${id} not found`);
+    if (!r.rowCount || !(await visibleSubjects(c, schema, access, [row(r.rows[0]).subject])).size) throw new RateError(404, `rate ${id} not found`);
     const was = row(r.rows[0]);
     const { last } = await appendEvents(c, access.user.id, [{ entityType: RATE_EVENT, entityId: id, op: "delete", projectId: null, changes: { rate: [snapshot(was), null] } }]);
     await notifyEvents(c, last);
