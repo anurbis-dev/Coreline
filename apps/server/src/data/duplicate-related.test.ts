@@ -110,7 +110,7 @@ describe("duplicate with related records", { skip: skipWithoutDb }, () => {
     });
     assert.equal(res.status, 200, JSON.stringify(res.body));
     const recs = res.body.records as Rec[];
-    [, ids.kim, ids.a, ids.b, ids.lay, ids.anim, ids.bg, ids.comp] = recs.map((r) => r.id) as number[];
+    for (const [i, key] of ["", "kim", "a", "b", "lay", "anim", "bg", "comp"].entries()) if (key) ids[key] = recs[i]!.id;
     await auth.createUser({ login: "kim", name: "Kim", password: "kim-password-1", person: { type: "person", id: ids.kim! } });
   });
 
