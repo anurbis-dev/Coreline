@@ -31,7 +31,7 @@ export function registerJournalRoutes(api: FastifyInstance, ctx: Context): void 
             type: { type: "string", pattern: "^_?[a-z][a-z0-9_]{0,39}$" },
             id: { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
             project: ID,
-            op: { enum: ["create", "update", "delete", "restore", "schema"] },
+            op: { enum: ["create", "update", "delete", "restore", "schema", "purge"] },
             from: TIME,
             to: TIME,
           },

@@ -20,7 +20,7 @@ import { currentUser } from "../lib/session.js";
  */
 
 const PAGE = 50;
-const OPS = ["create", "update", "delete", "restore"];
+const OPS = ["create", "update", "delete", "restore", "purge"];
 const NO_RETIRED = { entityTypes: [], fields: [] };
 
 export class CtHistory extends HTMLElement {
@@ -166,7 +166,7 @@ export class CtHistory extends HTMLElement {
             h("time", { class: "ct-journal__time", datetime: e.at }, when.format(new Date(e.at))),
             h("span", { class: "ct-journal__actor" }, e.actor?.name ?? t("history.server")),
             h("span", { class: "ct-badge" }, t(`journal.op.${e.op}`)),
-            e.op === "delete" ? h("span", { class: "ct-journal__subject" }, `${type?.label ?? e.type} · ${name}`) : h("a", { class: "ct-journal__subject", href: recordHref(schema, { type: e.type, id: e.id }, e.project) }, `${type?.label ?? e.type} · ${name}`),
+            e.op === "delete" || e.op === "purge" ? h("span", { class: "ct-journal__subject" }, `${type?.label ?? e.type} · ${name}`) : h("a", { class: "ct-journal__subject", href: recordHref(schema, { type: e.type, id: e.id }, e.project) }, `${type?.label ?? e.type} · ${name}`),
           ),
           rows.length
             ? h(

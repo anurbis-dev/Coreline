@@ -10,7 +10,9 @@ import { links, NAMES_EVENT } from "../lib/links.js";
 import { recordHref } from "../lib/record-paths.js";
 import { replaceAddress } from "../lib/router.js";
 import { entityType, loadSchema } from "../lib/schema.js";
-import { entryKey, readTrashFilter, restoreGroups, restoredText, restoreSelection, trashPath, undoAll, writeTrashFilter } from "../lib/trash.js";
+import { entryKey, MAX_BULK, purgeItems, readTrashFilter, restoreGroups, restoredText, restoreSelection, trashPath, undoAll, writeTrashFilter } from "../lib/trash.js";
+import { confirmAction, FormError } from "../lib/form.js";
+import { currentUser } from "../lib/session.js";
 import { fieldText } from "../ui/fields.js";
 import { icon } from "../ui/icons.js";
 import { showMessage, showUndo } from "../ui/toast.js";
@@ -71,7 +73,15 @@ export class CtTrash extends HTMLElement {
     if (this.projectId !== null && !(Number.isSafeInteger(this.projectId) && this.projectId > 0)) this.projectId = null;
     this.filter = readTrashFilter(this.embedded ? "" : location.search, this.projectId);
     if (!this.embedded) document.title = `${t("trash.title")} · ${t("app.name")}`;
-    const refresh = h("button", { type: "button", class: "ct-button", onclick: () => void this.load(false) }, t("trash.refresh"));
+    const refresh = h(
+      "button",
+      {
+        type: "button",
+        class: "ct-button",
+        onclick: () => void this.load(false),
+      },
+      t("trash.refresh"),
+    );
     render(
       this,
       this.embedded
@@ -233,7 +243,10 @@ export class CtTrash extends HTMLElement {
         h("span", { class: "ct-label" }, label),
         h(
           "select",
-          { class: "ct-input", onchange: (/** @type {Event} */ e) => on(/** @type {HTMLSelectElement} */ (e.target).value) },
+          {
+            class: "ct-input",
+            onchange: (/** @type {Event} */ e) => on(/** @type {HTMLSelectElement} */ (e.target).value),
+          },
           h("option", { value: "" }, t("trash.anyType")),
           options.map((o) => h("option", { value: o.value, selected: o.value === value }, o.label)),
         ),
@@ -242,7 +255,13 @@ export class CtTrash extends HTMLElement {
     // A project asked in the address that is not among the first ones listed still shows, by name once known.
     const projects =
       f.project && !this.projects.some((p) => String(p.id) === f.project)
-        ? [...this.projects, { id: Number(f.project), name: links.name({ type: "project", id: Number(f.project) }) ?? `#${f.project}` }]
+        ? [
+            ...this.projects,
+            {
+              id: Number(f.project),
+              name: links.name({ type: "project", id: Number(f.project) }) ?? `#${f.project}`,
+            },
+          ]
         : this.projects;
     render(
       this.filters,
@@ -259,7 +278,13 @@ export class CtTrash extends HTMLElement {
             h("span", { class: "ct-label" }, t("trash.project")),
             h(
               "select",
-              { class: "ct-input", onchange: (/** @type {Event} */ e) => this.change({ project: /** @type {HTMLSelectElement} */ (e.target).value }) },
+              {
+                class: "ct-input",
+                onchange: (/** @type {Event} */ e) =>
+                  this.change({
+                    project: /** @type {HTMLSelectElement} */ (e.target).value,
+                  }),
+              },
               h("option", { value: "" }, t("trash.anyProject")),
               projects.map((p) => h("option", { value: String(p.id), selected: String(p.id) === f.project }, p.name)),
             ),
@@ -283,7 +308,15 @@ export class CtTrash extends HTMLElement {
           // A list already shown stays: the error is about refreshing it.
           t(this.state === "ready" ? "trash.refreshFailed" : "trash.loadFailed", { reason: t(this.error) }),
           " ",
-          h("button", { type: "button", class: "ct-link-button", onclick: () => void this.load(false) }, t("trash.retry")),
+          h(
+            "button",
+            {
+              type: "button",
+              class: "ct-link-button",
+              onclick: () => void this.load(false),
+            },
+            t("trash.retry"),
+          ),
         ),
       );
       return;
@@ -306,7 +339,10 @@ export class CtTrash extends HTMLElement {
       render(this.list);
       return;
     }
-    const when = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+    const when = new Intl.DateTimeFormat(undefined, {
+      dateStyle: "medium",
+      timeStyle: "short",
+    });
     const order = this.entries.map(entryKey);
     // A reader who may restore none of them gets one line above the list instead of a disabled checkbox per row.
     const selectable = this.entries.some((e) => e.canRestore);
@@ -341,7 +377,10 @@ export class CtTrash extends HTMLElement {
             const checked = this.selected.has(key);
             return h(
               "tr",
-              { class: `ct-trash__row${checked ? " ct-trash__row--selected" : ""}`, "data-key": key },
+              {
+                class: `ct-trash__row${checked ? " ct-trash__row--selected" : ""}`,
+                "data-key": key,
+              },
               !selectable
                 ? null
                 : h(
@@ -360,11 +399,29 @@ export class CtTrash extends HTMLElement {
               h(
                 "td",
                 { class: "ct-trash__name", "data-label": t("trash.name") },
-                type ? h("a", { class: "ct-link", href: recordHref(schema, { type: e.type, id: e.id }, e.project?.id ?? this.projectId) }, name) : name,
+                type
+                  ? h(
+                      "a",
+                      {
+                        class: "ct-link",
+                        href: recordHref(schema, { type: e.type, id: e.id }, e.project?.id ?? this.projectId),
+                      },
+                      name,
+                    )
+                  : name,
                 e.with ? h("span", { class: "ct-muted ct-trash__with" }, ` ${t("trash.withLinked", { count: e.with })}`) : null,
                 e.canRestore || !selectable ? null : h("span", { class: "ct-muted ct-trash__locked" }, ` · ${t("trash.cannotRestore")}`),
               ),
-              this.projectId === null ? h("td", { class: "ct-trash__project", "data-label": t("trash.project") }, projectName || h("span", { class: "ct-muted" }, t("trash.studio"))) : null,
+              this.projectId === null
+                ? h(
+                    "td",
+                    {
+                      class: "ct-trash__project",
+                      "data-label": t("trash.project"),
+                    },
+                    projectName || h("span", { class: "ct-muted" }, t("trash.studio")),
+                  )
+                : null,
               h("td", { class: "ct-trash__by", "data-label": t("trash.deletedBy") }, e.deletedBy?.name || h("span", { class: "ct-muted" }, t("trash.unknownUser"))),
               h("td", { class: "ct-trash__at", "data-label": t("trash.deletedAt") }, h("time", { datetime: e.deletedAt }, when.format(new Date(e.deletedAt)))),
             );
@@ -372,7 +429,16 @@ export class CtTrash extends HTMLElement {
         ),
       ),
       this.cursor !== null
-        ? h("button", { type: "button", class: "ct-button ct-trash__more", disabled: this.loadingMore, onclick: () => void this.load(true) }, this.loadingMore ? t("app.loading") : t("trash.more"))
+        ? h(
+            "button",
+            {
+              type: "button",
+              class: "ct-button ct-trash__more",
+              disabled: this.loadingMore,
+              onclick: () => void this.load(true),
+            },
+            this.loadingMore ? t("app.loading") : t("trash.more"),
+          )
         : null,
     );
   }
@@ -427,10 +493,62 @@ export class CtTrash extends HTMLElement {
       h("span", { class: "ct-muted ct-trash__count", "aria-live": "polite" }, count ? t("trash.selected", { count }) : ""),
       h(
         "button",
-        { type: "button", class: "ct-button ct-button--primary", disabled: !count || this.restoring, onclick: () => void this.restore() },
+        {
+          type: "button",
+          class: "ct-button ct-button--primary",
+          disabled: !count || this.restoring,
+          onclick: () => void this.restore(),
+        },
         this.restoring ? t("trash.restoring") : count ? t("trash.restoreCount", { count }) : t("trash.restore"),
       ),
+      // Administrators only (ADR-0081): asks first, with the count and that it cannot be undone.
+      currentUser()?.isAdmin
+        ? h(
+            "button",
+            {
+              type: "button",
+              class: "ct-button ct-button--danger",
+              disabled: !count || this.restoring || count > MAX_BULK,
+              title: count > MAX_BULK ? t("trash.purgeTooMany", { max: MAX_BULK }) : "",
+              onclick: () => void this.purge(),
+            },
+            count ? t("trash.purgeCount", { count }) : t("trash.purge"),
+          )
+        : null,
     );
+  }
+
+  /** Deletes the selection for good after the person confirms; the dialog shows a refusal and stays open. */
+  async purge() {
+    const { items, linked } = purgeItems(this.entries, this.selected);
+    if (!items.length || items.length > MAX_BULK) return;
+    const text = [t("trash.purgeText", { count: items.length }), linked ? t("trash.purgeWith", { count: linked }) : "", t("trash.purgeWarning")].filter(Boolean).join(" ");
+    /** @type {Promise<{ purged: number }> | null} */
+    let request = null;
+    await confirmAction(t("trash.purgeTitle", { count: items.length }), text, t("trash.purgeCount", { count: items.length }), async () => {
+      request = api("POST", "/trash/purge", { items });
+      try {
+        await request;
+      } catch (e) {
+        // The server's own reason (a project that still holds records), not the generic "changed meanwhile".
+        throw new FormError(trashErrorText(e));
+      }
+    });
+    // The dialog can be closed while the request runs: the purge still happens, so its outcome is shown either way.
+    /** @type {{ purged: number } | null} */
+    const res = request ? await /** @type {Promise<{ purged: number }>} */ (request).catch(() => null) : null;
+    if (!res || !this.isConnected) return;
+    const gone = new Set(items.map(entryKey));
+    this.entries = this.entries.filter((e) => !gone.has(entryKey(e)));
+    for (const k of gone) this.selected.delete(k);
+    this.outcome = null;
+    this.drawList();
+    showMessage(
+      t("trash.purged", {
+        count: /** @type {{ purged: number }} */ (res).purged,
+      }),
+    );
+    void this.load(false);
   }
 
   /** What the last Restore could not do, with the server's reasons, until the next action. */
@@ -523,7 +641,11 @@ const PROJECT_OPTIONS = 500;
 async function visibleProjects() {
   const schema = await loadSchema();
   const field = schema.entityTypes.find((x) => x.key === "project")?.displayField ?? null;
-  const res = await api("POST", "/query", { type: "project", ...(field ? { sort: [{ field, dir: "asc" }] } : {}), limit: PROJECT_OPTIONS });
+  const res = await api("POST", "/query", {
+    type: "project",
+    ...(field ? { sort: [{ field, dir: "asc" }] } : {}),
+    limit: PROJECT_OPTIONS,
+  });
   return (res.records ?? []).map((/** @type {{ id: number, fields: Record<string, unknown> }} */ r) => ({
     id: r.id,
     name: field && typeof r.fields[field] === "string" && r.fields[field] ? String(r.fields[field]) : `#${r.id}`,

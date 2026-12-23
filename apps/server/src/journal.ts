@@ -3,7 +3,7 @@
 
 import type pg from "pg";
 
-export type EventOp = "create" | "update" | "delete" | "restore" | "schema";
+export type EventOp = "create" | "update" | "delete" | "restore" | "schema" | "purge";
 
 export interface NewEvent {
   entityType: string;

@@ -791,7 +791,8 @@ async function liveLinks(c: pg.ClientBase, schema: LoadedSchema, value: unknown)
  * or an administrator; a value that is already on the record can be kept by anyone allowed to edit it (ADR-0013).
  */
 async function fileValue(c: pg.ClientBase, id: number, actor: { id: number | null; admin: boolean }, current: unknown, index: number, key: string, imageOnly = false) {
-  const r = await c.query("SELECT id, name, size, mime, uploaded_by FROM files WHERE id = $1", [id]);
+  // Held until commit: the file cleanup (ADR-0081) locks the row FOR UPDATE, so it waits for this write and then sees it.
+  const r = await c.query("SELECT id, name, size, mime, uploaded_by FROM files WHERE id = $1 FOR KEY SHARE", [id]);
   const f = r.rows[0];
   if (!f) throw new WriteError(index, `file ${id} does not exist`, key);
   const unchanged = typeof current === "object" && current !== null && (current as { id?: unknown }).id === id;

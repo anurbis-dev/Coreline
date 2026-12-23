@@ -5,6 +5,7 @@ import type pg from "pg";
 import type { Access } from "../auth/permissions.ts";
 import { queryRecords, QueryError } from "./query.ts";
 import { relatedRecords } from "./related.ts";
+import { seesPurged } from "./trash-purge.ts";
 import { loadSettings } from "../settings.ts";
 import { PROJECT_TYPE } from "../meta/meta.ts";
 import { noteTypeOf } from "./feeds.ts";
@@ -218,6 +219,19 @@ export async function activity(
       const list = [...ids];
       const res = await queryRecords(pool, access.schema, { type, filter: { field: "id", op: "in", value: list }, includeDeleted: true, limit: list.length }, access);
       for (const rec of res.records) visible.set(`${type}:${rec.id}`, t.displayField ? ((rec.fields[t.displayField] as string | null) ?? null) : null);
+      // Records deleted permanently keep their history (ADR-0081): shown to readers with unconditional view of the
+      // type, named by the value their purge event kept (the display field only when the reader may see it).
+      const gone = list.filter((id) => !visible.has(`${type}:${id}`));
+      if (gone.length && seesPurged(access, type)) {
+        const p = await pool.query(
+          "SELECT DISTINCT ON (entity_id) entity_id, changes FROM events WHERE entity_type = $1 AND entity_id = ANY($2::bigint[]) AND op = 'purge' ORDER BY entity_id, seq DESC",
+          [type, gone],
+        );
+        for (const row of p.rows) {
+          const name = t.displayField && t.fields.has(t.displayField) ? ((row.changes as Record<string, [unknown, unknown]>)[t.displayField]?.[0] ?? null) : null;
+          visible.set(`${type}:${row.entity_id}`, name == null ? null : String(name));
+        }
+      }
     }
     let stopped = false;
     for (const row of rows) {

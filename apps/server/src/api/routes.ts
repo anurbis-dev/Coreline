@@ -37,6 +37,7 @@ import { computeColumns, MAX_COLUMN_IDS, type ColumnSpec } from "../data/columns
 import { BulkError, bulkUpdate, MAX_BULK, undoTransaction, type BulkInput } from "../data/bulk.ts";
 import { duplicateRecords, MAX_DUPLICATE, type DuplicateInput } from "../data/duplicate.ts";
 import { listTrash, MAX_TRASH_PAGE, moveTrash, type TrashInput, type TrashMoveInput } from "../data/trash.ts";
+import { purgedRecord, purgeTrash, type CleanupQueue, type PurgeItem } from "../data/trash-purge.ts";
 import { registerPipelineRoutes } from "./pipeline-routes.ts";
 import { registerSchemaAdminRoutes } from "./schema-admin-routes.ts";
 import { registerViewRoutes } from "./view-routes.ts";
@@ -75,6 +76,8 @@ export interface ApiDeps {
   version?: string;
   /** Coreline Decks online, shared with the realtime hub (ADR-0050); without it no Deck is ever online. */
   decks?: DeckRouter;
+  /** Sends the file cleanup job after a permanent delete (ADR-0081); without it the worker's sweep picks the files up. */
+  cleanupQueue?: CleanupQueue;
 }
 
 declare module "fastify" {
@@ -529,6 +532,28 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
           },
         },
         async (req) => withSchemaRetry(req, (schema, access) => listTrash(deps.pool, schema, access, req.query as TrashInput)),
+      );
+      // Permanent delete (ADR-0081): administrators only; a `purge` event per record; cannot be undone.
+      api.post(
+        "/trash/purge",
+        {
+          schema: {
+            body: {
+              type: "object",
+              required: ["items"],
+              additionalProperties: false,
+              properties: {
+                items: {
+                  type: "array",
+                  minItems: 1,
+                  maxItems: MAX_BULK,
+                  items: { type: "object", required: ["type", "id"], additionalProperties: false, properties: { type: KEY, id: { type: "integer", minimum: 1 } } },
+                },
+              },
+            },
+          },
+        },
+        async (req) => withSchemaRetry(req, (schema, access) => purgeTrash(deps.pool, schema, { access }, (req.body as { items: PurgeItem[] }).items, { queue: deps.cleanupQueue ?? null })),
       );
 
       // Undo a whole journal transaction (a bulk edit, a batch, or an earlier undo).
@@ -1007,7 +1032,11 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
         const access = await accessOf(req);
         const res = await queryRecords(deps.pool, await schemas.get(), { type, filter: { field: "id", op: "is", value: id }, limit: 1, includeDeleted: true }, access);
         const record = res.records[0];
-        if (!record) return reply.code(404).send({ error: { code: "not_found", message: `${type} ${id} does not exist` } });
+        if (!record) {
+          // Deleted for good (ADR-0081): when and, for a reader who may see it, its name, so a link says so.
+          const purged = access.rows(type, "view") === "deny" ? null : await purgedRecord(deps.pool, await schemas.get(), access, type, id);
+          return reply.code(404).send({ error: { code: "not_found", message: purged ? `${type} ${id} was deleted permanently` : `${type} ${id} does not exist`, ...(purged ? { details: { purged } } : {}) } });
+        }
         return record;
       });
     },

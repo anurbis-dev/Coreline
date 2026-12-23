@@ -125,6 +125,7 @@ test("undo is offered once per transaction run, for record changes only", () => 
   const events = [event({ seq: 5, tx: 4 }), event({ seq: 4, tx: 4 }), event({ seq: 3, tx: 3 }), event({ seq: 2, tx: 2, entityType: "_settings" })];
   assert.deepEqual(events.map((_, i) => startsTx(events, i)), [true, false, true, true]);
   assert.deepEqual(events.map(undoable), [true, true, true, false]);
+  assert.equal(undoable(event({ op: "purge" })), false, "a permanent delete cannot be undone");
 });
 
 test("undo conflicts name the field and translate the reasons the server gives", () => {
