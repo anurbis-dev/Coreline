@@ -86,3 +86,18 @@ For the Filters panel's date presets and ranges:
   - `between [a, b]` means from the start of `a` to the end of `b`, and fixed and relative ends may be mixed.
 - They are resolved by the validator like the other relative dates: in the reader's time zone, never in role rules.
 - On date-times a period ends where the next one starts, exclusive (`gt` end is `gte` next start, `lte` end is `lt` next start; `in_calendar` is `gte` start and `lt` next start). Stored date-times keep microseconds and JavaScript compares milliseconds, so an inclusive last-millisecond end could make SQL and JavaScript disagree.
+
+## Amendment (2026-12-23): related records (ADR-0087)
+
+A node over the records of another type that link to the record, for automation conditions:
+
+```json
+{ "related": "task.entity", "match": "any" | "all" | "none", "where"?: <filter on task> }
+{ "related": "task.entity", "count": { "op": "is|is_not|gt|gte|lt|lte", "value": 3 }, "where"?: <filter on task> }
+```
+
+- `related` is `<type>.<link>`: a single or multi link of that type that can point at the record's type. Live records only.
+- `all` needs at least one related record (a shot with no tasks is not "all tasks Final"); `none` and `count` 0 hold for a record with none.
+- `where` is validated against the related type; related nodes nest at most 3 deep.
+- **Accepted only where the caller allows it** (`ValidationContext.related`); everywhere else (views, realtime, role rules, templates, query fields) the validator refuses it, since those places evaluate filters where related records are not at hand.
+- JavaScript: `evaluateFilter(filter, record, lookup, related)` takes a `RelatedLookup` (`(type, via, parent) => records`); without one a related node throws. SQL: `EXISTS` / `NOT EXISTS` / a counted subquery on the link (the query fields' shape, ADR-0070), with the reader's row condition on the related type when one is given. Shared cases: `RELATED_CASES` in `cases.ts`, run by both.

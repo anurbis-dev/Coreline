@@ -6,7 +6,7 @@
 // A negated leaf is written `(leaf) IS NOT TRUE`, which is never NULL.
 
 import type { QuerySpec } from "../data/query-fields.ts";
-import { LIST_TYPES, NEGATIVE_OF, NUMBER_TYPES, isEntityRef, type EntityRef, type FieldDef, type Operator, type ResolvedCondition, type ResolvedFilter } from "@coreline/shared";
+import { LIST_TYPES, NEGATIVE_OF, NUMBER_TYPES, isEntityRef, type EntityRef, type FieldDef, type Operator, type ResolvedCondition, type ResolvedFilter, type ResolvedRelated } from "@coreline/shared";
 
 export type FieldStorage =
   | { kind: "json"; key: string }
@@ -79,6 +79,11 @@ export function compileFilter(filter: ResolvedFilter, storage: StorageResolver, 
       }
       case "not":
         return node(f.child, !negate, alias, type, guarded);
+      case "related": {
+        // EXISTS and a count comparison are never NULL, so a plain NOT is the exact complement.
+        const sql = relatedSql(f, alias, guarded);
+        return negate ? `(NOT ${sql})` : sql;
+      }
       case "condition": {
         const positiveOp = NEGATIVE_OF[f.op];
         const op = positiveOp ?? f.op;
@@ -113,6 +118,40 @@ export function compileFilter(filter: ResolvedFilter, storage: StorageResolver, 
 
   function linkExprs(alias: string, owner: string, def: FieldDef): { id: string; type?: string } {
     return linkExpressions(storage, alias, owner, def);
+  }
+
+  /**
+   * Records of another type linking to the row at `alias` (ADR-0087), the same SQL shape as a query field (ADR-0070):
+   * served by the link's index. With row permissions, only records the reader may see count.
+   */
+  function relatedSql(r: ResolvedRelated, alias: string, guarded: boolean): string {
+    const c = `r${++aliasCounter}`;
+    const conds: string[] = [];
+    if (r.via.type === "entity") {
+      const link = linkExprs(c, r.type, r.via);
+      conds.push(`${link.id} = ${alias}.id`);
+      if (link.type) conds.push(`${link.type} = ${param(r.parent, "text")}`);
+    } else {
+      const list = fieldValueExpr(storage, c, r.type, r.via).expr;
+      conds.push(`${list} @> jsonb_build_array(jsonb_build_object('type', ${param(r.parent, "text")}::text, 'id', ${alias}.id))`);
+    }
+    conds.push(`${c}.deleted_at IS NULL`);
+    const rows = guarded ? options.rowFilter?.(r.type) : null;
+    if (rows) conds.push(node(rows, false, c, r.type, false));
+    const from = `FROM ${storage.table(r.type)} ${c} WHERE ${conds.join(" AND ")}`;
+    switch (r.match) {
+      case "any":
+        return `EXISTS (SELECT 1 ${from} AND ${node(r.where, false, c, r.type, guarded)})`;
+      case "none":
+        return `(NOT EXISTS (SELECT 1 ${from} AND ${node(r.where, false, c, r.type, guarded)}))`;
+      case "all":
+        // At least one, and none that does not match (the negated filter is null-safe).
+        return `(EXISTS (SELECT 1 ${from}) AND NOT EXISTS (SELECT 1 ${from} AND ${node(r.where, true, c, r.type, guarded)}))`;
+      case "count": {
+        const ops = { is: "=", is_not: "<>", gt: ">", gte: ">=", lt: "<", lte: "<=" } as const;
+        return `((SELECT count(*) ${from} AND ${node(r.where, false, c, r.type, guarded)}) ${ops[r.count!.op]} ${param(r.count!.value, "bigint")})`;
+      }
+    }
   }
 
   function valueExpr(alias: string, owner: string, def: FieldDef): { expr: string; cast: string } {

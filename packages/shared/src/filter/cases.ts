@@ -55,6 +55,8 @@ export const CASE_RECORDS: readonly EntityRecord[] = [
   rec("shot", 1, { project: ref("project", 1), code: "sh010", sequence: "sq01", cut_in: 1001, status: "ip" }),
   rec("shot", 2, { project: ref("project", 1), code: "sh020", sequence: "sq01", cut_in: 1009, status: "fin" }),
   rec("shot", 3, { project: ref("project", 1), code: "sh030", sequence: "sq02", status: null }),
+  // A shot with no tasks (related-record cases, ADR-0087).
+  rec("shot", 4, { project: ref("project", 1), code: "sh040", sequence: "sq02", status: "wtg" }),
   rec("asset", 1, { project: ref("project", 1), code: "hero", asset_type: "char" }),
   rec("asset", 2, { project: ref("project", 2), code: "Ship", asset_type: "prop" }),
   rec("task", 1, {
@@ -207,4 +209,42 @@ export const FILTER_CASES: readonly FilterCase[] = [
   { name: "search a link only", filter: { search: "sq02", fields: ["entity:shot.sequence"] }, expect: [6] },
   { name: "empty search matches all", filter: { search: "  " }, expect: [1, 2, 3, 4, 5, 6, 7] },
   { name: "search inside groups", filter: { and: [{ search: "sh010" }, { or: [{ field: "status", op: "is", value: "rev" }, { field: "bid", op: "gt", value: 2 }] }] }, expect: [1, 2] },
+];
+
+/** A related-record case (ADR-0087): the filter is on `type`, and `expect` lists ids of that type. */
+export interface RelatedCase {
+  name: string;
+  type: string;
+  filter: Filter;
+  expect: readonly number[];
+}
+
+/** Shared cases for related nodes; validated with `related: true`. Tasks per shot: 1 → 1 (ip), 2 (rev); 2 → 3 (fin); 3 → 6 (wtg); 4 → none. */
+export const RELATED_CASES: readonly RelatedCase[] = [
+  { name: "any related matches", type: "shot", filter: { related: "task.entity", match: "any", where: { field: "status", op: "is", value: "ip" } }, expect: [1] },
+  { name: "all related match", type: "shot", filter: { related: "task.entity", match: "all", where: { field: "status", op: "in", value: ["ip", "rev"] } }, expect: [1] },
+  { name: "all needs at least one related record", type: "shot", filter: { related: "task.entity", match: "all", where: { field: "status", op: "is", value: "fin" } }, expect: [2] },
+  { name: "none related matches includes records with none", type: "shot", filter: { related: "task.entity", match: "none", where: { field: "status", op: "is", value: "ip" } }, expect: [2, 3, 4] },
+  { name: "none without a filter means no related records", type: "shot", filter: { related: "task.entity", match: "none" }, expect: [4] },
+  { name: "any without a filter means some related record", type: "shot", filter: { related: "task.entity", match: "any" }, expect: [1, 2, 3] },
+  { name: "all with a negated filter", type: "shot", filter: { related: "task.entity", match: "all", where: { not: { field: "status", op: "is", value: "fin" } } }, expect: [1, 3] },
+  { name: "not over a related node", type: "shot", filter: { not: { related: "task.entity", match: "any", where: { field: "status", op: "is", value: "ip" } } }, expect: [2, 3, 4] },
+  { name: "not over all", type: "shot", filter: { not: { related: "task.entity", match: "all", where: { field: "status", op: "is", value: "fin" } } }, expect: [1, 3, 4] },
+  { name: "count is zero", type: "shot", filter: { related: "task.entity", count: { op: "is", value: 0 } }, expect: [4] },
+  { name: "count gte", type: "shot", filter: { related: "task.entity", count: { op: "gte", value: 2 } }, expect: [1] },
+  { name: "count of matching lt", type: "shot", filter: { related: "task.entity", count: { op: "lt", value: 1 }, where: { field: "status", op: "is_not", value: "fin" } }, expect: [2, 4] },
+  { name: "count is_not", type: "shot", filter: { related: "task.entity", count: { op: "is_not", value: 1 } }, expect: [1, 4] },
+  { name: "related with the record's own fields", type: "shot", filter: { and: [{ field: "status", op: "is", value: "ip" }, { related: "task.entity", match: "all", where: { field: "status", op: "in", value: ["ip", "rev"] } }] }, expect: [1] },
+  { name: "related inside or", type: "shot", filter: { or: [{ field: "status", op: "is", value: "wtg" }, { related: "task.entity", match: "any", where: { field: "status", op: "is", value: "fin" } }] }, expect: [2, 4] },
+  { name: "related filter with a path", type: "shot", filter: { related: "task.entity", match: "any", where: { field: "entity:shot.code", op: "is", value: "sh020" } }, expect: [2] },
+  { name: "a multi-target link counts only its own type", type: "asset", filter: { related: "task.entity", count: { op: "gte", value: 2 } }, expect: [] },
+  { name: "a multi-target link reaches its records", type: "asset", filter: { related: "task.entity", match: "any" }, expect: [1, 2] },
+  { name: "through a multi link", type: "person", filter: { related: "task.assignees", match: "any", where: { field: "status", op: "is", value: "ip" } }, expect: [1] },
+  { name: "count through a multi link", type: "person", filter: { related: "task.assignees", count: { op: "gte", value: 2 } }, expect: [1, 3] },
+  {
+    name: "nested related",
+    type: "project",
+    filter: { related: "shot.project", match: "any", where: { related: "task.entity", match: "any", where: { field: "status", op: "is", value: "fin" } } },
+    expect: [1],
+  },
 ];

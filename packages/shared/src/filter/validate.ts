@@ -6,7 +6,7 @@ import { TEXT_TYPES, findField, isEntityRef, type EntityRef, type FieldDef, type
 const ME_UNSUPPORTED = Symbol("me unsupported");
 const isNoRecord = (v: unknown): boolean =>
   (isEntityRef(v) && v.id === NO_RECORD_ID) || (Array.isArray(v) && v.length > 0 && v.every((x) => isEntityRef(x) && x.id === NO_RECORD_ID));
-import { OPERATORS_BY_TYPE, RELATIVE_DATE_OPS, isAnd, isCondition, isNot, isOr, isSearch, type Condition, type Filter, type Operator } from "./types.ts";
+import { COUNT_OPS, OPERATORS_BY_TYPE, RELATED_MATCHES, RELATIVE_DATE_OPS, isAnd, isCondition, isNot, isOr, isRelated, isSearch, type Condition, type CountOp, type Filter, type Operator, type RelatedMatch } from "./types.ts";
 import { isRelativeValue, resolveRelative } from "./dates.ts";
 
 /** Most parts a search node may have, and the longest search text. */
@@ -29,10 +29,24 @@ export interface ResolvedCondition {
   op: Operator;
   value: unknown;
 }
+/**
+ * Records of `type` whose link `via` points at the record (of type `parent`), compared as a whole (ADR-0087).
+ * `match` "count" compares how many match `where` with `count`.
+ */
+export interface ResolvedRelated {
+  kind: "related";
+  type: string;
+  via: FieldDef;
+  parent: string;
+  match: RelatedMatch | "count";
+  count?: { op: CountOp; value: number };
+  where: ResolvedFilter;
+}
 export type ResolvedFilter =
   | { kind: "and"; children: readonly ResolvedFilter[] }
   | { kind: "or"; children: readonly ResolvedFilter[] }
   | { kind: "not"; child: ResolvedFilter }
+  | ResolvedRelated
   | ResolvedCondition;
 
 export interface FilterError {
@@ -44,6 +58,8 @@ export interface FilterError {
 export type ValidationResult = { ok: true; filter: ResolvedFilter } | { ok: false; errors: FilterError[] };
 
 const MAX_DEPTH = 32;
+/** How deep related nodes may nest inside each other (ADR-0087). */
+export const MAX_RELATED_DEPTH = 3;
 
 /** The instant one millisecond after an ISO instant (the start of the next calendar period after its last millisecond). */
 const afterInstant = (iso: string): string => new Date(Date.parse(iso) + 1).toISOString();
@@ -67,6 +83,11 @@ export interface ValidationContext {
   relativeDates?: boolean;
   /** Projects the user is a member of: what `{ "myProjects": true }` stands for (ADR-0022). */
   myProjects?: readonly number[];
+  /**
+   * Whether related nodes (aggregates over the records linking here, ADR-0087) are accepted. Off by default: only
+   * callers that can evaluate them where they run allow them (automation rules).
+   */
+  related?: boolean;
 }
 
 /** The built-in project type's key (the one entity type that exists in every schema). */
@@ -78,10 +99,10 @@ export const NO_RECORD_ID = -1;
 export function validateFilter(filter: unknown, schema: Schema, entityType: string, context: ValidationContext = {}): ValidationResult {
   const errors: FilterError[] = [];
   if (!schema[entityType]) return { ok: false, errors: [{ at: "", message: `unknown entity type "${entityType}"` }] };
-  const resolved = walk(filter, "", 0);
+  const resolved = walk(filter, "", 0, entityType, 0);
   return errors.length === 0 && resolved ? { ok: true, filter: resolved } : { ok: false, errors };
 
-  function walk(node: unknown, at: string, depth: number): ResolvedFilter | undefined {
+  function walk(node: unknown, at: string, depth: number, type: string, relatedDepth: number): ResolvedFilter | undefined {
     if (depth > MAX_DEPTH) return fail(at, `filter is nested deeper than ${MAX_DEPTH} levels`);
     if (typeof node !== "object" || node === null || Array.isArray(node)) return fail(at, "expected an object");
     const keys = Object.keys(node);
@@ -91,21 +112,54 @@ export function validateFilter(filter: unknown, schema: Schema, entityType: stri
       const list: unknown = isAnd(f) ? f.and : (f as { or: unknown }).or;
       if (keys.length !== 1) return fail(at, `"${kind}" node must have no other keys`);
       if (!Array.isArray(list)) return fail(`${at}/${kind}`, "expected an array");
-      const children = list.map((c, i) => walk(c, `${at}/${kind}/${i}`, depth + 1));
+      const children = list.map((c, i) => walk(c, `${at}/${kind}/${i}`, depth + 1, type, relatedDepth));
       return children.every((c) => c !== undefined) ? { kind, children: children as ResolvedFilter[] } : undefined;
     }
     if (isNot(f)) {
       if (keys.length !== 1) return fail(at, `"not" node must have no other keys`);
-      const child = walk(f.not, `${at}/not`, depth + 1);
+      const child = walk(f.not, `${at}/not`, depth + 1, type, relatedDepth);
       return child && { kind: "not", child };
     }
-    if (isSearch(f)) return search(f.search, (f as { fields?: unknown }).fields, keys, at, depth);
-    if (isCondition(f)) return condition(f, at);
+    if (isSearch(f)) return search(f.search, (f as { fields?: unknown }).fields, keys, at, depth, type, relatedDepth);
+    if (isRelated(f)) return related(f as unknown as Record<string, unknown>, keys, at, depth, type, relatedDepth);
+    if (isCondition(f)) return condition(f, at, type);
     return fail(at, `expected "and", "or", "not", "search", or a condition with "field"`);
   }
 
+  /** Records of another type linking to this one, compared as a whole (ADR-0087). */
+  function related(f: Record<string, unknown>, keys: string[], at: string, depth: number, type: string, relatedDepth: number): ResolvedFilter | undefined {
+    if (!context.related) return fail(at, "related records are not allowed here");
+    const extra = keys.filter((k) => k !== "related" && k !== "match" && k !== "count" && k !== "where");
+    if (extra.length) return fail(at, `unknown keys: ${extra.join(", ")}`);
+    if (relatedDepth >= MAX_RELATED_DEPTH) return fail(at, `related records nest at most ${MAX_RELATED_DEPTH} levels deep`);
+    const path = f.related;
+    if (typeof path !== "string" || !/^[^.]+\.[^.]+$/.test(path)) return fail(`${at}/related`, 'expected "<type>.<link field>"');
+    const [relType = "", viaKey = ""] = path.split(".");
+    if (!schema[relType]) return fail(`${at}/related`, `unknown entity type "${relType}"`);
+    const via = findField(schema, relType, viaKey);
+    if (!via) return fail(`${at}/related`, `unknown field "${viaKey}" on "${relType}"`);
+    if ((via.type !== "entity" && via.type !== "multi_entity") || !via.targets?.includes(type)) return fail(`${at}/related`, `"${relType}.${viaKey}" is not a link that can point at "${type}"`);
+    if ((f.match === undefined) === (f.count === undefined)) return fail(at, 'give either "match" or "count"');
+    let match: RelatedMatch | "count";
+    let count: { op: CountOp; value: number } | undefined;
+    if (f.match !== undefined) {
+      if (!(RELATED_MATCHES as readonly unknown[]).includes(f.match)) return fail(`${at}/match`, `expected ${RELATED_MATCHES.join(", ")}`);
+      match = f.match as RelatedMatch;
+    } else {
+      const c = f.count as { op?: unknown; value?: unknown } | null;
+      if (typeof c !== "object" || c === null || Array.isArray(c) || Object.keys(c).some((k) => k !== "op" && k !== "value")) return fail(`${at}/count`, 'expected { "op", "value" }');
+      if (!(COUNT_OPS as readonly unknown[]).includes(c.op)) return fail(`${at}/count/op`, `expected ${COUNT_OPS.join(", ")}`);
+      if (typeof c.value !== "number" || !Number.isInteger(c.value) || c.value < 0) return fail(`${at}/count/value`, "expected a whole number, 0 or more");
+      match = "count";
+      count = { op: c.op as CountOp, value: c.value };
+    }
+    const where = f.where === undefined ? ({ kind: "and", children: [] } as const) : walk(f.where, `${at}/where`, depth + 1, relType, relatedDepth + 1);
+    if (!where) return undefined;
+    return { kind: "related", type: relType, via, parent: type, match, ...(count ? { count } : {}), where };
+  }
+
   /** A search node is shorthand: every part must be contained in one of the fields (and / or of "contains"). */
-  function search(text: unknown, fields: unknown, keys: string[], at: string, depth: number): ResolvedFilter | undefined {
+  function search(text: unknown, fields: unknown, keys: string[], at: string, depth: number, type: string, relatedDepth: number): ResolvedFilter | undefined {
     if (keys.some((k) => k !== "search" && k !== "fields")) return fail(at, `"search" node takes only "search" and "fields"`);
     if (typeof text !== "string" || text.length > SEARCH_LIMITS.length) return fail(`${at}/search`, `expected text of at most ${SEARCH_LIMITS.length} characters`);
     const parts = [...new Set(text.trim().split(/\s+/).filter(Boolean))];
@@ -113,23 +167,23 @@ export function validateFilter(filter: unknown, schema: Schema, entityType: stri
     let list: string[];
     if (fields === undefined) {
       // Query fields (ADR-0070) only when named: each would be a lookup per record, and they hold other records' text.
-      list = (schema[entityType]?.fields ?? []).filter((d) => TEXT_TYPES.has(d.type) && d.type !== "longtext" && d.type !== "color" && !d.computed).map((d) => d.key);
-      if (!list.length) return fail(`${at}/search`, `"${entityType}" has no text fields to search; give "fields"`);
+      list = (schema[type]?.fields ?? []).filter((d) => TEXT_TYPES.has(d.type) && d.type !== "longtext" && d.type !== "color" && !d.computed).map((d) => d.key);
+      if (!list.length) return fail(`${at}/search`, `"${type}" has no text fields to search; give "fields"`);
     } else {
       if (!Array.isArray(fields) || fields.length === 0 || fields.length > 20 || fields.some((x) => typeof x !== "string")) return fail(`${at}/fields`, "expected 1 to 20 field paths");
       list = fields as string[];
     }
     const node: Filter = { and: parts.map((part) => ({ or: list.map((field) => ({ field, op: "contains" as const, value: part })) })) };
-    return walk(node, at, depth + 1);
+    return walk(node, at, depth + 1, type, relatedDepth);
   }
 
-  function condition(c: Condition, at: string): ResolvedFilter | undefined {
+  function condition(c: Condition, at: string, type: string): ResolvedFilter | undefined {
     const extra = Object.keys(c).filter((k) => k !== "field" && k !== "op" && k !== "value");
     if (extra.length > 0) return fail(at, `unknown keys: ${extra.join(", ")}`);
     if (typeof c.field !== "string" || c.field === "") return fail(`${at}/field`, "expected a field path");
     const segments = c.field.split(".");
     const steps: PathStep[] = [];
-    let owner = entityType;
+    let owner = type;
     for (const [i, segment] of segments.entries()) {
       const [key = "", typeHint] = segment.split(":");
       const def = findField(schema, owner, key);

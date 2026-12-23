@@ -54,7 +54,24 @@ export interface SearchNode {
   search: string;
   fields?: string[];
 }
-export type Filter = AndNode | OrNode | NotNode | SearchNode | Condition;
+/** How a related node compares the records linking to a record (ADR-0087). */
+export const RELATED_MATCHES = ["any", "all", "none"] as const;
+export type RelatedMatch = (typeof RELATED_MATCHES)[number];
+/** Comparisons a related node's `count` takes. */
+export const COUNT_OPS = ["is", "is_not", "gt", "gte", "lt", "lte"] as const;
+export type CountOp = (typeof COUNT_OPS)[number];
+/**
+ * Records of another type that link to the record (ADR-0087): `related` is "<type>.<link>", the link being a single or
+ * multi link of that type that can point at the record. With `match`: any / none / all of them (all needs at least
+ * one) match `where`; with `count`: how many match `where`. Accepted only where the validator's caller allows it.
+ */
+export interface RelatedNode {
+  related: string;
+  match?: RelatedMatch;
+  count?: { op: CountOp; value: number };
+  where?: Filter;
+}
+export type Filter = AndNode | OrNode | NotNode | SearchNode | RelatedNode | Condition;
 
 const NULL_OPS = ["is_null", "is_not_null"] as const;
 const TEXT_OPS = ["is", "is_not", "in", "not_in", "contains", "not_contains", "starts_with", "ends_with", ...NULL_OPS] as const;
@@ -104,3 +121,4 @@ export const isOr = (f: Filter): f is OrNode => "or" in f;
 export const isNot = (f: Filter): f is NotNode => "not" in f;
 export const isCondition = (f: Filter): f is Condition => "field" in f;
 export const isSearch = (f: Filter): f is SearchNode => "search" in f;
+export const isRelated = (f: Filter): f is RelatedNode => "related" in f;
