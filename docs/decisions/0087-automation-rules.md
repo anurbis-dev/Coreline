@@ -1,0 +1,216 @@
+# ADR-0087: Built-in automation rules
+
+- Status: accepted
+- Date: 2026-12-23
+
+## Context
+
+The owner decided (2026-12-23) that built-in automation comes before webhooks. In their words: "change a field by a condition on the state of other fields, on its own entity and on other entities". Typical rules in a studio:
+
+- a shot becomes Final when all its tasks are Final or Omitted;
+- a shot goes In progress when any of its tasks is In progress;
+- when a shot is Omitted, all its tasks are Omitted;
+- when a version is submitted for review, its task goes to Pending review;
+- a task's due date follows its shot's delivery date (copy a field down);
+- when a task becomes Final, the date it happened is stamped.
+
+What exists today:
+
+- **Status rollups (ADR-0058).** A status field may carry `settings.rollup`: a read-time suggestion ("3/5 final") and, opt-in with `auto: true`, a follower of the journal that writes the parent's status after its children change. The follower runs after commit, in its own transactions, as the server (actor null). That is one hard-coded rule shape (parent status from children status), with no condition on other fields, no action on children, and a second transaction: the user's Undo does not take the parent back, and for a moment readers see the child changed and the parent not yet.
+- **Code-level invariants in the write path:** the Trash cascade (ADR-0076), dependency cycles and link terms (ADR-0058, ADR-0075), milestone alignment (ADR-0075), the review note mirror (ADR-0042), task templates applied on create (ADR-0058), and the Gantt's planned shifts (ADR-0071). They keep the data model consistent; they are not studio configuration.
+- **The single write path** `applyBatch` (ADR-0007): one transaction, events appended last, journal transactions undone with `POST /api/undo` (ADR-0017). Events already carry `source` (ADR-0079), so derived changes can be told apart.
+- **The filter language (ADR-0006)** reaches up single links (`entity:shot.status`) but has no way to say "all / any / how many of the records linking here". Query fields (ADR-0070) compute such aggregates per reader, but each needs a field defined first.
+
+How other tools do it, and what to keep:
+
+- **Jira Automation:** trigger (field value changed, issue created, ...), conditions (JQL, "related issues"), actions (edit issue, edit parent / sub-tasks / linked issues), smart values for copying. Rules run asynchronously after the change, with an audit log per rule. Loops are cut by a rule not reacting to rule changes unless opted in, and by a service limit. Good: the trigger / condition / action shape, branches over related records, the audit log. Weak: asynchronous runs are invisible to Undo and race with the next user edit.
+- **Asana rules:** trigger + condition + action per project, simple and readable. Good: plain language in the UI. Weak: no aggregates over related records.
+- **Airtable automations:** trigger "when record matches conditions" / "when record updated" (optionally only for listed fields), actions "update record(s)". Good: "only when these fields change" keeps rules cheap and predictable.
+- **ShotGrid:** status cascades are code in the event daemon (Python), or "pipeline toolkit" hooks. Good: the cascade semantics studios know (task → shot → sequence). Weak: code, run out of process, no undo, no audit.
+
+Constraints: rule 1 (rules are data, no entity type in code), rule 2 (every change journaled in the same transaction), rule 3 (no field a reader may not see in any response, event or cache), rule 4 (one filter language, SQL and JavaScript agreeing), rule 5 (deltas), rule 6 (write latency budget).
+
+## Options considered
+
+1. **Asynchronous rules following the journal** (like ADR-0058's rollup follower, Jira, a webhook consumer).
+   - The user's write stays as fast as today.
+   - Rule changes are a second transaction by the server: one Undo does not take them back, readers briefly see half the change, and a rule racing the next user edit needs conflict retries. Errors are only in a log the user never sees.
+2. **Rules inside the triggering write transaction.**
+   - The user change and everything rules make of it commit together, are one journal transaction, and are undone together.
+   - Conditions see exactly the state being committed, including other changes of the same batch (a bulk edit of 40 tasks evaluates its shot once, after all 40).
+   - Cost: rule evaluation is added to write latency, and a slow rule slows every write of its type. This is bounded by the trigger filter (only rules whose trigger matches run any SQL), one statement per rule and round (not per record), and the limits below; measured in the engine PR against the budget below.
+3. **Code hooks (scripts) run by the server.** Most flexible, but it breaks rule 1 for studios, needs a sandbox, and cannot be checked or tested from the admin panel. Skipped (ShotGrid's daemon is what the parity plan rethinks, not copies).
+
+## Decision
+
+Option 2: rules are metadata, run by the server inside the transaction of the change that triggers them, with the guards below. Webhooks (later) follow the journal asynchronously; they are a different need (reaching outside), not a second way to write data.
+
+### A rule (schema is data)
+
+Rules live in the metadata table `automation_rules` (migration 0038), edited in Admin → Automation and with `coreline automation`, never in code. A rule has a stable `key` (`KEY_RE`, unique, never reused while the rule exists, retired rules included), a display `name`, an optional `description`, the entity type it is about (its **subject** type), `enabled`, a `position` (run order) and a definition:
+
+```json
+{
+  "key": "shot_final_when_tasks_final",
+  "name": "Shot is Final when all its tasks are",
+  "type": "shot",
+  "projects": null,
+  "triggers": [
+    { "on": "related", "via": "task.entity", "fields": ["status"] }
+  ],
+  "condition": { "and": [
+    { "field": "status", "op": "is_not", "value": "fin" },
+    { "related": "task.entity", "match": "all", "where": { "field": "status", "op": "in", "value": ["fin", "omt"] } }
+  ] },
+  "actions": [
+    { "target": "self", "set": { "status": "fin" } }
+  ]
+}
+```
+
+**Triggers** (the rule is considered when any trigger matches a change in the transaction):
+
+- `{ "on": "create" }`: a record of the subject type was created.
+- `{ "on": "update", "fields"?: [keys] }`: a record of the subject type changed; with `fields`, only when one of them changed (Airtable's "only when these fields change"). A restore counts as an update of every field.
+- `{ "on": "related", "via": "<type>.<link>", "fields"?: [keys] }`: a record of `<type>` whose `<link>` points at the subject was created, deleted, restored, linked or unlinked (both the old and the new target are subjects), or had one of `fields` changed (any field without `fields`). `<link>` is a single or multi link of `<type>` that can point at the subject type. This is how "a task changed, look at its shot" is said: the rule is written from the shot's side, so its condition and actions read naturally ("all its tasks", "this shot").
+
+**Condition:** a filter on the subject type in the one filter language (ADR-0006), with every feature a saved view has (paths up links, relative dates counted at run time in UTC, `{ "me": true }` as the acting user's person), plus a new node for related records:
+
+```json
+{ "related": "task.entity", "match": "any" | "all" | "none", "where"?: <filter on task> }
+{ "related": "task.entity", "count": { "op": "gte", "value": 3 }, "where"?: <filter on task> }
+```
+
+- `match: "any"`: at least one related record matches `where`; `"none"`: no related record does; `"all"`: there is at least one related record and every one matches. A shot with no tasks is not "all tasks Final" (ADR-0058's rollups count the same way; vacuous truth would make every empty shot Final).
+- `count` compares the number of related records matching `where` with `is`, `is_not`, `gt`, `gte`, `lt`, `lte`.
+- Related means live (not deleted) records of the type whose link points at the record, for a multi link: whose list holds it.
+- `where` may use paths and nested `related` nodes up to a depth of 3.
+- It is part of `packages/shared` (types, validator, JavaScript evaluator with a lookup for related records) and of the server's SQL compiler (`EXISTS` / `NOT EXISTS` / a counted subquery on the link, the same SQL shape as query fields, served by the link's index), and both pass the same new shared cases (rule 4).
+- **Where it is accepted:** the validator takes it only when its caller allows it (`ValidationContext.related`). In this decision only automation conditions and action targets allow it. Saved views, realtime subscriptions and role rules still refuse it: a view with it would need realtime to re-evaluate a parent on every child change and a reader-specific related set (that is what query fields already do, ADR-0070); a later ADR can open it for views.
+- Query fields may be named in conditions; they are computed as for a reader with no row conditions (see Permissions).
+
+**Actions** (at most 10 per rule), applied in order to every subject that matches:
+
+- `target`:
+  - `"self"`: the subject;
+  - `{ "link": "<path>" }`: the record reached through single links, up to 3 hops (`"entity:shot"`, `"entity:shot.sequence"`); nothing when a link is empty;
+  - `{ "related": "<type>.<link>", "where"?: <filter> }`: the subject's related records of that type, optionally filtered ("all tasks of the shot that are not Final").
+- `set`: `{ field: value }`. A value is
+  - a literal, checked against the target field when the rule is saved (a status key must be one of the list's statuses, a link must name a live record);
+  - a dynamic value as for field defaults (ADR-0030): `{ "today": true }`, `{ "now": true }`, `{ "me": true }` (the acting user's person; empty for a write with no user);
+  - a copy from the subject, `{ "copy": "<path on the subject>" }`, optionally shifted, `{ "copy": "start", "add": 5 }` (numbers, durations; days on dates), with the field types matching (checked on save);
+  - `null` to clear.
+- `compute`: the write path's own computed changes (ADR-0017, ADR-0043): `{ "add": n }`, `{ "append": [...] }`, `{ "remove": [...] }`.
+- A target field may not be built in (`id`, `created_at`, `updated_at`), `project` (a rule never moves records between projects), a query field, or a file / image field.
+
+A rule may also be limited to `projects` (a list of project ids; null means every project): it runs only for subjects in those projects. Studio-wide types run everywhere.
+
+Saving a rule validates it against the schema: types, links, fields, operators and values, with errors pointing into the definition (`/actions/0/set/status`). Rules that a later schema change broke (a field retired or retyped) are not blocked from being broken: such a rule is marked **broken** with the reason when the schema loads, never runs, and shows as broken in the admin list and `coreline automation list`. Making schema changes wait on rules would make every schema edit check every rule, and rules are cheap to fix or disable.
+
+### Running: inside the write transaction
+
+`applyBatch` runs rules after the batch's own operations and its extensions (template tasks), before the journal is appended:
+
+1. **Changes of round 0** are the batch's own results (record before and after, changed fields).
+2. **Matching triggers** is done in memory: rules are compiled when the schema loads (`LoadedSchema.automation`, indexed by subject type and by `via` type), so a write whose types no rule watches pays nothing: no query, no allocation beyond a map lookup.
+3. **For each triggered rule, in order** (`position`, then id), its subjects (deduplicated, in id order) are locked (`SELECT ... FOR NO KEY UPDATE`, which also makes concurrent writers of children take turns on the parent, see Concurrency), then the condition is evaluated for all of them in **one statement** (`WHERE id = ANY($1) AND <condition>`), in SQL, inside the transaction, so it sees the batch's uncommitted changes.
+4. **Actions** of matching subjects are turned into ordinary write operations (`update` without version, last write wins, as bulk edits do) and run through `applyOpsIn` without an `Access` (see Permissions), inside a savepoint per rule. Every value goes through the same validation as any write (choices, required, unique, project field switches, dependency cycles). Unchanged values write nothing.
+5. **The changes rules made** are round 1; rules triggered by them run, and so on.
+
+**Loop and cascade safety:**
+
+- **A rule acts at most once per subject per transaction.** It may be evaluated again in a later round (its aggregate may have changed), but once it has written for a subject it does not write for that subject again. With a finite number of rules and subjects (actions only update, never create), every cascade ends.
+- **At most 8 rounds.** A rule that would still fire in round 9 does not; the run log records "cascade deeper than 8 rounds" for it. This is a backstop: real chains are 2–3 deep (task → shot → sequence).
+- **At most 20,000 rule-written operations per transaction** (the Trash cascade's limit, ADR-0076), and 5,000 targets per action; beyond, the rule's savepoint is rolled back and the error logged.
+- **Deterministic order:** rules by `position` then id, subjects by id, actions in their order, targets by id. Two rules setting the same field in one round: the later rule wins, and both writes are in the journal.
+- Rules react to changes other rules made (needed for chains); a rule never reacts to its own writes on the same subject (the "acts once" guard).
+
+**A rule that fails** (a value refused by validation, a target over the limit, a cycle) is rolled back to its savepoint; the user's change and the other rules' changes still commit. The failure is in the rule's run log, and an administrator's write answer lists it (`automation.failed`). A misconfigured rule must not stop artists' work, and an error visible in the admin panel is better than a refused save the artist cannot fix. Errors that are not refusals (a lost connection, a bug) fail the whole write as today.
+
+**Writes that run no rules:** Undo and redo (they restore an exact journaled state, rule changes included, see Undo); dry runs that collect refusals (ADR-0085), which check the user's own operations only; schema, settings and pipeline changes (not record writes). Imports, bulk edits, template application, Gantt moves, the rollup follower and the CLI all go through `applyBatch` and run rules.
+
+### Journal, attribution and Undo
+
+- Every change a rule makes is an ordinary event in the **same journal transaction** (`tx_seq`) as the triggering change: appended in the same `EventBuffer`, so commit order stays `seq` order (ADR-0007).
+- **Attribution:** the event's `actor_id` is the user who made the triggering change (null for system writes), `source` is `automation`, and the new nullable column `events.rule_id` (migration 0038; nullable without a default, so no table rewrite) names the rule. The journal, the activity feed and field history show "by rule *name*, on behalf of Ann" to administrators and "by automation, on behalf of Ann" to others (rule names are configuration and may mention fields a reader cannot see).
+- **Undo** of the transaction reverts the user's changes and the rules' changes together (it is one journal transaction). The author check (author or administrator) holds since rule events carry the author's id. Fields that only rules changed in that transaction are reverted without the user's permission checks (they go back to their exact earlier values, which the user's action caused; this grants no new power), and their undo events keep `source = automation` and the `rule_id`, so a redo treats them the same way. Fields the user changed are reverted with their permissions as today. Conflicts (a field changed again since) are reported as today. Undo runs no rules.
+
+### Permissions
+
+- **Rules run as the system:** their writes are not limited by the acting user's role. A rule exists to keep data consistent for everyone ("the shot is Final when its tasks are"), and an artist who may set their task Final but not the shot's status must still get the shot updated. Running rules with the user's rights would make the result depend on who clicked, which is the opposite of a rule. Conditions and aggregates also see every record, for the same reason (the written value is shared), like ADR-0058's rollup automation.
+- **So only administrators create, edit, enable, order, test and read rules** and their run logs (all routes and CLI commands answer 403 to others). A rule is a standing permission to write; giving it to non-administrators would let anyone widen their own rights.
+- **No leaks (rule 3):**
+  - The write answer returns the user's own records as they are after the rules ran (so the next edit has the right version), stripped to the fields the user may see, as today. Records only rules changed are not returned; clients learn about them through realtime.
+  - Rule events go through the realtime hub like any event: each reader gets deltas only for records and fields they may see.
+  - `automation.failed` details (rule names, fields, messages) are in the answer for administrators only; others get only a count.
+  - Rule events carry no data a normal event of the same change would not.
+
+### Concurrency
+
+- Subjects are locked before their condition is evaluated. In PostgreSQL's READ COMMITTED each statement sees what was committed before it started, so two transactions setting the last two tasks of a shot Final at the same time take turns on the shot's row lock, and the second evaluates "all tasks Final" after the first committed: the shot becomes Final. Without the lock both would see the other's task as not Final (write skew) and the shot would stay as it was.
+- Locks are taken in a fixed order (rule order, then subject id), but two transactions walking the same records from different ends (a task edit locking task then shot; a shot edit whose rule locks the shot then its tasks) can still deadlock. PostgreSQL detects it within `deadlock_timeout` (1 s) and aborts one; the server retries such a write once from the start when its batch has no callbacks that cannot run twice (plain batches, bulk edits, undo, imports), else answers 409 so the client offers "try again".
+
+### Existing cascades and rollups
+
+- **Rollup suggestions (ADR-0058)** stay: a read-time, per-reader summary is a different thing from a stored value.
+- **Rollup automation (`settings.rollup.auto`)** is superseded by rules. It keeps working for servers that use it (the follower stays), but new configurations use rules. The field dialog's "write automatically" checkbox is replaced by "Create automation rules from this rollup", which writes the equivalent rules (one per rollup rule, each with the negated conditions of the rules before it, and one for `else`, all triggered by `related` changes of the rollup's `field` and links) and switches `auto` off, in one transaction; `coreline automation from-rollup TYPE FIELD` does the same. The follower is removed in a later release once no server uses `auto`.
+- **Code-level invariants stay in code:** the Trash cascade, dependency checks, link terms, milestone alignment, the review note mirror and template tasks are not studio policy; turning them into editable rules would let a studio break the data model. Rules run after them and see their results.
+
+### Admin panel
+
+Admin → Automation (desktop first; on a phone the list and the editor stack in one column and stay usable):
+
+- **Rules list:** name, subject type, a one-line summary ("When a task's status changes → if all tasks are Final or Omitted → set status to Final"), enabled switch, broken / error badges with the count of errors in the last 24 hours, drag handle and keyboard "move up / down" for order.
+- **Rule editor:** subject type; triggers (on create, on change of chosen fields, on change of related records via a link); the condition in the existing filter builder (`ct-filter-builder`) with a "Related records" group (link, any / all / none / count, nested filter); actions (target, fields with value / dynamic / copy editors); projects. Unsaved changes are kept until saved or discarded.
+- **"Test on a record":** pick a record of the subject type; the server runs the rule as if its triggers fired for it, with the whole cascade (other rules included), in a transaction it rolls back, and shows: whether the condition held, every change per record (field, before → after, which rule), and errors. It works on unsaved edits. Nothing is written, no event, no run log row.
+- **Last runs:** per rule, the latest runs (time, subject, changes, actor, transaction with a link to the journal) and errors with their messages.
+- Every state is designed (`docs/ui-states.md`): loading, empty ("No automation rules yet"), saving, saved, refused with the field pointed at, broken rule, test running and its result, list failed to load with retry. Every string through i18n.
+
+### Run log
+
+`automation_runs` (migration 0038): rule, transaction (`tx_seq`, null for an error in a rolled-back write), time, subject, round, outcome (`changed` or `error`), number of changes, acting user, message. Insert-only (no hot row shared by every writer; counters per rule would be). Evaluations whose condition did not hold write nothing. Rows older than 30 days are pruned by an hourly timer in the server, as expired uploads are. Errors of a write that is rolled back as a whole leave no row: the user's write failed and they saw why.
+
+### Rule changes are journaled and invalidate caches
+
+Creating, editing, enabling, disabling, ordering and deleting (soft: `deleted_at`, the key stays taken) a rule writes an `_automation` event (entity id = rule id, before and after) and moves `meta_version` (`bumpMetaVersion`, like pipeline saves: servers reload the schema with its compiled rules; clients do not drop views, since no entity type's shape changed). A write that loaded an older version gets `StaleSchemaError` and retries with the new rules, as for any metadata change.
+
+### CLI (ADR-0012)
+
+`coreline automation list | show KEY | create --file RULE.json | update KEY --file RULE.json | enable KEY | disable KEY | delete KEY | order KEY... | test KEY --id N [--file RULE.json] | runs KEY [--errors] | from-rollup TYPE FIELD`, all administrator-only, `--json` for scripts.
+
+### API
+
+- `GET /api/automation/rules`, `GET /api/automation/rules/:key`, `POST /api/automation/rules`, `PATCH /api/automation/rules/:key` (with `version`), `DELETE /api/automation/rules/:key`, `PUT /api/automation/order { keys }`;
+- `POST /api/automation/test { rule: key | definition, id }`;
+- `GET /api/automation/runs?rule=&outcome=&before=&limit=`.
+
+### Performance budget
+
+Added to `docs/ARCHITECTURE.md`:
+
+| Metric | Budget |
+|---|---|
+| One-record write, no rule watching its type | no change (within noise of today) |
+| One-record write, 10 triggered rules whose conditions do not hold | under +10 ms p50 |
+| One-record write, 50 triggered rules whose conditions do not hold | under +40 ms p50 |
+| A rule cascade writing 500 child records | under 500 ms |
+
+The engine PR measures these on the test machine (with 0, 10 and 50 rules, and a shot with 500 tasks) and records the numbers here and in `docs/ARCHITECTURE.md`. If a number misses its budget, the engine is changed or this decision revisited before merge.
+
+### Delivery
+
+Small PRs on `stage/p32-automation-<part>`:
+
+1. this ADR and the status records;
+2. the `related` node in the filter language (shared validator, evaluator, cases; SQL compiler);
+3. migration 0038, rule metadata (validation, compile, journal), the engine in `applyBatch`, undo, API, CLI, measurements;
+4. the admin panel (list, editor, test, runs);
+5. rollups: "Create automation rules from this rollup" and `from-rollup`.
+
+## Consequences
+
+- One Undo takes back a change and everything rules made of it; readers never see half of it.
+- Rules are data: exportable, journaled, testable from the admin panel without touching real records.
+- Writes of watched types pay for their rules; the trigger filter and one statement per rule and round keep that proportional to the rules that can matter. Budgets are measured, and a studio with many heavy rules can see which rules run (run log).
+- The filter language gains related-record aggregates; for now only automation accepts them. Opening them to views, with realtime, is a later decision.
+- Not done in this decision: rules that create records (templates do that today), rules that run on a schedule ("every morning, flag overdue tasks"), conditions on the value before the change ("changed from X to Y"; the trigger's `fields` and the condition on the new value cover most cases), email or webhook actions (email is not wanted now; webhooks are their own stage), money fields (a separate later task).
