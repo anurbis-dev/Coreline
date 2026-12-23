@@ -268,17 +268,13 @@ export async function deleteBaseline(ctx: BaselineContext, access: Access, id: n
  * Trash purge (ADR-0081, ADR-0082): purged tasks lose their entries, purged projects their baselines (a `_baseline`
  * delete event each, returned for the purge's event buffer). Runs in the purge's transaction.
  */
-export async function purgeBaselines(c: pg.ClientBase, type: string, ids: readonly number[], projects: readonly number[], projectType: string): Promise<Array<{ id: number; project: number | null; changes: Record<string, unknown> }>> {
+export async function purgeBaselines(c: pg.ClientBase, type: string, ids: readonly number[], projectType: string): Promise<Array<{ id: number; project: number | null; changes: Record<string, unknown> }>> {
   if (!ids.length) return [];
   if (type === projectType) {
     const gone = (await c.query(`DELETE FROM baselines b WHERE b.project_id = ANY($1::bigint[]) RETURNING b.*`, [ids])).rows as Row[];
     return gone.map((r) => ({ id: Number(r.id), project: Number(r.project_id), changes: { baseline: [summary(r), null] } }));
   }
-  // Only the baselines that may hold them: of the type, in the tasks' projects (by the primary key).
-  await c.query(
-    `DELETE FROM baseline_tasks WHERE task_id = ANY($2::bigint[])
-       AND baseline_id IN (SELECT id FROM baselines WHERE entity_type = $1 AND (project_id IS NULL OR project_id = ANY($3::bigint[])))`,
-    [type, ids, projects],
-  );
+  // Every baseline of the type: a task moved since a baseline was taken is in that baseline under its old project.
+  await c.query(`DELETE FROM baseline_tasks WHERE task_id = ANY($2::bigint[]) AND baseline_id IN (SELECT id FROM baselines WHERE entity_type = $1)`, [type, ids]);
   return [];
 }

@@ -130,8 +130,7 @@ export async function purgeTrash(
           purged++;
         }
         // Baselines (ADR-0082): a purged task's entries go, a purged project's baselines go with a `_baseline` event each.
-        const projectsOf = [...new Set(rows.map((row) => row.project_id).filter((p) => p !== null && p !== undefined).map(Number))];
-        for (const b of await purgeBaselines(c, type, chunk, projectsOf, PROJECT_TYPE)) {
+        for (const b of await purgeBaselines(c, type, chunk, PROJECT_TYPE)) {
           buffer.add({ entityType: "_baseline", entityId: b.id, op: "delete", projectId: b.project, changes: b.changes });
         }
       }

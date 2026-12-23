@@ -28,6 +28,7 @@ import { holidayName, isWorkday, NO_HOLIDAYS } from "/shared/calendar.ts";
 import { joinPause, LINK_KINDS, MAX_MOVES, moveSegment, splitAt, withTerm } from "/shared/schedule.ts";
 import { linkTermLabel } from "../../lib/format.js";
 import { baselineBar, baselineMatches, baselineVariance, idsToRead } from "../../lib/baseline.js";
+import { baselineChoices } from "../../lib/page-config.js";
 import { confirmAction, FormError, openForm } from "../../lib/form.js";
 import { NAMES_EVENT, links } from "../../lib/links.js";
 import { saveField } from "../../lib/save.js";
@@ -346,11 +347,11 @@ export class GanttPane {
           type: "button",
           class: "ct-button ct-gantt__baseline-menu",
           "aria-haspopup": "menu",
-          "aria-pressed": config.ganttBaseline !== null ? "true" : "false",
+          "aria-pressed": this.chosenBaseline() !== null ? "true" : "false",
           title: t("gantt.baselineHint"),
           onclick: (/** @type {Event} */ e) => void this.openBaselineMenu(/** @type {HTMLButtonElement} */ (e.currentTarget)),
         },
-        config.ganttBaseline !== null && this.base.meta?.id === config.ganttBaseline ? t("gantt.baselineNamed", { name: this.base.meta.name }) : t("gantt.baseline"),
+        this.base.meta && this.base.meta.id === this.chosenBaseline() ? t("gantt.baselineNamed", { name: this.base.meta.name }) : t("gantt.baseline"),
       ),
       h("span", { class: "ct-gantt__spacer" }),
       iconButton({ icon: "x", label: t("gantt.close"), onclick: () => this.page.setGantt(false) }),
@@ -497,7 +498,18 @@ export class GanttPane {
    */
   showsBaseline() {
     const b = this.base;
-    return b.meta !== null && b.id === (this.page.config?.ganttBaseline ?? null) && (b.state === "idle" || b.state === "loading");
+    return b.meta !== null && b.id === this.chosenBaseline() && (b.state === "idle" || b.state === "loading");
+  }
+
+  /** The page's project as a baseline choice's key: the page config is per entity type, a baseline per project. */
+  baselineKey() {
+    const project = this.page.type?.projectScoped ? this.page.projectId : null;
+    return project !== null && project !== undefined ? String(project) : "all";
+  }
+
+  /** The baseline chosen for this page's project, or null. */
+  chosenBaseline() {
+    return this.page.config?.ganttBaseline[this.baselineKey()] ?? null;
   }
 
   /**
@@ -507,7 +519,9 @@ export class GanttPane {
   setBaseline(id) {
     const config = this.page.config;
     if (!config) return;
-    config.ganttBaseline = id;
+    const choices = { ...config.ganttBaseline };
+    delete choices[this.baselineKey()];
+    config.ganttBaseline = baselineChoices(id === null ? choices : { ...choices, [this.baselineKey()]: id });
     this.page.saveConfig();
     this.resetBaseline();
     this.drawBar();
@@ -527,7 +541,7 @@ export class GanttPane {
    * first time at once), as the critical path follows them.
    */
   followBaseline() {
-    const id = this.page.config?.ganttBaseline ?? null;
+    const id = this.chosenBaseline();
     if (id === null) {
       if (this.base.id !== null) this.resetBaseline();
       return;
@@ -564,19 +578,18 @@ export class GanttPane {
         const meta = /** @type {import("../../lib/baseline.js").Baseline} */ (await api("GET", `/baselines/${id}`));
         if (read !== this.base.read) return;
         b.meta = meta;
-        if (!baselineMatches(meta, this.gm)) {
-          b.state = "other";
-          return;
-        }
+        // Another project's baseline (an id kept from elsewhere) reads as missing here.
+        if (String(meta.project ?? "all") !== this.baselineKey()) b.state = "gone";
+        else if (!baselineMatches(meta, this.gm)) b.state = "other";
       }
       const records = this.page.view?.records;
-      for (const ids of idsToRead(records ? records.keys() : [], b.dates)) {
+      for (const ids of b.state === "idle" || b.state === "loading" ? idsToRead(records ? records.keys() : [], b.dates) : []) {
         const res = /** @type {{ entries: { id: number, start: string | null, end: string | null }[] }} */ (await api("POST", `/baselines/${id}/tasks`, { ids }));
         if (read !== this.base.read) return;
         for (const i of ids) b.dates.set(i, null);
         for (const e of res.entries) b.dates.set(e.id, { start: e.start, end: e.end });
       }
-      b.state = "idle";
+      if (b.state === "loading") b.state = "idle";
     } catch (err) {
       if (read !== this.base.read) return;
       const status = err instanceof ApiError ? err.status : 0;
@@ -599,7 +612,7 @@ export class GanttPane {
   /** The baseline's state: reading, its name and how many loaded tasks finish later than it, or what went wrong. */
   drawBaseStatus() {
     const b = this.base;
-    if ((this.page.config?.ganttBaseline ?? null) === null) {
+    if (this.chosenBaseline() === null) {
       render(this.baseStatus);
       return;
     }
@@ -692,7 +705,7 @@ export class GanttPane {
       anchor.disabled = false;
       this.drawBar();
     }
-    const current = this.page.config?.ganttBaseline ?? null;
+    const current = this.chosenBaseline();
     const shown = list.find((b) => b.id === current) ?? null;
     const fmt = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
     const edit = this.canBaseline();
@@ -740,7 +753,7 @@ export class GanttPane {
   async deleteBaseline(baseline) {
     await confirmAction(t("gantt.baselineDeleteTitle", { name: baseline.name }), t("gantt.baselineDeleteText"), t("gantt.baselineDeleteAction"), async () => {
       await api("DELETE", `/baselines/${baseline.id}`);
-      if (this.page.config?.ganttBaseline === baseline.id) this.setBaseline(null);
+      if (this.chosenBaseline() === baseline.id) this.setBaseline(null);
       showMessage(t("gantt.baselineDeleted", { name: baseline.name }));
     });
   }

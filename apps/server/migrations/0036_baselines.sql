@@ -30,3 +30,6 @@ CREATE TABLE baseline_tasks (
   end_value   text,
   PRIMARY KEY (baseline_id, task_id)
 );
+-- A purged task's entries go from every baseline of its type, whichever project it was in when each was taken
+-- (ADR-0081, ADR-0082).
+CREATE INDEX baseline_tasks_task ON baseline_tasks (task_id);

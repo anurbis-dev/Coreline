@@ -200,6 +200,9 @@ describe("baselines", { skip: skipWithoutDb }, () => {
   test("trashed tasks are not read; purged tasks lose their entries; a purged project loses its baselines", async () => {
     const r = await call("admin", "POST", "/api/baselines", { project, name: "Purge" });
     const id = r.body.id as number;
+    // Moved to another project after the baseline: its entry is still purged with it.
+    const moved = await call("admin", "POST", "/api/batch", { ops: [{ op: "update", type: "task", id: ids.gone, version: versions.gone, fields: { project: { type: "project", id: other } } }] });
+    assert.equal(moved.status, 200, JSON.stringify(moved.body));
     assert.equal((await call("admin", "POST", "/api/bulk/delete", { type: "task", ids: [ids.gone] })).status, 200);
     assert.deepEqual((await entries("admin", id, { ids: [ids.gone] })).entries, []);
     const purged = await call("admin", "POST", "/api/trash/purge", { items: [{ type: "task", id: ids.gone }] });
