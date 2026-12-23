@@ -325,7 +325,13 @@ export async function renderFields(el, typeKey) {
   };
   render(
     el,
-    h("p", {}, h("a", { href: "/admin/types" }, t("admin.backToTypes"))),
+    h(
+      "p",
+      { class: "ct-admin__links" },
+      h("a", { href: "/admin/types" }, t("admin.backToTypes")),
+      // What the type's record page shows in its activity (ADR-0079).
+      h("a", { href: `/admin/feeds?type=${encodeURIComponent(type.key)}` }, t("admin.typeFeed")),
+    ),
     h(
       "div",
       { class: "ct-admin__bar" },
