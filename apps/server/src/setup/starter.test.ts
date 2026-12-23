@@ -95,7 +95,7 @@ describe("starter setup", { skip: skipWithoutDb }, () => {
       assert.equal(artist.status, 200, JSON.stringify(artist.body));
       // Overview widgets of types they cannot see yet are left out; the project-wide ones (activity, team) stay.
       const projectWide = { widgets: STARTER_OVERVIEW.widgets.filter((w) => w.key === "activity" || w.key === "team"), projects: {} };
-      assert.deepEqual(artist.body.settings, { "ui.projectNav": { tabs: [] }, "ui.filterSections": {}, "tasks.model": null, "ui.overview": projectWide, "workload.model": null, "calendar.holidays": [] });
+      assert.deepEqual(artist.body.settings, { "ui.projectNav": { tabs: [] }, "ui.filterSections": {}, "tasks.model": null, "ui.overview": projectWide, "workload.model": null, "calendar.holidays": [], "money.model": null });
       // Only the public settings: limits and the note mirror stay with administrators.
       assert.equal((await call("artist1", "GET", "/api/settings")).status, 403);
       const anonymous = await app.inject({ method: "GET", url: "/api/ui-settings" });
