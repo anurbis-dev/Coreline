@@ -227,6 +227,43 @@ export class CtInbox extends HTMLElement {
     if (changed && this.isConnected) this.drawList();
   }
 
+  /**
+   * A webhook the server turned off on its own (ADR-0091), shown to administrators: which hook and why.
+   * @param {Item} item
+   */
+  drawWebhookItem(item) {
+    const reason = /** @type {string | null} */ (item.changes?.disabled_reason ?? null);
+    const known = ["failing", "gone", "backlog", "run_as"];
+    return h(
+      "li",
+      {
+        class: `ct-inbox__item${item.read ? "" : " ct-inbox__item--unread"}`,
+        tabindex: "0",
+        "data-notification": item.id,
+        onclick: () => this.open(item),
+        onkeydown: (e) => {
+          const key = /** @type {KeyboardEvent} */ (e);
+          if ((key.key !== "Enter" && key.key !== " ") || key.target !== key.currentTarget) return;
+          key.preventDefault();
+          this.open(item);
+        },
+      },
+      h("span", { class: "ct-inbox__pic", "aria-hidden": "true" }, icon("shield")),
+      h(
+        "div",
+        { class: "ct-inbox__main" },
+        h(
+          "div",
+          { class: "ct-record-row__top" },
+          h("span", { class: "ct-inbox__who" }, t("inbox.webhookWho")),
+          h("time", { class: "ct-muted ct-num", datetime: item.at }, new Date(item.at).toLocaleString(undefined, { dateStyle: "short", timeStyle: "short" })),
+        ),
+        h("p", { class: "ct-inbox__text" }, t("inbox.webhookDisabled", { name: item.display ?? `#${item.recordId}` })),
+        h("p", { class: "ct-inbox__excerpt" }, t(reason && known.includes(reason) ? `inbox.webhookReason.${reason}` : "inbox.webhookReason.other")),
+      ),
+    );
+  }
+
   /** @param {Item} item */
   open(item) {
     this.chosen = item.id;
@@ -415,6 +452,7 @@ export class CtInbox extends HTMLElement {
    * @param {Item} item
    */
   drawItem(schema, item) {
+    if (item.type === "_webhook") return this.drawWebhookItem(item);
     const type = entityType(schema, item.type);
     const text = type ? excerpt(item.changes, type.fields) : null;
     const pic = this.pictures.get(`${item.type}:${item.recordId}`);

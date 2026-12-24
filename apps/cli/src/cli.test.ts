@@ -28,6 +28,11 @@ import { makeZip } from "../../server/src/files/zip-testing.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { createReadStream, mkdtempSync } from "node:fs";
+import type { lookup } from "node:dns";
+
+/** A resolver for webhook test sends: every name is this machine, which the sender must refuse. */
+const localResolve = ((_host: string, _options: unknown, callback: (err: null, addresses: Array<{ address: string; family: number }>) => void) =>
+  callback(null, [{ address: "127.0.0.1", family: 4 }])) as unknown as typeof lookup;
 import { fileURLToPath } from "node:url";
 
 test("coreline and its deprecated second name cuetrack run the same CLI", () => {
@@ -84,7 +89,7 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     await auth.createUser({ login: "admin", name: "Admin", password: "admin-password", isAdmin: true });
     const files = new FileService(db.pool, new StorageRegistry([new DiskStorage(await mkdtemp(join(tmpdir(), "cli-files-")))]), "cli-test-secret-long", null);
     const decks = new DeckRouter();
-    app = buildApp({ checkDatabase: async () => {}, version: "test", api: { pool: db.pool, meta, auth, perms, secureCookies: false, files, localSignIn: "admin", decks, sessionSecret: "cli-test-secret" } });
+    app = buildApp({ checkDatabase: async () => {}, version: "test", api: { pool: db.pool, meta, auth, perms, secureCookies: false, files, localSignIn: "admin", decks, sessionSecret: "cli-test-secret", webhookNet: { resolve: localResolve } } });
     await app.listen({ host: "127.0.0.1", port: 0 });
     server = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`;
     hub = new RealtimeHub({ pool: db.pool, databaseUrl: db.url, schemas: new SchemaCache(db.pool, meta), auth, perms, decks });
@@ -495,6 +500,14 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     const rotated = await ok("admin", ["webhooks", "rotate-secret", "tasks_out"]);
     assert.notEqual(rotated.secret, created.secret);
     assert.ok(rotated.webhook.rotation.until);
+    // A test send to a name that resolves to this machine is refused at connect time, logged as a ping delivery.
+    const tested = await ok("admin", ["webhooks", "test", "tasks_out"]);
+    assert.equal(tested.result.error, "refused_address");
+    const log = await ok("admin", ["webhooks", "deliveries", "tasks_out", "--state", "failed"]);
+    assert.deepEqual(log.deliveries.map((d: { id: string; op: string }) => [d.id, d.op]), [[tested.delivery, "ping"]]);
+    assert.equal((await ok("admin", ["webhooks", "delivery", tested.delivery])).delivery.log[0].error, "refused_address");
+    assert.equal((await cli("admin", ["webhooks", "redeliver", tested.delivery])).code, EXIT.invalid);
+    assert.equal((await cli("admin", ["webhooks", "delivery", "00000000-0000-4000-8000-000000000000"])).code, EXIT.notFound);
     await writeFile(hookFile, JSON.stringify({ key: "bad_url", name: "Bad", url: "http://hooks.example.com/", run_as: 1, definition }));
     assert.equal((await cli("admin", ["webhooks", "create", "--file", hookFile])).code, EXIT.invalid);
     assert.equal((await cli("admin", ["webhooks", "create"])).code, EXIT.usage);

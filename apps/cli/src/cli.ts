@@ -105,6 +105,7 @@ Automation   automation list | show KEY | runs [KEY] [--errors] [--limit N]   (A
 Webhooks     webhooks list | show KEY   (ADR-0091; administrators)
              webhooks create --file HOOK.json | update KEY --file HOOK.json | enable KEY | disable KEY | delete KEY
              webhooks rotate-secret KEY   (a new secret, printed once; the old one keeps signing for 24 hours)
+             webhooks test KEY   (sends a ping and prints the answer) | deliveries KEY [--state S] [--before POS] | delivery ID | redeliver ID
              HOOK.json: { key, name, url, run_as: USER_ID, description?, enabled?, definition: { types, ops, fields?, filter?: { TYPE: FILTER }, projects?, include_record? } }
 Duplicate    duplicate TYPE --ids 1,2 [--expect N] [--suffix TEXT]   (copies the fields you may see and edit; names get " (copy)"; prints tx for undo)
              [--with TYPE[.LINK]]... [--no-links] [--reset status,dates,people]   (also copies the records linked under them, e.g. --with task; links among copies re-pointed unless --no-links)
@@ -2485,9 +2486,10 @@ async function automation(rest: string[], io: Io): Promise<unknown> {
 
 /** Outgoing webhooks (ADR-0091): administrators only. `create` and `rotate-secret` print the secret, the only time it is shown. */
 async function webhooks(rest: string[], io: Io): Promise<unknown> {
-  const usage = "webhooks list | show KEY | create --file HOOK.json | update KEY --file HOOK.json | enable KEY | disable KEY | delete KEY | rotate-secret KEY";
+  const usage =
+    "webhooks list | show KEY | create --file HOOK.json | update KEY --file HOOK.json | enable KEY | disable KEY | delete KEY | rotate-secret KEY | test KEY | deliveries KEY [--state S] [--before POS] | delivery ID | redeliver ID";
   const [sub, ...more] = rest;
-  const { values, positionals } = parse(more, { file: { type: "string" } });
+  const { values, positionals } = parse(more, { file: { type: "string" }, state: { type: "string" }, before: { type: "string" }, limit: { type: "string" } });
   const api = await client(io);
   const file = async () => {
     if (!values.file) throw new CliError(EXIT.usage, `webhooks ${sub} needs --file HOOK.json (or --file - for stdin)`);
@@ -2513,6 +2515,21 @@ async function webhooks(rest: string[], io: Io): Promise<unknown> {
       return api.call("POST", `/api/webhooks/${key()}/${sub}`);
     case "delete":
       return api.call("DELETE", `/api/webhooks/${key()}`);
+    // The delivery log, a test send and redelivery (ADR-0091).
+    case "test":
+      return api.call("POST", `/api/webhooks/${key()}/test`);
+    case "deliveries": {
+      const k = key();
+      const q = new URLSearchParams();
+      if (values.state) q.set("state", values.state);
+      if (values.before) q.set("before", values.before);
+      if (values.limit) q.set("limit", values.limit);
+      return api.call("GET", `/api/webhooks/${k}/deliveries${q.size ? `?${q}` : ""}`);
+    }
+    case "delivery":
+      return api.call("GET", `/api/webhooks/deliveries/${key()}`);
+    case "redeliver":
+      return api.call("POST", `/api/webhooks/deliveries/${key()}/redeliver`);
     default:
       throw new CliError(EXIT.usage, usage);
   }

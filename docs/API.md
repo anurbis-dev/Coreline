@@ -431,4 +431,32 @@ A webhook sends journal events of chosen entity types to a URL, shaped by the re
 - `DELETE /api/webhooks/:key` cancels pending deliveries; the key stays taken.
 - Every change writes a `_webhook` journal event, without the secret.
 
-CLI: `coreline webhooks list | show KEY | create --file HOOK.json | update KEY --file HOOK.json | enable KEY | disable KEY | delete KEY | rotate-secret KEY`.
+- The key `deliveries` is reserved (it names the delivery log routes).
+
+**Deliveries.** The worker follows the journal: each event of a watched type that matches a hook (type, op, project, changed fields, filter, the service user's row conditions, as the record is when the worker reads the event, normally within a second) becomes a delivery, sent at least once, in journal order per record (a record's next delivery waits until the one before it is delivered or has failed for good; records do not wait on each other). Events before a hook was created, or while it was off, are never sent.
+
+- `POST` to the hook's URL with `Content-Type: application/json`, `User-Agent: Coreline-Webhooks/1`, `Coreline-Delivery: <id>`, `Coreline-Event: <type>.<op>` (`ping` for a test), `Coreline-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256(secret, t + "." + body)>` (two `v1` during a rotation). Body: `{ delivery, hook, sent_at, event: { seq, tx, at, op, type, id, project, actor: { id, login, name } | null, automation, rule?, changes: { FIELD: [before, after] } }, record, record_in_trash?, truncated? }`. `record` is the record as the service user may read it **when the attempt is made** (with `version`), or `null` with `include_record: false`, after a purge, or when the service user can no longer see it; `changes` holds only fields the service user may see; `rule` (the automation rule) only for an administrator service user. Over 256 KB the record is left out and `truncated: true`.
+- **Receivers:** answer 2xx within 10 s; deduplicate on `delivery` (a redelivery and a retry keep the id); verify the signature with a constant-time compare and refuse a `t` older than 5 minutes:
+
+  ```js
+  // Node
+  const [t, ...sigs] = header.split(",");
+  const ts = Number(t.slice(2));
+  const want = crypto.createHmac("sha256", secret).update(`${ts}.${rawBody}`).digest();
+  const ok = Math.abs(Date.now() / 1000 - ts) < 300 && sigs.some((s) => s.startsWith("v1=") && crypto.timingSafeEqual(Buffer.from(s.slice(3), "hex"), want));
+  ```
+
+  ```python
+  # Python
+  parts = header.split(","); ts = int(parts[0][2:])
+  want = hmac.new(secret.encode(), f"{ts}.".encode() + raw_body, hashlib.sha256).hexdigest()
+  ok = abs(time.time() - ts) < 300 and any(hmac.compare_digest(p[3:], want) for p in parts[1:] if p.startswith("v1="))
+  ```
+- **Retries:** 8 attempts at about 0, 1 min, 5 min, 30 min, 2 h, 6 h, 12 h, 24 h (±10 %); `429` / `503` with `Retry-After` wait that long (at most an hour). Redirects are not followed (a 3xx is a failure). `410 Gone` fails the delivery and turns the hook off (`gone`). A hook whose attempts have all failed for 24 hours (at least 10 of them) is turned off (`failing`), as is one with more than 50,000 deliveries waiting (`backlog`) or whose service user was deactivated or deleted (`run_as`); every administrator gets an in-app notification (`type: "_webhook"`, `display`: the hook's name, `changes: { key, disabled_reason, detail }`). Pending deliveries older than 7 days expire; the log keeps deliveries for 14 days.
+- **Network:** the server resolves the host itself, refuses the connection when any address is private, local, link-local (cloud metadata) or otherwise not public, unless the operator allowlisted it (`WEBHOOK_ALLOW_PRIVATE`), and connects to the address it checked. Connect 5 s, whole request 10 s, 16 KB of the answer read.
+- `GET /api/webhooks/:key/deliveries?state=&before=&limit=` answers `{ deliveries: [{ id, hook, seq, type, recordId, op, state, attempts, nextAttemptAt, last, createdAt, updatedAt }], nextBefore }`, newest first; `state` is `pending`, `delivered`, `failed`, `expired`, `skipped` (nothing the service user may see was left at send time) or `cancelled` (the hook was deleted); `last` is the last attempt `{ at, ms, status?, error?, detail?, body? }` (`error`: `refused_address`, `dns`, `connect_timeout`, `timeout`, `tls`, `connection`, `bad_url`, `too_large`, `skipped`; `body`: the first 2 KB of the answer). Pass `nextBefore` as `before` for the next page.
+- `GET /api/webhooks/deliveries/:id` adds `log` (the last 10 attempts) and `request` (the last body sent).
+- `POST /api/webhooks/deliveries/:id/redeliver` makes the delivery pending again with a fresh attempt count and the same id; its payload is built anew, and it moves to the top of the log (its `createdAt` starts again). 409 when it is already pending, 400 for a test send or a deleted hook.
+- `POST /api/webhooks/:key/test` sends a `ping` (`event.op: "ping"`, no record) with the same signature, network rules and limits, waits, and answers `{ delivery, result: { ms, status?, body?, retryAfter?, error?, detail? } }`. It is logged as a delivery (`op: "ping"`), never retried, never counted toward turning the hook off.
+
+CLI: `coreline webhooks list | show KEY | create --file HOOK.json | update KEY --file HOOK.json | enable KEY | disable KEY | delete KEY | rotate-secret KEY | test KEY | deliveries KEY [--state S] [--before POS] | delivery ID | redeliver ID`.

@@ -80,7 +80,7 @@ const app = buildApp({
     await pool.query("SELECT 1");
   },
   version: serverVersion(envVar(process.env, "VERSION")),
-  api: { pool, meta, auth, perms, secureCookies, files, decks, cleanupQueue: mediaQueue, sessionSecret, webhookAllow: parseAllowList(process.env.WEBHOOK_ALLOW_PRIVATE), ...(localSignIn ? { localSignIn } : {}) },
+  api: { pool, meta, auth, perms, secureCookies, files, decks, cleanupQueue: mediaQueue, sessionSecret, webhookAllow: parseAllowList(process.env.WEBHOOK_ALLOW_PRIVATE), webhookWake: (id) => mediaQueue.wakeWebhook(id), ...(localSignIn ? { localSignIn } : {}) },
   trustProxy: process.env.TRUST_PROXY === "true",
   webRoot: process.env.WEB_ROOT ?? DEFAULT_WEB_ROOT,
   webConnectSources: storages.directOrigins(),
