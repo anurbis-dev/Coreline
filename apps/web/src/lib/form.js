@@ -9,7 +9,7 @@ import { rowKind, useColumns } from "./form-layout.js";
 /**
  * @typedef {{ value: string, label: string }} Option
  * @typedef {{ key: string, label: string, hint?: string, required?: boolean, disabled?: boolean, wide?: boolean } & (
- *   { type: "text" | "password" | "textarea" | "number" | "color", value?: string | number | null, placeholder?: string, code?: boolean }
+ *   { type: "text" | "password" | "textarea" | "number" | "color" | "date", value?: string | number | null, placeholder?: string, code?: boolean }
  *   | { type: "select", value?: string | null, options: Option[] }
  *   | { type: "checkbox", value?: boolean }
  *   | { type: "checks", value?: string[], options: Option[] }

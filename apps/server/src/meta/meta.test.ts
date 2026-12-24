@@ -119,6 +119,7 @@ describe("metadata service", { skip: skipWithoutDb }, () => {
       ["bad key", () => meta.createEntityType(1, { key: "Bad Key", label: "x" })],
       ["duplicate type", () => meta.createEntityType(1, { key: "shot", label: "x" })],
       ["page word as a type key", () => meta.createEntityType(1, { key: "trash", label: "x" })],
+      ["the budget page as a type key", () => meta.createEntityType(1, { key: "budget", label: "x" })],
       ["reserved field", () => meta.createField(1, "shot", { key: "version", label: "x", type: "text" })],
       ["duplicate field", () => meta.createField(1, "shot", { key: "code", label: "x", type: "text" })],
       ["unknown type", () => meta.createField(1, "nope", { key: "a", label: "x", type: "text" })],

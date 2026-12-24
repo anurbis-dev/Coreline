@@ -398,7 +398,7 @@ Filters and role rules accept `{ "myProjects": true }` as the value of `in` / `n
 
 ## Money (ADR-0088), finance holders
 
-Finance fields (`settings.finance`) reach only administrators and people holding the `finance` ability through a studio-wide role assignment; for anyone else they are unknown fields on every path. `settings.readOnly` fields are written by nobody but the server. The studio setting `money.model` (`{ cost, bill?, rateFrom, hoursPerDay?, budgets? }`) is null in `/api/ui-settings` for readers without the ability.
+Finance fields (`settings.finance`) reach only administrators and people holding the `finance` ability through a studio-wide role assignment; for anyone else they are unknown fields on every path. `settings.readOnly` fields are written by nobody but the server. The studio setting `money.model` (`{ cost, bill?, rateFrom, hoursPerDay?, budgets? }`) is null in `/api/ui-settings` for readers without the ability, and `money.finance` there (true or false, not a stored setting) says whether the reader holds it, so clients offer rates and the budget view only where the server answers them.
 
 - `GET /api/money/rates[?subjectType&subjectId][&current=true][&on=DATE]`, `PUT /api/money/rates { subject, effectiveFrom, cost, unit?, bill?, note? }`, `DELETE /api/money/rates/:id`: rates with history by effective date, each change a `_rate` journal event. CLI: `coreline rates`.
 - `GET /api/money/status`: the cost follower (`pending` logs, `behind` events, `runAt`, `problem`, `on`, `off`). `POST /api/money/recompute { project? }` queues every live log (or one project's) and returns `{ queued }`.
