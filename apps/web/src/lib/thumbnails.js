@@ -16,6 +16,41 @@ export const THUMBNAIL_KEY = "@thumbnail";
 /** The column spec for queries and realtime views. */
 export const THUMBNAIL_COLUMN = { thumbnail: true };
 
+/**
+ * A query field's latest record (ADR-0097): a computed single link, shown with the linked record's thumbnail.
+ * @param {Field} field
+ */
+export const isLatestRecord = (field) => field.type === "entity" && Boolean(field.computed);
+
+/** The column key the server returns a link's thumbnail under. @param {string} key the link field */
+export const linkThumbnailKey = (key) => `${THUMBNAIL_KEY}:${key}`;
+
+/**
+ * The column spec for the thumbnail of the record a link points at, when the linked type has a thumbnail; else null.
+ * @param {Schema} schema
+ * @param {Field} field
+ * @returns {{ thumbnail: true, link: string } | null}
+ */
+export function linkThumbnailColumn(schema, field) {
+  const target = (field.targets ?? field.settings?.targets ?? [])[0];
+  const type = schema.entityTypes.find((t) => t.key === target);
+  return type?.thumbnailSources?.length ? { thumbnail: true, link: field.key } : null;
+}
+
+/**
+ * The picture a link's thumbnail column holds for a record: undefined when the view did not fetch it (the link then
+ * shows without one), null when the linked record has none.
+ * @param {Map<number, Record<string, unknown>> | undefined} columns the view's column values by record id
+ * @param {number} id
+ * @param {string} key the link field
+ * @returns {{ url?: string } | null | undefined}
+ */
+export function linkPicture(columns, id, key) {
+  const values = columns?.get(id);
+  const k = linkThumbnailKey(key);
+  return values && k in values ? /** @type {{ url?: string } | null} */ (values[k] ?? null) : undefined;
+}
+
 const FILE_TYPES = new Set(["file", "image"]);
 
 /**
@@ -47,7 +82,8 @@ export function thumbnailCandidates(schema, type) {
   for (const f of files(type)) out.push({ source: { field: f.key }, parts: [f.label] });
   const links = type.fields.filter((f) => f.type === "entity" && !f.builtin);
   for (const link of links) out.push({ source: { link: link.key }, parts: [link.label] });
-  for (const link of links) {
+  // Paths do not go through a computed link (a query field's latest record, ADR-0097); its own thumbnail does.
+  for (const link of links.filter((f) => !f.computed)) {
     const targets = link.targets ?? [];
     for (const key of targets) {
       const target = schema.entityTypes.find((x) => x.key === key);
@@ -57,7 +93,7 @@ export function thumbnailCandidates(schema, type) {
     }
   }
   for (const child of schema.entityTypes) {
-    for (const via of child.fields.filter((f) => (f.type === "entity" || f.type === "multi_entity") && !f.builtin && (f.targets ?? []).includes(type.key))) {
+    for (const via of child.fields.filter((f) => (f.type === "entity" || f.type === "multi_entity") && !f.builtin && !f.computed && (f.targets ?? []).includes(type.key))) {
       for (const f of files(child)) out.push({ source: { latest: { type: child.key, via: via.key, field: f.key } }, parts: [child.label, via.label, f.label] });
     }
   }

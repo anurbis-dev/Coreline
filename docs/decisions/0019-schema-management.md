@@ -97,6 +97,14 @@ Not added, because they are covered differently:
 - footage: a timecode at 16 fps per foot covers it;
 - "entity type" fields: an `enum`.
 
+## Amendment 2026-12-24: how durations read and are typed
+
+A `duration` value is stored as seconds (unchanged). Until now the web client showed and edited the raw seconds.
+
+- **Display** follows Jira's time tracking: units largest first, zero units left out, a space between: `1h 30m`, `45m`, `1m 30s`, `0m`, `−1h`. Hours are the largest unit: a working day is a studio setting (the workload model's hours per day), not part of the value, so Jira's days and weeks would misread a bid. Linear has no time durations (its estimates are points). Unit suffixes come from the catalog (`duration.unit.*`).
+- **Input** takes what people type: `1h 30m`, `1h30m`, `90m`, `1.5h`, `1,5h`, `1h30`, `1:30` (hours and minutes), `1:30:00`, `2 hours 5 mins`, a leading minus. Days and weeks are refused, and so is `1,500` (a thousand or a fraction, as the import refuses for numbers). Inputs round to whole seconds; the import keeps the exact value, so a stored fraction written back by fill down, paste or CSV does not change. A plain number is **minutes** in the web client's inputs (Jira's default unit; the time log prompt already read it so) and **seconds** on machine paths (CSV and grid paste through the import, the CLI, the API), which keeps the export round trip and existing scripts unchanged.
+- **One implementation**: `packages/shared/src/duration.ts` (`formatDuration`, `parseDuration`), used by the web client (`lib/duration.js`: every displayed value through `formatValue`; the field editor, bulk shift, filter conditions, Filters panel ranges, automation values, field defaults, template item values), the server's import converter and the CLI, replacing three ad hoc parsers. The CSV export still writes seconds.
+
 ## Consequences
 
 - The admin panel can do everything without a migration or code change.

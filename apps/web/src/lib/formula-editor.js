@@ -267,7 +267,8 @@ export function completions(schema, type, self, ctx, typeName = (x) => x) {
     if (rank < 0) continue;
     // A keyword key starting a reference needs braces, which hold the whole path (`{or:asset.code}`): a link is left
     // open for the path to go on, and inside braces the last field closes them. Later in a path a keyword is bare.
-    const link = f.type === "entity";
+    // A computed link (a query field's latest record, ADR-0097) is no hop: it closes like any other field.
+    const link = f.type === "entity" && !f.computed;
     const brace = !ctx.braced && ctx.path.length === 0 && KEYWORDS.has(f.key);
     const open = brace ? "{" : "";
     const close = (brace || ctx.braced) && !link ? "}" : "";

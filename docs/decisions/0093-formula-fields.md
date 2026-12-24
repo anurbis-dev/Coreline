@@ -316,6 +316,18 @@ Built as the Automation section describes, with these changes; where they differ
 - **Admin UI.** The rule editor's value mode select offers "Formula" for the target types above: a code text area (line breaks kept), checked as it is typed by step 4's browser checker (`checkInBrowser` in `lib/formula-editor.js`: syntax, types, nesting) plus the target type (`formulaTargetError`), each error as "Line L, column C: message" with its line and a caret under the place (`aria-invalid`, `aria-describedby`). After a refused save the server's errors for a formula (choice keys, finance, anything the browser does not check) are shown while that formula is unchanged: they are kept with the source they were about, so an edit, or another formula moving to the same place when an action is removed, drops them. Autocomplete, the reference panel and a value preview came in step 5b (below); "Test on a record" shows the value a formula writes.
 - **CLI.** No new command: `coreline automation create|update|test --file` send the rule JSON as before; a refused formula's problems come back with `pointer`, the formula and a caret line, as `coreline formula check` prints them.
 
+## Amendment 2026-12-24: the client follows the date
+
+Closes the open item of step 3b: the web client re-reads `today()` formulas and re-subscribes views judged with the date when the reader's local date changes.
+
+- **The schema says which formulas use `today()`**: `describeSchema` adds `volatile: true` to such a field (also through a nested formula). It names no operand, so it is sent to readers who may not read the formula's source.
+- **When the date changes** (`apps/web/src/lib/local-day.js`, `watchLocalDay`): a timer for one second after the next local midnight, at most an hour ahead (a clock or time zone change is noticed within the hour), and a check when the tab is shown, focused or restored (a hidden tab's timers are throttled, a laptop sleeps through midnight). Only a change of the local date fires it.
+- **What it does** (`ViewCache.dayChanged` in `lib/view-cache.js`, wired once in `lib/views.js`):
+  - A view whose filter or sort moves with the date (`movesWithDate`: it names a volatile formula, directly or as a path step, or a relative date: a relative operator or a `{ "unit": … }` value) is asked for again with `resend`: the server judges it with the new date and sends the id list and the records changed since; the id list makes every row with computed fields be read again. Relative-date views gain this too (`hub.ts` said clients re-subscribe them).
+  - Columns through links (ADR-0020) whose path names a volatile formula are marked stale and fetched again for the shown rows.
+  - Any other view with volatile fields marks its held rows to be read again (`LiveView.rereadVolatile`): the shown rows are read now by id, the rest when shown, keeping their values on screen until then; a read already on its way is repeated. No id list, no page reload, nothing for views without such fields.
+- Not covered: grid summaries, facet counts and dashboard widgets over a volatile formula refresh on their next load (after any change, a filter change or a page open), not at midnight.
+
 ## Amendment 2026-12-24: the rule editor's formula input (step 5b)
 
 - **One formula input, two editors.** Step 4's text area, underline, suggestions, caret line, error list, function reference and preview are `apps/web/src/components/formula-input.js` (`formulaInput`, `formulaReference`, `formulaPreview`); the formula field editor adds the format ("Show as"), the rule editor adds the target type and the save's errors (`ruleFormulaProblems`). The rule editor's "Line L, column C" with a caret line under the text area gave way to step 4's underline and clickable place.

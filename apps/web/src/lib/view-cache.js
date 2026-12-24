@@ -29,11 +29,12 @@ import { RECORDS_PER_VIEW } from "./store.js";
  *   eager?: number,
  *   pool?: Pool,
  *   computed?: string[],
+ *   volatile?: string[],
  * }} ViewSource how a view gets its records; `eager` loads that many first rows after every message; `computed`: the
- *   type's query fields (ADR-0070)
+ *   type's query fields (ADR-0070); `volatile`: its formula fields with today() (ADR-0093)
  * @typedef {"page" | "record"} Pool which idle limit a view counts against: a page's list, or one record's parts
  * @typedef {{ key: string, view: LiveView, stop: () => void, resend: () => void, users: number, idleSince: number, eager: number, pool: Pool, generation: number,
- *   safe: number | "live" | null, seqOf: () => number | null, types: string[] | null }} Entry
+ *   safe: number | "live" | null, seqOf: () => number | null, types: string[] | null, spec: ViewSpec }} Entry
  *   `types`: the entity types the view reads, as the server said (ADR-0060); null while not known
  *   `safe`: the `seq` the view's records agree with, for storing it: a number while a `since` subscription catches up,
  *   "live" once they follow every change (then the connection's last `seq`), null while they may not be stored
@@ -149,7 +150,7 @@ export class ViewCache {
    * @returns {Entry}
    */
   create(key, spec, source) {
-    const view = new LiveView(source.fetchRecords, source.fetchColumns ?? null, source.computed ?? []);
+    const view = new LiveView(source.fetchRecords, source.fetchColumns ?? null, source.computed ?? [], source.volatile ?? []);
     let ended = false;
     /** @type {ReturnType<Subscribe> | null} */
     let handle = null;
@@ -170,6 +171,7 @@ export class ViewCache {
       safe: null,
       seqOf: () => handle?.seq?.() ?? null,
       types: null,
+      spec,
     };
     /** @param {ViewMessage} msg */
     const handler = (msg) => {
@@ -253,6 +255,25 @@ export class ViewCache {
     return { ids: view.ids.slice(), seq, records, columns, types: entry.types };
   }
 
+  /**
+   * The reader's local date changed (ADR-0093, `lib/local-day.js`). A view whose filter or sort moves with the date (a
+   * formula with today(), a relative date) was judged on the server with the date it started with: it is asked for
+   * again from the last change received, so only the id list and the records changed since come back. In any other view,
+   * rows with formulas that use today() are read again by key (`LiveView.rereadVolatile`). Nothing is reloaded.
+   * @param {Set<string>} volatile the keys of formula fields with today(), of every type (paths reach other types)
+   */
+  dayChanged(volatile) {
+    for (const entry of this.entries.values()) {
+      if (entry.view.error) continue;
+      // The id list that comes back makes every row with computed fields be read again (`LiveView.apply`).
+      if (movesWithDate(entry.spec, volatile)) entry.resend();
+      else entry.view.rereadVolatile();
+      // Columns through links (ADR-0020) that show such a formula of another type are fetched again.
+      const columns = /** @type {{ columns?: unknown }} */ (entry.spec).columns;
+      if (columns !== undefined && namesAny(columns, volatile)) entry.view.markColumnsStale([...entry.view.records.keys()]);
+    }
+  }
+
   /** Ends the oldest idle views beyond their pool's limit and those idle too long. */
   trim() {
     const idle = [...this.entries.values()].filter((e) => e.users === 0);
@@ -302,4 +323,43 @@ export class ViewCache {
     this.entries.delete(entry.key);
     entry.stop();
   }
+}
+
+/** Filter operators whose value is relative to today (the shared language's RELATIVE_DATE_OPS). */
+const RELATIVE_OPS = new Set(["in_last", "not_in_last", "in_next", "not_in_next", "in_calendar", "not_in_calendar"]);
+
+/**
+ * Whether a value holds a string naming one of `keys`, whole or as a step of a path ("shot.days_left",
+ * "entity:shot>days_left").
+ * @param {unknown} node
+ * @param {Set<string>} keys
+ * @returns {boolean}
+ */
+function namesAny(node, keys) {
+  if (typeof node === "string") return node.split(/[.:>]/).some((step) => keys.has(step));
+  if (Array.isArray(node)) return node.some((x) => namesAny(x, keys));
+  return !!node && typeof node === "object" && Object.values(node).some((x) => namesAny(x, keys));
+}
+
+/**
+ * Whether a view's filter or sort moves with the reader's date: it names a formula field that uses today() (by key, or
+ * as a step of a path), or a relative date (a relative operator, or a bound like `{ "unit": "day" }`, alone or in a
+ * `between` pair). Over-matching only costs one extra id list a day.
+ * @param {ViewSpec} spec
+ * @param {Set<string>} volatile
+ * @returns {boolean}
+ */
+export function movesWithDate(spec, volatile) {
+  /** @param {unknown} node */
+  const walk = (node) => {
+    if (Array.isArray(node)) return node.some(walk);
+    if (!node || typeof node !== "object") return false;
+    const o = /** @type {Record<string, unknown>} */ (node);
+    if (typeof o.field === "string" && namesAny(o.field, volatile)) return true;
+    if (typeof o.op === "string" && RELATIVE_OPS.has(o.op)) return true;
+    if (typeof o.unit === "string") return true;
+    return Object.values(o).some(walk);
+  };
+  const s = /** @type {{ filter?: unknown, sort?: unknown }} */ (spec);
+  return walk(s.filter) || walk(s.sort);
 }

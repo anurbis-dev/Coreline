@@ -5,6 +5,7 @@ import { t } from "../i18n/index.js";
 import { api } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
 import { parseFieldText } from "../lib/field-input.js";
+import { durationText } from "../lib/duration.js";
 import { formatValue } from "../lib/format.js";
 import { links } from "../lib/links.js";
 import { amountState, isReadOnlyField } from "../lib/money.js";
@@ -21,7 +22,9 @@ import { showError } from "./toast.js";
  * @typedef {import("../lib/live-view.js").RecordData} RecordData
  * @typedef {{ schema: Schema, projectId: number | null,
  *   save?: ((record: RecordData, field: Field, value: unknown) => Promise<boolean>) | undefined,
- *   editStart?: (() => void) | undefined, editEnd?: (() => void) | undefined }} FieldContext
+ *   editStart?: (() => void) | undefined, editEnd?: (() => void) | undefined,
+ *   linkPicture?: ((record: RecordData, field: Field) => { url?: string } | null | undefined) | undefined }} FieldContext
+ *   `linkPicture`: the thumbnail of the record a query field's latest-record link points at (ADR-0097), when fetched
  */
 
 /** Files are uploaded, and day ranges (ADR-0071) are edited on the Gantt. */
@@ -112,8 +115,21 @@ export function fieldView(field, record, ctx) {
         box,
       );
     }
-    case "entity":
-      return value ? linkView(value, ctx, record) : "";
+    case "entity": {
+      if (!value) return "";
+      // A query field's latest record (ADR-0097) shows its thumbnail beside its name when the view fetched it.
+      const pic = field.computed ? ctx.linkPicture?.(record, field) : undefined;
+      if (pic === undefined) return linkView(value, ctx, record);
+      const ref = /** @type {{ type: string, id: number }} */ (value);
+      const href = recordHref(ctx.schema, ref, ctx.projectId ?? record.projectId);
+      return h(
+        "span",
+        { class: "ct-field__latest" },
+        // The name is the link people and screen readers use; the picture is a second, mouse-only way in.
+        h("a", { class: "ct-link-thumb", href, tabindex: "-1", "aria-hidden": "true" }, pic?.url ? h("img", { src: pic.url, alt: "", loading: "lazy", decoding: "async" }) : null),
+        linkView(value, ctx, record),
+      );
+    }
     case "multi_entity": {
       const list = Array.isArray(value) ? value : [];
       return h(
@@ -321,7 +337,14 @@ export function fieldInput(field, value, on) {
   const input =
     field.type === "longtext"
       ? h("textarea", { ...common, rows: 3 })
-      : h("input", { ...common, type: inputType(field.type), ...(field.type === "percent" ? { min: 0, max: 100 } : {}), ...(numberStep(field) ? { step: numberStep(field) } : {}) });
+      : h("input", {
+          ...common,
+          type: inputType(field.type),
+          ...(field.type === "percent" ? { min: 0, max: 100 } : {}),
+          ...(numberStep(field) ? { step: numberStep(field) } : {}),
+          // A duration is typed as text ("1h 30m", "90m", "1:30:00"), so the hint says how.
+          ...(field.type === "duration" ? { placeholder: t("field.durationHint"), autocomplete: "off", spellcheck: "false" } : {}),
+        });
   const initial = writeInput(field, value);
   input.value = initial;
   return input;
@@ -332,7 +355,6 @@ function inputType(type) {
   switch (type) {
     case "number":
     case "percent":
-    case "duration":
     case "currency":
     case "timecode":
       return "number";
@@ -351,7 +373,7 @@ function inputType(type) {
 
 /** @param {Field} field */
 function numberStep(field) {
-  if (field.type === "timecode" || field.type === "duration") return "1";
+  if (field.type === "timecode") return "1";
   if (field.type === "number" || field.type === "currency" || field.type === "percent") return field.settings?.decimals === undefined ? "any" : String(10 ** -field.settings.decimals);
   return null;
 }
@@ -363,6 +385,7 @@ function numberStep(field) {
 function writeInput(field, value) {
   if (value === null || value === undefined) return "";
   if (field.type === "tags") return Array.isArray(value) ? value.join(", ") : "";
+  if (field.type === "duration") return durationText(value);
   if (field.type === "datetime") {
     const d = new Date(String(value));
     if (Number.isNaN(d.getTime())) return "";

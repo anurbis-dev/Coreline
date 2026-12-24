@@ -623,13 +623,14 @@ function defaultInput(schema, fieldType, stored, from) {
   switch (kind) {
     case "text":
     case "number":
+    case "duration":
     case "tags": {
       const input = h("input", {
         class: "ct-input",
         type: kind === "number" ? "number" : "text",
         step: kind === "number" ? "any" : null,
         "aria-label": label,
-        placeholder: kind === "tags" ? t("admin.defaultTagsPlaceholder") : null,
+        placeholder: kind === "tags" ? t("admin.defaultTagsPlaceholder") : kind === "duration" ? t("field.durationHint") : null,
         autocomplete: "off",
         value: start.mode === "value" ? String(start.value) : null,
       });

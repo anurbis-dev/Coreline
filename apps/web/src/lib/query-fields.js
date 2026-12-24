@@ -33,7 +33,8 @@ export function linkOptions(schema, parent) {
 }
 
 /**
- * Fields of the child type an operation can read; none for count.
+ * Fields of the child type an operation can read; none for count. "latest" may also take none: the latest record
+ * itself, as a link (ADR-0097); the form offers that as its own choice.
  * @param {Schema} schema
  * @param {string} child
  * @param {QueryOp} op
@@ -63,6 +64,7 @@ export function sortOptions(schema, child) {
  */
 export function derivedType(schema, spec) {
   if (spec.op === "count") return "number";
+  if (spec.op === "latest" && !spec.field) return spec.type ? "entity" : null;
   const f = schema.entityTypes.find((t) => t.key === spec.type)?.fields.find((x) => x.key === spec.field);
   if (!f || !spec.op) return null;
   return spec.op === "avg" && f.type === "timecode" ? "number" : f.type;
@@ -80,7 +82,7 @@ export function specFrom(v) {
   const [type, via] = (v.link ?? "").split(".");
   const op = /** @type {QueryOp} */ (v.op);
   if (!type || !via || !QUERY_OPS.includes(op)) return null;
-  if (op !== "count" && !v.field) return null;
+  if (op !== "count" && op !== "latest" && !v.field) return null;
   /** @type {QuerySpec} */
   const spec = { type, via, op };
   if (op !== "count" && v.field) spec.field = v.field;

@@ -876,6 +876,9 @@ export class MetaService {
           else delete f.def.values;
           if (d.settings.decimals !== undefined) f.def.decimals = d.settings.decimals as number;
           else delete f.def.decimals;
+          // The latest record (ADR-0097) links to the child type.
+          if (Array.isArray(d.settings.targets)) f.def.targets = d.settings.targets as string[];
+          else delete f.def.targets;
           f.settings = { ...d.settings, query: f.storage.spec };
         } catch (e) {
           if (!(e instanceof QuerySpecError)) throw e;

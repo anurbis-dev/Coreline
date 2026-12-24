@@ -661,7 +661,8 @@ export class RealtimeHub {
         let v = visible.get(t);
         if (!v) {
           const changed = [...new Set((byType.get(t) ?? []).map((x) => x.id))];
-          v = conn.access.schema.types.has(t) && changed.length ? queryIds(this.deps.pool, schema, { type: t, onlyIds: changed }, conn.access).then((ids) => new Set(ids)) : Promise.resolve(new Set());
+          // Deleted records too (ADR-0097): a record the reader could see that went to Trash changes what they count.
+          v = conn.access.schema.types.has(t) && changed.length ? queryIds(this.deps.pool, schema, { type: t, onlyIds: changed, includeDeleted: true }, conn.access).then((ids) => new Set(ids)) : Promise.resolve(new Set());
           visible.set(t, v);
         }
         return v;

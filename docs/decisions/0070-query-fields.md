@@ -144,6 +144,10 @@ A query field is a field of the parent type with `storage = "query"` and a defin
   The grouped pass, tried by hand, cuts that case to 9 ms but does not help sums. It stays the first fallback, to switch on for whole-set sorts under a row condition if they show up as slow.
 - **The grouped pass is on (2026-12-21)** for whole-set sorts when the reader's row condition on the child type is selective: it keeps at most a tenth of the child rows, counted with a cap one row past that share, since a JSONB condition has no statistics (`selectiveTypes`, kept 5 minutes). There, one grouped read of the reader's children, starting from the rows in scope, replaces the lookup per row: an artist's sorts go from 158–174 ms to 17–28 ms p95, sums included. A condition that keeps most rows (a producer's project) and readers without a condition keep the lookup per row, unchanged from before. Report: `docs/benchmarks/2026-12-21-query-fields-grouped.md`.
 
+## Amendment (2026-12-24): the latest record itself
+
+`latest` without `field` returns the latest child record as a link (derived type `entity`). See ADR-0097.
+
 ## Amendment (2026-12-21): grouping and summaries over query fields
 
 The aggregation engine (ADR-0048) groups by and summarizes query fields:

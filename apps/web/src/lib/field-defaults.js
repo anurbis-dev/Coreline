@@ -1,11 +1,14 @@
 // Default values of fields in the admin panel (ADR-0030): the form's state and `settings.default`, both ways.
 // The server checks and normalizes the default; this only turns inputs into the JSON it expects.
 
+import { durationText, readDuration } from "./duration.js";
+
 /**
- * How the admin panel asks for a default: "text", "number", "checkbox" (none / on / off), "choice" (one key),
+ * How the admin panel asks for a default: "text", "number", "duration" (typed as "1h 30m", a plain number is
+ * minutes, lib/duration.js), "checkbox" (none / on / off), "choice" (one key),
  * "multi" (several keys), "tags", "date" (none / today), "datetime" (none / now), "link" (none / me / a record);
  * null for types that take no default (file, image).
- * @typedef {"text" | "number" | "checkbox" | "choice" | "multi" | "tags" | "date" | "datetime" | "link"} DefaultKind
+ * @typedef {"text" | "number" | "duration" | "checkbox" | "choice" | "multi" | "tags" | "date" | "datetime" | "link"} DefaultKind
  */
 
 /**
@@ -28,10 +31,11 @@ export function defaultKind(type) {
       return "text";
     case "number":
     case "percent":
-    case "duration":
     case "currency":
     case "timecode":
       return "number";
+    case "duration":
+      return "duration";
     case "checkbox":
       return "checkbox";
     case "enum":
@@ -81,6 +85,8 @@ export function defaultToForm(type, stored) {
     case "date":
     case "datetime":
       return { mode: "keep", value: stored };
+    case "duration":
+      return typeof stored === "number" ? { mode: "value", value: durationText(stored) } : { mode: "keep", value: stored };
     default:
       return { mode: "value", value: stored };
   }
@@ -138,6 +144,11 @@ export function formToDefault(type, form) {
       if (v === null || v === undefined || v === "") return { ok: true, value: null };
       const n = Number(v);
       return Number.isFinite(n) ? { ok: true, value: n } : { ok: false, error: "admin.defaultNumberInvalid" };
+    }
+    case "duration": {
+      if (v === null || v === undefined || String(v).trim() === "") return { ok: true, value: null };
+      const seconds = readDuration(String(v));
+      return seconds === null ? { ok: false, error: "admin.defaultDurationInvalid" } : { ok: true, value: seconds };
     }
     case "checkbox":
       return { ok: true, value: v === true || v === "true" };

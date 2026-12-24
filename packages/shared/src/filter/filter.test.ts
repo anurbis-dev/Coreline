@@ -220,3 +220,17 @@ test("calendar bounds resolve in the reader's time zone", () => {
     [["gte", "2026-10-28T00:00:00.000Z"], ["lt", "2026-10-29T00:00:00.000Z"]],
   );
 });
+
+test("a computed link (a query field's latest record, ADR-0097) filters as a link but is no path hop", () => {
+  const schema = {
+    shot: { key: "shot", fields: [{ key: "latest", type: "entity" as const, targets: ["version"], computed: true }] },
+    version: { key: "version", fields: [{ key: "code", type: "text" as const }] },
+  };
+  const ok = validateFilter({ field: "latest", op: "is", value: { type: "version", id: 2 } }, schema, "shot");
+  assert.ok(ok.ok);
+  const shot = { type: "shot", id: 1, fields: { latest: { type: "version", id: 2 } } };
+  assert.equal(evaluateFilter(ok.filter, shot, () => undefined), true);
+  const hop = validateFilter({ field: "latest.code", op: "is", value: "v1" }, schema, "shot");
+  assert.ok(!hop.ok);
+  assert.match(hop.errors[0]!.message, /computed link/);
+});

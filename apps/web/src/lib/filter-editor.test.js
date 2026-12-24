@@ -39,6 +39,16 @@ test("input text becomes typed values and back", () => {
   assert.equal(formatInput("datetime", iso), "2026-11-01T10:30");
 });
 
+test("a duration condition takes what people type and shows it back the same way", () => {
+  assert.equal(valueKind("duration", "gt").kind === "scalar" && valueKind("duration", "gt").input, "duration");
+  assert.equal(parseInput("duration", "1h 30m"), 5400);
+  assert.equal(parseInput("duration", "90"), 5400, "a plain number is minutes");
+  assert.equal(parseInput("duration", "1:30:00"), 5400);
+  assert.equal(parseInput("duration", "later"), null);
+  assert.equal(formatInput("duration", 5400), "1h 30m");
+  assert.equal(parseInput("duration", formatInput("duration", 3723)), 3723);
+});
+
 test("cleaning drops incomplete conditions and empty groups", () => {
   /** @type {Record<string, string>} */
   const types = { status: "status", due: "date", bid: "number" };

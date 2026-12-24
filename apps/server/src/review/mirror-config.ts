@@ -141,7 +141,7 @@ export function resolveMirror(schema: LoadedSchema, config: NoteMirrorConfig): {
 export function anchorFor(m: ResolvedMirror, recordType: string): string | null {
   for (const a of m.config.anchors) if ((m.type.fields.get(a)?.def.targets ?? []).includes(recordType)) return a;
   const skip = new Set([m.author, m.replyTo, "project", ...m.config.anchors]);
-  const others = [...m.type.fields.values()].filter((f) => f.def.type === "entity" && !skip.has(f.def.key) && (f.def.targets ?? []).includes(recordType));
+  const others = [...m.type.fields.values()].filter((f) => f.def.type === "entity" && !f.def.computed && !skip.has(f.def.key) && (f.def.targets ?? []).includes(recordType));
   return others.length === 1 ? others[0]!.def.key : null;
 }
 

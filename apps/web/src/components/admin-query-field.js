@@ -25,6 +25,10 @@ export const opLabel = (op) => t(`queryField.op.${op}`);
  */
 export function querySummary(schema, spec) {
   const d = describeSpec(schema, spec);
+  if (d.op === "latest" && !d.field) {
+    const text = t("queryField.summaryRecord", { type: d.type, via: d.via });
+    return d.filtered ? `${text}, ${t("queryField.filtered")}` : text;
+  }
   const text = d.field ? t("queryField.summaryOf", { op: opLabel(d.op), field: d.field, type: d.type, via: d.via }) : t("queryField.summary", { op: opLabel(d.op), type: d.type, via: d.via });
   return d.filtered ? `${text}, ${t("queryField.filtered")}` : text;
 }
@@ -75,7 +79,9 @@ export function queryEditor(schema, parent, typeLabel, initial) {
       return;
     }
     const fields = fieldOptions(schema, child(), /** @type {import("../lib/query-fields.js").QueryOp} */ (state.op));
-    if (state.op !== "count" && !fields.some((f) => f.key === state.field)) state.field = fields[0]?.key ?? "";
+    // "latest" may read the record itself (no field, ADR-0097), its first choice.
+    if (state.op === "latest" && state.field && !fields.some((f) => f.key === state.field)) state.field = "";
+    else if (state.op !== "count" && state.op !== "latest" && !fields.some((f) => f.key === state.field)) state.field = fields[0]?.key ?? "";
     const sorts = sortOptions(schema, child());
     const childType = schema.entityTypes.find((x) => x.key === child());
     const spec = specFrom(state);
@@ -91,7 +97,9 @@ export function queryEditor(schema, parent, typeLabel, initial) {
       select("ct-query-op", t("queryField.op"), QUERY_OPS.map((op) => ({ value: op, label: opLabel(op) })), state.op, (v) => (state.op = /** @type {any} */ (v))),
       state.op === "count"
         ? null
-        : fields.length
+        : state.op === "latest"
+          ? select("ct-query-field", t("queryField.field"), [{ value: "", label: t("queryField.theRecord") }, ...fields.map((f) => ({ value: f.key, label: f.label }))], state.field, (v) => (state.field = v))
+          : fields.length
           ? select("ct-query-field", t("queryField.field"), fields.map((f) => ({ value: f.key, label: f.label })), state.field, (v) => (state.field = v))
           : h("p", { class: "ct-form__error", role: "alert" }, t("queryField.noFields", { op: opLabel(state.op) })),
       state.op === "latest"

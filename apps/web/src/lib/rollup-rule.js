@@ -4,7 +4,7 @@
 /**
  * @typedef {{ all?: string[], any?: string[], then: string }} RollupStep
  * @typedef {{ type: string, via: string, field: string, rules: RollupStep[], else?: string | null, auto?: boolean }} RollupRule
- * @typedef {{ key: string, type: string, label: string, targets?: string[], settings?: { targets?: string[] } }} RField
+ * @typedef {{ key: string, type: string, label: string, targets?: string[], computed?: boolean, settings?: { targets?: string[] } }} RField
  * @typedef {{ key: string, label: string, labelPlural?: string, fields: RField[] }} RType
  * @typedef {{ mode: "all" | "any", values: string[], then: string }} RuleRow
  */
@@ -30,7 +30,7 @@ export function rollupSources(types, parentType) {
   for (const type of types) {
     const fields = type.fields.filter((f) => f.type === "status" || f.type === "enum");
     if (!fields.length) continue;
-    for (const via of type.fields) if ((via.type === "entity" || via.type === "multi_entity") && targetsOf(via).includes(parentType)) out.push({ type, via, fields });
+    for (const via of type.fields) if ((via.type === "entity" || via.type === "multi_entity") && !via.computed && targetsOf(via).includes(parentType)) out.push({ type, via, fields });
   }
   return out;
 }

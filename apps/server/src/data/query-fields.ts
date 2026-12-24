@@ -16,7 +16,7 @@ export interface QuerySpec {
   type: string;
   via: string;
   op: QueryOp;
-  /** The child field summarized; none for count. */
+  /** The child field summarized; none for count, and none for latest when the field is the latest record itself (ADR-0097). */
   field?: string;
   /** Only these child records, in the shared filter language. */
   filter?: unknown;
@@ -61,6 +61,10 @@ export function checkQuerySpec(schema: SchemaView, parentType: string, raw: unkn
   if (op === "count") {
     if (q.field !== undefined) throw new QuerySpecError("query.field: count takes no field");
     settings.decimals = 0;
+  } else if (op === "latest" && q.field === undefined) {
+    // The latest child record itself, as a link to it (ADR-0097).
+    type = "entity";
+    settings.targets = [child.key];
   } else {
     const f = typeof q.field === "string" ? child.fields.get(q.field) : undefined;
     if (!f) throw new QuerySpecError(`query.field: "${String(q.field)}" is not a field of "${child.key}"`);
@@ -258,7 +262,8 @@ export function querySql(ctx: QuerySqlContext, alias: string, parentType: string
     conds.push(compiled.sql);
   }
   const from = `FROM ${storage.table(spec.type)} ${c} ${elements} WHERE ${conds.join(" AND ")}`;
-  const value = spec.field ? fieldValueExpr(storage, c, spec.type, schema.types.get(spec.type)!.fields.get(spec.field)!.def).expr : "";
+  // latest without a field: the child record itself, read as its id (ADR-0097).
+  const value = spec.field ? fieldValueExpr(storage, c, spec.type, schema.types.get(spec.type)!.fields.get(spec.field)!.def).expr : `${c}.id`;
   const latestOrder = () => {
     const keys = spec.sort?.length ? spec.sort : [{ field: "created_at", dir: "desc" as const }];
     return keys.map((k) => {
@@ -296,6 +301,7 @@ export function querySql(ctx: QuerySqlContext, alias: string, parentType: string
 /** The SQL type of a query field's value, as its derived field type reads (dates stay text, as in JSONB). */
 function sqlType(def: FieldDef): string {
   if (NUMBER_TYPES.has(def.type)) return "numeric";
+  if (def.type === "entity") return "bigint";
   if (def.type === "checkbox") return "boolean";
   if (def.type === "date") return "date";
   if (def.type === "datetime") return "timestamptz";
@@ -305,6 +311,8 @@ function sqlType(def: FieldDef): string {
 /** Normalizes a value read from SQL to the API's format for the field type. */
 export function queryValue(def: FieldDef, v: unknown): unknown {
   if (v === null || v === undefined) return null;
+  // The latest record (ADR-0097): a link to the one target type.
+  if (def.type === "entity") return { type: def.targets?.[0] ?? "", id: Number(v) };
   if (def.type === "datetime") return new Date(v as string).toISOString();
   if (def.type === "date" && typeof v === "string") return v.slice(0, 10);
   return v;
