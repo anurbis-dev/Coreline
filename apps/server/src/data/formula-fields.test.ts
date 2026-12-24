@@ -16,6 +16,7 @@ import { rowToRecord, selectColumns } from "./records.ts";
 import { compileRule } from "../automation/rules.ts";
 import { AuthService, type User } from "../auth/auth.ts";
 import { adminAccess, PermissionService, type Access } from "../auth/permissions.ts";
+import { describeSchema } from "../api/routes.ts";
 
 describe("formula fields", { skip: skipWithoutDb }, () => {
   let db: TestDb;
@@ -109,6 +110,11 @@ describe("formula fields", { skip: skipWithoutDb }, () => {
     assert.ok(s.kind === "formula" && s.hops.includes("shot") && s.reads.some((r) => r.type === "shot" && r.field === "cut_in"));
     assert.deepEqual(computedFieldTypes(schema, undefined, "task", "shot_frames"), ["shot"]);
     assert.ok(computedFieldTypes(schema, undefined, "shot", "busy").includes("task"));
+    // Clients are told which formulas use today(), to read them again when their date changes.
+    const described = (t: string, k: string) => describeSchema(schema).entityTypes.find((x) => x.key === t)!.fields.find((f) => f.key === k) as { volatile?: boolean };
+    assert.equal(described("task", "days_left").volatile, true);
+    assert.equal(described("task", "shot_frames").volatile, undefined);
+    assert.equal(described("shot", "frames").volatile, undefined);
   });
 
   test("values on read: nested formulas, paths, query fields, today()", async () => {

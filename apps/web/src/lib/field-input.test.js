@@ -20,3 +20,15 @@ test("dates and other types", () => {
   assert.deepEqual(parseFieldText("text", "  keep spaces "), { ok: true, value: "  keep spaces " });
   assert.deepEqual(parseFieldText("text", "   "), { ok: true, value: null });
 });
+
+test("durations take what people type; a plain number is minutes; not a duration is invalid, not empty", () => {
+  assert.deepEqual(parseFieldText("duration", "1h 30m"), { ok: true, value: 5400 });
+  assert.deepEqual(parseFieldText("duration", "90m"), { ok: true, value: 5400 });
+  assert.deepEqual(parseFieldText("duration", "1:30:00"), { ok: true, value: 5400 });
+  assert.deepEqual(parseFieldText("duration", "90"), { ok: true, value: 5400 });
+  assert.deepEqual(parseFieldText("duration", "45s"), { ok: true, value: 45 });
+  assert.deepEqual(parseFieldText("duration", "-1h"), { ok: true, value: -3600 });
+  assert.deepEqual(parseFieldText("duration", " "), { ok: true, value: null });
+  assert.deepEqual(parseFieldText("duration", "2d"), { ok: false });
+  assert.deepEqual(parseFieldText("duration", "soon"), { ok: false });
+});

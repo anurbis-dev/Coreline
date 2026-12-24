@@ -69,12 +69,32 @@ export class LiveView extends EventTarget {
    *   formulas of kind "read", ADR-0093; `rereadFields` in schema.js): a record keeps the one it has, and
    *   `columns_stale` reads the shown rows again. Row-local formulas are not listed: they come in every delta, with an
    *   explicit null when empty, and are taken like stored fields.
+   * @param {string[]} [volatile] the computed fields that use today() (ADR-0093, `volatileFields` in schema.js): read
+   *   again when the reader's local date changes (`rereadVolatile`)
    */
-  constructor(fetchRecords, fetchColumns = null, computed = []) {
+  constructor(fetchRecords, fetchColumns = null, computed = [], volatile = []) {
     super();
     this.fetchRecords = fetchRecords;
     this.fetchColumns = fetchColumns;
     this.computed = computed;
+    this.volatile = volatile;
+  }
+
+  /**
+   * The reader's local date changed: values of formulas with today() (ADR-0093) are old. Every held row is read again
+   * by key, the shown ones now and the rest when shown, keeping its values on screen until then; nothing else is
+   * fetched and the id list stays. Does nothing for a view without such fields.
+   * @returns {boolean} whether rows were marked to be read again
+   */
+  rereadVolatile() {
+    if (!this.volatile.length || !this.records.size) return false;
+    for (const id of this.records.keys()) {
+      this.unverified.add(id);
+      // A read already on its way may have been answered with yesterday's values.
+      if (this.loading.has(id)) this.dirty.add(id);
+    }
+    if (this.active) void this.ensure(...this.shown).catch(() => {});
+    return true;
   }
 
   /**

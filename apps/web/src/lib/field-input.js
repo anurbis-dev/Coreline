@@ -2,7 +2,9 @@
 // Text that is not a value of the field's type is "invalid", never "empty": an editor must not erase a value because
 // the browser could not parse what was typed.
 
-const NUMBER_TYPES = new Set(["number", "percent", "duration", "currency", "timecode"]);
+import { readDuration } from "./duration.js";
+
+const NUMBER_TYPES = new Set(["number", "percent", "currency", "timecode"]);
 
 /**
  * @typedef {{ ok: true, value: unknown } | { ok: false }} ParsedInput
@@ -28,6 +30,11 @@ export function parseFieldText(type, text, state = {}) {
     };
   }
   if (trimmed === "") return { ok: true, value: null };
+  if (type === "duration") {
+    // "1h 30m", "90m", "1:30:00"; a plain number is minutes (lib/duration.js).
+    const seconds = readDuration(trimmed);
+    return seconds === null ? { ok: false } : { ok: true, value: seconds };
+  }
   if (NUMBER_TYPES.has(type)) {
     const n = Number(trimmed);
     return Number.isFinite(n) ? { ok: true, value: n } : { ok: false };

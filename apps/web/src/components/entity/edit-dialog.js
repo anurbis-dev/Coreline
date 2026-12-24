@@ -13,6 +13,7 @@ import { bulkRefusals, refusedForRecord } from "../../lib/refusals.js";
 import { saveBulkChanges } from "../../lib/save.js";
 import { choicesOf } from "../../lib/schema.js";
 import { fieldInput, fieldText, isEditable, openLinkPicker, readInput } from "../../ui/fields.js";
+import { readDuration } from "../../lib/duration.js";
 import { icon } from "../../ui/icons.js";
 import { openRefusalReview } from "./refusal-review.js";
 
@@ -108,9 +109,13 @@ export async function openEditDialog(page, ids, first = null) {
       valueEl = editor.element;
       read = editor.read;
     } else if (chosen === "shift") {
-      const input = h("input", { class: "ct-input ct-bulk-edit__shift", type: "number", step: field.type === "date" || field.type === "timecode" ? "1" : "any", placeholder: field.type === "date" ? t("bulkEdit.shiftDays") : t("bulkEdit.shiftBy"), "aria-label": t("bulkEdit.shiftBy") });
+      // A duration shifts by what people type ("1h", "-30m"), like its editor; other numbers by a plain number.
+      const duration = field.type === "duration";
+      const input = duration
+        ? h("input", { class: "ct-input ct-bulk-edit__shift", type: "text", autocomplete: "off", spellcheck: "false", placeholder: t("field.durationHint"), "aria-label": t("bulkEdit.shiftBy") })
+        : h("input", { class: "ct-input ct-bulk-edit__shift", type: "number", step: field.type === "date" || field.type === "timecode" ? "1" : "any", placeholder: field.type === "date" ? t("bulkEdit.shiftDays") : t("bulkEdit.shiftBy"), "aria-label": t("bulkEdit.shiftBy") });
       valueEl = h("span", { class: "ct-bulk-edit__shift-box" }, input, field.type === "date" ? h("span", { class: "ct-muted" }, t("bulkEdit.days")) : null);
-      read = () => (input.value === "" ? null : Number(input.value));
+      read = () => (input.value.trim() === "" ? null : duration ? (readDuration(input.value) ?? NaN) : Number(input.value));
     }
     const remove = h("button", { type: "button", class: "ct-row-more ct-bulk-edit__remove", title: t("bulkEdit.removeField"), "aria-label": t("bulkEdit.removeField"), onclick: () => removeRow(row) }, icon("x", { size: 14 }));
     /** @type {Row} */

@@ -3,7 +3,7 @@
 // dry run makes the same checks, the batch included, and writes nothing.
 
 import type pg from "pg";
-import { isEntityRef, tcToFrames, type EntityRef, type FieldDef } from "@coreline/shared";
+import { isEntityRef, parseDuration, tcToFrames, type EntityRef, type FieldDef } from "@coreline/shared";
 import type { Access } from "../auth/permissions.ts";
 import type { EntityTypeMeta, FieldMeta, LoadedSchema } from "../meta/meta.ts";
 import { queryRecords, QueryError } from "./query.ts";
@@ -70,16 +70,6 @@ export interface ImportResult {
 type Cell = { ok: true; value: unknown } | { ok: false; message: string };
 const ok = (value: unknown): Cell => ({ ok: true, value });
 const fail = (message: string): Cell => ({ ok: false, message });
-
-/** Seconds from "90", "1h30m", "45m", "1:30:00". */
-function duration(s: string): number | null {
-  if (/^\d+(\.\d+)?$/.test(s)) return Number(s);
-  const clock = /^(\d+):([0-5]\d)(?::([0-5]\d))?$/.exec(s);
-  if (clock) return Number(clock[1]) * 3600 + Number(clock[2]) * 60 + Number(clock[3] ?? 0);
-  const m = /^(?:(\d+(?:\.\d+)?)\s*h)?\s*(?:(\d+(?:\.\d+)?)\s*m)?\s*(?:(\d+(?:\.\d+)?)\s*s)?$/i.exec(s);
-  if (!m || !(m[1] || m[2] || m[3])) return null;
-  return Number(m[1] ?? 0) * 3600 + Number(m[2] ?? 0) * 60 + Number(m[3] ?? 0);
-}
 
 /** Frames from "1001" or "HH:MM:SS:FF" at `fps`; ";" before the frames is drop frame, as in an EDL (shared `tcToFrames`). */
 export function timecodeFrames(s: string, fps: number): number | null {
@@ -167,8 +157,10 @@ function convert(schema: LoadedSchema, f: FieldMeta, text: string, timeZone: str
       return n !== null ? ok(n) : fail(/^-?\d+,\d{3}$/.test(s.replace(/\s/g, "")) ? `"${s}" could be a thousand or a fraction: write it without the comma, or with a point` : `"${s}" is not a number`);
     }
     case "duration": {
-      const n = duration(s);
-      return n === null ? fail(`"${s}" is not a duration (seconds, or like 1h30m)`) : ok(n);
+      // The shared parser (packages/shared/src/duration.ts): a plain number is seconds, as the export writes them, and
+      // a value is kept exact, so a stored fraction written back (fill down, paste, CSV) does not change.
+      const n = parseDuration(s, { whole: false });
+      return n === null ? fail(`"${s}" is not a duration (seconds, or like 1h 30m)`) : ok(n);
     }
     case "timecode": {
       const n = timecodeFrames(s, Number(f.settings.fps ?? 24));

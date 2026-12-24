@@ -15,6 +15,7 @@ import { h, render } from "../../lib/dom.js";
 import { PATH_SEPARATOR, pathChoices, resolvePath } from "../../lib/field-paths.js";
 import { isTreeTick, treeNodeCondition } from "/shared/filter/tree.ts";
 import { DATE_PRESETS, LIST_TYPES, TREE_SEPARATOR_LABEL, bucketRange, changeSections, panelSections, sectionKind, sectionPaths, treeKey, treeLeaves, treeParents, watchSpec } from "../../lib/filter-panel.js";
+import { durationText, readDuration } from "../../lib/duration.js";
 import { formatValue } from "../../lib/format.js";
 import { clearedFilters, countConditions, facetCondition, viewFilter } from "../../lib/grid-state.js";
 import { NAMES_EVENT, links } from "../../lib/links.js";
@@ -850,10 +851,13 @@ export function createFacets(o) {
   const rangeInputs = (s) => {
     const chosen = current()[s.key] ?? [];
     const custom = /** @type {{ range: { gte?: unknown, lte?: unknown, lt?: unknown } } | undefined} */ (chosen.find((v) => v && typeof v === "object" && "custom" in v));
-    const kind = s.kind === "date" ? (s.field.type === "datetime" ? "datetime-local" : "date") : "number";
+    // A duration range is typed as people write durations ("1h", "90m"; lib/duration.js), shown the same way.
+    const duration = s.field.type === "duration";
+    const kind = s.kind === "date" ? (s.field.type === "datetime" ? "datetime-local" : "date") : duration ? "text" : "number";
     const apply = () => {
       afterTyping(s.key, () => {
-        const read = (/** @type {HTMLInputElement} */ el) => (el.value === "" ? undefined : kind === "number" ? Number(el.value) : kind === "datetime-local" ? new Date(el.value).toISOString() : el.value);
+        const read = (/** @type {HTMLInputElement} */ el) =>
+          el.value.trim() === "" ? undefined : duration ? (readDuration(el.value) ?? undefined) : kind === "number" ? Number(el.value) : kind === "datetime-local" ? new Date(el.value).toISOString() : el.value;
         const gte = read(from);
         const lte = read(to);
         const others = (current()[s.key] ?? []).filter((v) => !(v && typeof v === "object" && "custom" in v));
@@ -863,11 +867,12 @@ export function createFacets(o) {
         setTicks(s.key, Object.keys(range).length ? [...others, { range, custom: true }] : others);
       });
     };
-    const from = input(`from:${s.key}`, { class: "ct-input ct-facets__range-input", type: kind, "aria-label": t("filter.rangeStart", { field: s.label }), oninput: apply });
-    const to = input(`to:${s.key}`, { class: "ct-input ct-facets__range-input", type: kind, "aria-label": t("filter.rangeEnd", { field: s.label }), oninput: apply });
+    const hint = duration ? { placeholder: t("field.durationHint"), autocomplete: "off", spellcheck: "false" } : {};
+    const from = input(`from:${s.key}`, { class: "ct-input ct-facets__range-input", type: kind, ...hint, "aria-label": t("filter.rangeStart", { field: s.label }), oninput: apply });
+    const to = input(`to:${s.key}`, { class: "ct-input ct-facets__range-input", type: kind, ...hint, "aria-label": t("filter.rangeEnd", { field: s.label }), oninput: apply });
     // Show what is applied, unless the person is typing in it.
     // A date-time input shows local time; the stored value is an instant.
-    const shownValue = (/** @type {unknown} */ v) => (v === undefined || v === null ? "" : kind === "datetime-local" ? localInput(String(v)) : String(v));
+    const shownValue = (/** @type {unknown} */ v) => (v === undefined || v === null ? "" : kind === "datetime-local" ? localInput(String(v)) : duration ? durationText(v) : String(v));
     // Show what is applied, unless the person is typing in it or typed something not applied yet.
     if (document.activeElement !== from && !pending[s.key]) from.value = shownValue(custom?.range.gte);
     if (document.activeElement !== to && !pending[s.key]) to.value = shownValue(custom?.range.lte ?? (kind === "datetime-local" && custom?.range.lt ? new Date(new Date(String(custom.range.lt)).getTime() - 60000).toISOString() : undefined));

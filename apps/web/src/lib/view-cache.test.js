@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ViewCache, viewKey } from "./view-cache.js";
+import { watchLocalDay } from "./local-day.js";
+import { volatileFields } from "./schema.js";
+import { ViewCache, movesWithDate, viewKey } from "./view-cache.js";
 
 /** A fake connection: records subscriptions and lets a test send messages to them. */
 function fakeRealtime() {
@@ -451,4 +453,144 @@ test("a schema change ends only the idle views that read a touched type (ADR-006
   assert.equal(persist.invalidated, 0);
   open.release();
   cache.forgetAll();
+});
+
+// --- The local date changes (ADR-0093) ---------------------------------------------------------------------------
+
+const VOLATILE = new Set(["days_left"]);
+
+test("a view moves with the date when its filter or sort names a today() formula or a relative date", () => {
+  assert.equal(movesWithDate({ type: "task" }, VOLATILE), false);
+  assert.equal(movesWithDate({ type: "task", filter: { field: "status", op: "is", value: "ip" } }, VOLATILE), false);
+  assert.equal(movesWithDate({ type: "task", filter: { field: "days_left", op: "lt", value: 3 } }, VOLATILE), true);
+  assert.equal(movesWithDate({ type: "task", filter: { and: [{ field: "status", op: "is", value: "ip" }, { not: { field: "shot.days_left", op: "gt", value: 0 } }] } }, VOLATILE), true);
+  assert.equal(movesWithDate({ type: "task", sort: [{ field: "days_left", dir: "asc" }] }, VOLATILE), true);
+  assert.equal(movesWithDate({ type: "task", filter: { field: "due", op: "in_last", value: { n: 7, unit: "day" } } }, VOLATILE), true);
+  assert.equal(movesWithDate({ type: "task", filter: { field: "due", op: "lt", value: { unit: "day" } } }, VOLATILE), true);
+  assert.equal(movesWithDate({ type: "task", filter: { field: "due", op: "lt", value: "2026-12-24" } }, VOLATILE), false);
+  assert.equal(movesWithDate({ type: "task", filter: { field: "due", op: "between", value: [{ unit: "week" }, { unit: "week", offset: 1 }] } }, VOLATILE), true);
+  assert.equal(movesWithDate({ type: "task", filter: { field: "due", op: "between", value: ["2026-12-01", "2026-12-24"] } }, VOLATILE), false);
+  assert.equal(movesWithDate({ type: "task", filter: { field: "days_left_note", op: "is_null" } }, VOLATILE), false, "a key is matched whole");
+});
+
+test("the schema's volatile flag lists the formulas with today()", () => {
+  const fields = /** @type {any[]} */ ([
+    { key: "days_left", computed: true, formula: "read", volatile: true },
+    { key: "remaining", computed: true, formula: "local" },
+    { key: "bid", type: "duration" },
+  ]);
+  assert.deepEqual(volatileFields(fields), ["days_left"]);
+});
+
+/** A task with a today() formula whose value the server works out from `day`. */
+function daySource(/** @type {{ day: string, reads: number[][] }} */ state) {
+  return {
+    fetchRecords: async (/** @type {number[]} */ ids) => {
+      state.reads.push(ids);
+      return ids.map((id) => ({ type: "task", id, version: 1, projectId: 1, fields: { name: `t${id}`, days_left: state.day === "2026-12-24" ? 2 : 1 } }));
+    },
+    computed: ["days_left"],
+    volatile: ["days_left"],
+  };
+}
+
+const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+test("after local midnight the shown rows' today() values are read again by key; the id list stays, nothing else moves", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: new Date(2026, 11, 24, 23, 59).getTime() });
+  const rt = fakeRealtime();
+  const cache = new ViewCache(rt.subscribe.bind(rt));
+  const state = { day: "2026-12-24", reads: /** @type {number[][]} */ ([]) };
+  const { view } = cache.open({ type: "task", filter: { field: "status", op: "is", value: "ip" } }, daySource(state));
+  const plain = cache.open({ type: "shot" }, source).view;
+  rt.sendAll({ t: "view", seq: 1, ids: [1, 2, 3] });
+  await view.ensure(0, 2);
+  assert.deepEqual(state.reads, [[1, 2]]);
+  assert.equal(view.records.get(1)?.fields.days_left, 2);
+  let changes = 0;
+  view.addEventListener("change", () => changes++);
+  const stop = watchLocalDay(() => cache.dayChanged(VOLATILE), { doc: null, win: null });
+  t.mock.timers.tick(30_000);
+  assert.equal(state.reads.length, 1, "not before midnight");
+  state.day = "2026-12-25";
+  t.mock.timers.tick(31_000);
+  await flush();
+  // Only the rows shown were read, by id; the third row waits until it is shown. No resend: the filter does not move.
+  assert.deepEqual(state.reads, [[1, 2]].concat([[1, 2]]));
+  assert.equal(view.records.get(1)?.fields.days_left, 1);
+  assert.equal(view.records.get(1)?.fields.name, "t1");
+  assert.deepEqual(view.ids, [1, 2, 3]);
+  assert.equal(rt.resent, 0);
+  assert.ok(changes > 0);
+  assert.equal(plain.unverified.size, 0, "a view without today() formulas is left alone");
+  stop();
+});
+
+test("a view filtered or sorted by a today() formula is asked for again when the date changes", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: new Date(2026, 11, 24, 23, 59).getTime() });
+  const rt = fakeRealtime();
+  const cache = new ViewCache(rt.subscribe.bind(rt));
+  const state = { day: "2026-12-24", reads: /** @type {number[][]} */ ([]) };
+  cache.open({ type: "task", filter: { field: "days_left", op: "lt", value: 2 } }, daySource(state));
+  cache.open({ type: "task", sort: [{ field: "due", dir: "asc" }], filter: { field: "due", op: "in_next", value: { n: 7, unit: "day" } } }, source);
+  cache.open({ type: "shot" }, source);
+  rt.sendAll({ t: "view", seq: 1, ids: [1] });
+  const stop = watchLocalDay(() => cache.dayChanged(VOLATILE), { doc: null, win: null });
+  t.mock.timers.tick(61_000);
+  assert.equal(rt.resent, 2, "the two views that move with the date, not the third");
+  stop();
+});
+
+test("a read on its way at midnight does not count: the row is read once more", async () => {
+  const rt = fakeRealtime();
+  const cache = new ViewCache(rt.subscribe.bind(rt));
+  /** @type {((records: any[]) => void)[]} */
+  const pending = [];
+  const reads = /** @type {number[][]} */ ([]);
+  const { view } = cache.open(
+    { type: "task" },
+    {
+      fetchRecords: (ids) => {
+        reads.push(ids);
+        return new Promise((resolve) => pending.push(resolve));
+      },
+      computed: ["days_left"],
+      volatile: ["days_left"],
+    },
+  );
+  rt.sendAll({ t: "view", seq: 1, ids: [1] });
+  const first = view.ensure(0, 1);
+  view.records.set(1, { type: "task", id: 1, version: 1, projectId: 1, fields: { days_left: 2 } });
+  cache.dayChanged(VOLATILE);
+  pending.shift()?.([{ type: "task", id: 1, version: 1, projectId: 1, fields: { days_left: 2 } }]);
+  await first;
+  await flush();
+  assert.equal(reads.length, 2, "read again after the stale answer");
+  pending.shift()?.([{ type: "task", id: 1, version: 1, projectId: 1, fields: { days_left: 1 } }]);
+  await flush();
+  assert.equal(view.records.get(1)?.fields.days_left, 1);
+});
+
+test("columns through links that show a today() formula are fetched again when the date changes", async () => {
+  const rt = fakeRealtime();
+  const cache = new ViewCache(rt.subscribe.bind(rt));
+  const fetched = /** @type {number[][]} */ ([]);
+  const columnsSource = {
+    ...source,
+    fetchColumns: async (/** @type {number[]} */ ids) => {
+      fetched.push(ids);
+      return Object.fromEntries(ids.map((id) => [id, { "entity:shot.days_left": 1 }]));
+    },
+  };
+  const { view } = cache.open({ type: "task", columns: [{ key: "entity:shot.days_left", path: "entity:shot.days_left" }] }, columnsSource);
+  const other = cache.open({ type: "task", filter: { field: "status", op: "is", value: "ip" }, columns: [{ key: "entity:shot.code", path: "entity:shot.code" }] }, columnsSource);
+  rt.sendAll({ t: "view", seq: 1, ids: [1, 2] });
+  await view.ensure(0, 2);
+  await other.view.ensure(0, 2);
+  await flush();
+  const before = fetched.length;
+  cache.dayChanged(VOLATILE);
+  await flush();
+  assert.equal(fetched.length, before + 1, "only the view whose column shows the formula");
+  assert.equal(rt.resent, 0);
 });
