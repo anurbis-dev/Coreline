@@ -14,11 +14,14 @@ import { myTasksFilter, tasksOf } from "../lib/pipeline.js";
 import { SCHEMA_EVENT, UNREAD_EVENT, realtime } from "../lib/realtime.js";
 import { recordHref } from "../lib/record-paths.js";
 import { navigate } from "../lib/router.js";
-import { addRecent, cleanRecent, projectTabs, switcherProjects } from "../lib/project-nav.js";
+import { addRecent, cleanRecent, projectTabs, RECENT_LIMIT } from "../lib/project-nav.js";
+import { searchSuggestions, switcherGroups } from "../lib/marks.js";
+import { MARKS_EVENT, currentMarks, loadMarks, marksEvents, recordProjectVisit } from "../lib/personal-marks.js";
+import { starButton } from "./star-button.js";
 import { BANNER_FIELD, bannerField, isOverviewPath, watchProject } from "../lib/project-banner.js";
 import { widgetsOf } from "../lib/overview.js";
 import { readPersonal, writePersonal } from "../lib/personal-storage.js";
-import { loadSchema } from "../lib/schema.js";
+import { entityType, loadSchema } from "../lib/schema.js";
 import { loadTheme, saveTheme, schemeOf, switchScheme } from "../lib/theme.js";
 import { loadUiSettings, projectNavOf, uiSettings, workloadModelOf } from "../lib/ui-settings.js";
 import { currentUser, onSessionChange, signOut } from "../lib/session.js";
@@ -139,6 +142,13 @@ function rememberProject(id) {
   if (list[0] !== id) writePersonal(RECENT_KEY, JSON.stringify(addRecent(list, id)));
 }
 
+/** @param {string} color a project banner's colour */
+function swatch(color) {
+  const dot = h("span", { class: "ct-chip__dot", "aria-hidden": "true" });
+  dot.style.background = color;
+  return dot;
+}
+
 /** The app's mark. */
 function logo() {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -172,8 +182,14 @@ export class CtTopbar extends HTMLElement {
     placeholder: t("nav.search"),
     "aria-label": t("nav.search"),
     oninput: () => this.onSearchInput(this.searchBox),
+    onfocus: () => this.onSearchInput(this.searchBox, true),
     onkeydown: (e) => this.onSearchKey(/** @type {KeyboardEvent} */ (e)),
   });
+  /** The box whose empty-query suggestions (favourites and recent records, ADR-0090) are open, if any. @type {HTMLInputElement | null} */
+  suggesting = null;
+  onMarks = () => {
+    if (this.suggesting && !this.suggesting.value.trim() && this.suggesting.isConnected) void this.suggest(this.suggesting);
+  };
   /** @type {import("../ui/popover.js").PopoverHandle | null} */
   results = null;
   /** @type {ReturnType<typeof setTimeout> | undefined} */
@@ -228,6 +244,7 @@ export class CtTopbar extends HTMLElement {
     links.addEventListener(NAMES_EVENT, this.onNames);
     realtime.addEventListener(SCHEMA_EVENT, this.onSchema);
     uiSettings.addEventListener("change", this.onUiSettings);
+    marksEvents.addEventListener(MARKS_EVENT, this.onMarks);
     realtime.keepOpen = true;
     realtime.connect();
     void this.start();
@@ -239,6 +256,7 @@ export class CtTopbar extends HTMLElement {
     links.removeEventListener(NAMES_EVENT, this.onNames);
     realtime.removeEventListener(SCHEMA_EVENT, this.onSchema);
     uiSettings.removeEventListener("change", this.onUiSettings);
+    marksEvents.removeEventListener(MARKS_EVENT, this.onMarks);
     this.watchBanner(null, false);
     // Drawn afresh when attached again, so the banner is watched again too.
     this.projectDrawn = null;
@@ -440,6 +458,7 @@ export class CtTopbar extends HTMLElement {
       links.setTypes(schema.entityTypes);
       const { tabs, more } = projectTabs(schema.entityTypes, projectNavOf(ui));
       rememberProject(projectId);
+      recordProjectVisit(projectId);
       const notes = notesOf(schema);
       const hrefOf = (/** @type {import("../lib/schema.js").EntityType} */ x) => (notes && x.key === notes.type.key ? `/projects/${projectId}/notes` : `/projects/${projectId}/${x.key}`);
       // The overview is the project's own address: it is "here" only there, not on every page under it (ADR-0062).
@@ -600,26 +619,44 @@ export class CtTopbar extends HTMLElement {
    * @param {number} projectId the project open now
    */
   async openSwitcher(anchor, projectId) {
-    const visited = recentProjects();
+    // The person's favourites and recent projects follow them between devices (ADR-0090); until the server's lists
+    // are known (or when they cannot be read), this browser's own recent list stands in.
+    const known = currentMarks().marks ?? (await loadMarks().catch(() => null));
+    const marks = known ?? { favourites: [], recents: recentProjects().map((id) => ({ type: "project", id, display: null, project: null, at: "" })) };
+    const wanted = [...new Set([...marks.favourites, ...marks.recents].filter((m) => m.type === "project").map((m) => m.id))];
     /** @type {{ id: number, display: string }[]} */
     let visible = [];
     try {
-      visible = await switchableProjects(visited);
+      visible = await switchableProjects(wanted);
     } catch {
       // Without the list the menu still offers the details and all projects.
     }
-    const { recent, others } = switcherProjects(visible, visited);
-    const item = (/** @type {{ id: number, display: string, color?: string }} */ p) => ({
-      label: p.display,
-      active: p.id === projectId,
-      ...(p.color ? { swatch: p.color } : {}),
-      onSelect: () => navigate(`/projects/${p.id}`),
-    });
+    const { favourites, recent, others } = switcherGroups(visible, marks, RECENT_LIMIT);
+    /** @type {import("../ui/popover.js").PopoverHandle | null} */
+    let menu = null;
+    const item = (/** @type {{ id: number, display: string, color?: string }} */ p) => {
+      const go = h(
+        "button",
+        {
+          type: "button",
+          class: `ct-menu__item${p.id === projectId ? " ct-menu__item--active" : ""}`,
+          role: "menuitem",
+          onclick: () => {
+            menu?.close();
+            navigate(`/projects/${p.id}`);
+          },
+        },
+        p.color ? swatch(p.color) : null,
+        h("span", { class: "ct-menu__label" }, p.display),
+      );
+      return { element: h("div", { class: "ct-menu__row" }, go, starButton({ type: "project", id: p.id, display: () => p.display })) };
+    };
     anchor.setAttribute("aria-expanded", "true");
-    openMenu({
+    menu = openMenu({
       anchor,
       onClose: () => anchor.setAttribute("aria-expanded", "false"),
       items: [
+        ...(favourites.length ? [{ heading: t("marks.favourites") }, ...favourites.map(item)] : []),
         ...(recent.length ? [{ heading: t("nav.recentProjects") }, ...recent.map(item)] : []),
         ...(others.length ? [{ heading: t("nav.otherProjects") }, ...others.map(item)] : []),
         { separator: true },
@@ -631,10 +668,89 @@ export class CtTopbar extends HTMLElement {
 
   // --- Search ----------------------------------------------------------------------------------
 
-  /** @param {HTMLInputElement} box */
-  onSearchInput(box) {
+  /**
+   * @param {HTMLInputElement} box
+   * @param {boolean} [focused] the box was just focused: an empty box shows its suggestions at once
+   */
+  onSearchInput(box, focused = false) {
     clearTimeout(this.searchTimer);
+    if (!box.value.trim()) {
+      ++this.searchTicket;
+      void this.suggest(box);
+      return;
+    }
+    if (focused) return;
+    this.suggesting = null;
     this.searchTimer = setTimeout(() => void this.search(box), 200);
+  }
+
+  /**
+   * What an empty search box offers (ADR-0090): the person's favourites and the records they opened last, each read
+   * by the server through their permissions. While the lists load the panel says so (after a moment, so a quick
+   * answer does not blink); when they cannot be read it says so with a way to try again; with neither, no panel.
+   * @param {HTMLInputElement} box
+   */
+  async suggest(box) {
+    const ticket = this.searchTicket;
+    this.suggesting = box;
+    void loadMarks();
+    /** @type {import("../lib/schema.js").Schema} */
+    let schema;
+    try {
+      schema = await loadSchema(projectOf(location.pathname));
+    } catch {
+      return;
+    }
+    if (ticket !== this.searchTicket || box.value.trim() || this.suggesting !== box) return;
+    const { marks, state } = currentMarks();
+    const { favourites, recent } = searchSuggestions(marks, (k) => entityType(schema, k)?.label ?? null, 8);
+    /** @type {Node[]} */
+    const rows = [];
+    const link = (/** @type {import("../lib/marks.js").Mark & { label: string, typeLabel: string }} */ m) => {
+      const href = m.type === "project" ? `/projects/${m.id}` : recordHref(schema, { type: m.type, id: m.id }, m.project);
+      return h(
+        "a",
+        { class: "ct-menu__item", href, onclick: () => ((box.value = ""), this.closeResults()) },
+        h("span", { class: "ct-menu__label" }, m.label),
+        h("span", { class: "ct-search-suggest__type" }, m.typeLabel),
+      );
+    };
+    if (favourites.length) rows.push(h("div", { class: "ct-menu__heading" }, icon("star"), " ", t("marks.favourites")), ...favourites.map(link));
+    if (recent.length) rows.push(h("div", { class: "ct-menu__heading" }, icon("history"), " ", t("marks.recent")), ...recent.map(link));
+    if (!marks && state === "failed")
+      rows.push(
+        h(
+          "p",
+          { class: "ct-search-suggest__state ct-muted", role: "status" },
+          t("marks.loadFailed"),
+          " ",
+          h("button", { type: "button", class: "ct-link-button", onclick: () => void loadMarks(true) }, t("marks.retry")),
+        ),
+      );
+    if (!rows.length && !marks && state === "loading") {
+      // Shown only if the lists are still loading after a moment (docs/ui-states.md rule 9).
+      setTimeout(() => {
+        if (ticket === this.searchTicket && this.suggesting === box && !box.value.trim() && currentMarks().state === "loading" && document.activeElement === box) {
+          this.showPanel(box, [h("p", { class: "ct-search-suggest__state ct-muted", role: "status" }, t("app.loading"))]);
+        }
+      }, 300);
+      return;
+    }
+    if (!rows.length) {
+      this.closeResults();
+      return;
+    }
+    this.showPanel(box, rows);
+  }
+
+  /**
+   * Opens the panel under a search box with these rows, replacing the one open.
+   * @param {HTMLInputElement} box
+   * @param {Node[]} rows
+   */
+  showPanel(box, rows) {
+    this.closeResults();
+    this.results = openPopover({ anchor: box, className: "ct-pop--search", content: h("div", { class: "ct-menu" }, rows), onClose: () => (this.results = null), focus: false });
   }
 
   /** @param {KeyboardEvent} e */
@@ -687,7 +803,14 @@ export class CtTopbar extends HTMLElement {
    * @param {HTMLElement} anchor
    */
   openPhoneSearch(anchor) {
-    const box = h("input", { class: "ct-input", type: "search", placeholder: t("nav.search"), "aria-label": t("nav.search"), oninput: () => this.onSearchInput(box) });
+    const box = h("input", {
+      class: "ct-input",
+      type: "search",
+      placeholder: t("nav.search"),
+      "aria-label": t("nav.search"),
+      oninput: () => this.onSearchInput(box),
+      onfocus: () => this.onSearchInput(box, true),
+    });
     openPopover({ anchor, align: "end", className: "ct-pop--phone-search", content: box });
     box.focus();
   }

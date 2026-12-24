@@ -2921,5 +2921,13 @@
   "drop.noFile": "Nothing to upload in what was dropped.",
   "drop.oneFile": "Drop one file at a time.",
   "drop.notImage": "{field} takes pictures only.",
-  "drop.folder": "Drop a file, not a folder."
+  "drop.folder": "Drop a file, not a folder.",
+  "marks.star": "Add to favourites",
+  "marks.unstar": "Remove from favourites",
+  "marks.starFailed": "Could not add to favourites.",
+  "marks.unstarFailed": "Could not remove from favourites.",
+  "marks.favourites": "Favourites",
+  "marks.recent": "Recent",
+  "marks.loadFailed": "Could not load your favourites and recent records.",
+  "marks.retry": "Retry"
 }

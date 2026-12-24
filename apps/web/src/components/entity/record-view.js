@@ -42,6 +42,8 @@ import { confirmRegenerate } from "../regenerate-dialog.js";
 import { mergeFirstPage, readShow, SHOW_KINDS, showParam, writeShow } from "../../lib/feed-rules.js";
 import { canTrash } from "../../lib/trash.js";
 import { moveToTrash, trashErrorText } from "./trash-actions.js";
+import { recordOpen } from "../../lib/personal-marks.js";
+import { starButton } from "../star-button.js";
 
 /**
  * @typedef {import("../../lib/schema.js").Schema} Schema
@@ -275,6 +277,8 @@ export class CtRecordView extends HTMLElement {
     const props = /** @type {RecordProps} */ (this.props);
     const { schema, type, id } = props;
     links.setTypes(schema.entityTypes);
+    // Opened: it goes to the person's recent records once it stays open a moment (ADR-0090).
+    recordOpen(type.key, id);
     this.ctx = {
       schema,
       projectId: props.projectId,
@@ -858,6 +862,23 @@ export class CtRecordView extends HTMLElement {
     return text || `#${record.id}`;
   }
 
+  /** The record's star, kept across redraws so it is one button with one listener. @type {{ key: string, el: HTMLButtonElement } | null} */
+  star = null;
+
+  /**
+   * The star that adds the record to the person's favourites (ADR-0090).
+   * @param {RecordData} record
+   */
+  starOf(record) {
+    const { type, projectId } = /** @type {RecordProps} */ (this.props);
+    const key = `${type.key}:${record.id}`;
+    if (this.star?.key !== key) {
+      const view = this;
+      this.star = { key, el: starButton({ type: type.key, id: record.id, project: projectId ?? record.projectId, display: () => (view.record() ? view.titleOf(/** @type {RecordData} */ (view.record())) : null) }) };
+    }
+    return this.star.el;
+  }
+
   /** @param {RecordData} record */
   fullHref(record) {
     const { schema, type, projectId } = /** @type {RecordProps} */ (this.props);
@@ -877,7 +898,7 @@ export class CtRecordView extends HTMLElement {
         "div",
         { class: "ct-record__compact-head" },
         h("div", {}, h("a", { class: "ct-record__compact-title", href: this.fullHref(record) }, this.titleOf(record)), h("div", { class: "ct-record__type" }, type.label)),
-        this.drawStatuses(record),
+        h("div", { class: "ct-record__compact-actions" }, this.drawStatuses(record), this.starOf(record)),
       ),
       this.drawThumbnail(record, "ct-record__picture"),
       this.drawDescription(record),
@@ -919,6 +940,7 @@ export class CtRecordView extends HTMLElement {
           h("a", { class: "ct-record__type ct-record__type--badge", href: projectId !== null && type.projectScoped ? `/projects/${projectId}/${type.key}` : `/data/${type.key}` }, type.label),
           layout.name ? h("span", { class: "ct-record__view-name" }, `[${layout.name}]`) : null,
           h("span", { class: "ct-record__spacer" }),
+          this.starOf(record),
           // Every record of a project can be opened in its software (ADR-0052); only a task becomes the program's task.
           deckProject !== null ? deckButton({ record: { type: type.key, id: record.id }, isTask: tasksOf(schema)?.type.key === type.key, projectId: deckProject }) : null,
           iconButton({ icon: "more", label: t("record.pageSettings"), haspopup: true, onclick: (e) => this.openPageMenu(/** @type {Element} */ (e.currentTarget)) }),
