@@ -3,7 +3,8 @@
 // down to what they can see; holders of the "project_layouts" ability (and administrators) set slots.
 
 import type pg from "pg";
-import type { Access } from "../auth/permissions.ts";
+import { adminAccess, type Access } from "../auth/permissions.ts";
+import type { LoadedSchema } from "../meta/meta.ts";
 import { appendEvents, inTransaction, notifyEvents } from "../journal.ts";
 import { ViewError } from "./views.ts";
 import { mayUseAbility } from "./view-defaults.ts";
@@ -249,56 +250,81 @@ export async function setLayout(pool: pg.Pool, access: Access, slot: LayoutSlot,
   return inTransaction(pool, async (c) => {
     await requireManageLayouts(c, access, slot.project);
     const next = layout === null ? null : checkLayout(access, slot.entityType, slot.kind, layout);
-    await c.query("SELECT pg_advisory_xact_lock($1)", [LAYOUTS_LOCK]);
-    let roleId: number | null = null;
-    if (slot.role !== null) {
-      const role = await c.query("SELECT id FROM roles WHERE key = $1", [slot.role]);
-      if (!role.rowCount) throw new ViewError(400, `unknown role "${slot.role}"`);
-      roleId = Number(role.rows[0].id);
-    }
-    const old = (
-      await c.query(
-        "SELECT id, layout FROM record_layouts WHERE entity_type = $1 AND kind = $2 AND coalesce(project_id, 0) = coalesce($3::bigint, 0) AND coalesce(role_id, 0) = coalesce($4::bigint, 0)",
-        [slot.entityType, slot.kind, slot.project, roleId],
-      )
-    ).rows[0];
-    if (!old && next === null) return { slot, layout: null };
-    let stored: RecordLayout | null = next;
-    let id: number;
-    let op: "create" | "update" | "delete";
-    if (next === null) {
-      id = Number(old.id);
-      op = "delete";
-      await c.query("DELETE FROM record_layouts WHERE id = $1", [id]);
-    } else if (old) {
-      id = Number(old.id);
-      op = "update";
-      const merged = keepHidden(access, slot.entityType, old.layout, next);
-      // Compared as jsonb: the stored value comes back with its keys reordered.
-      const changed = await c.query("UPDATE record_layouts SET layout = $2::jsonb, set_by = $3, set_at = now() WHERE id = $1 AND layout IS DISTINCT FROM $2::jsonb", [id, JSON.stringify(merged), access.user.id]);
-      if (!changed.rowCount) return { slot, layout: next };
-      stored = merged;
-    } else {
-      op = "create";
-      id = Number(
-        (
-          await c.query("INSERT INTO record_layouts (entity_type, kind, project_id, role_id, layout, set_by) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id", [
-            slot.entityType,
-            slot.kind,
-            slot.project,
-            roleId,
-            JSON.stringify(next),
-            access.user.id,
-          ])
-        ).rows[0].id,
-      );
-    }
-    const { last } = await appendEvents(c, access.user.id, [
-      { entityType: "_record_layout", entityId: id, op, projectId: slot.project, changes: { layout: [old ? old.layout : null, stored], slot } },
-    ]);
-    await notifyEvents(c, last);
-    return { slot, layout: next };
+    const { written: _, ...result } = await writeSlot(c, access, access.user.id, slot, next);
+    return result;
   });
+}
+
+/**
+ * Sets a slot that is still empty, as the server itself (no person): the starter setup's layouts (ADR-0095). Checked
+ * against the whole schema and journaled with no actor, like the rest of the starter. A slot that already holds a
+ * layout is left as it is. Returns whether it wrote.
+ */
+export async function seedLayout(pool: pg.Pool, schema: LoadedSchema, slot: LayoutSlot, layout: unknown): Promise<boolean> {
+  const system = adminAccess({ id: 0, login: "system", name: "system", email: null, isAdmin: true, active: true, person: null, mustChangePassword: false }, schema);
+  const next = checkLayout(system, slot.entityType, slot.kind, layout);
+  return inTransaction(pool, async (c) => (await writeSlot(c, system, null, slot, next, { onlyIfEmpty: true })).written);
+}
+
+/** Writes a checked layout (or null: clears) into a slot and journals it, inside the caller's transaction. */
+async function writeSlot(
+  c: pg.ClientBase,
+  access: Access,
+  actor: number | null,
+  slot: LayoutSlot,
+  next: RecordLayout | null,
+  options: { onlyIfEmpty?: boolean } = {},
+): Promise<{ slot: LayoutSlot; layout: RecordLayout | null; written: boolean }> {
+  await c.query("SELECT pg_advisory_xact_lock($1)", [LAYOUTS_LOCK]);
+  let roleId: number | null = null;
+  if (slot.role !== null) {
+    const role = await c.query("SELECT id FROM roles WHERE key = $1", [slot.role]);
+    if (!role.rowCount) throw new ViewError(400, `unknown role "${slot.role}"`);
+    roleId = Number(role.rows[0].id);
+  }
+  const old = (
+    await c.query(
+      "SELECT id, layout FROM record_layouts WHERE entity_type = $1 AND kind = $2 AND coalesce(project_id, 0) = coalesce($3::bigint, 0) AND coalesce(role_id, 0) = coalesce($4::bigint, 0)",
+      [slot.entityType, slot.kind, slot.project, roleId],
+    )
+  ).rows[0];
+  if (!old && next === null) return { slot, layout: null, written: false };
+  if (old && options.onlyIfEmpty) return { slot, layout: null, written: false };
+  let stored: RecordLayout | null = next;
+  let id: number;
+  let op: "create" | "update" | "delete";
+  if (next === null) {
+    id = Number(old.id);
+    op = "delete";
+    await c.query("DELETE FROM record_layouts WHERE id = $1", [id]);
+  } else if (old) {
+    id = Number(old.id);
+    op = "update";
+    const merged = keepHidden(access, slot.entityType, old.layout, next);
+    // Compared as jsonb: the stored value comes back with its keys reordered.
+    const changed = await c.query("UPDATE record_layouts SET layout = $2::jsonb, set_by = $3, set_at = now() WHERE id = $1 AND layout IS DISTINCT FROM $2::jsonb", [id, JSON.stringify(merged), actor]);
+    if (!changed.rowCount) return { slot, layout: next, written: false };
+    stored = merged;
+  } else {
+    op = "create";
+    id = Number(
+      (
+        await c.query("INSERT INTO record_layouts (entity_type, kind, project_id, role_id, layout, set_by) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id", [
+          slot.entityType,
+          slot.kind,
+          slot.project,
+          roleId,
+          JSON.stringify(next),
+          actor,
+        ])
+      ).rows[0].id,
+    );
+  }
+  const { last } = await appendEvents(c, actor, [
+    { entityType: "_record_layout", entityId: id, op, projectId: slot.project, changes: { layout: [old ? old.layout : null, stored], slot } },
+  ]);
+  await notifyEvents(c, last);
+  return { slot, layout: next, written: true };
 }
 
 /**

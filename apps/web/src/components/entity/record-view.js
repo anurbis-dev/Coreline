@@ -21,7 +21,7 @@ import { views } from "../../lib/views.js";
 import { TAB_ACTIVITY, TAB_FIELDS, fieldGroups, followShared, hasOwnLayout, headerCandidates, linkTab, loadLayouts, moveItem, saveLayouts, withShared } from "../../lib/record-layout.js";
 import { sharedLayouts } from "../../lib/shared-layouts.js";
 import { openSharedLayout } from "./record-layout-editor.js";
-import { linkFilter, linkingFields, needsProjectSchema, recordHref } from "../../lib/record-paths.js";
+import { linkedColumns, linkFilter, linkingFields, needsProjectSchema, recordHref } from "../../lib/record-paths.js";
 import { saveField } from "../../lib/save.js";
 import { isRolledUp, noteRollupFilter, SIDE_PANEL_MIN } from "../../lib/record-rollup.js";
 import { entityType, loadSchema, rereadFields } from "../../lib/schema.js";
@@ -82,6 +82,8 @@ export class CtRecordView extends HTMLElement {
   /** The project the shared layouts were read for. @type {number | null} */
   sharedProject = null;
   tab = TAB_ACTIVITY;
+  /** The person picked a tab: it stays while records change. Until then the layout's first tab is open (ADR-0095). */
+  tabChosen = false;
   editMode = false;
   /** While a field editor is open, redraws wait. */
   editing = false;
@@ -489,7 +491,7 @@ export class CtRecordView extends HTMLElement {
 
   visibleTab() {
     const tabs = this.currentLayout().tabs;
-    return tabs.includes(this.tab) ? this.tab : (tabs[0] ?? TAB_ACTIVITY);
+    return this.tabChosen && tabs.includes(this.tab) ? this.tab : (tabs[0] ?? TAB_ACTIVITY);
   }
 
   /** @param {string} tab */
@@ -966,7 +968,23 @@ export class CtRecordView extends HTMLElement {
           h(
             "div",
             { class: "ct-record__tabs", role: "tablist", "data-pan": "" },
-            tabs.map((key) => h("button", { type: "button", role: "tab", class: `ct-record__tab${key === tab ? " ct-record__tab--active" : ""}`, "aria-selected": String(key === tab), onclick: () => this.openTab(key) }, this.tabLabel(key), this.tabBadge(key))),
+            tabs.map((key) =>
+              h(
+                "button",
+                {
+                  type: "button",
+                  role: "tab",
+                  class: `ct-record__tab${key === tab ? " ct-record__tab--active" : ""}`,
+                  "aria-selected": String(key === tab),
+                  onclick: () => {
+                    this.tabChosen = true;
+                    this.openTab(key);
+                  },
+                },
+                this.tabLabel(key),
+                this.tabBadge(key),
+              ),
+            ),
           ),
           this.drawPipeline(),
         ),
@@ -1446,7 +1464,7 @@ export class CtRecordView extends HTMLElement {
     const type = link.type;
     const ctx = /** @type {import("../../ui/fields.js").FieldContext} */ (this.ctx);
     const display = type.displayField ? type.fields.find((f) => f.key === type.displayField) : undefined;
-    const columns = usedFields(type.fields).filter((f) => !f.builtin && f.key !== type.displayField && f.key !== link.field.key && !["longtext", "file", "image"].includes(f.type)).slice(0, 5);
+    const columns = linkedColumns(type, link.field, { studioWide: this.layoutProject() === null });
     const saveCtx = {
       ...ctx,
       save: (/** @type {RecordData} */ record, /** @type {Field} */ field, /** @type {unknown} */ value) =>
@@ -1502,7 +1520,7 @@ export class CtRecordView extends HTMLElement {
         ? h(
             "div",
             { class: "ct-record__linked", role: "table", "data-pan": "" },
-            sized(h("div", { class: "ct-record__linked-row ct-record__linked-row--head", role: "row" }, h("span", { role: "columnheader" }, display?.label ?? "#"), columns.map((f) => h("span", { role: "columnheader" }, f.label)))),
+            sized(h("div", { class: "ct-record__linked-row ct-record__linked-row--head", role: "row" }, h("span", { role: "columnheader" }, display?.label ?? "#"), columns.map((f) => h("span", { role: "columnheader" }, f.builtin && f.key === "project" ? t("grid.project") : f.label)))),
             rows.map((id) => {
               const r = view.records.get(id);
               if (!r) return sized(h("div", { class: "ct-record__linked-row", role: "row" }, h("span", { class: "ct-table__placeholder" })));
