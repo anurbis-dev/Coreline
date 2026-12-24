@@ -23,6 +23,7 @@ import {
   writableFields,
 } from "../lib/automation.js";
 import { h, render } from "../lib/dom.js";
+import { durationText, readDuration } from "../lib/duration.js";
 import { formatDateTime } from "../lib/format.js";
 import { confirmAction, errorText, FormError, openForm } from "../lib/form.js";
 import { recordHref } from "../lib/record-paths.js";
@@ -517,7 +518,7 @@ function ruleEditor(schema, rule, projects) {
           if (action.compute && !Object.keys(action.compute).length) delete action.compute;
           if (next === "add") {
             delete set[field.key];
-            action.compute = { ...action.compute, [field.key]: { add: 1 } };
+            action.compute = { ...action.compute, [field.key]: { add: field.type === "duration" ? 60 : 1 } };
           } else set[field.key] = valueFor(/** @type {any} */ (next), sources[0]?.value ?? "");
           draw();
         },
@@ -531,7 +532,11 @@ function ruleEditor(schema, rule, projects) {
       modeSelect,
       mode === "value" ? literalInput(field, set[field.key], (v) => (set[field.key] = v)) : null,
       mode === "copy" ? copyInput(field, set[field.key], sources, (v) => (set[field.key] = v)) : null,
-      mode === "add"
+      mode === "add" && field.type === "duration"
+        ? durationInput({ class: "ct-input ct-filter__number", "aria-label": t("automation.addBy", { field: field.label }) }, action.compute?.[field.key]?.add ?? 60, (n) => {
+            if (action.compute) action.compute[field.key] = { add: n ?? 0 };
+          })
+        : mode === "add"
         ? withUnit(h("input", {
             class: "ct-input ct-filter__number",
             type: "number",
@@ -575,7 +580,11 @@ function ruleEditor(schema, rule, projects) {
       if (typeof value !== "boolean") set(false);
       return h("label", { class: "ct-check" }, h("input", { type: "checkbox", checked: value === true, onchange: (e) => set(/** @type {HTMLInputElement} */ (e.target).checked) }), t("automation.checked"));
     }
-    if (["number", "percent", "duration", "currency", "timecode"].includes(field.type)) {
+    if (field.type === "duration") {
+      // Text the parser cannot read is kept as typed, so saving the rule says it is not a number (never a silent 0).
+      return durationInput({ class: "ct-input", "aria-label": label }, value, (n, raw) => set(raw.trim() === "" ? "" : (n ?? raw)));
+    }
+    if (["number", "percent", "currency", "timecode"].includes(field.type)) {
       return withUnit(h("input", {
         class: "ct-input",
         type: "number",
@@ -648,7 +657,15 @@ function ruleEditor(schema, rule, projects) {
         sources.some((s) => s.value === current.copy) ? null : h("option", { value: current.copy, selected: true }, current.copy || "—"),
         sources.map((s) => h("option", { value: s.value, selected: s.value === current.copy }, s.label)),
       ),
-      takesAdd(field)
+      takesAdd(field) && field.type === "duration"
+        ? durationInput({ class: "ct-input ct-filter__number", placeholder: t("automation.shift"), "aria-label": t("automation.shiftBy", { field: field.label }) }, current.add, (n) => {
+            const next = /** @type {{ copy: string, add?: number }} */ ({ copy: current.copy });
+            if (n !== null) next.add = n;
+            Object.assign(current, next);
+            if (!("add" in next)) delete (/** @type {any} */ (current)).add;
+            set({ ...next });
+          })
+        : takesAdd(field)
         ? withUnit(h("input", {
             class: "ct-input ct-filter__number",
             type: "number",
@@ -731,7 +748,6 @@ function localInput(iso) {
  * @param {Field} field
  */
 function unitOf(field) {
-  if (field.type === "duration") return t("automation.unit.seconds");
   if (field.type === "timecode") return t("automation.unit.frames");
   if (field.type === "percent") return "%";
   if (field.type === "currency") return field.settings?.currency ?? "";
@@ -743,6 +759,26 @@ function unitOf(field) {
  * @param {string} unit
  */
 const withUnit = (input, unit) => (unit ? h("span", { class: "ct-automation__inline" }, input, h("span", { class: "ct-muted" }, unit)) : input);
+
+/**
+ * A box for a duration, typed as people write it ("1h 30m", "90m"; lib/duration.js) and shown the same way.
+ * @param {{ class: string, "aria-label": string, placeholder?: string }} attrs
+ * @param {unknown} value seconds
+ * @param {(seconds: number | null, raw: string) => void} onValue null when the text is not a duration
+ */
+const durationInput = (attrs, value, onValue) =>
+  h("input", {
+    ...attrs,
+    type: "text",
+    autocomplete: "off",
+    spellcheck: "false",
+    placeholder: attrs.placeholder ?? t("field.durationHint"),
+    value: typeof value === "number" ? durationText(value) : typeof value === "string" ? value : "",
+    oninput: (/** @type {Event} */ e) => {
+      const raw = /** @type {HTMLInputElement} */ (e.target).value;
+      onValue(readDuration(raw), raw);
+    },
+  });
 
 /** A shift's unit: days on dates, else the field's own. @param {Field} field */
 const shiftUnit = (field) => (field.type === "date" ? t("automation.unit.days") : unitOf(field));

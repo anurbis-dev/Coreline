@@ -1,7 +1,9 @@
 // The tab's one view cache (ADR-0046), on the tab's realtime connection, over the browser's store (ADR-0057).
 
+import { watchLocalDay } from "./local-day.js";
 import { store } from "./local-store.js";
 import { SCHEMA_EVENT, realtime } from "./realtime.js";
+import { loadSchema, volatileFields } from "./schema.js";
 import { onSessionChange } from "./session.js";
 import { ViewCache } from "./view-cache.js";
 
@@ -20,4 +22,14 @@ realtime.addEventListener(SCHEMA_EVENT, (e) => {
   // An older server does not say: stored views and the stored schema may name fields that changed (ADR-0057).
   store.invalidate();
   views.schemaChanged();
+});
+
+// The local date changed, or the tab woke after midnight (ADR-0093): formulas with today() are read again by key and
+// views judged with the old date are asked for again; no page reloads. The schema says which formulas use today().
+watchLocalDay(() => {
+  if (!views.entries.size) return;
+  loadSchema().then(
+    (schema) => views.dayChanged(new Set(schema.entityTypes.flatMap((t) => volatileFields(t.fields)))),
+    () => views.dayChanged(new Set()),
+  );
 });

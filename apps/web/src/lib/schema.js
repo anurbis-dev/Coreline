@@ -10,12 +10,13 @@ import { onSessionChange } from "./session.js";
  * @typedef {{ key: string, label: string, type: string, required: boolean, filterable: boolean, unique: boolean,
  *   builtin: boolean, description: string, targets?: string[], values?: string[],
  *   projectDefault?: boolean, alwaysOn?: string | null, enabled?: boolean, enabledOverride?: boolean | null, editable?: boolean, settable?: boolean,
- *   computed?: boolean, formula?: "local" | "read",
+ *   computed?: boolean, formula?: "local" | "read", volatile?: boolean,
  *   settings?: { values?: Choice[], statusList?: string, decimals?: number, currency?: string, fps?: number, targets?: string[], default?: unknown, formula?: string,
  *     finance?: boolean, readOnly?: boolean,
  *     query?: import("./query-fields.js").QuerySpec } }} Field
  *   `computed`: a query field (ADR-0070) or formula field (ADR-0093), worked out by the server, never edited
  *   `formula`: a formula field's kind: "local" (row-local, its value comes in every delta) or "read" (read again)
+ *   `volatile`: a formula field that uses today() (ADR-0093), read again when the reader's local date changes
  * @typedef {{ key: string, label: string, labelPlural: string, projectScoped: boolean, description: string,
  *   core: boolean, projectDefault: boolean, searchable: boolean, displayField: string | null, enabled?: boolean, creatable?: boolean, deletable?: boolean,
  *   enabledOverride?: boolean | null,
@@ -111,4 +112,14 @@ export function choicesOf(schema, field) {
  */
 export function rereadFields(fields) {
   return fields.filter((f) => f.computed && f.formula !== "local").map((f) => f.key);
+}
+
+/**
+ * The formula fields that use today() (ADR-0093): their values change with the reader's date, so a live view reads
+ * them again, by key, when the local date changes (`ViewCache.dayChanged`).
+ * @param {Field[]} fields
+ * @returns {string[]}
+ */
+export function volatileFields(fields) {
+  return fields.filter((f) => f.computed && f.volatile).map((f) => f.key);
 }

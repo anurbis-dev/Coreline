@@ -1296,6 +1296,8 @@ export function describeSchema(s: LoadedSchema, project?: number, access?: Acces
         ...(f.def.targets ? { targets: f.def.targets } : {}),
         ...(f.def.values ? { values: f.def.values } : {}),
         ...(f.def.formula ? { formula: f.def.formula } : {}),
+        // Uses today(), directly or through a nested formula (ADR-0093): the client reads it again when its date changes.
+        ...(f.storage.kind === "formula" && f.storage.volatile ? { volatile: true } : {}),
         ...(Object.keys(f.settings).length ? { settings: formulaSettingsFor(s, access, t.key, f) } : {}),
         ...(t.projectScoped ? { projectDefault: f.projectDefault, alwaysOn: f.alwaysOn } : {}),
         ...(access ? { editable: editable(t.key, f), settable: settable(t.key, f) } : {}),

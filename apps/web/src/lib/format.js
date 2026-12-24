@@ -1,5 +1,7 @@
 // Turns field values into the text a cell shows. Pure, so it is tested without a browser.
 
+import { durationText } from "./duration.js";
+
 /**
  * @typedef {import("./schema.js").Field} Field
  * @typedef {import("./schema.js").Choice} Choice
@@ -29,6 +31,8 @@ export function formatValue(field, value, ctx = {}) {
         currency: field.settings?.currency ?? "USD",
         ...(field.settings?.decimals === undefined ? {} : { minimumFractionDigits: field.settings.decimals, maximumFractionDigits: field.settings.decimals }),
       }).format(Number(value));
+    case "duration":
+      return durationText(value);
     case "timecode":
       return timecode(Number(value), field.settings?.fps ?? 24);
     case "checkbox":

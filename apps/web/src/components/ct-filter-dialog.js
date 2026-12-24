@@ -566,6 +566,7 @@ export function editFilter({ schema, type, filter, related = false }) {
       class: "ct-input",
       type: types[input] ?? "text",
       step: input === "number" ? "any" : null,
+      placeholder: input === "duration" ? t("field.durationHint") : null,
       "aria-label": label,
       value: formatInput(input, value),
       oninput: (e) => set(parseInput(input, /** @type {HTMLInputElement} */ (e.target).value)),

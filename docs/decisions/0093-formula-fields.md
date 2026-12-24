@@ -301,6 +301,17 @@ Built as the Admin UI section describes; where it and this section differ, this 
 - **The "ƒ" marker** is drawn after the label in grid column headers and on the record page for every formula field (`formulaMarker` in `ui/fields.js`), titled "Formula: worked out from other fields, so it cannot be edited".
 - No server change: the editor uses `POST /api/schema/formula/check` and the field routes of step 3a, so no new CLI command.
 
+## Amendment 2026-12-24: the client follows the date
+
+Closes the open item of step 3b: the web client re-reads `today()` formulas and re-subscribes views judged with the date when the reader's local date changes.
+
+- **The schema says which formulas use `today()`**: `describeSchema` adds `volatile: true` to such a field (also through a nested formula). It names no operand, so it is sent to readers who may not read the formula's source.
+- **When the date changes** (`apps/web/src/lib/local-day.js`, `watchLocalDay`): a timer for one second after the next local midnight, at most an hour ahead (a clock or time zone change is noticed within the hour), and a check when the tab is shown, focused or restored (a hidden tab's timers are throttled, a laptop sleeps through midnight). Only a change of the local date fires it.
+- **What it does** (`ViewCache.dayChanged` in `lib/view-cache.js`, wired once in `lib/views.js`):
+  - A view whose filter or sort moves with the date (`movesWithDate`: it names a volatile formula, directly or as a path step, or a relative date: a relative operator or a `{ "unit": … }` value) is asked for again with `resend`: the server judges it with the new date and sends the id list and the records changed since; the id list makes every row with computed fields be read again. Relative-date views gain this too (`hub.ts` said clients re-subscribe them).
+  - Any other view with volatile fields marks its held rows to be read again (`LiveView.rereadVolatile`): the shown rows are read now by id, the rest when shown, keeping their values on screen until then; a read already on its way is repeated. No id list, no page reload, nothing for views without such fields.
+- Not covered: grid summaries, facet counts and dashboard widgets over a volatile formula refresh on their next load (after any change, a filter change or a page open), not at midnight.
+
 ## Consequences
 
 - One expression language serves formula fields and automation values; filters stay the one condition language. The JavaScript evaluator and the SQL compiler are held together by shared cases, as the filter language is.

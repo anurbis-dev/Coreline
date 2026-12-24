@@ -6,7 +6,7 @@ import { dirname } from "node:path";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { WebSocket } from "ws";
-import { parseTree, treeNodeCondition, addDays, addWorkdaysTo, dayNumber, LINK_KINDS, linkHolds, PLAIN_TERM, termsById, type Span, withTerm, type LinkKind, availablePlugins, holidaySet, edlRows, enabledPlugins, joinAll, joinPause, parseCsv, parseEdl, PathError, pauseAt, shiftWorkdays, splitAt, type DayRange, type SoftwareDef, type SplitDates, widgetReadBody } from "@coreline/shared";
+import { parseTree, treeNodeCondition, addDays, addWorkdaysTo, dayNumber, LINK_KINDS, linkHolds, PLAIN_TERM, termsById, type Span, withTerm, type LinkKind, availablePlugins, holidaySet, edlRows, enabledPlugins, joinAll, joinPause, parseCsv, parseEdl, PathError, pauseAt, shiftWorkdays, splitAt, type DayRange, type SoftwareDef, type SplitDates, widgetReadBody, parseDuration as parseDurationText } from "@coreline/shared";
 import { envVar, makeFolders, nextWorkFile, publishFile, TargetExistsError, type ApiCall } from "@coreline/shared/node";
 
 export const EXIT = { ok: 0, usage: 1, auth: 2, notFound: 3, conflict: 4, invalid: 5, server: 6 } as const;
@@ -1147,16 +1147,10 @@ interface TaskModelView {
   timeLogs: { type: string; task: string; person: string; date: string; duration: string; description?: string | null; askOn: string[] } | null;
 }
 
-/** Seconds from "1h30m", "90m", "45s", "2.5h" or a plain number of seconds. */
+/** Seconds from "1h30m", "1h 30m", "90m", "45s", "2.5h", "1:30" or a plain number of seconds (shared parser). */
 export function parseDuration(text: string): number {
-  const t = text.trim();
-  if (/^\d+(\.\d+)?$/.test(t)) {
-    if (Math.round(Number(t)) < 1) throw new CliError(EXIT.usage, `"${text}" is less than a second`);
-    return Math.round(Number(t));
-  }
-  const m = /^(?:(\d+(?:\.\d+)?)h)?\s*(?:(\d+(?:\.\d+)?)m)?\s*(?:(\d+)s)?$/.exec(t);
-  if (!t || !m || !(m[1] || m[2] || m[3])) throw new CliError(EXIT.usage, `"${text}" is not a duration: use 1h30m, 90m, 45s or seconds`);
-  const seconds = Math.round(Number(m[1] ?? 0) * 3600 + Number(m[2] ?? 0) * 60 + Number(m[3] ?? 0));
+  const seconds = parseDurationText(text);
+  if (seconds === null) throw new CliError(EXIT.usage, `"${text}" is not a duration: use 1h30m, 90m, 45s or seconds`);
   if (seconds < 1) throw new CliError(EXIT.usage, `"${text}" is less than a second`);
   return seconds;
 }

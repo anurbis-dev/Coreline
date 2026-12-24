@@ -44,3 +44,12 @@ test("links show cached names, and an ellipsis while loading", () => {
   assert.equal(formatValue(field("multi_entity"), [{ type: "shot", id: 1 }, { type: "shot", id: 2 }], { linkName }), "sh010, …");
   assert.equal(formatValue(field("checkbox"), true), "✓");
 });
+
+test("durations read like Jira's time tracking: 1h 30m, never raw seconds", () => {
+  assert.equal(formatValue(field("duration"), 5400), "1h 30m");
+  assert.equal(formatValue(field("duration"), 90), "1m 30s");
+  assert.equal(formatValue(field("duration"), 0), "0m");
+  assert.equal(formatValue(field("duration"), 1234.6), "20m 35s");
+  assert.equal(formatValue(field("duration"), -3600), "\u22121h");
+  assert.equal(formatValue(field("duration"), null), "");
+});
