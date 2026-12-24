@@ -393,7 +393,7 @@ The signed-in person's own lists. Read through the query layer: a record they ca
 | Method and path | Body | Returns |
 |---|---|---|
 | `GET /api/me/favourites` | | `{ favourites: [{ type, id, display, project, at }] }`, the newest star first |
-| `PUT /api/me/favourites/:type/:id` | | 204; again changes nothing; 404 when the record is not visible; 400 past 500 favourites. Journaled as `_favourite` |
+| `PUT /api/me/favourites/:type/:id` | | 204; again changes nothing; 404 when the record is not visible; at 500, the oldest star of a record the person can no longer see makes room (`dropped` in the event), else 400. Journaled as `_favourite` |
 | `DELETE /api/me/favourites/:type/:id` | | 204, whether or not it was starred |
 | `GET /api/me/recents?limit=N` | | `{ recents: [{ type, id, display, project, at }] }`, the last opened first; at most 50 |
 | `PUT /api/me/recents/:type/:id` | | `{ at }`: records an open (moves it to the top; the 51st and older are deleted); 404 when not visible. Not journaled |

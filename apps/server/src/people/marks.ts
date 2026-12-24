@@ -108,18 +108,35 @@ export async function addFavourite(pool: pg.Pool, access: Access, type: string, 
   await inTransaction(pool, async (c) => {
     // One person's stars are counted under a lock on their row, so two tabs cannot both pass the limit.
     await c.query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE", [userId]);
-    const r = await c.query(
-      `INSERT INTO favourites (user_id, entity_type, entity_id)
-       SELECT $1, $2, $3 WHERE (SELECT count(*) FROM favourites WHERE user_id = $1) < $4
-       ON CONFLICT DO NOTHING RETURNING created_at`,
-      [userId, type, id, FAVOURITE_LIMIT],
-    );
+    const insert = () =>
+      c.query(
+        `INSERT INTO favourites (user_id, entity_type, entity_id)
+         SELECT $1, $2, $3 WHERE (SELECT count(*) FROM favourites WHERE user_id = $1) < $4
+         ON CONFLICT DO NOTHING RETURNING created_at`,
+        [userId, type, id, FAVOURITE_LIMIT],
+      );
+    let r = await insert();
+    /** A star of a record the person can no longer see, dropped to make room (it was not on their list). */
+    let dropped: { type: string; id: number } | null = null;
     if (!r.rowCount) {
       const there = await c.query("SELECT 1 FROM favourites WHERE user_id = $1 AND entity_type = $2 AND entity_id = $3", [userId, type, id]);
       if (there.rowCount) return;
-      throw new MarkError(400, `at most ${FAVOURITE_LIMIT} favourites; remove one first`);
+      // The limit is on what the person sees: rows of records hidden, trashed or purged since make room, oldest first.
+      const rows = (await c.query("SELECT entity_type, entity_id, created_at FROM favourites WHERE user_id = $1 ORDER BY created_at, entity_type, entity_id", [userId])).rows.map((x) => ({
+        type: x.entity_type as string,
+        id: Number(x.entity_id),
+        at: "",
+      }));
+      const seen = new Set((await visibleMarks(pool, access, rows)).map((m) => `${m.type}:${m.id}`));
+      const unseen = rows.find((x) => !seen.has(`${x.type}:${x.id}`));
+      if (!unseen) throw new MarkError(400, `at most ${FAVOURITE_LIMIT} favourites; remove one first`);
+      await c.query("DELETE FROM favourites WHERE user_id = $1 AND entity_type = $2 AND entity_id = $3", [userId, unseen.type, unseen.id]);
+      dropped = { type: unseen.type, id: unseen.id };
+      r = await insert();
     }
-    const { last } = await appendEvents(c, userId, [{ entityType: "_favourite", entityId: userId, op: "update", projectId: null, changes: { favourite: [null, { type, id }] } }]);
+    const changes: Record<string, unknown> = { favourite: [null, { type, id }] };
+    if (dropped) changes.dropped = [dropped, null];
+    const { last } = await appendEvents(c, userId, [{ entityType: "_favourite", entityId: userId, op: "update", projectId: null, changes }]);
     await notifyEvents(c, last);
     await notifyPersonal(c, { user: userId, kind: "favourites", op: "upsert", type, id, at: iso(r.rows[0].created_at) });
   });

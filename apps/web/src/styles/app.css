@@ -10071,6 +10071,10 @@ details.ct-create__group:not([open]) {
 }
 
 /* Favourites (ADR-0090): the star on the record page, the inspector and the project switcher. */
+ct-star {
+  display: contents;
+}
+
 .ct-star.ct-star--on {
   color: var(--ct-star);
 }
@@ -10101,17 +10105,17 @@ details.ct-create__group:not([open]) {
   min-width: 0;
 }
 
-.ct-menu__row > .ct-star {
+.ct-menu__row .ct-star {
   background: transparent;
   border-color: transparent;
 }
 
-.ct-menu__row:not(:hover, :focus-within) > .ct-star:not(.ct-star--on) {
+.ct-menu__row:not(:hover, :focus-within) .ct-star:not(.ct-star--on) {
   opacity: 0;
 }
 
 @media (hover: none) {
-  .ct-menu__row:not(:hover, :focus-within) > .ct-star:not(.ct-star--on) {
+  .ct-menu__row:not(:hover, :focus-within) .ct-star:not(.ct-star--on) {
     opacity: 1;
   }
 }

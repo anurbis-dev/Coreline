@@ -114,14 +114,25 @@ describe("favourites and recents (ADR-0090)", { skip: skipWithoutDb }, () => {
     await call("bob", "DELETE", `/api/me/favourites/task/${ids.light}`);
   });
 
-  test(`favourites: at most ${FAVOURITE_LIMIT} per person`, async () => {
-    await db.pool.query("INSERT INTO favourites (user_id, entity_type, entity_id) SELECT $1, 'task', 100000 + g FROM generate_series(1, $2) g", [ids.ann, FAVOURITE_LIMIT - 1]);
+  test(`favourites: at most ${FAVOURITE_LIMIT} that the person sees; rows of records gone make room`, async () => {
+    // 499 rows of records that do not exist (purged, say), then one real star: the limit is reached.
+    await db.pool.query("INSERT INTO favourites (user_id, entity_type, entity_id, created_at) SELECT $1, 'task', 100000 + g, now() - (1000 - g) * interval '1 second' FROM generate_series(1, $2) g", [ids.ann, FAVOURITE_LIMIT - 1]);
     assert.equal((await call("ann", "PUT", `/api/me/favourites/project/${ids.moon}`)).status, 204, "the last one fits");
-    const over = await call("ann", "PUT", `/api/me/favourites/project/${ids.apollo}`);
+    assert.deepEqual(names((await call("ann", "GET", "/api/me/favourites")).body.favourites), ["project:Moon"], "rows of missing records are left out");
+    // Over the count, but most rows are not on her list: the oldest of those makes room, and the event says so.
+    assert.equal((await call("ann", "PUT", `/api/me/favourites/project/${ids.apollo}`)).status, 204);
+    assert.equal((await db.pool.query("SELECT count(*)::int AS n FROM favourites WHERE user_id = $1", [ids.ann])).rows[0].n, FAVOURITE_LIMIT);
+    const ev = await db.pool.query("SELECT changes FROM events WHERE entity_type = '_favourite' AND entity_id = $1 ORDER BY seq DESC LIMIT 1", [ids.ann]);
+    assert.deepEqual(ev.rows[0].changes, { favourite: [null, { type: "project", id: ids.apollo }], dropped: [{ type: "task", id: 100001 }, null] });
+    assert.equal((await call("ann", "PUT", `/api/me/favourites/project/${ids.moon}`)).status, 204, "starring a starred one again is fine at the limit");
+
+    // Every row on her list: refused.
+    const created = await write("admin", Array.from({ length: FAVOURITE_LIMIT - 2 }, (_, i) => ({ op: "create", type: "task", fields: { project: { type: "project", id: ids.moon }, name: `fav${i}` } })));
+    await db.pool.query("DELETE FROM favourites WHERE user_id = $1 AND entity_id > 100000", [ids.ann]);
+    await db.pool.query("INSERT INTO favourites (user_id, entity_type, entity_id) SELECT $1, 'task', x FROM unnest($2::bigint[]) x", [ids.ann, created.map((r) => r.id)]);
+    const over = await call("ann", "PUT", `/api/me/favourites/task/${ids.anim}`);
     assert.equal(over.status, 400);
     assert.match(over.body.error.message, /at most 500/);
-    assert.equal((await call("ann", "PUT", `/api/me/favourites/project/${ids.moon}`)).status, 204, "starring a starred one again is fine at the limit");
-    assert.deepEqual(names((await call("ann", "GET", "/api/me/favourites")).body.favourites), ["project:Moon"], "rows of missing records are left out");
     await db.pool.query("DELETE FROM favourites WHERE user_id = $1", [ids.ann]);
   });
 

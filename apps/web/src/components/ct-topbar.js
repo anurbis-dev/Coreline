@@ -188,7 +188,9 @@ export class CtTopbar extends HTMLElement {
   /** The box whose empty-query suggestions (favourites and recent records, ADR-0090) are open, if any. @type {HTMLInputElement | null} */
   suggesting = null;
   onMarks = () => {
-    if (this.suggesting && !this.suggesting.value.trim() && this.suggesting.isConnected) void this.suggest(this.suggesting);
+    // Redrawn only while the person is still in the empty box: a change must not open the panel by itself later.
+    const box = this.suggesting;
+    if (box && !box.value.trim() && box.isConnected && document.activeElement === box) void this.suggest(box);
   };
   /** @type {import("../ui/popover.js").PopoverHandle | null} */
   results = null;
@@ -710,7 +712,15 @@ export class CtTopbar extends HTMLElement {
       const href = m.type === "project" ? `/projects/${m.id}` : recordHref(schema, { type: m.type, id: m.id }, m.project);
       return h(
         "a",
-        { class: "ct-menu__item", href, onclick: () => ((box.value = ""), this.closeResults()) },
+        {
+          class: "ct-menu__item",
+          href,
+          onclick: () => {
+            box.value = "";
+            this.suggesting = null;
+            this.closeResults();
+          },
+        },
         h("span", { class: "ct-menu__label" }, m.label),
         h("span", { class: "ct-search-suggest__type" }, m.typeLabel),
       );
@@ -737,7 +747,10 @@ export class CtTopbar extends HTMLElement {
       return;
     }
     if (!rows.length) {
-      this.closeResults();
+      // Nothing to offer: no panel, but a star or an open elsewhere while the box stays focused still shows here.
+      const old = this.results;
+      this.results = null;
+      old?.close();
       return;
     }
     this.showPanel(box, rows);
@@ -749,8 +762,22 @@ export class CtTopbar extends HTMLElement {
    * @param {Node[]} rows
    */
   showPanel(box, rows) {
-    this.closeResults();
-    this.results = openPopover({ anchor: box, className: "ct-pop--search", content: h("div", { class: "ct-menu" }, rows), onClose: () => (this.results = null), focus: false });
+    const old = this.results;
+    this.results = null;
+    old?.close();
+    const panel = openPopover({
+      anchor: box,
+      className: "ct-pop--search",
+      content: h("div", { class: "ct-menu" }, rows),
+      // Closed by the person (a press outside, Escape): the suggestions stay closed until the box is used again.
+      onClose: () => {
+        if (this.results !== panel) return;
+        this.results = null;
+        this.suggesting = null;
+      },
+      focus: false,
+    });
+    this.results = panel;
   }
 
   /** @param {KeyboardEvent} e */
@@ -763,6 +790,7 @@ export class CtTopbar extends HTMLElement {
   }
 
   closeResults() {
+    this.suggesting = null;
     this.results?.close();
     this.results = null;
     this.firstResult = null;

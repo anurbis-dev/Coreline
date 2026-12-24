@@ -43,7 +43,7 @@ import { confirmRegenerate } from "../regenerate-dialog.js";
 import { mergeFirstPage, readShow, SHOW_KINDS, showParam, writeShow } from "../../lib/feed-rules.js";
 import { canTrash } from "../../lib/trash.js";
 import { moveToTrash, trashErrorText } from "./trash-actions.js";
-import { recordOpen } from "../../lib/personal-marks.js";
+import { cancelOpen, recordOpen } from "../../lib/personal-marks.js";
 import { starButton } from "../star-button.js";
 
 /**
@@ -51,7 +51,9 @@ import { starButton } from "../star-button.js";
  * @typedef {import("../../lib/schema.js").EntityType} EntityType
  * @typedef {import("../../lib/schema.js").Field} Field
  * @typedef {import("../../lib/live-view.js").RecordData} RecordData
- * @typedef {{ schema: Schema, type: EntityType, id: number, projectId: number | null, compact?: boolean }} RecordProps
+ * @typedef {{ schema: Schema, type: EntityType, id: number, projectId: number | null, compact?: boolean, chosen?: boolean }} RecordProps
+ *   `chosen`: the person opened this record (a page, a row they picked), so it goes to their recent records (ADR-0090);
+ *   not for a record a list shows by itself
  */
 
 const LINKED_SHOWN = 100;
@@ -195,6 +197,8 @@ export class CtRecordView extends HTMLElement {
   }
 
   disconnectedCallback() {
+    // Closed before it counted as opened: not a recent record.
+    if (this.props) cancelOpen(this.props.type.key, this.props.id);
     this.resize.disconnect();
     clearTimeout(this.rollupTimer);
     this.rollupTimer = undefined;
@@ -227,6 +231,7 @@ export class CtRecordView extends HTMLElement {
 
   /** Shows nothing, when there is no record to show. */
   clear() {
+    if (this.props) cancelOpen(this.props.type.key, this.props.id);
     this.closeSubs();
     this.props = null;
     render(this, h("p", { class: "ct-record__empty ct-muted" }, t("record.nothingSelected")));
@@ -234,6 +239,9 @@ export class CtRecordView extends HTMLElement {
 
   /** @param {RecordProps} props */
   setRecord(props) {
+    // Chosen by the person: it goes to their recent records once it stays open a moment (ADR-0090).
+    if (props.chosen) recordOpen(props.type.key, props.id);
+    else if (this.props && (this.props.id !== props.id || this.props.type.key !== props.type.key)) cancelOpen(this.props.type.key, this.props.id);
     // The record already open with its project's schema, asked for again with a studio-wide one (the inbox, My Tasks):
     // nothing to reload, so scroll and an unsent note stay. A newer project schema from the caller still reopens it.
     const open = this.props;
@@ -278,8 +286,6 @@ export class CtRecordView extends HTMLElement {
     const props = /** @type {RecordProps} */ (this.props);
     const { schema, type, id } = props;
     links.setTypes(schema.entityTypes);
-    // Opened: it goes to the person's recent records once it stays open a moment (ADR-0090).
-    recordOpen(type.key, id);
     this.ctx = {
       schema,
       projectId: props.projectId,
@@ -863,7 +869,7 @@ export class CtRecordView extends HTMLElement {
     return text || `#${record.id}`;
   }
 
-  /** The record's star, kept across redraws so it is one button with one listener. @type {{ key: string, el: HTMLButtonElement } | null} */
+  /** The record's star, kept across redraws so it is one element. @type {{ key: string, el: HTMLElement } | null} */
   star = null;
 
   /**

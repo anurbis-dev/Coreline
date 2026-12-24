@@ -29,12 +29,15 @@ Option 3 (migration 0039).
 
 - **Favourites** (`favourites`: person, entity type, record id, starred at). Any record can be starred, as in Linear and
   Asana; projects are the main use (the project switcher lists starred projects first, by name). At most 500 per person,
-  a star past that is refused with a message. Starring needs the record to be visible (404 otherwise, like a follow);
+  counted on what the person sees: at the limit, the oldest star of a record they can no longer see (hidden, trashed,
+  purged) is dropped to make room (named in the event as `dropped`); with all 500 visible the star is refused with a
+  message, so the table stays bounded and a person is never blocked by stars they cannot find. Starring needs the record to be visible (404 otherwise, like a follow);
   removing a star always succeeds and says nothing about the record. A star is a choice the person makes and keeps, so it
   is journaled as a `_favourite` event (like `_follow`, rule 2) and visible in the administrator's journal.
 - **Recents** (`recents`: person, entity type, record id, opened at). A record is recorded when the person opens its
-  page or the inspector, and a project when they enter it, once per open (the client records it a moment after the open,
-  so flicking through rows records nothing). Opening it again moves it to the top. At most 50 per person: the write
+  page or picks it in a list (the inspector, the list pane, My Tasks, the phone sheet), not when a list shows its first
+  row by itself, and a project when they enter it; once per open (the client records it 1.5 s after the open and not if
+  it was closed before, so flicking through rows records nothing). Opening it again moves it to the top. At most 50 per person: the write
   deletes everything past the 50th in the same statement, so the table never grows. Recording needs the record to be
   visible. Recents are a read log, not a change to shared data: they are not journaled (that would put every record open
   in the journal, wake the realtime pump for every client, and turn a private convenience into an audit trail of who
