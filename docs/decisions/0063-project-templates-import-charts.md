@@ -115,3 +115,17 @@ The field editor of a status or choice field gets a "Status from linked records"
 - A template is just a project, so copying from a live project works too.
 - Charts reuse the overview's loading, permissions and live refresh. Burn-down charts from the journal are not done; they need journal aggregates (later).
 - CSV and XLSX export from grids stays with the grid work.
+
+## Amendment 2026-12-24: pasted cells
+
+Gap audit 2026-12-22 row 8 (`stage/p35-import-paste`). The import page also takes a range copied from a spreadsheet:
+Excel, Google Sheets and Numbers put tab-separated text on the clipboard, read with the grid's TSV reader
+(`parseTsv`, ADR-0083) so quoted line breaks and Excel's unquoted quotes come through. A single column has no tab
+and is still TSV: a comma in a copied cell is text (a CSV goes through the file button). A box under the file button takes the paste, and so does Ctrl+V anywhere on the page outside a
+field. A copied range often has no header, so the first row is taken as one only when a cell names a field (as the
+column mapping finds it) and more rows follow; a switch changes it. Without a header the columns are mapped by hand
+and row 1 is the first pasted row. Everything after that is the file's flow: the same `POST /api/import`, check,
+refused rows and one transaction with Undo; no server change. Not taken: `.xlsx` (a parser dependency for little
+gain; a paste or a CSV export covers it). A copy from Coreline's own grid carries the exact values in its HTML part
+(ADR-0083: ISO dates, choice keys, `type:#id` links); the paste takes those, since the shown text ("24 Dec 2026",
+"$1,200") is refused by the import's converters. Such a copy has no header row, so its columns are mapped by hand.

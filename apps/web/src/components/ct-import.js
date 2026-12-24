@@ -1,4 +1,4 @@
-// Import into any entity type (ADR-0063): a CSV or EDL file, its columns mapped to fields, a check that runs the whole
+// Import into any entity type (ADR-0063): a CSV or EDL file, or cells pasted from a spreadsheet, its columns mapped to fields, a check that runs the whole
 // import on the server and writes nothing, then the import as one transaction with Undo.
 // /projects/:project/:type/import and /data/:type/import; `importPath` gives the address for a grid's toolbar.
 
@@ -9,7 +9,7 @@ import { api } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
 import { errorText } from "../lib/form.js";
 import { formatValue } from "../lib/format.js";
-import { autoMap, csvTable, defaultMatch, importableFields, isEdl, MAX_ROWS, samples } from "../lib/import-map.js";
+import { autoMap, csvTable, defaultMatch, importableFields, isEdl, clipboardText, looksLikeHeader, MAX_ROWS, pastedCells, pastedTable, samples } from "../lib/import-map.js";
 import { links } from "../lib/links.js";
 import { choicesOf, entityType, loadSchema } from "../lib/schema.js";
 import { hideToast, showUndo } from "../ui/toast.js";
@@ -43,6 +43,10 @@ export class CtImport extends HTMLElement {
   type = null;
   /** @type {{ name: string, text: string } | null} */
   file = null;
+  /** Cells pasted from a spreadsheet instead of a file, and whether their first row is a header. @type {{ text: string, header: boolean, rev: number } | null} */
+  pasted = null;
+  /** Counts pastes, so a check is never taken for a different paste of the same size. */
+  pasteRev = 0;
   /** @type {Table | null} */
   table = null;
   /** @type {(string | null)[]} */
@@ -60,17 +64,43 @@ export class CtImport extends HTMLElement {
   body = h("div", { class: "ct-import__body" });
   message = h("p", { class: "ct-form__error", role: "alert" });
   note = h("p", { class: "ct-import__note", role: "status" });
+  /** Kept across draws, so typing in it never loses the focus. */
+  pasteBox = h("textarea", {
+    class: "ct-input ct-import__paste",
+    rows: "3",
+    spellcheck: "false",
+    "aria-label": t("import.pasteLabel"),
+    placeholder: t("import.pastePlaceholder"),
+    oninput: () => this.pasteEdited(),
+    onpaste: /** @type {EventListener} */ ((/** @type {ClipboardEvent} */ e) => this.pasteInto(e)),
+  });
+  /** Set once the page shows the import form; a type that cannot be imported here never takes a paste. */
+  ready = false;
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  pasteTimer = undefined;
+  /** Ctrl+V anywhere on the page, outside a field, pastes the cells as if into the box. */
+  onPagePaste = (/** @type {ClipboardEvent} */ e) => {
+    const target = /** @type {HTMLElement | null} */ (e.target instanceof HTMLElement ? e.target : null);
+    if (target?.closest("input, textarea, select, [contenteditable]")) return;
+    this.pasteInto(e);
+  };
 
   get projectId() {
     return this.params.project ? Number(this.params.project) : null;
   }
 
   connectedCallback() {
+    document.addEventListener("paste", this.onPagePaste);
     render(this, h("p", { class: "ct-page__loading ct-muted" }, t("app.loading")));
     loadSchema(this.projectId).then(
       (schema) => this.start(schema),
       (e) => render(this, h("p", { class: "ct-page__loading ct-form__error", role: "alert" }, errorText(e))),
     );
+  }
+
+  disconnectedCallback() {
+    document.removeEventListener("paste", this.onPagePaste);
+    clearTimeout(this.pasteTimer);
   }
 
   /** @param {Schema} schema */
@@ -104,16 +134,27 @@ export class CtImport extends HTMLElement {
       render(this.body, h("p", {}, t("import.needsProject")));
       return;
     }
+    this.ready = true;
     this.draw();
   }
 
   /** The mapping and options as sent, so a check is used only for what it checked. */
   key() {
-    return JSON.stringify([this.file?.name, this.file?.text.length, this.edl, this.columns, this.match]);
+    return JSON.stringify([this.file?.name, this.file?.text.length, this.pasted?.rev, this.pasted?.header, this.edl, this.columns, this.match]);
   }
 
-  /** Reads the chosen file again (an EDL's options change its table). */
+  /** Reads the chosen file or the pasted cells again (an EDL's options change its table, a header switch the rows). */
   readFile() {
+    if (this.pasted) {
+      try {
+        this.table = pastedTable(pastedCells(this.pasted.text), this.pasted.header);
+        this.message.textContent = "";
+      } catch (e) {
+        this.table = null;
+        this.message.textContent = t("import.unreadablePaste", { details: e instanceof Error ? e.message : String(e) });
+      }
+      return;
+    }
     const file = /** @type {{ name: string, text: string }} */ (this.file);
     try {
       if (isEdl(file.name)) {
@@ -129,11 +170,12 @@ export class CtImport extends HTMLElement {
 
   /** @param {File} f */
   async choose(f) {
-    const type = /** @type {EntityType} */ (this.type);
     this.done = null;
     this.checked = null;
     try {
       this.file = { name: f.name, text: await f.text() };
+      this.pasted = null;
+      this.pasteBox.value = "";
     } catch (e) {
       this.file = null;
       this.message.textContent = errorText(e);
@@ -141,15 +183,105 @@ export class CtImport extends HTMLElement {
       return;
     }
     this.readFile();
-    if (this.table) {
-      this.columns = autoMap(this.table.header, type, isEdl(f.name));
-      this.match = defaultMatch(this.columns, type);
-    }
+    this.mapColumns();
     this.draw();
+  }
+
+  /**
+   * Cells pasted (into the box or onto the page): they replace a chosen file, the header is guessed from the field
+   * names, the columns are mapped as for a file.
+   * @param {string} text
+   */
+  usePaste(text) {
+    const type = /** @type {EntityType} */ (this.type);
+    clearTimeout(this.pasteTimer);
+    if (!this.ready || this.busy) return;
+    if (!text.trim()) {
+      // An emptied box takes back its cells; blanks typed beside a chosen file change nothing.
+      if (!this.pasted) return;
+      this.pasted = null;
+      this.table = null;
+      this.done = null;
+      this.checked = null;
+      this.message.textContent = "";
+      this.draw();
+      return;
+    }
+    this.done = null;
+    this.checked = null;
+    this.note.textContent = "";
+    this.file = null;
+    let header = false;
+    try {
+      header = looksLikeHeader(pastedCells(text), type);
+    } catch {
+      // readFile says why the text cannot be read.
+    }
+    this.pasted = { text, header, rev: ++this.pasteRev };
+    this.readFile();
+    this.mapColumns();
+    this.draw();
+  }
+
+  /**
+   * A paste into the box or onto the page: read at once, the exact values of a copy from Coreline's grid preferred.
+   * @param {ClipboardEvent} e
+   */
+  pasteInto(e) {
+    if (!this.ready || this.busy) return;
+    const data = e.clipboardData;
+    const text = clipboardText(data?.getData("text/plain") ?? "", data?.getData("text/html") ?? "");
+    if (!text.trim()) return;
+    e.preventDefault();
+    this.pasteBox.value = text;
+    this.usePaste(text);
+  }
+
+  /** Typing in the box (or a drop into it) reads the cells once the typing pauses; a paste reads them at once. */
+  pasteEdited() {
+    clearTimeout(this.pasteTimer);
+    if (this.busy) return;
+    this.pasteTimer = setTimeout(() => {
+      if (this.isConnected && this.pasteBox.value !== (this.pasted?.text ?? "")) this.usePaste(this.pasteBox.value);
+    }, 400);
+  }
+
+  /** @param {boolean} header */
+  setHeader(header) {
+    if (!this.pasted) return;
+    this.pasted = { ...this.pasted, header };
+    this.done = null;
+    this.checked = null;
+    this.readFile();
+    this.mapColumns();
+    this.draw();
+  }
+
+  /** Columns found by their header names; a table without a header maps nothing, the person picks the fields. */
+  mapColumns() {
+    const type = /** @type {EntityType} */ (this.type);
+    if (!this.table) return;
+    const named = !this.pasted || this.pasted.header;
+    this.columns = named ? autoMap(this.table.header, type, !!this.file && isEdl(this.file.name)) : this.table.header.map(() => null);
+    this.match = defaultMatch(this.columns, type);
   }
 
   draw() {
     const type = /** @type {EntityType} */ (this.type);
+    // The box moves with every draw (render replaces the children): its focus and caret are put back after.
+    const box = this.pasteBox;
+    const focused = document.activeElement === box;
+    const caret = { start: box.selectionStart, end: box.selectionEnd };
+    box.disabled = !!this.busy;
+    this.drawBody(type);
+    if (focused && !box.disabled) {
+      box.focus({ preventScroll: true });
+      box.setSelectionRange(caret.start, caret.end);
+    }
+  }
+
+  /** @param {EntityType} type */
+  drawBody(type) {
     const fileInput = h("input", {
       type: "file",
       class: "ct-import__file",
@@ -165,11 +297,14 @@ export class CtImport extends HTMLElement {
       h(
         "section",
         { class: "ct-import__section" },
-        h("h2", { class: "ct-import__heading" }, t("import.fileHeading")),
+        h("h2", { class: "ct-import__heading" }, t("import.sourceHeading")),
         h("p", { class: "ct-muted" }, t("import.fileHint", { type: type.labelPlural })),
         h("label", { class: "ct-button ct-import__choose" }, t(this.file ? "import.otherFile" : "import.chooseFile"), fileInput),
         this.file ? h("p", { class: "ct-import__file-name" }, this.file.name, this.table ? ` · ${t("import.rowCount", { count: this.table.rows.length })}` : "") : null,
         this.file && isEdl(this.file.name) ? this.edlOptions() : null,
+        h("p", { class: "ct-import__or ct-muted" }, t("import.pasteHint")),
+        this.pasteBox,
+        this.pasted && this.table ? this.pastedInfo() : null,
         this.message,
         this.note,
       ),
@@ -177,6 +312,27 @@ export class CtImport extends HTMLElement {
       this.table ? this.actions() : null,
       // A check is shown only for exactly what it checked: a changed mapping or file makes it a new question.
       this.done ? this.doneView() : this.checked?.key === this.key() ? this.resultView(this.checked.result) : null,
+    );
+  }
+
+  pastedInfo() {
+    const table = /** @type {Table} */ (this.table);
+    const pasted = /** @type {{ text: string, header: boolean, rev: number }} */ (this.pasted);
+    return h(
+      "div",
+      { class: "ct-import__pasted" },
+      h("span", { class: "ct-import__file-name" }, t("import.pastedRows", { count: table.rows.length })),
+      h(
+        "label",
+        { class: "ct-import__header-switch" },
+        h("input", {
+          type: "checkbox",
+          checked: pasted.header,
+          disabled: !!this.busy,
+          onchange: (/** @type {Event} */ e) => this.setHeader(/** @type {HTMLInputElement} */ (e.target).checked),
+        }),
+        t("import.firstRowHeader"),
+      ),
     );
   }
 
@@ -381,7 +537,7 @@ export class CtImport extends HTMLElement {
       { class: "ct-import__section" },
       h("h2", { class: "ct-import__heading" }, t(result.errors.length ? "import.resultHeadingErrors" : "import.resultHeading")),
       summary,
-      h("p", { class: "ct-form__hint ct-muted" }, t("import.rowsCounted")),
+      h("p", { class: "ct-form__hint ct-muted" }, t(this.pasted && !this.pasted.header ? "import.rowsCountedNoHeader" : "import.rowsCounted")),
       errors,
       changes.length ? h("ul", { class: "ct-import__list ct-import__changes" }, changes.map((r) => this.changeItem(r))) : null,
       result.rows.length < total ? h("p", { class: "ct-muted" }, t("import.firstRows", { count: result.rows.length })) : null,
