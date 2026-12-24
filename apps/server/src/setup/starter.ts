@@ -17,6 +17,7 @@ import { checkWorkloadModel, type WorkloadModel } from "../people/workload-model
 import type { OverviewSetting } from "../api/overview.ts";
 import { checkMoneyModel, type MoneyModel } from "../money/model.ts";
 import { seedLayout, type RecordLayout } from "../data/record-layouts.ts";
+import { importRules, type RuleInput } from "../automation/service.ts";
 
 export const TEMPLATES_DIR = new URL("../../../../templates/", import.meta.url);
 
@@ -218,6 +219,14 @@ interface RulesDocument {
 
 const readJson = async <T>(name: string, dir: URL): Promise<T> => JSON.parse(await readFile(new URL(name, dir), "utf8")) as T;
 
+/** Reads and checks an automation rules document (`templates/automation-rules.json`, ADR-0096); a bare array is taken too. */
+export function parseAutomationDocument(doc: unknown): RuleInput[] {
+  if (Array.isArray(doc)) return doc as RuleInput[];
+  const d = doc as { format?: unknown; rules?: unknown } | null;
+  if (!d || d.format !== "coreline-automation" || !Array.isArray(d.rules)) throw new Error('not an automation document: expected { "format": "coreline-automation", "rules": [ ... ] }');
+  return d.rules as RuleInput[];
+}
+
 /** Reads and checks a roles document (`templates/roles.json`). */
 export function parseRolesDocument(doc: unknown): RolesDocument["roles"] {
   const d = doc as Partial<RolesDocument> | null;
@@ -279,7 +288,10 @@ export async function ensureStarterSetup(pool: pg.Pool, meta: MetaService, perms
       const fitted = starterLayoutFor(schema, type, layout);
       if (fitted) await seedLayout(pool, schema, { entityType: type, kind: "page", project: null, role: null }, fitted);
     }
-    console.log("starter setup applied: schema, notification rules, roles, departments, project bar, filter sections, task model, overview, workload, feed rules, money, record layouts (ADR-0044, ADR-0045, ADR-0048, ADR-0058, ADR-0062, ADR-0064, ADR-0079, ADR-0088, ADR-0095)");
+    // Review status sync (ADR-0096): the rules that fit the schema; a trimmed template skips the rest.
+    const automation = await importRules(pool, await meta.load(), null, parseAutomationDocument(await readJson("automation-rules.json", dir)));
+    for (const s of automation.skipped) console.warn(`starter automation rule "${s.key}" skipped: ${s.reason}`);
+    console.log("starter setup applied: schema, notification rules, roles, departments, project bar, filter sections, task model, overview, workload, feed rules, money, record layouts, automation rules (ADR-0044, ADR-0045, ADR-0048, ADR-0058, ADR-0062, ADR-0064, ADR-0079, ADR-0088, ADR-0095, ADR-0096)");
     return true;
   } finally {
     await lock.query("SELECT pg_advisory_unlock($1)", [SETUP_LOCK]).catch(() => {});

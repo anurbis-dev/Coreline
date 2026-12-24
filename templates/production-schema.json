@@ -621,6 +621,36 @@
             "currency": "USD",
             "finance": true
           }
+        },
+        {
+          "key": "latest_version_code",
+          "label": "Latest version",
+          "type": "text",
+          "required": false,
+          "filterable": false,
+          "settings": {
+            "query": {
+              "type": "version",
+              "via": "entity",
+              "op": "latest",
+              "field": "code"
+            }
+          }
+        },
+        {
+          "key": "latest_version_status",
+          "label": "Latest version status",
+          "type": "status",
+          "required": false,
+          "filterable": false,
+          "settings": {
+            "query": {
+              "type": "version",
+              "via": "entity",
+              "op": "latest",
+              "field": "status"
+            }
+          }
         }
       ],
       "thumbnail": [
@@ -760,6 +790,36 @@
           "settings": {
             "currency": "USD",
             "finance": true
+          }
+        },
+        {
+          "key": "latest_version_code",
+          "label": "Latest version",
+          "type": "text",
+          "required": false,
+          "filterable": false,
+          "settings": {
+            "query": {
+              "type": "version",
+              "via": "entity",
+              "op": "latest",
+              "field": "code"
+            }
+          }
+        },
+        {
+          "key": "latest_version_status",
+          "label": "Latest version status",
+          "type": "status",
+          "required": false,
+          "filterable": false,
+          "settings": {
+            "query": {
+              "type": "version",
+              "via": "entity",
+              "op": "latest",
+              "field": "status"
+            }
           }
         }
       ],
@@ -961,6 +1021,36 @@
           "required": false,
           "filterable": true,
           "settings": {}
+        },
+        {
+          "key": "latest_version_code",
+          "label": "Latest version",
+          "type": "text",
+          "required": false,
+          "filterable": false,
+          "settings": {
+            "query": {
+              "type": "version",
+              "via": "task",
+              "op": "latest",
+              "field": "code"
+            }
+          }
+        },
+        {
+          "key": "latest_version_status",
+          "label": "Latest version status",
+          "type": "status",
+          "required": false,
+          "filterable": false,
+          "settings": {
+            "query": {
+              "type": "version",
+              "via": "task",
+              "op": "latest",
+              "field": "status"
+            }
+          }
         }
       ],
       "core": true,

@@ -105,6 +105,8 @@ Automation   automation list | show KEY | runs [KEY] [--errors] [--limit N]   (A
              automation order KEY...   (those rules first, in this order)
              automation test (KEY | --file RULE.json) --id N   (a dry run on one record: what would change, nothing written)
              automation from-rollup TYPE FIELD [--dry-run]   (a status rollup's rules as automation rules; switches its "auto" off)
+             automation import FILE [--dry-run] [--disabled]   (ADR-0096; a rule set such as templates/automation-rules.json;
+                  rules whose key is taken or that do not fit the schema are skipped with the reason; --disabled imports them off)
              RULE.json: { key, name, type, description?, enabled?, definition: { projects?, triggers, condition?, actions } }
 Webhooks     webhooks list | show KEY   (ADR-0091; administrators)
              webhooks create --file HOOK.json | update KEY --file HOOK.json | enable KEY | disable KEY | delete KEY
@@ -2492,9 +2494,9 @@ async function trash(rest: string[], io: Io, print: (v: unknown) => void): Promi
 /** Copies of records (stage p27): one transaction, the copies' ids in the order given. */
 /** Automation rules (ADR-0087): administrators only, enforced by the server. */
 async function automation(rest: string[], io: Io): Promise<unknown> {
-  const usage = "automation list | show KEY | runs [KEY] [--errors] [--limit N] | create --file RULE.json | update KEY --file RULE.json | enable KEY | disable KEY | delete KEY | order KEY... | test (KEY | --file RULE.json) --id N | from-rollup TYPE FIELD [--dry-run]";
+  const usage = "automation list | show KEY | runs [KEY] [--errors] [--limit N] | create --file RULE.json | update KEY --file RULE.json | enable KEY | disable KEY | delete KEY | order KEY... | test (KEY | --file RULE.json) --id N | from-rollup TYPE FIELD [--dry-run] | import FILE [--dry-run] [--disabled]";
   const [sub, ...more] = rest;
-  const { values, positionals } = parse(more, { file: { type: "string" }, id: { type: "string" }, errors: { type: "boolean" }, limit: { type: "string" }, "dry-run": { type: "boolean" } });
+  const { values, positionals } = parse(more, { file: { type: "string" }, id: { type: "string" }, errors: { type: "boolean" }, limit: { type: "string" }, "dry-run": { type: "boolean" }, disabled: { type: "boolean" } });
   const api = await client(io);
   const file = async () => {
     if (!values.file) throw new CliError(EXIT.usage, `automation ${sub} needs --file RULE.json (or --file - for stdin)`);
@@ -2545,6 +2547,13 @@ async function automation(rest: string[], io: Io): Promise<unknown> {
     case "from-rollup": {
       const [type, field] = need(positionals, 2, "automation from-rollup TYPE FIELD [--dry-run]");
       return api.call("POST", "/api/automation/from-rollup", { type, field, ...(values["dry-run"] ? { dryRun: true } : {}) });
+    }
+    case "import": {
+      const [path] = need(positionals, 1, "automation import FILE [--dry-run] [--disabled]");
+      const doc = (await json(path === "-" ? "-" : `@${path}`, io)) as { format?: unknown; rules?: unknown } | unknown[];
+      const rules = Array.isArray(doc) ? doc : doc && doc.format === "coreline-automation" && Array.isArray(doc.rules) ? doc.rules : null;
+      if (!rules) throw new CliError(EXIT.usage, 'automation import FILE: expected { "format": "coreline-automation", "rules": [...] } or an array of rules');
+      return api.call("POST", "/api/automation/import", { rules, ...(values["dry-run"] ? { dryRun: true } : {}), ...(values.disabled ? { enabled: false } : {}) });
     }
     default:
       throw new CliError(EXIT.usage, usage);

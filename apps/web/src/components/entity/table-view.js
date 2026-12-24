@@ -8,7 +8,7 @@ import { takesDrop } from "../../lib/file-drop.js";
 import { marqueeSelection } from "../../lib/selection.js";
 import { DENSITY_ROWS, MIN_COLUMN_WIDTH, INDEX_WIDTH, moveColumn, pinnedOffsets, thumbnailWidth, visibleColumns } from "../../lib/page-config.js";
 import { THUMBNAIL_KEY } from "../../lib/thumbnails.js";
-import { editField, fieldText, fieldView, isEditable } from "../../ui/fields.js";
+import { editField, fieldText, fieldView, formulaMarker, isEditable } from "../../ui/fields.js";
 import { icon } from "../../ui/icons.js";
 import { contextMenuTaken, justLongPressed, openedByKey, watchLongPress } from "../../ui/long-press.js";
 import { openMenu } from "../../ui/popover.js";
@@ -153,6 +153,7 @@ export class TableView {
             },
           },
           h("span", { class: "ct-table__label" }, field.type === "thumbnail" ? h("span", { class: "ct-visually-hidden" }, field.label) : field.label),
+          formulaMarker(field),
           rule ? icon("chevron-down", { class: rule.dir === "asc" ? "ct-table__sort ct-table__sort--asc" : "ct-table__sort", size: 12 }) : null,
           col.key === THUMBNAIL_KEY ? null : h("span", { class: "ct-table__resizer", "data-resize": col.key, "aria-hidden": "true" }),
         );

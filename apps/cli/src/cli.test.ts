@@ -571,6 +571,25 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     for (const key of ["person_load_rollup_1", "person_load_rollup_else"]) await ok("admin", ["automation", "delete", key]);
   });
 
+  test("automation import: a rule set, skipping what is taken or does not fit (ADR-0096)", async () => {
+    // The starter set needs versions, which this schema does not have: every rule is skipped with its reason.
+    const template = fileURLToPath(new URL("../../../templates/automation-rules.json", import.meta.url));
+    const starter = await ok("admin", ["automation", "import", template, "--dry-run"]);
+    assert.deepEqual(starter.created, []);
+    assert.ok(starter.skipped.length > 0 && starter.skipped.every((s: { reason: string }) => /does not fit the schema/.test(s.reason)), JSON.stringify(starter.skipped));
+    const setFile = join(dir, "rules.json");
+    const rule = { key: "task_renamed_ip", name: "Renamed tasks start", type: "task", definition: { triggers: [{ on: "update", fields: ["name"] }], actions: [{ target: "self", set: { status: "ip" } }] } };
+    await writeFile(setFile, JSON.stringify({ format: "coreline-automation", rules: [rule] }));
+    const made = await ok("admin", ["automation", "import", setFile, "--disabled"]);
+    assert.deepEqual(made.created.map((r: { key: string; enabled: boolean }) => [r.key, r.enabled]), [["task_renamed_ip", false]]);
+    await writeFile(setFile, JSON.stringify([rule]));
+    assert.deepEqual((await ok("admin", ["automation", "import", setFile])).skipped, [{ key: "task_renamed_ip", reason: "a rule with this key exists" }]);
+    await writeFile(setFile, JSON.stringify({ rules: [rule] }));
+    assert.equal((await cli("admin", ["automation", "import", setFile])).code, EXIT.usage);
+    assert.equal((await cli("admin", ["automation", "import"])).code, EXIT.usage);
+    await ok("admin", ["automation", "delete", "task_renamed_ip"]);
+  });
+
   test("trash put, list and restore (ADR-0076)", async () => {
     const tasks = (await ok("admin", ["query", "task", "--all"])).records as Array<{ id: number }>;
     const two = tasks.slice(0, 2).map((t) => t.id);

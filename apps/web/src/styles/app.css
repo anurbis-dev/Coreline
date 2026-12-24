@@ -9516,6 +9516,242 @@ ct-screen-summary {
   align-items: center;
   gap: var(--ct-space-2);
 }
+/* Formula field editor (ADR-0093): a text area over a mirror of its text that underlines the error's characters, the
+   suggestions under it, then what it gives, its format and the preview. The reference sits in the dialog's side panel. */
+.ct-formula {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ct-space-2);
+  min-width: 0;
+}
+
+.ct-formula__box {
+  position: relative;
+}
+
+.ct-formula__input,
+.ct-formula__mirror {
+  box-sizing: border-box;
+  padding: var(--ct-space-2);
+  font-family: var(--ct-font-mono);
+  font-size: var(--ct-input-size);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  letter-spacing: normal;
+  tab-size: 2;
+  /* Both keep room for a scrollbar, so a long formula wraps at the same place in the text and under it. */
+  scrollbar-gutter: stable;
+}
+
+.ct-formula__input {
+  position: relative;
+  display: block;
+  min-height: 5rem;
+  resize: vertical;
+  background: transparent;
+}
+
+.ct-formula__mirror {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  color: transparent;
+  pointer-events: none;
+  background: var(--ct-bg-elevated);
+  border: 1px solid transparent;
+  border-radius: var(--ct-radius);
+}
+
+.ct-formula__error-mark {
+  color: transparent;
+  background: color-mix(in srgb, var(--ct-danger) 18%, transparent);
+  text-decoration: underline wavy var(--ct-danger);
+  text-decoration-skip-ink: none;
+  text-underline-offset: 3px;
+}
+
+.ct-formula__list {
+  position: absolute;
+  top: calc(100% + 2px);
+  right: 0;
+  left: 0;
+  z-index: 5;
+  max-height: 14rem;
+  margin: 0;
+  padding: var(--ct-space-1) 0;
+  overflow: auto;
+  list-style: none;
+  background: var(--ct-menu-bg);
+  border: 1px solid var(--ct-menu-border);
+  border-radius: var(--ct-radius);
+  box-shadow: var(--ct-shadow);
+}
+
+.ct-formula__option {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--ct-space-3);
+  min-height: var(--ct-touch);
+  padding: var(--ct-space-1) var(--ct-space-3);
+  color: var(--ct-menu-text);
+  cursor: pointer;
+}
+
+.ct-formula__option--active,
+.ct-formula__option:hover {
+  color: var(--ct-menu-hover-text);
+  background: var(--ct-menu-hover-bg);
+}
+
+.ct-formula__option-name--fn {
+  font-family: var(--ct-font-mono);
+}
+
+.ct-formula__option-detail {
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--ct-text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ct-formula__caret:empty,
+.ct-formula__gives:empty {
+  display: none;
+}
+
+.ct-formula__error-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ct-space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ct-formula__error-at {
+  min-height: 0;
+  padding: 0;
+  font-weight: 600;
+  color: inherit;
+  text-decoration: underline dotted;
+}
+
+.ct-formula__preview {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ct-space-1);
+  min-height: 3rem;
+}
+
+.ct-formula__preview-title {
+  margin: 0;
+}
+
+.ct-formula__table {
+  width: 100%;
+  font-size: var(--ct-text-sm);
+  border-collapse: collapse;
+}
+
+.ct-formula__table th,
+.ct-formula__table td {
+  padding: var(--ct-space-1) var(--ct-space-2);
+  text-align: left;
+  overflow-wrap: anywhere;
+  border-bottom: 1px solid var(--ct-border);
+}
+
+.ct-formula__table th {
+  font-weight: 600;
+  color: var(--ct-text-muted);
+}
+
+.ct-formula__record {
+  width: 40%;
+}
+
+/* The last answer while the newest request failed: kept, but not to be read as current. */
+.ct-formula__preview--stale {
+  opacity: 0.5;
+}
+
+.ct-formula__reference-title {
+  min-height: var(--ct-touch);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ct-formula__ref-group {
+  margin-top: var(--ct-space-3);
+}
+
+.ct-formula__ref-heading {
+  margin: 0 0 var(--ct-space-1);
+  font-size: var(--ct-text-xs);
+  font-weight: 600;
+  color: var(--ct-text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.ct-formula__ref-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ct-space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ct-formula__ref-item {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+  font-size: var(--ct-text-sm);
+}
+
+.ct-formula__ref-insert {
+  align-self: flex-start;
+  min-height: 2rem;
+  padding: 0 var(--ct-space-1);
+  font: inherit;
+  color: var(--ct-accent-highlight);
+  text-align: left;
+  cursor: pointer;
+  background: none;
+  border: 1px solid transparent;
+  border-radius: var(--ct-radius);
+}
+
+.ct-formula__ref-insert:hover,
+.ct-formula__ref-insert:focus-visible {
+  border-color: var(--ct-border-secondary);
+}
+
+.ct-formula__ref-example {
+  font-size: var(--ct-text-xs);
+  overflow-wrap: anywhere;
+}
+
+/* The "ƒ" beside a formula field's label in grid headers and on the record page. */
+.ct-formula-marker {
+  flex: none;
+  margin-left: 0.25rem;
+  font-style: italic;
+  font-weight: 600;
+  color: var(--ct-text-muted);
+}
+
+@media (max-width: 40rem) {
+  .ct-formula__option {
+    flex-direction: column;
+    gap: 0;
+  }
+}
+
 /* Record layouts shared per role (ADR-0069). */
 .ct-record__sections {
   display: flex;
