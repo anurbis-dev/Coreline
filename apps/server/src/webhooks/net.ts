@@ -22,8 +22,8 @@ const BLOCKED: Array<[string, number, "ipv4" | "ipv6"]> = [
   ["203.0.113.0", 24, "ipv4"], // documentation
   ["224.0.0.0", 4, "ipv4"], // multicast
   ["240.0.0.0", 4, "ipv4"], // reserved, broadcast
-  ["::", 128, "ipv6"], // unspecified
-  ["::1", 128, "ipv6"], // loopback
+  ["::", 96, "ipv6"], // unspecified, loopback, IPv4-compatible (::a.b.c.d)
+  ["::ffff:0:0:0", 96, "ipv6"], // SIIT IPv4-translated
   ["64:ff9b::", 96, "ipv6"], // NAT64 (reaches IPv4 through a gateway)
   ["64:ff9b:1::", 48, "ipv6"], // local NAT64
   ["100::", 64, "ipv6"], // discard
@@ -71,11 +71,14 @@ export function parseAllowList(text: string | undefined): AllowList {
     const item = raw.trim().toLowerCase();
     if (!item) continue;
     empty = false;
-    const [net, prefixText] = item.split("/") as [string, string | undefined];
+    const parts = item.split("/");
+    if (parts.length > 2) throw new AllowListError(`WEBHOOK_ALLOW_PRIVATE: "${item}" has more than one "/"`);
+    const [net, prefixText] = parts as [string, string | undefined];
     const family = familyOf(net);
     if (family) {
       const max = family === "ipv4" ? 32 : 128;
-      const prefix = prefixText === undefined ? max : Number(prefixText);
+      // A slash needs a number after it: "10.0.0.0/" must not read as /0, which would allow every address.
+      const prefix = prefixText === undefined ? max : /^\d{1,3}$/.test(prefixText) ? Number(prefixText) : NaN;
       if (!Number.isInteger(prefix) || prefix < 0 || prefix > max) throw new AllowListError(`WEBHOOK_ALLOW_PRIVATE: "${item}" has a bad prefix length`);
       list.addSubnet(net, prefix, family);
     } else if (prefixText === undefined && /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/.test(item)) {
@@ -96,9 +99,9 @@ export const NO_ALLOW_LIST: AllowList = parseAllowList("");
 
 export const MAX_URL_LENGTH = 2000;
 
-/** A URL host without IPv6 brackets. */
+/** A URL host without IPv6 brackets or a trailing dot (`localhost.` is `localhost`). */
 export function hostOf(url: URL): string {
-  return url.hostname.replace(/^\[(.*)\]$/, "$1").toLowerCase();
+  return url.hostname.replace(/^\[(.*)\]$/, "$1").replace(/\.$/, "").toLowerCase();
 }
 
 /**

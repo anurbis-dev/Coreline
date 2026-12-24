@@ -26,6 +26,9 @@ test("private, local and special addresses are refused; public ones are not (ADR
     "::ffff:10.0.0.1",
     "64:ff9b::a00:1",
     "2002:a00:1::",
+    "::7f00:1",
+    "::a9fe:a9fe",
+    "::ffff:0:a9fe:a9fe",
     "not an address",
   ])
     assert.equal(isPrivateAddress(a), true, a);
@@ -46,6 +49,9 @@ test("the operator allowlist takes CIDRs, addresses and host names, and refuses 
   assert.throws(() => parseAllowList("10.0.0.0/40"), AllowListError);
   assert.throws(() => parseAllowList("http://x"), AllowListError);
   assert.throws(() => parseAllowList("pipeline.lan/24"), AllowListError);
+  assert.throws(() => parseAllowList("192.168.1.0/"), AllowListError, "a slash without a number is not /0");
+  assert.throws(() => parseAllowList("10.0.0.0/24/8"), AllowListError);
+  assert.throws(() => parseAllowList("10.0.0.0/+8"), AllowListError);
 });
 
 test("hook URLs: https to public hosts; http, credentials and private targets only as the operator allows", () => {
@@ -58,6 +64,9 @@ test("hook URLs: https to public hosts; http, credentials and private targets on
   assert.match(urlProblem("https://[::1]/", NO_ALLOW_LIST)!, /private/);
   assert.match(urlProblem("https://localhost:3000/", NO_ALLOW_LIST)!, /this machine/);
   assert.match(urlProblem("https://api.localhost/", NO_ALLOW_LIST)!, /this machine/);
+  assert.match(urlProblem("https://localhost.:3000/", NO_ALLOW_LIST)!, /this machine/);
+  assert.match(urlProblem("https://api.localhost./", NO_ALLOW_LIST)!, /this machine/);
+  assert.match(urlProblem("https://[::7f00:1]:8080/", NO_ALLOW_LIST)!, /private/);
   assert.match(urlProblem("not a url", NO_ALLOW_LIST)!, /valid/);
   assert.match(urlProblem(`https://x.example.com/${"a".repeat(2000)}`, NO_ALLOW_LIST)!, /2000/);
   const allow = parseAllowList("192.168.1.0/24,pipeline.lan");
